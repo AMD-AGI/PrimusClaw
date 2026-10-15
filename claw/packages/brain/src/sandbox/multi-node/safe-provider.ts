@@ -3,7 +3,7 @@
 
 /**
  * Multi-node provider: the cluster is a SaFE
- * workload (RayJob or InferaDeployment) created with the requesting user's
+ * workload (RayJob, InferaDeployment, or Atom) created with the requesting user's
  * platform key, exactly as Hyperloom's own `multi_node` CLI would create it.
  *
  * Everything goes through the SaFE API; Brain never talks to Kubernetes. The
@@ -36,6 +36,8 @@ import { placementNodeLabels, workloadPlacementMatches } from "../create-sandbox
 import { ACTIVE_PHASES, TERMINAL_PHASES, waitForWorkloadReady, type WorkloadWaitDeps } from "../workload-wait.js";
 import { parseWorkloadListPage, type WorkloadRef } from "./workload-parse.js";
 import {
+  ATOM_ROUTER_PORT,
+  buildAtomWorkloadBody,
   buildInferaWorkloadBody,
   buildRayJobWorkloadBody,
   inferaFrontendPort,
@@ -76,7 +78,7 @@ const SESSION_MAX_PAGES = 20;
  * SaFE kinds that are GPU clusters. Used to spare the session's own sandbox,
  * which carries the same `CLAW_SESSION_ID` env and would otherwise be swept.
  */
-const CLUSTER_KINDS = new Set(["RayJob", "InferaDeployment"]);
+const CLUSTER_KINDS = new Set(["RayJob", "InferaDeployment", "Atom"]);
 
 /** Where the Infera private key is materialised inside the sandbox. */
 const SANDBOX_SSH_KEY_PATH = "/tmp/primus-claw-mn-ssh-key";
@@ -722,6 +724,17 @@ export class SafeMultiNodeProvider implements MultiNodeProvider {
         pdPrefillTp: spec.pdPrefillTp,
         pdDecodeTp: spec.pdDecodeTp,
       });
+    } else if (spec.backend === "atom") {
+      body = buildAtomWorkloadBody({
+        ...common,
+        model: spec.model,
+        framework: spec.framework,
+        kvTransferBackend: spec.kvTransferBackend,
+        pdPrefillNodes: spec.pdPrefillNodes,
+        pdDecodeNodes: spec.pdDecodeNodes,
+        pdPrefillTp: spec.pdPrefillTp,
+        pdDecodeTp: spec.pdDecodeTp,
+      });
     } else {
       body = buildRayJobWorkloadBody(common);
     }
@@ -817,6 +830,8 @@ export class SafeMultiNodeProvider implements MultiNodeProvider {
       logPrefix: "mn.safe",
       isReady: (detail) => {
         if (String(detail.phase ?? "").toLowerCase() !== "running") return false;
+        // Atom reports Running only after router, prefill and decode are all up,
+        // so the phase is the readiness signal. Infera still needs live pod IPs.
         if (spec.backend !== "infera") return true;
         return gpuPodsReady(
           discoverRolePods(detail, spec.pdMode, inferaSshPortBase(displayName)),
@@ -900,6 +915,13 @@ export class SafeMultiNodeProvider implements MultiNodeProvider {
         ...base,
         serviceUrl: `http://${host}:${RAYJOB_SERVER_PORT}`,
         headHost: this.resolveRayHeadHost(workloadId, namespace, detail),
+      };
+    }
+
+    if (spec.backend === "atom") {
+      return {
+        ...base,
+        serviceUrl: `http://${host}:${ATOM_ROUTER_PORT}`,
       };
     }
 
