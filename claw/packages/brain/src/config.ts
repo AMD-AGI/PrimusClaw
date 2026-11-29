@@ -1734,8 +1734,9 @@ export const MCP_POOL_IDLE_MS = envInt("MCP_POOL_IDLE_MS", 600_000, { min: 1_000
 // then is left out of that turn, said to the model, logged as mcp_client.connect_deferred, and keeps connecting for the
 // next turn. 0: wait for every server however long it takes.
 export const MCP_CONNECT_BUDGET_MS = envInt("MCP_CONNECT_BUDGET_MS", 2_000, { min: 0 });
-// How long a turn waits for a server it cannot work without (`connectPlatformMcp`'s `required`): the review tools of a review
-// session, whose turn has nothing else to do. A cold connection can take longer than MCP_CONNECT_BUDGET_MS, and a review run
+// How long a turn waits for a server it cannot work without (`connectPlatformMcp`'s `required`, `requiredMcpServers`): the review
+// tools of a review session, whose turn has nothing else to do, and Claw's own assistant server, through which alone an assistant
+// turn speaks to the user. A cold connection can take longer than MCP_CONNECT_BUDGET_MS, and a review run
 // without its tools ends having done nothing. Never shorter than MCP_CONNECT_BUDGET_MS. 0: wait for it however long it takes.
 export const MCP_REQUIRED_CONNECT_BUDGET_MS = envInt("MCP_REQUIRED_CONNECT_BUDGET_MS", 30_000, { min: 0 });
 
@@ -1779,6 +1780,16 @@ export const WEB_SEARCH_DOMAIN_DENYLIST = env("WEB_SEARCH_DOMAIN_DENYLIST", "");
 
 // --- Web Fetch ---
 export const WEB_FETCH_ENABLED = envBool("WEB_FETCH_ENABLED", false);
+
+/**
+ * Brain's built-in web tools on this deployment, each on its own: web_search with a search provider, web_fetch with WEB_FETCH_ENABLED.
+ * The tools a turn is offered (`tools/router.ts`) and the ones Brain names to Claw's assistant server (`clients/mcp.ts`, so that what
+ * the assistant says it can look up is what it has) are both this list.
+ */
+export function builtinWebTools(provider: string = WEB_SEARCH_PROVIDER, fetch: boolean = WEB_FETCH_ENABLED): string[] {
+  return [...(provider !== "disabled" ? ["web_search"] : []), ...(fetch ? ["web_fetch"] : [])];
+}
+export const BUILTIN_WEB_TOOLS: readonly string[] = builtinWebTools();
 export const WEB_FETCH_MAX_BYTES = envInt("WEB_FETCH_MAX_BYTES", 10 * 1024 * 1024);
 export const WEB_FETCH_MAX_OUTPUT_CHARS = envInt("WEB_FETCH_MAX_OUTPUT_CHARS", 50_000);
 export const WEB_FETCH_DOMAIN_DENYLIST = env("WEB_FETCH_DOMAIN_DENYLIST", "");

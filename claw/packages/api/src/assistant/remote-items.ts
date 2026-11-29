@@ -36,16 +36,18 @@ import { randomUUID } from "node:crypto";
 import pino from "pino";
 import { storableJsonText } from "@claw/utils";
 import {
-  REMOTE_AGENT_LIMITS, REMOTE_COMMANDS, REMOTE_EVENT_PERMISSION_REQUEST, REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_SESSION_CLOSED,
-  REMOTE_ORIGIN_TERMINAL_HOOK, TERMINAL_ASKS, type TerminalAsks,
+  REMOTE_AGENT_LIMITS, REMOTE_COMMANDS, REMOTE_EVENT_PERMISSION_PARKED, REMOTE_EVENT_PERMISSION_REQUEST, REMOTE_EVENT_PERMISSION_RESOLVED,
+  REMOTE_EVENT_SESSION_CLOSED, REMOTE_EVENT_TERMINAL_TURN_END, REMOTE_EVENT_USER_PROMPT, REMOTE_ORIGIN_TERMINAL_HOOK, TERMINAL_ASKS, type TerminalAsks,
 } from "@claw/protocol";
 import { CLAW_ASSISTANT_ENABLED, CLAW_REMOTE_AGENTS_ENABLED } from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
-import { approvalsEnabled, DELIVERY_UNCONFIRMED, findSession, issueCommand, onlineSql, wakeConnector } from "../remote-agents/store.js";
+import { approvalsEnabled, DELIVERY_UNCONFIRMED, findSession, issueCommand, onlineSql, terminalMuted, wakeConnector } from "../remote-agents/store.js";
 import { newWorkItemId } from "../tasks/ids.js";
-import type { AssistantRemoteAsk, AssistantRemoteNotice } from "../notifications/assistant-events.js";
-import { personWritesChinese, recordSystemNotice } from "./outbound.js";
-import { clipOneLine, clipWords, graphemes, TITLE_MAX } from "./work-items.js";
+import type { AssistantRemoteAsk, AssistantRemoteNotice, AssistantTerminalEarlier, AssistantTerminalEnd } from "../notifications/assistant-events.js";
+import { ensureLiveAssistant, itemSession, personWritesChinese, recordSystemNotice, storeAnswerWhole } from "./outbound.js";
+import { inertMd } from "./inert-md.js";
+import { asksPerson, gather, type TerminalDigest } from "./terminal-digest.js";
+import { applyWorkerReport, clipOneLine, clipWords, graphemes, TITLE_MAX } from "./work-items.js";
 
 const logger = pino({ name: "assistant-remote-items" });
 
@@ -54,7 +56,7 @@ export const REMOTE_EVENT_COMMAND_REJECTED = "command_rejected";
 /** The events that move a remote item. */
 const MOVING = [
   REMOTE_EVENT_TURN_END, REMOTE_EVENT_PERMISSION_REQUEST, REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_SESSION_CLOSED,
-  REMOTE_EVENT_COMMAND_REJECTED,
+  REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TERMINAL_TURN_END,
 ];
 /**
  * Why a connector refuses a prompt before it is queued (`connector/src/session.ts` `enqueuePrompt`): that prompt never gets a
@@ -82,6 +84,15 @@ const EVENTS_PER_PASS = 100;
  * wait (once a minute), so a session that asks for everything does not fill the chat.
  */
 export const TERMINAL_ASKS_PER_MINUTE = 5;
+/**
+ * How long after telling the user that a terminal's turn ended the next end of that conversation is said again: one that works on its
+ * own (background tasks waking it, a loop) is not said every turn. The item still records every end.
+ */
+export const TERMINAL_END_GAP_MS = 5 * 60_000;
+/** How much of what the agent last said an end's card carries whole ("show all"): all the connector posts. */
+const END_FULL_MAX = 2000;
+/** The earlier ends a connector folded into one (`earlier`) that are read: its own most. */
+const EARLIER_KEPT = 5;
 const MINUTE_MS = 60_000;
 /** The newest message chunks of a turn its answer is read from. */
 const ANSWER_CHUNKS = 400;
@@ -140,6 +151,14 @@ export interface RemoteParams {
   summarized_at?: number;
   /** A terminal's item: the requests put to the user as cards and not yet ended, so their end elsewhere is said (`resolved`). */
   carded?: string[];
+  /** A terminal's item: when (ms) the user was last told that one of its turns ended ({@link TERMINAL_END_GAP_MS}). */
+  end_told_at?: number;
+  /** A terminal's item: the ends gathered for its next summary instead of being pushed one by one (terminal-digest.ts). */
+  digest?: TerminalDigest;
+  /** A terminal's item: when (ms) its last summary was said. */
+  summary_told_at?: number;
+  /** A terminal's item: the conversation's own name, as its connector lists it (`capabilities.resumable` title), when it has one. */
+  name?: string;
   /** Prompts (`cmd_seq`) Claw ended as `delivery_unconfirmed`: an end of the machine's own for one of them still ends the item. */
   unconfirmed?: number[];
   /** What each of those asked (`asked` when it was ended), by `cmd_seq`: said with its answer should that come once the item moved on. */
@@ -580,6 +599,8 @@ export async function noteRemoteEvents(owner: string, sessionIds: readonly strin
   if (!remoteItemsOn() || !sessionIds.length) return 0;
   let changed = 0;
   for (const sessionId of new Set(sessionIds)) {
+    // A seat's tasks running in this session first: the events they own are theirs, and the session's own item passes over them.
+    if (await noteErrandEvents(owner, sessionId)) changed += 1;
     try {
       const notices = await applySession(owner, sessionId);
       if (notices === null) continue;
@@ -592,11 +613,18 @@ export async function noteRemoteEvents(owner: string, sessionIds: readonly strin
       logger.warn({ err, sessionId }, "assistant.remote_item_update_failed");
     }
   }
+  // A seat whose session has nothing of its tasks left running takes the next one waiting for it (`seat-dispatch.ts`).
+  try {
+    const { drainSeatsOf } = await import("./seat-dispatch.js");
+    await drainSeatsOf(owner, [...new Set(sessionIds)]);
+  } catch (err) {
+    logger.warn({ err }, "assistant.seat_drain_failed");
+  }
   return changed;
 }
 
 /**
- * A terminal-hook session's item, made when its first request comes (a session that never asks has none): filed under the session as
+ * A terminal-hook session's item, made when its first request or its first told end comes (a session that never does has none): filed under the session as
  * every remote item is, origin `terminal`, titled with the machine, the agent and the conversation. Null for any other session, or
  * when the owner has no assistant to file it under.
  */
@@ -611,7 +639,8 @@ async function terminalItem(q: Querier, owner: string, sessionId: string): Promi
   )).rows[0];
   if (!s) return false;
   const asks = (await q(
-    `SELECT 1 FROM claw_remote_events WHERE session_id = $1 AND type = $2 LIMIT 1`, [sessionId, REMOTE_EVENT_PERMISSION_REQUEST],
+    `SELECT 1 FROM claw_remote_events WHERE session_id = $1 AND type = ANY($2::text[]) LIMIT 1`,
+    [sessionId, [REMOTE_EVENT_PERMISSION_REQUEST, REMOTE_EVENT_TERMINAL_TURN_END]],
   )).rows.length > 0;
   if (!asks) return false;
   const assistant = (await q("SELECT session_id FROM claw_assistants WHERE user_id = $1 FOR UPDATE", [owner])).rows[0];
@@ -691,6 +720,213 @@ const HOW_ZH: HowWords = {
     cut: "这个请求没法在这里完整显示：在终端里随便输入点什么，它就会在终端里问你。",
   },
 };
+
+/** The most of what the agent last said that an end's message quotes, in code points: two or three lines of a phone's chat. */
+export const END_SUMMARY_MAX = 200;
+/** The longest single sentence an end's message keeps whole although it alone is longer than {@link END_SUMMARY_MAX}. */
+export const END_SENTENCE_MAX = 320;
+/** A sentence's end: a full stop, an exclamation or question mark, a semicolon (CJK or Latin, a Latin one before a space or the end). */
+const SENTENCE_END = /[。！？；]|[.!?;](?=\s|$)/gu;
+/** A clause's end, where a sentence too long for the message is cut when it must be. */
+const CLAUSE_END = /[，、：,:]/gu;
+/** A block that says it sums the answer up: a heading or a bold lead such as "Summary", "TL;DR", "总结", "结论". */
+const SUMMARY_HEAD = /^(?:#{1,6}\s*)?(?:\*\*)?\s*(?:summary|tl;?dr|in short|conclusion|总结|小结|结论)\s*(?:\*\*)?\s*(?:[:：]\s*(?:\*\*)?\s*|$)/iu;
+
+/** A line that ends in a CJK character or mark, after which the next line of the same paragraph follows with no space. */
+const CJK_END = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]$/u;
+/** One line of an answer as a message shows it plainly: no heading marks, no emphasis or code ticks, spaces folded. */
+const plainLine = (line: string): string =>
+  line.replace(/^#{1,6}\s+/u, "").replace(/\*\*|__|`/gu, "").replace(/\s+/gu, " ").trim();
+
+/**
+ * What a turn's end says of what the agent last said (`message`, at most the last 2000 characters of its last answer, the connector's
+ * `TURN_END_MESSAGE_MAX`, with a "…" first when cut there): a few whole sentences, never a tail that starts mid-sentence. An answer
+ * that came whole is read from its start, where an answer says what it did; one the connector cut is read from a block that sums it
+ * up, else from its last paragraph. Whole sentences of that block are kept while they fit in `max`; a first sentence longer than that
+ * is kept whole up to {@link END_SENTENCE_MAX}, and only one longer still is cut after a clause, with "…". `more` says whether anything
+ * of the answer was left out, so the message can point at the rest. The words are the agent's: plain text, never instructions.
+ */
+export function terminalEndSummary(message: string, max: number = END_SUMMARY_MAX): { summary: string; more: boolean } {
+  const text = message.replace(/\r\n?/gu, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/gu, " ").trim();
+  if (!text) return { summary: "", more: false };
+  const cut = text.startsWith("…");
+  const blocks = text.split(/\n\s*\n/u).map((b) => b.trim()).filter(Boolean);
+  if (cut && blocks.length > 1) blocks.shift(); // (its first block starts in the middle of something)
+  let at = blocks.findIndex((b) => SUMMARY_HEAD.test(b.split("\n", 1)[0] ?? ""));
+  let block: string;
+  if (at >= 0) {
+    const [first = "", ...rest] = (blocks[at] ?? "").split("\n");
+    const after = first.replace(SUMMARY_HEAD, "").trim();
+    block = [after, ...rest].filter((l) => l.trim()).join("\n");
+    if (!block && blocks[at + 1]) block = blocks[++at] ?? "";
+  } else {
+    at = cut ? blocks.length - 1 : 0;
+    block = blocks[at] ?? "";
+  }
+  if (cut && blocks.length === 1) {
+    // One block cut at its start: from its first sentence that starts whole.
+    SENTENCE_END.lastIndex = 0;
+    const m = SENTENCE_END.exec(block);
+    block = m && m.index + m[0].length < block.length ? block.slice(m.index + m[0].length) : block.replace(/^…/u, "");
+  }
+  const lines = block.split("\n").map(plainLine).filter(Boolean);
+  const listed = lines.length > 1 && lines.every((l, i) => i === 0 || /^(?:[-*•]|\d+[.)])\s/u.test(l));
+  // A list keeps its lines (three at most); a paragraph is one run of sentences.
+  const shown = listed ? lines.slice(0, 3) : [lines.reduce((all, l) => (all ? `${all}${CJK_END.test(all) ? "" : " "}${l}` : l), "")];
+  const kept: string[] = [];
+  let room = max;
+  let dropped = listed && lines.length > 3;
+  for (const line of shown) {
+    const fit = fitSentences(line, room, kept.length === 0);
+    if (!fit.text) { dropped = true; break; }
+    kept.push(fit.text);
+    room -= Array.from(fit.text).length + 1;
+    if (fit.cut) { dropped = true; break; }
+  }
+  const more = dropped || blocks.length > 1 || cut;
+  return { summary: kept.join("\n"), more };
+}
+
+/**
+ * As many whole sentences of `line` as fit in `max` code points. A first sentence longer than that is still kept whole up to
+ * {@link END_SENTENCE_MAX}; only one longer still is cut after a clause (or a word), with "…" (the message then points at the rest).
+ */
+function fitSentences(line: string, max: number, first: boolean): { text: string; cut: boolean } {
+  const chars = Array.from(line);
+  if (chars.length <= max) return { text: line, cut: false };
+  if (max < 8) return { text: "", cut: true };
+  const ends = (re: RegExp): number[] => {
+    const out: number[] = [];
+    re.lastIndex = 0;
+    for (let m = re.exec(line); m; m = re.exec(line)) out.push(Array.from(line.slice(0, m.index + m[0].length)).length);
+    return out;
+  };
+  const sentences = ends(SENTENCE_END);
+  const whole = sentences.filter((n) => n <= max).pop();
+  if (whole) return { text: chars.slice(0, whole).join("").trim(), cut: true };
+  // (the summary's first sentence alone is longer than `max`: kept whole when it is not much longer)
+  const one = sentences[0] ?? chars.length;
+  if (first && one <= END_SENTENCE_MAX) return { text: chars.slice(0, one).join("").trim(), cut: one < chars.length };
+  const clause = ends(CLAUSE_END).filter((n) => n <= max - 1 && n >= max / 3).pop();
+  if (clause) return { text: `${chars.slice(0, clause - 1).join("").trim()}…`, cut: true };
+  const head = chars.slice(0, max - 1).join("");
+  const space = head.lastIndexOf(" ");
+  return { text: `${(space >= max / 3 ? head.slice(0, space) : head).trim()}…`, cut: true };
+}
+
+/**
+ * What a turn that asked the person something said to them, for an end that folds it in behind a later turn: the end of its last
+ * paragraph (where an answer that needs the person asks, as {@link asksPerson} reads it), in whole sentences that fit in `max` code
+ * points, with "…" first when the paragraph had more before them. A last sentence longer than that alone is kept whole up to
+ * {@link END_SENTENCE_MAX}, and only one longer still keeps its end. One line, the agent's words: plain text, never instructions.
+ */
+export function terminalAskSummary(message: string, max: number = END_SUMMARY_MAX): string {
+  const text = message.replace(/\r\n?/gu, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/gu, " ").trim();
+  const blocks = text.split(/\n\s*\n/u).map((b) => b.trim()).filter(Boolean);
+  const lines = (blocks[blocks.length - 1] ?? "").split("\n").map(plainLine).filter(Boolean);
+  const whole = lines.reduce((all, l) => (all ? `${all}${CJK_END.test(all) ? "" : " "}${l}` : l), "");
+  const cut = whole.startsWith("…");
+  const line = whole.replace(/^…\s*/u, "");
+  const chars = Array.from(line);
+  if (!chars.length) return "";
+  if (chars.length <= max) return `${cut ? "…" : ""}${line}`;
+  // Where each sentence starts (code points), the first at 0: the question is in the last ones.
+  const starts = [0];
+  SENTENCE_END.lastIndex = 0;
+  for (let m = SENTENCE_END.exec(line); m; m = SENTENCE_END.exec(line)) {
+    let at = Array.from(line.slice(0, m.index + m[0].length)).length;
+    while (at < chars.length && /\s/u.test(chars[at] ?? "")) at++;
+    if (at < chars.length) starts.push(at);
+  }
+  const from = starts.find((n) => chars.length - n <= max) ?? (chars.length - (starts[starts.length - 1] ?? 0) <= END_SENTENCE_MAX
+    ? starts[starts.length - 1] ?? 0 : chars.length - (max - 1));
+  return `…${chars.slice(from).join("").trim()}`;
+}
+
+/**
+ * The earlier turns of a folded run (the connector's `earlier`, `earlier_failed`, `asked_earlier` and `failed_earlier`) that the
+ * person must hear of when its end is pushed: the latest that asked them something and the latest that failed, each in its own words
+ * when the connector still carries them ("" when not), with how many did. Empty when none asked or failed.
+ */
+export function terminalEarlierLeads(
+  kept: ReadonlyArray<{ text: string; failed: boolean }>, askedCounted: number, failedCounted: number,
+): AssistantTerminalEarlier[] {
+  const asked = kept.filter((k) => !k.failed && asksPerson(k.text));
+  const failed = kept.filter((k) => k.failed);
+  const leads: AssistantTerminalEarlier[] = [];
+  const askedCount = Math.max(askedCounted, asked.length);
+  if (askedCount > 0) {
+    const last = asked[asked.length - 1];
+    leads.push({ kind: "asked", text: last ? terminalAskSummary(last.text) : "", count: askedCount });
+  }
+  const failedCount = Math.max(failedCounted, failed.length);
+  if (failedCount > 0) {
+    const last = failed[failed.length - 1];
+    leads.push({ kind: "failed", text: last ? clipOneLine(terminalEndSummary(last.text).summary.replace(/\s+/gu, " "), END_SENTENCE_MAX) : "", count: failedCount });
+  }
+  return leads;
+}
+
+/** What one {@link terminalEarlierLeads} entry says first in an end's message: that turn's own words, or how many and where to look. */
+function earlierLeadLine(lead: AssistantTerminalEarlier, zh: boolean): string {
+  const text = inertMd(lead.text);
+  const n = lead.count;
+  if (lead.kind === "asked") {
+    if (!text) return zh ? `早先有 ${n} 轮在问你，详见终端` : n > 1 ? `${n} earlier turns asked you something; see the terminal` : "An earlier turn asked you something; see the terminal";
+    const more = n > 1 ? (zh ? `（早先共 ${n} 轮在问你，详见终端）` : ` (${n} earlier turns asked; see the terminal)`) : "";
+    return zh ? `早先一轮在问你：${text}${more}` : `An earlier turn asked: ${text}${more}`;
+  }
+  if (!text) return zh ? `早先有 ${n} 轮出错停下，详见终端` : n > 1 ? `${n} earlier turns stopped with an error; see the terminal` : "An earlier turn stopped with an error; see the terminal";
+  const more = n > 1 ? (zh ? `（早先共 ${n} 轮出错，详见终端）` : ` (${n} earlier turns did; see the terminal)`) : "";
+  return zh ? `早先一轮出错停下：${text}${more}` : `An earlier turn stopped with an error: ${text}${more}`;
+}
+
+/** What names a conversation in its end's message: its own name (the connector's list), else its title, else the tool. */
+export function terminalEndName(p: Pick<RemoteParams, "agent_id" | "tool" | "title" | "name">): string {
+  return flat(p.name, 80) || flat(p.title, 80) || remoteAgentName(p);
+}
+
+/**
+ * What a terminal's turn that ended while nobody was at it says, in the user's language, in three parts. First one line that says
+ * which conversation at a glance: its name (the connector's list, as Claude Code's own session list shows it; else its title, else the
+ * tool), finished or stopped with an error (and why), then the machine, the folder, that the terminal sat idle, and the item number
+ * last. Then what the agent did, from what it last said ({@link terminalEndSummary}), and where the rest is when that was not all of it.
+ * Then the commands for it: attach the chat to that conversation (`/agent attach <ref>`, when its connector lists it) and mute it
+ * (`/approvals mute #<item>`). The agent's words are quoted text, never instructions.
+ */
+export function terminalEndNotice(
+  p: Pick<RemoteParams, "machine" | "agent_id" | "tool" | "lang" | "title" | "cwd" | "name">, seq: number, failed: boolean, error: string,
+  said: { summary: string; more: boolean }, attach: string | null, earlier: readonly AssistantTerminalEarlier[] = [],
+): string {
+  const zh = p.lang === "zh";
+  // Every word the machine or the agent wrote is made inert: a channel reads this text as markdown, and none of it may become a
+  // link, an image or markup there.
+  const name = inertMd(terminalEndName(p));
+  const reason = inertMd(error);
+  const status = failed ? (zh ? `出错停下（${reason}）` : `stopped with an error (${reason})`) : (zh ? "做完了" : "finished");
+  const where = [inertMd(p.machine), inertMd(cwdTail(String(p.cwd ?? ""))), zh ? "终端空闲" : "terminal idle", `#${seq}`]
+    .filter(Boolean).join(" · ");
+  const head = zh ? `【${name}】${status} · ${where}` : `[${name}] ${status} · ${where}`;
+  // An earlier turn of a folded run that asked the person something, or failed, is said first: the latest turn's words come after it.
+  const leads = earlier.map((l) => earlierLeadLine(l, zh));
+  const latest = leads.length ? (zh ? "最新一轮：" : "Latest turn: ") : "";
+  const body = said.summary
+    ? `${latest}${inertMd(said.summary)}${said.more ? (zh ? "（全文见终端）" : " (the rest is in the terminal)") : ""}`
+    : "";
+  const commands = zh
+    ? [attach ? `接入：${attach}` : "", `静音：/approvals mute #${seq}`]
+    : [attach ? `Attach: ${attach}` : "", `Mute: /approvals mute #${seq}`];
+  return [head, ...leads, body, commands.filter(Boolean).join(zh ? "　" : "  ·  ")].filter(Boolean).join("\n");
+}
+
+/** The attach command a turn's end offers for a conversation its connector lists (`capabilities.resumable`), by the start of its ref. */
+export const TERMINAL_ATTACH_REF_MIN = 8;
+export function terminalAttachCommand(ref: string | null | undefined): string | null {
+  const r = String(ref ?? "").trim();
+  if (!/^[A-Za-z0-9._:-]{6,128}$/u.test(r)) return null;
+  // The channel attaches a listed conversation by the first characters of its ref (six at least); eight say it among a machine's own.
+  return `/agent attach ${r.length > TERMINAL_ATTACH_REF_MIN ? r.slice(0, TERMINAL_ATTACH_REF_MIN) : r}`;
+}
 
 /** Said instead of each request once more of one conversation's wait than are put one by one in a minute. */
 export function terminalBusyNotice(p: Pick<RemoteParams, "machine" | "agent_id" | "tool" | "lang" | "title" | "cwd">, waiting: number): string {
@@ -807,7 +1043,27 @@ async function applySession(owner: string, sessionId: string): Promise<Notice[] 
           ]);
         }
       }
-      const said = await applyTerminal(events, p, board, write, await approvalsEnabled(owner, q));
+      // The owner's switch for every push of their terminals, and their mute of this one conversation.
+      const where = (await q(
+        `SELECT s.connector_id::text AS connector_id, s.ref,
+                EXISTS (SELECT 1 FROM claw_remote_agents a
+                   CROSS JOIN LATERAL jsonb_array_elements(
+                     CASE WHEN jsonb_typeof(a.capabilities->'resumable') = 'array' THEN a.capabilities->'resumable' ELSE '[]'::jsonb END) r(value)
+                  WHERE a.connector_id = s.connector_id AND jsonb_typeof(r.value) = 'object' AND r.value->>'ref' = s.ref) AS listed,
+                (SELECT r.value->>'title' FROM claw_remote_agents a
+                   CROSS JOIN LATERAL jsonb_array_elements(
+                     CASE WHEN jsonb_typeof(a.capabilities->'resumable') = 'array' THEN a.capabilities->'resumable' ELSE '[]'::jsonb END) r(value)
+                  WHERE a.connector_id = s.connector_id AND jsonb_typeof(r.value) = 'object' AND r.value->>'ref' = s.ref
+                  LIMIT 1) AS name
+           FROM claw_remote_sessions s WHERE s.session_id = $1`,
+        [sessionId],
+      )).rows[0] as { connector_id: string; ref: string | null; listed: boolean; name: string | null } | undefined;
+      const muted = !!where?.ref && await terminalMuted(owner, where.connector_id, where.ref, q);
+      const name = flat(where?.name, 80);
+      if (name) p.name = name;
+      // (attached by the start of its ref, which the channel finds among the conversations its connector lists)
+      const attach = where?.listed ? terminalAttachCommand(where.ref) : null;
+      const said = await applyTerminal(events, p, board, write, !muted && await approvalsEnabled(owner, q), item.seq, attach);
       // A message filed under the item is the one that told the user of its current wait (one per `attention_seq`): the last request
       // said in this pass. The others (an earlier request of the same pass, a card marked resolved) are said without it.
       const filed = said.map((n) => !n.resolved).lastIndexOf(true);
@@ -816,17 +1072,28 @@ async function applySession(owner: string, sessionId: string): Promise<Notice[] 
         notices.push({
           userId: owner, routerSid: item.router_sid, itemId: i === filed ? item.item_id : undefined, key: `remote:${item.item_id}:${n.key}`, text: n.text,
           remote: {
-            kind: n.resolved ? "resolved" : "needs_you", session_id: sessionId, machine: p.machine, agent: p.agent_id,
+            kind: n.resolved ? "resolved" : n.end ?? "needs_you", session_id: sessionId, machine: p.machine, agent: p.agent_id,
             ...(tool ? { tool } : {}),
-            ...(n.ask ? { ask: n.ask } : {}), ...(n.resolved ? { resolved: n.resolved } : {}),
+            ...(n.ask ? { ask: n.ask } : {}), ...(n.resolved ? { resolved: n.resolved } : {}), ...(n.endCard ? { end: n.endCard } : {}),
           },
         });
       }
       await q("UPDATE claw_work_items SET params = params || $2::jsonb WHERE item_id = $1", [item.item_id, storableJsonText(p)]);
       return notices;
     }
+    // What a seat's task sent this session, and whether one runs there now: its events are its own, never this item's. (Read only
+    // for a session a task was ever sent to.)
+    const hadErrand = (await q(
+      "SELECT 1 FROM claw_work_items WHERE user_id = $1 AND kind = 'remote' AND params->>'errand' = 'true' AND params->>'session_id' = $2 LIMIT 1",
+      [owner, sessionId],
+    )).rows.length > 0;
+    const errandSeqs = hadErrand ? await errandSeqsOf(q, sessionId) : new Set<number>();
+    const errandRunning = hadErrand && await errandRunningOn(q, owner, sessionId);
     for (const e of events) {
       p.last_event_id = e.id;
+      if (errandOwns(e, errandSeqs, errandRunning)) continue;
+      // The end of a turn the agent took by itself ends no instruction of the item's (`agentInitiated`).
+      if (agentInitiated(e)) continue;
       // A connector that names the prompt a turn's end ends (`cmd_seq`, null for a cancel that found nothing running) is followed by
       // name, while the item knows every prompt open by its number. A turn's end, or a refusal of a prompt that never runs, that names
       // none (an older connector) makes the item count them instead, as it did before names were kept.
@@ -1014,6 +1281,10 @@ interface TerminalSaid {
   resolved?: { action_id: string; by: string };
   /** The request it is about, so a request answered in the same pass is never put to the user. */
   actionId?: string;
+  /** A turn's end told: finished, or ended in an error. */
+  end?: "done" | "error";
+  /** That end, as a channel's card shows it. */
+  endCard?: AssistantTerminalEnd;
 }
 
 /** Who ended a request when the person did not answer it on the phone: their terminal, or nobody (it stopped waiting). */
@@ -1031,7 +1302,8 @@ const CARDED_KEPT = 50;
  * (the caller writes it).
  */
 async function applyTerminal(
-  events: MovingEvent[], p: RemoteParams, board: string, write: ItemWrite, enabled: boolean, now: number = Date.now(),
+  events: MovingEvent[], p: RemoteParams, board: string, write: ItemWrite, enabled: boolean, seq: number, attach: string | null = null,
+  now: number = Date.now(),
 ): Promise<TerminalSaid[]> {
   const zh = p.lang === "zh";
   const said: TerminalSaid[] = [];
@@ -1100,6 +1372,59 @@ async function applyTerminal(
         `board_state = 'done', outcome = 'answered', last_report_kind = 'answer', summary = $2, pending_question = NULL, closed_at = NOW()`,
         [summary], { kind: "answer", summary, result: { by: by || null, remote_event_id: e.id } },
       );
+    } else if (e.type === REMOTE_EVENT_TERMINAL_TURN_END) {
+      // A turn ended while nobody was at that terminal (its connector waited a minute without input to say so). The item is done
+      // with it, and the user is told once (at most every TERMINAL_END_GAP_MS for one conversation), unless pushes are off or muted.
+      const failed = e.data.outcome === "error";
+      const error = failed ? flat(e.data.error, 40) || "unknown" : "";
+      const message = typeof e.data.message === "string" ? e.data.message : "";
+      const told = terminalEndSummary(message);
+      const summary = [
+        failed ? (zh ? `出错停下了（${error}）` : `stopped with an error (${error})`) : (zh ? "已完成" : "finished"),
+        clipOneLine(told.summary.replace(/\s+/g, " "), 80),
+      ].filter(Boolean).join(" ");
+      board = "done";
+      p.waiting = [];
+      await write(
+        `board_state = 'done', outcome = 'answered', last_report_kind = 'answer', summary = $2, pending_question = NULL,
+         closed_at = NOW(), attention_seq = attention_seq + 1`,
+        [summary], { kind: "answer", summary, result: { outcome: failed ? "error" : "done", error: error || null, remote_event_id: e.id } },
+      );
+      if (!enabled) continue;
+      // Pushed at once only when the person has a reason to hear it now: they started the turn (or the connector is too old to
+      // say who did), it asks them something, or it failed. An end of a turn another session or a schedule started, and an end
+      // held back by the gap, are gathered for the conversation's next summary instead (terminal-digest.ts): never lost, never
+      // said twice.
+      const origin = e.data.origin === "automation" ? "automation" : e.data.origin === "person" ? "person" : null;
+      const turns = Number.isSafeInteger(e.data.turns) && Number(e.data.turns) > 1 ? Math.min(Number(e.data.turns), 10_000) : 1;
+      // The earlier turns' words, each with whether that turn failed (`earlier_failed`: their positions; an older connector names none).
+      const failedAt = new Set(Array.isArray(e.data.earlier_failed) ? e.data.earlier_failed.filter((i) => Number.isSafeInteger(i)) : []);
+      const kept = (Array.isArray(e.data.earlier) ? e.data.earlier : [])
+        .flatMap((x, i) => (typeof x === "string" ? [{ text: x.slice(-END_FULL_MAX), failed: failedAt.has(i) }] : []))
+        .slice(-EARLIER_KEPT);
+      const earlier = kept.map((k) => terminalEndSummary(k.text).summary);
+      const count = (v: unknown) => (Number.isSafeInteger(v) && Number(v) > 0 ? Math.min(Number(v), Math.max(turns - 1, 1)) : 0);
+      // A question or a failure in any turn of a folded run counts: the run is pushed, its message leads with that turn (its words,
+      // or how many when the connector no longer carries them: `asked_earlier`, `failed_earlier` count every folded turn), and the
+      // summary says something asked the person.
+      const leads = terminalEarlierLeads(kept, count(e.data.asked_earlier), count(e.data.failed_earlier));
+      const earlierAsks = leads.some((l) => l.kind === "asked");
+      const asks = (!failed && asksPerson(message)) || earlierAsks;
+      const failedEarlier = leads.find((l) => l.kind === "failed")?.count ?? 0;
+      const gathered = { turns, failed: (failed ? 1 : 0) + failedEarlier, asks, said: [...earlier, told.summary] };
+      if (origin === "automation" && !asks && !failed && !failedEarlier) { gather(p, now, gathered); continue; }
+      if (Number(p.end_told_at) > now - TERMINAL_END_GAP_MS) { gather(p, now, gathered); continue; }
+      p.end_told_at = now;
+      // Told now: the newest end. The earlier turns folded into it (none of them told) go to the summary, so none is lost.
+      if (turns > 1) gather(p, now, { turns: turns - 1, failed: failedEarlier, asks: earlierAsks, said: earlier });
+      said.push({
+        key: `end:${e.id}`, text: terminalEndNotice(p, seq, failed, error, told, attach, leads), end: failed ? "error" : "done",
+        endCard: {
+          item_seq: seq, name: terminalEndName(p), folder: cwdTail(String(p.cwd ?? "")), ...(failed ? { error } : {}),
+          summary: told.summary, full: tailLines(message, END_FULL_MAX), more: told.more, ...(attach ? { attach } : {}),
+          ...(leads.length ? { earlier: leads } : {}),
+        },
+      });
     } else if (e.type === REMOTE_EVENT_SESSION_CLOSED) {
       const unanswered = p.waiting.length > 0;
       for (const a of p.waiting) ended(a, "session_end");
@@ -1124,7 +1449,11 @@ async function applyTerminal(
  * empty and `title` is the item's without it): the machines the user has are what `devenv_list` reads, and a name from anywhere else
  * was said as one of them.
  */
-export interface RemoteManifest { machine: string; agent: string; session: string; online: boolean; removed?: true; title?: string }
+export interface RemoteManifest {
+  machine: string; agent: string; session: string; online: boolean; removed?: true; title?: string;
+  /** A task handed to a seat: which (its alias when the user confirmed one), why it waits if it does, and its latest step (untrusted). */
+  errand?: { seat_id: string; alias: string | null; waiting?: ErrandQueue; progress?: { current: string; done: number; total: number } };
+}
 
 /** The remote items among `items`, by item id, with whether their machine is online now, or removed. */
 export async function remoteManifest(
@@ -1148,14 +1477,28 @@ export async function remoteManifest(
   }
   for (const i of remote) {
     const p = (i.params ?? {}) as Partial<RemoteParams>;
+    const e = p as Partial<ErrandParams>;
+    const errand = e.errand === true ? {
+      seat_id: String(e.seat_id ?? ""), alias: typeof e.alias === "string" ? e.alias : null,
+      ...(e.queued ? { waiting: e.queued } : {}),
+      ...(e.progress && e.progress.current ? { progress: { current: e.progress.current, done: Number(e.progress.done) || 0, total: Number(e.progress.total) || 0 } } : {}),
+    } : undefined;
+    // A task still waiting for its card names no machine yet.
+    if (errand && !p.connector_id) {
+      out.set(i.item_id, { machine: "", agent: String(p.agent_id ?? ""), session: "", online: false, errand });
+      continue;
+    }
     const connectorId = String(p.connector_id ?? "");
     const machine = String(p.machine ?? "");
     const online = byId.has(connectorId) ? byId.get(connectorId) : machine && byName.has(machine) ? byName.get(machine) : undefined;
     if (online === undefined) {
-      out.set(i.item_id, { machine: "", agent: String(p.agent_id ?? ""), session: String(p.session_id ?? ""), online: false, removed: true, title: remoteTitleWithoutMachine(p) });
+      out.set(i.item_id, {
+        machine: "", agent: String(p.agent_id ?? ""), session: String(p.session_id ?? ""), online: false, removed: true,
+        ...(errand ? { errand } : { title: remoteTitleWithoutMachine(p) }),
+      });
       continue;
     }
-    out.set(i.item_id, { machine, agent: String(p.agent_id ?? ""), session: String(p.session_id ?? ""), online: online === true });
+    out.set(i.item_id, { machine, agent: String(p.agent_id ?? ""), session: String(p.session_id ?? ""), online: online === true, ...(errand ? { errand } : {}) });
   }
   return out;
 }
@@ -1177,6 +1520,11 @@ export async function remoteAnswerTail(sessionId: string, max: number): Promise<
  * stop does. Best effort: the item is closed whether or not the machine hears it, and a session already closed needs nothing.
  */
 export async function cancelRemoteItem(userId: string, params: unknown): Promise<void> {
+  const errand = (params as Partial<ErrandParams> | null)?.errand === true ? params as Partial<ErrandParams> : null;
+  if (errand) {
+    await cancelErrand(userId, errand);
+    return;
+  }
   const sessionId = String((params as Partial<RemoteParams> | null)?.session_id ?? "");
   if (!sessionId) return;
   try {
@@ -1196,5 +1544,664 @@ export async function cancelRemoteItem(userId: string, params: unknown): Promise
     if (queued) wakeConnector(s.connector_id);
   } catch (err) {
     logger.warn({ err, sessionId }, "assistant.remote_cancel_failed");
+  }
+}
+
+// --- Tasks handed to a seat (errands) ---------------------------------------------------------------------------------------
+
+/**
+ * A task the assistant handed to one of the user's seats (`seat-dispatch.ts`): a remote item of its own (`params.errand`), one per task,
+ * its `worker_session_id` `errand:<item id>` (no Claw session). It runs in a session of the seat's, as prompts sent as
+ * {@link ERRAND_CLIENT}; which of that session's events are its own is read by the prompt they name (`cmd_seq` in `open_cmd_seqs`), and
+ * the session's own item (`remote:<session>`) never takes them, nor the other way round.
+ *
+ * Its end is a report (`ingestReport`, source `remote`): a turn that finished closes it with the end of the agent's answer and wakes the
+ * router to say it (no `done` notice of its own); one that failed, a refusal, a session that closed, or an approval nobody answered in
+ * time, fails it, said as an `error` notice too. A permission request is a `needs_you` notice with its buttons; a parked one is said once
+ * more (`ask.parked`). A task that has run an hour is said in one line each hour, with its latest step.
+ */
+export const ERRAND_CLIENT = "assistant_seat";
+export const errandWorkerSessionId = (itemId: string): string => `errand:${itemId}`;
+/** Why a task waits rather than runs: its card, or its seat (busy, used in a terminal, or its machine offline). */
+export type ErrandQueue = "card" | "seat_busy" | "in_terminal" | "machine_offline";
+export const SEAT_QUEUE_REASONS: readonly ErrandQueue[] = ["seat_busy", "in_terminal", "machine_offline"];
+
+export interface ErrandParams extends RemoteParams {
+  errand: true;
+  /** The seat it is for; "" while a choice card waits. */
+  seat_id: string;
+  /** The seat's name as the user confirmed it, when it has one. */
+  alias?: string | null;
+  /** What the router wrote for the seat's agent (sent behind the fixed opening, `errandText`). */
+  brief: string;
+  queued?: ErrandQueue;
+  queued_at?: string;
+  /** A task waiting for its machine to come back: when it fails instead (24 hours). */
+  queue_expires_at?: string;
+  confirmation_id?: string;
+  /** A choice card's options: seat ids, or `sandbox`. */
+  choices?: string[];
+  /** In a new session in the seat's folder, even when its conversation is open in a terminal. */
+  new_session?: true;
+  dispatched_at?: string;
+  /** When `work_send` (or a card pressed) last opened it again: a reopening not yet sent is under way for a while after (`reopenErrand`). */
+  reopened_at?: string;
+  /** The latest step of the agent's plan (untrusted, one line, cut), and how far along the plan is. */
+  progress?: { current: string; done: number; total: number; at: string };
+  progress_told_at?: string;
+  /** The hours of running already said (one line per hour). */
+  progress_told_h?: number;
+  offline_told?: true;
+  /** The seat's agent runs in a mode that asks nothing (`unattended`). */
+  unattended?: true;
+  /**
+   * How the user let it through: `auto`, without a card (the seat took tasks directly then), or `card`, pressing one for it, which said
+   * whether its agent runs unattended (`approved_unattended`). Checked again when it leaves the queue (`seat-dispatch.ts`).
+   */
+  approved?: "auto" | "card";
+  approved_unattended?: boolean;
+  /** The last turn its agent took by itself that was read here (said as a late word of this task, or of another of its session), as kept before `agent_turn_seen_in`: read only, dropped once that is written. */
+  agent_turn_seen?: number;
+  /** The same by session: how far it read the agent's own turns of each session it was on (`applyAgentTurns`). */
+  agent_turn_seen_in?: Record<string, number>;
+  /** An end recorded and not yet reported (`ingestReport` runs after the commit; the sweep retries what it missed). */
+  report_due?: { kind: "answer" | "failed"; summary: string; generation: number };
+  /** The instructions `work_send` let through to it in one router turn (`task`), by their words' key (`seat-dispatch.ts`). */
+  turn_sends?: { task: string; keys: string[] };
+}
+
+/** How much of the agent's answer an errand's report carries (its end). */
+const ERRAND_ANSWER_MAX = 4000;
+/** A plan step as an errand keeps it. */
+const STEP_MAX = 80;
+/** Errand asks put to the user one by one in a minute, across all their seats; past that one line says how many wait. */
+export const ERRAND_ASKS_PER_MINUTE = 5;
+/** The events an errand reads. */
+const ERRAND_EVENTS = [...MOVING, REMOTE_EVENT_PERMISSION_PARKED, "plan"];
+
+/** The fixed opening of every task sent to a seat, in the user's language, then the brief. */
+export function errandText(seq: number, brief: string, lang: RemoteLang): string {
+  return lang === "zh"
+    ? `（你的助手 代你交代的任务，事项 #${seq}。完成时用一段话总结：结果、改了什么、还剩什么。）\n\n${brief}`
+    : `(A task your assistant hands over for you, item #${seq}. When you finish, sum up in one paragraph: the result, what you changed, what is left.)\n\n${brief}`;
+}
+
+/** Who a seat's task is with, as the user knows it: the alias they confirmed, else machine/agent. */
+export const errandWho = (p: Partial<ErrandParams>): string =>
+  (typeof p.alias === "string" && p.alias) || `${String(p.machine ?? "") || "?"}/${String(p.agent_id ?? "")}`;
+
+export type ErrandNoticeKind = "needs_you" | "parked" | "failed" | "progress" | "offline" | "asks_waiting";
+
+/** What a seat's task says to the user, in their language. Words of the agent's (`detail`) are quoted text. */
+export function errandNotice(kind: ErrandNoticeKind, p: Partial<ErrandParams>, seq: number, detail = "", extra: { hours?: number; waiting?: number } = {}): string {
+  const zh = p.lang === "zh";
+  const who = errandWho(p);
+  switch (kind) {
+    case "needs_you":
+      return zh ? `#${seq} ${who} 在等你批准：${detail}。在下面选，或发 /agent attach ${p.session_id} 切过去处理。`
+        : `#${seq} ${who} is waiting for your approval: ${detail}. Choose below, or send /agent attach ${p.session_id} to answer it there.`;
+    case "parked":
+      return zh ? `#${seq} ${who} 还在等你批准：${detail}。它会一直等你回答（最多 24 小时）。`
+        : `#${seq} ${who} is still waiting for your approval: ${detail}. It keeps waiting for your answer (24 hours at most).`;
+    case "failed":
+      return zh ? `#${seq} ${who} 没有做完：${detail}。回复“继续”重发，或说“改交沙箱”。`
+        : `#${seq} ${who} did not finish: ${detail}. Reply "continue" to send it again, or "use the sandbox instead".`;
+    case "progress": {
+      const h = extra.hours ?? 1;
+      const step = p.progress?.current ? `${zh ? "：" : ": "}“${p.progress.current}”${p.progress.total ? (zh ? `（${p.progress.done}/${p.progress.total}）` : ` (${p.progress.done}/${p.progress.total})`) : ""}`
+        : detail ? `${zh ? "：" : ": "}“${detail}”` : "";
+      return zh ? `#${seq} ${who} 已进行 ${h} 小时${step}` : `#${seq} ${who} has been at it for ${h} hour${h === 1 ? "" : "s"}${step}`;
+    }
+    case "offline":
+      return zh ? `#${seq} ${who} 所在的机器离线超过 1 小时了，上线后会接着做。` : `#${seq}: the machine of ${who} has been offline for over an hour; it goes on when the machine is back.`;
+    case "asks_waiting":
+      return zh ? `还有 ${extra.waiting ?? 0} 个交给工位的事项在等你批准，见事项列表。` : `${extra.waiting ?? 0} more seat tasks are waiting for your approval; see your items.`;
+  }
+}
+
+/**
+ * A `turn_end` of a turn the agent took by itself (connector 0.3.3 and later, session.ts `agentTurn`): the agent answering a command
+ * it put in the background, once that finished. It names no prompt (`cmd_seq: null`) and ends none.
+ */
+const agentInitiated = (e: MovingEvent): boolean => e.type === REMOTE_EVENT_TURN_END && e.data.agent_initiated === true;
+
+/**
+ * How far a session's turns of the agent's own were read (`$1` the session, `$2` the owner): the furthest any seat task noted for it
+ * (`agent_turn_seen_in`), or, from before that was kept by session, the furthest a task still on it noted (`agent_turn_seen`).
+ */
+const AGENT_TURN_SEEN_SQL = `SELECT COALESCE(MAX(GREATEST(COALESCE((w.params->'agent_turn_seen_in'->>$1::text)::bigint, 0),
+      CASE WHEN w.params->>'session_id' = $1::text THEN COALESCE((w.params->>'agent_turn_seen')::bigint, 0) ELSE 0 END)), 0)
+    FROM claw_work_items w
+   WHERE w.user_id = $2 AND w.kind = 'remote' AND w.params->>'errand' = 'true'
+     AND (w.params->>'session_id' = $1::text OR w.params->'agent_turn_seen_in' ? $1::text)`;
+
+/**
+ * The ends of the turns the agent took by itself on session `$1` (owner `$2`) not yet read, oldest first, at most `$5`, each with the
+ * `cmd_id` of the prompt whose turn ended last before it (`$3` `turn_end`, `$4` `user_prompt`). Only those after a seat task's prompt:
+ * one after anyone else's says nothing here, so it is never what a pass is spent on.
+ */
+const AGENT_TURN_ENDS_SQL = `SELECT x.id, x.cmd_id FROM (
+    SELECT e.id,
+           (SELECT u.data->>'cmd_id' FROM claw_remote_events t
+              JOIN claw_remote_events u ON u.session_id = t.session_id AND u.type = $4 AND u.data->>'cmd_seq' = t.data->>'cmd_seq'
+             WHERE t.session_id = e.session_id AND t.type = $3 AND t.id < e.id AND jsonb_typeof(t.data->'cmd_seq') = 'number'
+             ORDER BY t.id DESC LIMIT 1) AS cmd_id
+      FROM claw_remote_events e
+     WHERE e.session_id = $1::uuid AND e.type = $3 AND e.data->>'agent_initiated' = 'true' AND COALESCE(e.data->>'replay', '') <> 'true'
+       AND e.id > (${AGENT_TURN_SEEN_SQL})
+  ) x
+  WHERE x.cmd_id LIKE 'k:errand:%'
+  ORDER BY x.id LIMIT $5`;
+
+/** How many of a session's turns the agent took by itself one pass reads, and how much of each one's answer a message says. */
+const AGENT_TURNS_PER_PASS = 20;
+const AGENT_TURN_ANSWER_MAX = 1500;
+
+/**
+ * The turns the seat's agent took by itself after a task's turn ended (a command it put in the background finished, and it answered
+ * that): each one's answer is said once, as a late word of the task whose turn ended last before it (the prompt that turn's end names,
+ * `cmd_id` `k:errand:<item>:…`), and kept on that item, whatever that task is doing now (opened again and waiting for the seat,
+ * which that very turn keeps busy, or sent to a new session). A turn with no answer text, or one after a prompt that was no task's,
+ * says nothing. Read from the session's events after the last one any task read of it (`agent_turn_seen_in`).
+ */
+async function applyAgentTurns(owner: string, sessionId: string): Promise<Notice[]> {
+  // Most posts bring none: looked at without a lock first.
+  const any = (await db.query(
+    `SELECT 1 FROM (${AGENT_TURN_ENDS_SQL}) x LIMIT 1`,
+    [sessionId, owner, REMOTE_EVENT_TURN_END, REMOTE_EVENT_USER_PROMPT, 1],
+  )).rows.length > 0;
+  if (!any) return [];
+  return inTransaction(async (q) => {
+    // One pass a session at a time (the tasks that keep its cursor can all have moved on to other sessions).
+    await q("SELECT pg_advisory_xact_lock(hashtext('claw_errand_agent_turns'), hashtext($1))", [sessionId]);
+    const items = (await q(
+      `SELECT w.item_id, w.seq, w.board_state, w.params, a.session_id AS router_sid
+         FROM claw_work_items w JOIN claw_assistants a ON a.user_id = w.user_id
+        WHERE w.user_id = $1 AND w.kind = 'remote' AND w.params->>'errand' = 'true' AND w.params->>'session_id' = $2
+        ORDER BY w.seq FOR UPDATE OF w`,
+      [owner, sessionId],
+    )).rows as Array<{ item_id: string; seq: number; board_state: string; params: ErrandParams; router_sid: string }>;
+    const ends = (await q(AGENT_TURN_ENDS_SQL, [sessionId, owner, REMOTE_EVENT_TURN_END, REMOTE_EVENT_USER_PROMPT, AGENT_TURNS_PER_PASS]))
+      .rows as Array<{ id: string; cmd_id: string | null }>;
+    if (!ends.length) return [];
+    // A task named by a turn's prompt that is not among them now (moved to a new session of its own since): read by its id, so the
+    // turn is still said as its word and is never passed over unsaid. Only one that no longer exists is.
+    const named = (end: { cmd_id: string | null }) => /^k:errand:([^:]+):/.exec(String(end.cmd_id ?? ""))?.[1];
+    const elsewhere = [...new Set(ends.map(named).filter((id): id is string => !!id && !items.some((i) => i.item_id === id)))];
+    if (elsewhere.length) {
+      items.push(...(await q(
+        `SELECT w.item_id, w.seq, w.board_state, w.params, a.session_id AS router_sid
+           FROM claw_work_items w JOIN claw_assistants a ON a.user_id = w.user_id
+          WHERE w.user_id = $1 AND w.kind = 'remote' AND w.params->>'errand' = 'true' AND w.item_id::text = ANY($2::text[])
+          ORDER BY w.seq FOR UPDATE OF w`,
+        [owner, elsewhere],
+      )).rows as typeof items);
+    }
+    const notices: Notice[] = [];
+    // How far the session's turns of the agent's own were read: kept on the task sent there last (when one still is there).
+    const latest = items.filter((i) => i.params.session_id === sessionId)
+      .sort((a, b) => String(a.params.dispatched_at ?? "").localeCompare(String(b.params.dispatched_at ?? "")) || a.seq - b.seq).at(-1);
+    const touched = new Map<string, number>(latest ? [[latest.item_id, Number(ends.at(-1)!.id)]] : []);
+    for (const end of ends) {
+      const id = Number(end.id);
+      // Whose it is: the task the prompt of the last turn that ended before it was sent for. One that follows anyone else's prompt (one
+      // typed into a chat attached to the session) is not a task's, and is not said here: that chat shows it.
+      const item = items.find((i) => i.item_id === named(end));
+      if (!item) continue;
+      touched.set(item.item_id, Math.max(touched.get(item.item_id) ?? 0, id));
+      // Read before (a cursor kept as before `agent_turn_seen_in`, on a task that has moved on since): not said or kept again.
+      if ((await q(
+        "SELECT 1 FROM claw_work_item_events WHERE item_id = $1 AND kind = 'answer' AND result->>'agent_initiated' = 'true' AND result->>'remote_event_id' = $2 LIMIT 1",
+        [item.item_id, String(id)],
+      )).rows.length) continue;
+      const whole = await answerOf(q, sessionId, id);
+      const answer = tailLines(whole, AGENT_TURN_ANSWER_MAX);
+      if (!answer) continue;
+      const p = item.params;
+      const zh = p.lang === "zh";
+      await q(
+        `INSERT INTO claw_work_item_events (item_id, kind, source, generation, summary, result)
+         SELECT item_id, 'answer', 'remote', generation, $2, $3::jsonb FROM claw_work_items WHERE item_id = $1`,
+        [item.item_id, tailOf(whole, ANSWER_EVENT_MAX), storableJsonText({ agent_initiated: true, remote_event_id: id })],
+      );
+      // A task that is over keeps the last thing its agent said of it, so the item list answers "did it finish?".
+      if (item.board_state === "done") {
+        await q("UPDATE claw_work_items SET summary = $2, updated_at = NOW() WHERE item_id = $1", [item.item_id, tailOf(whole, SUMMARY_MAX)]);
+      }
+      const seat = p.seat_id ? { seat_id: p.seat_id, alias: typeof p.alias === "string" ? p.alias : null } : undefined;
+      notices.push({
+        userId: owner, routerSid: item.router_sid, itemId: undefined, key: `remote:${item.item_id}:agent-turn:${id}`,
+        text: zh ? `#${item.seq} ${errandWho(p)} 在后台的工作结束后又回复了：\n${answer}` : `#${item.seq} ${errandWho(p)} followed up once its background work finished:\n${answer}`,
+        remote: { kind: "done", session_id: sessionId, machine: p.machine, agent: p.agent_id, item_seq: Number(item.seq), ...(seat ? { seat } : {}) },
+      });
+    }
+    // Each task that read them keeps how far, by session (`agent_turn_seen_in`): one moved to another session since still holds this one's.
+    for (const [itemId, id] of touched) {
+      await q(
+        `UPDATE claw_work_items
+            SET params = (params - 'agent_turn_seen')
+                  || jsonb_build_object('agent_turn_seen_in', COALESCE(params->'agent_turn_seen_in', '{}'::jsonb) || jsonb_build_object($3::text, $2::bigint))
+          WHERE item_id = $1`,
+        [itemId, id, sessionId],
+      );
+    }
+    return notices;
+  });
+}
+
+/** The seq numbers of the prompts sent to this session as seat tasks (from their `user_prompt` events): never the session item's. */
+async function errandSeqsOf(q: Querier, sessionId: string): Promise<Set<number>> {
+  const rows = (await q(
+    `SELECT (data->>'cmd_seq')::bigint AS seq FROM claw_remote_events
+      WHERE session_id = $1 AND type = $2 AND data->>'client' = $3 AND data ? 'cmd_seq'`,
+    [sessionId, REMOTE_EVENT_USER_PROMPT, ERRAND_CLIENT],
+  )).rows as Array<{ seq: string }>;
+  return new Set(rows.map((r) => Number(r.seq)));
+}
+
+/** Whether the session has a seat task running now (a prompt of it open). */
+async function errandRunningOn(q: Querier, owner: string, sessionId: string): Promise<boolean> {
+  return (await q(
+    `SELECT 1 FROM claw_work_items WHERE user_id = $1 AND kind = 'remote' AND params->>'errand' = 'true' AND params->>'session_id' = $2
+        AND board_state <> 'done' AND jsonb_array_length(COALESCE(params->'open_cmd_seqs', '[]'::jsonb)) > 0 LIMIT 1`,
+    [owner, sessionId],
+  )).rows.length > 0;
+}
+
+/**
+ * Whether a session event that names no prompt is one of a seat task's: only when its connector does not name prompts at all (no
+ * `cmd_seq` key: an older connector) and a task runs there. One that says it names none (`cmd_seq: null`, such as the end a cancel
+ * brings when nothing was running) is never a task's.
+ */
+const unnamedIsErrands = (e: MovingEvent, running: boolean): boolean => running && !Object.hasOwn(e.data, "cmd_seq");
+
+/**
+ * Whether a session event belongs to a seat task, so the session's own item passes over it: a turn's end, a refusal or a permission
+ * event naming a task's prompt, or naming none from a connector that names no prompts while a task runs there.
+ */
+function errandOwns(e: MovingEvent, seqs: ReadonlySet<number>, running: boolean): boolean {
+  const seq = Number.isSafeInteger(e.data.cmd_seq) ? Number(e.data.cmd_seq) : null;
+  const moving = e.type === REMOTE_EVENT_TURN_END || e.type === REMOTE_EVENT_COMMAND_REJECTED || e.type === REMOTE_EVENT_PERMISSION_REQUEST
+    || e.type === REMOTE_EVENT_PERMISSION_RESOLVED || e.type === REMOTE_EVENT_PERMISSION_PARKED;
+  if (!moving) return false;
+  return seq !== null ? seqs.has(seq) : unnamedIsErrands(e, running);
+}
+
+export interface NoteErrandPrompt {
+  owner: string; itemId: string; sessionId: string; connectorId: string; agentId: string; machine: string; cmdSeq: number; since?: number;
+}
+
+/**
+ * A seat task's prompt was queued: the item is running in that session, the prompt one of its own. One more instruction that reached it
+ * just after its turn ended is a new turn of it: the end still to be reported is reported in the same transaction, and an item that end
+ * closed is opened again (a new generation), so neither answer is lost.
+ */
+export async function noteErrandPrompt(p: NoteErrandPrompt): Promise<void> {
+  const reports = await import("./reports.js");
+  const woke = await inTransaction(async (q) => {
+    const row = (await q(
+      "SELECT board_state, outcome, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2 AND kind = 'remote' FOR UPDATE", [p.itemId, p.owner],
+    )).rows[0] as { board_state: string; outcome: string | null; params: ErrandParams } | undefined;
+    if (!row) return null;
+    // An end recorded and not yet reported is reported here, in this transaction, before the item is opened again for this prompt: its
+    // answer reaches the router, and the report made of it elsewhere afterwards finds the item moved on (a new generation) and does nothing.
+    // As `ingestReport` does it: a long answer stored to be said whole, the router woken, and, when it cannot be, the system says it.
+    let wake: { sessionId: string; userId: string } | null = null;
+    let whole: { announce: () => Promise<void> } | null = null;
+    // An end the router cannot be woken to say and that nothing here could store (the user's assistant session was deleted: no session
+    // to store it in): said after the commit, in a session made again for it. A seat task is never swept for later, so it is said now.
+    let untold: { kind: "answer" | "failed"; summary: string; generation: number } | null = null;
+    const due = row.params.report_due;
+    if (due) {
+      const applied = await applyWorkerReport({ query: q }, {
+        itemId: p.itemId, generation: Number(due.generation), workerSessionId: errandWorkerSessionId(p.itemId), source: "remote", runId: null,
+        report: { kind: due.kind, summary: String(due.summary) },
+      });
+      if (applied.applied) {
+        whole = reports.answerSentWhole(due.kind, String(due.summary)) ? await storeAnswerWhole(q, p.itemId, reports.reportPorts.sayDeps) : null;
+      }
+      if (applied.applied && applied.wake) {
+        const queued = await reports.queueRouterWake({ query: q }, {
+          itemId: p.itemId, userId: applied.userId, eventId: applied.eventId, kind: due.kind, version: applied.resultVersion,
+          summary: String(due.summary), question: null, sentInFull: whole !== null,
+        });
+        if (queued.status === "queued") wake = { sessionId: queued.sessionId, userId: queued.userId };
+        // The router cannot be woken to say it: the system says the answer itself, stored now, while the item still stands answered.
+        else if (queued.status === "refused" && !whole) whole = await storeAnswerWhole(q, p.itemId, reports.reportPorts.sayDeps);
+        // (A failure is also said by its own error notice, in the session it was recorded for: said again only when that one is gone.)
+        if (queued.status === "refused" && !whole && !(await itemSession(q, p.itemId))?.sessionId) {
+          untold = { kind: due.kind, summary: String(due.summary), generation: Number(due.generation) };
+        }
+      }
+      row.board_state = applied.applied ? applied.boardState : row.board_state;
+      if (applied.applied && due.kind === "answer") row.outcome = "answered";
+    }
+    if ((row.board_state === "done" && row.outcome === "answered") || due) {
+      await q(
+        `UPDATE claw_work_items SET board_state = 'in_progress', outcome = NULL, closed_at = NULL, last_report_kind = 'progress', summary = '',
+                generation = generation + 1, params = params - 'report_due', updated_at = NOW()
+          WHERE item_id = $1`,
+        [p.itemId],
+      );
+    }
+    const was = row.params;
+    const same = was.session_id === p.sessionId && Array.isArray(was.open_cmd_seqs) && was.open_cmd_seqs.length > 0;
+    const since = p.since !== undefined ? Math.max(0, Number(p.since) || 0) : Number((await q(
+      "SELECT COALESCE(MAX(id), 0) AS id FROM claw_remote_events WHERE session_id = $1", [p.sessionId],
+    )).rows[0].id);
+    const patch = {
+      session_id: p.sessionId, connector_id: p.connectorId, agent_id: p.agentId, machine: p.machine,
+      open_cmd_seqs: same ? [...was.open_cmd_seqs!, p.cmdSeq] : [p.cmdSeq], open_turns: same ? (Number(was.open_turns) || 0) + 1 : 1,
+      ...(same ? {} : { last_event_id: since, waiting: [], dispatched_at: new Date().toISOString() }),
+    };
+    await q(
+      `UPDATE claw_work_items SET params = (params - 'queued' - 'queued_at' - 'queue_expires_at' - 'progress_told_at' - 'progress_told_h' - 'offline_told') || $2::jsonb,
+              board_state = CASE WHEN board_state = 'needs_you' AND last_report_kind = 'waiting' THEN board_state ELSE 'in_progress' END,
+              updated_at = NOW()
+        WHERE item_id = $1`,
+      [p.itemId, storableJsonText(patch)],
+    );
+    await q(
+      `INSERT INTO claw_work_item_events (item_id, kind, source, generation, summary)
+       SELECT item_id, 'progress', 'remote', generation, $2 FROM claw_work_items WHERE item_id = $1`,
+      [p.itemId, p.machine],
+    );
+    return { wake, whole, untold };
+  });
+  if (!woke) return;
+  if (woke.whole) await woke.whole.announce().catch((err) => logger.warn({ err, itemId: p.itemId }, "assistant.errand_answer_not_announced"));
+  if (woke.untold) await tellUntold(p.owner, p.itemId, woke.untold).catch((err) => logger.warn({ err, itemId: p.itemId }, "assistant.errand_end_not_told"));
+  if (woke.wake) {
+    const { drainSessionIfIdle } = await import("./messages.js");
+    await drainSessionIfIdle(woke.wake.sessionId, woke.wake.userId).catch((err) => logger.warn({ err, itemId: p.itemId }, "assistant.errand_wake_failed"));
+  }
+}
+
+/**
+ * A seat task's end that its router could not be woken to say, and that had no session to be stored in, said by the system in the
+ * user's assistant session (made again when they deleted it, as `recordNeedsYouFallback` does). Once per end (its key).
+ */
+async function tellUntold(owner: string, itemId: string, end: { kind: "answer" | "failed"; summary: string; generation: number }): Promise<void> {
+  await ensureLiveAssistant(itemId);
+  const row = (await db.query(
+    `SELECT w.seq, w.title, w.params->>'lang' AS lang, a.session_id
+       FROM claw_work_items w JOIN claw_assistants a ON a.user_id = w.user_id
+      WHERE w.item_id = $1 AND w.user_id = $2`,
+    [itemId, owner],
+  )).rows[0] as { seq: number; title: string; lang: string | null; session_id: string | null } | undefined;
+  if (!row?.session_id) return;
+  const zh = row.lang === "zh";
+  const text = end.kind === "answer"
+    ? (zh ? `#${row.seq} ${row.title}：${end.summary}` : `#${row.seq} "${row.title}": ${end.summary}`)
+    : (zh ? `#${row.seq} ${row.title} 没有完成：${end.summary}` : `#${row.seq} "${row.title}" did not finish: ${end.summary}`);
+  await recordSystemNotice({ userId: owner, sessionId: row.session_id, text, key: `errand-untold:${itemId}:${end.generation}`, itemId });
+}
+
+interface ErrandPass { notices: Notice[]; reports: Array<{ itemId: string; generation: number; kind: "answer" | "failed"; summary: string }> }
+
+/** The open seat tasks running in this session take the events they have not applied (`last_event_id`), each in its own order. */
+async function applyErrands(owner: string, sessionId: string): Promise<ErrandPass | null> {
+  return inTransaction(async (q) => {
+    const items = (await q(
+      `SELECT w.item_id, w.seq, w.generation, w.board_state, w.last_report_kind, w.params, a.session_id AS router_sid
+         FROM claw_work_items w JOIN claw_assistants a ON a.user_id = w.user_id
+        WHERE w.user_id = $1 AND w.kind = 'remote' AND w.params->>'errand' = 'true' AND w.params->>'session_id' = $2
+          AND w.board_state <> 'done' AND w.params ? 'dispatched_at' AND NOT (w.params ? 'queued')
+        ORDER BY w.seq FOR UPDATE OF w`,
+      [owner, sessionId],
+    )).rows as Array<{ item_id: string; seq: number; generation: number; board_state: string; last_report_kind: string | null; params: ErrandParams; router_sid: string }>;
+    if (!items.length) return null;
+    const pass: ErrandPass = { notices: [], reports: [] };
+    for (const item of items) {
+      const events = (await q(
+        `SELECT id, type, occurred_at, data FROM claw_remote_events
+          WHERE session_id = $1 AND id > $2 AND type = ANY($3::text[]) AND COALESCE(data->>'replay', '') <> 'true'
+          ORDER BY id LIMIT $4`,
+        [sessionId, Number(item.params.last_event_id) || 0, ERRAND_EVENTS, EVENTS_PER_PASS],
+      )).rows.map((r) => ({
+        id: Number(r.id), type: String(r.type), occurred_at: new Date(r.occurred_at).toISOString(), data: (r.data ?? {}) as Record<string, unknown>,
+      })) as MovingEvent[];
+      if (!events.length) continue;
+      const p: ErrandParams = {
+        ...item.params, waiting: Array.isArray(item.params.waiting) ? [...item.params.waiting] : [],
+        open_cmd_seqs: Array.isArray(item.params.open_cmd_seqs) ? [...item.params.open_cmd_seqs] : [],
+      };
+      let board = item.board_state;
+      const seat = p.seat_id ? { seat_id: p.seat_id, alias: typeof p.alias === "string" ? p.alias : null } : undefined;
+      const tell = (key: string, kind: AssistantRemoteNotice["kind"], text: string, ask?: AssistantRemoteAsk, attach = true) => {
+        pass.notices.push({
+          userId: owner, routerSid: item.router_sid, itemId: attach ? item.item_id : undefined, key: `remote:${item.item_id}:${key}`, text,
+          remote: {
+            kind, session_id: sessionId, machine: p.machine, agent: p.agent_id, item_seq: Number(item.seq), ...(seat ? { seat } : {}), ...(ask ? { ask } : {}),
+          },
+        });
+      };
+      const write = async (set: string, values: unknown[], ev: { kind: string; summary: string | null; question?: string | null }) => {
+        await q(`UPDATE claw_work_items SET ${set}, updated_at = NOW() WHERE item_id = $1`, [item.item_id, ...values]);
+        await q(
+          `INSERT INTO claw_work_item_events (item_id, kind, source, generation, summary, question)
+           SELECT item_id, $2, 'remote', generation, $3, $4 FROM claw_work_items WHERE item_id = $1`,
+          [item.item_id, ev.kind, ev.summary, ev.question ?? null],
+        );
+      };
+      const fail = (key: string, reason: string) => {
+        p.open_cmd_seqs = [];
+        p.open_turns = 0;
+        p.waiting = [];
+        p.report_due = { kind: "failed", summary: reason, generation: Number(item.generation) };
+        tell(key, "error", errandNotice("failed", p, item.seq, reason), undefined, false);
+      };
+      for (const e of events) {
+        p.last_event_id = e.id;
+        const seq = Number.isSafeInteger(e.data.cmd_seq) ? Number(e.data.cmd_seq) : null;
+        const open = p.open_cmd_seqs ?? [];
+        const running = open.length > 0;
+        const mine = seq !== null ? open.includes(seq) : unnamedIsErrands(e, running);
+        if (e.type === REMOTE_EVENT_TURN_END) {
+          if (!mine) continue;
+          p.open_cmd_seqs = seq !== null ? open.filter((c) => c !== seq) : [];
+          p.open_turns = p.open_cmd_seqs.length;
+          if (p.open_cmd_seqs.length) continue;
+          const stop = flat(e.data.stopReason, 40);
+          p.waiting = [];
+          if (undelivered(e)) {
+            fail(`undelivered:${e.id}`, p.lang === "zh" ? "机器在确认收到前断开了，可能没有执行" : "the machine went before confirming it had the task; it may not have run");
+          } else if (stop === "cancelled") {
+            // Stopped where it runs (its terminal, or the session's own stop): the user's doing, not a failure, and not news to them.
+            const summary = p.lang === "zh" ? "在终端里停止" : "stopped on the machine";
+            board = "done";
+            await write(
+              "board_state = 'done', outcome = 'stopped', last_report_kind = 'dropped', summary = $2, pending_question = NULL, closed_at = NOW()",
+              [summary], { kind: "stopped", summary },
+            );
+          } else if (FAILED_STOPS.has(stop)) {
+            fail(`end:${e.id}`, stopWords(stop, flat(e.data.error, 200), p.lang, flat(e.data.terminal_mode, 40)) || stop);
+          } else {
+            const whole = await answerOf(q, sessionId, e.id);
+            const answer = tailLines(whole, ERRAND_ANSWER_MAX) || (p.lang === "zh" ? "已结束，没有回答文字" : "ended with no answer text");
+            p.report_due = { kind: "answer", summary: answer, generation: Number(item.generation) };
+          }
+        } else if (e.type === REMOTE_EVENT_COMMAND_REJECTED) {
+          const reason = e.data.type === "prompt" ? flat(e.data.reason, 80) : "";
+          if (!mine || seq === null || !(PROMPT_REFUSED_UNQUEUED.has(reason) || reason === PROMPT_DROPPED_BY_CANCEL)) continue;
+          p.open_cmd_seqs = open.filter((c) => c !== seq);
+          p.open_turns = p.open_cmd_seqs.length;
+          if (!p.open_cmd_seqs.length) fail(`refused:${e.id}`, p.lang === "zh" ? `机器拒绝了这条指令（${reason}）` : `the machine refused it (${reason})`);
+        } else if (e.type === REMOTE_EVENT_PERMISSION_REQUEST) {
+          const actionId = flat(e.data.actionId, 128);
+          if (!mine || !actionId || p.waiting.includes(actionId)) continue;
+          p.waiting.push(actionId);
+          const what = flat(e.data.tool, 120) || (p.lang === "zh" ? "一个操作" : "an action");
+          const question = p.lang === "zh" ? `等你批准：${what}` : `Waiting for your approval: ${what}`;
+          board = "needs_you";
+          await write(
+            "board_state = 'needs_you', last_report_kind = 'waiting', pending_question = $2, attention_seq = attention_seq + 1",
+            [question], { kind: "waiting", summary: question, question },
+          );
+          // At most ERRAND_ASKS_PER_MINUTE asks a minute across the user's seats; past that, one line a minute says how many wait.
+          const recent = Number((await q(
+            `SELECT COUNT(*)::int AS n FROM claw_work_item_events e JOIN claw_work_items w ON w.item_id = e.item_id
+              WHERE w.user_id = $1 AND w.kind = 'remote' AND w.params->>'errand' = 'true' AND e.kind = 'waiting' AND e.source = 'remote'
+                AND e.created_at > NOW() - INTERVAL '1 minute'`,
+            [owner],
+          )).rows[0].n);
+          if (recent <= ERRAND_ASKS_PER_MINUTE) {
+            tell(`ask:${e.id}`, "needs_you", errandNotice("needs_you", p, item.seq, what), askOf(e, actionId, what) ?? undefined);
+          } else {
+            const waiting = Number((await q(
+              `SELECT COUNT(*)::int AS n FROM claw_work_items WHERE user_id = $1 AND kind = 'remote' AND params->>'errand' = 'true'
+                  AND board_state = 'needs_you' AND last_report_kind = 'waiting'`,
+              [owner],
+            )).rows[0].n);
+            pass.notices.push({
+              userId: owner, routerSid: item.router_sid, itemId: undefined,
+              key: `remote:errand-asks:${owner}:${Math.floor(Date.now() / MINUTE_MS)}`,
+              text: errandNotice("asks_waiting", p, item.seq, "", { waiting }),
+              remote: { kind: "needs_you", session_id: sessionId, machine: p.machine, agent: p.agent_id, item_seq: Number(item.seq), ...(seat ? { seat } : {}) },
+            });
+          }
+        } else if (e.type === REMOTE_EVENT_PERMISSION_PARKED) {
+          const actionId = flat(e.data.actionId, 128);
+          if (!actionId || !p.waiting.includes(actionId)) continue;
+          // The request itself, for its options: the reminder is a card as the request was, once per request.
+          const asked = (await q(
+            `SELECT id, type, occurred_at, data FROM claw_remote_events WHERE session_id = $1 AND type = $2 AND data->>'actionId' = $3
+              ORDER BY id DESC LIMIT 1`,
+            [sessionId, REMOTE_EVENT_PERMISSION_REQUEST, actionId],
+          )).rows[0];
+          const req: MovingEvent | null = asked
+            ? { id: Number(asked.id), type: String(asked.type), occurred_at: new Date(asked.occurred_at).toISOString(), data: asked.data ?? {} } : null;
+          const what = flat(req?.data.tool, 120) || (p.lang === "zh" ? "一个操作" : "an action");
+          const ask = req ? askOf(req, actionId, what) : null;
+          const until = typeof e.data.parked_until === "string" && Number.isFinite(Date.parse(e.data.parked_until)) ? new Date(e.data.parked_until).toISOString() : undefined;
+          if (ask) {
+            ask.parked = true;
+            if (until) ask.expires_at = until;
+          }
+          // (Not filed under the item: the request's own notice is its one message for this wait.)
+          tell(`parked:${actionId}`, "needs_you", errandNotice("parked", p, item.seq, what), ask ?? undefined, false);
+        } else if (e.type === REMOTE_EVENT_PERMISSION_RESOLVED) {
+          const actionId = flat(e.data.actionId, 128);
+          if (!p.waiting.includes(actionId)) continue;
+          p.waiting = p.waiting.filter((a) => a !== actionId);
+          const by = flat(e.data.by, 64);
+          if (by === "timeout" || by === "park_expired") {
+            fail(`timeout:${e.id}`, p.lang === "zh"
+              ? (by === "timeout" ? "因审批超时停了" : "审批等了 24 小时没有人回答，停了")
+              : (by === "timeout" ? "it stopped: the approval timed out" : "it stopped: nobody answered the approval in 24 hours"));
+            continue;
+          }
+          if (board === "needs_you" && !p.waiting.length) {
+            board = "in_progress";
+            await write("board_state = 'in_progress', last_report_kind = 'progress', pending_question = NULL", [],
+              { kind: "progress", summary: p.lang === "zh" ? "已批准，继续" : "answered, going on" });
+          }
+        } else if (e.type === REMOTE_EVENT_SESSION_CLOSED) {
+          if (!running && !p.waiting.length) continue;
+          // `unknown_session` as the first word of a session is its start refused: the conversation this task went to take over (or type
+          // into) is not on the machine. Said after the session started, or after it closed for another reason, it only answers a command
+          // for a session the machine no longer knows (a prompt into the session open through Claw that holds the seat's conversation,
+          // after the machine closed or cleaned it up): that session closed, and nothing is known about the conversation.
+          const refusedStart = p.seat_id && flat(e.data.reason, 40) === "unknown_session" && !(await q(
+            `SELECT 1 FROM claw_remote_events WHERE session_id = $1 AND id < $2 AND type IN ('session_started', 'session_resumed', $3) LIMIT 1`,
+            [sessionId, e.id, REMOTE_EVENT_SESSION_CLOSED],
+          )).rows.length;
+          // (Only a seat that is one conversation is gone so; a folder's seat takes over none.)
+          const gone = refusedStart && (await q(
+            `UPDATE claw_devenv_seats SET gone_at = COALESCE(gone_at, NOW()), updated_at = NOW()
+              WHERE seat_id = $1 AND owner_user_id = $2 AND conversation_ref IS NOT NULL RETURNING seat_id`,
+            [p.seat_id, owner],
+          )).rows.length > 0;
+          if (gone) {
+            // The seat is gone (until its machine lists that conversation again), and the user is told plainly.
+            fail(`gone:${e.id}`, p.lang === "zh"
+              ? "这个工位的会话在机器上已经不存在了（被删除，或太久没用无法恢复），没有发出；这个工位不能再派活，可以交给别的工位或沙箱"
+              : "that seat's conversation is no longer on its machine (deleted, or too old to resume), so it was not sent; the seat takes no more tasks: hand it to another seat or the sandbox");
+            continue;
+          }
+          fail(`closed:${e.id}`, p.lang === "zh" ? "它的会话关闭了" : "its session closed");
+        } else if (e.type === "plan" && running) {
+          const entries = Array.isArray((e.data.update as Record<string, unknown> | undefined)?.entries)
+            ? ((e.data.update as Record<string, unknown>).entries as unknown[])
+            : Array.isArray(e.data.entries) ? (e.data.entries as unknown[]) : [];
+          const steps = entries.filter((x): x is Record<string, unknown> => !!x && typeof x === "object");
+          if (!steps.length) continue;
+          const doneN = steps.filter((x) => x.status === "completed").length;
+          const current = steps.find((x) => x.status !== "completed");
+          p.progress = { current: flat(current?.content, STEP_MAX), done: doneN, total: steps.length, at: e.occurred_at };
+        }
+      }
+      await q("UPDATE claw_work_items SET params = params || $2::jsonb WHERE item_id = $1", [item.item_id, storableJsonText(p)]);
+      if (p.report_due && p.report_due !== item.params.report_due) {
+        pass.reports.push({ itemId: item.item_id, generation: p.report_due.generation, kind: p.report_due.kind, summary: p.report_due.summary });
+      }
+    }
+    return pass;
+  });
+}
+
+/** A seat task's end, reported: the router is woken to say it (or the answer is said whole). Then nothing is due any more. */
+export async function reportErrand(r: { itemId: string; generation: number; kind: "answer" | "failed"; summary: string }): Promise<void> {
+  const { ingestReport } = await import("./reports.js");
+  // (Applied, or stale: a newer instruction or a stop moved the item on. Either way nothing is due; a failure leaves it for the sweep.)
+  await ingestReport({ itemId: r.itemId, workerSessionId: errandWorkerSessionId(r.itemId), generation: r.generation, runId: null },
+    { kind: r.kind, summary: r.summary }, "remote");
+  await db.query("UPDATE claw_work_items SET params = params - 'report_due' WHERE item_id = $1 AND (params->'report_due'->>'generation')::int = $2",
+    [r.itemId, r.generation]);
+}
+
+/** The session's seat tasks take their events, their ends are reported, and what they say is said. Never throws. */
+async function noteErrandEvents(owner: string, sessionId: string): Promise<boolean> {
+  let pass: ErrandPass | null = null;
+  try {
+    pass = await applyErrands(owner, sessionId);
+  } catch (err) {
+    logger.warn({ err, sessionId }, "assistant.errand_update_failed");
+    return false;
+  }
+  const late = await applyAgentTurns(owner, sessionId).catch((err) => {
+    logger.warn({ err, sessionId }, "assistant.errand_agent_turn_failed");
+    return [] as Notice[];
+  });
+  for (const n of late) {
+    await recordSystemNotice({ userId: n.userId, sessionId: n.routerSid, text: n.text, key: n.key, itemId: n.itemId, remote: n.remote })
+      .catch((err) => logger.warn({ err, key: n.key }, "assistant.errand_notice_failed"));
+  }
+  if (!pass) return late.length > 0;
+  for (const n of pass.notices) {
+    await recordSystemNotice({ userId: n.userId, sessionId: n.routerSid, text: n.text, key: n.key, itemId: n.itemId, remote: n.remote })
+      .catch((err) => logger.warn({ err, itemId: n.itemId }, "assistant.errand_notice_failed"));
+  }
+  for (const r of pass.reports) await reportErrand(r).catch((err) => logger.warn({ err, itemId: r.itemId }, "assistant.errand_report_failed"));
+  return true;
+}
+
+/**
+ * A seat's task the user stopped (`work_stop`, its stop button), already closed: a card it waited on is closed unanswered, and a turn of
+ * it running is cancelled on its machine. One waiting in its seat's queue simply leaves it: nothing was sent there.
+ */
+async function cancelErrand(userId: string, p: Partial<ErrandParams>): Promise<void> {
+  try {
+    if (p.confirmation_id) {
+      await db.query(
+        `UPDATE claw_assistant_confirmations SET status = 'expired', decided_via = 'item_stopped', decided_at = NOW(),
+                result = jsonb_build_object('voided_reason', 'item_stopped')
+          WHERE confirmation_id = $1 AND user_id = $2 AND status = 'pending'`,
+        [p.confirmation_id, userId],
+      );
+    }
+    const sessionId = String(p.session_id ?? "");
+    if (!sessionId || !Array.isArray(p.open_cmd_seqs) || !p.open_cmd_seqs.length) return;
+    const s = await findSession(userId, sessionId);
+    if (!s || s.status !== "active") return;
+    // (Not noted on the session's own item: the end this cancel brings names the task's prompt, which that item passes over.)
+    const out = await inRemoteSessionOrder(sessionId, () => issueCommand({
+      owner: userId, client: ERRAND_CLIENT, connectorId: s.connector_id, agentId: s.agent_id, sessionId, type: "cancel",
+      cmdId: randomUUID(), payload: {}, auditDetail: REMOTE_COMMANDS.cancel.audit({}), closesSession: false,
+      commandsPerMinute: REMOTE_AGENT_LIMITS.commandsPerMinute,
+    }));
+    if (out.status === "queued") wakeConnector(s.connector_id);
+  } catch (err) {
+    logger.warn({ err }, "assistant.errand_cancel_failed");
   }
 }

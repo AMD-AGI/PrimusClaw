@@ -17,13 +17,15 @@ import {
   type RemoteConnector,
   type RemoteEventRow,
   type RemoteHidden,
+  type RemoteMutedConversation,
   type RemotePairing,
   type RemoteSession,
   type RemoteSetup,
   type SseEvent,
+  type TerminalMute,
 } from "@primusclaw/personal-agent";
 import type { z } from "zod";
-import { anyDataOf, dataOf } from "./answers.js";
+import { anyDataOf, dataOf, rowsOf } from "./answers.js";
 import { type ClawHttp, pyQuote, segment } from "./http.js";
 import { sseEvents } from "./sse-stream.js";
 
@@ -33,6 +35,15 @@ function enabledOf(answer: unknown): boolean {
   const enabled = data !== null && typeof data === "object" ? (data as Record<string, unknown>)["enabled"] : undefined;
   if (typeof enabled !== "boolean") throw new ClawAnswerInvalid("the approvals setting has no enabled");
   return enabled;
+}
+
+function summaryOf(answer: unknown): number {
+  const data = anyDataOf(answer, "the summary setting");
+  const minutes =
+    data !== null && typeof data === "object" ? (data as Record<string, unknown>)["summary_minutes"] : undefined;
+  if (typeof minutes !== "number" || !Number.isSafeInteger(minutes) || minutes < 0)
+    throw new ClawAnswerInvalid("the summary setting has no summary_minutes");
+  return minutes;
 }
 
 /** `ClawRemoteAgentsPort` over Claw's HTTP API; every call names this client (`X-Claw-Client`) in Claw's audit trail. */
@@ -57,6 +68,40 @@ export class HttpRemoteAgents implements ClawRemoteAgentsPort {
 
   async setApprovals(key: ClawCredential, enabled: boolean): Promise<boolean> {
     return enabledOf(await this.#call("PUT", "/approvals", key, { enabled }));
+  }
+
+  async summary(key: ClawCredential): Promise<number> {
+    return summaryOf(await this.#call("GET", "/approvals", key));
+  }
+
+  async setSummary(key: ClawCredential, minutes: number): Promise<number> {
+    return summaryOf(await this.#call("PUT", "/approvals/summary", key, { minutes }));
+  }
+
+  async muteTerminal(key: ClawCredential, item: number, muted: boolean): Promise<TerminalMute> {
+    const data = anyDataOf(await this.#call("PUT", "/approvals/mutes", key, { item, muted }), "a terminal mute");
+    const d = (data !== null && typeof data === "object" ? data : {}) as Record<string, unknown>;
+    if (typeof d["muted"] !== "boolean" || typeof d["item"] !== "number")
+      throw new ClawAnswerInvalid("a terminal mute has no item or muted");
+    return {
+      item: d["item"],
+      muted: d["muted"],
+      machine: typeof d["machine"] === "string" ? d["machine"] : "",
+      title: typeof d["title"] === "string" ? d["title"] : "",
+    };
+  }
+
+  async mutedTerminals(key: ClawCredential): Promise<RemoteMutedConversation[]> {
+    return rowsOf(await this.#call("GET", "/approvals/mutes", key), "the muted conversations").map((row) => {
+      if (typeof row["muted_since"] !== "string")
+        throw new ClawAnswerInvalid("a muted conversation has no muted_since");
+      return {
+        item: typeof row["item"] === "number" ? row["item"] : null,
+        machine: typeof row["machine"] === "string" ? row["machine"] : null,
+        title: typeof row["title"] === "string" ? row["title"] : null,
+        muted_since: row["muted_since"],
+      };
+    });
   }
 
   async pair(key: ClawCredential): Promise<RemotePairing> {

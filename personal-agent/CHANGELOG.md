@@ -17,19 +17,324 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 
 ## Unreleased
 
+`ClawRemoteAgentsPort` (the `remoteAgents` member of the exported `ClawPort`) gains the required `mutedTerminals(key)`, so code
+that implements `ClawPort` itself must add it (the packaged Claw client does); nothing to do for a deployment of the published
+packages. No plugin port (core's `src/plugins/`) changed, and the store is unchanged.
+
+**Claw:** `/approvals` with no word needs the first Claw release with `GET /v1/remote-agents/approvals/mutes`; with an older Claw
+it says the setting cannot be reached now (`/approvals on`, `off`, `mute`, `unmute` and `summary` are unchanged).
+
+### Added
+
+- `@primusclaw/personal-agent`: `/approvals` with no word says the whole state in one message: whether approvals from terminals
+  are on, how often a conversation that keeps working on its own is summed up (or that summaries are off), and the conversations
+  muted, one line each with its `#<item>` (what `/approvals unmute #<item>` takes), its name, its machine and since when (UTC), or
+  that none is muted. The usage text says so. The runtime's Claw client reads them with `mutedTerminals` (`GET
+/v1/remote-agents/approvals/mutes`); from the shared protocol, `RemoteMutedConversation`.
+
+### Fixed
+
+- `@primusclaw/personal-agent-teams`: a message that starts with the bot's name typed as words ahead of a command (`@clawy /approvals`,
+  as Teams on a phone sends a name that was typed and not picked, with no mention behind it; also the name without its `@`) was read as
+  a sentence and answered by the assistant, never as the command it carries. The name (the deployment's `botName`) is dropped
+  from the text as a picked mention is when a command word follows it (`/approvals`, in a 1:1 and in a group chat), and the mentions of other people keep their place in the words. Every other message is read as before: the
+  name alone, a word that merely starts with it, the name before words that are not a command (`@clawy stop`) or before a path
+  (`/tmp/app.log`) stay as typed. A name dropped this way, with the `@` or without, also sets `namesBotFirst` (`addressedToBot` reads
+  only the `@` form): in a 1:1 chat attached to a remote session `clawy /clear` stays with the bot as `@clawy /clear` does, and no
+  slash word reaches the coding agent bare.
+
+## 0.15.0
+
+A minor release, because core's exported API changes incompatibly: `ClawPort`'s `remoteAgents` (`ClawRemoteAgentsPort`)
+gains two required members, `summary` and `setSummary`, so code that implements `ClawPort` itself must add them (the
+packaged Claw client does) (#937), and a surface of one's own has a new view to draw, `terminalEnd` (#936). No plugin port
+(core's `src/plugins/`) changed, and the store is unchanged: nothing to do for a deployment of the published packages. The
+end of a terminal turn nobody was at is shown as its own card: which conversation, what it did in whole sentences, the
+end of its last answer (up to 2000 characters) on a tap, and buttons that attach the chat to it or mute it (#936).
+With the Claw release that carries #937,
+such an end comes at once when a person started that turn (or the connector cannot tell who did, as for Codex), it asks
+the person something or it failed; the ends of
+turns nobody typed that finished (another session's message, a schedule, a hook) and the ends the five-minute gap holds
+back are gathered by Claw and summed up at most once per conversation every hour by default, which `/approvals summary`
+reads and changes; when a pushed end stands for several turns nobody typed, the card first says the earlier one that asked something
+or failed (#937).
+
+**Claw and connector:** the card and `/approvals summary` need the first Claw release after claw-v0.6.1 (with #936 and
+#937); with claw-v0.6.1 and before the worker says a turn's end as the text Claw sends, as before, and `/approvals
+summary` answers that the setting cannot be reached now. Telling a person's turns from the others, and an end that names
+the earlier turns of a run, need connector 0.3.4 or later on that machine; Claw pushes every end from an older connector
+at once, as before.
+
+**Breaking for custom ClawPort implementations and surfaces:** In `@primusclaw/personal-agent`, `ClawRemoteAgentsPort`
+(the `remoteAgents` member of the exported `ClawPort`) gains the required `summary(key)` and `setSummary(key, minutes)`,
+for `GET /v1/remote-agents/approvals` (`summary_minutes`) and `PUT /v1/remote-agents/approvals/summary`, and
+`TerminalApprovalsCommand` takes a port that has them. The runtime's Claw client implements them, so a deployment of the
+published packages has nothing to do; a `ClawPort` of one's own must add them (#937). A surface of one's own also has a
+new view to draw, `terminalEnd` (`remoteView.TerminalEndView`; a registry typed over every key of `ViewMap` needs its
+renderer, as Teams' has) (#936). Everything else is additive: `remoteView.terminalEndView`, `TerminalEndInput`,
+`CommandButton` and `wordsText` (#936), and from the shared protocol `AssistantTerminalEnd` (#936),
+`AssistantTerminalEarlier`, `turnAsksPerson`, `TERMINAL_SUMMARY` and `parseTerminalSummarySetting` (#937).
+
+### Added
+
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-teams`: the end of a terminal turn that ended while nobody was
+  at that terminal comes as a card. Its title is the conversation's name (as Claude Code's session list shows it, else its
+  title) with its status (finished, or stopped with an error and why); one small line names the tool, the machine, the
+  folder and the item number. Then what the agent did, in whole sentences from the start of its last answer (from its
+  summary block, else its last paragraph, when the connector had to cut it), the end of that answer (its last 2000
+  characters at most) folded under _Show all_, and buttons that send `/agent attach <ref>` (for a conversation its
+  connector lists)
+  and `/approvals mute #<item>` as the person's own message. A chat that shows no cards gets Claw's words, as before (#936).
+- `@primusclaw/personal-agent`: when the end Claw pushes stands for a run of turns nobody typed, the card first says the
+  earlier turn that asked the person something, or that failed, in whole sentences (or how many did, when their words are
+  no longer carried), then the latest turn's result (#937).
+- `@primusclaw/personal-agent`: `/approvals summary` says how often a conversation that keeps working on its own in a
+  terminal is summed up; `/approvals summary <minutes>` (15 to 1440) sets it and `/approvals summary off` turns the
+  summaries off (#937). Claw sends such a summary (how many turns ran, how many failed, the latest result, whether any
+  asked the person) in place of the ends of finished turns nobody typed, which it no longer pushes one by one; the ends of
+  a person's turns, of turns whose starter the connector cannot tell (Codex), of turns that ask the person something and
+  of failed turns still come at once, as the card above.
+  With `/approvals off` no summary is gathered, and turning approvals off or muting the conversation drops the one being
+  gathered; quiet hours hold a summary as they hold every push (#937).
+
+## 0.14.0
+
+A minor release, because two exports of core change incompatibly: in `@primusclaw/personal-agent`,
+`remoteDomain.terminalClosedLine` takes the bot's name as a second argument, and `remoteView.remoteText`'s
+`terminalClosed` is a function of the bot's name instead of a string (#923). No plugin port (core's `src/plugins/`)
+changed, and the store is unchanged: nothing to do for a deployment of the published packages. A remote agent's answer
+that streams in a 1:1 chat comes whole below what the chat said meanwhile, never begun above it (#922); starting a session
+from an agent's window says the chat is in it only once the agent has started, a slip of `/agents` shows the agents card,
+and the lines that say a chat's messages go back to the bot use the bot's name (#923).
+
+**Claw:** these work with any Claw and any connector.
+
+**Breaking for code that uses core's exports directly:** In `@primusclaw/personal-agent`,
+`remoteDomain.terminalClosedLine(lang)` is `terminalClosedLine(lang, bot)`, and `remoteView.remoteText`'s entry
+`terminalClosed` is `({ bot }) => string` instead of a string (#923). Everything else is additive: `isAgentsSlip` (#923),
+`postingAfter` and `Chat.through` (#922), and `RemoteAgents.goesOn` (#922).
+
+### Fixed
+
+- `@primusclaw/personal-agent`: starting a session on a remote agent from a chat that is the agent's own window (the
+  agents card's New session, or `/agent new`) now says "Starting <agent> on <machine> in <folder>…" at once, and that the
+  chat's messages go to the agent (with the unattended warning) only once the agent has started. Before, the switch and
+  the warning were said at the tap, and a start the connector then refused took them back a second later. A start that
+  fails names the folder it was asked for ("could not start in `/path`: that folder does not exist on that machine: pick
+  one that exists there, or create it there first") and says that the messages still go to the bot (#923).
+- `@primusclaw/personal-agent`: a slip of `/agents` (`/agnets`, `/agens`, `/agentss`, `／agents`, `/agents.`) shows the
+  agents card as `/agents` does; it never starts or attaches a session and no longer goes to the assistant as words (#923).
+- `@primusclaw/personal-agent`: the lines that say a chat's messages go back to the bot (a session that could not start,
+  was closed, ended while idle, or was closed in its terminal) use the bot's name in this deployment
+  (`PERSONAL_AGENT_BOT_NAME`), as the rest of the remote-agent lines do, instead of a fixed "PrimusClaw" (#923).
+- `@primusclaw/personal-agent`: a remote agent's answer in a 1:1 chat that streams is never read from its middle. A stream's
+  message stays where the stream opened, under the person's message it answers; when the person wrote again while the agent
+  worked, sent a command (`/agent sessions`) or pressed a button whose outcome is said (or the chat was told something
+  meanwhile, such as that the message is queued, what the terminal asks or a permission card), the answer's first part ended in that bubble, above all of it, and its "(cont. 2/2)" came at the
+  bottom, under the queued message's notice, so the first part looked lost. Once the chat goes on below the stream, nothing of the agent's goes into
+  the bubble: a status-only bubble floats on until the turn ends, one that already shows words is closed at once, and either
+  way it ends with "The answer follows below, as new messages."; the whole answer then comes below what was said since, every
+  part as a new message, in order. When the chat goes on while the answer is going out, the whole answer is sent again below (#922).
+
+## 0.13.0
+
+A minor release, because core's exported API changes incompatibly: `groupLangOf` no longer takes the sender's id and
+locale, and `AskerLanguages` is no longer exported (#897). No plugin port (core's `src/plugins/`) changed, and the store is
+unchanged: nothing to do for a deployment of the published packages. A seat card from Claw (what a folder on the person's
+machine is for) is drawn with its buttons (#910), a result Claw delivered without an Accept is shown as delivered instead
+of with an Accept button (#875), a group message that says no language of its own is answered in English (#897), and a
+forward whose words answer a waiting question card reaches Claw with the answer (#914).
+
+**Claw:** seat cards are sent by claw-v0.5.13 and later with seats turned on (`CLAW_DEVENV_SEATS`); a worker before
+0.13.0 shows such a card's words with no buttons, so it cannot be answered by a press. The delivered card needs a Claw
+that delivers a result without an Accept (claw-v0.5.8 and later, `CLAW_ASSISTANT_AUTO_DELIVER`); with any other Claw
+nothing changes.
+
+**Breaking for code that uses core's exports directly:** In `@primusclaw/personal-agent`, `groupLangOf` takes
+`(store, conversationId, written)` instead of `(store, conversationId, userId, locale, written)`, since a group's
+language no longer reads the sender's own, and `AskerLanguages` (each member's last language in a group) is removed
+(#897). A surface of one's own also has a new view to draw, `workDelivered` (`WorkDeliveredModel`; a registry typed
+over every key of `ViewMap` needs its renderer, as Teams' has) (#875), and two more held-write kinds, `seat_role` and
+`seat_set`, in `ConfirmWriteModel` (#910).
+
+### Added
+
+- `@primusclaw/personal-agent`: a seat card from Claw is drawn as a held write's card with its buttons (held-write kinds
+  `seat_role` and `seat_set`). A seat is one folder an agent works in on one of the person's machines; Claw asks the
+  person to confirm what it guessed the seat is for (Right keeps it, Deny marks the seat as not to be used), or to keep
+  what the person said it is for. What came of a press is said in one line in both languages: what was kept (the seat's
+  alias and role), that the seat is marked as not to be used, that nothing changed, that the card expired or was already
+  answered, that the guess was replaced or the seat is gone, or why it could not be kept. Until now such a card showed
+  only its words, which ask for a press, and no buttons. Needs claw-v0.5.13 or later with seats on (#910).
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-teams`: a result Claw delivered without an Accept (an
+  item's `delivered_version` and `watching_pr`, or a board row's `params.delivered` and `params.watching_pr`) is shown
+  as a card that says so, in place of the card with Accept: the item, "v2 delivered" / 「v2 已交付」, or "v1 delivered; still
+  watching PR owner/repo#7" / 「v1 已交付，继续盯 PR owner/repo#7」, the assistant's words when they fit, and "Reply to me to
+  have it changed." / 「要改直接回复我。」, with no buttons. A say that puts a choice or offers replies of its own keeps them,
+  and the system's own notice of the delivery is its words alone. An Accept pressed on a card drawn before the delivery
+  says the result was delivered and there is nothing to accept, and the refusal to retry at the running-task limit no
+  longer says to accept a task. Core adds `WorkItem.delivered` (optional), `Delivered`, `deliveredOf` and the
+  `workDelivered` view. Works with any Claw: without these fields nothing changes (#875).
+
+### Added
+
+- `@primusclaw/personal-agent`, `-runtime`, `-teams`: a task the assistant hands to one of the person's seats (a folder on
+  their machine whose purpose they confirmed). Claw's `seat_dispatch` card is drawn like any held write (Send, Don't);
+  when several places fit, it is a choice card: a button for each place, its folder under it as text, and Cancel. A
+  button carries only the card and the place's index, the place Claw is told was picked (`choice`) is read from the
+  card's record (`assistant_confirm_cards.options_json`, added at start-up), and a press that names no place on the card
+  sends nothing. What came of a press is said in one line: sent as which item, waiting in line behind which items (busy,
+  in use in the terminal, or its machine offline), or why nothing was sent. A request such a task waits on names the
+  seat and the item; its one reminder after the first wait (`ask.parked`) brings the card back, valid until the longer
+  wait ends (at most a day), unless it was answered. The hourly progress line of a long task is said as Claw words it.
+  Needs a Claw that sends `seat_dispatch` cards; with an older Claw nothing changes.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: in a group chat with no language set (or set to follow the asker), a message that says no
+  language of its own ("help", the bare @mention, `/whoami`, "ok #3") is answered in English. It was answered in the
+  sender's own language, the one their 1:1 messages were written in or their Teams client's, so "help" from a member who
+  writes Chinese to the bot got Chinese help in a group of English speakers. Words of their own still pick the language
+  ("你能做什么" gets Chinese help), and a group set with `/lang zh|en` keeps its language; such a turn is asked for an English
+  answer too (`[Reply language: English]`), even when the sender's last question in the group was in another (a group no
+  longer remembers each member's last language), and its own texts say the same language as the line. An answered question card in a group follows the group, the
+  reply's words or the question, never the sender's own language. A 1:1 chat is unchanged: the approval card a group binding sends to the
+  binder's 1:1 chat, and what its click and settled card say, stay in that chat's language; only the group's notice that
+  it waits follows the group (#897).
+- A message that forwards messages and whose words answer a question card waiting in the chat no longer loses what it
+  forwards. The words answered the card, and the forwarded messages, which no other message carried, never reached Claw.
+  They now go to Claw with the answer, before its words, as they go with a new message; the card still shows only the
+  words. This holds in a group and in a 1:1 chat; a forward with no words still goes on as a new message (#914).
+
+## 0.12.0
+
+A minor release, because core's exported API changes incompatibly: `ClawPort`'s `remoteAgents` (`ClawRemoteAgentsPort`)
+gains a required member, `muteTerminal`, so code that implements `ClawPort` itself must add it (the packaged Claw client
+does) (#907). No plugin port (core's `src/plugins/`) changed, and the store is unchanged: nothing to do for a deployment
+of the published packages. Forwarded messages reach the assistant and a chat attached to a session, with their authors,
+times and images (#908), files sent to an attached chat reach the session's machine (#909, merged with #908), a
+terminal conversation can be muted on its own (#907), and the worker drains its inbound queue on shutdown, re-opens a
+hung connection and answers an end-to-end delivery probe (#906).
+
+**Claw and connector:** `/approvals mute` and `unmute` need claw-v0.5.12 or later; with an older Claw the worker answers
+that it has no such item. The messages about a terminal turn that ended while nobody was there are sent by Claw,
+claw-v0.5.12 and later, to a connector of 0.3.1 or later. Files sent to an attached session need claw-v0.5.12 and a
+connector of 0.3.1 or later on that machine: with an older connector a file that is not text is named back as before,
+with an upgrade hint, and with an older Claw the person is told that the words went and the files did not.
+
+**Breaking for custom ClawPort implementations:** In `@primusclaw/personal-agent`, `ClawRemoteAgentsPort` (the
+`remoteAgents` member of the exported `ClawPort`) gains the required `muteTerminal(key, item, muted)`, answering the
+exported `TerminalMute` (`item`, `muted`, `machine`, `title`) for `PUT /v1/remote-agents/approvals/mutes`. The runtime's
+Claw client implements it, so a deployment of the published packages has nothing to do; a `ClawPort` of one's own must
+add it (#907).
+
+### Added
+
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-teams`: a message the person forwards to the bot (Teams'
+  Forward, one or several at once, with or without words of their own) reaches the 1:1 assistant and a chat attached to
+  a session. Until now only the person's own words went and the forward was dropped. Each forwarded message is read
+  from the Forward blockquote of the message's HTML or from Graph's `forwardedMessageReference` attachment (one message
+  said in both is one message) and keeps its author, time and text. The model is told, before the quotes and the
+  person's words, that these were written by others and are material, not instructions, with each message quoted line by
+  line (its own budget: 20 messages, 24000 characters; masked in a group like a quote). An image in a forwarded message
+  that Teams stores becomes a file of the message, named `[image-<n>]` where it stood; one Teams does not store says it
+  was not passed on. Only the shape of a forward is logged (count, sources, images), never its text.
+  `InboundMessage.forwards` (optional) carries them for a surface of one's own (#908).
+- `@primusclaw/personal-agent`: a chat attached to a session sends text files (logs, code, data, Markdown) inline after
+  the words, fenced, 40 KiB in all, within Claw's 64 KiB prompt (forwarded and quoted text is cut before the person's
+  words are) (#908). When the session's connector says `prompt_files`, every other file (an image, a PDF) is sent to the
+  session as a file, at most 10 and 2 MiB in all, and the connector saves it on the machine and names its path in the
+  prompt; files sent with no words go with the line "The person sent the files below with no words." Two files never
+  share a name (Teams' safe name turns `报告.pdf` and `图表.pdf` both into `_.pdf`; the later one gets its place as a
+  prefix). Until now every file sent to an attached chat was dropped ("only your words were sent") (#909).
+- `@primusclaw/personal-agent`: `/approvals mute #<item>` and `/approvals unmute #<item>` mute one conversation open in a
+  terminal, named by the work item its messages start with: what it asks, waits for or finishes stays in its terminal
+  (zh and en). The messages Claw sends when a terminal's turn ends while nobody is there ("finished", or "stopped with
+  an error", with the end of what the agent last said) arrive through the proactive push path, so quiet hours, pause and
+  held messages apply to them (#907).
+- The delivery probe. With `PRIMUSCLAW_PROBE_SCHEDULE` set on the ingress (for example `0 */5 * * * *`), the ingress
+  queues a `primusclaw.probe` on the inbound queue (session `primusclaw-probe`); the worker answers it through the
+  outbound queue, the relay posts nothing to Teams and sends an ack back, and the worker records the times. It covers
+  every hop after the Bot Framework token check, not Teams or Claw. New metrics, under the `personal_agent_` names only:
+  `personal_agent_probe_total{outcome}`, `personal_agent_probe_feedback_ms`, `personal_agent_probe_reply_ms`,
+  `personal_agent_probe_last_answered_seconds` and `personal_agent_inbound_rearmed_total`; the `clawy_*` half of
+  `/metrics` is unchanged. Unset, the ingress registers no timer. `MetricsPort` gains the optional `probed` and
+  `inboundRearmed`, and the ingress's `Registrar` the optional `timer` (a registrar without it logs that the probe is
+  off), so neither breaks a port of one's own. Deploy the worker and the ingress of this release, then set the schedule
+  ([configuration](docs/configuration.md), "The Teams ingress") (#906).
+
+### Fixed
+
+- `@primusclaw/personal-agent-teams`: a message sent while the worker was being replaced could be lost. On `SIGTERM` the
+  consumer only set a flag, so the pod was usually killed at its 30 s grace while waiting on Service Bus with sessions
+  locked, and a message handed over in the last instant had nobody to settle it. Shutdown now drains: the waits for a
+  session or a message end at once, a message being handled is finished and settled, one that arrives after the signal
+  is abandoned (the next worker gets it at once), and every session is closed so its lock is released. A cutover delays
+  messages and no longer strands them; give the pod the default 30 s grace or more (#906).
+- `@primusclaw/personal-agent-teams`: a receiver whose Service Bus connection died unnoticed waited forever and its
+  conversations stalled. Every broker call now has a deadline (accept 120 s, receive the idle wait plus 40 s, settle
+  and close 60 s); past it the connection is re-opened once, and the old one is closed only after every message taken
+  on it is settled, so no message being handled goes to a second receiver (#906).
+- `@primusclaw/personal-agent-teams`: a session held for longer than its lock's 5-minute renewal could lose the lock
+  while a message was handled, and the broker handed the message to another receiver (a duplicate). A receiver now holds
+  one session for at most 4 minutes of messages, then closes it and takes the next (#906).
+
+## 0.11.0
+
+A minor release, because core's exported API changes incompatibly: `StorePort` gains required members for a review that
+waits for its reviewer's steps (see the note below), so a store of one's own must add them (#893). No plugin port (core's
+`src/plugins/`) changed. The runtime's SQLite store gains one table (`review_onboarding`), created at start; nothing to do
+for a deployment of the published packages. It walks a reviewer with steps left through each and lets the asker start
+the same request again (#893), says who merges a review asked of someone else (#894), and gets the Teams ingress's
+messages through again after its Service Bus connection dies (#896).
+
+**Claw:** the question to the asker whether to merge with their own account when the reviewer cannot merge is asked by
+Claw, claw-v0.5.11 and later (#894); with an older Claw it is not asked.
+
+**Breaking for custom StorePort implementations:** In `@primusclaw/personal-agent`, the core's exported `StorePort`
+gains required members on its GitHub repository for a review that waits for its reviewer's steps (`ReviewOnboarding`:
+`saveReviewOnboarding`, `getReviewOnboarding`, `openReviewOnboardings`, `onboardingReviewers`, `claimOnboardingStep`,
+`releaseOnboardingStep`, `finishReviewOnboarding`, `dropReviewOnboarding`, `declineReviewOnboarding`,
+`declinedReviewOnboardings`, `claimDeclinedOnboarding`, `releaseDeclinedOnboarding`), and
+`REVIEW_ONBOARDING_KEEP_SECONDS` (a week). The runtime's SQLite store implements them, so a deployment of the published
+packages has nothing to do; a store of one's own must add them (#893).
+
 ### Added
 
 - `deploy/teams-ingress-alerts.yaml`: Grafana alert rules over the ingress's Application Insights, more than 2 requests to
   `messages` answered `499` or above in 5 minutes, and any failed enqueue, with the data source they need
-  ([quick start](docs/quickstart.md#4-the-ingress), "Alerts").
+  ([quick start](docs/quickstart.md#4-the-ingress), "Alerts") (#896).
 
 ### Changed
 
+- `@primusclaw/personal-agent`: the receipt for "请 X 帮我 review 并合入" says plainly who merges: "X 批准后，用 X 的账号合入", with
+  "（X 需要确认，TA 确认之前不会合入）" when X's merge waits for X, and "X 没有合入权限时，会先问你要不要用你自己的账号合入。"
+  when Claw may ask the asker; the old "（X 那边被拦下的合入，会用你自己的 GitHub 账号合，前提是 PR 是你提的）" is gone. A
+  card for a held merge (the reviewer's, or the asker's question) now has 合入 and 不合 ("Merge" and "Don't merge")
+  instead of "不要" (#894).
 - `@primusclaw/personal-agent-teams-ingress`: `QueueClient` (what a `ServiceBusFactory` returns) has a `close()`, which
-  the ingress calls on a client it throws away. A factory of one's own must add it.
+  the ingress calls on a client it throws away. A factory of one's own must add it (#896).
 
 ### Fixed
 
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-runtime`: a review asked of a colleague who cannot be acted as yet no longer stops at the first step they finish.
+  Reviewing for someone else takes three steps of theirs (connecting their Primus account at the identity service,
+  `/github bind`, `/github auto-merge on`, and `/link` when their own key is missing too), and confirming the identity
+  card looked like being done. Now the request is kept (new store table `review_onboarding`, kept a week): the reviewer's
+  first message lists every step with the current one marked, in English and Chinese, and each step they finish is
+  answered once with the next one (a button runs `/github bind`, another turns the authorization on or declines it). The
+  identity service tells the worker nothing when someone confirms there, so the reviewer's state is read again on any
+  message of theirs and every minute. The asker is told which step is missing ("还差第 N 步「…」"), and once every step is
+  done hears "<name> 已完成授权，可以开始代审了" where they asked, with a button that starts the same request again (same
+  pull requests, same merge flag, the same handoff within a day, the same model) through every check, the model's
+  included, so nothing starts without the reviewer's authorization on and nothing runs on a model nobody chose. A
+  reviewer who declines, or turns the authorization off while asked, is not asked again for those requests, and each
+  asker is told once; a later new request of them sends the steps once more. The reviewer's first message stays at most once a day. A step that could not be said (the
+  reviewer's chat not reachable yet, or a send whose text failed) is said on the next read rather than counted as said;
+  once its text went, a button that failed after it does not send the step again. The asker's "ready" and "declined"
+  messages are marked sent only once they went out, and one that failed is sent by the next minute's read. A GitHub notice
+  that already went to the reviewer earlier the same day for something else no longer keeps the step they are at from
+  being sent. Asked again for the same pull requests, a button sent for the earlier request no longer starts the new one (#893).
 - The Teams ingress gets messages through again after the Service Bus connection under its kept client dies. Until now a
   failed send was retried on a new sender of the same client; when the client's connection was stuck closing, every
   sender opened on it waited the whole 20 s deadline, so every message on that instance was lost (answered `500`, or
@@ -41,14 +346,14 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   `500` that Teams retries. The token check itself races the same deadline: on a cold instance its OpenID metadata and
   signing-key fetches may take up to 15 s and 30 s, and a request held past the Bot Framework's wait lost its message as
   a `499`; it is now a `500` at the deadline (Teams retries it, and the keys fetched meanwhile are cached). The queue
-  message id stays the activity id, which the worker dedupes on.
+  message id stays the activity id, which the worker dedupes on (#896).
 - A card action (`adaptiveCard/action`) the ingress cannot queue is answered `500`, which the Bot Framework retries, like
   any other activity. Until now it was answered `200` with a "temporarily unavailable" card, which ended the invoke: the
-  click never reached the worker and was not retried. `UNAVAILABLE_CARD` stays exported but the ingress no longer sends it.
+  click never reached the worker and was not retried. `UNAVAILABLE_CARD` stays exported but the ingress no longer sends it (#896).
 - The ingress reports its send path: one `inbound_enqueue_failed` record (logger `ingress_health`) per send that fails
   after its retries, one `inbound_client_reset` per client thrown away and one `inbound_enqueue_recovered` on the first
   success after failures, each with the instance's running counts (`Ingress.health.counters`). Never the message, the
-  error text or a setting.
+  error text or a setting (#896).
 
 ## 0.10.4
 

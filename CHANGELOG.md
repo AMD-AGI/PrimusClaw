@@ -16,8 +16,8 @@ the same way, `MAJOR.MINOR.PATCH`, each with its own tag:
 | Release | Tag | Current version |
 |---|---|---|
 | Claw (the server: the `claw` image and the `claw` chart) | `claw-vX.Y.Z` | 0.3.1 |
-| Connector (`@primusclaw/connector` on npm) | `connector-vX.Y.Z` | 0.3.0 |
-| Personal agent (`@primusclaw/personal-agent`, `-runtime` and `-teams` on npm, the Teams ingress's Function package on the GitHub Release (its npm package `-teams-ingress` is not published) and the `personal-agent-teams` image, all at one version) | `personal-agent-vX.Y.Z` | 0.10.4 |
+| Connector (`@primusclaw/connector` on npm) | `connector-vX.Y.Z` | 0.3.6 |
+| Personal agent (`@primusclaw/personal-agent`, `-runtime` and `-teams` on npm, the Teams ingress's Function package on the GitHub Release (its npm package `-teams-ingress` is not published) and the `personal-agent-teams` image, all at one version) | `personal-agent-vX.Y.Z` | 0.15.0 |
 
 Every tag is a GitHub Release, and its notes are that version's release notes.
 The Teams app package (its manifest `version`) is not covered by these rules.
@@ -113,6 +113,126 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
+  DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
+  Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node
+  affinity is `preferred` when either list is set. A node in both lists is dropped from `specified-nodes` (avoid wins).
+  A running sandbox of such a template carries `agent-sandbox.io/preferred-node` (`true` or `false`). Claw passes the
+  field through untouched; see "Preferred nodes" in `claw/docs/plugins.md`. Until SaFE applies `excluded-nodes` as a
+  preference under that annotation, `excluded-nodes` stays a required `NotIn` while `specified-nodes` is preferred.
+- Claw: tasks handed to the user's seats (for users with seats; `CLAW_DEVENV_SEAT_DISPATCH=off` turns it off). `work_create` takes
+  `target: "seat:<seat_id>"`, or 2 to 5 places for a choice card (`confirm_write.options`, decided with `choice`). Each task is its own
+  remote item; a card is required unless the user's own attended message names one confirmed seat they already approved a card for
+  (and did not ask to confirm each time, and its agent asks before it acts). One task runs per seat, up to three queue; a terminal in use
+  is not typed into; the end wakes the router; permission requests are pushed with the item number and seat, parked requests reminded
+  once; a task running over an hour is said hourly with its latest step. Prompt `router-dispatch-v1`. See `claw/docs/remote-agents.md`.
+- Claw: a sandbox template of an app manifest can mount host directories read-only, `sandbox_templates[].host_mounts:
+  [{ "hostPath": "/shared/team/cache", "readOnly": true }]`, for example a cache the application writes through the
+  workspace's read-write mount and its measurement sandboxes only read. Each mount is a hostPath volume of the Agent
+  Sandbox template at the same path. Only `readOnly: true` is accepted, the path must be absolute and normalised and stay
+  clear of system directories, and an app run is refused (`403 sandbox_template_mount_not_granted`) unless the path lies
+  under a directory the template's workspace already mounts for sandboxes, read from SaFE as the caller. A template's
+  own Agent Sandbox `volumes` may no longer be hostPath ones, every key of a template must be ASCII (Agent Sandbox's
+  JSON decoder folds `ſ` onto `s` and `K` onto `k`), no object of a template may have two keys that differ only in case
+  (the decoder keeps the last), and the Agent Sandbox grant service refuses to issue or extend a grant whose template
+  spec has two such keys, or a hostPath volume at, under or above a system directory, mounted anywhere but read-only at
+  its own path, or mounted by a sidecar.
+- Claw: seats (default off; `CLAW_DEVENV_SEATS=on`, or the users in `CLAW_DEVENV_SEATS_USERS`). Each folder an agent works in on a
+  user's machines is a seat (`claw_devenv_seats`), made and kept from the sessions and conversations Claw already has. What it is for
+  counts only once the user confirmed it on a card: their own words (`seat_set`, in a turn answering their own signed-in message), or
+  Claw's guess (one tool-less model call with a schema-bounded answer, from the folder, its git remote and branch, the conversations'
+  titles, the start of the user's last 20 prompts there and, once per seat, the session's answer to one fixed question asked only while
+  it is idle and quiet for ten minutes, as an answer-only turn, and only of a connector that holds such a turn to a read-only mode and
+  a session that asks; the question opens with a fixed line saying the user's assistant asks it, read-only, once, so a
+  chat attached to that session that shows it is understood).
+  The router never reads a guess: a waiting guess card is named to it by its machine and reference only. `seat_roster` lists only what Claw computed or the user confirmed (no tags: a branch's name is the machine's)
+  and does not mark the turn; `devenv_list` and `GET /v1/remote-agents/seats` show each seat's alias and confirmed role. Shown only: nothing
+  is sent to a seat because of its role. See `claw/docs/remote-agents.md`, "Seats".
+- Connector: the heartbeat reports each session folder's git remote and branch (`workspaces`, capability `git_info`), read from git's
+  files and normalized on the machine (`host/owner/repo`, no user or credential); a prompt with `answer_only: true` (capability
+  `answer_only`) runs in the agent's read-only mode (switched to for that turn and back) and refuses, on the machine, every
+  permission, plan and question its agent asks for in it; it is refused in a session that does not ask, for an agent with no
+  read-only mode, and while a turn runs or prompts wait there (`answer_only_busy`). The user's own prompt, or a `set_mode` sent
+  during that turn, stops it; the mode is set only after it ended, and the read-only mode is never saved as the session's own.
+- Claw: the assistant knows what it can and cannot do. Its router turn has a new read tool, `claw_capabilities`, that
+  answers a list generated from what that turn really has: the tools registered on its assistant server, each by how
+  it takes effect (`acts_at_once`, `asks_first`, `reads`), the deployment's switches (pull request and job watching,
+  triggers, memory, reviews, development environments, personal skills, files and images), its lookups, the user's
+  review mode (`fully_auto` or `high_risk_confirm`) and its limits as data that is on or off (no email, calendar,
+  document stores or voice; the chat apps it is in), each lifted where the deployment provides it. The router is told
+  to call it first for any question about its abilities, limits or how it compares with other assistants and to
+  answer only from it (`router-self-v5`, `router-read-v18`); "every change goes through a work item that asks first"
+  is no longer said, since its own tools act by themselves. `GET /v1/assistant/capabilities` serves the same list to
+  the signed-in user. Asked what it could not do, it used to answer from guesswork and name limits it does not have.
+  An entry is on only where it works: web search and page reading as the Brain running the turn has each of them
+  (the Brain names them to the assistant's server in `x-claw-web-tools`; the API's own list, which no Brain serves,
+  claims neither, and where that leaves nothing else to look up lists `look_up` as not known, `on: null`, rather than
+  off), reviews and the review mode only where a review can be started from the assistant (reviews and
+  review items on) and the user has bound a GitHub account (a review as them acts with it), pull request watching and
+  GitHub comments only where the user has a GitHub token as those tools resolve it (a `GH_TOKEN` in their settings, or
+  their `/github bind` binding where bindings count), and memory only where the user's own setting has it and the
+  conversation keeps it. An entry that is off says so (and, for GitHub, what to connect), and the tools that would
+  refuse because of it are listed under `off_here` rather than as acting.
+- Claw: the super-agent evaluation grades an answer about the assistant against that list. A case with
+  `self_knowledge` reads the identity's list before it is sent; an answer that states a limit the list contradicts,
+  or claims an ability it lists as off, is flagged and is no pass without a judge, which is given the list as the
+  truth and the flagged words and decides; an entry the list does not know (`on: null`) is graded neither way; a case
+  whose list was not read never passes. Nine such cases are in
+  `sa-eval-cases/catalog/self-knowledge.jsonl`, and four in the router evaluation (`self-01`..`self-04`).
+
+- Claw, connector, personal agent: a turn of a Claude Code or Codex conversation open in one of your terminals that ends
+  while nobody is at that terminal is said in your 1:1 chat: finished, with the end of what the agent last said, or
+  stopped with an error (Claude Code's `StopFailure` reason). The connector's approval hooks now also run on
+  `StopFailure` (Claude Code) and `Stop` (Codex); the connector posts `terminal_turn_end` only once that terminal has had
+  no input for a minute after the turn ended, never while a chat follows the conversation, and not for a `Stop` that
+  leaves background tasks running. Claw files it under the conversation's work item and says at most one end per
+  conversation every five minutes. `/approvals off` turns these off with the questions; `/approvals mute #<item>` (and
+  `unmute`) does it for one conversation (`PUT /v1/remote-agents/approvals/mutes`): its open card session is closed,
+  and its questions, waits and ends stay in the terminal. See `connector/README.md`, "When a turn ends while you are
+  away".
+
+- Claw: an app run's `app` block also says what the run is doing while it is alive: `app.restarts`, how many times the
+  application was started again, and `app.last_exit`, `{ returncode, at, cause }` of the last time the application
+  stopped (`null` until then), moved on every exit. A crash-looping application used to read only `status: running`
+  with nothing else until its run ended. `cause` is a closed list (`exited`, `start_failed`, `sandbox_lost`,
+  `restarts_exhausted`, `deadline`, `cancelled`, `task_closed`); no free text is carried. See `claw/docs/run-api.md`,
+  "App runs".
+- Claw: `app.restarts` is split by kind. `app.crash_restarts` counts the restarts for the application's own failure (an
+  exit without `final`, a launch that kept failing, its container failing), the ones `restart.max_restarts` bounds;
+  `app.platform_losses` counts the sandboxes the platform took away (node lost, no node to run on) that were replaced.
+  `app.restarts` is now their total, so a reader of it keeps working; before, it carried only the first and a platform
+  loss was in no count. Both are on `GET /v1/tasks/:id` (`item.app`) and `GET /v1/runs` (`app`), and keep their value
+  once the run has ended (the Brain now carries the platform-loss count onto the run's final `last_exit`). See
+  `claw/docs/run-api.md`, "App runs".
+- Claw: a plugin can let an app run change its manifest's sandbox templates. `overridable.sandbox_templates` declares,
+  per template name, which of `fromImage` (a string rule with an `enum` or a `pattern`), `per_gpu_count` (an integer
+  `enum` or range) and `resources` (a `max` Kubernetes quantity for each of `cpu`, `memory`, `ephemeralStorage` and
+  `sharedMemory`) a launch may set; `overrides.sandbox_templates` on `POST /v1/sessions/:id/tasks` (`mode: "app"`) names
+  the values, for example `{ "runner": { "fromImage": "...", "per_gpu_count": 4, "resources": { "requests": { "cpu":
+  "24", "memory": "1400Gi" } } } }`. The values are checked against the declaration and applied to a copy of the
+  manifest (the card count becomes `[n]`; `fromImage` and `resources` land where Agent Sandbox reads them; each given
+  request or limit replaces that entry; `sharedMemory` becomes `gpu.sharedMemory`), which must still validate: a request
+  above its limit, a shared memory above the memory the template will get (its memory limit, else its request, else
+  the per-card default of 224Gi times its fewest cards), or two templates of one role with the same card count is
+  refused. Quantities are compared exactly, as Kubernetes rounds them, not as floating-point numbers. A refusal is `400 plugin_overrides_invalid` naming each field, and nothing is created. The run stores and
+  grants the effective templates, records the values in `metadata.plugin_overrides`, logs only the keys, and binds them
+  to the `Idempotency-Key`. One generic plugin can so serve several model sizes instead of one plugin per size. A plugin
+  that declares nothing launches exactly as before. Agent Sandbox applies a template's `resources` and
+  `gpu.sharedMemory` from the release that reads them. See `claw/docs/plugins.md` section 4.
+- Claw: an app run (`mode: "app"`) carries an `app` block on `GET /v1/tasks/{id}` (`item.app`) and on every form of
+  `GET /v1/runs` (`app`, `null` for other runs). `app.sandbox` says where the run's sandbox is -- `state` (`pending`
+  while it is being created, queued or starting, `running` once the platform reports it Running, `ended`),
+  `workload_id` and `since` -- where until now the task read `running` from the moment a worker accepted it, however
+  long its sandbox stayed queued or pulled its image. `app.outcome`, once the run has ended, says how as stable fields:
+  `cause` (a closed list: `exited`, `restarts_exhausted`, `start_failed`, `deadline`, `cancelled`, `task_closed`,
+  `no_exit_record`, `sandbox_rejected`, `sandbox_create_failed`, `sandbox_unschedulable`, `sandbox_start_timeout`,
+  `sandbox_failed`), `returncode`, `final` and `error` (the application's `exit.json` `error`, or the platform's reason
+  for a `sandbox_*` cause; masked, one line, at most 300 characters), so a caller no longer matches on the prose of
+  `failure_reason`, which is unchanged. `placement.workload_id` on `GET /v1/runs` now names an app run's sandbox; it was
+  always empty. To tell a run that never got a sandbox from one whose application failed, the run's row now records why
+  it has no sandbox (the provisioning code and the platform's words, scrubbed) while it waits, until one is Running.
+  A wait for a sandbox cut short by the run's own cancel or deadline is never counted as a sandbox the platform failed
+  to give, so such a run ends as `cancelled` or `deadline`. See `claw/docs/run-api.md`, "App runs".
 - Claw: metrics for the API's event consumer: `claw_api_event_consumer_consecutive_failures` (deliveries this replica
   retried since it last stored or set aside an event), `claw_api_event_quarantined_total{reason}` (`unparseable`,
   `unstorable`, `bounded`), `claw_api_event_sanitised_total` (events stored with a character replaced), and, read from the server every 30 seconds,
@@ -168,8 +288,156 @@ release version, and its `appVersion` stays `latest`.
   Roll out Brain before the API. See "Placing a session's sandboxes on labelled nodes" in
   `claw/docs/sandbox-session-lifecycle.md`.
 
+- Claw: metrics and alerts for outbound notifications. `claw_notification_outbox_oldest_pending_age_seconds`
+  and `claw_notification_outbox_pending` are read from the outbox table at each scrape, so they show a
+  stall even when the delivery loop itself has stopped; `claw_notification_delivery_total{outcome}` and
+  `claw_notification_quarantined_total{reason}` count what became of each attempt, every series exported at 0 from
+  start-up so a pod's first quarantine is an increase Prometheus sees. `claw/deploy/promql/notification-outbox.rules.yaml`
+  is a Prometheus rule group with two alerts, `ClawNotificationOutboxStalled` (a notification has waited more than 15
+  minutes, for 5 minutes) and `ClawNotificationQuarantined`, tested with `promtool` in CI.
+
+- Claw, personal agent: `/approvals` with no word says the whole state in one message: whether approvals from terminals are on, how
+  often a conversation that keeps working on its own is summed up (or that summaries are off), and the conversations the user
+  muted, each with its `#<item>` (what `/approvals unmute #<item>` takes), its name now (as its machine lists it, else the title
+  it had when muted), its machine and since when (UTC), or that none is muted. Claw serves them on
+  `GET /v1/remote-agents/approvals/mutes` (the user's own only, newest mute first: `item`, `machine`, `title`, `muted_since`; `item`
+  is the latest work item of the conversation, null when none is left), named as `devenv_list`'s `muted_conversations` names them,
+  which now carry `item` too. The personal agent needs the Claw release with this entry: with an older Claw, `/approvals` says
+  the setting cannot be reached now.
+
 ### Changed
 
+- Claw: one session, one seat. A seat is now one conversation of an agent on the user's machine (`claw_devenv_seats.conversation_ref`,
+  the agent's own id of it), not a folder: six named Claude Code sessions in one folder are six seats, each called what that session is
+  called (as `/agents` shows it), each with its own confirmed role, alias, queue, guess and cards (still one guess card at a time, at
+  most three a day). Every conversation a connector reports and every one a session open through Claw holds is a seat. A seat of a
+  folder made before moves to the session that occupies it (its session's conversation, else the one open there now, else its latest),
+  keeping its alias, role and auto dispatch; where that conversation already had a seat holding less of the user's words, the two become
+  one, with the other's tasks (when both hold the user's words, the next session there is tried; a folder's seat none is left for
+  takes no task, `seat_unbound`, rather than a guessed session). A task for a seat takes over that very conversation (or goes into the session holding it), never a new
+  session in its folder (`new_session` for such a seat is refused, `seat_new_session`). When the machine refuses to start the session that was to take over (or type into) the seat's conversation because that conversation is not there (`unknown_session` as that session's first word; the same reason later, for a session the machine no longer knows, only closes that session), the task fails saying so, and the seat is
+  `gone` in the roster and refused (`seat_gone`) until its machine lists that conversation again; one a session open through Claw held,
+  closed on a machine where no agent takes conversations over, is `gone` too. Prompts `router-seats-v3`, `router-dispatch-v2`.
+- Connector: the Claude Code hooks (the session hooks and the approval hooks) are installed and kept in place by the connector
+  itself, as it keeps itself up to date. Every start, including the first run after an auto-upgrade, makes sure each Claude
+  config directory it serves has them and that they run the installation that is running (stale node or script paths are
+  rewritten), with one line in the connector log when something changed and nothing shown to the person. Only entries marked
+  `--managed-by claw-connector` change; the file is written through a rename under a lock, re-read if another writer changed
+  it meanwhile, and backed up once (`settings.json.bak-claw-<time>`) before the first change to anything of the person's.
+  `init` and `pair` no longer ask or print a command: they add the hooks unless `--no-hooks` / `--no-approval-hooks`. An
+  explicit no is kept for good in `claude-hooks.json` in the configuration directory: `hooks uninstall` (`--approvals` for the
+  approval hooks only), `--no-hooks` / `--no-approval-hooks`, or a no to the question 0.1.23 to 0.3.4 asked; `hooks install`
+  (`--approvals`) and `--hooks` take it back. `hooks install` now installs the approval hooks too, unless they were taken out
+  or `CLAW_APPROVAL_HOOKS=off` is set. Versions up to 0.3.4 recorded no other no, so the first start after the upgrade reads it
+  from what is in place, once: a set none of whose hooks is in an existing Claude config directory stays out there; `init`
+  and `pair` run after the upgrade add both sets.
+  The one-time question about the approval hooks after other commands is gone. Codex and Cursor hooks are unchanged (Codex
+  needs the person to trust a new hook). See `connector/README.md`, "The Claude Code hooks are kept in place".
+- Claw, Agent Sandbox: a sandbox template says how its sandbox mounts its workspace's storage with `workspaceStorage`:
+  `"on"` (the default, as before), `"off"` (none of it; the SaFE Workload gets
+  `primus-safe.workload.use.workspace.storage: "false"`) or `"readOnly"` (all of it read-only, init containers
+  included, without the per-user directory; the Workload gets `primus-safe.workload.workspace.storage.readonly: "true"`,
+  which needs a SaFE that knows it). A template's `host_mounts` now need `"off"` or `"readOnly"` where Agent Sandbox
+  reads the template (the nested `template` when it carries the `fromImage`), or the manifest is refused
+  (`422 app_manifest_invalid`, at `sandbox_templates[i].workspaceStorage`): a read-only mount beneath the workspace's
+  read-write mount protected nothing, since the sandbox could write the same directory through its parent, and the
+  sandbox platform's pod admission refuses such a mount on external nodes, where the create then hung until its
+  pending timeout. Any other value is refused too. Apply the updated CodeInterpreter CRD before rolling the control
+  plane. The grant service refuses to issue or extend a grant whose template has a hostPath volume with the storage
+  on, and a sandbox is not created from a grant template that has host paths with the storage on. `"readOnly"`
+  requires the sandbox to keep all its writes on local disk; roll it out per template with a canary. Incompatible: a
+  manifest with `host_mounts` registered before this change is refused until it sets `workspaceStorage`.
+- Claw, personal agent: the message for a terminal turn that ended while nobody was at it says which conversation first. Its
+  title is the conversation's name (as Claude Code's session list shows it, else its title) with its status (finished, or
+  stopped with an error and why); one small line names the tool, the machine, the folder and the item number. Then what the
+  agent did, in whole sentences from the start of its last answer (from its summary block or last paragraph when the
+  connector had to cut it), never a tail that starts mid-sentence; its whole last answer folds out under *Show all*; buttons
+  send `/agent attach <ref>` (for a conversation its connector lists) and `/approvals mute #<item>` as the user's own
+  message. Claw sends what the card shows as `remote.end` on the `assistant.say` (`kind` `done` or `error`), with text for a
+  channel that shows no cards; the rules of when it is said (one per conversation every five minutes, `/approvals off`,
+  mute) are unchanged.
+- Connector, Claw, personal agent: a terminal turn's end is pushed at once only when a person started that turn (typed at
+  the terminal, a queued prompt, an accepted suggestion, a slash command), when its answer asks the person something or waits
+  for their decision (a question at the end, or explicit choice, approval or confirmation words in Chinese or English), or when
+  it failed. The connector reads who started the turn from Claude Code's transcript (`origin.kind`, `promptSource`) and sends it
+  as `origin` on `terminal_turn_end`; ends of turns nobody typed (another session's message, a schedule, a hook) that follow one
+  another before the terminal has been quiet a minute are sent as one, the newest, with `turns`, `earlier` and `since` (at the
+  latest fifteen minutes after the first; `failed_earlier` and `asked_earlier` count failures and questions among them, and
+  `earlier_failed` marks which of `earlier` failed; such a run is pushed, and its message and card lead with that earlier turn's
+  question or error in whole sentences, or say how many earlier turns asked or failed when their words are no longer carried,
+  before the latest turn's result), and a new
+  prompt holds an end not yet told until its own turn ends. Claw gathers the ends it does not push (the earlier turns of a run
+  it does push, and the ends the five-minute gap holds back, too) on the conversation's item and says, at most once per
+  conversation every hour, what it did since: how many turns, how many failed, the latest result in whole sentences, and
+  whether anything asked the person (`remote.kind` `progress`). `/approvals summary <minutes>|off` (15 to 1440; `PUT
+  /v1/remote-agents/approvals/summary`, read back on `GET /v1/remote-agents/approvals` as `summary_minutes`) sets the interval;
+  `/approvals off`, a mute and quiet hours hold summaries as they hold every push. A connector before this release, a Claude
+  Code without these transcript fields, and Codex are told as before.
+- Agent Sandbox: a GPU template's CPU, memory, pod storage and `/dev/shm` now come from the template when it sets them,
+  instead of always 24 CPU, 224Gi memory, 187.5Gi storage and 125Gi shared memory per card. A sandbox can ask for what
+  it needs (for example 16 CPU and 448Gi for two cards, or 32 CPU and 1792Gi for eight) and leave the rest of the node
+  to CPU sandboxes. Before, `resources` on a grant or owner policy template with GPU counts was silently overwritten.
+  Each of `cpu`, `memory` and `ephemeral-storage` in `resources.requests`/`resources.limits` is resolved on its own: a
+  value given only as a request is also the limit, one given only as a limit is also the request, and one given in
+  neither keeps the per-card size times the card count. `/dev/shm` is the spec's `gpu.sharedMemory`, else 125Gi per card
+  lowered to the memory limit when that is smaller. The card count still comes only from `perGpuCount`. A template with
+  no `resources` or `gpu` is sized exactly as before. A value that is zero, negative or not a quantity, a request above
+  its limit, a shared memory above the memory limit, any other resource name on a GPU template, or a `gpu` key other than
+  `sharedMemory` (`count`, `product` and `resourceName` are still accepted and ignored, so a stored policy with them keeps
+  applying), is refused with `400` (`invalid_grant` or `invalid_owner_policy`) naming the field, and nothing is
+  registered. A template without GPU counts keeps its `resources` as written, and its `cpu`, `memory` and
+  `ephemeral-storage` are now checked the same way. Claw already passes a manifest template's fields through unchanged, so an app manifest's
+  `sandbox_templates` entries can set these now. See `sandbox/docs/E2B.md` (GPU template size). Deploy the sandbox control
+  plane (`agent-sandbox-controlplane`); Claw is unchanged. Templates registered before the release keep their size until
+  their grant is issued again.
+- Claw: an app task's `deadline_at` is the run's own time limit, the smaller of the manifest's
+  `limits.max_runtime_sec` and the request's `resources.grant.max_runtime_sec`, counted from the run's creation: the
+  moment the Brain stops it. It used to be the generic task budget (72 hours) from the task's start, which said
+  nothing about when the run would end. An app run with neither limit keeps that budget, and other tasks are
+  unchanged. A run whose request asked for less than its manifest's limit is now stopped at the request's (the Brain
+  used to stop it at the manifest's only). The deadline backstop now gives an app run its application's
+  `stop_grace_sec` (at most an hour) past the deadline before it closes the task, so it no longer closes a run the
+  Brain is still stopping as `run_budget_exhausted`.
+  The request's `resources.grant.max_runtime_sec`, the manifest's `limits.max_runtime_sec` and
+  `APP_SANDBOX_CAPS.max_runtime_sec` must now be a whole number of seconds from 1 to 2147483 (about 24.8 days): a
+  fraction or 0, which the grant issuer already refused, or a longer limit, is refused at admission with
+  `400 app_resources_invalid` (an `APP_SANDBOX_CAPS` outside it stops the API at start-up). Limits in use today are at
+  most 259200 seconds.
+- Claw API: a review asked of someone else ("review and merge", R asking X) is now merged with the reviewer's account
+  whenever the reviewer can merge it, and the requester's own account is used only when the reviewer cannot, and only on
+  the requester's yes. Under X's `fully_auto` the merge is made at once; under `high_risk_confirm` a held merge waits for
+  X's own confirmation, and the review items' sweep no longer merges it with R's account because it is held (it reads the
+  pull request with X's account only and asks R nothing). When X approved and X's merge of the current head was refused
+  because X's account may not merge there (`no_merge_permission`, or the new refusal `merge_not_permitted`: GitHub
+  refused the merge with a 403, 405 or 422, or a merge-queue refusal, in its words for a permission, such as a protected
+  branch that restricts who may push; a 403 in other words, or one with Retry-After or a rate limit, is not one, since a
+  retry may get past it), the sweep asks R once per head, with the same
+  gates as before (R wrote the pull request and may push, X's approval of the head is on GitHub, CI green, no open thread,
+  merge state `CLEAN`, strictly: unlike X's own merge, `UNSTABLE` is not read as open even when only checks the base
+  branch does not require failed, and a branch with a merge queue no longer lifts this gate, so R is not asked and R's
+  account queues nothing while the state is `UNSTABLE` or `BLOCKED`): a `claw_github_confirmations` row of the new kind `requester_merge` whose acting user is R, sent to
+  R's own assistant conversation as an `assistant.say` carrying `confirm_write` (kind `github_merge`): "X 已批准 …，但 X
+  没有合入权限；要用你自己的账号合入吗？" with 合入 and 不合 (or `批准 #<ref>` / `拒绝 #<ref>`). R's yes, through the
+  same decision routes as any held write, reads every gate again and the head must be the one R was asked about; then R's
+  account merges (or queues) it, audited as `gh_pr_merge_as_requester`, and a held merge of X's for that head closes as
+  merged by R. R's no leaves it unmerged and ends the item; R is not asked again for that head. The item stays in
+  progress while R's answer is awaited, and X is not asked about R's question. The sweep always reads the pull request
+  with X's account first, and uses R's account only once that read shows X's merge of the current head was refused, so a
+  push after X's refusal is read with X's account only and R's credential is not fetched. Review items opened before this change
+  follow the new rule after the deploy: a merge held for X waits for X, and R is asked only as above.
+- Personal agent: the receipt for "请 X 帮我 review 并合入" says plainly who merges: "X 批准后，用 X 的账号合入", with
+  "（X 需要确认，TA 确认之前不会合入）" when X's merge waits for X, and "X 没有合入权限时，会先问你要不要用你自己的账号合入。"
+  when Claw may ask the asker; the old "（X 那边被拦下的合入，会用你自己的 GitHub 账号合，前提是 PR 是你提的）" is gone. A
+  card for a held merge (the reviewer's, or the asker's question) now has 合入 and 不合 ("Merge" and "Don't merge")
+  instead of "不要".
+- Personal agent: a result Claw delivered without an Accept (`delivered_version` on the message's item, from a Claw with
+  `CLAW_ASSISTANT_AUTO_DELIVER` on) is shown as a result card instead of the "Accept vN" card: "v2 delivered" ("v2 已交付"),
+  or "v1 delivered; still watching PR owner/repo#7" ("v1 已交付，继续盯 PR owner/repo#7") while the item follows its pull
+  request, with what the assistant said and "Reply to me to have it changed." ("要改直接回复我。"), and no buttons. The
+  system's own notice of such a result is its words alone, and a later say about the item that puts a choice or offers
+  replies of its own keeps its choice card and replies. An Accept pressed on a card drawn before the result was
+  delivered says it was delivered and there is nothing to accept; an item that still waits for an Accept gets its card and
+  buttons as before. The retry refusal at the limit of running tasks no longer suggests accepting one.
 - Connector: on a paired machine whose configuration is on the container's own file system, the note on where to keep
   it no longer names the personal agent's bot: it says to "ask the assistant in your chat for a new pairing command".
   The bot's earlier default name collides with third-party products, and each deployment now names its bot itself.
@@ -184,6 +452,90 @@ release version, and its `appVersion` stays `latest`.
   (#872).
 ### Fixed
 
+- Connector: a conversation that had just ended (a `claude -p` that returned, a terminal that exited) kept showing as in use on the
+  phone, with only the view-only button, for up to a sessions look (10 s) plus a heartbeat, and up to a heartbeat interval (30 s)
+  when it had been resumed and ended again between two looks. A change in Claude Code's session registry, and the `Stop`,
+  `StopFailure` and `SessionEnd` events of the approval hooks, now make the connector look at its conversations a second later (one
+  look for however many arrived), and the periodic look compares with what the last heartbeat reported, not with the look before it.
+  A heartbeat is sent only when what the phone is shown differs from what the last one said, and one asked for while a heartbeat is
+  on its way follows it at once.
+- Personal agent: a message that starts with the bot's name typed as words ahead of a command (`@clawy /approvals`: what Teams on a
+  phone sends when the name was typed and not picked, with no mention behind it) was read as a sentence and answered by the
+  assistant, never as the command it carries (2026-11-26, `/approvals` answered with the assistant's overview). The name (the
+  deployment's, with or without the `@`) is now dropped from the text as a picked mention is when a command word follows it, in a 1:1 and in a group chat; any other message, the name alone, a word that merely starts with it
+  (`@clawyx`), or the name before words that are not a command, stays as typed, and the mentions of other people keep their place
+  in the words. A name dropped this way, with the `@` or without, also names the bot first: in a 1:1 chat attached to a remote
+  session `clawy /clear` stays with the bot as `@clawy /clear` does, and no slash word reaches the coding agent bare.
+- Claw: the assistant named the user's sessions differently from their `/agents` card. `devenv_list` gave a session's title (the
+  name the user gave it on their machine) only with `detail: "activity"`, and its default read listed each machine's first six
+  sessions, not the ones the card shows; asked again with a plain read, the router called the titles it had given made up and said
+  it could not read them. Every read now gives each session's `title` and `id`, the default read lists exactly what the card shows
+  of each machine, in its order (the rest when that machine is asked for, marked `not_on_agents_card`), and the router names
+  sessions by title and label (the labels `devenv_send` takes as targets) and nothing its results do not list. A seat is now called
+  what its sessions are called on the machine: `seat_roster` lists the ids of the sessions in each seat (which `devenv_list` names)
+  and takes `name` (a session's name or the alias, compared by Claw and never listed; a name the user's message does not hold marks
+  the turn), `seat_set` takes `name` too, and the seat cards show the session names beside an alias (one line, at most 40
+  characters, control characters removed). Seats prompt router-seats-v2. Router prompt router-devenv-v16.
+- Claw: asked "did I mute only this one conversation?", the assistant said it could not tell: no tool it reads carried the mutes
+  (`/approvals mute #<item>`, or a card's mute button), only titles, states and activity. And with more sessions on a machine than
+  the `/agents` card shows, it said the count as "8 in all, 8 listed, 1 not listed". `devenv_list` now gives
+  `muted_conversations` (every conversation the user muted, from Claw's own record: its machine, id, title now, label, since
+  when and the item that unmutes it) and each session's `muted` (and `muted_since`), and `sessions_listed` beside `session_count` and `sessions_not_shown`;
+  `seat_roster` gives each seat's `muted`. The router answers mutes and counts from these and never says it cannot tell.
+  Router prompt router-devenv-v17.
+- Claw: a task handed to a seat within about 30 seconds of the end of the seat's previous task was queued as "the seat
+  is busy" with nothing ahead of it, and a task already waiting did not go on that end: the prompt of a task whose turn
+  had ended still counted as work in progress until the connector's next heartbeat acknowledged it, and that heartbeat
+  sends nothing waiting, so the task waited for the next event or the one-minute seat sweep (up to about a minute). A
+  prompt whose `turn_end` (or refusal) names its `cmd_seq` no longer counts as pending, so the seat is free at its end.
+- Claw: the answer a seat's agent gave by itself, after a command it put in the background finished, was lost when its
+  task had been opened again meanwhile (waiting for the seat that very turn kept busy) or sent to a new session: it
+  is now said as that task's late word. The five-minute quiet that ends such a turn for an older connector now waits
+  35 minutes while a tool call of the turn is still running, past the 30 minutes connector 0.3.3 waits then itself,
+  so a long command no longer frees the seat while it runs.
+- Connector and Claw: a seat whose agent put a command in the background stayed busy for good. Once the command
+  finished, Claude Code took a turn by itself to answer it; the connector forwarded that turn's output but never ended
+  it, so Claw read the session as working, the seat's queued tasks waited until the machine went offline, and the
+  command's result never reached the chat. The connector now ends such a turn with a `turn_end` that names no prompt
+  (`cmd_seq: null`, `agent_initiated: true`): at the usage the agent reports at the end of its model turn, else after
+  two minutes of quiet (30 while a tool call of it runs; never while it waits for an approval), when a prompt starts,
+  or when the agent exits; a cancel stops it. Claw then frees the seat, sends what waits in its queue, and says that
+  turn's answer once in the chat as a late word of the task whose turn ended before it. From an older connector,
+  which never ends such a turn, Claw counts a session as working for at most five minutes after its last event when
+  every prompt it sent there has its own `turn_end` (matched by `cmd_seq`, not by order: a prompt queued behind a
+  running turn, or sent while the agent is on a turn of its own, is recorded before that turn's end and stays working
+  until its own end). A prompt that starts while a permission request of such a turn waits takes the turn over without
+  ending it, so the request stays one the user is waited on for.
+- Claw: a plugin write (`POST /v1/plugins`, `POST /v1/plugins/upsert`, `PUT`/`PATCH /v1/plugins/:id`,
+  `POST /v1/plugins/:id/new-version`) runs the app manifest's static checks on `resource.app.manifest` and refuses a
+  manifest that fails them with `422 app_manifest_invalid` and its `issues`, writing nothing. A sandbox template with
+  `host_mounts` `readOnly: false`, its own hostPath `volumes`, a system directory such as `/etc` or a `..` segment used
+  to be stored (201) and refused only when an app run was created. Whether a mount lies under a directory the
+  sandbox's workspace grants (`403 sandbox_template_mount_not_granted`) is still checked at app run, where the
+  workspace is known. A write without `resource`, or with no `app` in it, is not checked.
+- Claw: a run whose deadline was more than about 24.8 days away was stopped at once. The Brain stops a run at its
+  `deadline_at` with a timer, and Node fires a timer longer than 2^31 - 1 ms after 1 ms; an app run's deadline can be
+  its own time limit, which a request or manifest could set that far out. The timer now waits in steps no longer than
+  that, so any deadline fires when it comes, and admission refuses a time limit above 2147483 seconds (see Changed).
+- Claw: an A2A push notification that its webhook keeps refusing no longer holds back every later notification for that
+  webhook for up to an hour. After eight failed attempts (about twenty minutes) it is set aside: its outbox row is
+  closed, a copy is kept in the new `claw_a2a_push_dead_letters` table for 14 days, the log line
+  `a2a_push.quarantined` names it without its content, and the next notification is sent, still in order. A
+  notification is no longer dropped just because it is an hour old, so a receiver that comes back after a longer outage
+  gets what it was owed. A notification whose text holds a NUL character or a lone UTF-16 surrogate, which PostgreSQL's
+  `jsonb` refuses, is stored with U+FFFD in their place instead of failing the write and losing the notification. New
+  metrics: `claw_a2a_push_delivery_total{outcome}`, `claw_a2a_push_quarantined_total`,
+  `claw_a2a_push_head_consecutive_failures` and `claw_a2a_push_oldest_pending_age_seconds`. A notification is set
+  aside even when its dead-letter copy cannot be written (it is then closed as `quarantined_unrecorded:<status>`,
+  and its config is kept so the row, the only copy left, is not deleted with it). Each
+  delivery attempt, config read and name lookup included, now ends within 45 seconds, inside the 120-second claim lease,
+  so a lookup that hangs can no longer let another replica send the next notification before a late copy of this one.
+  Only an attempt that reached the receiver (a request started, or its name looked up and not found) counts toward
+  the eight, so a slow or failing database cannot set aside a notification whose receiver is healthy; one that goes an
+  hour and at least three passes without any attempt reaching its receiver (a name lookup that hangs every time) is
+  set aside as `unsent:<status>` (a gap of more than 50 seconds between such passes, as when no worker ran, starts the
+  hour again), and one written before the upgrade is sent at least once more before it can be set aside. See "Push
+  notifications" in `claw/docs/a2a.md`.
 - Claw: a run whose sandbox the platform did not create or schedule now ends failed, with a stable `failure_reason` and
   the platform's own words as its message, on `GET /v1/runs`, the run row, the session's events (a `sandboxStatus`
   event with `status: failed`), the A2A task status (the message carries `metadata.failure_reason`) and the `run.failed`
@@ -242,6 +594,24 @@ release version, and its `appVersion` stays `latest`.
 - Claw API: a message whose text or request carries a NUL character or a lone UTF-16 surrogate is now queued with
   U+FFFD in its place. PostgreSQL stores neither (TEXT refuses the NUL byte; `jsonb` refuses the `\u0000` escape and a
   lone surrogate escape), so such a message used to be refused with a server error when the session was busy.
+- Personal agent: a review asked of a colleague who cannot be acted as yet no longer stops at the first step they finish.
+  Reviewing for someone else takes three steps of theirs (connecting their Primus account at the identity service,
+  `/github bind`, `/github auto-merge on`, and `/link` when their own key is missing too), and confirming the identity
+  card looked like being done. Now the request is kept (new store table `review_onboarding`, kept a week): the reviewer's
+  first message lists every step with the current one marked, in English and Chinese, and each step they finish is
+  answered once with the next one (a button runs `/github bind`, another turns the authorization on or declines it). The
+  identity service tells the worker nothing when someone confirms there, so the reviewer's state is read again on any
+  message of theirs and every minute. The asker is told which step is missing ("还差第 N 步「…」"), and once every step is
+  done hears "<name> 已完成授权，可以开始代审了" where they asked, with a button that starts the same request again (same
+  pull requests, same merge flag, the same handoff within a day, the same model) through every check, the model's
+  included, so nothing starts without the reviewer's authorization on and nothing runs on a model nobody chose. A
+  reviewer who declines, or turns the authorization off while asked, is not asked again for those requests, and each
+  asker is told once; a later new request of them sends the steps once more. The reviewer's first message stays at most once a day. A step that could not be said (the
+  reviewer's chat not reachable yet, or a send whose text failed) is said on the next read rather than counted as said;
+  once its text went, a button that failed after it does not send the step again. The asker's "ready" and "declined"
+  messages are marked sent only once they went out, and one that failed is sent by the next minute's read. A GitHub notice
+  that already went to the reviewer earlier the same day for something else no longer keeps the step they are at from
+  being sent. Asked again for the same pull requests, a button sent for the earlier request no longer starts the new one.
 - Claw: in the SaFE deployment mode with `LLM_KEY_SOURCE=platformKey`, a caller signed in with an `ak-` key (in
   `Authorization: Bearer`, `x-api-key` or a download URL) or a default session cookie has their email again:
   `GET /v1/me` answers it and the request's user carries it, as in 0.5.8. Since 0.5.9 the API no longer asked SaFE's
@@ -291,6 +661,30 @@ release version, and its `appVersion` stays `latest`.
   `500` that names nothing about the event (a deadlock, a lost database connection): a Claw that fails now and then
   would otherwise narrow the search onto an event that was fine, a turn's end as likely as any, and drop it. Events are also made storable where
   they are made, so a NUL an agent prints never reaches Claw.
+- Claw notifications: a notification whose text holds a character PostgreSQL cannot store (U+0000, or half of a
+  surrogate pair, as a run's raw output or a cut-off emoji can) is now recorded with U+FFFD in its place, however deeply
+  it is nested (a terminal's request carries its input whole). Until now the write failed, and with it whatever recorded
+  the event: a run's end, an approval request or the assistant's message was never announced, and a caller that retried
+  failed the same way every time. The outbox uses the replacement the rest of the server stores events with
+  (`storableJson` and `storableText` in `@claw/utils`).
+- Claw notifications: one notification the receiver refuses for good no longer retries for a day. A row the receiver
+  refuses at least five times for its body (`400`, `413`, `415` or `422`), each time after it has taken another of the
+  subscription's notifications, and for at least an hour since its first refusal, with no other failure in between (a
+  5xx, a `401` or a timeout starts the count and the hour again, as does a previous status that is not a refusal
+  however it was written, so a failure recorded by a replica still on the previous version also counts), is
+  quarantined: it is no longer sent,
+  it is kept in `claw_notification_outbox` with `quarantined_at` set as the record of what was not delivered, and the
+  `notification.quarantined` log line names the event, the receiver's answer and the reason, never what the
+  notification says. No single answer quarantines a row, a `422` included, and no other 4xx counts: a `401`
+  (the personal agent's `bad_signature` from a backend still on the old secret, or `stale_timestamp` to a Claw replica
+  whose clock is off), a `403` or a `404` depends on who sent the request or where it landed, not on the event. The
+  quarantining answer does not count against the subscription. A 5xx, a timeout or a connection error never
+  quarantines a row: the personal agent answers 503 for a notification it will take on a later
+  try (a run's end while that chat's turn is still answering), so such a row keeps the 24-hour retry window, as does
+  every row of a receiver that is down or refuses everything (a wrong secret). The rows one delivery round claims for a
+  subscription are now sent in the order they were recorded; before, the order the database handed them back in could
+  send a later one first. This is not an order across rounds or replicas: a receiver that needs one reads
+  `occurred_at`.
 - Assistant reviews: when a review the assistant started for the person's own account approves the pull request in its
   own run, the person is now told how it ended, once, in their language. Until now a review under the `fully_auto` mode
   that approved and merged closed its item silently: the person got only the generic "Run completed" notice and had to

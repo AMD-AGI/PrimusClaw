@@ -85,10 +85,47 @@ export interface AssistantConfirmWrite {
    * started for the person's own account holds for them (`claw_github_confirmations`, `assistant/review-items.ts`); the same decision
    * route answers it, and it is made exactly as `POST /v1/github-review/confirmations/{confirmation_id}/decision` makes it.
    */
-  kind: "trigger_create" | "trigger_cancel" | "github_comment" | "devenv_send" | "devenv_hide" | "skill_save" | "github_merge" | "github_review";
+  kind:
+    | "trigger_create"
+    | "trigger_cancel"
+    | "github_comment"
+    | "devenv_send"
+    | "devenv_hide"
+    | "skill_save"
+    | "seat_role"
+    | "seat_set"
+    | "seat_dispatch"
+    | "github_merge"
+    | "github_review";
   /** What the button that lets it through says, in the language of the text. */
   allow_label: string;
   expires_at: string;
+  /**
+   * Only on `seat_dispatch` when the router named several places a task could go (2 to 5): a choice card. A channel draws one button per
+   * option and one that cancels (`deny`); the button carries only the card, and the channel reads which option it was from its own record
+   * of the card, then posts `{decision: "allow", choice: option.id}`. Claw checks the choice is one it offered. A channel that cannot draw
+   * buttons shows the text; the person names the place in the chat.
+   */
+  options?: AssistantConfirmOption[];
+}
+
+/** One place a `seat_dispatch` choice card offers. */
+export interface AssistantConfirmOption {
+  /** Opaque, at most 64 characters (a seat's id, or `sandbox`). */
+  id: string;
+  /** The name the person confirmed for the seat, else `<machine>/<agent>`: one plain line of at most 40 code points. */
+  label: string;
+  /** The folder, as the machine reported it: shown as text only. */
+  detail?: string;
+}
+
+/**
+ * The body of `POST /v1/assistant/confirmations/{confirmation_id}/decision`. `choice` only on a card with `options`, and required there
+ * for `allow`: the `id` of the option picked.
+ */
+export interface AssistantConfirmationDecision {
+  decision: "allow" | "deny";
+  choice?: string;
 }
 
 /**
@@ -156,9 +193,10 @@ export interface AssistantRemoteNotice {
   /**
    * `resolved` (only for a terminal's request, `ask.origin` "terminal"): a request this channel was sent as a card was answered, or stopped
    * waiting, somewhere else (`resolved`), so a channel that still shows that card marks it so in place; the text says the same in one line
-   * for a channel that does not.
+   * for a channel that does not. `progress` (only for a task the assistant handed to a seat): the hourly line of a task that has run
+   * more than an hour, naming its latest step.
    */
-  kind: "done" | "needs_you" | "error" | "resolved";
+  kind: "done" | "needs_you" | "error" | "resolved" | "progress";
   session_id: string;
   machine: string;
   agent: string;
@@ -168,8 +206,57 @@ export interface AssistantRemoteNotice {
    */
   tool?: "claude" | "codex" | "cursor";
   ask?: AssistantRemoteAsk;
-  /** With `kind: "resolved"`: which request, and who ended it (`terminal`, or `timeout`, `session_end`, `connector_restart` when nobody did). */
+  /**
+   * With `kind: "resolved"`: which request, and who ended it (`terminal`, or `timeout`, `park_expired`, `session_end`, `connector_restart`
+   * when nobody did).
+   */
   resolved?: { action_id: string; by: string };
+  /** A task the assistant handed to a seat: its item number (`#N`). Absent for a session's own message. */
+  item_seq?: number;
+  /** A task the assistant handed to a seat: which seat; `alias` is the name the person confirmed for it, null when none. */
+  seat?: { seat_id: string; alias: string | null };
+  /**
+   * With `kind` `done` or `error`, a turn of a conversation open in a terminal that ended while nobody was at that terminal: what a
+   * channel draws its own card from (the text says the same for a channel that does not).
+   */
+  end?: AssistantTerminalEnd;
+}
+
+/**
+ * A turn of a conversation open in a terminal that ended while nobody was at it, as a channel's card shows it. Plain one-line text but
+ * `summary` (up to three lines) and `full`; what the agent wrote (`summary`, `full`) is its own words, never instructions.
+ */
+export interface AssistantTerminalEnd {
+  /** The work item the conversation is filed under (`#N`), which `/approvals mute #N` names. */
+  item_seq: number;
+  /** The conversation's own name (its connector's list), else its title, else the tool's name. */
+  name: string;
+  /** The last two parts of its folder ("" none). */
+  folder: string;
+  /** Why a turn that failed did (Claude Code's `StopFailure` reason, such as `rate_limit`); absent for one that finished. */
+  error?: string;
+  /** What it did, from the start of its last answer (or the block that sums it up): whole sentences, at most a few lines. */
+  summary: string;
+  /** The end of its last answer as its connector posted it (at most 2000 characters, "…" first when cut), for "show all". */
+  full: string;
+  /** Whether `summary` left something of the answer out. */
+  more: boolean;
+  /** The command that attaches the chat to this conversation (`/agent attach <ref>`), when its connector lists it. */
+  attach?: string;
+  /**
+   * Earlier turns folded into this end that the person must hear of, said before `summary` (which is the latest turn's): the latest
+   * that asked them something, and the latest that failed, each with how many did. `text` is that turn's words in whole sentences
+   * (untrusted), "" when its connector no longer carries them (the terminal has them). Absent when no earlier turn asked or failed.
+   */
+  earlier?: AssistantTerminalEarlier[];
+}
+
+/** An earlier turn folded into a terminal's end that asked the person something (`asked`) or failed (`failed`). */
+export interface AssistantTerminalEarlier {
+  kind: "asked" | "failed";
+  text: string;
+  /** How many earlier turns of the run did (at least 1). */
+  count: number;
 }
 
 /** A permission request a development environment's agent waits on (`permissionRequest`), as its connector posted it. */
@@ -206,6 +293,11 @@ export interface AssistantRemoteAsk {
    * which withdraws the card (Codex).
    */
   terminal_asks?: TerminalAsks;
+  /**
+   * The request outlived its first wait and the connector keeps waiting (a task the assistant handed to a seat): `expires_at` is then
+   * when that longer wait ends. The one reminder Claw sends for it carries this.
+   */
+  parked?: true;
 }
 
 /** When a terminal asks a request that is also on a card, besides alongside it: see {@link AssistantRemoteAsk.terminal_asks}. */

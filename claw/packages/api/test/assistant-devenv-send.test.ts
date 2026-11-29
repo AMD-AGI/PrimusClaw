@@ -1417,7 +1417,8 @@ describe("development environment items and devenv_send", { skip }, () => {
     for (const [named, stopReason] of [[true, "cancelled"], [true, "end_turn"], [false, "cancelled"]] as const) {
       const out = await sendByCard(await userTurn(alice, `跑 make test ${stopReason}`), { text: `跑 make test ${stopReason}` });
       const sid = String(out.session_id);
-      const [p1] = await promptSeqs(sid);
+      // (the newest: a session left idle by the round before is sent to again, its ended prompt not yet acknowledged by a heartbeat)
+      const p1 = (await promptSeqs(sid)).at(-1)!;
       assert.equal((await post("alice", `/v1/work-items/${String(out.item_id)}/stop`, {})).status, 200);
       // Closed by the button, before the machine has said anything: the running prompt is still on the books.
       assert.deepEqual(await open(sid), ["done", "stopped", 1, [p1]]);
@@ -1866,7 +1867,7 @@ describe("development environment items and devenv_send", { skip }, () => {
     assert.match(section, /Never say something did not run when such an item says it finished/);
     assert.doesNotMatch(section, /nothing here sends it/);
     assert.match(prompts.renderRouterDevenvSection({ actions: true }), /nothing here sends it/);
-    assert.equal(prompts.ROUTER_DEVENV_PROMPT_VERSION, "router-devenv-v15");
+    assert.equal(prompts.ROUTER_DEVENV_PROMPT_VERSION, "router-devenv-v17");
     // "连接我的开发机" and its kin (a typo too) connect a machine.
     for (const said of ["连接我的开发机", "连接开发机", "连我的机器", "连接我得开发机"]) assert.ok(section.includes(said), said);
     assert.doesNotMatch(section, /needs_identity/);

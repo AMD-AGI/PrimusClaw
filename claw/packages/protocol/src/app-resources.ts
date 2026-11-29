@@ -23,6 +23,7 @@
  * stores and what the app sees through `env_map.grant_limits`.
  */
 import type { AppManifestV1 } from "./app-manifest.js";
+import { foldedValue, renderTemplateMounts } from "./app-template-mounts.js";
 
 /** The GPU resource name a sandbox spec carries. */
 export const APP_GPU_RESOURCE = "amd.com/gpu";
@@ -43,6 +44,14 @@ export interface AppGrantLimits {
   gpu_hours?: number;
   max_runtime_sec?: number;
 }
+
+/**
+ * The longest time limit an app run may have, in seconds: the most a Node timer
+ * can wait (2^31 - 1 ms, about 24.8 days), so the Brain's deadline timer for the run
+ * waits it out. A request's `grant.max_runtime_sec`, a manifest's
+ * `limits.max_runtime_sec` and `APP_SANDBOX_CAPS` above it are refused.
+ */
+export const APP_MAX_RUNTIME_SEC = 2_147_483;
 
 /** The `resources` object of a create request; see {@link resolveAppResources} for which items are required. */
 export interface AppResourcesRequest {
@@ -145,6 +154,9 @@ export function parseAppContainerCaps(raw: string | undefined): AppContainerCaps
   return out;
 }
 const isNonNeg = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const isRuntimeSec = (v: unknown): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= APP_MAX_RUNTIME_SEC;
+const RUNTIME_SEC_REASON = `must be a whole number of seconds >= 1 and <= ${APP_MAX_RUNTIME_SEC}`;
 const isName = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 
 const RESOURCE_KEYS = ["image", "gpus", "workspace", "sandbox_workspace", "cpu", "memory_gi", "grant"];
@@ -167,8 +179,11 @@ export function validateAppGrantLimits(at: string, v: unknown, out: AppResources
     if (v[k] !== undefined && !isCount(v[k])) out.push({ field: `${at}.${k}`, reason: "must be a whole number >= 0" });
   }
   if (v.gpu_hours !== undefined && !isNonNeg(v.gpu_hours)) out.push({ field: `${at}.gpu_hours`, reason: "must be a number >= 0" });
-  if (v.max_runtime_sec !== undefined && !isNonNeg(v.max_runtime_sec)) {
-    out.push({ field: `${at}.max_runtime_sec`, reason: "must be a number >= 0" });
+  // Whole seconds the run's deadline can be armed for: a fraction or 0 would be
+  // accepted here, then ignored by the run's deadline and refused by the grant
+  // issuer, and a limit past APP_MAX_RUNTIME_SEC is longer than a Node timer waits.
+  if (v.max_runtime_sec !== undefined && !isRuntimeSec(v.max_runtime_sec)) {
+    out.push({ field: `${at}.max_runtime_sec`, reason: RUNTIME_SEC_REASON });
   }
 }
 
@@ -301,6 +316,13 @@ export function resolveAppResources(
   effective("resources.cpu", r.cpu, declared.cpu, (q) => q, containerCaps.cpu);
   effective("resources.memory_gi", r.memory_gi, declared.memory, (q) => q / 1024 ** 3, containerCaps.memory_gi);
 
+  // The manifest's limit is the run's time limit when it is the smaller one, so it is
+  // held to the same bound; its schema takes any positive integer.
+  const manifestRuntime = manifest.limits?.max_runtime_sec;
+  if (manifestRuntime !== undefined && !isRuntimeSec(manifestRuntime)) {
+    issues.push({ field: "manifest.limits.max_runtime_sec", reason: RUNTIME_SEC_REASON });
+  }
+
   const req: AppGrantLimits = {};
   if (r.grant !== undefined) {
     const before = issues.length;
@@ -330,15 +352,37 @@ export function resolveAppResources(
  * The manifest's templates as the grant hands them to Agent Sandbox. A template
  * that sets its own `image` or `workspace` keeps it; one that does not inherits
  * the run's image and `sandbox_workspace` (which defaults to `workspace`).
- * Everything else in a template passes through untouched.
+ * `host_mounts` becomes the template's read-only hostPath volumes
+ * (renderTemplateMounts). Everything else in a template passes through untouched.
  */
 export function appGrantTemplates(
   manifest: AppManifestV1,
   resolved: Pick<ResolvedAppResources, "image" | "sandboxWorkspace">,
 ): Array<Record<string, unknown>> {
-  return (manifest.sandbox_templates ?? []).map((t) => ({
-    ...t,
-    image: t.image ?? resolved.image,
-    workspace: t.workspace ?? resolved.sandboxWorkspace,
+  return (manifest.sandbox_templates ?? []).map((t) => renderTemplateMounts({
+    ...withoutFolded(t, ["image", "workspace"]),
+    image: foldedValue(t, "image") ?? resolved.image,
+    workspace: foldedValue(t, "workspace") ?? resolved.sandboxWorkspace,
   }));
+}
+
+/**
+ * `t` without the keys that Agent Sandbox's decoder matches to `keys`, in any
+ * case: the caller writes each of them once, spelt exactly, so the template
+ * the grant hands over has one key the decoder and every reader agree on.
+ */
+function withoutFolded(t: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const folded = new Set(keys.map((k) => k.toLowerCase()));
+  return Object.fromEntries(Object.entries(t).filter(([k]) => !folded.has(k.replace(/[A-Z]/g, (c) => c.toLowerCase()))));
+}
+
+/** The workspace a template's sandboxes run in: its own, else the run's `sandbox_workspace`. */
+export function appTemplateWorkspace(
+  template: Record<string, unknown>,
+  resolved: Pick<ResolvedAppResources, "sandboxWorkspace">,
+): string {
+  // Read as Agent Sandbox's decoder reads it (the last key matching
+  // `workspace` in any case), and as appGrantTemplates writes it.
+  const workspace = foldedValue(template, "workspace") ?? resolved.sandboxWorkspace;
+  return typeof workspace === "string" ? workspace : resolved.sandboxWorkspace;
 }

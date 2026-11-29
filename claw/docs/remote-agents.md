@@ -78,6 +78,18 @@ Claw matches on `cmd_seq`: a `cmd_id` may be a client's `Idempotency-Key`, which
 events can change, and a number it never does. A connector from before this change sends neither in `turn_end`,
 and its dropped prompts are not refused.
 
+A turn the agent takes by itself, with no prompt running (the agent answering a command it put in the background, once
+that command finished), is streamed as any turn's updates are, and from connector 0.3.3 on it ends with a `turn_end`
+that names no prompt: `cmd_seq` and `cmd_id` `null`, `agent_initiated: true`, and `ended_by` (`result`: the usage the
+agent reports at the end of its model turn; `quiet`; `prompt`: a prompt started; `adapter_exited`). A `cancel` stops such
+a turn and posts its usual end naming no prompt instead; a prompt that starts while a permission request of that turn
+waits takes the turn over and no end of it is posted. Claw ends no prompt with it; for a seat's task it says that
+turn's answer once as a late word of the task whose turn ended before it. An older connector never ends such a turn:
+Claw reads a session as working for at most five minutes after its last event (35 while a tool call of that turn is
+still running: started, and no update of it says `completed` or `failed`) when every prompt it sent there has a
+`turn_end` (or a refusal) naming its `cmd_seq`. The match is by number, not by order: Claw records a prompt when it
+queues it, which can be before the end of the turn the prompt waits behind.
+
 After a restart the connector ends a turn its previous run left running with `turn_end`
 `{"stopReason": "error", "error": "connector_restarted"}` (naming its prompt), or carries it on under the same prompt
 when the agent was waiting for a permission (it asks again; that prompt's own `turn_end` ends it). Each session used
@@ -398,6 +410,7 @@ this way: the card said it.
 | `GET .../sessions`, `GET .../sessions/:id` | List (each active session with `waiting`: the permission requests it waits on its user for now, asked since its last turn ended and not answered, so a client lists those first), and read one with `connector_online`. |
 | `POST .../sessions/:id/commands` | `{type: prompt\|cancel\|set_mode\|resume\|close, ...}`. `Idempotency-Key` makes a retry queue one command. |
 | `GET`, `PUT /v1/remote-agents/approvals` | `{enabled}`: whether the approvals the caller's terminals ask for are put to them (on unless they turn it off; `PUT` is audited as `approvals.set`). |
+| `GET /v1/remote-agents/approvals/mutes` | The conversations the caller muted (`PUT .../approvals/mutes` with `{item, muted}`, `/approvals mute #<item>`), newest first, each `{item, machine, title, muted_since}`: `item` is the latest work item of the conversation, the number that unmutes it (null when none is left), `title` the name its machine lists it by now, else the one it had when it was muted. Only the caller's own. |
 | `POST .../sessions/:id/decisions` | `{action_id, option_id}`, an option the agent offered. Answered twice, counted once: a different second choice is `409 already_decided`, even after the connector has acknowledged the first, because the audit trail remembers it. |
 | `GET .../sessions/:id/events` | History, a `historyComplete` marker, then live events, in the frame format of `/v1/chat/sessions/:id/messages`; resume with `Last-Event-ID` or `?after=`; when both are sent `Last-Event-ID` wins, because a browser reconnecting to the same URL changes only that header. `?mode=replay` returns JSON pages. |
 | `GET /v1/remote-agents/audit` | The caller's audit trail, filterable by `session_id` and `connector_id`. |
@@ -559,9 +572,12 @@ its prompt treats the user's development environments (开发环境, dev box, my
 connectors, never as SaFE workspaces. The tool answers the caller's own connectors that are not
 revoked: each machine's name, whether it is online, when it was last seen, its version and its
 agents; and every session on it, both the ones open through Claw and the agents' own
-conversations a connector offers to take over (`capabilities.resumable`), each with its folder,
-state (`working`, `waiting_for_you`, `idle`, `in_terminal`), last activity, a label
-(`machine/agent/n`) and the command that attaches the user's chat to it
+conversations a connector offers to take over (`capabilities.resumable`), each with its id (the
+Claw session id or the conversation ref), its `title` (the name the user gave it on their machine,
+as `/agents` shows it; for a session open through Claw, the title of the conversation it holds or
+watches), its folder, state (`working`, `waiting_for_you`, `idle`, `in_terminal`), last activity,
+a label (`machine/agent/n`, numbered in the order `/agents` lists them) and the command that
+attaches the user's chat to it
 (`/agent attach <session id or conversation ref>`). The router passes that command to the
 channel with `channel_action`; a machine that is offline has none. A conversation open in a
 terminal on the machine has one too when its agent reports `watch_live`, marked `read_only` with a
@@ -578,6 +594,13 @@ gets one. An agent that only takes over existing conversations (`kind: attach`),
 reports no folder, or one on a machine whose name another online machine of the user's shares
 has none. With no session anywhere and one such agent, it is `attach_default`
 (`new_session: true`).
+
+When every machine is asked for, each machine lists the sessions the user's agents card (`/agents`)
+shows of it, in its order: under each of the first six agents of online machines (all machines
+counted) the conversations open in a terminal (at most five among its twelve newest), then idle ones in the room left (at most two),
+then ones the connector cannot tell (at most two); and the five newest sessions open through Claw
+of all machines. The rest are counted (`session_count`, `sessions_by_state`, `sessions_not_shown`)
+and listed when that machine is asked for by name, marked `not_on_agents_card`.
 
 ### Development environment items
 
@@ -652,6 +675,111 @@ answer carries `why_card`: `confirm_first`, or why the turn could not have acted
 `not_attended`). Where cards are off (`CLAW_TRIGGERS_ENABLED` and `CLAW_TRIGGER_TOOLS_ENABLED` not both on) it is
 refused with `cards_off`. A turn answering no message (a worker's report) cannot even propose it. What a machine
 reported reaches the model only after the choice, and the turn has read it from then on.
+
+### Seats
+
+A seat is one conversation of an agent on one of the user's machines (`claw_devenv_seats`: owner, connector, agent, folder, and
+`conversation_ref`, the agent's own id of that conversation, lower case): one session, one seat, so six named sessions in one folder
+are six seats. Claw opens sessions on a conversation and closes them, and their ids change; the conversation's does not, so that is
+what the user's word about it is kept on. Claw makes and keeps the seats from what it already has: every conversation a connector
+reports (open now, or updated within 30 days), and every one a session open through Claw holds (the one it started or took over, as
+its `session_started.acp_session_id` names it); a conversation that one agent started and another of that machine takes over (Claude
+Code and its existing-sessions entry) is one seat, under the agent that takes it over. A session open through Claw whose conversation
+its machine has not named yet holds a seat of its folder until it does. A seat of a folder (as seats were made before 2026-11-25)
+moves to the conversation that occupies it: its current session's, else the one open there now (newest first), else the latest its
+agent had there, with its alias, role and dispatch mode; when that conversation already has a seat, the one that holds more of the
+user's (a confirmed or retired role, an alias, a guess) is kept, with the other's tasks and waiting cards; when both hold the user's
+words, the next session there is tried, and a folder's seat none is left for stays the folder's: a task for it is refused
+(`seat_unbound`) while no session of it holds a conversation, rather than guessing one. A seat whose machine registers again under its name (a reinstall that revoked the old row) moves to the new
+row, with what the user said of it.
+
+What a seat is for (`alias`, at most 16 characters, and `role`, at most 120) counts only once the user confirmed it on a card, from one
+of two sources:
+
+- the user says it: the router's `seat_set{seat? | machine?, agent?, cwd? | session_id?, alias?, role?}`, only in a turn that answers
+  the user's own message sent signed in (as every acting tool), puts the seat it found and their words on a card (`seat_set`
+  confirmation); pressing it keeps them. A role or alias that holds an address, code or a command is refused;
+- Claw guesses, and puts the guess on a card (`seat_role` confirmation, after a router turn that answered the user, one card at a time
+  and at most three a day): Right (or `批准 #<ref>`) confirms it, Deny (or `拒绝 #<ref>`) retires the seat (nothing is to be sent to
+  it), and telling the assistant what it handles instead goes through `seat_set`. The guess is one model call with no tools, never in
+  the router's prompt, whose answer is kept only if it fits the schema (a role that is a description, an alias that is a name, tags
+  only from Claw's own slugs of the folder's git remote and branch). Its inputs are data: the folder, its git remote and branch, the
+  title of its conversation (a seat of a folder: of its conversations), the start (80 characters) of the user's last 20 prompts in it,
+  and once per seat (again only when the
+  user asks for a refresh, `seat_set{refresh: true}`) the session's own answer to one fixed question, in the user's language (that of their latest message; English
+  when there is none): *"(Your assistant, read-only: asked once to learn what this session is for; nothing will be
+  changed.) Please describe in two or three sentences what you are responsible for in this directory and what you have been
+  working on recently. Only answer; do not run any tool or change anything."* Its first line is there for the person (fixed words: no
+  name a client sends goes into it): a chat attached to that session shows the question and its answer like any other turn. It is asked only in a session open through Claw that is idle with nothing in it for ten minutes,
+  and no conversation of that folder open in a terminal busy or typed into within ten minutes. It is sent as Claw's (`client:
+  seat_probe` on its `user_prompt` event, command id `seat-probe:<seat>:<n>`), filed as no item, with `answer_only: true`, and only
+  where that turn is held to answering on the machine: the agent's capabilities say `answer_only` (an older connector's do not, and
+  its sessions are never asked) and name a read-only mode (`read_only_modes`), the agent is not unattended, and the session's mode,
+  as its latest `session_started`, `session_resumed` or `mode_update` names it, asks (`unattended: false`) and is the agent's ask
+  mode or a read-only one. The connector runs the turn in the read-only mode (switching to it for that turn and back), refuses every
+  permission, plan and question the agent asks for in it (`permission_auto_denied`), stops it if the agent leaves that mode, and
+  refuses the prompt (`answer_only_unsupported`) where it cannot do that. The user comes first: the prompt is refused
+  (`answer_only_busy`) while a turn runs or prompts wait in that session; a prompt of the user's stops that turn and runs next; a
+  `set_mode` sent during it stops it and is set once it ended, never while it runs. The read-only mode is never made the session's
+  own: an agent that dies in that turn comes back in the session's mode. Claw never cancels anything in that session: a cancel
+  stops whatever runs there, and a prompt of the user's may have just come in. A question not answered within 15 minutes is given up
+  (`timed_out`) and the guess is made without it; should its turn still run, the session shows a turn in progress until the user
+  stops it or sends a prompt, which stops it. A question refused, stopped or given up is not put again (only a refresh the user asks
+  for does). The answer is data to the guess and nothing else: it is never shown as Claw's words, and it only shapes a suggestion card.
+
+`seat_roster` (a router read) lists the seats with only what Claw computed or the user confirmed: `seat_id`, `alias`, the confirmed
+`role`, `role_state` (`new`, `suggested`, `confirmed`, `retired`), `machine_online`, `state` (from the types of the session's
+events and the machine's presence; `gone` when its conversation is no longer on its machine), `dispatch_mode`, the latest item and
+`sessions`, the ids of the sessions in the seat now (the sessions open through Claw that hold its conversation, and the conversation
+itself when it is open in a terminal on the machine; only UUIDs), which `devenv_list` lists
+by the same ids with their labels and titles. It has no tags: they are slugs of the git remote and branch
+the machine reports, whose words a branch name can make anything, so they are only what a guess may pick from (and the API lists
+them, for a card). Nothing in it was written by a machine or an agent, so
+reading it does not mark the turn as having read untrusted text (`devenv_list` still does). `devenv_list` shows each session's seat
+(alias, confirmed role), and `GET /v1/remote-agents/seats` lists the caller's seats with their machine and folder, for a card.
+
+A seat is called what its session is called on the user's machine: its conversation's title (as last listed, kept in
+`conversation_title`), one line of at most 40 characters on a card (compared whole) with control and bidi characters removed. Those are the machine's words, so they
+are never in the roster: the seat cards (`seat_set`, a guess, a task) show them, beside the alias the user gave the seat when it has
+one, and Claw compares them with the user's words when they name a seat that way (`seat_roster` and `seat_set` with `name`, whole
+names before parts of them). A name the user's message does not hold was read from what a machine wrote: `seat_roster` then marks
+the turn as having read untrusted text, and `seat_set` refuses it (`name_not_said`). A task still goes only to a `seat_id`.
+
+The connector reports each folder's git remote and branch in its heartbeat (`workspaces`, agent capability `git_info`), read from
+the files git keeps (never by running git) and normalized on the machine and again by Claw: `host/owner/repo` with no user or
+credential, a remote that still looks like it carries one is not reported, at most 32 folders. An older connector's heartbeat has
+none, and is taken as before.
+
+Seats are off unless `CLAW_DEVENV_SEATS=on` (every user of the assistant) or the user's Claw id is in `CLAW_DEVENV_SEATS_USERS`
+(comma-separated), and need `CLAW_REMOTE_AGENTS_ENABLED` and the assistant.
+
+### Handing a task to a seat
+
+For the users who have seats (and while `CLAW_DEVENV_SEAT_DISPATCH` is not `off`), `work_create` takes `target: "seat:<seat_id>"`
+(only a seat id from `seat_roster`; an alias or a machine name is refused as `seat_not_found`), or a list of 2 to 5 places
+(`"sandbox"` may be one) for a choice card. The task is a remote item of its own (`params.errand`, `worker_session_id`
+`errand:<item id>`), sent to the seat's agent as a prompt behind a fixed opening line, and its end is a report the router passes on.
+
+What goes without a card is decided by Claw, not by the prompt: only a turn answering the user's own signed-in message that has read
+nothing a machine or an agent wrote, naming one seat whose role the user confirmed, after the user pressed a card for that seat once
+(`dispatch_mode` becomes `auto`), unless they asked for a card every time (`seat_set confirm_each: true`) or the seat's agent runs
+unattended. A report or a wake hands nothing to a seat. Everything else is a `seat_dispatch` card; a choice card carries `options`
+and its decision names one (`choice`), which Claw checks.
+
+A task goes to the seat's own conversation: into the session open through Claw that holds it, else typed into its terminal (below),
+else that conversation taken over by the agent that takes conversations over (`resume_ref`), never a new session in its folder
+(`new_session: true` for such a seat is refused, `seat_new_session`: a new session in that folder is another conversation, so
+`devenv_send` with `new_session`, a card); the session opened for it is the seat's from then on.
+When the machine refuses it as `unknown_session` (the conversation was deleted, or is too old to resume) the task fails, saying so,
+and the seat is `gone` (`seat_gone` for every task, a queued one fails) until a heartbeat after that lists the conversation again. A
+seat whose conversation was held only by a session open through Claw, closed on a machine where no agent takes conversations over, is
+`gone` as well.
+
+One task runs in a seat at a time; up to three wait in its queue, in order, and go when it is free (after its events, or the sweep).
+A conversation open in a terminal that someone used in the last ten minutes is not typed into. A task waiting for an offline machine
+fails after a day. A connector that can (`permission_park`) keeps a permission request of such a task open past its own wait instead
+of refusing it (`permission_parked`), and the user is reminded once; with an older connector the timeout fails the task. A task
+running for over an hour is said in one line each hour, with its latest plan step.
 
 ## Retention
 

@@ -676,6 +676,17 @@ export const CLAW_REMOTE_AGENTS_ENABLED = envBool("CLAW_REMOTE_AGENTS_ENABLED", 
 // Days a closed remote-agent session, with its stored events, is kept. Zero or
 // less keeps them for ever. The audit trail is not touched by this.
 export const CLAW_REMOTE_AGENTS_RETENTION_DAYS = envInt("CLAW_REMOTE_AGENTS_RETENTION_DAYS", 30);
+// Seats (default OFF): what each folder an agent works in on a user's machines is for, as the user confirmed it (`assistant/seats.ts`,
+// docs/remote-agents.md "Seats"). `on` turns it on for every user of the assistant; off (the default), only the users named in
+// CLAW_DEVENV_SEATS_USERS (Claw user ids, comma-separated) get it: the canary. Needs CLAW_REMOTE_AGENTS_ENABLED and the assistant.
+// Shown only: nothing is sent to a seat because of its role yet.
+export const CLAW_DEVENV_SEATS = env("CLAW_DEVENV_SEATS", "off").trim().toLowerCase() === "on";
+export const CLAW_DEVENV_SEATS_USERS: ReadonlySet<string> = new Set(
+  env("CLAW_DEVENV_SEATS_USERS").split(",").map((u) => u.trim()).filter(Boolean),
+);
+// Seat dispatch (default ON, for the users who have seats): work_create may hand a task to one of the user's seats
+// (`assistant/seat-dispatch.ts`). Only an emergency off: who has it is who has seats (CLAW_DEVENV_SEATS, CLAW_DEVENV_SEATS_USERS).
+export const CLAW_DEVENV_SEAT_DISPATCH = env("CLAW_DEVENV_SEAT_DISPATCH", "on").trim().toLowerCase() !== "off";
 
 // --- GitHub pull request review (default OFF) ---
 // When false: no tables, no routes, no MCP server offered to a session, and a session
@@ -767,7 +778,8 @@ export const SANDBOX_ROUTER_AUTH_ENABLED = envBool("SANDBOX_ROUTER_AUTH_ENABLED"
  * Platform caps on what an app run's grant may carry, as JSON of the grant
  * shape: `{"max_sandboxes":8,"max_gpus":8,"gpu_hours":500,"max_runtime_sec":172800}`.
  * Each grant item is the smallest of the request, the manifest's limit (where it
- * has one) and its cap; an item with none of them is unbounded. A value that is not that shape stops start-up.
+ * has one) and its cap; an item with none of them is unbounded. A value that is not that shape stops start-up, and so
+ * does a `max_runtime_sec` above `APP_MAX_RUNTIME_SEC` (2147483).
  */
 export const APP_SANDBOX_CAPS = parseAppSandboxCaps(process.env.APP_SANDBOX_CAPS);
 

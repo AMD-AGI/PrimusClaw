@@ -8,7 +8,8 @@ import { Session, type SessionEnv } from "./session.js";
 import os from "node:os";
 import { withHint } from "./hints.js";
 import { resolveCwd } from "./roots.js";
-import { REMOTE_COMMAND_TYPES, isRemoteCommandType } from "./protocol.js";
+import { PERMISSION_PARK_MAX_MS, REMOTE_COMMAND_TYPES, isRemoteCommandType, parsePromptFiles } from "./protocol.js";
+import { dropSessionFiles, savePromptFiles, sweepPromptFiles, withSavedFiles, withUnsavedFiles } from "./prompt-files.js";
 import { sha256, errMessage, verdictOf, type MayRun } from "./util.js";
 
 export interface Command {
@@ -45,7 +46,10 @@ export class SessionManager {
   /** The sessions that carry a terminal's approvals (approvals.ts): their commands go there, never to an agent. */
   approvals: { owns(sid: string): boolean; decide(actionId: string, optionId: string, by: string | null): boolean; close(sid: string): void } | null = null;
 
-  constructor(private readonly env: SessionEnv) {}
+  constructor(private readonly env: SessionEnv) {
+    // (files of sessions that ended while this connector was not running, past their keep time)
+    if (env.uploadDir) sweepPromptFiles(env.uploadDir, Date.now());
+  }
 
   private agent(id: unknown): AgentConfig | undefined {
     return typeof id === "string" ? this.env.config.agents.find((a) => a.id === id) : undefined;
@@ -143,6 +147,7 @@ export class SessionManager {
     if (!(s instanceof Session)) {
       // Closing needs no disk: the record is closed and the phone told, whatever the folder's state.
       if (type === "close") {
+        if (this.env.uploadDir) dropSessionFiles(this.env.uploadDir, sid);
         this.env.store.patch(sid, { status: "closed" });
         this.env.audit.record("session_closed", { session_id: sid, reason: "closed" });
         this.env.emit(sid, "session_closed", { reason: "closed" });
@@ -157,7 +162,7 @@ export class SessionManager {
     switch (type) {
       case "prompt":
         if (typeof cmd.text !== "string" || cmd.text === "") { s.rejectCommand("prompt", cmdId, "text_required", cmdSeqOf(cmd)); return false; }
-        s.enqueuePrompt(cmd.text, cmdId, handled, cmdSeqOf(cmd), mayRun);
+        s.enqueuePrompt(this.withFiles(cmd.text, cmd), cmdId, handled, cmdSeqOf(cmd), mayRun, cmd.answer_only === true, cmd.park_permissions === true);
         return true;
       case "cancel":
         await s.cancel();
@@ -173,7 +178,7 @@ export class SessionManager {
         await s.resume(cmdId);
         return false;
       case "close":
-        await s.close("closed");
+        await s.close("closed"); // (its files go with it: Session.close)
         return false;
       case "decision":
         if (typeof cmd.action_id !== "string" || typeof cmd.option_id !== "string") s.rejectCommand("decision", cmdId, "action_and_option_required");
@@ -181,6 +186,34 @@ export class SessionManager {
         return false;
     }
     return false;
+  }
+
+  /**
+   * A prompt's text with the files it carries saved on this machine and named by their paths (prompt-files.ts). The words
+   * always go: files that cannot be taken or saved are said to be missing in the text the agent reads.
+   */
+  private withFiles(text: string, cmd: Command): string {
+    if (cmd.files === undefined) return text;
+    const parsed = parsePromptFiles(cmd.files);
+    const count = Array.isArray(cmd.files) ? cmd.files.length : 0;
+    if (!parsed.ok || !this.env.uploadDir) {
+      const why = parsed.ok ? "this connector does not take files" : parsed.error;
+      this.env.audit.record("prompt_files_refused", { session_id: cmd.session_id, cmd_id: cmd.cmd_id, count, reason: why });
+      return count ? withUnsavedFiles(text, count, why) : text;
+    }
+    if (parsed.value.length === 0) return text;
+    try {
+      sweepPromptFiles(this.env.uploadDir, Date.now());
+      const saved = savePromptFiles(this.env.uploadDir, cmd.session_id, cmd.cmd_id, parsed.value);
+      this.env.audit.record("prompt_files_saved", {
+        session_id: cmd.session_id, cmd_id: cmd.cmd_id, count: saved.length, bytes: saved.reduce((n, f) => n + f.size, 0),
+      });
+      return withSavedFiles(text, saved);
+    } catch (e) {
+      this.env.log.warn("the files of a prompt were not saved", { session: cmd.session_id, error: errMessage(e) });
+      this.env.audit.record("prompt_files_refused", { session_id: cmd.session_id, cmd_id: cmd.cmd_id, count, reason: "not_saved" });
+      return withUnsavedFiles(text, count, errMessage(e).slice(0, 200));
+    }
   }
 
   private async sessionNew(cmd: Command): Promise<void> {
@@ -246,6 +279,18 @@ export class SessionManager {
     } finally {
       this.attaching.delete(claim);
     }
+  }
+
+  /**
+   * Whether a session of this connector follows that conversation now (taken over, typed into or watched read-only from the
+   * phone), for any agent: the chat it is attached to shows what the conversation does.
+   */
+  followsRef(ref: string): boolean {
+    const want = ref.toLowerCase();
+    for (const s of this.sessions.values()) if (!s.closed && s.acpId?.toLowerCase() === want) return true;
+    // An attach still looking the conversation up follows it too: its chat is about to show what the conversation does.
+    for (const claim of this.attaching) if (claim.endsWith(`:${want}`)) return true;
+    return false;
   }
 
   /** The ids of the existing sessions this connector holds open, by agent. */
@@ -330,13 +375,15 @@ export class SessionManager {
       // that asks and read back, and a "will not ask" warning closes it), and only a session last seen in such a mode.
       const asks = agent !== undefined && !agent.allowUnsafeModes && rec?.mode !== null && rec?.mode !== undefined && agent.askingModes.includes(rec.mode);
       const waiting = Boolean(t.waiting_permission);
-      const recent = o.downForMs !== null && o.downForMs <= this.env.timing.permissionTtlMs;
+      // (a turn that parks its permissions waited, and goes on waiting, as long as its park lasts)
+      const waitsFor = t.park === true ? (this.env.timing.permissionParkMaxMs ?? PERMISSION_PARK_MAX_MS) : this.env.timing.permissionTtlMs;
+      const recent = o.downForMs !== null && o.downForMs <= waitsFor;
       if (o.mayContinue && active && asks && waiting && recent) {
         this.env.audit.record("turn_continued", { session_id: sid, cmd_id: t.cmd_id, cmd_seq: t.cmd_seq, down_ms: o.downForMs });
         this.env.emit(sid, "session_recovered", { reason: "connector_restart", interrupted: true, continuing: true, cmd_id: t.cmd_id, cmd_seq: t.cmd_seq });
         // The record stays until the continuation reaches the agent (which records it afresh): a crash before that finds it again.
         // A continuation dropped before it gets there (refused, the session gone) is ended by that refusal; its record goes too.
-        void this.handle({ cmd_id: t.cmd_id ?? `continue-${t.cmd_seq ?? sid}`, type: "prompt", session_id: sid, text: CONTINUE_PROMPT, ...(t.cmd_seq !== null ? { cmd_seq: t.cmd_seq } : {}) }, () => {
+        void this.handle({ cmd_id: t.cmd_id ?? `continue-${t.cmd_seq ?? sid}`, type: "prompt", session_id: sid, text: CONTINUE_PROMPT, ...(t.cmd_seq !== null ? { cmd_seq: t.cmd_seq } : {}), ...(t.park === true ? { park_permissions: true } : {}) }, () => {
           if (this.env.store.turn(sid)?.started_at === t.started_at) this.env.store.endTurn(sid);
         });
       } else {

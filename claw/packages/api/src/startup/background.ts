@@ -75,10 +75,14 @@ export const REMOTE_AGENT_BACKGROUND_LOOPS = [
   "remote_agents.presence_sweep",
   // `remote-agents/terminal-waits.ts`.
   "remote_agents.terminal_wait_sweep",
+  // `assistant/terminal-digest.ts`: the summary of a terminal conversation that keeps working.
+  "remote_agents.terminal_digest_sweep",
   // `remote-agents/delivery-health.ts`.
   "remote_agents.delivery_health_sweep",
   // Commands that were never collected (`store.expireUndelivered`).
   "remote_agents.undelivered_sweep",
+  // `assistant/seats.ts`: seats kept up to date, asked and guessed (CLAW_DEVENV_SEATS, CLAW_DEVENV_SEATS_USERS).
+  "remote_agents.seat_sweep",
   // `remote-agents/pairing-routes.ts`: unbound pairing grants.
   "remote_agents.pairing_prune",
 ] as const;

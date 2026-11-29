@@ -36,7 +36,7 @@ import { activityOf } from "../packages/teams/src/messenger/render.js";
 import { FakeClock } from "./clock.js";
 import { SeededRandom } from "./random.js";
 import { type FakeCommand, FakeRemote, KEYS } from "./remote-fake.js";
-import { type Recorded, FakeSurface } from "./surface.js";
+import { type FakeSurfaceOptions, type Recorded, FakeSurface } from "./surface.js";
 import { parseAgentCommand } from "../packages/core/src/commands/agent-args.js";
 import { commandArgs, menuCommand } from "../packages/core/src/commands/parse.js";
 import { naturalCommand } from "../packages/core/src/capabilities/natural.js";
@@ -115,10 +115,14 @@ export interface WorldOptions {
   readonly watchSeconds?: { readonly start: number; readonly mode: number };
   readonly windowDefault?: "card" | "chat";
   readonly direct?: boolean;
+  /** The bot's name in this deployment ("PrimusClaw Assistant" when not given). */
+  readonly botName?: string;
   /** The follower's timings (TEST_TIMINGS when not given). */
   readonly timings?: FollowTimings;
   /** A turn is shown by a stream (Teams' floating status, then the answer in its bubble), as in a 1:1 chat that streams. */
   readonly streaming?: boolean;
+  /** Files the surface's `fetchFile` returns, by name (FakeSurface's `files`). */
+  readonly files?: FakeSurfaceOptions["files"];
 }
 
 export class RemoteWorld {
@@ -159,7 +163,10 @@ export class RemoteWorld {
     readonly server: FakeRemote,
     options: WorldOptions,
   ) {
-    this.surface = new FakeSurface({ caps: { streaming: options.streaming ?? false } });
+    this.surface = new FakeSurface({
+      caps: { streaming: options.streaming ?? false },
+      ...(options.files ? { files: options.files } : {}),
+    });
     const store = this.test.store;
     const claw = createClawClient({ baseUrl: server.url, clock: systemClock });
     this.claw = claw.remoteAgents;
@@ -169,7 +176,7 @@ export class RemoteWorld {
       windowDefault: options.windowDefault ?? "chat",
       timings: options.timings ?? TEST_TIMINGS,
       watchTimings: TEST_TIMINGS,
-      botName: "PrimusClaw Assistant",
+      botName: options.botName ?? "PrimusClaw Assistant",
       streaming: options.streaming ?? false,
       ...(options.watchSeconds ? { watchSeconds: options.watchSeconds } : {}),
     };
@@ -183,6 +190,7 @@ export class RemoteWorld {
       sessionNames: store.remoteSessionNames,
       permissions: store.remotePermissions,
       prefs: store.prefs,
+      groupLanguage: store.groupLanguage,
       references: store.references,
       conversationFor: (reference) => this.wrap(this.surface.conversation(refOf(reference))),
       credentialFor: (person) => this.credential(person),
@@ -208,7 +216,7 @@ export class RemoteWorld {
       logger: silentLogger,
       digestHex: (algorithm, text) => createHash(algorithm).update(text).digest("hex"),
       langOf: (person) => this.langs.get(person) ?? "en",
-      directChat: new DirectChat(options.direct ?? false),
+      directChat: new DirectChat(options.direct ?? false, [], options.botName),
     };
     this.remote = new RemoteAgents(ctx);
   }

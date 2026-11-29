@@ -411,6 +411,18 @@ and is returned by every plugin read. An invalid declaration is
   "env": {
     "SOURCE_SHA": { "pattern": "^[0-9a-f]{40}$", "description": "Commit to build from" },
     "MODE": { "enum": ["fast", "full"] }
+  },
+  "sandbox_templates": {
+    "runner": {
+      "fromImage": { "enum": ["harbor.example/runner:1", "harbor.example/runner:2"] },
+      "per_gpu_count": { "enum": [2, 4, 8] },
+      "resources": {
+        "cpu": { "max": "64" },
+        "memory": { "max": "2048Gi" },
+        "ephemeralStorage": { "max": "1500Gi" },
+        "sharedMemory": { "max": "1000Gi" }
+      }
+    }
   }
 }
 ```
@@ -421,6 +433,22 @@ and is returned by every plugin read. An invalid declaration is
 | `model` | a string | String rule (below). A task runs on it; an app run gets it in every env name listed in `env` (an app run cannot override `model` when `env` is empty). |
 | `args`  | a list of strings | Appended to the app manifest's `command`. `items` is a string rule for each; `maxItems` 1-64 (default 16). |
 | `env`   | an object of name to string | One string rule per variable name the launch may set. At most 64 names. |
+| `sandbox_templates` | an object of template name to values | One declaration per template of the app manifest's `sandbox_templates` (at most 64), each naming at least one of the keys below. App runs only. |
+
+Per template, under `sandbox_templates.<name>`:
+
+| Key | Value a launch gives | Rule |
+| --- | -------------------- | ---- |
+| `fromImage` | a string | String rule (below), which must have an `enum` or a `pattern`. Becomes the template's `fromImage`. |
+| `per_gpu_count` | an integer | Integer rule: `{ "enum": [2, 4, 8] }` or `{ "minimum": 1, "maximum": 8 }` (an `enum` or a `maximum` is required; values 1-1024). Becomes the template's only card count, `[n]`. |
+| `resources` | `{ "requests": {...}, "limits": {...}, "sharedMemory": "..." }` | One `{ "max": "<quantity>" }` per resource the launch may size: `cpu`, `memory`, `ephemeralStorage` (`ephemeral-storage` in `requests`/`limits`) and `sharedMemory` (the template's `/dev/shm`). |
+
+The resource values are Kubernetes quantity strings (`"24"`, `"500m"`, `"1400Gi"`;
+a leading `+` is accepted, as Kubernetes accepts it), each positive and at most its declared `max`, compared exactly as Kubernetes
+compares them (a value finer than a nano-unit rounds up, so `"64.0000000001"` is
+above a `max` of `"64"`; a decimal exponent above 64 is not accepted). A resource with no `max` cannot be
+set, and `requests`/`limits` take only `cpu`, `memory` and `ephemeral-storage`
+(the GPU count comes from `per_gpu_count` alone).
 
 A string rule is a small JSON Schema subset: `type` (`"string"`), `enum`
 (1-256 strings), `pattern` (an ECMAScript regular expression, at most 512
@@ -428,7 +456,10 @@ characters; anchor it with `^...$`), `maxLength` (1-4096, default 4096) and
 `description`. Unknown keys are refused. Values and `enum` entries may not
 have leading or trailing whitespace. All pattern tests of one launch share a
 50 ms budget and run interruptibly, so a pattern that backtracks badly cannot
-stall the API: a value whose test does not finish in time is refused.
+stall the API: a value whose test does not finish in time is refused. Whether a
+declaration's patterns compile is checked in one run under the same budget, and
+each pattern's answer is kept, so a stored declaration that has passed once does
+not read as invalid later because the API was briefly busy.
 
 ### Launching with `overrides`
 
@@ -436,7 +467,7 @@ stall the API: a value whose test does not finish in time is refused.
 
 | Launch | Applicable keys |
 | ------ | --------------- |
-| App run (`mode: "app"`) | `image`, `model`, `args`, `env` |
+| App run (`mode: "app"`) | `image`, `model`, `args`, `env`, `sandbox_templates` |
 | Single task (`plugin_id`, no DAG) | `image`, `model` |
 
 ```json
@@ -445,7 +476,21 @@ stall the API: a value whose test does not finish in time is refused.
   "plugin_id": 42,
   "input": { "...": "..." },
   "resources": { "gpus": 8, "workspace": "ws-a" },
-  "overrides": { "model": "model-b", "env": { "SOURCE_SHA": "0123...cdef" } }
+  "overrides": {
+    "model": "model-b",
+    "env": { "SOURCE_SHA": "0123...cdef" },
+    "sandbox_templates": {
+      "runner": {
+        "fromImage": "harbor.example/runner:2",
+        "per_gpu_count": 4,
+        "resources": {
+          "requests": { "cpu": "24", "memory": "1400Gi" },
+          "limits": { "cpu": "32", "memory": "1400Gi", "ephemeral-storage": "750Gi" },
+          "sharedMemory": "512Gi"
+        }
+      }
+    }
+  }
 }
 ```
 
@@ -461,13 +506,39 @@ refused, reported as `issues`); `overrides.image` together with
 keeps accepting any `resources.image`, as before). The plugin row itself is
 never changed by a launch.
 
+`overrides.sandbox_templates` is applied to the named templates of that copy;
+every other template is left as written:
+
+- each name must be declared and be a template of the app manifest, and each
+  key under it must be declared for that template;
+- `per_gpu_count: n` replaces the template's card counts with `[n]`, so the app's
+  `env_map.sandbox_templates` map lists the template under `n`. Two templates of
+  one role may not end up with the same count;
+- `fromImage` and `resources` are written where Agent Sandbox reads them: at the
+  top of the template, or inside `template` when the template is in that form;
+- each given request or limit replaces that one entry of the template's
+  `resources` and keeps the others; `sharedMemory` becomes `gpu.sharedMemory`;
+- the result must hold: a request may not exceed its limit (the launch's or the
+  template's own), and only a template with `per_gpu_count` may set
+  `sharedMemory`;
+- the template's shared memory (the launch's `sharedMemory`, or the template's own
+  `gpu.sharedMemory` when the launch changes its card count or memory) may not
+  exceed the memory it will get: its memory limit, else its memory request, else
+  Agent Sandbox's per-card default of `224Gi` times its fewest cards. A launch that
+  wants more shared memory than that gives a memory limit as well.
+
+The effective templates are what the run's grant hands Agent Sandbox (and what a
+later reissue or extension of the grant uses). Agent Sandbox registers a template's
+`resources` and `gpu.sharedMemory` in place of its per-card sizes only from the
+release that reads them; an earlier one keeps sizing a GPU template per card.
+
 ### Audit
 
 The checked values are recorded on the task, in
 `metadata.plugin_overrides = { plugin_id, plugin_version, values }`; an app run
 also stores the manifest it actually ran with. The API logs
-`plugin_overrides.applied` with the task, plugin, user and the overridden keys,
-never the values. For an app run, `overrides` is part of what an
+`plugin_overrides.applied` with the task, plugin, user and the overridden keys
+(`sandbox_templates.<name>.<key>` for a template), never the values. For an app run, `overrides` is part of what an
 `Idempotency-Key` is bound to; a request without it hashes as before.
 
 ---
@@ -571,3 +642,195 @@ curl -X POST "$CLAW/v1/plugins/upsert" -H "Authorization: Bearer $KEY" \
   -H 'content-type: application/json' \
   -d '{"name":"probe-2026-11-11","version":"0.1.0","ttl_seconds":86400}'
 ```
+
+---
+
+## 7. App Manifest: Read-Only Host Directories in Sandbox Templates
+
+A sandbox template of an app manifest (`resource.app.manifest.sandbox_templates[]`)
+can mount directories of its workspace's storage read-only with `host_mounts`,
+in a sandbox created without the workspace's storage
+(`"workspaceStorage": "off"`) or with all of it read-only
+(`"workspaceStorage": "readOnly"`, see below). The typical use is a cache the
+application publishes through the workspace's own read-write mount while the
+sandboxes it starts from the template may only read it:
+
+```json
+{
+  "name": "measurement",
+  "fromImage": "registry.example.invalid/measure@sha256:...",
+  "per_gpu_count": [1, 8],
+  "workspaceStorage": "off",
+  "host_mounts": [
+    { "hostPath": "/shared/team/cache", "readOnly": true }
+  ]
+}
+```
+
+| Key | Required | Meaning |
+| --- | -------- | ------- |
+| `hostPath` | yes | The host directory, mounted at the same path in the sandbox. |
+| `mountPath` | no | When given, must equal `hostPath`: the sandbox workload mounts a host path at its own path and has no field for another one. |
+| `readOnly` | yes | Must be `true`. |
+
+Checked when the manifest is registered and on every app run. Registration
+here is every plugin write that carries `resource`: `POST /v1/plugins`,
+`POST /v1/plugins/upsert`, `PUT`/`PATCH /v1/plugins/:id` and
+`POST /v1/plugins/:id/new-version` (a new version that keeps its source's
+`resource` is checked too). A write whose `resource.app.manifest` fails any
+static check of the manifest, these among them, is refused with
+`422 app_manifest_invalid` and the `issues` (each a `path` and a `reason`, at
+most 20), the body an app run of that manifest would get, and nothing is
+written. A write without `resource`, or whose `resource` has no `app`, is not
+checked.
+
+
+- At most 8 mounts per template, no path twice, no other key.
+- `workspaceStorage`, wherever a template sets it, is `"on"`, `"off"` or
+  `"readOnly"` (anything else is refused: "must be one of ...").
+- A template with `host_mounts` sets `workspaceStorage` to `"off"` or
+  `"readOnly"` where Agent Sandbox reads the template: in the nested
+  `template` when that carries the `fromImage`, else at the template's top.
+  Every path a mount may name lies under a directory the workspace mounts into
+  its sandboxes, read-write where it allows writes; with that mount in the
+  sandbox the directory would stay writable through its parent, and a
+  read-only mount beneath it would protect nothing. Left out, `"on"`, or set
+  only beside a nested template, it is refused
+  (`sandbox_templates[i].workspaceStorage` or
+  `sandbox_templates[i].template.workspaceStorage`: "must be \"off\" or
+  \"readOnly\" in a template with host_mounts").
+- `readOnly: true` only: the sandbox workload mounts every host path it is
+  given read-only, so `readOnly: false` could not be kept.
+- `hostPath` is absolute and normalised: no `.` or `..` segment, no `//`, no
+  trailing `/`, not `/`, and none of `:`, `,`, a blank or a control character
+  (the container runtimes' bind syntax cannot carry them). It is not, is not
+  under, and does not contain a system directory (`/bin`, `/boot`, `/dev`,
+  `/etc`, `/lib*`, `/proc`, `/root`, `/run`, `/sbin`, `/sys`, `/tmp`, `/usr`,
+  `/var/lib`, `/var/run`, `/var/tmp`; so not `/var` either).
+- A template's own Agent Sandbox `volumes` (flat or in a nested `template`)
+  may not be `hostPath` volumes (other sources pass through as before), and
+  neither they nor its `volumeMounts` may use a name starting with
+  `template-mount-`; `volumes`,
+  `volumeMounts`, `template`, `fromImage`, `image`, `workspace`,
+  `workspaceStorage`, `resources` (with its `requests` and `limits`) and
+  `gpu` (with its `sharedMemory`) must be spelt exactly (Agent Sandbox matches field names case-insensitively).
+  Every key of a template, at any depth, must be ASCII: Agent Sandbox's JSON
+  decoder folds some other letters onto ASCII ones (`ſ`, U+017F, is `s`; `K`,
+  U+212A, is `k`), so `volumeſ` would reach it as `volumes`. No object of a
+  template, at any depth, may have two keys that differ only in case: the
+  decoder keeps the last, so `"workspace":"W2","Workspace":"W1"` would be
+  checked against W2 and run in W1. `host_mounts` is the only way a template
+  reaches a host path.
+
+Checked only when an app run is created, as the caller, because the workspace
+a sandbox runs in (and so the directories it grants) is known only then, and a
+plugin registered today may run in a workspace whose volumes change later: a
+mount outside every workspace directory is therefore stored at registration
+and refused at the run. Every `hostPath` must lie
+under a directory the template's workspace (the template's `workspace`, else the
+run's `sandbox_workspace`) already mounts for sandboxes, read from the
+workspace's `volumes`. A `hostpath` volume declares its `hostPath` joined with
+its `subPath` when it applies to the `Sandbox` scope and does not set
+`requiresPrivilegedGrant`; one with `enableUserDir` declares only the
+directories under it other than `users`. Otherwise the run is refused with
+`403 sandbox_template_mount_not_granted` and the field of each mount that is not
+granted. A plugin therefore never reaches a host path its workspace does not
+already give its sandboxes. The check is lexical; a symlink under the
+workspace root is resolved where the path is mounted, which stays inside the
+root: SaFE mounts the declared root and reaches the path through `subPath`
+(the kubelet refuses a `subPath` that escapes it), and on an external node the
+provider opens the path without following symlinks. `host_mounts` cannot be changed by run-time
+`overrides`.
+
+The grant hands each mount to Agent Sandbox as a `hostPath` volume
+(`template-mount-<i>`, type `Directory`) and a `readOnly: true` volume mount at
+the same path, after the template's own `volumes` and `volumeMounts`. Agent
+Sandbox refuses to issue or extend a grant whose template has a hostPath
+volume that is not a clean absolute path, is a system directory (or under or
+above one), is mounted anywhere but read-only at its own path, or is mounted by
+a sidecar, whose `workspaceStorage` is none of `on`, `off` and `readOnly`, or
+whose template has a hostPath volume and does not set `workspaceStorage` to
+`off` or `readOnly`. It checks the decoded template, so it sees a
+hostPath volume however its keys were spelt, and it refuses a template spec in
+which one object has two keys its decoder reads as one. It also refuses to
+create a sandbox from a grant's template that reaches it with host paths and
+the workspace's storage on (a CodeInterpreter schema older than
+`workspaceStorage` drops the field), rather than create it with a
+read-write parent over its read-only mounts.
+
+**Without the workspace's storage (`"off"`).** Agent Sandbox creates the sandbox's SaFE
+Workload with `primus-safe.workload.use.workspace.storage: "false"`, and SaFE
+mounts none of the workspace's volumes into it: the sandbox sees each
+`host_mounts` directory read-only at its own path, and no other directory of
+the workspace's storage. A write under one fails with `EROFS`
+(`Read-only file system`), and there is no parent mount to write it through.
+Whatever else the sandbox must read from the workspace's storage (a model
+directory, say) is another `host_mounts` entry; what it produces it writes to
+its own file system and returns through the sandbox API, not to the
+workspace's storage. On nodes outside the cluster (SaFE external execution) a
+mount below a workspace volume's root needs SaFE's
+`external_execution.user_dir_mounts`; without it SaFE refuses the Workload. A
+nested read-only mount under a read-write workspace mount is refused outright
+by the sandbox platform's pod admission on such nodes (a mount point resolved
+through a writable share can be redirected by what is written there), which is
+why a template with `host_mounts` may not leave the storage on.
+
+**The workspace's storage read-only (`"readOnly"`).** Agent Sandbox creates the
+sandbox's SaFE Workload with
+`primus-safe.workload.workspace.storage.readonly: "true"`, and SaFE mounts the
+whole of the workspace's storage read-only, init containers included, with no
+user directory: the per-user directory SaFE otherwise mounts read-write
+(`users/<id>` of a volume with `enableUserDir`) is not mounted, and nothing of
+the workspace's storage is writable from the sandbox. It suits a sandbox that
+reads much of the workspace's storage (models, datasets, caches) and must not
+change any of it; the `host_mounts` such a template would list are already
+visible read-only, so leave them out (a mount point below the workspace's
+mount can still be refused by the pod admission of nodes outside the cluster).
+
+- Per-user directories nested under the storage (`users/<id>`, a per-user
+  scratch directory) are not used in this mode: on nodes whose platform still
+  lays them over the workspace's mount they are read-only like the rest, and
+  nothing the sandbox writes reaches them.
+- Never put a store several people or sandboxes share under a `users/<id>`
+  directory: a sandbox that does not mount that user's directory cannot see
+  it, and in this mode none is mounted at all.
+- Enabling it requires the consumer to keep all its writes on local disk (the
+  container's own file system, an `emptyDir`, or the sandbox's working
+  directory): a tool that stages, caches or logs under the workspace's storage
+  fails with `EROFS` (`Read-only file system`). Check the first load of every
+  dataset and model the sandbox reads (library caches default to paths under
+  home or the workspace) before switching a template.
+- Roll it out per template, with a canary: switch one template, run it on
+  each kind of node it lands on (in the cluster and outside it), check
+  `/proc/mounts` shows the workspace's mount `ro` and that the workload passes,
+  and only then switch the next. The annotation name is SaFE's: a SaFE that
+  does not yet know it mounts the storage read-write as before, so confirm the
+  deployed SaFE supports it before relying on it.
+
+### Preferred nodes
+
+A sandbox template may also name the nodes its sandboxes prefer to run on, with
+Agent Sandbox's `preferredNodes` (for example to come back to the host whose
+page cache already holds a model):
+
+```json
+{
+  "name": "measurement",
+  "fromImage": "registry.example.invalid/measure@sha256:...",
+  "per_gpu_count": [8],
+  "preferredNodes": ["node-a", "node-b"]
+}
+```
+
+Claw does not read or check `preferredNodes`: like every template key it does
+not handle itself, it passes it to Agent Sandbox untouched (flat, or inside a
+nested `template`). Agent Sandbox refuses a grant whose `preferredNodes` is
+not at most 8 distinct node names (DNS-1123 subdomains), and hands the list to
+SaFE as `specified-nodes` with the node affinity `preferred`. The preference is
+soft: a sandbox runs on another node of its workspace when none of the named
+nodes can take it (full, or not in the workspace), and a node outside the
+workspace never matches. A node the sandbox create also asks to avoid
+(`agent-sandbox.io/avoid-nodes`) is dropped from the preference, so it is only
+avoided. A sandbox of such a template carries the metadata
+`agent-sandbox.io/preferred-node` (`true` or `false`) once it runs: whether it
+landed on one of the named nodes.

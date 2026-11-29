@@ -4,9 +4,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  PERMISSION_PARK_MAX_MS,
+  REMOTE_EVENT_PERMISSION_PARKED,
   REMOTE_AGENT_LIMITS, REMOTE_AGENT_TIMING, REMOTE_COMMANDS, REMOTE_COMMAND_TYPES,
   isRemoteCommandType, parseConnectorRegistration, parseCursor, parseEventBatch, parseHeartbeat,
   parseHiddenRequest, parseRemoteId, parseSessionNew, sseFrame, REMOTE_HIDDEN_INCLUDE, REMOTE_HIDE_LIMITS,
+  normalizeGitBranch, normalizeGitRemote, normalizedRemote, parseWorkspacesReport, REMOTE_WORKSPACE_LIMITS,
 } from "../src/remote-agents.js";
 
 const SID = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -38,6 +41,64 @@ test("a prompt's audit record carries a hash and a length, never the text", () =
   assert.deepEqual(Object.keys(audit).sort(), ["length", "sha256"]);
   assert.equal(audit.length, 11);
   assert.equal(audit.sha256, "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9");
+});
+
+test("a prompt may carry files: safe names, media types and base64 bytes, within the limits", () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+  const ok = REMOTE_COMMANDS.prompt.parse({
+    text: "look",
+    files: [
+      { name: "image-1.png", media_type: "image/png", data: png },
+      { name: "report v2.pdf", media_type: "application/pdf", data: "JVBERi0=" },
+    ],
+  });
+  assert.deepEqual(ok, {
+    ok: true,
+    value: {
+      text: "look",
+      files: [
+        { name: "image-1.png", media_type: "image/png", data: png },
+        { name: "report v2.pdf", media_type: "application/pdf", data: "JVBERi0=" },
+      ],
+    },
+  });
+  // no files, or an empty list: the prompt is as it always was
+  assert.deepEqual(REMOTE_COMMANDS.prompt.parse({ text: "x", files: [] }), { ok: true, value: { text: "x" } });
+  const file = { name: "a.txt", media_type: "text/plain", data: "eA==" };
+  const big = "A".repeat(Math.ceil((REMOTE_AGENT_LIMITS.maxPromptFileBytes + 3) / 3) * 4);
+  const bad: Array<[string, unknown, string]> = [
+    ["not a list", { a: 1 }, "invalid_files"],
+    ["too many", Array.from({ length: REMOTE_AGENT_LIMITS.maxPromptFiles + 1 }, (_, i) => ({ ...file, name: `f${i}` })), "invalid_files"],
+    ["a path", [{ ...file, name: "../etc/passwd" }], "invalid_file_name"],
+    ["a dot file", [{ ...file, name: ".bashrc" }], "invalid_file_name"],
+    ["the parent", [{ ...file, name: ".." }], "invalid_file_name"],
+    ["a directory", [{ ...file, name: "a/b.txt" }], "invalid_file_name"],
+    ["a line break", [{ ...file, name: "a\nb.txt" }], "invalid_file_name"],
+    ["two of one name", [file, file], "invalid_file_name"],
+    ["two names that differ only in case", [file, { ...file, name: file.name.toUpperCase() }], "invalid_file_name"],
+    ["no type", [{ ...file, media_type: "" }], "invalid_file_media_type"],
+    ["not base64", [{ ...file, data: "eA=?" }], "invalid_file_data"],
+    ["empty", [{ ...file, data: "" }], "invalid_file_data"],
+    ["over the bytes", [{ ...file, data: big }], "files_too_large"],
+  ];
+  for (const [label, files, error] of bad) {
+    assert.deepEqual(REMOTE_COMMANDS.prompt.parse({ text: "x", files }), { ok: false, error }, label);
+  }
+});
+
+test("a prompt's audit record names its files by name, type, size and hash, never their bytes", () => {
+  const spec = REMOTE_COMMANDS.prompt;
+  const parsed = spec.parse({ text: "hi", files: [{ name: "a.txt", media_type: "text/plain", data: "aGVsbG8=" }] });
+  assert.ok(parsed.ok);
+  assert.deepEqual(spec.audit(parsed.value).files, [
+    {
+      name: "a.txt",
+      media_type: "text/plain",
+      size: 5,
+      sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    },
+  ]);
+  assert.ok(!JSON.stringify(spec.audit(parsed.value)).includes("aGVsbG8="));
 });
 
 test("command parsers", () => {
@@ -227,4 +288,57 @@ test("a terminal's session open: agent, conversation ref, folder and a title cut
   assert.deepEqual(parseApprovalsSetting({ enabled: false }), { ok: true, value: { enabled: false } });
   assert.deepEqual(parseApprovalsSetting({ enabled: "false" }), { ok: false, error: "enabled_required" });
   assert.deepEqual([...TERMINAL_HOOK_COMMANDS], ["decision", "close"]);
+});
+
+test("a heartbeat's workspaces: each folder's remote as host/owner/repo with no user or credential, a checked branch, bounded; absent from an older connector", () => {
+  const hb = (workspaces?: unknown) => parseHeartbeat({ version: "0.3.1", agents: [], ...(workspaces === undefined ? {} : { workspaces }) });
+  const old = hb();
+  assert.ok(old.ok);
+  assert.equal(old.value.workspaces, null, "an older connector sends none, and its heartbeat is taken");
+  const bad = hb("not a list");
+  assert.ok(bad.ok, "a malformed report never refuses the heartbeat");
+  assert.equal(bad.value.workspaces, null);
+  const got = hb([
+    { cwd: "/w/a", git_remote: "github.com/Org/Repo", git_branch: "main" },
+    { cwd: "/w/b", git_remote: "https://user:s3cret@gitlab.example.com/g/p.git", git_branch: "feat/x" },
+    { cwd: "/w/c", git_remote: "github.com/ghp_abcdefghijklmnopqrstuvwxyz0123456789/x", git_branch: "a..b" },
+    { cwd: "/w/a", git_remote: "github.com/dup/dup", git_branch: "dup" },
+    { cwd: "/w/\u0007bell", git_remote: null, git_branch: null },
+    { cwd: 5 }, "x", null,
+    { cwd: "/w/d", git_remote: "GitHub.com/Upper/Case", git_branch: "x;rm -rf /" },
+  ]);
+  assert.ok(got.ok);
+  assert.deepEqual(got.value.workspaces, [
+    { cwd: "/w/a", git_remote: "github.com/Org/Repo", git_branch: "main" },
+    { cwd: "/w/b", git_remote: "gitlab.example.com/g/p", git_branch: "feat/x" },
+    { cwd: "/w/c", git_remote: null, git_branch: null },
+    { cwd: "/w/d", git_remote: null, git_branch: null },
+  ]);
+  assert.ok(!JSON.stringify(got.value).includes("s3cret"));
+  const many = hb(Array.from({ length: 100 }, (_, i) => ({ cwd: `/w/${i}`, git_remote: null, git_branch: null })));
+  assert.ok(many.ok);
+  assert.equal(many.value.workspaces!.length, REMOTE_WORKSPACE_LIMITS.maxEntries);
+  assert.equal(normalizedRemote("github.com/Org/Repo"), "github.com/Org/Repo");
+  assert.equal(normalizedRemote("github.com/Org/Repo.git"), null, "the normalized shape exactly, or nothing");
+  assert.equal(normalizeGitRemote("git@github.com:Org/Repo.git"), "github.com/Org/Repo");
+  assert.equal(normalizeGitRemote("/srv/repo.git"), null);
+  assert.equal(normalizeGitBranch("refs/heads/release/1.2"), "release/1.2");
+  assert.equal(normalizeGitBranch("-x"), null);
+});
+
+test("a prompt may ask for an answer only; anything but a boolean there is refused", () => {
+  assert.deepEqual(REMOTE_COMMANDS.prompt.parse({ text: "hi", answer_only: true }), { ok: true, value: { text: "hi", answer_only: true } });
+  assert.deepEqual(REMOTE_COMMANDS.prompt.parse({ text: "hi", answer_only: false }), { ok: true, value: { text: "hi" } });
+  assert.deepEqual(REMOTE_COMMANDS.prompt.parse({ text: "hi" }), { ok: true, value: { text: "hi" } });
+  assert.deepEqual(REMOTE_COMMANDS.prompt.parse({ text: "hi", answer_only: "yes" }), { ok: false, error: "invalid_answer_only" });
+  assert.deepEqual(REMOTE_COMMANDS.prompt.audit({ text: "hi", answer_only: true }).answer_only, true);
+});
+
+test("a prompt may ask that its permission requests park instead of timing out; anything but a boolean there is refused", () => {
+  assert.deepEqual(REMOTE_COMMANDS.prompt.parse({ text: "hi", park_permissions: true }), { ok: true, value: { text: "hi", park_permissions: true } });
+  assert.deepEqual(REMOTE_COMMANDS.prompt.parse({ text: "hi", park_permissions: false }), { ok: true, value: { text: "hi" } });
+  assert.deepEqual(REMOTE_COMMANDS.prompt.parse({ text: "hi", park_permissions: 1 }), { ok: false, error: "invalid_park_permissions" });
+  assert.equal(REMOTE_COMMANDS.prompt.audit({ text: "hi", park_permissions: true }).park_permissions, true);
+  assert.equal(PERMISSION_PARK_MAX_MS, 24 * 3600_000);
+  assert.equal(REMOTE_EVENT_PERMISSION_PARKED, "permission_parked");
 });

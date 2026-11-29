@@ -26,7 +26,7 @@ import {
   REMOTE_AGENT_LIMITS, REMOTE_AGENT_PROTOCOL_VERSION, REMOTE_AGENT_TIMING, REMOTE_COMMANDS,
   isRemoteCommandType, parseConnectorRegistration, parseCursor, parseEventBatch, parseHeartbeat,
   REMOTE_HIDDEN_INCLUDE, parseHiddenRequest, parseRemoteId, parseSessionNew, sseFrame, type RemoteCommandType,
-  REMOTE_ORIGIN_TERMINAL_HOOK, TERMINAL_HOOK_COMMANDS, TERMINAL_SESSION_LIMITS, parseApprovalsSetting, parseTerminalSessionOpen,
+  REMOTE_ORIGIN_TERMINAL_HOOK, TERMINAL_HOOK_COMMANDS, TERMINAL_SESSION_LIMITS, parseApprovalsSetting, parseTerminalMute, parseTerminalSummarySetting, parseTerminalSessionOpen,
 } from "@claw/protocol";
 import { CLAW_REMOTE_AGENTS_ENABLED, CLAW_REMOTE_AGENTS_RETENTION_DAYS } from "../config.js";
 import { getUser } from "../auth/middleware.js";
@@ -45,9 +45,11 @@ import * as store from "../remote-agents/store.js";
 import { connectorSetup, connectorVersionPolicy, versionVerdict } from "../remote-agents/setup.js";
 import { OFFLINE_NOTICE_MS, PRESENCE_SWEEP_MS, prunePresenceHistory, startPresenceSweep } from "../remote-agents/presence.js";
 import { startTerminalWaitSweep, TERMINAL_WAIT_NOTICE_MS } from "../remote-agents/terminal-waits.js";
+import { startTerminalDigestSweep } from "../assistant/terminal-digest.js";
 import { DELIVERY_SWEEP_MS, deliveryWritesIdle, noteEventsPost, recordOutboxReport, startDeliveryHealthSweep } from "../remote-agents/delivery-health.js";
 import { metrics } from "../infra/metrics.js";
-import { closeCardsOfConnector } from "../assistant/devenv-tools.js";
+import { closeCardsOfConnector, mutedConversations } from "../assistant/devenv-tools.js";
+import { startSeatSweep } from "../assistant/seats.js";
 import { inRemoteSessionOrder, noteRemoteCancel, noteRemoteEvents, noteRemotePrompt, remoteEventMark } from "../assistant/remote-items.js";
 
 const logger = pino({ name: "remote-agents" });
@@ -83,6 +85,8 @@ export interface RemoteAgentOptions {
   terminalWaitNoticeMs?: number;
   /** How often this replica sweeps delivery health (`remote-agents/delivery-health.ts`); zero or less runs no sweep. */
   deliverySweepMs?: number;
+  /** How often seats are swept (`assistant/seats.ts`); 0 never. */
+  seatSweepMs?: number;
   /** How long a connector's events must have failed before its owner is told their replies are delayed. */
   deliveryStallNoticeMs?: number;
   /** Pairing a machine with a one-time code (`remote-agents/pairing-routes.ts`). */
@@ -338,6 +342,16 @@ export async function registerRemoteAgentRoutes(app: FastifyInstance, opts: Remo
       app.addHook("onClose", async () => stop());
     },
   });
+  // The summary of a terminal conversation that keeps working, at most once per its owner's interval (`assistant/terminal-digest.ts`).
+  // Every replica sweeps; each summary is decided under its item's row lock, so it is said once.
+  loops.push({
+    name: "remote_agents.terminal_digest_sweep",
+    when: presenceSweepMs > 0,
+    start: () => {
+      const stop = startTerminalDigestSweep();
+      app.addHook("onClose", async () => stop());
+    },
+  });
   // Whether each connector's events get through, and telling its owner once when they have not for two minutes (and once when
   // they do again): `remote-agents/delivery-health.ts`. A lock makes each sweep one replica's.
   const deliverySweepMs = opts.deliverySweepMs ?? DELIVERY_SWEEP_MS;
@@ -371,6 +385,18 @@ export async function registerRemoteAgentRoutes(app: FastifyInstance, opts: Remo
       timer = setTimeout(tick, undeliveredSweepMs);
       timer.unref();
       app.addHook("onClose", async () => { stopped = true; clearTimeout(timer); });
+    },
+  });
+  // Seats (`assistant/seats.ts`): kept up to date with the users' sessions, each asked its one question when idle, and guessed. A pass
+  // looks at nobody unless seats are on for someone (CLAW_DEVENV_SEATS, CLAW_DEVENV_SEATS_USERS); a lock per user makes each pass one
+  // replica's.
+  const seatSweepMs = opts.seatSweepMs ?? 60_000;
+  loops.push({
+    name: "remote_agents.seat_sweep",
+    when: seatSweepMs > 0,
+    start: () => {
+      const stop = startSeatSweep({ sweepMs: seatSweepMs, onlineWindowMs });
+      app.addHook("onClose", async () => stop());
     },
   });
   // Claimed codes that never registered, and old codes (`remote-agents/pairing-routes.ts`).
@@ -438,6 +464,18 @@ export async function registerRemoteAgentRoutes(app: FastifyInstance, opts: Remo
     const includeHidden = (req.query as { hidden?: string } | undefined)?.hidden === REMOTE_HIDDEN_INCLUDE;
     const rows = await store.listConnectors(owner, onlineWindowMs, { includeHidden });
     return reply.send({ ok: true, data: rows.map((r) => ({ ...r, ...versionVerdict(r.version as string | null, policy) })) });
+  });
+
+  /**
+   * The caller's seats (`assistant/seats.ts`): each folder an agent works in on their machines, with the alias and the role they
+   * confirmed, for a card that lists them. 404 `not_enabled` where seats are not on for them.
+   */
+  app.get("/v1/remote-agents/seats", async (req, reply) => {
+    const owner = requireOwner(req, reply);
+    if (!owner) return;
+    const seats = await import("../assistant/seats.js");
+    if (!seats.seatsOn(owner)) return fail(reply, 404, "not_enabled");
+    return reply.send({ ok: true, data: await seats.listSeatsForOwner(owner) });
   });
 
   /**
@@ -567,6 +605,7 @@ export async function registerRemoteAgentRoutes(app: FastifyInstance, opts: Remo
     if (out.status !== "opened") {
       if (out.status === "gone") return fail(reply, 401, "revoked");
       if (out.status === "approvals_off") return fail(reply, 409, "approvals_off");
+      if (out.status === "session_muted") return fail(reply, 409, "session_muted");
       if (out.status === "agent_not_found") return fail(reply, 404, "agent_not_found");
       return fail(reply, 429, "rate_limited");
     }
@@ -578,7 +617,7 @@ export async function registerRemoteAgentRoutes(app: FastifyInstance, opts: Remo
   app.get("/v1/remote-agents/approvals", async (req, reply) => {
     const owner = requireOwner(req, reply);
     if (!owner) return;
-    return reply.send({ ok: true, data: { enabled: await store.approvalsEnabled(owner) } });
+    return reply.send({ ok: true, data: { enabled: await store.approvalsEnabled(owner), summary_minutes: await store.terminalSummaryMinutes(owner) } });
   });
 
   app.put("/v1/remote-agents/approvals", async (req, reply) => {
@@ -588,6 +627,35 @@ export async function registerRemoteAgentRoutes(app: FastifyInstance, opts: Remo
     if (!body.ok) return fail(reply, 400, body.error);
     await store.setApprovalsEnabled(owner, body.value.enabled, clientLabel(req));
     return reply.send({ ok: true, data: { enabled: body.value.enabled } });
+  });
+
+  // How often a conversation that works on its own in a terminal is summed up (`store.setTerminalSummaryMinutes`); 0: never.
+  app.put("/v1/remote-agents/approvals/summary", async (req, reply) => {
+    const owner = requireOwner(req, reply);
+    if (!owner) return;
+    const body = parseTerminalSummarySetting(req.body);
+    if (!body.ok) return fail(reply, 400, body.error);
+    await store.setTerminalSummaryMinutes(owner, body.value.minutes, clientLabel(req));
+    return reply.send({ ok: true, data: { summary_minutes: body.value.minutes } });
+  });
+
+  // One conversation open in a terminal, named by its work item (`#<seq>`): its pushes muted or back on (`store.setTerminalMute`).
+  app.put("/v1/remote-agents/approvals/mutes", async (req, reply) => {
+    const owner = requireOwner(req, reply);
+    if (!owner) return;
+    const body = parseTerminalMute(req.body);
+    if (!body.ok) return fail(reply, 400, body.error);
+    const out = await store.setTerminalMute(owner, body.value.item, body.value.muted, clientLabel(req));
+    if (out.status !== "ok") return out.status === "not_found" ? fail(reply, 404, "item_not_found") : fail(reply, 409, "not_a_terminal_item");
+    return reply.send({ ok: true, data: { item: out.seq, muted: out.muted, machine: out.machine, title: out.title } });
+  });
+
+  // The conversations the owner muted, newest first (`store.listTerminalMutes`), each named as the assistant names it, with the `#<item>`
+  // that unmutes it.
+  app.get("/v1/remote-agents/approvals/mutes", async (req, reply) => {
+    const owner = requireOwner(req, reply);
+    if (!owner) return;
+    return reply.send({ ok: true, data: await mutedConversations(owner, onlineWindowMs) });
   });
 
   app.get<{ Params: { cid: string }; Querystring: { after?: string } }>(
@@ -802,6 +870,9 @@ export async function registerRemoteAgentRoutes(app: FastifyInstance, opts: Remo
     // (a withdraw sent right after a prompt takes that prompt back) and the item counts them in that order.
     const ordered = type === "prompt" || type === "cancel" || type === "withdraw";
     const out = ordered ? await inRemoteSessionOrder(sessionId, send) : await send();
+    // `files`: how many files the prompt carries on to the machine, so a client can tell a Claw that took them from one
+    // that knows no `files` field (and dropped them unread).
+    const files = type === "prompt" ? { files: ((parsed.value as { files?: unknown[] }).files ?? []).length } : {};
     if (out.status === "rate_limited") return fail(reply, 429, "rate_limited");
     if (out.status === "gone") return notFound(reply);
     if (out.status === "terminal_hook_session") return fail(reply, 409, "terminal_hook_session");
@@ -809,11 +880,15 @@ export async function registerRemoteAgentRoutes(app: FastifyInstance, opts: Remo
       const same = out.row.type === type && out.row.session_id === sessionId
         && (type !== "decision" || out.row.payload?.option_id === (parsed.value as { option_id: string }).option_id);
       if (!same) return fail(reply, 409, type === "decision" ? "already_decided" : "idempotency_key_reused");
-      return reply.send({ ok: true, data: { cmd_id: cmdId, duplicate: true } });
+      // (a repeat says the files too, as many as the original carried, not this request: a client that lost the first answer
+      // still learns whether they were taken, and a repeat that adds files is not told they went)
+      const kept = out.row.payload?.files;
+      const original = type === "prompt" ? { files: Array.isArray(kept) ? kept.length : 0 } : {};
+      return reply.send({ ok: true, data: { cmd_id: cmdId, duplicate: true, ...original } });
     }
     waker.wake(`c:${session.connector_id}`);
     return reply.status(202).send({
-      ok: true, data: { cmd_id: cmdId, cmd_seq: Number(out.row.cmd_seq), connector_online: !!connector.online },
+      ok: true, data: { cmd_id: cmdId, cmd_seq: Number(out.row.cmd_seq), connector_online: !!connector.online, ...files },
     });
   }
 

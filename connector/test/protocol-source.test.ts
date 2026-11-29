@@ -29,6 +29,13 @@ test("no other file reaches into the protocol package, and none restates its con
   }
 });
 
+test("the park names are the shared module's", () => {
+  assert.equal(ours.REMOTE_EVENT_PERMISSION_PARKED, theirs.REMOTE_EVENT_PERMISSION_PARKED);
+  assert.equal(ours.PERMISSION_PARK_MAX_MS, theirs.PERMISSION_PARK_MAX_MS);
+  assert.equal(ours.REMOTE_EVENT_PERMISSION_PARKED, "permission_parked");
+  assert.equal(ours.PERMISSION_PARK_MAX_MS, 24 * 3600_000);
+});
+
 test("the connector's own timings are the contract's: heartbeat, watchdog, ping relation", async () => {
   const { DEFAULT_TIMING } = await import("../src/connector.js");
   assert.equal(DEFAULT_TIMING.heartbeatMs, theirs.REMOTE_AGENT_TIMING.heartbeatMs);

@@ -161,6 +161,28 @@ test("a work card offers auto-reply on a task, or turning it off once on, and on
   assert.deepEqual(actions(waiting)[0]?.["data"], { primusclaw: "work", op: "stop", card: "c1" });
 });
 
+test("a delivered result's card says the version and the pull request it still watches, in the person's language, with no buttons", () => {
+  const item = wi({
+    boardState: "in_progress",
+    canAccept: false,
+    delivered: { version: 1, watching: ["a/b#1", "a/b#2"] },
+  });
+  const zh = cardOf(assistantRenderers.workDelivered({ item, text: "已开 PR。", lang: "zh" }));
+  valid(zh);
+  assert.ok(texts(body(zh)).includes("v1 已交付，继续盯 PR a/b#1、a/b#2"), texts(body(zh)).join(" | "));
+  assert.ok(texts(body(zh)).includes("要改直接回复我。"));
+  assert.deepEqual(actions(zh), []);
+  const en = cardOf(
+    assistantRenderers.workDelivered({
+      item: wi({ ...item, delivered: { version: 3, watching: [] } }),
+      text: "",
+      lang: "en",
+    }),
+  );
+  assert.ok(texts(body(en)).includes("v3 delivered"), texts(body(en)).join(" | "));
+  assert.ok(texts(body(en)).includes("Reply to me to have it changed."));
+});
+
 test("a work card lays every line out as a paragraph and clips what does not fit", () => {
   const card = work({ text: `${"x".repeat(700)}\n\ny` });
   const shown = texts(body(card))[2] ?? "";
@@ -461,4 +483,52 @@ test("a choice is radio buttons (check boxes for several) whose places are the v
   valid(sent);
   assert.deepEqual(texts(body(sent)), ["✅ You picked: a, c", "Which?"]);
   assert.deepEqual(actions(sent), [], "nothing left to press");
+});
+
+test("a seat dispatch's choice card is a button for each place, its folder under it as text, and Cancel", () => {
+  const choice = cardOf(
+    assistantRenderers.confirmWrite({
+      text: "两个工位都合适，交给哪里？",
+      cardId: "c9",
+      allowLabel: "发送",
+      kind: "seat_dispatch",
+      options: [
+        { label: "发布台", detail: "~/rel_[x](http://e.x)" },
+        { label: "mi300/claude", detail: "" },
+        { label: "沙箱", detail: "" },
+      ],
+      lang: "zh",
+    }),
+  );
+  valid(choice);
+  assert.deepEqual(texts(body(choice)), ["⚠️ 交给哪里？", "两个工位都合适，交给哪里？", "~/rel\\_\\[x\\](http://e.x)"]);
+  const sets = body(choice).filter((e) => e["type"] === "ActionSet");
+  assert.deepEqual(
+    sets.map((set) => (set["actions"] as JsonObject[]).map((a) => [a["title"], a["data"]])),
+    [
+      [["发布台", { primusclaw: "assistant_confirm", op: "allow", card: "c9", pick: "0" }]],
+      [["mi300/claude", { primusclaw: "assistant_confirm", op: "allow", card: "c9", pick: "1" }]],
+      [["沙箱", { primusclaw: "assistant_confirm", op: "allow", card: "c9", pick: "2" }]],
+    ],
+  );
+  assert.deepEqual(
+    actions(choice).map((a) => [a["title"], a["data"]]),
+    [["取消", { primusclaw: "assistant_confirm", op: "deny", card: "c9" }]],
+  );
+  // One seat: the card lets it through or not, as any held write.
+  const one = cardOf(
+    assistantRenderers.confirmWrite({
+      text: "交给 发布台？",
+      cardId: "c8",
+      allowLabel: "发送",
+      kind: "seat_dispatch",
+      options: [],
+      lang: "zh",
+    }),
+  );
+  valid(one);
+  assert.deepEqual(
+    actions(one).map((a) => a["title"]),
+    ["发送", "不要"],
+  );
 });

@@ -29,8 +29,10 @@ import type { AgentConfig, ConnectorConfig } from "./config.js";
 import { claudeSessionMeta } from "./claude-mode.js";
 import { hintFor, withHint } from "./hints.js";
 import {
-  PermissionBook, boundedInput, matchAutoAllow, normalizeOptions, type OfferedOption,
+  PermissionBook, boundedInput, matchAutoAllow, normalizeOptions, type OfferedOption, type ParkPolicy,
 } from "./permissions.js";
+import { dropSessionFiles } from "./prompt-files.js";
+import { PERMISSION_PARK_MAX_MS, REMOTE_EVENT_PERMISSION_PARKED } from "./protocol.js";
 import { redactDeep } from "./redact.js";
 import type { SessionStore } from "./session-store.js";
 import { errMessage, isObject, sleep, truncateBytes, verdictOf, type Logger, type MayRun } from "./util.js";
@@ -42,8 +44,10 @@ export type Emit = (sessionId: string, type: string, data: Record<string, unknow
 export interface SessionTiming {
   /** A session with no activity for this long loses its adapter process (the session itself stays and resumes on demand). */
   idleMs: number;
-  /** A permission request nobody answers is answered `cancelled` after this long. */
+  /** A permission request nobody answers is answered `cancelled` after this long (unless its turn parks it: then it is said parked). */
   permissionTtlMs: number;
+  /** A parked permission request (`prompt.park_permissions`) is answered `cancelled` this long after it was asked; PERMISSION_PARK_MAX_MS when absent. */
+  permissionParkMaxMs?: number;
   /** How long to wait for an adapter to confirm a mode change by notification when it has no other way to be asked. */
   modeConfirmMs: number;
   /** An attach session reads the registry this often while its own agent is starting or running a turn, to see a terminal that opens the conversation meanwhile. */
@@ -81,6 +85,12 @@ export interface SessionTiming {
    * Claude Code draws a paste late. The phone is told it waits after ECHO_SLOW_MS (terminal-input.ts).
    */
   terminalShowMs: number;
+  /**
+   * A turn the agent takes by itself ({@link agentTurn}) ends once nothing has come from it for this long, when its agent says
+   * nothing that ends it; `agentTurnToolQuietMs` instead while a tool call of it is still running.
+   */
+  agentTurnQuietMs: number;
+  agentTurnToolQuietMs: number;
 }
 
 /**
@@ -100,8 +110,14 @@ export function entryTime(at: number | undefined, now = Date.now()): number | un
 export const DEFAULT_SESSION_TIMING: SessionTiming = {
   idleMs: 30 * 60_000, permissionTtlMs: 10 * 60_000, modeConfirmMs: 3_000, twinWatchMs: 1_000, spectateMs: SPECTATE_MS, spectateCheckMs: 5_000,
   rootCheckMs: 10_000, authWaitMs: 3_000, takeoverWaitMs: 15_000, terminalWaitMs: 10 * 60_000, terminalEchoMs: 20_000, terminalIdleMs: 5_000, terminalScreenWaitMs: 30_000,
-  terminalShowMs: ECHO_WAIT_MS,
+  terminalShowMs: ECHO_WAIT_MS, agentTurnQuietMs: 2 * 60_000, agentTurnToolQuietMs: 30 * 60_000,
 };
+
+/**
+ * The updates that make a turn the agent takes by itself (no prompt running): what it says, thinks or runs. The same updates Claw
+ * reads as a turn under way when they come after the last `turn_end` (devenv-tools.ts `readSession`).
+ */
+const AGENT_TURN_UPDATES = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan", "user_message_chunk"]);
 
 /**
  * Why a command to a read-only session is refused: the conversation is open in a terminal, and a second writer would fork
@@ -126,6 +142,8 @@ export interface SessionEnv {
   attach: ReadonlyMap<string, AttachSupport>;
   timing: SessionTiming;
   logDir: string;
+  /** Where the files a prompt carries are saved (`prompt-files.ts`); absent, a prompt's files are not taken. */
+  uploadDir?: string;
   version: string;
   log: Logger;
 }
@@ -136,6 +154,11 @@ export interface ModeInfo { id: string; name?: string; description?: string }
 export class SessionRefusal extends Error {
   constructor(readonly reason: string, message?: string) { super(message ?? reason); }
 }
+
+/** Why a prompt that asks for an answer only is refused: its session types into a terminal, whose turns no one here can hold to that. */
+export const ANSWER_ONLY_UNSUPPORTED = "answer_only_unsupported";
+/** Why a prompt that asks for an answer only is refused: a turn runs in its session, or prompts wait there. */
+export const ANSWER_ONLY_BUSY = "answer_only_busy";
 
 /** Why Claude Code leaves `bypassPermissions` out of its modes, for the log line of a refused session (claude-mode.ts). */
 const BYPASS_HINT = ` (Claude Code offers it to root only with IS_SANDBOX set, and never when permissions.disableBypassPermissionsMode is "disable"; "claw-connector doctor" names the fix)`;
@@ -189,6 +212,15 @@ export class Session {
   private twinSeen = false;
   private turnRunning = false;
   /**
+   * A turn the agent took by itself, with no prompt of Claw's running: Claude Code answers a command it put in the background once
+   * that command finishes, and claude-agent-acp streams that turn as session updates with no prompt whose response would end it. It
+   * opens with its first update and ends with a `turn_end` that names no prompt (`cmd_seq: null`, `agent_initiated: true`): at the
+   * usage the agent reports at the end of every model turn (a `usage_update` with its cost), else once it has been quiet for
+   * `agentTurnQuietMs` (`agentTurnToolQuietMs` while a tool call of it runs; never while a permission request waits), and when a prompt
+   * starts or the agent exits. Without it Claw reads the session as working for good, and the seat's queue never goes on.
+   */
+  private agentTurn: { timer: NodeJS.Timeout | undefined; tools: Set<string> } | null = null;
+  /**
    * The connector is going away (stopped, or restarted by its supervisor) and will come back. What this process cannot
    * finish is left recorded for the next run instead of being ended here: the running turn (no `turn_end`), its waiting
    * permission requests (still pending), and the prompts queued behind it (not counted as handled, so Claw delivers them
@@ -202,7 +234,21 @@ export class Session {
    * it again.
    */
   private readonly recording = new Set<Promise<unknown>>();
-  private queue: Array<{ text: string; cmdId: string | null; cmdSeq: number | null; started: () => void; mayRun?: MayRun }> = [];
+  private queue: Array<{ text: string; cmdId: string | null; cmdSeq: number | null; started: () => void; mayRun?: MayRun; answerOnly?: boolean; park?: boolean }> = [];
+  /**
+   * The prompt whose turn runs on the agent now (`cmd_seq`, carried on its permission requests), and whether it parks them
+   * (`prompt.park_permissions`): a request of such a turn is not cancelled when its timeout passes, it waits on (permissions.ts `ParkPolicy`).
+   */
+  private turnNow: { cmdSeq: number | null; park: boolean } | null = null;
+  /** The turn running now only answers (`prompt.answer_only`): every permission its agent asks for is refused here, never put to anyone. */
+  private answerOnlyTurn = false;
+  /**
+   * From the start of readying a turn that may only answer to the end of putting the session's mode back: the read-only mode it runs in
+   * (`mode`, once switched to; never the session's own, `targetMode`, so a restart meanwhile comes back in the session's mode), and a
+   * `set_mode` the user sent meanwhile (`deferred`), which stops that turn and is applied once it ended, never in it. `userPresent`: the
+   * user sent a prompt or a mode meanwhile, so the turn gives way (never started, or stopped).
+   */
+  private answerOnlySpan: { mode: string | null; deferred: { modeId: string; cmdId: string | null } | null; userPresent: boolean } | null = null;
   private launching: Promise<void> | null = null;
   private idle: NodeJS.Timeout | undefined;
   /**
@@ -273,9 +319,9 @@ export class Session {
       this.env.audit.record("mode_reverted", { session_id: id, agent_id: agent.id, from: this.targetMode, to: agent.askMode, reason: "no_longer_allowed" });
       this.targetMode = agent.askMode;
     }
-    this.book = new PermissionBook(env.timing.permissionTtlMs, (actionId) => {
-      this.env.audit.record("permission_expired", { session_id: this.id, action_id: actionId });
-      this.emit("permission_resolved", { actionId, optionId: null, outcome: "cancelled", by: "timeout" });
+    this.book = new PermissionBook(env.timing.permissionTtlMs, (actionId, by) => {
+      this.env.audit.record("permission_expired", { session_id: this.id, action_id: actionId, by });
+      this.emit("permission_resolved", { actionId, optionId: null, outcome: "cancelled", by });
     });
   }
 
@@ -297,7 +343,10 @@ export class Session {
   }
 
   get pendingCount(): number { return this.book.size; }
-  get busy(): boolean { return this.turnRunning || this.queue.length > 0 || this.book.size > 0 || this.terminalTurn !== null || this.terminalQueue.length > 0; }
+  get busy(): boolean {
+    return this.turnRunning || this.queue.length > 0 || this.book.size > 0 || this.terminalTurn !== null || this.terminalQueue.length > 0
+      || this.agentTurn !== null;
+  }
 
   /** Whether what is sent to this session is typed into the terminal that has it open. */
   get typesIntoTerminal(): boolean { return this.terminal !== null; }
@@ -1044,7 +1093,7 @@ export class Session {
    * notification that arrives after the change. If neither confirms `mode`, the
    * session is not opened.
    */
-  private async enforceMode(mode: string): Promise<void> {
+  private async enforceMode(mode: string, temporary = false): Promise<void> {
     const a = this.adapter;
     if (!a || !this.acpId) throw new SessionRefusal("adapter_gone");
     if (this.modes.length && !this.modes.some((m) => m.id === mode)) throw new SessionRefusal("mode_unavailable", `the adapter offers no mode ${mode}${mode === "bypassPermissions" ? BYPASS_HINT : ""}`);
@@ -1060,8 +1109,11 @@ export class Session {
       if (confirmed === null) throw new SessionRefusal("mode_not_confirmed", `the adapter did not confirm mode ${mode}`);
       if (confirmed !== mode) throw new SessionRefusal("mode_mismatch", `asked for mode ${mode}, the adapter reports ${confirmed}`);
       this.currentMode = confirmed;
-      this.targetMode = mode;
-      this.env.store.patch(this.id, { mode: confirmed });
+      // A mode for one turn only (a turn that may only answer) is never the session's own: not what a relaunch or a restart goes back to.
+      if (!temporary) {
+        this.targetMode = mode;
+        this.env.store.patch(this.id, { mode: confirmed });
+      }
     } finally {
       this.enforcing = false;
     }
@@ -1090,14 +1142,19 @@ export class Session {
   /** An adapter reported its mode. A mode this machine does not allow is undone at once. */
   private noteMode(mode: string): void {
     this.modeSeen.push(mode);
+    // Checked before anything else, a mode this connector is setting included: a turn that may only answer runs in a read-only mode or
+    // not at all.
+    if (this.answerOnlyTurn && !this.agent.readOnlyModes.includes(mode)) this.stopAnswerOnly("left_read_only_mode", { from: this.currentMode, to: mode });
     if (this.enforcing) return;
     if (mode === this.currentMode) return;
     const from = this.currentMode;
     this.currentMode = mode;
     if (!this.modeAllowed(mode)) {
-      this.audit("mode_reverted", { from, to: mode, back_to: this.agent.askMode });
+      // In the span of a turn that may only answer, back to its read-only mode (and the session's own after the turn).
+      const span = this.answerOnlySpan?.mode ?? null;
+      this.audit("mode_reverted", { from, to: mode, back_to: span ?? this.agent.askMode });
       this.emit("mode_update", { currentMode: mode, reverted: true, unattended: this.unattended });
-      void this.enforceMode(this.agent.askMode).then(
+      void (span ? this.enforceMode(span, true) : this.enforceMode(this.agent.askMode)).then(
         () => this.emit("mode_update", { currentMode: this.currentMode, unattended: this.unattended }),
         (e) => this.refuse(e),
       );
@@ -1109,6 +1166,24 @@ export class Session {
   /** `set_mode`: a user-chosen mode, only from the allowed list, always read back. */
   async setMode(modeId: string, cmdId: string | null): Promise<void> {
     if (this.readOnly) return this.rejectCommand("set_mode", cmdId, this.terminal ? TERMINAL_OWNS_REASON : READ_ONLY_REASON);
+    if (!this.modeAllowed(modeId)) return this.rejectCommand("set_mode", cmdId, "mode_not_allowed");
+    const span = this.answerOnlySpan;
+    if (span) {
+      // A turn that may only answer is being readied, run or ended: its mode is this connector's until it is over. The user is here, so
+      // that turn is stopped, and the mode they chose is set once it ended (`endAnswerOnly`), never while it runs. The latest choice wins.
+      if (span.deferred) this.audit("mode_deferred_replaced", { mode: span.deferred.modeId, cmd_id: span.deferred.cmdId });
+      span.deferred = { modeId, cmdId };
+      span.userPresent = true;
+      this.audit("mode_deferred", { mode: modeId, cmd_id: cmdId });
+      this.stopAnswerOnly("set_mode", { to: modeId });
+      return;
+    }
+    return this.setModeNow(modeId, cmdId);
+  }
+
+  /** `set_mode` once no turn that may only answer holds the mode: set, read back, else back to the mode the session had. */
+  private async setModeNow(modeId: string, cmdId: string | null): Promise<void> {
+    if (this.closed) return this.rejectCommand("set_mode", cmdId, "session_closed");
     if (!this.adapter) await this.ensureAdapter();
     if (!this.modeAllowed(modeId)) return this.rejectCommand("set_mode", cmdId, "mode_not_allowed");
     if (this.modes.length && !this.modes.some((m) => m.id === modeId)) return this.rejectCommand("set_mode", cmdId, "mode_unavailable");
@@ -1159,6 +1234,8 @@ export class Session {
   private onExit(info: { code: number | null; signal: NodeJS.Signals | null }): void {
     this.adapter = null;
     const hadTurn = this.turnRunning;
+    // A turn the agent took by itself ends with it (before the cards close, as a prompt's turn ends with its own error).
+    if (this.agentTurn) this.endAgentTurn("adapter_exited", { stopReason: "error", error: "adapter_exited" });
     const cancelled = this.book.cancelAll();
     // Going away: the next run closes these cards (by connector_restart) and knows the turn was waiting on them.
     if (!this.stopping) for (const actionId of cancelled) this.emit("permission_resolved", { actionId, optionId: null, outcome: "cancelled", by: "adapter_exit" });
@@ -1188,7 +1265,49 @@ export class Session {
       if (type === "user_message_chunk" || type === "agent_message_chunk" || type === "agent_thought_chunk" || type === "tool_call") this.emit(type, { ...data, replay: true });
       return;
     }
+    const own = !this.turnRunning && !this.readOnly && !this.closed;
+    if (own && (this.agentTurn || AGENT_TURN_UPDATES.has(type))) this.agentActivity(update, type);
     this.emit(type, data);
+    // The usage the agent reports as a model turn of its own ends (claude-agent-acp: at its result, with what it cost).
+    if (own && this.agentTurn && type === "usage_update" && isObject(update.cost)) this.endAgentTurn("result", { stopReason: "end_turn" });
+  }
+
+  /** Something of a turn the agent takes by itself: it opens one when none is open, and its quiet is counted from here. */
+  private agentActivity(update: AcpParams | null, type: string | null): void {
+    if (!this.agentTurn) {
+      this.agentTurn = { timer: undefined, tools: new Set() };
+      this.audit("agent_turn_started", { update: type });
+    }
+    const t = this.agentTurn;
+    const toolCallId = update && typeof update.toolCallId === "string" ? update.toolCallId : null;
+    if (toolCallId && (type === "tool_call" || type === "tool_call_update")) {
+      const status = typeof update!.status === "string" ? update!.status : null;
+      if (status === "completed" || status === "failed") t.tools.delete(toolCallId);
+      else if (type === "tool_call" || status !== null) t.tools.add(toolCallId);
+    }
+    clearTimeout(t.timer);
+    t.timer = setTimeout(() => this.agentTurnQuiet(t), t.tools.size ? this.env.timing.agentTurnToolQuietMs : this.env.timing.agentTurnQuietMs);
+    t.timer.unref?.();
+  }
+
+  private agentTurnQuiet(t: NonNullable<Session["agentTurn"]>): void {
+    if (this.agentTurn !== t) return;
+    // A question of its own waits for the person: the turn goes on until it is answered (or times out).
+    if (this.book.size > 0) return this.agentActivity(null, null);
+    this.endAgentTurn("quiet", { stopReason: "end_turn" });
+  }
+
+  /**
+   * The turn the agent took by itself is over: said with a `turn_end` naming no prompt, unless (`data` null) the caller says its end
+   * itself (a cancel), a prompt takes it over while a question of it waits, or the connector is going away.
+   */
+  private endAgentTurn(by: string, data: Record<string, unknown> | null): void {
+    const t = this.agentTurn;
+    if (!t) return;
+    clearTimeout(t.timer);
+    this.agentTurn = null;
+    this.audit("agent_turn_ended", { by });
+    if (data && !this.stopping && !this.closed) this.emit("turn_end", { ...data, cmd_id: null, cmd_seq: null, agent_initiated: true, ended_by: by });
   }
 
   private onNotification(method: string, params: AcpParams): void {
@@ -1205,7 +1324,18 @@ export class Session {
     const toolCall = (isObject(params.toolCall) ? params.toolCall : {}) as AcpParams;
     const options = normalizeOptions(params.options);
     if (this.closed || options.length === 0) return Promise.resolve({ outcome: { outcome: "cancelled" } });
+    // Asked in a turn the agent took by itself: part of that turn (opened by it when nothing else came first).
+    if (!this.turnRunning && !this.readOnly) this.agentActivity(null, "permission");
 
+    if (this.answerOnlyTurn) {
+      // A turn asked only to answer: nothing it wants to run or change is let through, not even by the owner's own rules, and nobody
+      // is asked. Refused as the agent offers a refusal, else cancelled.
+      // (never `reject_always`: that would outlive this turn as a rule of the agent's)
+      const reject = options.find((o) => o.kind === "reject_once");
+      this.audit("answer_only_denied", { tool: toolCall.title, tool_kind: toolCall.kind, option_id: reject?.optionId ?? null });
+      this.emit("permission_auto_denied", { tool: str(toolCall.title, 200), kind: str(toolCall.kind, 64), reason: "answer_only" });
+      return Promise.resolve(reject ? { outcome: { outcome: "selected", optionId: reject.optionId } } : { outcome: { outcome: "cancelled" } });
+    }
     const rule = matchAutoAllow(this.agent.autoAllow, toolCall, this.cwd);
     const allowOnce = options.find((o) => o.kind === "allow_once");
     if (rule && allowOnce) {
@@ -1221,20 +1351,35 @@ export class Session {
 
   /** Put a question on the phone and wait for the answer, a cancel or the timeout. `shape` turns the answer into what the adapter expects. */
   private askPerson(options: OfferedOption[], info: Record<string, unknown>, shape: (optionId: string | null) => AcpParams, permission = false): Promise<AcpParams> {
+    const turn = this.turnNow;
+    // (`cmd_seq` after the redaction: a number, which no credential scrub ever masks)
+    const cmdSeq = turn?.cmdSeq ?? null;
+    const park: ParkPolicy | null = turn?.park ? { maxMs: this.env.timing.permissionParkMaxMs ?? PERMISSION_PARK_MAX_MS, onPark: (actionId, until) => this.parked(actionId, cmdSeq, until) } : null;
     return new Promise<AcpParams>((resolve) => {
-      const p = this.book.open(options, (actionId) => redactDeep({ actionId, ...info, options, timeout_ms: this.book.ttl }) as Record<string, unknown>, (optionId) => {
+      const p = this.book.open(options, (actionId) => ({ ...(redactDeep({ actionId, ...info, options, timeout_ms: this.book.ttl }) as Record<string, unknown>), cmd_seq: cmdSeq }), (optionId) => {
         if (!this.stopping) {
           this.env.store.removePending(this.id, p.actionId);
           if (this.book.size === 0) this.env.store.markWaiting(this.id, false);
         }
         resolve(shape(optionId));
-      });
+      }, park);
       this.env.store.addPending(this.id, p.actionId);
       this.env.store.markWaiting(this.id, true, permission);
       this.audit("permission_requested", { action_id: p.actionId, tool: info.tool, tool_kind: info.kind, options: options.map((o) => o.optionId) });
       // Shown once the card is on record: a crash after that closes it on the next run (`takePending`).
       this.emit("permissionRequest", p.payload, this.env.store.written());
     });
+  }
+
+  /**
+   * A request of a turn that parks its permissions passed its timeout: it is not cancelled, it waits on until `until`. Said
+   * once, so the phone reminds the person once and keeps the card answerable; a late answer goes through as any other.
+   */
+  private parked(actionId: string, cmdSeq: number | null, until: number): void {
+    this.touch();
+    const parkedUntil = new Date(until).toISOString();
+    this.audit("permission_parked", { action_id: actionId, cmd_seq: cmdSeq, parked_until: parkedUntil });
+    this.emit(REMOTE_EVENT_PERMISSION_PARKED, { actionId, cmd_seq: cmdSeq, parked_until: parkedUntil });
   }
 
   /** A person's answer from the phone. Only an option that was offered is accepted. */
@@ -1251,12 +1396,26 @@ export class Session {
 
   /** After a reconnect: the cards that are still waiting, sent again (same `actionId`, so a client treats them as the same card). */
   resendPending(): void {
-    for (const p of this.book.list()) this.emit("permissionRequest", { ...p.payload, resent: true });
+    for (const p of this.book.list()) {
+      this.emit("permissionRequest", { ...p.payload, resent: true });
+      // (a parked one is said parked again, after its card: a phone that missed the first notice still knows it waits on)
+      if (p.parkedUntil !== undefined) {
+        this.emit(REMOTE_EVENT_PERMISSION_PARKED, { actionId: p.actionId, cmd_seq: p.payload.cmd_seq ?? null, parked_until: new Date(p.parkedUntil).toISOString(), resent: true });
+      }
+    }
   }
 
   /** The Cursor extension requests the adapter blocks on. Never left unanswered. */
   private onExtension(method: string, params: AcpParams): Promise<AcpParams> {
     this.touch();
+    if (this.answerOnlyTurn && (method === "cursor/create_plan" || method === "cursor/ask_question")) {
+      // A turn that may only answer asks nobody anything: a plan is rejected, a question skipped, here.
+      this.audit("answer_only_denied", { tool: method, tool_kind: "extension" });
+      this.emit("permission_auto_denied", { tool: method, kind: "extension", reason: "answer_only" });
+      return Promise.resolve(method === "cursor/create_plan"
+        ? { outcome: { outcome: "rejected", reason: "this turn may only answer" } }
+        : { outcome: { outcome: "skipped", reason: "this turn may only answer" } });
+    }
     if (method === "cursor/create_plan") {
       const options: OfferedOption[] = [
         { optionId: "plan-accept", name: "Accept the plan", kind: "allow_once" },
@@ -1297,8 +1456,25 @@ export class Session {
    * the session closed): only then does the connector count the command as handled, so a restart before that
    * delivers it again instead of losing it.
    */
-  enqueuePrompt(text: string, cmdId: string | null, started: () => void = () => {}, cmdSeq: number | null = null, mayRun?: MayRun): void {
+  enqueuePrompt(
+    text: string, cmdId: string | null, started: () => void = () => {}, cmdSeq: number | null = null, mayRun?: MayRun, answerOnly = false, park = false,
+  ): void {
     if (this.closed) { this.rejectCommand("prompt", cmdId, "session_closed", cmdSeq); return started(); }
+    if (answerOnly && !this.readOnly && (this.turnRunning || this.queue.length > 0)) {
+      // Claw asks only an idle session, but a turn of the user's may have started since: the question never waits behind it, nor runs
+      // between the user's prompts.
+      this.audit("prompt_refused", { reason: ANSWER_ONLY_BUSY });
+      this.rejectCommand("prompt", cmdId, ANSWER_ONLY_BUSY, cmdSeq);
+      this.emit("turn_end", { stopReason: "error", error: ANSWER_ONLY_BUSY, cmd_id: cmdId, cmd_seq: cmdSeq });
+      return started();
+    }
+    if (answerOnly && this.readOnly) {
+      // A terminal's conversation answers in the terminal's own mode: no turn there can be held to answering only, so none is typed.
+      this.audit("prompt_refused", { reason: ANSWER_ONLY_UNSUPPORTED });
+      this.rejectCommand("prompt", cmdId, ANSWER_ONLY_UNSUPPORTED, cmdSeq);
+      this.emit("turn_end", { stopReason: "error", error: ANSWER_ONLY_UNSUPPORTED, cmd_id: cmdId, cmd_seq: cmdSeq });
+      return started();
+    }
     if (this.readOnly && (this.terminal || this.terminalRestoring)) return this.enqueueTerminal(text, cmdId, cmdSeq, started, mayRun);
     if (this.readOnly) {
       // Never queued, never sent: what the person typed does not reach the conversation the terminal is writing.
@@ -1308,7 +1484,12 @@ export class Session {
       return started();
     }
     if (this.queue.length >= MAX_QUEUED_PROMPTS) { this.rejectCommand("prompt", cmdId, "too_many_queued_prompts", cmdSeq); return started(); }
-    this.queue.push({ text, cmdId, cmdSeq, started, mayRun });
+    this.queue.push({ text, cmdId, cmdSeq, started, mayRun, ...(answerOnly ? { answerOnly: true } : {}), ...(park ? { park: true } : {}) });
+    // The user's own prompt: a turn that may only answer gives way to it (stopped; the user's runs next, in the session's own mode).
+    if (!answerOnly && this.answerOnlySpan) {
+      this.answerOnlySpan.userPresent = true;
+      this.stopAnswerOnly("user_prompt", {});
+    }
     if (!this.turnRunning) void this.pump();
   }
 
@@ -1334,6 +1515,8 @@ export class Session {
   /** The connector is about to stop its adapters and will come back: see {@link stopping}. */
   shutdown(): void {
     this.stopping = true;
+    // (its end is not said: the next run starts the agent afresh, and Claw sees the session idle once it is quiet)
+    this.endAgentTurn("connector_stopping", null);
     this.dropQueued(true);
     // Not counted as handled: Claw delivers the messages that were waiting for the terminal again after the restart.
     this.terminalQueue = [];
@@ -1352,7 +1535,12 @@ export class Session {
         if (verdict === "keep") { this.queue.unshift(next); break; }
         if (verdict === "drop") { next.started(); continue; }
         if (this.closed) { this.rejectCommand("prompt", next.cmdId, "session_closed", next.cmdSeq); next.started(); break; }
-        await this.runTurn(next.text, next.started, next.cmdId, next.cmdSeq);
+        // A turn the agent took by itself ends where a prompt's starts, and only then (a prompt kept back or dropped above leaves it
+        // open): what comes from here on is the prompt's (an agent that is still at it takes the prompt into that turn, and answers
+        // both in the prompt's). While a question of that turn waits, its end is not said: the question is the prompt's turn's now,
+        // and stays one the person is waited on for until that turn ends.
+        this.endAgentTurn("prompt", this.book.size > 0 ? null : { stopReason: "end_turn" });
+        await this.runTurn(next.text, next.started, next.cmdId, next.cmdSeq, next.answerOnly === true, next.park === true);
       }
     } finally {
       this.turnRunning = false;
@@ -1360,8 +1548,119 @@ export class Session {
     }
   }
 
+  /**
+   * The turn of a prompt that may only answer (`prompt.answer_only`), readied once its agent runs: it runs in a mode of the agent's that
+   * changes nothing (`readOnlyModes`: Claude Code's `plan`, Cursor's `ask`), the session's own when it is one, else one switched to for
+   * this turn only (never made the session's own mode: a restart meanwhile comes back in that) and back after it ({@link endAnswerOnly}).
+   * Refused, and never run, in a session that does not ask (`unattended`: the agent's own rules would let it run anything, and nothing of
+   * that reaches here), for an agent with no such mode, when the mode cannot be set, or when the user chose a mode meanwhile. In the turn
+   * every permission and every question the agent asks is refused here and put to nobody ({@link onPermission}, {@link onExtension});
+   * the agent leaving the read-only mode, a `set_mode` of the user's, or a prompt of the user's stops it ({@link stopAnswerOnly}).
+   * Returns the mode to go back to (null: none), or `false` when refused (the turn's end already said so).
+   */
+  private async enterAnswerOnly(cmdId: string | null, cmdSeq: number | null, started: () => void): Promise<string | null | false> {
+    const refuse = (detail: string, reason = ANSWER_ONLY_UNSUPPORTED): false => {
+      started();
+      this.audit("prompt_refused", { reason, detail });
+      this.rejectCommand("prompt", cmdId, reason, cmdSeq);
+      this.emit("turn_end", { stopReason: "error", error: reason, cmd_id: cmdId, cmd_seq: cmdSeq });
+      this.env.store.endTurn(this.id);
+      return false;
+    };
+    const span = this.answerOnlySpan!;
+    if (this.unattended) return refuse("unattended");
+    // The user sent a prompt or chose a mode while the agent was being made ready: theirs comes first, this one never runs.
+    if (span.userPresent) return refuse("user_present", ANSWER_ONLY_BUSY);
+    const readOnly = this.agent.readOnlyModes;
+    const from = this.currentMode;
+    if (from !== null && readOnly.includes(from)) {
+      span.mode = from;
+      return null;
+    }
+    const to = readOnly.find((m) => this.modeAllowed(m) && (this.modes.length === 0 || this.modes.some((x) => x.id === m)));
+    if (!to || from === null) return refuse("no_read_only_mode");
+    span.mode = to;
+    try {
+      await this.enforceMode(to, true);
+    } catch (e) {
+      this.audit("mode_set_failed", { mode: to, error: errMessage(e), answer_only: true });
+      span.mode = null;
+      // The prompt is refused once; a session whose mode then cannot be put back either is closed (its mode is not known).
+      refuse("mode_not_set");
+      try { await this.enforceMode(from); } catch (again) { await this.refuse(again); }
+      return false;
+    }
+    // The user sent a prompt or chose a mode while it was being switched to: never run (a mode of theirs is set after it, `endAnswerOnly`).
+    if (span.userPresent) { refuse("user_present", ANSWER_ONLY_BUSY); return from; }
+    this.emit("mode_update", { currentMode: this.currentMode, unattended: this.unattended, answer_only: true });
+    return from;
+  }
+
+  /** Stop the turn that may only answer as it runs (nothing when none does): it never goes on in a mode, or a moment, that is not its. */
+  private stopAnswerOnly(why: string, detail: Record<string, unknown>): void {
+    if (!this.answerOnlyTurn || !this.adapter || !this.acpId) return;
+    this.audit("answer_only_stopped", { why, ...detail });
+    void this.adapter.notify("session/cancel", { sessionId: this.acpId }).catch(() => undefined);
+  }
+
+  /**
+   * After a turn that may only answer (run or refused): the mode the user chose meanwhile, set now (as any `set_mode`: read back, else
+   * back to the session's own); else back to the mode it was switched from. Failing that it stays read-only, which runs nothing.
+   */
+  private async endAnswerOnly(back: string | null): Promise<void> {
+    this.answerOnlyTurn = false;
+    const span = this.answerOnlySpan;
+    // The span stays until the mode is settled: a set_mode the user sends while the mode is being set or put back is deferred again
+    // and set after it, one at a time, never alongside it (two at once could leave an earlier choice set over the latest).
+    // (its read-only mode is no longer the one to go back to: a mode the agent leaves to is undone to the session's own)
+    if (span) span.mode = null;
+    let restore = back;
+    try {
+      for (;;) {
+        const wanted = span?.deferred ?? null;
+        if (wanted) {
+          span!.deferred = null;
+          restore = null;
+          // (an agent that cannot be brought back for it: the mode is refused by name, as a set_mode sent outside that turn would fail)
+          await this.setModeNow(wanted.modeId, wanted.cmdId).catch((e) => {
+            this.audit("mode_set_failed", { mode: wanted.modeId, error: errMessage(e), deferred: true });
+            this.rejectCommand("set_mode", wanted.cmdId, e instanceof SessionRefusal ? e.reason : "set_mode_failed");
+          });
+          continue;
+        }
+        if (restore === null || this.closed || !this.adapter) break;
+        const to = restore;
+        restore = null;
+        try {
+          await this.enforceMode(to);
+        } catch (e) {
+          this.audit("mode_set_failed", { mode: to, error: errMessage(e), answer_only: true });
+        }
+        this.emit("mode_update", { currentMode: this.currentMode, unattended: this.unattended });
+      }
+    } finally {
+      // (no await between the last look at `deferred` and here: a set_mode from now on is set at once)
+      if (this.answerOnlySpan === span) this.answerOnlySpan = null;
+    }
+  }
+
   /** Every `turn_end` of the turn names its prompt: `cmd_id`, and `cmd_seq` (a number, which no credential scrub ever masks). */
-  private async runTurn(text: string, started: () => void, cmdId: string | null, cmdSeq: number | null): Promise<void> {
+  private async runTurn(text: string, started: () => void, cmdId: string | null, cmdSeq: number | null, answerOnly = false, park = false): Promise<void> {
+    if (!answerOnly) return this.runTurnReady(text, started, cmdId, cmdSeq, false, () => {}, park);
+    this.answerOnlySpan = { mode: null, deferred: null, userPresent: false };
+    let back: string | null = null;
+    try {
+      await this.runTurnReady(text, started, cmdId, cmdSeq, true, (b) => { back = b; });
+    } finally {
+      await this.endAnswerOnly(back);
+    }
+  }
+
+  /** The turn, its agent made ready first (and, for one that may only answer, its read-only mode; `entered` gets the mode to go back to). */
+  private async runTurnReady(
+    text: string, started: () => void, cmdId: string | null, cmdSeq: number | null, answerOnly: boolean, entered: (back: string | null) => void = () => {},
+    park = false,
+  ): Promise<void> {
     if (this.agent.attach) {
       const refused = await this.preflight();
       if (refused) {
@@ -1385,8 +1684,20 @@ export class Session {
       if (reason === "agent_auth_required") return;
       return this.refuse(e);
     }
+    if (!answerOnly) return this.runAdapterTurn(text, started, cmdId, cmdSeq, park);
+    const back = await this.enterAnswerOnly(cmdId, cmdSeq, started);
+    if (back === false) return;
+    entered(back);
+    if (this.answerOnlySpan?.userPresent) return;
+    this.answerOnlyTurn = true;
+    await this.runAdapterTurn(text, started, cmdId, cmdSeq);
+  }
+
+  /** The turn itself, its agent running (and, for a turn that may only answer, in a read-only mode). */
+  private async runAdapterTurn(text: string, started: () => void, cmdId: string | null, cmdSeq: number | null, park = false): Promise<void> {
     const a = this.adapter!;
-    this.audit("turn_started", { length: text.length });
+    this.audit("turn_started", { length: text.length, ...(park ? { park_permissions: true } : {}) });
+    this.turnNow = { cmdSeq, park };
     const support = this.agent.attach && this.acpId ? this.env.attach.get(this.agent.id) : undefined;
     const turnFrom = support ? support.transcriptSize(this.acpId!) : null;
     const watch = support ? this.watchTwins(support, this.acpId!) : null;
@@ -1394,7 +1705,7 @@ export class Session {
       const reply = a.requestUnbounded("session/prompt", { sessionId: this.acpId, prompt: [{ type: "text", text }] });
       const now = new Date().toISOString();
       // Recorded before the prompt counts as handled: from here a restart finds this turn instead of losing it.
-      this.env.store.beginTurn({ session_id: this.id, cmd_id: cmdId, cmd_seq: cmdSeq, started_at: now });
+      this.env.store.beginTurn({ session_id: this.id, cmd_id: cmdId, cmd_seq: cmdSeq, started_at: now, ...(park ? { park: true } : {}) });
       this.env.store.patch(this.id, { used_at: now, unused: false });
       void this.tracked(this.handledOnceRecorded(started, now));
       const res = await reply;
@@ -1414,6 +1725,7 @@ export class Session {
     } finally {
       // At once, before the look at who holds the conversation open: the test below it for a terminal that writes
       // next is the size, and it must start from the turn's end, not from a moment later.
+      this.turnNow = null;
       this.markTranscript(turnFrom);
       if (watch) {
         if (this.closed) watch.stop();
@@ -1546,7 +1858,9 @@ export class Session {
       return;
     }
     try {
-      if (this.adapter && !this.adapter.exited) await this.enforceMode(this.targetMode);
+      // (in a turn that may only answer, its read-only mode is the one re-asserted: never the session's own in the middle of that turn)
+      const span = this.answerOnlySpan?.mode;
+      if (this.adapter && !this.adapter.exited) await (span ? this.enforceMode(span, true) : this.enforceMode(this.targetMode));
       else await this.launch("resume");
     } catch (e) {
       // Not signed in (yet): the resume is refused with the fix and the session stays, as for a prompt.
@@ -1612,14 +1926,20 @@ export class Session {
       else this.emit("turn_end", { stopReason: "cancelled", cmd_id: null, cmd_seq: null });
       return;
     }
+    // A turn that may only answer still being readied (its mode switched, no session/prompt sent yet): the session/cancel below reaches
+    // no turn, so it is told here that the user is present, and it never runs (`enterAnswerOnly`, `runTurnReady`).
+    if (this.answerOnlySpan) this.answerOnlySpan.userPresent = true;
     const dropped = this.queue.map((q) => [q.cmdId, q.cmdSeq] as const);
     const queued = dropped.length;
     this.dropQueued();
     for (const [cmdId, cmdSeq] of dropped) this.rejectCommand("prompt", cmdId, "cancelled", cmdSeq);
     const wasRunning = this.turnRunning;
-    if (wasRunning && this.adapter && this.acpId) await this.adapter.notify("session/cancel", { sessionId: this.acpId }).catch(() => undefined);
+    // A turn the agent took by itself is stopped as a prompt's is; its end is the one said below, which names no prompt.
+    const agentTurn = !wasRunning && this.agentTurn !== null;
+    this.endAgentTurn("cancel", null);
+    if ((wasRunning || agentTurn) && this.adapter && this.acpId) await this.adapter.notify("session/cancel", { sessionId: this.acpId }).catch(() => undefined);
     for (const actionId of this.book.cancelAll()) this.emit("permission_resolved", { actionId, optionId: null, outcome: "cancelled", by: "cancel" });
-    this.audit("cancelled", { turn_running: wasRunning, queued_dropped: queued });
+    this.audit("cancelled", { turn_running: wasRunning, queued_dropped: queued, ...(agentTurn ? { agent_turn: true } : {}) });
     // A running turn ends with its own `turn_end` (stopReason cancelled, naming its prompt). With none running, say so once,
     // naming no prompt: it ended none.
     if (!wasRunning) this.emit("turn_end", { stopReason: "cancelled", cmd_id: null, cmd_seq: null });
@@ -1647,6 +1967,7 @@ export class Session {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.idle);
+    this.endAgentTurn("session_closed", null);
     this.dropTerminalQueue("session_closed");
     if (this.terminalTurn) this.endTerminalTurn("error", reason === "terminal_closed" ? "terminal_closed" : "session_closed");
     this.stopTail();
@@ -1655,6 +1976,8 @@ export class Session {
     const a = this.adapter;
     if (a && this.acpId && (a.caps.sessionCapabilities as AcpParams | undefined)?.close) await a.request("session/close", { sessionId: this.acpId }, 5_000).catch(() => undefined);
     await this.dropAdapter();
+    // (however it ended, closed from the chat or from its own side, the files sent to it go with it)
+    if (this.env.uploadDir) dropSessionFiles(this.env.uploadDir, this.id);
     this.env.store.patch(this.id, { status: "closed" });
     this.audit("session_closed", { reason });
     this.emit("session_closed", withHint({ reason }, this.agent));

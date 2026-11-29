@@ -2,10 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 import type { JsonObject } from "../../json.js";
-import type { RemoteHidden } from "../../protocol.js";
+import type { RemoteHidden, RemoteMutedConversation } from "../../protocol.js";
 import type { ClawCredential } from "../../claw/credential.js";
 import type { SseEvent } from "../../claw/model.js";
 import type { RemoteConnector, RemoteEventRow, RemotePairing, RemoteSession, RemoteSetup } from "../../claw/remote.js";
+
+/** What Claw stored for a muted (or unmuted) terminal conversation (`PUT /v1/remote-agents/approvals/mutes`). */
+export interface TerminalMute {
+  readonly item: number;
+  readonly muted: boolean;
+  readonly machine: string;
+  readonly title: string;
+}
 
 /** What a remote session starts with. */
 export interface NewRemoteSession {
@@ -46,6 +54,23 @@ export interface ClawRemoteAgentsPort {
   approvals(key: ClawCredential): Promise<boolean>;
   /** Turn them on or off (`PUT /approvals`); answers the setting as Claw stored it. */
   setApprovals(key: ClawCredential, enabled: boolean): Promise<boolean>;
+  /**
+   * Mute (or unmute) one conversation open in a terminal, named by its work item (`#<item>`): nothing it asks, waits for or finishes
+   * is pushed while muted (`PUT /approvals/mutes`). Answers what Claw stored, and the machine and conversation it names.
+   */
+  muteTerminal(key: ClawCredential, item: number, muted: boolean): Promise<TerminalMute>;
+  /**
+   * The conversations the caller muted, newest first (`GET /approvals/mutes`): each with its machine, its name now, since when and the
+   * `#<item>` that unmutes it (null when no item of it is left).
+   */
+  mutedTerminals(key: ClawCredential): Promise<RemoteMutedConversation[]>;
+  /**
+   * How often (minutes; 0 never) a conversation of the caller's that keeps working in a terminal on its own is summed up
+   * (`GET /approvals`, `summary_minutes`; an hour unless they set otherwise).
+   */
+  summary(key: ClawCredential): Promise<number>;
+  /** Set it (`PUT /approvals/summary`: 0, or 15 to 1440); answers what Claw stored. ClawError(400) for anything else. */
+  setSummary(key: ClawCredential, minutes: number): Promise<number>;
   createSession(key: ClawCredential, session: NewRemoteSession): Promise<RemoteSession>;
   sessions(key: ClawCredential): Promise<RemoteSession[]>;
   session(key: ClawCredential, sessionId: string): Promise<RemoteSession>;

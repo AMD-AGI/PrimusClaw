@@ -560,6 +560,74 @@ describe("M the merge gates", () => {
     }
   });
 
+  test("M3c a cancelled check run superseded by a later run of the same check on the head is not a failure: the gate and gh_pr_get read the latest run only", async () => {
+    const superseded = () => {
+      e.gh.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "code-metrics" }, { context: "pr-hygiene" }] } }];
+      // Two workflow runs of one workflow on the head, the first one's jobs cancelled by the second.
+      const app = { id: 15368, slug: "github-actions" };
+      e.gh.checkRuns = [
+        { id: 45538748410, name: "code-metrics", status: "completed", conclusion: "cancelled", app, check_suite: { id: 501 } },
+        { id: 45538748336, name: "pr-hygiene", status: "completed", conclusion: "cancelled", app, check_suite: { id: 501 } },
+        { id: 45538768282, name: "code-metrics", status: "completed", conclusion: "success", app, check_suite: { id: 502 } },
+        { id: 45538768384, name: "pr-hygiene", status: "completed", conclusion: "success", app, check_suite: { id: 502 } },
+      ];
+      e.gh.workflowRuns = [{ id: 9001, workflow_id: 77, check_suite_id: 501 }, { id: 9002, workflow_id: 77, check_suite_id: 502 }];
+    };
+    e = await reviewEnv(); allowed();
+    superseded();
+    const read = await get();
+    assert.equal(read.isError, false);
+    const b = read.body as any;
+    assert.deepEqual([b.checks.green, b.checks.reasons, b.checks.failed, b.checks.total], [true, [], 0, 2], JSON.stringify(b.checks));
+    assert.deepEqual(b.risk.hard_holds, []);
+
+    e = await reviewEnv({}, { approved: true }); allowed();
+    e.gh.graphql.mergeStateStatus = "CLEAN";
+    superseded();
+    assert.equal(reason(await merge()), "merged");
+    assert.equal(puts().length, 1);
+
+    // Past the first page of 100: the superseded run on page 1, the latest one on page 2, every page read.
+    e = await reviewEnv({}, { approved: true }); allowed();
+    e.gh.graphql.mergeStateStatus = "CLEAN";
+    superseded();
+    const [olderMetrics, olderHygiene, latestMetrics, latestHygiene] = e.gh.checkRuns;
+    const filler = Array.from({ length: 150 }, (_, i) => ({ id: 1000 + i, name: `job${i}`, status: "completed", conclusion: "success", app: { id: 15368 } }));
+    e.gh.checkRuns = [olderMetrics, olderHygiene, ...filler, latestMetrics, latestHygiene];
+    assert.equal(reason(await merge()), "merged");
+    assert.equal(e.gh.calls.filter((c) => /\/check-runs$/.test(c.path) && c.query.page === "2").length > 0, true, "page 2 read");
+
+    // The latest run cancelled is still not green.
+    e = await reviewEnv({}, { approved: true }); allowed();
+    e.gh.graphql.mergeStateStatus = "CLEAN";
+    superseded();
+    e.gh.checkRuns.push({ id: 45538799999, name: "pr-hygiene", status: "completed", conclusion: "cancelled", app: { id: 15368, slug: "github-actions" }, check_suite: { id: 503 } });
+    e.gh.workflowRuns.push({ id: 9003, workflow_id: 77, check_suite_id: 503 });
+    assert.equal(reason(await merge()), "ci_not_green");
+    assert.equal(puts().length, 0);
+
+    // An earlier FAILED run of the same name and app is not superseded by a later success (another workflow's job of that name, a fork's).
+    e = await reviewEnv({}, { approved: true }); allowed();
+    e.gh.graphql.mergeStateStatus = "CLEAN";
+    superseded();
+    e.gh.checkRuns[0] = { ...e.gh.checkRuns[0], conclusion: "failure" };
+    assert.equal(reason(await merge()), "ci_not_green");
+    assert.equal(puts().length, 0);
+
+    // A cancelled run is not superseded by another workflow's job of the same name, nor when the workflow runs cannot be read.
+    for (const arrange of [
+      () => { e.gh.workflowRuns[1] = { ...e.gh.workflowRuns[1]!, workflow_id: 78 }; },
+      () => { e.gh.workflowRuns = []; },
+    ]) {
+      e = await reviewEnv({}, { approved: true }); allowed();
+      e.gh.graphql.mergeStateStatus = "CLEAN";
+      superseded();
+      arrange();
+      assert.equal(reason(await merge()), "ci_not_green");
+      assert.equal(puts().length, 0);
+    }
+  });
+
   test("M3b a failed check the base branch does not require is advisory: GitHub's UNSTABLE for it merges, as GitHub would (Primus-SaFE#873, codecov/patch)", async () => {
     e = await reviewEnv({}, { approved: true }); allowed();
     e.gh.statuses = [{ context: "codecov/patch", state: "failure" }];
@@ -694,7 +762,7 @@ describe("M the merge gates", () => {
     assert.deepEqual({ ...(await row()) }, { result: "ok", detail: "merged", merge_state: null });
   });
 
-  test("M8d GitHub's 403 for a pull request that changes a CI workflow file, with a token that has no `workflow` scope, is its own refusal: merge it by hand on GitHub, not bind again; any other 403 is still github_error", async () => {
+  test("M8d GitHub's 403 for a pull request that changes a CI workflow file, with a token that has no `workflow` scope, is its own refusal: merge it by hand on GitHub, not bind again; a 403 in GitHub's words for a permission is the account's missing permission (merge_not_permitted)", async () => {
     const workflow = "refusing to allow an OAuth App to create or update workflow `.github/workflows/tests.yml` without `workflow` scope";
     const row = async () => (await e.sql("SELECT result, detail FROM claw_github_audit WHERE tool = 'gh_pr_merge' ORDER BY id DESC LIMIT 1"))[0];
     e.gh.graphql.mergeStateStatus = "CLEAN";
@@ -713,11 +781,37 @@ describe("M the merge gates", () => {
     // A GitHub App says `workflows` permission: the same refusal.
     e.gh.mergeAnswers = [{ status: 403, message: "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission" }];
     assert.equal(reason(await merge()), "github_workflow_scope_missing");
-    // Another 403 is not this one.
+    // Another 403 is not this one: the account may not merge here, which lets the requester be asked (`followPullRequest`).
     e.gh.mergeAnswers = [{ status: 403, message: "Resource not accessible by integration" }];
     const other = await merge();
-    assert.equal(reason(other), "github_error", other.text);
-    assert.deepEqual({ ...(await row()) }, { result: "refused", detail: "github_error" });
+    assert.equal(reason(other), "merge_not_permitted", other.text);
+    assert.deepEqual({ ...(await row()) }, { result: "refused", detail: "merge_not_permitted" });
+    // A protected branch that restricts who may push answers 405 in these words: the same refusal. A 405 in other words is not.
+    e.gh.mergeAnswers = [{ status: 405, message: "You're not authorized to push to this branch. Visit https://docs.github.com/articles/about-protected-branches/ for more information." }];
+    assert.equal(reason(await merge()), "merge_not_permitted");
+    e.gh.mergeAnswers = [{ status: 405, message: "Required status check \"test\" is expected." }];
+    assert.equal(reason(await merge()), "not_mergeable");
+  });
+
+  test("M8e a 403 counts as the account's missing permission only in GitHub's words for one: a passing 403 (an abuse-detection limit with Retry-After and other words, a bare Forbidden, any 403 with Retry-After) is not merge_not_permitted, since a retry may get past it and it must never let the requester be asked", async () => {
+    const row = async () => (await e.sql("SELECT result, detail FROM claw_github_audit WHERE tool = 'gh_pr_merge' ORDER BY id DESC LIMIT 1"))[0];
+    const passing = [
+      { status: 403, message: "You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.", headers: { "retry-after": "60" } },
+      { status: 403, message: "Forbidden" },
+      { status: 403, message: "Must have admin rights to Repository.", headers: { "retry-after": "30" } },
+    ];
+    for (const answer of passing) {
+      e = await reviewEnv();
+      allowed();
+      e.gh.graphql.mergeStateStatus = "CLEAN";
+      approvedHere();
+      e.gh.mergeAnswers = [answer];
+      const o = await merge();
+      assert.equal(o.isError, true, `${answer.message}: ${o.text}`);
+      assert.notEqual(reason(o), "merge_not_permitted", `${answer.message}: ${o.text}`);
+      assert.equal(puts().length, 1, answer.message);
+      assert.notEqual((await row())?.detail, "merge_not_permitted", answer.message);
+    }
   });
 
   test("M16 GitHub works the merge state out after the approval a person's allow made, not at once: UNKNOWN, and BLOCKED while the review does not count yet, are waited for, a few seconds at most; the merge is made when it settles, and not otherwise", async () => {

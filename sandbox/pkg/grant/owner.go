@@ -25,12 +25,15 @@ import (
 )
 
 const (
+	// OwnerTemplatesID is the grant id label of the CodeInterpreters
+	// registered from the owner policy rather than for one grant.
+	OwnerTemplatesID = "e2b-owner-templates"
 	// OwnerKeyLabel marks a SandboxGrant that holds one owner's quota for identity keys.
 	OwnerKeyLabel = "agent-sandbox.io/owner-key"
 	// ownerAppRunID prefixes the shared template names used by identity keys.
 	ownerAppRunID = "e2b"
 	// ownerTemplatesID owns the CodeInterpreters registered from the owner policy.
-	ownerTemplatesID = "e2b-owner-templates"
+	ownerTemplatesID = OwnerTemplatesID
 	// ownerRecordLifetime is the expiresAt of an owner quota record.
 	ownerRecordLifetime = 10 * 365 * 24 * time.Hour
 	// defaultOwnerRole is the role and Workload display name for identity keys.
@@ -235,6 +238,15 @@ func (s *Service) prepareOwnerPolicy(ctx context.Context, p OwnerPolicy) (*owner
 	}
 	roles, _, stored, err := expandTemplates(ownerAppRunID, map[string]RoleRequest{role: {Templates: names}}, p.Templates)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateSpecKeys(stored, "invalid_owner_policy"); err != nil {
+		return nil, err
+	}
+	if err := validateTemplateResources(stored, "invalid_owner_policy"); err != nil {
+		return nil, err
+	}
+	if err := validateTemplatePreferredNodes(stored, "invalid_owner_policy"); err != nil {
 		return nil, err
 	}
 	if err := s.resolveTemplateGPUCounts(ctx, ownerAppRunID, stored); err != nil {
@@ -475,14 +487,17 @@ func (s *Service) upsertOwnerTemplates(ctx context.Context, templates []runtimev
 	for _, tpl := range templates {
 		base, ok, err := templateFromSpec(tpl.Spec)
 		if err != nil {
-			return opWrap(http.StatusBadRequest, "invalid_owner_policy", "template spec is not JSON", err)
+			return specError("invalid_owner_policy", tpl.Name, err)
 		}
 		if !ok {
 			continue
 		}
 		for i, name := range expandOne(ownerAppRunID, TemplateRequest{Name: tpl.Name, PerGPUCount: tpl.PerGPUCount}) {
 			wanted[name] = true
-			want := codeInterpreter(ownerTemplatesID, name, base, templateGPUCount(tpl, i), s.namespace)
+			want, err := codeInterpreter(ownerTemplatesID, name, base, templateGPUCount(tpl, i), s.namespace)
+			if err != nil {
+				return opWrap(http.StatusBadRequest, "invalid_owner_policy", "template "+tpl.Name+": "+err.Error(), err)
+			}
 			existing, err := s.ownerTemplateCI(ctx, name)
 			if err != nil {
 				return err

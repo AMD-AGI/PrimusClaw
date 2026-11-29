@@ -13,6 +13,7 @@ import { redactSecrets } from "@claw/utils";
 import pino from "pino";
 import { Agent, fetch as undiciFetch } from "undici";
 import { mcpToolFilter, type McpToolFilter } from "./mcp-tool-filter.js";
+import { BUILTIN_WEB_TOOLS } from "../config.js";
 import { isTransientFetchError, isTransientHttpStatus } from "../infra/transient-http.js";
 import { McpPoolEntry, type McpConnectionPool } from "./mcp-pool.js";
 
@@ -240,6 +241,17 @@ export const IDEMPOTENT_TIMEOUT_RESENDS = 1;
  */
 export const IDEMPOTENT_TRUSTED_SERVER = { name: "assistant", path: "/v1/internal/assistant-mcp" } as const;
 
+/** The header Brain names its built-in web tools in, to Claw's assistant server only (`api/src/assistant/capabilities.ts`). */
+export const WEB_TOOLS_HEADER = "x-claw-web-tools";
+
+/**
+ * The headers Brain adds of its own to a call of this server: to Claw's assistant server, the web tools it has ("none" when it has
+ * neither), so that the assistant's list of what it can do names exactly those; to any other server, nothing.
+ */
+export function trustedServerHeaders(name: string, url: string, web: readonly string[] = BUILTIN_WEB_TOOLS): Record<string, string> {
+  return trustsIdempotentHint(name, url) ? { [WEB_TOOLS_HEADER]: web.length ? web.join(",") : "none" } : {};
+}
+
 export function trustsIdempotentHint(name: string, url: string): boolean {
   if (name !== IDEMPOTENT_TRUSTED_SERVER.name) return false;
   try {
@@ -301,6 +313,10 @@ async function connectMcpServer(name: string, spec: Record<string, unknown>): Pr
   if (spec.headers && typeof spec.headers === "object") {
     Object.assign(headers, spec.headers);
   }
+  // After the spec's own, and in place of any spelling of the same name: what Brain says of itself is not the request's to set.
+  const own = trustedServerHeaders(name, url);
+  for (const k of Object.keys(headers)) if (Object.hasOwn(own, k.toLowerCase())) delete headers[k];
+  Object.assign(headers, own);
 
   const makeClient = () => new Client(
     { name: `brain-mcp-${name}`, version: "1.0.0" },
@@ -474,11 +490,22 @@ function connectFailureReason(err: unknown): string {
  * Without it a server that is down is indistinguishable from one that was never
  * configured: the model is simply not offered its tools, and tells the user it
  * has no way to do what they asked instead of saying the service is unreachable.
+ *
+ * A server that is only slow (`deferred`: still connecting when the turn's budget ran out) is said apart from one that failed:
+ * it is not known to be down, and telling the model to call it unreachable had it tell the user the service was down while
+ * the server answered a moment later.
  */
-export function mcpUnavailableNote(failed: readonly McpConnectFailure[]): string {
-  if (!failed.length) return "";
-  const list = failed.map((f) => `${f.name} (${f.reason})`).join("; ");
-  return `[Unavailable this turn: MCP server(s) ${list}. Their tools are not offered. If the request needs one, tell the user that service is unreachable right now rather than that you lack the capability.]`;
+export function mcpUnavailableNote(failed: readonly McpConnectFailure[], deferred: readonly McpDeferred[] = []): string {
+  const lines: string[] = [];
+  if (failed.length) {
+    const list = failed.map((f) => `${f.name} (${f.reason})`).join("; ");
+    lines.push(`[Unavailable this turn: MCP server(s) ${list}. Their tools are not offered. If the request needs one, tell the user that service is unreachable right now rather than that you lack the capability.]`);
+  }
+  if (deferred.length) {
+    const list = deferred.map((d) => `${d.name} (${d.reason})`).join("; ");
+    lines.push(`[Not ready this turn: MCP server(s) ${list}. Their tools are not offered in this turn. They are slow to connect, not known to be down: if the request needs one, tell the user it did not answer in time and that sending the message again will retry it; do not say the service is down or unreachable.]`);
+  }
+  return lines.join("\n");
 }
 
 /** A server left out of this turn because it was not ready within the turn's budget; it keeps connecting for the next one. */
@@ -498,7 +525,7 @@ export interface ConnectPlatformMcpOptions {
    */
   budgetMs?: number;
   /**
-   * Servers the run cannot work without (a review session's review tools): each is waited for up to `requiredBudgetMs` instead of
+   * Servers the run cannot work without (a review session's review tools, an assistant turn's own server): each is waited for up to `requiredBudgetMs` instead of
    * `budgetMs`, and is deferred only past that. The others still wait no longer than `budgetMs`.
    */
   required?: readonly string[];

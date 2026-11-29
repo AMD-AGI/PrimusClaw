@@ -33,15 +33,15 @@ pairs this machine with you (running the command is the approval; the code works
 for the agents it finds (`claude`, `codex`, `cursor-agent` on your `PATH`), each asking before it writes a file or runs a
 command and working in that folder (one that is installed but not signed in, such as `codex` before `codex login`, is written
 commented out, and the command prints what to run before you turn it on), and starts the connector as a service (see [Keep it running](#quick-start-about-5-minutes)).
-Before it starts the connector it asks once whether to add the Claude Code hooks to your Claude `settings.json` (Enter is yes):
-the session hooks, and the approval hooks that also put a question Claude Code asks in a terminal on your chat (see
-[Questions asked in a terminal](#questions-asked-in-a-terminal-answered-from-the-chat)). Run where nobody can answer (a script,
-a pipe), it adds nothing and prints the command that would; `--no-hooks` skips the question, `--no-approval-hooks` leaves the
-approval hooks out. On a machine where Claude Code is installed but has never run (`claude` is on your `PATH`, and its
-config directory, `~/.claude` or `$CLAUDE_CONFIG_DIR`, does not exist yet), it asks the same question, and Enter creates that
-directory with the hooks in it; Claude Code adds its own files there on its first run. Where Claude Code is not installed
-(no `claude` on your `PATH`), nothing is asked or created: it says so and prints `claw-connector hooks install --approvals`,
-to run once you have installed it (`--hooks` adds them anyway). The chat tells you when the machine is connected. To disconnect it, `/agent off <machine>` in the chat or `claw-connector logout`
+Before it starts the connector it adds the Claude Code hooks to your Claude `settings.json`, without asking: the session
+hooks, and the approval hooks that also put a question Claude Code asks in a terminal on your chat (see
+[Questions asked in a terminal](#questions-asked-in-a-terminal-answered-from-the-chat)). There is nothing to run for them,
+now or later: every start of the connector, including the first one after it upgraded itself, puts them back in place
+(see [The Claude Code hooks are kept in place](#the-claude-code-hooks-are-kept-in-place)). `--no-hooks` leaves them out for
+good, `--no-approval-hooks` the approval hooks only. On a machine where Claude Code is installed but has never run (`claude`
+is on your `PATH`, and its config directory, `~/.claude` or `$CLAUDE_CONFIG_DIR`, does not exist yet), that directory is
+created with the hooks in it; Claude Code adds its own files there on its first run. Where Claude Code is not installed (no
+`claude` on your `PATH`), nothing is created; the connector adds them once it is (`--hooks` adds them anyway). The chat tells you when the machine is connected. To disconnect it, `/agent off <machine>` in the chat or `claw-connector logout`
 here; either ends this machine's sign-in for good. An `agents.toml` that is already there is kept as it is.
 
 The pairing is a connector grant: it reaches the connector routes of Claw for this one machine and nothing else, and it ends
@@ -327,8 +327,12 @@ All of these run on your machine and fail closed.
   `run` prints a note, and the sample `agents.toml` says so above the Cursor block.
 - **Permissions.** Each permission request becomes a card with the options **the adapter offered**, passed through with
   their own ids and kinds (`allow_once`, `allow_always`, `reject_once`). An answer must be one of those ids; any other is refused
-  and the request stays open. An unanswered request is answered `cancelled` after 10 minutes, and a cancel,
-  a close or an adapter exit answers every waiting request `cancelled`. Cursor's `cursor/create_plan` and a single
+  and the request stays open. Each card names the prompt whose turn asked it (`cmd_seq`). An unanswered request is answered
+  `cancelled` after 10 minutes, and a cancel, a close or an adapter exit answers every waiting request `cancelled`.
+  A prompt Claw sends with `park_permissions` (only when the agent reports the capability `permission_park`) parks instead:
+  after 10 minutes the request is not cancelled; the connector says so once (`permission_parked`, with `parked_until`) and the
+  card stays answerable until 24 hours after it was asked, then it is answered `cancelled` (`permission_resolved`
+  `by: "park_expired"`). A session waiting on such a request keeps its agent running meanwhile. Cursor's `cursor/create_plan` and a single
   `cursor/ask_question` are shown as cards; a question the phone cannot carry is skipped, visibly, so the agent never waits.
 - **Automatic approval, by rule.** `auto_allow = [{ kind = "edit", path_glob = "docs/**" }]` (at file level or per agent) lets
   a call through without asking when its kind matches and every path it touches is inside the session directory and
@@ -345,6 +349,20 @@ All of these run on your machine and fail closed.
   your phone can show them), after credential-shaped strings (API keys, tokens, bearer headers, private keys, JWTs) are
   masked and long tool output is cut to 8 KB. Adapter stderr never leaves; it goes to `logs/` under the state directory.
   A prompt's text is not written to the local audit log, only its hash and length.
+- **Which repository a folder is.** The heartbeat reports, for each folder the sessions and conversations work in (at most 32),
+  the git remote `origin` names and the branch checked out (`workspaces`; the agents' capabilities say `git_info: true`). They
+  are read from the files git keeps, never by running git, and leave the machine only as `host/owner/repo` and a branch name: the
+  user and any password or token in the remote's URL are dropped first, and a remote that still looks like it carries one is
+  not reported at all.
+- **A turn that may only answer.** A prompt Claw sends with `answer_only` (it asks a session, once, what it is for) runs in a
+  mode of the agent's that changes nothing (Claude Code's `plan`, Cursor's `ask`): the session's own when it is one, else one
+  switched to for that turn only and back after it. In that turn every permission the agent asks for is refused here, on your
+  machine, even one an `auto_allow` rule would let through, and so is a plan it proposes or a question it asks; nobody is asked,
+  and the refusal is audited (`answer_only_denied`). It is refused, and never reaches the agent, in a session that does not ask
+  (`approval = "never"`, whose agent would run anything its own rules allow), for an agent with no such mode (Codex), in a
+  conversation open in a terminal, and while a turn of yours runs or waits in that session (`answer_only_busy`). You come first:
+  a prompt of yours stops that turn and runs next, and a mode you pick during it stops it and is set once it ended, never while it
+  runs. The read-only mode is never saved as the session's: if the agent dies in that turn, the session comes back in its own mode.
 
 ## Taking over an existing conversation
 
@@ -373,7 +391,10 @@ Each entry also says, for a conversation a terminal holds open, what Claude Code
 `working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed"). The
 connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times only; nothing
 is started) and reports a change at once instead of at the next heartbeat, so a conversation a terminal has just opened, or one
-that starts waiting, reaches the phone within seconds.
+that starts waiting, reaches the phone within seconds. A change in the registry itself (a conversation that ended: a `claude -p`
+that returned, a terminal that exited), and the end of a turn or of a conversation in a terminal with the approval hooks installed,
+is looked at a second later, without waiting for the next look; a heartbeat is sent only when what the phone is shown of the
+conversations differs from what the last heartbeat said.
 
 ```toml
 [[agents]]
@@ -417,8 +438,7 @@ is noticed even if it has exited by the next prompt: that prompt goes to a fresh
 while the agent is starting refuses the takeover (`session_live`) and stops the agent. A terminal that opens and closes the
 conversation between two reads, which is shorter than anything that can take a turn, is not seen.
 
-The first thing asked is the terminal itself. `claw-connector hooks install` (or `claw-connector init` and `claw-connector pair`,
-when you say yes at their question or pass `--hooks`) adds two Claude Code hooks, `SessionStart` and `SessionEnd`, to the user-level `settings.json` of the Claude config directory. Each runs a tiny
+The first thing asked is the terminal itself. The connector (each start, and `init` and `pair`) adds two Claude Code hooks, `SessionStart` and `SessionEnd`, to the user-level `settings.json` of the Claude config directory. Each runs a tiny
 program that keeps one row per terminal session, `<config dir>/claw-connector-terminals/<pid>.json`: the session id and the
 process that holds it, with that process's start time. Claude Code runs the same hooks for sessions started by an ACP adapter
 (this connector's own included) and by `claude -p`; they are told apart by `CLAUDE_CODE_ENTRYPOINT` in the hook's environment
@@ -566,24 +586,19 @@ session stops the agent process; it never deletes the conversation.
 
 A Claude Code session you started yourself, in your own terminal, still stops and waits for you when it wants to run a command,
 edit a file, leave plan mode or put a multiple-choice question to you. With the approval hooks installed, that question is also
-put to you in the chat as a card with the same choices, so you can answer it away from the screen. `claw-connector init` and
-`claw-connector pair` offer them together with the session hooks (one question at the terminal, Enter is yes; `--no-approval-hooks`
-leaves them out); on a machine set up before, or to add them by hand:
+put to you in the chat as a card with the same choices, so you can answer it away from the screen. The connector installs them
+by itself, together with the session hooks, and keeps them in place (next section); a machine set up before gets them at the
+next start of its connector. To take them out, and keep them out:
 
 ```sh
-claw-connector hooks install --approvals      # "hooks uninstall --approvals" takes them out again
+claw-connector hooks uninstall --approvals    # "hooks install --approvals" puts them back
 ```
-
-A setup that already has the session hooks gets only the approval hooks offered when `init` or `pair` runs again at a terminal;
-run without one (a script, a pipe), they add nothing to `settings.json` and print this command instead. With Claude Code
-installed but never run, `hooks install` (like `init` and `pair`) creates its config directory with the hooks in it; with
-Claude Code not installed and no `--config-dir`, it refuses and says so, since there is nothing to hook into yet.
 
 The card names the tool that asked and the machine, as in "Claude Code in a terminal on dev-pod (fix CI, work/claw) is waiting
 for you" (or Codex, or Cursor, for their hooks below).
 
-This adds a `PermissionRequest` hook, plus `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop` (all run in the
-background) and `SessionEnd`, to the Claude config directory's user-level `settings.json`, merged the same way as the session
+This adds a `PermissionRequest` hook, plus `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `StopFailure` (all
+run in the background) and `SessionEnd`, to the Claude config directory's user-level `settings.json`, merged the same way as the session
 hooks above (marked `--managed-by claw-connector`, nothing else in the file is touched). They run `approval-hook.js` from this
 installation, which talks to the running connector over a socket in its state directory (`approvals.sock`, 0600, in a
 directory only you can enter).
@@ -611,16 +626,76 @@ directory only you can enter).
   - anything started with `CLAW_APPROVAL_HOOKS=off` in its environment (also `0`, `false`, `no`). Use it for what the hook
     cannot tell from a person: a script that drives an interactive `claude` in tmux, or a terminal you do not want on your
     phone (`CLAW_APPROVAL_HOOKS=off claude`, or export it in that shell).
-- **A machine set up before.** Where the session hooks are installed and the approval hooks are not, the next
-  `claw-connector` command you run at a terminal (`status`, `doctor`, `service install`, ...) asks once whether to add them
-  (`[y/N]`; yes runs `hooks install --approvals` for you). The answer is kept in the state directory
-  (`approval-hooks-offer.json`) and never asked again for that Claude config directory; a no prints the command. Nothing is
-  asked where nobody can answer (a script, a pipe, the service), after `--json`, or with `CLAW_APPROVAL_HOOKS=off`.
+- **A machine set up before.** Where the session hooks are installed and the approval hooks are not, the next start of the
+  connector adds them, unless you said no to them before (above). A connector started with `CLAW_APPROVAL_HOOKS=off` in its
+  own environment adds none.
 - **On Claw's side** each conversation's questions go on a session of its own (`origin: "terminal_hook"`) that carries
   nothing but these cards: it cannot be sent a prompt. Turning the cards off there (`/approvals off`) makes the connector
   leave every question to the terminal.
 - A card nobody answers is withdrawn after an hour; the terminal still has the question. The audit log records each request,
   answer and withdrawal (`approval_requested`, `permission_resolved`, `approval_withdrawn`), never what was typed.
+
+### When a turn ends while you are away
+
+The same hooks also tell you when a turn ends in a terminal you walked away from: Claude Code's `Stop` (it finished) and
+`StopFailure` (it stopped on an API error: a rate limit, a billing or sign-in problem, an unknown model), and Codex's `Stop`
+(installed with `hooks install --agent codex`; Codex asks you to trust the new hook once). At the end of a turn the hook names
+the terminal the session runs in, and the connector waits: if nobody types in that terminal for a minute after the turn
+ended (its last-input time, as `w` reads it), the chat gets one card. Its title names the conversation (the name Claude
+Code's own session list shows, else its title) and says whether it finished or stopped with an error (and why); a small line
+under it names the tool, the machine, the folder and the conversation's item number. Under that, what the agent did, in a few
+whole sentences from the start of its last answer (from its summary, or its last paragraph, when the answer was too long to
+send whole), with the whole answer behind *Show all*, and buttons that send *Attach* (`/agent attach <ref>`) and *Mute this
+conversation* (`/approvals mute #<item>`) as your own message. A chat that shows no cards gets the same as three lines of
+text. Nothing is said:
+
+- when someone typed in that terminal, sent a new prompt or ended the conversation within that minute;
+- while a chat follows the conversation (taken over, typed into or watched from the phone): it shows the end itself;
+- for a `Stop` that leaves background tasks running (Claude Code wakes the conversation again when they finish);
+- when the hook cannot name the terminal (nobody can tell whether a person is at it), and for `claude -p`, `codex exec` and
+  the sessions this connector runs;
+- more than once every five minutes for one conversation (the work item still records every end).
+
+Each end says who started its turn, as Claude Code's transcript records it: a person (typed at that terminal, a queued prompt,
+an accepted suggestion, a slash command) or something else (a message from another session, a scheduled prompt, a hook). Claw
+pushes at once only the ends of turns a person started and those that ask you something or failed; the others are gathered and
+summed up at most once an hour per conversation (`/approvals summary <minutes>|off`). Ends of turns nobody typed that follow
+one another within the minute are told as one, the newest, carrying how many turns and the earlier ones' last words (and
+which of them failed); when one of them asked you something or failed, the message says that turn first. A new
+prompt holds an end not yet told until its own turn ends, and a person's prompt drops it. A Claude Code older than these
+fields, and Codex, are told as before.
+
+`/approvals off` turns these off with the questions. To stop hearing from one conversation, tap *Mute this conversation*
+or send `/approvals mute #<item>` (`/approvals unmute #<item>` brings it back; `/approvals` alone lists the conversations muted, each with its number): its questions, waits and ends then stay in
+its terminal, and Claw refuses to open a card session for it (`session_muted`). The audit log records each end told or not
+(`turn_end_sent`, `turn_end_not_sent` with the reason), never the agent's words.
+
+### The Claude Code hooks are kept in place
+
+Every start of the connector (the service starting it, a restart, the first run after it upgraded itself) makes sure each Claude
+config directory it serves (those of its `claude-attach` agents, else `$CLAUDE_CONFIG_DIR` or `~/.claude`) has the session
+hooks and the approval hooks, and that they run this installation (a moved install or another `node` rewrites the old entries).
+Nothing is asked or shown; the connector's log gets one line when something changed (`Claude Code hooks: ...settings.json:
+approval hooks added`). Only entries marked `--managed-by claw-connector` are ever added or rewritten; everything else in the
+file stays as it was, a file that is not valid JSON is left alone (the log says so), and the file is written whole through a
+rename, one writer at a time. Before the first change to a `settings.json` that holds anything of yours, a copy is kept next to
+it, once: `settings.json.bak-claw-<UTC time>`. A Claude config directory that does not exist is created only where Claude Code
+is installed (`claude` on the connector's `PATH`).
+
+A no is kept, in `claude-hooks.json` in the connector's configuration directory, and no start or upgrade overrides it:
+`hooks uninstall` (both sets) or `hooks uninstall --approvals` (the approval hooks) for the directories it names, `init` or
+`pair` with `--no-hooks` or `--no-approval-hooks` for every directory, and a no to the question connectors 0.1.23 to 0.3.4
+asked about the approval hooks. `hooks install` (with `--approvals` for those) takes it back for its directories, `init --hooks`
+or `pair --hooks` for every directory. `CLAW_APPROVAL_HOOKS=off` in the connector's environment keeps the approval hooks out
+too (on a start and on `hooks install`; `hooks install --approvals` still adds them).
+
+Connectors up to 0.3.4 kept no record of a no other than that answer. So the first start after the upgrade (or the first `hooks`
+command, whichever comes first) reads it from what is in place, once: in a Claude config directory that exists, a set with none
+of its hooks there was taken out or not agreed to, and stays out until `hooks install` (`--approvals`) or `--hooks`. Until that
+record can be written, no hooks are added anywhere; a directory whose `settings.json` cannot be read then is read the first time
+it can be, and nothing is added to it before. A directory made after that, and `init` or `pair` run after the upgrade, get both sets.
+
+The Codex and Cursor hooks are not installed by themselves (Codex asks you to trust a new hook): see below.
 
 ### The same for Codex
 
@@ -694,9 +769,9 @@ never approve one. So for Cursor the phone goes first and the terminal second:
 
 | Command | |
 |---|---|
-| `init [--approval ask\|never \| AGENT=ask\|never] [--hooks \| --no-hooks] [--no-approval-hooks]` | Write a sample `agents.toml`; an existing file is never touched. `--approval never` turns per-step approval off (see above). At a terminal it then asks once (`[Y/n]`, Enter is yes) before adding the Claude Code hooks to Claude's `settings.json`: the session hooks and the approval hooks (only those not there yet are offered); `--hooks` adds them without asking, `--no-hooks` skips them, `--no-approval-hooks` leaves the approval hooks out, and with nobody to answer (a script, a pipe) nothing is added and the `hooks install --approvals` command is printed instead. |
+| `init [--approval ask\|never \| AGENT=ask\|never] [--hooks \| --no-hooks] [--no-approval-hooks]` | Write a sample `agents.toml`; an existing file is never touched. `--approval never` turns per-step approval off (see above). It then adds the Claude Code hooks to Claude's `settings.json`, without asking: the session hooks and the approval hooks (see [The Claude Code hooks are kept in place](#the-claude-code-hooks-are-kept-in-place)); `--no-hooks` leaves them out for good, `--no-approval-hooks` the approval hooks only, and `--hooks` adds them even where Claude Code is not installed yet. |
 | `pair CODE --server URL [--name HOST] [--no-start] [--hooks \| --no-hooks] [--no-approval-hooks]` | Connect this machine with the one-time code from the chat (see [Fastest](#fastest-pair-from-the-chat-one-command)); offers the Claude Code hooks as `init` does, then starts the service. |
-| `hooks install\|uninstall\|status [--approvals] [--agent claude\|codex\|cursor] [--hold SECONDS]` | The `SessionStart`/`SessionEnd` hooks alone (with `--approvals`, also the approval hooks: see [Questions asked in a terminal](#questions-asked-in-a-terminal-answered-from-the-chat)); `--config-dir DIR` names the Claude config directory (default: those of the `claude-attach` agents, else `$CLAUDE_CONFIG_DIR` or `~/.claude`). `--agent codex` (or `--codex`): the Codex approval hook instead (see [The same for Codex](#the-same-for-codex)), in `DIR/hooks.json` (default: the `CODEX_HOME` of the `codex` agents, else `$CODEX_HOME` or `~/.codex`). `--agent cursor`: Cursor's approval hooks instead (see [Cursor](#cursor)), in the Cursor directory of each `cursor` agent; `--hold` is how long Cursor waits for the phone. |
+| `hooks install\|uninstall\|status [--approvals] [--agent claude\|codex\|cursor] [--hold SECONDS]` | The Claude Code hooks the connector keeps in place by itself: the `SessionStart`/`SessionEnd` hooks and the approval hooks (see [Questions asked in a terminal](#questions-asked-in-a-terminal-answered-from-the-chat)). `uninstall` takes both out (`--approvals`: only the approval hooks) and keeps them out; `install` puts them back (the approval hooks you took out need `--approvals`); `--config-dir DIR` names the Claude config directory (default: those of the `claude-attach` agents, else `$CLAUDE_CONFIG_DIR` or `~/.claude`). `--agent codex` (or `--codex`): the Codex approval hook instead (see [The same for Codex](#the-same-for-codex)), in `DIR/hooks.json` (default: the `CODEX_HOME` of the `codex` agents, else `$CODEX_HOME` or `~/.codex`). `--agent cursor`: Cursor's approval hooks instead (see [Cursor](#cursor)), in the Cursor directory of each `cursor` agent; `--hold` is how long Cursor waits for the phone. |
 | `login` | Device sign-in. `--key <api key>` (or `CLAW_CONNECTOR_KEY`) is for development only. After a revocation, run it again: it connects this machine as a new connector. |
 | `run [--supervised]` | Connect and serve. Exit code 78 means starting it again will not help: the connector was revoked, Claw or the identity service refused the sign-in (at start, or for two minutes in a row while running), or there is no usable `agents.toml` or sign-in; the reason is kept in `needs-login.json`, and until `login` removes it `run` exits 78 at once without contacting Claw. `--supervised` marks a run the service started. Any other non-zero exit is worth a restart. A unit written by hand for 0.1.2 and older (`RestartPreventExitStatus=3`): replace it with `claw-connector service install`, which writes the same file. |
 | `service install\|uninstall\|status [--supervisor systemd\|launchd\|script] [--env NAME ...]` | Keep `run` up (see [Keeping it running](#keeping-it-running)). `install` stops a `run` started by hand so the service takes over, and starts an installed service again (a script supervisor too) so an edited `agents.toml` or environment takes effect; `status` also lists the last five disconnects and why. |
@@ -819,9 +894,9 @@ moment) has no package directory: under the script supervisor the old version is
 systemd or launchd, run the command the chat shows for the machine, or rename `.connector-backup-<old version>` back to
 `connector` in the same directory.
 
-The first run of the new version brings the hooks it finds installed (the Claude Code session and approval hooks, the
-Codex approval hook) up to date. It never adds hooks you did not install; when the session hooks are missing it says so
-once in the log, with `claw-connector hooks install`.
+Like every start, the first run of the new version puts the Claude Code hooks in place, running the new version (see
+[The Claude Code hooks are kept in place](#the-claude-code-hooks-are-kept-in-place)); a no you said to them stays a no. The
+Codex approval hook is brought up to date where it is installed, and never added.
 
 Only a supervised run upgrades itself (`claw-connector run` in a terminal does not: nothing would start it again). Turn it
 off with `claw-connector auto-upgrade off` (`auto_upgrade = false` at the top of `agents.toml`) or
@@ -848,7 +923,7 @@ The turn an agent is running is on disk too, from the moment its prompt reaches 
 
 - carries it on when the agent was waiting for a person's permission for a tool call (not a plan or a question card), the agent
   always asks (no `approval = "never"`, no `allow_unsafe_modes`) and its session was in a mode that asks, the connector is not
-  paused, and it was away no longer than a card lives (10 minutes): the agent is told the connector restarted and to go on, so
+  paused, and it was away no longer than a card lives (10 minutes; 24 hours for a turn that parks its permissions): the agent is told the connector restarted and to go on, so
   it asks again and a new card comes; the prompt's own `turn_end` still ends it. It only asks, so nothing runs that nobody
   approved. Nothing is carried on before the run has signed in (a revoked connector carries on nothing);
 - otherwise ends it with `turn_end` `{"stopReason": "error", "error": "connector_restarted"}`, naming its prompt (`cmd_id`,

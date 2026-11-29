@@ -31,8 +31,13 @@ import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import {
   APP_GPU_RESOURCE,
+  APP_MAX_RUNTIME_SEC,
   APP_SANDBOX_ROLES,
   appGrantTemplates,
+  appStopGraceSec,
+  appTemplateWorkspace,
+  templateMountRefusals,
+  templateMountsOf,
   isGpuResourceKey,
   resolveAppResources,
   validateAppManifest,
@@ -166,8 +171,17 @@ export interface AppRunPorts {
   containerCaps(): AppContainerCaps;
   /** Whether `workspaceId` exists and `caller` may use it. Throws WorkspaceCheckUnavailableError when it cannot tell. */
   workspaceAccess(auth: CallerAuth, workspaceId: string): Promise<WorkspaceVerdict>;
+  /**
+   * The `volumes` of the workspace, read as the caller; asked only for a run
+   * whose sandbox templates declare `host_mounts`. Throws WorkspaceCheckUnavailableError
+   * when it cannot tell.
+   */
+  workspaceVolumes(auth: CallerAuth, workspaceId: string): Promise<WorkspaceVolumes>;
   grant: AppGrantHooks;
 }
+
+/** What {@link AppRunPorts.workspaceVolumes} answers: the volumes, or why the workspace is not readable. */
+export type WorkspaceVolumes = { volumes: unknown[] } | { verdict: Exclude<WorkspaceVerdict, "ok"> };
 
 /**
  * Asks SaFE, as the caller: the workspace is a SaFE object and SaFE is what
@@ -209,11 +223,50 @@ export async function safeWorkspaceAccess(
   throw new WorkspaceCheckUnavailableError(`SaFE answered ${status}`);
 }
 
+/**
+ * The workspace's `volumes` from SaFE's workspace detail, asked as the caller
+ * (as {@link safeWorkspaceAccess} asks). The dev bypass has no credential to
+ * ask with, and a template mount is never admitted without knowing what the
+ * workspace grants, so it cannot tell.
+ */
+export async function safeWorkspaceVolumes(auth: CallerAuth, workspaceId: string): Promise<WorkspaceVolumes> {
+  if (devAuthBypassEnabled()) throw new WorkspaceCheckUnavailableError("the dev auth bypass has no credential to read workspace volumes");
+  if (isKubernetesMode()) throw new WorkspaceCheckUnsupportedError("no SaFE in kubernetes mode");
+  if (!SAFE_API_URL) throw new WorkspaceCheckUnavailableError("SAFE_API_URL is not configured");
+  if (!auth.authorization && !auth.cookie) return { verdict: "forbidden" };
+  const headers: Record<string, string> = {};
+  if (auth.authorization) headers.authorization = auth.authorization;
+  if (auth.cookie) headers.cookie = auth.cookie;
+  let resp: Response;
+  try {
+    resp = await fetch(
+      `${SAFE_API_URL}/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+      { method: "GET", headers, signal: AbortSignal.timeout(5000) },
+    );
+  } catch (err) {
+    throw new WorkspaceCheckUnavailableError(err instanceof Error ? err.message : String(err));
+  }
+  if (resp.status === 404 || resp.status === 401 || resp.status === 403) {
+    await resp.body?.cancel().catch(() => {});
+    return { verdict: resp.status === 404 ? "not_found" : "forbidden" };
+  }
+  if (resp.status < 200 || resp.status >= 300) {
+    await resp.body?.cancel().catch(() => {});
+    throw new WorkspaceCheckUnavailableError(`SaFE answered ${resp.status}`);
+  }
+  const body = await resp.json().catch(() => null) as { volumes?: unknown } | null;
+  if (!body || typeof body !== "object") throw new WorkspaceCheckUnavailableError("SaFE answered an unreadable workspace");
+  if (body.volumes === undefined || body.volumes === null) return { volumes: [] };
+  if (!Array.isArray(body.volumes)) throw new WorkspaceCheckUnavailableError("SaFE answered unreadable workspace volumes");
+  return { volumes: body.volumes };
+}
+
 export const appRunPorts: AppRunPorts = {
   enabled: () => APP_RUNS_ENABLED,
   caps: () => APP_SANDBOX_CAPS,
   containerCaps: () => APP_CONTAINER_CAPS,
   workspaceAccess: safeWorkspaceAccess,
+  workspaceVolumes: safeWorkspaceVolumes,
   grant: { issue: async () => undefined },
 };
 
@@ -482,7 +535,74 @@ export async function checkAppRunRequest(
     if (v.value !== "ok") return refuse(403, "workspace_access_denied", { workspace: workspaceId });
   }
 
+  // 5. Host directories a sandbox template mounts must lie under what the
+  // template's workspace already mounts for sandboxes, read as the caller: a
+  // plugin never reaches a host path the workspace does not grant.
+  const mountRefusal = await checkTemplateMounts(req.auth, manifest, resolved, ports);
+  if (mountRefusal) return mountRefusal;
+
   return { pluginId, manifest, input, resolved, plan, ...(overrides ? { overrides } : {}) };
+}
+
+/**
+ * The refusal for a template mount the template's workspace does not grant, or
+ * undefined when every mount is granted (or no template declares one). Each
+ * workspace is read once.
+ */
+async function checkTemplateMounts(
+  auth: CallerAuth,
+  manifest: AppManifestV1,
+  resolved: ResolvedAppResources,
+  ports: AppRunPorts,
+): Promise<AppRunOutcome | undefined> {
+  const withMounts = (manifest.sandbox_templates ?? []).filter((t) => templateMountsOf(t).length > 0);
+  if (withMounts.length === 0) return undefined;
+  const read = new Map<string, WorkspaceVolumes>();
+  const problems: Array<{ field: string; reason: string }> = [];
+  for (const t of withMounts) {
+    const workspace = appTemplateWorkspace(t, resolved);
+    let answer = read.get(workspace);
+    if (!answer) {
+      try {
+        answer = await ports.workspaceVolumes(auth, workspace);
+      } catch (err) {
+        if (err instanceof WorkspaceCheckUnsupportedError) return refuse(501, "workspace_check_unsupported");
+        logger.warn({ workspace, err: err instanceof Error ? err.message : String(err) }, "app_run.workspace_volumes_unavailable");
+        return refuse(503, "workspace_check_unavailable");
+      }
+      read.set(workspace, answer);
+    }
+    if ("verdict" in answer) {
+      if (answer.verdict === "not_found") return refuse(404, "workspace_not_found", { workspace });
+      return refuse(403, "workspace_access_denied", { workspace });
+    }
+    problems.push(...templateMountRefusals(t.name, templateMountsOf(t), workspace, answer.volumes));
+  }
+  if (problems.length > 0) return refuse(403, "sandbox_template_mount_not_granted", { problems });
+  return undefined;
+}
+
+/** A positive whole number of seconds a run's deadline can be armed for, or undefined. */
+const runtimeSec = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isInteger(v) && v > 0 && v <= APP_MAX_RUNTIME_SEC ? v : undefined;
+
+/**
+ * The run's time limit in seconds: the smaller of the manifest's
+ * `limits.max_runtime_sec` and the request's `resources.grant.max_runtime_sec`
+ * (as the grant takes it); undefined when neither sets one. Counted from the run's
+ * creation, by the Brain (`pastDeadline`) and by the task's `deadline_at`; recorded on
+ * the task as `metadata.app_max_runtime_sec`, which the Brain reads with the run.
+ *
+ * The platform's own cap on a grant is not part of it: it bounds the grant's keys,
+ * not how long the run may go on.
+ */
+export function appRunMaxRuntimeSec(manifest: AppManifestV1, resources: unknown): number | undefined {
+  const fromManifest = runtimeSec(manifest.limits?.max_runtime_sec);
+  const grant = isPlainObject(resources) && isPlainObject(resources.grant) ? resources.grant : undefined;
+  const requested = runtimeSec(grant?.max_runtime_sec);
+  if (fromManifest === undefined) return requested;
+  if (requested === undefined) return fromManifest;
+  return Math.min(fromManifest, requested);
 }
 
 /**
@@ -498,6 +618,7 @@ export async function admitAppRun(
   const { pluginId, manifest, input, resolved, plan, overrides } = checked;
   const taskId = newTaskId();
   const grantId = newGrantId();
+  const maxRuntimeSec = appRunMaxRuntimeSec(manifest, req.body.resources);
   const grantRun: AppGrantRun = { grantId, taskId, sessionId: req.sessionId, userId: req.user.userId, pluginId };
 
   // A caller with no platform key is refused the same way inside the transaction;
@@ -588,8 +709,9 @@ export async function admitAppRun(
       await client.query(
         `INSERT INTO claw_app_runs (
            task_id, session_id, plugin_id, manifest, idempotency_key, state, mcp_token_enc,
-           grant_id, grant_keys_enc, grant_limits, grant_expires_at, created_by, request_hash, grant_templates
-         ) VALUES ($1, $2, $3, $4::jsonb, $5, 'provisioning', $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb)`,
+           grant_id, grant_keys_enc, grant_limits, grant_expires_at, created_by, request_hash, grant_templates,
+           sandbox_state, sandbox_since
+         ) VALUES ($1, $2, $3, $4::jsonb, $5, 'provisioning', $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb, 'pending', NOW())`,
         [
           taskId, req.sessionId, pluginId, JSON.stringify(manifest), req.idemKey,
           sealAppRunSecret(newMcpToken(), taskId, "mcp_token"),
@@ -602,7 +724,26 @@ export async function admitAppRun(
           issued?.templates ? JSON.stringify(issued.templates) : null,
         ],
       );
-      logger.info({ sessionId: req.sessionId, taskId, pluginId }, "app_run.created");
+      // The task's deadline is the run's own: its time limit counted from the run's
+      // creation, the moment the Brain stops it at (`pastDeadline`, which reads the
+      // limit as `app_max_runtime_sec`), rather than the generic budget a task gets
+      // when it starts. Set here, before anything can claim the task, so the claim's
+      // stamp keeps it. A run with no limit keeps that budget. `app_stop_grace_sec` is
+      // how long the Brain then gives the application to stop, which the deadline
+      // backstop waits out before it closes the task. The manifest is stored as it is.
+      await client.query(
+        `UPDATE claw_tasks t
+            SET deadline_at = CASE WHEN $2::int IS NULL THEN t.deadline_at
+                                   ELSE r.created_at + ($2::int * INTERVAL '1 second') END,
+                metadata = COALESCE(t.metadata, '{}'::jsonb)
+                           || jsonb_build_object('app_stop_grace_sec', $3::int)
+                           || CASE WHEN $2::int IS NULL THEN '{}'::jsonb
+                                   ELSE jsonb_build_object('app_max_runtime_sec', $2::int) END
+           FROM claw_app_runs r
+          WHERE t.task_id = $1 AND r.task_id = t.task_id`,
+        [taskId, maxRuntimeSec ?? null, appStopGraceSec(manifest)],
+      );
+      logger.info({ sessionId: req.sessionId, taskId, pluginId, maxRuntimeSec }, "app_run.created");
       // Keys only: a value can be anything the plugin let the caller set.
       if (overrides) {
         logger.info(

@@ -13,9 +13,9 @@ import { storableJsonText } from "@claw/utils";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { redactPublicJson } from "../events/redaction.js";
 import {
-  REMOTE_AGENT_TIMING, REMOTE_COMMANDS, REMOTE_COMMAND_TYPES, REMOTE_ORIGIN_TERMINAL_HOOK, TERMINAL_HOOK_COMMANDS, TERMINAL_SESSION_LIMITS,
+  REMOTE_AGENT_LIMITS, REMOTE_AGENT_TIMING, REMOTE_COMMANDS, TERMINAL_SUMMARY, REMOTE_COMMAND_TYPES, REMOTE_ORIGIN_TERMINAL_HOOK, TERMINAL_HOOK_COMMANDS, TERMINAL_SESSION_LIMITS,
   REMOTE_EVENT_PERMISSION_REQUEST, REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_SESSION_CLOSED, REMOTE_EVENT_USER_PROMPT,
-  type ParsedRemoteEvent, type RemoteAgentDescriptor, type RemoteCommandType, type RemoteTerminalSessionOpen, type RemoteEventRejection, type RemoteHeartbeat, type RemoteHidden,
+  type ParsedRemoteEvent, type RemoteAgentDescriptor, type RemoteCommandType, type RemoteTerminalSessionOpen, type RemoteEventRejection, type RemoteHeartbeat, type RemoteHidden, type RemoteWorkspace,
 } from "@claw/protocol";
 import { withHidden } from "./hidden.js";
 
@@ -396,8 +396,39 @@ export async function recordHeartbeat(connectorId: string, owner: string, hb: Re
         [connectorId, a.agent_id, owner, a.kind, a.name, storableJsonText(a.capabilities)],
       );
     }
+    // The folders' git facts (`workspaces`): only from a connector that reports them, each written only when it changed. A folder no
+    // longer reported is forgotten a day later (a heartbeat that has not read it yet reports less, and must not wipe it).
+    if (Array.isArray(hb.workspaces)) await recordWorkspaces(q, connectorId, hb.workspaces);
     return undelivered;
   });
+}
+
+async function recordWorkspaces(q: Querier, connectorId: string, list: RemoteWorkspace[]): Promise<void> {
+  if (list.length) {
+    await q(
+      `INSERT INTO claw_remote_workspaces (connector_id, cwd, git_remote, git_branch)
+       SELECT $1, w.cwd, w.git_remote, w.git_branch
+         FROM unnest($2::text[], $3::text[], $4::text[]) AS w(cwd, git_remote, git_branch)
+       ON CONFLICT (connector_id, cwd) DO UPDATE SET git_remote = EXCLUDED.git_remote, git_branch = EXCLUDED.git_branch, reported_at = NOW()
+        WHERE (claw_remote_workspaces.git_remote, claw_remote_workspaces.git_branch) IS DISTINCT FROM (EXCLUDED.git_remote, EXCLUDED.git_branch)
+           OR claw_remote_workspaces.reported_at < NOW() - INTERVAL '1 hour'`,
+      [connectorId, list.map((w) => w.cwd), list.map((w) => w.git_remote), list.map((w) => w.git_branch)],
+    );
+  }
+  await q(
+    `DELETE FROM claw_remote_workspaces WHERE connector_id = $1 AND NOT (cwd = ANY($2::text[])) AND reported_at < NOW() - INTERVAL '1 day'`,
+    [connectorId, list.map((w) => w.cwd)],
+  );
+}
+
+/** The folders' git facts the owner's connectors reported (`claw_remote_workspaces`), by connector and folder. */
+export async function workspacesOf(owner: string, q: Querier = direct): Promise<Map<string, { git_remote: string | null; git_branch: string | null }>> {
+  const rows = (await q(
+    `SELECT w.connector_id::text AS connector_id, w.cwd, w.git_remote, w.git_branch FROM claw_remote_workspaces w
+       JOIN claw_remote_connectors c ON c.connector_id = w.connector_id WHERE c.owner_user_id = $1`,
+    [owner],
+  )).rows;
+  return new Map(rows.map((r) => [`${r.connector_id}\u0000${r.cwd}`, { git_remote: r.git_remote ?? null, git_branch: r.git_branch ?? null }]));
 }
 
 /**
@@ -768,6 +799,15 @@ export async function recentCommandCount(q: Querier, owner: string): Promise<num
  * (`read_only` on the session's newest `session_started` or `session_resumed`, connector/src/session.ts `spectate`). Such a
  * session shows what the terminal does and takes no prompt; the routes refuse one before it is queued.
  */
+/**
+ * The agent's own id of the conversation a session holds (`session_started.acp_session_id`: the one it started, or the one it took over
+ * or watches), lower case; null until the machine said it. A session holds one conversation all its life, so the first that names it
+ * (near the start of its events: cheap) is the one. A seat is one such conversation (`assistant/seats.ts`).
+ */
+export const CONVERSATION_REF_SQL = `(SELECT LOWER(e.data->>'acp_session_id') FROM claw_remote_events e
+   WHERE e.session_id = s.session_id AND e.type = 'session_started' AND e.data->>'acp_session_id' ~ '^[A-Za-z0-9._:-]{1,128}$'
+   ORDER BY e.id LIMIT 1)`;
+
 const READ_ONLY_SQL = `COALESCE((SELECT e.data->>'read_only' = 'true' FROM claw_remote_events e
    WHERE e.session_id = s.session_id AND e.type IN ('session_started', 'session_resumed') ORDER BY e.id DESC LIMIT 1), false)`;
 
@@ -802,32 +842,54 @@ export async function listSessions(owner: string, connectorId: string | null, li
 /** How many of a session's newest events {@link sessionActivity} reads, and how much of each one's text. */
 export const ACTIVITY_EVENTS = 300;
 const ACTIVITY_TEXT = 400;
+/** How many of a session's newest prompts {@link sessionActivity} looks at for one that has not ended (`open_prompts`). */
+const ACTIVITY_PROMPTS = 10;
 
 /**
  * The owner's open sessions, newest activity first, each with its newest events cut down to what says what it is doing: the
  * type, when, the text of a message chunk or the title of a tool step (at most {@link ACTIVITY_TEXT} characters), a permission
- * request's id, a turn's stop reason, and whether the event is replayed history. `queued` counts prompts accepted for it that its connector has not
- * yet acknowledged. Nothing of anyone else's: every row is filtered on `owner`.
+ * request's id, a turn's stop reason, a tool call's id and status, and whether the event is replayed history. `queued` counts prompts accepted for it that its connector has not
+ * yet acknowledged and that no `turn_end` or refusal names (by `cmd_seq`) either: the connector acknowledges what it collected only with its
+ * next heartbeat (every 30 s), and a prompt whose turn has already ended is no work of the session's, so a seat whose task just ended is
+ * free at once (its next task is sent, not queued until the sweep). That end is looked for among the same newest events as the rest
+ * (an end further back leaves the prompt counted until the heartbeat, as before); `open_prompts` how many of its newest {@link ACTIVITY_PROMPTS} prompts (`user_prompt`) no `turn_end` or refusal
+ * after it names (by `cmd_seq`), wherever they are: a prompt queued behind a long turn can be further back than the events read.
+ * Nothing of anyone else's: every row is filtered on `owner`.
  */
 export async function sessionActivity(owner: string, limit: number, events = ACTIVITY_EVENTS): Promise<Row[]> {
   return (await direct(
     `SELECT s.session_id::text AS session_id, s.connector_id::text AS connector_id, s.agent_id, s.cwd, s.mode,
-            s.created_at, s.updated_at, ${READ_ONLY_SQL} AS read_only,
+            s.created_at, s.updated_at, ${READ_ONLY_SQL} AS read_only, ${CONVERSATION_REF_SQL} AS conversation_ref,
             (SELECT COUNT(*)::int FROM claw_remote_commands m
-              WHERE m.connector_id = s.connector_id AND m.session_id = s.session_id AND m.type = 'prompt') AS queued,
+              WHERE m.connector_id = s.connector_id AND m.session_id = s.session_id AND m.type = 'prompt'
+                AND NOT EXISTS (
+                  SELECT 1 FROM (SELECT r.type, r.data FROM claw_remote_events r WHERE r.session_id = s.session_id ORDER BY r.id DESC LIMIT $3) t
+                   WHERE t.type = ANY($9::text[]) AND t.data->'cmd_seq' = to_jsonb(m.cmd_seq)
+                     AND COALESCE(t.data->>'replay', '') <> 'true')) AS queued,
+            (SELECT COUNT(*)::int FROM (
+               SELECT u.id, u.data->'cmd_seq' AS cmd_seq FROM claw_remote_events u
+                WHERE u.session_id = s.session_id AND u.seq > $5 AND u.seq <= $6 AND u.type = $7
+                ORDER BY u.seq LIMIT $8
+             ) p
+              WHERE jsonb_typeof(p.cmd_seq) = 'number' AND NOT EXISTS (
+                SELECT 1 FROM claw_remote_events t
+                 WHERE t.session_id = s.session_id AND t.id > p.id AND t.type = ANY($9::text[]) AND t.data->'cmd_seq' = p.cmd_seq)) AS open_prompts,
             COALESCE((
               SELECT json_agg(x ORDER BY x.id) FROM (
                 SELECT e.id, e.type, e.occurred_at,
                        LEFT(COALESCE(e.data->'update'->'content'->>'text', e.data->'update'->>'title', ''), $4) AS text,
                        e.data->>'actionId' AS action_id, e.data->>'stopReason' AS stop,
-                       COALESCE(e.data->>'replay', '') = 'true' AS replay
+                       COALESCE(e.data->>'replay', '') = 'true' AS replay,
+                       e.data->'update'->>'toolCallId' AS tool_id, e.data->'update'->>'status' AS tool_status,
+                       CASE WHEN jsonb_typeof(e.data->'cmd_seq') = 'number' THEN (e.data->>'cmd_seq')::float8 END AS cmd_seq
                   FROM claw_remote_events e WHERE e.session_id = s.session_id ORDER BY e.id DESC LIMIT $3
               ) x
             ), '[]'::json) AS events
        FROM claw_remote_sessions s
       WHERE s.owner_user_id = $1 AND s.status = 'active' AND ${NOT_TERMINAL_HOOK_SQL}
       ORDER BY s.updated_at DESC LIMIT $2`,
-    [owner, limit, events, ACTIVITY_TEXT],
+    [owner, limit, events, ACTIVITY_TEXT, REVOKED_CLOSE_SEQ, userPromptSeq(1), REMOTE_EVENT_USER_PROMPT, ACTIVITY_PROMPTS,
+      ["turn_end", "command_rejected"]],
   )).rows;
 }
 
@@ -1003,7 +1065,11 @@ async function commandIssued(q: Querier, owner: string, connectorId: string, cmd
     [owner, connectorId, cmdId],
   )).rows[0];
   if (!a) return null;
-  return { cmd_seq: null, cmd_id: cmdId, session_id: a.session_id, type: a.detail?.type, payload: { option_id: a.detail?.option_id } };
+  // (a prompt's files as the audit names them: a repeat is answered with how many the original carried)
+  return {
+    cmd_seq: null, cmd_id: cmdId, session_id: a.session_id, type: a.detail?.type,
+    payload: { option_id: a.detail?.option_id, files: a.detail?.files },
+  };
 }
 
 export type IssueOutcome =
@@ -1301,9 +1367,132 @@ export async function setApprovalsEnabled(owner: string, enabled: boolean, clien
   });
 }
 
+/** How often (minutes) a conversation of the owner's that works on its own in a terminal is summed up; 0: never. */
+export async function terminalSummaryMinutes(owner: string, q: Querier = direct): Promise<number> {
+  const r = (await q("SELECT summary_minutes FROM claw_remote_approval_settings WHERE owner_user_id = $1", [owner])).rows[0];
+  const m = r?.summary_minutes;
+  return typeof m === "number" && Number.isSafeInteger(m) && m >= 0 ? m : TERMINAL_SUMMARY.defaultMinutes;
+}
+
+/** Set it (`/approvals summary <minutes>|off`); a new row keeps the approvals on. Audited. */
+export async function setTerminalSummaryMinutes(owner: string, minutes: number, client: string | null): Promise<void> {
+  await inTransaction(async (q) => {
+    await q(
+      `INSERT INTO claw_remote_approval_settings (owner_user_id, enabled, summary_minutes, updated_at) VALUES ($1, TRUE, $2, NOW())
+       ON CONFLICT (owner_user_id) DO UPDATE SET summary_minutes = EXCLUDED.summary_minutes, updated_at = NOW()`,
+      [owner, minutes],
+    );
+    await writeAudit(q, { owner, actor: owner, client, action: "approvals.summary_set", detail: { minutes } });
+  });
+}
+
+/** Whether the owner muted the pushes of one conversation open in a terminal of theirs (`claw_remote_terminal_mutes`). */
+export async function terminalMuted(owner: string, connectorId: string, ref: string, q: Querier = direct): Promise<boolean> {
+  return (await q(
+    "SELECT 1 FROM claw_remote_terminal_mutes WHERE owner_user_id = $1 AND connector_id = $2 AND ref = $3", [owner, connectorId, ref],
+  )).rows.length > 0;
+}
+
+/**
+ * One conversation open in a terminal whose pushes its owner muted: where it is, the title it had then, and since when; and `item`,
+ * the owner's latest work item of it (what `setTerminalMute` takes to unmute it), null when none is left.
+ */
+export interface TerminalMute { connector_id: string; machine: string | null; ref: string; title: string; muted_at: string; item: number | null }
+
+/** How a mute is matched with a conversation: its machine and its id, compared without case (as `CONVERSATION_REF_SQL` keeps ids). */
+export const muteKey = (connectorId: string, ref: string): string => `${connectorId.toLowerCase()}\u0000${ref.toLowerCase()}`;
+
+/**
+ * Every conversation the owner muted (`claw_remote_terminal_mutes`), newest first, with its machine's name and the latest of their work
+ * items that a terminal-hook session of it carried (the one `setTerminalMute` finds it by).
+ */
+export async function listTerminalMutes(owner: string, q: Querier = direct): Promise<TerminalMute[]> {
+  return (await q(
+    `SELECT m.connector_id::text AS connector_id, c.name AS machine, m.ref, m.title, m.muted_at,
+            (SELECT MAX(i.seq) FROM claw_remote_sessions s
+               JOIN claw_work_items i ON i.user_id = m.owner_user_id AND i.kind = 'remote' AND i.params->>'origin' = 'terminal'
+                                     AND i.params->>'session_id' = s.session_id::text
+              WHERE s.owner_user_id = m.owner_user_id AND s.connector_id = m.connector_id AND s.ref = m.ref AND s.origin = $2) AS item
+       FROM claw_remote_terminal_mutes m
+       LEFT JOIN claw_remote_connectors c ON c.connector_id = m.connector_id
+      WHERE m.owner_user_id = $1 ORDER BY m.muted_at DESC`,
+    [owner, REMOTE_ORIGIN_TERMINAL_HOOK],
+  )).rows.map((r: Row) => ({
+    connector_id: String(r.connector_id), machine: typeof r.machine === "string" ? r.machine : null, ref: String(r.ref),
+    title: String(r.title ?? ""), muted_at: r.muted_at instanceof Date ? r.muted_at.toISOString() : String(r.muted_at),
+    item: r.item === null || r.item === undefined ? null : Number(r.item),
+  }));
+}
+
+export type TerminalMuteOutcome =
+  | { status: "ok"; muted: boolean; machine: string; title: string; seq: number }
+  | { status: "not_found" | "not_terminal" };
+
+/**
+ * Mute (or unmute) the conversation behind one of the owner's work items (`#<seq>`): an item of a conversation open in a terminal
+ * (origin `terminal`), whose terminal-hook session names the machine and the conversation. Muted, its open terminal-hook session is
+ * closed (the connector gives what waits back to the terminal) and none is opened for it again (`session_muted`): its questions, its
+ * waits and its ends stay in the terminal. Audited.
+ */
+export async function setTerminalMute(owner: string, seq: number, muted: boolean, client: string | null): Promise<TerminalMuteOutcome> {
+  const out = await inTransaction(async (q): Promise<TerminalMuteOutcome & { close?: { session_id: string; connector_id: string; agent_id: string } }> => {
+    const item = (await q(
+      "SELECT kind, params FROM claw_work_items WHERE user_id = $1 AND seq = $2", [owner, seq],
+    )).rows[0] as { kind: string; params: Record<string, unknown> | null } | undefined;
+    if (!item) return { status: "not_found" };
+    const sessionId = String(item.params?.session_id ?? "");
+    if (item.kind !== "remote" || item.params?.origin !== "terminal" || !UUID_SHAPE.test(sessionId)) return { status: "not_terminal" };
+    const s = (await q(
+      `SELECT s.connector_id::text AS connector_id, s.agent_id, s.ref, c.name FROM claw_remote_sessions s
+         JOIN claw_remote_connectors c ON c.connector_id = s.connector_id
+        WHERE s.session_id = $1 AND s.owner_user_id = $2 AND s.origin = $3 AND s.ref IS NOT NULL`,
+      [sessionId, owner, REMOTE_ORIGIN_TERMINAL_HOOK],
+    )).rows[0] as { connector_id: string; agent_id: string; ref: string; name: string } | undefined;
+    if (!s) return { status: "not_terminal" };
+    const title = String(item.params?.title ?? "") || String(item.params?.asked ?? "");
+    if (muted) {
+      await q(
+        `INSERT INTO claw_remote_terminal_mutes (owner_user_id, connector_id, ref, title) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (owner_user_id, connector_id, ref) DO UPDATE SET title = EXCLUDED.title, muted_at = NOW()`,
+        [owner, s.connector_id, s.ref, title.slice(0, 200)],
+      );
+    } else {
+      await q("DELETE FROM claw_remote_terminal_mutes WHERE owner_user_id = $1 AND connector_id = $2 AND ref = $3", [owner, s.connector_id, s.ref]);
+    }
+    await writeAudit(q, {
+      owner, actor: owner, client, connectorId: s.connector_id, agentId: s.agent_id, sessionId,
+      action: "terminal_mute.set", detail: { ref: s.ref, muted },
+    });
+    const open = muted ? (await q(
+      `SELECT session_id::text AS session_id FROM claw_remote_sessions
+        WHERE connector_id = $1 AND ref = $2 AND origin = $3 AND status = 'active'`,
+      [s.connector_id, s.ref, REMOTE_ORIGIN_TERMINAL_HOOK],
+    )).rows[0] : undefined;
+    return {
+      status: "ok", muted, machine: String(s.name ?? ""), title, seq,
+      ...(open ? { close: { session_id: String(open.session_id), connector_id: s.connector_id, agent_id: s.agent_id } } : {}),
+    };
+  });
+  if (out.status !== "ok" || !out.close) return out;
+  // Its open session is closed after the mute is stored, so the next question finds it muted; best effort: a close that does not
+  // get through leaves only cards Claw no longer puts to the owner.
+  const { close, ...told } = out;
+  try {
+    const queued = await issueCommand({
+      owner, client, connectorId: close.connector_id, agentId: close.agent_id, sessionId: close.session_id, type: "close",
+      cmdId: `mute:${close.session_id}`, payload: {}, auditDetail: { reason: "muted" }, closesSession: true,
+      commandsPerMinute: REMOTE_AGENT_LIMITS.commandsPerMinute,
+    });
+    if (queued.status === "queued") wakeConnector(close.connector_id);
+  } catch { /* the mute is stored; the close is best effort */ }
+  return told;
+}
+
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export type TerminalSessionOutcome =
   | { status: "opened"; session_id: string; created: boolean }
-  | { status: "approvals_off" | "agent_not_found" | "rate_limited" | "gone" };
+  | { status: "approvals_off" | "session_muted" | "agent_not_found" | "rate_limited" | "gone" };
 
 /**
  * The session that carries the approvals one conversation open in a terminal asks for: the one this connector already has open for
@@ -1318,6 +1507,7 @@ export async function openTerminalSession(
     // One at a time per connector and conversation: two hooks of one conversation asking at once find one session.
     await lock(q, `terminal:${connectorId}:${o.ref}`);
     if (!await approvalsEnabled(owner, q)) return { status: "approvals_off" };
+    if (await terminalMuted(owner, connectorId, o.ref, q)) return { status: "session_muted" };
     const live = (await q("SELECT revoked_at FROM claw_remote_connectors WHERE connector_id = $1 AND owner_user_id = $2", [connectorId, owner])).rows[0];
     if (!live || live.revoked_at) throw new ConnectorGone();
     const agent = (await q("SELECT 1 FROM claw_remote_agents WHERE connector_id = $1 AND agent_id = $2", [connectorId, o.agent_id])).rows[0];

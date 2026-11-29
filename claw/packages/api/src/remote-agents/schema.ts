@@ -64,6 +64,78 @@ export async function ensureRemoteAgentSchema(client: pg.PoolClient): Promise<vo
       PRIMARY KEY (owner_user_id, connector_id, ref)
     )
   `);
+  // The git repository of each folder a connector's sessions work in, as its heartbeat last reported it (`workspaces`, normalized by
+  // `parseWorkspacesReport`: `host/owner/repo` and a branch, never a URL with its user or a credential). What a seat's tags are made of.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS claw_remote_workspaces (
+      connector_id UUID NOT NULL REFERENCES claw_remote_connectors(connector_id) ON DELETE CASCADE,
+      cwd          TEXT NOT NULL,
+      git_remote   TEXT,
+      git_branch   TEXT,
+      reported_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (connector_id, cwd)
+    )
+  `);
+  // Seats (`assistant/seats.ts`): a folder an agent works in on one of the owner's machines, and what it is for. Its alias and role are
+  // only ever what the owner confirmed (a card they pressed); a guess waits in `suggestion` until they do. Kept apart from any one
+  // session: a session ends, compacts or is taken over, the seat stays (`current_session_id` is the one open through Claw now).
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS claw_devenv_seats (
+      seat_id              TEXT PRIMARY KEY,
+      owner_user_id        TEXT NOT NULL,
+      connector_id         UUID NOT NULL REFERENCES claw_remote_connectors(connector_id) ON DELETE CASCADE,
+      agent_id             TEXT NOT NULL,
+      cwd                  TEXT NOT NULL,
+      -- The conversation the seat is (one seat per conversation, its id on the machine, lower case); NULL: a folder whose session's
+      -- conversation is not known yet (and every seat made before seats were per conversation, until syncSeats moves it to one).
+      conversation_ref     TEXT,
+      alias                TEXT CHECK (alias IS NULL OR char_length(alias) BETWEEN 1 AND 16),
+      role                 TEXT CHECK (role IS NULL OR char_length(role) BETWEEN 1 AND 120),
+      tags                 TEXT[] NOT NULL DEFAULT '{}',
+      -- NULL: nothing known yet; suggested: a guess waits for the owner (suggestion); confirmed: role is theirs; retired: not to be used.
+      role_state           TEXT CHECK (role_state IN ('suggested', 'confirmed', 'retired')),
+      current_session_id   UUID,
+      dispatch_mode        TEXT NOT NULL DEFAULT 'card' CHECK (dispatch_mode IN ('card', 'auto')),
+      suggestion           JSONB,
+      -- The one question put to the seat's session (asked, answered, timed_out, cancelled, refused), and how many it may be put.
+      probe_state          TEXT,
+      probe_session_id     UUID,
+      probe_cmd_seq        BIGINT,
+      probe_asked_at       TIMESTAMPTZ,
+      probes_allowed       INT NOT NULL DEFAULT 1,
+      probes_sent          INT NOT NULL DEFAULT 0,
+      -- The end of the session's answer to it (untrusted: only ever an input of the guess).
+      probe_answer         TEXT,
+      -- due (since infer_due_at): a guess is to be made; done; failed (tried again after a day).
+      infer_state          TEXT,
+      infer_due_at         TIMESTAMPTZ,
+      inferred_at          TIMESTAMPTZ,
+      -- The card that asks the owner about the guess: shown, answered.
+      card_state           TEXT,
+      card_confirmation_id TEXT,
+      refreshed_at         TIMESTAMPTZ,
+      last_seen_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      confirmed_at         TIMESTAMPTZ,
+      created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await client.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_devenv_seats_place
+      ON claw_devenv_seats(owner_user_id, connector_id, agent_id, cwd, COALESCE(conversation_ref, ''))`,
+  );
+  await client.query("CREATE INDEX IF NOT EXISTS idx_devenv_seats_owner ON claw_devenv_seats(owner_user_id, last_seen_at DESC)");
+  // Seat dispatch (`assistant/seat-dispatch.ts`): `confirm_each`, the user asked for a card every time; `auto_since`, when the first card
+  // the user pressed for this seat made it send directly (`dispatch_mode = 'auto'`).
+  await client.query(`ALTER TABLE claw_devenv_seats
+    ADD COLUMN IF NOT EXISTS confirm_each BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS auto_since TIMESTAMPTZ`);
+  // One seat per conversation (`conversation_ref`, lower case): `gone_at`, when its machine said that conversation is no longer there (a
+  // task that went to resume it was refused as an unknown session); cleared once a heartbeat after that lists it again.
+  // `conversation_title`: what its conversation was last called on the machine (the machine's words: only shown on cards and compared).
+  await client.query(`ALTER TABLE claw_devenv_seats
+    ADD COLUMN IF NOT EXISTS gone_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS conversation_title TEXT`);
   // Every change of presence the sweep saw. No owner index: it is read per connector.
   await client.query(`
     CREATE TABLE IF NOT EXISTS claw_remote_connector_transitions (
@@ -137,6 +209,21 @@ export async function ensureRemoteAgentSchema(client: pg.PoolClient): Promise<vo
       owner_user_id TEXT PRIMARY KEY,
       enabled       BOOLEAN NOT NULL,
       updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  // How often (minutes; 0 never) a conversation open in a terminal that works on its own is summed up (`/approvals summary`). NULL: the
+  // default (protocol `TERMINAL_SUMMARY`).
+  await client.query("ALTER TABLE claw_remote_approval_settings ADD COLUMN IF NOT EXISTS summary_minutes INTEGER");
+  // The conversations open in a terminal whose pushes their owner muted (`/approvals mute #<item>`, `store.setTerminalMute`): no
+  // question, wait or end of theirs is put to the owner; the terminal keeps asking. No row: not muted.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS claw_remote_terminal_mutes (
+      owner_user_id TEXT NOT NULL,
+      connector_id  UUID NOT NULL REFERENCES claw_remote_connectors(connector_id) ON DELETE CASCADE,
+      ref           TEXT NOT NULL,
+      title         TEXT NOT NULL DEFAULT '',
+      muted_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (owner_user_id, connector_id, ref)
     )
   `);
   await client.query(`
