@@ -50,6 +50,8 @@
  *   S8k the router's rules, its review mode line and each item's line say how a review merges from its merge_needs_confirmation
  *   S7  a review by someone else is refused from here (their credentials cannot be carried), and the router is told to send the user to
  *       the deployment's review agent (CLAW_GITHUB_REVIEW_AGENT_NAME)
+ *   S7e a message the person's coordinator posted for them (`channel_context.via: on_behalf`) is handed over with `origin: "on_behalf"` in the
+ *       payload and in the handoff's record; one the person typed carries neither, and the payload keeps the shape it had
  *   S7b a review by someone else, from a channel that said it can be handed one (`channel_context.handoffs`), is handed to that channel
  *       as typed data (an `assistant.action` carrying `review`), once, after the same grounding; nothing is made here, and a channel
  *       that did not say so, or that takes no actions, gets the refusal of S7 as before; the handoff is written down with its id
@@ -544,6 +546,27 @@ describe("assistant review tools", { skip }, () => {
     ] as const) {
       assert.equal(rt.reviewerNamed(text, person as never, people as never), named, `${text} / ${person.name} among ${people.length}`);
     }
+  });
+
+  test("S7e a message posted for the person by their coordinator is handed over saying so; one they typed says nothing", async () => {
+    await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
+    const ctx = (via?: string) => ({ ...DEFAULT_CTX, repos: [], people: [QUINN], handoffs: ["review_for_other"], ...(via ? { via } : {}) });
+    const handed = async () => (await w.q("SELECT payload->'review' AS review FROM claw_notification_outbox WHERE payload->>'type' = 'assistant.action' ORDER BY id")).map((r: Recorded) => r.review);
+    const records = async () => (await w.q("SELECT origin FROM claw_assistant_review_handoffs ORDER BY created_at, handoff_id")).map((r: Recorded) => r.origin);
+    // Typed by the person: no origin in the payload (its shape is what it was), none in the record.
+    const typed = await userTurn(alice, REAL_ASK, { context: ctx() });
+    assert.equal(((await rt.reviewStart(typed, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-quinnreed" })) as Recorded).handed_off, true);
+    await w.closeRun(typed.task_id);
+    // Posted for the person by their coordinator.
+    const posted = await userTurn(alice, REAL_ASK, { context: ctx("on_behalf"), agoSec: 30 });
+    assert.equal(((await rt.reviewStart(posted, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-quinnreed" })) as Recorded).handed_off, true);
+    await w.closeRun(posted.task_id);
+    const [one, two] = await handed();
+    assert.equal("origin" in one, false, JSON.stringify(one));
+    assert.equal(two.origin, "on_behalf");
+    assert.deepEqual(await records(), [null, "on_behalf"]);
+    // Nothing else of the payload changed with it.
+    assert.deepEqual(Object.keys(two).sort(), [...Object.keys(one), "origin"].sort());
   });
 
   test("S4c whom a message does not name alone is offered as the short reply that picks them, which alone starts the request before it", async () => {

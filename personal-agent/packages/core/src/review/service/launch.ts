@@ -35,9 +35,18 @@ function markHeld(reviews: readonly ReviewTurn[], handedOver: boolean): void {
   }
 }
 
-/** Where to stop the reviews, when Claw made items of them. */
+/**
+ * Whether Claw sums up how a review ended for the person it was sent for: it was sent for them and Claw said it recorded that on the item it
+ * made (`onBehalf` is set only then, `ReviewItems.taken`). Without the item (a Claw that has no review items: the session is made here), or
+ * from a Claw that does not say, nothing sums it up, and it is told as any review is.
+ */
+function summedUp(review: ReviewTurn): boolean {
+  return review.onBehalf === true && review.item !== undefined;
+}
+
+/** Where to stop the reviews, when Claw made items of them and a card with Stop is posted for them (none is for a review that is summed up). */
 function stopHint(reviews: readonly ReviewTurn[], group: boolean): string {
-  if (!reviews.some((r) => r.item !== undefined)) return "";
+  if (!reviews.some((r) => r.item !== undefined) || reviews.every(summedUp)) return "";
   return group ? t.stopInGroup : t.stopHere;
 }
 
@@ -59,7 +68,10 @@ export class ReviewLaunch {
   async launch(s: Settled, held: PullRef[], handed: PullRef[]): Promise<void> {
     const who = s.actor.name || "对方";
     const readAs = t.readAs(s.ask.repo);
-    let unread = s.ask.unread.length ? t.unreadNumbers(s.ask.unread.map((n) => `#${String(n)}`).join("、")) : "";
+    const unreadNumbers = s.ask.unread.length
+      ? t.unreadNumbers(s.ask.unread.map((n) => `#${String(n)}`).join("、"))
+      : "";
+    let unread = unreadNumbers;
     // (read as the reviewer: Claw holds it for them)
     const reviewerMode = s.reviews.length ? await modeOf(this.deps, s.actor.userId) : "";
     for (const review of s.reviews) review.reviewMode = isReviewMode(reviewerMode) ? reviewerMode : DEFAULT_MODE;
@@ -83,7 +95,7 @@ export class ReviewLaunch {
       await this.postCards(s, carded);
       return;
     }
-    await this.acknowledge(s, reviews, readAs, unread, reviewerMode === "fully_auto");
+    await this.acknowledge(s, reviews, readAs, unread, reviewerMode === "fully_auto", unreadNumbers !== "");
     await this.run(s, reviews, handed);
     // After the turns are kept: a Stop pressed the moment its card arrives finds the turn it ends as stopped.
     await this.postCards(s, carded);
@@ -162,6 +174,7 @@ export class ReviewLaunch {
     readAs: string,
     unread: string,
     auto: boolean,
+    numbersLeftOut: boolean,
   ): Promise<void> {
     const who = s.actor.name || "对方";
     const [first] = reviews;
@@ -172,6 +185,7 @@ export class ReviewLaunch {
       reviews.find((r) => r.forReviewer),
       s.ctx.conversation.caps.shortName,
     );
+    if (reviews.every(summedUp) && !this.needsWords(s, reviews, numbersLeftOut || reach !== "")) return;
     const setting = [mergeLine(reviews, who, s.ask.merge, auto), reach].filter(Boolean).join("\n\n");
     const stop = stopHint(reviews, s.ctx.group);
     const verb = s.ask.merge ? "review 合入" : "review（只 review，不合入）";
@@ -188,6 +202,15 @@ export class ReviewLaunch {
     if (s.model || chosen || setting || readAs || unread || !s.ask.merge || stop) {
       first.ack = t.single(readAs, who, verb, shortName(first.pull), note) + chosen + setting + unread + stop;
     }
+  }
+
+  /**
+   * Whether the receipt of a request the person's coordinator sent for them says anything: Claw sums up how it ended, so only what they
+   * must act on is said: a review that waits for a slot, one that did not start, a number that was not read as a pull request, and a
+   * reviewer who cannot be reached for a confirmation (`other`).
+   */
+  private needsWords(s: Settled, reviews: readonly ReviewTurn[], other: boolean): boolean {
+    return other || s.refused.length > 0 || reviews.some((r) => r.item?.queued);
   }
 
   private severalText(
@@ -335,6 +358,8 @@ export class ReviewLaunch {
 
   /** The cards with Stop, in the asker's own chat (a group's request too). */
   async postCards(s: Settled, reviews: readonly ReviewTurn[]): Promise<void> {
+    // (a request the person's coordinator sent for them gets no card: its Stop is the coordinator's to press on Claw, not the person's)
+    if (reviews.every(summedUp)) return;
     if (!reviews.some((r) => r.item !== undefined)) return;
     let target = s.ctx.conversation;
     if (s.ctx.group) {

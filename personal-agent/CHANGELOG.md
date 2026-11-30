@@ -26,6 +26,18 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   Claw sums up what others asked of a person in one message per interval (`/approvals summary <minutes>|off`, which now says it
   also sets that), so this needs the Claw release that has `review-digest` (`CHANGELOG.md`, Unreleased): deploy Claw first. With
   an older Claw the person a review is asked of is told nothing of it until Claw is rolled. Nothing exported changes.
+- `@primusclaw/personal-agent`: a review the person's coordinator sent for them (a handoff that says `origin: "on_behalf"`, the optional field
+  Claw adds, `CHANGELOG.md`, Unreleased) is quiet on their side when Claw made an item of it and said so in its answer (`origin: "on_behalf"` on the started review; a Claw without
+  review items makes the session here, and an older Claw does not say it, so it is told as any review is): no receipt (unless the review waits for a slot, did not start, or its
+  reviewer cannot be reached for a confirmation), no card with Stop, and no progress line but a failure; Claw sums up how they ended. The line that says a review is
+  still open when its follow reaches its 24-hour deadline is said for these as for any review, and for every review the follow now reads
+  the views once more first (again, up to ten times, when Claw cannot answer; when none is read, the follow is kept for the next worker),
+  so what came while a worker was down (a failure) is told as what it is. The reviewer is told as for any review. A handoff without the field, or with a
+  value this worker does not know, is as it was, so the personal agent needs the Claw release that sends it only to be quiet, and works with
+  an older Claw as before. The field is kept with a followed review (`on_behalf`) and with a request that waits for its reviewer's steps. Two exported
+  types grow by an optional field, `ReviewHandoff.origin` and `ReviewTurn.onBehalf` (absent is "typed" and false): code that builds
+  either by hand still type-checks.
+  The "（协调者代发）" echo is written by the deployment's plugin for the on-behalf route and is not changed here.
 
 ## 0.15.1
 

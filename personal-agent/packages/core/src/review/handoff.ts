@@ -32,6 +32,12 @@ export interface ReviewHandoff {
   readonly handoffId: string;
   /** What the assistant said in the same turn before handing this over: the answer to the handoff carries it. */
   readonly said: readonly string[];
+  /**
+   * `on_behalf`: the person's coordinator posted the message for them (`channel_context.via`), so the review's stages are not pushed to
+   * them: Claw sums up how it ended, and a failure still comes at once. '' for a message the person typed, from a Claw that does not say,
+   * and for a value this worker does not know. Optional in the type (it is exported): what builds a handoff itself need not say.
+   */
+  readonly origin?: "on_behalf" | "";
 }
 
 const GITHUB_NAME = /^[A-Za-z0-9_.-]{1,100}$/u;
@@ -52,6 +58,8 @@ const handoffSchema = z.object({
   requester_note: z.string().optional().default(""),
   handoff_id: z.string().max(128).optional().default(""),
   held_says: z.array(z.string()).optional().default([]),
+  // (read as what it is, never refused for its value: an optional field a later Claw may widen)
+  origin: z.unknown().optional(),
 });
 
 /** The `review` of an `assistant.action`, or undefined when it is not one in every field. */
@@ -78,5 +86,6 @@ export function parseReviewHandoff(raw: unknown): ReviewHandoff | undefined {
     note: cpHead(pyStrip(data.requester_note), REQUESTER_NOTE_MAX),
     handoffId: pyStrip(data.handoff_id),
     said,
+    origin: data.origin === "on_behalf" ? "on_behalf" : "",
   };
 }

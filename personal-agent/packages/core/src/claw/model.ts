@@ -114,6 +114,11 @@ export interface ReviewStart {
   readonly queued: string;
   /** The reviewer's account merges it; when the reviewer cannot merge, Claw asks the asker whether their own account merges it. */
   readonly mergeByRequester: boolean;
+  /**
+   * `on_behalf`: Claw recorded the review as sent for the asker by their coordinator and sums up how it ended for them, so it is not pushed
+   * to them stage by stage. Absent: Claw does not say so (an older Claw, or a review the person asked), and it is told as any review is.
+   */
+  readonly origin?: "on_behalf";
 }
 
 /** Which GitHub token Claw's GitHub tools use for the token's own user now (never the token). */

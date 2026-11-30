@@ -18,6 +18,9 @@
  *   S8  the assistant sweep that runs on every tick says it, with no loop of its own; a newer mark joins the first's summary
  *   S9  a pass takes the people whose own interval is up before it cuts its list: people with long intervals never keep one with a short
  *       interval waiting
+ *   Q1  the one a review was sent for (`origin: on_behalf`) is told in one summary of their own, at their own interval, with whom they asked and
+ *       what failed; the reviewer's summary of the same reviews is told at the same time and cleared apart from it
+ *   Q2  a review the person typed, or one that was stopped, has no mark for the requester; the person's reviews they typed are not counted open
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -49,6 +52,8 @@ describe("the review summary", { skip }, () => {
   /** A review asked of `owner` that closed, as `freezeRequesterView` leaves it: the view, and the mark at `at` (null: no mark). */
   async function ended(owner: string, pr: { repo: string; number: number }, o: {
     at?: number | null; verdict?: string | null; merged?: boolean; requester?: string; label?: string; state?: string; outcome?: string | null; requested?: boolean;
+    /** Sent for the requester by their coordinator: `params.origin`, the reviewer's name, and the requester's own mark at `requesterAt`. */
+    onBehalf?: boolean; reviewer?: string; requesterAt?: number | null; lastReport?: string | null;
   } = {}): Promise<string> {
     counter += 1;
     const id = `kwi_digest_${counter}`;
@@ -57,13 +62,15 @@ describe("the review summary", { skip }, () => {
     const params: Record<string, unknown> = {
       pr: { owner: "AMD-AGI", ...pr }, acting_as: owner, review_only: false,
       ...(o.requested === false ? {} : { requested_by: o.requester ?? "alice", requester_label: o.label ?? "Ada Quinn" }),
+      ...(o.onBehalf ? { origin: "on_behalf", acting_as_name: o.reviewer ?? "Bo Chen" } : {}),
+      ...(o.requesterAt === null || o.requesterAt === undefined ? {} : { requester_digest: { at: o.requesterAt } }),
       ...(state === "done" ? { requester_view: { status: "done", pr_url: `https://github.com/AMD-AGI/${pr.repo}/pull/${pr.number}`, verdict: o.verdict === undefined ? "approve" : o.verdict, merged: o.merged ?? true } } : {}),
       ...(o.at === null || o.at === undefined ? {} : { review_digest: { at: o.at } }),
     };
     await w.q(
-      `INSERT INTO claw_work_items (item_id, user_id, seq, title, board_state, outcome, worker_session_id, kind, params, closed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'review', $8::jsonb, CASE WHEN $5 = 'done' THEN NOW() END)`,
-      [id, owner, seq, `Review ${pr.repo}#${pr.number}`, state, o.outcome === undefined ? (state === "done" ? "accepted" : null) : o.outcome, `sess-${id}`, JSON.stringify(params)],
+      `INSERT INTO claw_work_items (item_id, user_id, seq, title, board_state, outcome, worker_session_id, kind, params, closed_at, last_report_kind)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'review', $8::jsonb, CASE WHEN $5 = 'done' THEN NOW() END, $9)`,
+      [id, owner, seq, `Review ${pr.repo}#${pr.number}`, state, o.outcome === undefined ? (state === "done" ? "accepted" : null) : o.outcome, `sess-${id}`, JSON.stringify(params), o.lastReport ?? null],
     );
     return id;
   }
@@ -197,6 +204,7 @@ describe("the review summary", { skip }, () => {
     await sweepAssistant();
     assert.equal((await says("bob")).length, 1);
   });
+
   test("S9 the people a pass takes are those whose own interval is up: long intervals do not fill it and keep a short one waiting", async () => {
     for (const u of ["bob", "carol", "dave"]) await w.user(u);
     await store.setTerminalSummaryMinutes("bob", 240, null);
@@ -208,5 +216,51 @@ describe("the review summary", { skip }, () => {
     assert.deepEqual(await digest.runReviewDigestSweep(T0 + 71 * MIN, 2), { told: 1, dropped: 0 });
     assert.deepEqual([(await says("bob")).length, (await says("dave")).length, (await says("carol")).length], [0, 0, 1]);
     assert.deepEqual(await digest.runReviewDigestSweep(T0 + 241 * MIN, 2), { told: 2, dropped: 0 }, "and theirs, when theirs is up");
+  });
+
+  test("Q1 the one a review was sent for is told in a summary of their own, with whom they asked and what failed; the reviewer's is told apart from it", async () => {
+    await w.user("alice"); await w.user("bob");
+    // Alice's coordinator sent three reviews to Bob (asked in her name); two ended, one failed and waits, one still runs.
+    const a = await ended("bob", { repo: "demo", number: 1 }, { at: T0, requesterAt: T0, onBehalf: true });
+    const b = await ended("bob", { repo: "demo", number: 2 }, { at: T0 + 10 * MIN, requesterAt: T0 + 10 * MIN, onBehalf: true, verdict: "request_changes", merged: false });
+    await ended("bob", { repo: "demo", number: 3 }, { state: "needs_you", outcome: null, onBehalf: true, lastReport: "failed" });
+    await ended("bob", { repo: "demo", number: 4 }, { state: "in_progress", outcome: null, onBehalf: true });
+    await ended("bob", { repo: "demo", number: 5 }, { state: "in_progress", outcome: null }); // asked by Alice herself, typed: not counted in hers
+    assert.deepEqual(await digest.runReviewDigestSweep(T0 + 59 * MIN), { told: 0, dropped: 0 });
+    assert.deepEqual(await digest.runReviewDigestSweep(T0 + 60 * MIN), { told: 2, dropped: 0 }, "hers and Bob's, each once");
+    const [hers] = await says("alice");
+    assert.equal(hers!.text, [
+      "[Review summary] In the last 60 min, 2 pull requests you asked Bo Chen to review have a result: 1 approved and merged, 1 changes requested.",
+      "- demo#1: approved, merged",
+      "- demo#2: changes requested",
+      "Still being reviewed: 1. 1 failed and wait for you to ask again; see /board.",
+      "Details: /board  ·  How often: /approvals summary <minutes>|off",
+    ].join("\n"));
+    const [his] = await says("bob");
+    assert.match(his!.text, /^\[Review summary\] In the last 60 min, 2 pull requests Ada Quinn asked you to review have a result/);
+    assert.equal((await says("alice")).length + (await says("bob")).length, 2);
+    for (const id of [a, b]) {
+      const p = await params(id);
+      assert.deepEqual(["review_digest" in p, "requester_digest" in p], [false, false], "both marks are cleared with their own summary");
+    }
+    assert.deepEqual(await digest.runReviewDigestSweep(T0 + 10 * 60 * MIN), { told: 0, dropped: 0 });
+  });
+
+  test("Q1b the requester's own interval decides, apart from the reviewer's: off drops hers and leaves his", async () => {
+    await w.user("alice"); await w.user("bob");
+    await store.setTerminalSummaryMinutes("alice", 0, null);
+    const id = await ended("bob", { repo: "demo", number: 1 }, { at: T0, requesterAt: T0, onBehalf: true });
+    assert.deepEqual(await digest.runReviewDigestSweep(T0 + 60 * MIN), { told: 1, dropped: 1 });
+    assert.deepEqual([(await says("alice")).length, (await says("bob")).length], [0, 1]);
+    const p = await params(id);
+    assert.deepEqual(["review_digest" in p, "requester_digest" in p], [false, false]);
+  });
+
+  test("Q2 a review without a requester's mark is not in the requester's summary: one the person typed, one they stopped", async () => {
+    await w.user("alice"); await w.user("bob");
+    await ended("bob", { repo: "demo", number: 1 }, { at: T0 });
+    await ended("bob", { repo: "demo", number: 2 }, { at: null, requesterAt: null, onBehalf: true, outcome: "stopped" });
+    await digest.runReviewDigestSweep(T0 + 60 * MIN);
+    assert.deepEqual([(await says("alice")).length, (await says("bob")).length], [0, 1]);
   });
 });

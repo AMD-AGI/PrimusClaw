@@ -25,6 +25,7 @@ test("parse review handoff takes only a whole one", () => {
     note: NOTE,
     handoffId: "h-1",
     said: [],
+    origin: "",
   });
   assert.equal(
     parseReviewHandoff(Object.fromEntries(Object.entries(good).filter(([k]) => k !== "handoff_id")))?.handoffId,
