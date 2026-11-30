@@ -344,7 +344,7 @@ const ENQUEUE_REFUSED_STATUSES = new Set([403, 404, 405, 422]);
  * GitHub's refusal of a write that would change a CI workflow file (`.github/workflows/*`) with a token that lacks the `workflow` scope
  * (an OAuth App: "refusing to allow an OAuth App to create or update workflow `<path>` without `workflow` scope"; a GitHub App says
  * `workflows` permission). Merging a pull request that changes one is such a write. The GitHub binding asks for `repo` only, so binding
- * again does not get the scope either: the person merges it on GitHub (2026-11-09, daily gaps N17).
+ * again does not get the scope either: the person merges it on GitHub (2026-11-09).
  */
 const WORKFLOW_SCOPE_RE = /\bwithout\s+`?workflows?`?\s+(?:scope|permission)/i;
 

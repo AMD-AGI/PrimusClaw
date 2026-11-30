@@ -700,22 +700,22 @@ describe("the A2A context/task model", { skip }, () => {
 
   describe("C8 who asked", () => {
     test("an upstream service's id and the actor are on the run, and in the log of record", async () => {
-      who = { ...ALICE, delegation: { actorSub: "svc-dispatch", clientId: "dispatron" } };
+      who = { ...ALICE, delegation: { actorSub: "svc-upstream", clientId: "example-client" } };
       method = "identity_token";
-      process.env.CLAW_A2A_IDENTITY_CLIENT_IDS = "dispatron";
+      process.env.CLAW_A2A_IDENTITY_CLIENT_IDS = "example-client";
       const r = await send("on behalf");
       assert.ok(r.task, r.body);
       const meta = (await query("SELECT metadata->'a2a' AS a FROM claw_tasks WHERE task_id = $1", [r.task.id])).rows[0].a;
       assert.deepEqual(meta, {
         caller_id: "user:u-alice", context_id: r.task.contextId, auth_method: "identity_token",
-        act_sub: "svc-dispatch", client_id: "dispatron",
+        act_sub: "svc-upstream", client_id: "example-client",
       });
     });
 
     test("an identity token's caller must be an upstream service the operator named", async () => {
       method = "identity_token";
       who = { ...ALICE, delegation: { clientId: "claw-web" } };
-      for (const configured of [undefined, "", "dispatron", "dispatron,other"]) {
+      for (const configured of [undefined, "", "example-client", "example-client,other"]) {
         if (configured === undefined) delete process.env.CLAW_A2A_IDENTITY_CLIENT_IDS; else process.env.CLAW_A2A_IDENTITY_CLIENT_IDS = configured;
         const r = await rpc("SendMessage", { message: msg("hi"), configuration: { returnImmediately: true } });
         assert.equal(r.status, 403, `list: ${configured}`);
@@ -723,7 +723,7 @@ describe("the A2A context/task model", { skip }, () => {
       }
       assert.equal((await rpc("GetTask", { id: "x" })).status, 403, "every method, not only a send");
       who = { ...ALICE, delegation: undefined };
-      process.env.CLAW_A2A_IDENTITY_CLIENT_IDS = "dispatron";
+      process.env.CLAW_A2A_IDENTITY_CLIENT_IDS = "example-client";
       assert.equal((await rpc("ListTasks", {})).status, 403, "a token with no client id is nobody's");
     });
 
@@ -753,7 +753,7 @@ describe("the A2A context/task model", { skip }, () => {
       const invoke = (url: string) => app.inject({ method: "POST", url, payload: { question: "hello" } });
       method = "identity_token";
       who = { ...ALICE, delegation: { clientId: "claw-web" } };
-      for (const configured of [undefined, "dispatron"]) {
+      for (const configured of [undefined, "example-client"]) {
         if (configured === undefined) delete process.env.CLAW_A2A_IDENTITY_CLIENT_IDS; else process.env.CLAW_A2A_IDENTITY_CLIENT_IDS = configured;
         for (const url of ["/invoke", "/invoke/general"]) {
           const res = await invoke(url);
@@ -762,7 +762,7 @@ describe("the A2A context/task model", { skip }, () => {
         }
       }
       assert.equal(executes.length, 0, "nothing was run");
-      who = { ...ALICE, delegation: { clientId: "dispatron" } };
+      who = { ...ALICE, delegation: { clientId: "example-client" } };
       const ok = await invoke("/invoke");
       assert.equal(ok.statusCode, 200, ok.body);
       assert.equal(JSON.parse(ok.body).success, true);

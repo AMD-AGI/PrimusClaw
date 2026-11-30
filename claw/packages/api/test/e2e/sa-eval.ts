@@ -670,7 +670,7 @@ interface JudgeVote { pass: boolean; why: string; text?: string; failed?: true }
 
 /**
  * The judge's verdict on an attempt. A FAIL on an attempt every deterministic check passed (`checksPass`) is asked again, and a third
- * time when the two disagree: the majority decides, so one bad sample does not fail a right answer (E249: a judge that held a newer
+ * time when the two disagree: the majority decides, so one bad sample does not fail a right answer (a judge that held a newer
  * ROCm version than it knew to be made up). Every vote is kept. A vote the judge did not give makes it the run's error.
  */
 async function judge(c: EvalCase, turns: Turn[], o: Observed, checksPass: boolean): Promise<(JudgeVote & { votes?: JudgeVote[] }) | null> {
@@ -1369,7 +1369,7 @@ async function closeCards(): Promise<WaitingCard[] | null> {
  * (`deny` on the card's decision route, with EVAL_SEND_TOKEN_CMD's token: the person's answer, which discards the draft too), then any
  * draft with no card left (`DELETE /v1/users/me/skill-drafts/:id`, the skill routes' Discard). The drafts are the user's, not a
  * session's: the assistant is shown another case's waiting draft card in every session, and points the user at it instead of
- * answering the case (sa-eval cat-skills-deleted-006 on claw-v0.5.0 was told to type 批准 for cat-skills-suggest-005's card). An error
+ * answering the case (an eval run on claw-v0.5.0 was told to type 批准 for another case's card). An error
  * (`infra:`) when one could not be read or is still there after: the attempt is not graded. A draft the server makes later still from an
  * earlier turn is waited for first (EVAL_SKILL_SETTLE_S), and one that comes anyway is caught after the attempt (`foreignSkillCardError`).
  */

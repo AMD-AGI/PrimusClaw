@@ -3,7 +3,7 @@
 
 /**
  * A hosted application runs for hours beside its session, and the session's
- * foreground conversation has to keep working meanwhile (hosting design 5.8: every
+ * foreground conversation has to keep working meanwhile (hosted-app design §5.8: every
  * turn sees the application's MCP tools).
  *
  * `claw_sessions.agent_status = 'running'` is the gate on the conversation: while

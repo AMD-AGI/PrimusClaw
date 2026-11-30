@@ -166,10 +166,10 @@ func TestE2BSetTimeoutUpdatesWorkloadMissingFromStore(t *testing.T) {
 
 func TestE2BSetTimeoutUpdatesRemoteClusterWorkload(t *testing.T) {
 	labels := e2bLabels()
-	labels[safeClusterIDLabel] = "crusoe"
+	labels[safeClusterIDLabel] = "cluster-b"
 	dc := workloadStoreClient(e2bWorkload(e2bWorkloadID, "Running", labels))
 	workloads := NewSafeWorkloadCreator(dc, nil)
-	workloads.SetRemoteClusters([]string{"crusoe"})
+	workloads.SetRemoteClusters([]string{"cluster-b"})
 	st := NewWorkloadSessionStore(noWriteStore{store.NewMemoryStore()}, workloads)
 	srv := New(Config{Namespace: "ns", DefaultTTL: time.Hour}, st).WithSafeWorkloads(workloads)
 	if err := srv.SetTimeout(context.Background(), e2bWorkloadID, 10*time.Minute); err != nil {

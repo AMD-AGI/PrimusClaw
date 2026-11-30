@@ -3,9 +3,13 @@
 #
 # Grafana alerts for sandbox cleanup failures, for the grafana-operator in
 # primus-safe (Grafana instance labelled dashboards=monitoring). Routed to the
-# same contact point as the personal agent's rule group.
+# contact point named by ALERT_RECEIVER, which is your deployment's own and so is
+# not in this file; the personal agent's rule group takes it the same way.
 #
-# Apply:    kubectl -n primus-safe apply -f sandbox-cleanup-alerts.yaml
+# Apply (ALERT_RECEIVER is the name of your Grafana contact point; only that
+# variable is substituted):
+#   ALERT_RECEIVER=<contact point> envsubst '${ALERT_RECEIVER}' < sandbox-cleanup-alerts.yaml \
+#     | kubectl -n primus-safe apply -f -
 # Rollback: kubectl -n primus-safe delete grafanaalertrulegroup agent-sandbox-cleanup
 #           kubectl -n primus-safe delete grafanafolder agent-sandbox
 #
@@ -15,7 +19,7 @@
 #   - a Sandbox or CodeInterpreter object whose pod is gone (kube-state-metrics
 #     has no custom-resource state for agents.x-k8s.io);
 #   - the agent-sandbox control plane exports no metrics to VictoriaMetrics;
-#   - GPU sandboxes on the crusoe cluster.
+#   - GPU sandboxes on the GPU cluster.
 ---
 apiVersion: grafana.integreatly.org/v1beta1
 kind: GrafanaFolder
@@ -97,7 +101,7 @@ spec:
       - grafana_folder
       group_interval: 5m
       group_wait: 30s
-      receiver: autopilot-grafana-alerting-autopilot-fle
+      receiver: ${ALERT_RECEIVER}
       repeat_interval: 4h
     title: Session teardown left sandboxes behind
     uid: sandbox-cleanup-incomplete
@@ -150,7 +154,7 @@ spec:
       - grafana_folder
       group_interval: 5m
       group_wait: 30s
-      receiver: autopilot-grafana-alerting-autopilot-fle
+      receiver: ${ALERT_RECEIVER}
       repeat_interval: 4h
     title: Sandbox teardown fails
     uid: sandbox-stop-failed
@@ -205,7 +209,7 @@ spec:
       - grafana_folder
       group_interval: 5m
       group_wait: 30s
-      receiver: autopilot-grafana-alerting-autopilot-fle
+      receiver: ${ALERT_RECEIVER}
       repeat_interval: 4h
     title: Sandbox pod outlived its deadline
     uid: sandbox-pod-overdue
@@ -257,7 +261,7 @@ spec:
       - grafana_folder
       group_interval: 5m
       group_wait: 30s
-      receiver: autopilot-grafana-alerting-autopilot-fle
+      receiver: ${ALERT_RECEIVER}
       repeat_interval: 4h
     title: claw-brain metrics are not scraped
     uid: sandbox-cleanup-metrics-missing

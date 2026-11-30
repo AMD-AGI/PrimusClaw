@@ -100,7 +100,7 @@ describe("assistant lookup ack and silent turns", { skip }, () => {
     await stored(alice.routerSid, c.mid, "mcp__assistant__say");
     assert.equal(await run(alice.routerSid, start(c.mid, "mcp__agent-board__list_issues")), "saying");
     // A turn that may hand a review over to the channel: the channel answers it in one message.
-    const d = await turn("让 weilei 审一下 #291", { handoffs: ["review_for_other"], people: [{ name: "weilei", user_id: "weilei" }] });
+    const d = await turn("让 quinnreed 审一下 #291", { handoffs: ["review_for_other"], people: [{ name: "quinnreed", user_id: "quinnreed" }] });
     assert.equal(await run(alice.routerSid, start(d.mid, "mcp__github__pr_get")), "may_hand_off");
     // A report started the turn.
     const e = await turn("[work_event] #1 (item_id: kwi_x) ready v1: Opened PR 12");
@@ -158,7 +158,7 @@ describe("assistant lookup ack and silent turns", { skip }, () => {
   test("A5 a turn that looked things up and ended with no word and no text is told so, once", async () => {
     const end = (t: { task_id: string; mid: string }, extra: Record<string, unknown> = {}) =>
       w.mod.routerTurnEnd.deliverUnsaidAnswer({ sessionId: alice.routerSid, runIds: [t.task_id], messageId: t.mid, failed: false, interrupted: false, ...extra } as never, w.sayDeps);
-    // bczh-202: lookups, then nothing.
+    // lookups, then nothing.
     const t = await turn("帮我查一下最近关于 MI355X 的新闻");
     for (let i = 0; i < 3; i += 1) await stored(alice.routerSid, t.mid, "web_search", "success");
     await w.closeRun(t.task_id, "completed", undefined, 0);

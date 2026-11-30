@@ -63,7 +63,7 @@ func TestWorkloadObjectNodePreferences(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ci := testCodeInterpreter()
 			ci.Spec.Template.PreferredNodes = tc.preferred
-			req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Role: "dev", SessionID: "s-8f2a", Workspace: "top-models", GrantID: "gr-1", Attestation: "eyJ.test", AvoidNodes: tc.avoid}
+			req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Role: "dev", SessionID: "s-8f2a", Workspace: "pool-gpu-2", GrantID: "gr-1", Attestation: "eyJ.test", AvoidNodes: tc.avoid}
 			obj, err := workloadObject(sandboxID, req, ci)
 			if err != nil {
 				t.Fatal(err)
@@ -112,7 +112,7 @@ func TestWorkloadObjectRefusesInvalidPreferredNodes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ci := testCodeInterpreter()
 			ci.Spec.Template.PreferredNodes = nodes
-			req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Role: "dev", SessionID: "s-8f2a", Workspace: "top-models", GrantID: "gr-1", Attestation: "eyJ.test"}
+			req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Role: "dev", SessionID: "s-8f2a", Workspace: "pool-gpu-2", GrantID: "gr-1", Attestation: "eyJ.test"}
 			if _, err := workloadObject(sandboxID, req, ci); err == nil || !strings.Contains(err.Error(), "preferredNodes") {
 				t.Fatalf("err=%v", err)
 			}

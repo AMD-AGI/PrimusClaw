@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Cancel, runtime limit and takeover of an app run (hosting design 5.3.2,
+ * Cancel, runtime limit and takeover of an app run (hosted-app design §5.3.2,
  * "any state -> finishing" and "Brain failure takeover"), against the fake
  * world in support/app-runner-world.ts. The clock is the fake's, so a grace of
  * 900 s costs nothing and "exactly stop_grace_sec" can be asserted.

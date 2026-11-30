@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Forwarding a hosted application's progress events (hosting design 5.7).
+ * Forwarding a hosted application's progress events (hosted-app design §5.7).
  *
  * The application appends CloudEvents 1.0 JSON lines to rolling segment files
  * `<events dir>/<10 digits>.jsonl` (the `cloudevents/v1` format of the app

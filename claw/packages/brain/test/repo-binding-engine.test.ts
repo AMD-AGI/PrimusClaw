@@ -155,7 +155,7 @@ test("E4 a sandbox that cannot be opened fails the run, as it does for any turn 
 });
 
 test("E7 an account the platform refuses a sandbox: the turn runs, and the model is told why the repository is not there", async () => {
-  const refusal = "You do not have a CPU sandbox workspace yet: your account may not start sandboxes in the global-cpu workspace.";
+  const refusal = "You do not have a CPU sandbox workspace yet: your account may not start sandboxes in the pool-cpu workspace.";
   const r = await run({ repo: { url: URL, branch: "main" } }, {}, () => new SandboxProvisionTerminalError(SANDBOX_WORKSPACE_FORBIDDEN, refusal));
   assert.equal(r.result.finalText, "done", "the turn ran");
   assert.equal(r.attached, 1);

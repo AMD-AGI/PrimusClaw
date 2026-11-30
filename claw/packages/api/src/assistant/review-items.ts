@@ -13,6 +13,11 @@
  * A review item's session gets no report tool and no worker prompt (`role-profile.ts`): a model does not say how its review went, the
  * tables do. A finished review is accepted by policy: what a person decided was the merge they allowed (or their own fully automatic
  * setting), and a review that only comments needs no acceptance. Anything else needs them.
+ *
+ * A review is run again by the server, never by asking its reviewer, when the write it held for them lapsed (`lapsedWrite`: the head moved
+ * under it, or nobody answered it in time) and when the pull request's author pushed to clear a blocked merge (`AuthorWait`): the same words
+ * in the same session, so it holds, and asks, as the first run did. At most `AUTO_REREVIEWS_PER_DAY` such runs in a day for one item; past
+ * that the item says so and asks for a restart by hand.
  */
 import { randomUUID } from "node:crypto";
 import pino from "pino";
@@ -24,7 +29,8 @@ import { REVIEW_SANDBOX_PROFILE, requestedByOf, usesReviewProfile } from "../git
 import { reviewAgentSettings, reviewTurnsLeft } from "../github-review/review-profile.js";
 import { SEALED_CREDENTIALS_FIELD } from "../auth/sealed-session-credentials.js";
 import {
-  checkSessionCreate, proofForFirstMessageAgain, proofForQueuedFirstMessage, proofForReviewAfterAuthor, proofForReviewAfterGreenCi, proofForReviewAfterNoCall,
+  AUTO_REREVIEW_WINDOW_MS, AUTO_REREVIEWS_PER_DAY, checkSessionCreate, proofForFirstMessageAgain, proofForQueuedFirstMessage, proofForReviewAfterAuthor,
+  proofForReviewAfterGreenCi, proofForReviewAfterLapse, proofForReviewAfterNoCall,
   type AttendedProof,
 } from "../github-review/acting-session.js";
 import { isValidPrRef, type PrRef } from "../github-review/github.js";
@@ -59,7 +65,7 @@ export const MAX_REVIEWS_PER_REQUEST = 30;
 /**
  * At most this many reviews of one request run at once. The rest are made and wait for a slot (`ReviewParams.queued`, reason
  * `too_many_in_request`), and the queue starts the next of them, in order, each time one of the request's reviews ends
- * (`startQueuedReviews`). Yihan, 2026-11-06: fifteen pull requests in one message start ten and queue five, never refuse them all.
+ * (`startQueuedReviews`). 2026-11-06: fifteen pull requests in one message start ten and queue five, never refuse them all.
  */
 export const REVIEWS_STARTED_AT_ONCE = 10;
 const BRIEF_MAX_CHARS = 20_000;
@@ -69,6 +75,8 @@ const NAME_MAX_CHARS = 100;
 const HOUR_MS = 3_600_000;
 const UNIQUE_VIOLATION = "23505";
 export const REVIEW_SWEEP_BATCH = 200;
+/** The limit on the server's own re-runs of one review item, and its window (`acting-session.ts` holds both: its proofs read them too). */
+export { AUTO_REREVIEWS_PER_DAY, AUTO_REREVIEW_WINDOW_MS };
 
 /** What a review item was asked with: `claw_work_items.params` of a `review` item. */
 export interface ReviewParams {
@@ -140,7 +148,26 @@ export interface ReviewParams {
    * (`rerun`), or could not be (`not_queued`). A second such end is told to whoever asked for it, not to the reviewer (`not_run`).
    */
   empty_rerun?: { reason: EmptyRerun; at: string };
+  /**
+   * The times the server ran this review again by itself, oldest first (at most `MAX_AUTO_REREVIEW_MARKS`): after the write it held for the
+   * acting user lapsed (the head moved, or nobody answered in time) and after the author pushed to clear a blocked merge. It is what the
+   * limit of `AUTO_REREVIEWS_PER_DAY` in a rolling day counts, and what keeps one lapse from being run again twice. A restart is a review of
+   * its own and starts with none.
+   */
+  auto_rereviews?: AutoRereview[];
 }
+
+/** Why the server ran a review again by itself (`ReviewParams.auto_rereviews`). */
+export type AutoRereviewReason = "write_stale" | "write_expired" | "author_pushed";
+
+/**
+ * One automatic re-run: why, when, the head the lapsed write (or the new head the author pushed) was on, the time of the lapse it answered
+ * (the confirmation's `at`, or the refused merge's for the author), and whether its message could be queued (`queued: false` is a re-run the
+ * proof or the queue refused: it does not count against the limit and is not tried again for that lapse).
+ */
+export interface AutoRereview { reason: AutoRereviewReason; at: string; head_sha: string; closed_at: number; queued: boolean }
+
+const MAX_AUTO_REREVIEW_MARKS = 20;
 
 /** How a review whose turn called no review tool was handled (`ReviewParams.empty_rerun`). */
 export type EmptyRerun = "rerun" | "not_queued";
@@ -670,7 +697,7 @@ export async function startReviews(
   if (!forOther && request.handoffId) throw bad("handoff_id", "handoff_id names a review asked of someone else");
   // A review the assistant handed to the channel (`recordReviewHandoff`): not made to merge at all when the person's message did not ask
   // for one, whatever the request says. Otherwise it merges as the reviewer's own setting says, as a review asked of them in the chat does:
-  // nothing here holds it for their confirmation (Yihan, 2026-11-06), and a request that names no handoff is an ordinary request.
+  // nothing here holds it for their confirmation (2026-11-06), and a request that names no handoff is an ordinary request.
   const handoff = forOther ? await handoffGate(user.userId, actingAs, request) : null;
   if (handoff) request = { ...request, reviewOnly: request.reviewOnly || !handoff.merge };
   const owner: UserInfo = forOther ? request.actingAsUser! : user;
@@ -794,8 +821,17 @@ function readParams(row: Record<string, unknown>): ReviewParams | null {
     ...(p.ci_wait_ended && typeof p.ci_wait_ended === "object" && typeof p.ci_wait_ended.reason === "string" ? { ci_wait_ended: p.ci_wait_ended } : {}),
     ...(p.author_wait_ended && typeof p.author_wait_ended === "object" && typeof p.author_wait_ended.reason === "string" ? { author_wait_ended: p.author_wait_ended } : {}),
     ...(p.empty_rerun && typeof p.empty_rerun === "object" && typeof p.empty_rerun.reason === "string" ? { empty_rerun: p.empty_rerun } : {}),
+    ...(Array.isArray(p.auto_rereviews) ? { auto_rereviews: readAutoRereviews(p.auto_rereviews) } : {}),
     continues: readContinues(p.continues),
   };
+}
+
+function readAutoRereviews(raw: unknown[]): AutoRereview[] {
+  return raw.flatMap((m) => {
+    const x = m !== null && typeof m === "object" ? m as Record<string, unknown> : null;
+    if (!x || (x.reason !== "write_stale" && x.reason !== "write_expired" && x.reason !== "author_pushed") || typeof x.at !== "string" || !Number.isFinite(Date.parse(x.at))) return [];
+    return [{ reason: x.reason, at: x.at, head_sha: typeof x.head_sha === "string" ? x.head_sha : "", closed_at: Number(x.closed_at) || 0, queued: x.queued === true }];
+  });
 }
 
 function readFindings(raw: unknown): RecordedFinding[] {
@@ -956,10 +992,10 @@ export async function restartReview(
   const brief = change.message ?? (reviewOnly === was.review_only ? was.brief : defaultBrief(was.pr, reviewOnly));
   // (a restart is made as any start is: neither why the old one was halted nor that it waited for a slot carries over)
   // Nor which message started it: a resend of that message answers the review it started, never one a restart made (`startedFor`).
-  // (nor that the old one stopped waiting for CI: the new one is a review of its own)
+  // (nor that the old one stopped waiting for CI, nor how often the server ran it again: the new one is a review of its own)
   const {
     halted: _halted, queued: _queued, request_batch: _batch, request_message: _message, ci_wait_ended: _ciWaitEnded, author_wait_ended: _authorWaitEnded,
-    empty_rerun: _emptyRerun, merge_needs_confirmation: _confirm, started_by_assistant: _byAssistant, ...kept
+    empty_rerun: _emptyRerun, auto_rereviews: _autoRereviews, merge_needs_confirmation: _confirm, started_by_assistant: _byAssistant, ...kept
   } = was;
   delete (kept as Record<string, unknown>).ci_waiting;
   delete (kept as Record<string, unknown>).author_waiting;
@@ -1190,6 +1226,10 @@ export interface ReviewFacts {
    * sent a write (a review or a merge, made or refused after it was sent). Unset when not read.
    */
   changed?: { resolvedThreads: number; wrote: boolean };
+  /** The automatic re-runs the item has had (`ReviewParams.auto_rereviews`). */
+  autoRereviews?: Array<{ reason: AutoRereviewReason; headSha: string; closedAt: number; at: number; queued: boolean }>;
+  /** When the facts were read (ms), which the rolling day of the limit on automatic re-runs is counted from; the clock when unset. */
+  now?: number;
 }
 
 /** How long a merge waits for its author (`AuthorWait`) before it goes to the reviewer. */
@@ -1210,7 +1250,7 @@ export function ciWaitOf(f: ReviewFacts): { headSha: string; failed: string[]; p
   const c = f.ciRefusal;
   if (f.turns !== 1 || f.ciWaitEnded) return null;
   // A re-review of a head already reviewed, that posted nothing (`unchangedReview`): it waits for CI on that head the same way, for whoever
-  // asked, and is run once more when CI is green, when it can approve (2026-11-11, N25: #532 was judged stuck and its reviewer asked).
+  // asked, and is run once more when CI is green, when it can approve (2026-11-11: an item was judged stuck and its reviewer asked).
   if (unchangedReview(f)) return { headSha: f.unchanged!.headSha, failed: [], pending: [], since: f.unchanged!.at, unchanged: true };
   if (!f.ownReview || !p || !c) return null;
   if (p.event === "APPROVE" || p.findings > 0 || c.headSha !== p.headSha) return null;
@@ -1304,7 +1344,7 @@ export const GITHUB_EFFECTS_SQL = `
 
 /**
  * A review whose turn ended having called no review tool at all (`ReviewFacts.reviewCalls`): nothing read, posted or held. It did not
- * review, and it is not the reviewer's to look at: on 2026-11-13 (N31) the review tools did not connect in time for one such turn, it
+ * review, and it is not the reviewer's to look at: on 2026-11-13 the review tools did not connect in time for one such turn, it
  * ended in 3.5 s saying so, and the reviewer was woken for it while the pull request waited. It is run once more by itself (`syncReviewItem`,
  * `proofForReviewAfterNoCall`); a second such end is told to whoever asked for it (`not_run`), who may ask again.
  */
@@ -1320,8 +1360,9 @@ export function calledNoReviewTool(f: ReviewFacts): boolean {
  * (2026-11-12: PrimusClaw#770, #784 and #806 woke the reviewer as blocked; each time the author fixed it, it merged, and the reviewer had
  * nothing to do). The one who asked is told (`review-conflict.ts`), and the sweep (`followReviewItems`) closes the item once it is merged.
  * The wait ends when the pull request gets new commits: the review is run once more on them, in its session (`proofForReviewAfterAuthor`),
- * or, when it cannot be, the item goes to the reviewer; and it ends after `AUTHOR_WAIT_MS` with the item going to the reviewer, so a block
- * nobody clears never holds the item (and the pull request's one open review) for ever.
+ * as often as the day's limit of automatic re-runs allows (`AUTO_REREVIEWS_PER_DAY`), or, when it cannot be, the item goes to the reviewer
+ * with the limit said; and it ends after `AUTHOR_WAIT_MS` with the item going to the reviewer, so a block nobody clears never holds the
+ * item (and the pull request's one open review) for ever.
  */
 export type AuthorWait = "conflict" | "branch_rules" | "workflow_scope";
 
@@ -1340,8 +1381,59 @@ const AUTHOR_WAIT_QUESTION: Record<AuthorWait, (pr: string) => string> = {
   conflict: RQ.waitingForAuthorConflict.en, branch_rules: RQ.waitingForAuthorRules.en, workflow_scope: RQ.waitingForManualMerge.en,
 };
 
+/** How many times the server ran this review again by itself in the day before the facts were read, counting the runs that were queued. */
+export function autoRereviewsToday(f: ReviewFacts): number {
+  const now = f.now ?? Date.now();
+  return (f.autoRereviews ?? []).filter((m) => m.queued && now - m.at < AUTO_REREVIEW_WINDOW_MS).length;
+}
+
+/**
+ * What a write that lapsed, held for the acting user (`stale`: the head moved before they answered; `expired`: they did not answer in time),
+ * does to the item. The review is run again by the server, in its session, with the same words, and nobody is asked whether to: the run is
+ * held for the acting user again, as the first was, unless their own setting lets it through, so it grants nothing the first did not
+ * (2026-11-30: the review of PrimusClaw#954 stood in "needs you" for two days asking "Review it again?"). It is bounded:
+ *
+ * - `AUTO_REREVIEWS_PER_DAY` runs in a rolling day for one item, whatever caused them (this and the author's push, `AuthorWait`);
+ * - an `expired` write is run again once per commit: a second one unanswered on the same head says nobody is going to answer;
+ * - one lapse is run again once: when the run could not be queued, or when it ended and the lapse is still the latest thing that happened,
+ *   it is not run again for the same one (the end of that run is then judged as any review's, by the rest of `reviewState`).
+ *
+ * Each limit puts the item in front of its reviewer as blocked, saying which, and asks the one thing that is left, a restart by hand.
+ * `standing` is a lapse a run was already queued for: the caller goes on to the rest of the state, and uses this one only where the rest
+ * would close the item although the write that lapsed was never made.
+ */
+function lapsedWrite(f: ReviewFacts, pr: string, closed: { status: "stale" | "expired"; at: number; headSha?: string }): ReviewState | { standing: ReviewState } {
+  const stale = closed.status === "stale";
+  const reason: AutoRereviewReason = stale ? "write_stale" : "write_expired";
+  const marks = f.autoRereviews ?? [];
+  const stop = (summary: string): ReviewState => ({ boardState: "needs_you", reportKind: "blocked", summary, question: RQ.restartReview.en(pr) });
+  // A review the server stopped (the reviewer's switch is off, or the turn budget is used up) is not run again, and a run that was queued
+  // for the lapse and then stopped did not run: it says so, whether or not an approval was posted before (as for a review that posted none).
+  if (f.halted) return { boardState: "needs_you", reportKind: "failed", summary: `${pr} not run: ${f.halted.message}`, question: RQ.lookAtReview.en(pr) };
+  const answered = marks.filter((m) => m.reason !== "author_pushed" && m.closedAt >= closed.at).at(-1);
+  // A run was queued for this lapse and has ended (a running one is in progress before this is asked). What it did decides, below, except
+  // that a lapse it left standing is never read as a finished review: an approval posted before it does not make the merge that lapsed done.
+  if (answered?.queued) return { standing: stop(`${pr}: its held write lapsed, and the re-review posted nothing`) };
+  if (answered) {
+    return stop(stale ? `${pr} got new commits, but the review could not run again` : `the held write to ${pr} ran out; the review could not run again`);
+  }
+  if (autoRereviewsToday(f) >= AUTO_REREVIEWS_PER_DAY) return stop(`the automatic re-reviews of ${pr} are used up for today`);
+  const head = closed.headSha ?? "";
+  if (!stale && head && marks.some((m) => m.reason === "write_expired" && m.headSha === head)) {
+    return stop(`nobody answered the held write to ${pr} twice on one commit`);
+  }
+  return {
+    boardState: "in_progress", question: null, rerun: "lapsed_write", lapse: { reason, at: closed.at, headSha: head },
+    summary: stale ? `${pr} got new commits: reviewing it again` : `the held write to ${pr} ran out: reviewing it again`,
+  };
+}
+
 export type ReviewState =
-  | { boardState: "in_progress"; summary: string; question: string | null; result?: ReviewResult; authorWait?: AuthorWait; rerun?: "no_review_call" }
+  | {
+    boardState: "in_progress"; summary: string; question: string | null; result?: ReviewResult; authorWait?: AuthorWait; rerun?: "no_review_call" | "lapsed_write";
+    /** With `rerun: "lapsed_write"`: which lapse the server runs the review again for. */
+    lapse?: { reason: AutoRereviewReason; at: number; headSha: string };
+  }
   | { boardState: "needs_you"; reportKind: "blocked" | "failed"; summary: string; question: string; result?: Extract<ReviewResult, "budget_partial"> }
   | { boardState: "done"; outcome: Extract<Outcome, "accepted" | "stopped">; summary: string; result?: ReviewResult };
 
@@ -1383,13 +1475,13 @@ export function reviewState(f: ReviewFacts): ReviewState {
   }
   const held = f.confirmations.filter((c) => c.kind !== REQUESTER_MERGE);
   // The review tools found the pull request already merged when the review tried to approve or merge it: the item ends as the sweep's
-  // `already_merged` does, whatever an earlier write was refused for (2026-11-13, N32: the author merged while the review ran again on
+  // `already_merged` does, whatever an earlier write was refused for (2026-11-13: the author merged while the review ran again on
   // new commits, its submit was refused already_merged, and the first head's conflict refusal woke the reviewer for a merged pull request).
   if (f.writes.some((w) => WRITE_TOOLS.has(w.tool) && w.result === "refused" && w.detail === "already_merged")) {
     return { boardState: "done", outcome: "accepted", summary: `${pr} was merged on GitHub` };
   }
   // A write of a head the review has since moved past says nothing of where it stands: once the review ran again on new commits (after
-  // its author pushed), what it did on them decides, never a refusal, a review or a closed held write of the older head (N32). The latest
+  // its author pushed), what it did on them decides, never a refusal, a review or a closed held write of the older head. The latest
   // write call names the head the review is at; a held write still open (pending, merging) is judged above whatever its head.
   const lastWrite = latest(f.writes.filter((w) => WRITE_TOOLS.has(w.tool)));
   const current = (w: { headSha?: string }): boolean => !w.headSha || !lastWrite?.headSha || w.headSha === lastWrite.headSha;
@@ -1397,7 +1489,7 @@ export function reviewState(f: ReviewFacts): ReviewState {
     ?? f.writes.find((w) => w.tool === "gh_pr_merge" && w.result === "ok" && (w.detail === "merged" || w.detail === "queued"));
   if (merged) {
     const queued = ("status" in merged ? merged.status : merged.detail) === "queued";
-    // The owner of their own review is told by the server (N55, 2026-11-18: Primus-SaFE#891 and #885 merged under fully_auto, and the
+    // The owner of their own review is told by the server (2026-11-18: Primus-SaFE#891 and #885 merged under fully_auto, and the
     // owner heard nothing but "Run completed"); `review-result.ts` leaves out a merge they confirmed, answered where they confirmed it.
     const told = f.ownReview ? { result: queued ? "merge_queued" as const : "merged" as const } : {};
     return { boardState: "done", outcome: "accepted", summary: queued ? `${pr} is in the merge queue` : `${pr} was merged`, ...told };
@@ -1432,11 +1524,20 @@ export function reviewState(f: ReviewFacts): ReviewState {
     };
   }
   const closed = latest(held.filter((c) => ["denied", "stale", "expired", "refused"].includes(c.status) && current(c)));
+  // What a lapse the server already ran the review again for left standing (`lapsedWrite`), when the run changed nothing.
+  let standing: ReviewState | null = null;
   if (closed && (!submitted || closed.at >= submitted.at)) {
     switch (closed.status) {
       case "denied": return { boardState: "done", outcome: "stopped", summary: `the held write to ${pr} was denied` };
-      case "stale": return { boardState: "needs_you", reportKind: "blocked", summary: `${pr} got new commits, so the held write lapsed`, question: RQ.reviewAgain.en(pr) };
-      case "expired": return { boardState: "needs_you", reportKind: "blocked", summary: `nobody answered the held write to ${pr} in time`, question: RQ.reviewAgain.en(pr) };
+      // The write lapsed: the head moved under it, or nobody answered it in time. The review is run again by the server (`lapsedWrite`),
+      // which asks nobody; once it has been, that lapse is spoken for and what the run did decides, below.
+      case "stale":
+      case "expired": {
+        const lapse = lapsedWrite(f, pr, { status: closed.status, at: closed.at, headSha: closed.headSha });
+        if (!("standing" in lapse)) return lapse;
+        standing = lapse.standing;
+        break;
+      }
       default: return { boardState: "needs_you", reportKind: "blocked", summary: `the confirmed write to ${pr} was refused by a gate`, question: RQ.lookAt.en(pr) };
     }
   }
@@ -1454,10 +1555,19 @@ export function reviewState(f: ReviewFacts): ReviewState {
     }
     // The wait for the author on this head ended: the reviewer's to look at now.
     if (ended === "timeout") return { boardState: "needs_you", reportKind: "blocked", summary: `nothing cleared the block on ${pr} within a day`, question: RQ.lookAt.en(pr) };
-    if (ended === "not_queued") return { boardState: "needs_you", reportKind: "blocked", summary: `${pr} got new commits, but the review could not run again`, question: RQ.reviewAgain.en(pr) };
+    // The pull request has new commits and the review could not be run again: the limit of automatic re-runs is spent, or the session cannot
+    // take another message. Reported, and the one thing left is asked: a restart by hand.
+    if (ended === "not_queued") {
+      return {
+        boardState: "needs_you", reportKind: "blocked", question: RQ.restartReview.en(pr),
+        summary: autoRereviewsToday(f) >= AUTO_REREVIEWS_PER_DAY ? `the automatic re-reviews of ${pr} are used up for today` : `${pr} got new commits, but the review could not run again`,
+      };
+    }
     return { boardState: "needs_you", reportKind: "blocked", summary: `the merge of ${pr} was refused: ${mergeRefused.detail}`, question: RQ.lookAt.en(pr) };
   }
   if (submitted) {
+    // An approval was posted, but the merge held for the reviewer lapsed and the run again made nothing of it: not a finished review.
+    if (standing) return standing;
     const wait = ciWaitOf(f);
     if (wait) {
       return { boardState: "in_progress", summary: `waiting for CI on ${wait.headSha.slice(0, 7)} to pass, then reviewing ${pr} again`, question: null, result: "ci_wait" };
@@ -1466,7 +1576,7 @@ export function reviewState(f: ReviewFacts): ReviewState {
     if (f.ownReview && f.lastPosted && event !== "APPROVE") {
       return { boardState: "done", outcome: "accepted", summary: `the review of ${pr} was posted without an approval (${event || "no verdict"})`, result: "not_approved" };
     }
-    // An approval that ended the review with nothing merged (a review only, or no merge made): the owner is told that too (N55).
+    // An approval that ended the review with nothing merged (a review only, or no merge made): the owner is told that too.
     if (f.ownReview && f.lastPosted && event === "APPROVE") return { boardState: "done", outcome: "accepted", summary: `the review of ${pr} was posted`, result: "approved" };
     return { boardState: "done", outcome: "accepted", summary: `the review of ${pr} was posted` };
   }
@@ -1512,6 +1622,43 @@ async function queueRunAgainAfterNoCall(q: StatementRunner, itemId: string, sess
   if (queued.ok) logger.info({ itemId }, "assistant.review_no_call_rerun");
   else logger.warn({ itemId, error: queued.error }, "assistant.review_no_call_rerun_not_queued");
   return queued.ok;
+}
+
+/**
+ * Put one more automatic re-run on the item's marks (`ReviewParams.auto_rereviews`, the oldest dropped past `MAX_AUTO_REREVIEW_MARKS`). Called
+ * with the item's row lock held, in the transaction that queued (or failed to queue) the run, so a mark and its message stand or fall together.
+ */
+async function markAutoRereview(q: StatementRunner, itemId: string, prior: AutoRereview[], mark: AutoRereview): Promise<void> {
+  await q.query(
+    "UPDATE claw_work_items SET params = params || jsonb_build_object('auto_rereviews', $2::jsonb), updated_at = NOW() WHERE item_id = $1",
+    [itemId, JSON.stringify([...prior, mark].slice(-MAX_AUTO_REREVIEW_MARKS))],
+  );
+}
+
+/**
+ * Queue a review's first words once more in its session after the write it held lapsed (`lapsedWrite`), and mark the item either way
+ * (`auto_rereviews`): queued, or not, when the proof cannot be had (`proofForReviewAfterLapse`: the last turn did not complete, someone wrote
+ * into the session, the limit is reached) or the message not queued (the session's keys are gone). The message passes every gate a queued
+ * turn does when it is sent (`gateRequestedReviewTurn`: the reviewer's switch asked again, the turn budget), and what it may do is what the
+ * session was made to do: a merge still waits for the person unless their own setting lets it through. Called with the item's row lock held.
+ */
+async function queueRunAgainAfterLapse(
+  q: StatementRunner, itemId: string, sessionId: string, ownerId: string, lapse: { reason: AutoRereviewReason; at: number; headSha: string }, prior: AutoRereview[],
+): Promise<AutoRereview> {
+  const words = (await q.query(
+    `SELECT COALESCE(prompt, input->>'prompt', '') AS words FROM claw_tasks WHERE session_id = $1 AND origin = 'chat' ORDER BY created_at, task_id LIMIT 1`,
+    [sessionId],
+  )).rows[0] as { words: string } | undefined;
+  // (a session whose first turn recorded no words has nothing of the person's to say again)
+  const proof = words?.words ? await proofForReviewAfterLapse(q, sessionId, words.words) : null;
+  const queued = words?.words && proof
+    ? await queueServerMessage(q, { sessionId, userId: ownerId, content: words.words, dedupeKey: `review-lapse-rerun:${itemId}:${lapse.at}`, attended: proof })
+    : { ok: false as const, error: "no_proof" };
+  const mark: AutoRereview = { reason: lapse.reason, at: new Date().toISOString(), head_sha: lapse.headSha, closed_at: lapse.at, queued: queued.ok };
+  await markAutoRereview(q, itemId, prior, mark);
+  if (queued.ok) logger.info({ itemId, reason: lapse.reason, head: lapse.headSha }, "assistant.review_lapse_rerun");
+  else logger.warn({ itemId, reason: lapse.reason, error: queued.error }, "assistant.review_lapse_rerun_not_queued");
+  return mark;
 }
 
 async function readFacts(q: StatementRunner, row: { user_id: string; worker_session_id: string; params: ReviewParams }): Promise<ReviewFacts> {
@@ -1581,6 +1728,10 @@ async function readFacts(q: StatementRunner, row: { user_id: string; worker_sess
     emptyRerun: row.params.empty_rerun?.reason ?? null,
     budgetRefused: budget?.refused === true,
     changed: { resolvedThreads: Number(effects?.resolved ?? 0), wrote: effects?.wrote === true },
+    autoRereviews: (row.params.auto_rereviews ?? []).map((m) => ({
+      reason: m.reason, headSha: String(m.head_sha ?? "").toLowerCase(), closedAt: m.closed_at, at: Date.parse(m.at), queued: m.queued,
+    })),
+    now: Date.now(),
   };
 }
 
@@ -1635,6 +1786,18 @@ export async function syncReviewItem(itemId: string): Promise<WorkItemView | nul
       const queued = await queueRunAgainAfterNoCall(q, itemId, row.worker_session_id as string, row.user_id as string);
       facts.emptyRerun = queued ? "rerun" : "not_queued";
       if (queued) {
+        facts.turn = "running";
+        rerun = { sessionId: row.worker_session_id as string, userId: row.user_id as string };
+      }
+      state = reviewState(facts);
+    }
+    // A write held for the acting user that lapsed (the head moved, or nobody answered it) is run again here, under the same lock, by the
+    // server: the same words in the same session, within the limits `lapsedWrite` states. The state is then read from what was done: the
+    // turn queued, or, when it could not be, the end that goes to the reviewer.
+    if (state.boardState === "in_progress" && state.rerun === "lapsed_write" && state.lapse) {
+      const mark = await queueRunAgainAfterLapse(q, itemId, row.worker_session_id as string, row.user_id as string, state.lapse, params.auto_rereviews ?? []);
+      facts.autoRereviews = [...(facts.autoRereviews ?? []), { reason: mark.reason, headSha: mark.head_sha, closedAt: mark.closed_at, at: Date.parse(mark.at), queued: mark.queued }];
+      if (mark.queued) {
         facts.turn = "running";
         rerun = { sessionId: row.worker_session_id as string, userId: row.user_id as string };
       }
@@ -1703,11 +1866,11 @@ export async function syncReviewItem(itemId: string): Promise<WorkItemView | nul
   const again = rerun as { sessionId: string; userId: string } | null;
   if (again) await drainSessionIfIdle(again.sessionId, again.userId);
   // Where a review's "blocked" is written: its session reports nothing itself (no worker report reaches `ingestReport`), so the check
-  // there never ran for one (2026-11-08, N5: four reviews refused on DIRTY, none told). Not waited for, as there. A merge that waits for
+  // there never ran for one (2026-11-08: four reviews refused on DIRTY, none told). Not waited for, as there. A merge that waits for
   // its author does not need the owner, but the one who asked is told of it the same way.
   if (needsYou || authorWaiting) checkConflictLater(itemId);
   // A review that ended without an approval, or waits for CI before it is run again, is told to its owner by the server, in their language
-  // (2026-11-11: #195 posted a comment-only review because codecov/patch was red, the item closed as done, and nobody was told anything).
+  // (2026-11-11: an item posted a comment-only review because codecov/patch was red, the item closed as done, and nobody was told anything).
   if (told) tellReviewResultLater(itemId, told);
   const after = (await db.query("SELECT * FROM claw_work_items WHERE item_id = $1", [itemId])).rows[0] as Record<string, unknown> | undefined;
   return after ? itemView(after) : null;
@@ -1716,7 +1879,7 @@ export async function syncReviewItem(itemId: string): Promise<WorkItemView | nul
 /**
  * The cards for the merges and approvals a review the assistant started for its owner's own account holds for them now: one message
  * carrying each pending confirmation of its session that asks the owner (`storeGithubConfirmCard`), its button the same decision as
- * `approve #<ref>`. Without it the owner was told to press a card nobody drew (N54, 2026-11-18: Primus-SaFE#892's merge was held, the
+ * `approve #<ref>`. Without it the owner was told to press a card nobody drew (2026-11-18: Primus-SaFE#892's merge was held, the
  * assistant said "press the card's button", and no card came). A review asked of someone else, or one a chat started over the route,
  * is not one: the chat that started it draws the card for the reviewer itself. Stored in the caller's transaction, once per confirmation;
  * the announces are for after the commit.
@@ -1992,8 +2155,8 @@ async function endAuthorWait(itemId: string, reason: AuthorWaitEnd, head: string
 /**
  * One look at a merge waiting for its author (`authorWaitFactOf`), from what `followPullRequest` read of the pull request: new commits end the
  * wait, and the review is run once more on them in its session (the same words, `proofForReviewAfterAuthor`), which reviews the new head and
- * merges it as the first turn would have. When it cannot be run again (its one re-run was used, or its keys are gone), the item goes to the
- * reviewer. The same head waits for the next look, up to `AUTHOR_WAIT_MS`.
+ * merges it as the first turn would have. When it cannot be run again (the day's limit of automatic re-runs is spent, or its keys are gone),
+ * the item goes to the reviewer. The same head waits for the next look, up to `AUTHOR_WAIT_MS`.
  */
 async function followAuthorWait(
   itemId: string, sessionId: string, ownerId: string, wait: NonNullable<ReturnType<typeof authorWaitFactOf>>, body: Record<string, unknown>, now: number,
@@ -2003,15 +2166,29 @@ async function followAuthorWait(
   const queued = await inTransaction(async (query) => {
     const q = { query };
     // Under the item's row lock, as the sync takes it: a stop or a restart of the item meanwhile is seen here.
-    const open = (await query("SELECT 1 FROM claw_work_items WHERE item_id = $1 AND board_state <> 'done' FOR UPDATE", [itemId])).rows.length > 0;
+    const open = (await query("SELECT params FROM claw_work_items WHERE item_id = $1 AND board_state <> 'done' FOR UPDATE", [itemId])).rows[0] as { params: { auto_rereviews?: unknown } } | undefined;
     if (!open) return null;
+    const prior = readAutoRereviews(Array.isArray(open.params.auto_rereviews) ? open.params.auto_rereviews : []);
+    // One push is run once. A mark for this head says it was, whatever else was or was not recorded (the dedupe key below holds only while
+    // its message waits): only the end of the wait is left to write.
+    if (prior.some((m) => m.reason === "author_pushed" && m.head_sha.toLowerCase() === head)) return { ok: true as const, deduplicated: true };
     const words = (await query(
       `SELECT COALESCE(prompt, input->>'prompt', '') AS words FROM claw_tasks WHERE session_id = $1 AND origin = 'chat' ORDER BY created_at, task_id LIMIT 1`,
       [sessionId],
     )).rows[0] as { words: string } | undefined;
     const proof = words ? await proofForReviewAfterAuthor(q, sessionId, words.words) : null;
     if (!words || !proof) return { ok: false as const, error: "no_proof" };
-    return queueServerMessage(q, { sessionId, userId: ownerId, content: words.words, dedupeKey: `review-author-rerun:${itemId}:${head}`, attended: proof });
+    const sent = await queueServerMessage(q, { sessionId, userId: ownerId, content: words.words, dedupeKey: `review-author-rerun:${itemId}:${head}`, attended: proof });
+    // The run counts against the day's limit (`AUTO_REREVIEWS_PER_DAY`), with the lapses' ones: one limit for what the server runs by itself.
+    // Its mark and the end of the wait are written with the message, in one step: a stop between them would leave the push to be run twice.
+    if (sent.ok) {
+      await markAutoRereview(q, itemId, prior, { reason: "author_pushed", at: new Date(now).toISOString(), head_sha: head, closed_at: wait.since, queued: true });
+      await query(
+        "UPDATE claw_work_items SET params = params || jsonb_build_object('author_wait_ended', $2::jsonb) WHERE item_id = $1",
+        [itemId, JSON.stringify({ reason: "rerun", at: new Date(now).toISOString(), head_sha: wait.headSha })],
+      );
+    }
+    return sent;
   });
   if (queued === null) return;
   if (!queued.ok) {

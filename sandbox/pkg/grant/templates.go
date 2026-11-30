@@ -33,7 +33,7 @@ const gpuResourceName = "amd.com/gpu"
 // out (see templateResources). Card count scales these linearly.
 // Each value is at most one eighth of what SaFE admits on one MI355X node, so
 // any mix of sandboxes holding the node's 8 cards fits that node, and the g8
-// template is admitted. The vk-mi355x flavor is 236 CPU and 2Ti memory; SaFE
+// template is admitted. The `flavor-gpu` flavor is 236 CPU and 2Ti memory; SaFE
 // reserves 7% CPU and 5% memory, leaving 219 CPU and 1945.6Gi. Eight cards are
 // 192 CPU, 1792Gi memory, 1000Gi shared memory, and 1500Gi pod storage.
 const (

@@ -15,7 +15,7 @@
  *   S6  such a request without a positive turn budget is refused (0 is no limit to the agent loop)
  *   S7  the resources every provider builds from (Kubernetes mode reads them as they are) carry no GPU key for such a request
  */
-process.env.SANDBOX_CPU_NAMESPACE = "global-cpu";
+process.env.SANDBOX_CPU_NAMESPACE = "pool-cpu";
 process.env.SANDBOX_NAMESPACE = "gpu-default";
 
 import test, { afterEach, before } from "node:test";
@@ -91,7 +91,7 @@ const gpuOf = (p: SandboxCreateParams) => (p.resourcesArray ?? []).some((e) => "
 
 test("S1 a review sandbox goes to the CPU workspace, without a GPU or the workspace's storage, whatever the request names; the control is as it was", async () => {
   const review = await created({ sandbox_profile: "review", withhold_sandbox_keys: true });
-  assert.equal(review.namespace, "global-cpu", "not the workspace the request named");
+  assert.equal(review.namespace, "pool-cpu", "not the workspace the request named");
   assert.equal(review.useWorkspaceStorage, false);
   assert.equal(gpuOf(review), false, "a CPU sandbox");
   assert.equal(review.platformKey, PLATFORM_KEY, "still created and owned with the reviewer's key");
@@ -108,17 +108,17 @@ test("S2 the workload SaFE is asked for carries useWorkspaceStorage: false exact
     bodies.push(JSON.parse(String(init?.body ?? "{}")));
     return new Response("stop here", { status: 500 });
   }) as unknown as typeof fetch;
-  const base = { sessionId: "s", namespace: "global-cpu", image: "img:1", resources: { cpu: "1" }, env: {}, platformKey: PLATFORM_KEY };
+  const base = { sessionId: "s", namespace: "pool-cpu", image: "img:1", resources: { cpu: "1" }, env: {}, platformKey: PLATFORM_KEY };
   for (const params of [{ ...base, useWorkspaceStorage: false as const }, base]) {
     await assert.rejects(new SafeWorkloadProvider().create(params), /Create Hands failed: HTTP 500/);
   }
   assert.equal(bodies[0]!.useWorkspaceStorage, false);
-  assert.equal(bodies[0]!.workspace, "global-cpu");
+  assert.equal(bodies[0]!.workspace, "pool-cpu");
   assert.equal("useWorkspaceStorage" in bodies[1]!, false);
 });
 
 test("S3 the fingerprint tells a review sandbox from any other; a SaFE deployment without a CPU workspace has no review sandbox", () => {
-  const plain = request({ withhold_sandbox_keys: true, workspace_id: "global-cpu", sandbox_spec: { handle: "main", image: "registry.test/img:1", resources: { cpu: "2" } } as never });
+  const plain = request({ withhold_sandbox_keys: true, workspace_id: "pool-cpu", sandbox_spec: { handle: "main", image: "registry.test/img:1", resources: { cpu: "2" } } as never });
   const review = { ...plain, sandbox_profile: "review" as const };
   const action = resolveSandboxAction(plain);
   assert.equal(action.kind, "create");
@@ -126,7 +126,7 @@ test("S3 the fingerprint tells a review sandbox from any other; a SaFE deploymen
   const b = requestSpecFingerprint(review, resolveSandboxAction(review) as never);
   assert.notEqual(a, b, "a sandbox built for anything else is not reused for a review, even in the same namespace");
   assert.equal(requestSpecFingerprint(plain, action as never), a, "and an ordinary one fingerprints as it did");
-  assert.equal(reviewSandboxNamespace(false, "global-cpu", "agent-ns"), "global-cpu");
+  assert.equal(reviewSandboxNamespace(false, "pool-cpu", "agent-ns"), "pool-cpu");
   assert.equal(reviewSandboxNamespace(true, "", "agent-ns"), "agent-ns", "Kubernetes mode has its own sandbox namespace and no per-user storage");
   assert.throws(() => reviewSandboxNamespace(false, " ", "agent-ns"), /SANDBOX_CPU_NAMESPACE is not set/);
 });

@@ -15,7 +15,7 @@
  *   Q7 the router's prompt says each of the rules of router-v10 and router-read-v7
  *   Q8 what the router can do is told from the tool catalog: each write of its servers, done by an item that asks first, never "read-only"
  *   Q9 a text the user asked for in a language they named (a translation) is said in it at once, not refused and rewritten with a label
- *      before it (2026-11-06 parity run, S2); any other message in that language to a Chinese user still is
+ *      before it (2026-11-06); any other message in that language to a Chinese user still is
  *   Q10 say follows the language the user chose in their channel (`channel_context.reply_language`), not the one their message is in:
  *      an English answer to a Chinese message of a /lang en user goes through; one to an English message of a /lang zh user is refused,
  *      unless the message asked for English by name (translate, answer in English, an English reply); a Chinese answer to a /lang en user
@@ -235,7 +235,7 @@ describe("router quality, through the tools", { skip }, () => {
     assert.equal(added.ok, true, "stored, not refused");
     const event = w.events.find((e) => e.type === "AssistantSay" && e.say_id === added.say_id);
     assert.ok(event && event.amends === undefined);
-    // The turn's unsaid final text is still refused though no channel got the notice (Wei Lei on #344): it would repeat it.
+    // The turn's unsaid final text is still refused though no channel got the notice (a reviewer on #344): it would repeat it.
     await w.closeRun(turn.task_id);
     const end = { sessionId: alice.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: false, interrupted: false };
     const before = (await says()).length;
@@ -440,7 +440,7 @@ describe("router quality, the prompt", () => {
       ["a premise that does not hold is said first", /When they show nothing unhealthy now, say in the first line that the premise does not hold now, with what you read/],
       // Parity R2 (2026-11-07 on v13): Rocky Linux 9 and Oracle Linux 8 listed for MI355X from an Instinct-wide list.
       ["support for one named product from its matrix", /When the question names one product \(a GPU model such as MI355X\), read that version's compatibility matrix itself, not only its release notes, and give only what it states for that product/],
-      // N8 (2026-11-07): 研发进度 answered "17 merged, only 3 open" from 20 of the merged pull requests (complete: false) with a
+      // (2026-11-07): 研发进度 answered "17 merged, only 3 open" from 20 of the merged pull requests (complete: false) with a
       // release-gate fixture among the open ones.
       ["a part is never answered as all", /A lookup that is not all of what the question asks about \(complete is false, total_count is null, partial is set, in_result is more than shown, or the state lists the latest N of a larger total\) is never answered as if it were all/],
       ["read the rest or a window first", /the next page while the result gives a next_page, or one read that covers the question's window \(pr_list with since/],
@@ -471,7 +471,7 @@ describe("router quality, the prompt", () => {
       ["an answer asked for in a named language", /an answer they asked to have in a language \(用英文回复, answer in English, write an English reply\) is written in that language; say refuses neither\./],
       ["how many is answered with the list", /"How many pull requests \(issues\) do I have open" is answered with the total \(total_count\) and then the list itself, never the number alone[^\n]*refs_by_repo/],
       ["a pull request that does not exist is said so", /When a GitHub read answers no_such_pull_request, the pull request does not exist[^\n]*Never say it might be private or a permission problem/],
-      // N13 (2026-11-08 03:12Z on router-v19): brief no longer listed the release-gate fixture #381, and the answer still said
+      // (2026-11-08 03:12Z on router-v19): brief no longer listed the release-gate fixture #381, and the answer still said
       // "上次提到的 PrimusClaw#381 的 2 条评论这次没有再出现新动态", carried over from an earlier, wrong answer of the conversation.
       ["a question asked again is compared from this turn's lookups", /This turn's lookups are the answer, and the comparison is made from them alone/],
       ["what this turn does not support is not said again", /Something your earlier answer named that this turn's lookups do not return or support \(a pull request, an item, a comment, a reason\) is not said again, not even to say it has no news or is gone \(上次提到的 #381 这次没有新动态, #381 还是那 2 条评论\): leave it out, unless the user asks about it, and then look it up first/],
@@ -479,7 +479,7 @@ describe("router quality, the prompt", () => {
       // The devenv section forbids 上次 and still for machines: asked again, they are not compared at all.
       ["machines are never compared", /Machines and the sessions on them are not compared at all: say them from this turn's read alone, never with 上次 or still\./],
       ["no number without its title", /never by its number alone: say refuses "#6、#8" without the titles/],
-      // router-v18 (2026-11-06 nightly: cat-items-ro-003 answered from the list, cat-settings-wr-002 made a scheduled task).
+      // router-v18 (2026-11-06 nightly: one case answered from the list, another made a scheduled task).
       ["a worker's report is read with work_recall", /What a worker reported, found or answered on an item[^\n]*work_recall\(item, "reports"\) for that item[^\n]*never from its line in the list alone/],
       ["memory is never a setting tool", /the memory tools of the Memory section[^\n]*never a setting tool in their place/],
       ["a brief or a pause is never a scheduled task", /A daily brief or a pause of notifications is never a scheduled task \(trigger_create\) and never a work item/],
@@ -495,7 +495,7 @@ describe("router quality, the prompt", () => {
   test("Q7m router-memory-v2: a request to remember is saved even when a setting fits, and a correction or undo is done with its tool", async () => {
     const p = await import("../src/assistant/prompts.js");
     assert.equal(p.ROUTER_MEMORY_PROMPT_VERSION, "router-memory-v3");
-    // 2026-11-06 nightly: cat-memory-wr-001 and wr-003 called model_default_set for 记住：我审 PR 默认用 opus; wr-005 only said the undo.
+    // 2026-11-06 nightly: two cases called model_default_set for 记住：我审 PR 默认用 opus; a third only said the undo.
     assert.match(p.ROUTER_MEMORY_PROMPT, /记住 \/ remember \/ 以后都… is memory_save, even when a setting also fits it \(记住：我审 PR 默认用 opus is an entry, not model_default_set or review_mode_set\)/);
     assert.match(p.ROUTER_MEMORY_PROMPT, /A correction right after a save \(不对，改成 sonnet\) is memory_update of the entry just saved, and 撤销刚才那条 or undo that is memory_undo of it: call the tool, never only say it\./);
   });

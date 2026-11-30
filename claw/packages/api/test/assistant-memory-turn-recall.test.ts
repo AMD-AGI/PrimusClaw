@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The router turn's recall (`CLAW_MEMORY_TURN_RECALL`, E242): before the model answers, the server recalls the user's memory for
+ * The router turn's recall (`CLAW_MEMORY_TURN_RECALL`): before the model answers, the server recalls the user's memory for
  * their message and gives the turn the entries it is about, in full. Against a real Postgres with the production schema, with the
  * canary list naming alice (`CLAW_MEMORY_TURN_RECALL_USERS`); skipped without DATABASE_URL, and a skip is not a pass.
  *

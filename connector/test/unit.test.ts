@@ -7,7 +7,7 @@ import path from "node:path";
 import test, { describe } from "node:test";
 import { ConfigError, PRESETS, parseConfig } from "../src/config.js";
 import { checkCwd, relativeInside, resolveCwd, rootProblems } from "../src/roots.js";
-import { hintFor } from "../src/hints.js";
+import { hintFor, withHint } from "../src/hints.js";
 import { globMatches } from "../src/glob.js";
 import { redactDeep, redactText } from "../src/redact.js";
 import { SseParser } from "../src/sse.js";
@@ -294,6 +294,17 @@ describe("the directory whitelist", () => {
     assert.match(hintFor("agent_auth_required", { command: "npx", args: ["-y", "@agentclientprotocol/codex-acp@2.3.0"] })!, /codex login/);
     assert.match(hintFor("agent_auth_required", { command: "agent", args: ["acp"] })!, /agent login/);
     assert.equal(hintFor("closed"), null);
+  });
+
+  test("a recently_written refusal names the seconds to wait, as the connector measured them", () => {
+    assert.match(withHint({ reason: "recently_written", wait_s: 7 }).hint ?? "", /wait 7 seconds, then try again/);
+    assert.match(withHint({ reason: "recently_written", wait_s: 1 }).hint ?? "", /wait 1 second, then try again/);
+    // Without a figure (an older caller), or with one that is not a number of seconds, the general sentence stands.
+    assert.match(withHint({ reason: "recently_written" }).hint ?? "", /wait a few seconds/);
+    assert.match(withHint({ reason: "recently_written", wait_s: -3 }).hint ?? "", /wait a few seconds/);
+    assert.match(withHint({ reason: "recently_written", wait_s: Number.NaN }).hint ?? "", /wait a few seconds/);
+    // Other reasons are untouched by a figure they do not use.
+    assert.equal(withHint({ reason: "session_live", wait_s: 7 }).hint, hintFor("session_live"));
   });
 
   test("several roots: any one is enough, and a missing root grants nothing", () => {

@@ -13,6 +13,7 @@ import {
   describe,
   ended,
   explain,
+  isCode,
   knownReasons,
 } from "../../src/remote/connector/reasons.js";
 import { setupFrom } from "../../src/remote/connector/setup.js";
@@ -322,4 +323,66 @@ test("a prompt typed at the terminal is shown as typed, not as the block Claude 
     unwrapPasted('<pasted_content id="1">\nx\n</pasted_content id="2">'),
     '<pasted_content id="1">\nx\n</pasted_content id="2">',
   );
+});
+
+// A connector from 0.3.7 says, with a `recently_written` refusal, how many whole seconds the transcript still has to be quiet
+// (`wait_s`); the phone says that number, not "a minute".
+test("a recently_written refusal says the seconds the connector measured, and the window it always had when it measured none", () => {
+  for (const [code, zh, en] of [
+    ["recently_written:7", "过 7 秒再试。", "Try again in 7 seconds."],
+    ["recently_written:1", "过 1 秒再试。", "Try again in 1 second."],
+    ["recently_written", "过 10 秒再试。", "Try again in 10 seconds."],
+  ] as const) {
+    assert.ok(describe(code, "zh").endsWith(zh), describe(code, "zh"));
+    assert.ok(describe(code, "en").endsWith(en), describe(code, "en"));
+    assert.ok(!/一分钟|a minute/u.test(describe(code, null)), code);
+  }
+  assert.equal(
+    describe("recently_written:7", null),
+    `${describe("recently_written:7", "zh")}\n${describe("recently_written:7", "en")}`,
+  );
+  // A figure is the connector's own whole number of seconds, nothing else: anything else is words.
+  for (const odd of [
+    "recently_written:0",
+    "recently_written:-3",
+    "recently_written:2.5",
+    "recently_written:x",
+    "recently_written: 7",
+    "recently_written:100000",
+  ]) {
+    assert.ok(!isCode(odd), odd);
+    assert.equal(describe(odd, "en"), `${odd}.`);
+  }
+  assert.ok(isCode("recently_written") && isCode("recently_written:7") && isCode("recently_written:3600"));
+  // The figure belongs to the codes that say it: on another code it is not one, and the text is shown as it is.
+  assert.equal(describe("session_live:7", "en"), "session_live:7.");
+});
+
+test("the figure is read off the event: a session closed, a command refused and a turn ended name it, and only a good one counts", () => {
+  const closed = (data: Record<string, string | number | null>) =>
+    decode({ name: "session_closed", id: "1", data: { data } }, WORLD_ERRORS);
+  assert.equal(closed({ reason: "recently_written", wait_s: 7 }).closed, "recently_written:7");
+  assert.equal(closed({ reason: "recently_written" }).closed, "recently_written");
+  for (const bad of [0, -1, 2.5, "7", null, 100_000, Number.NaN])
+    assert.equal(closed({ reason: "recently_written", wait_s: bad }).closed, "recently_written", String(bad));
+  // (a figure on a code that does not use it is left off)
+  assert.equal(closed({ reason: "session_live", wait_s: 7 }).closed, "session_live");
+  const refused = decode(
+    {
+      name: "command_rejected",
+      id: "2",
+      data: { data: { type: "prompt", cmd_seq: 3, reason: "recently_written", wait_s: 4 } },
+    },
+    WORLD_ERRORS,
+  );
+  assert.deepEqual(refused.rejected, { type: "prompt", reason: "recently_written:4", cmdSeq: 3 });
+  const ended = decode(
+    {
+      name: "turn_end",
+      id: "3",
+      data: { data: { stopReason: "error", error: "recently_written", wait_s: 4, cmd_seq: 3 } },
+    },
+    WORLD_ERRORS,
+  );
+  assert.equal(ended.note, "recently_written:4");
 });

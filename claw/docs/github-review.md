@@ -114,9 +114,11 @@ counts as open for the hourly limits and for one review per pull request, and is
 of one owner is the limit's refusal answered (`409 too_many_active_items`, with `data.scope` for the review-agent limits).
 
 The item's state is read off the audit and confirmation tables, never from the model: a merge, a queued merge or a posted
-review is done (accepted by policy); a write held for the requester themselves, or a closed one that did not write (`stale`,
-`expired`, `refused`), a merge refused by a gate, a failed turn or a turn that posted nothing needs them; a write held for
-someone else, or being made, is in progress; a denied one is done (stopped). A review session gets no worker report tool.
+review is done (accepted by policy); a write held for the requester themselves, a closed one that was refused by a gate
+(`refused`), a merge refused by a gate, a failed turn or a turn that posted nothing needs them; a write held for
+someone else, or being made, is in progress; a denied one is done (stopped). A write that lapsed (`stale`: the head moved before
+they answered; `expired`: they did not answer in time) is not theirs to answer: the server runs the review again (see "A review
+whose held write lapsed is run again by the server"). A review session gets no worker report tool.
 
 ### A review asked of someone else
 
@@ -163,6 +165,41 @@ credentials with the request: `x-acting-as-token` (X's delegated identity-provid
   `GET /v1/github-review/confirmations` lists none of them, whatever the filter.
 - A review again (below) continues only the last closed review of the same pull request with the same owner and the same
   requester: a new request from R continues R's last request of X, never X's own review or another requester's.
+
+### A review whose held write lapsed is run again by the server
+
+A write a review holds for the acting user (an approval or a merge, `confirmation_required`) lapses in one of two ways: the pull request
+got new commits before they answered (`stale`; their answer then closes it as stale), or they did not answer within the 24 hours
+(`expired`, or `pending` past its time). Such a review must be run again, and it no longer waits for anyone to say so: before 2026-11-30
+the item went to the reviewer as blocked with the question "Review <pull request> again?", and stayed there until someone answered
+(the review of `AMD-AGI/PrimusClaw#954` stood two days). Now the next sweep runs it again itself (`lapsedWrite` in `review-items.ts`):
+
+- **What runs.** The first message of the review's session is queued once more in that session, with the same words. The proof for it
+  (`proofForReviewAfterLapse`) is made only when the database shows exactly that: the session acts as a user, its last turn completed,
+  the words of its last turn and of its first are the queued words (nobody wrote anything into it since), nothing is queued or running, the
+  item is open, a confirmation of the reviewer's own (not the requester's merge question) lapsed in it, and the limits below hold. The
+  turn then passes every gate any queued turn of a review asked of someone else passes (the reviewer's switch asked again, the turn budget,
+  `gateRequestedReviewTurn`): with the switch off the review is halted and the item says so, as before.
+- **What it grants.** Nothing that the first run did not. The session is as it was made (a merge waits for the person unless their own
+  review mode lets it through, and a review of the owner's own account the assistant started still merges only on a confirmation), the
+  tools hold the new write for the acting user as they held the first, and an approval of a head for which one was held and never answered
+  is held again whatever the model says (above, "High risk"). The server writes nothing to GitHub itself.
+- **The limits.** One lapse is run again once. At most 3 automatic runs in any 24 hours for one item (`AUTO_REREVIEWS_PER_DAY`, a
+  rolling day; the run after the author's push, below, counts too; a run that could not be queued does not). A write that expired is run
+  again once per commit: a second hold of the same head that nobody answers either stops it. Each limit reports and stops: the item goes
+  to the reviewer as blocked saying which (`the automatic re-reviews of <pull request> are used up for today`, `nobody answered the held
+  write to <pull request> twice on one commit`, or `the review could not run again` when the proof or the queue refused it), with the one
+  question that is left, `Restart the review of <pull request>?` (`review_restart`, `再审 #N`). A restart is a review of its own and starts
+  with none of the marks (`params.auto_rereviews`). A run that renews nothing (no new hold, no new review) leaves the item in front of
+  the reviewer too, even when an approval was posted before it: the merge that lapsed was never made, so the item is not closed as
+  accepted; and a run the reviewer's switch or the turn budget stopped before it ran says it was not run.
+- **Items already stuck.** An item an older version left in "needs you" with the question "Review <pull request> again?" is open, so the
+  next sweep after a deploy reads it again like any open item, finds the lapse and runs it, with nobody's answer: its state goes back to
+  in progress and the question is cleared. The question text is still read back into Chinese for any item or event that holds it.
+- **A review that waited for the author** (a merge someone else asked for that GitHub refused on a conflict, the branch rules or the
+  missing `workflow` scope, `AuthorWait`) is run again the same way when the author pushes: it used to be run once and, at the next
+  push, handed to the reviewer with "Review it again?"; now it is run as often as the same limit allows, once per push (the run, its
+  mark and the end of the wait are written together), and the item that reaches the limit goes to the reviewer with the limit said.
 
 ### After the review: the pull request is followed, and the requester is asked only when the reviewer cannot merge
 
@@ -249,11 +286,11 @@ They act only for the person, never for a key or a report:
   the only repository it can be: the channel's own (`channel_context.repos`), else the one the user's recent reviews used (two
   candidates and a bare number are refused, so the assistant asks); a model named there; a reviewer the user themself or someone
   the channel listed with a Claw `user_id` (`channel_context.people`) whom the message names by a handle of theirs alone among those
-  listed: their name with its words in any order, run together or not (`Wei, Lei`, `lei wei`, `weilei`), a word of it, their user id,
+  listed: their name with its words in any order, run together or not (`Quinn, Reed`, `reed quinn`, `quinnreed`), a word of it, their user id,
   their email or its part before the `@`, or one of the `aliases` the channel gave (a GitHub login, a chat user name). A handle two
-  listed people share, or one inside another's longer name (`王一涵` in `王一涵娜`), names neither: nothing starts, and the assistant
-  offers each person the message may mean (never the user) as the exact reply that picks them (`确认 Wei, Lei`; with what tells them
-  apart in brackets when two share a name, `确认 Alex Chen (achen2)`). A message that is that reply and nothing else, sent within ten
+  listed people share, or one inside another's longer name (`赵子安` in `赵子安娜`), names neither: nothing starts, and the assistant
+  offers each person the message may mean (never the user) as the exact reply that picks them (`确认 Quinn, Reed`; with what tells them
+  apart in brackets when two share a name, `确认 Erin Stone (estone2)`). A message that is that reply and nothing else, sent within ten
   minutes of the request, starts that request with that reviewer; a sentence that only starts with 确认 is a request of its own.
   A message longer than 8 KiB is not read for a name at all: it names nobody, and gets the same offer.
 - **`merge=true` merges unasked only under `fully_auto`.** Whether the user asked for a merge is the router's reading of a

@@ -64,7 +64,7 @@ export const connectorReasonText = defineCatalog({
     session_live:
       "That conversation is still open in a terminal on that machine. Quit it there first, then take it over.",
     recently_written:
-      "A terminal wrote to that conversation moments ago and may still be using it. Try again in a minute.",
+      "A terminal wrote to that conversation moments ago and may still be using it. Try again in {wait}.",
     twin_check_failed:
       "The connector could not check whether the conversation is still open in a terminal, so it did not take it over.",
     terminal_did_not_exit:
@@ -173,7 +173,7 @@ export const connectorReasonText = defineCatalog({
     already_attached: "这段对话已经在手机上打开了。用 `/agent sessions` 切过去。",
     catalog_unavailable: "连接器暂时读不到那台机器上的对话列表。",
     session_live: "这段对话还在那台机器的终端里开着。先在终端里退出它，再接管。",
-    recently_written: "终端刚写过这段对话，可能还在用。过一分钟再试。",
+    recently_written: "终端刚写过这段对话，可能还在用。过 {wait}再试。",
     twin_check_failed: "连接器没能确认这段对话是否还在终端里开着，为安全起见没有接管。",
     terminal_did_not_exit: "终端里的这段对话没有按要求退出，所以没有接管，它还在终端里。先在终端里退出它，再接管。",
     session_live_elsewhere:
@@ -235,6 +235,8 @@ export const connectorReasonHints = defineCatalog({
     status: "Run `claw-connector status` on that machine and look for a warning or problem line.",
     newSession: "Start a new one with `/agent new`.",
     retry: "Try again in a moment.",
+    /** A length of time in the sentences that name one (`{wait}`): the connector's own whole seconds. */
+    seconds: (p: { n: number }) => `${String(p.n)} ${p.n === 1 ? "second" : "seconds"}`,
     unknown: (p: { code: string }) =>
       `The connector gave a reason I do not know (${p.code}). Run \`claw-connector status\` on that machine, or upgrade the ` +
       "connector and try again.",
@@ -250,6 +252,7 @@ export const connectorReasonHints = defineCatalog({
     status: "在那台机器上运行 `claw-connector status`，看有没有 warning 或 problem 行。",
     newSession: "用 `/agent new` 开一个新会话。",
     retry: "稍后再试一次。",
+    seconds: (p) => `${String(p.n)} 秒`,
     unknown: (p) =>
       `连接器给出了一个我不认识的原因（${p.code}）。在那台机器上运行 \`claw-connector status\` 看看，或升级连接器后再试。`,
     leadSep: "：",

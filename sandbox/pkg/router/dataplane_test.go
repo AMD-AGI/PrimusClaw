@@ -25,11 +25,11 @@ import (
 )
 
 func TestParseClusterRoutes(t *testing.T) {
-	routes, err := ParseClusterRoutes(" crusoe=https://example/crusoe/agent-sandbox ")
-	if err != nil || routes["crusoe"] != "https://example/crusoe/agent-sandbox" {
+	routes, err := ParseClusterRoutes(" cluster-b=https://example/cluster-b/agent-sandbox ")
+	if err != nil || routes["cluster-b"] != "https://example/cluster-b/agent-sandbox" {
 		t.Fatalf("routes=%v err=%v", routes, err)
 	}
-	if _, err := ParseClusterRoutes("crusoe=not-a-url"); err == nil {
+	if _, err := ParseClusterRoutes("cluster-b=not-a-url"); err == nil {
 		t.Fatal("expected an invalid URL to be rejected")
 	}
 	empty, err := ParseClusterRoutes("")
@@ -40,11 +40,11 @@ func TestParseClusterRoutes(t *testing.T) {
 
 func TestRemoteClusterIDsSkipsOwnCluster(t *testing.T) {
 	s := &Server{}
-	if err := s.ConfigureDataPlane(" global ", "global=https://g.example,crusoe=https://c.example", "", nil); err != nil {
+	if err := s.ConfigureDataPlane(" cluster-a ", "cluster-a=https://g.example,cluster-b=https://c.example", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	ids := s.RemoteClusterIDs()
-	if len(ids) != 1 || ids[0] != "crusoe" {
+	if len(ids) != 1 || ids[0] != "cluster-b" {
 		t.Fatalf("ids=%v", ids)
 	}
 }
@@ -53,7 +53,7 @@ func TestDataPlaneHopForwardsToClusterRouter(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	token := "sat-hop"
 	globalJWT := mustJWT(t)
-	crusoeJWT := mustJWT(t)
+	remoteJWT := mustJWT(t)
 
 	var gotPath, gotAuth, gotAPIKey, gotAccess string
 	envd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,24 +65,24 @@ func TestDataPlaneHopForwardsToClusterRouter(t *testing.T) {
 	}))
 	defer envd.Close()
 
-	crusoeStore := store.NewMemoryStore()
-	if err := crusoeStore.StoreSandbox(context.Background(), &store.SandboxInfo{
+	remoteStore := store.NewMemoryStore()
+	if err := remoteStore.StoreSandbox(context.Background(), &store.SandboxInfo{
 		SessionID: "sbx-1", PodIP: envdHost(t, envd), PodPort: envdPort(t, envd),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	crusoe := &Server{store: crusoeStore, jwt: crusoeJWT}
-	crusoe.engine = gin.New()
-	crusoe.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", crusoe.handleDataPlaneHop)
-	if err := crusoe.ConfigureDataPlane("crusoe", "", string(mustPEM(t, globalJWT)), nil); err != nil {
+	remote := &Server{store: remoteStore, jwt: remoteJWT}
+	remote.engine = gin.New()
+	remote.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", remote.handleDataPlaneHop)
+	if err := remote.ConfigureDataPlane("cluster-b", "", string(mustPEM(t, globalJWT)), nil); err != nil {
 		t.Fatal(err)
 	}
-	cluster := httptest.NewServer(crusoe.engine)
+	cluster := httptest.NewServer(remote.engine)
 	defer cluster.Close()
 
-	global := grantServer(t, token, "crusoe", false)
+	global := grantServer(t, token, "cluster-b", false)
 	global.jwt = globalJWT
-	if err := global.ConfigureDataPlane("global", "crusoe="+cluster.URL, "", nil); err != nil {
+	if err := global.ConfigureDataPlane("cluster-a", "cluster-b="+cluster.URL, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	global.engine = gin.New()
@@ -110,7 +110,7 @@ func TestDataPlaneHopForwardsToClusterRouter(t *testing.T) {
 		t.Fatalf("path=%s api=%q access=%q", gotPath, gotAPIKey, gotAccess)
 	}
 	parsed, err := jwt.Parse(strings.TrimPrefix(gotAuth, "Bearer "), func(token *jwt.Token) (interface{}, error) {
-		return crusoeJWT.PublicKey(), nil
+		return remoteJWT.PublicKey(), nil
 	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithAudience(jwtAudience))
 	if err != nil || !parsed.Valid {
 		t.Fatalf("envd token: %v", err)
@@ -124,15 +124,15 @@ func TestDataPlaneHopForwardsToClusterRouter(t *testing.T) {
 func TestDataPlaneHopUsesPodFinderWhenStoreMisses(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	globalJWT := mustJWT(t)
-	crusoeJWT := mustJWT(t)
+	remoteJWT := mustJWT(t)
 	envd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer envd.Close()
-	crusoe := &Server{store: store.NewMemoryStore(), jwt: crusoeJWT}
-	crusoe.engine = gin.New()
-	crusoe.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", crusoe.handleDataPlaneHop)
-	if err := crusoe.ConfigureDataPlane("crusoe", "", string(mustPEM(t, globalJWT)), func(ctx context.Context, namespace, sandboxID string) (string, int, error) {
+	remote := &Server{store: store.NewMemoryStore(), jwt: remoteJWT}
+	remote.engine = gin.New()
+	remote.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", remote.handleDataPlaneHop)
+	if err := remote.ConfigureDataPlane("cluster-b", "", string(mustPEM(t, globalJWT)), func(ctx context.Context, namespace, sandboxID string) (string, int, error) {
 		if sandboxID != "sbx-1" {
 			t.Fatalf("sandbox=%s", sandboxID)
 		}
@@ -140,11 +140,11 @@ func TestDataPlaneHopUsesPodFinderWhenStoreMisses(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	token, err := globalJWT.GenerateHopToken("sbx-1", "crusoe")
+	token, err := globalJWT.GenerateHopToken("sbx-1", "cluster-b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	front := httptest.NewServer(crusoe.engine)
+	front := httptest.NewServer(remote.engine)
 	defer front.Close()
 	req, err := http.NewRequest(http.MethodGet, front.URL+"/internal/v1/dataplane/sbx-1/health", nil)
 	if err != nil {
@@ -170,26 +170,26 @@ func TestDataPlaneHopRejectsStoreSandboxInOtherNamespace(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer envd.Close()
-	crusoeStore := store.NewMemoryStore()
-	if err := crusoeStore.StoreSandbox(context.Background(), &store.SandboxInfo{
+	remoteStore := store.NewMemoryStore()
+	if err := remoteStore.StoreSandbox(context.Background(), &store.SandboxInfo{
 		SessionID: "sbx-1", Namespace: "other", PodIP: envdHost(t, envd), PodPort: envdPort(t, envd),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	crusoe := &Server{store: crusoeStore, jwt: mustJWT(t)}
-	crusoe.engine = gin.New()
-	crusoe.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", crusoe.handleDataPlaneHop)
-	if err := crusoe.ConfigureDataPlane("crusoe", "", string(mustPEM(t, globalJWT)), nil); err != nil {
+	remote := &Server{store: remoteStore, jwt: mustJWT(t)}
+	remote.engine = gin.New()
+	remote.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", remote.handleDataPlaneHop)
+	if err := remote.ConfigureDataPlane("cluster-b", "", string(mustPEM(t, globalJWT)), nil); err != nil {
 		t.Fatal(err)
 	}
-	token, err := globalJWT.generateHopToken("sbx-1", "crusoe", "top-models", false, nil, nil)
+	token, err := globalJWT.generateHopToken("sbx-1", "cluster-b", "pool-gpu-2", false, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodGet, "/internal/v1/dataplane/sbx-1/health", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
-	crusoe.engine.ServeHTTP(rec, req)
+	remote.engine.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadGateway || hits != 0 {
 		t.Fatalf("status=%d hits=%d", rec.Code, hits)
 	}
@@ -198,10 +198,10 @@ func TestDataPlaneHopRejectsStoreSandboxInOtherNamespace(t *testing.T) {
 func TestDataPlaneHopRejectsOtherCluster(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	globalJWT := mustJWT(t)
-	crusoe := &Server{jwt: mustJWT(t)}
-	crusoe.engine = gin.New()
-	crusoe.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", crusoe.handleDataPlaneHop)
-	if err := crusoe.ConfigureDataPlane("crusoe", "", string(mustPEM(t, globalJWT)), nil); err != nil {
+	remote := &Server{jwt: mustJWT(t)}
+	remote.engine = gin.New()
+	remote.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", remote.handleDataPlaneHop)
+	if err := remote.ConfigureDataPlane("cluster-b", "", string(mustPEM(t, globalJWT)), nil); err != nil {
 		t.Fatal(err)
 	}
 	token, err := globalJWT.GenerateHopToken("sbx-1", "other")
@@ -211,7 +211,7 @@ func TestDataPlaneHopRejectsOtherCluster(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/internal/v1/dataplane/sbx-1/health", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
-	crusoe.engine.ServeHTTP(rec, req)
+	remote.engine.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status=%d", rec.Code)
 	}
@@ -226,9 +226,9 @@ func TestSealedDenyDoesNotForward(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer cluster.Close()
-	global := grantServer(t, token, "crusoe", true)
+	global := grantServer(t, token, "cluster-b", true)
 	global.jwt = mustJWT(t)
-	if err := global.ConfigureDataPlane("global", "crusoe="+cluster.URL, "", nil); err != nil {
+	if err := global.ConfigureDataPlane("cluster-a", "cluster-b="+cluster.URL, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	global.engine = gin.New()
@@ -262,27 +262,27 @@ func TestDataPlaneEnvDPathReachesEnvD(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer envd.Close()
-	crusoe := &Server{store: store.NewMemoryStore(), jwt: mustJWT(t)}
-	crusoe.engine = gin.New()
-	crusoe.engine.Any("/files", crusoe.handleLocalEnvD)
-	crusoe.engine.Any("/process.Process/*path", crusoe.handleLocalEnvD)
-	crusoe.engine.Any("/filesystem.Filesystem/ListDir", crusoe.handleLocalEnvD)
-	crusoe.engine.Any("/filesystem.Filesystem/Move", crusoe.handleLocalEnvD)
-	crusoe.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", crusoe.handleDataPlaneHop)
-	if err := crusoe.ConfigureDataPlane("crusoe", "", string(mustPEM(t, globalJWT)), func(ctx context.Context, namespace, sandboxID string) (string, int, error) {
+	remote := &Server{store: store.NewMemoryStore(), jwt: mustJWT(t)}
+	remote.engine = gin.New()
+	remote.engine.Any("/files", remote.handleLocalEnvD)
+	remote.engine.Any("/process.Process/*path", remote.handleLocalEnvD)
+	remote.engine.Any("/filesystem.Filesystem/ListDir", remote.handleLocalEnvD)
+	remote.engine.Any("/filesystem.Filesystem/Move", remote.handleLocalEnvD)
+	remote.engine.Any("/internal/v1/dataplane/:sandboxID/*proxyPath", remote.handleDataPlaneHop)
+	if err := remote.ConfigureDataPlane("cluster-b", "", string(mustPEM(t, globalJWT)), func(ctx context.Context, namespace, sandboxID string) (string, int, error) {
 		return envdHost(t, envd), envdPort(t, envd), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sealedToken, err := globalJWT.generateHopToken("sbx-1", "crusoe", "top-models", true, []string{"/in"}, []string{"/out"})
+	sealedToken, err := globalJWT.generateHopToken("sbx-1", "cluster-b", "pool-gpu-2", true, []string{"/in"}, []string{"/out"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	openToken, err := globalJWT.generateHopToken("sbx-1", "crusoe", "top-models", false, nil, nil)
+	openToken, err := globalJWT.generateHopToken("sbx-1", "cluster-b", "pool-gpu-2", false, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	front := httptest.NewServer(crusoe.engine)
+	front := httptest.NewServer(remote.engine)
 	defer front.Close()
 	send := func(path, token string, want int) {
 		t.Helper()
@@ -336,7 +336,7 @@ func TestDataPlaneEnvDPathReachesEnvD(t *testing.T) {
 		t.Fatalf("path=%s", gotPath)
 	}
 	parsed, err := jwt.Parse(strings.TrimPrefix(gotAuth, "Bearer "), func(token *jwt.Token) (any, error) {
-		return crusoe.jwt.publicKey, nil
+		return remote.jwt.publicKey, nil
 	}, jwt.WithValidMethods([]string{"RS256"}))
 	if err != nil || !parsed.Valid {
 		t.Fatalf("envd token: %v", err)

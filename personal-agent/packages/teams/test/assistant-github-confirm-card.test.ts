@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The card for a merge (or an approval) a review the assistant started holds for the person (N54, 2026-11-18): the body Claw signs and
+ * The card for a merge (or an approval) a review the assistant started holds for the person (2026-11-18): the body Claw signs and
  * posts for it, read from the fixture Claw's own test checks its outbox against
  * (`claw/packages/api/test/fixtures/github-merge-card.outbox.json`, `assistant-review-confirm-card.test.ts` C1), goes through the
  * `/claw-events` route as Claw posts it, the proactive delivery and the say planner draw it as Teams shows it, and its buttons answer

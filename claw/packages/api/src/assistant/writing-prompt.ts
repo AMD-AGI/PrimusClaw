@@ -6,13 +6,13 @@
  *
  * Writing needs no shell and no sandbox, and a work item for it cost the user their text: "write me a 1500-word introduction as a
  * markdown file" went to a worker whose sandbox could not start, the worker wrote the text into its last message, nobody read that
- * message, and the user got a line saying the file could not be saved (2026-11-06 parity run, F1). A comment drafted for a pull request
+ * message, and the user got a line saying the file could not be saved (2026-11-06). A comment drafted for a pull request
  * went the same way (G2). So the router writes such text itself, hands a file over with `deliver_text` (`text-delivery.ts`) and puts a
  * comment to the user as a card with `github_comment` (`schedules.ts`), which posts it only when they press it.
  *
  * router-write-v1: writing, drafting and translating done by the router; a file with deliver_text; a comment with github_comment.
  * router-write-v2: v1 with what was found said before the comment's card: a message that asks questions about a pull request and for a
- * comment on it is answered first, then the card is put (2026-11-06 parity run, G2: the user saw an approval and none of the answers).
+ * comment on it is answered first, then the card is put (2026-11-06: the user saw an approval and none of the answers).
  */
 export const ROUTER_WRITING_PROMPT_VERSION = "router-write-v2";
 

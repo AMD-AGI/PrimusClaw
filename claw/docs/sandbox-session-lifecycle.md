@@ -329,7 +329,7 @@ relay. A clone has Hands' 100-second foreground limit; a repository that needs l
 ```json
 {
   "name": "release-test",
-  "placement": { "nodeLabels": { "autopilot.amd.com/preemptible": "false" } },
+  "placement": { "nodeLabels": { "example.com/preemptible": "false" } },
   "message": {
     "content": "...",
     "workspaceId": "<workspace>",
@@ -342,7 +342,7 @@ relay. A clone has Hands' 100-second foreground limit; a repository that needs l
 
 Every sandbox the session creates then requires a node that carries every listed label. The example keeps
 a long run off nodes the platform may reclaim at short notice: in a workspace whose nodes are labelled
-`autopilot.amd.com/preemptible=true` or `=false`, the session's sandboxes are scheduled only on the `false`
+`example.com/preemptible=true` or `=false`, the session's sandboxes are scheduled only on the `false`
 nodes, and wait in Pending when those are full rather than run on a `true` node.
 
 Each entry is sent to SaFE as the workload's `customerLabels`, which SaFE turns into a required node affinity

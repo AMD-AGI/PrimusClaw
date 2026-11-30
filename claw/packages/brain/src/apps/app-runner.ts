@@ -3,7 +3,7 @@
 
 /**
  * The AppRunner: runs a hosted application as a task of mode `app`
- * (hosting design 5.3.2).
+ * (hosted-app design §5.3.2).
  *
  * `reconcile()` is the whole machine. Called every few seconds under the run's
  * lease, it reads the run's row, looks at the sandbox and the process, and makes
@@ -36,7 +36,7 @@
  *    the probe runs before every start, and the start command checks again inside
  *    the sandbox ({@link startCommand}).
  *
- * Ending from outside the machine (hosting design 5.3.2, "any state -> finishing"):
+ * Ending from outside the machine (hosted-app design §5.3.2, "any state -> finishing"):
  * a cancel, a deleted session and a run past `limits.max_runtime_sec` all go to
  * `finishing`, whose step 1 sends SIGTERM to the application and waits up to
  * `stop_grace_sec` for it to exit, so an application that writes `final` within

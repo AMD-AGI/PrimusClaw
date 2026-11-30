@@ -52,28 +52,28 @@ test("the default workspace is the first Sandbox workspace in SaFE's order", () 
 });
 
 test("the deployment's default sandbox workspace is the default when the caller has it, wherever SaFE lists it", () => {
-  // crusoe-spur-vk sorts first and is the one the console used to be sent to; the
-  // deployment's own default is global-cpu, which carries no GPU product.
+  // pool-gpu sorts first and is the one the console used to be sent to; the
+  // deployment's own default is pool-cpu, which carries no GPU product.
   const workspaces = list(
-    ws("crusoe-spur-vk", { scopes: ["Train", "Sandbox"], gpuProduct: "MI355X", isDefault: true }),
-    ws("global-cpu", { scopes: ["Authoring", "Sandbox"] }),
+    ws("pool-gpu", { scopes: ["Train", "Sandbox"], gpuProduct: "MI355X", isDefault: true }),
+    ws("pool-cpu", { scopes: ["Authoring", "Sandbox"] }),
   );
-  const me = buildMe(USER, workspaces, READY, NONE_MANAGED, "global-cpu");
-  assert.deepEqual(me?.sandbox, { available: true, defaultWorkspaceId: "global-cpu" });
+  const me = buildMe(USER, workspaces, READY, NONE_MANAGED, "pool-cpu");
+  assert.deepEqual(me?.sandbox, { available: true, defaultWorkspaceId: "pool-cpu" });
   // The same input with no deployment default is the first-listed rule, unchanged.
   assert.deepEqual(
     buildMe(USER, workspaces, READY, NONE_MANAGED, "")?.sandbox,
-    { available: true, defaultWorkspaceId: "crusoe-spur-vk", gpuProduct: "MI355X" },
+    { available: true, defaultWorkspaceId: "pool-gpu", gpuProduct: "MI355X" },
   );
 });
 
 test("a deployment default the caller cannot run a sandbox in does not become their default", () => {
   const rows: [string, unknown, string][] = [
     ["not one of their workspaces", list(ws("a", { scopes: ["Sandbox"] }), ws("b", { scopes: ["Sandbox"] })), "a"],
-    ["one of theirs, but without the Sandbox scope", list(ws("global-cpu", { scopes: ["Train"] }), ws("b", { scopes: ["Sandbox"] })), "b"],
+    ["one of theirs, but without the Sandbox scope", list(ws("pool-cpu", { scopes: ["Train"] }), ws("b", { scopes: ["Sandbox"] })), "b"],
   ];
   for (const [name, workspaces, expected] of rows) {
-    assert.equal(buildMe(USER, workspaces, READY, NONE_MANAGED, "global-cpu")?.sandbox.defaultWorkspaceId, expected, name);
+    assert.equal(buildMe(USER, workspaces, READY, NONE_MANAGED, "pool-cpu")?.sandbox.defaultWorkspaceId, expected, name);
   }
 });
 
@@ -183,33 +183,33 @@ test("an answer that is not the documented shape is refused, not guessed at", ()
 });
 
 test("sandbox.cpu says whether the caller can have a sandbox in the deployment's CPU workspace", () => {
-  // The account SaFE lists only crusoe-spur-vk for: `available` stays true (the
-  // console names crusoe-spur-vk on every turn), but an assistant or Teams turn,
-  // which names no workspace, goes to global-cpu and is refused there.
-  const vkOnly = list(ws("crusoe-spur-vk", { scopes: ["Train", "Sandbox"], gpuProduct: "MI355X", isDefault: true }));
+  // The account SaFE lists only pool-gpu for: `available` stays true (the
+  // console names pool-gpu on every turn), but an assistant or Teams turn,
+  // which names no workspace, goes to pool-cpu and is refused there.
+  const vkOnly = list(ws("pool-gpu", { scopes: ["Train", "Sandbox"], gpuProduct: "MI355X", isDefault: true }));
   const withCpu = list(
-    ws("crusoe-spur-vk", { scopes: ["Train", "Sandbox"], gpuProduct: "MI355X", isDefault: true }),
-    ws("global-cpu", { scopes: ["Authoring", "Sandbox"] }),
+    ws("pool-gpu", { scopes: ["Train", "Sandbox"], gpuProduct: "MI355X", isDefault: true }),
+    ws("pool-cpu", { scopes: ["Authoring", "Sandbox"] }),
   );
-  const cpuWithoutSandbox = list(ws("global-cpu", { scopes: ["Authoring"] }), ws("b", { scopes: ["Sandbox"] }));
+  const cpuWithoutSandbox = list(ws("pool-cpu", { scopes: ["Authoring"] }), ws("b", { scopes: ["Sandbox"] }));
   const creating = list({ clusterId: "c", phase: "Creating" });
   const rows: [string, unknown, unknown, unknown][] = [
-    ["not a member", vkOnly, READY, { workspaceId: "global-cpu", available: false, reason: "no_access" }],
-    ["a member", withCpu, READY, { workspaceId: "global-cpu", available: true }],
-    ["a member, no Ready cluster", withCpu, creating, { workspaceId: "global-cpu", available: false }],
-    ["listed without the Sandbox scope", cpuWithoutSandbox, READY, { workspaceId: "global-cpu", available: false, reason: "no_access" }],
+    ["not a member", vkOnly, READY, { workspaceId: "pool-cpu", available: false, reason: "no_access" }],
+    ["a member", withCpu, READY, { workspaceId: "pool-cpu", available: true }],
+    ["a member, no Ready cluster", withCpu, creating, { workspaceId: "pool-cpu", available: false }],
+    ["listed without the Sandbox scope", cpuWithoutSandbox, READY, { workspaceId: "pool-cpu", available: false, reason: "no_access" }],
   ];
   for (const [name, workspaces, clusters, cpu] of rows) {
-    assert.deepEqual(buildMe(USER, workspaces, clusters, NONE_MANAGED, "global-cpu", "global-cpu")?.sandbox.cpu, cpu, name);
+    assert.deepEqual(buildMe(USER, workspaces, clusters, NONE_MANAGED, "pool-cpu", "pool-cpu")?.sandbox.cpu, cpu, name);
   }
   // The CPU workspace's own cluster decides, not whichever cluster is Ready.
-  const onGlobal = list(ws("global-cpu", { scopes: ["Sandbox"], clusterId: "global" }));
-  const crusoeReadyOnly = list({ clusterId: "crusoe", phase: "Ready" }, { clusterId: "global", phase: "NotReady" });
-  assert.equal(buildMe(USER, onGlobal, crusoeReadyOnly, NONE_MANAGED, "global-cpu", "global-cpu")?.sandbox.cpu?.available, false);
-  assert.equal(buildMe(USER, onGlobal, list({ clusterId: "global", phase: "Ready" }), NONE_MANAGED, "global-cpu", "global-cpu")?.sandbox.cpu?.available, true);
-  const notMember = buildMe(USER, vkOnly, READY, NONE_MANAGED, "global-cpu", "global-cpu");
+  const onClusterA = list(ws("pool-cpu", { scopes: ["Sandbox"], clusterId: "cluster-a" }));
+  const clusterBReadyOnly = list({ clusterId: "cluster-b", phase: "Ready" }, { clusterId: "cluster-a", phase: "NotReady" });
+  assert.equal(buildMe(USER, onClusterA, clusterBReadyOnly, NONE_MANAGED, "pool-cpu", "pool-cpu")?.sandbox.cpu?.available, false);
+  assert.equal(buildMe(USER, onClusterA, list({ clusterId: "cluster-a", phase: "Ready" }), NONE_MANAGED, "pool-cpu", "pool-cpu")?.sandbox.cpu?.available, true);
+  const notMember = buildMe(USER, vkOnly, READY, NONE_MANAGED, "pool-cpu", "pool-cpu");
   assert.equal(notMember?.sandbox.available, true, "the console's own answer is unchanged");
-  assert.equal(notMember?.sandbox.defaultWorkspaceId, "crusoe-spur-vk");
+  assert.equal(notMember?.sandbox.defaultWorkspaceId, "pool-gpu");
 });
 
 test("a deployment without a CPU sandbox workspace sends no sandbox.cpu", () => {

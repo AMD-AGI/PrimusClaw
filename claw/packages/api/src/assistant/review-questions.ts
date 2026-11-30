@@ -4,7 +4,7 @@
 /**
  * The questions a review item asks its owner (`reviewState` in `review-items.ts`), in English and in Chinese. A review session sends no
  * worker report, so its question is the server's, written in English on the item; read alone, a reviewer who writes Chinese got a Chinese
- * frame around an English body ("…卡住了，需要你回复：Look at AMD-AGI/PrimusClaw#646", 2026-11-10 daily gaps, N20). The notice that the
+ * frame around an English body ("…卡住了，需要你回复：Look at AMD-AGI/PrimusClaw#646", 2026-11-10). The notice that the
  * item needs its owner (`outbound.ts`) reads the stored English question back into Chinese through `reviewQuestionZh`.
  *
  * One table for both: `reviewState` writes `REVIEW_QUESTIONS.x.en(...)`, and the reading back is derived from the same English templates,
@@ -15,6 +15,8 @@ type Template = { en: (arg: string) => string; zh: (arg: string) => string };
 export const REVIEW_QUESTIONS = {
   confirmApproval: { en: (pr) => `Confirm or deny the approval of ${pr}`, zh: (pr) => `确认或拒绝对 ${pr} 的批准` },
   confirmMerge: { en: (pr) => `Confirm or deny the merge of ${pr}`, zh: (pr) => `确认或拒绝合入 ${pr}` },
+  // No longer written (2026-11-30: a review that must be run again is run again by the server, `lapsedWrite` in `review-items.ts`); kept so
+  // that an item an older version left with this question, and the events that carry it, still read back into Chinese.
   reviewAgain: { en: (pr) => `Review ${pr} again?`, zh: (pr) => `要重新评审 ${pr} 吗？` },
   lookAt: { en: (pr) => `Look at ${pr}`, zh: (pr) => `请看一下 ${pr}` },
   lookAtReview: { en: (pr) => `Look at the review of ${pr}`, zh: (pr) => `请看一下 ${pr} 的评审` },

@@ -896,13 +896,13 @@ describe("B what a failed read says", () => {
   test("B14 pr_get says when a merged pull request merged, by whom and its merge commit; an open one has none of these", async () => {
     const base = { number: 306, title: "t", user: { login: "alice" }, head: { sha: "abc", ref: "feat" }, base: { ref: "main" }, body: "b" };
     respond = (url) => url.pathname === "/repos/AMD-AGI/PrimusClaw/pulls/306"
-      ? json({ ...base, state: "closed", merged: true, merged_at: "2026-11-05T09:12:44Z", closed_at: "2026-11-05T09:12:44Z", merged_by: { login: "zoroyihan7" }, merge_commit_sha: "a1b2c3d" })
+      ? json({ ...base, state: "closed", merged: true, merged_at: "2026-11-05T09:12:44Z", closed_at: "2026-11-05T09:12:44Z", merged_by: { login: "carol-dev" }, merge_commit_sha: "a1b2c3d" })
       : url.pathname === "/repos/AMD-AGI/PrimusClaw/pulls/307" ? json({ ...base, number: 307, state: "closed", merged: false, merged_at: null, closed_at: "2026-11-04T01:00:00Z", merge_commit_sha: "f00" })
         : url.pathname === "/repos/AMD-AGI/PrimusClaw/pulls/308" ? json({ ...base, number: 308, state: "open", merged: false, merged_at: null, closed_at: null, merge_commit_sha: "f00" })
           : json({}, 404);
     const c = await connect(token());
     const merged = JSON.parse((await call(c, "pr_get", { repo: "AMD-AGI/PrimusClaw", number: 306 })).text);
-    assert.deepEqual([merged.merged, merged.merged_at, merged.merged_by, merged.merge_commit, merged.closed_at], [true, "2026-11-05T09:12:44Z", "zoroyihan7", "a1b2c3d", undefined]);
+    assert.deepEqual([merged.merged, merged.merged_at, merged.merged_by, merged.merge_commit, merged.closed_at], [true, "2026-11-05T09:12:44Z", "carol-dev", "a1b2c3d", undefined]);
     const closed = JSON.parse((await call(c, "pr_get", { repo: "AMD-AGI/PrimusClaw", number: 307 })).text);
     assert.deepEqual([closed.merged_at, closed.merge_commit, closed.closed_at], [undefined, undefined, "2026-11-04T01:00:00Z"]);
     const open = JSON.parse((await call(c, "pr_get", { repo: "AMD-AGI/PrimusClaw", number: 308 })).text);

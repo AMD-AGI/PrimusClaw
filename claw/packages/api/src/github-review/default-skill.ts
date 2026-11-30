@@ -342,7 +342,9 @@ const DEEP_REVIEW_STEPS = `## Steps
      case, and it is not a reason to refuse.
    - If \`gh_pr_merge\` or \`gh_review_submit\` answers \`confirmation_required\`, stop: the person is
      asked to decide, and nothing is approved or merged until they do. Say why in plain words (the
-     reasons it gave, yours first) and what waits for them. Do not post the same review again.
+     reasons it gave, yours first) and what waits for them. Do not post the same review again. If the same request reaches you again in
+     this session, the hold you got earlier is over (it ran out unanswered, or the pull request moved on): read the head \`gh_pr_get\` names
+     now, review that head, and make your write again; the tools hold it for the person as before.
    - If \`gh_pr_merge\` answers \`queued\`, the base branch is merged through a merge queue and the pull request is now in it (\`queue_position\`, \`queue_state\`
      say where). It is not merged: the queue runs its own checks and merges it or takes it out, and these tools do not follow it. Say that it is queued
      and that the queue decides, and never that it is merged. \`already_queued\` means it was in the queue before this call and nothing was written.

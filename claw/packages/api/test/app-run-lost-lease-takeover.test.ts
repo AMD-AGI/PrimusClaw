@@ -4,7 +4,7 @@
 /**
  * An app run whose holder went away is handed to another Brain, not closed as `worker_lost`.
  *
- * The case (hosting, 2026-11-08): a three-hour app run's Brain was drained by a release 3 h 16 min
+ * The case (2026-11-08): a three-hour app run's Brain was drained by a release 3 h 16 min
  * in. The task stream keeps a message for 2 h 41 min, so there was nothing left to redeliver;
  * nobody took the run over, and the lost-lease reaper closed the task as `failed` / `worker_lost`
  * ten minutes later -- while the application finished normally in between and wrote

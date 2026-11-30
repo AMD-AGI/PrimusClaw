@@ -22,7 +22,7 @@
  * research-v3: v2 with how a cited finding is written (only what its page states, numbers as the page writes them, the writer's own
  *   conclusions labelled as inference and uncited, no citation on pointers or summaries), and a report with more than
  *   `RESEARCH_REVISE.unverified_ratio` of its findings unverified sent back to the worker once before it is delivered
- *   (`cite_check.revise`, Brain's `tools/cite-revise.ts`). In two live reports (E245, 280 cited statements) 11 statements no page
+ *   (`cite_check.revise`, Brain's `tools/cite-revise.ts`). In two live reports (280 cited statements) 11 statements no page
  *   supports even on a whole-page recheck were of those kinds: 6 inferences written as findings, 1 computed number, 4 citations
  *   on statements their page does not make.
  */

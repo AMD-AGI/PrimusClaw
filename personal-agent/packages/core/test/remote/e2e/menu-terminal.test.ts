@@ -252,7 +252,7 @@ class AtAQuestion extends Script {
         agent_id: "claude-attach",
         kind: "claude",
         cwd: "/home/me/work/term",
-        title: "autopilot",
+        title: "project",
         attached: true,
         live_terminal: true,
         input: "terminal",

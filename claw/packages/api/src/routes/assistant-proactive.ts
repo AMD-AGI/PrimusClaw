@@ -103,7 +103,7 @@ export async function registerAssistantProactiveRoutes(
       });
     }
     const id = (req.params as { id: string }).id;
-    // A merge or an approval a review holds for them: the review's own decision, with every gate it reads (N54).
+    // A merge or an approval a review holds for them: the review's own decision, with every gate it reads.
     if (await asksForGithubWrite(user.userId, id)) {
       if (choice !== null) return reply.status(400).send({ ok: false, error: "invalid_choice", message: "that card offers no options" });
       const answer = await reviewToolPorts.decide(user.userId, id, decision, caller.via);
