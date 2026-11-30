@@ -140,7 +140,8 @@ export function failureSummary(reason: string | undefined, message: string | und
  * and ran at least `NOTIFY_MIN_RUN_SECONDS`. A short interactive turn is not
  * announced, or every chat message would push one, and a session that did not
  * opt in is never announced as a long run, or every API-created session of a
- * shared account would.
+ * shared account would. A review session (`config.review_target`) is announced
+ * only when its run failed.
  *
  * Returns how many outbox rows were newly written.
  */
@@ -149,6 +150,7 @@ export async function recordRunFinished(input: RunFinished): Promise<number> {
   const rows = (await db.query(
     `SELECT t.task_id, t.metadata->>'message_id' AS message_id, s.user_id, s.name, s.config->>'trigger_id' AS trigger_id,
             (s.config->'notify_on_finish' = 'true'::jsonb) AS notify_on_finish,
+            (s.config ? 'review_target') AS review_session,
             COALESCE(t.completed_at, NOW()) AS finished_at,
             ${RUN_SECONDS_SQL} AS seconds
        FROM claw_tasks t JOIN claw_sessions s ON s.session_id = t.session_id
@@ -159,6 +161,10 @@ export async function recordRunFinished(input: RunFinished): Promise<number> {
   let written = 0;
   for (const row of rows) {
     if (!row.user_id || row.user_id === "default") continue;
+    // A review session (bound to one pull request, `config.review_target`) does not announce that its run completed: the
+    // review's outcome is told by the review itself (the requester's end line, the reviewer's summary), and the card said nothing
+    // beyond that (38 of 39 were the end line again, 2026-11-23 to 11-30). Its failure is still announced.
+    if (type === "run.completed" && row.review_session === true) continue;
     const sources: string[] = [];
     if (row.trigger_id) sources.push("trigger");
     if (row.notify_on_finish === true && Number(row.seconds) >= NOTIFY_MIN_RUN_SECONDS) sources.push("long_run");

@@ -3,14 +3,16 @@
 
 /**
  * How the asker of a review someone else runs hears of it: only its asker view (state, link, conclusion, merged, what a
- * waiting one waits for, what it found), as one line for one review, or one message for a request's several. And what the
- * reviewer hears when the reviews asked of them end. `viewStage` is the key that changes exactly when there is news.
+ * waiting one waits for, what it found), as one line for one review, or one message for a request's several. `viewStage` is
+ * the key that changes exactly when the view changes, and `isNewsStage` says which of those changes the asker is told at once.
+ * What the reviewer hears of the reviews asked of them is not here: Claw sums it up (`review-digest.ts`, the reviewer's one
+ * message every `/approvals summary` minutes), and what waits for them has its own notice (`Notices.tellReviewerWaiting`).
  */
 
 import type { AskerView, PullRef } from "../claw/model.js";
 import { pullUrl, shortName } from "../review-text/pull-ref.js";
 import { oneLine } from "../review-text/names.js";
-import { askerName, type ReviewTurn, reviewerName, viewFinished, viewWaitsForReviewer } from "./review-turn.js";
+import { type ReviewTurn, reviewerName, viewFinished, viewWaitsForReviewer } from "./review-turn.js";
 import { prSummaryLine, withSummaryLine } from "./summary.js";
 
 const VERDICT_ZH: Readonly<Record<string, string>> = {
@@ -93,12 +95,6 @@ export function ownItemEndText(review: ReviewTurn): string {
   return `已结束：${verdict ? `结论：${verdict}` : "已完成"}${merge}`;
 }
 
-/** What the reviewer hears when a review asked of them ends. */
-export function reviewerResultText(review: ReviewTurn, view: AskerView): string {
-  const line = prSummaryLine(view.prSummary);
-  return `${askerName(review)}请你代审的 ${shortName(review.pull)}：${viewWords(view)}。${line ? `\n${line}\n` : ""}详情在你的看板上（/board）。`;
-}
-
 /** What the asker has been told of a review, as a key that changes exactly when there is news ('' nothing yet). */
 export function viewStage(view: AskerView): string {
   if (view.status === "queued") return "queued";
@@ -119,6 +115,18 @@ export function stageVerdict(stage: string): string {
   const parts = stage.split(":");
   if (parts[0] === "end") return parts[2] ?? "";
   return (parts[0] === "wait" || parts[0] === "verdict") && parts.length > 1 ? (parts[1] ?? "") : "";
+}
+
+/**
+ * Whether a change of the view is news to the asker, told at once: an end, a failure, a wait for the reviewer, and a conclusion that
+ * needs the author's hands (changes requested, a comment). Not news: that the review waits for a slot, that it started, and an approval
+ * that is not merged yet, which the end's line carries within minutes; a review may wait a day for CI, and the conclusions that ask
+ * something of the author are told as they come.
+ */
+export function isNewsStage(stage: string): boolean {
+  const [kind, verdict] = stage.split(":");
+  if (kind === "end" || kind === "failed" || kind === "wait") return true;
+  return kind === "verdict" && (verdict === "request_changes" || verdict === "comment");
 }
 
 function foundWords(view: AskerView): string {
@@ -199,16 +207,4 @@ export function unfinishedText(left: readonly Followed[]): string {
     return `${shortName(first.review.pull)}：${who} 的代审还没有结束，结果请看 PR：${pullUrl(first.review.pull)}`;
   }
   return `${who} 的代审还有 ${String(left.length)} 个没有结束，结果请看 PR：\n${left.map((e) => `- ${pullUrl(e.review.pull)}`).join("\n")}`;
-}
-
-/** What the reviewer hears when reviews asked of them end. */
-export function reviewerEndedText(ended: readonly (readonly [Followed, AskerView])[]): string {
-  const [first] = ended;
-  if (first === undefined) return "";
-  if (ended.length === 1) return reviewerResultText(first[0].review, first[1]);
-  const lines = ended.map(([e, v]) => {
-    const line = prSummaryLine(v.prSummary);
-    return `- ${shortName(e.review.pull)}：${viewWords(v)}${line ? `\n  ${line}` : ""}`;
-  });
-  return `${askerName(first[0].review)}请你代审的 ${String(ended.length)} 个 PR 结束了：\n${lines.join("\n")}\n详情在你的看板上（/board）。`;
 }

@@ -80,13 +80,13 @@ export const terminalApprovalText = defineCatalog({
     endLatest: (p: { text: string }) => `Latest turn: ${p.text}`,
     approvalsUnavailable: "I could not reach the setting just now. Try again in a moment.",
     summaryEvery: (p: { minutes: string }) =>
-      `A terminal conversation that keeps working on its own (turns another session or a schedule started) is summed up at most once every ${p.minutes} minutes; the end of a turn you started, or one that asks you something, comes at once. \`/approvals summary <minutes>|off\` changes it.`,
+      `A terminal conversation that keeps working on its own (turns another session or a schedule started) is summed up at most once every ${p.minutes} minutes; the end of a turn you started, or one that asks you something, comes at once. The reviews others asked of you are summed up the same way, in one message. \`/approvals summary <minutes>|off\` changes it.`,
     summaryNever:
-      "Summaries are off: only the end of a turn you started, or one that asks you something, comes here. `/approvals summary 60` turns them back on.",
+      "Summaries are off: only the end of a turn you started, or one that asks you something, comes here, and the reviews others asked of you are not summed up (see /board). `/approvals summary 60` turns them back on.",
     summarySet: (p: { minutes: string }) =>
-      `Done: a conversation that keeps working on its own is summed up at most once every ${p.minutes} minutes.`,
+      `Done: a conversation that keeps working on its own, and the reviews others asked of you, are summed up at most once every ${p.minutes} minutes.`,
     summaryOff:
-      "Done: no more summaries; the end of a turn you started, or one that asks you something, still comes here.",
+      "Done: no more summaries, of terminal conversations or of the reviews others asked of you (see /board); the end of a turn you started, or one that asks you something, still comes here.",
     summaryUsage:
       "Use `/approvals summary <minutes>` with 15 to 1440 minutes, `/approvals summary off`, or `/approvals summary` to see it.",
   },
@@ -153,10 +153,12 @@ export const terminalApprovalText = defineCatalog({
     endLatest: (p) => `最新一轮：${p.text}`,
     approvalsUnavailable: "暂时读不到这个设置，请稍后再试。",
     summaryEvery: (p) =>
-      `其他会话或定时任务驱动、持续在跑的终端会话，最多每 ${p.minutes} 分钟汇总一次；你自己发起的回合、或在问你的回合，结束时立即推送。发 \`/approvals summary <分钟>|off\` 修改。`,
-    summaryNever: "汇总已关闭：只推送你自己发起的回合、或在问你的回合。发 `/approvals summary 60` 重新开启。",
-    summarySet: (p) => `已设置：持续工作的终端会话最多每 ${p.minutes} 分钟汇总一次。`,
-    summaryOff: "已关闭汇总；你自己发起的回合、或在问你的回合，结束时仍会推送。",
+      `其他会话或定时任务驱动、持续在跑的终端会话，最多每 ${p.minutes} 分钟汇总一次；你自己发起的回合、或在问你的回合，结束时立即推送。别人请你代审的评审同理，合成一条汇总。发 \`/approvals summary <分钟>|off\` 修改。`,
+    summaryNever:
+      "汇总已关闭：只推送你自己发起的回合、或在问你的回合；别人请你代审的评审也不再汇总（结果见 /board）。发 `/approvals summary 60` 重新开启。",
+    summarySet: (p) => `已设置：持续工作的终端会话、以及别人请你代审的评审，最多每 ${p.minutes} 分钟汇总一次。`,
+    summaryOff:
+      "已关闭汇总（终端会话和别人请你代审的评审都不再汇总，结果见 /board）；你自己发起的回合、或在问你的回合，结束时仍会推送。",
     summaryUsage:
       "用 `/approvals summary <分钟>`（15 到 1440），`/approvals summary off` 关闭，只发 `/approvals summary` 查看当前设置。",
   },

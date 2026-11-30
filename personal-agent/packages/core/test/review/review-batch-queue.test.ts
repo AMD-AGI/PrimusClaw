@@ -51,7 +51,7 @@ function texts(world: HandoffWorld, mine: boolean): string[] {
     .flatMap((r) => (r.op === "send" ? [textOf(r.message)] : []));
 }
 
-test("fifteen handed over start ten queue five and the asker hears when they start", async () => {
+test("fifteen handed over start ten queue five and the asker hears how they end, not when the queued ones start", async () => {
   const world = queuedWorld(15);
   assert.deepEqual(await handBack(world, handoffEvent({ prs: PRS })), ["delivered"]);
   // One request with all fifteen: none refused.
@@ -74,18 +74,15 @@ test("fifteen handed over start ten queue five and the asker hears when they sta
     ),
     text,
   );
-  // Bob hears which of his started and which wait.
-  const bob = texts(world, false).join(" ");
-  assert.equal(bob.split("已作为你看板上的事项开始").length - 1, 10);
-  assert.equal(bob.split("已作为你看板上的事项排队").length - 1, 5);
-  // The asker hears when the waiting ones start, each by name, before their ends.
+  // Bob is told of none of them one by one (Claw's summary says how many he has open).
+  assert.equal(texts(world, false).join(" "), "");
+  // The asker is not told when the waiting ones start (the receipt said they would, on their own): only how they end.
   const summaries = texts(world, true).filter((t) => t.includes("代审进度"));
-  const notes = summaries.filter((s) => s.includes("排队结束，已开始 review"));
-  assert.equal(notes.length, 1, summaries.join("\n---\n"));
-  const [note = ""] = notes;
-  for (const pr of PRS.slice(10)) assert.ok(note.includes(`- ${pr}：排队结束，已开始 review`), note);
-  assert.ok(PRS.slice(0, 10).every((pr) => !note.includes(`- ${pr}：排队结束`)));
-  assert.ok(summaries.indexOf(note) < summaries.length - 1); // (and the ends come after)
+  assert.deepEqual(
+    summaries.filter((s) => s.includes("排队结束")),
+    [],
+    summaries.join("\n---\n"),
+  );
   assert.equal(
     summaries.reduce((n, s) => n + s.split("：结论：批准，已合入").length - 1, 0),
     15,

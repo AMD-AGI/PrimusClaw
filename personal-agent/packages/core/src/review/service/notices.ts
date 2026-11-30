@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What the reviewer and the asker are told in their own chats: that a review was asked of the reviewer and started, that it
- * waits for them (with their item's card), how it ended; that the asker must link their key, or the reviewer must connect
- * GitHub (once a day each); and that what waits for the reviewer does not reach their chat.
+ * What the reviewer and the asker are told in their own chats: that a review asked of the reviewer waits for them (with their
+ * item's card); that the asker must link their key, or the reviewer must connect GitHub (once a day each); and that what waits
+ * for the reviewer does not reach their chat. That a review was asked of the reviewer, started and ended is not told here: Claw
+ * sums it up for them, once every `/approvals summary` minutes (`review-digest.ts`).
  */
 
 import { errorKind } from "../../claw/errors.js";
@@ -13,7 +14,7 @@ import { errorName } from "../../errors.js";
 import { reachWords } from "../../locales/review-github.js";
 import type { Conversation, ConversationRef, UserRef } from "../../ports/surface.js";
 import { shortName } from "../../review-text/pull-ref.js";
-import { queueReason, shorts } from "../refusals.js";
+import { shorts } from "../refusals.js";
 import { askerName, type ReviewTurn, reviewerName } from "../review-turn.js";
 import { prSummaryLine } from "../summary.js";
 import { personalChat, say } from "./chat.js";
@@ -81,33 +82,6 @@ export class Notices {
   /** The reviewer's own 1:1 chat. */
   reviewerChat(review: ReviewTurn): Promise<Conversation | undefined> {
     return personalChat(this.deps, { userId: review.actorId, channelUserId: review.actorChannelId }, review.asked);
-  }
-
-  async tellReviewer(review: ReviewTurn, text: string): Promise<void> {
-    try {
-      const chat = await this.reviewerChat(review);
-      if (chat !== undefined) await say(this.deps, chat, text);
-    } catch (err) {
-      this.deps.logger.warn("the reviewer could not be told about a review asked of them", { error: errorName(err) });
-    }
-  }
-
-  /** The reviewer hears, in their own chat, that someone asked a review of them and that it is an item on their board. */
-  async tellReviewerStarted(review: ReviewTurn): Promise<void> {
-    const item = review.item;
-    const seq = item?.seq ? `（事项 #${String(item.seq)}）` : "";
-    const verb = review.reviewOnly ? "review（只 review，不合入）" : "review 合入";
-    const held =
-      review.mergeHeld && !review.reviewOnly
-        ? "合入前会先请你确认（卡片按钮或回复「批准 #编号」），你确认之前不会合入。"
-        : "";
-    const state = item?.queued
-      ? `已作为你看板上的事项排队${seq}（${queueReason(item.queued, "你", askerName(review), true)}），名额空出后会自动开始`
-      : `已作为你看板上的事项开始${seq}`;
-    await this.tellReviewer(
-      review,
-      `${askerName(review)}在${review.where}请你代 ${verb} ${shortName(review.pull)}，${state}，用你的 GitHub 账号和你的模型额度。${held}发 /board 查看或停止。`,
-    );
   }
 
   /** The reviewer's item as Claw shows it to them, read with their own key; undefined when it cannot be. */

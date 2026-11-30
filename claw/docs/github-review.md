@@ -166,6 +166,33 @@ credentials with the request: `x-acting-as-token` (X's delegated identity-provid
 - A review again (below) continues only the last closed review of the same pull request with the same owner and the same
   requester: a new request from R continues R's last request of X, never X's own review or another requester's.
 
+### What the reviewer and the one who asked are told
+
+A review asked of someone else used to say itself three times to the one it was asked of (X): when it started, a "Run completed" card
+and the end, and as many times again for each re-review of a pull request; and the asker (R) heard every stage. Now:
+
+- **X is told in one message per interval, not line by line.** A review someone else asked of X that ends without being stopped is
+  marked on its item as its requester view is frozen (`params.review_digest`; `freezeRequesterView`, which every close passes through,
+  so a review counts once). Every tick of the assistant sweep, `runReviewDigestSweep` (`assistant/review-digest.ts`) says, once per
+  person, `/approvals summary` minutes after the first mark (15 to 1440, 60 by default, 60 where remote agents are not enabled, since
+  nothing can set it there; `off` says nothing and drops the marks, the results being on the board): how many pull requests have a
+  result, how they ended (approved and merged, approved only, merged some other way, changes requested, comment only, ended with no
+  conclusion), one line per pull request (several reviews of one are one line with their number, the last one's result; at most 8 lines),
+  how many reviews are still open, and whether any waits for X. The marks are cleared and the message stored in one transaction, under
+  the rows' lock, with a key made of the person and their first mark: a crash leaves the marks, a second replica says nothing a second
+  time. It is a notice of X's assistant chat, so X's quiet hours and pause hold it. `/approvals off` is the terminal switch and does not
+  reach it. A stopped review is not summed up, nor is X's own review (it has its own result notices).
+- **What needs X still comes at once, as before:** a merge or approval held for X's confirmation, with its card; a review that failed or
+  could not run; a question only X can answer. A review session no longer announces `run.completed` (its `config.review_target`); it
+  still announces `run.failed`.
+- **R is told the conclusions that ask something of them and the end, not the stages in between.** Told as they come: the end (its
+  conclusion, whether it merged), a failure, a wait for X, changes requested, a comment. Not told: that the review waits for a slot, that
+  it started, an approval that is not merged yet (the end carries it within minutes). A merge GitHub refuses on a conflict or the branch's
+  rules is told to R as before (`review-conflict.ts`).
+
+Deploy Claw first and the personal agent after: the personal agent no longer sends X the start and end lines, so one that runs ahead of a
+Claw without the summary leaves X with nothing until Claw is rolled.
+
 ### A review whose held write lapsed is run again by the server
 
 A write a review holds for the acting user (an approval or a merge, `confirmation_required`) lapses in one of two ways: the pull request

@@ -75,7 +75,8 @@ for (const clawSays of [false, true]) {
     assert.ok(text.includes("Bob 批准后，用 Bob 的账号合入（Bob 需要确认，TA 确认之前不会合入）"), text);
     assert.ok(!text.includes("全自动") && !text.includes("无需人工确认") && !text.includes("不会自动合"));
     assert.ok(!text.includes("你自己的 GitHub 账号合") && !text.includes("前提是 PR 是你提的"), text);
-    assert.ok(toOthers(world).includes("合入前会先请你确认"), "Bob is told his confirmation is asked");
+    // (Bob is not told at the start: the merge that waits for him reaches him as the card that asks for his confirmation)
+    assert.equal(toOthers(world), "");
   });
 }
 
@@ -152,9 +153,9 @@ test("a handoff from a claw that names none sends none", async () => {
   assert.ok(!("handoffId" in (requests(world)[0]?.[1] ?? {})) || requests(world)[0]?.[1].handoffId === undefined);
 });
 
-for (const [reason, why, bobWhy] of [
-  ["too_many_from_requester", "你请 Bob 做的代审已满", "有同事请你做的代审已满"],
-  ["too_many_requested_reviews", "Bob 手上别人请 TA 做的代审已满", "你手上别人请你做的代审已满"],
+for (const [reason, why] of [
+  ["too_many_from_requester", "你请 Bob 做的代审已满"],
+  ["too_many_requested_reviews", "Bob 手上别人请 TA 做的代审已满"],
 ] as const) {
   test(`a handoff claw queues is answered from claws answer with its numbers and why it waits (${reason})`, async () => {
     const world = handoffWorld({ seqFrom: 1, queueAfter: 1, queueReason: reason });
@@ -162,9 +163,8 @@ for (const [reason, why, bobWhy] of [
     const text = said(world);
     assert.ok(text.includes(`已建 Bob 看板上的事项：${PR} #1、${PR2} #2。`), text);
     assert.ok(text.includes(`已开始 1 个（${PR}），排队 1 个（${PR2}；${why}），排队的会自动开始，不用再发。`), text);
-    const bob = toOthers(world);
-    assert.ok(bob.includes(`已作为你看板上的事项排队（事项 #2）（${bobWhy}），名额空出后会自动开始`), bob);
-    assert.ok(bob.includes("已作为你看板上的事项开始（事项 #1）"), bob);
+    // Bob is not told of either one by one: Claw's summary counts what he has open.
+    assert.equal(toOthers(world), "");
   });
 }
 

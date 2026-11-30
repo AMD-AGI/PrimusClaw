@@ -97,7 +97,7 @@ test("with no word it says the whole state in one message: the switch, the summa
     r.said[0],
     [
       "Approvals from terminals are on: when Claude Code in a terminal of yours asks (run, edit, plan, a question), I put it to you here.",
-      "A terminal conversation that keeps working on its own (turns another session or a schedule started) is summed up at most once every 60 minutes; the end of a turn you started, or one that asks you something, comes at once. `/approvals summary <minutes>|off` changes it.",
+      "A terminal conversation that keeps working on its own (turns another session or a schedule started) is summed up at most once every 60 minutes; the end of a turn you started, or one that asks you something, comes at once. The reviews others asked of you are summed up the same way, in one message. `/approvals summary <minutes>|off` changes it.",
       "Muted conversations (2): what they ask, wait for or finish stays in their terminals. `/approvals unmute #12` brings one back.",
       "- #12 · clean · alice-dev-pod (muted since 11-26 03:21Z)",
       "- #9 · 写博客 · laptop (muted since 11-25 10:00Z)",
@@ -109,7 +109,7 @@ test("with no word it says the whole state in one message: the switch, the summa
     r.said.at(-1),
     [
       "终端审批推送已开启：你终端里的 Claude Code 要你确认（运行、修改、计划、提问）时，我会推到这里。",
-      "其他会话或定时任务驱动、持续在跑的终端会话，最多每 60 分钟汇总一次；你自己发起的回合、或在问你的回合，结束时立即推送。发 `/approvals summary <分钟>|off` 修改。",
+      "其他会话或定时任务驱动、持续在跑的终端会话，最多每 60 分钟汇总一次；你自己发起的回合、或在问你的回合，结束时立即推送。别人请你代审的评审同理，合成一条汇总。发 `/approvals summary <分钟>|off` 修改。",
       "已静音的会话（2 个）：它们的提问、等待和完成只留在终端里。发 `/approvals unmute #12` 恢复其中一个。",
       "- #12 · clean · alice-dev-pod（11-26 03:21Z 起静音）",
       "- #9 · 写博客 · laptop（11-25 10:00Z 起静音）",
@@ -222,10 +222,14 @@ test("summary: read, set in minutes or off; anything else gets its usage and cal
   assert.match(r.said.at(-1) ?? "", /at most once every 60 minutes/);
   await r.command.run(r.route("zh"), "summary 120");
   assert.match(r.said.at(-1) ?? "", /最多每 120 分钟汇总一次/);
+  assert.match(r.said.at(-1) ?? "", /别人请你代审的评审/, "the interval is the reviews' too");
   await r.command.run(r.route(), "summary OFF");
-  assert.match(r.said.at(-1) ?? "", /no more summaries/);
+  assert.match(
+    r.said.at(-1) ?? "",
+    /no more summaries, of terminal conversations or of the reviews others asked of you/,
+  );
   await r.command.run(r.route(), "summary");
-  assert.match(r.said.at(-1) ?? "", /Summaries are off/);
+  assert.match(r.said.at(-1) ?? "", /Summaries are off.*the reviews others asked of you are not summed up/);
   for (const bad of ["summary 5", "summary 2000", "summary soon", "summary -1"]) {
     await r.command.run(r.route(), bad);
     assert.match(r.said.at(-1) ?? "", /15 to 1440/, bad);

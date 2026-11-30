@@ -212,15 +212,15 @@ test("the asker sees four things and nothing else of bobs item", async () => {
   assert.ok(world.claw.calls.filter((c) => c[0] === "view").every((c) => c[1] === "tok-aad-a"));
 });
 
-test("bob hears it started on his board and how it ended", async () => {
+test("bob is told neither that it started nor how it ended, line by line: Claw sums it up for him; alice still hears the end", async () => {
   const world = reviewWorld();
   items(world);
   world.claw.views.set("item-1", { status: "done", verdict: "approve", merged: true });
   await ask(world, `请 {Bob} 帮我 review 合入 ${PR}`);
   for (let i = 0; i < 4; i += 1) await world.clock.advance(30_000);
-  const bob = saidIn(world.surface, "personal:aad-b");
-  assert.ok(bob.includes("已作为你看板上的事项开始（事项 #7）"), bob);
-  assert.ok(bob.includes(`Alice请你代审的 ${PR}：结论：批准，已合入`), bob);
+  assert.equal(saidIn(world.surface, "personal:aad-b"), "");
+  const alice = saidIn(world.surface, CONV);
+  assert.ok(alice.includes(`${PR}（Bob 代审）：结论：批准，已合入`), alice);
 });
 
 test("the asker gets a card with stop for each item in their own chat", async () => {

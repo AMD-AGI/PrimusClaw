@@ -34,8 +34,8 @@ describe("notification outbox", { skip }, () => {
   const deliver = () => outbox.deliverDue({ transport, resolve: pub, allowedHosts: new Set() });
   const makeDue = () => q("UPDATE claw_notification_outbox SET next_attempt_at = NOW() - interval '1 second' WHERE delivered_at IS NULL AND dropped_at IS NULL");
 
-  async function seedRun(opts: { sid: string; tid: string; owner?: string; trigger?: string; seconds?: number; notify?: unknown; messageId?: string }) {
-    const cfg: Record<string, unknown> = opts.trigger ? { trigger_id: opts.trigger } : {};
+  async function seedRun(opts: { sid: string; tid: string; owner?: string; trigger?: string; seconds?: number; notify?: unknown; messageId?: string; config?: Record<string, unknown> }) {
+    const cfg: Record<string, unknown> = { ...(opts.trigger ? { trigger_id: opts.trigger } : {}), ...opts.config };
     if (opts.notify !== undefined) cfg.notify_on_finish = opts.notify;
     await q(
       "INSERT INTO claw_sessions (session_id, name, user_id, mode, config) VALUES ($1, 'nightly', $2, 'claw', $3::jsonb) ON CONFLICT DO NOTHING",
@@ -155,6 +155,26 @@ describe("notification outbox", { skip }, () => {
         await seedRun({ sid: `s-c${i}`, tid: `t-c${i}`, seconds: c.seconds, notify: c.notify, trigger: c.trigger });
         await outbox.recordRunFinished({ sessionId: `s-c${i}`, taskIds: [`t-c${i}`], outcome: "completed" });
         assert.equal((await rows()).length, c.announced ? 1 : 0, c.name);
+      }
+    });
+
+    test("a review session (bound to one pull request) is announced when its run failed, never when it completed; any other session is as before", async () => {
+      // 2026-11-23 to 11-30: 38 of 39 "Run completed" cards of review sessions said what the review's own end line said again.
+      const target = { owner: "AMD-AGI", repo: "demo", number: 7 };
+      const cases: Array<{ name: string; config: Record<string, unknown>; outcome: "completed" | "failed"; type: string | null }> = [
+        { name: "a review session that completed", config: { acting_as: "u1", review_target: target }, outcome: "completed", type: null },
+        { name: "a review session that failed", config: { acting_as: "u1", review_target: target }, outcome: "failed", type: "run.failed" },
+        { name: "a review session asked of someone else that completed", config: { acting_as: "u1", review_target: target, requested_by: { user_id: "u2", label: "U Two" } }, outcome: "completed", type: null },
+        { name: "an acting session with no pull request bound that completed", config: { acting_as: "u1" }, outcome: "completed", type: "run.completed" },
+        { name: "an ordinary session that completed", config: {}, outcome: "completed", type: "run.completed" },
+        { name: "an ordinary session that failed", config: {}, outcome: "failed", type: "run.failed" },
+      ];
+      await subscribe();
+      for (const [i, c] of cases.entries()) {
+        await q("DELETE FROM claw_notification_outbox");
+        await seedRun({ sid: `s-r${i}`, tid: `t-r${i}`, seconds: 120, notify: true, config: c.config });
+        await outbox.recordRunFinished({ sessionId: `s-r${i}`, taskIds: [`t-r${i}`], outcome: c.outcome, ...(c.outcome === "failed" ? { failureReason: "boom" } : {}) });
+        assert.deepEqual((await rows()).map((r) => r.payload.type), c.type === null ? [] : [c.type], c.name);
       }
     });
 
