@@ -38,7 +38,7 @@ import { within } from "./statefile.js";
 import { boxName, findPane, tmuxRunner, type PaneLookup } from "./terminal-input.js";
 import { SESSION_ID_RE, localPidDomain, readTerminals, readTerminalsAsync, terminalsDir } from "./terminals.js";
 import { errMessage, isObject, type Logger } from "./util.js";
-import { pendingToolIn, waitingOn } from "./pending-tool.js";
+import { pendingToolsIn, waitingOn } from "./pending-tool.js";
 
 /** idle: nothing holds it open. live: a process (a terminal) does. attached: this connector holds it. unknown: the check could not be made. */
 export type ResumableState = "idle" | "live" | "attached" | "unknown";
@@ -60,8 +60,9 @@ export interface Resumable {
   /** With `waiting`: what it waits for, in Claude Code's words ("input needed"), short and scrubbed. */
   waiting_for?: string;
   /**
-   * With `waiting` on a tool call: which (`Run: rm -rf ...`, as a phone card says it, short and scrubbed), from the end of its
-   * transcript (pending-tool.ts); Claude Code's own words say only "permission prompt". Absent when no call is unanswered.
+   * With `waiting` on tool calls: which (`Run: rm -rf ...`, as a phone card says it; several are joined by "; "; short and scrubbed),
+   * from the end of its transcript (pending-tool.ts); Claude Code's own words say only "permission prompt". Absent when no call is
+   * unanswered.
    */
   waiting_on?: string;
   /**
@@ -1134,11 +1135,11 @@ export class AttachSupport {
     }
   }
 
-  /** The tool call a conversation waits on, as its card would say it, from the end of its transcript; null when none is unanswered. */
+  /** The tool calls a conversation has no result for, as a card would say them, from the end of its transcript; null when none. */
   private pendingCall(ref: string): string | null {
     const file = this.transcriptPath(ref);
-    const call = file ? pendingToolIn(file) : null;
-    const on = call ? cleanTitle(waitingOn(call)) : "";
+    const calls = file ? pendingToolsIn(file) : [];
+    const on = calls.length ? cleanTitle(waitingOn(calls)) : "";
     return on || null;
   }
 

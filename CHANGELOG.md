@@ -487,9 +487,11 @@ release version, and its `appVersion` stays `latest`.
   `CLAUDE_CODE_SESSION_ATTENDED=0` are left alone as before, and so is Codex in bypass mode (its hard prompts there were not measured).
 - Connector and Claw: the notice that a conversation has waited a minute in a terminal said only "permission prompt" (Claude Code's
   own two words), in English inside the Chinese sentence. A connector now reports `waiting_on` with a waiting conversation, the tool
-  call it waits on as a card says it (`Run: rm -rf $VICTIM/*`, `Edit src/main.ts`, `Question: Which color?`), read from the end of the
-  conversation's transcript with credentials masked. Claw's notice names it, and says Claude Code's reasons in the owner's language
-  ("权限确认", "需要你输入"). The call needs connector 0.3.8; an older connector's notice carries the reason alone.
+  calls it has no result for as a card says them (`Run: rm -rf $VICTIM/*`, `Edit src/main.ts`, `Question: Which color?`; several joined
+  by `; `), read from the end of the conversation's transcript with credentials masked. Claw's notice names them, and says Claude Code's
+  reasons in the owner's language ("权限确认", "需要你输入"). The calls need connector 0.3.8; an older connector's notice carries the
+  reason alone. Everything a machine reported in the notice (its name, the agent, the title, the reason, the calls) is now shown as
+  characters, never as markdown: a title such as `[Confirm](https://x)` was a link.
 - Connector: tapping "take over" within ten seconds of a terminal's last write (a `claude -p` that had just returned, a terminal
   that had just exited) was refused `recently_written` with "try again in a minute", though the phone's card had offered the
   conversation as free. The start now waits for the rest of the ten seconds the transcript has to be quiet and makes the whole

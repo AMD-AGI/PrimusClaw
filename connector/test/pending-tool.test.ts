@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What a conversation open in a terminal waits on, read from the end of its transcript (pending-tool.ts). The entries are the shapes
+ * What a conversation open in a terminal waits on (the calls it has no result for), read from the end of its transcript (pending-tool.ts). The entries are the shapes
  * Claude Code 2.1.332 was measured to write: every content block of an assistant message is a line of its own, a tool call is
  * written before the dialog that asks about it opens, and its result is a `user` line of `tool_result` blocks after it.
  */
@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test, { describe } from "node:test";
-import { pendingToolIn, pendingToolOfTail, waitingOn } from "../src/pending-tool.js";
+import { pendingToolsIn, pendingToolsOfTail, waitingOn } from "../src/pending-tool.js";
 import { tmpdir } from "./support/tmp.js";
 
 const jl = (...entries: Array<Record<string, unknown>>) => entries.map((e) => JSON.stringify(e)).join("\n") + "\n";
@@ -22,42 +22,54 @@ const text = (t: string) => ({ type: "assistant", message: { role: "assistant", 
 const prompt = (t: string) => ({ type: "user", message: { role: "user", content: t }, promptSource: "user" });
 const NOISE = [{ type: "system", subtype: "turn_duration" }, { type: "last-prompt", lastPrompt: "x" }, { type: "api-request" }, { type: "cost-state" }];
 
-describe("the tool call a conversation waits on", () => {
-  test("the newest tool call with no result yet, whatever else Claude Code wrote after it", () => {
+const names = (calls: Array<{ tool_name: string }>) => calls.map((c) => c.tool_name);
+
+describe("the tool calls a conversation waits on", () => {
+  test("the call with no result yet, whatever else Claude Code wrote after it", () => {
     const tail = jl(prompt("clean up"), text("I will remove them."), call("t1", "Bash", { command: "rm -rf $VICTIM/*", description: "d" }), ...NOISE);
-    assert.deepEqual(pendingToolOfTail(tail), { tool_name: "Bash", tool_input: { command: "rm -rf $VICTIM/*", description: "d" } });
+    assert.deepEqual(pendingToolsOfTail(tail), [{ tool_name: "Bash", tool_input: { command: "rm -rf $VICTIM/*", description: "d" } }]);
   });
 
   test("none once its result is written, or when the turn ends on words or a new prompt", () => {
-    assert.equal(pendingToolOfTail(jl(prompt("go"), call("t1", "Bash", { command: "ls" }), result("t1"), ...NOISE)), null);
-    assert.equal(pendingToolOfTail(jl(prompt("go"), call("t1", "Bash", { command: "ls" }), result("t1"), text("done"))), null);
-    assert.equal(pendingToolOfTail(jl(call("t1", "Bash", { command: "ls" }), prompt("never mind"))), null);
-    assert.equal(pendingToolOfTail(""), null);
+    assert.deepEqual(pendingToolsOfTail(jl(prompt("go"), call("t1", "Bash", { command: "ls" }), result("t1"), ...NOISE)), []);
+    assert.deepEqual(pendingToolsOfTail(jl(prompt("go"), call("t1", "Bash", { command: "ls" }), result("t1"), text("done"))), []);
+    assert.deepEqual(pendingToolsOfTail(jl(call("t1", "Bash", { command: "ls" }), prompt("never mind"))), []);
+    assert.deepEqual(pendingToolsOfTail(""), []);
   });
 
-  test("of several calls made together, the first without a result: the one the dialog asks about", () => {
+  test("calls made together are answered in any order: the ones without a result are named, oldest first", () => {
     const both = jl(prompt("go"), text("two things"), call("a", "Bash", { command: "first" }), call("b", "Edit", { file_path: "/w/x.ts" }), ...NOISE);
-    assert.equal(pendingToolOfTail(both)?.tool_name, "Bash");
-    assert.equal(pendingToolOfTail(jl(prompt("go"), call("a", "Bash", { command: "first" }), call("b", "Edit", { file_path: "/w/x.ts" }), result("a")))?.tool_name, "Edit");
-    assert.equal(pendingToolOfTail(jl(prompt("go"), call("a", "Bash", { command: "first" }), call("b", "Edit", { file_path: "/w/x.ts" }), result("a", "b"))), null);
+    assert.deepEqual(names(pendingToolsOfTail(both)), ["Bash", "Edit"], "both ask: both named");
+    assert.deepEqual(names(pendingToolsOfTail(jl(prompt("go"), call("a", "Bash", { command: "first" }), call("b", "Edit", { file_path: "/w/x.ts" }), result("a")))), ["Edit"]);
+    // The later call finished (a read needs no question) while the earlier one still asks: it is the earlier one that waits.
+    assert.deepEqual(names(pendingToolsOfTail(jl(prompt("go"), text("two things"), call("a", "Bash", { command: "rm -rf $X/*" }), call("b", "Read", { file_path: "/w/x.ts" }), result("b"), ...NOISE))), ["Bash"]);
+    assert.deepEqual(pendingToolsOfTail(jl(prompt("go"), call("a", "Bash", { command: "first" }), call("b", "Edit", { file_path: "/w/x.ts" }), result("a", "b"))), []);
+    // A run of calls over several messages with no words between them: the answered ones are skipped, the one that asks is found.
+    assert.deepEqual(names(pendingToolsOfTail(jl(prompt("go"), call("a", "Read", { file_path: "/w/a" }), result("a"), call("b", "Read", { file_path: "/w/b" }), result("b"), call("c", "Bash", { command: "ls" })))), ["Bash"]);
   });
 
   test("an earlier call that was never answered does not count once a later turn went on", () => {
-    assert.equal(pendingToolOfTail(jl(call("old", "Bash", { command: "ls" }), prompt("skip it"), text("ok"), call("t2", "Bash", { command: "pwd" }), result("t2"))), null);
+    assert.deepEqual(pendingToolsOfTail(jl(call("old", "Bash", { command: "ls" }), prompt("skip it"), text("ok"), call("t2", "Bash", { command: "pwd" }), result("t2"))), []);
+    assert.deepEqual(names(pendingToolsOfTail(jl(call("old", "Bash", { command: "ls" }), text("on to the next"), call("t2", "Bash", { command: "pwd" })))), ["Bash"]);
+    assert.equal(pendingToolsOfTail(jl(call("old", "Bash", { command: "ls" }), text("on to the next"), call("t2", "Edit", { file_path: "/w/x" })))[0]!.tool_name, "Edit", "only the newest run");
   });
 
-  test("a line cut in the middle (the tail starts anywhere), and lines that are not JSON, are ignored", () => {
-    const tail = `ssage":{"content":"cut"}}\nnot json\n` + jl(call("t1", "Write", { file_path: "/w/new.ts", content: "x" }));
-    assert.equal(pendingToolOfTail(tail)?.tool_name, "Write");
+  test("a line cut in the middle (the tail starts anywhere), lines that are not JSON, and meta lines are ignored", () => {
+    const tail = `ssage":{"content":"cut"}}\nnot json\n` + jl(call("t1", "Write", { file_path: "/w/new.ts", content: "x" }), { type: "user", isMeta: true, message: { role: "user", content: "<system-reminder>x</system-reminder>" } });
+    assert.deepEqual(names(pendingToolsOfTail(tail)), ["Write"]);
   });
 
-  test("said as the card says it: the tool and what it would do, one line; a question by its words", () => {
-    assert.equal(waitingOn({ tool_name: "Bash", tool_input: { command: "rm -rf\n  $VICTIM/*" } }), "Run: rm -rf $VICTIM/*");
-    assert.equal(waitingOn({ tool_name: "Edit", tool_input: { file_path: "/w/x.ts" } }), "Edit /w/x.ts");
-    assert.equal(waitingOn({ tool_name: "mcp__fs__read", tool_input: {} }), "MCP tool fs / read");
-    assert.equal(waitingOn({ tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which color?", options: [] }] } }), "Question: Which color?");
-    assert.equal(waitingOn({ tool_name: "AskUserQuestion", tool_input: {} }), "AskUserQuestion");
-    assert.equal(waitingOn({ tool_name: "ExitPlanMode", tool_input: {} }), "ExitPlanMode");
+  test("said as the card says it: the tool and what it would do, one line; a question by its words; several joined, the rest counted", () => {
+    const one = (tool_name: string, tool_input: Record<string, unknown>) => waitingOn([{ tool_name, tool_input }]);
+    assert.equal(one("Bash", { command: "rm -rf\n  $VICTIM/*" }), "Run: rm -rf $VICTIM/*");
+    assert.equal(one("Edit", { file_path: "/w/x.ts" }), "Edit /w/x.ts");
+    assert.equal(one("mcp__fs__read", {}), "MCP tool fs / read");
+    assert.equal(one("AskUserQuestion", { questions: [{ question: "Which color?", options: [] }] }), "Question: Which color?");
+    assert.equal(one("AskUserQuestion", {}), "AskUserQuestion");
+    assert.equal(one("ExitPlanMode", {}), "ExitPlanMode");
+    const c = (n: number) => ({ tool_name: "Bash", tool_input: { command: `cmd${n}` } });
+    assert.equal(waitingOn([c(1), c(2)]), "Run: cmd1; Run: cmd2");
+    assert.equal(waitingOn([c(1), c(2), c(3), c(4), c(5)]), "Run: cmd1; Run: cmd2; Run: cmd3; +2 more");
   });
 
   test("a file: only its end is read, and a missing or unreadable one says nothing", () => {
@@ -65,8 +77,8 @@ describe("the tool call a conversation waits on", () => {
     const f = path.join(dir, "t.jsonl");
     // Far more than the window before the call: the cut first line is dropped, the call is found.
     fs.writeFileSync(f, jl(...Array.from({ length: 4000 }, (_, i) => text(`filler ${i} ${"x".repeat(200)}`))) + jl(call("t1", "Bash", { command: "make" })));
-    assert.equal(pendingToolIn(f)?.tool_name, "Bash");
-    assert.equal(pendingToolIn(path.join(dir, "missing.jsonl")), null);
-    assert.equal(pendingToolIn(dir), null, "a directory is no transcript");
+    assert.deepEqual(names(pendingToolsIn(f)), ["Bash"]);
+    assert.deepEqual(pendingToolsIn(path.join(dir, "missing.jsonl")), []);
+    assert.deepEqual(pendingToolsIn(dir), [], "a directory is no transcript");
   });
 });

@@ -24,6 +24,7 @@
  * own lag, `TERMINAL_REPORT_LAG_MS`) that still says it waits.
  */
 import pino from "pino";
+import { inertMd } from "../assistant/inert-md.js";
 import { CLAW_ASSISTANT_ENABLED } from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { approvalsEnabled, onlineSql, terminalMuted } from "./store.js";
@@ -86,15 +87,17 @@ const oneLine = (text: unknown, max: number): string => {
 
 /** The words of a notice, in `lang`. Pure, for the tests. What the connector reported is quoted text, one line each. */
 export function terminalWaitText(n: TerminalWaitNotice, lang: "zh" | "en"): string {
-  const machine = oneLine(n.machine, NAME_MAX) || n.connectorId.slice(0, 8);
+  // Everything a machine reported is quoted text in a notice the owner reads as markdown: made inert (`inertMd`), so that a title, a
+  // command or a name such as "[Confirm](https://x)" is shown as those characters, never as a link.
+  const machine = inertMd(oneLine(n.machine, NAME_MAX)) || n.connectorId.slice(0, 8);
   // A claude agent's derived agent for the conversations already on the machine (id "<its id>-sessions") is named "<its name>
   // (existing sessions)" (connector/src/config.ts existingSessionAgents): to the owner it is the tool they started in that terminal.
   const name = oneLine(n.agent, NAME_MAX);
-  const agent = (n.agentId.endsWith("-sessions") ? name.replace(/ \(existing sessions\)$/, "") : name) || n.agentId;
-  const what = oneLine(n.title, TITLE_MAX) || oneLine(n.cwd, TITLE_MAX);
+  const agent = inertMd((n.agentId.endsWith("-sessions") ? name.replace(/ \(existing sessions\)$/, "") : name) || n.agentId);
+  const what = inertMd(oneLine(n.title, TITLE_MAX) || oneLine(n.cwd, TITLE_MAX));
   const said = oneLine(n.waitingFor, WAITING_FOR_MAX);
-  const why = REASONS[said.toLowerCase()]?.[lang] ?? said;
-  const on = oneLine(n.waitingOn, WAITING_ON_MAX);
+  const why = REASONS[said.toLowerCase()]?.[lang] ?? inertMd(said);
+  const on = inertMd(oneLine(n.waitingOn, WAITING_ON_MAX));
   const detail = [why, on].filter((t) => t !== "").join(lang === "zh" ? "：" : ": ");
   return lang === "zh"
     ? `${machine} 上终端里的 ${agent} 在等你${detail ? `（${detail}）` : ""}${what ? `：${what}` : ""}。已经等了一分多钟，回到那个终端处理。`

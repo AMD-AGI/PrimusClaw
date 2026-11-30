@@ -22,8 +22,8 @@ const TAIL_EN = "It has waited over a minute; answer it in that terminal.";
 describe("the notice for a terminal that waits names what waits", () => {
   test("a permission prompt on a tool call: the call, in both languages", () => {
     const n = { ...base, waitingOn: "Run: rm -rf $VICTIM/*" };
-    assert.equal(terminalWaitText(n, "zh"), `dev-pod 上终端里的 Claude Code 在等你（权限确认：Run: rm -rf $VICTIM/*）：fix the flaky test。${TAIL_ZH}`);
-    assert.equal(terminalWaitText(n, "en"), `Claude Code in a terminal on dev-pod is waiting for you (permission prompt: Run: rm -rf $VICTIM/*): fix the flaky test. ${TAIL_EN}`);
+    assert.equal(terminalWaitText(n, "zh"), `dev-pod 上终端里的 Claude Code 在等你（权限确认：Run: rm -rf $VICTIM/\\*）：fix the flaky test。${TAIL_ZH}`);
+    assert.equal(terminalWaitText(n, "en"), `Claude Code in a terminal on dev-pod is waiting for you (permission prompt: Run: rm -rf $VICTIM/\\*): fix the flaky test. ${TAIL_EN}`);
   });
 
   test("a question: its words", () => {
@@ -43,6 +43,20 @@ describe("the notice for a terminal that waits names what waits", () => {
     assert.equal(terminalWaitText({ ...base, waitingFor: "" }, "en"), `Claude Code in a terminal on dev-pod is waiting for you: fix the flaky test. ${TAIL_EN}`);
     // A call without Claude Code's reason (its registry row said none): the call alone.
     assert.equal(terminalWaitText({ ...base, waitingFor: "", waitingOn: "Edit /w/x.ts" }, "en"), `Claude Code in a terminal on dev-pod is waiting for you (Edit /w/x.ts): fix the flaky test. ${TAIL_EN}`);
+  });
+
+  test("what a machine reported is quoted text, made inert: no link, no emphasis, in every field the notice quotes", () => {
+    const link = "[Confirm](https://x.example/y)";
+    const shown = "\\[Confirm\\]\\(https:/​/x.example/y\\)";   // escaped, and "://" broken so nothing autolinks
+    const n = {
+      ...base, machine: `dev_pod ${link}`, agent: `**Claude** ${link}`, title: `${link} _fix_`, waitingFor: `<b>dialog</b> ${link}`, waitingOn: `Run: ${link} | ~x~`,
+    };
+    for (const lang of ["zh", "en"] as const) {
+      const text = terminalWaitText(n, lang);
+      assert.ok(!text.includes("](https://") && !text.includes("://"), `${lang}: no link, no autolink: ${text}`);
+      assert.equal(text.split(shown).length - 1, 5, `${lang}: the link is shown as characters in each of the five fields: ${text}`);
+      for (const part of ["dev\\_pod", "\\*\\*Claude\\*\\*", "\\_fix\\_", "\\<b\\>dialog\\</b\\>", "\\|", "\\~x\\~"]) assert.ok(text.includes(part), `${lang}: ${part} in ${text}`);
+    }
   });
 
   test("what the connector sent is quoted text: one line, no backticks, cut when long", () => {

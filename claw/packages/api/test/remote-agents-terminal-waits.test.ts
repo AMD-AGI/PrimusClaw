@@ -334,7 +334,7 @@ describe("conversations open in a terminal that wait for their person", { skip }
     assert.match(waits.terminalWaitText({ ...n, agent: "work claude (existing sessions)" }, "en"), /^work claude in a terminal/);
     assert.match(waits.terminalWaitText({ ...n, agent: "My Claude" }, "en"), /^My Claude in a terminal/);
     // Another agent whose own name ends so is not the derived one: its name is said as it is.
-    assert.match(waits.terminalWaitText({ ...n, agentId: "mine", agent: "Mine (existing sessions)" }, "en"), /^Mine \(existing sessions\) in a terminal/);
+    assert.match(waits.terminalWaitText({ ...n, agentId: "mine", agent: "Mine (existing sessions)" }, "en"), /^Mine \\\(existing sessions\\\) in a terminal/);
   });
 
   test("T12 a permission prompt is told with the tool call it waits on; an older connector's, by its reason alone", async () => {
@@ -350,7 +350,7 @@ describe("conversations open in a terminal that wait for their person", { skip }
     assert.equal(out.notices.length, 2);
     assert.deepEqual((await says("alice")).sort(), [
       "dev-pod 上终端里的 Claude Code 在等你（权限确认）：second。已经等了一分多钟，回到那个终端处理。",
-      "dev-pod 上终端里的 Claude Code 在等你（权限确认：Run: rm -rf $VICTIM/*）：fix the flaky test。已经等了一分多钟，回到那个终端处理。",
+      "dev-pod 上终端里的 Claude Code 在等你（权限确认：Run: rm -rf $VICTIM/\\*）：fix the flaky test。已经等了一分多钟，回到那个终端处理。",
     ].sort());
     // In English, to someone who writes English.
     const bobs = await machine("bob", "laptop");

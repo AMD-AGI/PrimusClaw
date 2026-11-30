@@ -390,8 +390,9 @@ roots = ["~/work"]
 
 Each entry also says, for a conversation a terminal holds open, what Claude Code says that terminal is doing (`activity`:
 `working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed" or
-"permission prompt", and `waiting_on`, the tool call it waits on as a phone card would say it, such as `Run: rm -rf $VICTIM/*`,
-read from the end of that conversation's transcript with credentials masked, and absent when no call is unanswered). The
+"permission prompt", and `waiting_on`, the tool calls it has no result for as a phone card would say them, such as
+`Run: rm -rf $VICTIM/*` (several are joined by `; `), read from the end of that conversation's transcript with credentials masked,
+and absent when no call is unanswered). The
 connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times, and the end of
 the transcript of a conversation that waits; nothing is started) and reports a change at once instead of at the next heartbeat, so a conversation a terminal has just opened, or one
 that starts waiting, reaches the phone within seconds. A change in the registry itself (a conversation that ended: a `claude -p`
