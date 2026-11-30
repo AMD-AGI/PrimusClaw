@@ -312,7 +312,7 @@ test("a call whose tool answered its own error is recorded as failed (status err
 });
 
 test("a call the platform refused (review_start answering already_merged) is never recorded as a success", async () => {
-  // Parity G3 (2026-11-07): the assistant's review_start refused a merged pull request with isError, and the session recorded the
+  // The assistant's review_start refused a merged pull request with isError, and the session recorded the
   // call as "success", which read as a review started.
   const refusal = JSON.stringify({ ok: false, error: "already_merged", message: "AMD-AGI/PrimusClaw#306 is already merged on GitHub, so nothing was started or handed over." });
   const session = scriptedSession([

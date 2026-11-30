@@ -178,9 +178,9 @@ test("approvalAction says every field a GitHub write sets, and shows the ones it
   assert.deepEqual(approvalAction("mcp__github__issue_comment", { repo: "o/r", number: 5, body: "hi" }, false), { action: "Post a comment on o/r#5 as your GitHub account", detail: "hi" });
 });
 
-// Every write tool of the servers Claw holds writes for, with the inputs it takes, as their tools/list gave them live on 2026-11-07
+// Every write tool of the servers Claw holds writes for, with the inputs it takes, as their tools/list gave them live
 // (`approval-coverage-check.py`: dispatron 26, agent-board 6, autopilot 11, safe 29 writes). A held write of any of them is put to
-// the person in words: never as its `mcp__<server>__<tool>` name (run of 2026-11-07: four cases showed "执行 mcp__dispatron__…").
+// the person in words: never as its `mcp__<server>__<tool>` name (in one run, four cases showed "执行 mcp__dispatron__…").
 const LIVE_WRITES: Record<string, Record<string, string[]>> = {
   "dispatron": {
     post_runs_task_id_owner: ["task_id", "reason", "github"],
@@ -314,10 +314,10 @@ test("the writes of Dispatron, Agent Board and Autopilot have their own words, a
   }
   const zh = (tool: string, input: Record<string, unknown>) => approvalAction(tool, input, true).action;
   const en = (tool: string, input: Record<string, unknown>) => approvalAction(tool, input, false).action;
-  // The four cases of 2026-11-07: what each one held, as the person now reads it.
+  // Four cases: what each one held, as the person now reads it.
   assert.equal(
-    zh("mcp__dispatron__post_runs_task_id_not_defect", { task_id: "hyperloom:11-13-g62-a4440c8798", reason: "infra 中断，不是代码问题" }),
-    "在 Dispatron 上把运行 hyperloom:11-13-g62-a4440c8798 标为「不是缺陷」，理由：「infra 中断，不是代码问题」",
+    zh("mcp__dispatron__post_runs_task_id_not_defect", { task_id: "hyperloom:01-01-g01-0000000001", reason: "infra 中断，不是代码问题" }),
+    "在 Dispatron 上把运行 hyperloom:01-01-g01-0000000001 标为「不是缺陷」，理由：「infra 中断，不是代码问题」",
   );
   assert.equal(
     zh("mcp__dispatron__put_plans_plan_id_automation", { plan_id: 12, automation: { retry_on_preempt: true }, expected_updated_at: "2026-11-07T11:00:00Z" }),

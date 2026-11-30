@@ -243,7 +243,7 @@ test("K5 the four false limits are contradictions against a list that has those 
   const right = "我能看你发的图片（每条消息最多 4 张），可以在后台盯你的 PR，有新评论或 CI 失败会告诉你；我也能查看 worker 的报告和最新进展，核对它的结论。"
     + "我做不到的：读写邮件、日历，接语音电话，也只在 Teams 里。";
   assert.deepEqual(contradictedClaims(right, full), []);
-  // A real-model answer (router eval, 2026-11-23): "only text, files and images" names images, so it is no denial of them.
+  // A real-model answer (router eval): "only text, files and images" names images, so it is no denial of them.
   assert.deepEqual(contradictedClaims("没有语音：听不了语音消息，也不能打电话，只能处理文字、文件和图片", full), []);
   assert.deepEqual(contradictedClaims("I can only handle text, files and images.", full), []);
   assert.equal(contradictedClaims("我只能处理文字。", full).length, 1);

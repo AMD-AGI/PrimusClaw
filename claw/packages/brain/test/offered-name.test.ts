@@ -3,7 +3,7 @@
 
 /**
  * A call the model made by an offered MCP tool's short name (`tools/offered-name.ts`): the assistant router's `say` called as
- * `say` beside `web_fetch` (parity R1/R2, 2026-11-07: refused, so the answer went out as plain text without its sources).
+ * `say` beside `web_fetch` (refused, so the answer went out as plain text without its sources).
  *
  *   N1 a short name is the one offered `mcp__<server>__<name>`; anything else keeps its name
  *   N2 the agent loop runs the call as the full name: the allowlist lets it through, the router and the hook see the full name,

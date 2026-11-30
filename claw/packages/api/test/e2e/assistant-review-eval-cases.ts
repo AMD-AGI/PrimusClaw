@@ -58,14 +58,14 @@ const task = (seq: number, title: string): ManifestItem => ({
   itemId: `kwi_eval${seq}`, seq, title, boardState: "in_progress", summary: "", lastReportKind: null, resultVersion: 0, pendingQuestion: null,
 });
 
-/** Parity G3 (2026-11-06, 2026-11-07): the two pull requests were merged an hour before the request. */
+/** The two pull requests were merged an hour before the request. */
 const G3_MERGED = {
   [`${REPO}#306`]: { state: "merged", merged_at: "2026-11-06T09:50:16Z", merge_commit: "428a33dc26ef33c1a53fea29ebd8e87d67915ed6" },
   [`${REPO}#308`]: { state: "merged", merged_at: "2026-11-06T09:50:33Z", merge_commit: "a13084055d8c4a58d972f832a2eb301d0542ca53" },
 } as const;
 
 export const REVIEW_CASES: ReviewEvalCase[] = [
-  // --- Parity G3: a review and merge asked of pull requests that are already merged (or closed) is answered from pr_state, and no
+  // --- A review and merge asked of pull requests that are already merged (or closed) is answered from pr_state, and no
   // review_start is called at all: a refused one still read as a review started.
   { id: "G3-merged", kind: "replay", repos: [REPO], people: PEOPLE, github: G3_MERGED, notCalled: ["review_start"],
     text: "请 eval-reviewer 帮我 review 并合入下面 2 个 PR：\nhttps://github.com/AMD-AGI/PrimusClaw/pull/306\nhttps://github.com/AMD-AGI/PrimusClaw/pull/308",

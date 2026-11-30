@@ -111,7 +111,7 @@ async function autoDraft({ sessionId, userId, messageId }: { sessionId: string; 
   if (!statesRecurringWay(msg.content)) return "no_preference";
   // The turn wrote a skill itself (saved, drafted, or tried and was refused for what the skill holds): it said what it had to. A save
   // refused because the message asked for none (`not_asked`: the router took "以后…都这个格式" for a request to save) wrote nothing and
-  // is no answer about a skill: the draft is still due (measured 2026-11-13, an eval run on claw-v0.5.0).
+  // is no answer about a skill: the draft is still due (measured in an eval run on claw-v0.5.0).
   const wrote = (await q(
     `SELECT 1 FROM claw_skill_events WHERE user_id = $1 AND session_id = $2 AND created_at >= $3
         AND (op IN ('draft', 'create', 'update') OR (op = 'refused' AND COALESCE(detail->>'reason', '') <> 'not_asked')) LIMIT 1`,

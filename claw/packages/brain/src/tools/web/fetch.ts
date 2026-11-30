@@ -283,7 +283,7 @@ const plainWord = (v: string, max: number): string => v.replace(/\s+/g, " ").rep
 /**
  * What a page's `data-show-cond` (rocm-docs selectors: a cell or block shown only for some GPUs, OS families or versions) says, as
  * text, or null. A page that picks what to show by script is flattened to every variant at once; without this, a reader cannot tell
- * which row belongs to which choice (parity R2: Rocky Linux 9 read as an MI355X distribution when the page shows it for MI300X only).
+ * which row belongs to which choice (Rocky Linux 9 read as an MI355X distribution when the page shows it for MI300X only).
  */
 export function showCondition(raw: string | null | undefined): string | null {
   if (!raw || raw.length > SHOW_COND_MAX_CHARS) return null;

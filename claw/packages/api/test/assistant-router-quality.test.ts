@@ -428,17 +428,17 @@ describe("router quality, the prompt", () => {
       ["GitHub only by its tools", /read with these mcp__github__ tools only: never with web_fetch of api\.github\.com or a github\.com page they read, and never with another server's tools \(the agent board is not GitHub\)/],
       ["research again in other words", /search again with other words \(other names, the other language, the one distinctive detail alone\), two or three times/],
       ["answer with the best candidate", /answer with the best candidate you found and say which detail you could not confirm/],
-      // Parity R1/R2 (2026-11-07): the patch version from a releases page that lagged stable.txt, a distribution list from a page
+      // The patch version from a releases page that lagged stable.txt, a distribution list from a page
       // about an older ROCm.
       ["a current fact is read now, never remembered", /A current fact \(the latest or stable version of something, when it was released, which hardware, operating systems or versions it supports\): read it now from the source that states it, never from what you remember/],
       ["the latest version from the release record", /The latest version comes from the project's own release record \(for Kubernetes https:\/\/dl\.k8s\.io\/release\/stable\.txt; for a project released on GitHub its latest release[^\n]*https:\/\/github\.com\/<owner>\/<repo>\/releases\/latest[^\n]*not from a page that lists releases, which can lag behind it/],
       ["support from that version's own matrix", /What a version supports comes from that version's own compatibility matrix or system requirements page: when a page says it describes an older version, read the one for the version you are answering about, and if you cannot, say which version your answer comes from/],
-      // Parity K2 (2026-11-07): "why are these 3 nodes unhealthy" answered from allocation phases (all Ready) and a guess at the page,
+      // "why are these 3 nodes unhealthy" answered from allocation phases (all Ready) and a guess at the page,
       // without reading any node's health.
       ["health is read from the health fields", /Why something is unhealthy, failing or marked bad \(nodes on a page or dashboard\): read the health itself, for each one, not only a phase or state \(Ready is not healthy\)/],
       ["Autopilot node health is node_status", /For Autopilot nodes that is get_metrics with chart node_status \(each node's bad reasons and the age of its last health reading, vk_not_ready\), get_metrics with chart node_health and a range for when it changed, and get_events of each node/],
       ["a premise that does not hold is said first", /When they show nothing unhealthy now, say in the first line that the premise does not hold now, with what you read/],
-      // Parity R2 (2026-11-07 on v13): Rocky Linux 9 and Oracle Linux 8 listed for MI355X from an Instinct-wide list.
+      // On v13: Rocky Linux 9 and Oracle Linux 8 listed for MI355X from an Instinct-wide list.
       ["support for one named product from its matrix", /When the question names one product \(a GPU model such as MI355X\), read that version's compatibility matrix itself, not only its release notes, and give only what it states for that product/],
       // (2026-11-07): 研发进度 answered "17 merged, only 3 open" from 20 of the merged pull requests (complete: false) with a
       // release-gate fixture among the open ones.
@@ -471,7 +471,7 @@ describe("router quality, the prompt", () => {
       ["an answer asked for in a named language", /an answer they asked to have in a language \(用英文回复, answer in English, write an English reply\) is written in that language; say refuses neither\./],
       ["how many is answered with the list", /"How many pull requests \(issues\) do I have open" is answered with the total \(total_count\) and then the list itself, never the number alone[^\n]*refs_by_repo/],
       ["a pull request that does not exist is said so", /When a GitHub read answers no_such_pull_request, the pull request does not exist[^\n]*Never say it might be private or a permission problem/],
-      // (2026-11-08 03:12Z on router-v19): brief no longer listed the release-gate fixture #381, and the answer still said
+      // (on router-v19): brief no longer listed the release-gate fixture #381, and the answer still said
       // "上次提到的 PrimusClaw#381 的 2 条评论这次没有再出现新动态", carried over from an earlier, wrong answer of the conversation.
       ["a question asked again is compared from this turn's lookups", /This turn's lookups are the answer, and the comparison is made from them alone/],
       ["what this turn does not support is not said again", /Something your earlier answer named that this turn's lookups do not return or support \(a pull request, an item, a comment, a reason\) is not said again, not even to say it has no news or is gone \(上次提到的 #381 这次没有新动态, #381 还是那 2 条评论\): leave it out, unless the user asks about it, and then look it up first/],
@@ -479,7 +479,7 @@ describe("router quality, the prompt", () => {
       // The devenv section forbids 上次 and still for machines: asked again, they are not compared at all.
       ["machines are never compared", /Machines and the sessions on them are not compared at all: say them from this turn's read alone, never with 上次 or still\./],
       ["no number without its title", /never by its number alone: say refuses "#6、#8" without the titles/],
-      // router-v18 (2026-11-06 nightly: one case answered from the list, another made a scheduled task).
+      // router-v18 (a nightly run: one case answered from the list, another made a scheduled task).
       ["a worker's report is read with work_recall", /What a worker reported, found or answered on an item[^\n]*work_recall\(item, "reports"\) for that item[^\n]*never from its line in the list alone/],
       ["memory is never a setting tool", /the memory tools of the Memory section[^\n]*never a setting tool in their place/],
       ["a brief or a pause is never a scheduled task", /A daily brief or a pause of notifications is never a scheduled task \(trigger_create\) and never a work item/],
@@ -495,7 +495,7 @@ describe("router quality, the prompt", () => {
   test("Q7m router-memory-v2: a request to remember is saved even when a setting fits, and a correction or undo is done with its tool", async () => {
     const p = await import("../src/assistant/prompts.js");
     assert.equal(p.ROUTER_MEMORY_PROMPT_VERSION, "router-memory-v3");
-    // 2026-11-06 nightly: two cases called model_default_set for 记住：我审 PR 默认用 opus; a third only said the undo.
+    // A nightly run: two cases called model_default_set for 记住：我审 PR 默认用 opus; a third only said the undo.
     assert.match(p.ROUTER_MEMORY_PROMPT, /记住 \/ remember \/ 以后都… is memory_save, even when a setting also fits it \(记住：我审 PR 默认用 opus is an entry, not model_default_set or review_mode_set\)/);
     assert.match(p.ROUTER_MEMORY_PROMPT, /A correction right after a save \(不对，改成 sonnet\) is memory_update of the entry just saved, and 撤销刚才那条 or undo that is memory_undo of it: call the tool, never only say it\./);
   });

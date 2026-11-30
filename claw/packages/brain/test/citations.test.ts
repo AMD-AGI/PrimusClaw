@@ -97,7 +97,7 @@ test("C2 sources are kept only from a producer the run believes: Brain's web too
   assert.equal(confirmed.size, 1, "a page read at an address the user wrote is kept");
 });
 
-test("C2b a release record the router's rules name is kept where it was read, as an address the user wrote is (parity R1)", () => {
+test("C2b a release record the router's rules name is kept where it was read, as an address the user wrote is", () => {
   const cite = parseCite({ tools: [SAY] }, {})!;
   cite.keep("web_fetch", [webSource("https://dl.k8s.io/release/stable.txt", "stable.txt")]);
   cite.keep("web_fetch", [webSource("https://dl.k8s.io/release/latest.txt", "latest.txt")]);
@@ -126,7 +126,7 @@ test("C3 a citing call gets the kept entry for each address it names, numbered b
   assert.deepEqual(many[CITE_DROPPED_META], { not_in_turn: 0, invalid: 0, over_cap: 2 });
 });
 
-test("C3b sources sent JSON-encoded as one string are the list it encodes (parity R1/R2: every [n] linked nowhere)", () => {
+test("C3b sources sent JSON-encoded as one string are the list it encodes (otherwise every [n] linked nowhere)", () => {
   const cite = new RunCitations(new Set([SAY]), new Set(["github"]));
   cite.keep("mcp__github__pr_get", [{ url: PR, title: "AMD-AGI/PrimusClaw#309 perf", kind: "github_pr" }]);
   cite.keep("web_search", [webSource("https://example.com/news#top", "News")]);

@@ -1377,7 +1377,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `CLAW_ASSISTANT_SAY_EVAL_MAX_PER_HOUR` (default 600): the evaluation identities named there have that hourly say cap instead of
   `CLAW_ASSISTANT_SAY_MAX_PER_HOUR` (120, unchanged for everyone else). `POST /v1/assistant` answers the caller's own cap as
   `say_max_per_hour`, and the sa-eval runner keeps its pace (`EVAL_SAY_PER_HOUR`) at least 20 under it, so a pace raised for an
-  evaluation identity is safe on a server that does not give it the higher cap (2026-11-08: the 359-case nightly spent about
+  evaluation identity is safe on a server that does not give it the higher cap (the 359-case nightly spent about
   three of its first three and a quarter hours waiting at 100 says an hour, about two says a case).
 - `CLAW_ASSISTANT_STREAM_TEXT` (`on`, default off) and `CLAW_ASSISTANT_STREAM_TEXT_USERS` (Claw user ids, the canary): a router turn's
   own text, outside any tool call, is published as its say's preview while the model writes it (`ExecuteRequest.stream_text_as`,
@@ -1420,7 +1420,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - A router turn that has said nothing 3.5 s after it began is told "收到，我看一下。" ("On it: looking into it now.") by the server, whatever it
   is doing (thinking, the assistant's own tools, a slow start), not only when a lookup starts; the answer takes that line's place, so a
   channel that edits a message shows one. Off unless `CLAW_ASSISTANT_FIRST_ACK_USERS` names the user (`*` for everyone);
-  `CLAW_ASSISTANT_FIRST_ACK_MS` sets the wait (2026-11-06 baseline: first reply p90 7.28 s, 21 turns heard only at their end). The router
+  `CLAW_ASSISTANT_FIRST_ACK_MS` sets the wait (baseline: first reply p90 7.28 s, 21 turns heard only at their end). The router
   says its quick line before `deliver_text`, `trigger_create`, `review_mode_set` and the `devenv_` tools too (`router-v19`).
 - `CLAW_ASSISTANT_ROUTE_DISCIPLINE` (`on`, default off) and `CLAW_ASSISTANT_ROUTE_DISCIPLINE_USERS` (Claw user ids, the canary): the
   assistant answers a reply to a result it already gave (没关系, 就这样吧) with one line and starts nothing; declines in chat a request to
@@ -1675,10 +1675,10 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - A worker asked to make a write (push a branch and open a pull request, post a comment) makes it when it gets there and lets the hold
   put it to the user on a card, instead of first reporting a question that only asks whether to make it ("Confirm I should push and
   open the PR?"), which asked a user who had already asked for it again in words, and once more on the card after their yes
-  (2026-11-07 nightly). When it cannot make the write (no GitHub login, no write access) it reports blocked with what
+  (a nightly run). When it cannot make the write (no GitHub login, no write access) it reports blocked with what
   is missing. Logged as worker-v8, and worker-v9 with `CLAW_ASSISTANT_ROUTE_DISCIPLINE`.
 - The server's "on it" line for a silent router turn (`CLAW_ASSISTANT_FIRST_ACK_USERS`) counts from when the person's message came in,
-  not from when its run opened, so a message queued behind a worker's report hears it at 3.5 s too (2026-11-07 run: one case
+  not from when its run opened, so a message queued behind a worker's report hears it at 3.5 s too (a run: one case
   queued 5.5 s, first reply 7.8 s); and a say the router started and that was refused no longer holds the line back (two cases:
   refused at 3.2 s, said again at 5.3 s and 5.9 s).
 - A grant's GPU hours are charged only while a sandbox runs: from the moment it first reaches running (new grant status field
@@ -1697,7 +1697,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `"success"`; the turn rebuilt for the next message still carries what that call answered.
 - An item started after the server's "on it" line is told in that line's message: the start notice takes its place (`replaces`), and
   what the router adds after it goes to the same message, so the channel shows one message rather than the line and the notice
-  (2026-11-07 run on eval-identity-8: 3 of 34 timed lines stayed beside a start notice).
+  (a run on eval-identity-8: 3 of 34 timed lines stayed beside a start notice).
 - A user whose several machines are all offline is told in Chinese to run the restart command on each of them (每台机器), not on
   "that machine". A pairing claimed but not registered yet holds its name: two machines of one hostname claimed one after the
   other, before either registered, no longer both get the same alternate name.
@@ -1934,7 +1934,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   release) rather than a releases page that lags it, and support from that version's own compatibility matrix.
 - A person who asks something the router answers from a lookup hears from it at once: when the turn's first web search or MCP read starts
   and nothing has been said, the system says one short line in their language ("收到，我查一下。"), and the answer takes that line's place
-  (`CLAW_ASSISTANT_LOOKUP_ACK`, default on; 2026-11-06 nightly: first reply p90 8.4 s against a 5 s target). A router turn that spends every
+  (`CLAW_ASSISTANT_LOOKUP_ACK`, default on; a nightly run: first reply p90 8.4 s against a 5 s target). A router turn that spends every
   step on lookups now answers in text at its cap (Brain `report_at_turn_cap`), and one that still ends with no word is told so once (peer
   run: eleven web lookups, no reply). The message saying an item waits for a write its worker holds carries the write as a card
   (`held_write`) for a reader of the session. The router is told outright that what a worker reported is `work_recall`, that "记住…" is a
@@ -1951,7 +1951,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   a worker rounds only the figure it reports (`worker-v6`).
 - An item's result is no longer said twice. The silent sweep took a say shown in the assistant session as having told nobody when the
   user had no channel subscription, and said the result again about five minutes later, into whichever session was the user's by then
-  (2026-11-06 run: two items into the session that replaced the deleted one, a third into its own). A say whose event was
+  (a run: two items into the session that replaced the deleted one, a third into its own). A say whose event was
   published to a session that is still there (`claw_assistant_says.session_id`, recorded after the publish) now tells a user with no
   channel that takes it. What the system says about an item on its own goes to the session the item was started from
   (`claw_work_items.router_session_id`); when the user deleted that session, once to the one they have now (made, as their next visit

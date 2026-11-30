@@ -52,7 +52,7 @@ test("the default workspace is the first Sandbox workspace in SaFE's order", () 
 });
 
 test("the deployment's default sandbox workspace is the default when the caller has it, wherever SaFE lists it", () => {
-  // pool-gpu sorts first and is the one the console used to be sent to; the
+  // pool-gpu is listed first and is the one the console used to be sent to; the
   // deployment's own default is pool-cpu, which carries no GPU product.
   const workspaces = list(
     ws("pool-gpu", { scopes: ["Train", "Sandbox"], gpuProduct: "MI355X", isDefault: true }),

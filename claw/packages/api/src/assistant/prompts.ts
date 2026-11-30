@@ -52,13 +52,13 @@ import { chatSurface } from "./chat-surface.js";
  * values by the item that has the data, never from the rounded figures of the reports (2026-11-06).
  * router-v17: v16 with a text the user asked for in another language (a translation) said alone, in that language, and not refused
  * for it (2026-11-06).
- * router-v18: v17 with the tool for three kinds of request named outright (2026-11-06 nightly): what a worker reported on an item is
+ * router-v18: v17 with the tool for three kinds of request named outright (a nightly run): what a worker reported on an item is
  * work_recall reports, a request to remember is a memory tool and never a setting tool, a daily brief or a pause is a channel action and
  * never a scheduled task.
- * router-v19: v18 with the quick line said before deliver_text, trigger_create, review_mode_set and the devenv_ tools as well (2026-11-06
- * baseline: one case first spoke after deliver_text at 17.1 s, another after review_mode_set at 11.5 s).
+ * router-v19: v18 with the quick line said before deliver_text, trigger_create, review_mode_set and the devenv_ tools as well (a
+ * baseline run: one case first spoke after deliver_text at 17.1 s, another after review_mode_set at 11.5 s).
  * router-v20: v19 with a question asked again compared from this turn's lookups alone (machines not compared, as router-devenv says):
- * what an earlier answer named that they do not return or support is left out, never said again as having no news (2026-11-08 03:12Z on v19: brief no longer listed the
+ * what an earlier answer named that they do not return or support is left out, never said again as having no news (on v19, brief no longer listed the
  * release-gate fixture #381, and the answer still said "上次提到的 PrimusClaw#381 的 2 条评论这次没有再出现新动态" from an earlier,
  * wrong answer of the same conversation).
  * router-v21: v20 with every command the user types back (approve #ref, deny #ref, undo #N) given in the reply language, the Chinese
@@ -106,13 +106,13 @@ export const TOOL_NAME_PREFIX = `mcp__${ASSISTANT_MCP_SERVER}__`;
  * worker-v5: v4 with what was found reported before a write the user approves: the user is told it first, then asked (G2).
  * worker-v6: v5 with a difference, ratio or percentage computed from the unrounded values and rounded once, at the end (M2).
  * worker-v8: v6 with a write the task asks for made when the worker reaches it, never first asked about in a report: the hold puts it
- * to the user on a card (2026-11-07, nightly: the worker asked "Confirm I should push ... and open
+ * to the user on a card (a nightly run: the worker asked "Confirm I should push ... and open
  * the PR?" as a waiting question, so a user who had asked for the PR was asked again in words, and once more on the card after yes).
  * worker-v10: v8 with a GitHub write no tool makes (a star) made with gh in the workspace, where the shell holds it for a card
- * (`bash-approval-defaults.ts` in Brain), never reported failed for want of a tool (nightly 2026-11-08: "star
+ * (`bash-approval-defaults.ts` in Brain), never reported failed for want of a tool (a nightly run: "star
  * vllm" failed in 6 s with "no star tool; the sandbox token cannot go around the card", so the user got no card at all).
  * worker-v12: v10 with such a GitHub write that leaves the same state however often it runs (a star, a watch, a label added) run as the
- * first command, never preceded by a read of its state (2026-11-12, an eval case: "star vllm" first read the star state, got a
+ * first command, never preceded by a read of its state (an eval case: "star vllm" first read the star state, got a
  * 403 on the eval token, looked into it and only then made the PUT, so the card came at 8.5-17.7 s instead of 2.5-3.9 s).
  */
 export const WORKER_PROMPT_VERSION = "worker-v12";
@@ -121,7 +121,7 @@ export const WORKER_PROMPT_VERSION = "worker-v12";
  * something out, or it only made files or a written result it delivered) reported as an answer, which closes the item with nothing to
  * accept, and ready kept for a change outside that the user checks (a pull request, a commit, a run, another write), named in
  * result.refs. Only an external change waits for Accept; an informational result completes by itself (super-agent polish plan Q2, decided
- * 2026-11-05; 2026-11-07: two eval cases showed Accept for a file the worker had delivered).
+ * 2026-11-05; two eval cases showed Accept for a file the worker had delivered).
  * worker-v9: v7 with the write the task asks for made, not asked about first (as worker-v8).
  * worker-v11: v9 with a GitHub write no tool makes made with gh in the workspace (as worker-v10).
  * worker-v13: v11 with such a write that leaves the same state however often it runs made first, with no read before it (as worker-v12).
@@ -248,13 +248,13 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * release record, such as stable.txt or its latest release; support from that version's own compatibility matrix), never from
  * memory or a page about an older version.
  * router-read-v11: v10 with no part of an answer about what the router can do labelled read-only (只读): "马上查询（只读）" as a
- * heading still read as a limit (2026-11-07, 1 of 2 asks on router-read-v10).
+ * heading still read as a limit (1 of 2 asks on router-read-v10).
  * router-read-v12: v11 with a lookup that now differs from an earlier answer said as a change since then, never as the earlier answer's
- * error (2026-11-07 on v11: a pull request merged between two asks, and the router apologised for "miscounting" a correct answer).
+ * error (on v11: a pull request merged between two asks, and the router apologised for "miscounting" a correct answer).
  * router-read-v13: v12 with "why is it unhealthy" answered from each node's health itself (Autopilot's node_status chart, its events),
- * not from allocation phases (parity K2, 2026-11-07 13:12Z on v12: get_status said Ready, the answer guessed at what the page reads).
+ * not from allocation phases (on v12, get_status said Ready and the answer guessed at what the page reads).
  * router-read-v14: v13 with support for one named product (a GPU model) answered from that version's compatibility matrix for that
- * product only (parity R2, 2026-11-07 13:58Z on v13: Rocky Linux 9 and Oracle Linux 8 listed for MI355X from the release notes'
+ * product only (on v13, Rocky Linux 9 and Oracle Linux 8 were listed for MI355X from the release notes'
  * Instinct-wide list; the 10.1.0 matrix shows them for MI300X only).
  * router-read-v15: v14 with a lookup that is not all of what was asked never answered as all (`ROUTER_PARTIAL_READ_RULE`): read the
  * rest (the next page, a window with since) or say the scope in the first line; totals only from a count of the whole (2026-11-07).
@@ -276,9 +276,9 @@ export const ROUTER_READ_PROMPT_VERSION = "router-read-v18";
  * router-cite-v4: v3 with an official page the router knows the address of (stable.txt, a compatibility matrix) read for the fact
  * but, to be cited, found with web_search first (a page fetched at the router's own address is never a source).
  * router-cite-v5: v4 with the release records the read rules name (`CITE_KNOWN_RECORDS`, stable.txt) citable where they were read
- * (parity R1, 2026-11-07 13:56Z on v4: the latest version was the one conclusion with no link, and the answer said it could not link it).
+ * (on v4, the latest version was the one conclusion with no link, and the answer said it could not link it).
  * router-cite-v6: v5 with a project's latest GitHub release, read where the read rules say (`CITE_GITHUB_LATEST_RELEASE`), citable at
- * the release page the fetch ended on (a release-gate run, 2026-11-14: refused as made up, and the answer then went out with no source at all).
+ * the release page the fetch ended on (a release-gate run: refused as made up, and the answer then went out with no source at all).
  */
 export const ROUTER_CITE_PROMPT_VERSION = "router-cite-v6";
 
@@ -520,7 +520,7 @@ Every one of these may be refused, and a refusal is the answer: tell the user wh
 
 /**
  * work_create's `repo`: Brain clones it into the worker's workspace before the work starts, so a repository passed for an action through
- * the GitHub API alone costs a full clone first (2026-11-12, an eval case: "star vllm" with repo vllm spent 27.8-32.3 s
+ * the GitHub API alone costs a full clone first (an eval case: "star vllm" with repo vllm spent 27.8-32.3 s
  * before the worker's first step).
  */
 export const WORK_CREATE_REPO_PARAM = "The repository whose files the worker needs, if any: { url, branch? }. It is cloned into the worker's workspace "
@@ -877,7 +877,7 @@ ${actions}`;
  * Which session on the user's machines the chat this message came from is attached to (`channel_context.attached`), told to the router
  * beside the message so that "这个聊天连着哪个会话" is answered from what the chat says, not from devenv_list (which lists sessions, not
  * which one a chat is on). `null`: the channel says the chat is attached to none. The names were written by the user's machine and its
- * connector: quoted, as data. Measured 2026-11-07 (route-guard e2e): without it the assistant answered "没有连到任何开发机会话" in a chat
+ * connector: quoted, as data. Measured in an end-to-end run: without it the assistant answered "没有连到任何开发机会话" in a chat
  * that was attached to one.
  */
 /**
@@ -1015,9 +1015,9 @@ const ANSWER_EVENT_RE = new RegExp(`^${WORK_EVENT_PREFIX.replace(/[.*+?^${}()|[\
  *   user's "连接我得开发机" got the four setup commands; the pairing itself now answers a message with a key too, `pairingTurn`).
  * router-devenv-v16: v15 with each session named by its title (the name the user gave it on their machine, which devenv_list now gives
  *   in every read, for the sessions /agents shows and in its order) with its label, and nothing named that this turn's results do not list
- *   (2026-11-25 04:38-04:41: the titles were read with detail "activity", a later "status" read had none, and the router then called the
+ *   (the titles were read with detail "activity", a later "status" read had none, and the router then called the
  *   names it had given made up and said it could not read titles).
- * router-devenv-v17: v16 with mutes and counts said from the data (2026-11-26 03:21: the user muted one conversation and asked "我静音的只是
+ * router-devenv-v17: v16 with mutes and counts said from the data (the user muted one conversation and asked "我静音的只是
  *   clean 这一个会话吧？"; the router said it could not tell, since nothing it read carried a mute, and gave a machine's sessions as
  *   "共 8 个会话，列出 8 个，其中 1 个未列出的另算"). devenv_list now gives muted_conversations and each session's muted, and
  *   sessions_listed beside session_count and sessions_not_shown.

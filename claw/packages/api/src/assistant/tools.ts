@@ -338,7 +338,7 @@ async function identityRefusedHere(claims: AssistantTokenClaims): Promise<boolea
 
 /**
  * What a say refused as `citation_not_found` is told to do next. Told only to "fix the sources or take the numbers out", the router
- * took the numbers and the sources out and answered with no source at all (a release-gate run, 2026-11-14, on a question that asked for one): the
+ * took the numbers and the sources out and answered with no source at all (a release-gate run, on a question that asked for one): the
  * source is found, not dropped.
  */
 export const CITATION_NEXT_STEP =

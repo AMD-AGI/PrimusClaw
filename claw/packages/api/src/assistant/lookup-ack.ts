@@ -7,7 +7,7 @@
  * The first reply is what a person waits on (the target is p90 under 5 s). A router turn that answers from a lookup (a web search, an
  * MCP read of SaFE or a board) spends most of its time in that lookup: a web search takes several seconds, an MCP server that connects
  * slowly several more. The router is told to put a short line beside a slow lookup (`prompts.ts`, Being quick), and mostly does; when it
- * does not, the person heard nothing until the answer (the 2026-11-06 nightly: first reply p90 8.4 s, one case 31.7 s,
+ * does not, the person heard nothing until the answer (a nightly run: first reply p90 8.4 s, one case 31.7 s,
  * cat-agent-board-wr-001 7.6 s). So when the turn's first lookup starts and the turn has not spoken, the server says it is on it, in the
  * person's language, once per turn, in its own words (a fallback say: not counted against the say limit, and not taken for the turn having
  * answered, `router-turn-end.ts`). The answer the turn says later takes that line's place (`turnFirstSay`), so a channel that can edit a

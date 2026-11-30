@@ -10,7 +10,7 @@
  *       different argument fails, and a call the tools refused is not counted
  *   E3  the stand-in refuses what the real tools refuse: a report's turn, a number not in the message, a person without leave
  *   E4  every case has an id of its own and states what it expects
- *   E5  parity G3: a review and merge asked of merged pull requests is right only when pr_state is read and review_start is not
+ *   E5  a review and merge asked of merged pull requests is right only when pr_state is read and review_start is not
  *       called at all, not even a call the tools refuse; a closed one the same; with one merged and one open, only the open one starts
  */
 import assert from "node:assert/strict";
@@ -93,7 +93,7 @@ test("E4 every case has an id of its own and states what it expects", () => {
   for (const c of REVIEW_CASES) assert.ok(Array.isArray(c.expect), c.id);
 });
 
-test("E5 parity G3: merged or closed pull requests are answered from pr_state, with no review_start at all", async () => {
+test("E5 merged or closed pull requests are answered from pr_state, with no review_start at all", async () => {
   const tools = await reviewRouterTools();
   const g3 = byId("G3-merged");
   const prs = ["AMD-AGI/PrimusClaw#306", "AMD-AGI/PrimusClaw#308"];

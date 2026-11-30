@@ -775,7 +775,7 @@ describe("assistant review tools", { skip }, () => {
     };
     const prs = ["https://github.com/AMD-AGI/PrimusClaw/pull/306", "https://github.com/AMD-AGI/PrimusClaw/pull/308"];
     const text = `请 eval-reviewer 帮我 review 并合入下面 2 个 PR：\n${prs.join("\n")}`;
-    // The parity prompt, as the channel sends it: the reviewer it names is nobody the channel listed.
+    // The prompt as the channel sends it: the reviewer it names is nobody the channel listed.
     const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }], handoffs: ["review_for_other"] };
     const turn = await userTurn(alice, text, { context: ctx });
     let refusal: any;
@@ -876,7 +876,7 @@ describe("assistant review tools", { skip }, () => {
     const text = `请 eval-reviewer 帮我 review 并合入下面 2 个 PR：\n${prs.join("\n")}`;
     const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }], handoffs: ["review_for_other"] };
     await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
-    // The parity case as the eval runner sends it (a key's message, which cannot act) and as a person sends it: the same answer.
+    // The case as the eval runner sends it (a key's message, which cannot act) and as a person sends it: the same answer.
     for (const how of [{ via: null, context: { channel: "api" } }, { context: ctx }]) {
       const turn = await userTurn(alice, text, how);
       const answer = await rt.prState(turn, { prs }) as Recorded;
@@ -900,7 +900,7 @@ describe("assistant review tools", { skip }, () => {
   });
 
   test("S9b a turn that cannot act still says a merged pull request its message names: a key's message, a stale one", async () => {
-    // The parity case G3 as the eval runner sends it: the message came with a key, so the turn cannot act for the person.
+    // The case as the eval runner sends it: the message came with a key, so the turn cannot act for the person.
     mergedOnGithub = {
       "AMD-AGI/PrimusClaw#306": { merged_at: "2026-11-06T09:50:16Z", merge_commit: "428a33dc26ef33c1a53fea29ebd8e87d67915ed6" },
       "AMD-AGI/PrimusClaw#308": { merged_at: "2026-11-06T09:50:33Z", merge_commit: "a13084055d8c4a58d972f832a2eb301d0542ca53" },

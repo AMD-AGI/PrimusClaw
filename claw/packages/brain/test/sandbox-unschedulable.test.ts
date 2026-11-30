@@ -617,7 +617,7 @@ test("a scale-up the autoscaler then says it will not do is counted from that re
   assert.equal(r.progress.at(-1)!.waiting?.reason, "no node can take the sandbox right now (7 nodes: 4 unschedulable, 3 restricted to other workloads), and no new node is being added (the autoscaler says: NoHeadroom: the pods need 1 new node(s))");
 });
 
-// The run of 2026-11-06: a sandbox in an Autopilot group-job
+// A run: a sandbox in an Autopilot group-job
 // workspace. The pod is gated until its node is bought, so the scheduler never fails
 // it and the platform's only account is the gate, then the autoscaler's decision,
 // which the platform keeps on the message once made. The platform reports the
@@ -628,7 +628,7 @@ const gated = (decision = ""): Body => ({
   message: decision ? `${GATED} - ${decision}` : GATED,
   pods: [{ podId: "claw-1793988293579-sandbox-9kgj5", phase: "Pending" }],
 });
-const GATED_SCALING = `TriggeredScaleUp: pod triggered scale-up: job 271406 queued in pool ${POOL}`;
+const GATED_SCALING = `TriggeredScaleUp: pod triggered scale-up: job 100001 queued in pool ${POOL}`;
 const GATED_REFUSED = `NotTriggerScaleUp: pod didn't trigger scale-up: pool ${POOL}: NoHeadroom: the pods need 1 new node(s)`;
 /** The run's sandbox, as SafeWorkloadProvider waits for it. */
 const REAL_CEILINGS = {
@@ -691,7 +691,7 @@ test("when the autoscaler refuses a gated sandbox, its reason is passed on witho
   assert.ok(message.includes(`could not be scheduled: ${told}`), message);
   assert.doesNotMatch(message, IDENTIFIERS);
   assert.doesNotMatch(JSON.stringify(r.progress), IDENTIFIERS);
-  assert.doesNotMatch(message, /271406|9kgj5/);
+  assert.doesNotMatch(message, /100001|9kgj5/);
 });
 
 test("a scale-up the autoscaler later withdraws on a gated sandbox is counted from the withdrawal", { timeout: 10_000 }, async () => {
