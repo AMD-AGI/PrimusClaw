@@ -132,9 +132,9 @@ test("an address only the member list gave names them", () => {
 test("a message without an address keeps the one known", () => {
   const { store } = openTestStore();
   store.members.rememberMember("29:w", "aad-w", "Lin, Mei", "mlin@example.com");
-  store.members.rememberMember("29:w", "aad-w", "Lin, Mei (AMD)");
+  store.members.rememberMember("29:w", "aad-w", "Lin, Mei (Acme)");
   assert.deepEqual(store.members.knownMembers(), [
-    { id: "29:w", objectId: "aad-w", name: "Lin, Mei (AMD)", email: "mlin@example.com" },
+    { id: "29:w", objectId: "aad-w", name: "Lin, Mei (Acme)", email: "mlin@example.com" },
   ]);
   store.members.rememberMember("29:w", "aad-w", "Lin, Mei", "mei.lin@example.com");
   assert.equal(store.members.knownMembers()[0]?.email, "mei.lin@example.com");
