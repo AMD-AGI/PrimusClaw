@@ -292,8 +292,8 @@ export async function saidOnlyBeforeLookups(sessionId: string, messageIds: Reado
 }
 
 /**
- * What the person is told when the turn answering them looked things up and then ended with no word and no text (the 2026-11-06 peer
- * run: eleven web lookups and no reply at all). In the language of what they wrote; the system's words, so they claim nothing
+ * What the person is told when the turn answering them looked things up and then ended with no word and no text (a run:
+ * eleven web lookups and no reply at all). In the language of what they wrote; the system's words, so they claim nothing
  * the turn found. Null for a turn a report started. Pure, for the tests.
  */
 export function silentTurnNotice(prompts: readonly string[]): string | null {

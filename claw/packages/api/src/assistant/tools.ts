@@ -206,8 +206,8 @@ async function turnLanguage(sessionId: string, messageId: string, prompt: string
 
 /**
  * What `say` refuses besides internal text, so the router writes it again: an item named by its number alone (`#6、#8`), and a message
- * plainly in another language than the one the turn answers in. Both are what the user cannot use, and both were common (2026-11-06
- * baseline: 55 and 18 cases), and the router rewrites them in one more step when told exactly what to write.
+ * plainly in another language than the one the turn answers in. Both are what the user cannot use, and both were common (a baseline
+ * run: 55 and 18 cases), and the router rewrites them in one more step when told exactly what to write.
  */
 async function assertSayReadable(
   claims: AssistantTokenClaims, userId: string, prompt: string, text: string, itemRef: string | undefined,
@@ -347,7 +347,7 @@ export const CITATION_NEXT_STEP =
 /**
  * The numbers a say's text cites as [n] (`citedNumbers`) that carry no source once the turn's lookups were checked: [] unless the model
  * meant to cite (it passed `sources`). The text of a say that writes [n] with nothing behind it reaches the user as a bare number
- * (2026-11-06, R1 and R2: [1]-[4] written, the pages fetched at addresses no lookup gave, every source dropped as not_in_turn).
+ * ([1]-[4] written, the pages fetched at addresses no lookup gave, every source dropped as not_in_turn).
  */
 export function uncitedNumbers(text: string, asked: unknown, kept: ReadonlyArray<{ n: number }>): number[] {
   if (!Array.isArray(asked) || !asked.length) return [];

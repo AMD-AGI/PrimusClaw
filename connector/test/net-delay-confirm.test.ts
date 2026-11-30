@@ -4,7 +4,7 @@
 /**
  * A command frame held back in the network is confirmed with Claw before it runs (connector.ts `lateness`: `delayed`, `network`).
  *
- * The case (FS-Q2, found by an independent verifier): the connector process keeps running, but the frames from Claw
+ * The case: the connector process keeps running, but the frames from Claw
  * to it are held in the network (Wi-Fi drops, roaming, a VPN reconnecting) for less than the stream's watchdog. Meanwhile the person
  * removes the machine, or closes the session, and is told so. TCP then delivers the held frames. Without the check the prompt ran
  * at once: the stall clock saw nothing, because the process never stopped. Here the connector is the real CLI in its own process,
