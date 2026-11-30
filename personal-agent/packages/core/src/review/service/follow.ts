@@ -20,8 +20,8 @@ import {
   followedItemId,
   itemEndText,
   ITEM_STOPPED_ZH,
+  isNewsStage,
   progressText,
-  reviewerEndedText,
   unfinishedText,
 } from "../progress.js";
 import { followRecord, reviewOfRecord, type ReviewTurn, viewFinished, viewWaitsForReviewer } from "../review-turn.js";
@@ -309,9 +309,28 @@ export class AskerFollow {
     if (view.status === "queued") entry.seenQueued = true;
     // (it waited, and now runs: its card says so)
     else if (!viewFinished(view) && (entry.seenQueued || entry.said === "queued")) await this.cards.started(itemId);
+    const stage = this.holdNews(entry, view, state);
+    if (viewFinished(view)) {
+      state.open.delete(itemId);
+      await this.cards.end(itemId, itemEndText(view), view.prSummary);
+      if (stage === entry.said) this.deps.store.reviewDelegation.dropAskerFollow(itemId);
+    }
+  }
+
+  /**
+   * What the view's stage is to the asker: news to hold for the next message, a change they are not told (an approval not merged yet, that
+   * the review started) or back to what was said. A change not told is kept as what was seen, so that a later message counts the review
+   * right, and it lets go of news held from before it. Returns the stage.
+   */
+  private holdNews(entry: Followed, view: AskerView, state: BatchState): string {
+    const itemId = followedItemId(entry);
     const stage = entryStage(entry, view);
     const held = state.news.get(itemId);
-    if (stage && stage !== entry.said) {
+    if (stage && stage !== entry.said && !isNewsStage(stage)) {
+      state.news.delete(itemId);
+      entry.said = stage;
+      this.deps.store.reviewDelegation.askerFollowSaid(itemId, stage);
+    } else if (stage && stage !== entry.said) {
       // (new news: the same again is not)
       if (held === undefined || entryStage(entry, held[1]) !== stage) {
         const now = this.deps.clock.monotonicMs();
@@ -322,11 +341,7 @@ export class AskerFollow {
     } else if (held !== undefined && stage === entry.said) {
       state.news.delete(itemId); // (back to what was said: nothing new after all)
     }
-    if (viewFinished(view)) {
-      state.open.delete(itemId);
-      await this.cards.end(itemId, itemEndText(view), view.prSummary);
-      if (stage === entry.said) this.deps.store.reviewDelegation.dropAskerFollow(itemId);
-    }
+    return stage;
   }
 
   /** Says the held news in one message; what is said is recorded first, and put back when the message did not go. */
@@ -351,9 +366,6 @@ export class AskerFollow {
     state.first = state.last = 0;
     for (const [entry, view] of told)
       if (viewFinished(view)) this.deps.store.reviewDelegation.dropAskerFollow(followedItemId(entry));
-    const ended = told.filter(([, v]) => viewFinished(v));
-    const [one] = ended;
-    if (one !== undefined) await this.notices.tellReviewer(one[0].review, reviewerEndedText(ended));
   }
 
   /** A line for the asker where they asked: in a group it @mentions them (and only them). */

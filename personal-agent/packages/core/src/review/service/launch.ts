@@ -227,10 +227,10 @@ export class ReviewLaunch {
     const followed: ReviewTurn[] = [];
     for (const [index, review] of reviews.entries()) {
       if (review.forReviewer) {
-        // (no turn, so no progress message to carry its acknowledgement: said on its own)
+        // (no turn, so no progress message to carry its acknowledgement: said on its own; the reviewer is not told it started: Claw's
+        // summary of what others asked of them says how many are open and how the rest ended)
         if (review.ack) await say(this.deps, s.ctx.conversation, review.ack);
         followed.push(review);
-        await this.notices.tellReviewerStarted(review);
         continue;
       }
       // Claw makes one session per idempotency key: each pull request's session gets its own.
@@ -329,7 +329,6 @@ export class ReviewLaunch {
       item: started.item?.itemId ?? "",
     });
     this.follows.follow([started], s.ctx.conversation);
-    await this.notices.tellReviewerStarted(started);
     await this.postCards(s, [started]);
     return true;
   }

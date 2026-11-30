@@ -15,6 +15,18 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## Unreleased
+
+### Changed
+
+- `@primusclaw/personal-agent`: the person a review is asked of is no longer sent the lines "asked you to review ... started on your
+  board" and "asked you to review ...: the conclusion" (nor, with it, the note that their confirmation will be asked: the card that
+  asks it still comes when a merge waits), and the one who asked is no longer told that a review waits for a slot, started or
+  approved but is not merged yet; the end, a failure, a wait for the reviewer, changes requested and a comment are told as before.
+  Claw sums up what others asked of a person in one message per interval (`/approvals summary <minutes>|off`, which now says it
+  also sets that), so this needs the Claw release that has `review-digest` (`CHANGELOG.md`, Unreleased): deploy Claw first. With
+  an older Claw the person a review is asked of is told nothing of it until Claw is rolled. Nothing exported changes.
+
 ## 0.15.1
 
 A patch release over [0.15.0](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.0). `/approvals` with no

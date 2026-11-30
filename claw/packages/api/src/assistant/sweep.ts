@@ -12,6 +12,7 @@
 import pino from "pino";
 import { CLAW_ASSISTANT_ENABLED } from "../config.js";
 import { releaseHoldsOfEndedRuns } from "./holds.js";
+import { runReviewDigestSweep } from "./review-digest.js";
 import { followReviewItems, sweepReviewItems } from "./review-items.js";
 import { reconcileOrphanedItems, reconcileWorkerRuns } from "./turn-end.js";
 import { announceMissedDeliveries } from "./deliveries.js";
@@ -40,4 +41,7 @@ export async function sweepAssistant(): Promise<void> {
   // The files of a report whose announcement did not get through (the store did not answer), before the announcement below.
   await announceMissedDeliveries().catch((err) => logger.warn({ err }, "assistant.missed_deliveries_sweep_failed"));
   await tellSilentItems();
+  // The summary of the reviews others asked of a person, once their interval is up (`review-digest.ts`). Last: it reads what the passes
+  // above just closed.
+  await runReviewDigestSweep().catch((err) => logger.warn({ err }, "assistant.review_digest_sweep_failed"));
 }

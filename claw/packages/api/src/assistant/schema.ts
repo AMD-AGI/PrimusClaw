@@ -100,6 +100,11 @@ export async function ensureAssistantSchema(client: pg.PoolClient): Promise<void
     `CREATE INDEX IF NOT EXISTS idx_work_items_requested_by ON claw_work_items((params->>'requested_by'), updated_at DESC)
      WHERE kind = 'review' AND params ? 'requested_by'`,
   );
+  // Ended reviews others asked of their owner that no summary has told yet (`review-digest.ts`), read by owner on every sweep.
+  await client.query(
+    `CREATE INDEX IF NOT EXISTS idx_work_items_review_digest ON claw_work_items(user_id, ((params->'review_digest'->>'at')::float8))
+     WHERE kind = 'review' AND params ? 'review_digest'`,
+  );
 
   await client.query(`
     CREATE TABLE IF NOT EXISTS claw_work_item_events (

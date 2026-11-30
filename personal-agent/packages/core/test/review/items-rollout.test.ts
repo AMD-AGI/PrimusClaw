@@ -92,7 +92,7 @@ test("a session refused mid rollout is asked again as the reviewers item", async
   const said = groupText(world);
   assert.ok(said.includes(`${PR}（Bob 代审）：结论：批准，已合入`), said);
   assert.ok(!said.includes("rejected your linked key") && !said.includes("Something went wrong"), said);
-  assert.ok(saidIn(world.surface, "personal:aad-b").includes("看板上的事项开始（事项 #1）"));
+  assert.equal(saidIn(world.surface, "personal:aad-b"), "", "bob is not told it started: Claw sums it up for him");
   assert.equal(itemCards(world).length, 1);
 });
 

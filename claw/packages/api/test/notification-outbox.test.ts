@@ -34,8 +34,8 @@ describe("notification outbox", { skip }, () => {
   const deliver = () => outbox.deliverDue({ transport, resolve: pub, allowedHosts: new Set() });
   const makeDue = () => q("UPDATE claw_notification_outbox SET next_attempt_at = NOW() - interval '1 second' WHERE delivered_at IS NULL AND dropped_at IS NULL");
 
-  async function seedRun(opts: { sid: string; tid: string; owner?: string; trigger?: string; seconds?: number; notify?: unknown; messageId?: string }) {
-    const cfg: Record<string, unknown> = opts.trigger ? { trigger_id: opts.trigger } : {};
+  async function seedRun(opts: { sid: string; tid: string; owner?: string; trigger?: string; seconds?: number; notify?: unknown; messageId?: string; config?: Record<string, unknown> }) {
+    const cfg: Record<string, unknown> = { ...(opts.trigger ? { trigger_id: opts.trigger } : {}), ...opts.config };
     if (opts.notify !== undefined) cfg.notify_on_finish = opts.notify;
     await q(
       "INSERT INTO claw_sessions (session_id, name, user_id, mode, config) VALUES ($1, 'nightly', $2, 'claw', $3::jsonb) ON CONFLICT DO NOTHING",
@@ -155,6 +155,17 @@ describe("notification outbox", { skip }, () => {
         await seedRun({ sid: `s-c${i}`, tid: `t-c${i}`, seconds: c.seconds, notify: c.notify, trigger: c.trigger });
         await outbox.recordRunFinished({ sessionId: `s-c${i}`, taskIds: [`t-c${i}`], outcome: "completed" });
         assert.equal((await rows()).length, c.announced ? 1 : 0, c.name);
+      }
+    });
+
+    test("a session bound to a pull request is announced as any other when no review item runs in it (the item's own is in notification-review-session.test.ts)", async () => {
+      const target = { owner: "AMD-AGI", repo: "demo", number: 7 };
+      await subscribe();
+      for (const [i, outcome] of (["completed", "failed"] as const).entries()) {
+        await q("DELETE FROM claw_notification_outbox");
+        await seedRun({ sid: `s-r${i}`, tid: `t-r${i}`, seconds: 120, notify: true, config: { acting_as: "u1", review_target: target } });
+        await outbox.recordRunFinished({ sessionId: `s-r${i}`, taskIds: [`t-r${i}`], outcome, ...(outcome === "failed" ? { failureReason: "boom" } : {}) });
+        assert.deepEqual((await rows()).map((r) => r.payload.type), [`run.${outcome}`], outcome);
       }
     });
 

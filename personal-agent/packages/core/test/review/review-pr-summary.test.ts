@@ -13,7 +13,7 @@ import { test } from "node:test";
 import type { AskerView } from "../../src/index.js";
 import { PR_SUMMARY_MAX_CJK } from "../../src/claw/requester-view.js";
 import { cpLength } from "../../src/text/py-text.js";
-import { progressText, reviewerResultText, type Followed } from "../../src/review/progress.js";
+import { progressText, type Followed } from "../../src/review/progress.js";
 import { reviewAnswer } from "../../src/review/receipt.js";
 import { reviewTurn, type ReviewTurn } from "../../src/review/review-turn.js";
 import { prSummaryLine, withSummaryLine } from "../../src/review/summary.js";
@@ -100,9 +100,8 @@ test("progress and the reviewers notice say it one line per pull request", () =>
       .slice(0, 2),
     [`${PR}（Bob 代审）：结论：批准，已合入`, `PR 概述：${ZH}`],
   );
-  assert.ok(reviewerResultText(r, told).includes(`PR 概述：${ZH}`));
   const bare = view({});
-  assert.ok(!progressText([entry], [[entry, bare]]).includes("概述") && !reviewerResultText(r, bare).includes("概述"));
+  assert.ok(!progressText([entry], [[entry, bare]]).includes("概述"));
 });
 
 test("handed over reviews say what each pull request does in the progress message", async () => {
