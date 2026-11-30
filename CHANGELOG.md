@@ -1652,7 +1652,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   counts the reviews the user asked of others over its own range (a weekly brief, the week). The router's state says its totals of
   those reviews are of the last 24 hours, and that a week's count is the weekly brief's: "23 reviews, 22 merged" from the last 24 hours
   was said under "this week".
-- The assistant no longer answers a partial read as if it were all of it (N8, 2026-11-07: "17 merged, only 3 open" from 20 of the merged
+- The assistant no longer answers a partial read as if it were all of it (2026-11-07: "17 merged, only 3 open" from 20 of the merged
   pull requests with a release-gate fixture among the open ones; "19 of the 20 merged" when 82 reviews had been handed over; the second
   dev machine said to be unreachable when the list showed one of two). GitHub list answers that are not complete say so in `partial`, and
   the router reads the rest (next page, `pr_list since` for a time window, which counts all of it) or says the scope in its first line,
@@ -1665,10 +1665,10 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   session, or of an agent on their own online machine (its newest open session, or a new one when it has none), as a button, and
   `devenv_send` as a card (`new_session: true` for a new session even when one is open).
   After a `devenv_list`, the old wording sent the router looking for a read it never made, and it told the user it could not open a
-  session on their own machine (2026-11-07 daily gaps, N9).
+  session on their own machine (2026-11-07).
 - A review asked of someone through another person's assistant is told to the reviewer in the language of the one who asked when the
   reviewer has never written to their own assistant, instead of in the language of the item's English title ("Review+merge …"): on
-  2026-11-07 a reviewer asked in Chinese got 23 "is blocked and needs your answer" notices in English (daily gaps, N5). When such a review
+  2026-11-07 a reviewer asked in Chinese got 23 "is blocked and needs your answer" notices in English. When such a review
   stops because GitHub refused the merge on a conflict (merge state DIRTY), the one who asked is told too, through their own assistant and
   in their language, that the author has to resolve the conflict; at least 17 of those 23 notices were this, and only the reviewer heard of
   them. Once per item and head commit. The GitHub review audit row records the merge state a merge was refused on (`merge_state`).
@@ -1951,7 +1951,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   a worker rounds only the figure it reports (`worker-v6`).
 - An item's result is no longer said twice. The silent sweep took a say shown in the assistant session as having told nobody when the
   user had no channel subscription, and said the result again about five minutes later, into whichever session was the user's by then
-  (2026-11-06 run: #119 and #120 into the session that replaced the deleted one, #121 into its own). A say whose event was
+  (2026-11-06 run: two items into the session that replaced the deleted one, a third into its own). A say whose event was
   published to a session that is still there (`claw_assistant_says.session_id`, recorded after the publish) now tells a user with no
   channel that takes it. What the system says about an item on its own goes to the session the item was started from
   (`claw_work_items.router_session_id`); when the user deleted that session, once to the one they have now (made, as their next visit

@@ -1250,7 +1250,7 @@ export function ciWaitOf(f: ReviewFacts): { headSha: string; failed: string[]; p
   const c = f.ciRefusal;
   if (f.turns !== 1 || f.ciWaitEnded) return null;
   // A re-review of a head already reviewed, that posted nothing (`unchangedReview`): it waits for CI on that head the same way, for whoever
-  // asked, and is run once more when CI is green, when it can approve (2026-11-11, N25: #532 was judged stuck and its reviewer asked).
+  // asked, and is run once more when CI is green, when it can approve (2026-11-11: an item was judged stuck and its reviewer asked).
   if (unchangedReview(f)) return { headSha: f.unchanged!.headSha, failed: [], pending: [], since: f.unchanged!.at, unchanged: true };
   if (!f.ownReview || !p || !c) return null;
   if (p.event === "APPROVE" || p.findings > 0 || c.headSha !== p.headSha) return null;
@@ -1344,7 +1344,7 @@ export const GITHUB_EFFECTS_SQL = `
 
 /**
  * A review whose turn ended having called no review tool at all (`ReviewFacts.reviewCalls`): nothing read, posted or held. It did not
- * review, and it is not the reviewer's to look at: on 2026-11-13 (N31) the review tools did not connect in time for one such turn, it
+ * review, and it is not the reviewer's to look at: on 2026-11-13 the review tools did not connect in time for one such turn, it
  * ended in 3.5 s saying so, and the reviewer was woken for it while the pull request waited. It is run once more by itself (`syncReviewItem`,
  * `proofForReviewAfterNoCall`); a second such end is told to whoever asked for it (`not_run`), who may ask again.
  */
@@ -1475,13 +1475,13 @@ export function reviewState(f: ReviewFacts): ReviewState {
   }
   const held = f.confirmations.filter((c) => c.kind !== REQUESTER_MERGE);
   // The review tools found the pull request already merged when the review tried to approve or merge it: the item ends as the sweep's
-  // `already_merged` does, whatever an earlier write was refused for (2026-11-13, N32: the author merged while the review ran again on
+  // `already_merged` does, whatever an earlier write was refused for (2026-11-13: the author merged while the review ran again on
   // new commits, its submit was refused already_merged, and the first head's conflict refusal woke the reviewer for a merged pull request).
   if (f.writes.some((w) => WRITE_TOOLS.has(w.tool) && w.result === "refused" && w.detail === "already_merged")) {
     return { boardState: "done", outcome: "accepted", summary: `${pr} was merged on GitHub` };
   }
   // A write of a head the review has since moved past says nothing of where it stands: once the review ran again on new commits (after
-  // its author pushed), what it did on them decides, never a refusal, a review or a closed held write of the older head (N32). The latest
+  // its author pushed), what it did on them decides, never a refusal, a review or a closed held write of the older head. The latest
   // write call names the head the review is at; a held write still open (pending, merging) is judged above whatever its head.
   const lastWrite = latest(f.writes.filter((w) => WRITE_TOOLS.has(w.tool)));
   const current = (w: { headSha?: string }): boolean => !w.headSha || !lastWrite?.headSha || w.headSha === lastWrite.headSha;
@@ -1489,7 +1489,7 @@ export function reviewState(f: ReviewFacts): ReviewState {
     ?? f.writes.find((w) => w.tool === "gh_pr_merge" && w.result === "ok" && (w.detail === "merged" || w.detail === "queued"));
   if (merged) {
     const queued = ("status" in merged ? merged.status : merged.detail) === "queued";
-    // The owner of their own review is told by the server (N55, 2026-11-18: Primus-SaFE#891 and #885 merged under fully_auto, and the
+    // The owner of their own review is told by the server (2026-11-18: Primus-SaFE#891 and #885 merged under fully_auto, and the
     // owner heard nothing but "Run completed"); `review-result.ts` leaves out a merge they confirmed, answered where they confirmed it.
     const told = f.ownReview ? { result: queued ? "merge_queued" as const : "merged" as const } : {};
     return { boardState: "done", outcome: "accepted", summary: queued ? `${pr} is in the merge queue` : `${pr} was merged`, ...told };
@@ -1576,7 +1576,7 @@ export function reviewState(f: ReviewFacts): ReviewState {
     if (f.ownReview && f.lastPosted && event !== "APPROVE") {
       return { boardState: "done", outcome: "accepted", summary: `the review of ${pr} was posted without an approval (${event || "no verdict"})`, result: "not_approved" };
     }
-    // An approval that ended the review with nothing merged (a review only, or no merge made): the owner is told that too (N55).
+    // An approval that ended the review with nothing merged (a review only, or no merge made): the owner is told that too.
     if (f.ownReview && f.lastPosted && event === "APPROVE") return { boardState: "done", outcome: "accepted", summary: `the review of ${pr} was posted`, result: "approved" };
     return { boardState: "done", outcome: "accepted", summary: `the review of ${pr} was posted` };
   }
@@ -1866,11 +1866,11 @@ export async function syncReviewItem(itemId: string): Promise<WorkItemView | nul
   const again = rerun as { sessionId: string; userId: string } | null;
   if (again) await drainSessionIfIdle(again.sessionId, again.userId);
   // Where a review's "blocked" is written: its session reports nothing itself (no worker report reaches `ingestReport`), so the check
-  // there never ran for one (2026-11-08, N5: four reviews refused on DIRTY, none told). Not waited for, as there. A merge that waits for
+  // there never ran for one (2026-11-08: four reviews refused on DIRTY, none told). Not waited for, as there. A merge that waits for
   // its author does not need the owner, but the one who asked is told of it the same way.
   if (needsYou || authorWaiting) checkConflictLater(itemId);
   // A review that ended without an approval, or waits for CI before it is run again, is told to its owner by the server, in their language
-  // (2026-11-11: #195 posted a comment-only review because codecov/patch was red, the item closed as done, and nobody was told anything).
+  // (2026-11-11: an item posted a comment-only review because codecov/patch was red, the item closed as done, and nobody was told anything).
   if (told) tellReviewResultLater(itemId, told);
   const after = (await db.query("SELECT * FROM claw_work_items WHERE item_id = $1", [itemId])).rows[0] as Record<string, unknown> | undefined;
   return after ? itemView(after) : null;
@@ -1879,7 +1879,7 @@ export async function syncReviewItem(itemId: string): Promise<WorkItemView | nul
 /**
  * The cards for the merges and approvals a review the assistant started for its owner's own account holds for them now: one message
  * carrying each pending confirmation of its session that asks the owner (`storeGithubConfirmCard`), its button the same decision as
- * `approve #<ref>`. Without it the owner was told to press a card nobody drew (N54, 2026-11-18: Primus-SaFE#892's merge was held, the
+ * `approve #<ref>`. Without it the owner was told to press a card nobody drew (2026-11-18: Primus-SaFE#892's merge was held, the
  * assistant said "press the card's button", and no card came). A review asked of someone else, or one a chat started over the route,
  * is not one: the chat that started it draws the card for the reviewer itself. Stored in the caller's transaction, once per confirmation;
  * the announces are for after the commit.

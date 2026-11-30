@@ -58,7 +58,7 @@ import { chatSurface } from "./chat-surface.js";
  * router-v19: v18 with the quick line said before deliver_text, trigger_create, review_mode_set and the devenv_ tools as well (2026-11-06
  * baseline: one case first spoke after deliver_text at 17.1 s, another after review_mode_set at 11.5 s).
  * router-v20: v19 with a question asked again compared from this turn's lookups alone (machines not compared, as router-devenv says):
- * what an earlier answer named that they do not return or support is left out, never said again as having no news (N13, 2026-11-08 03:12Z on v19: brief no longer listed the
+ * what an earlier answer named that they do not return or support is left out, never said again as having no news (2026-11-08 03:12Z on v19: brief no longer listed the
  * release-gate fixture #381, and the answer still said "上次提到的 PrimusClaw#381 的 2 条评论这次没有再出现新动态" from an earlier,
  * wrong answer of the same conversation).
  * router-v21: v20 with every command the user types back (approve #ref, deny #ref, undo #N) given in the reply language, the Chinese
@@ -257,9 +257,9 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * product only (parity R2, 2026-11-07 13:58Z on v13: Rocky Linux 9 and Oracle Linux 8 listed for MI355X from the release notes'
  * Instinct-wide list; the 10.1.0 matrix shows them for MI300X only).
  * router-read-v15: v14 with a lookup that is not all of what was asked never answered as all (`ROUTER_PARTIAL_READ_RULE`): read the
- * rest (the next page, a window with since) or say the scope in the first line; totals only from a count of the whole (N8, 2026-11-07).
+ * rest (the next page, a window with since) or say the scope in the first line; totals only from a count of the whole (2026-11-07).
  * router-read-v16: v15 with a change since an earlier answer said from this turn's lookups only, and what they no longer return or
- * support left out rather than said again as quiet or unchanged (N13, 2026-11-08).
+ * support left out rather than said again as quiet or unchanged (2026-11-08).
  * router-read-v17: v16 with the GitHub binding line naming the assistant as its client calls it (`channel_context.assistant_name`), or
  * "the assistant" when the client names none, instead of a name Claw wrote in.
  * router-read-v18: v17 with what the router can do answered from claw_capabilities first (`capabilities.ts`), and its own tools said to

@@ -47,7 +47,7 @@
  *   RS4 CI green with a review thread open ends the wait instead of running the review again, and says what is left
  *   RS5 a re-review of a head the same account already reviewed that posts nothing (no new commits) is not stuck: the reviewer is not
  *       asked, whoever asked for it is told why; it waits for CI on that head and is run once more when it is green, then ends with
- *       nothing new to post; a head nobody reviewed, or reviewed by another account, is still the reviewer's to look at (N25, #532)
+ *       nothing new to post; a head nobody reviewed, or reviewed by another account, is still the reviewer's to look at
  *   RS6 the same re-review that tried a write which was refused or failed, with any code the review tools can answer (an expired
  *       credential, a GitHub error, the say withdrawn, CI not green, ...), or one still unfinished, is judged as before: the reviewer is
  *       asked, the requester is never told "no new commits", and no re-run is allowed (a merge refused for the missing `workflow` scope
@@ -76,7 +76,7 @@
  *   RS7 the owner's own review the assistant started under fully_auto that approves is told how it ended, once, through the outbox, by
  *       the server: merged with the merge commit and the pull request; in the merge queue; approved with nothing merged and why. A merge
  *       GitHub refused needs the owner (the wake tells them) and gets no second notice; a merge or approval the owner confirmed is answered
- *       where they confirmed it and is not told again; one without an approval is still told why (N55, 2026-11-18: Primus-SaFE#891, #885)
+ *       where they confirmed it and is not told again; one without an approval is still told why (2026-11-18: Primus-SaFE#891, #885)
  *   BU1 the whole way, with the review service: the sweep's own follow-ups of a review open for hours make more GitHub requests than the
  *       session's budget, and the review's re-run in the same session still reads the pull request (2026-11-15, PrimusClaw#846)
  *   BU2 a review whose session used up its GitHub requests before it posted anything did not review: the item ends, whoever asked is told
@@ -1172,7 +1172,7 @@ describe("assistant review items", { skip }, () => {
       const s = ri.reviewState({ ...base, ...facts } as never);
       const got = s.boardState === "done" ? `done/${s.outcome}` : s.boardState === "needs_you" ? `needs_you/${s.reportKind}` : s.boardState;
       assert.equal(got, expected, name);
-      // Every question the state asks reads back into Chinese for a reviewer who writes it (N20), with the pull request kept.
+      // Every question the state asks reads back into Chinese for a reviewer who writes it, with the pull request kept.
       const question = s.boardState === "done" ? null : s.question;
       if (question) {
         const zh = reviewQuestionZh(question);
@@ -1210,7 +1210,7 @@ describe("assistant review items", { skip }, () => {
     assert.deepEqual([...statuses].sort(), ["denied", "expired", "merged", "merging", "pending", "queued", "refused", "stale", "submitted"]);
   });
 
-  test("M3 a review run again on new commits is judged by what it did on them, and GitHub's already_merged ends it (N32, PrimusClaw#810)", () => {
+  test("M3 a review run again on new commits is judged by what it did on them, and GitHub's already_merged ends it (PrimusClaw#810)", () => {
     const [A, B] = ["a".repeat(40), "b".repeat(40)];
     const base = {
       ownerUserId: "bob", actingAs: "bob", actingAsName: "Bob B", reviewOnly: false, pr: PR(810), confirmations: [], turn: "finished" as const,
@@ -1246,7 +1246,7 @@ describe("assistant review items", { skip }, () => {
     assert.deepEqual([control.boardState, control.summary], ["needs_you", "the merge of AMD-AGI/PrimusClaw#810 was refused: merge_state_not_clean"]);
   });
 
-  test("M4 a turn that called no review tool is run once more, and a second one ends told to whoever asked, not the reviewer (N31, PrimusClaw#846)", async () => {
+  test("M4 a turn that called no review tool is run once more, and a second one ends told to whoever asked, not the reviewer (PrimusClaw#846)", async () => {
     const base = {
       ownerUserId: "bob", actingAs: "bob", actingAsName: "Bob B", reviewOnly: false, pr: PR(846), confirmations: [], writes: [], turn: "finished" as const,
       ownReview: false, requestedBy: "alice", turns: 1, reviewCalls: 0, emptyRerun: null,
@@ -1813,7 +1813,7 @@ describe("assistant review items", { skip }, () => {
     return row.content as string;
   }
 
-  test("RS1 the owner's own review that ends without an approval tells them why and what is next (2026-11-11, #195: nothing was said)", async () => {
+  test("RS1 the owner's own review that ends without an approval tells them why and what is next (2026-11-11: nothing was said)", async () => {
     await w.user("alice");
     // CI alone held the approval back: the review waits for CI on that head and says so, naming the check.
     const ci = await one("alice", { review_only: false });
@@ -1875,7 +1875,7 @@ describe("assistant review items", { skip }, () => {
     assert.deepEqual([(await toldTo("alice")).length, (await toldTo("bob")).length], [3, 0]);
   });
 
-  test("RS7 an approval the owner's own fully_auto review made in its run is told once: merged, queued, approved only, refused, confirmed (N55)", () => withEnv(ROOMY, async () => {
+  test("RS7 an approval the owner's own fully_auto review made in its run is told once: merged, queued, approved only, refused, confirmed", () => withEnv(ROOMY, async () => {
     const { GithubReview } = await import("../src/github-review/service.js");
     const { readGithubReviewSettings } = await import("../src/github-review/settings.js");
     const { setReviewMode } = await import("../src/github-review/store.js");
@@ -2135,7 +2135,7 @@ describe("assistant review items", { skip }, () => {
     }
   });
 
-  test("RS5 a re-review of a head already reviewed that posts nothing is not stuck: whoever asked is told, it waits for CI, runs once more, then ends (N25, #532)", async () => {
+  test("RS5 a re-review of a head already reviewed that posts nothing is not stuck: whoever asked is told, it waits for CI, runs once more, then ends", async () => {
     const alice = await w.user("alice");
     const bob = await w.user("bob");
     const HEAD = "a".repeat(40);
@@ -2310,7 +2310,7 @@ describe("assistant review items", { skip }, () => {
     await w.q("DELETE FROM claw_github_audit WHERE id = $1", [write]);
     assert.equal((await w.q(UNCHANGED_HEAD_SQL, [sid, "bob"])).length, 1);
     assert.notEqual(await proofForReviewAfterGreenCi({ query: (t: string, p?: unknown[]) => w.h.app.db.db.query(t, p) } as never, sid, words), null);
-    // A write GitHub answered already_merged: not unchanged either, and the item ends as merged rather than asking bob (N32).
+    // A write GitHub answered already_merged: not unchanged either, and the item ends as merged rather than asking bob.
     await w.q(
       `INSERT INTO claw_github_audit (requester_user_id, actor_user_id, session_id, repo, pr, head_sha, tool, arguments, result, detail, write)
        VALUES ('alice', 'bob', $1, 'AMD-AGI/PrimusClaw', 254, $2, 'gh_review_submit', '{"event":"APPROVE"}', 'refused', 'already_merged', false)`,
@@ -2509,7 +2509,7 @@ describe("assistant review items", { skip }, () => {
     assert.deepEqual([fresh.params.author_waiting, fresh.params.author_wait_ended], [undefined, undefined]);
   });
 
-  test("AW4 the review run again on new commits finds the pull request merged by its author: the item ends merged and the reviewer is not woken (N32, PrimusClaw#810)", async () => {
+  test("AW4 the review run again on new commits finds the pull request merged by its author: the item ends merged and the reviewer is not woken (PrimusClaw#810)", async () => {
     await w.user("alice");
     const bob = await w.user("bob");
     const r = await start("alice", { prs: [PR(254)], acting_as: "bob", acting_as_name: "Bob B", review_only: false });
@@ -3016,7 +3016,7 @@ describe("assistant review items", { skip }, () => {
     }
   });
 
-  test("NC1 a requested review whose turn called no review tool runs once more by itself; a second such turn is told to the one who asked, never to the reviewer (N31, PrimusClaw#846)", async () => {
+  test("NC1 a requested review whose turn called no review tool runs once more by itself; a second such turn is told to the one who asked, never to the reviewer (PrimusClaw#846)", async () => {
     await w.user("alice");
     const bob = await w.user("bob");
     const r = await start("alice", { prs: [PR(254)], acting_as: "bob", acting_as_name: "Bob B", review_only: false });
@@ -3149,7 +3149,7 @@ describe("assistant review items", { skip }, () => {
     }
     const follows = await followRequests(sid);
     assert.ok(follows.n > 40 && follows.rows > 1, JSON.stringify(follows));
-    // The turn called no review tool, so it is run once more, in the same session (N31)...
+    // The turn called no review tool, so it is run once more, in the same session...
     await ri.sweepReviewItems();
     assert.equal((await w.item(itemId)).params.empty_rerun?.reason, "rerun");
     const queued = await w.q("SELECT content FROM claw_pending_messages WHERE session_id = $1", [sid]);
@@ -3199,7 +3199,7 @@ describe("assistant review items", { skip }, () => {
     const { service } = await reviewService(400);
     const { itemId, sid, actor } = await askedForDemo();
     // What the release before this one wrote: hundreds of follow-ups, far past the budget, none of them marked (the column did not exist),
-    // the re-run of a turn that called nothing (N31) and its first read refused for the budget; the item needing bob.
+    // the re-run of a turn that called nothing and its first read refused for the budget; the item needing bob.
     await w.q(
       `INSERT INTO claw_github_audit (requester_user_id, actor_user_id, session_id, repo, pr, head_sha, tool, arguments, github_requests, result, detail, budgeted)
        SELECT 'alice', 'alice', $1, 'AMD-AGI/demo', 7, $2, 'gh_pr_follow', '{"pr":"AMD-AGI/demo#7","as":"requester"}', 2, 'ok', 'waiting', NULL

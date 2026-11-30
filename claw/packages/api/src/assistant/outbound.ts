@@ -791,7 +791,7 @@ const NEEDS_YOU_TEXT: Record<string, (item: ItemRow) => string> = {
 };
 /**
  * The item's question for a person who writes Chinese: a review's question is the server's own English (`review-questions.ts`), read back
- * into Chinese so the notice is not a Chinese frame around an English body (2026-11-10 daily gaps, N20); any other item's question is its
+ * into Chinese so the notice is not a Chinese frame around an English body (2026-11-10); any other item's question is its
  * worker's, as it wrote it (a worker's "Look at the risk report" is not a review's "Look at <pull request>").
  */
 const questionZh = (i: ItemRow, review: boolean): string =>
@@ -847,7 +847,7 @@ async function messagesLanguage(q: Querier, userId: string): Promise<string | nu
  * the one who asked writes in; failing that, `fallback` (what they named the work, an item's title). A message the system sends them on
  * its own (an item that needs them, a write to approve) is in their language, not in English. A reviewer asked through someone else's
  * assistant may never have written to their own, and the title of the item made for them is the system's ("Review+merge …"): read alone,
- * it made every notice of such an item English (2026-11-07 daily gaps, N5: 23 in a day, to a reviewer asked in Chinese).
+ * it made every notice of such an item English (2026-11-07: 23 in a day, to a reviewer asked in Chinese).
  */
 export async function personWritesChinese(q: Querier, userId: string, fallback = "", askedBy: string | null = null): Promise<boolean> {
   const language = await messagesLanguage(q, userId)

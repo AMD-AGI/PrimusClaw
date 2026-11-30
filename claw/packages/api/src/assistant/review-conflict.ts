@@ -4,16 +4,16 @@
 /**
  * A review someone asked of another person (R asked X: X's item, `params.requested_by` = R) that stops because GitHub will not merge the
  * pull request while its branch conflicts with the base (`gh_pr_merge` refused `merge_state_not_clean` on merge state DIRTY). Only the
- * author can resolve a conflict, yet the item, and so every notice that it is blocked, is the reviewer's: on 2026-11-07 (daily gaps, N5) at
+ * author can resolve a conflict, yet the item, and so every notice that it is blocked, is the reviewer's: on 2026-11-07 at
  * least 17 of the 23 "is blocked" notices a reviewer got were this, and nobody told the one who asked. R is told now too, through their own
  * assistant, in their language: which pull request, that its branch has conflicts, and that the author resolves them before the review can
  * merge it. Once per item and head commit (the notice's key): a push that still conflicts is told again, a second block on the same head is not.
  *
  * The same holds for a merge GitHub refused because the pull request changes a CI workflow file and the reviewer's GitHub authorization
- * has no `workflow` scope (`gh_pr_merge` refused `github_workflow_scope_missing`; 2026-11-09, daily gaps N17): no one can get past it
+ * has no `workflow` scope (`gh_pr_merge` refused `github_workflow_scope_missing`; 2026-11-09): no one can get past it
  * through Claw, binding again does not add the scope, and the pull request has to be merged by hand on GitHub. R is told so, the same way.
  *
- * The same holds for a merge GitHub refused on merge state BLOCKED (2026-11-10, daily gaps N20): the branch's rules (a required check
+ * The same holds for a merge GitHub refused on merge state BLOCKED (2026-11-10): the branch's rules (a required check
  * that has not passed, a required review still missing) stop it even after the review approved, and what unblocks it is the author's or
  * CI's, not the reviewer's. Only the reviewer was told, so R, who waited on the merge, never learned it had stopped. R is told so, the same way.
  *
@@ -109,7 +109,7 @@ export async function conflictChecksSettled(): Promise<void> {
  */
 export async function tellRequesterOfConflict(itemId: string): Promise<boolean> {
   // Every way this ends without telling says why (`assistant.review_conflict_skipped`, with the reason), so a conflict nobody was told of
-  // is never silent in the logs (2026-11-08, N5: neither "told" nor "not told" was ever logged for four of them).
+  // is never silent in the logs (2026-11-08: neither "told" nor "not told" was ever logged for four of them).
   const skipped = (reason: string, extra: Record<string, unknown> = {}): false => {
     logger.info({ itemId, reason, ...extra }, "assistant.review_conflict_skipped");
     return false;

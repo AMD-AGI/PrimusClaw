@@ -406,7 +406,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   }
   // The router's own words with internal text in them (a tool name, an item_id, ...): never shown (`say` would have refused the same
   // text). When an id is all there is, the answer is said without it; otherwise the system says why there is no answer, and not "say it
-  // again": the same question would meet the same check (N23, 2026-11-11: an attach command's session id, refused before it was allowed).
+  // again": the same question would meet the same check (2026-11-11: an attach command's session id, refused before it was allowed).
   const words = userWordsOf(prompts);
   let leaked = !lost && internalTextIn(text, words);
   let redacted = false;

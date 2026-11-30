@@ -155,7 +155,7 @@ export async function proofForFirstMessageAgain(
  * an open review item of the owner's own (nobody else asked for it) whose wait for CI has not ended. Null otherwise: never twice, since the
  * turn it lets through is the session's second.
  *
- * Or, for a review asked of anyone (2026-11-11, N25): its one completed turn read a head the same acting account had already reviewed in
+ * Or, for a review asked of anyone (2026-11-11): its one completed turn read a head the same acting account had already reviewed in
  * another session and tried no review or merge call at all (a refused or failed one is not this), as a re-review of a pull request with no
  * new commits does, and the head is green now.
  * The same words, once more; a review someone asked of the owner still passes every gate a queued turn does (`gateRequestedReviewTurn`:
@@ -261,7 +261,7 @@ export async function proofForReviewAfterLapse(
 
 /**
  * The proof for running a review once more whose one turn called no review tool at all (`assistant/review-items.ts`, `syncReviewItem`;
- * 2026-11-13, N31: the review tools did not connect in time, the turn ended in seconds having read and posted nothing, and the reviewer was
+ * 2026-11-13: the review tools did not connect in time, the turn ended in seconds having read and posted nothing, and the reviewer was
  * woken for it). It is the same words in the same session, given once more, as the turn did nothing of what they asked. Made only when the
  * database shows exactly that: the session acts as a user, has had one turn and no other, that turn completed and its words are `content`,
  * nothing is queued, the session has no review tool call since its turn began (the pull request check the server audits in it before then,

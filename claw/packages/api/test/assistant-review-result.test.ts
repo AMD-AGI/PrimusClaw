@@ -56,7 +56,7 @@ test("the check names are read back from the refusal's audit lines, and nothing 
   assert.deepEqual(ciNamesOf(null), { failed: [], pending: [] });
 });
 
-test("a re-review with no new commits that posted nothing (N25, #532) says so to whoever asked, and what is next, in both languages", () => {
+test("a re-review with no new commits that posted nothing says so to whoever asked, and what is next, in both languages", () => {
   const f = (over: Partial<UnchangedFacts> = {}): UnchangedFacts => ({
     pr: "AMD-AGI/PrimusClaw#712", url: "https://github.com/AMD-AGI/PrimusClaw/pull/712", seq: 532,
     headSha: "1d6a0c3e2f4b5a6978877665544332211aabbccd", reviewOnly: false, turns: 1, ended: null, forRequester: true, ...over,
@@ -85,7 +85,7 @@ test("a re-review with no new commits that posted nothing (N25, #532) says so to
   }
 });
 
-test("an approval that went through in the review's own run (N55, Primus-SaFE#885) says how it ended, in both languages", () => {
+test("an approval that went through in the review's own run (Primus-SaFE#885) says how it ended, in both languages", () => {
   const f = (over: Partial<ApprovedFacts> = {}): ApprovedFacts => ({
     pr: "AMD-AGI/Primus-SaFE#885", url: "https://github.com/AMD-AGI/Primus-SaFE/pull/885", seq: 217,
     mergeSha: "31ef38a0c1d2e3f405162738495a6b7c8d9e0f12", reviewId: 5856903798, reviewOnly: false, notMerged: null, ...over,
