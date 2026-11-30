@@ -1230,7 +1230,7 @@ func TestKillWithoutRunner(t *testing.T) {
 }
 
 // A grant that lists the app's workspace first must still place a template's
-// sandbox in the workspace that template names (hosting, 2026-11-07: measurement
+// sandbox in the workspace that template names (2026-11-07: measurement
 // sandboxes of a pool-gpu-2 template landed in pool-gpu).
 func TestGrantSandboxRunsInTheTemplateWorkspace(t *testing.T) {
 	svc, runner, keys := testPlaneInWorkspaces(t, 600, []int32{1}, 2, `{"workspace":"pool-gpu-2"}`, []string{"pool-gpu", "pool-gpu-2"})

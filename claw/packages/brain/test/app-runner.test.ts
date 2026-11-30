@@ -349,7 +349,7 @@ test("T15 a sandbox lost after the app finished ends the run as a success with i
   const h = harness();
   const wl = await toRunning(h);
   // The app wrote its final exit.json to shared storage and the sandbox died before the next tick
-  // (hosting, 2026-11-08: the node was preempted 39 s after the application wrote it).
+  // (2026-11-08: the node was preempted 39 s after the application wrote it).
   h.world.appExits(wl, finerinit(0, { stop_reason: "time_exhausted" }));
   h.world.killWorkload(wl, "terminal");
   await h.runner.reconcile();

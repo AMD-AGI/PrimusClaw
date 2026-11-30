@@ -65,7 +65,7 @@ function fakeSafe() {
     const url = new URL(String(input), "http://safe.test");
     if (listStatus !== 200) return new Response("nope", { status: listStatus });
     // Like SaFE for a user who is not a system-admin: a list that names no
-    // workspace is refused (hosting, 2026-11-07: eval-identity's run looped on 403).
+    // workspace is refused (2026-11-07: eval-identity's run looped on 403).
     const workspaceId = url.searchParams.get("workspaceId");
     listedWorkspaces.push(workspaceId ?? "");
     if (!workspaceId) return new Response(JSON.stringify({ errorMessage: "forbidden" }), { status: 403 });
@@ -136,7 +136,7 @@ test("an app sandbox carries the session, component and run labels, via the shar
 });
 
 test("the app runs in the run's workspace and is looked up there, whatever its resources", async () => {
-  // hosting, 2026-11-07: resources.workspace=pool-gpu with sandbox_workspace=pool-gpu-2.
+  // 2026-11-07: resources.workspace=pool-gpu with sandbox_workspace=pool-gpu-2.
   const safe = fakeSafe();
   const hosted = run({
     workspaceId: "pool-gpu",

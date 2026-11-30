@@ -25,7 +25,7 @@ const pools = Array.from({ length: 40 }, (_, i) => ({
   max_running: 0, layout: i % 2 ? null : { node_count: 1, gpu_count: 8, qos_ladder: ["burst-qos"], fields: { partitions: ["partition-a"] } },
 }));
 const allocations = Array.from({ length: 57 }, (_, i) => ({
-  allocation_id: `alloc-${i}-${"y".repeat(28)}`, pool_id: i < 40 ? "pool-pool-gpu-2" : i < 52 ? "pool-acceptance" : "pool-hyperloom",
+  allocation_id: `alloc-${i}-${"y".repeat(28)}`, pool_id: i < 40 ? "pool-gpu-2" : i < 52 ? "pool-acceptance" : "pool-hyperloom",
   phase: i % 3 === 0 ? "Ready" : i % 3 === 1 ? "Released" : "Pending", node: `crsuse2-m2m-v3-${200 + i}`, submitted_at: `2026-11-06T0${i % 10}:00:00Z`,
 }));
 const status = { generated_at: "2026-11-06T15:15:58Z", cluster_enabled: true, pools, allocations };
@@ -38,7 +38,7 @@ test("L1 Autopilot's pools and allocations are counted whole, both lists keep th
   const fit = JSON.parse(seen);
   assert.equal(fit.complete, false);
   assert.deepEqual(fit.in_result, { pools: 40, allocations: 57 });
-  assert.deepEqual(fit.by.allocations.pool_id, { "pool-pool-gpu-2": 40, "pool-acceptance": 12, "pool-hyperloom": 5 });
+  assert.deepEqual(fit.by.allocations.pool_id, { "pool-gpu-2": 40, "pool-acceptance": 12, "pool-hyperloom": 5 });
   assert.deepEqual(fit.by.allocations.phase, { Ready: 19, Released: 19, Pending: 19 });
   assert.equal(fit.by.allocations.allocation_id, undefined, "one value per item is an id");
   assert.equal(fit.by.allocations.submitted_at, undefined, "a time is not a grouping");
