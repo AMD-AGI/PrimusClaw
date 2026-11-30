@@ -18,7 +18,27 @@ import { parseActingAs } from "./acting-as.js";
 import { classifyAttendedCaller } from "./attended.js";
 import { parseReviewOnly, parseReviewTarget } from "./review-target.js";
 import { readGithubReviewSettings } from "./settings.js";
-import type { DecidedVia } from "./store.js";
+import { REQUESTER_MERGE, type DecidedVia } from "./store.js";
+
+/**
+ * How many times the server may run one review item again by itself in any `AUTO_REREVIEW_WINDOW_MS`: after a held write lapsed (the head
+ * moved, or nobody answered in time) and after the pull request's author pushed to clear what blocked a merge. The limit is read in two
+ * places that must agree, which is why it is here: the review item's state (`reviewState`, which then reports and stops) and the proofs below
+ * (which refuse the turn whatever the state says).
+ */
+export const AUTO_REREVIEWS_PER_DAY = 3;
+/** The window of {@link AUTO_REREVIEWS_PER_DAY}, in milliseconds. */
+export const AUTO_REREVIEW_WINDOW_MS = 24 * 3_600_000;
+
+/**
+ * SQL for a session's item: how many automatic re-reviews it has had inside the window (`params.auto_rereviews`, written by the review items
+ * when they queue one), with the window length as parameter `$2`. A mark of a re-review that could not be queued does not count.
+ */
+const RECENT_AUTO_REREVIEWS = `(SELECT COUNT(*)::int
+        FROM claw_work_items w
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(w.params->'auto_rereviews') = 'array' THEN w.params->'auto_rereviews' ELSE '[]'::jsonb END) e
+       WHERE w.worker_session_id = s.session_id AND w.kind = 'review' AND w.board_state <> 'done'
+         AND e->>'queued' = 'true' AND (e->>'at')::timestamptz > NOW() - ($2::bigint * INTERVAL '1 millisecond')) AS recent`;
 
 declare const ATTENDED: unique symbol;
 /** Made only by {@link checkSessionCreate}, for a request whose credential is a person's: see the module comment. */
@@ -180,9 +200,11 @@ export async function proofForReviewAfterGreenCi(
  * (`assistant/review-items.ts`, `AuthorWait`: GitHub refused the merge on a conflict, the branch rules or the missing `workflow` scope) and
  * the pull request got new commits. It is the same words in the same session, given once more, as "review and merge it" means once the
  * author has cleared what only they could: the new head is reviewed afresh, and the reviewer's say is asked again (`gateRequestedReviewTurn`).
- * Made only when the database shows exactly that: the session acts as a user, has had one turn and no other, that turn completed and its
- * words are `content`, nothing is queued, and it is the session of an open review item someone asked for that is marked as waiting for the
- * author. Null otherwise: never twice, since the turn it lets through is the session's second.
+ * Made only when the database shows exactly that: the session acts as a user, has had at least one turn, its last turn completed and its
+ * words, like its first turn's, are `content` (so nobody wrote anything into it since), nothing is queued, it is the session of an open review
+ * item someone asked for that is marked as waiting for the author, and the item has had fewer than {@link AUTO_REREVIEWS_PER_DAY} automatic
+ * re-reviews in the last day (it was "never twice" before 2026-11-30, when asking the reviewer "Review it again?" became the server's own
+ * re-run, with this limit in its place). Null otherwise.
  */
 export async function proofForReviewAfterAuthor(
   q: { query(text: string, params?: unknown[]): Promise<{ rows: unknown[] }> }, sessionId: string, content: string,
@@ -193,13 +215,47 @@ export async function proofForReviewAfterAuthor(
             (SELECT COUNT(*)::int FROM claw_pending_messages p WHERE p.session_id = s.session_id) AS queued,
             (SELECT t.status FROM claw_tasks t WHERE t.session_id = s.session_id AND t.origin = 'chat' ORDER BY t.created_at DESC, t.task_id DESC LIMIT 1) AS status,
             (SELECT COALESCE(t.prompt, t.input->>'prompt', '') FROM claw_tasks t WHERE t.session_id = s.session_id AND t.origin = 'chat' ORDER BY t.created_at DESC, t.task_id DESC LIMIT 1) AS words,
+            (SELECT COALESCE(t.prompt, t.input->>'prompt', '') FROM claw_tasks t WHERE t.session_id = s.session_id AND t.origin = 'chat' ORDER BY t.created_at, t.task_id LIMIT 1) AS first_words,
             EXISTS (SELECT 1 FROM claw_work_items w WHERE w.worker_session_id = s.session_id AND w.kind = 'review' AND w.board_state = 'in_progress'
-                     AND w.params ? 'requested_by' AND w.params ? 'author_waiting') AS waiting
+                     AND w.params ? 'requested_by' AND w.params ? 'author_waiting') AS waiting,
+            ${RECENT_AUTO_REREVIEWS}
        FROM claw_sessions s WHERE s.session_id = $1 AND s.deleted_at IS NULL`,
-    [sessionId],
-  )).rows[0] as { acting_as: unknown; turns: number; queued: number; status: string | null; words: string | null; waiting: boolean } | undefined;
-  if (!row || typeof row.acting_as !== "string" || Number(row.turns) !== 1 || Number(row.queued) !== 0) return null;
-  if (row.status !== "completed" || row.words !== content || !row.waiting) return null;
+    [sessionId, AUTO_REREVIEW_WINDOW_MS],
+  )).rows[0] as { acting_as: unknown; turns: number; queued: number; status: string | null; words: string | null; first_words: string | null; waiting: boolean; recent: number } | undefined;
+  if (!row || typeof row.acting_as !== "string" || Number(row.turns) < 1 || Number(row.queued) !== 0) return null;
+  if (row.status !== "completed" || row.words !== content || row.first_words !== content || !row.waiting || Number(row.recent) >= AUTO_REREVIEWS_PER_DAY) return null;
+  return { via: null } as AttendedProof;
+}
+
+/**
+ * The proof for running a review once more after the write it held for the acting user lapsed (`assistant/review-items.ts`, `reviewState`):
+ * the pull request got new commits under it (the confirmation went `stale`), or nobody answered it before it ran out (`expired`, or `pending`
+ * past its time). It is the same words in the same session, given once more, as "review and merge it" means the head as it is now: the
+ * new review is held for the acting user again unless their own setting lets it through, so nothing is granted that the first was not. Made
+ * only when the database shows exactly that: the session acts as a user, has had at least one turn, its last turn completed and its words,
+ * like its first turn's, are `content` (nobody wrote anything into it since), nothing is queued, it is the session of an open review item, a
+ * confirmation of the reviewer's own (not the requester's merge question) lapsed in it, and the item has had fewer than
+ * {@link AUTO_REREVIEWS_PER_DAY} automatic re-reviews in the last day. Null otherwise.
+ */
+export async function proofForReviewAfterLapse(
+  q: { query(text: string, params?: unknown[]): Promise<{ rows: unknown[] }> }, sessionId: string, content: string,
+): Promise<AttendedProof | null> {
+  const row = (await q.query(
+    `SELECT s.config->'acting_as' AS acting_as,
+            (SELECT COUNT(*)::int FROM claw_tasks t WHERE t.session_id = s.session_id AND t.origin = 'chat') AS turns,
+            (SELECT COUNT(*)::int FROM claw_pending_messages p WHERE p.session_id = s.session_id) AS queued,
+            (SELECT t.status FROM claw_tasks t WHERE t.session_id = s.session_id AND t.origin = 'chat' ORDER BY t.created_at DESC, t.task_id DESC LIMIT 1) AS status,
+            (SELECT COALESCE(t.prompt, t.input->>'prompt', '') FROM claw_tasks t WHERE t.session_id = s.session_id AND t.origin = 'chat' ORDER BY t.created_at DESC, t.task_id DESC LIMIT 1) AS words,
+            (SELECT COALESCE(t.prompt, t.input->>'prompt', '') FROM claw_tasks t WHERE t.session_id = s.session_id AND t.origin = 'chat' ORDER BY t.created_at, t.task_id LIMIT 1) AS first_words,
+            EXISTS (SELECT 1 FROM claw_work_items w WHERE w.worker_session_id = s.session_id AND w.kind = 'review' AND w.board_state <> 'done'
+                     AND EXISTS (SELECT 1 FROM claw_github_confirmations c WHERE c.session_id = s.session_id AND c.kind <> '${REQUESTER_MERGE}'
+                                  AND (c.status IN ('stale', 'expired') OR (c.status = 'pending' AND c.expires_at <= NOW())))) AS lapsed,
+            ${RECENT_AUTO_REREVIEWS}
+       FROM claw_sessions s WHERE s.session_id = $1 AND s.deleted_at IS NULL`,
+    [sessionId, AUTO_REREVIEW_WINDOW_MS],
+  )).rows[0] as { acting_as: unknown; turns: number; queued: number; status: string | null; words: string | null; first_words: string | null; lapsed: boolean; recent: number } | undefined;
+  if (!row || typeof row.acting_as !== "string" || Number(row.turns) < 1 || Number(row.queued) !== 0) return null;
+  if (row.status !== "completed" || row.words !== content || row.first_words !== content || !row.lapsed || Number(row.recent) >= AUTO_REREVIEWS_PER_DAY) return null;
   return { via: null } as AttendedProof;
 }
 
