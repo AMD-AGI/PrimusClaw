@@ -15,14 +15,23 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
-## Unreleased
+## 0.15.1
 
-`ClawRemoteAgentsPort` (the `remoteAgents` member of the exported `ClawPort`) gains the required `mutedTerminals(key)`, so code
-that implements `ClawPort` itself must add it (the packaged Claw client does); nothing to do for a deployment of the published
-packages. No plugin port (core's `src/plugins/`) changed, and the store is unchanged.
+A patch release over [0.15.0](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.0). `/approvals` with no
+word now says the whole state in one message, the muted conversations included, and a bot name typed as words ahead of a command
+in Teams is read as the command it carries (#949), and the `personal-agent-teams` image carries the patched `libpam`, `libzstd1`
+and `zlib1g` packages (#959). It carries one incompatible change to core's exported API, called out below, and is numbered
+PATCH at the maintainers' request.
 
-**Claw:** `/approvals` with no word needs the first Claw release with `GET /v1/remote-agents/approvals/mutes`; with an older Claw
-it says the setting cannot be reached now (`/approvals on`, `off`, `mute`, `unmute` and `summary` are unchanged).
+**Breaking for custom ClawPort implementations:** in `@primusclaw/personal-agent`, `ClawRemoteAgentsPort` (the `remoteAgents`
+member of the exported `ClawPort`) gains the required `mutedTerminals(key)`, for `GET /v1/remote-agents/approvals/mutes`, so code
+that implements `ClawPort` itself must add it, and `TerminalApprovalsCommand` takes a port that has it. The runtime's Claw client
+implements it, so a deployment of the published packages has nothing to do. Everything else is additive (`RemoteMutedConversation`
+from the shared protocol). No plugin port (core's `src/plugins/`) changed, and the store is unchanged.
+
+**Claw:** `/approvals` with no word needs `claw-v0.6.4`, the first Claw release with `GET /v1/remote-agents/approvals/mutes`; with an
+older Claw it says the setting cannot be reached now (`/approvals on`, `off`, `mute`, `unmute` and `summary` are unchanged). The
+Teams fix needs nothing from Claw.
 
 ### Added
 
@@ -30,7 +39,7 @@ it says the setting cannot be reached now (`/approvals on`, `off`, `mute`, `unmu
   are on, how often a conversation that keeps working on its own is summed up (or that summaries are off), and the conversations
   muted, one line each with its `#<item>` (what `/approvals unmute #<item>` takes), its name, its machine and since when (UTC), or
   that none is muted. The usage text says so. The runtime's Claw client reads them with `mutedTerminals` (`GET
-/v1/remote-agents/approvals/mutes`); from the shared protocol, `RemoteMutedConversation`.
+/v1/remote-agents/approvals/mutes`); from the shared protocol, `RemoteMutedConversation` (#949).
 
 ### Fixed
 
@@ -41,7 +50,12 @@ it says the setting cannot be reached now (`/approvals on`, `off`, `mute`, `unmu
   name alone, a word that merely starts with it, the name before words that are not a command (`@clawy stop`) or before a path
   (`/tmp/app.log`) stay as typed. A name dropped this way, with the `@` or without, also sets `namesBotFirst` (`addressedToBot` reads
   only the `@` form): in a 1:1 chat attached to a remote session `clawy /clear` stays with the bot as `@clawy /clear` does, and no
-  slash word reaches the coding agent bare.
+  slash word reaches the coding agent bare (#949).
+- `personal-agent-teams` image: Debian published fixes for three HIGH vulnerabilities in packages of the `node:26-bookworm-slim`
+  base: CVE-2025-6020 (fixed in libpam 1.5.2-6+deb12u3, in `libpam0g`, `libpam-modules`, `libpam-modules-bin` and `libpam-runtime`),
+  CVE-2026-124851 (`libzstd1`, fixed in 1.5.4+dfsg2-5+deb12u1) and CVE-2026-85091 (`zlib1g`, fixed in 1:1.2.13.dfsg-1+deb12u1). The
+  base's newest digest still carries the vulnerable builds, so the runtime stage now names the six packages in an `apt-get install`
+  and the image has the patched builds until the base is rebuilt. Nothing else in the image changed (#959).
 
 ## 0.15.0
 
