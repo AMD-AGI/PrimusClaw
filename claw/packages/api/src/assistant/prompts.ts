@@ -1006,7 +1006,7 @@ const ANSWER_EVENT_RE = new RegExp(`^${WORK_EVENT_PREFIX.replace(/[.*+?^${}()|[\
  *   never called a missing feature; and every question about their machines (how many, online, one by name, reconnecting one's
  *   connector) read with devenv_list in this turn, even after an earlier turn read it (2026-11-08: "只能看不能发，这正常吗"
  *   answered "watching is normal", the shared-session ask answered "the product cannot do that, shall I file an issue", and "让
- *   autopilot pod 的 connector 也重连一下" answered "0 machines" with no read in the turn).
+ *   dev pod 的 connector 也重连一下" answered "0 machines" with no read in the turn).
  * router-devenv-v13: v12 with the approval command of a devenv_send card the one the call answered, in the user's language.
  * router-devenv-v14: v13 with a machine's name taken from this turn's devenv_list or devenv_send alone: one in the work item list, a
  *   memory or an earlier message is where work ran or what was said then, and with no machine listed none is named, not even as

@@ -1,7 +1,7 @@
 /**
  * What the router is shown of the people a message names: two people with one name are told apart by their address or other handles,
  * the way the reply that picks one (`reviewerReply`, `确认 Quinn, Reed (quinnr2)`) writes it, so the router can call review_start with the
- * right user_id. Measured 2026-11-06 on global: with only names and user ids shown, the router answered `确认 Quinn, Reed (quinnr2)` with
+ * right user_id. Measured 2026-11-06: with only names and user ids shown, the router answered `确认 Quinn, Reed (quinnr2)` with
  * "我看不到各自的账号名" and started nothing.
  */
 import { test } from "node:test";

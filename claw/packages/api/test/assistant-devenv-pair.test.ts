@@ -119,7 +119,7 @@ describe("devenv_pair", { skip }, () => {
   test("DP4 the router's prompt reads machines in the turn, and says a terminal session as it is (2026-11-08)", async () => {
     const prompts = await import("../src/assistant/prompts.js");
     for (const section of [prompts.renderRouterDevenvSection({ actions: true, send: true }), prompts.renderRouterDevenvSection({ actions: false })]) {
-      // "让 autopilot pod 的 connector 也重连一下" was answered "0 machines" with no read in the turn.
+      // "让 dev pod 的 connector 也重连一下" was answered "0 machines" with no read in the turn.
       assert.match(section, /any question about their machines or the sessions on them[^\n]*calls devenv_list in this turn before you answer, even when an earlier turn of this conversation read it/);
       assert.match(section, /one that is not listed is not connected to them/);
       assert.match(section, /You cannot restart or reconnect a connector from here: never say it was done/);
