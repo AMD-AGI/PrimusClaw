@@ -25,7 +25,7 @@
  *
  * A say that was shown in an assistant session (`claw_assistant_says.session_id`) told a user who has no channel that takes it: the
  * web client is the one place it can reach them, and it did. Without this, every item a user without a channel was told about was
- * told again by the sweep, into whichever session was theirs by then (2026-11-06 run: three items said twice, two of them
+ * told again by the sweep, into whichever session was theirs by then (a run: three items said twice, two of them
  * into the session that replaced the deleted one they were said in).
  *
  * With notifications off nothing has a channel, and a say shown in a session is what the web client shows: there it counts as told.

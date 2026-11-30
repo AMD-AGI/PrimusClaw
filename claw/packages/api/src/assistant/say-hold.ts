@@ -78,7 +78,7 @@ export async function releaseHeldSays(q: Querier, messageId: string): Promise<Ar
 /**
  * Whether the system's start notice of an item ("已开始：#N 标题。…" / "Started #N title. …", `announceStarted` in `tools.ts`) has been
  * told since `since` (the turn began), whether or not any channel got it: what refuses the turn's unsaid final text after it, which
- * would repeat it ("任务已建好…", found by the release gate on 2026-11-06). Read from the stored messages only, so it holds with
+ * would repeat it ("任务已建好…", found by the release gate). Read from the stored messages only, so it holds with
  * notifications off and for a user no channel is subscribed for.
  */
 export async function turnToldStart(q: Querier, userId: string, since: Date | string): Promise<boolean> {

@@ -882,7 +882,7 @@ ${actions}`;
  */
 /**
  * Said with either state: it is the chat's state as of this message. A chat is attached and left between messages, so an earlier answer
- * about it was true when it was given (measured 2026-11-09: after the user left the session, the assistant said "not attached" and called
+ * about it was true when it was given (measured: after the user left the session, the assistant said "not attached" and called
  * its earlier, correct "attached to X" wrong).
  */
 export const ATTACHED_AS_OF = "This is the chat's state as of this message: the user can attach the chat to a session or leave it between messages, so an earlier answer of yours about it was true when you gave it. Never call such an answer wrong or take it back because the state is different now; asked again, say how it is now (and, when it helps, that it changed).";

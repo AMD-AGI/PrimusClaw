@@ -511,7 +511,7 @@ describe("a Claude Code process whose registry row cannot be read", () => {
     assert.equal((await support(dir).check(REF, { ownPgid: null, transcript: false })).ok, false, "anyone else's: refused");
   });
 
-  test("a conversation only this connector's own adapter holds is reported attached, never as a terminal that waits (guide re-check 2026-11-11)", { skip: process.platform !== "linux" }, async () => {
+  test("a conversation only this connector's own adapter holds is reported attached, never as a terminal that waits (guide re-check)", { skip: process.platform !== "linux" }, async () => {
     // Another agent of this connector (a session started from the phone) runs Claude Code in the same config directory: its row says
     // it waits (a permission card on the phone). It is no terminal, so nothing may tell the owner a terminal waits for them.
     const dir = configDir();

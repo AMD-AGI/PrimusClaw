@@ -4,7 +4,7 @@
 /**
  * A command frame held back in the network is confirmed with Claw before it runs (connector.ts `lateness`: `delayed`, `network`).
  *
- * The case (FS-Q2, found by an independent verifier on 2026-11-07): the connector process keeps running, but the frames from Claw
+ * The case (FS-Q2, found by an independent verifier): the connector process keeps running, but the frames from Claw
  * to it are held in the network (Wi-Fi drops, roaming, a VPN reconnecting) for less than the stream's watchdog. Meanwhile the person
  * removes the machine, or closes the session, and is told so. TCP then delivers the held frames. Without the check the prompt ran
  * at once: the stall clock saw nothing, because the process never stopped. Here the connector is the real CLI in its own process,
@@ -149,7 +149,7 @@ describe("a command frame held in the network while the connector keeps running"
   });
 
   test("a prompt that came on time and waits behind a turn, while the stream is held and its session closed: refused, not run", async () => {
-    // The bypass found after #469 (2026-11-07): P2 came on time and queued behind a long turn; then the network held every byte
+    // The bypass found after #469: P2 came on time and queued behind a long turn; then the network held every byte
     // from Claw for ~10 s, the process running all along, and the person closed the session. No stall, no late heartbeat (one
     // every 30 s), no late frame, no reconnect: the turn ended and P2 ran without asking. Now a stream that misses its pings (Claw
     // pings every `ping_ms`, 200 ms here) for longer than that plus `transitMs` (3 s) is network trouble, and P2 is asked about.

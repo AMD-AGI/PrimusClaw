@@ -152,7 +152,7 @@ export type TurnLostWhy = "failed" | "declined" | "stopped" | "key_missing" | "k
  * What Brain ends a run with when its model answered nothing twice in a row (or on its last turn): no text and no tool call
  * (`EmptyAgentTurnError` in `brain/src/agent/agent-loop.ts`, whose words are the run's final text). On a router turn that is the
  * model declining the request (a refusal comes back empty), not a fault: asking again gets the same, so the user is told it was
- * declined instead of being asked to say it again (2026-11-06 baseline).
+ * declined instead of being asked to say it again (a baseline run).
  */
 export const EMPTY_TURN_TEXT_RE = /\bended (?:its|its last allowed) turn without any text or tool call\b/i;
 

@@ -429,7 +429,7 @@ export function startedNotice(item: { seq: number; title: string }, language: st
 
 /**
  * Tell the user at once that the item their message asked for has started, before the router's model writes another word: the
- * first thing a user heard used to wait for the router to write the item's whole brief and then its own line (2026-11-06 baseline:
+ * first thing a user heard used to wait for the router to write the item's whole brief and then its own line (baseline:
  * first reply p90 8.3 s). Only in a turn that answers the user (a worker's report starts nothing the user asked for) in Chinese or
  * English (in any other language the router says it), and not in one that handed a review to the person's channel; once per item
  * (`recordSystemNotice`'s key), and as the system's own message, so it is not counted against the say limit. It is the turn's one

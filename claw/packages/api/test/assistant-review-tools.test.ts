@@ -1533,7 +1533,7 @@ describe("assistant review tools", { skip }, () => {
       rt.reviewToolPorts.voidStreamedSay = async (sid: string, mid: string | undefined, reason: string) => { handoffVoids.push([sid, mid, reason]); };
       const streamVoids: Recorded[] = [];
       const voidsOf = (mid: string) => streamVoids.filter((e) => e.type === "toolTextVoid" && e.message_id === mid);
-      // A say before the handoff in the same turn (2026-11-06 gate 1b: "交给 Quinn, Reed 了", then the chat's "Quinn, Reed 还没绑定 GitHub"): stored,
+      // A say before the handoff in the same turn (a release-gate run: "交给 Quinn, Reed 了", then the chat's "Quinn, Reed 还没绑定 GitHub"): stored,
       // but its delivery is held until the turn ends, and the handoff drops it.
       await w.mod.tools.say(turn, { text: "已交给 Quinn, Reed 了。" }, w.sayDeps);
       const deliveries = async (text: string) => (await w.q(

@@ -23,7 +23,7 @@
  * without channels shows the router's `say` while it is written (`stream_tool_text`) instead.
  *
  * The same line by the clock (`ackFirstReply`): a turn that has said nothing `CLAW_ASSISTANT_FIRST_ACK_MS` after it began is told on it
- * too, whatever it is doing. A lookup is not the only slow first step: 21 turns of the 2026-11-06 baseline never said a word and were
+ * too, whatever it is doing. A lookup is not the only slow first step: 21 turns of the baseline run never said a word and were
  * answered only at their end (`router-turn-end.ts`), and others thought, or called the assistant's own tools (deliver_text,
  * trigger_create, review_mode_set), for 7 to 22 s before their first say. Same exclusions, same key (one line per turn, whichever says
  * it first), and the answer takes its place the same way. Only for the people `CLAW_ASSISTANT_FIRST_ACK_USERS` names.
@@ -158,7 +158,7 @@ async function reasonToStaySilent(
   // Its own text is on the person's screen as it is written (`noteTextPreview`): the turn has started to answer, as with a say.
   if (run.text_shown) return "writing";
   // A say the router has started and that has not ended (written beside the lookup, still being stored). One that ended stored a row
-  // (`spoke`) or was refused: a refused say holds nothing back, the router writes it again a few seconds later (2026-11-07 run:
+  // (`spoke`) or was refused: a refused say holds nothing back, the router writes it again a few seconds later (a run:
   // two eval cases, a say refused at 3.2 s and said again at 5.3 s and 5.9 s).
   const saying = (await q(
     `SELECT count(*) FILTER (WHERE data->>'status' = 'start')::int AS started,
@@ -265,7 +265,7 @@ export async function ackFirstReply(sessionId: string, messageId: string, deps: 
 /**
  * Called when the person's message is accepted (`routes/sessions.ts`, whether it starts a turn or waits behind one) and when a chat run
  * is opened (`openChatRun`): after `delayMs` the turn is told on it if it has said nothing by then. A message queued behind a worker's
- * report waits from when it came in, not from when its run opens (2026-11-07 run: one case queued 5.5 s, first reply 7.8 s).
+ * report waits from when it came in, not from when its run opens (a run: one case queued 5.5 s, first reply 7.8 s).
  * Whichever timer fires first says it; the other finds it said. A timer of this process, never awaited and never throwing: a restart
  * in between loses one line, which the turn's own answer still follows. Only for the people the setting names (`userId`, when known).
  */

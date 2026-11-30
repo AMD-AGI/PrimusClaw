@@ -130,7 +130,7 @@ test("C3b sources sent JSON-encoded as one string are the list it encodes (other
   const cite = new RunCitations(new Set([SAY]), new Set(["github"]));
   cite.keep("mcp__github__pr_get", [{ url: PR, title: "AMD-AGI/PrimusClaw#309 perf", kind: "github_pr" }]);
   cite.keep("web_search", [webSource("https://example.com/news#top", "News")]);
-  // As the router sent it live on 2026-11-07 13:16Z: `sources` a string holding the JSON list.
+  // As the router sent it live: `sources` a string holding the JSON list.
   const meta = cite.metaFor(SAY, { text: "a [1] b [2] c [3]", sources: JSON.stringify([PR, "https://made-up.example/x", "https://example.com/news"]) })!;
   assert.deepEqual(meta[CITE_SOURCES_META], [
     { n: 1, url: PR, title: "AMD-AGI/PrimusClaw#309 perf", kind: "github_pr" },

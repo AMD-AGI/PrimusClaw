@@ -195,7 +195,7 @@ describe("router quality, through the tools", { skip }, () => {
   });
 
   test("Q4b after the system's start notice the router's say is added to that message, not a second one; the unsaid final text is not sent", async () => {
-    // 2026-11-06 gate: "已开始：#N …" from the system, then the router's own "任务已建好…" beside it, every time.
+    // A release-gate run: "已开始：#N …" from the system, then the router's own "任务已建好…" beside it, every time.
     await w.subscribe(alice.userId);   // (a channel that gets the notice: what the addition is matched to)
     const turn = await turnFor("帮我新建一个任务：写一份 Kubernetes 调度器简介");
     // A line before the item is made is not a repeat of a notice that has not been told yet.
