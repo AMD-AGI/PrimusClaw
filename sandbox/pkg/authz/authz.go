@@ -152,10 +152,11 @@ func (c *Client) ChooseWorkspace(ctx context.Context, tok identity.Token, reques
 
 // PlatformRole returns system-admin when the subject may delete sessions,
 // system-admin-readonly when it may list them, and default otherwise.
-// The review uses tok.Groups and team groups. Token roles are not added as groups.
+// The review uses tok.Groups without team: entries. Team groups and token roles are not added as groups.
 func (c *Client) PlatformRole(ctx context.Context, tok identity.Token) (string, error) {
+	groups := ownGroups(tok.Groups)
 	attrs := authorizationv1.ResourceAttributes{Group: "runtime.agent-sandbox.io", Resource: "sessions", Verb: "delete"}
-	ok, err := c.Allowed(ctx, tok.Subject, reviewGroups(tok), attrs)
+	ok, err := c.Allowed(ctx, tok.Subject, groups, attrs)
 	if err != nil {
 		return "", err
 	}
@@ -163,7 +164,7 @@ func (c *Client) PlatformRole(ctx context.Context, tok identity.Token) (string, 
 		return identity.RoleSystemAdmin, nil
 	}
 	attrs.Verb = "list"
-	if ok, err = c.Allowed(ctx, tok.Subject, reviewGroups(tok), attrs); err != nil {
+	if ok, err = c.Allowed(ctx, tok.Subject, groups, attrs); err != nil {
 		return "", err
 	}
 	if ok {
@@ -188,10 +189,21 @@ func (c *Client) CallerRole(ctx context.Context, tok identity.Token) (string, er
 	return c.PlatformRole(ctx, tok)
 }
 
-// reviewGroups returns the token groups plus one team:<id> group per team.
+// ownGroups returns a copy of groups without entries that start with the team: prefix.
+func ownGroups(groups []string) []string {
+	var out []string
+	for _, g := range groups {
+		if !strings.HasPrefix(g, "team:") {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// reviewGroups returns the token groups without team: entries plus one team:<id> group per team.
 // Empty team ids and ids containing a colon are skipped.
 func reviewGroups(tok identity.Token) []string {
-	groups := append([]string(nil), tok.Groups...)
+	groups := ownGroups(tok.Groups)
 	for _, t := range tok.Teams {
 		if t != "" && !strings.Contains(t, ":") {
 			groups = append(groups, "team:"+t)
