@@ -842,6 +842,12 @@ release version, and its `appVersion` stays `latest`.
   `claw_api_agent_done_refused_total{sqlstate}`, `claw_brain_agent_done_failures_total{status}`,
   `claw_brain_agent_done_consecutive_failures`, `claw_brain_agent_done_oldest_pending_seconds` and
   `claw_brain_agent_done_quarantined_total{reason}`.
+- Connector: a terminal conversation that stopped to ask you something while a background task was still running (a build, a test
+  run, a dev server) was not told to your phone until that work finished. The connector read every `Stop` that leaves background work
+  running as "the turn goes on" and held the end, but a turn that ends on a question waits for you, not for that work; if the work ran
+  long, or never ended, the question sat unanswered in a terminal. Such an end is now told like any other (Claw's own test for what
+  asks the person, `turnAsksPerson`, decides); a `Stop` with background work that does not ask you anything is still held until the
+  work finishes. Nothing is needed from Claw: the end is the same `terminal_turn_end` event, sent in one more case.
 
 ## [0.5.8] - 2026-11-18
 

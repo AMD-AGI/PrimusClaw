@@ -622,7 +622,8 @@ export class ApprovalBroker {
    * someone who stayed at it saw the end there. Not told at all when the hook could not name the terminal (nobody can tell whether
    * a person is at it), when a chat follows the conversation (it shows the end itself), when a newer turn a person started ended
    * (that one is told instead), or when a new prompt a person typed or the end of the conversation came first. A `Stop` that leaves
-   * background work running is not an end: Claude Code wakes the conversation again when that work finishes.
+   * background work running is not an end, unless it asks the person something: Claude Code wakes the conversation again when
+   * that work finishes, but a question waits for the person, not for the work.
    *
    * The end says who started the turn (`origin`, from the transcript; turn-origin.ts), so Claw pushes only the ends of turns a
    * person started (or that ask the person something) and gathers the others into a summary. The end of a turn nobody typed
@@ -634,8 +635,10 @@ export class ApprovalBroker {
     const skip = (reason: string) => { this.d.audit("turn_end_not_sent", { ref, agent, reason }); };
     if (agent === "cursor") { this.dropEnding(ref, "superseded"); this.dropHeld(ref, "superseded"); return; }
     const origin = agent === "claude" && from.configDir ? turnOrigin(raw.transcript_path, from.configDir, ref) : null;
-    // Background work still runs: the turn goes on when it finishes, and what waits to be told waits for that end.
-    if (!failed && Array.isArray(raw.background_tasks) && raw.background_tasks.length > 0) { this.holdEnding(ref); skip("background_tasks"); return; }
+    const said = typeof raw.last_assistant_message === "string" ? raw.last_assistant_message : "";
+    // Background work still runs: the turn goes on when it finishes, and what waits to be told waits for that end. Not when the turn
+    // ended asking the person something (`turnAsksPerson`, the test Claw uses to decide what to push): it waits for their answer, not for that work.
+    if (!failed && Array.isArray(raw.background_tasks) && raw.background_tasks.length > 0 && !turnAsksPerson(said)) { this.holdEnding(ref); skip("background_tasks"); return; }
     const prev = this.endings.get(ref) ?? this.held.get(ref);
     const fold = origin === "automation" && prev !== undefined && !prev.gone;
     if (fold) {
@@ -652,7 +655,6 @@ export class ApprovalBroker {
     const cwd = typeof raw.cwd === "string" && path.isAbsolute(raw.cwd) ? raw.cwd : null;
     if (!cwd || !from.configDir) { skip("no_folder"); return; }
     const error = failed ? (typeof raw.error === "string" && ERROR_RE.test(raw.error) ? raw.error : "unknown") : null;
-    const said = typeof raw.last_assistant_message === "string" ? raw.last_assistant_message : "";
     const at = Date.now();
     const earlier = fold ? [...prev.earlier, ...(prev.message ? [cutEnd(prev.message, TURN_END_EARLIER_CHARS)] : [])].slice(-TURN_END_EARLIER_MAX) : [];
     const earlierFailed = fold ? [...prev.earlierFailed, ...(prev.message ? [prev.outcome === "error"] : [])].slice(-TURN_END_EARLIER_MAX) : [];
