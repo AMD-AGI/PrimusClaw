@@ -1964,16 +1964,16 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     fs.utimesSync(file, old, old);   // (the write has settled: the check before the prompt passes)
     const real = AttachSupport.prototype.check;
     AttachSupport.prototype.check = async function (this: AttachSupport, ref, o) {
-      return o.waitQuiet ? { ok: false, reason: "recently_written", detail: "its transcript was written 1 s ago", waitMs: 6_000 } : real.call(this, ref, o);
+      return o.waitQuiet ? { ok: false, reason: "recently_written", detail: "its transcript was written 1 s ago", waitMs: 4_000 } : real.call(this, ref, o);
     };
     try {
       h.prompt(sid, "say two");
       const end = await h.claw.until("the prompt's turn to end", () => h.turnEnds(sid)[1]);
       assert.equal(end.data.error, "recently_written");
-      assert.equal(end.data.wait_s, 6, "the turn's end names the seconds, as the session's closing does");
-      assert.equal(end.data.hint, "that conversation was written to a moment ago: wait 6 seconds, then try again");
+      assert.equal(end.data.wait_s, 4, "the turn's end names the seconds, as the session's closing does");
+      assert.equal(end.data.hint, "that conversation was written to a moment ago: wait 4 seconds, then try again");
       const closed = await h.claw.until("the session to close", () => h.claw.eventsOf(sid, "session_closed")[0]);
-      assert.deepEqual([closed.data.reason, closed.data.wait_s], ["recently_written", 6]);
+      assert.deepEqual([closed.data.reason, closed.data.wait_s], ["recently_written", 4]);
     } finally { AttachSupport.prototype.check = real; }
   });
 
