@@ -14,8 +14,9 @@
  * (`Stop`, `StopFailure`) it also names the terminal the session runs in (`tty`), whose last input tells the connector whether
  * anyone is at it. Only a session with a
  * person at its terminal is handed on (approval-skip.ts): not `claude -p`, not one the connector itself runs (it already asks
- * through its own cards), not a question asked in bypass mode, and nothing at all with `CLAW_APPROVAL_HOOKS=off`
- * (the opt-out and the bypass mode hold for Codex too).
+ * through its own cards), not a session in `dontAsk` mode (it asks nothing), and nothing at all with `CLAW_APPROVAL_HOOKS=off`
+ * (the opt-out holds for Codex too, and so does the bypass mode: for Claude Code the hard prompts that bypass mode still raises, a
+ * safety check or a question, are handed on).
  *
  * Claude Code (the default): Claude Code shows its own dialog while this waits, and stops this with SIGTERM when the person at
  * the terminal interrupts the turn.

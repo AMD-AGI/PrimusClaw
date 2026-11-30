@@ -475,6 +475,21 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Connector: a Claude Code session in `bypassPermissions` mode (`--dangerously-skip-permissions`) was left alone by the approval
+  hooks entirely, on the premise that such a session is unwatched. The few prompts that still appear in that mode block the session
+  until someone answers: a safety check (an `rm -rf` on a variable path that may be empty) and a multiple-choice question
+  (`AskUserQuestion`). They reached no phone, and the owner got only the "waiting for you in a terminal" notice a minute later.
+  They are now put on a card like any other prompt, with the usual buttons. Measured with Claude Code 2.1.332 in a terminal: both
+  raise `PermissionRequest` in bypass mode (`permission_mode: "bypassPermissions"`), and Claude Code honours the hook's allow,
+  deny and chosen answer for them, also for the safety check, which is not approvable by a classifier or a permission rule. Claude
+  Code itself blocks a safety-check dialog after about two minutes ("to avoid holding up an unattended session"); the card is
+  withdrawn when the turn ends. `dontAsk`, `claude -p`, a session the connector runs, `CLAW_APPROVAL_HOOKS=off` and
+  `CLAUDE_CODE_SESSION_ATTENDED=0` are left alone as before, and so is Codex in bypass mode (its hard prompts there were not measured).
+- Connector and Claw: the notice that a conversation has waited a minute in a terminal said only "permission prompt" (Claude Code's
+  own two words), in English inside the Chinese sentence. A connector now reports `waiting_on` with a waiting conversation, the tool
+  call it waits on as a card says it (`Run: rm -rf $VICTIM/*`, `Edit src/main.ts`, `Question: Which color?`), read from the end of the
+  conversation's transcript with credentials masked. Claw's notice names it, and says Claude Code's reasons in the owner's language
+  ("权限确认", "需要你输入"). The call needs connector 0.3.8; an older connector's notice carries the reason alone.
 - Connector: tapping "take over" within ten seconds of a terminal's last write (a `claude -p` that had just returned, a terminal
   that had just exited) was refused `recently_written` with "try again in a minute", though the phone's card had offered the
   conversation as free. The start now waits for the rest of the ten seconds the transcript has to be quiet and makes the whole

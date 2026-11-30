@@ -389,9 +389,11 @@ roots = ["~/work"]
 ```
 
 Each entry also says, for a conversation a terminal holds open, what Claude Code says that terminal is doing (`activity`:
-`working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed"). The
-connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times only; nothing
-is started) and reports a change at once instead of at the next heartbeat, so a conversation a terminal has just opened, or one
+`working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed" or
+"permission prompt", and `waiting_on`, the tool call it waits on as a phone card would say it, such as `Run: rm -rf $VICTIM/*`,
+read from the end of that conversation's transcript with credentials masked, and absent when no call is unanswered). The
+connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times, and the end of
+the transcript of a conversation that waits; nothing is started) and reports a change at once instead of at the next heartbeat, so a conversation a terminal has just opened, or one
 that starts waiting, reaches the phone within seconds. A change in the registry itself (a conversation that ended: a `claude -p`
 that returned, a terminal that exited), and the end of a turn or of a conversation in a terminal with the approval hooks installed,
 is looked at a second later, without waiting for the next look; a heartbeat is sent only when what the phone is shown of the
@@ -620,6 +622,13 @@ directory only you can enter).
   A plan: *Approve (ask before each edit)*, which also sets the session back to the mode that asks, or *Keep planning*. A
   question (`AskUserQuestion`): its own answers, one card per question. No card switches a session into a mode that stops
   asking (auto, accept edits, bypass).
+- **Bypass mode.** `claude --dangerously-skip-permissions` (or shift+tab into `bypassPermissions`) asks about nothing except the few
+  prompts that stay and block the session until someone answers: a safety check (an `rm -rf` on a variable that may be empty, for
+  one) and a multiple-choice question. Those are carded like any other (measured on 2.1.332: Claude Code raises
+  `PermissionRequest` for both, with `permission_mode: "bypassPermissions"`, and honours the hook's yes, no or chosen answer), so a
+  session nobody watches that stopped at one is not left waiting for a terminal nobody looks at. Claude Code blocks a safety-check
+  dialog itself after about two minutes ("to avoid holding up an unattended session"), so that card is worth answering at once;
+  it is withdrawn when the turn ends. Codex's bypass mode (approval policy `never`) is still left alone.
 - **Nothing is approved unseen.** A card carries the request whole (credentials masked). One too long for that (over 12 KB
   as JSON) is shown cut and offers only the options that turn it down; it is approved at the terminal.
 - **Which conversations.** Only sessions with a person at the terminal. The folder must be inside the roots of the agent that
@@ -629,8 +638,7 @@ directory only you can enter).
   - `claude -p` / `--print`, and `claude` with its stdin piped in: Claude Code sets `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and
     `CLAUDE_CODE_SESSION_ATTENDED=0` for those itself, whatever the shell exported, so a script that runs them is never carded;
   - a session this connector runs (its adapter is `sdk-cli` too): it already asks through its own cards;
-  - a session in `bypassPermissions` (`--dangerously-skip-permissions`) or `dontAsk` mode: bypass mode still raises Claude
-    Code's multiple-choice questions, but those stay in the terminal;
+  - a session in `dontAsk` mode, which asks nothing (`bypassPermissions` is not left out: see "Bypass mode" above);
   - anything started with `CLAW_APPROVAL_HOOKS=off` in its environment (also `0`, `false`, `no`). Use it for what the hook
     cannot tell from a person: a script that drives an interactive `claude` in tmux, or a terminal you do not want on your
     phone (`CLAW_APPROVAL_HOOKS=off claude`, or export it in that shell).
