@@ -70,7 +70,7 @@ export interface AppLastExit {
 }
 
 /**
- * Where event forwarding stopped (hosting design 5.7): the segment file, the
+ * Where event forwarding stopped (hosted-app design §5.7): the segment file, the
  * byte offset after the last line handled, and the last forwarded event id.
  * `{}` before anything was read. Opaque to Claw beyond these three fields.
  */

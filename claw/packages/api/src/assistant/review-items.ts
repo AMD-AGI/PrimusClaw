@@ -59,7 +59,7 @@ export const MAX_REVIEWS_PER_REQUEST = 30;
 /**
  * At most this many reviews of one request run at once. The rest are made and wait for a slot (`ReviewParams.queued`, reason
  * `too_many_in_request`), and the queue starts the next of them, in order, each time one of the request's reviews ends
- * (`startQueuedReviews`). Yihan, 2026-11-06: fifteen pull requests in one message start ten and queue five, never refuse them all.
+ * (`startQueuedReviews`). 2026-11-06: fifteen pull requests in one message start ten and queue five, never refuse them all.
  */
 export const REVIEWS_STARTED_AT_ONCE = 10;
 const BRIEF_MAX_CHARS = 20_000;
@@ -670,7 +670,7 @@ export async function startReviews(
   if (!forOther && request.handoffId) throw bad("handoff_id", "handoff_id names a review asked of someone else");
   // A review the assistant handed to the channel (`recordReviewHandoff`): not made to merge at all when the person's message did not ask
   // for one, whatever the request says. Otherwise it merges as the reviewer's own setting says, as a review asked of them in the chat does:
-  // nothing here holds it for their confirmation (Yihan, 2026-11-06), and a request that names no handoff is an ordinary request.
+  // nothing here holds it for their confirmation (2026-11-06), and a request that names no handoff is an ordinary request.
   const handoff = forOther ? await handoffGate(user.userId, actingAs, request) : null;
   if (handoff) request = { ...request, reviewOnly: request.reviewOnly || !handoff.merge };
   const owner: UserInfo = forOther ? request.actingAsUser! : user;

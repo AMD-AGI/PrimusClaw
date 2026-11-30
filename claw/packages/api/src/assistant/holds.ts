@@ -263,7 +263,7 @@ export async function holdForPerson(
       zh, ...(said ? { action: said.action, ...(said.detail ? { detail: said.detail } : {}) } : {}),
     };
     // What the worker found before it asked (its last progress report since it was last given work): the person is told it first,
-    // then asked, so they decide knowing it (2026-11-06 parity run, G2: a write was asked for and none of the answers were said).
+    // then asked, so they decide knowing it (2026-11-06: a write was asked for and none of the answers were said).
     const findings = request.kind === "approval" ? (await q(
       `SELECT e.id, e.summary FROM claw_work_item_events e
         WHERE e.item_id = $1 AND e.source = 'worker' AND e.kind = 'progress' AND e.generation = $2

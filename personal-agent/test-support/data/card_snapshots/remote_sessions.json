@@ -58,7 +58,7 @@
        {
         "id": "row-session-1",
         "spacing": "Small",
-        "text": "1. /root/ws/active · 5 分钟前（当前）",
+        "text": "1. /home/alice/work/active · 5 分钟前（当前）",
         "type": "TextBlock",
         "wrap": true
        },

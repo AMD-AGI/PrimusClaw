@@ -394,7 +394,7 @@ test("no platform key is incomplete, not nothing to do", async (t) => {
 /**
  * A non-admin key, the way SaFE answers one: the workload list without a workspace is 403, and a list in a
  * workspace the key may read is served. Every ordinary user and every service identity Claw runs for is one;
- * measured on global 2026-11-06 (unscoped 403, `workspaceId=global-cpu` 200), and teardown parked their
+ * measured on global 2026-11-06 (unscoped 403, `workspaceId=pool-cpu` 200), and teardown parked their
  * sessions as `lookup_failed` until the list named the workspace.
  */
 function stubNonAdminSafeApi(
@@ -435,39 +435,39 @@ function stubNonAdminSafeApi(
 
 test("a non-admin key tears down a session by naming its workspace", async (t) => {
   const calls = stubNonAdminSafeApi(t, {
-    "global-cpu": [workload("sandbox-1", "running", "Sandbox"), workload("ray-1", "running", "RayJob")],
+    "pool-cpu": [workload("sandbox-1", "running", "Sandbox"), workload("ray-1", "running", "RayJob")],
   });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["global-cpu"] });
+  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
 
   assert.deepEqual(
     { complete: result.complete, found: result.found, deleted: result.deleted, reason: result.reason },
     { complete: true, found: 2, deleted: 2, reason: undefined },
   );
   const listed = calls.filter((c) => c.method === "GET").map((c) => new URL(c.url, "http://safe.test").searchParams.get("workspaceId"));
-  assert.deepEqual(listed, [null, "global-cpu"], "the unscoped list is refused, then the workspace is named");
+  assert.deepEqual(listed, [null, "pool-cpu"], "the unscoped list is refused, then the workspace is named");
 });
 
 test("a session recorded in two workspaces is listed in each, and nothing is listed twice", async (t) => {
   const calls = stubNonAdminSafeApi(t, {
-    "global-cpu": [workload("sandbox-1", "running", "Sandbox")],
+    "pool-cpu": [workload("sandbox-1", "running", "Sandbox")],
     "gpu-ws": [workload("ray-1", "running", "RayJob"), workload("sandbox-1", "running", "Sandbox")],
   });
 
   const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, {
-    platformKey: KEY, workspaces: [" global-cpu ", "gpu-ws", "global-cpu", ""],
+    platformKey: KEY, workspaces: [" pool-cpu ", "gpu-ws", "pool-cpu", ""],
   });
 
   assert.deepEqual({ complete: result.complete, found: result.found, deleted: result.deleted }, { complete: true, found: 2, deleted: 2 });
   const listed = calls.filter((c) => c.method === "GET").map((c) => new URL(c.url, "http://safe.test").searchParams.get("workspaceId"));
-  assert.deepEqual(listed, [null, "global-cpu", "gpu-ws"]);
+  assert.deepEqual(listed, [null, "pool-cpu", "gpu-ws"]);
 });
 
 test("a key that may read the unscoped list (an admin's) is not narrowed to the recorded workspace", async (t) => {
   // The unscoped list reaches every workspace; a cluster outside the binding's namespace is still found.
   const calls = stubSafeApi(t, { list: [workload("sandbox-1", "running", "Sandbox"), workload("ray-elsewhere", "running", "RayJob")] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["global-cpu"] });
+  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
 
   assert.deepEqual({ complete: result.complete, found: result.found, deleted: result.deleted }, { complete: true, found: 2, deleted: 2 });
   const listed = calls.filter((c) => c.method === "GET").map((c) => new URL(c.url, "http://safe.test").searchParams.get("workspaceId"));
@@ -477,17 +477,17 @@ test("a key that may read the unscoped list (an admin's) is not narrowed to the 
 test("an unscoped list that fails other than 403 is not retried narrower", async (t) => {
   stubSafeApi(t, { listStatus: 500 });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["global-cpu"] });
+  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
 
   assert.equal(result.complete, false);
   assert.equal(result.reason, "lookup_failed");
 });
 
 test("a workspace the key cannot read makes the teardown incomplete, not clean", async (t) => {
-  stubNonAdminSafeApi(t, { "global-cpu": [workload("ray-1", "running", "RayJob")] });
+  stubNonAdminSafeApi(t, { "pool-cpu": [workload("ray-1", "running", "RayJob")] });
 
   const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, {
-    platformKey: KEY, workspaces: ["global-cpu", "not-mine"],
+    platformKey: KEY, workspaces: ["pool-cpu", "not-mine"],
   });
 
   assert.equal(result.complete, false);
@@ -495,13 +495,13 @@ test("a workspace the key cannot read makes the teardown incomplete, not clean",
 });
 
 /**
- * The production case of 2026-11-06..07: a non-admin key (sa-eval-bot-5, workspaces global-cpu and
- * crusoe-spur-vk) deleting a session that never started a sandbox, so no workspace was recorded. SaFE
+ * The production case of 2026-11-06..07: a non-admin key (eval-identity-5, workspaces pool-cpu and
+ * pool-gpu) deleting a session that never started a sandbox, so no workspace was recorded. SaFE
  * answered the unscoped list 403 "workspace: []", every Brain replica logged
  * `session.cleanup_incomplete_parked reason=lookup_failed`, and there was nothing anywhere to clean up.
  */
 test("with no workspace recorded, a non-admin key's lookup walks the workspaces its user belongs to", async (t) => {
-  const calls = stubNonAdminSafeApi(t, { "global-cpu": [], "crusoe-spur-vk": [] }, { workspaces: ["global-cpu", "crusoe-spur-vk"] });
+  const calls = stubNonAdminSafeApi(t, { "pool-cpu": [], "pool-gpu": [] }, { workspaces: ["pool-cpu", "pool-gpu"] });
 
   const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
@@ -512,11 +512,11 @@ test("with no workspace recorded, a non-admin key's lookup walks the workspaces 
   );
   const listed = calls.filter((c) => c.method === "GET" && c.url.includes("/workloads"))
     .map((c) => new URL(c.url, "http://safe.test").searchParams.get("workspaceId"));
-  assert.deepEqual(listed, [null, "global-cpu", "crusoe-spur-vk"]);
+  assert.deepEqual(listed, [null, "pool-cpu", "pool-gpu"]);
 });
 
 test("with no workspace recorded, a workload in one of the user's workspaces is still found and deleted", async (t) => {
-  const calls = stubNonAdminSafeApi(t, { "global-cpu": [workload("ray-1", "running", "RayJob")], "gpu-ws": [] }, { workspaces: ["gpu-ws", "global-cpu"] });
+  const calls = stubNonAdminSafeApi(t, { "pool-cpu": [workload("ray-1", "running", "RayJob")], "gpu-ws": [] }, { workspaces: ["gpu-ws", "pool-cpu"] });
 
   const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
@@ -533,16 +533,16 @@ test("a user who belongs to no workspace owns no workload, so the teardown is fi
 });
 
 test("a recorded workspace is still what is listed: the user's own are asked only when none was recorded", async (t) => {
-  const calls = stubNonAdminSafeApi(t, { "global-cpu": [] }, { workspaces: ["global-cpu", "gpu-ws"] });
+  const calls = stubNonAdminSafeApi(t, { "pool-cpu": [] }, { workspaces: ["pool-cpu", "gpu-ws"] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["global-cpu"] });
+  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
 
   assert.equal(result.complete, true);
   assert.equal(calls.some((c) => c.url.includes("/users/self")), false);
 });
 
 test("membership SaFE will not tell is not an empty one: the lookup fails", async (t) => {
-  stubNonAdminSafeApi(t, { "global-cpu": [workload("ray-1", "running", "RayJob")] }, { status: 503 });
+  stubNonAdminSafeApi(t, { "pool-cpu": [workload("ray-1", "running", "RayJob")] }, { status: 503 });
 
   const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
@@ -551,7 +551,7 @@ test("membership SaFE will not tell is not an empty one: the lookup fails", asyn
 });
 
 test("a workspace of the user's that refuses its list makes the teardown incomplete, not clean", async (t) => {
-  stubNonAdminSafeApi(t, { "global-cpu": [] }, { workspaces: ["global-cpu", "not-listable"] });
+  stubNonAdminSafeApi(t, { "pool-cpu": [] }, { workspaces: ["pool-cpu", "not-listable"] });
 
   const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
@@ -561,11 +561,11 @@ test("a workspace of the user's that refuses its list makes the teardown incompl
 
 test("idle reclaim with a non-admin key finds the session's clusters in its workspace", async (t) => {
   const calls = stubNonAdminSafeApi(t, {
-    "global-cpu": [workload("sandbox-1", "running", "Sandbox"), workload("ray-1", "running", "RayJob")],
+    "pool-cpu": [workload("sandbox-1", "running", "Sandbox"), workload("ray-1", "running", "RayJob")],
   });
 
-  assert.equal(await reclaimIdleSessionClusters(SESSION, KEY, undefined, ["global-cpu"]), 1);
-  assert.equal(await reclaimIdleSessionClusters(SESSION, KEY, "ray-1", ["global-cpu"]), 1);
+  assert.equal(await reclaimIdleSessionClusters(SESSION, KEY, undefined, ["pool-cpu"]), 1);
+  assert.equal(await reclaimIdleSessionClusters(SESSION, KEY, "ray-1", ["pool-cpu"]), 1);
   const deleted = calls.filter((c) => c.method === "DELETE").map((c) => c.url.split("/").pop());
   assert.deepEqual(deleted, ["ray-1", "ray-1"], "the sandbox is spared; only the cluster is reclaimed");
 });

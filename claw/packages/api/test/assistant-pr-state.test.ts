@@ -73,7 +73,7 @@ function world(o: { auditFails?: boolean; anonymous?: boolean } = {}) {
     }
   }) as typeof fetch;
   const settings = (over: Row = {}) => () => ({ enabled: true, binding: true, secret: "s".repeat(40), mcpUrl: "http://api.test/mcp", apiUrl: API, ...over }) as never;
-  const resolveBinding = async () => ({ token: TOKEN, providerLogin: "zoroyihan7", expiresAt: null }) as never;
+  const resolveBinding = async () => ({ token: TOKEN, providerLogin: "carol-dev", expiresAt: null }) as never;
   return { log, audit, deps: { db: db as never, fetchImpl, settings: settings(), resolveBinding }, settings };
 }
 

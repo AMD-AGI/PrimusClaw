@@ -15,7 +15,7 @@
  *   F5  a say the router started and that was refused does not hold the line back; one still being written does
  *   F6  a message the route queues behind a running turn hears the line 3.5 s after it came in, before its run opens, and the
  *       answer of the run that later carries it takes the line's place
- *   F6b the turn in front answering its own message after the queued one came in does not hold the queued one's line back (E249,
+ *   F6b the turn in front answering its own message after the queued one came in does not hold the queued one's line back (
  *       2026-11-08: a follow-up heard nothing for 7.8 s); the line itself still does, and a run that has begun is held back as before
  *   F7  a turn that starts an item after the line: the start notice takes the line's place, and the router's words after it are added
  *       to that same message (one message in the channel, as without the line); but never once the line's message shows something
@@ -150,7 +150,7 @@ describe("assistant first ack by the clock", { skip }, () => {
     const r = await turn("[work_event] #1 (item_id: kwi_x) ready v1: Opened PR 12");
     assert.equal(await first(alice.routerSid, r.mid), "report_turn");
     // A turn that may hand a review to the person's channel.
-    const h = await turn("让 weilei 审一下 #291", { handoffs: ["review_for_other"], people: [{ name: "weilei", user_id: "weilei" }] });
+    const h = await turn("让 quinnreed 审一下 #291", { handoffs: ["review_for_other"], people: [{ name: "quinnreed", user_id: "quinnreed" }] });
     assert.equal(await first(alice.routerSid, h.mid), "may_hand_off");
     // The turn ended before the deadline.
     const e = await turn("几点了");
@@ -232,14 +232,14 @@ describe("assistant first ack by the clock", { skip }, () => {
   test("F6b the turn in front answering after a message queued does not hold that message's line back", async () => {
     await w.subscribe("alice");
     // The turn in front is answering the person's earlier message; the follow-up queues behind it (no timer: the check is called here).
-    const front = await turn("global-cpu 的节点列出来");
+    const front = await turn("pool-cpu 的节点列出来");
     const pending = (await w.q("INSERT INTO claw_pending_messages (session_id, content) VALUES ($1, $2) RETURNING id", [alice.routerSid, "你列的条数和总数对得上吗？"]))[0].id;
     const mid = `claw-pending-${pending}`;
     await message(alice.routerSid, mid, "你列的条数和总数对得上吗？");
     await sleep(20);
     const began = (await w.q("SELECT started_at FROM claw_tasks WHERE task_id = $1", [front.taskId]))[0].started_at;
     await w.mod.outbound.recordAssistantSay({
-      userId: "alice", sessionId: alice.routerSid, text: "global-cpu 一共 6 个节点：vm07 到 vm12。", turnMessageId: front.mid, turnBegan: began,
+      userId: "alice", sessionId: alice.routerSid, text: "pool-cpu 一共 6 个节点：vm07 到 vm12。", turnMessageId: front.mid, turnBegan: began,
     }, w.sayDeps);
     assert.equal(await first(alice.routerSid, mid), "said", "the follow-up hears its line though the turn in front just spoke");
     assert.deepEqual((await says()).map((r) => r.say_id).filter((id) => id === ack.lookupAckSayId("alice", mid)).length, 1);

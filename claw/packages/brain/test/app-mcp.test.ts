@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The AppRunner's session-level MCP (hosting design 5.8): the URL it builds, the
+ * The AppRunner's session-level MCP (hosted-app design §5.8): the URL it builds, the
  * `initialize` probe, the registration only after the probe passes, and the
  * record's removal when the run ends. The application is a generic
  * Streamable-HTTP stub (support/mcp-stub.ts) behind a stand-in Router; the

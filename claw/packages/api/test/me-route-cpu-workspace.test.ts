@@ -7,8 +7,8 @@
  * names no workspace -- an assistant item, a Teams message -- starts one.
  *
  * `sandbox.available` alone could not say it: an account SaFE lists only
- * crusoe-spur-vk for is `available: true` (that workspace has the Sandbox scope)
- * and still has its first Teams sandbox refused in global-cpu.
+ * pool-gpu for is `available: true` (that workspace has the Sandbox scope)
+ * and still has its first Teams sandbox refused in pool-cpu.
  *
  * Its own file because SANDBOX_CPU_NAMESPACE is read when the config module is imported.
  */
@@ -19,9 +19,9 @@ import cookie from "@fastify/cookie";
 import type { FakeUpstream } from "./support/fake-upstream.js";
 import { AUTH_INTERNAL_TOKEN, startFakePlatform, type Account } from "./support/fake-platform.js";
 
-const CLUSTERS = { totalCount: 2, items: [{ clusterId: "crusoe", phase: "Ready" }, { clusterId: "global", phase: "Ready" }] };
-const VK = { workspaceId: "crusoe-spur-vk", workspaceName: "spur-vk", clusterId: "crusoe", scopes: ["Train", "Sandbox"], isDefault: true, gpuProduct: "MI355X" };
-const CPU = { workspaceId: "global-cpu", workspaceName: "cpu", clusterId: "global", scopes: ["Authoring", "Sandbox"] };
+const CLUSTERS = { totalCount: 2, items: [{ clusterId: "cluster-b", phase: "Ready" }, { clusterId: "global", phase: "Ready" }] };
+const VK = { workspaceId: "pool-gpu", workspaceName: "gpu-pool", clusterId: "cluster-b", scopes: ["Train", "Sandbox"], isDefault: true, gpuProduct: "MI355X" };
+const CPU = { workspaceId: "pool-cpu", workspaceName: "cpu", clusterId: "global", scopes: ["Authoring", "Sandbox"] };
 
 const account = (id: string, items: unknown[]): Account => ({
   id,
@@ -43,8 +43,8 @@ before(async () => {
   process.env.CLAW_AUTH_PROVIDER = "safe";
   process.env.SAFE_API_URL = platform.url;
   process.env.AUTH_INTERNAL_TOKEN = AUTH_INTERNAL_TOKEN;
-  process.env.SANDBOX_NAMESPACE = "crusoe-spur-vk";
-  process.env.SANDBOX_CPU_NAMESPACE = "global-cpu";
+  process.env.SANDBOX_NAMESPACE = "pool-gpu";
+  process.env.SANDBOX_CPU_NAMESPACE = "pool-cpu";
 
   const { authMiddleware } = await import("../src/auth/middleware.js");
   const { registerMeRoutes } = await import("../src/routes/me.js");
@@ -72,9 +72,9 @@ test("an account without the CPU workspace is told it has no CPU sandbox workspa
   const doc = await me("tok-outsider");
   assert.deepEqual(doc.sandbox, {
     available: true,
-    defaultWorkspaceId: "crusoe-spur-vk",
+    defaultWorkspaceId: "pool-gpu",
     gpuProduct: "MI355X",
-    cpu: { workspaceId: "global-cpu", available: false, reason: "no_access" },
+    cpu: { workspaceId: "pool-cpu", available: false, reason: "no_access" },
   });
 });
 
@@ -82,7 +82,7 @@ test("a member of the CPU workspace has one, and it is the default", async () =>
   const doc = await me("tok-member");
   assert.deepEqual(doc.sandbox, {
     available: true,
-    defaultWorkspaceId: "global-cpu",
-    cpu: { workspaceId: "global-cpu", available: true },
+    defaultWorkspaceId: "pool-cpu",
+    cpu: { workspaceId: "pool-cpu", available: true },
   });
 });

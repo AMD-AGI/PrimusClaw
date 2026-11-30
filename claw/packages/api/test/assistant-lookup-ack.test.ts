@@ -100,7 +100,7 @@ describe("assistant lookup ack and silent turns", { skip }, () => {
     await stored(alice.routerSid, c.mid, "mcp__assistant__say");
     assert.equal(await run(alice.routerSid, start(c.mid, "mcp__agent-board__list_issues")), "saying");
     // A turn that may hand a review over to the channel: the channel answers it in one message.
-    const d = await turn("让 weilei 审一下 #291", { handoffs: ["review_for_other"], people: [{ name: "weilei", user_id: "weilei" }] });
+    const d = await turn("让 quinnreed 审一下 #291", { handoffs: ["review_for_other"], people: [{ name: "quinnreed", user_id: "quinnreed" }] });
     assert.equal(await run(alice.routerSid, start(d.mid, "mcp__github__pr_get")), "may_hand_off");
     // A report started the turn.
     const e = await turn("[work_event] #1 (item_id: kwi_x) ready v1: Opened PR 12");

@@ -3,7 +3,7 @@
 
 /**
  * Creation and admission of an app run: `POST /v1/sessions/:sessionId/tasks`
- * with `mode: "app"` (hosting design 5.3.1).
+ * with `mode: "app"` (hosted-app design §5.3.1).
  *
  * The route owns the HTTP and Idempotency-Key handling (routes/app-run-create.ts);
  * this module owns the decisions, in the order the design gives them:

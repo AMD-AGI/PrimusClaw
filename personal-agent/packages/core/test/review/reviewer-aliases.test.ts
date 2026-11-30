@@ -16,7 +16,7 @@ import type { PersonRecord } from "../../src/understanding/record.js";
 import { openTestStore } from "../../../../test-support/store.js";
 
 const LIN: PersonRecord = { id: "29:w", objectId: "aad-w", name: "Lin, Mei", email: "mlin@example.com" };
-const CAROL: PersonRecord = { id: "29:c", objectId: "aad-c", name: "Carol Chen" };
+const CAROL: PersonRecord = { id: "29:c", objectId: "aad-c", name: "Carol Webb" };
 const IDS: Readonly<Record<string, string>> = { "aad-w": "u-lin", "aad-w2": "u-lin2", "aad-c": "u-carol" };
 const userIdOf = (aad: string) => own(IDS, aad);
 
@@ -141,9 +141,9 @@ test("a message without an address keeps the one known", () => {
 });
 
 test("a person something of whom is written is never offered as a guess", () => {
-  const zhang: PersonRecord = { id: "29:z", objectId: "aad-c", name: "Linmen Zhang", email: "linmen@example.com" };
-  assert.deepEqual(peopleOf([], "请 linme zhang 帮我 review AMD-AGI/PrimusClaw#304", [zhang], userIdOf), []);
-  assert.equal(peopleOf([], "请 linme 帮我 review AMD-AGI/PrimusClaw#304", [zhang], userIdOf)[0]?.source, "near");
+  const young: PersonRecord = { id: "29:z", objectId: "aad-c", name: "Linmen Young", email: "linmen@example.com" };
+  assert.deepEqual(peopleOf([], "请 linme young 帮我 review AMD-AGI/PrimusClaw#304", [young], userIdOf), []);
+  assert.equal(peopleOf([], "请 linme 帮我 review AMD-AGI/PrimusClaw#304", [young], userIdOf)[0]?.source, "near");
 });
 
 for (const text of [

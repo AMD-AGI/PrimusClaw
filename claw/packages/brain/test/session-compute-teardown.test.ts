@@ -116,7 +116,7 @@ test("a deployment without SaFE has nothing to destroy and reads nothing", async
 });
 
 test("the binding's workspace goes with the key, whichever key it is", async () => {
-  bindStore({ entry: { workloadId: "w1", platformKey: "binding-key", namespace: "global-cpu" } });
+  bindStore({ entry: { workloadId: "w1", platformKey: "binding-key", namespace: "pool-cpu" } });
   const seen: Array<{ platformKey: string; workspaces: string[] }> = [];
   const deps = {
     multiNodeAvailable: () => true,
@@ -130,21 +130,21 @@ test("the binding's workspace goes with the key, whichever key it is", async () 
   await destroySessionCompute(SID, "caller-key", deps);
 
   assert.deepEqual(seen, [
-    { platformKey: "binding-key", workspaces: ["global-cpu"] },
-    { platformKey: "caller-key", workspaces: ["global-cpu"] },
+    { platformKey: "binding-key", workspaces: ["pool-cpu"] },
+    { platformKey: "caller-key", workspaces: ["pool-cpu"] },
   ]);
 });
 
 test("a non-admin session's teardown completes through the real provider", async (t) => {
-  // The whole path that parked sessions as cleanup_incomplete_parked: the binding names global-cpu, the
+  // The whole path that parked sessions as cleanup_incomplete_parked: the binding names pool-cpu, the
   // key may list only there, and the provider must ask there.
   const { SafeMultiNodeProvider } = await import("../src/sandbox/multi-node/safe-provider.js");
-  bindStore({ entry: { workloadId: "w1", platformKey: "user-key", namespace: "global-cpu" } });
+  bindStore({ entry: { workloadId: "w1", platformKey: "user-key", namespace: "pool-cpu" } });
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     if ((init?.method ?? "GET") === "DELETE") return new Response(null, { status: 204 });
     const ws = new URL(String(input), "http://safe.test").searchParams.get("workspaceId");
-    if (ws !== "global-cpu") return new Response("{}", { status: 403 });
+    if (ws !== "pool-cpu") return new Response("{}", { status: 403 });
     return new Response(JSON.stringify({ totalCount: 1, items: [{ workloadId: "w1", phase: "running" }] }), { status: 200 });
   }) as typeof globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });

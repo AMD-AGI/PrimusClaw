@@ -3,8 +3,8 @@
 
 /**
  * SaFE's node list without a workspace (`tools/workspace-fanout.ts`). SaFE answers a member's unscoped `node_list` with 200 and no
- * nodes (measured 2026-11-07 for a default-role member of crusoe-spur-vk and global-cpu: `{"items": null, "totalCount": 0}`, while
- * `workspace_id: global-cpu` answers 6), so the person was told SaFE has no nodes (E229).
+ * nodes (measured 2026-11-07 for a default-role member of pool-gpu and pool-cpu: `{"items": null, "totalCount": 0}`, while
+ * `workspace_id: pool-cpu` answers 6), so the person was told SaFE has no nodes.
  *
  *   NL1 a member's unscoped node list is read per workspace of user_self, filters kept; `limit: -1` (every node) is not cut; a
  *       workspace's empty page (`items: null`) is a count of 0, not a failed workspace
@@ -48,13 +48,13 @@ function fakeSafe(opts: { admin?: boolean; self?: string[] | "broken"; ws?: Node
 
 const node = (id: string, phase = "Ready") => ({ nodeId: id, nodeName: id, phase, available: true });
 const WS: Nodes = {
-  "global-cpu": Array.from({ length: 6 }, (_, i) => node(`primus-global-vm0${i + 7}`)),
-  "crusoe-spur-vk": [node("autopilot-g1"), node("autopilot-g2", "SSHFailed")],
+  "pool-cpu": Array.from({ length: 6 }, (_, i) => node(`primus-global-vm0${i + 7}`)),
+  "pool-gpu": [node("autopilot-g1"), node("autopilot-g2", "SSHFailed")],
 };
 
 test("NL1 a member's unscoped node list is read per workspace; limit -1 returns every node", async () => {
   assert.equal(fansOut(NAME), true);
-  const { client, calls } = fakeSafe({ self: ["crusoe-spur-vk", "global-cpu"], ws: WS });
+  const { client, calls } = fakeSafe({ self: ["pool-gpu", "pool-cpu"], ws: WS });
   const outcome = { isError: false };
   const out = JSON.parse(await callWithWorkspaceFanout(client, NAME, "node_list", { brief: true, limit: -1 }, outcome));
   assert.equal(outcome.isError, false);
@@ -68,7 +68,7 @@ test("NL1 a member's unscoped node list is read per workspace; limit -1 returns 
   assert.match(out.note, /nodes only for an admin/);
   assert.doesNotMatch(out.note, /workloads/);
 
-  const ready = fakeSafe({ self: ["crusoe-spur-vk", "global-cpu"], ws: WS });
+  const ready = fakeSafe({ self: ["pool-gpu", "pool-cpu"], ws: WS });
   const r = JSON.parse(await callWithWorkspaceFanout(ready.client, NAME, "node_list", { phase: "SSHFailed", limit: 1 }));
   assert.equal(r.totalCount, 1, "a filter is kept per workspace");
   assert.deepEqual(r.items.map((n: { nodeId: string }) => n.nodeId), ["autopilot-g2"]);
@@ -77,7 +77,7 @@ test("NL1 a member's unscoped node list is read per workspace; limit -1 returns 
 
   // Nothing matches anywhere: an answer of 0 across every workspace, not an error.
   const o3 = { isError: false };
-  const none = JSON.parse(await callWithWorkspaceFanout(fakeSafe({ self: ["crusoe-spur-vk", "global-cpu"], ws: WS }).client, NAME, "node_list", { phase: "Managing" }, o3));
+  const none = JSON.parse(await callWithWorkspaceFanout(fakeSafe({ self: ["pool-gpu", "pool-cpu"], ws: WS }).client, NAME, "node_list", { phase: "Managing" }, o3));
   assert.equal(o3.isError, false);
   assert.equal(none.totalCount, 0);
   assert.equal(none.complete, true);
@@ -88,19 +88,19 @@ test("NL1 a member's unscoped node list is read per workspace; limit -1 returns 
   const all = JSON.parse(await callWithWorkspaceFanout(big.client, NAME, "node_list", { limit: -1 }));
   assert.equal(all.totalCount, 130);
   assert.equal(all.items.length, 130);
-  const page = JSON.parse(await callWithWorkspaceFanout(fakeSafe({ self: ["a"], ws: { a: WS["global-cpu"] } }).client, NAME, "node_list", { limit: 2 }));
+  const page = JSON.parse(await callWithWorkspaceFanout(fakeSafe({ self: ["a"], ws: { a: WS["pool-cpu"] } }).client, NAME, "node_list", { limit: 2 }));
   assert.equal(page.items.length, 2);
   assert.equal(page.truncated, true);
 });
 
 test("NL2 an admin's non-empty unscoped list and a scoped call are one call, answered as the server answered", async () => {
-  const admin = fakeSafe({ admin: true, self: ["global-cpu"], ws: WS });
+  const admin = fakeSafe({ admin: true, self: ["pool-cpu"], ws: WS });
   const first = await callWithWorkspaceFanout(admin.client, NAME, "node_list", { brief: true });
   assert.equal(JSON.parse(first).totalCount, 8);
   assert.deepEqual(admin.calls.map((c) => c.tool), ["node_list"]);
 
-  const member = fakeSafe({ self: ["global-cpu"], ws: WS });
-  const scoped = JSON.parse(await callWithWorkspaceFanout(member.client, NAME, "node_list", { workspace_id: "global-cpu" }));
+  const member = fakeSafe({ self: ["pool-cpu"], ws: WS });
+  const scoped = JSON.parse(await callWithWorkspaceFanout(member.client, NAME, "node_list", { workspace_id: "pool-cpu" }));
   assert.equal(scoped.totalCount, 6);
   assert.equal(scoped.scope, undefined);
   assert.deepEqual(member.calls.map((c) => c.tool), ["node_list"]);

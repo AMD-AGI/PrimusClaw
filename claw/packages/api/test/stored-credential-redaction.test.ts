@@ -214,7 +214,7 @@ test("the words an assistant's router turn answers are stored masked, and ordina
   const written: unknown[][] = [];
   const tx = { query: async (_sql: string, params: unknown[]) => { written.push(params); return { rowCount: 0, rows: [] }; } } as unknown as PoolClient;
   const ordinaryContext = {
-    channel: "teams", people: [{ user_id: "u-2", name: "Wei Lei" }],
+    channel: "teams", people: [{ user_id: "u-2", name: "Quinn Reed" }],
     actions: [{ name: "deploy", usage: "/deploy <env>", summary: "Deploy a release" }], repos: ["AMD-AGI/PrimusClaw"], handoffs: [],
   };
   const record = (content: string, context: Record<string, unknown> = ordinaryContext) => recordAssistantMessage(tx, {

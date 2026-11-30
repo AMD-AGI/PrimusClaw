@@ -116,7 +116,7 @@ describe("devenv_pair", { skip }, () => {
     assert.ok((reads.AFTER_READ_TOOLS as readonly string[]).includes("devenv_pair"), "after devenv_list finds no machine, it may still pair");
   });
 
-  test("DP4 the router's prompt reads machines in the turn, and says a terminal session as it is (E249, 2026-11-08)", async () => {
+  test("DP4 the router's prompt reads machines in the turn, and says a terminal session as it is (2026-11-08)", async () => {
     const prompts = await import("../src/assistant/prompts.js");
     for (const section of [prompts.renderRouterDevenvSection({ actions: true, send: true }), prompts.renderRouterDevenvSection({ actions: false })]) {
       // "让 autopilot pod 的 connector 也重连一下" was answered "0 machines" with no read in the turn.

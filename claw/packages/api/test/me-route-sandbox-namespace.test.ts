@@ -9,7 +9,7 @@
  * The console sends `sandbox.defaultWorkspaceId` as `workspaceId` with every turn
  * (web/src/stores/workspace.ts), and a workspace a request names wins over
  * Brain's SANDBOX_NAMESPACE. So a deployment that moved its sandboxes to another
- * workspace (here crusoe-spur-vk -> global-cpu) moved nothing for console users
+ * workspace (here pool-gpu -> pool-cpu) moved nothing for console users
  * until this document said so too.
  *
  * Its own file because SANDBOX_NAMESPACE is read when the config module is imported.
@@ -21,9 +21,9 @@ import cookie from "@fastify/cookie";
 import type { FakeUpstream } from "./support/fake-upstream.js";
 import { AUTH_INTERNAL_TOKEN, startFakePlatform, type Account } from "./support/fake-platform.js";
 
-const CLUSTERS = { totalCount: 2, items: [{ clusterId: "crusoe", phase: "Ready" }, { clusterId: "global", phase: "Ready" }] };
+const CLUSTERS = { totalCount: 2, items: [{ clusterId: "cluster-b", phase: "Ready" }, { clusterId: "global", phase: "Ready" }] };
 
-/** Has both workspaces; crusoe-spur-vk is first in SaFE's order, as live. */
+/** Has both workspaces; pool-gpu is first in SaFE's order, as live. */
 const ALICE: Account = {
   id: "u-alice",
   name: "Alice",
@@ -31,22 +31,22 @@ const ALICE: Account = {
   workspaces: {
     totalCount: 2,
     items: [
-      { workspaceId: "crusoe-spur-vk", workspaceName: "spur-vk", clusterId: "crusoe", flavorId: "vk-mi355x", scopes: ["Train", "Sandbox"], isDefault: true, gpuProduct: "MI355X" },
-      { workspaceId: "global-cpu", workspaceName: "cpu", clusterId: "global", flavorId: "cpu-vm2", scopes: ["Authoring", "Sandbox"] },
+      { workspaceId: "pool-gpu", workspaceName: "gpu-pool", clusterId: "cluster-b", flavorId: "flavor-gpu", scopes: ["Train", "Sandbox"], isDefault: true, gpuProduct: "MI355X" },
+      { workspaceId: "pool-cpu", workspaceName: "cpu", clusterId: "global", flavorId: "cpu-vm2", scopes: ["Authoring", "Sandbox"] },
     ],
   },
   clusters: CLUSTERS,
   self: { id: "u-alice", name: "Alice", managedWorkspaces: [], workspaces: [] },
 };
 
-/** Has only crusoe-spur-vk: the deployment default is not theirs to use. */
+/** Has only pool-gpu: the deployment default is not theirs to use. */
 const BOB: Account = {
   id: "u-bob",
   name: "Bob",
   roles: ["default"],
   workspaces: {
     totalCount: 1,
-    items: [{ workspaceId: "crusoe-spur-vk", workspaceName: "spur-vk", clusterId: "crusoe", flavorId: "vk-mi355x", scopes: ["Train", "Sandbox"], gpuProduct: "MI355X" }],
+    items: [{ workspaceId: "pool-gpu", workspaceName: "gpu-pool", clusterId: "cluster-b", flavorId: "flavor-gpu", scopes: ["Train", "Sandbox"], gpuProduct: "MI355X" }],
   },
   clusters: CLUSTERS,
   self: { id: "u-bob", name: "Bob", managedWorkspaces: [], workspaces: [] },
@@ -63,7 +63,7 @@ before(async () => {
   process.env.CLAW_AUTH_PROVIDER = "safe";
   process.env.SAFE_API_URL = platform.url;
   process.env.AUTH_INTERNAL_TOKEN = AUTH_INTERNAL_TOKEN;
-  process.env.SANDBOX_NAMESPACE = "global-cpu";
+  process.env.SANDBOX_NAMESPACE = "pool-cpu";
 
   const { authMiddleware } = await import("../src/auth/middleware.js");
   const { registerMeRoutes } = await import("../src/routes/me.js");
@@ -89,11 +89,11 @@ const me = async (headers: Record<string, string>) => {
 test("the console is told to start sandboxes in the deployment's default workspace, not the first one listed", async () => {
   const doc = await me({ cookie: "Token=tok-alice; userType=default" });
   // Listed first, and what the answer was before the deployment's default counted.
-  assert.equal(doc.workspaces[0]!.id, "crusoe-spur-vk");
-  assert.deepEqual(doc.sandbox, { available: true, defaultWorkspaceId: "global-cpu" });
+  assert.equal(doc.workspaces[0]!.id, "pool-gpu");
+  assert.deepEqual(doc.sandbox, { available: true, defaultWorkspaceId: "pool-cpu" });
 });
 
 test("a caller who does not have that workspace keeps the first Sandbox workspace they do have", async () => {
   const doc = await me({ cookie: "Token=tok-bob; userType=default" });
-  assert.deepEqual(doc.sandbox, { available: true, defaultWorkspaceId: "crusoe-spur-vk", gpuProduct: "MI355X" });
+  assert.deepEqual(doc.sandbox, { available: true, defaultWorkspaceId: "pool-gpu", gpuProduct: "MI355X" });
 });

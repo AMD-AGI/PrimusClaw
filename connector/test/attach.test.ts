@@ -372,7 +372,7 @@ describe("a Claude Code process whose registry row cannot be read", () => {
     await new Promise((r) => setTimeout(r, 100));
     registryRow(dir, other.pid!, { sessionId: REF2, procStart: processStart(other.pid!) });
     assert.equal(await proven(), REF, "another one a live row names, named otherwise");
-    // ... but one that may share the name: the same name, a name too far back to be seen, one that cannot be read (codex r5, Wei Lei).
+    // ... but one that may share the name: the same name, a name too far back to be seen, one that cannot be read (codex r5).
     titled(REF2, T);
     assert.equal(await proven(), null, "another one with the same name");
     titled(REF2, null);
@@ -444,7 +444,7 @@ describe("a Claude Code process whose registry row cannot be read", () => {
     await stop(blind);
   });
 
-  test("a scan of such processes that answers late never makes the conversation one holds look free (Wei Lei, #612)", { skip: process.platform !== "linux" }, async () => {
+  test("a scan of such processes that answers late never makes the conversation one holds look free (#612)", { skip: process.platform !== "linux" }, async () => {
     // A process proven (by its task folder and its screen) to hold REF, whose scan takes longer than a check waits for it.
     const dir = configDir();
     const work = fs.realpathSync(tmpdir("cc-late-"));

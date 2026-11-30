@@ -40,7 +40,7 @@ world.setTools([
 ]);
 
 const skillMd = (name: string, desc: string, marker: string) => `---\nname: ${name}\ndescription: ${desc}\n---\n${marker}\n`;
-pw.put("skills/board-ops/SKILL.md", skillMd("board-ops", "Read the agent board", "BOARD-BODY-MARKER"));
+pw.put("skills/board-ops/SKILL.md", skillMd("board-ops", "Read the example skill", "BOARD-BODY-MARKER"));
 pw.put("skills/board-ops/scripts/api.py", "print('board')\n");
 pw.put("skills/board-ops/references/extra.md", "EXTRA-REF-MARKER\n");
 pw.put("skills/fleet-ops/SKILL.md", skillMd("fleet-ops", "Operate the fleet", "FLEET-BODY-MARKER"));
@@ -83,7 +83,7 @@ test("plugin skill bodies are not in the prompt; each is listed with its descrip
   const r = await run({ plugin_id: 5, plugin_tools: [...SKILL_ROWS, mcpRow(17, pw.mcpUrl)] }, [{ text: "done" }]);
   assert.ok(!r.prompt.includes("BOARD-BODY-MARKER") && !r.prompt.includes("FLEET-BODY-MARKER"), "no plugin body inlined");
   assert.ok(!r.prompt.includes("=== SKILL: board-ops"), "no inline block for a listed skill");
-  assert.match(r.prompt, /board-ops: Read the agent board\\n/);
+  assert.match(r.prompt, /board-ops: Read the example skill\\n/);
   assert.match(r.prompt, /fleet-ops: Operate the fleet\\n/);
   assert.ok(!r.prompt.includes("[read "), "no read path is advertised: a skill is loaded, not opened in a sandbox");
   assert.equal(r.prompt.split("load on demand").length - 1, 1, "one on-demand list, not one per source");
@@ -144,7 +144,7 @@ test("hooks plugin: skills are listed, not inlined, and written up front exactly
     { text: "done" },
   ]);
   assert.ok(!r.prompt.includes("BOARD-BODY-MARKER"));
-  assert.match(r.prompt, /board-ops: Read the agent board/);
+  assert.match(r.prompt, /board-ops: Read the example skill/);
   assert.equal(r.attached, 1);
   const board = skillWrites(r.calls).filter((w) => w.file.startsWith(".skills/board-ops"));
   assert.equal(board.length, 3, "three files, written once each");

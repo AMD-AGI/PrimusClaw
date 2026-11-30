@@ -732,7 +732,7 @@ describe("assistant review items", { skip }, () => {
     }
   });
 
-  test("Q3b fifteen pull requests in one request asked of someone else: ten start, five wait, and each that ends lets the next one start (Yihan, 2026-11-06)", () => withEnv({
+  test("Q3b fifteen pull requests in one request asked of someone else: ten start, five wait, and each that ends lets the next one start (2026-11-06)", () => withEnv({
     CLAW_REVIEW_FOR_OTHERS_MAX_ACTIVE: "40", CLAW_REVIEW_FOR_OTHERS_PER_REQUESTER_MAX_ACTIVE: "30",
     CLAW_GITHUB_REVIEWS_PER_TOKEN_PER_HOUR: "1000", CLAW_GITHUB_REVIEWS_PER_HOUR: "1000",
   }, async () => {
@@ -1488,7 +1488,7 @@ describe("assistant review items", { skip }, () => {
   test("H2 handed over by the assistant or asked of the reviewer directly, a review merges as the reviewer's own setting says: four combinations, through the review service", () => withEnv({
     ...ROOMY, CLAW_REVIEW_FOR_OTHERS_MAX_ACTIVE: "20", CLAW_REVIEW_FOR_OTHERS_PER_REQUESTER_MAX_ACTIVE: "20", CLAW_ASSISTANT_MAX_ACTIVE_ITEMS: "20",
   }, async () => {
-    // Yihan, 2026-11-06: a review the assistant hands to the chat merges as one asked of the reviewer in the chat does, by the reviewer's
+    // 2026-11-06: a review the assistant hands to the chat merges as one asked of the reviewer in the chat does, by the reviewer's
     // own setting; and an earlier handoff of the same pull request no longer holds a request typed in the chat.
     const { GithubReview } = await import("../src/github-review/service.js");
     const { readGithubReviewSettings } = await import("../src/github-review/settings.js");

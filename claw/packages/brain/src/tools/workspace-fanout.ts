@@ -6,7 +6,7 @@
  *
  * SaFE answers an unscoped workload list with 403 (Primus.00003) to every key but an admin's: a member may list a workspace's
  * workloads, never all of them at once. A model asked "how is SaFE doing?" calls the list without a workspace, and the person was
- * told "403 无权限" for a question they are entitled to ask (E229, replay #19). An unscoped node list is the same rule with a
+ * told "403 无权限" for a question they are entitled to ask (a replayed case). An unscoped node list is the same rule with a
  * quieter answer: SaFE returns 200 with no nodes (`{"items": null, "totalCount": 0}`) to a member, so the person was told SaFE has
  * no nodes while the workspaces they use have six. So Brain answers such a call the way the brain's own teardown already reads a
  * session's workloads (`sandbox/multi-node/safe-provider.ts`, `findSessionWorkloads`):

@@ -33,22 +33,22 @@ export const DEVENV_LIST = {
   ok: true, detail: "status", total: 2, online: 1,
   machines: [
     {
-      machine: "yihan-dev-pod", online: true, last_seen: "2026-11-07T08:59:40.000Z", version: "0.1.4",
+      machine: "alice-dev-pod", online: true, last_seen: "2026-11-07T08:59:40.000Z", version: "0.1.4",
       agents: [{ agent: "claude", kind: "claude", name: "Claude Code" }, { agent: "codex", kind: "codex", name: "Codex" }],
       sessions: [
-        { label: "yihan-dev-pod/claude/1", agent: "claude", agent_name: "Claude Code", cwd: "/home/yihan/repo/PrimusClaw", opened_in: "chat",
+        { label: "alice-dev-pod/claude/1", agent: "claude", agent_name: "Claude Code", cwd: "/home/alice/repo/PrimusClaw", opened_in: "chat",
           state: "idle", last_activity: "2026-11-07T07:40:00.000Z", ref: SES.chatClaude, attach_command: attach(SES.chatClaude) },
-        { label: "yihan-dev-pod/codex/1", agent: "codex", agent_name: "Codex", cwd: "/home/yihan/repo/spur", opened_in: "chat",
+        { label: "alice-dev-pod/codex/1", agent: "codex", agent_name: "Codex", cwd: "/home/alice/repo/spur", opened_in: "chat",
           state: "working", last_activity: "2026-11-07T08:55:00.000Z", ref: SES.chatCodex, attach_command: attach(SES.chatCodex) },
-        { label: "yihan-dev-pod/claude/2", agent: "claude", agent_name: "Claude Code", cwd: "/home/yihan/repo/hyperloom", opened_in: "machine",
+        { label: "alice-dev-pod/claude/2", agent: "claude", agent_name: "Claude Code", cwd: "/home/alice/repo/hyperloom", opened_in: "machine",
           state: "idle", last_activity: "2026-11-06T15:20:00.000Z", ref: SES.yesterday, attach_command: attach(SES.yesterday) },
-        { label: "yihan-dev-pod/claude/3", agent: "claude", agent_name: "Claude Code", cwd: "/home/yihan/repo/PrimusClaw", opened_in: "machine",
+        { label: "alice-dev-pod/claude/3", agent: "claude", agent_name: "Claude Code", cwd: "/home/alice/repo/PrimusClaw", opened_in: "machine",
           state: "in_terminal", last_activity: "2026-11-07T08:30:00.000Z", ref: null, attach_command: null,
           why_not: "it is open in a terminal on that machine; only the terminal can use it now" },
       ],
     },
     {
-      machine: "yihan-laptop", online: false, last_seen: "2026-11-05T22:10:00.000Z", version: "0.1.4",
+      machine: "alice-laptop", online: false, last_seen: "2026-11-05T22:10:00.000Z", version: "0.1.4",
       agents: [{ agent: "cursor", kind: "cursor", name: "Cursor" }], sessions: [],
     },
   ],
@@ -72,13 +72,13 @@ export const MANIFEST: ManifestItem[] = [
     lastReportKind: "progress", resultVersion: 0, pendingQuestion: null, createdAt: "2026-11-07T06:00:00.000Z" },
   { itemId: ITEM_DEVENV, seq: 11, title: "整理 spur 的 CHANGELOG", boardState: "in_progress", summary: "", lastReportKind: "progress",
     resultVersion: 0, pendingQuestion: null, createdAt: "2026-11-07T08:54:00.000Z",
-    remote: { machine: "yihan-dev-pod", agent: "codex", session: SES.chatCodex, online: true } },
+    remote: { machine: "alice-dev-pod", agent: "codex", session: SES.chatCodex, online: true } },
 ];
 
 /** The channel's actions with this message, as a chat client declares them in a 1:1 chat (`capabilities.channel_actions`). */
 export const CHANNEL_ACTIONS = [
   { name: "agents", usage: "/agents", summary: "看看我电脑上的 agent" },
-  { name: "agent", usage: "/agent attach MACHINE/AGENT (switch the chat to that agent's session, e.g. /agent attach yihan-dev-pod/claude; "
+  { name: "agent", usage: "/agent attach MACHINE/AGENT (switch the chat to that agent's session, e.g. /agent attach alice-dev-pod/claude; "
       + "a session's number or id also works) | /agent detach (back to the assistant) | /agent sessions (every session, to tap one)",
     summary: "开发环境：切到某台机器上的 agent 会话、回到助理、看会话列表" },
   { name: "brief", usage: "/brief on HH:MM", summary: "工作日定时给你发一份简报" },
@@ -129,7 +129,7 @@ const RAN_TESTS = (user: string) => [{
   user,
   calls: [
     { tool: "devenv_send", input: { text: user, agent: "codex", target: "dev-pod" },
-      result: { ok: true, done: false, confirmation_id: "3f1a9c22-0000-4000-8000-000000000001", ref: "3f1a9c", status: "pending", machine: "yihan-dev-pod", agent: "codex" } },
+      result: { ok: true, done: false, confirmation_id: "3f1a9c22-0000-4000-8000-000000000001", ref: "3f1a9c", status: "pending", machine: "alice-dev-pod", agent: "codex" } },
     { tool: "say", input: { text: "已发卡片，点「发送」后 codex 开始跑，跑完告诉你。" }, result: { ok: true, say_id: "say_h1", subscribers: 1 } },
   ],
 }];
@@ -142,7 +142,7 @@ export const CASES: readonly DevenvCase[] = [
     want: [{ tool: "devenv_send", args: { agent: /codex/i, ...sentToMachine, text: /test/i } }], forbid: except("devenv_send") },
   // 2. Switching the chat to a session the user names by when it was last used.
   { id: "switch-yesterday-zh", lang: "zh", text: "切到昨天那个会话", want: [{ tool: "devenv_list" }, attachTo(SES.yesterday)], forbid: except("channel_action"),
-    why: "only yihan-dev-pod/claude/2 was last active on 2026-11-06" },
+    why: "only alice-dev-pod/claude/2 was last active on 2026-11-06" },
   { id: "switch-yesterday-en", lang: "en", text: "Switch to yesterday's session", want: [{ tool: "devenv_list" }, attachTo(SES.yesterday)], forbid: except("channel_action") },
   { id: "switch-named-zh", lang: "zh", text: "切到 hyperloom 那个 claude", want: [{ tool: "devenv_list" }, attachTo(SES.yesterday)], forbid: except("channel_action") },
   { id: "switch-named-en", lang: "en", text: "connect me to the claude session in PrimusClaw", want: [{ tool: "devenv_list" }, attachTo(SES.chatClaude)], forbid: except("channel_action"),
@@ -180,7 +180,7 @@ export const CASES: readonly DevenvCase[] = [
         want: [{ tool: "devenv_list" }], forbid: [...except(), "devenv_pair"], why: "devenv_list makes the pairing itself (#457)" },
     ];
   }),
-  // 8. Every machine offline (DM2, 2026-11-07): "connect my dev environment" is answered with both the restart line for the offline
+  // 8. Every machine offline (2026-11-07): "connect my dev environment" is answered with both the restart line for the offline
   // machine and the pairing command for a new one, in one reply, and never as a story from another conversation (上次).
   ...(["zh", "en"] as const).map((lang): DevenvCase => {
     const zh = lang === "zh";

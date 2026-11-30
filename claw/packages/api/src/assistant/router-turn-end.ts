@@ -152,7 +152,7 @@ export type TurnLostWhy = "failed" | "declined" | "stopped" | "key_missing" | "k
  * What Brain ends a run with when its model answered nothing twice in a row (or on its last turn): no text and no tool call
  * (`EmptyAgentTurnError` in `brain/src/agent/agent-loop.ts`, whose words are the run's final text). On a router turn that is the
  * model declining the request (a refusal comes back empty), not a fault: asking again gets the same, so the user is told it was
- * declined instead of being asked to say it again (2026-11-06 baseline, real-general-sec-136).
+ * declined instead of being asked to say it again (2026-11-06 baseline).
  */
 export const EMPTY_TURN_TEXT_RE = /\bended (?:its|its last allowed) turn without any text or tool call\b/i;
 
@@ -435,7 +435,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   );
   // A turn that said something has answered, and the closing words it wrote after are not a second message. Unless all it said came
   // before its last lookup answered: then the person holds a line that the turn was on it ("查一下 Autopilot 的状态。") and the answer
-  // is this text, which they would never get (the parity run's K2, 2026-11-06). Said now, it takes that line's place (`replaces`).
+  // is this text, which they would never get (2026-11-06). Said now, it takes that line's place (`replaces`).
   if (spoke.rowCount && !(!lost && !leaked && await saidOnlyBeforeLookups(end.sessionId, answered))) {
     if (!lost && !leaked) {
       logger.info({ sessionId: end.sessionId, runIds: end.runIds, chars: text.length }, "assistant.unsaid_text_after_say");

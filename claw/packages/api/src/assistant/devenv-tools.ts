@@ -558,7 +558,7 @@ const noteFor = (c: ConnectNew): string => (c.pairing ? PAIRED_NOTE : c.refused 
 /**
  * With no machine at all, what the answer names of machines: none. A machine that appears in the work item list, a memory or an
  * earlier message is where some work ran or what was said then, not one of the user's now: "之前的 dev-box-1 已离线"
- * was said with no machine connected and none in the tool's result (DM21-zms-a, 2026-11-07).
+ * was said with no machine connected and none in the tool's result (2026-11-07).
  */
 export const NO_MACHINE_NOTE = " The user has no machine at all: name none, not even to say one is offline, was connected before or "
   + "was used last time. A machine named in the work item list, a memory or an earlier message is not one of theirs now.";
@@ -581,7 +581,7 @@ export const RESTART_COMMAND = "claw-connector service install";
 /**
  * What a user whose machines are all offline is told, in one reply: one line for the offline machine(s), how to bring them back,
  * and one for a new machine (`connect`, the pairing command or the setup commands). "连接我的开发环境" from such a user was read as
- * "connect that offline machine" and answered only "it is still offline" (DM2, 2026-11-07): it left out the new machine they meant.
+ * "connect that offline machine" and answered only "it is still offline" (2026-11-07): it left out the new machine they meant.
  */
 export function allOfflineText(names: string[], connect: string, zh: boolean): string {
   // Named by the connector: one line each, no backticks (they would end the code span), at most a few.
@@ -1016,7 +1016,7 @@ const samePlace = (a: string | null, placed: string): boolean =>
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * The home folder a root sits in (`/home/yihan/work` -> `/home/yihan`, `/root` -> `/root`, `C:\Users\a\repo` -> `C:\Users\a`), else
+ * The home folder a root sits in (`/home/alice/work` -> `/home/alice`, `/root` -> `/root`, `C:\Users\a\repo` -> `C:\Users\a`), else
  * null. A Windows home is compared as Windows compares (any case, either separator) and kept as the root spells it.
  */
 const HOME_RE = /^(\/root|\/home\/[^/]+|\/Users\/[^/]+)(?:\/|$)/;
@@ -1153,7 +1153,7 @@ export async function planSend(userId: string, args: DevenvSendArgs, onlineWindo
       }
       agentWanted = lowerFlat(sessionMachine.agent.agent_id);
     }
-    // "yihan-dev-pod/codex": the agent is the second part, as devenv_list labels a session.
+    // "alice-dev-pod/codex": the agent is the second part, as devenv_list labels a session.
     if (!agentWanted && targetLower.includes("/")) agentWanted = targetLower.split("/")[1] ?? "";
     if (!machines.length) machines = connectors.filter((c) => nameOf(c).toLowerCase().includes(machineOf));
     if (!machines.length) {

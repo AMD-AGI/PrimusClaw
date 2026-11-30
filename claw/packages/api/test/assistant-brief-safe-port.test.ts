@@ -39,10 +39,10 @@ test("an administrator's cross-workspace list is used as it is: one request", as
 
 test("a member refused the cross-workspace list is read one workspace at a time, newest first", async () => {
   const asked = fakeSafe((url) => {
-    if (url.pathname === "/api/v1/workspaces") return { status: 200, body: { items: [{ workspaceId: "global-cpu" }, { workspaceId: "spur-vk" }] } };
+    if (url.pathname === "/api/v1/workspaces") return { status: 200, body: { items: [{ workspaceId: "pool-cpu" }, { workspaceId: "gpu-pool" }] } };
     const ws = url.searchParams.get("workspaceId");
     if (!ws) return { status: 403, body: { errorCode: "Primus.00003", errorMessage: "not allowed to list workload, workspace: []" } };
-    if (ws === "global-cpu") return { status: 200, body: { items: [wl("old", "2026-11-06T01:00:00Z"), wl("new", "2026-11-07T09:00:00Z", { phase: "Failed" })] } };
+    if (ws === "pool-cpu") return { status: 200, body: { items: [wl("old", "2026-11-06T01:00:00Z"), wl("new", "2026-11-07T09:00:00Z", { phase: "Failed" })] } };
     return { status: 200, body: { items: [wl("mid", "2026-11-07T01:00:00Z")] } };
   });
   const seen = await briefPorts.listWorkloads("u1", "ak-1");

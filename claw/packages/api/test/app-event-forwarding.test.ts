@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The API's half of event forwarding (hosting design 5.7), on PGlite running the
+ * The API's half of event forwarding (hosted-app design §5.7), on PGlite running the
  * production statements: the consumer stores an application's progress event
  * once however often Brain publishes it, the live and replayed streams show it
  * once, and the cursor Brain writes after a publish is validated and stored.

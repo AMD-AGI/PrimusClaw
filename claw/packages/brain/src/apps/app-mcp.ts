@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The session-level MCP of a hosted application (hosting design 5.8).
+ * The session-level MCP of a hosted application (hosted-app design §5.8).
  *
  * A manifest that declares `mcp` names a port, a path and the header its MCP
  * token travels in. While the run is up, the AppRunner builds the sandbox

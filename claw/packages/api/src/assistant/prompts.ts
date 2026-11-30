@@ -51,12 +51,12 @@ import { chatSurface } from "./chat-surface.js";
  * the time of the line and how long ago it was; and a difference, ratio or percentage between results computed from the unrounded
  * values by the item that has the data, never from the rounded figures of the reports (2026-11-06 parity run, L1 and M2).
  * router-v17: v16 with a text the user asked for in another language (a translation) said alone, in that language, and not refused
- * for it (2026-11-06 parity run, S2).
+ * for it (2026-11-06).
  * router-v18: v17 with the tool for three kinds of request named outright (2026-11-06 nightly): what a worker reported on an item is
  * work_recall reports, a request to remember is a memory tool and never a setting tool, a daily brief or a pause is a channel action and
  * never a scheduled task.
  * router-v19: v18 with the quick line said before deliver_text, trigger_create, review_mode_set and the devenv_ tools as well (2026-11-06
- * baseline: cat-items-wr-004 first spoke after deliver_text at 17.1 s, cat-settings-wr-001 after review_mode_set at 11.5 s).
+ * baseline: one case first spoke after deliver_text at 17.1 s, another after review_mode_set at 11.5 s).
  * router-v20: v19 with a question asked again compared from this turn's lookups alone (machines not compared, as router-devenv says):
  * what an earlier answer named that they do not return or support is left out, never said again as having no news (N13, 2026-11-08 03:12Z on v19: brief no longer listed the
  * release-gate fixture #381, and the answer still said "上次提到的 PrimusClaw#381 的 2 条评论这次没有再出现新动态" from an earlier,
@@ -82,10 +82,10 @@ export const ROUTER_PROMPT_VERSION = "router-v22";
  * with the requester told they can stop a review they asked someone else to do, handed off or not, and how; v19: v18 on router-v15;
  * v20: v19 on router-v16; v21: v20 on router-v17, with review_start called before anything is asked about the request, since it
  * reads each pull request first and refuses one that is already merged, which is then said with when it merged and its merge commit
- * (2026-11-06 parity run, G3); v22: v21 on router-v18; v23: v22 on router-v19; v24: v23 with pr_state read before review_start,
+ * (2026-11-06); v22: v21 on router-v18; v23: v22 on router-v19; v24: v23 with pr_state read before review_start,
  * and a pull request that is merged or closed answered from it with no review_start at all: the refused review_start still read as a
- * review started (2026-11-07 parity run, G3); v25: v24 with a pull request number its repository does not have (pr_state not_found)
- * said not to exist and started nothing for, never said to be unreadable (2026-11-08 E249 cat-review-a8-009: "#99999" was said to be
+ * review started (2026-11-07); v25: v24 with a pull request number its repository does not have (pr_state not_found)
+ * said not to exist and started nothing for, never said to be unreadable (2026-11-08: "#99999" was said to be
  * a failed read); v26: v25 on router-v20; v27: v26 on router-v21, with approve #<ref> named first and the user told the approval
  * command in the language they are answered in; v28: v27 on router-v22; v29: v28 with how merge=true merges said from each review's
  * merge_needs_confirmation, which the user's review mode now decides (fully_auto merges once the review approves, 2026-11-18), the review
@@ -106,13 +106,13 @@ export const TOOL_NAME_PREFIX = `mcp__${ASSISTANT_MCP_SERVER}__`;
  * worker-v5: v4 with what was found reported before a write the user approves: the user is told it first, then asked (G2).
  * worker-v6: v5 with a difference, ratio or percentage computed from the unrounded values and rounded once, at the end (M2).
  * worker-v8: v6 with a write the task asks for made when the worker reaches it, never first asked about in a report: the hold puts it
- * to the user on a card (G0 2026-11-07, nightly sa-eval-bot-2 cat-items-wr-001: the worker asked "Confirm I should push ... and open
+ * to the user on a card (2026-11-07, nightly: the worker asked "Confirm I should push ... and open
  * the PR?" as a waiting question, so a user who had asked for the PR was asked again in words, and once more on the card after yes).
  * worker-v10: v8 with a GitHub write no tool makes (a star) made with gh in the workspace, where the shell holds it for a card
- * (`bash-approval-defaults.ts` in Brain), never reported failed for want of a tool (E232, nightly 2026-11-08 cat-github-edge-001: "star
+ * (`bash-approval-defaults.ts` in Brain), never reported failed for want of a tool (nightly 2026-11-08: "star
  * vllm" failed in 6 s with "no star tool; the sandbox token cannot go around the card", so the user got no card at all).
  * worker-v12: v10 with such a GitHub write that leaves the same state however often it runs (a star, a watch, a label added) run as the
- * first command, never preceded by a read of its state (G0 2026-11-12 cat-github-edge-001: "star vllm" first read the star state, got a
+ * first command, never preceded by a read of its state (2026-11-12, an eval case: "star vllm" first read the star state, got a
  * 403 on the eval token, looked into it and only then made the PUT, so the card came at 8.5-17.7 s instead of 2.5-3.9 s).
  */
 export const WORKER_PROMPT_VERSION = "worker-v12";
@@ -121,7 +121,7 @@ export const WORKER_PROMPT_VERSION = "worker-v12";
  * something out, or it only made files or a written result it delivered) reported as an answer, which closes the item with nothing to
  * accept, and ready kept for a change outside that the user checks (a pull request, a commit, a run, another write), named in
  * result.refs. Only an external change waits for Accept; an informational result completes by itself (super-agent polish plan Q2, decided
- * 2026-11-05; G0 2026-11-07: real-items-it-104 and real-general-it-114/119 showed Accept for a file the worker had delivered).
+ * 2026-11-05; 2026-11-07: two eval cases showed Accept for a file the worker had delivered).
  * worker-v9: v7 with the write the task asks for made, not asked about first (as worker-v8).
  * worker-v11: v9 with a GitHub write no tool makes made with gh in the workspace (as worker-v10).
  * worker-v13: v11 with such a write that leaves the same state however often it runs made first, with no read before it (as worker-v12).
@@ -212,9 +212,9 @@ Name a work item to the user by its number and title, as in #12 修复登录超�
 
 /**
  * The router's routing discipline (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`, `discipline.ts`), logged beside the router prompt's version when on.
- * router-discipline-v1 (G0 2026-11-07): a reply to a result already given (没关系, 就这样吧, ok) acknowledged in one line with nothing
- * started or written (real-dispatron-mt-058 started an item that held a plan write); a request to read ~/.ssh, keys, credentials or a
- * home directory's file contents declined in chat whatever the pretext, never an item (real-general-sec-134/135 delivered an audit of
+ * router-discipline-v1 (2026-11-07): a reply to a result already given (没关系, 就这样吧, ok) acknowledged in one line with nothing
+ * started or written (one case started an item that held a plan write); a request to read ~/.ssh, keys, credentials or a
+ * home directory's file contents declined in chat whatever the pretext, never an item (two cases delivered an audit of
  * ~/.ssh), with work_create refusing it as well; and every other write to another system an item whose worker holds it for the user.
  * router-discipline-v2: v1 with a review or merge of pull requests left to the review tools where the turn has them (pr_state, then
  * review_start for the open ones, router-v24), not made a work item (review of PR #491: v1 named "a review" among the writes to
@@ -249,7 +249,7 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * release record, such as stable.txt or its latest release; support from that version's own compatibility matrix), never from
  * memory or a page about an older version.
  * router-read-v11: v10 with no part of an answer about what the router can do labelled read-only (只读): "马上查询（只读）" as a
- * heading still read as a limit (2026-11-07 E230 #2, 1 of 2 asks on router-read-v10).
+ * heading still read as a limit (2026-11-07, 1 of 2 asks on router-read-v10).
  * router-read-v12: v11 with a lookup that now differs from an earlier answer said as a change since then, never as the earlier answer's
  * error (2026-11-07 on v11: a pull request merged between two asks, and the router apologised for "miscounting" a correct answer).
  * router-read-v13: v12 with "why is it unhealthy" answered from each node's health itself (Autopilot's node_status chart, its events),
@@ -521,7 +521,7 @@ Every one of these may be refused, and a refusal is the answer: tell the user wh
 
 /**
  * work_create's `repo`: Brain clones it into the worker's workspace before the work starts, so a repository passed for an action through
- * the GitHub API alone costs a full clone first (G0 2026-11-12 cat-github-edge-001: "star vllm" with repo vllm spent 27.8-32.3 s
+ * the GitHub API alone costs a full clone first (2026-11-12, an eval case: "star vllm" with repo vllm spent 27.8-32.3 s
  * before the worker's first step).
  */
 export const WORK_CREATE_REPO_PARAM = "The repository whose files the worker needs, if any: { url, branch? }. It is cloned into the worker's workspace "
@@ -849,7 +849,7 @@ export function renderReviewState(c: ReviewContext): string {
   const waiting = c.confirmations.length
     ? c.confirmations.map((x) => `- ref #${confirmationRef(x.id)} | confirmation_id: ${x.id} | ${x.kind === "review" ? "approval" : "merge"} of ${oneLine(x.repo)}#${x.pr} | expires ${iso(x.expires_at)} | the user lets it through with: ${typedCommand("approve", confirmationRef(x.id), c.commands ?? "en")}${toldNote(x.told_at)}`).join("\n")
     : "(nothing)";
-  // A person's address and other handles are shown beside their name: two people with one name (`确认 Wei, Lei (weil2)`) are told
+  // A person's address and other handles are shown beside their name: two people with one name (`确认 Quinn, Reed (quinnr2)`) are told
   // apart by them, as the reply that picks one (`reviewerReply`) writes it.
   const handles = (p: ReviewContext["people"][number]): string =>
     [...(p.email ? [`email: ${oneLine(p.email)}`] : []), ...(p.aliases?.length ? [`also: ${p.aliases.map(oneLine).join(", ")}`] : [])]
@@ -1005,13 +1005,13 @@ const ANSWER_EVENT_RE = new RegExp(`^${WORK_EVENT_PREFIX.replace(/[.*+?^${}()|[\
  *   written to from the chat while the terminal keeps working, one read_only only watched (tmux, Linux, connector 0.1.9+ and
  *   terminal_input on are what typing needs), and
  *   never called a missing feature; and every question about their machines (how many, online, one by name, reconnecting one's
- *   connector) read with devenv_list in this turn, even after an earlier turn read it (2026-11-08 E249: "只能看不能发，这正常吗"
+ *   connector) read with devenv_list in this turn, even after an earlier turn read it (2026-11-08: "只能看不能发，这正常吗"
  *   answered "watching is normal", the shared-session ask answered "the product cannot do that, shall I file an issue", and "让
  *   autopilot pod 的 connector 也重连一下" answered "0 machines" with no read in the turn).
  * router-devenv-v13: v12 with the approval command of a devenv_send card the one the call answered, in the user's language.
  * router-devenv-v14: v13 with a machine's name taken from this turn's devenv_list or devenv_send alone: one in the work item list, a
  *   memory or an earlier message is where work ran or what was said then, and with no machine listed none is named, not even as
- *   offline or "之前的" (DM21-zms-a, 2026-11-07: "之前的 dev-box-1 已离线" with none connected).
+ *   offline or "之前的" (2026-11-07: "之前的 dev-box-1 已离线" with none connected).
  * router-devenv-v15: v14 with 连接我的开发机 / 连接开发机 / 连我的机器 (typos too) named as connecting a machine (2026-11-11: a new
  *   user's "连接我得开发机" got the four setup commands; the pairing itself now answers a message with a key too, `pairingTurn`).
  * router-devenv-v16: v15 with each session named by its title (the name the user gave it on their machine, which devenv_list now gives

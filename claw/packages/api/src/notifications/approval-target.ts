@@ -88,7 +88,7 @@ export const APPROVAL_DETAIL_MAX = 1500;
  * them: `action` says what is done and where, `detail` is the text it would write (a comment's or an issue's body), when there is one.
  * The tools of the API's GitHub server, and the writes of Dispatron, Agent Board, Autopilot and SaFE, are named by what they do; any
  * other MCP tool by the service it belongs to and its own name in words; never by its `mcp__<server>__<tool>` name, which is text a
- * person is never shown (2026-11-07 G0 run: "需要你批准：执行 mcp__dispatron__put_plans_plan_id_automation plan_id=…" in four
+ * person is never shown (2026-11-07 run: "需要你批准：执行 mcp__dispatron__put_plans_plan_id_automation plan_id=…" in four
  * cases). A tool that is not an MCP tool is named as `approvalTarget` gives it. Masked as the target is, and cut.
  *
  * The person approves what the words say, so the words say every field the call sets: each known tool lists the inputs its words

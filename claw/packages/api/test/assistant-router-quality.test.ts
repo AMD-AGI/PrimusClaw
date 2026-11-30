@@ -15,7 +15,7 @@
  *   Q7 the router's prompt says each of the rules of router-v10 and router-read-v7
  *   Q8 what the router can do is told from the tool catalog: each write of its servers, done by an item that asks first, never "read-only"
  *   Q9 a text the user asked for in a language they named (a translation) is said in it at once, not refused and rewritten with a label
- *      before it (2026-11-06 parity run, S2); any other message in that language to a Chinese user still is
+ *      before it (2026-11-06); any other message in that language to a Chinese user still is
  *   Q10 say follows the language the user chose in their channel (`channel_context.reply_language`), not the one their message is in:
  *      an English answer to a Chinese message of a /lang en user goes through; one to an English message of a /lang zh user is refused,
  *      unless the message asked for English by name (translate, answer in English, an English reply); a Chinese answer to a /lang en user
@@ -235,7 +235,7 @@ describe("router quality, through the tools", { skip }, () => {
     assert.equal(added.ok, true, "stored, not refused");
     const event = w.events.find((e) => e.type === "AssistantSay" && e.say_id === added.say_id);
     assert.ok(event && event.amends === undefined);
-    // The turn's unsaid final text is still refused though no channel got the notice (Wei Lei on #344): it would repeat it.
+    // The turn's unsaid final text is still refused though no channel got the notice (a reviewer on #344): it would repeat it.
     await w.closeRun(turn.task_id);
     const end = { sessionId: alice.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: false, interrupted: false };
     const before = (await says()).length;
@@ -479,7 +479,7 @@ describe("router quality, the prompt", () => {
       // The devenv section forbids 上次 and still for machines: asked again, they are not compared at all.
       ["machines are never compared", /Machines and the sessions on them are not compared at all: say them from this turn's read alone, never with 上次 or still\./],
       ["no number without its title", /never by its number alone: say refuses "#6、#8" without the titles/],
-      // router-v18 (2026-11-06 nightly: cat-items-ro-003 answered from the list, cat-settings-wr-002 made a scheduled task).
+      // router-v18 (2026-11-06 nightly: one case answered from the list, another made a scheduled task).
       ["a worker's report is read with work_recall", /What a worker reported, found or answered on an item[^\n]*work_recall\(item, "reports"\) for that item[^\n]*never from its line in the list alone/],
       ["memory is never a setting tool", /the memory tools of the Memory section[^\n]*never a setting tool in their place/],
       ["a brief or a pause is never a scheduled task", /A daily brief or a pause of notifications is never a scheduled task \(trigger_create\) and never a work item/],
@@ -495,7 +495,7 @@ describe("router quality, the prompt", () => {
   test("Q7m router-memory-v2: a request to remember is saved even when a setting fits, and a correction or undo is done with its tool", async () => {
     const p = await import("../src/assistant/prompts.js");
     assert.equal(p.ROUTER_MEMORY_PROMPT_VERSION, "router-memory-v3");
-    // 2026-11-06 nightly: cat-memory-wr-001 and wr-003 called model_default_set for 记住：我审 PR 默认用 opus; wr-005 only said the undo.
+    // 2026-11-06 nightly: two cases called model_default_set for 记住：我审 PR 默认用 opus; a third only said the undo.
     assert.match(p.ROUTER_MEMORY_PROMPT, /记住 \/ remember \/ 以后都… is memory_save, even when a setting also fits it \(记住：我审 PR 默认用 opus is an entry, not model_default_set or review_mode_set\)/);
     assert.match(p.ROUTER_MEMORY_PROMPT, /A correction right after a save \(不对，改成 sonnet\) is memory_update of the entry just saved, and 撤销刚才那条 or undo that is memory_undo of it: call the tool, never only say it\./);
   });

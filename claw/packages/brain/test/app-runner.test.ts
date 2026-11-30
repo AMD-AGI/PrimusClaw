@@ -68,7 +68,7 @@ async function toRunning(h: H) {
   return h.world.rec.sandbox_workload_id!;
 }
 
-const finalExit = (returncode: number, extra: object = {}) => ({ final: true, returncode, ...extra });
+const finerinit = (returncode: number, extra: object = {}) => ({ final: true, returncode, ...extra });
 
 // ---------------------------------------------------------------------------
 // The transition table (5.3.2), one row per test
@@ -126,7 +126,7 @@ test("T4 running with a live process: nothing changes and nothing is started", a
 test("T5 running -> finishing -> ended when exit.json is final with return code 0: success", async () => {
   const h = harness();
   const wl = await toRunning(h);
-  h.world.appExits(wl, finalExit(0, { stop_reason: "target reached" }));
+  h.world.appExits(wl, finerinit(0, { stop_reason: "target reached" }));
   await h.runner.reconcile();
   assert.equal(h.world.rec.state, "finishing");
   assert.equal(h.world.rec.restarts, 0);
@@ -141,7 +141,7 @@ for (const rc of [1, 2, 137, 255]) {
   test(`T6 final:true with return code ${rc}: finishing as failed, zero restarts, never started again`, async () => {
     const h = harness();
     const wl = await toRunning(h);
-    h.world.appExits(wl, finalExit(rc));
+    h.world.appExits(wl, finerinit(rc));
     await h.runner.reconcile();
     assert.equal(h.world.rec.state, "finishing");
     const r = await h.runner.reconcile();
@@ -295,7 +295,7 @@ test("T14 a lost sandbox past max_restarts ends the run as failed, never above t
 test("T14b a final exit hidden by a lost sandbox is found even with the budget spent: success, not 'exhausted'", async () => {
   const h = harness({ manifest: { ...MANIFEST, restart: { max_restarts: 0, backoff_sec: [] } } });
   const wl = await toRunning(h);
-  h.world.appExits(wl, finalExit(0));
+  h.world.appExits(wl, finerinit(0));
   h.world.killWorkload(wl, "terminal");
   await h.runner.reconcile();
   assert.equal(h.world.rec.state, "finishing");
@@ -326,7 +326,7 @@ test("T14c a reader that cannot be made is retried; after three failed looks the
 test("T14c' a reader that fails once and then reads a final ends the run as the success it was", async () => {
   const h = harness({ manifest: { ...MANIFEST, restart: { max_restarts: 0, backoff_sec: [] } } });
   const wl = await toRunning(h);
-  h.world.appExits(wl, finalExit(0, { stop_reason: "time_exhausted" }));
+  h.world.appExits(wl, finerinit(0, { stop_reason: "time_exhausted" }));
   h.world.killWorkload(wl, "terminal");
   h.world.failReader = 1;
   await assert.rejects(h.runner.reconcile(), /reader could not be created/);
@@ -350,7 +350,7 @@ test("T15 a sandbox lost after the app finished ends the run as a success with i
   const wl = await toRunning(h);
   // The app wrote its final exit.json to shared storage and the sandbox died before the next tick
   // (hosting, 2026-11-08: the node was preempted 39 s after the application wrote it).
-  h.world.appExits(wl, finalExit(0, { stop_reason: "time_exhausted" }));
+  h.world.appExits(wl, finerinit(0, { stop_reason: "time_exhausted" }));
   h.world.killWorkload(wl, "terminal");
   await h.runner.reconcile();
   assert.equal(h.world.rec.state, "finishing", "straight to finishing: the loss is not counted as a restart");
@@ -373,7 +373,7 @@ test("T15b a Brain that takes over a run whose sandbox went while nobody held it
     state: "running", sandbox_workload_id: "wl-9", state_dir: STATE_DIR, task_status: "running",
   });
   world.workloads.set("wl-9", "absent");
-  world.files.set(`${STATE_DIR}/exit.json`, JSON.stringify(finalExit(0, { stop_reason: "time_exhausted" })));
+  world.files.set(`${STATE_DIR}/exit.json`, JSON.stringify(finerinit(0, { stop_reason: "time_exhausted" })));
   const runner = new AppRunner(RUN_ID, PLATFORM_KEY, {
     store: world.store, sandbox: world.sandbox, now: world.now, sleep: world.sleep, tickMs: 5000,
   });
@@ -400,7 +400,7 @@ test("T16 finishing: seams in order, revoke before the sandbox is stopped, then 
   const wl = await toRunning(h);
   const origStop = h.world.sandbox.stop;
   h.world.sandbox.stop = async (i) => { order.push("stop-sandbox"); return origStop(i); };
-  h.world.appExits(wl, finalExit(0));
+  h.world.appExits(wl, finerinit(0));
   await until(h, "ended");
   assert.deepEqual(order, ["drain", `revoke:${RUN_ID}`, "unregister", "stop-sandbox"], "no stopApplication for a normal end");
 });
@@ -446,7 +446,7 @@ test("S3 a Brain that takes the run over mid-run continues it without starting a
   for (let i = 0; i < 3; i++) await successor.reconcile();
   assert.equal(h.world.starts.length, 1);
   assert.equal(h.world.rec.state, "running");
-  h.world.appExits(wl, finalExit(0));
+  h.world.appExits(wl, finerinit(0));
   await until({ ...h, runner: successor } as H, "ended");
   assert.equal(h.world.starts.length, 1);
 });
@@ -487,7 +487,7 @@ test("S6 a probe that could not be made changes nothing: not a restart, not a st
 test("S7 an exit.json that could not be read is not 'no final': no restart, the next tick reads it", async () => {
   const h = harness();
   const wl = await toRunning(h);
-  h.world.appExits(wl, finalExit(0));
+  h.world.appExits(wl, finerinit(0));
   h.world.failExec = { left: 2, when: (c) => c.includes("exit.json") };
   await h.runner.reconcile();
   await h.runner.reconcile();
@@ -505,7 +505,7 @@ test("S8 a half-written exit.json is retried; one that stays garbage counts as n
   await h.runner.reconcile();
   await h.runner.reconcile();
   assert.equal(h.world.rec.state, "running");
-  h.world.files.set(`${STATE_DIR}/exit.json`, JSON.stringify(finalExit(0)));
+  h.world.files.set(`${STATE_DIR}/exit.json`, JSON.stringify(finerinit(0)));
   await h.runner.reconcile();
   assert.equal(h.world.rec.state, "finishing", "completed in time: the real answer wins");
 
@@ -608,7 +608,7 @@ test("E5 the grant is revoked once, at finishing, before the sandbox stops; a fa
   const grant: AppGrantRunHooks = { env: async () => ({}), revoke: async () => { calls++; throw new Error("auth down"); }, extend: noopAppGrant.extend };
   const h = harness({ grant });
   const wl = await toRunning(h);
-  h.world.appExits(wl, finalExit(0));
+  h.world.appExits(wl, finerinit(0));
   await h.runner.reconcile(); // -> finishing
   for (let i = 0; i < 4; i++) await assert.rejects(() => h.runner.reconcile(), /auth down/);
   assert.deepEqual(h.world.stopped, [], "the sandbox is not stopped while the revoke is still being retried");
@@ -623,7 +623,7 @@ test("E6 the MCP token and the keys never appear in a log line, a command, or th
   const h = harness();
   const wl = await toRunning(h);
   // The application, hostile or careless, puts the credentials into its own exit record.
-  h.world.appExits(wl, finalExit(3, { stop_reason: `crashed holding ${TOKEN}`, error: `key ${KEY_M} rejected` }));
+  h.world.appExits(wl, finerinit(3, { stop_reason: `crashed holding ${TOKEN}`, error: `key ${KEY_M} rejected` }));
   await until(h, "ended");
 
   const text = captured.join("");
@@ -668,7 +668,7 @@ test("R1 run() drives the whole life to ended and reports the outcome", async ()
     store: h.world.store, sandbox: h.world.sandbox, now: h.world.now, tickMs: 5000,
     sleep: async (ms) => {
       ticks++;
-      if (ticks === 4) h.world.appExits(h.world.rec.sandbox_workload_id!, finalExit(0));
+      if (ticks === 4) h.world.appExits(h.world.rec.sandbox_workload_id!, finerinit(0));
       await origSleep(ms);
     },
   });
@@ -712,7 +712,7 @@ test("R4b the run's stop reaches the sandbox ensure, but not the one finishNow m
   const h = harness();
   const wl = await toRunning(h);
   // The application wrote a successful final to shared storage, and its sandbox went.
-  h.world.appExits(wl, finalExit(0));
+  h.world.appExits(wl, finerinit(0));
   h.world.killWorkload(wl, "absent");
   // A reader that honours the stop, as the real one does: nothing is made once it has fired.
   const reader = h.world.sandbox.reader;
@@ -884,7 +884,7 @@ test("R5h a run whose task failed (not cancelled) still reads the result it may 
     last_exit: { at: new Date(T0).toISOString(), cause: "row_terminal", final: false, stop_at: new Date(T0).toISOString() },
   });
   world.workloads.set("wl-9", "absent");
-  world.files.set(`${STATE_DIR}/exit.json`, JSON.stringify(finalExit(0)));
+  world.files.set(`${STATE_DIR}/exit.json`, JSON.stringify(finerinit(0)));
   const runner = new AppRunner(RUN_ID, PLATFORM_KEY, {
     store: world.store, sandbox: world.sandbox, now: world.now, sleep: world.sleep, tickMs: 5000,
   });
@@ -928,7 +928,7 @@ test("P2 outcomeOf: success needs final and return code 0", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Weilei's review round: platform failures, the state dir, supersession, takeover scrubbing
+// A reviewer's review round: platform failures, the state dir, supersession, takeover scrubbing
 // ---------------------------------------------------------------------------
 
 test("P1 a platform failure while building the environment is not the application failing: no restart is spent", async () => {

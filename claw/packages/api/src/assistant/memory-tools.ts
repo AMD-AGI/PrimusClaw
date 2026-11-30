@@ -357,7 +357,7 @@ export async function routerTurnRecall(userId: string, sessionId: string, messag
   return orNothing("turn_recall", sessionId, async () => {
     const rows = await memoriesForMessage(userId, message);
     if (!rows.length) return null;
-    // What the matched entries' links reach, two hops at most (E242): a chain's second entry seldom shares the message's words.
+    // What the matched entries' links reach, two hops at most: a chain's second entry seldom shares the message's words.
     const linked = await expandAlongLinks(userId, rows, TURN_RECALL_MAX_ENTRIES - rows.length);
     const entries = fitTurnRecall([...rows, ...linked.map((l) => ({ ...l.row, via: l.via }))]);
     const ids = entries.map((e) => e.id);

@@ -30,7 +30,7 @@ import type { TaskRunnerSideEffects } from "../src/tasks/runner.js";
 
 const SESSION = "sess-mn-placement";
 const MESSAGE = "msg-mn-placement";
-const LABELS = { "autopilot.amd.com/preemptible": "false", "example.com/pool": "reserved" };
+const LABELS = { "example.com/preemptible": "false", "example.com/pool": "reserved" };
 
 /** What the stand-in SaFE saw: "METHOD /path", and each create body. */
 const safeCalls: string[] = [];

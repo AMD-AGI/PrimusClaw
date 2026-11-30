@@ -25,10 +25,10 @@
  *   S3b a repository is named whole: not by a longer name that starts with it, nor under another owner
  *   S4  a reviewer is the user, or someone the channel listed with a Claw user id whom the user's own message names
  *   S4b a reviewer is named by any handle of theirs written whole, in any order of their name's words, run together or not, next to
- *       Chinese or not ("请weilei帮我review并合入 …"); a handle another listed person shares, or one inside another's longer name, names
+ *       Chinese or not ("请quinnreed帮我review并合入 …"); a handle another listed person shares, or one inside another's longer name, names
  *       neither, and then nothing starts: the router is given the people the message may mean, each with the exact short reply that
  *       picks them (`确认 <name>`), and that reply alone, answering the request just before it, starts the request with that reviewer
- *   S4d only a message that is, whole, such a reply answers an earlier request ("确认下，请 Wei, Lei 帮我 review #304" is a request of its
+ *   S4d only a message that is, whole, such a reply answers an earlier request ("确认下，请 Quinn, Reed 帮我 review #304" is a request of its
  *       own); a reply offered to people who share a name carries a handle that tells them apart; a reply that picked nobody does not hide
  *       the request from the next one; the requester is never offered
  *   S4e a message is read as a reply, or for a reviewer's name, only up to what such a message can be: a long one costs no more than
@@ -40,7 +40,7 @@
  *   S8  merge=true is never a merge under high_risk_confirm: whatever the message says (a negation, a question, "yes merge it"), a start
  *       and a restart the router makes hand across mergeNeedsConfirmation, so the review merges only once the user confirms that very
  *       merge; and no sentence of theirs lets a held merge through, only the exact command, by the person it waits for
- *   S8f under fully_auto it is (Yihan, 2026-11-18): a start and a restart hand across the review mode read at that moment, and the router
+ *   S8f under fully_auto it is (2026-11-18): a start and a restart hand across the review mode read at that moment, and the router
  *       is told, item by item and in a note, how the merge is made, never the other way
  *   S8g the whole way, through the real review items and review service over a fake GitHub: a fully_auto user's "替我 review 并合入"
  *       merges once the review approves, nobody asked; the router's item list says so
@@ -57,11 +57,11 @@
  *   S7c a turn that handed a review over says nothing more: its say is refused, and neither its plain text nor a failure notice is
  *       delivered; a say before the handoff, the next message's turn and another person's turn speak as always
  *   S9  a pull request GitHub says is already merged is said so before anything else: nothing starts or is handed over, the reviewer is
- *       not asked about, and the refusal carries when it merged and its merge commit (2026-11-06 parity run, G3)
+ *       not asked about, and the refusal carries when it merged and its merge commit (2026-11-06)
  *   S9c one GitHub says is closed without a merge is refused the same way (already_closed), with when it was closed
  *   S9d one whose repository has no pull request of that number is refused as not_found, and pr_state says it does not exist
  *   S11 pr_state only reads: it answers where each pull request stands (merged with when and its merge commit, closed, open), starts,
- *       hands over and writes nothing, works in a turn that cannot act, and is the router's alone (2026-11-07 parity run, G3)
+ *       hands over and writes nothing, works in a turn that cannot act, and is the router's alone (2026-11-07)
  *   R1  review_restart takes a review the user pointed at, and only a review
  *   R1b an item number is read whole: #11 does not point at #1, nor repo#1 at item #1
  *   C1  confirmation_answer allows only when the message is the exact approval command (批准 #<ref> / approve #<ref>) naming a
@@ -270,7 +270,7 @@ describe("assistant review tools", { skip }, () => {
     await w.openRun(alice.routerSid, { messageId: "claw-user-turn" });
     await w.q(`INSERT INTO claw_assistant_messages (session_id, message_id, user_id, content) VALUES ($1, 'claw-user-turn', $2, 'earlier')`,
       [alice.routerSid, alice.userId]);
-    const viaToken = await post("identity_token", undefined, { content: "审 254", channel_context: { channel_message_id: "t-1", via: "on_behalf", people: [{ name: "Wei", user_id: "u-w" }] } });
+    const viaToken = await post("identity_token", undefined, { content: "审 254", channel_context: { channel_message_id: "t-1", via: "on_behalf", people: [{ name: "Quinn", user_id: "u-w" }] } });
     const viaKey = await post("api_key", undefined, { content: "审 254", attended: true, attended_via: { kind: "person" } });
     const viaCookie = await post("cookie", undefined, { content: "审 254", channel_context: { via: "admin" } });
     // The language the person chose in their channel (`/lang en`), which the turn answering the message reads (`chosenReplyLanguage`).
@@ -279,7 +279,7 @@ describe("assistant review tools", { skip }, () => {
     const rows = await w.q("SELECT message_id, attended_via, channel_context FROM claw_assistant_messages WHERE session_id = $1 AND message_id <> 'claw-user-turn' ORDER BY received_at, message_id", [alice.routerSid]);
     const byId = new Map(rows.map((r) => [r.message_id, r]));
     assert.deepEqual(byId.get(viaToken.message_id)?.attended_via, PERSON);
-    assert.deepEqual(byId.get(viaToken.message_id)?.channel_context.people, [{ name: "Wei", user_id: "u-w" }]);
+    assert.deepEqual(byId.get(viaToken.message_id)?.channel_context.people, [{ name: "Quinn", user_id: "u-w" }]);
     // How the message reached the chat is stored with it, for what counts the person's own messages apart (a chat client's failure mining).
     assert.equal(byId.get(viaToken.message_id)?.channel_context.via, "on_behalf");
     assert.ok(!("via" in byId.get(viaCookie.message_id)!.channel_context), "a value outside the closed set is not stored");
@@ -366,11 +366,11 @@ describe("assistant review tools", { skip }, () => {
   });
 
   test("S1 review_start hands across exactly what the user asked", async () => {
-    const ctx = { ...DEFAULT_CTX, people: [{ name: "Wei Lei", user_id: "u-weilei", email: "weilei@amd.com" }] };
-    const turn = await userTurn(alice, "请 Wei Lei 用 opus 审 254 和 257，审完合入", { context: ctx });
+    const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed", email: "quinnreed@example.com" }] };
+    const turn = await userTurn(alice, "请 Quinn Reed 用 opus 审 254 和 257，审完合入", { context: ctx });
     const out = await rt.reviewStart(turn, {
       prs: ["AMD-AGI/PrimusClaw#254", "https://github.com/AMD-AGI/PrimusClaw/pull/257"], merge: true,
-      reviewer: "u-weilei", model: "claude-opus-4-8",
+      reviewer: "u-quinnreed", model: "claude-opus-4-8",
     });
     assert.equal(calls.start.length, 1);
     assert.deepEqual(calls.start[0], {
@@ -379,7 +379,7 @@ describe("assistant review tools", { skip }, () => {
       method: "identity_token",
       request: {
         prs: [{ pr: { owner: "AMD-AGI", repo: "PrimusClaw", number: 254 }, message: null }, { pr: { owner: "AMD-AGI", repo: "PrimusClaw", number: 257 }, message: null }],
-        requesterNote: null, actingAs: "u-weilei", actingAsName: "Wei Lei", handoffId: null, model: "claude-opus-4-8", effort: undefined,
+        requesterNote: null, actingAs: "u-quinnreed", actingAsName: "Quinn Reed", handoffId: null, model: "claude-opus-4-8", effort: undefined,
         reviewOnly: false, mergeNeedsConfirmation: true, requestMessageId: `${turn.sid}/${turn.mid}`,
       },
     });
@@ -458,54 +458,54 @@ describe("assistant review tools", { skip }, () => {
   });
 
   test("S4 a reviewer is the user, or someone the channel listed with a Claw user id whom the user's own message names", async () => {
-    const ctx = { ...DEFAULT_CTX, people: [{ name: "Wei Lei", user_id: "u-weilei" }, { name: "Chao", email: "chao@amd.com" }] };
-    const turn = await userTurn(alice, "请 Chao 审 254", { context: ctx });
-    assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "Chao" })), "reviewer_not_linked");
-    assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-yihan" })), "reviewer_not_in_message");
+    const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }, { name: "Gus", email: "gus@example.com" }] };
+    const turn = await userTurn(alice, "请 Gus 审 254", { context: ctx });
+    assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "Gus" })), "reviewer_not_linked");
+    assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-dana" })), "reviewer_not_in_message");
     // Listed beside the message, but the message names someone else: the router picked the wrong person, and nothing is asked of them.
-    assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-weilei" })), "reviewer_not_named");
+    assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-quinnreed" })), "reviewer_not_named");
     assert.equal(calls.start.length, 0);
     const p = (name: string, user_id: string, email?: string) => ({ name, user_id, ...(email ? { email } : {}) });
-    const wei = p("Wei Lei", "u-weilei", "weilei@amd.com");
-    const yihan = p("Wang, Yihan", "u-yihan", "yihan.wang@amd.com");
-    const wang = p("Wang, Chao", "u-chao");
-    const zh = p("王一涵", "u-zh");
-    const people = [wei, yihan, wang, zh];
+    const quinn = p("Quinn Reed", "u-quinnreed", "quinnreed@example.com");
+    const dana = p("Hart, Dana", "u-dana", "dana.hart@example.com");
+    const hart = p("Hart, Gus", "u-gus");
+    const zh = p("赵子安", "u-zh");
+    const people = [quinn, dana, hart, zh];
     for (const [text, person, named] of [
-      ["请 @Wei Lei 审 254", wei, true], ["let lei review 254", wei, true], ["weilei@amd.com 审 254", wei, true], ["请 weilei 审", wei, true],
-      ["请 Leila 审 254", wei, false], ["请 Yihan 审", yihan, true], ["请 Wang 审", yihan, false], ["请 Wang 审", wang, false],
-      ["请 Chao 审", wang, true], ["让王一涵审一下 254", zh, true], ["让王一审一下", zh, false], ["u-weilei 审", wei, true], ["审 254", wei, false],
+      ["请 @Quinn Reed 审 254", quinn, true], ["let reed review 254", quinn, true], ["quinnreed@example.com 审 254", quinn, true], ["请 quinnreed 审", quinn, true],
+      ["请 Reedy 审 254", quinn, false], ["请 Dana 审", dana, true], ["请 Hart 审", dana, false], ["请 Hart 审", hart, false],
+      ["请 Gus 审", hart, true], ["让赵子安审一下 254", zh, true], ["让赵子审一下", zh, false], ["u-quinnreed 审", quinn, true], ["审 254", quinn, false],
     ] as const) {
       assert.equal(rt.reviewerNamed(text, person, people), named, `${text} / ${person.name}`);
     }
     // Two people listed under one name: the name names neither, only what tells them apart does.
-    const alex1 = p("Alex Chen", "u-alex1", "alex.chen@amd.com");
-    const alex2 = p("Alex Chen", "u-alex2", "achen2@amd.com");
+    const erin1 = p("Erin Stone", "u-erin1", "erin.stone@example.com");
+    const erin2 = p("Erin Stone", "u-erin2", "estone2@example.com");
     for (const [text, person, named] of [
-      ["请 Alex Chen 审 254", alex1, false], ["请 Alex Chen 审 254", alex2, false], ["请 achen2 审 254", alex2, true], ["请 achen2 审 254", alex1, false],
+      ["请 Erin Stone 审 254", erin1, false], ["请 Erin Stone 审 254", erin2, false], ["请 estone2 审 254", erin2, true], ["请 estone2 审 254", erin1, false],
     ] as const) {
-      assert.equal(rt.reviewerNamed(text, person, [alex1, alex2]), named, `${text} / ${person.user_id}`);
+      assert.equal(rt.reviewerNamed(text, person, [erin1, erin2]), named, `${text} / ${person.user_id}`);
     }
-    // One person's email starts with another's name: "Alex" names neither of them.
-    const chen = p("Alex Chen", "u-chen", "alex@amd.com");
-    const wu = p("Alex Wu", "u-wu", "alex@vendor.com");
+    // One person's email starts with another's name: "Erin" names neither of them.
+    const stone = p("Erin Stone", "u-stone", "erin@example.com");
+    const wu = p("Erin Wu", "u-wu", "erin@vendor.example");
     for (const [text, person, named] of [
-      ["Please Alex review #254", chen, false], ["Please Alex review #254", wu, false], ["Please Wu review #254", wu, true],
-      ["alex@vendor.com review #254", wu, true], ["alex@vendor.com review #254", chen, false],
+      ["Please Erin review #254", stone, false], ["Please Erin review #254", wu, false], ["Please Wu review #254", wu, true],
+      ["erin@vendor.example review #254", wu, true], ["erin@vendor.example review #254", stone, false],
     ] as const) {
-      assert.equal(rt.reviewerNamed(text, person, [chen, wu]), named, `${text} / ${person.user_id}`);
+      assert.equal(rt.reviewerNamed(text, person, [stone, wu]), named, `${text} / ${person.user_id}`);
     }
     // One person's name is the start of another's: where the longer name is written, it names only that person.
-    const zhA = p("王一涵", "u-zha");
-    const zhB = p("王一涵娜", "u-zhb");
-    const alexC = p("Alex Chen", "u-ac");
-    const alexCW = p("Alex Chen Wu", "u-acw");
+    const zhA = p("赵子安", "u-zha");
+    const zhB = p("赵子安娜", "u-zhb");
+    const erinC = p("Erin Stone", "u-ac");
+    const erinCW = p("Erin Stone Wu", "u-acw");
     for (const [text, person, people2, named] of [
-      ["请王一涵娜审 AMD-AGI/PrimusClaw#254", zhA, [zhA, zhB], false], ["请王一涵娜审 AMD-AGI/PrimusClaw#254", zhB, [zhA, zhB], true],
-      ["请王一涵审 254", zhA, [zhA, zhB], true], ["请王一涵审 254", zhB, [zhA, zhB], false],
-      ["王一涵娜和王一涵一起审", zhA, [zhA, zhB], true],
-      ["Please Alex Chen Wu review #254", alexC, [alexC, alexCW], false], ["Please Alex Chen Wu review #254", alexCW, [alexC, alexCW], true],
-      ["Please Alex Chen review #254", alexC, [alexC, alexCW], true], ["Please Alex Chen review #254", alexCW, [alexC, alexCW], false],
+      ["请赵子安娜审 AMD-AGI/PrimusClaw#254", zhA, [zhA, zhB], false], ["请赵子安娜审 AMD-AGI/PrimusClaw#254", zhB, [zhA, zhB], true],
+      ["请赵子安审 254", zhA, [zhA, zhB], true], ["请赵子安审 254", zhB, [zhA, zhB], false],
+      ["赵子安娜和赵子安一起审", zhA, [zhA, zhB], true],
+      ["Please Erin Stone Wu review #254", erinC, [erinC, erinCW], false], ["Please Erin Stone Wu review #254", erinCW, [erinC, erinCW], true],
+      ["Please Erin Stone review #254", erinC, [erinC, erinCW], true], ["Please Erin Stone review #254", erinCW, [erinC, erinCW], false],
     ] as const) {
       assert.equal(rt.reviewerNamed(text, person, people2), named, `${text} / ${person.user_id}`);
     }
@@ -515,32 +515,32 @@ describe("assistant review tools", { skip }, () => {
 
   const person = (name: string, user_id: string, extra: Recorded = {}) => ({ name, user_id, ...extra });
   // As the channel listed them on 2026-11-06: a display name "Last, First", a Claw user id, no email.
-  const WEI = person("Wei, Lei", "u-weilei");
-  const ZHANG = person("Lei, Zhang", "u-leizhang");
-  const REAL_ASK = "请weilei帮我review并合入 PrimusClaw PR #304、Primus-SaFE PR #837";
+  const QUINN = person("Quinn, Reed", "u-quinnreed");
+  const HALE = person("Reed, Hale", "u-reedhale");
+  const REAL_ASK = "请quinnreed帮我review并合入 PrimusClaw PR #304、Primus-SaFE PR #837";
 
   test("S4b a reviewer is named by any handle of theirs written whole, in any order, run together or not, next to Chinese or not", async () => {
     const p = person;
-    const wei = WEI;
-    const zhang = ZHANG;
+    const quinn = QUINN;
+    const hale = HALE;
     const real = REAL_ASK;
     for (const [text, person, people, named] of [
-      [real, wei, [wei], true], ["请Wei, Lei帮我review并合入 PrimusClaw PR #304、Primus-SaFE PR #837", wei, [wei], true],
-      ["请 lei wei 审 254", wei, [wei], true], ["请LeiWei审254", wei, [wei], true], ["请 Lei 审 254", wei, [wei], true],
-      ["请weileii审 254", wei, [wei], false], ["请 Leila 审 254", wei, [wei], false], ["请weileiyu审 254", wei, [wei], false],
-      // Another person shares "Lei": it names neither; the whole name still names its person.
-      ["请lei帮我审 254", wei, [wei, zhang], false], ["请lei帮我审 254", zhang, [wei, zhang], false],
-      [real, wei, [wei, zhang], true], [real, zhang, [wei, zhang], false], ["请 zhang lei 审 254", zhang, [wei, zhang], true],
+      [real, quinn, [quinn], true], ["请Quinn, Reed帮我review并合入 PrimusClaw PR #304、Primus-SaFE PR #837", quinn, [quinn], true],
+      ["请 reed quinn 审 254", quinn, [quinn], true], ["请Reedquinn审254", quinn, [quinn], true], ["请 Reed 审 254", quinn, [quinn], true],
+      ["请quinnreedi审 254", quinn, [quinn], false], ["请 Reedy 审 254", quinn, [quinn], false], ["请quinnreedyu审 254", quinn, [quinn], false],
+      // Another person shares "Reed": it names neither; the whole name still names its person.
+      ["请reed帮我审 254", quinn, [quinn, hale], false], ["请reed帮我审 254", hale, [quinn, hale], false],
+      [real, quinn, [quinn, hale], true], [real, hale, [quinn, hale], false], ["请 hale reed 审 254", hale, [quinn, hale], true],
       // An address's local part, a GitHub login or any alias the channel gave, whole.
-      ["请 lei.wei 审 254", p("Wei, Lei", "u-weilei", { email: "lei.wei@amd.com" }), [wei], true],
-      ["请leiwei12帮我审 254", p("Wei, Lei", "u-weilei", { aliases: ["leiwei12"] }), [wei], true],
-      ["请leiwei1帮我审 254", p("Wei, Lei", "u-weilei", { aliases: ["leiwei12"] }), [wei], false],
+      ["请 reed.quinn 审 254", p("Quinn, Reed", "u-quinnreed", { email: "reed.quinn@example.com" }), [quinn], true],
+      ["请reedquinn12帮我审 254", p("Quinn, Reed", "u-quinnreed", { aliases: ["reedquinn12"] }), [quinn], true],
+      ["请reedquinn1帮我审 254", p("Quinn, Reed", "u-quinnreed", { aliases: ["reedquinn12"] }), [quinn], false],
       // A shorter name inside a longer listed one, next to Chinese and Latin letters alike.
-      ["请王一涵娜review 254", p("王一涵", "u-zha"), [p("王一涵", "u-zha"), p("王一涵娜", "u-zhb")], false],
-      ["请王一涵review 254", p("王一涵", "u-zha"), [p("王一涵", "u-zha"), p("王一涵娜", "u-zhb")], true],
-      ["请Alex Chen Wu帮我审 254", p("Alex Chen", "u-ac"), [p("Alex Chen", "u-ac"), p("Alex Chen Wu", "u-acw")], false],
-      ["请Alex Chen Wu帮我审 254", p("Alex Chen Wu", "u-acw"), [p("Alex Chen", "u-ac"), p("Alex Chen Wu", "u-acw")], true],
-      ["请Alex Chen帮我审 254", p("Alex Chen", "u-ac"), [p("Alex Chen", "u-ac"), p("Alex Chen Wu", "u-acw")], true],
+      ["请赵子安娜review 254", p("赵子安", "u-zha"), [p("赵子安", "u-zha"), p("赵子安娜", "u-zhb")], false],
+      ["请赵子安review 254", p("赵子安", "u-zha"), [p("赵子安", "u-zha"), p("赵子安娜", "u-zhb")], true],
+      ["请Erin Stone Wu帮我审 254", p("Erin Stone", "u-ac"), [p("Erin Stone", "u-ac"), p("Erin Stone Wu", "u-acw")], false],
+      ["请Erin Stone Wu帮我审 254", p("Erin Stone Wu", "u-acw"), [p("Erin Stone", "u-ac"), p("Erin Stone Wu", "u-acw")], true],
+      ["请Erin Stone帮我审 254", p("Erin Stone", "u-ac"), [p("Erin Stone", "u-ac"), p("Erin Stone Wu", "u-acw")], true],
     ] as const) {
       assert.equal(rt.reviewerNamed(text, person as never, people as never), named, `${text} / ${person.name} among ${people.length}`);
     }
@@ -548,8 +548,8 @@ describe("assistant review tools", { skip }, () => {
 
   test("S4c whom a message does not name alone is offered as the short reply that picks them, which alone starts the request before it", async () => {
     const p = person;
-    const wei = WEI;
-    const zhang = ZHANG;
+    const quinn = QUINN;
+    const hale = HALE;
     const real = REAL_ASK;
     const sub = await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
     const ctx = (people: Recorded[]) => ({ ...DEFAULT_CTX, repos: [], people, handoffs: ["review_for_other"] });
@@ -562,59 +562,59 @@ describe("assistant review tools", { skip }, () => {
     };
     const PRS = ["AMD-AGI/PrimusClaw#304", "AMD-AGI/Primus-SaFE#837"];
 
-    // Yihan's message of 2026-11-06, as the channel sent it: handed over as Wei, Lei, both pull requests, to merge.
-    const turn = await userTurn(alice, real, { context: ctx([wei]) });
-    const out = await rt.reviewStart(turn, { prs: PRS, merge: true, reviewer: "u-weilei" }) as Recorded;
+    // A message of 2026-11-06, as the channel sent it: handed over as Quinn, Reed, both pull requests, to merge.
+    const turn = await userTurn(alice, real, { context: ctx([quinn]) });
+    const out = await rt.reviewStart(turn, { prs: PRS, merge: true, reviewer: "u-quinnreed" }) as Recorded;
     assert.equal(out.handed_off, true);
     assert.deepEqual((await handed()).map((r: Recorded) => [r.reviewer.user_id, r.prs.map((x: Recorded) => `${x.repo}#${x.number}`), r.merge]),
-      [["u-weilei", ["PrimusClaw#304", "Primus-SaFE#837"], true]]);
+      [["u-quinnreed", ["PrimusClaw#304", "Primus-SaFE#837"], true]]);
     await w.closeRun(turn.task_id);
 
-    // Two people share "lei": nothing starts, and the router is given both, each with the exact reply that picks them.
-    const ambiguous = await userTurn(alice, "请lei帮我review并合入 PrimusClaw PR #304", { context: ctx([wei, zhang]), agoSec: 60 });
-    const which = await refusal(ambiguous, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-weilei" });
+    // Two people share "reed": nothing starts, and the router is given both, each with the exact reply that picks them.
+    const ambiguous = await userTurn(alice, "请reed帮我review并合入 PrimusClaw PR #304", { context: ctx([quinn, hale]), agoSec: 60 });
+    const which = await refusal(ambiguous, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-quinnreed" });
     assert.equal(which.code, "reviewer_not_named");
     assert.deepEqual(which.data?.candidates, [
-      { user_id: "u-weilei", name: "Wei, Lei", reply: "确认 Wei, Lei" }, { user_id: "u-leizhang", name: "Lei, Zhang", reply: "确认 Lei, Zhang" },
+      { user_id: "u-quinnreed", name: "Quinn, Reed", reply: "确认 Quinn, Reed" }, { user_id: "u-reedhale", name: "Reed, Hale", reply: "确认 Reed, Hale" },
     ]);
     assert.match(which.message, /never ask them to write their request again/);
     assert.equal((await handed()).length, 1, "nothing more handed over");
     await w.closeRun(ambiguous.task_id);
     // The reply alone picks the person, for the request just before it: its pull requests, not any the reply does not name.
-    const picked = await userTurn(alice, "确认 Wei, Lei", { context: ctx([wei]), agoSec: 30 });
-    assert.equal(await code(rt.reviewStart(picked, { prs: ["AMD-AGI/PrimusClaw#305"], merge: true, reviewer: "u-weilei" })), "pr_not_in_message");
-    assert.equal(await code(rt.reviewStart(picked, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-leizhang" })), "reviewer_not_in_message");
-    const done = await rt.reviewStart(picked, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-weilei" }) as Recorded;
+    const picked = await userTurn(alice, "确认 Quinn, Reed", { context: ctx([quinn]), agoSec: 30 });
+    assert.equal(await code(rt.reviewStart(picked, { prs: ["AMD-AGI/PrimusClaw#305"], merge: true, reviewer: "u-quinnreed" })), "pr_not_in_message");
+    assert.equal(await code(rt.reviewStart(picked, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-reedhale" })), "reviewer_not_in_message");
+    const done = await rt.reviewStart(picked, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-quinnreed" }) as Recorded;
     assert.equal(done.handed_off, true);
     const last = (await handed()).at(-1);
     assert.deepEqual([last.reviewer.user_id, last.prs, last.merge, last.requester_note],
-      ["u-weilei", [{ owner: "AMD-AGI", repo: "PrimusClaw", number: 304 }], true, "请lei帮我review并合入 PrimusClaw PR #304"]);
+      ["u-quinnreed", [{ owner: "AMD-AGI", repo: "PrimusClaw", number: 304 }], true, "请reed帮我review并合入 PrimusClaw PR #304"]);
     await w.closeRun(picked.task_id);
 
     // A name the channel could not match to anyone: nothing starts, and the user is told the short answer, not to write it all again.
-    const unknown = await userTurn(alice, "请weilie帮我review PrimusClaw PR #304", { context: ctx([]), agoSec: 20 });
-    const who = await refusal(unknown, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "weilie" });
+    const unknown = await userTurn(alice, "请quinnrede帮我review PrimusClaw PR #304", { context: ctx([]), agoSec: 20 });
+    const who = await refusal(unknown, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "quinnrede" });
     assert.equal(who.code, "reviewer_not_in_message");
     assert.deepEqual(who.data?.candidates, []);
     assert.match(who.message, /确认 <name>/);
     await w.closeRun(unknown.task_id);
-    // Alex Chen inside Alex Chen Wu: both offered, and each reply picks its own person only.
-    const alexC = p("Alex Chen", "u-ac");
-    const alexCW = p("Alex Chen Wu", "u-acw");
-    const alex = await userTurn(alice, "Please Alex Chen Wu review PrimusClaw#304", { context: ctx([alexC, alexCW]), agoSec: 10 });
-    const whichAlex = await refusal(alex, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-ac" });
-    assert.deepEqual(whichAlex.data?.candidates?.map((c: Recorded) => c.reply), ["confirm Alex Chen", "confirm Alex Chen Wu"]);
-    await w.closeRun(alex.task_id);
-    const alexPicked = await userTurn(alice, "confirm Alex Chen Wu", { context: ctx([alexC, alexCW]), agoSec: 5 });
-    assert.equal(await code(rt.reviewStart(alexPicked, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-ac" })), "reviewer_not_named");
-    assert.equal(((await rt.reviewStart(alexPicked, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-acw" })) as Recorded).handed_off, true);
-    await w.closeRun(alexPicked.task_id);
+    // Erin Stone inside Erin Stone Wu: both offered, and each reply picks its own person only.
+    const erinC = p("Erin Stone", "u-ac");
+    const erinCW = p("Erin Stone Wu", "u-acw");
+    const erin = await userTurn(alice, "Please Erin Stone Wu review PrimusClaw#304", { context: ctx([erinC, erinCW]), agoSec: 10 });
+    const whichErin = await refusal(erin, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-ac" });
+    assert.deepEqual(whichErin.data?.candidates?.map((c: Recorded) => c.reply), ["confirm Erin Stone", "confirm Erin Stone Wu"]);
+    await w.closeRun(erin.task_id);
+    const erinPicked = await userTurn(alice, "confirm Erin Stone Wu", { context: ctx([erinC, erinCW]), agoSec: 5 });
+    assert.equal(await code(rt.reviewStart(erinPicked, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-ac" })), "reviewer_not_named");
+    assert.equal(((await rt.reviewStart(erinPicked, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-acw" })) as Recorded).handed_off, true);
+    await w.closeRun(erinPicked.task_id);
 
     // A reply with no request before it (or one older than the window) answers nothing.
-    await w.q("UPDATE claw_assistant_messages SET received_at = received_at - INTERVAL '1 hour' WHERE content <> '确认 Wei, Lei'");
-    const late = await userTurn(alice, "确认 Wei, Lei", { context: ctx([wei]) });
-    await w.q("DELETE FROM claw_assistant_messages WHERE content = '确认 Wei, Lei' AND message_id <> $1", [late.mid]);
-    assert.equal(await code(rt.reviewStart(late, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-weilei" })), "pr_not_in_message");
+    await w.q("UPDATE claw_assistant_messages SET received_at = received_at - INTERVAL '1 hour' WHERE content <> '确认 Quinn, Reed'");
+    const late = await userTurn(alice, "确认 Quinn, Reed", { context: ctx([quinn]) });
+    await w.q("DELETE FROM claw_assistant_messages WHERE content = '确认 Quinn, Reed' AND message_id <> $1", [late.mid]);
+    assert.equal(await code(rt.reviewStart(late, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-quinnreed" })), "pr_not_in_message");
     await w.closeRun(late.task_id);
     assert.equal(calls.start.length, 0, "a review by someone else is never started here");
     assert.ok(sub);
@@ -638,47 +638,47 @@ describe("assistant review tools", { skip }, () => {
     // A sentence that starts with 确认 / Confirm and names everything itself is a request of its own, whatever came just before it.
     const earlier = await userTurn(alice, "PrimusClaw 的 CI 怎么样了", { context: ctx([]), agoSec: 120 });
     await w.closeRun(earlier.task_id);
-    for (const text of ["确认下，请Wei, Lei帮我review PrimusClaw PR #304", "Confirm, please have Lei Wei review PrimusClaw #304"]) {
-      const own = await userTurn(alice, text, { context: ctx([WEI]), agoSec: 100 });
-      assert.equal(((await rt.reviewStart(own, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-weilei" })) as Recorded).handed_off, true, text);
-      assert.deepEqual(await lastHanded(), ["u-weilei", ["PrimusClaw#304"]]);
+    for (const text of ["确认下，请Quinn, Reed帮我review PrimusClaw PR #304", "Confirm, please have Reed Quinn review PrimusClaw #304"]) {
+      const own = await userTurn(alice, text, { context: ctx([QUINN]), agoSec: 100 });
+      assert.equal(((await rt.reviewStart(own, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-quinnreed" })) as Recorded).handed_off, true, text);
+      assert.deepEqual(await lastHanded(), ["u-quinnreed", ["PrimusClaw#304"]]);
       await w.closeRun(own.task_id);
     }
-    assert.equal(rt.isReviewerReply("确认下，请Wei, Lei帮我review PR #304", [WEI]), false);
-    assert.equal(rt.isReviewerReply("确认 Wei, Lei", [WEI]), true);
-    assert.equal(rt.isReviewerReply("确认 Wei, Lei (u-other)", [WEI]), false);
+    assert.equal(rt.isReviewerReply("确认下，请Quinn, Reed帮我review PR #304", [QUINN]), false);
+    assert.equal(rt.isReviewerReply("确认 Quinn, Reed", [QUINN]), true);
+    assert.equal(rt.isReviewerReply("确认 Quinn, Reed (u-other)", [QUINN]), false);
 
-    // Two people called Alex Chen: each is offered with what tells them apart, and that reply picks that one.
-    const alex1 = person("Alex Chen", "u-alex1", { email: "alex.chen@amd.com" });
-    const alex2 = person("Alex Chen", "u-alex2", { email: "achen2@amd.com" });
-    const ask = await userTurn(alice, "请Alex Chen帮我review PrimusClaw PR #305", { context: ctx([alex1, alex2]), agoSec: 80 });
-    const which = await refusal(ask, { prs: ["AMD-AGI/PrimusClaw#305"], merge: false, reviewer: "u-alex2" });
-    assert.deepEqual(which.data?.candidates?.map((c: Recorded) => c.reply), ["确认 Alex Chen (alex.chen@amd.com)", "确认 Alex Chen (achen2)"]);
+    // Two people called Erin Stone: each is offered with what tells them apart, and that reply picks that one.
+    const erin1 = person("Erin Stone", "u-erin1", { email: "erin.stone@example.com" });
+    const erin2 = person("Erin Stone", "u-erin2", { email: "estone2@example.com" });
+    const ask = await userTurn(alice, "请Erin Stone帮我review PrimusClaw PR #305", { context: ctx([erin1, erin2]), agoSec: 80 });
+    const which = await refusal(ask, { prs: ["AMD-AGI/PrimusClaw#305"], merge: false, reviewer: "u-erin2" });
+    assert.deepEqual(which.data?.candidates?.map((c: Recorded) => c.reply), ["确认 Erin Stone (erin.stone@example.com)", "确认 Erin Stone (estone2)"]);
     await w.closeRun(ask.task_id);
-    const pick = await userTurn(alice, "确认 Alex Chen (achen2)", { context: ctx([alex1, alex2]), agoSec: 70 });
-    assert.equal(await code(rt.reviewStart(pick, { prs: ["AMD-AGI/PrimusClaw#305"], merge: false, reviewer: "u-alex1" })), "reviewer_not_named");
-    assert.equal(((await rt.reviewStart(pick, { prs: ["AMD-AGI/PrimusClaw#305"], merge: false, reviewer: "u-alex2" })) as Recorded).handed_off, true);
-    assert.deepEqual(await lastHanded(), ["u-alex2", ["PrimusClaw#305"]]);
+    const pick = await userTurn(alice, "确认 Erin Stone (estone2)", { context: ctx([erin1, erin2]), agoSec: 70 });
+    assert.equal(await code(rt.reviewStart(pick, { prs: ["AMD-AGI/PrimusClaw#305"], merge: false, reviewer: "u-erin1" })), "reviewer_not_named");
+    assert.equal(((await rt.reviewStart(pick, { prs: ["AMD-AGI/PrimusClaw#305"], merge: false, reviewer: "u-erin2" })) as Recorded).handed_off, true);
+    assert.deepEqual(await lastHanded(), ["u-erin2", ["PrimusClaw#305"]]);
     await w.closeRun(pick.task_id);
 
-    // "Wei, Lei" and "Lei Wei" have the same handles: told apart by user id. A reply that picked nobody does not hide the request.
-    const leiWei = person("Lei Wei", "u-leiwei");
-    const ask2 = await userTurn(alice, "请weilei帮我review PrimusClaw PR #306", { context: ctx([WEI, leiWei, person("Alice A", alice.userId)]), agoSec: 60 });
-    const which2 = await refusal(ask2, { prs: ["AMD-AGI/PrimusClaw#306"], merge: false, reviewer: "u-weilei" });
-    assert.deepEqual(which2.data?.candidates?.map((c: Recorded) => c.reply), ["确认 Wei, Lei (u-weilei)", "确认 Lei Wei (u-leiwei)"],
+    // "Quinn, Reed" and "Reed Quinn" have the same handles: told apart by user id. A reply that picked nobody does not hide the request.
+    const reedquinn = person("Reed Quinn", "u-reedquinn");
+    const ask2 = await userTurn(alice, "请quinnreed帮我review PrimusClaw PR #306", { context: ctx([QUINN, reedquinn, person("Alice A", alice.userId)]), agoSec: 60 });
+    const which2 = await refusal(ask2, { prs: ["AMD-AGI/PrimusClaw#306"], merge: false, reviewer: "u-quinnreed" });
+    assert.deepEqual(which2.data?.candidates?.map((c: Recorded) => c.reply), ["确认 Quinn, Reed (u-quinnreed)", "确认 Reed Quinn (u-reedquinn)"],
       "both offered, each told apart, and never the requester");
     await w.closeRun(ask2.task_id);
-    const vague = await userTurn(alice, "确认 Wei Lei", { context: ctx([WEI, leiWei]), agoSec: 50 });
-    assert.equal(await code(rt.reviewStart(vague, { prs: ["AMD-AGI/PrimusClaw#306"], merge: false, reviewer: "u-weilei" })), "reviewer_not_named");
+    const vague = await userTurn(alice, "确认 Quinn Reed", { context: ctx([QUINN, reedquinn]), agoSec: 50 });
+    assert.equal(await code(rt.reviewStart(vague, { prs: ["AMD-AGI/PrimusClaw#306"], merge: false, reviewer: "u-quinnreed" })), "reviewer_not_named");
     await w.closeRun(vague.task_id);
-    const exact = await userTurn(alice, "确认 Wei, Lei (u-weilei)", { context: ctx([WEI, leiWei]), agoSec: 40 });
-    assert.equal(((await rt.reviewStart(exact, { prs: ["AMD-AGI/PrimusClaw#306"], merge: false, reviewer: "u-weilei" })) as Recorded).handed_off, true);
-    assert.deepEqual(await lastHanded(), ["u-weilei", ["PrimusClaw#306"]]);
+    const exact = await userTurn(alice, "确认 Quinn, Reed (u-quinnreed)", { context: ctx([QUINN, reedquinn]), agoSec: 40 });
+    assert.equal(((await rt.reviewStart(exact, { prs: ["AMD-AGI/PrimusClaw#306"], merge: false, reviewer: "u-quinnreed" })) as Recorded).handed_off, true);
+    assert.deepEqual(await lastHanded(), ["u-quinnreed", ["PrimusClaw#306"]]);
     await w.closeRun(exact.task_id);
     // Nobody written: everyone listed is offered, except the requester.
-    const nobody = await userTurn(alice, "请帮我找个人review PrimusClaw PR #307", { context: ctx([person("Alice A", alice.userId), WEI]) });
-    const which3 = await refusal(nobody, { prs: ["AMD-AGI/PrimusClaw#307"], merge: false, reviewer: "u-weilei" });
-    assert.deepEqual(which3.data?.candidates?.map((c: Recorded) => c.user_id), ["u-weilei"]);
+    const nobody = await userTurn(alice, "请帮我找个人review PrimusClaw PR #307", { context: ctx([person("Alice A", alice.userId), QUINN]) });
+    const which3 = await refusal(nobody, { prs: ["AMD-AGI/PrimusClaw#307"], merge: false, reviewer: "u-quinnreed" });
+    assert.deepEqual(which3.data?.candidates?.map((c: Recorded) => c.user_id), ["u-quinnreed"]);
     await w.closeRun(nobody.task_id);
     assert.equal(calls.start.length, 0);
   });
@@ -697,23 +697,23 @@ describe("assistant review tools", { skip }, () => {
       try { await rt.reviewStart(turn, args as never); } catch (err) { return err as { code: string; data?: Recorded }; }
       return assert.fail("accepted");
     };
-    const ask = { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-weilei" };
+    const ask = { prs: ["AMD-AGI/PrimusClaw#304"], merge: false, reviewer: "u-quinnreed" };
 
     // A message that starts like a reply and runs on, as the person's message and as the earlier one a reply looks back to.
-    const padded = await userTurn(alice, `确认 a${" ".repeat(100_000)}b`, { context: ctx([WEI]), agoSec: 60 });
+    const padded = await userTurn(alice, `确认 a${" ".repeat(100_000)}b`, { context: ctx([QUINN]), agoSec: 60 });
     assert.equal(await timed("the long message", () => code(rt.reviewStart(padded, ask))), "pr_not_in_message");
     await w.closeRun(padded.task_id);
-    const reply = await userTurn(alice, "确认 Wei, Lei", { context: ctx([WEI]), agoSec: 30 });
+    const reply = await userTurn(alice, "确认 Quinn, Reed", { context: ctx([QUINN]), agoSec: 30 });
     assert.equal(await timed("a reply after it", () => code(rt.reviewStart(reply, ask))), "pr_not_in_message");
     await w.closeRun(reply.task_id);
 
     // One listed name written inside another's, many times over: longer than any request, so it names nobody, and everyone is offered.
-    const alexC = person("Alex Chen", "u-ac");
-    const alexCW = person("Alex Chen Wu", "u-acw");
-    const many = `Please Alex Chen Wu review PrimusClaw#304 ${"alex chen wu ".repeat(4000)}`;
-    assert.equal(await timed("reviewerNamed", () => rt.reviewerNamed(many, alexC, [alexC, alexCW])), false);
-    assert.equal(rt.reviewerNamed(many, alexCW, [alexC, alexCW]), false);
-    const manyTurn = await userTurn(alice, many, { context: ctx([alexC, alexCW]), agoSec: 20 });
+    const erinC = person("Erin Stone", "u-ac");
+    const erinCW = person("Erin Stone Wu", "u-acw");
+    const many = `Please Erin Stone Wu review PrimusClaw#304 ${"erin stone wu ".repeat(4000)}`;
+    assert.equal(await timed("reviewerNamed", () => rt.reviewerNamed(many, erinC, [erinC, erinCW])), false);
+    assert.equal(rt.reviewerNamed(many, erinCW, [erinC, erinCW]), false);
+    const manyTurn = await userTurn(alice, many, { context: ctx([erinC, erinCW]), agoSec: 20 });
     const which = await timed("review_start", () => refusal(manyTurn, { ...ask, reviewer: "u-ac" }));
     assert.equal(which.code, "reviewer_not_named");
     assert.deepEqual(which.data?.candidates?.map((c: Recorded) => c.user_id), ["u-ac", "u-acw"]);
@@ -729,13 +729,13 @@ describe("assistant review tools", { skip }, () => {
     assert.equal(crowdWhich.data?.candidates?.length, 5);
     await w.closeRun(crowdTurn.task_id);
     // A request with a long paste after it still names its reviewer.
-    const pasted = `请 Wei, Lei 帮我 review PrimusClaw PR #304，背景：\n${"日志 line ".repeat(450)}`;
+    const pasted = `请 Quinn, Reed 帮我 review PrimusClaw PR #304，背景：\n${"日志 line ".repeat(450)}`;
     assert.ok(pasted.length > 3600);
-    assert.equal(rt.reviewerNamed(pasted, WEI, [WEI, ZHANG]), true);
+    assert.equal(rt.reviewerNamed(pasted, QUINN, [QUINN, HALE]), true);
 
     // The longest reply ever offered, a name and a user id as long as the channel keeps them, is still taken as one.
     const twins = inbound.parseChannelContext({
-      people: [{ name: "Lei ".repeat(100), user_id: "u".repeat(300) }, { name: "Lei ".repeat(100), user_id: "v".repeat(300) }],
+      people: [{ name: "Reed ".repeat(100), user_id: "u".repeat(300) }, { name: "Reed ".repeat(100), user_id: "v".repeat(300) }],
     }).people as Array<{ name: string; user_id: string }>;
     for (const p of twins) {
       const offered = rt.reviewerReply("please review PrimusClaw #304", p, twins);
@@ -776,7 +776,7 @@ describe("assistant review tools", { skip }, () => {
     const prs = ["https://github.com/AMD-AGI/PrimusClaw/pull/306", "https://github.com/AMD-AGI/PrimusClaw/pull/308"];
     const text = `请 eval-reviewer 帮我 review 并合入下面 2 个 PR：\n${prs.join("\n")}`;
     // The parity prompt, as the channel sends it: the reviewer it names is nobody the channel listed.
-    const ctx = { ...DEFAULT_CTX, people: [{ name: "Wei Lei", user_id: "u-weilei" }], handoffs: ["review_for_other"] };
+    const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }], handoffs: ["review_for_other"] };
     const turn = await userTurn(alice, text, { context: ctx });
     let refusal: any;
     await assert.rejects(rt.reviewStart(turn, { prs, merge: true, reviewer: "eval-reviewer" }), (err: any) => { refusal = err; return true; });
@@ -812,15 +812,15 @@ describe("assistant review tools", { skip }, () => {
     // A listed person the message names, from a channel that takes handoffs: nothing is handed over for a merged pull request.
     mergedOnGithub = { "AMD-AGI/PrimusClaw#306": { merged_at: "2026-11-05T09:12:44Z", merge_commit: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0" } };
     await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
-    const named = await userTurn(alice, `请 Wei Lei 帮我 review 并合入：\n${prs[0]}`, { context: ctx });
-    assert.equal(await code(rt.reviewStart(named, { prs: [prs[0]], merge: true, reviewer: "u-weilei" })), "already_merged");
+    const named = await userTurn(alice, `请 Quinn Reed 帮我 review 并合入：\n${prs[0]}`, { context: ctx });
+    assert.equal(await code(rt.reviewStart(named, { prs: [prs[0]], merge: true, reviewer: "u-quinnreed" })), "already_merged");
     assert.equal(await actionsRun(), 0, "nothing handed to the channel");
     assert.equal(await count("claw_assistant_review_handoffs"), 0);
     assert.equal(calls.start.length, 1, "nothing more started");
     // The same request for a pull request that is not merged is handed over: the check is what held it back.
     mergedOnGithub = {};
-    const open = await userTurn(alice, `请 Wei Lei 帮我 review 并合入：\n${prs[0]}`, { context: ctx });
-    assert.equal(((await rt.reviewStart(open, { prs: [prs[0]], merge: true, reviewer: "u-weilei" })) as Recorded).handed_off, true);
+    const open = await userTurn(alice, `请 Quinn Reed 帮我 review 并合入：\n${prs[0]}`, { context: ctx });
+    assert.equal(((await rt.reviewStart(open, { prs: [prs[0]], merge: true, reviewer: "u-quinnreed" })) as Recorded).handed_off, true);
     assert.equal(await actionsRun(), 1);
   });
 
@@ -874,7 +874,7 @@ describe("assistant review tools", { skip }, () => {
     closedOnGithub = { "AMD-AGI/PrimusClaw#311": { closed_at: "2026-11-06T11:00:00Z" } };
     const prs = ["https://github.com/AMD-AGI/PrimusClaw/pull/306", "https://github.com/AMD-AGI/PrimusClaw/pull/308"];
     const text = `请 eval-reviewer 帮我 review 并合入下面 2 个 PR：\n${prs.join("\n")}`;
-    const ctx = { ...DEFAULT_CTX, people: [{ name: "Wei Lei", user_id: "u-weilei" }], handoffs: ["review_for_other"] };
+    const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }], handoffs: ["review_for_other"] };
     await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
     // The parity case as the eval runner sends it (a key's message, which cannot act) and as a person sends it: the same answer.
     for (const how of [{ via: null, context: { channel: "api" } }, { context: ctx }]) {
@@ -1407,10 +1407,10 @@ describe("assistant review tools", { skip }, () => {
     // The real review service: the assistant holds the requester's keys, never the reviewer's, so nothing can be made.
     rt.reviewToolPorts.startReviews = saved.startReviews as never;
     try {
-      const ctx = { ...DEFAULT_CTX, people: [{ name: "Wei Lei", user_id: "u-weilei" }] };
-      const turn = await userTurn(alice, "请 Wei Lei 审 254", { context: ctx });
+      const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }] };
+      const turn = await userTurn(alice, "请 Quinn Reed 审 254", { context: ctx });
       let refused: { code: string; message: string } | null = null;
-      try { await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-weilei" }); } catch (err) { refused = err as never; }
+      try { await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-quinnreed" }); } catch (err) { refused = err as never; }
       assert.equal(refused?.code, "acting_as_credentials_required");
       assert.equal(refused?.message, rt.askTheReviewAgent(), "the router is told what the user can do instead");
       const { readGithubReviewSettings } = await import("../src/github-review/settings.js");
@@ -1428,7 +1428,7 @@ describe("assistant review tools", { skip }, () => {
   test("S7b a review by someone else is handed, as typed data, to the channel that said it can start it with that person's credentials", async () => {
     rt.reviewToolPorts.startReviews = saved.startReviews as never; // the real service: a handoff never reaches it
     try {
-      const people = [{ name: "Wei Lei", user_id: "u-weilei" }];
+      const people = [{ name: "Quinn Reed", user_id: "u-quinnreed" }];
       const ctx = { ...DEFAULT_CTX, people, handoffs: ["review_for_other", "something_else"] };
       const handoffs = async () => (await w.q(
         "SELECT event_id, subscription_id, payload FROM claw_notification_outbox WHERE payload->>'type' = 'assistant.action' ORDER BY id",
@@ -1439,8 +1439,8 @@ describe("assistant review tools", { skip }, () => {
       };
 
       // A channel that takes no actions now: refused as before, nothing queued.
-      const unsubscribed = await userTurn(alice, "请 Wei Lei 审 254", { context: ctx });
-      const before = await refusal(unsubscribed, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-weilei" });
+      const unsubscribed = await userTurn(alice, "请 Quinn Reed 审 254", { context: ctx });
+      const before = await refusal(unsubscribed, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-quinnreed" });
       assert.equal(before.code, "acting_as_credentials_required");
       assert.equal(before.message, rt.askTheReviewAgent());
       assert.equal((await handoffs()).length, 0);
@@ -1450,37 +1450,37 @@ describe("assistant review tools", { skip }, () => {
       await w.subscribe(bob.userId, ["assistant.say", "assistant.action"]);
 
       // A channel that did not say it can be handed a review (an older client): refused as before.
-      const older = await userTurn(alice, "请 Wei Lei 审 254", { context: { ...DEFAULT_CTX, people } });
-      assert.equal((await refusal(older, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-weilei" })).code, "acting_as_credentials_required");
+      const older = await userTurn(alice, "请 Quinn Reed 审 254", { context: { ...DEFAULT_CTX, people } });
+      assert.equal((await refusal(older, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-quinnreed" })).code, "acting_as_credentials_required");
       assert.equal((await handoffs()).length, 0);
       await w.closeRun(older.task_id);
 
       // The grounding comes first: a reviewer the channel did not list, a pull request the message does not name, a key's message.
-      const ungrounded = await userTurn(alice, "请 Wei Lei 审 254", { context: ctx });
+      const ungrounded = await userTurn(alice, "请 Quinn Reed 审 254", { context: ctx });
       assert.equal(await code(rt.reviewStart(ungrounded, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-someone" })), "reviewer_not_in_message");
-      assert.equal(await code(rt.reviewStart(ungrounded, { prs: ["AMD-AGI/PrimusClaw#255"], merge: false, reviewer: "u-weilei" })), "pr_not_in_message");
+      assert.equal(await code(rt.reviewStart(ungrounded, { prs: ["AMD-AGI/PrimusClaw#255"], merge: false, reviewer: "u-quinnreed" })), "pr_not_in_message");
       await w.closeRun(ungrounded.task_id);
-      const someoneElse = await userTurn(alice, "请 Chao 审 254", { context: { ...ctx, people: [...people, { name: "Chao", user_id: "u-chao" }] } });
-      assert.equal(await code(rt.reviewStart(someoneElse, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-weilei" })), "reviewer_not_named");
+      const someoneElse = await userTurn(alice, "请 Gus 审 254", { context: { ...ctx, people: [...people, { name: "Gus", user_id: "u-gus" }] } });
+      assert.equal(await code(rt.reviewStart(someoneElse, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-quinnreed" })), "reviewer_not_named");
       await w.closeRun(someoneElse.task_id);
-      const viaKey = await userTurn(alice, "请 Wei Lei 审 254", { context: ctx, via: null });
-      assert.equal(await code(rt.reviewStart(viaKey, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-weilei" })), "not_attended");
+      const viaKey = await userTurn(alice, "请 Quinn Reed 审 254", { context: ctx, via: null });
+      assert.equal(await code(rt.reviewStart(viaKey, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-quinnreed" })), "not_attended");
       await w.closeRun(viaKey.task_id);
       assert.equal((await handoffs()).length, 0, "nothing handed over for a call that was refused");
 
-      const text = "请 @Wei Lei 用 opus review 合入 AMD-AGI/PrimusClaw#254 和 #257";
+      const text = "请 @Quinn Reed 用 opus review 合入 AMD-AGI/PrimusClaw#254 和 #257";
       const turn = await userTurn(alice, text, { context: ctx });
-      const out = await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254", "AMD-AGI/PrimusClaw#257"], merge: true, reviewer: "u-weilei", model: "opus" }) as Recorded;
+      const out = await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254", "AMD-AGI/PrimusClaw#257"], merge: true, reviewer: "u-quinnreed", model: "opus" }) as Recorded;
       assert.equal(out.ok, true);
       assert.equal(out.handed_off, true);
-      assert.deepEqual([out.reviewer, out.prs, out.merge, out.set_aside], ["Wei Lei", ["AMD-AGI/PrimusClaw#254", "AMD-AGI/PrimusClaw#257"], true, ["model"]]);
+      assert.deepEqual([out.reviewer, out.prs, out.merge, out.set_aside], ["Quinn Reed", ["AMD-AGI/PrimusClaw#254", "AMD-AGI/PrimusClaw#257"], true, ["model"]]);
       assert.match(out.note, /nothing has started yet/);
       // The router is told to say nothing of it: the chat answers the message about it, merge included, once it knows.
       assert.match(out.note, /answers the user's message about it itself, in one message/);
       assert.match(out.note, /end the turn without say/);
       assert.doesNotMatch(out.note, /must confirm|will merge|merges nothing/, "the router is not handed a merge outcome to repeat");
       // A replayed call in the same turn queues nothing more.
-      await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#257", "AMD-AGI/PrimusClaw#254"], merge: true, reviewer: "u-weilei" });
+      await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#257", "AMD-AGI/PrimusClaw#254"], merge: true, reviewer: "u-quinnreed" });
       const rows = await handoffs();
       assert.equal(rows.length, 1, "one event, to alice's channel only");
       assert.equal(rows[0].subscription_id, sub);
@@ -1489,14 +1489,14 @@ describe("assistant review tools", { skip }, () => {
         channel_message_id: "act-1", action: { name: "review_for_other", args: "" },
         review: {
           handoff_id: out.event_id,
-          reviewer: { user_id: "u-weilei", name: "Wei Lei" },
+          reviewer: { user_id: "u-quinnreed", name: "Quinn Reed" },
           prs: [{ owner: "AMD-AGI", repo: "PrimusClaw", number: 254 }, { owner: "AMD-AGI", repo: "PrimusClaw", number: 257 }],
           merge: true, requester_note: text,
         },
       });
       // Written down with the event, under the id the payload carries: what `POST /v1/assistant/reviews` reads when the channel starts it.
       assert.deepEqual(await w.q("SELECT handoff_id, user_id, reviewer_user_id, prs, merge, used_at, message_id FROM claw_assistant_review_handoffs"), [{
-        handoff_id: out.event_id, user_id: alice.userId, reviewer_user_id: "u-weilei",
+        handoff_id: out.event_id, user_id: alice.userId, reviewer_user_id: "u-quinnreed",
         prs: ["amd-agi/primusclaw#254", "amd-agi/primusclaw#257"], merge: true, used_at: null, message_id: turn.mid,
       }]);
       assert.equal(await count("claw_work_items"), 0, "nothing was made here: the channel starts it");
@@ -1523,36 +1523,36 @@ describe("assistant review tools", { skip }, () => {
     rt.reviewToolPorts.startReviews = saved.startReviews as never; // the real service: a handoff never reaches it
     try {
       await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
-      const ctx = { ...DEFAULT_CTX, repos: [], people: [{ name: "Wei, Lei", user_id: "u-weilei" }], handoffs: ["review_for_other"] };
+      const ctx = { ...DEFAULT_CTX, repos: [], people: [{ name: "Quinn, Reed", user_id: "u-quinnreed" }], handoffs: ["review_for_other"] };
       const says = async () => (await w.q("SELECT text, fallback FROM claw_assistant_says WHERE user_id = $1 ORDER BY created_at", [alice.userId]))
         .map((r: Recorded) => r.text as string);
-      const text = "请weilei帮我review并合入 PrimusClaw PR #307、#309，Primus-SaFE PR #840";
+      const text = "请quinnreed帮我review并合入 PrimusClaw PR #307、#309，Primus-SaFE PR #840";
       const turn = await userTurn(alice, text, { context: ctx });
       const handoffVoids: Array<[string, string | undefined, string]> = [];
       const savedVoid = rt.reviewToolPorts.voidStreamedSay;
       rt.reviewToolPorts.voidStreamedSay = async (sid: string, mid: string | undefined, reason: string) => { handoffVoids.push([sid, mid, reason]); };
       const streamVoids: Recorded[] = [];
       const voidsOf = (mid: string) => streamVoids.filter((e) => e.type === "toolTextVoid" && e.message_id === mid);
-      // A say before the handoff in the same turn (2026-11-06 gate 1b: "交给 Wei, Lei 了", then the chat's "Wei, Lei 还没绑定 GitHub"): stored,
+      // A say before the handoff in the same turn (2026-11-06 gate 1b: "交给 Quinn, Reed 了", then the chat's "Quinn, Reed 还没绑定 GitHub"): stored,
       // but its delivery is held until the turn ends, and the handoff drops it.
-      await w.mod.tools.say(turn, { text: "已交给 Wei, Lei 了。" }, w.sayDeps);
+      await w.mod.tools.say(turn, { text: "已交给 Quinn, Reed 了。" }, w.sayDeps);
       const deliveries = async (text: string) => (await w.q(
         `SELECT o.delivered_at, o.dropped_at, o.last_status, o.next_attempt_at > NOW() AS held FROM claw_notification_outbox o
            JOIN claw_assistant_says s ON s.say_id::text = o.event_id WHERE s.user_id = $1 AND s.text = $2`, [alice.userId, text],
       )) as Recorded[];
-      const before = await deliveries("已交给 Wei, Lei 了。");
+      const before = await deliveries("已交给 Quinn, Reed 了。");
       assert.equal(before.length, 1);
       assert.equal(before[0].held, true, "not due while the turn may still hand a review over");
       assert.equal(before[0].last_status, `held_for_turn:${turn.mid}`);
       const shown = (text: string) => w.events.filter((e) => e.type === "AssistantSay" && e.text === text).length;
-      assert.equal(shown("已交给 Wei, Lei 了。"), 0, "nor shown to the session (the web client) while held");
+      assert.equal(shown("已交给 Quinn, Reed 了。"), 0, "nor shown to the session (the web client) while held");
       const out = await rt.reviewStart(turn, {
-        prs: ["AMD-AGI/PrimusClaw#307", "AMD-AGI/PrimusClaw#309", "AMD-AGI/Primus-SaFE#840"], merge: true, reviewer: "u-weilei",
+        prs: ["AMD-AGI/PrimusClaw#307", "AMD-AGI/PrimusClaw#309", "AMD-AGI/Primus-SaFE#840"], merge: true, reviewer: "u-quinnreed",
       }) as Recorded;
       assert.equal(out.handed_off, true);
       // What the router said beside it in the exchange this guards, and anything else: refused, nothing stored or sent.
       for (const words of [
-        "已把这 3 个 PR 的评审和合入交给 Wei, Lei。合入也需要他本人确认，不会自动合。", "已交给对方了。", "另外 #307 之前的评审结论是需要修改。",
+        "已把这 3 个 PR 的评审和合入交给 Quinn, Reed。合入也需要他本人确认，不会自动合。", "已交给对方了。", "另外 #307 之前的评审结论是需要修改。",
       ]) {
         try {
           await w.mod.tools.say(turn, { text: words }, { ...w.sayDeps, publishStreamVoid: async (_sid: string, e: Recorded) => { streamVoids.push(e); } });
@@ -1561,10 +1561,10 @@ describe("assistant review tools", { skip }, () => {
           assert.equal((err as { code?: string }).code, "handed_off", String(err));
         }
       }
-      assert.deepEqual(await says(), ["已交给 Wei, Lei 了。"]);
-      const after = await deliveries("已交给 Wei, Lei 了。");
+      assert.deepEqual(await says(), ["已交给 Quinn, Reed 了。"]);
+      const after = await deliveries("已交给 Quinn, Reed 了。");
       assert.ok(after[0].dropped_at && !after[0].delivered_at, "the handoff dropped the say held before it: the chat's answer is the one message");
-      assert.equal(shown("已交给 Wei, Lei 了。"), 0, "and the session never shows it");
+      assert.equal(shown("已交给 Quinn, Reed 了。"), 0, "and the session never shows it");
       // What was streamed of each refused say is taken back on the turn's stream (2026-11-06 15:11Z: "已把 Primus" stayed as a message),
       // and so is the turn's say text from the handoff on; the say that went through takes nothing back.
       assert.deepEqual(handoffVoids, [[alice.routerSid, turn.mid, "handed_off"]]);
@@ -1576,19 +1576,19 @@ describe("assistant review tools", { skip }, () => {
       assert.equal(await actionsRun(), 1, "the handoff itself was queued, once");
       // What the turn said before the handoff is carried by it, so the chat's one answer still says it.
       const handed = (await w.q("SELECT payload FROM claw_notification_outbox WHERE payload->>'type' = 'assistant.action'"))[0]?.payload;
-      assert.deepEqual(handed.review.held_says, ["已交给 Wei, Lei 了。"]);
+      assert.deepEqual(handed.review.held_says, ["已交给 Quinn, Reed 了。"]);
 
       // A turn that handed a review over and said nothing at all: when it ends in plain text, none of it is delivered, and when it failed
       // after the handoff there is no "did not go through" notice. The handoff is queued, and the chat answers.
-      const quiet = await userTurn(alice, "请 Wei, Lei 帮我 review 合入 Primus-SaFE PR #841", { context: ctx });
-      assert.equal(((await rt.reviewStart(quiet, { prs: ["AMD-AGI/Primus-SaFE#841"], merge: true, reviewer: "u-weilei" })) as Recorded).handed_off, true);
+      const quiet = await userTurn(alice, "请 Quinn, Reed 帮我 review 合入 Primus-SaFE PR #841", { context: ctx });
+      assert.equal(((await rt.reviewStart(quiet, { prs: ["AMD-AGI/Primus-SaFE#841"], merge: true, reviewer: "u-quinnreed" })) as Recorded).handed_off, true);
       await w.closeRun(quiet.task_id);
       const end = { sessionId: alice.routerSid, runIds: [quiet.task_id], messageId: quiet.mid, failed: false, interrupted: false };
-      assert.equal(await w.mod.routerTurnEnd.deliverUnsaidAnswer({ ...end, finalText: "已交给 Wei, Lei，合入需要他确认。" }, w.sayDeps), "skipped");
+      assert.equal(await w.mod.routerTurnEnd.deliverUnsaidAnswer({ ...end, finalText: "已交给 Quinn, Reed，合入需要他确认。" }, w.sayDeps), "skipped");
       assert.equal(await w.mod.routerTurnEnd.deliverUnsaidAnswer({ ...end, failed: true }, w.sayDeps), "skipped");
       // A completion that does not name the message is matched by the message its run was started for.
       assert.equal(await w.mod.routerTurnEnd.deliverUnsaidAnswer({ ...end, messageId: undefined, interrupted: true }, w.sayDeps), "skipped");
-      assert.deepEqual(await says(), ["已交给 Wei, Lei 了。"], "nothing beside the chat's own answer");
+      assert.deepEqual(await says(), ["已交给 Quinn, Reed 了。"], "nothing beside the chat's own answer");
       assert.equal(await actionsRun(), 2);
       // The same failure in a turn that handed nothing over is still told, once (F1): the check is the handoff, not the failure.
       const plain = await userTurn(alice, "309 怎么样了");
@@ -1602,11 +1602,11 @@ describe("assistant review tools", { skip }, () => {
       await w.closeRun(next.task_id);
       const bobs = await userTurn(bob, "你好");
       await w.mod.tools.say(bobs, { text: "你好！" }, w.sayDeps);
-      assert.deepEqual(await says(), ["已交给 Wei, Lei 了。", "还在审。"]);
+      assert.deepEqual(await says(), ["已交给 Quinn, Reed 了。", "还在审。"]);
       assert.equal((await deliveries("还在审。"))[0].held, false, "a turn that cannot hand a review over is not held");
 
       // A turn that could have handed a review over and did not: what it said is held while it runs, and goes out when it ends.
-      const asked = await userTurn(alice, "Wei, Lei 在吗", { context: ctx });
+      const asked = await userTurn(alice, "Quinn, Reed 在吗", { context: ctx });
       await w.mod.tools.say(asked, { text: "他今天在。" }, w.sayDeps);
       assert.equal((await deliveries("他今天在。"))[0].held, true);
       assert.equal(shown("他今天在。"), 0);
@@ -1636,10 +1636,10 @@ describe("assistant review tools", { skip }, () => {
     rt.reviewToolPorts.voidStreamedSay = async () => {};
     try {
       await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
-      const ctx = { ...DEFAULT_CTX, repos: [], people: [{ name: "Wei, Lei", user_id: "u-weilei" }], handoffs: ["review_for_other"] };
-      const turn = await userTurn(alice, "请 Wei, Lei 帮我 review 合入 AMD-AGI/PrimusClaw#308，顺便问一下 SaFE 现在有几个节点？", { context: ctx });
+      const ctx = { ...DEFAULT_CTX, repos: [], people: [{ name: "Quinn, Reed", user_id: "u-quinnreed" }], handoffs: ["review_for_other"] };
+      const turn = await userTurn(alice, "请 Quinn, Reed 帮我 review 合入 AMD-AGI/PrimusClaw#308，顺便问一下 SaFE 现在有几个节点？", { context: ctx });
       await w.mod.tools.say(turn, { text: "SaFE 现在有 12 个节点在线。" }, w.sayDeps);
-      assert.equal(((await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#308"], merge: true, reviewer: "u-weilei" })) as Recorded).handed_off, true);
+      assert.equal(((await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#308"], merge: true, reviewer: "u-quinnreed" })) as Recorded).handed_off, true);
       const rows = await w.q(
         "SELECT payload, dropped_at, delivered_at FROM claw_notification_outbox WHERE payload->>'type' IN ('assistant.say', 'assistant.action') ORDER BY id",
       ) as Recorded[];
@@ -1761,7 +1761,7 @@ describe("assistant review tools", { skip }, () => {
     assert.match(prompts.formatAskedOfOthersTotals(3, { total: 3, open: 1, closed: 2, merged: 2, changes_requested: 0 }), /Every one of them is listed below\. Any of these numbers is said with its window/);
   });
 
-  // --- Yihan, 2026-11-18 (option A): under fully_auto, the person's own "替我 review 并合入" merges once the review approves --------------
+  // --- 2026-11-18 (option A): under fully_auto, the person's own "替我 review 并合入" merges once the review approves --------------
 
   test("S8f merge=true from the router merges unasked only for a fully_auto user: start and restart hand across the mode read now, and say so", async () => {
     const item = await reviewItem(alice, 1, { owner: "AMD-AGI", repo: "PrimusClaw", number: 254 });

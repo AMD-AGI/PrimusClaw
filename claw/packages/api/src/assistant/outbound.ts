@@ -1228,7 +1228,7 @@ export async function recordWriteConfirm(
   });
   if (!stored) return null;
   // The card's session event names the turn that proposed it, as that turn's says do: whoever follows the session (the web client, an
-  // evaluation) sees the card as the answer to that message (G0 2026-11-07, cat-github-wr-001: a github_comment card was stored and
+  // evaluation) sees the card as the answer to that message (2026-11-07, an eval case: a github_comment card was stored and
   // shown, and read as no card because its event named no turn). Only the event: the delivery's payload, which `turnFirstSay` matches
   // a later say against, is unchanged.
   return { sayId: stored.sayId, subscribers: stored.subscribers, announce: () => announce(stored, deps, input.turnMessageId) };

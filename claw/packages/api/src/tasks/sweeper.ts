@@ -94,8 +94,8 @@ const SESSION_STUCK_TIMEOUT_SEC = envInt(
  * item's worker is different: once its turn ended with a question for a person,
  * or the item closed, nothing in the session reads what those shells produce,
  * and the person may answer hours later or never. A review session that started
- * a Postgres for its tests and left it running held a global-cpu sandbox for
- * two hours this way (2026-11-06, Wei Lei's held merges). Past this quiet time
+ * a Postgres for its tests and left it running held a pool-cpu sandbox for
+ * two hours this way (2026-11-06, a reviewer's held merges). Past this quiet time
  * the sandbox is stopped like any other orphan; the item, the session and its
  * history stay, and the next turn (the person's answer) starts a fresh sandbox.
  */
