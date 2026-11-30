@@ -45,8 +45,8 @@
 # its validationActions are chosen per cluster: [Deny, Audit] refuses a violating
 # Pod and writes the API audit log (annotation
 # validation.policy.admission.k8s.io/validation_failure); [Audit, Warn] refuses
-# nothing and returns violations as warnings (params-example.yaml binds with
-# [Audit, Warn], so a first apply cannot block a Pod).
+# no Pod for a violation and returns violations as warnings (params-example.yaml
+# binds with [Audit, Warn]).
 #
 # Apply (per cluster, parameters and binding first; params.yaml is your copy of
 # params-example.yaml):

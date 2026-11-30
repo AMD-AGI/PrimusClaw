@@ -24,9 +24,10 @@ data:
   sandbox-ns-b: /data/shared
   virtual-kubelet.namespaces: sandbox-ns-b
 ---
-# The binding of sandbox-pod-guardrails on this cluster. [Audit, Warn] refuses nothing: violations are
-# warnings, so a first apply cannot block a Pod. [Deny, Audit] refuses a violating Pod and writes the
-# API audit log; switch to it once the warnings you see are the ones you expect.
+# The binding of sandbox-pod-guardrails on this cluster. With [Audit, Warn] a violating Pod is let through
+# and the violation comes back as a warning; [Deny, Audit] refuses a violating Pod and writes the API audit
+# log. Switch to it once the warnings you see are the ones you expect. Either way the ConfigMap above must
+# exist: without it every sandbox Pod is refused (parameterNotFoundAction: Deny).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
