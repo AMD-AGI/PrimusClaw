@@ -5,7 +5,8 @@
  * Approvals asked in a terminal, answered from the phone.
  *
  * A Claude Code session that a person started in their own terminal asks them before it runs a command, edits a file, leaves
- * plan mode or puts a multiple-choice question (`AskUserQuestion`). With the approval hooks installed (`hooks install
+ * plan mode or puts a multiple-choice question (`AskUserQuestion`); in bypass mode only the hard prompts are left (a safety check,
+ * a question), and they block the session just the same. With the approval hooks installed (`hooks install
  * --approvals`), Claude Code runs `approval-hook.js` at that moment (its `PermissionRequest` hook) and, measured on 2.1.322,
  * keeps showing its own dialog while the hook runs: whichever answers first, the terminal or the hook, decides, and a hook
  * that returns no decision changes nothing. The hook hands the request to this connector over a local socket; the connector
@@ -33,7 +34,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { UNATTENDED_MODES } from "./approval-skip.js";
+import { neverAsksIn } from "./approval-skip.js";
 import {
   CURSOR_HOLD_DEFAULT_S, CURSOR_HOLD_MAX_S, CURSOR_HOLD_MIN_S, type CursorDecision, type CursorRules, cursorWouldAsk, loadCursorRules, mapCursorRequest,
   parseCursorEvent,
@@ -42,7 +43,10 @@ import { lastInputMs as ttyLastInputMs } from "./codex-terminal.js";
 import { boundedInput, type OfferedOption } from "./permissions.js";
 import { REMOTE_EVENT_TERMINAL_TURN_END, turnAsksPerson } from "./protocol.js";
 import { redactDeep } from "./redact.js";
+import { EDIT_TOOLS, oneLine, toolTitle } from "./tool-title.js";
 import { turnOrigin, type TurnOrigin } from "./turn-origin.js";
+
+export { toolTitle };
 
 /** What a card's options say, in the order shown. */
 export interface CardSpec {
@@ -90,11 +94,6 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 /** The end of `s`, at most `max` characters (where an answer sums up), marked as cut when it is. */
 const cutEnd = (s: string, max: number): string => (s.length > max ? `…${s.slice(-(max - 1))}` : s);
 
-const oneLine = (s: unknown, max: number): string => {
-  const t = typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim() : "";
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
-};
-
 /** A question card offers at most this many answers: the chat shows at most four buttons on a card. */
 export const MAX_QUESTION_OPTIONS = 4;
 /**
@@ -126,8 +125,6 @@ export function parsePermissionEvent(raw: unknown): PermissionEvent | null {
   };
 }
 
-const EDIT_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
-
 /** The card kind (the ACP tool kinds the chat already knows) for a tool. */
 export function toolKind(tool: string): string {
   if (tool === "Bash" || tool === "PowerShell") return "execute";
@@ -137,18 +134,6 @@ export function toolKind(tool: string): string {
   if (tool.startsWith("mcp__")) return "mcp";
   if (tool === "WebFetch" || tool === "WebSearch") return "fetch";
   return "other";
-}
-
-/** A card's title: what is being asked, in one line. */
-export function toolTitle(e: PermissionEvent): string {
-  const i = e.tool_input;
-  const who = e.agent_id ? `Subagent${e.agent_type ? ` ${oneLine(e.agent_type, 40)}` : ""}: ` : "";
-  let what: string;
-  if (e.tool_name === "Bash" || e.tool_name === "PowerShell") what = `Run: ${oneLine(i.command, 160)}`;
-  else if (EDIT_TOOLS.has(e.tool_name)) what = `${e.tool_name === "Write" ? "Write" : "Edit"} ${oneLine(i.file_path ?? i.notebook_path, 160)}`;
-  else if (e.tool_name === "WebFetch") what = `Fetch ${oneLine(i.url, 160)}`;
-  else what = e.tool_name.startsWith("mcp__") ? `MCP tool ${oneLine(e.tool_name.slice(5).replace("__", " / "), 120)}` : oneLine(e.tool_name, 80);
-  return oneLine(`${who}${what}`, 200);
 }
 
 /** The rule suggestions Claude Code offered that may be kept for this session only: allow rules, nothing that changes the mode. */
@@ -488,8 +473,9 @@ export class ApprovalBroker {
     const e = parsePermissionEvent(raw);
     if (!e) { once({ v: 1, decision: null, why: "not_a_permission_request" }); return () => {}; }
     // The hook already leaves a session in such a mode alone (approval-skip.ts); this holds for a hook of another version too,
-    // and for Codex, whose events carry the same `permission_mode` (`bypassPermissions` under approval policy `never`).
-    if (e.permission_mode !== undefined && UNATTENDED_MODES.has(e.permission_mode)) {
+    // and for Codex, whose events carry the same `permission_mode` (`bypassPermissions` under approval policy `never`). Claude
+    // Code's bypass mode is not one of them: the hard prompts it still raises there are carded.
+    if (e.permission_mode !== undefined && neverAsksIn(agent, e.permission_mode)) {
       this.d.audit("approval_skipped", { ref: e.session_id, tool: e.tool_name, reason: "unattended_mode", mode: e.permission_mode });
       once({ v: 1, decision: null, why: "unattended_mode" });
       return () => {};

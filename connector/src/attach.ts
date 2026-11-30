@@ -38,6 +38,7 @@ import { within } from "./statefile.js";
 import { boxName, findPane, tmuxRunner, type PaneLookup } from "./terminal-input.js";
 import { SESSION_ID_RE, localPidDomain, readTerminals, readTerminalsAsync, terminalsDir } from "./terminals.js";
 import { errMessage, isObject, type Logger } from "./util.js";
+import { pendingToolsIn, waitingOn } from "./pending-tool.js";
 
 /** idle: nothing holds it open. live: a process (a terminal) does. attached: this connector holds it. unknown: the check could not be made. */
 export type ResumableState = "idle" | "live" | "attached" | "unknown";
@@ -58,6 +59,12 @@ export interface Resumable {
   activity?: LiveActivity;
   /** With `waiting`: what it waits for, in Claude Code's words ("input needed"), short and scrubbed. */
   waiting_for?: string;
+  /**
+   * With `waiting` on tool calls: which (`Run: rm -rf ...`, as a phone card says it; several are joined by "; "; short and scrubbed),
+   * from the end of its transcript (pending-tool.ts); Claude Code's own words say only "permission prompt". Absent when no call is
+   * unanswered.
+   */
+  waiting_on?: string;
   /**
    * For a `live` one: `terminal` when the terminal that has it open is a tmux pane of this user's, so a message sent to it is
    * typed there (terminal-input.ts) instead of being refused. Absent: it can only be watched (or taken over).
@@ -530,6 +537,10 @@ export class AttachSupport {
       const out: Resumable = { ref: l.ref, title: l.title, cwd: l.cwd, updated_at: Math.floor(l.updatedAt / 1000), state };
       if (state === "live") {
         Object.assign(out, liveActivity(holders));
+        if (out.activity === "waiting") {
+          const on = this.pendingCall(l.ref);
+          if (on) out.waiting_on = on;
+        }
         // (a row of another pid domain does not stop typing: see `terminalPane`)
         if (this.typesIntoTerminals() && holders.some((e) => !e.foreign && paneHint(e.pid))) out.input = "terminal";
       }
@@ -689,7 +700,7 @@ export class AttachSupport {
     const hooks = await this.terminalRowsAsync();
     const scanned = await within(this.scanBlind().catch(() => null), this.blindCheckMs, null);
     const items = this.describe(registry === null ? null : [...hooks, ...registry], scanned);
-    return (registry === null ? "unreadable;" : "") + items.map((r) => [r.ref, r.state, r.activity ?? "", r.waiting_for ?? "", r.input ?? ""].join(":")).join(",");
+    return (registry === null ? "unreadable;" : "") + items.map((r) => [r.ref, r.state, r.activity ?? "", r.waiting_for ?? "", r.waiting_on ?? "", r.input ?? ""].join(":")).join(",");
   }
 
   /** The summary of what the last heartbeat described (taken before it read the conversations); null until one has. */
@@ -1122,6 +1133,14 @@ export class AttachSupport {
     } catch {
       return null;
     }
+  }
+
+  /** The tool calls a conversation has no result for, as a card would say them, from the end of its transcript; null when none. */
+  private pendingCall(ref: string): string | null {
+    const file = this.transcriptPath(ref);
+    const calls = file ? pendingToolsIn(file) : [];
+    const on = calls.length ? cleanTitle(waitingOn(calls)) : "";
+    return on || null;
   }
 
   /** Where the conversation's transcript is, or null when it cannot be found (yet). */

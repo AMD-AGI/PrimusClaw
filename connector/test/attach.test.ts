@@ -1754,6 +1754,44 @@ describe("the conversations already on the machine show up by themselves", () =>
       [[REF, "live", "working", null], [REF2, "live", "waiting", "input needed"]]);
   });
 
+  test("a terminal waiting on a tool call says which one (waiting_on), read from the end of its transcript; one waiting on nothing says none", async () => {
+    const work = tmpdir("cc-work-");
+    const real = fs.realpathSync(work);
+    const h = await Harness.create({
+      work,
+      attach: {
+        sessions: [
+          { sessionId: REF, cwd: work, title: "Fix the flaky test", updatedAt: "2026-10-29T10:00:00.000Z" },
+          { sessionId: REF2, cwd: work, title: "Second", updatedAt: "2026-10-29T09:00:00.000Z" },
+          { sessionId: REF3, cwd: work, title: "Third", updatedAt: "2026-10-29T08:00:00.000Z" },
+        ],
+        live: [
+          { pid: process.pid, sessionId: REF, status: "waiting", waitingFor: "permission prompt" },
+          { pid: process.pid, sessionId: REF2, status: "waiting", waitingFor: "input needed" },
+          { pid: process.pid, sessionId: REF3, status: "busy" },
+        ],
+      },
+    });
+    hs.push(h);
+    const project = path.join(h.attachDir, "projects", real.replace(/[^A-Za-z0-9]/g, "-"));
+    fs.mkdirSync(project, { recursive: true });
+    const call = (name: string, input: Record<string, unknown>) =>
+      ({ ...CLI, type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name, input }] } });
+    // The first asks about a command (bypass mode's safety check looks like this), the second has only words, the third is working.
+    fs.writeFileSync(path.join(project, `${REF}.jsonl`), jl(...agentTurn("clean up"), call("Bash", { command: `rm -rf $VICTIM/* # token sk-ant-api03-${"x".repeat(40)}` })));
+    fs.writeFileSync(path.join(project, `${REF2}.jsonl`), jl(...agentTurn("hello")));
+    fs.writeFileSync(path.join(project, `${REF3}.jsonl`), jl(...agentTurn("go"), call("Bash", { command: "make" })));
+    const hb = await h.claw.until("a heartbeat that names what the first one waits on",
+      () => h.claw.heartbeats.find((b) => b.agents[0].capabilities.resumable?.some((r: any) => r.ref === REF && r.waiting_on)));
+    const rows = Object.fromEntries(hb.agents[0].capabilities.resumable.map((r: any) => [r.ref, r]));
+    assert.match(rows[REF].waiting_on, /^Run: rm -rf \$VICTIM\/\*/);
+    assert.equal(rows[REF].waiting_on.includes("sk-ant"), false, "scrubbed like every title");
+    assert.ok(rows[REF].waiting_on.length <= 80);
+    assert.equal(rows[REF].waiting_for, "permission prompt", "Claude Code's own words stay");
+    assert.equal("waiting_on" in rows[REF2], false, "waiting on no call: none");
+    assert.equal("waiting_on" in rows[REF3], false, "only a conversation that waits has one");
+  });
+
   test("a conversation a terminal has just opened is reported within seconds, not at the next heartbeat", async () => {
     const work = tmpdir("cc-work-");
     const real = fs.realpathSync(work);
