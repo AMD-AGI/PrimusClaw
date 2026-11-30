@@ -1399,15 +1399,21 @@ export function autoRereviewsToday(f: ReviewFacts): number {
  *   it is not run again for the same one (the end of that run is then judged as any review's, by the rest of `reviewState`).
  *
  * Each limit puts the item in front of its reviewer as blocked, saying which, and asks the one thing that is left, a restart by hand.
- * `"run_already"` is a lapse a run was already queued for: the caller goes on to the rest of the state.
+ * `standing` is a lapse a run was already queued for: the caller goes on to the rest of the state, and uses this one only where the rest
+ * would close the item although the write that lapsed was never made.
  */
-function lapsedWrite(f: ReviewFacts, pr: string, closed: { status: "stale" | "expired"; at: number; headSha?: string }): ReviewState | "run_already" {
+function lapsedWrite(f: ReviewFacts, pr: string, closed: { status: "stale" | "expired"; at: number; headSha?: string }): ReviewState | { standing: ReviewState } {
   const stale = closed.status === "stale";
   const reason: AutoRereviewReason = stale ? "write_stale" : "write_expired";
   const marks = f.autoRereviews ?? [];
-  const answered = marks.filter((m) => m.reason !== "author_pushed" && m.closedAt >= closed.at).at(-1);
-  if (answered?.queued) return "run_already";
   const stop = (summary: string): ReviewState => ({ boardState: "needs_you", reportKind: "blocked", summary, question: RQ.restartReview.en(pr) });
+  // A review the server stopped (the reviewer's switch is off, or the turn budget is used up) is not run again, and a run that was queued
+  // for the lapse and then stopped did not run: it says so, whether or not an approval was posted before (as for a review that posted none).
+  if (f.halted) return { boardState: "needs_you", reportKind: "failed", summary: `${pr} not run: ${f.halted.message}`, question: RQ.lookAtReview.en(pr) };
+  const answered = marks.filter((m) => m.reason !== "author_pushed" && m.closedAt >= closed.at).at(-1);
+  // A run was queued for this lapse and has ended (a running one is in progress before this is asked). What it did decides, below, except
+  // that a lapse it left standing is never read as a finished review: an approval posted before it does not make the merge that lapsed done.
+  if (answered?.queued) return { standing: stop(`${pr}: its held write lapsed, and the re-review posted nothing`) };
   if (answered) {
     return stop(stale ? `${pr} got new commits, but the review could not run again` : `the held write to ${pr} ran out; the review could not run again`);
   }
@@ -1518,6 +1524,8 @@ export function reviewState(f: ReviewFacts): ReviewState {
     };
   }
   const closed = latest(held.filter((c) => ["denied", "stale", "expired", "refused"].includes(c.status) && current(c)));
+  // What a lapse the server already ran the review again for left standing (`lapsedWrite`), when the run changed nothing.
+  let standing: ReviewState | null = null;
   if (closed && (!submitted || closed.at >= submitted.at)) {
     switch (closed.status) {
       case "denied": return { boardState: "done", outcome: "stopped", summary: `the held write to ${pr} was denied` };
@@ -1526,7 +1534,8 @@ export function reviewState(f: ReviewFacts): ReviewState {
       case "stale":
       case "expired": {
         const lapse = lapsedWrite(f, pr, { status: closed.status, at: closed.at, headSha: closed.headSha });
-        if (lapse !== "run_already") return lapse;
+        if (!("standing" in lapse)) return lapse;
+        standing = lapse.standing;
         break;
       }
       default: return { boardState: "needs_you", reportKind: "blocked", summary: `the confirmed write to ${pr} was refused by a gate`, question: RQ.lookAt.en(pr) };
@@ -1557,6 +1566,8 @@ export function reviewState(f: ReviewFacts): ReviewState {
     return { boardState: "needs_you", reportKind: "blocked", summary: `the merge of ${pr} was refused: ${mergeRefused.detail}`, question: RQ.lookAt.en(pr) };
   }
   if (submitted) {
+    // An approval was posted, but the merge held for the reviewer lapsed and the run again made nothing of it: not a finished review.
+    if (standing) return standing;
     const wait = ciWaitOf(f);
     if (wait) {
       return { boardState: "in_progress", summary: `waiting for CI on ${wait.headSha.slice(0, 7)} to pass, then reviewing ${pr} again`, question: null, result: "ci_wait" };
@@ -2155,8 +2166,12 @@ async function followAuthorWait(
   const queued = await inTransaction(async (query) => {
     const q = { query };
     // Under the item's row lock, as the sync takes it: a stop or a restart of the item meanwhile is seen here.
-    const open = (await query("SELECT 1 FROM claw_work_items WHERE item_id = $1 AND board_state <> 'done' FOR UPDATE", [itemId])).rows.length > 0;
+    const open = (await query("SELECT params FROM claw_work_items WHERE item_id = $1 AND board_state <> 'done' FOR UPDATE", [itemId])).rows[0] as { params: { auto_rereviews?: unknown } } | undefined;
     if (!open) return null;
+    const prior = readAutoRereviews(Array.isArray(open.params.auto_rereviews) ? open.params.auto_rereviews : []);
+    // One push is run once. A mark for this head says it was, whatever else was or was not recorded (the dedupe key below holds only while
+    // its message waits): only the end of the wait is left to write.
+    if (prior.some((m) => m.reason === "author_pushed" && m.head_sha.toLowerCase() === head)) return { ok: true as const, deduplicated: true };
     const words = (await query(
       `SELECT COALESCE(prompt, input->>'prompt', '') AS words FROM claw_tasks WHERE session_id = $1 AND origin = 'chat' ORDER BY created_at, task_id LIMIT 1`,
       [sessionId],
@@ -2165,10 +2180,13 @@ async function followAuthorWait(
     if (!words || !proof) return { ok: false as const, error: "no_proof" };
     const sent = await queueServerMessage(q, { sessionId, userId: ownerId, content: words.words, dedupeKey: `review-author-rerun:${itemId}:${head}`, attended: proof });
     // The run counts against the day's limit (`AUTO_REREVIEWS_PER_DAY`), with the lapses' ones: one limit for what the server runs by itself.
+    // Its mark and the end of the wait are written with the message, in one step: a stop between them would leave the push to be run twice.
     if (sent.ok) {
-      const prior = (await query("SELECT params FROM claw_work_items WHERE item_id = $1", [itemId])).rows[0] as { params: { auto_rereviews?: unknown } } | undefined;
-      await markAutoRereview(q, itemId, readAutoRereviews(Array.isArray(prior?.params.auto_rereviews) ? prior.params.auto_rereviews : []),
-        { reason: "author_pushed", at: new Date(now).toISOString(), head_sha: head, closed_at: wait.since, queued: true });
+      await markAutoRereview(q, itemId, prior, { reason: "author_pushed", at: new Date(now).toISOString(), head_sha: head, closed_at: wait.since, queued: true });
+      await query(
+        "UPDATE claw_work_items SET params = params || jsonb_build_object('author_wait_ended', $2::jsonb) WHERE item_id = $1",
+        [itemId, JSON.stringify({ reason: "rerun", at: new Date(now).toISOString(), head_sha: wait.headSha })],
+      );
     }
     return sent;
   });

@@ -70,6 +70,9 @@
  *       completed, the limit), for a lapsed hold and for the run after the author pushed
  *   LR6 the queued re-run goes through the reviewer's switch and turn budget like any queued turn: switched off, it is halted, not run
  *   LR7 the owner's own review is run again the same way, and its session's config (merge only on a confirmation) is not changed
+ *   LR8 an approval was posted and the merge held for the reviewer lapsed: a run again that renewed nothing, or was halted, is the reviewer's,
+ *       never an item closed as accepted with the merge not made
+ *   LR9 one push of the author is run again once, also when the process stopped between queueing the run and recording that the wait ended
  *   RS7 the owner's own review the assistant started under fully_auto that approves is told how it ended, once, through the outbox, by
  *       the server: merged with the merge commit and the pull request; in the merge queue; approved with nothing merged and why. A merge
  *       GitHub refused needs the owner (the wake tells them) and gets no second notice; a merge or approval the owner confirmed is answered
@@ -2616,6 +2619,21 @@ describe("assistant review items", { skip }, () => {
     }
     // A review posted before the lapse is no reason not to run again (the write that lapsed is the one that was to be made).
     assert.equal(ri.reviewState({ ...base, confirmations: [c("stale", 10)], writes: [{ tool: "gh_review_submit", result: "ok", detail: "submitted", at: 5, headSha: A }] } as never).boardState, "in_progress");
+    // ... but once it was run again and the run renewed nothing, the item is not closed as accepted: the approval was posted, the merge it was
+    // for lapsed and was never made, so it stops in front of the reviewer (a run that was halted before it ran says so).
+    const approved = { tool: "gh_review_submit", result: "ok", detail: "submitted", at: 5, headSha: A };
+    const renewedNothing = ri.reviewState({ ...base, turns: 2, confirmations: [{ ...c("expired", 10), kind: "merge" }], writes: [approved], autoRereviews: [mark("write_expired", A, 10)] } as never);
+    assert.deepEqual(outline(renewedNothing), ["needs_you", `${pr}: its held write lapsed, and the re-review posted nothing`, `Restart the review of ${pr}?`, "blocked"]);
+    const halted = { reason: "delegation_off", message: "reviewer turned off reviews for others" };
+    for (const [name, facts] of [
+      ["halted after the run was queued", { turns: 2, autoRereviews: [mark("write_expired", A, 10)] }],
+      ["halted before it was queued", {}],
+    ] as const) {
+      const h = ri.reviewState({ ...base, halted, confirmations: [{ ...c("expired", 10), kind: "merge" }], writes: [approved], ...facts } as never);
+      assert.deepEqual(outline(h), ["needs_you", `${pr} not run: reviewer turned off reviews for others`, `Look at the review of ${pr}`, "failed"], name);
+    }
+    // The run did something newer (its approval came after the lapse): the lapse is no longer the latest thing, and the ordinary rules judge it.
+    assert.equal(ri.reviewState({ ...base, turns: 2, confirmations: [{ ...c("expired", 10), kind: "merge" }], writes: [{ ...approved, at: 20 }], autoRereviews: [mark("write_expired", A, 10)] } as never).boardState, "done");
 
     // The limits: each stops, says what, and asks the one thing that is left (a restart by hand).
     const restart = `Restart the review of ${pr}?`;
@@ -2896,6 +2914,106 @@ describe("assistant review items", { skip }, () => {
     const after = await sessionConfig(sid);
     assert.deepEqual(after, before);
     assert.equal(after.merge_needs_confirmation, true, "it still merges only on the person's confirmation");
+  });
+
+  test("LR8 an approval was posted and the merge held for the reviewer lapsed: the run again that renewed nothing, or was halted, is the reviewer's, never an accepted item", async () => {
+    await w.user("alice");
+    const bob = await w.user("bob");
+    const r = await start("alice", { prs: [PR(254)], acting_as: "bob", acting_as_name: "Bob B", review_only: false });
+    const it = await w.item(r.body.data.items[0].item_id);
+    const sid = it.worker_session_id as string;
+    const words = await firstTurnWords(sid);
+    const A = "a".repeat(40);
+    // The review approved (posted), and its merge was held for bob, who did not answer in a day.
+    await audit(sid, "gh_review_submit", "ok", "submitted", "bob");
+    await w.q("UPDATE claw_github_audit SET at = NOW() - INTERVAL '2000 minutes' WHERE session_id = $1 AND tool = 'gh_review_submit'", [sid]);
+    await heldAudit(sid, A, 1500);
+    const merge = await w.q(
+      `INSERT INTO claw_github_confirmations (confirmation_id, session_id, requester_user_id, actor_user_id, repo, pr, head_sha, status, kind, expires_at, created_at)
+       VALUES (gen_random_uuid(), $1, 'alice', 'bob', 'AMD-AGI/PrimusClaw', 254, $2, 'pending', 'merge', NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '1445 minutes') RETURNING confirmation_id`,
+      [sid, A],
+    );
+    await ri.sweepReviewItems();
+    assert.equal(await count("claw_pending_messages", `session_id = '${sid}'`), 1, "it is run again, as any lapse is");
+    assert.equal((await w.item(it.item_id)).board_state, "in_progress");
+    // The run ended and renewed nothing (no new write, no new hold): the merge never happened, so the item is not done.
+    await turnRanWith(sid, words);
+    await ri.sweepReviewItems();
+    let item = await w.item(it.item_id);
+    assert.deepEqual([item.board_state, item.outcome, item.last_report_kind, item.pending_question],
+      ["needs_you", null, "blocked", "Restart the review of AMD-AGI/PrimusClaw#254?"]);
+    assert.match(item.summary, /its held write lapsed, and the re-review posted nothing/);
+    assert.equal(await count("claw_pending_messages", `session_id = '${sid}'`), 0, "and not run a third time");
+    assert.equal((await w.pending(bob.routerSid)).length, 1, "bob is woken for it");
+    // The other way: the queued run is stopped by the reviewer's switch before it runs. The item says it was not run, and is not accepted either.
+    const r2 = await start("alice", { prs: [PR(257)], acting_as: "bob", acting_as_name: "Bob B", review_only: false });
+    const it2 = await w.item(r2.body.data.items[0].item_id);
+    const sid2 = it2.worker_session_id as string;
+    await firstTurnWords(sid2);
+    await w.q(
+      `INSERT INTO claw_github_audit (requester_user_id, actor_user_id, session_id, repo, pr, head_sha, tool, result, detail, write, at)
+       VALUES ('alice', 'bob', $1, 'AMD-AGI/PrimusClaw', 257, $2, 'gh_review_submit', 'ok', 'submitted', true, NOW() - INTERVAL '2000 minutes')`,
+      [sid2, A],
+    );
+    await w.q(
+      `INSERT INTO claw_github_confirmations (confirmation_id, session_id, requester_user_id, actor_user_id, repo, pr, head_sha, status, kind, expires_at, created_at)
+       VALUES (gen_random_uuid(), $1, 'alice', 'bob', 'AMD-AGI/PrimusClaw', 257, $2, 'pending', 'merge', NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '1445 minutes')`,
+      [sid2, A],
+    );
+    await ri.sweepReviewItems();
+    assert.equal(await count("claw_pending_messages", `session_id = '${sid2}'`), 1);
+    delegation.bob = "off";
+    assert.equal(await ri.gateRequestedReviewTurn(sid2), false);
+    await ri.sweepReviewItems();
+    item = await w.item(it2.item_id);
+    assert.deepEqual([item.board_state, item.outcome, item.last_report_kind, item.params.halted?.reason], ["needs_you", null, "failed", "delegation_off"]);
+    assert.match(item.summary, /not run: reviewer turned off reviews for others/);
+    void merge;
+  });
+
+  test("LR9 one push of the author is run again once, even when the process stopped between queueing the run and recording that the wait ended", async () => {
+    await w.user("alice");
+    await w.user("bob");
+    const r = await start("alice", { prs: [PR(254)], acting_as: "bob", acting_as_name: "Bob B", review_only: false });
+    const it = await w.item(r.body.data.items[0].item_id);
+    const sid = it.worker_session_id as string;
+    const words = await firstTurnWords(sid);
+    const [A, B, C] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
+    await audit(sid, "gh_review_submit", "ok", "submitted", "bob");
+    await refusedOnConflict(sid, A);
+    await ri.sweepReviewItems();
+    assert.equal((await w.item(it.item_id)).params.author_waiting, "conflict");
+    let head = B;
+    await followed(async () => ({ status: "waiting", reason: "approval_missing", head_sha: head } as never));
+    try {
+      let now = Date.now() + 100_000;
+      await ri.followReviewItems(now);
+      assert.equal(await count("claw_pending_messages", `session_id = '${sid}'`), 1);
+      let item = await w.item(it.item_id);
+      // The run is queued, marked and the wait ended in one step: nothing is left for a stop between them to lose.
+      assert.deepEqual([item.params.auto_rereviews.map((m: any) => [m.reason, m.head_sha]), item.params.author_wait_ended?.reason, item.params.author_wait_ended?.head_sha],
+        [[["author_pushed", B]], "rerun", A]);
+      // The run was made and ended without writing; the item is as if the wait had not been told to end (what a stop before the end was written leaves).
+      await turnRanWith(sid, words);
+      await w.q("UPDATE claw_work_items SET params = (params - 'author_wait_ended') || '{\"author_waiting\": \"conflict\"}'::jsonb, board_state = 'in_progress' WHERE item_id = $1", [it.item_id]);
+      now += 100_000;
+      await ri.followReviewItems(now);
+      assert.equal(await count("claw_pending_messages", `session_id = '${sid}'`), 0, "the same push is not run a second time");
+      item = await w.item(it.item_id);
+      assert.deepEqual([item.params.auto_rereviews.length, item.params.author_wait_ended?.reason], [1, "rerun"]);
+      // A different push is run again, as the limit allows.
+      await audit(sid, "gh_review_submit", "ok", "submitted", "bob");
+      await refusedOnConflict(sid, B, "NOW() + INTERVAL '3 seconds'");
+      await ri.sweepReviewItems();
+      assert.equal((await w.item(it.item_id)).params.author_waiting, "conflict");
+      head = C;
+      now += 100_000;
+      await ri.followReviewItems(now);
+      assert.equal(await count("claw_pending_messages", `session_id = '${sid}'`), 1);
+      assert.deepEqual((await w.item(it.item_id)).params.auto_rereviews.map((m: any) => m.head_sha), [B, C]);
+    } finally {
+      ri.reviewItemPorts.followPullRequest = null;
+    }
   });
 
   test("NC1 a requested review whose turn called no review tool runs once more by itself; a second such turn is told to the one who asked, never to the reviewer (N31, PrimusClaw#846)", async () => {

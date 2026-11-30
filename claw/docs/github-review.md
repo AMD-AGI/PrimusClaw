@@ -190,14 +190,16 @@ the item went to the reviewer as blocked with the question "Review <pull request
   to the reviewer as blocked saying which (`the automatic re-reviews of <pull request> are used up for today`, `nobody answered the held
   write to <pull request> twice on one commit`, or `the review could not run again` when the proof or the queue refused it), with the one
   question that is left, `Restart the review of <pull request>?` (`review_restart`, `再审 #N`). A restart is a review of its own and starts
-  with none of the marks (`params.auto_rereviews`).
+  with none of the marks (`params.auto_rereviews`). A run that renews nothing (no new hold, no new review) leaves the item in front of
+  the reviewer too, even when an approval was posted before it: the merge that lapsed was never made, so the item is not closed as
+  accepted; and a run the reviewer's switch or the turn budget stopped before it ran says it was not run.
 - **Items already stuck.** An item an older version left in "needs you" with the question "Review <pull request> again?" is open, so the
   next sweep after a deploy reads it again like any open item, finds the lapse and runs it, with nobody's answer: its state goes back to
   in progress and the question is cleared. The question text is still read back into Chinese for any item or event that holds it.
 - **A review that waited for the author** (a merge someone else asked for that GitHub refused on a conflict, the branch rules or the
   missing `workflow` scope, `AuthorWait`) is run again the same way when the author pushes: it used to be run once and, at the next
-  push, handed to the reviewer with "Review it again?"; now it is run as often as the same limit allows, and the item that reaches
-  the limit goes to the reviewer with the limit said.
+  push, handed to the reviewer with "Review it again?"; now it is run as often as the same limit allows, once per push (the run, its
+  mark and the end of the wait are written together), and the item that reaches the limit goes to the reviewer with the limit said.
 
 ### After the review: the pull request is followed, and the requester is asked only when the reviewer cannot merge
 
