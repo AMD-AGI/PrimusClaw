@@ -309,6 +309,17 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: a review whose held write lapsed is run again by the server instead of asking its reviewer "Review <pull request> again?". When
+  the approval or merge a review held for the acting user went stale (the head moved before they answered) or expired (nobody
+  answered in 24 hours), the next sweep queues the review's first words once more in its own session, and asks nobody; the new run is
+  held for the acting user exactly as the first was, so nothing is granted that was not, and a review asked of someone else still
+  passes the reviewer's switch and turn budget first. The same goes for the run after the pull request's author pushed to clear a
+  blocked merge, which used to be run once. Limits stay as limits: at most 3 automatic runs of one item in any 24 hours, an expired
+  write run again once per commit, and a run that cannot be queued is not retried; each reports to the reviewer as blocked, says which,
+  and asks only `Restart the review of <pull request>?`. Items an earlier version left in "needs you" with the old question (for
+  example the review of `AMD-AGI/PrimusClaw#954`) are open and are picked up by the next sweep after the deploy, with nobody's
+  answer. The deep review's instructions say that a request repeated in the same session means the earlier hold is over. See
+  `claw/docs/github-review.md`.
 - Claw: one session, one seat. A seat is now one conversation of an agent on the user's machine (`claw_devenv_seats.conversation_ref`,
   the agent's own id of it), not a folder: six named Claude Code sessions in one folder are six seats, each called what that session is
   called (as `/agents` shows it), each with its own confirmed role, alias, queue, guess and cards (still one guess card at a time, at

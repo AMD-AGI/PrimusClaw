@@ -15,6 +15,8 @@ type Template = { en: (arg: string) => string; zh: (arg: string) => string };
 export const REVIEW_QUESTIONS = {
   confirmApproval: { en: (pr) => `Confirm or deny the approval of ${pr}`, zh: (pr) => `确认或拒绝对 ${pr} 的批准` },
   confirmMerge: { en: (pr) => `Confirm or deny the merge of ${pr}`, zh: (pr) => `确认或拒绝合入 ${pr}` },
+  // No longer written (2026-11-30: a review that must be run again is run again by the server, `lapsedWrite` in `review-items.ts`); kept so
+  // that an item an older version left with this question, and the events that carry it, still read back into Chinese.
   reviewAgain: { en: (pr) => `Review ${pr} again?`, zh: (pr) => `要重新评审 ${pr} 吗？` },
   lookAt: { en: (pr) => `Look at ${pr}`, zh: (pr) => `请看一下 ${pr}` },
   lookAtReview: { en: (pr) => `Look at the review of ${pr}`, zh: (pr) => `请看一下 ${pr} 的评审` },

@@ -379,8 +379,8 @@ test("A8 every place in the source that can start a turn is gated, or is on a li
   assert.match(actingSession, /if \(!caller\.ok\) return[\s\S]*?attended = \{ via: caller\.via \} as AttendedProof;/, "and only after the classifier said yes");
   // The one other proof: the same first message queued again, once its first turn was refused before its model ran, made only when the
   // database shows that session ran that one turn, it failed and its words are the same; asked for by the review items alone.
-  assert.equal((actingSession.match(/as AttendedProof\b/g) ?? []).length, 6,
-    "six places make a proof: the create's check, the first message's re-run, a queued review's first message, a review run again once CI is green, a review run again once its author pushed, and a review run again after a turn that called no review tool");
+  assert.equal((actingSession.match(/as AttendedProof\b/g) ?? []).length, 7,
+    "seven places make a proof: the create's check, the first message's re-run, a queued review's first message, a review run again once CI is green, a review run again once its author pushed, a review run again after the write it held lapsed, and a review run again after a turn that called no review tool");
   assert.match(actingSession, /Number\(row\.turns\) !== 1[\s\S]*?row\.status !== "failed" \|\| row\.words !== content\) return null;\s*return \{ via: null \} as AttendedProof;/,
     "the re-run's proof only for a session whose one turn failed with the same words");
   const rerunProof = [...found.keys()].filter((f) => /\bproofForFirstMessageAgain\(/.test(stripComments(readFileSync(join(src, f), "utf8"))));
@@ -406,8 +406,21 @@ test("A8 every place in the source that can start a turn is gated, or is on a li
   // asked by someone, and still marked as waiting for the author.
   assert.match(actingSession, /AND w\.board_state = 'in_progress'\s*AND w\.params \? 'requested_by' AND w\.params \? 'author_waiting'\) AS waiting/,
     "the author re-run's proof only for an open requested review still marked as waiting for its author");
+  // It was one turn only until 2026-11-30 (the server never ran a review a third time); now it is every turn the day's limit allows, and it
+  // asks for more than the words of the last turn: the first turn's too, so that nobody has written into the session since.
+  assert.match(actingSession, /Number\(row\.turns\) < 1 \|\| Number\(row\.queued\) !== 0\) return null;\s*if \(row\.status !== "completed" \|\| row\.words !== content \|\| row\.first_words !== content \|\| !row\.waiting \|\| Number\(row\.recent\) >= AUTO_REREVIEWS_PER_DAY\) return null;\s*return \{ via: null \} as AttendedProof;/,
+    "the author re-run's proof for a completed last turn with the same words as the first, nothing queued, and fewer than the day's limit of automatic re-runs");
   const authorProof = [...found.keys()].filter((f) => /\bproofForReviewAfterAuthor\(/.test(stripComments(readFileSync(join(src, f), "utf8"))));
   assert.deepEqual(authorProof, ["assistant/review-items.ts"], "only the review items ask for the author re-run's proof");
+  // A review whose held write lapsed (the head moved under it, or nobody answered it): its same words once more, within the same limit. Made
+  // only for a completed last turn whose words, like the first turn's, are those words, with nothing queued, in the session of an open review
+  // item where a confirmation of the reviewer's own (not the requester's merge question) went stale or ran out.
+  assert.match(actingSession, /Number\(row\.turns\) < 1 \|\| Number\(row\.queued\) !== 0\) return null;\s*if \(row\.status !== "completed" \|\| row\.words !== content \|\| row\.first_words !== content \|\| !row\.lapsed \|\| Number\(row\.recent\) >= AUTO_REREVIEWS_PER_DAY\) return null;\s*return \{ via: null \} as AttendedProof;/,
+    "the lapse re-run's proof only for a completed last turn with the first turn's words, nothing queued, a lapsed confirmation and fewer than the day's limit of automatic re-runs");
+  assert.match(actingSession, /c\.kind <> '\$\{REQUESTER_MERGE\}'\s*AND \(c\.status IN \('stale', 'expired'\) OR \(c\.status = 'pending' AND c\.expires_at <= NOW\(\)\)\)/,
+    "and lapsed is exactly a reviewer's confirmation gone stale, expired, or pending past its time");
+  const lapseProof = [...found.keys()].filter((f) => /\bproofForReviewAfterLapse\(/.test(stripComments(readFileSync(join(src, f), "utf8"))));
+  assert.deepEqual(lapseProof, ["assistant/review-items.ts"], "only the review items ask for the lapse re-run's proof");
   // A review whose one turn called no review tool at all: its same words once more, once. Made only for one completed turn with those
   // words and nothing queued, with no review tool call and no confirmation in the session, whose item is open and was not run again so before.
   assert.match(actingSession, /AND NOT \(w\.params \? 'empty_rerun'\)\)\s*AND NOT EXISTS \(SELECT 1 FROM claw_github_audit a WHERE a\.session_id = s\.session_id AND a\.tool <> 'gh_pr_follow'\s*AND a\.at > \(SELECT MIN\(t\.created_at\) FROM claw_tasks t WHERE t\.session_id = s\.session_id AND t\.origin = 'chat'\)\)\s*AND NOT EXISTS \(SELECT 1 FROM claw_github_confirmations c WHERE c\.session_id = s\.session_id\)\) AS waiting/,
