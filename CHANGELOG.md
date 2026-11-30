@@ -465,6 +465,20 @@ release version, and its `appVersion` stays `latest`.
   (#872).
 ### Fixed
 
+- Connector: tapping "take over" within ten seconds of a terminal's last write (a `claude -p` that had just returned, a terminal
+  that had just exited) was refused `recently_written` with "try again in a minute", though the phone's card had offered the
+  conversation as free. The start now waits for the rest of the ten seconds the transcript has to be quiet and makes the whole
+  check again after it (a process that opened the conversation meanwhile is still a twin), and only a writer that is still at it
+  after the quiet and two seconds more is refused. Measured with Claude Code 2.1.332: a `claude -p` writes its last transcript line
+  0 to 12 ms before its registry row goes and 81 to 345 ms before it exits, so the wait covers writers the process checks cannot
+  see, not a flush the registry would show. A `recently_written` refusal (`session_closed`, and the `command_rejected` and
+  `turn_end` of a prompt) now carries `wait_s`, the whole seconds the transcript still has to be quiet, and its `hint` names them.
+- Connector tests: the Codex hook test no longer waits out its 20 seconds now and then. The stand-in Codex terminal printed
+  `READY` before it listened for `SIGUSR1`; a signal that reached Node first started its inspector and was lost, so no hook ever ran.
+- Personal agent: the sentence for a `recently_written` refusal ("Try again in a minute." / "过一分钟再试。") now says the seconds the
+  connector measured ("Try again in 7 seconds." / "过 7 秒再试。"), and "10 seconds" (the window every connector has had) for a connector
+  that names none. The figure needs connector 0.3.7. A queued message the machine refuses is told in the reason's words as well,
+  not as its bare code.
 - Connector: a conversation that had just ended (a `claude -p` that returned, a terminal that exited) kept showing as in use on the
   phone, with only the view-only button, for up to a sessions look (10 s) plus a heartbeat, and up to a heartbeat interval (30 s)
   when it had been resumed and ended again between two looks. A change in Claude Code's session registry, and the `Stop`,

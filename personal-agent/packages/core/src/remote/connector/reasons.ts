@@ -25,6 +25,39 @@ export const FIXED_IN: readonly [number, number, number] = [0, 1, 5];
 const CODE = /^[a-z][a-z0-9_]{0,63}$/u;
 const VERSION = /^v?(\d+)\.(\d+)\.(\d+)/u;
 
+/**
+ * The codes whose sentence names a figure the connector measured and sent with them (`wait_s` in the event), with what is said when
+ * it sent none (a connector from before it): `recently_written` says how many seconds the transcript still has to be quiet. A
+ * reason that carries its figure is `code:seconds` (`recently_written:7`, see {@link reasonWithWait}), so that it travels as the one
+ * string every reader of a reason already passes on.
+ */
+const FIGURE_DEFAULT: Readonly<Record<string, number>> = { recently_written: 10 };
+/** An hour: a figure beyond it is not seconds a person is told to wait. */
+const MAX_FIGURE = 3600;
+const FIGURED = /^([a-z][a-z0-9_]{0,63}):([1-9][0-9]{0,3})$/u;
+
+/** `code` and its figure out of `reason`, or null when it is not a code of that kind with a whole number of seconds up to an hour. */
+function splitFigure(reason: string): { code: string; n: number } | null {
+  const match = FIGURED.exec(reason);
+  const code = match?.[1] ?? "";
+  const n = Number(match?.[2]);
+  return match !== null && Object.hasOwn(FIGURE_DEFAULT, code) && n <= MAX_FIGURE ? { code, n } : null;
+}
+
+/**
+ * `reason` with the connector's figure (`wait_s`, whole seconds) after it when it is a code that says one and the figure is good;
+ * `reason` as it is otherwise.
+ */
+export function reasonWithWait(reason: string, wait: unknown): string {
+  return Object.hasOwn(FIGURE_DEFAULT, reason) &&
+    typeof wait === "number" &&
+    Number.isInteger(wait) &&
+    wait >= 1 &&
+    wait <= MAX_FIGURE
+    ? `${reason}:${String(wait)}`
+    : reason;
+}
+
 const both = (fn: (lang: Lang) => string): Pair => [fn("zh"), fn("en")];
 
 /** The one upgrade command: it installs the new version and restarts the connector on it, under whichever supervisor it has. */
@@ -79,12 +112,14 @@ function older(version: readonly number[], than: readonly number[]): boolean {
 }
 
 export function isCode(reason: string): boolean {
-  return CODE.test(reason);
+  return CODE.test(reason) || splitFigure(reason) !== null;
 }
 
-function sentence(code: string, lang: Lang, setup: Setup): string {
+/** The sentence of a code. `figure`: the connector's seconds, for a code that says them (else the window it has always had). */
+function sentence(code: string, lang: Lang, setup: Setup, figure?: number): string {
   const text = own<string>(connectorReasonText.in(lang), code) ?? "";
-  return code === "revoked" ? text.replaceAll("{login}", setup.login()) : text;
+  const seconds = connectorReasonHints.in(lang).seconds({ n: figure ?? own<number>(FIGURE_DEFAULT, code) ?? 0 });
+  return (code === "revoked" ? text.replaceAll("{login}", setup.login()) : text).replaceAll("{wait}", seconds);
 }
 
 /** What follows a known code's sentence: the upgrade (or status) for an old-connector code, a new-session or retry hint. */
@@ -112,11 +147,13 @@ function hintAfter(code: string, lang: Lang, version: unknown): { sep: string; h
  * [Chinese, English] for one reason code: what happened and what to do. An unknown code gets a generic pair that names it.
  * `setup`: the commands of the address this worker reaches Claw at (the login a revoked connector is given).
  */
-export function explain(code: string, version: unknown = null, setup: Setup = new Setup("", null)): Pair {
+export function explain(reason: string, version: unknown = null, setup: Setup = new Setup("", null)): Pair {
+  const figured = splitFigure(reason);
+  const code = figured?.code ?? reason;
   if (!KNOWN.has(code)) return both((lang) => connectorReasonHints.in(lang).unknown({ code }));
   return both((lang) => {
     const after = hintAfter(code, lang, version);
-    const own = sentence(code, lang, setup);
+    const own = sentence(code, lang, setup, figured?.n);
     return after ? `${own}${after.sep}${after.hint}` : own;
   });
 }

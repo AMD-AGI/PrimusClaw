@@ -12,6 +12,7 @@ import type { SseEvent } from "../claw/model.js";
 import { own } from "../own.js";
 import type { PublicErrors } from "../public-error/public-errors.js";
 
+import { reasonWithWait } from "./connector/reasons.js";
 import { neutral } from "./inert.js";
 import { pyStrip } from "../text/py-text.js";
 import { RESUME_REF_MAX } from "./limits.js";
@@ -306,7 +307,7 @@ function turnEnd(payload: Json, _kind: string, errors: PublicErrors): RemoteStep
     finished: true,
     endsSeq: seqOf(payload["cmd_seq"]),
     stopReason: reason,
-    note: error ? neutral(errors.publicReason(error, "remote_turn_end"), 300) : null,
+    note: error ? figured(neutral(errors.publicReason(error, "remote_turn_end"), 300), payload) : null,
   });
 }
 
@@ -349,7 +350,12 @@ function sessionResumed(payload: Json): RemoteStep {
 
 function sessionClosed(payload: Json, _kind: string, errors: PublicErrors): RemoteStep {
   const reason = str(payload["reason"]) || str(payload["message"]) || str(payload["error"]);
-  return remoteStep({ closed: neutral(errors.publicReason(reason, "remote_session_closed"), 300) });
+  return remoteStep({ closed: figured(neutral(errors.publicReason(reason, "remote_session_closed"), 300), payload) });
+}
+
+/** A reason with the connector's own figure after it (`wait_s`, the seconds a `recently_written` still has to be quiet), when it has one. */
+function figured(reason: string, payload: Json): string {
+  return reasonWithWait(reason, payload["wait_s"]);
 }
 
 function commandRejected(payload: Json, _kind: string, errors: PublicErrors): RemoteStep {
@@ -358,7 +364,7 @@ function commandRejected(payload: Json, _kind: string, errors: PublicErrors): Re
   return remoteStep({
     rejected: {
       type: str(payload["type"]),
-      reason: neutral(errors.publicReason(reason, "remote_command_rejected"), 300),
+      reason: figured(neutral(errors.publicReason(reason, "remote_command_rejected"), 300), payload),
       cmdSeq: seqOf(payload["cmd_seq"]),
     },
   });

@@ -13,6 +13,7 @@ import { remoteAgentText } from "../../locales/remote-agents.js";
 import { remoteLeads } from "../../locales/remote-leads.js";
 import type { RemoteState } from "../../ports/store/remote.js";
 import { type Conversation, textMessage } from "../../ports/surface.js";
+import { describe } from "../connector/reasons.js";
 import { type RemoteStep } from "../events.js";
 import { TERMINAL_INPUT_UNCONFIRMED, queuedLine, queuedNote, recoveredLine, rowUnreadableLine } from "../lines.js";
 import { RemoteTurnState } from "../turn-state.js";
@@ -347,7 +348,8 @@ export class TurnRunner {
     }
     display.movedOn?.();
     try {
-      await to.send(textMessage(remoteAgentText.in(this.state.lang(chatKey)).queuedRefused({ reason })));
+      const lang = this.state.lang(chatKey);
+      await to.send(textMessage(remoteAgentText.in(lang).queuedRefused({ reason: describe(reason, lang) })));
     } catch (error) {
       this.ctx.logger.warn("that a queued message was refused could not be told", { error: errorName(error) });
     }
