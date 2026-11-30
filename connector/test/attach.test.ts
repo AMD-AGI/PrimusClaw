@@ -1491,13 +1491,15 @@ describe("attach end to end", () => {
     assert.equal(resumes(), 1, "an untouched transcript does not cost a restart");
     // A terminal opened the conversation, said something and closed: nothing holds it open now.
     fs.appendFileSync(file, '{"type":"user","from":"the terminal"}\n');
-    h.prompt(sid, "say three");
+    const seq = h.prompt(sid, "say three");
     const rejected = await h.claw.until("the prompt to be held back while the terminal's last write is fresh", () => h.claw.eventsOf(sid, "command_rejected")[0]);
     assert.equal(rejected.data.reason, "recently_written");
     // The refusal says how long the write has still to be quiet (the window is 5 s here), in the event and in what ends the turn.
     assert.ok(Number.isInteger(rejected.data.wait_s) && rejected.data.wait_s >= 1 && rejected.data.wait_s <= 5, `wait_s ${rejected.data.wait_s}`);
     assert.match(String(rejected.data.hint), new RegExp(`wait ${rejected.data.wait_s} seconds?\\b`));
-    assert.equal(h.claw.eventsOf(sid, "turn_end").at(-1)!.data.wait_s, rejected.data.wait_s);
+    // (this prompt's own end: the outbox posts an event once it is on disk, so it can reach Claw after the refusal, in a later batch)
+    const end = await h.claw.until("this prompt's turn to end", () => h.claw.eventsOf(sid, "turn_end").find((e) => e.data.cmd_seq === seq));
+    assert.equal(end.data.wait_s, rejected.data.wait_s);
     assert.equal(h.claw.eventsOf(sid, "session_closed").length, 0);
     assert.ok(h.audit().some((a) => a.kind === "transcript_changed"));
     assert.deepEqual(h.adapterLog().filter((l) => l.prompt).map((l) => l.prompt), ["say one", "say two"], "not sent on to the stale adapter");
