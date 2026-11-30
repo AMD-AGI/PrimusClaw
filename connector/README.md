@@ -659,7 +659,8 @@ text. Nothing is said:
 
 - when someone typed in that terminal, sent a new prompt or ended the conversation within that minute;
 - while a chat follows the conversation (taken over, typed into or watched from the phone): it shows the end itself;
-- for a `Stop` that leaves background tasks running (Claude Code wakes the conversation again when they finish);
+- for a `Stop` that leaves background tasks running (Claude Code wakes the conversation again when they finish), unless the turn
+  ended asking you something: a question waits for you, not for those tasks, so that end is told;
 - when the hook cannot name the terminal (nobody can tell whether a person is at it), and for `claude -p`, `codex exec` and
   the sessions this connector runs;
 - more than once every five minutes for one conversation (the work item still records every end).
