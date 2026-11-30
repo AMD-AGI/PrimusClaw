@@ -58,6 +58,14 @@ RUN version="$(node -p 'require("/src/personal-agent/packages/teams/package.json
 FROM node:26-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68
 ENV NODE_ENV=production
 WORKDIR /app
+# The libpam packages, libzstd1 and zlib1g are already present; naming them makes apt pull the patched builds (libpam
+# 1.5.2-6+deb12u3 for CVE-2025-6020, libzstd1 1.5.4+dfsg2-5+deb12u1 for CVE-2026-124851, zlib1g 1:1.2.13.dfsg-1+deb12u1
+# for CVE-2026-85091) even when the base image has not been rebuilt yet. The image scan reads no ignore file
+# (.github/scripts/image-scan.sh), so the image has to carry them. Delete the names once the pinned base carries them.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+    libpam0g libpam-modules libpam-modules-bin libpam-runtime libzstd1 zlib1g \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app /app
 # The base image's global npm (and npx) go: the worker is started with `node` and spawns no package manager, and
 # npm's bundled dependencies are what the image scan finds HIGH vulnerabilities in (.github/scripts/image-scan.sh).

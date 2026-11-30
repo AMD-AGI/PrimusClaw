@@ -61,9 +61,31 @@
 # the pin stays and the entry below holds the gate until the publisher rebuilds.
 # claw/Dockerfile names the four packages in its runtime apt step, so the image
 # we build is patched meanwhile. Delete the entry when a rebuilt digest is pinned.
+#
+# 2026-11-30: CVE-2026-124851 in libzstd1 1.5.4+dfsg2-5 and CVE-2026-85091 in
+# zlib1g 1:1.2.13.dfsg-1 of node:26-bookworm-slim. Debian published
+# 1.5.4+dfsg2-5+deb12u1 and 1:1.2.13.dfsg-1+deb12u1; the newest digest
+# (sha256:0042e17d..., the tag's current digest) still carries both, so the pin
+# stays and the entries below hold the gate until the publisher rebuilds.
+# claw/Dockerfile and personal-agent/Dockerfile name libzstd1 and zlib1g (and the
+# libpam packages) in their runtime apt step, so the images we build are patched
+# meanwhile. Delete the entries when a rebuilt digest is pinned.
 vulnerabilities:
   - id: CVE-2025-6020
     statement: >-
       libpam 1.5.2-6+deb12u3 is published; the base image has not been rebuilt
-      with it, and claw/Dockerfile installs the patched packages itself.
+      with it, and claw/Dockerfile and personal-agent/Dockerfile install the
+      patched packages themselves.
     expired_at: 2026-12-04
+  - id: CVE-2026-124851
+    statement: >-
+      libzstd1 1.5.4+dfsg2-5+deb12u1 is published; the base image has not been
+      rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
+      install the patched package themselves.
+    expired_at: 2026-12-07
+  - id: CVE-2026-85091
+    statement: >-
+      zlib1g 1:1.2.13.dfsg-1+deb12u1 is published; the base image has not been
+      rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
+      install the patched package themselves.
+    expired_at: 2026-12-07
