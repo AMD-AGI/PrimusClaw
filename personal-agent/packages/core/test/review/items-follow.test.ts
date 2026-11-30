@@ -236,7 +236,7 @@ test("a review asked of someone else never starts a followed turn", async () => 
   assert.ok(groupText(world).includes("代审）：结论：批准"), groupText(world));
 });
 
-const INTERNAL = "upstream http://litellm-proxy.primus-safe.svc.cluster.local:4000 (10.0.0.19) refused";
+const INTERNAL = "upstream http://llm-proxy.example-ns.svc.cluster.local:4000 (10.0.0.19) refused";
 
 test("a request refused as a whole with an internal message says only a reference", async () => {
   const world = itemsWorld();
