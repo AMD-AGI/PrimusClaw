@@ -71,7 +71,7 @@ async function repeatsLastReport(query: Querier, run: ReportRun, report: WorkRep
  * transaction), formatted as the worker wrote it, instead of being retyped by the router into one; the router is told it was
  * sent. So is one that comes with files the worker delivered (`withFiles`): the files are shown the moment the report lands
  * (`announceDeliveries`), and what the user asked about them ("then tell me what its first line says") goes with them, not after
- * a second turn of the router that may be slow, or stopped by the user's next message (release gate run 1108021655-0c1088: the
+ * a second turn of the router that may be slow, or stopped by the user's next message (a release gate run: the
  * chat showed "delivered result.md (28 B)" and no answer). Any other short one is the router's to say.
  */
 export function answerSentWhole(kind: ReportKind, summary: string, withFiles = false): boolean {

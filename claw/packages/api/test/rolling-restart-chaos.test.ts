@@ -24,7 +24,7 @@
  *      reaper's grace (eleven minutes)
  *   C6 Brain roll, then API roll, in the middle of a long run of a session that
  *      asked to hear when its runs end: its `run.completed` reaches the webhook
- *      exactly once (release claw-rel-1917 lost it, 2026-11-07)
+ *      exactly once (a release lost it, 2026-11-07)
  *   C7 Session delete with three brains: every brain forgets the session, and
  *      one of them tears it down (each used to do the whole teardown, so
  *      production logged every incomplete teardown three times)
@@ -250,7 +250,7 @@ test("a brain lost with its node is taken over by another brain within two minut
 
 /**
  * C6: the end of a long run reaches whoever asked to hear it, through a Brain roll and then an API roll in the middle of
- * the run (release claw-rel-1917, 2026-11-07 11:20Z). The session opted into `notify_on_finish`, as an old Teams 1:1
+ * the run (a release, 2026-11-07 11:20Z). The session opted into `notify_on_finish`, as an old Teams 1:1
  * session does, and its owner has a webhook subscription. The Brain roll hands the run to another brain, which resumes it
  * and finishes a few seconds later; the API roll lands while it does. The run is long as a whole and short since its
  * second claim, which is where the run was measured from, so its `run.completed` was never recorded and the chat that

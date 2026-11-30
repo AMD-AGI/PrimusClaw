@@ -18,7 +18,7 @@
  * an item that needs the user and was not announced is the silent sweep's. Except an answer (`tellUnsaidAnswers`): a report
  * of kind `answer` closes its item with what the user asked for, and nothing else will tell them. A turn woken to say one that
  * ended without saying it -- stopped for the user's next message (`preemptReportTurn`), failed, or written in plain text -- has
- * the system say it in its own words at once, not the silent sweep five minutes later (release gate run 1108021655-0c1088:
+ * the system say it in its own words at once, not the silent sweep five minutes later (a release gate run:
  * the file was delivered, the router's line said its content would follow, and nothing followed inside the scenario).
  *
  * Nor for a turn that handed a review to the person's channel (`turnHandedOffReview`): the channel answers that message itself, in

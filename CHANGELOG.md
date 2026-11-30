@@ -1640,7 +1640,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   "#381: 2 comments" still listed): each ended watch whose news is from the last 7 days has its branches read once with its owner's
   token, beside the poll pass and never holding it back (`claw_work_item_subscriptions.refs_read_at`, added at api start), claimed across replicas and
   never again; after the first passes following the release no GitHub call is made.
-- A worker's answer reaches the chat without waiting on the router (release gate run 1108021655-0c1088: the item delivered
+- A worker's answer reaches the chat without waiting on the router (a release gate run: the item delivered
   `result.md`, the chat showed "delivered result.md (28 B)", the router's line said the file's first line would follow, and it came
   only from the silent sweep five minutes later). An answer that comes with files the worker delivered is said whole by the system
   with them, before them, as a long answer already was, and the router is told it was sent. A router turn woken to say an answer that
@@ -1777,7 +1777,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   told as "上次我多算了 1 个，抱歉".
 - A long run taken over by another brain near its end (a Brain rolling update in the middle of it) is announced as a long run again:
   its `run.completed` was measured from the claim that resumed it, which clears and restamps `started_at`, so a 70-second run
-  resumed three seconds before its end ran "three seconds" and no notification was recorded (release claw-rel-1917, 2026-11-07).
+  resumed three seconds before its end ran "three seconds" and no notification was recorded (a release, 2026-11-07).
   A run is now measured across every claim from its run-time anchor, less the time it spent queued.
 - A run's `run.completed` / `run.failed` is no longer lost when the outbox write fails at the run's end (an API drain closing
   the database pool under it): the completion was stamped processed regardless, so its redelivery acked and the notification was
