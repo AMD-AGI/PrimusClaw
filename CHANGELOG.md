@@ -475,7 +475,8 @@ release version, and its `appVersion` stays `latest`.
   `READY` before it listened for `SIGUSR1`; a signal that reached Node first started its inspector and was lost, so no hook ever ran.
 - Personal agent: the sentence for a `recently_written` refusal ("Try again in a minute." / "过一分钟再试。") now says the seconds the
   connector measured ("Try again in 7 seconds." / "过 7 秒再试。"), and "10 seconds" (the window every connector has had) for a connector
-  that names none. The figure needs connector 0.3.7.
+  that names none. The figure needs connector 0.3.7. A queued message the machine refuses is told in the reason's words as well,
+  not as its bare code.
 - Connector: a conversation that had just ended (a `claude -p` that returned, a terminal that exited) kept showing as in use on the
   phone, with only the view-only button, for up to a sessions look (10 s) plus a heartbeat, and up to a heartbeat interval (30 s)
   when it had been resumed and ended again between two looks. A change in Claude Code's session registry, and the `Stop`,

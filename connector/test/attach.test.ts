@@ -1946,6 +1946,34 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     } finally { clearInterval(writer); }
   });
 
+  test("a prompt that finds the transcript fresh only when its agent is started again ends its turn with the same seconds the session closes with", async () => {
+    // The check before a prompt passes, and the guarded check that starts the agent a moment later finds a write (a terminal that came and went).
+    const h = await attachHarness({ timing: { recentWriteMs: 5_000 } });
+    const sid = await h.attach(REF);
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"type":"user"}\n');
+    const old = (Date.now() - 3_600_000) / 1000;
+    fs.utimesSync(file, old, old);
+    h.prompt(sid, "say one");
+    await h.turnEnd(sid, 1);
+    fs.appendFileSync(file, '{"type":"user","from":"the terminal"}\n');
+    fs.utimesSync(file, old, old);   // (the write has settled: the check before the prompt passes)
+    const real = AttachSupport.prototype.check;
+    AttachSupport.prototype.check = async function (this: AttachSupport, ref, o) {
+      return o.waitQuiet ? { ok: false, reason: "recently_written", detail: "its transcript was written 1 s ago", waitMs: 6_000 } : real.call(this, ref, o);
+    };
+    try {
+      h.prompt(sid, "say two");
+      const end = await h.claw.until("the prompt's turn to end", () => h.turnEnds(sid)[1]);
+      assert.equal(end.data.error, "recently_written");
+      assert.equal(end.data.wait_s, 6, "the turn's end names the seconds, as the session's closing does");
+      assert.match(String(end.data.hint), /wait 6 seconds, then try again/);
+      const closed = await h.claw.until("the session to close", () => h.claw.eventsOf(sid, "session_closed")[0]);
+      assert.deepEqual([closed.data.reason, closed.data.wait_s], ["recently_written", 6]);
+    } finally { AttachSupport.prototype.check = real; }
+  });
+
   test("no heartbeat is sent just because the quiet runs out: the conversation was offered all along", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({

@@ -1684,8 +1684,10 @@ export class Session {
     } catch (e) {
       started();
       const reason = e instanceof SessionRefusal ? e.reason : "adapter_unavailable";
-      const hint = hintFor(reason, this.agent);
-      this.emit("turn_end", { stopReason: "error", error: reason, ...(hint ? { hint } : {}), cmd_id: cmdId, cmd_seq: cmdSeq });
+      // (a `recently_written` that the guarded start of the agent found carries its seconds here as it does in the session's closing)
+      const wait = e instanceof SessionRefusal && e.waitS !== undefined ? { wait_s: e.waitS } : {};
+      const hint = withHint({ reason, ...wait }, this.agent).hint;
+      this.emit("turn_end", { stopReason: "error", error: reason, ...wait, ...(hint ? { hint } : {}), cmd_id: cmdId, cmd_seq: cmdSeq });
       this.env.store.endTurn(this.id);
       // Not signed in (yet): the session stays, and the next message tries again once someone has signed in there.
       if (reason === "agent_auth_required") return;

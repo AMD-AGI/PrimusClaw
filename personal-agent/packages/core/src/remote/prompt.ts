@@ -16,6 +16,7 @@ import type { RemoteState } from "../ports/store/remote.js";
 import type { JsonObject } from "../json.js";
 import { type Conversation, type FetchedFile, textMessage } from "../ports/surface.js";
 import { READ_ONLY_REASONS, readOnlyRefused, sessionTitle, terminalClosedLine } from "./lines.js";
+import { describe } from "./connector/reasons.js";
 import type { StatusBoard } from "./board.js";
 import type { RemoteContext } from "./context.js";
 import type { Provider } from "./ended.js";
@@ -159,7 +160,8 @@ export class Prompts {
         this.closeTurn(p.chatKey, state);
         this.runner.stopReading(p.chatKey);
       }
-      if (refused !== undefined) await this.say(p.to, text.queuedRefused({ reason: refused }));
+      if (refused !== undefined)
+        await this.say(p.to, text.queuedRefused({ reason: describe(refused, this.state.lang(p.chatKey)) }));
       return;
     }
     if (reader) return; // (the turn in front ended while it was sent: its own turn is read already)
