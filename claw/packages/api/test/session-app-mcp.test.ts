@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A hosted application's session-level MCP, API side (hosting design 5.8):
+ * A hosted application's session-level MCP, API side (hosted-app design §5.8):
  * the internal routes that record and remove where it answers, and the merge
  * into a turn's `mcp_servers` at dispatch, over a real Postgres.
  *

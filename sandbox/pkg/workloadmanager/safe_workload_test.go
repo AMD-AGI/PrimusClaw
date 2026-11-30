@@ -36,7 +36,7 @@ func TestWorkloadObjectUsesTemplateResources(t *testing.T) {
 		TemplateID:    "ar-run-dev-g2",
 		Role:          "dev",
 		SessionID:     "s-8f2a",
-		Workspace:     "top-models",
+		Workspace:     "pool-gpu-2",
 		UserID:        "u-123",
 		UserName:      "alice",
 		GrantID:       "gr-01jb7m9k2x",
@@ -128,7 +128,7 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "sandbox-pod",
-			Namespace: "top-models",
+			Namespace: "pool-gpu-2",
 			Labels:    map[string]string{safeWorkloadIDLabel: sandboxID},
 		},
 		Spec:   corev1.PodSpec{NodeName: "node-b"},
@@ -158,7 +158,7 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 		Namespace:   ci.Namespace,
 		Role:        "dev",
 		SessionID:   "s-8f2a",
-		Workspace:   "top-models",
+		Workspace:   "pool-gpu-2",
 		UserID:      "u-123",
 		UserName:    "alice",
 		GrantID:     "gr-01jb7m9k2x",
@@ -169,7 +169,7 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.SandboxName != sandboxID || result.Namespace != "top-models" || result.PodIP != "10.2.0.4" ||
+	if result.SandboxName != sandboxID || result.Namespace != "pool-gpu-2" || result.PodIP != "10.2.0.4" ||
 		result.PodPort != envdPort || result.NodeName != "node-b" || result.Kind != store.WorkloadKind || result.PreferredNodes != "node-a node-b" {
 		t.Fatalf("result=%+v", result)
 	}
@@ -185,7 +185,7 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 	if obj.GetAnnotations()[identityAttestationAnnotation] != "eyJ.identity" || obj.GetAnnotations()[grantAttestationAnnotation] != "eyJ.test" {
 		t.Fatalf("annotations=%v", obj.GetAnnotations())
 	}
-	if call.key != "ak-platform-key" || call.ws != "top-models" {
+	if call.key != "ak-platform-key" || call.ws != "pool-gpu-2" {
 		t.Fatalf("attest call=%+v", call)
 	}
 	if err := creator.Delete(context.Background(), result.SandboxName); err != nil {
@@ -229,7 +229,7 @@ func TestCreateDeletesFailedWorkload(t *testing.T) {
 		Namespace:   "agent-sandbox-system",
 		Role:        "dev",
 		SessionID:   "s-8f2a",
-		Workspace:   "top-models",
+		Workspace:   "pool-gpu-2",
 		UserID:      "u-123",
 		GrantID:     "gr-01jb7m9k2x",
 		Attestation: "eyJ.test",
@@ -301,7 +301,7 @@ func TestSigningSecretFollowsTheWorkload(t *testing.T) {
 	}
 	secret := stored.(*unstructured.Unstructured)
 	bound, _, _ := unstructured.NestedString(secret.Object, "metadata", "annotations", signingSecretWorkspaceAnnotation)
-	if bound != `["top-models"]` {
+	if bound != `["pool-gpu-2"]` {
 		t.Fatalf("workspace binding=%q", bound)
 	}
 	kind, _, _ := unstructured.NestedString(secret.Object, "metadata", "labels", signingSecretTypeLabel)
@@ -355,7 +355,7 @@ func TestSigningSecretIsDeletedWhenCreateFails(t *testing.T) {
 func signingCreateRequest(sandboxID string) e2b.CreateRequest {
 	return e2b.CreateRequest{
 		SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Namespace: "agent-sandbox-system",
-		Role: "dev", SessionID: "s-8f2a", Workspace: "top-models",
+		Role: "dev", SessionID: "s-8f2a", Workspace: "pool-gpu-2",
 		UserID: "u-123", GrantID: "gr-01jb7m9k2x", Attestation: "eyJ.test",
 		SubjectKey: "ak-platform-key", SigningKeyPEM: "test-private-key", Timeout: time.Minute,
 	}
@@ -372,7 +372,7 @@ func signingWorkloadCreator(t *testing.T, sandboxID, phase string) (*SafeWorkloa
 	}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: "sandbox-pod", Namespace: "top-models",
+			Name: "sandbox-pod", Namespace: "pool-gpu-2",
 			Labels: map[string]string{safeWorkloadIDLabel: sandboxID},
 		},
 		Spec:   corev1.PodSpec{NodeName: "node-b"},
@@ -470,7 +470,7 @@ func TestOwnerKeyCreateForwardsTheCallerKey(t *testing.T) {
 	if _, err := creator.Create(context.Background(), ownerCreateRequest(sandboxID)); err != nil {
 		t.Fatal(err)
 	}
-	if call.key != "ak-caller-key" || call.ws != "top-models" || call.sandbox != sandboxID || call.gpus != 2 {
+	if call.key != "ak-caller-key" || call.ws != "pool-gpu-2" || call.sandbox != sandboxID || call.gpus != 2 {
 		t.Fatalf("attest call=%+v", call)
 	}
 	stored, err := dc.Tracker().Get(workloadGVR, "", sandboxID)
@@ -502,7 +502,7 @@ func TestWorkloadNameMatchesSandboxID(t *testing.T) {
 	}
 	req := e2b.CreateRequest{
 		SandboxID: sandboxID, TemplateID: "tpl", Namespace: "ns",
-		Role: "dev", SessionID: "s-8f2a", Workspace: "top-models",
+		Role: "dev", SessionID: "s-8f2a", Workspace: "pool-gpu-2",
 		GrantID: "gr-01jb7m9k2x", Attestation: "eyJ.test",
 	}
 	if err := validateWorkloadRequest(req); err != nil {
@@ -603,7 +603,7 @@ func TestWorkloadObjectCarriesStepsAndHostPaths(t *testing.T) {
 	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
 	obj, err := workloadObject(sandboxID, e2b.CreateRequest{
 		SandboxID: sandboxID, TemplateID: ci.Name, Role: "dev", SessionID: "s-8f2a",
-		Workspace: "top-models", GrantID: "gr-01jb7m9k2x", Attestation: "eyJ.test",
+		Workspace: "pool-gpu-2", GrantID: "gr-01jb7m9k2x", Attestation: "eyJ.test",
 	}, ci)
 	if err != nil {
 		t.Fatal(err)
@@ -625,7 +625,7 @@ func TestWorkloadObjectCarriesStepsAndHostPaths(t *testing.T) {
 func TestWorkloadObjectCarriesTheWorkspaceStorageMode(t *testing.T) {
 	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
 	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-measurement-g1", Role: "measurement", SessionID: "s-8f2a",
-		Workspace: "top-models", GrantID: "gr-1", Attestation: "eyJ.test"}
+		Workspace: "pool-gpu-2", GrantID: "gr-1", Attestation: "eyJ.test"}
 	for mode, want := range map[runtimev1alpha1.WorkspaceStorageMode]map[string]string{
 		runtimev1alpha1.WorkspaceStorageOff:      {useWorkspaceStorageAnnotation: "false"},
 		runtimev1alpha1.WorkspaceStorageReadOnly: {workspaceStorageReadOnlyAnnotation: "true"},
@@ -666,7 +666,7 @@ func TestWorkloadObjectCarriesTheWorkspaceStorageMode(t *testing.T) {
 func TestWorkloadObjectRefusesAGrantHostPathWithTheWorkspaceStorageOn(t *testing.T) {
 	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
 	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-measurement-g1", Role: "measurement", SessionID: "s-8f2a",
-		Workspace: "top-models", GrantID: "gr-1", Attestation: "eyJ.test"}
+		Workspace: "pool-gpu-2", GrantID: "gr-1", Attestation: "eyJ.test"}
 	withCache := func(grantID string, storage runtimev1alpha1.WorkspaceStorageMode) *runtimev1alpha1.CodeInterpreter {
 		ci := testCodeInterpreter()
 		if grantID != "" {
@@ -736,7 +736,7 @@ func TestWorkloadObjectCarriesLayersAnnotation(t *testing.T) {
 	ci := testCodeInterpreter()
 	ci.Spec.Template.Layers = []runtimev1alpha1.SandboxLayer{{Image: image, From: "/layer", Mount: "/opt/host"}}
 	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
-	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Role: "dev", SessionID: "s-8f2a", Workspace: "top-models", GrantID: "gr-1", Attestation: "eyJ.test"}
+	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Role: "dev", SessionID: "s-8f2a", Workspace: "pool-gpu-2", GrantID: "gr-1", Attestation: "eyJ.test"}
 	obj, err := workloadObject(sandboxID, req, ci)
 	if err != nil {
 		t.Fatal(err)
@@ -813,7 +813,7 @@ func TestWaitRunningNamesTheLastWorkloadStatus(t *testing.T) {
 			creator := NewSafeWorkloadCreator(dc, fake.NewClientBuilder().Build())
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
-			_, _, _, err := creator.waitRunning(ctx, name, "global-cpu")
+			_, _, _, err := creator.waitRunning(ctx, name, "pool-cpu")
 			if err == nil {
 				t.Fatal("waitRunning returned no error")
 			}

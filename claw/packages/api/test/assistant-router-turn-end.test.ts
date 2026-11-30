@@ -16,11 +16,11 @@
  *   T7  the completion handler asks for it when a router turn ends, and the user's say is there afterwards
  *   T8  a fault delivering it (the database failing over) is tried again by the completion handler, not given up
  *   T9  a turn whose every say came before its last lookup answered ("查一下 Autopilot 的状态。", then the lookup, then the answer in
- *       plain text: the parity run's K2; a lookup that failed as well) has its text delivered as the answer, once; a say after the lookup, a refused say, or no
+ *       plain text; a lookup that failed as well) has its text delivered as the answer, once; a say after the lookup, a refused say, or no
  *       lookup at all leaves the turn alone as in T2
  *   T10 every such turn is counted by what its end did (`claw_assistant_router_unsaid_total`): its text delivered, delivered in place
  *       of an early line (K2), the system's notice, said with an internal id left out, or left unsaid after a say that answered; a turn
- *       that said its answer is not counted; an attach command for the user to send is delivered as written (N23)
+ *       that said its answer is not counted; an attach command for the user to send is delivered as written
  *   T11 a turn a worker's answer woke that ended without saying it -- stopped for the user's next message, failed, written in plain
  *       text, or silent -- has the answer said by the system at once, once, about the item (release gate run 1108021655-0c1088: the
  *       turn was stopped for the next message and the answer came only from the silent sweep five minutes later); a turn that said it,
@@ -248,7 +248,7 @@ describe("assistant router turn end", { skip }, () => {
       }
     };
     const LINE = "查一下 Autopilot 的状态。";
-    const ANSWER = "三个节点都 unhealthy，是因为节点池不可用：crsuse2-m2m-v3-173 在退避中，18:30 UTC 恢复。";
+    const ANSWER = "三个节点都 unhealthy，是因为节点池不可用：gpu-node-173 在退避中，18:30 UTC 恢复。";
     const said = async (text: string) =>
       w.q("INSERT INTO claw_assistant_says (say_id, user_id, text, fallback) VALUES (gen_random_uuid(), 'alice', $1, false)", [text]);
 
@@ -395,7 +395,7 @@ describe("assistant router turn end", { skip }, () => {
     assert.equal(await end(await endedTurn("autopilot 有几台节点"), { finalText: "有 3 台（会话 3f2b8c1e-9a4d-4e6f-8b2a-1c5d7e9f0a3b）。" }), "said");
     assert.deepEqual(await gained(), { redacted: 1 });
 
-    // A turn whose plain text is an attach command for the user to send: delivered as written, not withheld (N23).
+    // A turn whose plain text is an attach command for the user to send: delivered as written, not withheld.
     await w.q("TRUNCATE claw_assistant_says");
     const attach = "发送 /agent attach 8bd9c2e4-1f3a-4b5c-9d6e-7f8a9b0c1d2e 就能连到那个会话。";
     assert.equal(await end(await endedTurn("怎么链接？"), { finalText: attach }), "said");

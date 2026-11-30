@@ -132,7 +132,7 @@ export function parseReadTaint(raw: unknown): ReadTaint | null {
  *
  * It says that the lookup ran and answered, not only that its result is gone. Told only "not kept, look it up again", a model that
  * sees its earlier say with numbers and no data under it concludes that answer was never checked, and opens the next one with
- * "上一条回答没有查证，请忽略" (the parity run's K1, 2026-11-06): a correct answer disowned, and the user told to distrust it.
+ * "上一条回答没有查证，请忽略" (2026-11-06): a correct answer disowned, and the user told to distrust it.
  */
 export const EARLIER_READ_PLACEHOLDER =
   "[This lookup ran in that earlier turn and answered there. What that turn said after it came from what it returned (or from " +

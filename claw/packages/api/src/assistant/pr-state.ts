@@ -7,7 +7,7 @@
  * (`review-tools.ts`, `reviewStart`).
  *
  * A request to review and merge pull requests that were merged already was answered with a question about the reviewer, twice in real
- * use (Yihan stopped those reviews by hand) and once in the parity run of 2026-11-06 (G3): nothing looked at the pull requests. Then
+ * use (those reviews were stopped by hand) and once in a run of 2026-11-06: nothing looked at the pull requests. Then
  * review_start looked first and refused a merged one, but the request still went out as a write the platform refused (parity G3,
  * 2026-11-07, scored as a review started). Now the router reads the state with `pr_state`, which only reads, and answers a merged or
  * closed pull request itself; review_start's own check stays behind it.
@@ -237,7 +237,7 @@ export async function pullStates(userId: string, sessionId: string, prs: readonl
   let failed = 0;
   // GitHub answers 404 both for a number the repository has no pull request of and for a repository the reader cannot see: the
   // repository is read once (per repository) to tell them apart, so only a number missing from a repository that was read is
-  // `not_found` (2026-11-08 E249: "#99999" was said to be "could not be read" rather than "does not exist").
+  // `not_found` (2026-11-08: "#99999" was said to be "could not be read" rather than "does not exist").
   const repoSeen = new Map<string, Promise<boolean>>();
   const repoReadable = (p: PrRef): Promise<boolean> => {
     const key = `${p.owner}/${p.repo}`.toLowerCase();

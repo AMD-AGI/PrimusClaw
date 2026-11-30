@@ -248,7 +248,7 @@ test("late worker completion repairs the original turn, tools, and summary witho
 
 test("a call that failed or was refused (status error) keeps its answer in the turn the history is rebuilt from", async () => {
   // Brain records a call whose tool answered its own error (a refused review_start: already_merged) as "error", not "success"
-  // (parity G3, 2026-11-07); the model still read that answer, so the turn keeps it beside the call.
+  // (2026-11-07); the model still read that answer, so the turn keeps it beside the call.
   await deliverTool(MESSAGE, "refused-tool", "start");
   await deliverTool(MESSAGE, "refused-tool", "error");
   await deliverTool(MESSAGE, "worked-tool", "start");

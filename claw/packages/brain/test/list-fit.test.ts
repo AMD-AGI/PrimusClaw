@@ -21,12 +21,12 @@ import { countBy, fitJsonResult, LIST_FIT_MAX_CHARS } from "../src/agent/list-fi
 import { fitsAsList, truncateToolResult } from "../src/agent/agent-loop.js";
 
 const pools = Array.from({ length: 40 }, (_, i) => ({
-  pool_id: `pool-${String(i).padStart(2, "0")}-${"x".repeat(30)}`, namespace: i < 30 ? "" : "autopilot-acceptance", policy_revision: 90000 + i,
-  max_running: 0, layout: i % 2 ? null : { node_count: 1, gpu_count: 8, qos_ladder: ["amd-burst-qos"], fields: { partitions: ["amd-spur-v2"] } },
+  pool_id: `pool-${String(i).padStart(2, "0")}-${"x".repeat(30)}`, namespace: i < 30 ? "" : "acceptance", policy_revision: 90000 + i,
+  max_running: 0, layout: i % 2 ? null : { node_count: 1, gpu_count: 8, qos_ladder: ["burst-qos"], fields: { partitions: ["partition-a"] } },
 }));
 const allocations = Array.from({ length: 57 }, (_, i) => ({
-  allocation_id: `alloc-${i}-${"y".repeat(28)}`, pool_id: i < 40 ? "pool-top-models" : i < 52 ? "pool-acceptance" : "pool-hyperloom",
-  phase: i % 3 === 0 ? "Ready" : i % 3 === 1 ? "Released" : "Pending", node: `crsuse2-m2m-v3-${200 + i}`, submitted_at: `2026-11-06T0${i % 10}:00:00Z`,
+  allocation_id: `alloc-${i}-${"y".repeat(28)}`, pool_id: i < 40 ? "pool-gpu-2" : i < 52 ? "pool-acceptance" : "pool-hyperloom",
+  phase: i % 3 === 0 ? "Ready" : i % 3 === 1 ? "Released" : "Pending", node: `gpu-node-${200 + i}`, submitted_at: `2026-11-06T0${i % 10}:00:00Z`,
 }));
 const status = { generated_at: "2026-11-06T15:15:58Z", cluster_enabled: true, pools, allocations };
 
@@ -38,11 +38,11 @@ test("L1 Autopilot's pools and allocations are counted whole, both lists keep th
   const fit = JSON.parse(seen);
   assert.equal(fit.complete, false);
   assert.deepEqual(fit.in_result, { pools: 40, allocations: 57 });
-  assert.deepEqual(fit.by.allocations.pool_id, { "pool-top-models": 40, "pool-acceptance": 12, "pool-hyperloom": 5 });
+  assert.deepEqual(fit.by.allocations.pool_id, { "pool-gpu-2": 40, "pool-acceptance": 12, "pool-hyperloom": 5 });
   assert.deepEqual(fit.by.allocations.phase, { Ready: 19, Released: 19, Pending: 19 });
   assert.equal(fit.by.allocations.allocation_id, undefined, "one value per item is an id");
   assert.equal(fit.by.allocations.submitted_at, undefined, "a time is not a grouping");
-  assert.deepEqual(fit.by.pools.namespace, { "": 30, "autopilot-acceptance": 10 });
+  assert.deepEqual(fit.by.pools.namespace, { "": 30, "acceptance": 10 });
   assert.ok(fit.shown.pools > 0 && fit.shown.pools < 40);
   assert.ok(fit.shown.allocations > 0 && fit.shown.allocations < 57);
   assert.deepEqual(fit.result.pools, pools.slice(0, fit.shown.pools));
@@ -54,14 +54,14 @@ test("L1 Autopilot's pools and allocations are counted whole, both lists keep th
 
 test("L2 SaFE's page keeps its own totalCount beside the counts of what it sent", () => {
   const items = Array.from({ length: 50 }, (_, i) => ({
-    workloadId: `wl-${i}-${"z".repeat(200)}`, workspace: i < 35 ? "top-models" : "spur-vk", phase: i < 44 ? "Running" : "Failed",
+    workloadId: `wl-${i}-${"z".repeat(200)}`, workspace: i < 35 ? "pool-gpu-2" : "gpu-pool", phase: i < 44 ? "Running" : "Failed",
     userName: `user${i % 4}`, creationTime: "2026-11-06T06:00:00",
   }));
   const raw = JSON.stringify({ items, totalCount: 183 }, null, 2);
   const fit = JSON.parse(truncateToolResult(raw, "mcp__safe__workload_list", "/workspace/.tool-results/t.json"));
   assert.equal(fit.result.totalCount, 183);
   assert.deepEqual(fit.in_result, { items: 50 });
-  assert.deepEqual(fit.by.items.workspace, { "top-models": 35, "spur-vk": 15 });
+  assert.deepEqual(fit.by.items.workspace, { "pool-gpu-2": 35, "gpu-pool": 15 });
   assert.deepEqual(fit.by.items.phase, { Running: 44, Failed: 6 });
   assert.equal(fit.by.items.creationTime, undefined);
   assert.match(fit.note, /saved at \/workspace\/\.tool-results\/t\.json/);

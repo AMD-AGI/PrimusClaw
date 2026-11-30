@@ -30,7 +30,7 @@ import type { SandboxCreateParams, SandboxInstance, SandboxProvider } from "../s
 const { AppRunner } = await import("../src/apps/app-runner.js");
 const { World, MANIFEST, RUN_ID } = await import("./support/app-runner-world.js");
 
-const LABELS = { "autopilot.amd.com/preemptible": "false" };
+const LABELS = { "example.com/preemptible": "false" };
 const restores: Array<() => void> = [];
 afterEach(() => { for (const r of restores.splice(0).reverse()) r(); });
 

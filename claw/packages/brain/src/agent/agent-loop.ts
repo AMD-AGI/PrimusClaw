@@ -2860,7 +2860,7 @@ class AgentLoopRunner {
     await this.onEvent({
         // The tool's own error bit, which the counts above read: its answer was a failure (a call the platform refused, a refused
         // read, a tool that threw), not data, and the call is recorded as one that failed. A refused review_start (already_merged)
-        // was recorded as "success" and read as a review started (parity G3, 2026-11-07). Its text is still the tool_result a later
+        // was recorded as "success" and read as a review started (2026-11-07). Its text is still the tool_result a later
         // turn is rebuilt with (`completion-turns.ts` keeps an "error" result as it keeps a "success" one); is_error says the same
         // for readers of the earlier shape.
         type: "toolUsed", tool: toolName, actionId: toolId, status: toolOutcome.isError ? "error" : "success",

@@ -25,7 +25,7 @@ process.env.CLAW_GITHUB_REVIEW_MCP_SECRET = "t".repeat(40);
 process.env.CLAW_GITHUB_REVIEW_MCP_URL = "http://api.internal.example:8200/v1/internal/github-review/mcp";
 process.env.CLAW_ASSISTANT_ENABLED = "true";
 process.env.CLAW_ASSISTANT_REVIEW_ITEMS = "true";
-process.env.SANDBOX_CPU_NAMESPACE = "global-cpu";
+process.env.SANDBOX_CPU_NAMESPACE = "pool-cpu";
 process.env.CLAW_USER_SKILLS_ENABLED = "true";
 
 type Mod<T> = T extends Promise<infer U> ? U : never;

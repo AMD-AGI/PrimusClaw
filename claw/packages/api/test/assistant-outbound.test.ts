@@ -645,7 +645,7 @@ describe("assistant outbound", { skip }, () => {
       assert.equal(await review({ requested_by: "u1" }), `#${itemNo} "Review+merge AMD-AGI/demo#7" is blocked and needs your answer: GitHub says the branch has conflicts`);
     });
 
-    test("of a review blocked with the server's own English question, to a reviewer who writes Chinese, is Chinese throughout (N20)", async () => {
+    test("of a review blocked with the server's own English question, to a reviewer who writes Chinese, is Chinese throughout", async () => {
       await subscribe("u2");
       const assistants = await import("../src/assistant/assistant.js");
       const { sessionId } = await assistants.getOrCreateAssistant("u2");
@@ -1002,7 +1002,7 @@ describe("assistant outbound", { skip }, () => {
     }
     const shown = () => events.filter((e) => e.event.type === "AssistantSay").map((e) => ({ session: e.sessionId, text: String(e.event.text) }));
 
-    test("one the assistant said in its session is not said again, there or in the session that replaced it (2026-11-06: #119, #120, #121)", async () => {
+    test("one the assistant said in its session is not said again, there or in the session that replaced it (2026-11-06: three items)", async () => {
       const first = await assistantOf();
       const kept = await answeredItem("jobs.csv 按 workspace 汇总", "总计 39,144.2 GPU 小时");
       const reset = await answeredItem("后台运行 slow_job.sh", "RESULT=86972");

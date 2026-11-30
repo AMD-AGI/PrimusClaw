@@ -70,7 +70,7 @@ describe("claw_self_status on a database", { skip: postgresSkipReason() }, () =>
     await msg("m3", 40); await say("alice", new Date(ago(40).getTime() + 1_000), true); await say("bob", new Date(ago(40).getTime() + 1_000));
     await msg("m4", 30);
     await w.q(
-      "INSERT INTO claw_assistant_review_handoffs (handoff_id, user_id, reviewer_user_id, prs, merge, message_id) VALUES ('h1', 'alice', 'wei', ARRAY['a/b#1'], false, 'm4')",
+      "INSERT INTO claw_assistant_review_handoffs (handoff_id, user_id, reviewer_user_id, prs, merge, message_id) VALUES ('h1', 'alice', 'carol', ARRAY['a/b#1'], false, 'm4')",
     );
     await msg("m5", 2);
     await msg("m6", 30 * 60);

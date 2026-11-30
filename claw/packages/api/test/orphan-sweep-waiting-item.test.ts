@@ -9,7 +9,7 @@
  * and left it running; Brain's keepalive counted its six processes as running
  * background work (`keepalive.idle_handle_kept_background_work running:6`) and
  * this sweep deferred on the same verdict (`orphan_handles_background_work`),
- * so four global-cpu sandboxes stayed up for one to two hours behind review
+ * so four pool-cpu sandboxes stayed up for one to two hours behind review
  * items waiting on a held merge, or already done.
  *
  * These drive the real `reapOrphanHandles` with the real background-work reader

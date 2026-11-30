@@ -26,9 +26,9 @@ test("the default HITL_AUTO_ALLOW names load_skill next to read", () => {
 
 test("with HITL on, loading a skill is auto-allowed and asks nobody; a tool outside the list still does", async () => {
   const c = controller();
-  assert.equal(c.willAsk("load_skill", { name: "agent-board" }), false);
+  assert.equal(c.willAsk("load_skill", { name: "example-skill" }), false);
   assert.equal(c.willAsk("read", { path: "/workspace/x" }), false);
   assert.equal(c.willAsk("bash", { command: "ls" }), true, "the premise: HITL is asking about tools that are not listed");
-  const res = await c.beforeToolUse({ tool: "load_skill", input: { name: "agent-board" }, actionId: "a1", sessionId: "s" } as never);
+  const res = await c.beforeToolUse({ tool: "load_skill", input: { name: "example-skill" }, actionId: "a1", sessionId: "s" } as never);
   assert.deepEqual([res.action, (res as { by: string }).by], ["allow", "auto_allow"]);
 });

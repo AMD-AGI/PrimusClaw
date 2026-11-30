@@ -26,7 +26,7 @@ process.env.PROGRESSIVE_SKILLS_ENABLED = "true";
 delete process.env.PLATFORM_DEFAULTS_FILE;
 
 const md = (name: string, desc: string, marker: string) => `---\nname: ${name}\ndescription: ${desc}\n---\n${marker}\n`;
-pw.put("skills/board-ops/SKILL.md", md("board-ops", "Read the agent board", "BOARD-BODY-MARKER"));
+pw.put("skills/board-ops/SKILL.md", md("board-ops", "Read the board", "BOARD-BODY-MARKER"));
 pw.put("skills/board-ops/scripts/api.py", "print('board')\n");
 pw.put("skills/fleet-ops/SKILL.md", md("fleet-ops", "Operate the fleet", "FLEET-BODY-MARKER"));
 // Enough long-described skills that the capped on-demand list cannot hold them all.
@@ -65,7 +65,7 @@ async function run(over: Record<string, unknown>, script: Turn[]) {
 // --- the prompt, on its own ---
 
 const hintSkills = [
-  { name: "board-ops", description: "Read the agent board", toolId: 1, localDir: "/x" },
+  { name: "board-ops", description: "Read the board", toolId: 1, localDir: "/x" },
   { name: "fleet-ops", description: "Operate the fleet", toolId: 2, localDir: "/y" },
 ];
 
@@ -83,7 +83,7 @@ test("hint: with load_skill not allowed it is the wording from before the tool: 
   assert.ok(!/do not read or cat/.test(hint), "the one tool it has is not forbidden");
   assert.match(hint, /read its SKILL\.md with the read tool and follow it/);
   assert.match(hint, /Supporting files live next to SKILL\.md in the same directory/);
-  assert.match(hint, /- board-ops: Read the agent board {3}\[read \/workspace\/\.skills\/board-ops\/SKILL\.md\]/);
+  assert.match(hint, /- board-ops: Read the board {3}\[read \/workspace\/\.skills\/board-ops\/SKILL\.md\]/);
   assert.match(hint, /- fleet-ops: Operate the fleet {3}\[read \/workspace\/\.skills\/fleet-ops\/SKILL\.md\]/);
   assert.match(buildProgressiveSkillHint(hintSkills, "", false), /\[read \.skills\/board-ops\/SKILL\.md\]/, "no session dir: the relative base");
 });
@@ -108,7 +108,7 @@ test("an allowlist from before load_skill (read, bash, an MCP server): the tool 
   assert.ok(r.offered.includes("read") && r.offered.includes("bash"), "the tools the list names are");
   assert.ok(!r.prompt.includes("load_skill"), "nothing in the request mentions a tool the run does not have");
   assert.ok(!/do not read or cat/.test(r.prompt), "and `read` is not forbidden");
-  assert.match(r.prompt, /board-ops: Read the agent board {3}\[read [^\]]*\.skills\/board-ops\/SKILL\.md\]/);
+  assert.match(r.prompt, /board-ops: Read the board {3}\[read [^\]]*\.skills\/board-ops\/SKILL\.md\]/);
   assert.match(r.prompt, /read its SKILL\.md with the read tool/);
   // The skill is usable as it was: the read starts the sandbox, the skill's files are written first.
   assert.equal(r.attached, 1);

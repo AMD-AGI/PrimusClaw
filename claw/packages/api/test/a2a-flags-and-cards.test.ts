@@ -22,13 +22,13 @@ import { identityCallerMayUseA2a } from "../src/routes/a2a-flags.js";
 
 describe("F1 who may call with an identity-provider token", () => {
   const cases: Array<{ name: string; method: string | null; client: string | undefined; allowed: string[]; want: boolean }> = [
-    { name: "a named upstream service", method: "identity_token", client: "dispatron", allowed: ["dispatron"], want: true },
-    { name: "one of several", method: "identity_token", client: "teams-bot", allowed: ["dispatron", "teams-bot"], want: true },
-    { name: "a client nobody named", method: "identity_token", client: "claw-web", allowed: ["dispatron"], want: false },
-    { name: "nothing named, nobody is let in", method: "identity_token", client: "dispatron", allowed: [], want: false },
-    { name: "a token with no client id", method: "identity_token", client: undefined, allowed: ["dispatron"], want: false },
+    { name: "a named upstream service", method: "identity_token", client: "example-client", allowed: ["example-client"], want: true },
+    { name: "one of several", method: "identity_token", client: "teams-bot", allowed: ["example-client", "teams-bot"], want: true },
+    { name: "a client nobody named", method: "identity_token", client: "claw-web", allowed: ["example-client"], want: false },
+    { name: "nothing named, nobody is let in", method: "identity_token", client: "example-client", allowed: [], want: false },
+    { name: "a token with no client id", method: "identity_token", client: undefined, allowed: ["example-client"], want: false },
     { name: "a blank client id is no client id", method: "identity_token", client: "", allowed: [""], want: false },
-    { name: "a prefix of a name is not the name", method: "identity_token", client: "dispatron-x", allowed: ["dispatron"], want: false },
+    { name: "a prefix of a name is not the name", method: "identity_token", client: "example-client-x", allowed: ["example-client"], want: false },
     { name: "an API key is not asked", method: "api_key", client: undefined, allowed: [], want: true },
     { name: "a cookie is not asked", method: "cookie", client: undefined, allowed: [], want: true },
     { name: "no credential path (BYOK, dev) is not asked", method: null, client: undefined, allowed: [], want: true },

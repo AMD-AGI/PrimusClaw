@@ -14,7 +14,7 @@ export const APP_RUN_STATES = [
 export type AppRunState = (typeof APP_RUN_STATES)[number];
 
 /**
- * The `cloudevents/v1` event cursor's two shapes (hosting design 5.7), shared by
+ * The `cloudevents/v1` event cursor's two shapes (hosted-app design §5.7), shared by
  * Brain, which writes the cursor, and the API, which validates it: a segment file
  * name, and a CloudEvents `id` (a decimal string).
  */

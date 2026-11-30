@@ -20,7 +20,7 @@
  * as that command with a button, and runs only when they press it. So `merge=true` on a review this router starts or restarts does
  * not merge by itself for a person whose review mode is `high_risk_confirm`: the review's session holds its merge for their confirmation
  * (`config.merge_needs_confirmation`), which only that command or the card's button gives. A person who chose `fully_auto` asked for
- * merges nobody confirms, and their own sentence is enough (Yihan, 2026-11-18): the review merges once it approves, held only by what
+ * merges nobody confirms, and their own sentence is enough (2026-11-18): the review merges once it approves, held only by what
  * holds any of their reviews (the repository's own requirements, CI, open threads, an earlier hold of the same commit), and only while they keep that mode
  * (`config.started_by_assistant`). A review of someone else's account is not started here: it is handed to the person's channel
  * (`handOffReview`), which starts it as a review asked of that person, merging as their own review setting says.
@@ -231,7 +231,7 @@ const HAN = /\p{Script=Han}/u;
 
 /** The words of a text, lower-cased, where they stand: runs of letters and digits, a run of Chinese apart from the letters around it. */
 const WORD = /\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}])+/gu;
-/** What may stand between words written as one name: spaces and the marks names and addresses are written with ("Wei, Lei", "lei.wei"). */
+/** What may stand between words written as one name: spaces and the marks names and addresses are written with ("Quinn, Reed", "reed.quinn"). */
 const NAME_GAP = /^[\s,.\uFF0C\u3001\u00B7_@'\u2019-]*$/u;
 /** A name of up to this many words is matched in any order of them; a longer one as written and reversed. */
 const NAME_ORDERS_MAX_WORDS = 4;
@@ -246,8 +246,8 @@ function orders(words: string[]): string[][] {
 
 /**
  * Every way a message may name this person, flattened (lower case, no spaces or marks): each word of their name, and its words run
- * together in any order ("Wei, Lei": `wei`, `lei`, `weilei`, `leiwei`), with or without a bracketed part; their user id; their email
- * and the part of it before the `@` ("lei.wei": `leiwei`); and each alias the channel gave. Two letters at least, three for an address's
+ * together in any order ("Quinn, Reed": `quinn`, `reed`, `quinnreed`, `reedquinn`), with or without a bracketed part; their user id; their email
+ * and the part of it before the `@` ("reed.quinn": `reedquinn`); and each alias the channel gave. Two letters at least, three for an address's
  * local part.
  */
 export function personHandles(p: ChannelPerson): string[] {
@@ -270,9 +270,9 @@ export function personHandles(p: ChannelPerson): string[] {
 
 /**
  * Where in the text a handle (`personHandles`) is written, as [start, end) spans of the lower-cased text. A Chinese one anywhere, since
- * a Chinese name runs into the words around it ("请王一涵帮我"); any other only as whole words, written as one ("weilei") or with spaces
- * or marks between them ("Wei, Lei", "lei.wei"), so `Lei` is not named by `Leila`, nor by `weilei`, and Latin letters next to Chinese
- * still stand on their own ("请Wei, Lei帮我").
+ * a Chinese name runs into the words around it ("请赵子安帮我"); any other only as whole words, written as one ("quinnreed") or with spaces
+ * or marks between them ("Quinn, Reed", "reed.quinn"), so `Reed` is not named by `Reedy`, nor by `quinnreed`, and Latin letters next to Chinese
+ * still stand on their own ("请Quinn, Reed帮我").
  */
 function handleSpans(x: ReadText, h: string, max = Infinity): Array<[number, number]> {
   const out: Array<[number, number]> = [];
@@ -345,8 +345,8 @@ const NAME_PLACES_MAX = 50;
  * Whether the person's own message names this person by something that is theirs alone among the people the channel listed: one of
  * their handles (`personHandles`: their name in any order of its words, run together or not, a part of it, their user id, their email
  * or the part of it before the `@`, an alias the channel gave), each only when no one else listed has the same (so two people called
- * Alex Chen, or two who share `Lei`, are told apart only by what differs), and only where it is not part of another listed person's
- * longer handle (`王一涵` in `王一涵娜`, `Alex Chen` in `Alex Chen Wu`). Being listed beside the message is the channel's say that the
+ * Erin Stone, or two who share `Reed`, are told apart only by what differs), and only where it is not part of another listed person's
+ * longer handle (`赵子安` in `赵子安娜`, `Erin Stone` in `Erin Stone Wu`). Being listed beside the message is the channel's say that the
  * person is there; this is the person's say that it is them. A message longer than `NAMES_TEXT_MAX` names nobody.
  */
 export function reviewerNamed(text: string, person: ChannelPerson & { user_id: string }, people: readonly ChannelPerson[]): boolean {
@@ -377,7 +377,7 @@ export function reviewerNamed(text: string, person: ChannelPerson & { user_id: s
 }
 
 /**
- * The listed people with a Claw user id whom the message may mean: any of their handles is written in it, theirs alone or not (`lei`
+ * The listed people with a Claw user id whom the message may mean: any of their handles is written in it, theirs alone or not (`reed`
  * of two people), or, when it writes none (or is longer than `NAMES_TEXT_MAX`), everyone listed. Who to offer the person to pick from when
  * their message names nobody alone.
  */
@@ -412,8 +412,8 @@ const replyWord = (text: string): string => (HAN.test(text) ? "确认" : "confir
 
 /**
  * Whether the message is, whole, the person's answer to which reviewer they meant: `确认` or `confirm`, then nothing but one listed person's
- * name or handle, and, in brackets after it, at most one more handle of the same person (`确认 Alex Chen (achen2)`): the shape of a reply
- * `reviewerReply` offers. A sentence that merely starts with the word ("确认下，请 Wei, Lei 帮我 review #304") is not one, nor is a message
+ * name or handle, and, in brackets after it, at most one more handle of the same person (`确认 Erin Stone (estone2)`): the shape of a reply
+ * `reviewerReply` offers. A sentence that merely starts with the word ("确认下，请 Quinn, Reed 帮我 review #304") is not one, nor is a message
  * longer than any reply can be (`REPLY_MAX_CHARS`), which is not read at all: this runs on the person's message and on several earlier ones.
  */
 export function isReviewerReply(text: string, people: readonly ChannelPerson[]): boolean {
@@ -432,7 +432,7 @@ export function isReviewerReply(text: string, people: readonly ChannelPerson[]):
 /**
  * The exact reply that picks this person among those listed: `确认 <name>` when their name is theirs alone (`reviewerNamed`), otherwise
  * the name with the first handle of theirs that tells them apart, in brackets: their address's local part, an alias, their address,
- * their user id (`确认 Alex Chen (achen2)`), so two people with one name, or with the same words in another order, can each be picked.
+ * their user id (`确认 Erin Stone (estone2)`), so two people with one name, or with the same words in another order, can each be picked.
  */
 export function reviewerReply(text: string, person: ChannelPerson & { user_id: string }, people: readonly ChannelPerson[]): string {
   const plain = `${replyWord(text)} ${person.name}`;
@@ -613,7 +613,7 @@ async function refuseMerged(userId: string, sessionId: string, prs: readonly PrR
 /**
  * `pr_state`: where each pull request stands on GitHub (open, merged with when and its merge commit, closed with when), read as the
  * person and only read. The router calls it before review_start, so a request about a pull request that is merged or closed is
- * answered without any write being asked for (parity G3, 2026-11-07). It returns no text anyone wrote on the pull request, so a turn
+ * answered without any write being asked for (2026-11-07). It returns no text anyone wrote on the pull request, so a turn
  * that read it may still act for the person.
  */
 export async function prState(claims: AssistantTokenClaims, args: { prs: unknown }): Promise<Record<string, unknown>> {
@@ -725,7 +725,7 @@ export async function reviewStart(
 
 /**
  * Whether a merge of a review the router starts or restarts as `actingAs`, for `userId`, waits for the acting user's own confirmation: not
- * for a review of their own account while their review mode is `fully_auto` (Yihan, 2026-11-18: under fully_auto the person's sentence is
+ * for a review of their own account while their review mode is `fully_auto` (2026-11-18: under fully_auto the person's sentence is
  * enough), always otherwise. Read now, when the review starts; the review keeps it until it is restarted.
  */
 export async function assistantMergeNeedsConfirmation(userId: string, actingAs: string): Promise<boolean> {

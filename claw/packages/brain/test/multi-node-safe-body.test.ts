@@ -349,11 +349,11 @@ test("headPodIp picks the live Ray head pod, used as the control-plane fallback"
   const detail = {
     pods: [
       { podId: "claw-1-ray-x-42svw", podIP: "172.16.0.20", phase: "Running" },
-      { podId: "claw-1-ray-x-f6xw4-1-worker-rrpzg", podIP: "172.16.6.231", phase: "Running" },
-      { podId: "claw-1-ray-x-f6xw4-head-x8lx8", podIP: "172.16.6.230", phase: "Running" },
+      { podId: "claw-1-ray-x-f6xw4-1-worker-rrpzg", podIP: "172.16.0.231", phase: "Running" },
+      { podId: "claw-1-ray-x-f6xw4-head-x8lx8", podIP: "172.16.0.230", phase: "Running" },
     ],
   };
-  assert.equal(headPodIp(detail), "172.16.6.230");
+  assert.equal(headPodIp(detail), "172.16.0.230");
 
   // A dead head keeps its IP but serves nothing, so it must not be returned.
   assert.equal(

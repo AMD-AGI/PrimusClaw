@@ -15,11 +15,11 @@ import (
 
 // What SaFE's workload webhook admits on one MI355X node, written out from the
 // live NodeFlavors rather than derived from the per-card constants:
-//   - vk-mi355x (the crusoe-spur-vk workspace): 236 CPU, 2Ti memory. With
+//   - flavor-gpu (the pool-gpu workspace): 236 CPU, 2Ti memory. With
 //     cpu_reserve_percent 0.07 and mem_reserve_percent 0.05 SaFE admits
 //     236-ceil(16.52)=219 CPU and 2089072092774 bytes of memory, the
 //     max.available it printed when it refused the g8 measurement template.
-//   - amd-mi355x-example (crusoe): 3320629005Ki ephemeral storage, of which
+//   - flavor-gpu-b (cluster-b): 3320629005Ki ephemeral storage, of which
 //     max_ephemeral_store_percent 0.6 may go to one workload. This is the smaller
 //     of the two flavors' storage limits.
 var (

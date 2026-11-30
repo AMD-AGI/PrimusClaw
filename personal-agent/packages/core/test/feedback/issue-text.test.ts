@@ -57,7 +57,7 @@ const LINES: readonly (readonly [string, string, string])[] = [
   ["Doe, Jordan", "", "Reported by **Doe, Jordan**"],
   ["Doe, Jordan", "not an email", "Reported by **Doe, Jordan**"],
   ["", "a@b.com", "Reported by **unknown** (a@b.com)"],
-  ["O'Brien-Smith (AMD)", "o'brien@example.com", "Reported by **O'Brien-Smith (AMD)** (o'brien@example.com)"],
+  ["O'Brien-Smith (Acme)", "o'brien@example.com", "Reported by **O'Brien-Smith (Acme)** (o'brien@example.com)"],
   ["**bold** `code` [l](u) a_b", "", "Reported by **\\*\\*bold\\*\\* \\`code\\` \\[l\\](u) a\\_b**"],
   ["@octocat @team/x", "", "Reported by **@​octocat @​team/x**"],
   ["<b>x</b> & y", "", "Reported by **&lt;b&gt;x&lt;/b&gt; &amp; y**"],

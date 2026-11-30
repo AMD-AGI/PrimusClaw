@@ -86,7 +86,7 @@ function press(button: Button): JsonObject {
     id: "inv-1",
     replyToId: "card-1",
     serviceUrl: "https://smba.trafficmanager.net/amer/",
-    from: { id: "29:a", aadObjectId: "aad-a", name: "Hui Rui" },
+    from: { id: "29:a", aadObjectId: "aad-a", name: "Heidi Rowe" },
     recipient: { id: "28:bot" },
     conversation: { id: "a:1", conversationType: "personal" },
   };

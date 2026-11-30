@@ -13,7 +13,7 @@
 // that error and not to retry, the run does not provision a second time, and a
 // run that ends on it says the sentence without a code prefix.
 
-process.env.SANDBOX_CPU_NAMESPACE = "global-cpu";
+process.env.SANDBOX_CPU_NAMESPACE = "pool-cpu";
 
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -40,7 +40,7 @@ type NatsEmitter = import("../src/events/emitter.js").NatsEmitter;
 const USER_ID = "3f9c2b7d81e04a6fa1c5d2e8b7a90c41";
 const SAFE_403 = JSON.stringify({
   errorCode: "Primus.00003",
-  errorMessage: `The user(${USER_ID}) is not allowed to create workload, workspace: [global-cpu]`,
+  errorMessage: `The user(${USER_ID}) is not allowed to create workload, workspace: [pool-cpu]`,
 });
 
 /** Nothing a person cannot act on: no account id, no platform code, no HTTP, no JSON. */
@@ -72,30 +72,30 @@ const params = (namespace: string) => ({
 
 test("a 403 from SaFE in the CPU workspace is a terminal refusal that names the workspace and the next step", async () => {
   answer(403, SAFE_403);
-  const err = await new SafeWorkloadProvider().create(params("global-cpu")).then(() => null, (e: unknown) => e);
+  const err = await new SafeWorkloadProvider().create(params("pool-cpu")).then(() => null, (e: unknown) => e);
   assert.ok(err instanceof SandboxProvisionTerminalError, String(err));
   assert.equal(err.reason, SANDBOX_WORKSPACE_FORBIDDEN);
   assert.match(err.message, /You do not have a CPU sandbox workspace yet/);
-  assert.match(err.message, /global-cpu/);
-  assert.match(err.message, /Ask a SaFE administrator to add your account to the global-cpu workspace/);
+  assert.match(err.message, /pool-cpu/);
+  assert.match(err.message, /Ask a SaFE administrator to add your account to the pool-cpu workspace/);
   assertReadable(err.message);
   assert.equal(isRetryable(err), false, "a refused account is not redelivered");
 });
 
 test("a 403 in another workspace says sandbox workspace, not CPU", async () => {
-  answer(403, SAFE_403.replace("global-cpu", "crusoe-spur-vk"));
-  const err = await new SafeWorkloadProvider().create(params("crusoe-spur-vk")).then(() => null, (e: unknown) => e);
+  answer(403, SAFE_403.replace("pool-cpu", "pool-gpu"));
+  const err = await new SafeWorkloadProvider().create(params("pool-gpu")).then(() => null, (e: unknown) => e);
   assert.ok(err instanceof SandboxProvisionTerminalError);
-  assert.equal(err.message, sandboxWorkspaceForbiddenText("crusoe-spur-vk", false));
+  assert.equal(err.message, sandboxWorkspaceForbiddenText("pool-gpu", false));
   assert.ok(!/CPU/.test(err.message), err.message);
-  assert.match(err.message, /crusoe-spur-vk/);
+  assert.match(err.message, /pool-gpu/);
   assertReadable(err.message);
 });
 
 test("any other 4xx is the platform refusing the request: terminal, sandbox_rejected, with what it said", async () => {
   for (const status of [400, 401, 404, 409, 422]) {
     answer(status, "body");
-    const err = await new SafeWorkloadProvider().create(params("global-cpu")).then(() => null, (e: unknown) => e);
+    const err = await new SafeWorkloadProvider().create(params("pool-cpu")).then(() => null, (e: unknown) => e);
     assert.ok(err instanceof SandboxProvisionTerminalError, `HTTP ${status}`);
     assert.equal(err.reason, "sandbox_rejected", `HTTP ${status}`);
     assert.equal(err.message, `The platform refused to create the sandbox (HTTP ${status}): body`);
@@ -106,7 +106,7 @@ test("any other 4xx is the platform refusing the request: terminal, sandbox_reje
 test("a 5xx, or a 4xx that means later, keeps the retryable error it had", async () => {
   for (const status of [408, 425, 429, 500, 503]) {
     answer(status, "body");
-    const err = await new SafeWorkloadProvider().create(params("global-cpu")).then(() => null, (e: unknown) => e);
+    const err = await new SafeWorkloadProvider().create(params("pool-cpu")).then(() => null, (e: unknown) => e);
     assert.ok(!(err instanceof SandboxProvisionTerminalError), `HTTP ${status}`);
     assert.equal((err as Error).message, `Create Hands failed: HTTP ${status} body`);
     globalThis.fetch = realFetch!;
@@ -117,7 +117,7 @@ test("a 5xx, or a 4xx that means later, keeps the retryable error it had", async
 
 test("a lazy open refused this way tells the model the readable reason and not to retry", () => {
   const refused = new SandboxAttachError(
-    new SandboxProvisionTerminalError(SANDBOX_WORKSPACE_FORBIDDEN, sandboxWorkspaceForbiddenText("global-cpu", true)),
+    new SandboxProvisionTerminalError(SANDBOX_WORKSPACE_FORBIDDEN, sandboxWorkspaceForbiddenText("pool-cpu", true)),
   );
   const text = explainHandsError(refused, "bash", { command: "ls" });
   assert.ok(text.startsWith("Error: the sandbox could not be started: You do not have a CPU sandbox workspace yet"), text);
@@ -175,7 +175,7 @@ async function refusedRun(): Promise<{ calls: number; second: unknown; events: R
     // The real provider behind the open, so the error is the one SaFE's 403 produces.
     ensureHands: (async () => {
       calls++;
-      await new SafeWorkloadProvider().create(params("global-cpu"));
+      await new SafeWorkloadProvider().create(params("pool-cpu"));
       throw new Error("unreachable");
     }) as never,
     destroyHands: noop(undefined),
@@ -236,7 +236,7 @@ test("a run refused the workspace provisions once, and ends saying the readable 
   assert.ok(done, JSON.stringify(events.map((e) => e.type)));
   assert.equal(done.failed, true);
   assert.equal(done.failure_reason, SANDBOX_WORKSPACE_FORBIDDEN);
-  assert.equal(done.final_text, sandboxWorkspaceForbiddenText("global-cpu", true));
+  assert.equal(done.final_text, sandboxWorkspaceForbiddenText("pool-cpu", true));
 
   const status = events.find((e) => e.type === "sandboxStatus" && e.status === "failed");
   assert.equal(status?.reason, SANDBOX_WORKSPACE_FORBIDDEN);

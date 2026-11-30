@@ -495,7 +495,7 @@ export class AttachSupport {
       // in a terminal" (2026-11-11 guide re-check, 3 of 3).
       const holders = listedHolders.filter((e) => !ownHolder(e));
       // A process proven by this very scan to have it open holds it, whatever the live list (made from another scan) says
-      // (Wei Lei, #612: two scans that disagree must not make it free).
+      // (#612: two scans that disagree must not make it free).
       for (const b of blind ?? []) {
         if (b.sessionId === l.ref && !holders.some((e) => e.pid === b.pid && !e.foreign)) {
           holders.push({ pid: b.pid, sessionId: b.sessionId, status: null, waitingFor: null, cwd: b.cwd, foreign: false, via: "blind" });
@@ -925,7 +925,7 @@ export class AttachSupport {
     // A process whose row cannot be read, proven to hold a conversation by what it has open, holds it as a row would say.
     const own = new Set(this.d.registry.list().map((r) => r.pgid));
     // A scan that does not answer in time (or fails) leaves unknown who holds what: no answer at all, never one without them
-    // (Wei Lei, #612: "[]" here let a conversation such a process holds look free).
+    // (#612: "[]" here let a conversation such a process holds look free).
     const scanned = await within(this.scanBlind().catch(() => null), this.blindCheckMs, null);
     if (scanned === null && blind) throw new TwinCheckError("the processes whose Claude Code registry row cannot be read could not be looked at in time");
     for (const b of scanned ?? []) {
@@ -1326,7 +1326,7 @@ export async function provenBlindHold(configDir: string, b: { pid: number; cwd: 
     if (mtime !== null && mtime < startedAt - BLIND_START_SLACK_MS) continue;
     if (id === ref) { if (mtime === null) return null; own = true; continue; }
     // Any other conversation written since (or whose time cannot be told) may be the one it moved to: whoever else wrote it, a
-    // headless run or another process with a row (codex r5, r8; Wei Lei), says nothing about this process not being on it too.
+    // headless run or another process with a row (codex r5, r8), says nothing about this process not being on it too.
     others.push(file);
   }
   if (!own) return null;
@@ -1344,7 +1344,7 @@ export async function provenBlindHold(configDir: string, b: { pid: number; cwd: 
 /** How much of the end of a transcript is read for its name. */
 const TITLE_TAIL_BYTES = 1024 * 1024;
 /**
- * A candidate (`strict`) is read whole up to this size, so that one with no name is known to have none (autopilot-devpod: an
+ * A candidate (`strict`) is read whole up to this size, so that one with no name is known to have none (example-devpod: an
  * interactive conversation of 1.09 MB without a name, written since its torn-row process started, kept the proof from being made).
  */
 const TITLE_WHOLE_BYTES = 8 * 1024 * 1024;

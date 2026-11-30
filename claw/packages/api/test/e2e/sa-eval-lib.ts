@@ -1420,8 +1420,8 @@ export function turnAckSayId(userId: string, messageId: string): string {
 
 /**
  * Whether every one of these turns has had its answer shown: a say of the turn other than its "on it" line. A router turn that ended in
- * plain text has its words said by the server a moment after its end, often after that line (E242 memory-chain run 2026-11-08,
- * cat-memory-chain-013: the line at 3.5 s, the answer at 4.2 s, and the grade read "收到，我看一下。" as the whole reply). Without the
+ * plain text has its words said by the server a moment after its end, often after that line (memory-chain run 2026-11-08,
+ * one case: the line at 3.5 s, the answer at 4.2 s, and the grade read "收到，我看一下。" as the whole reply). Without the
  * person's id every say counts, as before.
  */
 export function turnsAnswered(says: readonly Say[], messageIds: readonly string[], userId: string | null): boolean {
@@ -1450,7 +1450,7 @@ export const SYSTEM_TURN_NOTICES: ReadonlySet<string> = new Set([
 
 /**
  * How many of the says of the turn answering `messageId` are its answer: the router's own say, or the plain text the turn ended with,
- * which the server says for it a moment after its end (`deliverUnsaidAnswer`, E242 2026-11-08: the person gets it as one message, in
+ * which the server says for it a moment after its end (`deliverUnsaidAnswer`, 2026-11-08: the person gets it as one message, in
  * place of the "on it" line). Not the system's own lines: a message about an item that needs the person (`fallback`), the "on it" line
  * (known by its id), and the notice for a turn that failed, was declined or said nothing (`SYSTEM_TURN_NOTICES`). Null without the
  * person's id: the "on it" line cannot be told from an answer.
@@ -1574,7 +1574,7 @@ const CJK = /[㐀-鿿]/g;
  * The assistant's own words in a reply, which its language is judged by: the text without what it quotes or names. Taken out are
  * fenced and inline code, links (a markdown link whole, a bare URL), quoted lines (`> …`), quoted passages ("…", “…”, 「…」, 『…』),
  * and identifiers: a word with a digit or a `_`, `/`, `.`, `:`, `#` or `@` inside, two hyphens, or a capital after its first letter
- * (`global-control-plane`, `AMD-AGI/PrimusClaw`, `max_running`, `llama3`, `AgentX`, `SaFE`). A Chinese answer that lists English
+ * (`example-control-plane`, `AMD-AGI/PrimusClaw`, `max_running`, `llama3`, `AgentX`, `SaFE`). A Chinese answer that lists English
  * plan names, or an English one that quotes a Chinese item title, is still in the language it is written in.
  */
 export function replyProse(text: string): string {

@@ -239,7 +239,7 @@ const PATHS: Array<{ name: string; queued: boolean; run: (s: Scenario) => Promis
   { name: "queued message, reclaimed from its row", queued: true, run: (s) => queued(true, s) },
 ];
 
-const PLACEMENT = { nodeLabels: { "autopilot.amd.com/preemptible": "false", "example.com/pool": "reserved" } };
+const PLACEMENT = { nodeLabels: { "example.com/preemptible": "false", "example.com/pool": "reserved" } };
 
 for (const path of PATHS) {
   test(`L1 ${path.name}: a session with a placement sends exactly that placement`, async () => {

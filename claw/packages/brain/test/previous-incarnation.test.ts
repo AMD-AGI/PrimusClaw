@@ -84,7 +84,7 @@ test("I2 a lock written after the restart -- this process's own -- is kept", asy
 });
 
 test("I3 without a pod-scoped BRAIN_ID nothing is touched", async () => {
-  assert.equal(incarnationPod({ BRAIN_ID: "brain-yihan" }), undefined, "a local id several processes may share");
+  assert.equal(incarnationPod({ BRAIN_ID: "brain-alice" }), undefined, "a local id several processes may share");
   assert.equal(incarnationPod({ POD_NAME: "brain-abc", BRAIN_ID: "brain-default" }), undefined);
   assert.equal(incarnationPod({ POD_NAME: "brain-abc", BRAIN_ID: "brain-abc" }), "brain-abc");
 

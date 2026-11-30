@@ -16,9 +16,9 @@
       a router in the middle of a turn is left to drain its own queue
  *   W4  a router that cannot be woken does not lose the report: the system says it at once, once, not the sweep minutes later
  *   W5  after the user deleted the item's session, a result reaches the session made again before their first message there at once,
- *       once, saying where the item came from (2026-11-07 parity run, v369 B-short: 5 minutes late)
+ *       once, saying where the item came from (2026-11-07: 5 minutes late)
  *   W6  after the user deleted the item's session and spoke in the new one, the router is told where the item came from and its say
- *       about the item starts with it; an item of the current session is said as before (v369 B-talk: no marker)
+ *       about the item starts with it; an item of the current session is said as before (no marker)
  */
 import assert from "node:assert/strict";
 import test, { after, before, beforeEach, describe } from "node:test";

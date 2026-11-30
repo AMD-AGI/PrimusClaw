@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Brain -> API surface for the AppRunner's own state (hosting design 5.3.2).
+ * Brain -> API surface for the AppRunner's own state (hosted-app design §5.3.2).
  *
  *   GET   /v1/internal/app-runs/:taskId           the run row plus what it was asked to do
  *   GET   /v1/internal/app-runs/:taskId/secrets   the MCP token and grant keys, opened

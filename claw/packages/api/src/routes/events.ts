@@ -68,7 +68,7 @@ function shouldForward(evt: Record<string, unknown>, opts: ForwardOpts): boolean
  * True when `evt` (live, as stream message `liveId`) is a repeat of an app event
  * the database already holds under another stream sequence. The database is the
  * authority on what was already stored, whichever connection this is and however
- * long ago the first copy was published (hosting design 5.7). Names no `data`
+ * long ago the first copy was published (hosted-app design §5.7). Names no `data`
  * column: it asks only for the kept row's event_id.
  */
 export async function isRepeatOfStoredAppEvent(
