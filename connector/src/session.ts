@@ -19,7 +19,7 @@
  * event that names its mode also says whether it is `unattended`, so a phone always shows it.
  */
 import path from "node:path";
-import { TranscriptTail, isIdleStatus, unwrapPasted, type AttachSupport, type TranscriptUpdate } from "./attach.js";
+import { TranscriptTail, isIdleStatus, unwrapPasted, waitSeconds, type AttachSupport, type TranscriptUpdate } from "./attach.js";
 import type { Audit } from "./audit.js";
 import { ECHO_WAIT_MS, TerminalInput, TerminalInputUnseen, TerminalNotSubmitted, actsAsCommand, cleanInput, tmuxRunner, type PaneRef, type Readiness } from "./terminal-input.js";
 import { createHash } from "node:crypto";
@@ -152,7 +152,8 @@ export interface ModeInfo { id: string; name?: string; description?: string }
 
 /** A refusal that closes the session, with a stable reason a client can show. */
 export class SessionRefusal extends Error {
-  constructor(readonly reason: string, message?: string) { super(message ?? reason); }
+  /** `waitS`: for `recently_written`, the seconds the transcript still has to be quiet; it travels in the event, for a client to say. */
+  constructor(readonly reason: string, message?: string, readonly waitS?: number) { super(message ?? reason); }
 }
 
 /** Why a prompt that asks for an answer only is refused: its session types into a terminal, whose turns no one here can hold to that. */
@@ -406,7 +407,7 @@ export class Session {
         const ended = await support.endHolders(this.acpId, { waitMs: this.env.timing.takeoverWaitMs });
         if (!ended.ok) {
           this.audit("takeover_refused", { reason: ended.reason, detail: ended.detail.slice(0, 300) });
-          return this.refuse(new SessionRefusal(ended.reason, ended.detail));
+          return this.refuse(new SessionRefusal(ended.reason, ended.detail, ended.reason === "recently_written" ? waitSeconds(ended.waitMs) : undefined));
         }
         this.audit("terminal_ended", { acp_session_id: this.acpId, pids: ended.ended, detail: verdict.detail.slice(0, 300) });
         tookOver = true;
@@ -916,11 +917,16 @@ export class Session {
     const support = this.env.attach.get(this.agent.id);
     if (!support) throw new SessionRefusal("attach_unavailable", "this agent has no takeover support");
     if (!this.acpId) throw new SessionRefusal("adapter_cannot_resume", "no session to resume");
-    const verdict = await support.check(this.acpId, { transcript: true });
+    // A conversation that has just ended (a terminal that exited, a `claude -p` that returned) was written to on its way out: the
+    // start waits for the rest of that quiet instead of sending the person away, and refuses only a writer that does not stop.
+    const verdict = await support.check(this.acpId, { transcript: true, waitQuiet: true });
     if (!verdict.ok) {
       this.audit("attach_refused", { reason: verdict.reason, detail: verdict.detail.slice(0, 300) });
-      throw new SessionRefusal(verdict.reason, verdict.detail);
+      throw new SessionRefusal(verdict.reason, verdict.detail, verdict.reason === "recently_written" ? waitSeconds(verdict.waitMs) : undefined);
     }
+    if (verdict.waitedMs !== undefined) this.audit("attach_quiet_wait", { waited_ms: verdict.waitedMs });
+    // (closed from the chat while the start waited: nothing is started for it)
+    if (this.closed) throw new SessionRefusal("session_closed");
     this.inheritedWarningOk = true;
     const watch = this.watchTwins(support, this.acpId);
     try {
@@ -1666,8 +1672,9 @@ export class Session {
       if (refused) {
         started();
         this.audit("prompt_refused", { reason: refused.reason, detail: refused.detail.slice(0, 300) });
-        this.rejectCommand("prompt", cmdId, refused.reason, cmdSeq);
-        this.emit("turn_end", { stopReason: "error", error: refused.reason, cmd_id: cmdId, cmd_seq: cmdSeq });
+        const wait = refused.waitS !== undefined ? { wait_s: refused.waitS } : {};
+        this.rejectCommand("prompt", cmdId, refused.reason, cmdSeq, wait);
+        this.emit("turn_end", { stopReason: "error", error: refused.reason, ...wait, cmd_id: cmdId, cmd_seq: cmdSeq });
         this.env.store.endTurn(this.id); // (a turn carried on after a restart that could not start again ends here)
         return;
       }
@@ -1764,7 +1771,7 @@ export class Session {
    * when the transcript is no longer the size this adapter left it (a terminal that came and went between two
    * prompts); the next start reads the transcript afresh, after the full check.
    */
-  private async preflight(): Promise<{ reason: string; detail: string } | null> {
+  private async preflight(): Promise<{ reason: string; detail: string; waitS?: number } | null> {
     const support = this.env.attach.get(this.agent.id);
     const ref = this.acpId;
     if (!support || !ref) return { reason: "twin_check_failed", detail: "no takeover support" };
@@ -1780,7 +1787,7 @@ export class Session {
     const verdict = await support.check(ref, { ownPgid: live?.pid ?? null, transcript: live === null });
     if (!verdict.ok) {
       if (live) await this.dropAdapter();
-      return verdict;
+      return { reason: verdict.reason, detail: verdict.detail, ...(verdict.reason === "recently_written" ? { waitS: waitSeconds(verdict.waitMs) } : {}) };
     }
     if (live && this.transcriptMark !== null) {
       const now = support.transcriptSize(ref);
@@ -1963,7 +1970,7 @@ export class Session {
   }
 
   /** `close`, and the common end of every refusal. */
-  async close(reason: string): Promise<void> {
+  async close(reason: string, extra: Record<string, unknown> = {}): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.idle);
@@ -1980,7 +1987,7 @@ export class Session {
     if (this.env.uploadDir) dropSessionFiles(this.env.uploadDir, this.id);
     this.env.store.patch(this.id, { status: "closed" });
     this.audit("session_closed", { reason });
-    this.emit("session_closed", withHint({ reason }, this.agent));
+    this.emit("session_closed", withHint({ reason, ...extra }, this.agent));
   }
 
   /** A session that cannot be opened (or kept safe) is closed with the reason, never left half-open. */
@@ -1990,7 +1997,7 @@ export class Session {
     const r = e instanceof SessionRefusal ? e : mapAdapterError(e);
     this.env.log.warn("session refused", { session: this.id, reason: r.reason, message: r.message });
     this.audit("session_refused", { reason: r.reason, message: r.message.slice(0, 300) });
-    await this.close(r.reason);
+    await this.close(r.reason, r.waitS !== undefined ? { wait_s: r.waitS } : {});
   }
 
   /** A command refused; a prompt's refusal names it by `cmd_seq` too, as its turn_end would. */

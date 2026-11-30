@@ -94,12 +94,24 @@ export interface LiveEntry {
 }
 
 export type Verdict =
-  | { ok: true }
-  | { ok: false; reason: "session_live" | "recently_written" | "twin_check_failed"; detail: string };
+  /** `waitedMs`: set when the check waited for the transcript's quiet (`waitQuiet`) before it said yes. */
+  | { ok: true; waitedMs?: number }
+  | { ok: false; reason: "session_live" | "twin_check_failed"; detail: string }
+  /** `waitMs`: how long the transcript still has to be quiet (1 to `recentWriteMs`), as of the look. */
+  | { ok: false; reason: "recently_written"; detail: string; waitMs: number };
 
 export type EndVerdict =
   | { ok: true; ended: number[] }
-  | { ok: false; reason: "session_live_elsewhere" | "takeover_not_permitted" | "takeover_failed" | "terminal_did_not_exit" | "recently_written" | "twin_check_failed"; detail: string };
+  | { ok: false; reason: "session_live_elsewhere" | "takeover_not_permitted" | "takeover_failed" | "terminal_did_not_exit" | "twin_check_failed"; detail: string }
+  | { ok: false; reason: "recently_written"; detail: string; waitMs: number };
+
+/**
+ * The seconds a person is told to wait for a transcript that `waitMs` more milliseconds of quiet would clear: whole seconds, rounded
+ * up, at least one (`wait_s` of the refusal events and the number the hint and the phone's sentence name).
+ */
+export function waitSeconds(waitMs: number): number {
+  return Math.max(1, Math.ceil(waitMs / 1000));
+}
 
 /**
  * What a transcript gained since a mark, as {@link classifyAppended} reads it: `self`, only what Claude Code itself writes
@@ -241,6 +253,13 @@ const MAX_SCANNED_PROJECT_DIRS = 2000;
 const UNREADABLE_GRACE_MS = 60_000;
 /** How long a check or a poll waits for the unreadable-row scan (`blindHolders`) before it counts as no answer. */
 const BLIND_CHECK_MS = 5_000;
+/**
+ * A check that waits for a transcript's quiet ({@link AttachSupport.check} with `waitQuiet`) gives up this long after the quiet it
+ * was waiting for would have been over: a writer that is still at it by then is a refusal, not a longer wait.
+ */
+const QUIET_SLACK_MS = 2_000;
+/** What a wait for the transcript's quiet adds to the moment the quiet is due, so that the look after it is not a hair early. */
+const QUIET_MARGIN_MS = 50;
 
 export interface AttachDeps {
   registry: ChildRegistry;
@@ -731,9 +750,30 @@ export class AttachSupport {
    * `ownPgid` is the process group of this connector's own adapter for it: that adapter's agent process is listed
    * too and is not a twin. `transcript` also refuses a session whose transcript was written within the last
    * moments, which covers a terminal that has only just exited and is still flushing; it is skipped while this
-   * connector's own adapter is the one writing.
+   * connector's own adapter is the one writing. With `waitQuiet` that refusal is waited out instead (see below), for the check that
+   * starts an agent on the conversation; without it the refusal carries `waitMs`, the quiet still to come.
    */
-  async check(ref: string, o: { ownPgid?: number | null; transcript: boolean }): Promise<Verdict> {
+  async check(ref: string, o: { ownPgid?: number | null; transcript: boolean; waitQuiet?: boolean; sleep?: (ms: number) => Promise<void> }): Promise<Verdict> {
+    let verdict = await this.checkNow(ref, o);
+    if (!o.waitQuiet || verdict.ok || verdict.reason !== "recently_written") return verdict;
+    // The conversation is free (nothing holds it open) and only its transcript was written a moment ago: a terminal that has just
+    // exited, or a `claude -p` that has just returned, wrote on its way out. That is no reason to send the person away for "a minute":
+    // the rest of the quiet is waited for, and the whole check is made again after it (a process may have opened the conversation
+    // meanwhile, and the writer may not have stopped). A writer still at it when the quiet and its slack are over is the refusal.
+    const pause = o.sleep ?? ((ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); t.unref?.(); }));
+    const waitStart = this.now();
+    const giveUpAt = waitStart + this.d.recentWriteMs + QUIET_SLACK_MS;
+    while (!verdict.ok && verdict.reason === "recently_written") {
+      const left = giveUpAt - this.now();
+      if (left <= 0) break;
+      await pause(Math.min(verdict.waitMs + QUIET_MARGIN_MS, left));
+      verdict = await this.checkNow(ref, o);
+    }
+    return verdict.ok ? { ok: true, waitedMs: this.now() - waitStart } : verdict;
+  }
+
+  /** One check, as {@link check} describes it, with no waiting: a transcript written within `recentWriteMs` is refused at once. */
+  private async checkNow(ref: string, o: { ownPgid?: number | null; transcript: boolean }): Promise<Verdict> {
     if (!SESSION_REF_RE.test(ref)) return { ok: false, reason: "twin_check_failed", detail: "not a session id" };
     const want = ref.toLowerCase();
     // The terminals' own rows first: they answer without starting anything, and a yes from them is final.
@@ -770,7 +810,11 @@ export class AttachSupport {
       const file = this.transcriptFile(want);
       let age: number | null = null;
       try { if (file) age = this.now() - fs.statSync(file).mtimeMs; } catch { /* no transcript to look at */ }
-      if (age !== null && age < this.d.recentWriteMs) return { ok: false, reason: "recently_written", detail: `its transcript was written ${Math.max(0, Math.round(age / 1000))} s ago` };
+      if (age !== null && age < this.d.recentWriteMs) {
+        // (a modification time ahead of this machine's clock, a network disk's, is not waited for longer than the window itself)
+        const waitMs = Math.min(this.d.recentWriteMs, Math.max(1, this.d.recentWriteMs - age));
+        return { ok: false, reason: "recently_written", detail: `its transcript was written ${Math.max(0, Math.round(age / 1000))} s ago`, waitMs };
+      }
     }
     return { ok: true };
   }
@@ -832,8 +876,10 @@ export class AttachSupport {
         return { ok: false, reason: "terminal_did_not_exit", detail: `process ${left.join(", ")} did not exit within ${Math.round(o.waitMs / 1000)} s` };
       }
       if (!left.length) {
-        quietBy ??= this.now() + this.d.recentWriteMs + 2_000;
-        if (this.now() >= quietBy) return { ok: false, reason: "recently_written", detail: "its transcript is still being written" };
+        quietBy ??= this.now() + this.d.recentWriteMs + QUIET_SLACK_MS;
+        if (this.now() >= quietBy) {
+          return { ok: false, reason: "recently_written", detail: "its transcript is still being written", waitMs: Math.min(this.d.recentWriteMs, Math.max(1, this.d.recentWriteMs - age)) };
+        }
       }
       await pause(250);
     }

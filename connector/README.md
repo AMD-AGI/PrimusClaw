@@ -302,7 +302,8 @@ All of these run on your machine and fail closed.
 - **Why, in one sentence.** Every refusal (`session_closed`, `command_rejected`, and a `turn_end` that failed for a known
   reason) carries its stable `reason` code and a `hint`: one English sentence of what to do about it (sign in with which
   command, which folder to pick, `claw-connector doctor`), with no path and nothing secret, for a client to show beside
-  its own translation of the code.
+  its own translation of the code. A `recently_written` refusal also carries `wait_s`, the whole seconds still to wait, and its
+  hint says that number.
 - **Ask mode, read back.** After the adapter creates a session, the connector sets the agent's ask mode and reads the
   mode back from the adapter. Your own agent settings may start an adapter in a mode that never asks (bypass, full
   access); an adapter that does not confirm the ask mode, or that warns it will not invoke its permission callback, is
@@ -429,7 +430,7 @@ background task it started finishes and Claude Code answers it with a turn of it
 (`origin.kind: "task-notification"`) about a task whose id the agent's own turn recorded, so the agent is kept and the
 prompt goes through. An entry from any other program
 (a terminal's say `cli`), any other prompt (one a person typed, or a `claude -p`), or anything that cannot be read still
-discards the agent, and the prompt is refused `recently_written` while that write is fresh.
+discards the agent, and the prompt is refused `recently_written` (with `wait_s`, the seconds the write still has to settle) while that write is fresh.
 
 While the connector's own agent is working on the conversation (starting, or running a turn) the size cannot say whether
 someone else wrote, because the agent's own writes grow it too. So during that time the registry is read every second and
@@ -473,7 +474,13 @@ process's own tmux pane in the rule above its input box, and no other conversati
 that name (a `/clear` or `/resume` leaves the old folder open), that conversation is reported `live` (and typed into, as below) and
 the rest of the folder is not held by it. Any doubt (an unnamed conversation, a file or folder that cannot be read) leaves the folder
 `unknown` as above.
-A transcript written within the last 10 seconds is refused too (a terminal that has only just exited may still be writing). The reasons Claw is told are
+A transcript written within the last 10 seconds is held back too (a writer the process checks cannot see may still be at it).
+When a conversation is being taken over and nothing holds it open but its transcript was written a moment ago (a `claude -p`
+that has just returned, a terminal that has just exited), the start waits for the rest of those 10 seconds and then makes the whole
+check again, so a process that opened the conversation meanwhile is still a twin; the phone sees the session starting, not a refusal.
+A writer that is still at it when the 10 seconds and 2 more have passed is refused `recently_written`, and the refusal carries
+`wait_s`, the whole seconds the transcript still has to be quiet (the `hint` names them). A prompt for a conversation whose agent
+was dropped is refused the same way at once, without waiting (the person can send it again). The reasons Claw is told are
 `session_live`, `recently_written` and `twin_check_failed`; the agent that this connector itself started for the conversation
 is not mistaken for a twin.
 

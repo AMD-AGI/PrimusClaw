@@ -85,8 +85,14 @@ export function hintFor(reason: string, agent?: Pick<AgentConfig, "command" | "a
   return HINTS[reason] ?? null;
 }
 
-/** `data` with the hint for its `reason`, when there is one. */
-export function withHint<T extends { reason: string }>(data: T, agent?: Pick<AgentConfig, "command" | "args"> & { kind?: string } | null): T & { hint?: string } {
-  const hint = hintFor(data.reason, agent);
+/**
+ * `data` with the hint for its `reason`, when there is one. A `recently_written` refusal that carries `wait_s` (the whole seconds the
+ * transcript still has to be quiet, measured by the connector) names them instead of "a few".
+ */
+export function withHint<T extends { reason: string }>(data: T & { wait_s?: unknown }, agent?: Pick<AgentConfig, "command" | "args"> & { kind?: string } | null): T & { hint?: string } {
+  const wait = data.reason === "recently_written" && typeof data.wait_s === "number" && Number.isInteger(data.wait_s) && data.wait_s >= 1 ? data.wait_s : null;
+  const hint = wait !== null
+    ? `that conversation was written to a moment ago: wait ${wait} second${wait === 1 ? "" : "s"}, then try again`
+    : hintFor(data.reason, agent);
   return hint ? { ...data, hint } : data;
 }

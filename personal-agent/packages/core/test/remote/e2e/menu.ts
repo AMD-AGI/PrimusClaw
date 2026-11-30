@@ -263,11 +263,16 @@ export function openTakeover(w: RemoteWorld, cid: string, resume = "r-live"): Pr
 
 /** A connector that closes every session it is asked to start, saying `reason`. */
 export class Refusing extends Script {
-  constructor(private readonly reason: string) {
+  /** `extra`: what else the connector puts in the event (`wait_s` of a `recently_written`). */
+  constructor(
+    private readonly reason: string,
+    private readonly extra: Record<string, unknown> = {},
+  ) {
     super();
   }
 
   protected override async handle(srv: FakeRemote, cmd: FakeCommand): Promise<void> {
-    if (cmd.type === "session.new") await srv.emit(cmd.session_id, "session_closed", { reason: this.reason });
+    if (cmd.type === "session.new")
+      await srv.emit(cmd.session_id, "session_closed", { reason: this.reason, ...this.extra });
   }
 }

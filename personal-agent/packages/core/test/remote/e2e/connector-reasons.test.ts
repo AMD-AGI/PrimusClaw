@@ -76,6 +76,31 @@ test("a refusal is said in chinese to a person answered in chinese", () =>
     );
   }));
 
+test("a takeover refused for a write a moment ago names the seconds the connector measured, in both languages", () =>
+  remoteWorld(async (w) => {
+    w.server.addConnector(ALICE, "dev-pod", CLAUDE, { version: "0.3.7" });
+    w.server.onCommand = new Refusing("recently_written", { wait_s: 7 }).hook;
+    await w.say("/agent new claude /repo");
+    assert.ok(
+      w.last().startsWith("The session could not start in `/repo`: A terminal wrote to that conversation moments ago"),
+      w.last(),
+    );
+    assert.ok(w.last().includes("Try again in 7 seconds."), w.last());
+    assert.ok(!w.last().includes("a minute") && !w.last().includes("recently_written"), w.last());
+    w.setLang(AAD, "zh");
+    await w.say("/agent new claude /repo");
+    assert.ok(w.last().includes("终端刚写过这段对话，可能还在用。过 7 秒再试。"), w.last());
+    assert.ok(!w.last().includes("一分钟"), w.last());
+  }));
+
+test("the same refusal from a connector that names no figure says the window it has always had, not a minute", () =>
+  remoteWorld(async (w) => {
+    w.server.addConnector(ALICE, "dev-pod", CLAUDE, { version: "0.3.6" });
+    w.server.onCommand = new Refusing("recently_written").hook;
+    await w.say("/agent new claude /repo");
+    assert.ok(w.last().includes("Try again in 10 seconds."), w.last());
+  }));
+
 /** A connector that refuses every mode switch. */
 class RefusingModes extends Script {
   protected override async handle(srv: FakeRemote, cmd: FakeCommand): Promise<void> {

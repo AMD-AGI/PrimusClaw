@@ -1494,6 +1494,10 @@ describe("attach end to end", () => {
     h.prompt(sid, "say three");
     const rejected = await h.claw.until("the prompt to be held back while the terminal's last write is fresh", () => h.claw.eventsOf(sid, "command_rejected")[0]);
     assert.equal(rejected.data.reason, "recently_written");
+    // The refusal says how long the write has still to be quiet (the window is 5 s here), in the event and in what ends the turn.
+    assert.ok(Number.isInteger(rejected.data.wait_s) && rejected.data.wait_s >= 1 && rejected.data.wait_s <= 5, `wait_s ${rejected.data.wait_s}`);
+    assert.match(String(rejected.data.hint), new RegExp(`wait ${rejected.data.wait_s} seconds?\\b`));
+    assert.equal(h.claw.eventsOf(sid, "turn_end").at(-1)!.data.wait_s, rejected.data.wait_s);
     assert.equal(h.claw.eventsOf(sid, "session_closed").length, 0);
     assert.ok(h.audit().some((a) => a.kind === "transcript_changed"));
     assert.deepEqual(h.adapterLog().filter((l) => l.prompt).map((l) => l.prompt), ["say one", "say two"], "not sent on to the stale adapter");
@@ -1817,5 +1821,149 @@ describe("the conversations already on the machine show up by themselves", () =>
     const hb = await h.claw.until("a heartbeat with the ended conversation", () => h.claw.heartbeats.slice(before)
       .find((b) => b.agents[0].capabilities.resumable?.some((r: any) => r.ref === REF2)), 5_000);
     assert.deepEqual(hb.agents[0].capabilities.resumable.map((r: any) => [r.title, r.state]), [["Ran and ended", "idle"], ["Old one", "idle"]]);
+  });
+});
+
+describe("a conversation that has just ended is not refused for a write the terminal made on its way out", () => {
+  /** A transcript in a config directory, last written `ageMs` before `at`. */
+  function transcriptIn(dir: string, ageMs = 0, at = Date.now()): string {
+    const file = path.join(dir, "projects", "-some-dir", `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"type":"user"}\n');
+    const t = (at - ageMs) / 1000;
+    fs.utimesSync(file, t, t);
+    return file;
+  }
+  /** A check on a clock the test owns: `sleep` moves it, so the waits cost nothing and do not depend on how fast the runner is. */
+  function onClock(dir: string, recentWriteMs: number, start = 1_800_000_000_000) {
+    const clock = { now: start, slept: [] as number[], onSleep: (_ms: number) => {} };
+    const cfgText = `
+[[agents]]
+id = "a"
+preset = "claude-attach"
+roots = [${JSON.stringify(os.tmpdir())}]
+attach_cli = "/nonexistent/claude-for-tests"
+[agents.env]
+CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
+`;
+    const s = new AttachSupport(parseConfig(cfgText).agents[0]!, {
+      registry: new ChildRegistry(path.join(tmpdir(), "children.json")), audit: memoryAudit(), log: silentLogger, logDir: tmpdir(), version: "test",
+      env: process.env, catalogMs: 60_000, cliTimeoutMs: 1500, recentWriteMs, attachedRefs: () => new Set(), now: () => clock.now,
+    });
+    const sleep = async (ms: number) => { clock.slept.push(ms); clock.now += ms; clock.onSleep(ms); };
+    return { clock, check: (o: { transcript: boolean; waitQuiet?: boolean }) => s.check(REF, { ...o, sleep }) };
+  }
+
+  test("a refusal without a wait says how long the transcript still has to be quiet, and it is the same number the check waits for", async () => {
+    const dir = configDir();
+    const c = onClock(dir, 10_000);
+    transcriptIn(dir, 2_000, c.clock.now);
+    const v = await c.check({ transcript: true });
+    assert.equal(v.ok ? "ok" : v.reason, "recently_written");
+    assert.equal(v.ok || v.reason !== "recently_written" ? NaN : v.waitMs, 8_000, "written 2 s ago, quiet for 10 s: 8 s to go");
+    assert.deepEqual(c.clock.slept, [], "it did not wait");
+  });
+
+  test("with waitQuiet the check waits the rest of the quiet out and then says yes (the tap came 2 s after the end)", async () => {
+    const dir = configDir();
+    const c = onClock(dir, 10_000);
+    transcriptIn(dir, 2_000, c.clock.now);
+    const v = await c.check({ transcript: true, waitQuiet: true });
+    assert.equal(v.ok ? "ok" : `${v.reason}: ${v.detail}`, "ok");
+    assert.deepEqual(c.clock.slept, [8_050], "one wait: the 8 s still to go, and a hair for the clock");
+    assert.equal(v.ok ? v.waitedMs : null, 8_050);
+  });
+
+  test("a transcript that is quiet already is not waited for", async () => {
+    const dir = configDir();
+    const c = onClock(dir, 10_000);
+    transcriptIn(dir, 3_600_000, c.clock.now);
+    const v = await c.check({ transcript: true, waitQuiet: true });
+    assert.deepEqual(v, { ok: true });
+    assert.deepEqual(c.clock.slept, []);
+  });
+
+  test("a writer that never stops is waited for once, not for ever: the refusal comes after the quiet and its slack, with the wait still to go", async () => {
+    const dir = configDir();
+    const c = onClock(dir, 10_000);
+    const file = transcriptIn(dir, 0, c.clock.now);
+    // The writer writes again whenever time passes.
+    c.clock.onSleep = () => { const t = c.clock.now / 1000; fs.utimesSync(file, t, t); };
+    const v = await c.check({ transcript: true, waitQuiet: true });
+    assert.equal(v.ok ? "ok" : v.reason, "recently_written");
+    assert.equal(v.ok || v.reason !== "recently_written" ? NaN : v.waitMs, 10_000, "written just now: the whole quiet is still to come");
+    const total = c.clock.slept.reduce((a, b) => a + b, 0);
+    assert.ok(total >= 12_000 - 50 && total <= 12_000, `waited ${total} ms in all: the quiet (10 s) and 2 s of slack, no more`);
+  });
+
+  test("the check is made again after the wait: a terminal that opened the conversation meanwhile is a twin, not a free conversation", async () => {
+    const dir = configDir();
+    const c = onClock(dir, 10_000);
+    transcriptIn(dir, 1_000, c.clock.now);
+    let term: { pid: number; leave(): Promise<void> } | null = null;
+    c.clock.onSleep = () => { term ??= openTerminal(dir, REF, os.tmpdir()); };
+    try {
+      const v = await c.check({ transcript: true, waitQuiet: true });
+      assert.equal(v.ok ? "ok" : v.reason, "session_live");
+    } finally { await (term as { leave(): Promise<void> } | null)?.leave(); }
+  });
+
+  test("end to end: the card offers the conversation and the tap, a moment after the terminal's last write, takes it over once it is quiet", async () => {
+    const h = await attachHarness({ live: [], timing: { recentWriteMs: 4_000 } });
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"type":"user"}\n');
+    await h.online();
+    // What the phone is shown: the conversation is free (offered for takeover), as it is for any conversation no process holds.
+    await h.claw.until("a heartbeat that offers it", () => h.claw.heartbeats.find((b) => b.agents[0].capabilities.resumable?.find((r: any) => r.ref === REF)?.state === "idle"));
+    // The terminal's last write, then the tap.
+    fs.appendFileSync(file, '{"type":"system","subtype":"end"}\n');
+    const t0 = Date.now();
+    const sid = await h.attach(REF);
+    const took = Date.now() - t0;
+    assert.equal(closedReason(h, sid), undefined, `taken over, not refused (${closedReason(h, sid)})`);
+    assert.equal(h.claw.eventsOf(sid, "session_started")[0]!.data.attached, true);
+    const waited = h.audit().find((a) => a.kind === "attach_quiet_wait");
+    assert.ok(waited, "the wait is in the audit trail");
+    assert.ok(Number(waited.waited_ms) >= 1_000 && took >= 1_000, `the start waited for the transcript's quiet (${waited.waited_ms} ms of ${took})`);
+    assert.ok(!h.audit().some((a) => a.kind === "attach_refused"));
+    assert.equal(adapterMethods(h).filter((m) => m === "session/resume").length, 1);
+  });
+
+  test("end to end: a writer that does not stop closes the session recently_written, naming the seconds to wait, in the event and in its hint", async () => {
+    const h = await attachHarness({ live: [], timing: { recentWriteMs: 500 } });
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"type":"user"}\n');
+    const writer = setInterval(() => fs.appendFileSync(file, "{}\n"), 100);
+    try {
+      const sid = await h.attach(REF);
+      assert.equal(closedReason(h, sid), "recently_written");
+      const data = h.claw.eventsOf(sid, "session_closed")[0]!.data;
+      assert.ok(Number.isInteger(data.wait_s) && data.wait_s >= 1 && data.wait_s <= 1, `wait_s ${data.wait_s}`);
+      assert.match(String(data.hint), /wait 1 second\b/);
+      assert.ok(!adapterMethods(h).includes("session/resume"), "nothing was resumed under a writer");
+    } finally { clearInterval(writer); }
+  });
+
+  test("no heartbeat is sent just because the quiet runs out: the conversation was offered all along", async () => {
+    const work = tmpdir("cc-work-");
+    const h = await Harness.create({
+      work, attach: { live: [], sessions: [{ sessionId: REF, cwd: work, title: "Just ended", updatedAt: "2026-10-29T10:00:00.000Z" }] }, start: false,
+      timing: { heartbeatMs: 60_000, watchdogMs: 60_000, sessionsWatchMs: 100, catalogMs: 600_000, recentWriteMs: 1_000 },
+    });
+    hs.push(h);
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"type":"user"}\n');
+    h.start();
+    await h.claw.until("the first heartbeat", () => h.claw.heartbeats.find((b) => b.agents[0].capabilities.resumable?.length));
+    await h.online();
+    await h.claw.until("the heartbeat the stream's ready frame wakes", () => h.claw.heartbeats.length >= 2);
+    await new Promise((r) => setTimeout(r, 400));
+    const before = h.claw.heartbeats.length;
+    await new Promise((r) => setTimeout(r, 1_800));   // (the transcript's quiet runs out in between)
+    assert.equal(h.claw.heartbeats.length, before, "nothing the phone is shown changed");
+    assert.equal(h.claw.heartbeats.at(-1)!.agents[0].capabilities.resumable[0].state, "idle");
   });
 });
