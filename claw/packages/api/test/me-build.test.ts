@@ -203,10 +203,10 @@ test("sandbox.cpu says whether the caller can have a sandbox in the deployment's
     assert.deepEqual(buildMe(USER, workspaces, clusters, NONE_MANAGED, "pool-cpu", "pool-cpu")?.sandbox.cpu, cpu, name);
   }
   // The CPU workspace's own cluster decides, not whichever cluster is Ready.
-  const onGlobal = list(ws("pool-cpu", { scopes: ["Sandbox"], clusterId: "global" }));
-  const clusterBReadyOnly = list({ clusterId: "cluster-b", phase: "Ready" }, { clusterId: "global", phase: "NotReady" });
-  assert.equal(buildMe(USER, onGlobal, clusterBReadyOnly, NONE_MANAGED, "pool-cpu", "pool-cpu")?.sandbox.cpu?.available, false);
-  assert.equal(buildMe(USER, onGlobal, list({ clusterId: "global", phase: "Ready" }), NONE_MANAGED, "pool-cpu", "pool-cpu")?.sandbox.cpu?.available, true);
+  const onClusterA = list(ws("pool-cpu", { scopes: ["Sandbox"], clusterId: "cluster-a" }));
+  const clusterBReadyOnly = list({ clusterId: "cluster-b", phase: "Ready" }, { clusterId: "cluster-a", phase: "NotReady" });
+  assert.equal(buildMe(USER, onClusterA, clusterBReadyOnly, NONE_MANAGED, "pool-cpu", "pool-cpu")?.sandbox.cpu?.available, false);
+  assert.equal(buildMe(USER, onClusterA, list({ clusterId: "cluster-a", phase: "Ready" }), NONE_MANAGED, "pool-cpu", "pool-cpu")?.sandbox.cpu?.available, true);
   const notMember = buildMe(USER, vkOnly, READY, NONE_MANAGED, "pool-cpu", "pool-cpu");
   assert.equal(notMember?.sandbox.available, true, "the console's own answer is unchanged");
   assert.equal(notMember?.sandbox.defaultWorkspaceId, "pool-gpu");

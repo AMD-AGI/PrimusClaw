@@ -28,7 +28,7 @@ function card(
       remoteView.windowView({
         label: "🟠 Claude Code",
         host: "robin-dev",
-        cwd: "/home/alice/work/active",
+        cwd: "/home/robin/work/active",
         mode: "default",
         sessionId: "rs-1",
         phase,

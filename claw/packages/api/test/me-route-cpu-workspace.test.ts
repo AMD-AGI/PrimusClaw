@@ -19,9 +19,9 @@ import cookie from "@fastify/cookie";
 import type { FakeUpstream } from "./support/fake-upstream.js";
 import { AUTH_INTERNAL_TOKEN, startFakePlatform, type Account } from "./support/fake-platform.js";
 
-const CLUSTERS = { totalCount: 2, items: [{ clusterId: "cluster-b", phase: "Ready" }, { clusterId: "global", phase: "Ready" }] };
+const CLUSTERS = { totalCount: 2, items: [{ clusterId: "cluster-b", phase: "Ready" }, { clusterId: "cluster-a", phase: "Ready" }] };
 const VK = { workspaceId: "pool-gpu", workspaceName: "gpu-pool", clusterId: "cluster-b", scopes: ["Train", "Sandbox"], isDefault: true, gpuProduct: "MI355X" };
-const CPU = { workspaceId: "pool-cpu", workspaceName: "cpu", clusterId: "global", scopes: ["Authoring", "Sandbox"] };
+const CPU = { workspaceId: "pool-cpu", workspaceName: "cpu", clusterId: "cluster-a", scopes: ["Authoring", "Sandbox"] };
 
 const account = (id: string, items: unknown[]): Account => ({
   id,

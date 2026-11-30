@@ -40,7 +40,7 @@ func TestParseClusterRoutes(t *testing.T) {
 
 func TestRemoteClusterIDsSkipsOwnCluster(t *testing.T) {
 	s := &Server{}
-	if err := s.ConfigureDataPlane(" global ", "global=https://g.example,cluster-b=https://c.example", "", nil); err != nil {
+	if err := s.ConfigureDataPlane(" cluster-a ", "cluster-a=https://g.example,cluster-b=https://c.example", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	ids := s.RemoteClusterIDs()
@@ -82,7 +82,7 @@ func TestDataPlaneHopForwardsToClusterRouter(t *testing.T) {
 
 	global := grantServer(t, token, "cluster-b", false)
 	global.jwt = globalJWT
-	if err := global.ConfigureDataPlane("global", "cluster-b="+cluster.URL, "", nil); err != nil {
+	if err := global.ConfigureDataPlane("cluster-a", "cluster-b="+cluster.URL, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	global.engine = gin.New()
@@ -228,7 +228,7 @@ func TestSealedDenyDoesNotForward(t *testing.T) {
 	defer cluster.Close()
 	global := grantServer(t, token, "cluster-b", true)
 	global.jwt = mustJWT(t)
-	if err := global.ConfigureDataPlane("global", "cluster-b="+cluster.URL, "", nil); err != nil {
+	if err := global.ConfigureDataPlane("cluster-a", "cluster-b="+cluster.URL, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	global.engine = gin.New()

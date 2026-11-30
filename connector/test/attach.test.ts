@@ -377,7 +377,7 @@ describe("a Claude Code process whose registry row cannot be read", () => {
     assert.equal(await proven(), null, "another one with the same name");
     titled(REF2, null);
     // A candidate longer than the end that is read for a name, but not large, is read whole: one with no name is known to have none
-    // (autopilot-devpod: an interactive conversation of 1.09 MB without a name, written since its torn-row process started).
+    // (example-devpod: an interactive conversation of 1.09 MB without a name, written since its torn-row process started).
     fs.appendFileSync(path.join(transcripts, `${REF2}.jsonl`), `${JSON.stringify({ type: "user", sessionId: REF2, toolUseResult: "x".repeat(1_200_000) })}\n`);
     assert.equal(await proven(), REF, "another one of 1.2 MB without a name, read whole");
     // Too large to read whole: a name further back than what is read is not known.

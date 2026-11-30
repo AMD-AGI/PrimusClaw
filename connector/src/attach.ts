@@ -1344,7 +1344,7 @@ export async function provenBlindHold(configDir: string, b: { pid: number; cwd: 
 /** How much of the end of a transcript is read for its name. */
 const TITLE_TAIL_BYTES = 1024 * 1024;
 /**
- * A candidate (`strict`) is read whole up to this size, so that one with no name is known to have none (autopilot-devpod: an
+ * A candidate (`strict`) is read whole up to this size, so that one with no name is known to have none (example-devpod: an
  * interactive conversation of 1.09 MB without a name, written since its torn-row process started, kept the proof from being made).
  */
 const TITLE_WHOLE_BYTES = 8 * 1024 * 1024;

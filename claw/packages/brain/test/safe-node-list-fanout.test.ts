@@ -48,8 +48,8 @@ function fakeSafe(opts: { admin?: boolean; self?: string[] | "broken"; ws?: Node
 
 const node = (id: string, phase = "Ready") => ({ nodeId: id, nodeName: id, phase, available: true });
 const WS: Nodes = {
-  "pool-cpu": Array.from({ length: 6 }, (_, i) => node(`primus-global-vm0${i + 7}`)),
-  "pool-gpu": [node("autopilot-g1"), node("autopilot-g2", "SSHFailed")],
+  "pool-cpu": Array.from({ length: 6 }, (_, i) => node(`node-cpu-0${i + 7}`)),
+  "pool-gpu": [node("node-gpu-1"), node("node-gpu-2", "SSHFailed")],
 };
 
 test("NL1 a member's unscoped node list is read per workspace; limit -1 returns every node", async () => {
@@ -71,7 +71,7 @@ test("NL1 a member's unscoped node list is read per workspace; limit -1 returns 
   const ready = fakeSafe({ self: ["pool-gpu", "pool-cpu"], ws: WS });
   const r = JSON.parse(await callWithWorkspaceFanout(ready.client, NAME, "node_list", { phase: "SSHFailed", limit: 1 }));
   assert.equal(r.totalCount, 1, "a filter is kept per workspace");
-  assert.deepEqual(r.items.map((n: { nodeId: string }) => n.nodeId), ["autopilot-g2"]);
+  assert.deepEqual(r.items.map((n: { nodeId: string }) => n.nodeId), ["node-gpu-2"]);
   assert.equal(r.complete, true, "a workspace with no matching node (SaFE's items: null) is read, not failed");
   assert.equal(r.workspaces_failed, undefined);
 

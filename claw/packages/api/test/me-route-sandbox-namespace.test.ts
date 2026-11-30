@@ -21,7 +21,7 @@ import cookie from "@fastify/cookie";
 import type { FakeUpstream } from "./support/fake-upstream.js";
 import { AUTH_INTERNAL_TOKEN, startFakePlatform, type Account } from "./support/fake-platform.js";
 
-const CLUSTERS = { totalCount: 2, items: [{ clusterId: "cluster-b", phase: "Ready" }, { clusterId: "global", phase: "Ready" }] };
+const CLUSTERS = { totalCount: 2, items: [{ clusterId: "cluster-b", phase: "Ready" }, { clusterId: "cluster-a", phase: "Ready" }] };
 
 /** Has both workspaces; pool-gpu is first in SaFE's order, as live. */
 const ALICE: Account = {
@@ -32,7 +32,7 @@ const ALICE: Account = {
     totalCount: 2,
     items: [
       { workspaceId: "pool-gpu", workspaceName: "gpu-pool", clusterId: "cluster-b", flavorId: "flavor-gpu", scopes: ["Train", "Sandbox"], isDefault: true, gpuProduct: "MI355X" },
-      { workspaceId: "pool-cpu", workspaceName: "cpu", clusterId: "global", flavorId: "cpu-vm2", scopes: ["Authoring", "Sandbox"] },
+      { workspaceId: "pool-cpu", workspaceName: "cpu", clusterId: "cluster-a", flavorId: "cpu-vm2", scopes: ["Authoring", "Sandbox"] },
     ],
   },
   clusters: CLUSTERS,

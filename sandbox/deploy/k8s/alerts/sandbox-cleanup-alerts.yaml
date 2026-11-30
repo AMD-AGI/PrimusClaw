@@ -52,7 +52,7 @@ spec:
         hands KV could not be read), so Claw could not call SaFE to delete the workload;
         a deleted session with no binding at all is not counted, since Claw holds no
         handle to anything it could own. Check claw-brain logs for session.cleanup_incomplete
-        and the Sandbox pods in the CPU sandbox cluster.
+        and the Sandbox pods in global-cpu.
       runbook: https://github.com/AMD-AGI/PrimusClaw/blob/main/sandbox/deploy/k8s/alerts/sandbox-cleanup-alerts.yaml
       summary: Session deletes did not finish their sandbox teardown
     condition: B
