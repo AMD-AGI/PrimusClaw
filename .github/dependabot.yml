@@ -111,6 +111,18 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # deploy/litellm stays on its current ghcr.io/berriai/litellm pin until the
+      # migration PR lands. The 1.111 image is a different one, not a newer build
+      # of the same one: a Wolfi base running as uid 65532, entrypoint
+      # /app/docker-entrypoint.sh, extra ports 3000 and 4001. The Dockerfile's
+      # `chmod +x ./docker/entrypoint.sh` fails on it, and its CMD, UI basePath
+      # patch, EXPOSE and the chart need rework too. CI does not build this image,
+      # so such a bump passes every check. The migration PR (Dockerfile, entrypoint,
+      # ports, UI basePath, chart) removes this ignore. Major versions stay ignored
+      # by the "*" entry above; security updates are not affected by `ignore`.
+      # Dependabot names this image berriai/litellm, without the registry host.
+      - dependency-name: "berriai/litellm"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
     groups:
       docker-security:
         applies-to: security-updates
