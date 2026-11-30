@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What the router writes itself, and what a worker wrote reaching the user, on a real Postgres (2026-11-06 parity run: F1, G2, R1, R2).
+ * What the router writes itself, and what a worker wrote reaching the user, on a real Postgres (2026-11-06).
  * The object store and GitHub stand behind their ports. Skipped without DATABASE_URL, and a skip is not a pass.
  *
  *   W1 deliver_text from a router: the file is stored as a delivery of the assistant's own session and reaches the user at once, as

@@ -153,7 +153,7 @@ export async function queueRouterWake(q: StatementRunner, e: {
 
 /**
  * After the commit of a report whose wake was refused (`queueRouterWake`): the router cannot say it, so the system says it now, in its
- * own words (`recordNeedsYouFallback`), rather than leaving it to the silent sweep minutes later (2026-11-07 parity run, v369 B-short:
+ * own words (`recordNeedsYouFallback`), rather than leaving it to the silent sweep minutes later (2026-11-07:
  * a session made again after a delete holds no credentials until the user's first message in it, and the answer came 5 minutes late).
  * It is the sweep's own message under the same id, so it is said once whoever says it first; an item that does not need the user and
  * was not answered (a progress report) has none. Never fails the report: what this did not say, the sweep does.

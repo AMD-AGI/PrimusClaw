@@ -26,7 +26,7 @@ const pools = Array.from({ length: 40 }, (_, i) => ({
 }));
 const allocations = Array.from({ length: 57 }, (_, i) => ({
   allocation_id: `alloc-${i}-${"y".repeat(28)}`, pool_id: i < 40 ? "pool-gpu-2" : i < 52 ? "pool-acceptance" : "pool-hyperloom",
-  phase: i % 3 === 0 ? "Ready" : i % 3 === 1 ? "Released" : "Pending", node: `crsuse2-m2m-v3-${200 + i}`, submitted_at: `2026-11-06T0${i % 10}:00:00Z`,
+  phase: i % 3 === 0 ? "Ready" : i % 3 === 1 ? "Released" : "Pending", node: `gpu-node-${200 + i}`, submitted_at: `2026-11-06T0${i % 10}:00:00Z`,
 }));
 const status = { generated_at: "2026-11-06T15:15:58Z", cluster_enabled: true, pools, allocations };
 

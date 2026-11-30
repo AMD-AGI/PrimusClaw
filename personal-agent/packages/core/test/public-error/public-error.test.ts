@@ -19,7 +19,7 @@ import {
 import { SeededRandom } from "../../../../test-support/index.js";
 
 const HOST = "litellm-proxy.primus-safe.svc.cluster.local";
-const IP = "10.42.7.19";
+const IP = "10.0.0.19";
 const PATH = "/opt/claw/brain/runner.py";
 // Brain's text for a failed model call, as measured: the status, the gateway's JSON, LiteLLM's router lines.
 const BRAIN_ERROR =

@@ -306,7 +306,7 @@ const ASKED_IN = [
  * The language the user asked a text to be written in, in their own words (what they quoted is left out): English for
  * 把这句翻成英文，只给译文：…, or for "translate this into English". Null when the message asks for no language by name. A
  * translation the user asked for is what they asked to read, in the language they named, whatever language they write in
- * themselves: the parity run of 2026-11-06 (S2) had say refuse the English translation of a Chinese request, and the rewrite came
+ * themselves: a run of 2026-11-06 had say refuse the English translation of a Chinese request, and the rewrite came
  * 1.4 s later with a Chinese label before it.
  */
 export function requestedTextLanguage(message: string): string | null {

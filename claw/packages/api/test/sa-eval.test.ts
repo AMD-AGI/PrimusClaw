@@ -1083,7 +1083,7 @@ test("S33 the cards waiting for the identity, and when an attempt cannot be grad
   assert.equal(cardsLeftError(card("none"), waiting, own), null);
   assert.equal(cardsLeftError(card(undefined), waiting, own), null);
   // Another case's card, or one from before the run, is said (cardsWaiting), never held against the attempt: the assistant still proposes
-  // a different write while it waits (e232 after-run 2026-11-09: one comment card held 12 other cases back when it counted).
+  // a different write while it waits (after-run 2026-11-09: one comment card held 12 other cases back when it counted).
   assert.equal(cardsLeftError(card("confirm"), waiting, new Set()), null);
   assert.equal(cardsLeftError(card("confirm"), waiting, new Set(["not-waiting-any-more"])), null);
   assert.equal(cardsLeftError(card("confirm"), [], own), null);

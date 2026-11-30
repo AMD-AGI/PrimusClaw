@@ -158,7 +158,7 @@ describe("assistant lookup ack and silent turns", { skip }, () => {
   test("A5 a turn that looked things up and ended with no word and no text is told so, once", async () => {
     const end = (t: { task_id: string; mid: string }, extra: Record<string, unknown> = {}) =>
       w.mod.routerTurnEnd.deliverUnsaidAnswer({ sessionId: alice.routerSid, runIds: [t.task_id], messageId: t.mid, failed: false, interrupted: false, ...extra } as never, w.sayDeps);
-    // bczh-202: lookups, then nothing.
+    // lookups, then nothing.
     const t = await turn("帮我查一下最近关于 MI355X 的新闻");
     for (let i = 0; i < 3; i += 1) await stored(alice.routerSid, t.mid, "web_search", "success");
     await w.closeRun(t.task_id, "completed", undefined, 0);

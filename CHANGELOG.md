@@ -1887,34 +1887,34 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   registered again under a name whose old row was offline had that row revoked and its sessions closed, with no `session_closed`
   said to their items or chats, and a paired machine's grant left pointing at the revoked row; the refusal now rolls all of it back.
 - Asked the same question again ("autopilot现在有几台节点" twice), the router no longer disowns its earlier answer ("上一条回答没有查证，请
-  忽略", 2026-11-06 parity run, K1). An earlier turn's lookup results are replaced in the next turn's history (a turn that has read must
+  忽略", 2026-11-06). An earlier turn's lookup results are replaced in the next turn's history (a turn that has read must
   not carry that text into one that can act), and the placeholder said only that the result was not kept: next to its own say with
   numbers and no data under it, the model took that answer for unchecked. The placeholder now says the lookup ran and answered in its
   turn, that the answer said after it came from it and is never to be called unchecked, and that a new answer is compared with it.
 - A router turn that answered the user and ended without its answer said is counted, by what its end did about it:
   `claw_assistant_router_unsaid_total{outcome}` (`delivered`, `replaced_early_line`, `lost_notice`, `withheld`, `refused`,
-  `after_say`). `replaced_early_line` is the parity run's K2 (only "查一下 Autopilot 的状态。" reached the user), which was fixed but
+  `after_say`). `replaced_early_line` is a case (only "查一下 Autopilot 的状态。" reached the user), which was fixed but
   not counted, so a return of it could only be found by reading transcripts.
 - A translation the user asks for is said at once, alone: `say` no longer refuses the English text a Chinese message asked for
-  (把这句翻成英文，只给译文), which cost a rewrite of about 1.4 s and put a Chinese label before it (2026-11-06 parity run, S2). A message in
+  (把这句翻成英文，只给译文), which cost a rewrite of about 1.4 s and put a Chinese label before it (2026-11-06). A message in
   the language the user named (翻成/译成/写成/用 X 写/X 版, translate … into X, in X) is let through; any other message in another language
   still is refused (`router-v17`).
 - A request to review and merge pull requests that are already merged is answered with when each merged and its merge commit, and starts
   nothing: `review_start` reads each named pull request on GitHub first, as the person (their `GH_TOKEN`, else their binding, audited
-  as a GitHub read), and refuses `already_merged` before it asks who the reviewer is or hands anything to the channel (G3: the router
+  as a GitHub read), and refuses `already_merged` before it asks who the reviewer is or hands anything to the channel (the router
   asked who eval-reviewer was). The router calls it before asking anything (`router-v21`). `pr_get` also returns `merged_at`,
   `merged_by`, `merge_commit` and `closed_at`.
 - "How many pull requests do I have open" is answered with the total and the pull requests themselves: `issue_search` returns
-  `refs_by_repo` (every match as `#number`, grouped by repository in `by_repo`'s order), and the router lists them from it (G1: 18 and the
+  `refs_by_repo` (every match as `#number`, grouped by repository in `by_repo`'s order), and the router lists them from it (18 and the
   per-repository counts, no numbers; `router-read-v9`).
 - A pull request number that does not exist is said not to exist: when a read of one (`pr_get`, `pr_reviews`, `pr_files`,
   `review_threads_list`) gets 404 while the repository itself is readable, it answers `no_such_pull_request` with the repository's newest
-  pull request numbers, or that the number is an issue (H2: "可能不存在，也可能没有权限", with a number made up). A repository the token
+  pull request numbers, or that the number is an issue ("可能不存在，也可能没有权限", with a number made up). A repository the token
   cannot see keeps GitHub's plain 404.
 - An assistant router turn that looks something up answers through `say` again, with its sources. Beside `web_search` and
   `web_fetch`, which have plain names, the model now and then called `say` by its short name instead of `mcp__assistant__say`; the
   call was outside the run's tool allowlist and refused, so the answer went out as the turn's plain text, without sources, saying its
-  message tool was not available (2026-11-07 parity runs R1/R2, 3 of 3 lookup turns). Brain's agent loop now reads a call by an
+  message tool was not available (2026-11-07, 3 of 3 lookup turns). Brain's agent loop now reads a call by an
   offered MCP tool's short name as that tool (`tools/offered-name.ts`: only when exactly one offered `mcp__<server>__<name>` matches
   and the name itself is not offered), renamed before the allowlist, hooks, approval, the router and the replayed history see it.
 - Router prompts `router-cite-v4` (a page fetched at an address the router knew is never a source, so an official page it wants
@@ -1925,18 +1925,18 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   and nothing has been said, the system says one short line in their language ("收到，我查一下。"), and the answer takes that line's place
   (`CLAW_ASSISTANT_LOOKUP_ACK`, default on; 2026-11-06 nightly: first reply p90 8.4 s against a 5 s target). A router turn that spends every
   step on lookups now answers in text at its cap (Brain `report_at_turn_cap`), and one that still ends with no word is told so once (peer
-  run bczh-202: eleven web lookups, no reply). The message saying an item waits for a write its worker holds carries the write as a card
+  run: eleven web lookups, no reply). The message saying an item waits for a write its worker holds carries the write as a card
   (`held_write`) for a reader of the session. The router is told outright that what a worker reported is `work_recall`, that "记住…" is a
   memory entry and never a setting, and that a daily brief or a pause is a channel action, never a scheduled task (`router-v18`,
   `router-memory-v2`).
 - How far an item got is answered from what its job wrote at the question, not from the worker's last look at it: a worker checks a
-  long job only every minute or two, so its last tool output was up to two steps behind the log (2026-11-06 parity run, L1: "step 3/16"
+  long job only every minute or two, so its last tool output was up to two steps behind the log (2026-11-06: "step 3/16"
   while the log said step 5). While the item's run is going, `work_recall(item, "live")` also returns `files_now`: the tails of the
   newest files of the worker's workspace, read from its running sandbox (never one started for it; hidden files and dependency trees
   skipped; masked and cut), each with the time it was written, and the router answers from them with the line's time and how long ago
   it was (`router-v16`).
 - A difference or percentage between two results is computed from the unrounded values: the router no longer subtracts the rounded
-  figures of two reports itself (2026-11-06 parity run, M2: 678.7 where the data gives 678.6) but asks the item that has the data, and
+  figures of two reports itself (2026-11-06: 678.7 where the data gives 678.6) but asks the item that has the data, and
   a worker rounds only the figure it reports (`worker-v6`).
 - An item's result is no longer said twice. The silent sweep took a say shown in the assistant session as having told nobody when the
   user had no channel subscription, and said the result again about five minutes later, into whichever session was the user's by then
@@ -1950,7 +1950,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   error=no_credentials`) and only the sweep said the result (2026-11-07). The system now says it with the report,
   in its own words and under the sweep's id, so it is still said once. When the user has spoken in the new session, the router is told
   the item came from an earlier conversation, and its message about the item starts with （之前的对话里开始的事项）, as the system's own
-  does (v369 B-talk: said with no marker).
+  does (said with no marker).
 - A follow-up that starts a new item ("去掉 cancelled 再算一次") no longer leaves its worker without the file the user sent earlier: a new item
   gets a copy of the files the user sent in the last 24 hours of the conversation (`files_from_earlier_messages`), the router is told
   they will go with it, and it forwards a follow-up to the item that did the work while that item is open (`router-v15`).

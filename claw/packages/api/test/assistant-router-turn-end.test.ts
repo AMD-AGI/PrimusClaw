@@ -16,7 +16,7 @@
  *   T7  the completion handler asks for it when a router turn ends, and the user's say is there afterwards
  *   T8  a fault delivering it (the database failing over) is tried again by the completion handler, not given up
  *   T9  a turn whose every say came before its last lookup answered ("查一下 Autopilot 的状态。", then the lookup, then the answer in
- *       plain text: the parity run's K2; a lookup that failed as well) has its text delivered as the answer, once; a say after the lookup, a refused say, or no
+ *       plain text; a lookup that failed as well) has its text delivered as the answer, once; a say after the lookup, a refused say, or no
  *       lookup at all leaves the turn alone as in T2
  *   T10 every such turn is counted by what its end did (`claw_assistant_router_unsaid_total`): its text delivered, delivered in place
  *       of an early line (K2), the system's notice, said with an internal id left out, or left unsaid after a say that answered; a turn
@@ -248,7 +248,7 @@ describe("assistant router turn end", { skip }, () => {
       }
     };
     const LINE = "查一下 Autopilot 的状态。";
-    const ANSWER = "三个节点都 unhealthy，是因为节点池不可用：crsuse2-m2m-v3-173 在退避中，18:30 UTC 恢复。";
+    const ANSWER = "三个节点都 unhealthy，是因为节点池不可用：gpu-node-173 在退避中，18:30 UTC 恢复。";
     const said = async (text: string) =>
       w.q("INSERT INTO claw_assistant_says (say_id, user_id, text, fallback) VALUES (gen_random_uuid(), 'alice', $1, false)", [text]);
 

@@ -18,8 +18,8 @@ import { WebFetchService, fetchWithRedirects, guardedLookup, isBlockedAddress } 
 test("address ranges: inward addresses are blocked, public ones are not", () => {
   const cases: Array<[string, boolean]> = [
     ["10.96.0.1", true],            // a typical ClusterIP
-    ["192.168.170.254", true],      // a ClusterIP drawn from 192.168/16
-    ["172.16.1.239", true],         // pod IP shape
+    ["192.168.0.254", true],      // a ClusterIP drawn from 192.168/16
+    ["172.16.0.239", true],         // pod IP shape
     ["169.254.169.254", true],      // cloud metadata
     ["127.0.0.1", true],
     ["0.0.0.0", true],
@@ -66,9 +66,9 @@ function lookupOnce(lookup: net.LookupFunction, host: string): Promise<{ err: Er
 }
 
 test("the connect-time lookup refuses a name that resolves inward, and resolves it as absolute", async () => {
-  const inward = stubResolver([{ address: "93.184.215.14", family: 4 }, { address: "192.168.170.254", family: 4 }]);
+  const inward = stubResolver([{ address: "93.184.215.14", family: 4 }, { address: "192.168.0.254", family: 4 }]);
   const r = await lookupOnce(guardedLookup(inward.resolve), "api.example.com");
-  assert.match(String(r.err?.message), /^SSRF: api\.example\.com resolves to blocked address 192\.168\.170\.254$/);
+  assert.match(String(r.err?.message), /^SSRF: api\.example\.com resolves to blocked address 192\.168\.0\.254$/);
   assert.deepEqual(inward.asked, ["api.example.com."], "search domains must not apply: the name is looked up with a trailing dot");
 
   const outward = stubResolver([{ address: "93.184.215.14", family: 4 }]);
@@ -109,7 +109,7 @@ test("web_fetch refuses inward targets with an SSRF error and without connecting
   const targets = [
     `https://127.0.0.1:${port}/`,
     "https://169.254.169.254/latest/meta-data/",
-    "https://192.168.170.254/v1/health",
+    "https://192.168.0.254/v1/health",
     "https://10.96.0.1/",
     "https://kubernetes.default.svc.cluster.local/",
     "https://api.some-namespace.svc/",

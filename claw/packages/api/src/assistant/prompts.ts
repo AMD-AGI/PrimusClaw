@@ -49,7 +49,7 @@ import { chatSurface } from "./chat-surface.js";
  * it); and a follow-up on earlier work forwarded to that item, or a new item for it that has the files sent earlier.
  * router-v16: v15 with progress answered from files_now (the files a running job wrote last, read from its workspace when asked) with
  * the time of the line and how long ago it was; and a difference, ratio or percentage between results computed from the unrounded
- * values by the item that has the data, never from the rounded figures of the reports (2026-11-06 parity run, L1 and M2).
+ * values by the item that has the data, never from the rounded figures of the reports (2026-11-06).
  * router-v17: v16 with a text the user asked for in another language (a translation) said alone, in that language, and not refused
  * for it (2026-11-06).
  * router-v18: v17 with the tool for three kinds of request named outright (2026-11-06 nightly): what a worker reported on an item is
@@ -243,8 +243,7 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * router-read-v8: v7 with a list answered item by item from the result (owner/repo#number), every number as the lookup gave it and
  * never an estimate made from it, and an earlier answer's lookups never denied (the history keeps what was said, not what was read).
  * router-read-v9: v8 with "how many" answered with the total and every item listed as owner/repo#number from the search's refs_by_repo,
- * and a pull request GitHub has no such number for said plainly not to exist, with the numbers the read gives (2026-11-06 parity run, G1
- * and H2).
+ * and a pull request GitHub has no such number for said plainly not to exist, with the numbers the read gives (2026-11-06).
  * router-read-v10: v9 with current facts read now from the source that states them (the latest version from the project's own
  * release record, such as stable.txt or its latest release; support from that version's own compatibility matrix), never from
  * memory or a page about an older version.
@@ -956,7 +955,7 @@ export function deliveredLine(watching: readonly string[]): string {
 
 /**
  * The line a report about an item from a deleted assistant session ends with (`formatWorkEvent`): the user is in another conversation
- * now, and a result said there without where it came from reads as out of nowhere (2026-11-07 parity run, v369 B-talk). The same words
+ * now, and a result said there without where it came from reads as out of nowhere (2026-11-07). The same words
  * the system's own message starts with (`MOVED_PREFIX_ZH`/`_EN` in `outbound.ts`), which `say` adds when the router leaves them out.
  */
 export const EARLIER_CONVERSATION_LINE =

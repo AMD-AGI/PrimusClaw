@@ -861,7 +861,7 @@ interface HeldWrite { kind?: string; attention_seq?: number; action?: string; de
 
 /**
  * The message for an item whose worker holds a write for the person, in the language the hold was recorded in: what it would do, in
- * plain words, the text it would write (a comment), and where to answer it; never the tool's name alone (2026-11-06 parity run, G2:
+ * plain words, the text it would write (a comment), and where to answer it; never the tool's name alone (2026-11-06:
  * "needs your answer: Approve or deny: mcp__github__issue_comment …" was all a Chinese user saw). Null when the item holds no such write
  * now, or the hold predates these words.
  */
