@@ -29,7 +29,8 @@
  *       high_risk_confirm: the route answers no merge_needs_confirmation, and the review service, given the actor bob's review tools are
  *       built with, merges a high-risk change under fully_auto and holds it (for the risk, not the assistant) under high_risk_confirm
  *   RD1 a review someone asked that ends is marked for its owner's summary (`assistant/review-digest.ts`), once, as its view is frozen: by the
- *       state sync, by the sweep that follows its pull request, by a pull request closed without a merge and by the requester's stop; the
+ *       state sync, by the sweep that follows its pull request, by a pull request closed without a merge and by the requester's stop (the
+ *       route's and their assistant's work_stop); the
  *       owner's own stop and restart are not (they know), nor is a review of one's own
  *   G1  a review session is no worker: no role profile, no worker report at its turn's end, not an orphan to the task sweep
  *   G2  nothing the server queues reaches an acting session without the person's proof: work_send into a review is refused
@@ -958,6 +959,18 @@ describe("assistant review items", { skip }, () => {
     assert.equal((await call("alice", `/v1/work-items/${stopped.item_id}/stop`, {})).status, 200);
     const gone = await params(stopped.item_id);
     assert.deepEqual([gone.requester_view.status, Number.isInteger(gone.review_digest?.at)], ["stopped", true]);
+    // The same through the requester's own assistant (work_stop in a turn that answers their message naming the pull request).
+    const viaTool = await askedOfBob({ prs: [PR(505)] });
+    const alice = await w.user("alice");
+    const turn = await w.routerTurn(alice);
+    await w.q(
+      `INSERT INTO claw_assistant_messages (session_id, message_id, user_id, content, attended_via) VALUES ($1, $2, 'alice', 'stop 505', '{"kind":"person"}'::jsonb)`,
+      [alice.routerSid, turn.mid],
+    );
+    await w.mod.tools.workStop(turn, { item_id: viaTool.item_id, reason: "stop it" });
+    await w.closeRun(turn.task_id);
+    const viaToolParams = await params(viaTool.item_id);
+    assert.deepEqual([viaToolParams.requester_view.status, Number.isInteger(viaToolParams.review_digest?.at)], ["stopped", true]);
     // Stopped by the reviewer themself, from their board or through their assistant: they know, so not in their summary.
     const bobStopped = await askedOfBob({ prs: [PR(504)] });
     assert.equal((await call("bob", `/v1/work-items/${bobStopped.item_id}/stop`, {})).status, 200);
