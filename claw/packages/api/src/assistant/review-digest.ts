@@ -139,6 +139,17 @@ export async function reviewDigestMinutes(owner: string, q: Querier): Promise<nu
   return CLAW_REMOTE_AGENTS_ENABLED ? terminalSummaryMinutes(owner, q) : TERMINAL_SUMMARY.defaultMinutes;
 }
 
+/**
+ * `reviewDigestMinutes` as SQL over `claw_work_items w`, with the owner's setting joined: the same rule (`terminalSummaryMinutes`, a stored
+ * whole number of minutes, 0 or more, else the default), so that the people a pass takes are the ones whose own interval is up. Taking the ones
+ * past the shortest interval and cutting the list there would let people with long intervals fill it on every pass and keep a person with a
+ * short one waiting. The rule is asked again under the lock before anything is said.
+ */
+const INTERVAL_JOIN = CLAW_REMOTE_AGENTS_ENABLED ? "LEFT JOIN claw_remote_approval_settings s ON s.owner_user_id = w.user_id" : "";
+const INTERVAL_MINUTES = CLAW_REMOTE_AGENTS_ENABLED
+  ? `COALESCE(CASE WHEN s.summary_minutes >= 0 THEN s.summary_minutes END, ${TERMINAL_SUMMARY.defaultMinutes})`
+  : String(TERMINAL_SUMMARY.defaultMinutes);
+
 interface MarkedRow {
   item_id: string;
   seq: number;
@@ -164,16 +175,16 @@ function reviewOf(row: MarkedRow): DigestReview {
  * pass) the marks are cleared and the summary stored in one transaction. A mark on an item that is not closed (it was opened again) is
  * left, and the item is counted as still being reviewed.
  */
-export async function runReviewDigestSweep(now: number = Date.now()): Promise<{ told: number; dropped: number }> {
+export async function runReviewDigestSweep(now: number = Date.now(), perPass: number = PER_PASS): Promise<{ told: number; dropped: number }> {
   const out = { told: 0, dropped: 0 };
   if (!CLAW_ASSISTANT_ENABLED || !CLAW_ASSISTANT_REVIEW_ITEMS) return out;
   const due = (await db.query(
-    `SELECT user_id FROM claw_work_items
-      WHERE kind = 'review' AND board_state = 'done' AND params ? 'review_digest'
-      GROUP BY user_id
-     HAVING MIN((params->'review_digest'->>'at')::float8) <= $1::float8 - $2::float8
-      ORDER BY MIN((params->'review_digest'->>'at')::float8) LIMIT $3`,
-    [now, TERMINAL_SUMMARY.minMinutes * 60_000, PER_PASS],
+    `SELECT w.user_id FROM claw_work_items w ${INTERVAL_JOIN}
+      WHERE w.kind = 'review' AND w.board_state = 'done' AND w.params ? 'review_digest'
+      GROUP BY w.user_id${INTERVAL_JOIN ? ", s.summary_minutes" : ""}
+     HAVING MIN((w.params->'review_digest'->>'at')::float8) <= $1::float8 - (${INTERVAL_MINUTES})::float8 * 60000
+      ORDER BY MIN((w.params->'review_digest'->>'at')::float8) LIMIT $2`,
+    [now, perPass],
   )).rows as Array<{ user_id: string }>;
   for (const { user_id } of due) {
     try {

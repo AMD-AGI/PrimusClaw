@@ -15,6 +15,8 @@
  *   S6  a mark on an item that is open again is left and the item counts as still being reviewed; what waits for the person is said so
  *   S7  the person's language: the one they write to their assistant in
  *   S8  the assistant sweep that runs on every tick says it, with no loop of its own; a newer mark joins the first's summary
+ *   S9  a pass takes the people whose own interval is up before it cuts its list: people with long intervals never keep one with a short
+ *       interval waiting
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -190,5 +192,17 @@ describe("the review summary", { skip }, () => {
     assert.ok(!("review_digest" in await params(old)) && !("review_digest" in await params(fresh)), "the second joins the first: they are one summary");
     await sweepAssistant();
     assert.equal((await says("bob")).length, 1);
+  });
+  test("S9 the people a pass takes are those whose own interval is up: long intervals do not fill it and keep a short one waiting", async () => {
+    for (const u of ["bob", "carol", "dave"]) await w.user(u);
+    await store.setTerminalSummaryMinutes("bob", 240, null);
+    await store.setTerminalSummaryMinutes("dave", 240, null);
+    // Two people on four hours, marked first, and one on the default hour, marked later: a pass of two people.
+    await ended("bob", { repo: "demo", number: 1 }, { at: T0 });
+    await ended("dave", { repo: "demo", number: 2 }, { at: T0 + MIN });
+    await ended("carol", { repo: "demo", number: 3 }, { at: T0 + 10 * MIN });
+    assert.deepEqual(await digest.runReviewDigestSweep(T0 + 71 * MIN, 2), { told: 1, dropped: 0 });
+    assert.deepEqual([(await says("bob")).length, (await says("dave")).length, (await says("carol")).length], [0, 0, 1]);
+    assert.deepEqual(await digest.runReviewDigestSweep(T0 + 241 * MIN, 2), { told: 2, dropped: 0 }, "and theirs, when theirs is up");
   });
 });
