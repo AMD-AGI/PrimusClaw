@@ -463,6 +463,16 @@ release version, and its `appVersion` stays `latest`.
   message that reaches the bot late can now be told apart: a large `client_lag_ms` means the client held it, a small one
   that it was sent late. Only values of a timestamp's or an id's shape are logged; never the text or who sent it
   (#872).
+- Sandbox, personal agent: site parameters are no longer kept in the repository. Incompatible for a deployment that
+  applies these files from a checkout: `params-global.yaml` and `params-global-crusoe.yaml` under
+  `sandbox/deploy/k8s/admission/` named one deployment's own namespaces, and `params-example.yaml`, with placeholder
+  namespaces, replaces them. The header of `sandbox-pod-guardrails.yaml` now says that a deployment keeps its parameters
+  and binding in its own configuration and applies them as before (the parameters and binding with `kubectl apply`, then
+  the policy); copy your parameters out of the previous release before you move to this one. The live ConfigMap and
+  binding of a deployment that applied the old files are untouched. The two Grafana alert files,
+  `sandbox/deploy/k8s/alerts/sandbox-cleanup-alerts.yaml` and `personal-agent/deploy/teams-ingress-alerts.yaml`, name
+  their contact point as `${ALERT_RECEIVER}` instead of one fixed receiver, and their headers show how to apply them with
+  `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
 - Connector: a conversation that had just ended (a `claude -p` that returned, a terminal that exited) kept showing as in use on the

@@ -36,18 +36,21 @@
 # whose sandboxes may mount host paths, value = comma-separated allowed roots
 # (a path equal to a root or below it), and the key virtual-kubelet.namespaces,
 # a comma-separated list of namespaces (a namespace name cannot contain a dot, so
-# the key never collides with one). See params-<cluster>.yaml. A missing
-# ConfigMap refuses every sandbox Pod (parameterNotFoundAction: Deny).
+# the key never collides with one). A missing ConfigMap refuses every sandbox Pod
+# (parameterNotFoundAction: Deny).
 #
-# The binding is per cluster and lives in params-<cluster>.yaml with the
-# parameters, because its validationActions differ: [Deny, Audit] refuses a
-# violating Pod and writes the API audit log (annotation
+# The parameters name a deployment's own namespaces, so they live in that
+# deployment's own configuration, not in this repository; params-example.yaml
+# shows the shape with placeholder namespaces. The binding goes with them, because
+# its validationActions are chosen per cluster: [Deny, Audit] refuses a violating
+# Pod and writes the API audit log (annotation
 # validation.policy.admission.k8s.io/validation_failure); [Audit, Warn] refuses
-# nothing and returns violations as warnings. global is [Deny, Audit];
-# global-crusoe stays [Audit, Warn].
+# nothing and returns violations as warnings (params-example.yaml binds with
+# [Audit, Warn], so a first apply cannot block a Pod).
 #
-# Apply (per cluster, params and binding first):
-#   kubectl --context <cluster> apply -f params-<cluster>.yaml
+# Apply (per cluster, parameters and binding first; params.yaml is your copy of
+# params-example.yaml):
+#   kubectl --context <cluster> apply -f params.yaml
 #   kubectl --context <cluster> apply -f sandbox-pod-guardrails.yaml
 # Rollback:
 #   kubectl --context <cluster> delete validatingadmissionpolicybinding sandbox-pod-guardrails
