@@ -1,0 +1,43 @@
+# Example parameters and binding of sandbox-pod-guardrails (see sandbox-pod-guardrails.yaml).
+#
+# Copy this file into your deployment's own configuration, not into this repository, replace the
+# placeholder namespaces and apply it before the policy:
+#   kubectl --context <cluster> apply -f params.yaml
+#   kubectl --context <cluster> apply -f sandbox-pod-guardrails.yaml
+#
+# One key per namespace whose sandboxes may mount host paths; the value is a comma-separated list of
+# allowed roots (a path equal to a root or below it). A namespace that is not listed may mount none.
+# Here sandboxes in sandbox-ns-a and sandbox-ns-b may mount /data/shared and below.
+#
+# virtual-kubelet.namespaces lists the namespaces whose sandboxes run on virtual-kubelet nodes, whose
+# backend refuses a seccomp profile and any capability added or dropped, so the policy does not require
+# either there. Here that is sandbox-ns-b. Leave the key out when none of your namespaces is one.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sandbox-pod-guardrails
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: agent-sandbox
+data:
+  sandbox-ns-a: /data/shared
+  sandbox-ns-b: /data/shared
+  virtual-kubelet.namespaces: sandbox-ns-b
+---
+# The binding of sandbox-pod-guardrails on this cluster. With [Audit, Warn] a violating Pod is let through
+# and the violation comes back as a warning; [Deny, Audit] refuses a violating Pod and writes the API audit
+# log. Switch to it once the warnings you see are the ones you expect. Either way the ConfigMap above must
+# exist: without it every sandbox Pod is refused (parameterNotFoundAction: Deny).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: sandbox-pod-guardrails
+  labels:
+    app.kubernetes.io/part-of: agent-sandbox
+spec:
+  policyName: sandbox-pod-guardrails
+  paramRef:
+    name: sandbox-pod-guardrails
+    namespace: kube-system
+    parameterNotFoundAction: Deny
+  validationActions: [Audit, Warn]

@@ -313,7 +313,8 @@ retries logs `failed to enqueue activity` and one `inbound_enqueue_failed` recor
 error's name and Service Bus code, attempts, and the instance's running counts); each Service Bus client thrown away for
 a connection failure logs `inbound_client_reset`. [`deploy/teams-ingress-alerts.yaml`](../deploy/teams-ingress-alerts.yaml)
 has two Grafana rules over the Function's Application Insights (more than 2 requests answered `499` or above in 5
-minutes; any failed enqueue), with what to set up before applying them.
+minutes; any failed enqueue), with what to set up before applying them and the Grafana contact point they route to
+(`ALERT_RECEIVER`, yours to name).
 
 Set the bot's messaging endpoint (the `--endpoint` of step 2) to `https://<host>/api/messages`:
 `az bot update -g <group> -n <bot-name> --endpoint "https://$host/api/messages"`.

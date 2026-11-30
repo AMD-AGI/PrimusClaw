@@ -3,7 +3,7 @@
 #
 # Grafana alerts for the Teams ingress Function, for the grafana-operator (Grafana instance labelled
 # dashboards=monitoring). The ingress logs to its Application Insights resource, so the rules query it through an Azure
-# Monitor data source, and route to the same contact point as the personal agent's other rule groups.
+# Monitor data source, and route to the contact point named by ALERT_RECEIVER (your deployment's own, so not in this file).
 #
 # A message the ingress cannot queue is lost unless Teams retries it, so both rules page at once:
 #   - teams-ingress-requests-failing: more than 2 requests to the messages function answered 499 or above in 5 minutes
@@ -19,8 +19,9 @@
 #          --from-literal=tenantId=... --from-literal=clientId=... --from-literal=clientSecret=...
 #
 # Apply (APP_INSIGHTS_RESOURCE_ID is the resource's ARM id, /subscriptions/.../providers/microsoft.insights/components/
-# <name>; only that variable is substituted):
-#   APP_INSIGHTS_RESOURCE_ID=/subscriptions/... envsubst '${APP_INSIGHTS_RESOURCE_ID}' < teams-ingress-alerts.yaml \
+# <name>, and ALERT_RECEIVER the name of your Grafana contact point; only those two variables are substituted):
+#   APP_INSIGHTS_RESOURCE_ID=/subscriptions/... ALERT_RECEIVER=<contact point> \
+#     envsubst '${APP_INSIGHTS_RESOURCE_ID} ${ALERT_RECEIVER}' < teams-ingress-alerts.yaml \
 #     | kubectl -n primus-safe apply -f -
 # Rollback:
 #   kubectl -n primus-safe delete grafanaalertrulegroup teams-ingress
@@ -115,7 +116,7 @@ spec:
           code) and the inbound Service Bus namespace's health.
         runbook: https://github.com/AMD-AGI/PrimusClaw/blob/main/personal-agent/deploy/teams-ingress-alerts.yaml
       notificationSettings:
-        receiver: autopilot-grafana-alerting-autopilot-fle
+        receiver: ${ALERT_RECEIVER}
         group_by:
           - alertname
           - grafana_folder
@@ -176,7 +177,7 @@ spec:
           whether it is one blip or every message.
         runbook: https://github.com/AMD-AGI/PrimusClaw/blob/main/personal-agent/deploy/teams-ingress-alerts.yaml
       notificationSettings:
-        receiver: autopilot-grafana-alerting-autopilot-fle
+        receiver: ${ALERT_RECEIVER}
         group_by:
           - alertname
           - grafana_folder
