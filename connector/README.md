@@ -479,8 +479,9 @@ When a conversation is being taken over and nothing holds it open but its transc
 that has just returned, a terminal that has just exited), the start waits for the rest of those 10 seconds and then makes the whole
 check again, so a process that opened the conversation meanwhile is still a twin; the phone sees the session starting, not a refusal.
 A writer that is still at it when the 10 seconds and 2 more have passed is refused `recently_written`, and the refusal carries
-`wait_s`, the whole seconds the transcript still has to be quiet (the `hint` names them). A prompt for a conversation whose agent
-was dropped is refused the same way at once, without waiting (the person can send it again). The reasons Claw is told are
+`wait_s`, the whole seconds the transcript still has to be quiet (the `hint` names them). The check made before a prompt does not
+wait: when the conversation's agent is gone and its transcript was written a moment ago, the prompt is refused at once, with the
+same `wait_s`, and the person can send it again. The reasons Claw is told are
 `session_live`, `recently_written` and `twin_check_failed`; the agent that this connector itself started for the conversation
 is not mistaken for a twin.
 

@@ -1496,7 +1496,8 @@ describe("attach end to end", () => {
     assert.equal(rejected.data.reason, "recently_written");
     // The refusal says how long the write has still to be quiet (the window is 5 s here), in the event and in what ends the turn.
     assert.ok(Number.isInteger(rejected.data.wait_s) && rejected.data.wait_s >= 1 && rejected.data.wait_s <= 5, `wait_s ${rejected.data.wait_s}`);
-    assert.match(String(rejected.data.hint), new RegExp(`wait ${rejected.data.wait_s} seconds?\\b`));
+    const n = Number(rejected.data.wait_s);
+    assert.equal(rejected.data.hint, `that conversation was written to a moment ago: wait ${n} second${n === 1 ? "" : "s"}, then try again`);
     // (this prompt's own end: the outbox posts an event once it is on disk, so it can reach Claw after the refusal, in a later batch)
     const end = await h.claw.until("this prompt's turn to end", () => h.claw.eventsOf(sid, "turn_end").find((e) => e.data.cmd_seq === seq));
     assert.equal(end.data.wait_s, rejected.data.wait_s);
@@ -1943,7 +1944,7 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
       assert.equal(closedReason(h, sid), "recently_written");
       const data = h.claw.eventsOf(sid, "session_closed")[0]!.data;
       assert.ok(Number.isInteger(data.wait_s) && data.wait_s >= 1 && data.wait_s <= 1, `wait_s ${data.wait_s}`);
-      assert.match(String(data.hint), /wait 1 second\b/);
+      assert.equal(data.hint, "that conversation was written to a moment ago: wait 1 second, then try again");
       assert.ok(!adapterMethods(h).includes("session/resume"), "nothing was resumed under a writer");
     } finally { clearInterval(writer); }
   });
@@ -1970,7 +1971,7 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
       const end = await h.claw.until("the prompt's turn to end", () => h.turnEnds(sid)[1]);
       assert.equal(end.data.error, "recently_written");
       assert.equal(end.data.wait_s, 6, "the turn's end names the seconds, as the session's closing does");
-      assert.match(String(end.data.hint), /wait 6 seconds, then try again/);
+      assert.equal(end.data.hint, "that conversation was written to a moment ago: wait 6 seconds, then try again");
       const closed = await h.claw.until("the session to close", () => h.claw.eventsOf(sid, "session_closed")[0]);
       assert.deepEqual([closed.data.reason, closed.data.wait_s], ["recently_written", 6]);
     } finally { AttachSupport.prototype.check = real; }

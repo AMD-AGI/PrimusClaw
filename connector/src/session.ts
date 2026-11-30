@@ -918,7 +918,7 @@ export class Session {
     if (!support) throw new SessionRefusal("attach_unavailable", "this agent has no takeover support");
     if (!this.acpId) throw new SessionRefusal("adapter_cannot_resume", "no session to resume");
     // A conversation that has just ended (a terminal that exited, a `claude -p` that returned) was written to on its way out: the
-    // start waits for the rest of that quiet instead of sending the person away, and refuses only a writer that does not stop.
+    // start waits for the rest of that quiet instead of sending the person away; a writer that does not stop is refused.
     const verdict = await support.check(this.acpId, { transcript: true, waitQuiet: true });
     if (!verdict.ok) {
       this.audit("attach_refused", { reason: verdict.reason, detail: verdict.detail.slice(0, 300) });
