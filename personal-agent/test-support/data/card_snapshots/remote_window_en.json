@@ -85,7 +85,7 @@
       "isSubtle": true,
       "size": "Small",
       "spacing": "None",
-      "text": "/root/ws/active",
+      "text": "/home/robin/work/active",
       "type": "TextBlock",
       "wrap": true
      },

@@ -3,7 +3,7 @@
 
 /**
  * What the AppRunner says to the sandbox: the application's environment
- * (hosting design 5.3.3) and the few shell fragments it runs through EnvD.
+ * (hosted-app design §5.3.3) and the few shell fragments it runs through EnvD.
  *
  * Kept apart from the state machine because none of it decides anything. The
  * environment is a pure function of the manifest, the run and what the API

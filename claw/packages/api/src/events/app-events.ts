@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The identity of an application's forwarded event (hosting design 5.7).
+ * The identity of an application's forwarded event (hosted-app design §5.7).
  *
  * Brain publishes `{type: "appEvent", app_task_id, event}` at least once, and a
  * crash between the publish and the cursor write makes it publish a batch

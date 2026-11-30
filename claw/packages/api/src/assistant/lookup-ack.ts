@@ -7,7 +7,7 @@
  * The first reply is what a person waits on (the target is p90 under 5 s). A router turn that answers from a lookup (a web search, an
  * MCP read of SaFE or a board) spends most of its time in that lookup: a web search takes several seconds, an MCP server that connects
  * slowly several more. The router is told to put a short line beside a slow lookup (`prompts.ts`, Being quick), and mostly does; when it
- * does not, the person heard nothing until the answer (the 2026-11-06 nightly: first reply p90 8.4 s, cat-safe-edge-002 31.7 s,
+ * does not, the person heard nothing until the answer (the 2026-11-06 nightly: first reply p90 8.4 s, one case 31.7 s,
  * cat-agent-board-wr-001 7.6 s). So when the turn's first lookup starts and the turn has not spoken, the server says it is on it, in the
  * person's language, once per turn, in its own words (a fallback say: not counted against the say limit, and not taken for the turn having
  * answered, `router-turn-end.ts`). The answer the turn says later takes that line's place (`turnFirstSay`), so a channel that can edit a
@@ -149,7 +149,7 @@ async function reasonToStaySilent(
   if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") return "turn_ended";
   // Anything said to the person since the turn began: the router's line, an item's start notice, this line itself. A turn that has not
   // begun (its message queued behind another turn, or its run not yet claimed) has said nothing of its own but this line: what was said
-  // meanwhile is the turn in front's, answering something else (2026-11-08 E249 sim-safe-mt-007: a follow-up sent while the turn before
+  // meanwhile is the turn in front's, answering something else (2026-11-08: a follow-up sent while the turn before
   // it was still answering heard nothing for 7.8 s, held back by that turn's answer).
   const said = run.status === "queued"
     ? await q("SELECT 1 FROM claw_assistant_says WHERE say_id = $1 LIMIT 1", [lookupAckSayId(userId, messageId)])
@@ -159,7 +159,7 @@ async function reasonToStaySilent(
   if (run.text_shown) return "writing";
   // A say the router has started and that has not ended (written beside the lookup, still being stored). One that ended stored a row
   // (`spoke`) or was refused: a refused say holds nothing back, the router writes it again a few seconds later (2026-11-07 run:
-  // cat-memory-ro-001 and cat-items-ro-001, a say refused at 3.2 s and said again at 5.3 s and 5.9 s).
+  // two eval cases, a say refused at 3.2 s and said again at 5.3 s and 5.9 s).
   const saying = (await q(
     `SELECT count(*) FILTER (WHERE data->>'status' = 'start')::int AS started,
             count(*) FILTER (WHERE data->>'status' IS DISTINCT FROM 'start')::int AS ended
@@ -265,7 +265,7 @@ export async function ackFirstReply(sessionId: string, messageId: string, deps: 
 /**
  * Called when the person's message is accepted (`routes/sessions.ts`, whether it starts a turn or waits behind one) and when a chat run
  * is opened (`openChatRun`): after `delayMs` the turn is told on it if it has said nothing by then. A message queued behind a worker's
- * report waits from when it came in, not from when its run opens (2026-11-07 run: cat-items-wr-006 queued 5.5 s, first reply 7.8 s).
+ * report waits from when it came in, not from when its run opens (2026-11-07 run: one case queued 5.5 s, first reply 7.8 s).
  * Whichever timer fires first says it; the other finds it said. A timer of this process, never awaited and never throwing: a restart
  * in between loses one line, which the turn's own answer still follows. Only for the people the setting names (`userId`, when known).
  */

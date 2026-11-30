@@ -82,9 +82,9 @@ describe("devenv_list mutes and counts", { skip }, () => {
     const clean = conv(1, "clean", "live", 30);
     const hosting = conv(2, "hosting", "live", 60);
     const blog = conv(3, "blog", "idle", 90);
-    const pod = await machine("alice", "yihan-dev-pod", [clean, hosting, blog]);
-    // Muted from its item, whose title was not the conversation's (the 03:21 row says "yihan" for the conversation titled "clean").
-    await mute("alice", pod, clean.ref, "yihan", 1);
+    const pod = await machine("alice", "alice-dev-pod", [clean, hosting, blog]);
+    // Muted from its item, whose title was not the conversation's (the 03:21 row says "notes" for the conversation titled "clean").
+    await mute("alice", pod, clean.ref, "notes", 1);
     // One the machine no longer reports.
     await mute("alice", pod, "a0000000-0000-4000-8000-000000000099", "an old one", 600);
     const bobBox = await machine("bob", "bob-box", [conv(7, "bob's", "live", 10)]);
@@ -95,8 +95,8 @@ describe("devenv_list mutes and counts", { skip }, () => {
     assert.deepEqual(rows.map((s) => [s.title, s.muted, typeof s.muted_since]),
       [["clean", true, "string"], ["hosting", false, "undefined"], ["blog", false, "undefined"]]);
     assert.deepEqual(out.muted_conversations.map((m) => [m.machine, m.id, m.title, m.label]), [
-      ["yihan-dev-pod", clean.ref, "clean", rows[0]!.label],
-      ["yihan-dev-pod", "a0000000-0000-4000-8000-000000000099", "an old one", null],
+      ["alice-dev-pod", clean.ref, "clean", rows[0]!.label],
+      ["alice-dev-pod", "a0000000-0000-4000-8000-000000000099", "an old one", null],
     ]);
     assert.equal(out.muted_conversations[0]!.muted_since, rows[0]!.muted_since);
     assert.ok(Date.parse(out.muted_conversations[0]!.muted_since) > Date.parse(out.muted_conversations[1]!.muted_since), "newest first");
@@ -111,7 +111,7 @@ describe("devenv_list mutes and counts", { skip }, () => {
     assert.ok(none.machines[0]!.sessions.every((s) => s.muted === false));
 
     // A mute stored with the id in another case is the same conversation (ids are compared without case).
-    await mute("alice", pod, clean.ref.toUpperCase(), "yihan", 1);
+    await mute("alice", pod, clean.ref.toUpperCase(), "notes", 1);
     const upper = await devenv.devenvList(await userTurn(alice, "clean 静音了吗？"));
     assert.deepEqual(upper.machines[0]!.sessions.map((s) => [s.title, s.muted]), [["clean", true], ["hosting", false], ["blog", false]]);
     assert.deepEqual(upper.muted_conversations.map((m) => [m.title, m.label]), [["clean", upper.machines[0]!.sessions[0]!.label]]);
@@ -120,14 +120,14 @@ describe("devenv_list mutes and counts", { skip }, () => {
   test("MU1b a muted conversation held by a session open through Claw is named by the title and label of that session", async () => {
     const alice = await w.user("alice");
     const clean = { ...conv(1, "clean", "idle", 30), state: "attached" };
-    const pod = await machine("alice", "yihan-dev-pod", [clean, conv(2, "hosting", "live", 60)]);
+    const pod = await machine("alice", "alice-dev-pod", [clean, conv(2, "hosting", "live", 60)]);
     const made = await store.createSession({ owner: "alice", client: null, connectorId: pod, agentId: "claude-sessions", cwd: "/home/u", mode: null, maxActive: 10, commandsPerMinute: 1000 });
     assert.equal(made.status, "created");
     const sid = (made as { session: Recorded }).session.session_id as string;
     await w.q("DELETE FROM claw_remote_commands WHERE session_id = $1", [sid]);
     await store.ingestEvents({ connector_id: pod, owner_user_id: "alice" },
       [{ index: 0, session_id: sid, seq: 1, type: "session_started", ts: Date.now(), data: { acp_session_id: clean.ref } }]);
-    await mute("alice", pod, clean.ref, "yihan", 1);
+    await mute("alice", pod, clean.ref, "notes", 1);
     const out = await devenv.devenvList(await userTurn(alice, "我静音的只是clean这一个会话吧？"));
     const chat = out.machines[0]!.sessions.find((s) => s.opened_in === "chat")!;
     assert.deepEqual([chat.id, chat.title, chat.muted], [sid, "clean", true]);
@@ -138,14 +138,14 @@ describe("devenv_list mutes and counts", { skip }, () => {
     const alice = await w.user("alice");
     // Seven open in a terminal: the card shows five of them (CARD_RESUMABLE_SHOWN), so two are not listed.
     const list = Array.from({ length: 7 }, (_, i) => conv(i + 1, `t${i + 1}`, "live", (i + 1) * 10));
-    await machine("alice", "yihan-dev-pod", list);
+    await machine("alice", "alice-dev-pod", list);
     const out = await devenv.devenvList(await userTurn(alice, "我的开发机上有几个会话？"));
     const m = out.machines[0]!;
     assert.deepEqual([m.session_count, m.sessions_listed, m.sessions_not_shown, m.sessions.length], [7, 5, 2, 5]);
     assert.equal(m.session_count, m.sessions_listed! + m.sessions_not_shown!);
     assert.match(out.note, /sessions_listed is how many are listed, and session_count = sessions_listed \+ sessions_not_shown/);
     // The whole machine asked for by name: all listed, no counts needed.
-    const one = await devenv.devenvList(await userTurn(alice, "yihan-dev-pod 上的会话都列出来"), { machine: "yihan-dev-pod" });
+    const one = await devenv.devenvList(await userTurn(alice, "alice-dev-pod 上的会话都列出来"), { machine: "alice-dev-pod" });
     assert.equal(one.machines[0]!.sessions.length, 7);
     assert.equal(one.machines[0]!.sessions_not_shown, undefined);
   });
@@ -153,16 +153,16 @@ describe("devenv_list mutes and counts", { skip }, () => {
   test("MU4 mutedConversations names each muted conversation as the router does, and lists only the user's own", async () => {
     await w.user("alice");
     const clean = conv(1, "clean", "live", 30);
-    const pod = await machine("alice", "yihan-dev-pod", [clean, conv(2, "hosting", "live", 60)]);
-    await mute("alice", pod, clean.ref, "yihan", 1);
+    const pod = await machine("alice", "alice-dev-pod", [clean, conv(2, "hosting", "live", 60)]);
+    await mute("alice", pod, clean.ref, "notes", 1);
     await mute("alice", pod, "a0000000-0000-4000-8000-000000000099", "an old one", 600);
     const bobBox = await machine("bob", "bob-box", [conv(7, "bob's", "live", 10)]);
     await mute("bob", bobBox, conv(7, "x", "live", 0).ref, "bob's", 1);
 
     const out = await devenv.mutedConversations("alice");
     assert.deepEqual(out.map((m) => [m.item, m.machine, m.title]), [
-      [null, "yihan-dev-pod", "clean"], // (the title it has now, not the one it was muted under; no item of it is left to name it by)
-      [null, "yihan-dev-pod", "an old one"], // (one the machine no longer reports keeps the title it had)
+      [null, "alice-dev-pod", "clean"], // (the title it has now, not the one it was muted under; no item of it is left to name it by)
+      [null, "alice-dev-pod", "an old one"], // (one the machine no longer reports keeps the title it had)
     ]);
     assert.deepEqual(Object.keys(out[0]!).sort(), ["item", "machine", "muted_since", "title"]);
     assert.ok(Date.parse(out[0]!.muted_since) > Date.parse(out[1]!.muted_since), "newest first");
@@ -174,16 +174,16 @@ describe("devenv_list mutes and counts", { skip }, () => {
     await w.user("alice");
     // Two conversations of one folder are held by sessions open through Claw: the machine does not say which one a session holds, so none is named.
     const held = { ...conv(1, "clean", "idle", 30), state: "attached" };
-    const pod = await machine("alice", "yihan-dev-pod", [held, { ...conv(2, "hosting", "idle", 60), state: "attached" }]);
+    const pod = await machine("alice", "alice-dev-pod", [held, { ...conv(2, "hosting", "idle", 60), state: "attached" }]);
     const made = await store.createSession({ owner: "alice", client: null, connectorId: pod, agentId: "claude-sessions", cwd: "/home/u", mode: null, maxActive: 10, commandsPerMinute: 1000 });
     assert.equal(made.status, "created");
     const sid = (made as { session: Recorded }).session.session_id as string;
     await w.q("DELETE FROM claw_remote_commands WHERE session_id = $1", [sid]);
     await store.ingestEvents({ connector_id: pod, owner_user_id: "alice" },
       [{ index: 0, session_id: sid, seq: 1, type: "session_started", ts: Date.now(), data: { acp_session_id: held.ref } }]);
-    await mute("alice", pod, held.ref, "yihan", 1);
+    await mute("alice", pod, held.ref, "notes", 1);
     const out = await devenv.mutedConversations("alice");
-    assert.deepEqual(out.map((m) => [m.machine, m.title]), [["yihan-dev-pod", "yihan"]]);
+    assert.deepEqual(out.map((m) => [m.machine, m.title]), [["alice-dev-pod", "notes"]]);
   });
 
   test("MU3 the router answers mutes and counts from devenv_list, never 'cannot tell'", () => {

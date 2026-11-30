@@ -116,7 +116,7 @@ const NEVER_USED_SANDBOX = {
 
 const forbidden = () => new SandboxProvisionTerminalError(
   SANDBOX_WORKSPACE_FORBIDDEN,
-  "You do not have a CPU sandbox workspace yet: your account may not start sandboxes in the global-cpu workspace.",
+  "You do not have a CPU sandbox workspace yet: your account may not start sandboxes in the pool-cpu workspace.",
 );
 
 function stubSideEffects(opts: {

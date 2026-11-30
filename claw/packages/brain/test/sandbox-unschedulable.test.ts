@@ -617,7 +617,7 @@ test("a scale-up the autoscaler then says it will not do is counted from that re
   assert.equal(r.progress.at(-1)!.waiting?.reason, "no node can take the sandbox right now (7 nodes: 4 unschedulable, 3 restricted to other workloads), and no new node is being added (the autoscaler says: NoHeadroom: the pods need 1 new node(s))");
 });
 
-// The run of 2026-11-06 (Dispatron run 1461): a sandbox in an Autopilot group-job
+// The run of 2026-11-06: a sandbox in an Autopilot group-job
 // workspace. The pod is gated until its node is bought, so the scheduler never fails
 // it and the platform's only account is the gate, then the autoscaler's decision,
 // which the platform keeps on the message once made. The platform reports the

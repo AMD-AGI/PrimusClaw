@@ -95,7 +95,7 @@ import { tmpDir } from "../../utils/test/tmp-dirs.js";
 
 const API_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNNER = join(API_DIR, "test", "e2e", "sa-eval.ts");
-const EMAIL = "sa-eval-bot@example.test";
+const EMAIL = "eval-identity@example.test";
 
 interface Item { item_id: string; seq: number; title: string; kind: string; board_state: string; can_accept: boolean; result_version: number; worker_session_id: string }
 interface Row { event_id: string; event_type: string; data: Record<string, unknown>; created_at: string }
@@ -198,7 +198,7 @@ class FakeClaw {
     let m: RegExpExecArray | null;
     if (method === "GET" && path === "/v1/me") {
       const email = this.meFor(String(req.headers.authorization ?? ""));
-      return send(200, { userId: email === EMAIL ? "u-eval" : `u-${email}`, name: "sa-eval-bot", email });
+      return send(200, { userId: email === EMAIL ? "u-eval" : `u-${email}`, name: "eval-identity", email });
     }
     if (method === "POST" && path === "/judge/v1/messages") {
       this.judgePrompts.push(String((JSON.parse(body || "{}") as any)?.messages?.[0]?.content ?? ""));
@@ -747,7 +747,7 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
     const base = await claw.start();
     // The live stream stalls on the work_create answer and on a say with a tool name in it; a new stream's history has both.
     claw.hidden = (d) => (d.type === "toolUsed" && d.tool === "mcp__assistant__work_create" && d.status === "success") || (d.type === "AssistantSay" && String(d.text).includes("mcp__"));
-    // A turn's progress, its sandbox and Brain's plugin loading never reach any stream (E249: 8 such events at a turn's start).
+    // A turn's progress, its sandbox and Brain's plugin loading never reach any stream (8 such events at a turn's start).
     claw.withheld = (d) => d.type === "statusUpdate" || d.type === "sandboxStatus" || (d.type === "toolUsed" && String(d.tool).startsWith("load_"));
     claw.router = (content, id) => {
       claw.emit({ type: "statusUpdate", message_id: id, agentStatus: "running" });
@@ -899,7 +899,7 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
   it("R21 the judge: a lone FAIL is asked again and the majority decides; its reasons are kept; the recording is private", { timeout: 120_000 }, async () => {
     const claw = new FakeClaw();
     const base = await claw.start();
-    // t-m-001: FAIL, then PASS, PASS (E249: a judge that held a newer version than it knew to be made up); t-m-002: FAIL twice;
+    // t-m-001: FAIL, then PASS, PASS (a judge that held a newer version than it knew to be made up); t-m-002: FAIL twice;
     // t-m-003: a deterministic check fails, so its judge's FAIL is not asked again.
     claw.judgeAnswers = ["FAIL: ROCm 10.1.0 does not exist", "PASS: states 10.1.0", "PASS: the version read for the run",
       "FAIL: no source named", "FAIL: still no source", "FAIL: the count is wrong"];
@@ -1243,7 +1243,7 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
       assert.deepEqual(JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8")).cleanup_failed, []);
     } finally { rmSync(r.dir, { recursive: true, force: true }); }
 
-    // An identity that already has an assistant session, idle (E249: 58 cases in one conversation, a case answered from another's):
+    // An identity that already has an assistant session, idle (58 cases in one conversation, a case answered from another's):
     // it is deleted and seen gone before anything is sent, and the first case starts in a new one. Its say of the hour still counts.
     const other = new FakeClaw();
     const base2 = await other.start();

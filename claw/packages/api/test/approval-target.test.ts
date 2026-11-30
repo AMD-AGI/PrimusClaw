@@ -180,7 +180,7 @@ test("approvalAction says every field a GitHub write sets, and shows the ones it
 
 // Every write tool of the servers Claw holds writes for, with the inputs it takes, as their tools/list gave them live on 2026-11-07
 // (`approval-coverage-check.py`: dispatron 26, agent-board 6, autopilot 11, safe 29 writes). A held write of any of them is put to
-// the person in words: never as its `mcp__<server>__<tool>` name (G0 run 2026-11-07: four cases showed "执行 mcp__dispatron__…").
+// the person in words: never as its `mcp__<server>__<tool>` name (run of 2026-11-07: four cases showed "执行 mcp__dispatron__…").
 const LIVE_WRITES: Record<string, Record<string, string[]>> = {
   "dispatron": {
     post_runs_task_id_owner: ["task_id", "reason", "github"],
@@ -314,7 +314,7 @@ test("the writes of Dispatron, Agent Board and Autopilot have their own words, a
   }
   const zh = (tool: string, input: Record<string, unknown>) => approvalAction(tool, input, true).action;
   const en = (tool: string, input: Record<string, unknown>) => approvalAction(tool, input, false).action;
-  // The four G0 cases (2026-11-07): what each one held, as the person now reads it.
+  // The four cases of 2026-11-07: what each one held, as the person now reads it.
   assert.equal(
     zh("mcp__dispatron__post_runs_task_id_not_defect", { task_id: "hyperloom:11-13-g62-a4440c8798", reason: "infra 中断，不是代码问题" }),
     "在 Dispatron 上把运行 hyperloom:11-13-g62-a4440c8798 标为「不是缺陷」，理由：「infra 中断，不是代码问题」",
@@ -325,8 +325,8 @@ test("the writes of Dispatron, Agent Board and Autopilot have their own words, a
     "the setting is shown as it would be written; the precondition is not",
   );
   assert.deepEqual(
-    approvalAction("mcp__agent-board__issue_write", { method: "create", owner: "boards", repo: "cortex", title: "评测平台定 Langfuse", body: "@weilei 请确认" }, true),
-    { action: "以你的 Agent Board 账号在 boards/cortex 新建话题「评测平台定 Langfuse」", detail: "@weilei 请确认" },
+    approvalAction("mcp__agent-board__issue_write", { method: "create", owner: "boards", repo: "cortex", title: "评测平台定 Langfuse", body: "@quinnreed 请确认" }, true),
+    { action: "以你的 Agent Board 账号在 boards/cortex 新建话题「评测平台定 Langfuse」", detail: "@quinnreed 请确认" },
   );
   assert.equal(en("mcp__agent-board__issue_write", { method: "add_comment", owner: "boards", repo: "cortex", issue_number: 4, body: "ok" }), "Post a reply on boards/cortex#4 as your Agent Board account");
   assert.equal(

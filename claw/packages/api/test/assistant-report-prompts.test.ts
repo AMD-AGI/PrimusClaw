@@ -95,7 +95,7 @@ test("P3 the worker is told how to report, to end with a report, and to check be
   assert.match(renderWorkerSystem({ seq: 7, title: "Fix CI" }), /item #7: Fix CI$/);
 });
 
-// G0 2026-11-07 (nightly sa-eval-bot-2, cat-items-wr-001): asked to "add a script and open a PR", the worker reported waiting with
+// 2026-11-07 (nightly): asked to "add a script and open a PR", the worker reported waiting with
 // "Confirm I should push ... and open the PR?" instead of pushing, so no card came and the user was asked again in words.
 test("P3b the worker makes the write the task asks for and lets the hold ask; it never asks first in a report", () => {
   for (const prompt of [WORKER_PROMPT, WORKER_DISCIPLINE_PROMPT]) {
@@ -107,7 +107,7 @@ test("P3b the worker makes the write the task asks for and lets the hold ask; it
   }
 });
 
-// E232 2026-11-08 (nightly sa-eval-bot-2, cat-github-edge-001): asked to star vllm, the worker reported failed in 6 s ("no star tool;
+// 2026-11-08 (nightly): asked to star vllm, the worker reported failed in 6 s ("no star tool;
 // the sandbox token cannot go around the card"), so the user got no card. A GitHub write no tool makes goes through gh, which the shell
 // holds for a card (Brain's bash-approval-defaults.ts; its engine test holds `gh api -X PUT user/starred/...`).
 test("P3c a GitHub write no tool makes is made with gh, whose hold asks the user; never failed for want of a tool (both prompts)", () => {
@@ -124,7 +124,7 @@ test("P3c a GitHub write no tool makes is made with gh, whose hold asks the user
   }
 });
 
-// G0 2026-11-12 cat-github-edge-001: "star vllm" first read the star state (403 on the eval token), looked into it, then made the PUT,
+// 2026-11-12, an eval case: "star vllm" first read the star state (403 on the eval token), looked into it, then made the PUT,
 // so the card came at 8.5-17.7 s instead of 2.5-3.9 s. The card already stops the write before it runs; a read first only delays it.
 test("P3d a write that leaves the same state however often it runs is the first command, with no read of its state first (both prompts)", () => {
   for (const prompt of [WORKER_PROMPT, WORKER_DISCIPLINE_PROMPT]) {
@@ -137,7 +137,7 @@ test("P3d a write that leaves the same state however often it runs is the first 
   }
 });
 
-// G0 2026-11-12 cat-github-edge-001: the router passed repo { url: vllm } for "star vllm", and the worker's first step waited 27.8-32.3 s
+// 2026-11-12, an eval case: the router passed repo { url: vllm } for "star vllm", and the worker's first step waited 27.8-32.3 s
 // for a full clone of vllm. The repository is cloned before the work starts, so it is for work on its files only.
 test("P3e work_create's repo is for work on the repository's files only: it is cloned first, and an API-only action has none", () => {
   assert.match(WORK_CREATE_REPO_PARAM, /^The repository whose files the worker needs, if any: \{ url, branch\? \}\./);

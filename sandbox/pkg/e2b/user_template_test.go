@@ -99,11 +99,11 @@ func TestIdentityKeyUserTemplates(t *testing.T) {
 // TestGrantKeyUserTemplates checks that a grant key runs only the templates of
 // its role: a user template of the grant user or a public one is 404.
 func TestGrantKeyUserTemplates(t *testing.T) {
-	svc, runner, keys, cl := testPlaneWithClient(t, 600, []int32{1}, 4, `{}`, []string{"top-models"})
+	svc, runner, keys, cl := testPlaneWithClient(t, 600, []int32{1}, 4, `{}`, []string{"pool-gpu-2"})
 	key := keys["measurement"]
 	ctx := context.Background()
-	putUserTemplate(t, cl, "g-own", "top-models", "u-123", false, 1)
-	putUserTemplate(t, cl, "g-public", "top-models", "u-999", true, 0)
+	putUserTemplate(t, cl, "g-own", "pool-gpu-2", "u-123", false, 1)
+	putUserTemplate(t, cl, "g-public", "pool-gpu-2", "u-999", true, 0)
 
 	for _, id := range []string{"g-own", "g-public", "missing"} {
 		_, _, err := svc.Create(ctx, key, CreateBody{TemplateID: id})

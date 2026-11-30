@@ -13,13 +13,15 @@ Notable changes to PrimusClaw. The format follows
 PrimusClaw publishes three things to its users, and all three are versioned
 the same way, `MAJOR.MINOR.PATCH`, each with its own tag:
 
-| Release | Tag | Current version |
-|---|---|---|
-| Claw (the server: the `claw` image and the `claw` chart) | `claw-vX.Y.Z` | 0.3.1 |
-| Connector (`@primusclaw/connector` on npm) | `connector-vX.Y.Z` | 0.3.7 |
-| Personal agent (`@primusclaw/personal-agent`, `-runtime` and `-teams` on npm, the Teams ingress's Function package on the GitHub Release (its npm package `-teams-ingress` is not published) and the `personal-agent-teams` image, all at one version) | `personal-agent-vX.Y.Z` | 0.15.1 |
+| Release | Tag |
+|---|---|
+| Claw (the server: the `claw` image and the `claw` chart) | `claw-vX.Y.Z` |
+| Connector (`@primusclaw/connector` on npm) | `connector-vX.Y.Z` |
+| Personal agent (`@primusclaw/personal-agent`, `-runtime` and `-teams` on npm, the Teams ingress's Function package on the GitHub Release (its npm package `-teams-ingress` is not published) and the `personal-agent-teams` image, all at one version) | `personal-agent-vX.Y.Z` |
 
-Every tag is a GitHub Release, and its notes are that version's release notes.
+Every tag is a GitHub Release, and its notes are that version's release notes. The
+current version of each is the latest release of its tag on the
+[Releases page](https://github.com/AMD-AGI/PrimusClaw/releases).
 The Teams app package (its manifest `version`) is not covered by these rules.
 
 ### Which number moves
@@ -1418,7 +1420,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - `CLAW_MEMORY_TURN_RECALL` (`on`, default off) and `CLAW_MEMORY_TURN_RECALL_USERS` (Claw user ids, the canary): before a router turn
   answers, the server recalls the user's memory for their message and gives the model the entries it is about in full (at most 5,
   `<memory-recall>`), beside the one-line index. A project's entries pushed out of a full index are then answered from memory instead
-  of being looked up on the web (E242 baseline, 15 memory-chain probes: the 6 wrong answers were turns that never called memory_recall).
+  of being looked up on the web (baseline, 15 memory-chain probes: the 6 wrong answers were turns that never called memory_recall).
   Only the user's own active entries, only where the index is shown; not counted as reads; off leaves every turn as it was.
 - `CLAW_ASSISTANT_RESEARCH_USERS`: research reports for the named users only (Claw user ids, comma-separated; `*` is everyone)
   while `CLAW_ASSISTANT_RESEARCH` is off, so the evaluation identities get them first.
@@ -1549,7 +1551,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   (`assistant.pr_state_read`, `via` app, anonymous, own or binding). A person with GitHub here is still read for as themselves;
   without the App, reads stay anonymous, with the public page as their fallback.
 - A sandbox grant's 8-GPU template is admitted on an MI355X node. Each card was sized at 256Gi memory, so the g8 template asked
-  for 2Ti and SaFE refused it ("Resource request exceeds maximum available: memory"): the vk-mi355x flavor has 2Ti, of which SaFE
+  for 2Ti and SaFE refused it ("Resource request exceeds maximum available: memory"): the flavor-gpu flavor has 2Ti, of which SaFE
   admits 95% (about 1.90TiB). Each card is now 224Gi, so g8 asks for 1792Gi, and eight g1 sandboxes (or four g2, two g4) now fit
   one node together, which at 2Ti they did not. CPU (24 per card), shared memory (125Gi) and pod storage (187.5Gi) are unchanged and already fit.
   Templates registered before the release keep their size until their grant is issued again. Deploy the sandbox control plane
@@ -1577,9 +1579,9 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   undo it", "or reply 批准 #5ec155"). Both forms are still read whatever the language. Router prompt router-v21 (review router-v27,
   router-memory-v3, router-proactive-v4). Router prompt router-devenv-v13.
 - `channel_context.via` on a message to the person's assistant: `on_behalf` (the only value kept; anything else is dropped) says the
-  channel posted the message into the person's own chat for them (Clawy's on-behalf endpoint, their coordinator's review request)
+  channel posted the message into the person's own chat for them (a service's on-behalf endpoint, for example a review request sent for them)
   rather than their typing it. It is stored with the message (`claw_assistant_messages.channel_context`) so that what counts the
-  person's own messages can count these apart, and it widens nothing a turn may do (2026-11-08: Clawy's daily failure mining counted
+  person's own messages can count these apart, and it widens nothing a turn may do (2026-11-08: a daily failure-mining job counted
   52 "real user messages" in a day, all of them such requests).
 - A session's event stream opened without a cursor on a session longer than `SSE_HISTORY_TAIL` events sends `historyComplete`
   and its live events again. The tail is a whole number of pages; after the last one the empty page that follows wrote
@@ -1626,7 +1628,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   (research-v2): written whole into one `deliver_text` call past the model's output budget, it arrived empty and the item failed.
 - The super-agent evaluation no longer grades a router turn by its server "on it" line (收到，我看一下。). A turn that ended in plain
   text has its words said by the server just after its end, after that line; the wait after a turn's end took the line for the reply
-  and graded before the answer arrived (E242 memory-chain run, cat-memory-chain-013: line at 3.5 s, answer at 4.2 s). The wait now
+  and graded before the answer arrived (memory-chain run, one case: line at 3.5 s, answer at 4.2 s). The wait now
   goes on until a say of the turn other than its line, which is known by the id the server gives it.
 - A research report's citation check reaches up to 80 sources (was 40), and what it never decided is marked not checked (未核对),
   not unverified: a source or a statement past the caps, a page or a batch the time budget ran out before. A 63-source report had
@@ -1654,7 +1656,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   "#381: 2 comments" still listed): each ended watch whose news is from the last 7 days has its branches read once with its owner's
   token, beside the poll pass and never holding it back (`claw_work_item_subscriptions.refs_read_at`, added at api start), claimed across replicas and
   never again; after the first passes following the release no GitHub call is made.
-- A worker's answer reaches the chat without waiting on the router (release gate run 1108021655-0c1088: the item delivered
+- A worker's answer reaches the chat without waiting on the router (a release gate run: the item delivered
   `result.md`, the chat showed "delivered result.md (28 B)", the router's line said the file's first line would follow, and it came
   only from the silent sweep five minutes later). An answer that comes with files the worker delivered is said whole by the system
   with them, before them, as a long answer already was, and the router is told it was sent. A router turn woken to say an answer that
@@ -1666,7 +1668,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   counts the reviews the user asked of others over its own range (a weekly brief, the week). The router's state says its totals of
   those reviews are of the last 24 hours, and that a week's count is the weekly brief's: "23 reviews, 22 merged" from the last 24 hours
   was said under "this week".
-- The assistant no longer answers a partial read as if it were all of it (N8, 2026-11-07: "17 merged, only 3 open" from 20 of the merged
+- The assistant no longer answers a partial read as if it were all of it (2026-11-07: "17 merged, only 3 open" from 20 of the merged
   pull requests with a release-gate fixture among the open ones; "19 of the 20 merged" when 82 reviews had been handed over; the second
   dev machine said to be unreachable when the list showed one of two). GitHub list answers that are not complete say so in `partial`, and
   the router reads the rest (next page, `pr_list since` for a time window, which counts all of it) or says the scope in its first line,
@@ -1679,22 +1681,22 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   session, or of an agent on their own online machine (its newest open session, or a new one when it has none), as a button, and
   `devenv_send` as a card (`new_session: true` for a new session even when one is open).
   After a `devenv_list`, the old wording sent the router looking for a read it never made, and it told the user it could not open a
-  session on their own machine (2026-11-07 daily gaps, N9).
+  session on their own machine (2026-11-07).
 - A review asked of someone through another person's assistant is told to the reviewer in the language of the one who asked when the
   reviewer has never written to their own assistant, instead of in the language of the item's English title ("Review+merge …"): on
-  2026-11-07 a reviewer asked in Chinese got 23 "is blocked and needs your answer" notices in English (daily gaps, N5). When such a review
+  2026-11-07 a reviewer asked in Chinese got 23 "is blocked and needs your answer" notices in English. When such a review
   stops because GitHub refused the merge on a conflict (merge state DIRTY), the one who asked is told too, through their own assistant and
   in their language, that the author has to resolve the conflict; at least 17 of those 23 notices were this, and only the reviewer heard of
   them. Once per item and head commit. The GitHub review audit row records the merge state a merge was refused on (`merge_state`).
 - A worker asked to make a write (push a branch and open a pull request, post a comment) makes it when it gets there and lets the hold
   put it to the user on a card, instead of first reporting a question that only asks whether to make it ("Confirm I should push and
-  open the PR?"), which asked a user who had already asked for it again in words, and once more on the card after their yes (G0
-  2026-11-07 nightly, cat-items-wr-001). When it cannot make the write (no GitHub login, no write access) it reports blocked with what
+  open the PR?"), which asked a user who had already asked for it again in words, and once more on the card after their yes
+  (2026-11-07 nightly). When it cannot make the write (no GitHub login, no write access) it reports blocked with what
   is missing. Logged as worker-v8, and worker-v9 with `CLAW_ASSISTANT_ROUTE_DISCIPLINE`.
 - The server's "on it" line for a silent router turn (`CLAW_ASSISTANT_FIRST_ACK_USERS`) counts from when the person's message came in,
-  not from when its run opened, so a message queued behind a worker's report hears it at 3.5 s too (2026-11-07 run: cat-items-wr-006
-  queued 5.5 s, first reply 7.8 s); and a say the router started and that was refused no longer holds the line back (cat-memory-ro-001,
-  cat-items-ro-001: refused at 3.2 s, said again at 5.3 s and 5.9 s).
+  not from when its run opened, so a message queued behind a worker's report hears it at 3.5 s too (2026-11-07 run: one case
+  queued 5.5 s, first reply 7.8 s); and a say the router started and that was refused no longer holds the line back (two cases:
+  refused at 3.2 s, said again at 5.3 s and 5.9 s).
 - A grant's GPU hours are charged only while a sandbox runs: from the moment it first reaches running (new grant status field
   `sandboxes[].runningAt`) to its end. A sandbox that waited in a queue, sat scheduling-gated or pulled its image and was then deleted
   charges nothing; before, two measurement sandboxes held pending for 28 minutes spent 3354 GPU seconds of a 6-GPU-hour grant. Apply
@@ -1711,7 +1713,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `"success"`; the turn rebuilt for the next message still carries what that call answered.
 - An item started after the server's "on it" line is told in that line's message: the start notice takes its place (`replaces`), and
   what the router adds after it goes to the same message, so the channel shows one message rather than the line and the notice
-  (2026-11-07 run on sa-eval-bot-8: 3 of 34 timed lines stayed beside a start notice).
+  (2026-11-07 run on eval-identity-8: 3 of 34 timed lines stayed beside a start notice).
 - A user whose several machines are all offline is told in Chinese to run the restart command on each of them (每台机器), not on
   "that machine". A pairing claimed but not registered yet holds its name: two machines of one hostname claimed one after the
   other, before either registered, no longer both get the same alternate name.
@@ -1912,34 +1914,34 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   registered again under a name whose old row was offline had that row revoked and its sessions closed, with no `session_closed`
   said to their items or chats, and a paired machine's grant left pointing at the revoked row; the refusal now rolls all of it back.
 - Asked the same question again ("autopilot现在有几台节点" twice), the router no longer disowns its earlier answer ("上一条回答没有查证，请
-  忽略", 2026-11-06 parity run, K1). An earlier turn's lookup results are replaced in the next turn's history (a turn that has read must
+  忽略", 2026-11-06). An earlier turn's lookup results are replaced in the next turn's history (a turn that has read must
   not carry that text into one that can act), and the placeholder said only that the result was not kept: next to its own say with
   numbers and no data under it, the model took that answer for unchecked. The placeholder now says the lookup ran and answered in its
   turn, that the answer said after it came from it and is never to be called unchecked, and that a new answer is compared with it.
 - A router turn that answered the user and ended without its answer said is counted, by what its end did about it:
   `claw_assistant_router_unsaid_total{outcome}` (`delivered`, `replaced_early_line`, `lost_notice`, `withheld`, `refused`,
-  `after_say`). `replaced_early_line` is the parity run's K2 (only "查一下 Autopilot 的状态。" reached the user), which was fixed but
+  `after_say`). `replaced_early_line` is a case (only "查一下 Autopilot 的状态。" reached the user), which was fixed but
   not counted, so a return of it could only be found by reading transcripts.
 - A translation the user asks for is said at once, alone: `say` no longer refuses the English text a Chinese message asked for
-  (把这句翻成英文，只给译文), which cost a rewrite of about 1.4 s and put a Chinese label before it (2026-11-06 parity run, S2). A message in
+  (把这句翻成英文，只给译文), which cost a rewrite of about 1.4 s and put a Chinese label before it (2026-11-06). A message in
   the language the user named (翻成/译成/写成/用 X 写/X 版, translate … into X, in X) is let through; any other message in another language
   still is refused (`router-v17`).
 - A request to review and merge pull requests that are already merged is answered with when each merged and its merge commit, and starts
   nothing: `review_start` reads each named pull request on GitHub first, as the person (their `GH_TOKEN`, else their binding, audited
-  as a GitHub read), and refuses `already_merged` before it asks who the reviewer is or hands anything to the channel (G3: the router
+  as a GitHub read), and refuses `already_merged` before it asks who the reviewer is or hands anything to the channel (the router
   asked who eval-reviewer was). The router calls it before asking anything (`router-v21`). `pr_get` also returns `merged_at`,
   `merged_by`, `merge_commit` and `closed_at`.
 - "How many pull requests do I have open" is answered with the total and the pull requests themselves: `issue_search` returns
-  `refs_by_repo` (every match as `#number`, grouped by repository in `by_repo`'s order), and the router lists them from it (G1: 18 and the
+  `refs_by_repo` (every match as `#number`, grouped by repository in `by_repo`'s order), and the router lists them from it (18 and the
   per-repository counts, no numbers; `router-read-v9`).
 - A pull request number that does not exist is said not to exist: when a read of one (`pr_get`, `pr_reviews`, `pr_files`,
   `review_threads_list`) gets 404 while the repository itself is readable, it answers `no_such_pull_request` with the repository's newest
-  pull request numbers, or that the number is an issue (H2: "可能不存在，也可能没有权限", with a number made up). A repository the token
+  pull request numbers, or that the number is an issue ("可能不存在，也可能没有权限", with a number made up). A repository the token
   cannot see keeps GitHub's plain 404.
 - An assistant router turn that looks something up answers through `say` again, with its sources. Beside `web_search` and
   `web_fetch`, which have plain names, the model now and then called `say` by its short name instead of `mcp__assistant__say`; the
   call was outside the run's tool allowlist and refused, so the answer went out as the turn's plain text, without sources, saying its
-  message tool was not available (2026-11-07 parity runs R1/R2, 3 of 3 lookup turns). Brain's agent loop now reads a call by an
+  message tool was not available (2026-11-07, 3 of 3 lookup turns). Brain's agent loop now reads a call by an
   offered MCP tool's short name as that tool (`tools/offered-name.ts`: only when exactly one offered `mcp__<server>__<name>` matches
   and the name itself is not offered), renamed before the allowlist, hooks, approval, the router and the replayed history see it.
 - Router prompts `router-cite-v4` (a page fetched at an address the router knew is never a source, so an official page it wants
@@ -1950,32 +1952,32 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   and nothing has been said, the system says one short line in their language ("收到，我查一下。"), and the answer takes that line's place
   (`CLAW_ASSISTANT_LOOKUP_ACK`, default on; 2026-11-06 nightly: first reply p90 8.4 s against a 5 s target). A router turn that spends every
   step on lookups now answers in text at its cap (Brain `report_at_turn_cap`), and one that still ends with no word is told so once (peer
-  run bczh-202: eleven web lookups, no reply). The message saying an item waits for a write its worker holds carries the write as a card
+  run: eleven web lookups, no reply). The message saying an item waits for a write its worker holds carries the write as a card
   (`held_write`) for a reader of the session. The router is told outright that what a worker reported is `work_recall`, that "记住…" is a
   memory entry and never a setting, and that a daily brief or a pause is a channel action, never a scheduled task (`router-v18`,
   `router-memory-v2`).
 - How far an item got is answered from what its job wrote at the question, not from the worker's last look at it: a worker checks a
-  long job only every minute or two, so its last tool output was up to two steps behind the log (2026-11-06 parity run, L1: "step 3/16"
+  long job only every minute or two, so its last tool output was up to two steps behind the log (2026-11-06: "step 3/16"
   while the log said step 5). While the item's run is going, `work_recall(item, "live")` also returns `files_now`: the tails of the
   newest files of the worker's workspace, read from its running sandbox (never one started for it; hidden files and dependency trees
   skipped; masked and cut), each with the time it was written, and the router answers from them with the line's time and how long ago
   it was (`router-v16`).
 - A difference or percentage between two results is computed from the unrounded values: the router no longer subtracts the rounded
-  figures of two reports itself (2026-11-06 parity run, M2: 678.7 where the data gives 678.6) but asks the item that has the data, and
+  figures of two reports itself (2026-11-06: 678.7 where the data gives 678.6) but asks the item that has the data, and
   a worker rounds only the figure it reports (`worker-v6`).
 - An item's result is no longer said twice. The silent sweep took a say shown in the assistant session as having told nobody when the
   user had no channel subscription, and said the result again about five minutes later, into whichever session was the user's by then
-  (2026-11-06 parity run: #119 and #120 into the session that replaced the deleted one, #121 into its own). A say whose event was
+  (2026-11-06 run: two items into the session that replaced the deleted one, a third into its own). A say whose event was
   published to a session that is still there (`claw_assistant_says.session_id`, recorded after the publish) now tells a user with no
   channel that takes it. What the system says about an item on its own goes to the session the item was started from
   (`claw_work_items.router_session_id`); when the user deleted that session, once to the one they have now (made, as their next visit
   would, when none was made yet), marked as from an earlier conversation.
 - A result whose router could not be woken is said at once, not about five minutes later by the silent sweep. A session made again after
   the user deleted one holds no credentials until their first message in it, so the wake was refused (`assistant.wake_not_queued
-  error=no_credentials`) and only the sweep said the result (2026-11-07 parity run, v369 B-short). The system now says it with the report,
+  error=no_credentials`) and only the sweep said the result (2026-11-07). The system now says it with the report,
   in its own words and under the sweep's id, so it is still said once. When the user has spoken in the new session, the router is told
   the item came from an earlier conversation, and its message about the item starts with （之前的对话里开始的事项）, as the system's own
-  does (v369 B-talk: said with no marker).
+  does (said with no marker).
 - A follow-up that starts a new item ("去掉 cancelled 再算一次") no longer leaves its worker without the file the user sent earlier: a new item
   gets a copy of the files the user sent in the last 24 hours of the conversation (`files_from_earlier_messages`), the router is told
   they will go with it, and it forwards a follow-up to the item that did the work while that item is open (`router-v15`).
@@ -3046,15 +3048,15 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `SANDBOX_CPU_NAMESPACE` is set, so a client can tell an account that has no CPU sandbox workspace before it is refused.
 - A work item's worker whose item waits for a person (`needs_you`) or is `done` no longer keeps its sandbox for background work: past
   `WAITING_ITEM_SANDBOX_RELEASE_SECONDS` (API, default 900) of quiet with nothing queued, the orphan sweep stops it, and the next turn
-  starts a fresh one. A review session's leftover test Postgres had held global-cpu sandboxes for up to two hours behind held merges.
-- Brain: deleting a session owned by a non-admin key (every ordinary user, and service identities such as `sa-eval-bot`,
-  `sa-release-gate` and `dispatron-service`) no longer stops at `cleanup_incomplete_parked`. The session-scoped SaFE workload
+  starts a fresh one. A review session's leftover test Postgres had held pool-cpu sandboxes for up to two hours behind held merges.
+- Brain: deleting a session owned by a non-admin key (every ordinary user, and service identities such as `eval-identity`,
+  `release-identity` and `service-identity`) no longer stops at `cleanup_incomplete_parked`. The session-scoped SaFE workload
   list named no workspace, which SaFE answers with 403 for any key that is not an admin's, so teardown read it as
   `mn.safe_lookup_failed`. When the unscoped list is refused with 403, teardown and the multi-node idle sweep now list in
   the workspace the session recorded (its `hands.<sid>` binding's `namespace`), one list per workspace when there are several;
   a key that may read the unscoped list (an admin's) keeps reaching every workspace.
 - The assistant router sees each person a message names with their address and other handles beside their user id (`People in
-  this message`), so it can pick one of two people with the same name from the reply that names them (`确认 Wei, Lei (weil2)`).
+  this message`), so it can pick one of two people with the same name from the reply that names them (`确认 Quinn, Reed (quinnr2)`).
 - The sandbox's E2B file API takes an absolute path as that path. `files.write('/tmp/x')` wrote `<workspace>/tmp/x`, so a
   command reading `/tmp/x` found nothing, and a process `cwd` of `/tmp` ran in `<workspace>/tmp`. An unsealed sandbox's file calls
   run under the uid its commands get, so the mapping bounded nothing; they now follow E2B (absolute paths as given, relative ones

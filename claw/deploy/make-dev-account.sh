@@ -84,7 +84,7 @@ DEV_BLOCKS=""
 while IFS='=' read -r key val; do
   case "$key" in
     NATS_PASSWORD_DEV_*)
-      acct="${key#NATS_PASSWORD_}"            # e.g. DEV_ZHANGLEI
+      acct="${key#NATS_PASSWORD_}"            # e.g. DEV_ALICE
       dn="$(echo "${acct#DEV_}" | tr '[:upper:]' '[:lower:]' | tr _ -)"
       DEV_BLOCKS+="      ${acct}:\n        jetstream: enabled\n        users:\n          - user: dev-${dn}\n            password: \"${val}\"\n"
       ;;

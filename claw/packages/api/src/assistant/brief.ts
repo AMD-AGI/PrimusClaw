@@ -131,7 +131,7 @@ export const briefPorts: {
   /**
    * The user's workloads, newest first. SaFE lists workloads across workspaces only for an administrator: anyone else is answered
    * 403 ("not allowed to list workload, workspace: []") unless the query names one workspace (measured 2026-11-07 for two
-   * global-cpu members: 403 without workspaceId, 200 with it, and 403 again for two workspaces at once). So a 403 is followed by the
+   * pool-cpu members: 403 without workspaceId, 200 with it, and 403 again for two workspaces at once). So a 403 is followed by the
    * user's own workspaces (`GET /api/v1/workspaces`, which lists what the key may see), one query each; a workspace that refuses
    * as well is left out, and only when every one refuses (or the list itself is refused) is SaFE said to be unreadable.
    */

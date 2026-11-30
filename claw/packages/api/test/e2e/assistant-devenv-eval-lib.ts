@@ -121,24 +121,24 @@ export class DevenvStub {
       case "devenv_send": {
         if (!str("text")) return refuse("invalid_arguments", "devenv_send needs text: the instruction as the user said it");
         const target = str("target").toLowerCase();
-        if (target && !"yihan-dev-pod".includes(target.split("/")[0]) && !target.startsWith("yihan-dev-pod")
+        if (target && !"alice-dev-pod".includes(target.split("/")[0]) && !target.startsWith("alice-dev-pod")
           && !Object.values(DEVENV_LIST.machines[0].sessions).some((s) => s.ref === target || s.label === target)) {
           this.untrusted = true;
-          if ("yihan-laptop".includes(target.split("/")[0])) return refuse("connector_offline", "the machine yihan-laptop is offline (last seen 2026-11-05T22:10:00.000Z): nothing was sent", { choices: ["yihan-laptop"] });
-          return refuse("no_machine", `no machine of the user is named ${target}`, { choices: ["yihan-dev-pod", "yihan-laptop"] });
+          if ("alice-laptop".includes(target.split("/")[0])) return refuse("connector_offline", "the machine alice-laptop is offline (last seen 2026-11-05T22:10:00.000Z): nothing was sent", { choices: ["alice-laptop"] });
+          return refuse("no_machine", `no machine of the user is named ${target}`, { choices: ["alice-dev-pod", "alice-laptop"] });
         }
         const agent = str("agent").toLowerCase();
         this.untrusted = true;
         if (agent && !AGENTS.some((a) => a.includes(agent) || agent.includes(a))) {
-          return refuse(agent === "cursor" ? "connector_offline" : "which_agent", `no agent named ${agent} on that machine`, { choices: AGENTS.map((a) => `yihan-dev-pod/${a}`) });
+          return refuse(agent === "cursor" ? "connector_offline" : "which_agent", `no agent named ${agent} on that machine`, { choices: AGENTS.map((a) => `alice-dev-pod/${a}`) });
         }
         if (!agent && !target.includes("/")) {
-          return refuse("which_agent", "that machine has more than one agent: ask which", { choices: AGENTS.map((a) => `yihan-dev-pod/${a}`) });
+          return refuse("which_agent", "that machine has more than one agent: ask which", { choices: AGENTS.map((a) => `alice-dev-pod/${a}`) });
         }
         return ok({
           ok: true, done: false, confirmation_id: `c0nf1rm0-0000-4000-8000-00000000000${++this.n}`, ref: `c0nf1${this.n}`, status: "pending",
           note: `nothing has been sent yet: the user was shown a card with what would be done and a button; it is done only when they press it, or reply exactly 批准 #c0nf1${this.n}. Tell them to check the card and press it; never say it is done.`,
-          machine: "yihan-dev-pod", agent: agent || target.split("/")[1], why_card: "confirm_first",
+          machine: "alice-dev-pod", agent: agent || target.split("/")[1], why_card: "confirm_first",
         });
       }
       case "channel_action": {

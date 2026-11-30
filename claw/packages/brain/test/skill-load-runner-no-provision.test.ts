@@ -6,7 +6,7 @@
  * one: the task runner's `ensureHands`, the entry of `provisionHands`.
  *
  * The live incident (11-03): in a Teams group the model called an MCP tool, then
- * wanted `/workspace/.skills/agent-board/SKILL.md` (progressive skills), so
+ * wanted `/workspace/.skills/example-skill/SKILL.md` (progressive skills), so
  * Brain provisioned a sandbox for a file read. The cluster had no node for it;
  * the pod stayed Pending, the user watched a progress bar for minutes, and Brain
  * gave up after ~15 min. A skill is instructions for the model; no sandbox is
@@ -31,12 +31,12 @@ const pw = await startPluginWorld();
 process.env.PROGRESSIVE_SKILLS_ENABLED = "true";
 delete process.env.PLATFORM_DEFAULTS_FILE;
 const md = (name: string, desc: string, marker: string) => `---\nname: ${name}\ndescription: ${desc}\n---\n${marker}\n`;
-pw.put("skills/agent-board/SKILL.md", md("agent-board", "Use the agent board", "AGENT-BOARD-BODY-MARKER"));
-pw.put("skills/agent-board/scripts/board.py", "print('board')\n");
+pw.put("skills/example-skill/SKILL.md", md("example-skill", "Use the example skill", "EXAMPLE-SKILL-BODY-MARKER"));
+pw.put("skills/example-skill/scripts/board.py", "print('board')\n");
 
 // Skills longer than the generic tool-result cap (6000 chars), by size:
 //  - the repo's own example, 7829 chars, as shipped;
-//  - 12399 chars, the size of the agent-board SKILL.md of the 11-03 incident (many short
+//  - 12399 chars, the size of the example-skill SKILL.md of the 11-03 incident (many short
 //    lines and a few 150-char ones, as a hand-written skill has);
 //  - 17000+ chars, more than one `load_skill` part.
 const prReview = fs.readFileSync(new URL("../../../examples/skills/pr-review/SKILL.md", import.meta.url), "utf8");
@@ -73,7 +73,7 @@ function fakeKv() {
 }
 
 /** One chat turn of a plugin with a skill and an MCP tool, through the real runner and engine. */
-async function chatTurn(script: Turn[], skills = ["agent-board"]) {
+async function chatTurn(script: Turn[], skills = ["example-skill"]) {
   const provisioned: string[] = [];
   const hands: Array<ReturnType<typeof fakeHands>> = [];
   const events: Array<Record<string, unknown>> = [];
@@ -121,13 +121,13 @@ test("a turn that only loads a skill and calls an MCP tool never reaches provisi
   const before = pw.mcpCalls.length;
   const r = await chatTurn([
     { tool: "mcp__board__ping", input: {} },
-    { tool: "load_skill", input: { name: "agent-board" } },
+    { tool: "load_skill", input: { name: "example-skill" } },
     { text: "the board says pong" },
   ]);
   assert.deepEqual(r.provisioned, [], "ensureHands was not called: no sandbox was asked for");
   assert.deepEqual(r.hands, [], "and no sandbox client was made");
   assert.equal(pw.mcpCalls.length, before + 1, "the MCP tool ran");
-  assert.ok(r.bodies[2].includes("AGENT-BOARD-BODY-MARKER"), "the model was handed the skill");
+  assert.ok(r.bodies[2].includes("EXAMPLE-SKILL-BODY-MARKER"), "the model was handed the skill");
   assert.ok(r.events.some((e) => e.type === "sandboxStatus" && e.status === "deferred"), "the run announced itself as sandbox-less");
   assert.ok(!r.events.some((e) => e.type === "sandboxStatus" && e.status !== "deferred"), "and no other sandbox status followed");
   assert.ok(r.events.some((e) => e.type === "exec_complete"), "the turn completed");
@@ -135,14 +135,14 @@ test("a turn that only loads a skill and calls an MCP tool never reaches provisi
 
 test("counter-example: when the model runs the skill's script, the sandbox is provisioned, and the script is in it", async () => {
   const r = await chatTurn([
-    { tool: "load_skill", input: { name: "agent-board" } },
-    { tool: "bash", input: { command: "python3 /workspace/.skills/agent-board/scripts/board.py" } },
+    { tool: "load_skill", input: { name: "example-skill" } },
+    { tool: "bash", input: { command: "python3 /workspace/.skills/example-skill/scripts/board.py" } },
     { text: "done" },
   ]);
   assert.equal(r.provisioned.length, 1, "ensureHands was called, once, by the bash");
   assert.equal(r.hands.length, 1);
   const calls = r.hands[0].calls;
-  const script = calls.find((c) => c.name === "write" && String(c.args.path).endsWith(".skills/agent-board/scripts/board.py"));
+  const script = calls.find((c) => c.name === "write" && String(c.args.path).endsWith(".skills/example-skill/scripts/board.py"));
   assert.equal(String(script?.args.contents), "print('board')\n", "the script was written into the sandbox");
   assert.ok(calls.findIndex((c) => c === script) < calls.findIndex((c) => c.name === "bash"), "before it ran");
   assert.ok(!calls.some((c) => c.name === "read"), "the earlier load was not a sandbox read");

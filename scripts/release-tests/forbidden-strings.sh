@@ -83,6 +83,13 @@ forbidden=(
   # Internal component names.
   "primus""-cortex"
   "control-plane-""sandbox"
+
+  # Internal service identities. Fixtures that need a service account use a
+  # neutral name (eval-identity-1); these are the real ones, which had reached
+  # test fixtures and release notes as examples.
+  "sa-eval""-bot"
+  "sa-release""-gate"
+  "dispatron""-service"
 )
 
 # Checked in the working tree but not in commit messages. This one is a

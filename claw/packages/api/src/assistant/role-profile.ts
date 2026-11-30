@@ -114,7 +114,7 @@ export async function sessionRole(sessionId: string): Promise<SessionRole | null
  * the user's while a connector of theirs that is not revoked has its name (a machine set up again under its name is theirs: the old
  * row is revoked, and the new one has the name), which is exactly what `devenv_list` names. The name of one that is not was the only
  * trace of it in the router's context, and an answer about the user's machines took it for one of theirs: "之前的 dev-box-1 已离线"
- * with no machine connected (DM21-zms-a, 2026-11-07). Only where remote agents are on: their tables exist only then.
+ * with no machine connected (2026-11-07). Only where remote agents are on: their tables exist only then.
  */
 const CLOSED_ITEM_OF_REMOVED_MACHINE = `AND NOT (w.kind = 'remote' AND NOT EXISTS (
            SELECT 1 FROM claw_remote_connectors c
@@ -329,7 +329,7 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
     task.tools_allowlist = [ASSISTANT_TOOLS_PATTERN, ...lookups.allowlist];
     task.max_turns = CLAW_ASSISTANT_ROUTER_MAX_TURNS;
     // A turn that used every step on lookups still answers: Brain asks the model once more, for text only, and that text is delivered
-    // as the turn's answer (`router-turn-end.ts`). Without it the person heard nothing (2026-11-06, bczh-202: 11 web lookups, no reply).
+    // as the turn's answer (`router-turn-end.ts`). Without it the person heard nothing (2026-11-06: 11 web lookups, no reply).
     task.report_at_turn_cap = true;
     // Only the assistant's own server, the plugin's read servers, the user's GitHub and the turn's own scheduled tasks: any other is
     // a connection made and a tool never offered. The GitHub entry is built here from the session, as `githubMcpServers` builds a

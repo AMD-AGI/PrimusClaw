@@ -917,7 +917,7 @@ export async function indexBuildInProgress(q: StatementRunner, name: string): Pr
 }
 
 /**
- * One stored row per application progress event (hosting design 5.7): the
+ * One stored row per application progress event (hosted-app design §5.7): the
  * forwarding is at least once, so the same (session, app run, producer epoch,
  * CloudEvents id) can be published again under a new stream sequence. Exported so a test builds
  * this very index and not a copy of it.
@@ -1832,7 +1832,7 @@ export async function initDb(): Promise<void> {
       )
     `);
     await client.query("CREATE INDEX IF NOT EXISTS idx_memory_events_entry ON claw_memory_events(user_id, entry_id)");
-    // What each entry cites (memory/links.ts, E242): another entry of the same user by number (`name` empty) or by the name it
+    // What each entry cites (memory/links.ts): another entry of the same user by number (`name` empty) or by the name it
     // wrote (`name`), joined to the entry that name names now or dangling (`to_kind = 'title'`). Kept by the server from what the
     // entry says, and resolved again on every write of the user's; an entry's rows go with it.
     await client.query(`
@@ -2602,7 +2602,7 @@ export async function initDb(): Promise<void> {
         logger.warn({ column: col, err: err instanceof Error ? err.message : String(err) }, "db.app_runs_alter_failed");
       });
     }
-    // Where a running application's session-level MCP answers (hosting design 5.8).
+    // Where a running application's session-level MCP answers (hosted-app design §5.8).
     // The address and the sandbox's session id only: the MCP token stays sealed in
     // claw_app_runs and is opened when a turn is dispatched.
     await appRunsDdl(`

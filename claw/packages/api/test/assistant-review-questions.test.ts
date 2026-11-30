@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The questions a review item asks its owner, read back into Chinese for a reviewer who writes it (`assistant/review-questions.ts`, N20).
+ * The questions a review item asks its owner, read back into Chinese for a reviewer who writes it (`assistant/review-questions.ts`).
  *
  *   Q1  every template's English reads back to its own Chinese, with its argument kept
  *   Q2  any other text (a worker's own question, a near miss) is not read back

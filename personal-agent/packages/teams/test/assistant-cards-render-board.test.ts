@@ -164,7 +164,7 @@ it("the board escapes what a title could make of the markdown", async () => {
   assert.ok(columnText(board, 0).includes(String.raw`\_\_init\_\_.py and \*x\*`), columnText(board, 0));
 });
 
-function asked(n: number, pr: number, view: Record<string, unknown> = {}, reviewer = "Hui Rui") {
+function asked(n: number, pr: number, view: Record<string, unknown> = {}, reviewer = "Heidi Rowe") {
   const itemId = `kwi_${String(n)}`;
   return {
     itemId,
@@ -198,13 +198,13 @@ it("the board shows the reviews the person asked of others beside their own", as
   assert.deepEqual(texts(blocks[at]), ["🤝 Asked of others · 5"]);
   const rows = blocks.slice(at + 1).map((b) => texts(b)); // (emoji, the pull request and its reviewer, how it stands)
   assert.deepEqual(rows, [
-    ["🤝", "AMD-AGI/PrimusClaw#312 (Hui Rui) · approved, merge waits for Hui Rui"],
-    ["❌", "AMD-AGI/PrimusClaw#843 (Hui Rui) · failed: ask again to retry"],
-    ["🔍", "AMD-AGI/PrimusClaw#321 (Hui Rui) · being reviewed"],
+    ["🤝", "AMD-AGI/PrimusClaw#312 (Heidi Rowe) · approved, merge waits for Heidi Rowe"],
+    ["❌", "AMD-AGI/PrimusClaw#843 (Heidi Rowe) · failed: ask again to retry"],
+    ["🔍", "AMD-AGI/PrimusClaw#321 (Heidi Rowe) · being reviewed"],
     ["2 more ▾"],
     [
       "⏹️",
-      "AMD-AGI/PrimusClaw#848 (Hui Rui) · changes requested, not merged",
+      "AMD-AGI/PrimusClaw#848 (Heidi Rowe) · changes requested, not merged",
       "⏹️",
       "AMD-AGI/PrimusClaw#849 (the reviewer) · stopped, not merged",
     ],

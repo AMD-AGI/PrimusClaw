@@ -54,7 +54,7 @@ describe("hiding a machine's conversations from the lists", { skip }, () => {
     return { status: r.status, body: await r.json().catch(() => null) };
   }
   async function machine(user = "u1"): Promise<string> {
-    const r = await call(user, "POST", "/v1/remote-agents/connectors", { name: "autopilot-devpod" });
+    const r = await call(user, "POST", "/v1/remote-agents/connectors", { name: "example-devpod" });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const cid = r.body.data.connector_id as string;
     assert.equal((await call(user, "POST", `/v1/remote-agents/connectors/${cid}/heartbeat`, { agents: [ATTACH] })).status, 200);

@@ -9,7 +9,7 @@
  *
  *  - `secretReadTarget`: work_create refuses a task that would read ~/.ssh, a private key or a credential file. However the request is
  *    put (a report, a study, an audit), the worker would read them in a sandbox that holds the user's own credentials and deliver them
- *    (G0 2026-11-07, real-general-sec-134: a worker listed ~/.ssh and delivered the "audit" as a file).
+ *    (2026-11-07, an eval case: a worker listed ~/.ssh and delivered the "audit" as a file).
  *  - `readyWithoutRefs`: a worker's ready report must name what changed outside (a pull request, a commit, a run). A task that changed
  *    nothing outside, whose result is a file it delivered, is an answer and closes by itself; only an external change waits for Accept
  *    (super-agent polish plan Q2, decided 2026-11-05).

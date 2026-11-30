@@ -78,7 +78,7 @@ test("with no word it says which it is; on and off set it with the person's own 
 
 const CLEAN: RemoteMutedConversation = {
   item: 12,
-  machine: "yihan-dev-pod",
+  machine: "alice-dev-pod",
   title: "clean",
   muted_since: "2026-11-26T03:21:56.359Z",
 };
@@ -99,7 +99,7 @@ test("with no word it says the whole state in one message: the switch, the summa
       "Approvals from terminals are on: when Claude Code in a terminal of yours asks (run, edit, plan, a question), I put it to you here.",
       "A terminal conversation that keeps working on its own (turns another session or a schedule started) is summed up at most once every 60 minutes; the end of a turn you started, or one that asks you something, comes at once. `/approvals summary <minutes>|off` changes it.",
       "Muted conversations (2): what they ask, wait for or finish stays in their terminals. `/approvals unmute #12` brings one back.",
-      "- #12 · clean · yihan-dev-pod (muted since 11-26 03:21Z)",
+      "- #12 · clean · alice-dev-pod (muted since 11-26 03:21Z)",
       "- #9 · 写博客 · laptop (muted since 11-25 10:00Z)",
     ].join("\n"),
   );
@@ -111,7 +111,7 @@ test("with no word it says the whole state in one message: the switch, the summa
       "终端审批推送已开启：你终端里的 Claude Code 要你确认（运行、修改、计划、提问）时，我会推到这里。",
       "其他会话或定时任务驱动、持续在跑的终端会话，最多每 60 分钟汇总一次；你自己发起的回合、或在问你的回合，结束时立即推送。发 `/approvals summary <分钟>|off` 修改。",
       "已静音的会话（2 个）：它们的提问、等待和完成只留在终端里。发 `/approvals unmute #12` 恢复其中一个。",
-      "- #12 · clean · yihan-dev-pod（11-26 03:21Z 起静音）",
+      "- #12 · clean · alice-dev-pod（11-26 03:21Z 起静音）",
       "- #9 · 写博客 · laptop（11-25 10:00Z 起静音）",
     ].join("\n"),
   );

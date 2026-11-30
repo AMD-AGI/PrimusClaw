@@ -64,7 +64,7 @@ before(async () => {
         status: 200,
         json: {
           ok: true,
-          data: [{ item: 12, machine: "yihan-dev-pod", title: "clean", muted_since: "2026-11-26T03:21:56.359Z" }],
+          data: [{ item: 12, machine: "alice-dev-pod", title: "clean", muted_since: "2026-11-26T03:21:56.359Z" }],
         },
       }),
     },
@@ -166,7 +166,7 @@ describe("/approvals, for a person the assistant understands", () => {
     /^Approvals from terminals are on: /,
     /at most once every 60 minutes/,
     /Muted conversations \(1\)/,
-    /- #12 · clean · yihan-dev-pod \(muted since 11-26 03:21Z\)$/,
+    /- #12 · clean · alice-dev-pod \(muted since 11-26 03:21Z\)$/,
   ];
 
   for (const [how, raw] of [

@@ -6,7 +6,7 @@
  *
  * A turn handing a review over is answered by the channel, in one message: whether the review started, as whom, how it merges
  * (`review-tools.ts`, `turnHandedOffReview`). A say the router wrote before the handoff in the same turn went out at once and could
- * contradict that answer (2026-11-06: "交给 Wei, Lei 了" and then the channel's "Wei, Lei 还没绑定 GitHub"). So in a turn that can hand
+ * contradict that answer (2026-11-06: "交给 Quinn, Reed 了" and then the channel's "Quinn, Reed 还没绑定 GitHub"). So in a turn that can hand
  * off (its channel offers `review_for_other` and its message names someone with a Claw user id), a say is stored as usual but its
  * deliveries are held: not due until HOLD_SECONDS from now, marked `held_for_turn:<message id>`. When the turn hands a review over,
  * they are dropped and the channel's answer stands alone (`dropHeldSays`); when the turn ends, they are due at once

@@ -30,7 +30,7 @@ const pw = await startPluginWorld();
 delete process.env.PROGRESSIVE_SKILLS_ENABLED;
 
 const skillMd = (name: string, desc: string, marker: string) => `---\nname: ${name}\ndescription: ${desc}\n---\n${marker}\n`;
-pw.put("skills/board-ops/SKILL.md", skillMd("board-ops", "Read the agent board", "BOARD-BODY-MARKER"));
+pw.put("skills/board-ops/SKILL.md", skillMd("board-ops", "Read the board", "BOARD-BODY-MARKER"));
 pw.put("skills/board-ops/scripts/api.py", "print('board')\n");
 pw.put("skills/board-ops/references/extra.md", "extra\n");
 pw.put("skills/fleet-ops/SKILL.md", skillMd("fleet-ops", "Operate the fleet", "FLEET-BODY-MARKER"));

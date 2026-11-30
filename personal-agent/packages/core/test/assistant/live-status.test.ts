@@ -251,7 +251,7 @@ it("a streamed reply about a result is said once and its card follows with the b
 
 // --- a reply closes only the receipt of the message it answers (internal #496) -------------------------------------------------
 
-const RESULT_796 = "**❌ #796 删除 SaFE workload（global-cpu）未执行**：你在审批卡片上拒绝了删除。";
+const RESULT_796 = "**❌ #796 删除 SaFE workload（pool-cpu）未执行**：你在审批卡片上拒绝了删除。";
 const STARTED_797 = "已开始：#797 写问候语存成 hello.md。有结果或需要你时我会告诉你。";
 const ALICE = "aad-a";
 const SID = "asst-ak-alice"; // (the fake's assistant session of Alice's key)

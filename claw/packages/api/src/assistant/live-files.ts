@@ -6,7 +6,7 @@
  * from the sandbox that is running when the router asks how far an item got (`work_recall(item, "live")`).
  *
  * The worker itself looks at a long job only now and then (a `sleep 95; tail` loop), so its last tool output can be minutes and steps
- * behind the job: the 2026-11-06 parity run answered "step 3/16 (23:01:27)" while the log already said step 5 (23:02:27). This reads the
+ * behind the job: a 2026-11-06 run answered "step 3/16 (23:01:27)" while the log already said step 5 (23:02:27). This reads the
  * log itself, as it is at the question.
  *
  * Read the way the session's changes are (`changes-service.ts`): from the sandbox the registry already names, never one made or woken

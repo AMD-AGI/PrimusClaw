@@ -6,7 +6,7 @@
  *
  * Brain has no database. The AppRunner keeps its working state in this row so
  * that a Brain which takes the run over after a failure reads where the run
- * had got to and carries on (hosting design 5.3.2); everything it persists
+ * had got to and carries on (hosted-app design §5.3.2); everything it persists
  * goes through `patchAppRun`.
  *
  * Two rules live here rather than in the route, because they are about the

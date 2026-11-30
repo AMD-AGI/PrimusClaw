@@ -12,7 +12,7 @@
  *     under the same path, before the worker's message is queued, and the worker is told where they are (`workerFilesNote`);
  *   - an item a later message starts (`work_create`) also gets the files the person sent earlier in the conversation
  *     (`earlierFilesOf`, the last EARLIER_FILES_WINDOW_HOURS): a follow-up such as "去掉 cancelled 再算一次" is about the file sent with
- *     the first message, and a new item without it asked the person to send it again (2026-11-06 parity run, M2).
+ *     the first message, and a new item without it asked the person to send it again (2026-11-06).
  *
  * Only this user's own session is read and only its `.uploads/` (the path is checked when the message is accepted and again
  * here), and the copy keeps the upload's tags, so the bucket's lifecycle rule removes it when it removes the upload.

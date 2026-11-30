@@ -4,7 +4,7 @@
 /**
  * The questions a review item asks its owner (`reviewState` in `review-items.ts`), in English and in Chinese. A review session sends no
  * worker report, so its question is the server's, written in English on the item; read alone, a reviewer who writes Chinese got a Chinese
- * frame around an English body ("…卡住了，需要你回复：Look at AMD-AGI/PrimusClaw#646", 2026-11-10 daily gaps, N20). The notice that the
+ * frame around an English body ("…卡住了，需要你回复：Look at AMD-AGI/PrimusClaw#646", 2026-11-10). The notice that the
  * item needs its owner (`outbound.ts`) reads the stored English question back into Chinese through `reviewQuestionZh`.
  *
  * One table for both: `reviewState` writes `REVIEW_QUESTIONS.x.en(...)`, and the reading back is derived from the same English templates,

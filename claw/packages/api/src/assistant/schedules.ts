@@ -665,7 +665,7 @@ const machineReconnected = (r: Record<string, any>): boolean => r.result?.voided
 /**
  * Why a card `voidedDevenvCards` lists is void, for the router: what happened to its machine. A machine that was set up again is
  * named (it is still one of the user's); one that was revoked is not: it is no longer theirs, and its name in the router's context
- * was said as one of their machines with none connected (DM21-zms-a).
+ * was said as one of their machines with none connected.
  */
 function voidedWhy(r: Record<string, any>): string {
   const machine = JSON.stringify(clip(String(r.result?.machine ?? r.params?.machine ?? ""), 60));

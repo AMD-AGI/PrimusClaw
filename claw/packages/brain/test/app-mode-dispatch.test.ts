@@ -151,7 +151,7 @@ test("A1p the runner is made with the session's placement, so every sandbox of t
   const h = harness(placed);
   const abortCtrl = new AbortController();
   activeAbort.set("lock.s-app", abortCtrl);
-  const placement = { nodeLabels: { "autopilot.amd.com/preemptible": "false" } };
+  const placement = { nodeLabels: { "example.com/preemptible": "false" } };
   await runHandleTask(h.msg, { ...request("app"), placement } as ExecuteRequest, "s-app", "lock.s-app", "m1", "u1", abortCtrl);
   assert.deepEqual(placed.made.at(-1)?.nodeLabels, placement.nodeLabels);
 

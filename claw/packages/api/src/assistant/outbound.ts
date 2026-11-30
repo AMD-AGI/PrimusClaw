@@ -791,7 +791,7 @@ const NEEDS_YOU_TEXT: Record<string, (item: ItemRow) => string> = {
 };
 /**
  * The item's question for a person who writes Chinese: a review's question is the server's own English (`review-questions.ts`), read back
- * into Chinese so the notice is not a Chinese frame around an English body (2026-11-10 daily gaps, N20); any other item's question is its
+ * into Chinese so the notice is not a Chinese frame around an English body (2026-11-10); any other item's question is its
  * worker's, as it wrote it (a worker's "Look at the risk report" is not a review's "Look at <pull request>").
  */
 const questionZh = (i: ItemRow, review: boolean): string =>
@@ -847,7 +847,7 @@ async function messagesLanguage(q: Querier, userId: string): Promise<string | nu
  * the one who asked writes in; failing that, `fallback` (what they named the work, an item's title). A message the system sends them on
  * its own (an item that needs them, a write to approve) is in their language, not in English. A reviewer asked through someone else's
  * assistant may never have written to their own, and the title of the item made for them is the system's ("Review+merge …"): read alone,
- * it made every notice of such an item English (2026-11-07 daily gaps, N5: 23 in a day, to a reviewer asked in Chinese).
+ * it made every notice of such an item English (2026-11-07: 23 in a day, to a reviewer asked in Chinese).
  */
 export async function personWritesChinese(q: Querier, userId: string, fallback = "", askedBy: string | null = null): Promise<boolean> {
   const language = await messagesLanguage(q, userId)
@@ -861,7 +861,7 @@ interface HeldWrite { kind?: string; attention_seq?: number; action?: string; de
 
 /**
  * The message for an item whose worker holds a write for the person, in the language the hold was recorded in: what it would do, in
- * plain words, the text it would write (a comment), and where to answer it; never the tool's name alone (2026-11-06 parity run, G2:
+ * plain words, the text it would write (a comment), and where to answer it; never the tool's name alone (2026-11-06:
  * "needs your answer: Approve or deny: mcp__github__issue_comment …" was all a Chinese user saw). Null when the item holds no such write
  * now, or the hold predates these words.
  */
@@ -1228,7 +1228,7 @@ export async function recordWriteConfirm(
   });
   if (!stored) return null;
   // The card's session event names the turn that proposed it, as that turn's says do: whoever follows the session (the web client, an
-  // evaluation) sees the card as the answer to that message (G0 2026-11-07, cat-github-wr-001: a github_comment card was stored and
+  // evaluation) sees the card as the answer to that message (2026-11-07, an eval case: a github_comment card was stored and
   // shown, and read as no card because its event named no turn). Only the event: the delivery's payload, which `turnFirstSay` matches
   // a later say against, is unchanged.
   return { sayId: stored.sayId, subscribers: stored.subscribers, announce: () => announce(stored, deps, input.turnMessageId) };
