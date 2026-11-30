@@ -24,7 +24,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import pino from "pino";
 import { storableJson, storableText } from "@claw/utils";
-import { NOTIFY_LINK_BASE, NOTIFY_MIN_RUN_SECONDS, NOTIFY_WEBHOOK_ALLOWED_HOSTS } from "../config.js";
+import { CLAW_ASSISTANT_ENABLED, NOTIFY_LINK_BASE, NOTIFY_MIN_RUN_SECONDS, NOTIFY_WEBHOOK_ALLOWED_HOSTS } from "../config.js";
 import { decryptUserEnvValue } from "../crypto/user-env.js";
 import { db, type Querier } from "../infra/db.js";
 import { metrics, type NotificationOutboxHealth } from "../infra/metrics.js";
@@ -115,6 +115,14 @@ const RUN_SECONDS_SQL = `CASE WHEN t.run_time_epoch_at IS NOT NULL
               THEN EXTRACT(EPOCH FROM (COALESCE(t.completed_at, NOW()) - t.run_time_epoch_at)) - t.queued_ms_accrued / 1000.0
               ELSE EXTRACT(EPOCH FROM (COALESCE(t.completed_at, NOW()) - COALESCE(t.started_at, t.created_at))) END`;
 
+/**
+ * Whether the session `s` is the one a review item runs in (`claw_work_items.worker_session_id`): its completion is told by the review.
+ * The table is the assistant's, so without the assistant no session is one.
+ */
+const REVIEW_ITEM_SESSION_SQL = CLAW_ASSISTANT_ENABLED
+  ? "EXISTS (SELECT 1 FROM claw_work_items w WHERE w.worker_session_id = s.session_id AND w.kind = 'review')"
+  : "FALSE";
+
 export interface RunFinished {
   sessionId: string;
   taskIds: string[];
@@ -140,8 +148,8 @@ export function failureSummary(reason: string | undefined, message: string | und
  * and ran at least `NOTIFY_MIN_RUN_SECONDS`. A short interactive turn is not
  * announced, or every chat message would push one, and a session that did not
  * opt in is never announced as a long run, or every API-created session of a
- * shared account would. A review session (`config.review_target`) is announced
- * only when its run failed.
+ * shared account would. The session of a review item is announced only when
+ * its run failed.
  *
  * Returns how many outbox rows were newly written.
  */
@@ -150,7 +158,7 @@ export async function recordRunFinished(input: RunFinished): Promise<number> {
   const rows = (await db.query(
     `SELECT t.task_id, t.metadata->>'message_id' AS message_id, s.user_id, s.name, s.config->>'trigger_id' AS trigger_id,
             (s.config->'notify_on_finish' = 'true'::jsonb) AS notify_on_finish,
-            (s.config ? 'review_target') AS review_session,
+            ${REVIEW_ITEM_SESSION_SQL} AS review_session,
             COALESCE(t.completed_at, NOW()) AS finished_at,
             ${RUN_SECONDS_SQL} AS seconds
        FROM claw_tasks t JOIN claw_sessions s ON s.session_id = t.session_id
@@ -161,9 +169,9 @@ export async function recordRunFinished(input: RunFinished): Promise<number> {
   let written = 0;
   for (const row of rows) {
     if (!row.user_id || row.user_id === "default") continue;
-    // A review session (bound to one pull request, `config.review_target`) does not announce that its run completed: the
-    // review's outcome is told by the review itself (the requester's end line, the reviewer's summary), and the card said nothing
-    // beyond that (38 of 39 were the end line again, 2026-11-23 to 11-30). Its failure is still announced.
+    // The session of a review item does not announce that its run completed: the review's outcome is told by the review itself (the
+    // requester's end line, the reviewer's summary), and the card said nothing beyond that (38 of 39 were the end line again, 2026-11-23
+    // to 11-30). Its failure is still announced, and so is the completion of a session bound to a pull request that no item backs.
     if (type === "run.completed" && row.review_session === true) continue;
     const sources: string[] = [];
     if (row.trigger_id) sources.push("trigger");

@@ -316,9 +316,9 @@ release version, and its `appVersion` stays `latest`.
   now also governs; 60 where remote agents are not enabled; `off` sends none) when reviews asked of them ended: per pull request,
   how it ended and how many times it was reviewed, how many are still open and whether any waits for them. What needs the person is
   unchanged and comes at once (a held merge or approval with its card, a failed review, a question, a merge a conflict blocks); the one who asked is
-  still told the end, a failure, a wait for the reviewer, changes requested and a comment. A review session (`config.review_target`)
-  no longer produces a `run.completed` notification (a webhook subscribed to it gets none for a review session; `run.failed` is
-  unchanged). Deploy Claw before the personal agent: the personal agent needs the Claw release with this entry, or the person a
+  still told the end, a failure, a wait for the reviewer, changes requested and a comment. The session of a review item
+  no longer produces a `run.completed` notification (a webhook subscribed to it gets none for it; `run.failed` is unchanged, and a
+  session bound to a pull request that no review item runs in is announced as any other). Deploy Claw before the personal agent: the personal agent needs the Claw release with this entry, or the person a
   review is asked of hears nothing of it until Claw is rolled. The summary key is `params.review_digest` on the item and its index is
   `idx_work_items_review_digest` (idempotent DDL at start); nothing else of the schema changes.
 

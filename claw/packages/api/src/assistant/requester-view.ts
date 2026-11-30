@@ -126,11 +126,13 @@ export async function requesterViewOf(q: StatementRunner, row: Record<string, un
  * Write the view into a closed item that someone else asked for, once. Called in the transaction that closes it (stop, restart, the
  * state sync); a view already written is never rewritten, so nothing that happens after the close changes what R sees.
  *
- * The same write marks the item for its owner's summary (`params.review_digest`, `review-digest.ts`): the review ended, not stopped,
- * and someone else asked for it, so the person it was asked of hears of it in the next summary rather than in a message of its own.
- * Writing the mark here, once, is what makes each ended review count once: every way an item closes passes through this function.
+ * The same write marks the item for its owner's summary (`params.review_digest`, `review-digest.ts`): someone else asked for the review
+ * and it ended, so the person it was asked of hears of it in the next summary rather than in a message of its own. Not when they closed it
+ * themself (`closedBy: "owner"`: a stop of theirs, a restart): they know. A review the server ended without a result (it could not run,
+ * its pull request was closed) or the requester stopped is summed up too, as stopped. Writing the mark here, once, is what makes each ended
+ * review count once: every way an item closes passes through this function.
  */
-export async function freezeRequesterView(q: StatementRunner, itemId: string): Promise<void> {
+export async function freezeRequesterView(q: StatementRunner, itemId: string, closedBy: "owner" | "requester" | "server" = "server"): Promise<void> {
   const row = (await q.query(
     "SELECT board_state, outcome, worker_session_id, params, last_report_kind FROM claw_work_items WHERE item_id = $1", [itemId],
   )).rows[0] as { board_state: string; outcome: string | null; worker_session_id: string; params: Record<string, unknown>; last_report_kind: string | null } | undefined;
@@ -151,10 +153,9 @@ export async function freezeRequesterView(q: StatementRunner, itemId: string): P
     view = await reread();
   }
   // (a review of one's own has no view and no mark: it returned above, and has its own result notices)
-  const summed = row.outcome !== "stopped";
   await q.query(
     "UPDATE claw_work_items SET params = params || jsonb_build_object('requester_view', $2::jsonb) || $3::jsonb WHERE item_id = $1 AND NOT (params ? 'requester_view')",
-    [itemId, JSON.stringify(view), JSON.stringify(summed ? { review_digest: { at: Date.now() } } : {})],
+    [itemId, JSON.stringify(view), JSON.stringify(closedBy === "owner" ? {} : { review_digest: { at: Date.now() } })],
   );
 }
 

@@ -9,7 +9,8 @@
  *
  *   S1  not before the interval after the first mark; then one message, the marks cleared; nothing marked, nothing said
  *   S2  the example of 2026-11-24: five reviews of three pull requests are one message of three lines, the three reviews of one is one line
- *   S3  how each ended is said as it was: approved and merged, approved only, changes requested, comment only, merged by someone else, no conclusion
+ *   S3  how each ended is said as it was: approved and merged, approved only, changes requested, comment only, merged by someone else, stopped,
+ *       no conclusion
  *   S4  `/approvals summary`: 240 waits four hours, 15 is the shortest, off says nothing and drops the marks; each person has their own
  *   S5  told once: two passes at once say one message, and a mark put back with the same first end is not said twice
  *   S6  a mark on an item that is open again is left and the item counts as still being reviewed; what waits for the person is said so
@@ -115,17 +116,20 @@ describe("the review summary", { skip }, () => {
     ].join("\n"));
   });
 
-  test("S3 each end is said as it was: approved and merged, approved only, changes requested, comment only, merged by someone else, no conclusion", async () => {
+  test("S3 each end is said as it was: approved and merged, approved only, changes requested, comment only, merged by someone else, stopped, no conclusion", async () => {
     await w.user("bob");
     const cases: Array<[number, string | null, boolean]> = [[1, "approve", true], [2, "approve", false], [3, "request_changes", false], [4, "comment", false], [5, "comment", true], [6, null, false], [7, null, true]];
     for (const [number, verdict, merged] of cases) await ended("bob", { repo: "demo", number }, { at: T0 + number, verdict, merged });
+    // One that closed stopped with nothing posted (it could not run, its pull request was closed, the requester stopped it).
+    const stopped = await ended("bob", { repo: "demo", number: 8 }, { at: T0 + 8, verdict: null, merged: false, outcome: "stopped" });
+    await w.q("UPDATE claw_work_items SET params = jsonb_set(params, '{requester_view,status}', '\"stopped\"') WHERE item_id = $1", [stopped]);
     await digest.runReviewDigestSweep(T0 + 61 * MIN);
     const text = (await says("bob"))[0]!.text;
-    assert.deepEqual(text.split("\n").slice(1, 8), [
+    assert.deepEqual(text.split("\n").slice(1, 9), [
       "- demo#1: approved, merged", "- demo#2: approved, not merged", "- demo#3: changes requested", "- demo#4: comment only",
-      "- demo#5: merged", "- demo#6: ended", "- demo#7: merged",
+      "- demo#5: merged", "- demo#6: ended", "- demo#7: merged", "- demo#8: stopped",
     ]);
-    assert.ok(text.split("\n")[0]!.endsWith(": 1 approved and merged, 2 merged, 1 approved, not merged, 1 changes requested, 1 comment only, 1 ended."), text);
+    assert.ok(text.split("\n")[0]!.endsWith(": 1 approved and merged, 2 merged, 1 approved, not merged, 1 changes requested, 1 comment only, 1 stopped, 1 ended."), text);
   });
 
   test("S4 /approvals summary: 240 waits four hours, 15 is the shortest, off says nothing and drops the marks; each person has their own", async () => {

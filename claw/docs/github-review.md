@@ -176,15 +176,16 @@ and the end, and as many times again for each re-review of a pull request; and t
   so a review counts once). Every tick of the assistant sweep, `runReviewDigestSweep` (`assistant/review-digest.ts`) says, once per
   person, `/approvals summary` minutes after the first mark (15 to 1440, 60 by default, 60 where remote agents are not enabled, since
   nothing can set it there; `off` says nothing and drops the marks, the results being on the board): how many pull requests have a
-  result, how they ended (approved and merged, approved only, merged some other way, changes requested, comment only, ended with no
-  conclusion), one line per pull request (several reviews of one are one line with their number, the last one's result; at most 8 lines),
+  result, how they ended (approved and merged, approved only, merged some other way, changes requested, comment only, stopped, ended
+  with no conclusion), one line per pull request (several reviews of one are one line with their number, the last one's result; at most 8 lines),
   how many reviews are still open, and whether any waits for X. The marks are cleared and the message stored in one transaction, under
   the rows' lock, with a key made of the person and their first mark: a crash leaves the marks, a second replica says nothing a second
   time. It is a notice of X's assistant chat, so X's quiet hours and pause hold it. `/approvals off` is the terminal switch and does not
-  reach it. A stopped review is not summed up, nor is X's own review (it has its own result notices).
+  reach it. A review X closed themself (a stop of theirs, a restart) is not summed up: they know. One the server ended without a result (it could
+  not run, its pull request was closed) or R stopped is, as stopped. Neither is X's own review (it has its own result notices).
 - **What needs X still comes at once, as before:** a merge or approval held for X's confirmation, with its card; a review that failed or
-  could not run; a question only X can answer. A review session no longer announces `run.completed` (its `config.review_target`); it
-  still announces `run.failed`.
+  could not run; a question only X can answer. The session of a review item no longer announces `run.completed`; it
+  still announces `run.failed`, and so does a session bound to a pull request (`config.review_target`) that no item runs in.
 - **R is told the conclusions that ask something of them and the end, not the stages in between.** Told as they come: the end (its
   conclusion, whether it merged), a failure, a wait for X, changes requested, a comment. Not told: that the review waits for a slot, that
   it started, an approval that is not merged yet (the end carries it within minutes). A merge GitHub refuses on a conflict or the branch's

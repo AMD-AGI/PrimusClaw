@@ -5,10 +5,10 @@
  * The summary of the reviews others asked of a person: one message per person, at most once every `/approvals summary` minutes (an
  * hour unless they set otherwise), instead of a line when each review starts and another when it ends.
  *
- * A review someone else asked of a person (their item, `params.requested_by`) that ends without being stopped is marked as it closes
- * (`params.review_digest`, written by `freezeRequesterView`, the one place every close passes through). The sweep says, `/approvals summary`
- * minutes after the first of a person's marks, what became of those reviews: per pull request (reviewed three times is one line, with
- * the count), how each ended (approved and merged, changes requested, comment only), how many are still being reviewed, and whether
+ * A review someone else asked of a person (their item, `params.requested_by`) is marked as it closes (`params.review_digest`, written by
+ * `freezeRequesterView`, the one place every close passes through), unless the person closed it themself (a stop, a restart). The sweep says,
+ * `/approvals summary` minutes after the first of a person's marks, what became of those reviews: per pull request (reviewed three times is
+ * one line, with the count), how each ended (approved and merged, changes requested, comment only, stopped), how many are still being reviewed, and whether
  * anything waits for the person. A person with no mark is never told anything. What needs the person is never in here: a held merge, a
  * failed review and a question reach them at once (`review-items.ts`), and the end of a review they started themselves has its own notice.
  *
@@ -39,28 +39,31 @@ const PER_PASS = 100;
 const NAME_MAX = 40;
 
 /** How a review ended, for the one who was asked to do it. */
-export type DigestEnd = "approved_merged" | "merged" | "approved" | "changes" | "comment" | "ended";
+export type DigestEnd = "approved_merged" | "merged" | "approved" | "changes" | "comment" | "stopped" | "ended";
 
 /** The order the tally lists them in. */
-const ENDS: readonly DigestEnd[] = ["approved_merged", "merged", "approved", "changes", "comment", "ended"];
+const ENDS: readonly DigestEnd[] = ["approved_merged", "merged", "approved", "changes", "comment", "stopped", "ended"];
 
 const TALLY: Record<"zh" | "en", Record<DigestEnd, string>> = {
-  zh: { approved_merged: "已批准并合入", merged: "已合入", approved: "已批准未合入", changes: "要求修改", comment: "仅评论", ended: "已结束" },
-  en: { approved_merged: "approved and merged", merged: "merged", approved: "approved, not merged", changes: "changes requested", comment: "comment only", ended: "ended" },
+  zh: { approved_merged: "已批准并合入", merged: "已合入", approved: "已批准未合入", changes: "要求修改", comment: "仅评论", stopped: "已停止", ended: "已结束" },
+  en: { approved_merged: "approved and merged", merged: "merged", approved: "approved, not merged", changes: "changes requested", comment: "comment only", stopped: "stopped", ended: "ended" },
 };
 const LINE: Record<"zh" | "en", Record<DigestEnd, string>> = {
-  zh: { approved_merged: "批准，已合入", merged: "已合入", approved: "批准，未合入", changes: "要求修改", comment: "仅评论", ended: "已结束" },
-  en: { approved_merged: "approved, merged", merged: "merged", approved: "approved, not merged", changes: "changes requested", comment: "comment only", ended: "ended" },
+  zh: { approved_merged: "批准，已合入", merged: "已合入", approved: "批准，未合入", changes: "要求修改", comment: "仅评论", stopped: "已停止", ended: "已结束" },
+  en: { approved_merged: "approved, merged", merged: "merged", approved: "approved, not merged", changes: "changes requested", comment: "comment only", stopped: "stopped", ended: "ended" },
 };
 
-/** How an ended review stands, from the view frozen when it closed: the conclusion it posted and whether the pull request was merged. */
-export function digestEnd(view: { verdict?: string | null; merged?: boolean } | null): DigestEnd {
+/**
+ * How an ended review stands, from the view frozen when it closed: the conclusion it posted and whether the pull request was merged; a
+ * review that closed with neither and was stopped (it could not run, its pull request was closed, the requester stopped it) is stopped.
+ */
+export function digestEnd(view: { status?: string; verdict?: string | null; merged?: boolean } | null): DigestEnd {
   const merged = view?.merged === true;
   switch (view?.verdict) {
     case "approve": return merged ? "approved_merged" : "approved";
     case "request_changes": return "changes";
     case "comment": return merged ? "merged" : "comment";
-    default: return merged ? "merged" : "ended";
+    default: return merged ? "merged" : view?.status === "stopped" ? "stopped" : "ended";
   }
 }
 

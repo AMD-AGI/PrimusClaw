@@ -29,8 +29,8 @@
  *       high_risk_confirm: the route answers no merge_needs_confirmation, and the review service, given the actor bob's review tools are
  *       built with, merges a high-risk change under fully_auto and holds it (for the risk, not the assistant) under high_risk_confirm
  *   RD1 a review someone asked that ends is marked for its owner's summary (`assistant/review-digest.ts`), once, as its view is frozen: by the
- *       state sync, by the sweep that follows its pull request; a stop, a restart, a pull request closed without a merge and a review of one's
- *       own are not
+ *       state sync, by the sweep that follows its pull request, by a pull request closed without a merge and by the requester's stop; the
+ *       owner's own stop and restart are not (they know), nor is a review of one's own
  *   G1  a review session is no worker: no role profile, no worker report at its turn's end, not an orphan to the task sweep
  *   G2  nothing the server queues reaches an acting session without the person's proof: work_send into a review is refused
  *   Q8b a requested review with no turn left is refused on the immediate path (a follow-up into its idle session) and halted
@@ -933,7 +933,7 @@ describe("assistant review items", { skip }, () => {
     assert.deepEqual([frozen.verdict, frozen.findings, frozen.note], ["approve", 1, "Nit: a name"]);
   });
 
-  test("RD1 a review someone asked that ends is marked for its owner's summary once, as its view is frozen; a stop, a restart and a review of one's own are not", async () => {
+  test("RD1 a review someone asked that ends is marked for its owner's summary once, as its view is frozen; the owner's own stop and restart and a review of one's own are not", async () => {
     const rv = await import("../src/assistant/requester-view.js");
     const { db } = await import("../src/infra/db.js");
     const params = async (id: string) => (await w.item(id)).params as Record<string, any>;
@@ -953,11 +953,15 @@ describe("assistant review items", { skip }, () => {
     await rv.freezeRequesterView(db, posted.item_id);
     await ri.syncReviewItem(posted.item_id);
     assert.equal((await params(posted.item_id)).review_digest.at, 1);
-    // Stopped by the one who asked: closed, but not an end the reviewer is summed up for.
+    // Stopped by the one who asked: the reviewer did not do it, and is told it ended, as stopped.
     const stopped = await askedOfBob({ prs: [PR(501)] });
     assert.equal((await call("alice", `/v1/work-items/${stopped.item_id}/stop`, {})).status, 200);
     const gone = await params(stopped.item_id);
-    assert.deepEqual([gone.requester_view.status, gone.review_digest], ["stopped", undefined]);
+    assert.deepEqual([gone.requester_view.status, Number.isInteger(gone.review_digest?.at)], ["stopped", true]);
+    // Stopped by the reviewer themself, from their board or through their assistant: they know, so not in their summary.
+    const bobStopped = await askedOfBob({ prs: [PR(504)] });
+    assert.equal((await call("bob", `/v1/work-items/${bobStopped.item_id}/stop`, {})).status, 200);
+    assert.deepEqual([(await params(bobStopped.item_id)).requester_view.status, (await params(bobStopped.item_id)).review_digest], ["stopped", undefined]);
     // Restarted by the reviewer: the old item is stopped by the same rule, the new one is open.
     const old = await askedOfBob({ prs: [PR(502)] });
     const restarted = await call("bob", `/v1/assistant/reviews/${old.item_id}/restart`, {});
@@ -1707,7 +1711,7 @@ describe("assistant review items", { skip }, () => {
       after = await w.item(it2.item_id);
       assert.deepEqual([after.board_state, after.outcome], ["done", "stopped"]);
       assert.equal(after.params.requester_view.merged, false);
-      assert.equal(after.params.review_digest, undefined, "closed without a merge is stopped: not in the summary");
+      assert.ok(Number.isInteger(after.params.review_digest?.at), "closed without a merge is decided by the server: the reviewer's summary says it stopped");
     } finally {
       ri.reviewItemPorts.followPullRequest = null;
     }
