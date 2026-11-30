@@ -75,7 +75,7 @@ import type { ExecuteRequest } from "@claw/protocol";
 const OWNER: UserInfo = {
   userId: "u-1", userName: "u-1", roles: ["default"], platformKey: "pk", virtualKey: "vk-u-1",
 };
-const PLACEMENT = { nodeLabels: { "autopilot.amd.com/preemptible": "false" } };
+const PLACEMENT = { nodeLabels: { "example.com/preemptible": "false" } };
 /** Every field the workload create body carried before `customerLabels` existed. */
 const BODY_FIELDS = [
   "displayName", "env", "groupVersionKind", "images", "labels", "priority", "resources",
@@ -204,7 +204,7 @@ test("E1 an empty placement is no placement", async () => {
 });
 
 test("E2 a placement reaches SaFE as customerLabels, exactly", async () => {
-  const placement = { nodeLabels: { "autopilot.amd.com/preemptible": "false", "example.com/pool": "reserved" } };
+  const placement = { nodeLabels: { "example.com/preemptible": "false", "example.com/pool": "reserved" } };
   const { sessionId, request } = await createAndProvision({ name: "placed", placement, message: MESSAGE });
   assert.deepEqual(request.placement, placement);
   const cfg = (await h.sql("SELECT config FROM claw_sessions WHERE session_id = $1", [sessionId]))[0].config;
@@ -230,11 +230,11 @@ test("E2 a session created without a message keeps the placement for its first t
 
 const REFUSED: Array<[string, unknown, RegExp]> = [
   ["a value with a space", { nodeLabels: { "example.com/pool": "a b" } }, /is not a label value/],
-  ["a boolean value", { nodeLabels: { "autopilot.amd.com/preemptible": false } }, /must be a string/],
+  ["a boolean value", { nodeLabels: { "example.com/preemptible": false } }, /must be a string/],
   ["a malformed key", { nodeLabels: { "Bad Key": "v" } }, /is not a label key/],
   ["too many entries", { nodeLabels: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`k${i}`, "v"])) }, /at most 8/],
   ["an unknown field", { nodeSelector: { a: "b" } }, /not a known field/],
-  ["not an object", "autopilot.amd.com/preemptible=false", /must be an object/],
+  ["not an object", "example.com/preemptible=false", /must be an object/],
   ["the hostname key", { nodeLabels: { "kubernetes.io/hostname": "node-1" } }, /reserved by the platform/],
   ["the specified-nodes key", { nodeLabels: { "specified-nodes": "node-1" } }, /reserved by the platform/],
   ["the excluded-nodes key", { nodeLabels: { "excluded-nodes": "node-1" } }, /reserved by the platform/],

@@ -3,7 +3,7 @@
 
 /**
  * `claw_session_app_mcp`: where a running application's session-level MCP
- * answers (hosting design 5.8). One row per (session, server name); the name is
+ * answers (hosted-app design §5.8). One row per (session, server name); the name is
  * the application's manifest name.
  *
  * The row holds an address and a sandbox session id and nothing that is a

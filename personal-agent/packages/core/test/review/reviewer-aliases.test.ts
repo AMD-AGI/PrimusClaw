@@ -16,7 +16,7 @@ import type { PersonRecord } from "../../src/understanding/record.js";
 import { openTestStore } from "../../../../test-support/store.js";
 
 const LIN: PersonRecord = { id: "29:w", objectId: "aad-w", name: "Lin, Mei", email: "mlin@example.com" };
-const CAROL: PersonRecord = { id: "29:c", objectId: "aad-c", name: "Carol Chen" };
+const CAROL: PersonRecord = { id: "29:c", objectId: "aad-c", name: "Carol Webb" };
 const IDS: Readonly<Record<string, string>> = { "aad-w": "u-lin", "aad-w2": "u-lin2", "aad-c": "u-carol" };
 const userIdOf = (aad: string) => own(IDS, aad);
 
@@ -132,18 +132,18 @@ test("an address only the member list gave names them", () => {
 test("a message without an address keeps the one known", () => {
   const { store } = openTestStore();
   store.members.rememberMember("29:w", "aad-w", "Lin, Mei", "mlin@example.com");
-  store.members.rememberMember("29:w", "aad-w", "Lin, Mei (AMD)");
+  store.members.rememberMember("29:w", "aad-w", "Lin, Mei (Acme)");
   assert.deepEqual(store.members.knownMembers(), [
-    { id: "29:w", objectId: "aad-w", name: "Lin, Mei (AMD)", email: "mlin@example.com" },
+    { id: "29:w", objectId: "aad-w", name: "Lin, Mei (Acme)", email: "mlin@example.com" },
   ]);
   store.members.rememberMember("29:w", "aad-w", "Lin, Mei", "mei.lin@example.com");
   assert.equal(store.members.knownMembers()[0]?.email, "mei.lin@example.com");
 });
 
 test("a person something of whom is written is never offered as a guess", () => {
-  const zhang: PersonRecord = { id: "29:z", objectId: "aad-c", name: "Linmen Zhang", email: "linmen@example.com" };
-  assert.deepEqual(peopleOf([], "请 linme zhang 帮我 review AMD-AGI/PrimusClaw#304", [zhang], userIdOf), []);
-  assert.equal(peopleOf([], "请 linme 帮我 review AMD-AGI/PrimusClaw#304", [zhang], userIdOf)[0]?.source, "near");
+  const young: PersonRecord = { id: "29:z", objectId: "aad-c", name: "Linmen Young", email: "linmen@example.com" };
+  assert.deepEqual(peopleOf([], "请 linme young 帮我 review AMD-AGI/PrimusClaw#304", [young], userIdOf), []);
+  assert.equal(peopleOf([], "请 linme 帮我 review AMD-AGI/PrimusClaw#304", [young], userIdOf)[0]?.source, "near");
 });
 
 for (const text of [

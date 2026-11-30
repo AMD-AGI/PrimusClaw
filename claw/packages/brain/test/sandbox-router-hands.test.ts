@@ -44,8 +44,8 @@ test.after(() => { router.close(); });
 test("with the flag on, the Hands base is the Router's port proxy for the sandbox", () => {
   assert.equal(handsViaRouter(), true);
   assert.equal(
-    safeHandsBaseUrl("crusoe-spur-vk", "claw-1-sandbox-x", "9100"),
-    `${dead}/v1/namespaces/crusoe-spur-vk/code-interpreters/claw-1-sandbox-x/invocations/proxy/9100`,
+    safeHandsBaseUrl("pool-gpu", "claw-1-sandbox-x", "9100"),
+    `${dead}/v1/namespaces/pool-gpu/code-interpreters/claw-1-sandbox-x/invocations/proxy/9100`,
   );
 });
 

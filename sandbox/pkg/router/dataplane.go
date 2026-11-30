@@ -26,7 +26,7 @@ const (
 	// A hop token whose cluster claim differs is rejected.
 	EnvClusterID = "SANDBOX_CLUSTER_ID"
 	// EnvClusterRoutes lists remote cluster id to Router base URL pairs,
-	// separated by commas: crusoe=https://example/crusoe/agent-sandbox
+	// separated by commas: cluster-b=https://example/cluster-b/agent-sandbox
 	EnvClusterRoutes = "SANDBOX_CLUSTER_ROUTES"
 	// EnvUpstreamPublicKey is the managing Router's public PEM.
 	// Set it only on a cluster Router in multi-cluster mode. A single-cluster or

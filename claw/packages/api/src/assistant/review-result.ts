@@ -8,11 +8,11 @@
  * card. One that went through in the review's own run is told here (`approvedText`): merged, with the merge commit; in the merge queue; or
  * approved with nothing merged, and why.
  *
- * 2026-11-18 (N55, Primus-SaFE#891 and #885): the assistant's review under the owner's fully_auto mode approved and merged each in its run,
+ * 2026-11-18 (Primus-SaFE#891 and #885): the assistant's review under the owner's fully_auto mode approved and merged each in its run,
  * the item closed as done, and the owner got only the "Run completed" notice; they learned of #885's merge by asking. A merge the owner
  * confirmed is answered in the chat where they confirmed it, so a review whose session holds a confirmed write is not told again here.
  *
- * 2026-11-11 (#195, Primus-SaFE#873): the review found nothing to block it, the review tools refused its approval because one check was red
+ * 2026-11-11 (Primus-SaFE#873): the review found nothing to block it, the review tools refused its approval because one check was red
  * (codecov/patch), it posted a comment-only review instead, and the item closed as done. The owner had been told "the merge waits for your
  * confirmation" when it started, and then nothing: no card, no word, only a "Run completed" notice with no verdict. A review whose only
  * obstacle is CI now waits for CI on its head to turn green and is run once more (`ciWaitOf`, `followReviewItems` in `review-items.ts`); the
@@ -22,13 +22,13 @@
  * (`personal-agent`'s review service), and the item belongs to the reviewer. Started after the sync's commit (`syncReviewItem`), not waited
  * for. Each notice is told once: its key is the item, the kind, the head, the turn and why a wait ended.
  *
- * Except a re-review of a head already reviewed that posted nothing (`unchanged_wait`, `unchanged`; 2026-11-11, N25): no chat tells anyone of
+ * Except a re-review of a head already reviewed that posted nothing (`unchanged_wait`, `unchanged`; 2026-11-11): no chat tells anyone of
  * a review that posted nothing, and the reviewer was asked to look at it as if it were stuck. Whoever asked for it is told, the owner of
  * their own review or the person who asked someone else for it, within what that person may know of it (`requester-view.ts`): the pull
  * request, its head, and that it has no new commits since that head was reviewed; then that it waits for CI on that head before it is run
  * once more, or why it does not.
  *
- * And a review whose turns called no review tool at all, twice (`not_run`; 2026-11-13, N31): it read and posted nothing, the reviewer has
+ * And a review whose turns called no review tool at all, twice (`not_run`; 2026-11-13): it read and posted nothing, the reviewer has
  * nothing to look at, and the one who asked is told that it did not run and to ask again, the same way. So is a review whose session used up
  * its GitHub requests before it posted anything (`budget_exhausted`, `budgetSpent` in `review-items.ts`; 2026-11-15). One that ran out after
  * it had changed the pull request (resolved review threads, or sent a write) is partly done (`budget_partial`): the reviewer is asked to look

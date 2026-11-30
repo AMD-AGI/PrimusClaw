@@ -628,7 +628,7 @@ export async function memoriesForMessage(userId: string, message: string): Promi
     .map((x) => x.item);
 }
 
-/** How far the turn recall follows the entries' links from what the message matched (E242: at most two hops). */
+/** How far the turn recall follows the entries' links from what the message matched (at most two hops). */
 export const LINK_RECALL_DEPTH = 2;
 
 /** An entry reached along a link, and the link it was reached by: `#410 cites it`, `it cites #415`. */

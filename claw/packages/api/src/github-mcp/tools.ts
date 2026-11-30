@@ -494,7 +494,7 @@ export function byRepoNote(why: ByRepoUnavailable): string {
  * A search page's matches as the user names them, `#number` grouped by repository: the repositories in the order of `byRepo` when
  * there is one (most matches first), else by how many of the page each has; within one, in the page's order. What a turn lists when
  * it is asked "how many pull requests do I have open": the count alone was the answer once, without the pull requests it counted
- * (2026-11-06 parity run, G1).
+ * (2026-11-06).
  */
 export function refsByRepo(items: ReadonlyArray<{ repo?: string; number?: unknown }>, byRepo: Record<string, number> | null): Record<string, string[]> {
   const groups = new Map<string, string[]>();
@@ -522,7 +522,7 @@ const NEWEST_LISTED = 5;
  * and as an issue, and the repository's newest pull requests. Null when it cannot be told (the repository cannot be read, the number
  * is a pull request after all, or a read failed): the caller then answers as it would have. Claw's own words and GitHub's numbers
  * only, so it is a clean failure (`assistant/read-tools.ts`). "may be private" was the answer to #99999 of a repository the user
- * reads every day, with no number to go on (2026-11-06 parity run, H2).
+ * reads every day, with no number to go on (2026-11-06).
  */
 export async function missingPullRequest(gh: GithubClient, r: { owner: string; repo: string }, number: number): Promise<string | null> {
   const name = `${r.owner}/${r.repo}`;

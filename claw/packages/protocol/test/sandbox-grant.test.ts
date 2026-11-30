@@ -281,8 +281,8 @@ test("issue returns the template names the response carries, and none when it ca
   assert.equal((await without.issue(material())).templates, undefined);
 });
 
-// hosting, 2026-11-07: app in crusoe-spur-vk, sandbox_workspace and the template in
-// top-models. The grant listed ["crusoe-spur-vk", "top-models"] (sorted) and Agent
+// 2026-11-07: app in pool-gpu, sandbox_workspace and the template in
+// pool-gpu-2. The grant listed ["pool-gpu", "pool-gpu-2"] (sorted) and Agent
 // Sandbox put both measurement sandboxes in the first one.
 const hostedManifest = (templateWorkspace?: string): AppManifestV1 => ({
   schema: APP_MANIFEST_SCHEMA, name: "hosted", version: "1.0.0",
@@ -292,21 +292,21 @@ const hostedManifest = (templateWorkspace?: string): AppManifestV1 => ({
 });
 
 test("the grant lists the sandbox workspace first, never the alphabetically first", () => {
-  for (const templateWorkspace of ["top-models", undefined]) {
-    const templates = appGrantTemplates(hostedManifest(templateWorkspace), { image: "img:1", sandboxWorkspace: "top-models" });
-    assert.equal(templates[0]!.workspace, "top-models");
-    const workspaces = grantWorkspaces("crusoe-spur-vk", "top-models", templates);
-    assert.deepEqual(workspaces, ["top-models", "crusoe-spur-vk"]);
+  for (const templateWorkspace of ["pool-gpu-2", undefined]) {
+    const templates = appGrantTemplates(hostedManifest(templateWorkspace), { image: "img:1", sandboxWorkspace: "pool-gpu-2" });
+    assert.equal(templates[0]!.workspace, "pool-gpu-2");
+    const workspaces = grantWorkspaces("pool-gpu", "pool-gpu-2", templates);
+    assert.deepEqual(workspaces, ["pool-gpu-2", "pool-gpu"]);
     const built = buildSandboxGrant({ ...material(), workspaces, templates, roles: { measurement: ["measurement"] } }, NOW);
-    assert.deepEqual((built.body.owner as { workspaces: string[] }).workspaces, ["top-models", "crusoe-spur-vk"]);
-    assert.deepEqual(built.claims.workspaces, ["top-models", "crusoe-spur-vk"]);
+    assert.deepEqual((built.body.owner as { workspaces: string[] }).workspaces, ["pool-gpu-2", "pool-gpu"]);
+    assert.deepEqual(built.claims.workspaces, ["pool-gpu-2", "pool-gpu"]);
   }
 });
 
 test("without a sandbox workspace the app workspace comes first; a template's own follows", () => {
-  const templates = appGrantTemplates(hostedManifest("top-models"), { image: "img:1", sandboxWorkspace: "crusoe-spur-vk" });
-  assert.deepEqual(grantWorkspaces("crusoe-spur-vk", "crusoe-spur-vk", templates), ["crusoe-spur-vk", "top-models"]);
-  assert.deepEqual(grantWorkspaces("crusoe-spur-vk", null, []), ["crusoe-spur-vk"]);
+  const templates = appGrantTemplates(hostedManifest("pool-gpu-2"), { image: "img:1", sandboxWorkspace: "pool-gpu" });
+  assert.deepEqual(grantWorkspaces("pool-gpu", "pool-gpu", templates), ["pool-gpu", "pool-gpu-2"]);
+  assert.deepEqual(grantWorkspaces("pool-gpu", null, []), ["pool-gpu"]);
   // A template's workspace is listed even when it sorts before both.
   assert.deepEqual(grantWorkspaces("zz-app", "yy-sbx", [{ name: "t", workspace: "aa-tpl" }]), ["yy-sbx", "aa-tpl", "zz-app"]);
 });

@@ -25,7 +25,7 @@ test("V1 only the closed set is kept", async () => {
 
 test("V2 the rest of the context is read as without it", async () => {
   const { parseChannelContext } = await import("../src/assistant/inbound.js");
-  const raw = { channel: "teams", channel_message_id: "m-1", people: [{ name: "Wei Lei", user_id: "u-w" }], handoffs: ["review_for_other"] };
+  const raw = { channel: "teams", channel_message_id: "m-1", people: [{ name: "Quinn Reed", user_id: "u-w" }], handoffs: ["review_for_other"] };
   const { via, ...rest } = parseChannelContext({ ...raw, via: "on_behalf" });
   assert.equal(via, "on_behalf");
   assert.deepEqual(rest, parseChannelContext(raw));

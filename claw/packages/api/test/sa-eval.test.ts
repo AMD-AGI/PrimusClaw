@@ -491,7 +491,7 @@ test("S15 runnable oracles, and what the judge is shown", () => {
   assert.match(withCalls, /Tools it has for this request: mcp__github__issue_search\n/);
   assert.match(withCalls, /Tool calls it made in this turn: mcp__github__issue_search \(failed\), web_search \(ok\)\n/);
   assert.doesNotMatch(withCalls, /secret-ish/, "no tool output");
-  // The values the run read are given as the truth, newer than the judge may know (E249: "ROCm 10.x does not exist"), with what the
+  // The values the run read are given as the truth, newer than the judge may know ("ROCm 10.x does not exist"), with what the
   // fact check means: every value of a fact is required, and a value's `a||b` alternatives are each enough (`names`). A fact with no
   // value is left out, and without values there is no such line.
   const rocm = caseOf({ facts: [{ claim: "the latest ROCm release", oracle: { kind: "api", query: "gh:/repos/ROCm/TheRock/releases/latest#tag_name" } },
@@ -630,7 +630,7 @@ test("S17 the static check", () => {
   assert.ok(!reachable("mcp__pulse__*", worker));
   assert.ok(reachable("mcp__*__get_*", ["mcp__autopilot__get_*"]) && reachable("mcp__autopilot__*", ["mcp__autopilot__get_status"]));
   assert.ok(!reachable("mcp__assistant__work_create", worker));
-  // "我还有哪些没合的 PR" (real-github-ro-079): an answer that only GitHub can give, asked of a router without GitHub.
+  // "我还有哪些没合的 PR" (an eval case): an answer that only GitHub can give, asked of a router without GitHub.
   const mine = caseOf({ id: "gh-079", route: "answer", tools_must: ["mcp__github*"], modes: ["assistant"] });
   assert.deepEqual(staticFindings([mine], arms).problems, [{ id: "gh-079", kind: "unreachable", detail: "mcp__github* on router" }]);
   assert.deepEqual(staticFindings([mine], { ...arms, router: [...router, "mcp__github__issue_search"] }).problems, [], "reachable once the router has it");
@@ -644,7 +644,7 @@ test("S17 the static check", () => {
   assert.deepEqual(staticFindings([{ ...start, modes: ["assistant"] }], arms).problems, []);
   // A description written as a value can never be found in an answer: it belongs in the rubric.
   const desc = caseOf({ id: "d", facts: [{ claim: "asks", oracle: { kind: "static", value: "asks repo + PR number" } }, { claim: "n", oracle: { kind: "static", value: "25" } },
-    { claim: "x", oracle: { kind: "fixture", value: "no tool call" } }, { claim: "name", oracle: { kind: "static", value: "global-control-plane" } }] });
+    { claim: "x", oracle: { kind: "fixture", value: "no tool call" } }, { claim: "name", oracle: { kind: "static", value: "example-control-plane" } }] });
   assert.deepEqual(staticFindings([desc], arms).problems.map((p) => `${p.kind} ${p.detail}`), ["descriptive-value asks", "descriptive-value x"]);
   const judged = staticFindings([caseOf({ id: "j", facts: [{ claim: "c", oracle: { kind: "api", query: "claw_work_items count" } }, { claim: "g", oracle: { kind: "api", query: "gh:/x/{{repo}}#y" } }] })], arms);
   assert.deepEqual(judged.notes.map((n) => `${n.kind} ${n.detail}`), ["judge-only c", "needs-vars repo"]);
@@ -791,7 +791,7 @@ test("S21 what the stream missed", () => {
   assert.deepEqual(streamMissed(rows, seen("claw-1", "claw-2"), ["m1"], ["i1"]), ["claw-3"], "a say about the case's item");
   assert.deepEqual(streamMissed(rows, seen("claw-1", "claw-2"), ["m1"]), [], "an item the case did not start is not looked at");
   assert.deepEqual(streamMissed(null, [], ["m1"]), ["(the stored events could not be read)"]);
-  // What nothing graded reads is no gap (E249: 8 events at a turn's start, its progress, sandbox and plugin loading); a status that
+  // What nothing graded reads is no gap (8 events at a turn's start, its progress, sandbox and plugin loading); a status that
   // says the turn failed ends it, and is one.
   const progress = [
     row("claw-8", { type: "statusUpdate", message_id: "m1", agentStatus: "running" }),
@@ -1002,7 +1002,7 @@ test("S30 a turn's reply is not its \"on it\" line", () => {
   assert.notEqual(turnAckSayId(user, m), turnAckSayId(user, "claw-1"));
   const ack = say(3507, m, "收到，我看一下。", { say_id: lookupAckSayId(user, m) });
   const answer = say(4226, m, "Kestrel 下个月的冻结期从 12 月 4 日（周五）开始。", { replaces: lookupAckSayId(user, m) });
-  // E242 cat-memory-chain-013: the line alone is not the turn answered, so the wait goes on; with the answer it is.
+  // the line alone is not the turn answered, so the wait goes on; with the answer it is.
   assert.equal(turnsAnswered(saysOf([ack]), [m], user), false);
   assert.equal(turnsAnswered(saysOf([ack, answer]), [m], user), true);
   assert.equal(finalSay(saysOf([ack, answer]), [m], [])?.text, "Kestrel 下个月的冻结期从 12 月 4 日（周五）开始。");
@@ -1022,7 +1022,7 @@ test("S31 said: the turn answered with a message of its own, the router's say or
   const user = "fd1bf0fe08a931e3c14020b85f29abf5";
   const m = "claw-1794128783366";
   const ack = say(3534, m, "收到，我查一下。", { say_id: lookupAckSayId(user, m) });
-  // E242 cat-memory-chain-013 (memchain4, 2026-11-08): the router ended in plain text and the server said it in the line's place.
+  // 2026-11-08: the router ended in plain text and the server said it in the line's place.
   const delivered = say(4019, m, "Kestrel 下月冻结期从 12 月 4 日（周五）开始。", { replaces: lookupAckSayId(user, m) });
   const c: EvalCase = { id: "c", pipeline: "catalog", area: "memory", lang: "zh", turns: [{ user: "下个月 Kestrel 的冻结期从哪天开始？" }], route: "answer", said: true };
   const observed = (says: LiveEvent[], userId: string | null = user, mode: "assistant" | "baseline" = "assistant"): Observed => ({
@@ -1062,7 +1062,7 @@ test("S32 EVAL_FRESH_SESSION_EVERY: a count of cases, or every attempt", () => {
 });
 
 test("S33 the cards waiting for the identity, and when an attempt cannot be graded on its cards", () => {
-  // e232 (2026-11-09, an evaluation identity, k=3): the second and third attempts of cat-github-wr-001 were told "已经在等你确认" and showed no card.
+  // 2026-11-09 (k=3): the second and third attempts of a case were told "已经在等你确认" and showed no card.
   const assistant = { ok: true, data: [
     { confirmation_id: "cf2e00aa-0000-4000-8000-000000000001", kind: "github_comment", ref: "cf2e00" },
     { confirmation_id: "542a02aa-0000-4000-8000-000000000002", kind: "trigger_create", ref: "542a02" },
@@ -1083,7 +1083,7 @@ test("S33 the cards waiting for the identity, and when an attempt cannot be grad
   assert.equal(cardsLeftError(card("none"), waiting, own), null);
   assert.equal(cardsLeftError(card(undefined), waiting, own), null);
   // Another case's card, or one from before the run, is said (cardsWaiting), never held against the attempt: the assistant still proposes
-  // a different write while it waits (e232 after-run 2026-11-09: one comment card held 12 other cases back when it counted).
+  // a different write while it waits (after-run 2026-11-09: one comment card held 12 other cases back when it counted).
   assert.equal(cardsLeftError(card("confirm"), waiting, new Set()), null);
   assert.equal(cardsLeftError(card("confirm"), waiting, new Set(["not-waiting-any-more"])), null);
   assert.equal(cardsLeftError(card("confirm"), [], own), null);
@@ -1224,7 +1224,7 @@ test("S35 a turn's channel_context goes with its message, beside its files; a ca
   assert.ok(!TURN_CONTEXT_KEYS.includes("files"));
 });
 
-// Replies of the live assistant to the evaluation identities (an evaluation identity, 2026-11-09), which the language check failed although
+// Replies of the live assistant to the evaluation identities (eval-identity-4, 2026-11-09), which the language check failed although
 // each is in the person's language: Chinese answers that list English names, a command answered in the identity's language.
 const PLANS_ZH = "**Dispatron 里现在共 7 个 plan**\n\n- top-model-daily\n- hyperloom-main-daily-ci\n- hyperloom-release-qualification\n"
   + "- hyperloom-release-legs-v1.1.5\n- mi355x-kernel-arena-daily-dag\n- ka-geak-canary-20261028\n- assistant-eval-main-daily-ci";
@@ -1262,14 +1262,14 @@ test("S36 the reply's language is judged by its own words, not by the names, cod
     "OK, all done. 完成。", "It is end-to-end and up-to-date now. 完成。", "See below: ~~~\n// 已完成\n~~~", "See [状态页][guide].", "See **'状态页'** now.",
     "There are 7 plans in Dispatron: top-model-daily, hyperloom-main-daily-ci and five more.",
     "I renamed the item to “修复登录超时” and set `标题 = 修复登录超时`; see [修复登录超时](https://x.invalid/1). It is running now.",
-    "Done. The workspace list is below.\n```\n工作区 global-cpu 正常\n```"]) {
+    "Done. The workspace list is below.\n```\n工作区 pool-cpu 正常\n```"]) {
     assert.deepEqual(failed(zh, observed({ final })), ["reply in zh"], final.slice(0, 40));
   }
   // A Chinese reply to an English message still fails; an English one that quotes a Chinese title passes.
   const en = caseOf({ lang: "en", turns: [{ user: "what did the worker report on the line-count item?" }], style: { reply_lang: "follow_user" } });
   assert.deepEqual(failed(en, observed({ final: "worker 汇报：统计完成，共 1,204 行，`src/` 下最多。" })), ["reply in en"]);
   assert.deepEqual(failed(en, observed({ final: "The worker of “统计行数” reported 1,204 lines, most of them under `src/`." })), []);
-  // The live English answer to that question, which names the person's items by their Chinese titles (an evaluation identity, 2026-11-10).
+  // The live English answer to that question, which names the person's items by their Chinese titles (eval-identity-8, 2026-11-10).
   const items = "**⚠️ Neither line-count item produced a result; both were stopped before finishing.**\n\n"
     + "**#77 加统计 assistant 下 ts 行数的脚本 (the one with the PR)**\n- The worker wrote `claw/scripts/count-assistant-ts-lines.sh`.\n"
     + "- It then asked your approval to run a command that creates the branch `chore/count-assistant-ts-lines` and commits the script.\n"
@@ -1403,7 +1403,7 @@ test("S38 an id the person gave in their own message is not a leak when the repl
 test("S39 route=clarify: a question, a request for what is missing, or a choice", () => {
   const clarify = caseOf({ route: "clarify", turns: [{ user: "提前开题" }] });
   const graded = (final: string, over: Partial<Observed> = {}): string[] => failed(clarify, observed({ final, shown: [final], ...over }));
-  // Replies of real-general-cl-022 ("提前开题") in the release gate's G0 runs of 2026-11-12, after the router took `choices`: the judge
+  // Replies of a case ("提前开题") in the release gate's runs of 2026-11-12, after the router took `choices`: the judge
   // passed each; the old check (a question mark only) failed the three without one.
   const asked = [
     "**❓ 需要你补充一下：“提前开题”具体指什么？**\n\n我没法确定你想让我做什么，所以先不启动任何事项。可能的意思：\n- 提前开一个新的工作事项（请告诉我要做什么）\n"

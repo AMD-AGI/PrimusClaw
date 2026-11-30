@@ -39,7 +39,7 @@ beforeEach(() => {
 
 const mint = (over: Record<string, unknown> = {}): string => {
   const claims: Record<string, unknown> = {
-    iss: fake.issuer, aud: "claw-api", sub: "u-1", client_id: "dispatron", scope: "claw.api",
+    iss: fake.issuer, aud: "claw-api", sub: "u-1", client_id: "example-client", scope: "claw.api",
     jti: randomUUID(), iat: nowSec(), nbf: nowSec() - 1, exp: nowSec() + 300, ...over,
   };
   for (const k of Object.keys(claims)) if (claims[k] === undefined) delete claims[k];
@@ -55,15 +55,15 @@ async function user(token: string) {
 
 describe("the actor and the client are recorded, and the user is still the user", () => {
   const cases: Array<[string, Record<string, unknown>, { actorSub?: string; clientId?: string } | undefined]> = [
-    ["an exchanged token names both", { act: { sub: "svc-dispatch" } }, { actorSub: "svc-dispatch", clientId: "dispatron" }],
-    ["a token with no actor names its client", {}, { clientId: "dispatron" }],
+    ["an exchanged token names both", { act: { sub: "svc-upstream" } }, { actorSub: "svc-upstream", clientId: "example-client" }],
+    ["a token with no actor names its client", {}, { clientId: "example-client" }],
     ["a token with neither says nothing", { client_id: undefined }, undefined],
     ["a blank client id is no client id", { client_id: "   " }, undefined],
     // Compared as signed: a padded id is another client, not the trimmed one.
-    ["a client id is kept exactly, padding included", { client_id: " dispatron " }, { clientId: " dispatron " }],
-    ["a blank actor is no actor", { act: { sub: "  " } }, { clientId: "dispatron" }],
-    ["an actor that is not an object is ignored", { act: "svc-dispatch" }, { clientId: "dispatron" }],
-    ["an actor with a non-string sub is ignored", { act: { sub: 7 } }, { clientId: "dispatron" }],
+    ["a client id is kept exactly, padding included", { client_id: " example-client " }, { clientId: " example-client " }],
+    ["a blank actor is no actor", { act: { sub: "  " } }, { clientId: "example-client" }],
+    ["an actor that is not an object is ignored", { act: "svc-upstream" }, { clientId: "example-client" }],
+    ["an actor with a non-string sub is ignored", { act: { sub: 7 } }, { clientId: "example-client" }],
     ["a client id that is not a string is ignored", { client_id: 7 }, undefined],
   ];
   for (const [name, claims, want] of cases) {

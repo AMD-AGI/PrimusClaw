@@ -48,7 +48,7 @@
        {
         "id": "row-conv-1",
         "spacing": "Small",
-        "text": "hosting · /root/ws/active · 2 分钟前",
+        "text": "hosting · /home/robin/work/active · 2 分钟前",
         "type": "TextBlock",
         "wrap": true
        },
@@ -82,7 +82,7 @@
        {
         "id": "row-conv-2",
         "spacing": "Small",
-        "text": "不在 tmux 里 · /root/ws/conn · 刚刚",
+        "text": "不在 tmux 里 · /home/robin/work/conn · 刚刚",
         "type": "TextBlock",
         "wrap": true
        },

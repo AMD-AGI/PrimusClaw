@@ -889,7 +889,7 @@ describe("seats", { skip }, () => {
     const cid = await machine("alice", "devbox", { agents: [CLAUDE, attach] });
     await seats.syncSeats("alice");
     // (stored with the id in another case: ids are compared without case)
-    await w.q("INSERT INTO claw_remote_terminal_mutes (owner_user_id, connector_id, ref, title) VALUES ('alice', $1, 'AAAAAAAA-3333-4333-8333-333333333333', 'yihan')", [cid]);
+    await w.q("INSERT INTO claw_remote_terminal_mutes (owner_user_id, connector_id, ref, title) VALUES ('alice', $1, 'AAAAAAAA-3333-4333-8333-333333333333', 'notes')", [cid]);
     const turn = await userTurn(alice, "哪些工位静音了？");
     const out = await seats.seatRoster(turn) as { seats: Recorded[] };
     const rows = await seatRows();
@@ -899,6 +899,6 @@ describe("seats", { skip }, () => {
     assert.ok(!Number.isNaN(Date.parse(muted.muted_since)));
     assert.deepEqual([seatOf("44444444-4444-4444-8444-444444444444").muted, "muted_since" in seatOf("44444444-4444-4444-8444-444444444444")], [false, false]);
     assert.equal(await untrusted(turn), false, "a mute is Claw's own record: reading it does not mark the turn");
-    assert.ok(!JSON.stringify(out).includes("yihan"), "the title a mute was stored with is not in the roster");
+    assert.ok(!JSON.stringify(out).includes("notes"), "the title a mute was stored with is not in the roster");
   });
 });

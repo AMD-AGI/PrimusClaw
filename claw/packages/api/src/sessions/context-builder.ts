@@ -65,7 +65,7 @@ export function reconstructHistory(
       // The turn in the order it ran: each call, then what it returned, then the turn's own final text. Put together as one
       // assistant message with the text first and every call beside it, a turn that looked something up and then answered
       // reads as an answer written before (or beside) the lookup that answered it, and a router asked again disowned its
-      // own grounded answer ("上一条我是在查询结果返回之前就写了答案", 2026-11-07, E230 #15/#17). One call per step keeps
+      // own grounded answer ("上一条我是在查询结果返回之前就写了答案", 2026-11-07). One call per step keeps
       // every tool_result right after its tool_use, which is all the providers require.
       const steps: Message[] = [];
       for (const tc of toolCalls) {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Event forwarding (hosting design 5.7), against real segment files read by a
+ * Event forwarding (hosted-app design §5.7), against real segment files read by a
  * real `sh`, the way EnvD would run the tailer's commands.
  *
  * The four behaviours the design depends on each have their own case: a

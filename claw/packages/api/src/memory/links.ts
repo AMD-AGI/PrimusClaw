@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Which entries an entry cites (E242): `claw_memory_links`, kept by the server from what the entry says, so that a citation
+ * Which entries an entry cites: `claw_memory_links`, kept by the server from what the entry says, so that a citation
  * written before its target existed ("记在「Wren 许可」那一条里") is joined to that entry the moment it is saved, instead of
  * staying words that say it does not exist yet.
  *

@@ -3,7 +3,7 @@
 
 /**
  * The session's hosted-application MCP, as a turn's `mcp_servers` carries it
- * (hosting design 5.8, items 3 and 4).
+ * (hosted-app design §5.8, items 3 and 4).
  *
  * The config is built here, at dispatch, from the record in
  * `claw_session_app_mcp` and the run's sealed MCP token; the record has no

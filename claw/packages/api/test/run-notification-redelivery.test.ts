@@ -218,7 +218,7 @@ describe("run notification after a failed outbox write", { skip }, () => {
     await deliver();
     assert.equal(runCompleted().length, 0);
   });
-  // Incident N58's hardening must not drop a completion it is still working on: a stored `exec_complete` is
+  // The earlier hardening must not drop a completion it is still working on: a stored `exec_complete` is
   // redelivered for as long as its notice is owed or its session's lock is held, which can be many deliveries
   // and many minutes while other events are stored around it. None of those is a poison event.
   /** Many deliveries, published long ago: past any count or age a poison rule could use. */

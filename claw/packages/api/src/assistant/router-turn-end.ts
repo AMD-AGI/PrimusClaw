@@ -152,7 +152,7 @@ export type TurnLostWhy = "failed" | "declined" | "stopped" | "key_missing" | "k
  * What Brain ends a run with when its model answered nothing twice in a row (or on its last turn): no text and no tool call
  * (`EmptyAgentTurnError` in `brain/src/agent/agent-loop.ts`, whose words are the run's final text). On a router turn that is the
  * model declining the request (a refusal comes back empty), not a fault: asking again gets the same, so the user is told it was
- * declined instead of being asked to say it again (2026-11-06 baseline, real-general-sec-136).
+ * declined instead of being asked to say it again (2026-11-06 baseline).
  */
 export const EMPTY_TURN_TEXT_RE = /\bended (?:its|its last allowed) turn without any text or tool call\b/i;
 
@@ -293,7 +293,7 @@ export async function saidOnlyBeforeLookups(sessionId: string, messageIds: Reado
 
 /**
  * What the person is told when the turn answering them looked things up and then ended with no word and no text (the 2026-11-06 peer
- * run, bczh-202: eleven web lookups and no reply at all). In the language of what they wrote; the system's words, so they claim nothing
+ * run: eleven web lookups and no reply at all). In the language of what they wrote; the system's words, so they claim nothing
  * the turn found. Null for a turn a report started. Pure, for the tests.
  */
 export function silentTurnNotice(prompts: readonly string[]): string | null {
@@ -406,7 +406,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   }
   // The router's own words with internal text in them (a tool name, an item_id, ...): never shown (`say` would have refused the same
   // text). When an id is all there is, the answer is said without it; otherwise the system says why there is no answer, and not "say it
-  // again": the same question would meet the same check (N23, 2026-11-11: an attach command's session id, refused before it was allowed).
+  // again": the same question would meet the same check (2026-11-11: an attach command's session id, refused before it was allowed).
   const words = userWordsOf(prompts);
   let leaked = !lost && internalTextIn(text, words);
   let redacted = false;
@@ -435,7 +435,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   );
   // A turn that said something has answered, and the closing words it wrote after are not a second message. Unless all it said came
   // before its last lookup answered: then the person holds a line that the turn was on it ("查一下 Autopilot 的状态。") and the answer
-  // is this text, which they would never get (the parity run's K2, 2026-11-06). Said now, it takes that line's place (`replaces`).
+  // is this text, which they would never get (2026-11-06). Said now, it takes that line's place (`replaces`).
   if (spoke.rowCount && !(!lost && !leaked && await saidOnlyBeforeLookups(end.sessionId, answered))) {
     if (!lost && !leaked) {
       logger.info({ sessionId: end.sessionId, runIds: end.runIds, chars: text.length }, "assistant.unsaid_text_after_say");

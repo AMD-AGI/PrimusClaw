@@ -813,7 +813,7 @@ async function recordRecall(sessionId: string, messageId: string | undefined, it
 /**
  * A say that names an item still being worked on (its `item_id`), in a turn that answers the user, is about how that item is going:
  * it is refused until the turn has looked at the item (`work_recall` reports, worker_tail or live), so the answer comes from what the
- * worker last did, never from when the item started or how long it was expected to take (2026-11-06 parity run, L1: "约 21:10 结束",
+ * worker last did, never from when the item started or how long it was expected to take (2026-11-06: "约 21:10 结束",
  * worked out from the start time while the worker's log said otherwise). An item this turn started or forwarded to needs no look: the
  * say is about that call. A turn a report woke is told by the report.
  */

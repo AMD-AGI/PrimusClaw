@@ -58,10 +58,10 @@ const wl = (id: string, ws: string, t: string, phase = "Running") => ({ workload
 
 test("WF1 a member's unscoped list is read per workspace of user_self, filters kept, merged newest first", async () => {
   const { client, calls } = fakeSafe({
-    self: ["crusoe-spur-vk", "global-cpu"],
+    self: ["pool-gpu", "pool-cpu"],
     ws: {
-      "crusoe-spur-vk": { items: [wl("a1", "crusoe-spur-vk", "2026-11-07T09:00:00")], totalCount: 3 },
-      "global-cpu": { items: [wl("b1", "global-cpu", "2026-11-07T10:00:00")], totalCount: 40 },
+      "pool-gpu": { items: [wl("a1", "pool-gpu", "2026-11-07T09:00:00")], totalCount: 3 },
+      "pool-cpu": { items: [wl("b1", "pool-cpu", "2026-11-07T10:00:00")], totalCount: 40 },
     },
   });
   const outcome = { isError: false };
@@ -69,15 +69,15 @@ test("WF1 a member's unscoped list is read per workspace of user_self, filters k
   assert.equal(outcome.isError, false);
   assert.deepEqual(calls.map((c) => c.tool), ["workload_list", "user_self", "workload_list", "workload_list"]);
   for (const c of calls.slice(2)) assert.equal(c.args.phase, "Running", "the model's filter goes to every workspace");
-  assert.deepEqual(calls.slice(2).map((c) => c.args.workspace_id).sort(), ["crusoe-spur-vk", "global-cpu"]);
+  assert.deepEqual(calls.slice(2).map((c) => c.args.workspace_id).sort(), ["pool-cpu", "pool-gpu"]);
   assert.equal(out.totalCount, 43);
   assert.equal(out.complete, true);
   assert.equal(out.truncated, true);
   assert.equal(out.scope, "caller_workspaces");
   assert.deepEqual(out.items.map((i: { workloadId: string }) => i.workloadId), ["b1"], "newest first, cut to the asked limit");
   assert.deepEqual(out.workspaces, [
-    { workspace_id: "crusoe-spur-vk", totalCount: 3, returned: 1 },
-    { workspace_id: "global-cpu", totalCount: 40, returned: 1 },
+    { workspace_id: "pool-gpu", totalCount: 3, returned: 1 },
+    { workspace_id: "pool-cpu", totalCount: 40, returned: 1 },
   ]);
   assert.equal(out.workspaces_failed, undefined);
   assert.match(out.note, /every one of them/);
@@ -85,15 +85,15 @@ test("WF1 a member's unscoped list is read per workspace of user_self, filters k
 });
 
 test("WF2 an admin's unscoped list and a scoped call are one call, answered as the server answered", async () => {
-  const all = { items: [wl("x", "top-models", "2026-11-07T08:00:00")], totalCount: 2086 };
+  const all = { items: [wl("x", "pool-gpu-2", "2026-11-07T08:00:00")], totalCount: 2086 };
   const admin = fakeSafe({ admin: true, all });
   const outcome = { isError: false };
   assert.equal(await callWithWorkspaceFanout(admin.client, NAME, "workload_list", { limit: 1 }, outcome), JSON.stringify(all));
   assert.equal(outcome.isError, false);
   assert.deepEqual(admin.calls.map((c) => c.tool), ["workload_list"]);
 
-  const member = fakeSafe({ self: ["global-cpu"], ws: { "global-cpu": { items: [], totalCount: 0 } } });
-  const scoped = await callWithWorkspaceFanout(member.client, NAME, "workload_list", { workspace_id: "global-cpu" });
+  const member = fakeSafe({ self: ["pool-cpu"], ws: { "pool-cpu": { items: [], totalCount: 0 } } });
+  const scoped = await callWithWorkspaceFanout(member.client, NAME, "workload_list", { workspace_id: "pool-cpu" });
   assert.deepEqual(JSON.parse(scoped), { items: [], totalCount: 0 });
   assert.deepEqual(member.calls.map((c) => c.tool), ["workload_list"]);
 
@@ -181,7 +181,7 @@ test("WF6 through the engine: the model sees the merged list, not SaFE's 403", a
         return { content: [{ type: "text" as const, text: JSON.stringify({ items: [wl(`${args.workspace_id}-1`, args.workspace_id, "2026-11-07T00:00:00")], totalCount: 7 }) }] };
       });
       server.tool("user_self", "self", {}, async () => ({
-        content: [{ type: "text" as const, text: JSON.stringify({ name: "member", workspaces: [{ id: "crusoe-spur-vk" }, { id: "global-cpu" }] }) }],
+        content: [{ type: "text" as const, text: JSON.stringify({ name: "member", workspaces: [{ id: "pool-gpu" }, { id: "pool-cpu" }] }) }],
       }));
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       res.on("close", () => { void transport.close(); void server.close(); });
@@ -209,7 +209,7 @@ test("WF6 through the engine: the model sees the merged list, not SaFE's 403", a
       (async () => {}) as never, undefined, null as never,
       { attachHands: async () => fakeHands() as never } as never,
     );
-    assert.deepEqual(seen.map((a) => a.workspace_id ?? null).sort(), ["crusoe-spur-vk", "global-cpu", null].sort());
+    assert.deepEqual(seen.map((a) => a.workspace_id ?? null).sort(), ["pool-gpu", "pool-cpu", null].sort());
     assert.match(body, /caller_workspaces/);
     assert.match(body, /\\"totalCount\\":14/);
     assert.doesNotMatch(body, /403 Forbidden/);

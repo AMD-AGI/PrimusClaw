@@ -65,7 +65,7 @@ function fakeSafe() {
     const url = new URL(String(input), "http://safe.test");
     if (listStatus !== 200) return new Response("nope", { status: listStatus });
     // Like SaFE for a user who is not a system-admin: a list that names no
-    // workspace is refused (2026-11-07: an evaluation identity's run looped on 403).
+    // workspace is refused (2026-11-07: eval-identity's run looped on 403).
     const workspaceId = url.searchParams.get("workspaceId");
     listedWorkspaces.push(workspaceId ?? "");
     if (!workspaceId) return new Response(JSON.stringify({ errorMessage: "forbidden" }), { status: 403 });
@@ -136,22 +136,22 @@ test("an app sandbox carries the session, component and run labels, via the shar
 });
 
 test("the app runs in the run's workspace and is looked up there, whatever its resources", async () => {
-  // hosting, 2026-11-07: resources.workspace=crusoe-spur-vk with sandbox_workspace=top-models.
+  // 2026-11-07: resources.workspace=pool-gpu with sandbox_workspace=pool-gpu-2.
   const safe = fakeSafe();
   const hosted = run({
-    workspaceId: "crusoe-spur-vk",
-    sandboxSpec: { ...run().sandboxSpec, namespace: "crusoe-spur-vk", sandbox_workspace: "top-models", resources: { cpu: "32", memory: "256Gi" } } as AppSandboxRun["sandboxSpec"],
+    workspaceId: "pool-gpu",
+    sandboxSpec: { ...run().sandboxSpec, namespace: "pool-gpu", sandbox_workspace: "pool-gpu-2", resources: { cpu: "32", memory: "256Gi" } } as AppSandboxRun["sandboxSpec"],
   });
   const out = await ensureAppSandbox(hosted, { fetch: safe.fetch, recordWorkloadId: async () => undefined });
   assert.equal(out.created, true);
-  assert.equal(safe.created[0]!.namespace, "crusoe-spur-vk");
-  assert.equal(out.instance.namespace, "crusoe-spur-vk");
-  assert.deepEqual(safe.listedWorkspaces, ["crusoe-spur-vk"], "the lookup names the workspace, or SaFE refuses a non-admin");
+  assert.equal(safe.created[0]!.namespace, "pool-gpu");
+  assert.equal(out.instance.namespace, "pool-gpu");
+  assert.deepEqual(safe.listedWorkspaces, ["pool-gpu"], "the lookup names the workspace, or SaFE refuses a non-admin");
   // A GPU app keeps its named workspace too.
   const gpu = fakeSafe();
-  const gpuRun = run({ workspaceId: "crusoe-spur-vk", sandboxSpec: { ...hosted.sandboxSpec, resources: { cpu: "32", gpu: "8" } } });
-  assert.equal((await ensureAppSandbox(gpuRun, { fetch: gpu.fetch, recordWorkloadId: async () => undefined })).instance.namespace, "crusoe-spur-vk");
-  assert.equal(appSandboxNamespace(gpuRun), "crusoe-spur-vk");
+  const gpuRun = run({ workspaceId: "pool-gpu", sandboxSpec: { ...hosted.sandboxSpec, resources: { cpu: "32", gpu: "8" } } });
+  assert.equal((await ensureAppSandbox(gpuRun, { fetch: gpu.fetch, recordWorkloadId: async () => undefined })).instance.namespace, "pool-gpu");
+  assert.equal(appSandboxNamespace(gpuRun), "pool-gpu");
 });
 
 test("a second call for the same run returns the same sandbox and creates nothing", async () => {
@@ -558,7 +558,7 @@ test("creating an app sandbox never writes the model key to a log", async () => 
 
 /** The run as hosted on 2026-11-08: a 32-CPU application, and GPU resources any spec may name. */
 const hostedRun = (resources: Record<string, string>) => run({
-  workspaceId: "crusoe-spur-vk",
+  workspaceId: "pool-gpu",
   sandboxSpec: { ...run().sandboxSpec, resources, env: { FROM_SPEC: "1", HF_TOKEN: "hf_secretvalue0123456789" } },
 });
 
@@ -576,7 +576,7 @@ test("a reader asks for no accelerator and a small fixed size, whatever the run'
     assert.deepEqual(p.resources, { ...APP_READER_RESOURCES }, `reader resources for ${JSON.stringify(resources)}`);
     assert.equal(Object.keys(p.resources ?? {}).some((k) => /gpu/i.test(k)), false, "no GPU in a reader");
     assert.equal(p.image, "registry.example/app:1", "the run's image: it has the shell the read needs");
-    assert.equal(p.namespace, "crusoe-spur-vk", "the run's workspace: its storage is where the state directory is");
+    assert.equal(p.namespace, "pool-gpu", "the run's workspace: its storage is where the state directory is");
   }
   assert.deepEqual(Object.keys(APP_READER_RESOURCES).sort(), ["cpu", "ephemeral-storage", "memory"]);
 });

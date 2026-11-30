@@ -205,9 +205,9 @@ const assistantSayUnreachableTotal = new Counter({
 // A router turn that answered the user and ended without its answer said (`assistant/router-turn-end.ts`), by what became of it: its
 // plain text said for it (`delivered`, a turn that said nothing; `replaced_early_line`, a turn whose only say came before its last
 // lookup, "查一下 Autopilot 的状态。"), the system's notice instead (`lost_notice` for a failed or stopped turn, `withheld` for text with
-// internal words in it), refused by the say cap (`refused`), or left unsaid after a say that answered (`after_say`). The parity run's
-// K2 (2026-11-06) was a turn of the second kind that nobody counted: the user got only the early line. `silent_notice`: a turn that looked
-// things up and ended with no word and no text at all, told so by the system (bczh-202). `report_answer`: a turn a worker's answer woke
+// internal words in it), refused by the say cap (`refused`), or left unsaid after a say that answered (`after_say`). One run
+// (2026-11-06) had a turn of the second kind that nobody counted: the user got only the early line. `silent_notice`: a turn that looked
+// things up and ended with no word and no text at all, told so by the system. `report_answer`: a turn a worker's answer woke
 // that ended without saying it (stopped for the user's next message, failed, or plain text), the answer said by the system instead.
 // `redacted`: plain text whose only internal text was an id, said with the id left out.
 export type RouterUnsaidOutcome =

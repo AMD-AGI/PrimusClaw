@@ -15,7 +15,7 @@
 #   - a Sandbox or CodeInterpreter object whose pod is gone (kube-state-metrics
 #     has no custom-resource state for agents.x-k8s.io);
 #   - the agent-sandbox control plane exports no metrics to VictoriaMetrics;
-#   - GPU sandboxes on the crusoe cluster.
+#   - GPU sandboxes on the GPU cluster.
 ---
 apiVersion: grafana.integreatly.org/v1beta1
 kind: GrafanaFolder

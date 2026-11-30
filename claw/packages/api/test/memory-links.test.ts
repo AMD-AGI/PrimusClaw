@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What a memory entry cites (`memory/links.ts`, `claw_memory_links`, E242), against a real Postgres with the production schema;
+ * What a memory entry cites (`memory/links.ts`, `claw_memory_links`), against a real Postgres with the production schema;
  * skipped without DATABASE_URL, and a skip is not a pass. The pure half (C*) runs everywhere.
  *
  *   L1  a name no entry answers yet is kept dangling, and joined to the entry saved later that it names

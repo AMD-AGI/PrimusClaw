@@ -855,19 +855,19 @@ describe("the agents' sign-in under a service", () => {
 describe("a container whose home does not outlive it", () => {
   const MOUNTINFO = [
     "100 1 0:50 / / rw,relatime - overlay overlay rw,lowerdir=/x",
-    "101 100 0:60 / /mnt/ceph rw,relatime - ceph 10.0.0.1:/ rw",
+    "101 100 0:60 / /mnt/data rw,relatime - ceph 10.0.0.1:/ rw",
     "102 100 0:61 / /proc rw - proc proc rw",
     "103 100 0:62 / /root/persist rw - ext4 /dev/sdb rw",
   ].join("\n");
 
   test("a configuration on overlay is said to be lost with the container, naming the persistent mounts; on a real disk nothing is said", () => {
     const mounts = readMounts(MOUNTINFO);
-    assert.deepEqual(mounts.map((m) => `${m.point}:${m.fstype}`), ["/:overlay", "/mnt/ceph:ceph", "/proc:proc", "/root/persist:ext4"]);
+    assert.deepEqual(mounts.map((m) => `${m.point}:${m.fstype}`), ["/:overlay", "/mnt/data:ceph", "/proc:proc", "/root/persist:ext4"]);
     const said = ephemeralWhere("/root/.config/claw-connector", mounts);
     assert.match(said ?? "", /on the container's own file system \(overlay\), which is lost when the container is recreated/);
     assert.match(said ?? "", /CLAW_CONNECTOR_CONFIG_DIR=/);
     assert.equal(ephemeralWhere("/root/persist/claw", mounts), null);
-    assert.equal(ephemeralWhere("/mnt/ceph/me/claw", mounts), null);
+    assert.equal(ephemeralWhere("/mnt/data/me/claw", mounts), null);
     assert.match(said ?? "", /then run init and login again/, "a machine that signed in with login is told to do so again");
     // A paired machine never ran init or login: it is sent back to the chat for a new pairing command.
     const paired = ephemeralWhere("/root/.config/claw-connector", mounts, true) ?? "";

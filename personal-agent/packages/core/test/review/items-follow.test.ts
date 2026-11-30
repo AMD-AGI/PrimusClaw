@@ -236,7 +236,7 @@ test("a review asked of someone else never starts a followed turn", async () => 
   assert.ok(groupText(world).includes("代审）：结论：批准"), groupText(world));
 });
 
-const INTERNAL = "upstream http://litellm-proxy.primus-safe.svc.cluster.local:4000 (10.42.7.19) refused";
+const INTERNAL = "upstream http://llm-proxy.example-ns.svc.cluster.local:4000 (10.0.0.19) refused";
 
 test("a request refused as a whole with an internal message says only a reference", async () => {
   const world = itemsWorld();
@@ -246,6 +246,6 @@ test("a request refused as a whole with an internal message says only a referenc
   await ask(world, `请 {Bob} 帮我 review 合入 ${PR} ${PR2}`);
   const text = groupText(world);
   assert.match(text, /PrimusClaw 没有接受这次 review 请求（an internal error \(?ref [0-9a-f]{8}/);
-  assert.ok(!text.includes("svc.cluster.local") && !text.includes("10.42.7.19"), text);
-  assert.ok(logger.dump().includes("10.42.7.19")); // (kept in the log under the reference)
+  assert.ok(!text.includes("svc.cluster.local") && !text.includes("10.0.0.19"), text);
+  assert.ok(logger.dump().includes("10.0.0.19")); // (kept in the log under the reference)
 });

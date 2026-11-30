@@ -88,7 +88,7 @@ func TestCreateReturnsTheRefusalAtOnce(t *testing.T) {
 				Namespace:   "agent-sandbox-system",
 				Role:        "dev",
 				SessionID:   "s-8f2a",
-				Workspace:   "top-models",
+				Workspace:   "pool-gpu-2",
 				UserID:      "u-123",
 				GrantID:     "gr-01jb7m9k2x",
 				Attestation: "eyJ.test",

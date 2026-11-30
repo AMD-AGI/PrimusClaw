@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What the router writes itself, and what a worker wrote reaching the user, on a real Postgres (2026-11-06 parity run: F1, G2, R1, R2).
+ * What the router writes itself, and what a worker wrote reaching the user, on a real Postgres (2026-11-06).
  * The object store and GitHub stand behind their ports. Skipped without DATABASE_URL, and a skip is not a pass.
  *
  *   W1 deliver_text from a router: the file is stored as a delivery of the assistant's own session and reaches the user at once, as
@@ -314,7 +314,7 @@ describe("the router writes itself, and a worker's words reach the user", { skip
     assert.match(read, /Never an estimate made from it/);
     assert.match(read, /Never tell the user an earlier answer was not checked/);
     assert.match(read, /say it as a change \(上次查是 17 个，其间 #447 合入了，现在是 16 个\), never as your earlier mistake/);
-    // N13 (2026-11-08): what an earlier answer named and this turn's lookups no longer return was said again as "no new activity".
+    // (2026-11-08): what an earlier answer named and this turn's lookups no longer return was said again as "no new activity".
     assert.match(read, /What changed is said from what this turn's lookups show \(#447 merged, read now\); something an earlier answer named that they no longer return or support is left out, never said again as unchanged, quiet or without news\./);
     assert.match(prompts.WORKER_PROMPT, /deliver_text/);
     assert.equal(prompts.WORKER_PROMPT_VERSION, "worker-v12");

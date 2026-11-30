@@ -16,7 +16,7 @@ const world = await startWorld();
 const pw = await startPluginWorld();
 process.env.PROGRESSIVE_SKILLS_ENABLED = "true";
 delete process.env.PLATFORM_DEFAULTS_FILE;
-pw.put("skills/board-ops/SKILL.md", "---\nname: board-ops\ndescription: Read the agent board\n---\nBOARD-BODY-MARKER\n");
+pw.put("skills/board-ops/SKILL.md", "---\nname: board-ops\ndescription: Read the example skill\n---\nBOARD-BODY-MARKER\n");
 pw.put("skills/board-ops/scripts/api.py", "print('board')\n");
 const { AgentEngine } = await import("../src/agent/engine.js");
 
@@ -39,7 +39,7 @@ test("flag on, no defaults file: plugin skill listed not inlined; an MCP-only tu
   const before = pw.mcpCalls.length;
   const r = await run([{ tool: "mcp__board__ping", input: {} }, { text: "done" }]);
   assert.ok(!r.prompt.includes("BOARD-BODY-MARKER"));
-  assert.match(r.prompt, /board-ops: Read the agent board\\n/);
+  assert.match(r.prompt, /board-ops: Read the example skill\\n/);
   assert.ok(r.prompt.includes("load_skill"), "the tool that serves the listed skill is offered");
   assert.equal(r.attached, 0);
   assert.equal(pw.mcpCalls.length, before + 1);

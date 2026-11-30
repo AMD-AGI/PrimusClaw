@@ -76,9 +76,9 @@ test("a typed marker is no mention and a mention not where it says is left out",
 });
 
 test("overlapping mentions: the first one stands, the other is left out", () => {
-  const whole = { ...mention("Dana Lin", 4), name: "Dana Lin" };
+  const whole = { ...mention("Dana Fox", 4), name: "Dana Fox" };
   const part = mention("Lin", 9);
-  const marked = markedText("ask Dana Lin", [part, whole]);
+  const marked = markedText("ask Dana Fox", [part, whole]);
   assert.equal(marked.text, `ask ${MARK_OPEN}0${MARK_CLOSE}`);
   assert.deepEqual(marked.mentions, [whole]);
 });

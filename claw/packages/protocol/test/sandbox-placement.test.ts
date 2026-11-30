@@ -25,7 +25,7 @@ test("P1 absent, null and empty mean no placement", () => {
 });
 
 const ACCEPTED: Array<Record<string, string>> = [
-  { "autopilot.amd.com/preemptible": "false" },
+  { "example.com/preemptible": "false" },
   { "example.com/pool": "reserved", "example.com/tier": "a-1" },
   { "node.example.io/gpu.product": "MI300X" },
   { pool: "x" },
@@ -42,7 +42,7 @@ for (const nodeLabels of ACCEPTED) {
 }
 
 const REFUSED: Array<[string, unknown, RegExp]> = [
-  ["a string", "autopilot.amd.com/preemptible=false", /^placement must be an object/],
+  ["a string", "example.com/preemptible=false", /^placement must be an object/],
   ["an array", [{ nodeLabels: {} }], /^placement must be an object/],
   ["an unknown field", { nodeLabels: { a: "b" }, nodeSelector: {} }, /^placement\.nodeSelector is not a known field/],
   ["nodeLabels as an array", { nodeLabels: [["a", "b"]] }, /^placement\.nodeLabels must be an object/],
@@ -54,7 +54,7 @@ const REFUSED: Array<[string, unknown, RegExp]> = [
   ["a value of 64 characters", { nodeLabels: { "example.com/pool": "v".repeat(64) } }, /is not a label value/],
   ["a value with a leading dash", { nodeLabels: { "example.com/pool": "-a" } }, /is not a label value/],
   ["a value with a slash", { nodeLabels: { "example.com/pool": "a/b" } }, /is not a label value/],
-  ["a boolean value", { nodeLabels: { "autopilot.amd.com/preemptible": false } }, /must be a string \(quote it/],
+  ["a boolean value", { nodeLabels: { "example.com/preemptible": false } }, /must be a string \(quote it/],
   ["a number value", { nodeLabels: { "example.com/count": 2 } }, /must be a string/],
   ["a null value", { nodeLabels: { "example.com/pool": null } }, /must be a string/],
   ["an empty key", { nodeLabels: { "": "v" } }, /is not a label key/],

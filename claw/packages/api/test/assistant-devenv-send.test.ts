@@ -654,7 +654,7 @@ describe("development environment items and devenv_send", { skip }, () => {
     assert.ok(voidedLine, voidedPart);
     assert.match(voidedLine, /on a machine that was removed: "跑 make test"/);
     assert.match(voidedLine, /voided_reason: connector_revoked \(its machine was revoked/);
-    // The revoked machine is no longer theirs: its name is nowhere in what the router is shown (DM21-zms-a).
+    // The revoked machine is no longer theirs: its name is nowhere in what the router is shown.
     assert.doesNotMatch(voidedPart, /laptop/);
     assert.match(voidedLine, /never pressed: nothing was sent/);
     assert.match(voidedPart, /asked what waits for them, leave these out\. Do not bring one up on your own\./);
@@ -1496,11 +1496,11 @@ describe("development environment items and devenv_send", { skip }, () => {
   });
 
   test("NL2 ~ is read in the one home folder the agent's roots show, never guessed", () => {
-    assert.equal(tools.folderOf("~/repo", ["/home/yihan/repo"]), "/home/yihan/repo");
-    assert.equal(tools.folderOf("~/repo/", ["/home/yihan/work", "/home/yihan"]), "/home/yihan/repo");
+    assert.equal(tools.folderOf("~/repo", ["/home/alice/repo"]), "/home/alice/repo");
+    assert.equal(tools.folderOf("~/repo/", ["/home/alice/work", "/home/alice"]), "/home/alice/repo");
     assert.equal(tools.folderOf("~", ["/root/work"]), "/root");
     assert.equal(tools.folderOf("~/x", ["/Users/me/code"]), "/Users/me/x");
-    assert.equal(tools.folderOf("/srv/a", ["/home/yihan"]), "/srv/a", "an absolute folder is as it was asked");
+    assert.equal(tools.folderOf("/srv/a", ["/home/alice"]), "/srv/a", "an absolute folder is as it was asked");
     assert.equal(tools.folderOf("~/repo", ["/srv/work"]), null, "no root shows a home folder");
     assert.equal(tools.folderOf("~/repo", ["/home/a/x", "/home/b/y"]), null, "two homes: not guessed");
     // Windows: the home a root sits in, with the root's separator (codex round 3).
@@ -1591,7 +1591,7 @@ describe("development environment items and devenv_send", { skip }, () => {
     assert.equal((await says("alice")).filter((x: Recorded) => x.item_id).length, 2, "said once");
   });
 
-  test("F36 a machine that is no longer the user's is named nowhere in the router's context (DM21-zms-a: 之前的 <machine> 已离线 with none connected)", async () => {
+  test("F36 a machine that is no longer the user's is named nowhere in the router's context (之前的 <machine> 已离线 with none connected)", async () => {
     const alice = await w.user("alice");
     await w.subscribe(alice.userId);
     const gone = await machine("alice", "dev-box-1");

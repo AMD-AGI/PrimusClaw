@@ -952,7 +952,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   };
 
   // The terminal's mode is its owner's choice: whatever the agent's approval, a message is typed in every mode, and in a terminal
-  // whose footer names none (Yihan, 2026-11-09).
+  // whose footer names none (2026-11-09).
   for (const approval of ["ask", "never"] as const) {
     test(`approval "${approval}": typed in every mode Claude Code has, and where the footer names none`, async () => {
       const out = await throughModes(approval);
@@ -1118,14 +1118,14 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   });
 
   test("a terminal whose registry row is torn: proven by the task folder its process holds, listed live, typed into once its screen is free", { skip: process.platform !== "linux" }, async () => {
-    // (Claude Code never writes a torn row again: autopilot-devpod 2026-11-09, every conversation of the folder was "unknown" and
+    // (Claude Code never writes a torn row again: example-devpod 2026-11-09, every conversation of the folder was "unknown" and
     // the one in use had no Connect)
     const work = tmpdir("cc-work-");
     const OTHER = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
       attach: { tmux: "tmux", sessions: [
-        { sessionId: REF, cwd: work, title: "autopilot", updatedAt: "2026-11-09T10:00:00.000Z" },
+        { sessionId: REF, cwd: work, title: "project", updatedAt: "2026-11-09T10:00:00.000Z" },
         { sessionId: OTHER, cwd: work, title: "an old one", updatedAt: "2026-11-06T10:00:00.000Z" },
       ] },
     });
@@ -1134,7 +1134,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     const project = fs.realpathSync(work).replace(/[^A-Za-z0-9]/g, "-");
     const tasks = path.join(tmpdir("cc-tmp-"), `claude-${uid}`, project, REF, "tasks");
     fs.mkdirSync(tasks, { recursive: true });
-    const t = terminal(fs.realpathSync(work), h.attachDir, 6_000, { FAKE_TORN_ROW: "1", FAKE_TASKS_DIR: tasks, FAKE_TITLE: "autopilot" }, true);
+    const t = terminal(fs.realpathSync(work), h.attachDir, 6_000, { FAKE_TORN_ROW: "1", FAKE_TASKS_DIR: tasks, FAKE_TITLE: "project" }, true);
     // The row is torn (empty, not just being written), and nothing lists the process; its conversation was written since it started.
     fs.writeFileSync(t.row, "");
     const old = (Date.now() - 3_600_000) / 1000;
@@ -1145,7 +1145,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     fs.writeFileSync(path.join(path.dirname(t.transcript), `${OTHER}.jsonl`),
       `${JSON.stringify({ type: "user", sessionId: OTHER, entrypoint: "cli" })}\n${JSON.stringify({ type: "custom-title", customTitle: "an old one", sessionId: OTHER })}\n`);
     await until("an empty box", () => inputBox(t.tmux("capture-pane", "-p", "-e", "-t", "%0")) === "empty");
-    fs.appendFileSync(t.transcript, `${JSON.stringify({ type: "system", sessionId: REF, entrypoint: "cli" })}\n${JSON.stringify({ type: "custom-title", customTitle: "autopilot", sessionId: REF })}\n`);
+    fs.appendFileSync(t.transcript, `${JSON.stringify({ type: "system", sessionId: REF, entrypoint: "cli" })}\n${JSON.stringify({ type: "custom-title", customTitle: "project", sessionId: REF })}\n`);
     await h.online();
     const hb = await h.claw.until("a heartbeat that lists it live, typed into", () => [...h.claw.heartbeats].reverse().find((b) =>
       b.agents[0].capabilities.resumable?.find((r: any) => r.ref === REF)?.input === "terminal"));
@@ -1177,7 +1177,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000, terminalWaitMs: 1_500 } as never,
-      attach: { tmux: "tmux", sessions: [{ sessionId: REF, cwd: work, title: "autopilot", updatedAt: "2026-11-09T10:00:00.000Z" }] },
+      attach: { tmux: "tmux", sessions: [{ sessionId: REF, cwd: work, title: "project", updatedAt: "2026-11-09T10:00:00.000Z" }] },
     });
     hs.push(h);
     const uid = process.getuid!();
@@ -1185,13 +1185,13 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     const tasks = path.join(tmpdir("cc-tmp-"), `claude-${uid}`, project, REF, "tasks");
     fs.mkdirSync(tasks, { recursive: true });
     const question = path.join(tmpdir("cc-question-"), "up");
-    const t = terminal(fs.realpathSync(work), h.attachDir, 300, { FAKE_TORN_ROW: "1", FAKE_TASKS_DIR: tasks, FAKE_TITLE: "autopilot", FAKE_QUESTION_FILE: question }, true);
+    const t = terminal(fs.realpathSync(work), h.attachDir, 300, { FAKE_TORN_ROW: "1", FAKE_TASKS_DIR: tasks, FAKE_TITLE: "project", FAKE_QUESTION_FILE: question }, true);
     fs.writeFileSync(t.row, "");
     const old = (Date.now() - 3_600_000) / 1000;
     fs.utimesSync(t.row, old, old);
     h.setLive([]);
     await until("an empty box", () => inputBox(t.tmux("capture-pane", "-p", "-e", "-t", "%0")) === "empty");
-    fs.appendFileSync(t.transcript, `${JSON.stringify({ type: "system", sessionId: REF, entrypoint: "cli" })}\n${JSON.stringify({ type: "custom-title", customTitle: "autopilot", sessionId: REF })}\n`);
+    fs.appendFileSync(t.transcript, `${JSON.stringify({ type: "system", sessionId: REF, entrypoint: "cli" })}\n${JSON.stringify({ type: "custom-title", customTitle: "project", sessionId: REF })}\n`);
     await h.online();
     const live = (b: any) => b.agents[0].capabilities.resumable?.find((r: any) => r.ref === REF)?.input === "terminal";
     await h.claw.until("a heartbeat that lists it live, typed into", () => h.claw.heartbeats.some(live));
@@ -1223,12 +1223,12 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.deepEqual(typed(t.transcript), ["first from the phone", "second from the phone"]);
   });
 
-  test("a question on a screen whose process nothing proves, its registry row readable but saying nothing of it: the phone is told what it asks, and the message is refused after terminalWaitMs as before (Wei Lei on #865)", { skip: process.platform !== "linux" }, async () => {
+  test("a question on a screen whose process nothing proves, its registry row readable but saying nothing of it: the phone is told what it asks, and the message is refused after terminalWaitMs as before (a reviewer on #865)", { skip: process.platform !== "linux" }, async () => {
     // (only the torn row hides the proof for as long as the question is up; a row that reads but says nothing is the old unknown)
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000, terminalWaitMs: 1_500 } as never,
-      attach: { tmux: "tmux", sessions: [{ sessionId: REF, cwd: work, title: "autopilot", updatedAt: "2026-11-09T10:00:00.000Z" }] },
+      attach: { tmux: "tmux", sessions: [{ sessionId: REF, cwd: work, title: "project", updatedAt: "2026-11-09T10:00:00.000Z" }] },
     });
     hs.push(h);
     const uid = process.getuid!();
@@ -1236,13 +1236,13 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     const tasks = path.join(tmpdir("cc-tmp-"), `claude-${uid}`, project, REF, "tasks");
     fs.mkdirSync(tasks, { recursive: true });
     const question = path.join(tmpdir("cc-question-"), "up");
-    const t = terminal(fs.realpathSync(work), h.attachDir, 300, { FAKE_TORN_ROW: "1", FAKE_TASKS_DIR: tasks, FAKE_TITLE: "autopilot", FAKE_QUESTION_FILE: question }, true);
+    const t = terminal(fs.realpathSync(work), h.attachDir, 300, { FAKE_TORN_ROW: "1", FAKE_TASKS_DIR: tasks, FAKE_TITLE: "project", FAKE_QUESTION_FILE: question }, true);
     fs.writeFileSync(t.row, "");
     const old = (Date.now() - 3_600_000) / 1000;
     fs.utimesSync(t.row, old, old);
     h.setLive([]);
     await until("an empty box", () => inputBox(t.tmux("capture-pane", "-p", "-e", "-t", "%0")) === "empty");
-    fs.appendFileSync(t.transcript, `${JSON.stringify({ type: "system", sessionId: REF, entrypoint: "cli" })}\n${JSON.stringify({ type: "custom-title", customTitle: "autopilot", sessionId: REF })}\n`);
+    fs.appendFileSync(t.transcript, `${JSON.stringify({ type: "system", sessionId: REF, entrypoint: "cli" })}\n${JSON.stringify({ type: "custom-title", customTitle: "project", sessionId: REF })}\n`);
     await h.online();
     const live = (b: any) => b.agents[0].capabilities.resumable?.find((r: any) => r.ref === REF)?.input === "terminal";
     await h.claw.until("a heartbeat that lists it live, typed into", () => h.claw.heartbeats.some(live));
@@ -1324,7 +1324,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.deepEqual(typed(t.transcript), ["1"], "submitted once, after the question");
   });
 
-  test("a question that shows in the moment between the last screen read and the Enter is not approved by it: End then Enter choose No, and the message goes in after (Wei Lei on #648)", async () => {
+  test("a question that shows in the moment between the last screen read and the Enter is not approved by it: End then Enter choose No, and the message goes in after (a reviewer on #648)", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -1347,7 +1347,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.deepEqual(typed(t.transcript), ["from the phone"], "submitted once, after the question went");
   });
 
-  test("a phone cancel while the message waits on a question: no Esc reaches the terminal (it would deny the person's question), the turn ends cancelled (Wei Lei on #648)", async () => {
+  test("a phone cancel while the message waits on a question: no Esc reaches the terminal (it would deny the person's question), the turn ends cancelled (a reviewer on #648)", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -1404,7 +1404,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.deepEqual(typed(t.transcript), [], "nothing submitted");
   });
 
-  test("a phone cancel after the text went into the box but before its Enter: no further key, nothing submitted, the turn ends cancelled once (Wei Lei on #648, r2)", async () => {
+  test("a phone cancel after the text went into the box but before its Enter: no further key, nothing submitted, the turn ends cancelled once (a reviewer on #648, r2)", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -1429,7 +1429,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.equal(inputBox(t.tmux("capture-pane", "-p", "-e", "-t", "%0")), "empty", "its own text taken out of the box again");
   });
 
-  test("a phone cancel of a message Claude Code queued behind the person's running turn: no Esc (it would stop the person's turn); a turn it started at an idle prompt: Esc as before (Wei Lei on #648)", async () => {
+  test("a phone cancel of a message Claude Code queued behind the person's running turn: no Esc (it would stop the person's turn); a turn it started at an idle prompt: Esc as before (a reviewer on #648)", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
