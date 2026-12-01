@@ -2667,10 +2667,10 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   (#497).
 - `@primusclaw/connector` 0.1.12: a command held in the socket through a stall (a laptop lid closed, a network gap) is confirmed
   with Claw before it runs, so a prompt the chat has since withdrawn or let go is not run late (#469, connector part; needs Claw
-  with #469, live since :202611080318).
+  with #469).
 - `@primusclaw/connector` 0.1.13: a command waiting behind a turn is confirmed with Claw when the stream missed its pings (a
   short network hold), and a prompt for a session closed meanwhile is refused as `session_closed` (#503, connector part; needs
-  Claw with #503, live since :202611080436); an unchanged connector.json is no longer rewritten (and flushed) after every
+  Claw with #503); an unchanged connector.json is no longer rewritten (and flushed) after every
   heartbeat (its modification time is still set), so on a slow disk a session's start no longer queues behind those durable
   writes (#527).
 - `@primusclaw/connector` 0.1.14: a phone message to a conversation open in a terminal is typed in any permission mode
