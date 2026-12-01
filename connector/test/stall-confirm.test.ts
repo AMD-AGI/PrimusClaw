@@ -108,7 +108,7 @@ describe("a command held in the socket while the connector was stopped", { timeo
     assert.notEqual(code, "still running", "a revoked connector ends its run");
     const a = audit(m);
     // Not handed to the agent at all: a turn started on the old code (the adapter was then killed by the revocation that came
-    // after it in the buffer, sometimes before it logged the prompt, sometimes after: on 2026-11-07 it ran `ls`).
+    // after it in the buffer, sometimes before it logged the prompt, sometimes after: once it ran `ls`).
     assert.deepEqual(a.filter((r) => r.kind === "turn_started"), [], "no turn started after the machine was removed");
     assert.deepEqual(received(m), [], "the agent received nothing after the machine was removed");
     assert.ok(a.some((r) => r.kind === "stall_detected" && r.gap_ms >= 5_000), JSON.stringify(a.map((r) => r.kind)));

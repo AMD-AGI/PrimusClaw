@@ -280,7 +280,7 @@ export const UNBUDGETED_TOOLS: readonly string[] = ["gh_pr_follow", "gh_pr_check
 /**
  * What this session has already asked of GitHub with the review tools: the requests of the calls held to its budget only. The calls the
  * server makes without that budget (`skipBudget`: its follow-ups of the pull request, the check before the first turn, a person's answer to
- * a held write) are not the session's spending, and never count against it (2026-11-15: a review item open for eight hours had its 400
+ * a held write) are not the session's spending, and never count against it (a review item open for eight hours had its 400
  * requests used up by its own follow-ups, and its re-run was refused at its first read).
  */
 export async function sessionRequestCount(db: Queryable, sessionId: string): Promise<number> {

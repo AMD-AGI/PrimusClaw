@@ -5,7 +5,7 @@
  * A pod leaving a rolling update hands its notification deliveries over instead of stranding them.
  *
  * A claim leases a row to the process for CLAIM_LEASE_SECONDS. A closing pod used to claim a row its pools could no longer send
- * (2026-11-07 07:14Z: a review handoff, kicked in the pod's last milliseconds, reached the person two minutes late, when the lease ran
+ * (a review handoff, kicked in the pod's last milliseconds, reached the person two minutes late, when the lease ran
  * out and another replica took it). Now the shutdown stops delivery before the pools end:
  *
  *   N1 a round in flight finishes before the pools may end

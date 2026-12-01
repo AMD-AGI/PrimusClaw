@@ -280,7 +280,7 @@ export function readHandsProbeEntry(sessionId: string): Promise<HandsProbeEntry 
  *
  * That this mapping is safe rests on the Router answering 404 only for a
  * session it has no record of, and something else when it has one it cannot
- * reach. Verified against the live Router on 2026-08-21 by reproducing the
+ * reach. Verified against the live Router by reproducing the
  * incident's state -- session registered, backing pod deleted so the Service
  * had no ready endpoint:
  *

@@ -406,7 +406,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   }
   // The router's own words with internal text in them (a tool name, an item_id, ...): never shown (`say` would have refused the same
   // text). When an id is all there is, the answer is said without it; otherwise the system says why there is no answer, and not "say it
-  // again": the same question would meet the same check (2026-11-11: an attach command's session id, refused before it was allowed).
+  // again": the same question would meet the same check (an attach command's session id, refused before it was allowed).
   const words = userWordsOf(prompts);
   let leaked = !lost && internalTextIn(text, words);
   let redacted = false;
@@ -435,7 +435,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   );
   // A turn that said something has answered, and the closing words it wrote after are not a second message. Unless all it said came
   // before its last lookup answered: then the person holds a line that the turn was on it ("查一下 Autopilot 的状态。") and the answer
-  // is this text, which they would never get (2026-11-06). Said now, it takes that line's place (`replaces`).
+  // is this text, which they would never get. Said now, it takes that line's place (`replaces`).
   if (spoke.rowCount && !(!lost && !leaked && await saidOnlyBeforeLookups(end.sessionId, answered))) {
     if (!lost && !leaked) {
       logger.info({ sessionId: end.sessionId, runIds: end.runIds, chars: text.length }, "assistant.unsaid_text_after_say");

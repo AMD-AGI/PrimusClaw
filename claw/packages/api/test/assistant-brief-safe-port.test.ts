@@ -3,7 +3,7 @@
 
 /**
  * The brief's SaFE read (`briefPorts.listWorkloads`) as SaFE answers a member who is not an administrator: the cross-workspace
- * list is refused (403, "workspace: []"), one workspace at a time is not. Measured 2026-11-07: every non-admin's brief said
+ * list is refused (403, "workspace: []"), one workspace at a time is not. Measured: every non-admin's brief said
  * "SaFE 没有回答：safe_http_403". These drive the port against a fake SaFE (`fetch`), no database.
  */
 import test from "node:test";

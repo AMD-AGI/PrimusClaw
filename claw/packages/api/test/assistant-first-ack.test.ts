@@ -16,13 +16,13 @@
  *   F6  a message the route queues behind a running turn hears the line 3.5 s after it came in, before its run opens, and the
  *       answer of the run that later carries it takes the line's place
  *   F6b the turn in front answering its own message after the queued one came in does not hold the queued one's line back (
- *       2026-11-08: a follow-up heard nothing for 7.8 s); the line itself still does, and a run that has begun is held back as before
+ *       a follow-up heard nothing for 7.8 s); the line itself still does, and a run that has begun is held back as before
  *   F7  a turn that starts an item after the line: the start notice takes the line's place, and the router's words after it are added
  *       to that same message (one message in the channel, as without the line); but never once the line's message shows something
  *       else: after the router's say took its place, or for a second item's notice, the notice is its own message, as without the line;
  *       two notices stored at once included
  *   F8  the answer stored while the line was being decided keeps it unsaid: the line is decided again under the say lock the answer
- *       is stored under, so the person never gets the answer and then "On it" (2026-11-11 guide re-check, 2 of ~80 messages); for the
+ *       is stored under, so the person never gets the answer and then "On it" (a guide re-check, 2 of ~80 messages); for the
  *       lookup's line as for the clock's
  */
 import assert from "node:assert/strict";

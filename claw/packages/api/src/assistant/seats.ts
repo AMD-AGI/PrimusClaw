@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Seats: what each conversation of an agent on the user's machines is for (`claw_devenv_seats`). One session, one seat (2026-11-25): a
+ * Seats: what each conversation of an agent on the user's machines is for (`claw_devenv_seats`). One session, one seat: a
  * seat is (machine, agent, folder, conversation), the conversation being the agent's own id of it on the machine, which outlives the
  * sessions Claw opens on it (one is closed, another takes it over again). Six named sessions in one folder are six seats, each called
  * what it is called there, each with its own role, queue and tasks; a task for one resumes that conversation, never a new one in its
@@ -219,7 +219,7 @@ interface Place {
 const held = (s: Row): number => (s.role_state === "confirmed" || s.role_state === "retired" ? 3 : s.alias ? 2 : s.role_state === "suggested" ? 1 : 0);
 
 /**
- * The user's seats brought up to date with what Claw has of their machines. A seat is one conversation (2026-11-25: one session, one
+ * The user's seats brought up to date with what Claw has of their machines. A seat is one conversation (one session, one
  * seat): every conversation a connector reports (open now, or updated within {@link CONVERSATION_DAYS} days) and every one a session open
  * through Claw holds (the one it started or took over, as its `session_started` names it) is a seat, called what that conversation is
  * called on the machine; its current session is the newest one open through Claw that holds it (none when there is none). A session open

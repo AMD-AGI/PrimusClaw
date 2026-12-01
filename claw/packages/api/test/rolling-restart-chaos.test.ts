@@ -15,8 +15,8 @@
  *   C2 Brain rolling update (SIGTERM) mid-turn: another brain resumes it
  *   C3 Brain crash (SIGKILL) mid-turn, container restarted in place: the
  *      restarted process takes it back at once instead of after the lease and
- *      reaper grace (eleven minutes on 2026-11-06)
- *   C4 JetStream stalls for twenty seconds mid-turn (2026-11-06's trigger): the
+ *      reaper grace (eleven minutes)
+ *   C4 JetStream stalls for twenty seconds mid-turn: the
  *      turn waits it out -- no failure, no stand-down, no crashed brain
  *   C5 Brain lost with its node (SIGKILL, never restarted under its name): a
  *      surviving brain takes the turn over within two minutes, at production
@@ -24,7 +24,7 @@
  *      reaper's grace (eleven minutes)
  *   C6 Brain roll, then API roll, in the middle of a long run of a session that
  *      asked to hear when its runs end: its `run.completed` reaches the webhook
- *      exactly once (a release lost it, 2026-11-07)
+ *      exactly once (a release lost it)
  *   C7 Session delete with three brains: every brain forgets the session, and
  *      one of them tears it down (each used to do the whole teardown, so
  *      production logged every incomplete teardown three times)
@@ -208,7 +208,7 @@ test("rolling restarts do not cost the turns that are running", { skip, timeout:
  * name, so nothing ever restarts as the dead process's BRAIN_ID and C3's
  * hand-back cannot happen. Before this, the turn waited for its lease, the
  * dead holder's `lock.<key>` to age out of the registry bucket (five minutes)
- * and the reaper's grace on top -- 675 s measured on 2026-11-06. Production
+ * and the reaper's grace on top -- 675 s measured. Production
  * timings throughout (lease, heartbeat, sweeper tick, lock TTL): the harness
  * overrides none of them, so the two minutes asserted here is what a real
  * fleet gets.
@@ -250,7 +250,7 @@ test("a brain lost with its node is taken over by another brain within two minut
 
 /**
  * C6: the end of a long run reaches whoever asked to hear it, through a Brain roll and then an API roll in the middle of
- * the run (a release, 2026-11-07 11:20Z). The session opted into `notify_on_finish`, as an old Teams 1:1
+ * the run (a release). The session opted into `notify_on_finish`, as an old Teams 1:1
  * session does, and its owner has a webhook subscription. The Brain roll hands the run to another brain, which resumes it
  * and finishes a few seconds later; the API roll lands while it does. The run is long as a whole and short since its
  * second claim, which is where the run was measured from, so its `run.completed` was never recorded and the chat that
@@ -328,7 +328,7 @@ test("C6 a long run's run.completed survives a Brain roll and an API roll mid-ru
  * a plain subscription, so every replica forgets the session (marks it deleted, aborts its runs, drops its own hold on
  * the sandbox), and a queue-group subscription, so one replica tears down what the session owns on the platform. With
  * the queue group dropped from that wiring, every brain runs the whole teardown (three SaFE listings and three
- * `session.cleanup_incomplete_parked` per delete in production, 2026-11-07); with the plain subscription dropped, two
+ * `session.cleanup_incomplete_parked` per delete in production); with the plain subscription dropped, two
  * brains keep running a deleted session's turns. Both are counted from the brains' own logs, which is the entry point's
  * wiring and not a unit's.
  */

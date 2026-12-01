@@ -14,7 +14,7 @@
  *
  * The outcome, not the mechanism: resolve it to 1 and every default install
  * provisions PRIMUS_CLAW_TASKS on exactly one server -- the state that caused
- * the 2026-09-01 outage, where the server hosting `tasks.>` went away, publish
+ * the single-replica outage, where the server hosting `tasks.>` went away, publish
  * returned NO_RESPONDERS (surfaced as the bare code "503") and POST /sessions
  * answered 503 for four and a half hours. 3 -- the code default, matching the
  * clustered NATS the chart installs -- is the only working answer, and it has

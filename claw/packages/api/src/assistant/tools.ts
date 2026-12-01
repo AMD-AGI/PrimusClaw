@@ -248,7 +248,7 @@ export async function say(
     return await sayOnce(claims, args, deps, meta);
   } catch (err) {
     // A refused say never reaches the person: what was streamed of it is taken back, so a channel does not keep it as a message
-    // (2026-11-06 15:11Z: a say refused after a handoff left its first words "已把 Primus" in the person's chat).
+    // (a say refused after a handoff left its first words "已把 Primus" in the person's chat).
     if (err instanceof ToolRefused && err.code !== "say_outcome_unknown") {
       await voidStreamedSay(claims.sid, claims.mid, err.code, deps.publishStreamVoid);
     }
@@ -813,7 +813,7 @@ async function recordRecall(sessionId: string, messageId: string | undefined, it
 /**
  * A say that names an item still being worked on (its `item_id`), in a turn that answers the user, is about how that item is going:
  * it is refused until the turn has looked at the item (`work_recall` reports, worker_tail or live), so the answer comes from what the
- * worker last did, never from when the item started or how long it was expected to take (2026-11-06: "约 21:10 结束",
+ * worker last did, never from when the item started or how long it was expected to take ("约 21:10 结束",
  * worked out from the start time while the worker's log said otherwise). An item this turn started or forwarded to needs no look: the
  * say is about that call. A turn a report woke is told by the report.
  */

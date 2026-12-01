@@ -64,7 +64,7 @@ export class PersonalText {
     ];
     for (const [word, enabled] of rules) if (!enabled) off.add(word);
     // The menu's "sessions" with the assistant on is `/sessions`: what `/agents` shows, the sessions there are on the person's machines
-    // (`command-table.ts`); as `/agent sessions` it said there were none beside a card that listed them (2026-11-11 guide re-check).
+    // (`command-table.ts`); as `/agent sessions` it said there were none beside a card that listed them.
     if (
       remote.enabled &&
       on((id) => assistant.on(id)) &&

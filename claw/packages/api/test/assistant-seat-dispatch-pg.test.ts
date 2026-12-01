@@ -1426,7 +1426,7 @@ describe("seat dispatch", { skip }, () => {
     assert.match(prompts.renderRouterDevenvSection({ actions: true, send: true }), /"task handed to seat" is not one of these: another instruction for it is work_send/);
   });
   test("D31 one session, one seat: a task resumes that seat's conversation; two seats of a folder queue apart; a conversation gone is said, and its seat takes no more", async () => {
-    // 2026-11-25: a seat is one session. Six sessions in one folder are six seats, and a task for one goes to that conversation.
+    // A seat is one session. Six sessions in one folder are six seats, and a task for one goes to that conversation.
     const alice = await w.user("alice");
     await w.subscribe("alice");
     const ref = (i: number) => `5eb00000-0000-4000-8000-${String(i).padStart(12, "0")}`;

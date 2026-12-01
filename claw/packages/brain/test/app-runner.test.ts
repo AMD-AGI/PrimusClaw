@@ -349,7 +349,7 @@ test("T15 a sandbox lost after the app finished ends the run as a success with i
   const h = harness();
   const wl = await toRunning(h);
   // The app wrote its final exit.json to shared storage and the sandbox died before the next tick
-  // (2026-11-08: the node was preempted 39 s after the application wrote it).
+  // (the node was preempted 39 s after the application wrote it).
   h.world.appExits(wl, finalExit(0, { stop_reason: "time_exhausted" }));
   h.world.killWorkload(wl, "terminal");
   await h.runner.reconcile();
@@ -743,7 +743,7 @@ test("R5 finishing also stops a sandbox the row never recorded", async () => {
 /**
  * A run ended by its session's deletion: nobody is left to read its result, so the
  * grant -- and the GPU sandboxes made under it -- must not outlive the delete by
- * the application's own SIGTERM grace (900 s by default; measured on 2026-11-07, a
+ * the application's own SIGTERM grace (900 s by default; measured: a
  * deleted session kept its grant and two GPU sandboxes for that long).
  */
 function deletedSessionRun(deleted: boolean) {

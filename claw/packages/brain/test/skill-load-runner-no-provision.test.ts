@@ -5,7 +5,7 @@
  * Reading a skill must not open a sandbox, measured at the boundary that opens
  * one: the task runner's `ensureHands`, the entry of `provisionHands`.
  *
- * The live incident (11-03): in a Teams group the model called an MCP tool, then
+ * The live incident: in a Teams group the model called an MCP tool, then
  * wanted `/workspace/.skills/example-skill/SKILL.md` (progressive skills), so
  * Brain provisioned a sandbox for a file read. The cluster had no node for it;
  * the pod stayed Pending, the user watched a progress bar for minutes, and Brain
@@ -36,7 +36,7 @@ pw.put("skills/example-skill/scripts/board.py", "print('board')\n");
 
 // Skills longer than the generic tool-result cap (6000 chars), by size:
 //  - the repo's own example, 7829 chars, as shipped;
-//  - 12399 chars, the size of the example-skill SKILL.md of the 11-03 incident (many short
+//  - 12399 chars, the size of the example-skill SKILL.md of the incident (many short
 //    lines and a few 150-char ones, as a hand-written skill has);
 //  - 17000+ chars, more than one `load_skill` part.
 const prReview = fs.readFileSync(new URL("../../../examples/skills/pr-review/SKILL.md", import.meta.url), "utf8");

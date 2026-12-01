@@ -653,7 +653,7 @@ describe("assistant outbound", { skip }, () => {
         `INSERT INTO claw_assistant_messages (session_id, message_id, user_id, content, channel_context) VALUES ($1, 'm-u2-zh', 'u2', $2, '{}'::jsonb)`,
         [sessionId, "好的，我看一下"],
       );
-      // The question `reviewState` writes on a review whose merge was refused (2026-11-10: "卡住了，需要你回复：Look at AMD-AGI/PrimusClaw#646").
+      // The question `reviewState` writes on a review whose merge was refused ("卡住了，需要你回复：Look at AMD-AGI/PrimusClaw#646").
       const itemId = await seedItem({ user_id: "u2", title: "Review+merge AMD-AGI/demo#7", last_report_kind: "blocked", pending_question: "Look at AMD-AGI/demo#7" });
       await q("UPDATE claw_work_items SET kind = 'review', params = $2::jsonb WHERE item_id = $1", [itemId, JSON.stringify({ requested_by: "u1" })]);
       await outbound.recordNeedsYouFallback({ itemId }, deps());
@@ -881,7 +881,7 @@ describe("assistant outbound", { skip }, () => {
         assert.equal(queued[0].payload.turn_message_id, "m-1", "the payload it would have had, not one rebuilt from its text");
         await deliver();
         // A kick an earlier say started may still be running and claim one of the two rows while deliver() claims the other:
-        // two senders, so the order they reach the receiver in is not this test's to assert (CI 2026-11-09, PrimusClaw#551, the two
+        // two senders, so the order they reach the receiver in is not this test's to assert (seen in CI, PrimusClaw#551, the two
         // came swapped). Wait for any delivery still running in this process (kickDelivery returns it, or runs one that finds
         // nothing due), then check what matters here: both were sent, each once, and nothing else.
         await outbox.kickDelivery(deliveryDeps());

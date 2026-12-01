@@ -684,7 +684,7 @@ async function handleResolvedRequest(
  * promise that rejects with the run's error, and nothing awaited that one. So
  * every run that failed by throwing was reported twice, once as `task.unhandled`
  * by the delivery handler and once as an unhandled rejection, and Node's
- * default for the second is to kill the process. On 2026-11-06 a single
+ * default for the second is to kill the process. In one case a single
  * JetStream publish timing out inside a failing run's terminal path took a
  * brain pod down that way, with every other run on it.
  *

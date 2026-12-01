@@ -4,7 +4,7 @@
 /**
  * The words of the notice for a conversation that waits in a terminal (`terminalWaitText`), with no database: it names what waits
  * (Claude Code's reason in the owner's language, and the tool call the connector reports it waits on, `waiting_on`), not the bare
- * "permission prompt" that left the owner of a bypass-mode session with nothing to decide by (2026-11-30). A connector older than
+ * "permission prompt" that left the owner of a bypass-mode session with nothing to decide by. A connector older than
  * 0.3.8 reports no `waiting_on`; then the reason alone is said.
  */
 import assert from "node:assert/strict";

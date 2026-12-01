@@ -286,7 +286,7 @@ export function listAnswer(
 
 /**
  * What a list that is not all of its matches says beside them, in the answer itself. Read as if whole, 20 of the merged pull requests
- * answered "17 merged in the last 11 hours" and "only 3 open" (2026-11-07 06:09, the owner's 研发进度): the router had complete: false
+ * answered "17 merged in the last 11 hours" and "only 3 open" (the owner's 研发进度): the router had complete: false
  * and a note, and counted the page. So the answer names its own scope, and what to do before a count.
  */
 export function partialLine(shown: number, total: number | null, at: { page?: number; more?: boolean; exact?: boolean } = {}): string {
@@ -493,8 +493,7 @@ export function byRepoNote(why: ByRepoUnavailable): string {
 /**
  * A search page's matches as the user names them, `#number` grouped by repository: the repositories in the order of `byRepo` when
  * there is one (most matches first), else by how many of the page each has; within one, in the page's order. What a turn lists when
- * it is asked "how many pull requests do I have open": the count alone was the answer once, without the pull requests it counted
- * (2026-11-06).
+ * it is asked "how many pull requests do I have open": the count alone was the answer once, without the pull requests it counted.
  */
 export function refsByRepo(items: ReadonlyArray<{ repo?: string; number?: unknown }>, byRepo: Record<string, number> | null): Record<string, string[]> {
   const groups = new Map<string, string[]>();
@@ -522,7 +521,7 @@ const NEWEST_LISTED = 5;
  * and as an issue, and the repository's newest pull requests. Null when it cannot be told (the repository cannot be read, the number
  * is a pull request after all, or a read failed): the caller then answers as it would have. Claw's own words and GitHub's numbers
  * only, so it is a clean failure (`assistant/read-tools.ts`). "may be private" was the answer to #99999 of a repository the user
- * reads every day, with no number to go on (2026-11-06).
+ * reads every day, with no number to go on.
  */
 export async function missingPullRequest(gh: GithubClient, r: { owner: string; repo: string }, number: number): Promise<string | null> {
   const name = `${r.owner}/${r.repo}`;

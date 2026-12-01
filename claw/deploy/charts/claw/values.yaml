@@ -420,7 +420,7 @@ secret:
   # Blank takes the code default of 3, which is what the bundled clustered NATS
   # serves; set it to 1 only when pointing at a single-node `nats-server -js`,
   # which refuses replicas>1 and would fail the deployment at provisioning.
-  # Leaving this at 1 against a cluster is what produced the 2026-09-01 outage:
+  # Leaving this at 1 against a cluster is what produced the single-replica outage:
   # a one-replica `PRIMUS_CLAW_TASKS` lives on a single server, so losing that
   # pod leaves nothing hosting `tasks.>` and every dispatch returns 503.
   natsReplicas: ""

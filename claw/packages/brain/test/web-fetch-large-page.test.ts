@@ -3,7 +3,7 @@
 
 /**
  * A page larger than one answer is read in parts (`selectPart`): the feature-gate page of Kubernetes converts to several hundred
- * thousand characters, and its first 50,000 end long before `SchedulerQueueingHints` (2026-11-06; the ROCm compatibility
+ * thousand characters, and its first 50,000 end long before `SchedulerQueueingHints` (the ROCm compatibility
  * matrix likewise).
  *
  *   LP1 a page longer than an answer, read with no part: its first part, and a note that says how long it is and the offset to read on

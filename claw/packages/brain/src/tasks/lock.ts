@@ -658,7 +658,7 @@ export async function refreshTaskLock(lockKey: string): Promise<LockRenewal> {
     // event loop was paused and a competitor grabbed it -- but not always: a
     // renewal whose PubAck timed out may still have been stored, and then the
     // entry moved because of *us*. That is exactly what a JetStream stall looks
-    // like from here (2026-11-06: two TIMEOUTs, then "wrong last sequence" on
+    // like from here (two TIMEOUTs, then "wrong last sequence" on
     // five healthy runs, each of which stood down and stalled for eleven minutes
     // with nobody else holding its lock). So the entry is read back before
     // anything is concluded, and the lock is only given up when it names
@@ -773,7 +773,7 @@ const LOCK_RELEASE_ATTEMPTS = 4;
  * answers it whenever it answers. That write moves the revision, the delete is
  * refused, and the lock used to be left where it was -- held by nobody, renewed
  * by nobody, and refused to every later run of the key until the bucket TTL
- * reaped it (2026-11-09: a session's next message waited six minutes behind
+ * reaped it (a session's next message waited six minutes behind
  * its own finished turn). So a refused delete re-reads the entry, and deletes
  * again at the new revision when the entry is still ours.
  *

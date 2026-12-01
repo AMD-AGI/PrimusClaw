@@ -742,7 +742,7 @@ export async function recordAssistantSay(input: SayInput, deps: SayDeps = {}): P
 /**
  * The router's first message in the turn that answers `messageId` (begun at `since`), by its say id; null when it has said nothing yet.
  * A later say of the turn takes that message's place (`AssistantSayPayload.replaces`): the release gate found an answer followed by a
- * second message correcting it ("更正上一条…", 2026-11-06), where the person should have had one message, right. Matched by the turn
+ * second message correcting it ("更正上一条…"), where the person should have had one message, right. Matched by the turn
  * kept on the message's delivery, never by time alone: turns of one user can overlap. Without notifications there is no channel to
  * replace a message in, and no outbox to match by.
  */
@@ -791,7 +791,7 @@ const NEEDS_YOU_TEXT: Record<string, (item: ItemRow) => string> = {
 };
 /**
  * The item's question for a person who writes Chinese: a review's question is the server's own English (`review-questions.ts`), read back
- * into Chinese so the notice is not a Chinese frame around an English body (2026-11-10); any other item's question is its
+ * into Chinese so the notice is not a Chinese frame around an English body; any other item's question is its
  * worker's, as it wrote it (a worker's "Look at the risk report" is not a review's "Look at <pull request>").
  */
 const questionZh = (i: ItemRow, review: boolean): string =>
@@ -847,7 +847,7 @@ async function messagesLanguage(q: Querier, userId: string): Promise<string | nu
  * the one who asked writes in; failing that, `fallback` (what they named the work, an item's title). A message the system sends them on
  * its own (an item that needs them, a write to approve) is in their language, not in English. A reviewer asked through someone else's
  * assistant may never have written to their own, and the title of the item made for them is the system's ("Review+merge …"): read alone,
- * it made every notice of such an item English (2026-11-07: 23 in a day, to a reviewer asked in Chinese).
+ * it made every notice of such an item English (23 in a day, to a reviewer asked in Chinese).
  */
 export async function personWritesChinese(q: Querier, userId: string, fallback = "", askedBy: string | null = null): Promise<boolean> {
   const language = await messagesLanguage(q, userId)
@@ -861,8 +861,8 @@ interface HeldWrite { kind?: string; attention_seq?: number; action?: string; de
 
 /**
  * The message for an item whose worker holds a write for the person, in the language the hold was recorded in: what it would do, in
- * plain words, the text it would write (a comment), and where to answer it; never the tool's name alone (2026-11-06:
- * "needs your answer: Approve or deny: mcp__github__issue_comment …" was all a Chinese user saw). Null when the item holds no such write
+ * plain words, the text it would write (a comment), and where to answer it; never the tool's name alone
+ * ("needs your answer: Approve or deny: mcp__github__issue_comment …" was all a Chinese user saw). Null when the item holds no such write
  * now, or the hold predates these words.
  */
 /** The write the item's worker holds for the person now, as `holds.ts` recorded it, or null. */
@@ -1142,7 +1142,7 @@ export async function recordSystemNotice(
      * Stored only while this still says yes, asked under the user's say lock (the lock every say of the router's is stored under): a
      * notice that is only right while nothing else was said (the turn's "on it", `lookup-ack.ts`) is never stored just after the
      * answer it was to come before. Read before the lock, the answer could be stored in between, and the person got the answer and
-     * then "On it: looking into it now." (2026-11-11 guide re-check, 2 of ~80 messages). False: nothing is stored (`null`).
+     * then "On it: looking into it now." (a guide re-check, 2 of ~80 messages). False: nothing is stored (`null`).
      */
     onlyIf?: (q: Querier) => Promise<boolean>;
   }, deps: SayDeps = {},

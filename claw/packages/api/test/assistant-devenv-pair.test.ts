@@ -82,7 +82,7 @@ describe("devenv_pair", { skip }, () => {
     assert.ok(r1.offered && r1.isError);
     assert.match(JSON.stringify(r1), /not_from_user/);
     // A message that came with the user's key, not signed in, is still their own: it gets a code, as POST
-    // /v1/remote-agents/pairings gives one to any authenticated user (2026-11-11: a key user got the four sign-in commands).
+    // /v1/remote-agents/pairings gives one to any authenticated user (a key user got the four sign-in commands).
     const key = await userTurn(alice, "pair my laptop");
     await w.q("UPDATE claw_assistant_messages SET attended_via = NULL WHERE message_id = $1", [key.mid]);
     const rk = await call(key);

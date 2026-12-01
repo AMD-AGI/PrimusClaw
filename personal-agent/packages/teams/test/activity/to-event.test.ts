@@ -67,7 +67,7 @@ test("a group message: who, where, the words, the mentions, the links and the qu
   assert.equal(markedText(event.text, event.mentions).text, `Dana, ask ${MARK_OPEN}0${MARK_CLOSE} about fix it`);
 });
 
-// 2026-11-26 03:24: a person sent `/approvals` to the bot from Teams on iOS and got the assistant's overview, not the command's answer. The
+// A person sent `/approvals` to the bot from Teams on iOS and got the assistant's overview, not the command's answer. The
 // text that reached the worker was "@clawy /approvals": the bot's name typed as words, with no mention entity behind it (a picked mention
 // is an entity, and `messageText` drops it), so it was not an exact command and went to the assistant as a sentence.
 test("the bot's name typed as words ahead of a command is not part of the command", () => {

@@ -226,7 +226,7 @@ test("bearer: an unreachable SaFE is a 503", async () => {
   assert.deepEqual(rejection(outcome), { status: 503, legacyError: "authentication_service_unavailable" });
 });
 
-// 2026-11-07 09:50-10:15Z: SaFE answered 5xx while it restarted, the API turned that into 401 invalid_api_key,
+// SaFE answered 5xx while it restarted, the API turned that into 401 invalid_api_key,
 // and a connector holding a good key took four of those as "the key is gone" and stopped until a person signed in again.
 test("api key (bearer, x-api-key) and cookie: SaFE answering 5xx, or 2xx with no answer, is a 503, never a 401", async () => {
   const failures: Error[] = [

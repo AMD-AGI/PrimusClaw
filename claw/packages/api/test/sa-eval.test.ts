@@ -1525,7 +1525,7 @@ test("S-skills a skills case clears the identity's waiting skill drafts and thei
 });
 
 test("S-clock a date or weekday case is graded against the date and weekday in its zone when it is asked, and a wrong weekday fails", () => {
-  // 2026-11-13 16:40 UTC: Friday in UTC, already Saturday 00:40 in Asia/Shanghai (sa-eval public-general-irr-026).
+  // 2026-11-13 16:40 UTC: Friday in UTC, already Saturday 00:40 in Asia/Shanghai (an eval case).
   const at = new Date("2026-11-13T16:40:00Z");
   const weekday = { kind: "clock" as const, query: "weekday@Asia/Shanghai" };
   assert.deepEqual(clockQuery(weekday), { what: "weekday", zone: "Asia/Shanghai" });

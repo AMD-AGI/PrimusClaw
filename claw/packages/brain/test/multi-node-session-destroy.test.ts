@@ -394,7 +394,7 @@ test("no platform key is incomplete, not nothing to do", async (t) => {
 /**
  * A non-admin key, the way SaFE answers one: the workload list without a workspace is 403, and a list in a
  * workspace the key may read is served. Every ordinary user and every service identity Claw runs for is one;
- * measured 2026-11-06 (unscoped 403, `workspaceId=pool-cpu` 200), and teardown parked their
+ * measured (unscoped 403, `workspaceId=pool-cpu` 200), and teardown parked their
  * sessions as `lookup_failed` until the list named the workspace.
  */
 function stubNonAdminSafeApi(

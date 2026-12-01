@@ -44,7 +44,7 @@ const scalingUp = (detail = "TriggeredScaleUp: pod triggered scale-up: [{pool-a 
 /** The scheduler's account of a pod it cannot place, n nodes and none of them usable. */
 const sched = (n: number) => `0/${n} nodes are available: ${n} node(s) were unschedulable.`;
 
-// The incident of 2026-11-03: sandbox nodes cordoned, the sandbox's pod pending. This is
+// The incident: sandbox nodes cordoned, the sandbox's pod pending. This is
 // the platform's message on the sandbox workload in the shape it has on the live cluster
 // (the scheduler's account, then the autoscaler's event after it), with the identifiers
 // replaced by placeholders of the same shape. The workload is admitted -- no queue

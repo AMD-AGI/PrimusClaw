@@ -105,7 +105,7 @@ export function clipSummary(text: string): string {
  *
  * Not `completed_at - started_at`: a run a draining brain hands back (`releaseClaim`) or a reaper requeues has its
  * `started_at` cleared, and the claim that resumes it stamps a new one. Measured from there, a 70-second run taken over
- * three seconds before its end ran three seconds, and was not announced as a long run at all (2026-11-07 11:21Z, a release:
+ * three seconds before its end ran three seconds, and was not announced as a long run at all (a release:
  * the run's `run.completed` was never recorded, so the chat that started it never heard it end). The row's
  * run-time anchor (`run_time_epoch_at`, stamped once) and the queue time banked across every requeue
  * (`queued_ms_accrued`) give the run's whole life minus its time in the queue, which is what `started_at` measured
@@ -170,8 +170,8 @@ export async function recordRunFinished(input: RunFinished): Promise<number> {
   for (const row of rows) {
     if (!row.user_id || row.user_id === "default") continue;
     // The session of a review item does not announce that its run completed: the review's outcome is told by the review itself (the
-    // requester's end line, the reviewer's summary), and the card said nothing beyond that (38 of 39 were the end line again, 2026-11-23
-    // to 11-30). Its failure is still announced, and so is the completion of a session bound to a pull request that no item backs.
+    // requester's end line, the reviewer's summary), and the card said nothing beyond that (38 of 39 were the end line again).
+    // Its failure is still announced, and so is the completion of a session bound to a pull request that no item backs.
     if (type === "run.completed" && row.review_session === true) continue;
     const sources: string[] = [];
     if (row.trigger_id) sources.push("trigger");
@@ -803,7 +803,7 @@ export function deliverNotificationsOnRequest(on: boolean): void {
  */
 export function kickDelivery(deps: DeliveryDeps = {}): Promise<void> {
   // A process that is shutting down claims nothing more: a row it claimed is leased to it for CLAIM_LEASE_SECONDS, and its pools
-  // end before it could send it, so the row waited out the lease (2026-11-07 07:14Z: a review handoff kicked in the last
+  // end before it could send it, so the row waited out the lease (a review handoff kicked in the last
   // milliseconds of a pod reached the person two minutes late). Another replica's poll delivers it within POLL_MS.
   if (stopping || !onRequest) return Promise.resolve();
   latestDeps = deps;

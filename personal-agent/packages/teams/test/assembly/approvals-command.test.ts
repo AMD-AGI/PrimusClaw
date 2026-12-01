@@ -5,7 +5,7 @@
  * `/approvals` from a person the assistant understands, end to end on the Teams activity: the activity Teams sends, read by the
  * adapter, routed by the router `buildFeatures` builds, answered from a fake Claw over real HTTP.
  *
- * 2026-11-26 03:24: a person sent `/approvals` to the bot from Teams on iOS and was answered by the assistant, in its own words. The
+ * A person sent `/approvals` to the bot from Teams on iOS and was answered by the assistant, in its own words. The
  * text that reached the worker was "@clawy /approvals" (the name typed, no mention entity behind it), which was not an exact command.
  *
  * In a chat attached to a remote session what the person types goes to the coding agent, except words that start by naming the bot:
@@ -198,7 +198,7 @@ describe("/approvals, for a person the assistant understands", () => {
 
 // A chat attached to a remote session sends what the person types to the coding agent, except words that start by naming the bot. The name
 // is the bot's in either spelling: "clawy /clear" was read as "/clear" (the name taken off) yet not as naming the bot, so it went on bare
-// to the agent, while "@clawy /clear" stayed with the bot (2026-11-26, review of #949).
+// to the agent, while "@clawy /clear" stayed with the bot (review of #949).
 describe("in a chat attached to a remote session", () => {
   // (what the chat asks of Claw beside following its session's events, which a background read adds when it likes)
   const asked = (requests: readonly string[]): string[] => requests.filter((r) => !r.endsWith("/events")).sort();

@@ -43,7 +43,7 @@ const CLAIM_MAX_CHARS = 600;
 const CONTEXT_MAX_CHARS = 1200;
 /**
  * The most of a page one judgement reads, in characters: about 4k tokens. The page's paragraphs that share the most rare words with
- * the statements are taken, each statement's best first (`pageExcerpt`). A whole page was about 33k tokens a judgement (2026-11-08).
+ * the statements are taken, each statement's best first (`pageExcerpt`). A whole page was about 33k tokens a judgement.
  */
 export const CITE_CHECK_EXCERPT_CHARS = 7_000;
 /**

@@ -145,7 +145,7 @@ const FENCE_LINE = /^ {0,3}(?:`{3,}|~{3,})/u;
  * first run of backticks that no later run of the same length closes, and what follows it. Streamed, such a backtick is shown as a
  * look-alike (`inertAnswer`: one the rich text cannot pair), and once the agent closes the span it is a backtick again: the text no
  * longer begins with what the bubble shows, so the bubble ends on that lone character and the answer follows as a message of its own
- * (2026-11-11 guide re-check: a reply that began with `` `hook.txt` `` ended its bubble on "ˋ"). Escaped backticks open nothing.
+ * (a guide re-check: a reply that began with `` `hook.txt` `` ended its bubble on "ˋ"). Escaped backticks open nothing.
  */
 export function withoutOpenCode(text: string): string {
   const start = text.lastIndexOf("\n") + 1;

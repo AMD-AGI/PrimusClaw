@@ -5,7 +5,7 @@
  * What the process does with an error nothing else handled.
  *
  * Node's default is to exit on either kind, and for a brain that is the wrong
- * trade: one pod holds several users' runs, and on 2026-11-06 one rejection
+ * trade: one pod holds several users' runs, and one rejection
  * nobody awaited -- a run that had already failed, reported a second time by a
  * promise derived from it -- exited a pod and stalled every run on it for
  * eleven minutes. The two kinds are treated differently because they are

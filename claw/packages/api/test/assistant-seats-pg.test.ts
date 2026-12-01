@@ -668,7 +668,7 @@ describe("seats", { skip }, () => {
   });
 
   test("S8 a seat is one session, called what it is called on the machine: its ids in the roster, found by that name, the name on its cards", async () => {
-    // 2026-11-25: asked which session each seat is, the router had seat ids and nothing to match them with /agents by.
+    // Asked which session each seat is, the router had seat ids and nothing to match them with /agents by.
     const alice = await w.user("alice");
     await w.subscribe(alice.userId);
     const ref = (i: number) => `5ea70000-0000-4000-8000-${String(i).padStart(12, "0")}`;
@@ -684,7 +684,7 @@ describe("seats", { skip }, () => {
     await seats.syncSeats("alice");
     const rows = await seatRows();
     const seatOf = (agent: string, cwd: string) => String(rows.find((r) => r.agent_id === agent && r.cwd === cwd && !r.conversation_ref)!.seat_id);
-    // One session, one seat (2026-11-25): each conversation its own seat, two of them in one folder.
+    // One session, one seat: each conversation its own seat, two of them in one folder.
     const seatIs = (i: number) => String(rows.find((r) => r.conversation_ref === ref(i))!.seat_id);
     assert.deepEqual(rows.map((r) => [r.agent_id, r.cwd, r.conversation_ref]).sort(), [
       ["claude", "/w", null], ["claude-sessions", "/w", ref(1)], ["claude-sessions", "/w", ref(2)], ["claude-sessions", "/w2", ref(3)], ["claude-sessions", "/w3", ref(4)],
@@ -759,7 +759,7 @@ describe("seats", { skip }, () => {
     assert.match(section, /seat_roster with name as they wrote it/);
   });
   test("S9 one session, one seat: a folder's seat moves to the session that occupies it with its role; the others are seats of their own", async () => {
-    // 2026-11-25: six named sessions in one folder were one seat. Each is its own now, and the seats made before
+    // Six named sessions in one folder were one seat. Each is its own now, and the seats made before
     // (a folder's, with what the user confirmed) go to the session that occupies them.
     const alice = await w.user("alice");
     const ref = (i: number) => `5ea90000-0000-4000-8000-${String(i).padStart(12, "0")}`;

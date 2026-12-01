@@ -187,7 +187,7 @@ export interface AskedOfOthersTotals {
 
 /**
  * The counts of `askedOfOthers` over the same rows, without its limit: the router was shown the 20 latest and said "19 of the 20
- * merged" when 82 had been handed over that day (2026-11-07 14:34). An open review's view is not frozen yet, so of the open ones only
+ * merged" when 82 had been handed over that day. An open review's view is not frozen yet, so of the open ones only
  * the number is counted.
  */
 export async function askedOfOthersTotals(q: StatementRunner, userId: string, closedWindow: string): Promise<AskedOfOthersTotals> {

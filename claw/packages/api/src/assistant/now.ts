@@ -3,8 +3,8 @@
 
 /**
  * What "now" is for the person a router turn answers: the date, weekday and time in their time zone, beside UTC. The router was told
- * only `now is 2026-11-13 16:40 UTC` (the item list's clock), and asked "今天是星期几？" after midnight in Beijing it answered Friday,
- * the UTC weekday, with Saturday in a note (sa-eval public-general-irr-026, 2026-11-13 16:40Z). The person's zone is the one their chat
+ * only `now is <date> <time> UTC` (the item list's clock), and asked "今天是星期几？" after midnight in Beijing it answered Friday,
+ * the UTC weekday, with Saturday in a note (an eval case). The person's zone is the one their chat
  * sends (`channel_context.timezone`, the zone they set there); a chat that sends none gets the default, Asia/Shanghai, the zone the
  * personal agent's quiet hours and the router's scheduled tasks assume.
  */

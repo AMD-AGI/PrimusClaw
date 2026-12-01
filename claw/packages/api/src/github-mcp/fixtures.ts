@@ -4,8 +4,8 @@
 /**
  * Release-gate fixtures: pull requests a release gate opens against its own fixture branches (`release-gate-fixture/base`, heads under
  * `release-gate-fixture/` or `<name>-e2e-fixture/`), titled "..., do not merge". They are nobody's work, and a "merged" one merged into
- * the fixture branch, not into the project: listed with the rest they were counted as "3 still open" and as merged work (2026-11-07
- * 06:09). Lists and searches leave them out unless asked (`include_fixtures`). A person's own "[do not merge]" pull request is theirs:
+ * the fixture branch, not into the project: listed with the rest they were counted as "3 still open" and as merged work.
+ * Lists and searches leave them out unless asked (`include_fixtures`). A person's own "[do not merge]" pull request is theirs:
  * the title alone excludes only together with the word fixture.
  */
 export const FIXTURE_BASE = "release-gate-fixture/base";

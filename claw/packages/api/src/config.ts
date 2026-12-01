@@ -368,7 +368,7 @@ export const SYSTEM_ENV_REPLICAS = envInt("SYSTEM_ENV_REPLICAS", NATS_REPLICAS, 
 
 // The two streams, which had no replica setting at all and so were created at
 // the JetStream default of 1. A single-replica stream lives on exactly one
-// server: when that server's pod went away on 2026-09-01 nothing was hosting
+// server: when that server's pod went away nothing was hosting
 // `tasks.>`, every `js.publish` came back NO_RESPONDERS -- which the client
 // reports as the bare code "503" -- and the API turned that into a 503 on
 // POST /sessions for four and a half hours. Quorum was never the problem;

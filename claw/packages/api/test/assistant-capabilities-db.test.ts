@@ -10,7 +10,7 @@
  *       (pull request watching on, jobs off), the user's review mode as stored, read again on every call, and the turn's chat app
  *   KD3 GET /v1/assistant/capabilities serves the same list to the user it is about, and nothing to a caller without a user; not
  *       knowing the Brain's web tools, it lists look_up as not known, never off, while a turn whose Brain names web_search has it on
- *   KD4 a router turn that reads the list and answers from it says nothing the list contradicts; the 2026-11-23 answer does
+ *   KD4 a router turn that reads the list and answers from it says nothing the list contradicts; the answer it gave from guesswork does
  *   KD5 the web tools are the ones the Brain names on its call (none named: not claimed), and memory is what the user's own setting and
  *       the conversation keep, read from the store
  *   KD6 reviews, pull request watching and GitHub comments follow the user's GitHub as those tools find it: a GH_TOKEN in their
@@ -164,7 +164,7 @@ describe("claw_capabilities on a database", { skip: postgresSkipReason() }, () =
     assert.equal(bob.json().data.review_mode.mode, "high_risk_confirm");
     assert.equal((await app.inject({ method: "GET", url: "/v1/assistant/capabilities" })).statusCode, 403);
     // No GitHub and no other systems here: the API's list cannot tell whether the turn can look anything up (its Brain's web tools are
-    // named only to the turn's server), so look_up is not known, while the turn of a Brain with web_search has it on (2026-11-23).
+    // named only to the turn's server), so look_up is not known, while the turn of a Brain with web_search has it on.
     const lookUp = (list: Record<string, any>) => list.abilities.find((a: { id: string }) => a.id === "look_up");
     assert.equal(lookUp(r.json().data).on, null);
     assert.equal(lookUp(bob.json().data).on, null);
@@ -178,7 +178,7 @@ describe("claw_capabilities on a database", { skip: postgresSkipReason() }, () =
     }
   });
 
-  test("KD4 a router turn that reads the list and answers from it says nothing it contradicts; the 2026-11-23 answer does", async () => {
+  test("KD4 a router turn that reads the list and answers from it says nothing it contradicts; the answer it gave from guesswork does", async () => {
     await w.q("TRUNCATE claw_assistant_messages, claw_pending_messages, claw_tasks, claw_work_items, claw_assistants, claw_sessions, claw_github_review_settings CASCADE");
     const alice = await w.user("alice");
     const router = await connect(await turnFrom(alice, "你有什么做不到的？"));

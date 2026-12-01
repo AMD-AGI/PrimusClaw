@@ -610,7 +610,7 @@ test("a KV read that rejects makes the census incomplete, not the key absent", a
 });
 
 test("a record another replica deletes mid-walk is absent, not unreadable", async () => {
-  // Production, 2026-11-07: two replicas booted 170ms apart sweep in phase.
+  // In production, two replicas booted 170ms apart sweep in phase.
   // One tore a sandbox down and deleted its handle record after the other had
   // listed the bucket but before it read that key, so the read returned NATS's
   // DEL marker -- an entry with an empty payload, not a miss. Parsed as a

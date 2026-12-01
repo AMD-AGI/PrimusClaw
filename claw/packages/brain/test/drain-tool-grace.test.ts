@@ -4,7 +4,7 @@
 // A drain (SIGTERM) lets a tool call already in flight finish, so a run moved
 // to another replica neither repeats it nor tells the model it was stopped.
 //
-// On 2026-11-07 a brain rollout cut a legacy chat turn's foreground `bash`
+// A brain rollout cut a legacy chat turn's foreground `bash`
 // (`sleep 90`) twice: Hands killed the command with its cancelled request, the
 // resumed run was told the call was interrupted, the model wrote "上一次执行被中断
 // ... 所以我重新执行一次" into the chat and ran the command again, three times in

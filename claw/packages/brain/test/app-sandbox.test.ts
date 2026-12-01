@@ -136,7 +136,7 @@ test("an app sandbox carries the session, component and run labels, via the shar
 });
 
 test("the app runs in the run's workspace and is looked up there, whatever its resources", async () => {
-  // 2026-11-07: resources.workspace=pool-gpu with sandbox_workspace=pool-gpu-2.
+  // As hosted: resources.workspace=pool-gpu with sandbox_workspace=pool-gpu-2.
   const safe = fakeSafe();
   const hosted = run({
     workspaceId: "pool-gpu",
@@ -556,7 +556,7 @@ test("creating an app sandbox never writes the model key to a log", async () => 
 // The reader: what is made to read `exit.json` once the run's own sandbox is gone
 // ---------------------------------------------------------------------------
 
-/** The run as hosted on 2026-11-08: a 32-CPU application, and GPU resources any spec may name. */
+/** The run as hosted: a 32-CPU application, and GPU resources any spec may name. */
 const hostedRun = (resources: Record<string, string>) => run({
   workspaceId: "pool-gpu",
   sandboxSpec: { ...run().sandboxSpec, resources, env: { FROM_SPEC: "1", HF_TOKEN: "hf_secretvalue0123456789" } },

@@ -4,7 +4,7 @@
 /**
  * What keeps a router turn quick, on top of its cut (`role-profile.ts`).
  *
- * Measured on the live router (2026-11-06): the lookups a turn makes take tenths of a second, and nearly all the rest is the model
+ * Measured on the live router: the lookups a turn makes take tenths of a second, and nearly all the rest is the model
  * writing, most of it thinking (about 400 tokens a step at some 150 a second, two or three steps a turn). So a router turn can ask for
  * little thinking (`CLAW_ASSISTANT_ROUTER_EFFORT=low`, unless the session chose an effort of its own), and its `say` is published
  * while the model writes it (`CLAW_ASSISTANT_STREAM_SAY`, `ExecuteRequest.stream_tool_text`), so a channel that follows the turn
@@ -24,7 +24,7 @@ export const STREAMED_SAY_TOOL = `${TOOL_NAME_PREFIX}say`;
 /**
  * Who has a router turn's own text streamed as its say's (`CLAW_ASSISTANT_STREAM_TEXT`, `_USERS`). A turn that answers the person and ends
  * in plain text is said for it by the server once it has ended (`deliverUnsaidAnswer`, about 0.3 s after the model wrote it); a say is
- * shown while it is written. Measured 2026-11-08 on the last 24 h: one router turn in ten ended so, and its first reply came at p50 3.5 s
+ * shown while it is written. Measured on the last 24 h: one router turn in ten ended so, and its first reply came at p50 3.5 s
  * (the system's "on it" line) against 2.9 s for a turn that said. With this on, Brain publishes the text as the say's preview
  * (`stream_text_as`), and takes it back if a tool call follows it.
  */

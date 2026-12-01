@@ -12,7 +12,7 @@
  *    (an eval case: a worker listed ~/.ssh and delivered the "audit" as a file).
  *  - `readyWithoutRefs`: a worker's ready report must name what changed outside (a pull request, a commit, a run). A task that changed
  *    nothing outside, whose result is a file it delivered, is an answer and closes by itself; only an external change waits for Accept
- *    (super-agent polish plan Q2, decided 2026-11-05).
+ *    (super-agent polish plan Q2).
  *
  * Opened per user first (`CLAW_ASSISTANT_ROUTE_DISCIPLINE_USERS`, the evaluation identities), then for everyone.
  */

@@ -3,7 +3,7 @@
 
 /**
  * The router looks things up itself: the user's own GitHub, as the user, and the web, over a real Postgres. Skipped without
- * DATABASE_URL, and a skip is not a pass. The question is the one that took two turns and a worker on the site (2026-11-06):
+ * DATABASE_URL, and a skip is not a pass. The question is the one that took two turns and a worker on the site:
  * "我现在开着的pr有几个".
  *
  *   LK1 a router turn of a user who keeps a GitHub token is given the GitHub server a worker would be, signed for its own session,

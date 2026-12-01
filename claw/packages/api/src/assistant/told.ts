@@ -4,7 +4,7 @@
 /**
  * Whether the user has already been told of something that waits for them: a write held for their confirmation or a scheduled task's
  * card (by its ref, `批准 #a3f9c2`), or what a worker holds for them (by the item's attention). The router is shown every waiting thing
- * with every message, and without this it ended ten replies in a row with the same reminder of one card (2026-11-06). Read from the
+ * with every message, and without this it ended ten replies in a row with the same reminder of one card. Read from the
  * messages the user was sent and can still see (`claw_assistant_says`, `visible`): a message since the thing began that names its ref,
  * or one about the item under its current attention, is the telling. A new thing, or one whose state changed (a new attention), is untold again.
  */

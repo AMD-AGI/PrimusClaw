@@ -14,7 +14,7 @@
  * default of 3 -- to 0, or to 1, or to a refused setting quietly replaced by
  * something else -- then a default clustered install would provision its
  * registry, its checkpoints and its DAG handles at that count. At 1 that is the
- * 2026-09-01 outage reproduced by doing nothing: one server owning a bucket,
+ * single-replica outage reproduced by doing nothing: one server owning a bucket,
  * and nothing hosting it the moment that pod goes away.
  *
  * The second half is the reason the per-object variables still exist. They have

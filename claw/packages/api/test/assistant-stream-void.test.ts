@@ -3,7 +3,7 @@
 
 /**
  * A router turn's streamed say text that is not going to be said is taken back (`toolTextVoid`, `assistant/router-speed.ts`), and the
- * session stream forwards none of that turn's say text after it (`StreamVoided`, `routes/events.ts`). On 2026-11-06 15:11Z the router
+ * session stream forwards none of that turn's say text after it (`StreamVoided`, `routes/events.ts`). In one case the router
  * wrote a say in the same response as a review handoff: its first words were streamed to the person's chat, Claw refused the say, and
  * the chat kept "已把 Primus" as a message beside its own answer.
  *

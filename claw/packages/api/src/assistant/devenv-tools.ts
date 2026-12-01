@@ -558,7 +558,7 @@ const noteFor = (c: ConnectNew): string => (c.pairing ? PAIRED_NOTE : c.refused 
 /**
  * With no machine at all, what the answer names of machines: none. A machine that appears in the work item list, a memory or an
  * earlier message is where some work ran or what was said then, not one of the user's now: "之前的 dev-box-1 已离线"
- * was said with no machine connected and none in the tool's result (2026-11-07).
+ * was said with no machine connected and none in the tool's result.
  */
 export const NO_MACHINE_NOTE = " The user has no machine at all: name none, not even to say one is offline, was connected before or "
   + "was used last time. A machine named in the work item list, a memory or an earlier message is not one of theirs now.";
@@ -581,7 +581,7 @@ export const RESTART_COMMAND = "claw-connector service install";
 /**
  * What a user whose machines are all offline is told, in one reply: one line for the offline machine(s), how to bring them back,
  * and one for a new machine (`connect`, the pairing command or the setup commands). "连接我的开发环境" from such a user was read as
- * "connect that offline machine" and answered only "it is still offline" (2026-11-07): it left out the new machine they meant.
+ * "connect that offline machine" and answered only "it is still offline": it left out the new machine they meant.
  */
 export function allOfflineText(names: string[], connect: string, zh: boolean): string {
   // Named by the connector: one line each, no backticks (they would end the code span), at most a few.
@@ -608,9 +608,9 @@ const OUTDATED_NOTE = " A machine whose version_status is outdated or unsupporte
 /**
  * The sessions each machine lists when every machine is asked for: the ones the user's agents card (`/agents`) shows, in its order
  * ({@link cardOrder}), so what the router names is what the user sees there. A machine with a dozen sessions filled the turn's result on
- * its own, Brain cut the list to fit, and the second machine was never seen: "第二台连不上，读取结果被截断" (2026-11-07 14:32). So every
+ * its own, Brain cut the list to fit, and the second machine was never seen: "第二台连不上，读取结果被截断". So every
  * machine comes first as a compact summary, and one machine's whole list is asked for by its name. Listing its first six instead of what
- * the card shows named sessions the card did not and left out two it did (2026-11-25 04:38, "和我发送 /agents 的对不上").
+ * the card shows named sessions the card did not and left out two it did ("和我发送 /agents 的对不上").
  */
 export const SESSIONS_CUT_NOTE = " A machine with sessions_not_shown lists only the sessions the user's agents card (/agents) shows of it, in "
   + "its order: session_count and sessions_by_state count all of them, sessions_listed is how many are listed, and session_count = "
@@ -1543,7 +1543,7 @@ export async function sendConfirmed(userId: string, confirmationId: string, para
  * A turn that may be given a pairing code: one answering the user's own message, recently. Not only one they sent signed in
  * (`attendedTurn`): a message that came with their key may have one too, as `POST /v1/remote-agents/pairings` gives one to any
  * authenticated user, the key included (`pairing-routes.ts`). A new user with a key who said "连接我的开发机" got the four sign-in
- * commands instead (2026-11-11). The code is shown to that user alone, in their own chat, and connects nothing until they run it on a
+ * commands instead. The code is shown to that user alone, in their own chat, and connects nothing until they run it on a
  * machine. It may have read untrusted text (devenv_list itself marks the turn before it pairs): after a read the turn can only speak to
  * the user (`AFTER_READ_TOOLS`), so the code reaches no one else.
  */

@@ -217,7 +217,7 @@ describe("the terminal's permission mode, and whether the agent's policy lets th
   });
   test("Claude Code's prompt suggestion in an empty box is not someone typing: dim on every row it wraps to, the cursor reversed on its first character (release line, #503 acceptance)", () => {
     const boxed = (...rows: string[]) => `  ready\n${RULE}\n${rows.join("\n")}\n${RULE}\n  ⏵⏵ bypass permissions on`;
-    // (as Claude Code 2.1.322 draws one, measured 2026-11-10: `❯\u00a0` then the suggestion dim)
+    // (as Claude Code 2.1.322 draws one, measured: `❯\u00a0` then the suggestion dim)
     assert.equal(inputBox(boxed("\x1b[39m❯\u00a0\x1b[2mReply with exactly one line: ACC-SUGG-TWO.\x1b[0m")), "empty");
     assert.equal(inputBox(boxed("\x1b[39m❯ \x1b[2mReply with exactly one line: ACC503-P2-\x1b[0m", "  \x1b[2mBEFORE-RECONNECT\x1b[0m")), "empty", "a suggestion wrapped to two rows");
     assert.equal(inputBox(boxed("\x1b[39m❯ \x1b[7mR\x1b[27m\x1b[2meply with exactly one line\x1b[0m")), "empty", "the cursor on its first character");
@@ -239,7 +239,7 @@ describe("the terminal's permission mode, and whether the agent's policy lets th
     const phone = "标题：构建流水线的问题\r\n\r\n两位同事的 runner 说明 \r\n\r\n\r\n1. 第一条：镜像 FROM example/base:v1.x 的 runner 了 \r\n\r\n\r\n" +
       "2. 路径 /data/runners/<workload> 报 Permission denied\r\n\r\n\r\n3. exec 进去以后 ENV 里的 HOME 不对".repeat(4);
     const pasted = cleanInput(phone);
-    // As Claude Code 2.1.299 recorded such a message in a real session's transcript (2026-11-18), and 2.1.327 records it in a tmux pane.
+    // As Claude Code 2.1.299 recorded such a message in a real session's transcript, and 2.1.327 records it in a tmux pane.
     const recorded = `\n\n<pasted_content id="9a55">\n${pasted}\n</pasted_content id="9a55">\n`;
     assert.equal(echoOf(recorded, pasted), true, "the wrapped prompt, as the transcript holds it");
     const [u] = transcriptUpdates(JSON.stringify({ type: "user", promptSource: "typed", origin: { kind: "human" }, message: { role: "user", content: recorded } }));
@@ -952,7 +952,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   };
 
   // The terminal's mode is its owner's choice: whatever the agent's approval, a message is typed in every mode, and in a terminal
-  // whose footer names none (2026-11-09).
+  // whose footer names none.
   for (const approval of ["ask", "never"] as const) {
     test(`approval "${approval}": typed in every mode Claude Code has, and where the footer names none`, async () => {
       const out = await throughModes(approval);
@@ -1074,7 +1074,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   });
 
   test("a busy terminal that draws the paste 5 s late: the paste is waited for (the phone told it waits), then submitted and queued by Claude Code", async () => {
-    // (2026-11-11, a terminal busy with seven background agents and queued notifications: "the terminal did not show the typed
+    // (a terminal busy with seven background agents and queued notifications: "the terminal did not show the typed
     // text" after 3 s, twice, for a message it took at once a minute later)
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
@@ -1118,7 +1118,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   });
 
   test("a terminal whose registry row is torn: proven by the task folder its process holds, listed live, typed into once its screen is free", { skip: process.platform !== "linux" }, async () => {
-    // (Claude Code never writes a torn row again: example-devpod 2026-11-09, every conversation of the folder was "unknown" and
+    // (Claude Code never writes a torn row again: on one dev pod every conversation of the folder was "unknown" and
     // the one in use had no Connect)
     const work = tmpdir("cc-work-");
     const OTHER = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
@@ -1299,7 +1299,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   }
 
   test("a question that shows in the very moment the message goes in does not take it as its choice (a lone 1): it goes in as a paste, then once the question is answered", async () => {
-    // (Claude Code 2.1.285, measured 2026-11-10: a typed `1` while a permission question shows approves it; a pasted one does not)
+    // (Claude Code 2.1.285, measured: a typed `1` while a permission question shows approves it; a pasted one does not)
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -1520,7 +1520,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.equal(enterGuard(box(["x".repeat(36), "xxxx"]), "x".repeat(40)), null, "wrapped inside a word: the row full");
     assert.equal(enterGuard(box(["x".repeat(35), "x"]), "x".repeat(36)), "the box does not hold exactly what was typed", "one more column was free (codex r3)");
     assert.equal(enterGuard(box([`${"x".repeat(35)}`, "你好"]), `${"x".repeat(35)}你好`), null, "a wide character does not fit the last free column");
-    // As Claude Code 2.1.285 and 2.1.322 drew them in a 120-column pane (2026-11-11; the words replaced): a row ends two columns
+    // As Claude Code 2.1.285 and 2.1.322 drew them in a 120-column pane (the words replaced): a row ends two columns
     // short of the rule. Refused before, so the message stayed in the box unsent ("the box does not hold exactly what was typed").
     const wide = (held: string[], rule = "─".repeat(120)) => `  ready\n${rule}\n❯ ${held[0]}\n${held.slice(1).map((l) => `  ${l}`).join("\n")}\n${rule}\n  ⏵⏵ bypass permissions on`;
     const mixed = `Agent “终端”│${"测".repeat(51)}`;   // (the ambiguous-width “ ” │ take one column each, as Claude Code draws them)

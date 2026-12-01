@@ -3,7 +3,7 @@
 
 /**
  * Claude Code's permission questions as it draws them in place of its input box, byte for byte (colours included) as Claude Code
- * 2.1.325 drew them in a tmux pane 130 columns wide (captured with `capture-pane -p -e`, 2026-11-18); only the paths and the
+ * 2.1.325 drew them in a tmux pane 130 columns wide (captured with `capture-pane -p -e`); only the paths and the
  * descriptions are the tests' own. Lines are joined with "\n" (`capture-pane`) or "\r\n" (a terminal drawing them).
  */
 const RULE = (n) => "─".repeat(n);

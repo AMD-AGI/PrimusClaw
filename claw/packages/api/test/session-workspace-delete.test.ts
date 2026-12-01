@@ -545,7 +545,7 @@ function stubWalkingListingS3(
 }
 
 test("a deep workspace is deleted on a store whose first page costs the whole walk", async () => {
-  // Measured on the production MinIO (2026-11-07) for a deleted session that
+  // Measured on the production MinIO for a deleted session that
   // stayed pending: 4,470 objects in 978 directories, thirteen deep. Its first
   // hundred-key page took 161 s -- the whole subtree, not the page -- so every
   // cleanup timed out on its first listing three times over, deleted nothing,

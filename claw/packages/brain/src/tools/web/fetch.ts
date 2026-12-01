@@ -629,7 +629,7 @@ export function pagePart(input: Record<string, unknown>): PagePart {
  * the page's length. Otherwise: `max` characters from `offset`. A page that fits whole, read from its start, has no note.
  *
  * The feature-gate page of Kubernetes converts to several hundred thousand characters; its first 50,000 end in the letter C, so
- * `SchedulerQueueingHints` could not be read at all and the answer was given from a blog post (2026-11-06).
+ * `SchedulerQueueingHints` could not be read at all and the answer was given from a blog post.
  */
 export function selectPart(content: string, part: PagePart, max: number = WEB_FETCH_MAX_OUTPUT_CHARS): { text: string; note: string } {
   const total = content.length;

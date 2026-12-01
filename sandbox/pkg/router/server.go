@@ -316,7 +316,7 @@ func (s *Server) Run(ctx context.Context) error {
 //
 // Before this, Run called Shutdown the moment the signal arrived and main
 // returned without waiting for it, so a rollout cut every proxied request in
-// flight (two Hands MCP calls, and ~1 s of 503 at the gateway, on 2026-10-10).
+// flight (two Hands MCP calls, and ~1 s of 503 at the gateway).
 //
 // Hijacked connections (WebSocket tunnels, upgraded port-proxy streams) are not
 // tracked by http.Server.Shutdown and end when the process exits.
@@ -384,7 +384,7 @@ func (s *Server) handleHealthLive(c *gin.Context) {
 // request cannot outlive the probe that started it. The previous code called
 // http.Get, which uses http.DefaultClient and has NO timeout: once the Workload
 // Manager stopped answering, every 10s probe left a request hanging with no
-// deadline, and the 72-minute outage on 2026-09-06 would have accumulated a few
+// deadline, and the 72-minute outage would have accumulated a few
 // hundred of them.
 const wmHealthTimeout = 900 * time.Millisecond
 
@@ -412,8 +412,8 @@ func classifyProbeErr(err error) string {
 // noteReadiness records the readiness result and logs only the edges.
 //
 // Logging every probe would add six lines a minute to a container log that
-// already rotates within the hour, which is precisely how the 2026-09-06 window
-// was lost. Logging only transitions would leave a single line that rotates away
+// already rotates within the hour, which is precisely how the logs of that outage
+// were lost. Logging only transitions would leave a single line that rotates away
 // just as easily, so a sustained outage also gets a heartbeat -- enough to still
 // be visible in a truncated log, few enough to read.
 func (s *Server) noteReadiness(ready bool, check, reason, detail string) {

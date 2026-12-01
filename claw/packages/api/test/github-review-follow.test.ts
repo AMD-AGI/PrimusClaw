@@ -4,7 +4,7 @@
 /**
  * What became of a review's pull request, and whose account merges it (`GithubReview.followPullRequest`, `decide`), against a real
  * PostgreSQL engine (PGlite) and a fake GitHub that records every request. bob (`u-bob`) reviews; alice (`u-alice`) asked and wrote
- * the pull request. The merge is bob's; alice's own account merges only when bob's cannot, and only on her yes (2026-11-20).
+ * the pull request. The merge is bob's; alice's own account merges only when bob's cannot, and only on her yes.
  *
  *   F1  bob's merge was not refused for a permission (or is held for him): the follow reads with bob's account only, asks alice nothing,
  *       leaves bob's held merge his, and never fetches alice's credential

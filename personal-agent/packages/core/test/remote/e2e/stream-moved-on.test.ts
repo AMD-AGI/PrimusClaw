@@ -101,7 +101,7 @@ function chat(outbox: readonly Recorded[], person: ReadonlyMap<number, string>):
   return lines;
 }
 
-// (more than a stream's bubble holds: as on 2026-11-24, the bubble would end with the first part and the rest follow as messages)
+// (more than a stream's bubble holds: the bubble would end with the first part and the rest follow as messages)
 const PARAS = ["First", "Second", "Third"].map(
   (n) => `${n} part of the overview. ${"The engine runs one round per candidate and keeps the best. ".repeat(38)}`,
 );

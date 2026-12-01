@@ -18,7 +18,7 @@
 //   H6 MCP: a tool Claw's assistant API declares idempotent whose answer is lost
 //      is sent again and answers; one that is not is sent once; two lost answers
 //      are told to the model as "not known yet", not "Request timed out"
-//      (2026-11-07 07:14Z: review_start's answer was cut off by a closing pod);
+//      (review_start's answer was cut off by a closing pod);
 //      another server's idempotentHint changes nothing
 import { test } from "node:test";
 import assert from "node:assert/strict";

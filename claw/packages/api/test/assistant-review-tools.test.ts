@@ -40,7 +40,7 @@
  *   S8  merge=true is never a merge under high_risk_confirm: whatever the message says (a negation, a question, "yes merge it"), a start
  *       and a restart the router makes hand across mergeNeedsConfirmation, so the review merges only once the user confirms that very
  *       merge; and no sentence of theirs lets a held merge through, only the exact command, by the person it waits for
- *   S8f under fully_auto it is (2026-11-18): a start and a restart hand across the review mode read at that moment, and the router
+ *   S8f under fully_auto it is: a start and a restart hand across the review mode read at that moment, and the router
  *       is told, item by item and in a note, how the merge is made, never the other way
  *   S8g the whole way, through the real review items and review service over a fake GitHub: a fully_auto user's "替我 review 并合入"
  *       merges once the review approves, nobody asked; the router's item list says so
@@ -57,11 +57,11 @@
  *   S7c a turn that handed a review over says nothing more: its say is refused, and neither its plain text nor a failure notice is
  *       delivered; a say before the handoff, the next message's turn and another person's turn speak as always
  *   S9  a pull request GitHub says is already merged is said so before anything else: nothing starts or is handed over, the reviewer is
- *       not asked about, and the refusal carries when it merged and its merge commit (2026-11-06)
+ *       not asked about, and the refusal carries when it merged and its merge commit
  *   S9c one GitHub says is closed without a merge is refused the same way (already_closed), with when it was closed
  *   S9d one whose repository has no pull request of that number is refused as not_found, and pr_state says it does not exist
  *   S11 pr_state only reads: it answers where each pull request stands (merged with when and its merge commit, closed, open), starts,
- *       hands over and writes nothing, works in a turn that cannot act, and is the router's alone (2026-11-07)
+ *       hands over and writes nothing, works in a turn that cannot act, and is the router's alone
  *   R1  review_restart takes a review the user pointed at, and only a review
  *   R1b an item number is read whole: #11 does not point at #1, nor repo#1 at item #1
  *   C1  confirmation_answer allows only when the message is the exact approval command (批准 #<ref> / approve #<ref>) naming a
@@ -514,7 +514,7 @@ describe("assistant review tools", { skip }, () => {
   });
 
   const person = (name: string, user_id: string, extra: Recorded = {}) => ({ name, user_id, ...extra });
-  // As the channel listed them on 2026-11-06: a display name "Last, First", a Claw user id, no email.
+  // As the channel listed them: a display name "Last, First", a Claw user id, no email.
   const QUINN = person("Quinn, Reed", "u-quinnreed");
   const HALE = person("Reed, Hale", "u-reedhale");
   const REAL_ASK = "请quinnreed帮我review并合入 PrimusClaw PR #304、Primus-SaFE PR #837";
@@ -562,7 +562,7 @@ describe("assistant review tools", { skip }, () => {
     };
     const PRS = ["AMD-AGI/PrimusClaw#304", "AMD-AGI/Primus-SaFE#837"];
 
-    // A message of 2026-11-06, as the channel sent it: handed over as Quinn, Reed, both pull requests, to merge.
+    // A message as the channel sent it: handed over as Quinn, Reed, both pull requests, to merge.
     const turn = await userTurn(alice, real, { context: ctx([quinn]) });
     const out = await rt.reviewStart(turn, { prs: PRS, merge: true, reviewer: "u-quinnreed" }) as Recorded;
     assert.equal(out.handed_off, true);
@@ -1565,7 +1565,7 @@ describe("assistant review tools", { skip }, () => {
       const after = await deliveries("已交给 Quinn, Reed 了。");
       assert.ok(after[0].dropped_at && !after[0].delivered_at, "the handoff dropped the say held before it: the chat's answer is the one message");
       assert.equal(shown("已交给 Quinn, Reed 了。"), 0, "and the session never shows it");
-      // What was streamed of each refused say is taken back on the turn's stream (2026-11-06 15:11Z: "已把 Primus" stayed as a message),
+      // What was streamed of each refused say is taken back on the turn's stream ("已把 Primus" stayed as a message),
       // and so is the turn's say text from the handoff on; the say that went through takes nothing back.
       assert.deepEqual(handoffVoids, [[alice.routerSid, turn.mid, "handed_off"]]);
       rt.reviewToolPorts.voidStreamedSay = savedVoid;
@@ -1730,7 +1730,7 @@ describe("assistant review tools", { skip }, () => {
   });
 
   test("W6b the reviews asked of others are counted in all before the latest are listed: \"汇报进度\" counts from the totals", async () => {
-    // As on 2026-11-07 14:34: the router was shown the 20 latest and said "19 of the 20 merged" when 82 had been handed over.
+    // The router was shown the 20 latest and said "19 of the 20 merged" when 82 had been handed over.
     const rp = await import("../src/assistant/role-profile.js");
     const prompts = await import("../src/assistant/prompts.js");
     const frozen = (merged: boolean, verdict: string) => ({ status: "done", pr_url: null, verdict, merged, waiting_for: null, findings: null, note: null, pr_summary: null });
@@ -1755,13 +1755,13 @@ describe("assistant review tools", { skip }, () => {
     assert.equal(listed.length, 20, "the list stays the latest 20");
     const items = prompts.renderRouterItems([], listed, new Date(), totals);
     assert.ok(items.includes(`${prompts.ASKED_OF_OTHERS_HEADER}\nIn all: 25 in all in the last 24 hours (open ones, and ones closed in the last 24 hours; not this week's): 3 open, 22 closed, of the closed 18 merged and 4 with changes requested. Only the 20 most recently updated are listed below.`), items);
-    // The window goes with the numbers, never under a week's heading; a week's count is brief's (2026-11-08, "这周研发进度").
+    // The window goes with the numbers, never under a week's heading; a week's count is brief's ("这周研发进度").
     assert.match(items, /Any of these numbers is said with its window, in the user's language \(过去 24 小时 \/ in the last 24 hours\), never under a week's heading; for this week's count, call brief with range week/);
     assert.match(items, /never from counting the lines below, and a list of them says it is the latest 20 of 25\./);
     assert.match(prompts.formatAskedOfOthersTotals(3, { total: 3, open: 1, closed: 2, merged: 2, changes_requested: 0 }), /Every one of them is listed below\. Any of these numbers is said with its window/);
   });
 
-  // --- 2026-11-18 (option A): under fully_auto, the person's own "替我 review 并合入" merges once the review approves --------------
+  // --- option A: under fully_auto, the person's own "替我 review 并合入" merges once the review approves --------------
 
   test("S8f merge=true from the router merges unasked only for a fully_auto user: start and restart hand across the mode read now, and say so", async () => {
     const item = await reviewItem(alice, 1, { owner: "AMD-AGI", repo: "PrimusClaw", number: 254 });

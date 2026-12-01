@@ -15,7 +15,7 @@
  *   Q7 the router's prompt says each of the rules of router-v10 and router-read-v7
  *   Q8 what the router can do is told from the tool catalog: each write of its servers, done by an item that asks first, never "read-only"
  *   Q9 a text the user asked for in a language they named (a translation) is said in it at once, not refused and rewritten with a label
- *      before it (2026-11-06); any other message in that language to a Chinese user still is
+ *      before it; any other message in that language to a Chinese user still is
  *   Q10 say follows the language the user chose in their channel (`channel_context.reply_language`), not the one their message is in:
  *      an English answer to a Chinese message of a /lang en user goes through; one to an English message of a /lang zh user is refused,
  *      unless the message asked for English by name (translate, answer in English, an English reply); a Chinese answer to a /lang en user
@@ -440,7 +440,7 @@ describe("router quality, the prompt", () => {
       ["a premise that does not hold is said first", /When they show nothing unhealthy now, say in the first line that the premise does not hold now, with what you read/],
       // On v13: Rocky Linux 9 and Oracle Linux 8 listed for MI355X from an Instinct-wide list.
       ["support for one named product from its matrix", /When the question names one product \(a GPU model such as MI355X\), read that version's compatibility matrix itself, not only its release notes, and give only what it states for that product/],
-      // (2026-11-07): 研发进度 answered "17 merged, only 3 open" from 20 of the merged pull requests (complete: false) with a
+      // 研发进度 answered "17 merged, only 3 open" from 20 of the merged pull requests (complete: false) with a
       // release-gate fixture among the open ones.
       ["a part is never answered as all", /A lookup that is not all of what the question asks about \(complete is false, total_count is null, partial is set, in_result is more than shown, or the state lists the latest N of a larger total\) is never answered as if it were all/],
       ["read the rest or a window first", /the next page while the result gives a next_page, or one read that covers the question's window \(pr_list with since/],
@@ -514,7 +514,7 @@ describe("router quality, the prompt", () => {
     assert.match(abilities, /Never call yourself read-only, and never say you cannot write, change or send something listed here or there/);
     assert.match(abilities, /Never label any part of the answer read-only either \(no 只读 or read-only as a heading/);
     assert.match(abilities, /Its worker asks the user on a card before each of these writes runs, so say yes: you can, and it will ask them to approve the change first/);
-    // router-read-v18: what it can do is read from claw_capabilities first, and its own tools act by themselves (2026-11-23: "every change
+    // router-read-v18: what it can do is read from claw_capabilities first, and its own tools act by themselves ("every change
     // needs a worker and a confirmation" was said as a limit, false for its own tools and for a fully_auto merge).
     assert.match(abilities, /^What you can do\nWhen the user asks what you can do, or whether you can do something, call claw_capabilities first/);
     assert.match(abilities, /Your own tools change things themselves, with no worker: claw_capabilities lists which act at once \(acts_at_once\) and which show the user a card first \(asks_first\)/);

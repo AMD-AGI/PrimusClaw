@@ -227,8 +227,8 @@ export function isMcpTimeout(err: unknown): boolean {
 
 /**
  * How long one call of a tool that may be repeated (`annotations.idempotentHint`) is waited for before it is sent again. Above every
- * `review_start` the live router made in three days (2026-11-05..07: p50 1.8 s, p99 10.5 s, slowest 19.6 s), below the SDK's 60 s,
- * which is what a lost answer used to cost: the router waited the whole minute and then knew nothing (2026-11-07 07:14Z).
+ * `review_start` the live router made in three days (p50 1.8 s, p99 10.5 s, slowest 19.6 s), below the SDK's 60 s,
+ * which is what a lost answer used to cost: the router waited the whole minute and then knew nothing.
  */
 export const IDEMPOTENT_CALL_TIMEOUT_MS = 30_000;
 /** Sends after the first, of a repeatable tool whose answer did not come in time: one, so two waits are the most a turn spends. */

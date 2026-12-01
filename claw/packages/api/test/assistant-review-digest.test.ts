@@ -8,7 +8,7 @@
  * Skipped without DATABASE_URL, and a skip is not a pass.
  *
  *   S1  not before the interval after the first mark; then one message, the marks cleared; nothing marked, nothing said
- *   S2  the example of 2026-11-24: five reviews of three pull requests are one message of three lines, the three reviews of one is one line
+ *   S2  the worked example: five reviews of three pull requests are one message of three lines, the three reviews of one is one line
  *   S3  how each ended is said as it was: approved and merged, approved only, changes requested, comment only, merged by someone else, stopped,
  *       no conclusion
  *   S4  `/approvals summary`: 240 waits four hours, 15 is the shortest, off says nothing and drops the marks; each person has their own

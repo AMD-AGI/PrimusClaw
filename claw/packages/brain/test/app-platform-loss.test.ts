@@ -4,7 +4,7 @@
 /**
  * A sandbox the platform takes away is not the application failing.
  *
- * 2026-11-09: a hosted smoke run ended "app run ended: restarts exhausted" while its
+ * A hosted smoke run ended "app run ended: restarts exhausted" while its
  * site was down (134 of 219 nodes down, then none usable). The app was moved about six
  * times in an hour -- node after node lost, then sandboxes no node would take -- and
  * every move spent one of its `max_restarts`, though the application never crashed.

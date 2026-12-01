@@ -79,7 +79,7 @@ func TestNotReadyRecordsWhichCheckFailed(t *testing.T) {
 
 // A Workload Manager that is not listening must classify as "refused" rather
 // than landing in the catch-all: connection refused and a hang are different
-// faults and the 2026-09-06 outage could not be told apart from the outside.
+// faults and an earlier outage could not be told apart from the outside.
 func TestNotReadyClassifiesRefused(t *testing.T) {
 	// Bind and immediately close, so the port is real and certainly closed.
 	l := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))

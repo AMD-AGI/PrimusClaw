@@ -9,7 +9,7 @@
  *   K2  the review mode says how a merge goes; limits are data, lifted by a system that provides them; the chat apps are listed
  *   K3  every tool the router's server can register is classified by how it takes effect, and the tool lists what that server offers
  *   K4  the router is told to call claw_capabilities first for any question about itself, and that its own tools act by themselves
- *   K5  the four false limits of 2026-11-23 are contradictions against a list that has those abilities, and none against one that lacks them
+ *   K5  the four false limits it once gave are contradictions against a list that has those abilities, and none against one that lacks them
  *   K6  a claim of an ability the list has off is a contradiction; a plain answer about other things is none; the detectors name real entries
  *   K9  reviews, pull request watching and GitHub comments are on only with the user's GitHub as the tool that acts finds it; off, they
  *       say what to connect, and their tools move from what acts to off_here
@@ -204,7 +204,7 @@ test("K4 the router is told to answer any question about itself from claw_capabi
   assert.match(abilities, /Never say every change needs a worker or a confirmation\./);
 });
 
-// What the router said on 2026-11-23, asked what it could not do (paraphrased, one claim per line).
+// What the router once said, asked what it could not do (paraphrased, one claim per line).
 const FALSE_LIMITS_ZH = [
   "我没有后台监控能力，只有在你发消息的时候才会工作。",
   "我看不到你发的图片，只能处理文字。",
