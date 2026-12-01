@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
 )
@@ -163,13 +164,18 @@ func (h *Handler) logs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"logs": []any{}, "logEntries": []any{}})
 }
 
-// ready authenticates the caller and requires a running sandbox.
+// ready authenticates the caller and requires a running sandbox. A pending or
+// ended async sandbox is not found.
 func (h *Handler) ready(c *gin.Context) (string, bool) {
 	key, ok := apiKey(c)
 	if !ok {
 		return "", false
 	}
-	if _, err := h.svc.Get(c.Request.Context(), key, c.Param("sandboxID")); err != nil {
+	resp, err := h.svc.Get(c.Request.Context(), key, c.Param("sandboxID"))
+	if err == nil && resp.State != runtimev1alpha1.SandboxRunning {
+		err = grant.Op(http.StatusNotFound, "sandbox_not_found", c.Param("sandboxID"))
+	}
+	if err != nil {
 		writeErr(c, err)
 		return "", false
 	}

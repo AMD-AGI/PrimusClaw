@@ -43,6 +43,11 @@ controlplane:
     sandboxNodeSelector: ""
     registrySecret: ""
     watchInterval: "30s"
+    # Comma-separated Workload label key prefixes an E2B create may set through
+    # agent-sandbox.io/label.<key> metadata (E2B_LABEL_KEY_PREFIXES), for
+    # example "primus-claw/,team". A key matches when it equals or starts with
+    # an entry. Empty refuses every label.* key.
+    e2bLabelKeyPrefixes: ""
     # Extra CA anchors for sandboxes whose egress sits behind a TLS-intercepting
     # proxy, supplied per environment instead of baked into an image.
     # sandboxExtraCAConfigMap names a ConfigMap whose keys are PEM certificates;

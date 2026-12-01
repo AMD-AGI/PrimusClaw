@@ -50,6 +50,20 @@ type CreateRequest struct {
 	SigningKeyPEM string
 	// AvoidNodes are node names the Workload prefers not to run on, space-separated.
 	AvoidNodes string
+	// Image replaces the template image when set.
+	Image string
+	// CPU, Memory and EphemeralStorage replace the template quantities when set.
+	CPU              string
+	Memory           string
+	EphemeralStorage string
+	// GPUs replaces the template GPU count when not nil.
+	GPUs *int
+	// Labels are added to the Workload labels. Platform labels win.
+	Labels map[string]string
+	// NodeLabels are required node labels merged into the Workload customerLabels.
+	NodeLabels map[string]string
+	// Priority is the Workload priority. Nil keeps the default.
+	Priority *int64
 }
 
 // CreateResult is the running sandbox address.
@@ -67,6 +81,10 @@ type CreateResult struct {
 	// space-separated (including any the create also avoided), or "" when it
 	// prefers none.
 	PreferredNodes string
+	// QueuePosition is the queue position of a pending Workload, 0 when unknown.
+	QueuePosition int
+	// PendingReason is the status text of a pending Workload, when known.
+	PendingReason string
 }
 
 // Runner creates and deletes sandboxes. It must not inject a platform inference key.
