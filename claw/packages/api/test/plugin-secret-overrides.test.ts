@@ -15,8 +15,11 @@
  *   M1 a model is not given into a variable named like a credential
  *   C2 a secret value is still held to its rule, and the refusal does not echo it
  *   C4 a secret that is the replacement text itself is refused
+ *   C5 a secret holding a control character (a newline, a tab, NUL, DEL) is refused and not echoed; an ordinary variable is not held to it
  *   C3 a secret too short to be scrubbed is refused (7 characters), one that can be is accepted (8)
  *   U1 a URL that carries a credential is refused as an ordinary variable's value, whatever the variable is called; endpoints pass
+ *   P1 a manifest `env` value for a variable the declaration marks secret is one issue per variable (`secretDefaultIssues`, the one list
+ *      the launch and every plugin write read)
  *   N1 a name that looks like a credential and is not declared secret is refused; declared secret it is accepted
  *   N2 the names a live plugin declares overridable today are not credential-looking and still pass
  *   H1 the Idempotency-Key hash of a request that sets no secret env is the one it always was
@@ -34,6 +37,7 @@ import {
   overridableDeclarationProblems,
   overrideKeys,
   overridesAudit,
+  secretDefaultIssues,
   secretEnvNames,
 } from "../src/marketplace/plugin-overrides.js";
 import { BadRequestError } from "../src/shared/errors.js";
@@ -208,6 +212,61 @@ test("a secret that is the text a scrubbed value is replaced with is refused", (
     reason: "a secret cannot be the text a scrubbed value is replaced with, or it cannot be scrubbed from the application's output",
   }]);
   assert.ok(checkOverrides({ env: { STORE_TOKEN: "[redacted]x" } }, free, "app").ok, "only the text itself");
+});
+
+// C5
+test("a secret holding a control character is refused, and the refusal does not name it", () => {
+  const refusal = {
+    field: "overrides.env.STORE_TOKEN",
+    reason: "a secret cannot contain a control character (U+0000 to U+001F, U+007F): it would not be found in output printed line by line, and a NUL cannot reach the environment",
+  };
+  // Inside the value (surrounding whitespace is the existing refusal): a newline, CRLF, a tab, NUL, an escape and DEL.
+  for (const value of ["Zk3Qp9Lw\n7Xv2Nb5Hd8", "Zk3Qp9Lw\r\n7Xv2Nb5Hd8", "Zk3Qp9Lw\t7Xv2Nb5Hd8", "Zk3Qp9Lw\u00007Xv2Nb5Hd8", "Zk3Qp9Lw\u001b[31m7Xv2Nb5Hd8", "Zk3Qp9Lw\u007f7Xv2Nb5Hd8", "Zk3Qp9Lw\u001f7Xv2Nb5Hd8"]) {
+    const r = checkOverrides({ env: { STORE_TOKEN: value } }, PLUGIN, "app");
+    assert.ok(!r.ok, JSON.stringify(value));
+    assert.deepEqual(r.problems, [refusal], JSON.stringify(value));
+    assert.ok(!JSON.stringify(r).includes("7Xv2Nb5Hd8"), "the refusal names the value");
+  }
+  // The same, too short to be scrubbed: one refusal, the control character's.
+  const shortWithNewline = checkOverrides({ env: { STORE_TOKEN: "Ab3\nxYz" } }, PLUGIN, "app");
+  assert.ok(!shortWithNewline.ok);
+  assert.deepEqual(shortWithNewline.problems, [refusal]);
+  // Only the control characters: a space inside, a non-ASCII letter and the characters either side of the range are values.
+  for (const value of ["Zk3Qp9Lw 7Xv2Nb5Hd8", "Zk3Qp9Lw\u00e97Xv2Nb5Hd8", "Zk3Qp9Lw\u00207Xv2Nb5Hd8", "Zk3Qp9Lw\u007e7Xv2Nb5Hd8"]) {
+    const r = checkOverrides({ env: { STORE_TOKEN: value } }, PLUGIN, "app");
+    assert.ok(r.ok, `${JSON.stringify(value)}: ${JSON.stringify(r)}`);
+    assert.deepEqual(r.secrets, { STORE_TOKEN: value });
+  }
+  // An ordinary variable is not held to it: such a value is stored and given as before.
+  const plain = checkOverrides({ env: { PLAIN_NOTE: "a\tb" } }, PLUGIN, "app");
+  assert.ok(plain.ok, JSON.stringify(plain));
+  assert.deepEqual(plain.values, { env: { PLAIN_NOTE: "a\tb" } });
+});
+
+// P1
+test("a manifest value for a variable the declaration marks secret is an issue, one per variable, whatever else the declaration says", () => {
+  const manifestWith = (env: Record<string, string>) => ({ ...MANIFEST, env: { KEEP: "1", ...env } });
+  const issue = (name: string) => ({
+    path: `env.${name}`,
+    reason: "the plugin declares this variable secret, so its manifest cannot hold a value for it: a launch gives it",
+  });
+  const decl = { env: { STORE_TOKEN: { secret: true }, OTHER_SECRET: { secret: true }, STORE_URL: {}, PLAIN_NOTE: { secret: false } } };
+  assert.deepEqual(secretDefaultIssues(manifestWith({ STORE_TOKEN: "a-default" }), decl), [issue("STORE_TOKEN")]);
+  assert.deepEqual(
+    secretDefaultIssues(manifestWith({ STORE_TOKEN: "a", OTHER_SECRET: "b", STORE_URL: "https://store.example.invalid" }), decl),
+    [issue("STORE_TOKEN"), issue("OTHER_SECRET")],
+  );
+  // Ordinary variables, a variable the manifest does not set and a manifest with no env keep passing.
+  assert.deepEqual(secretDefaultIssues(manifestWith({ STORE_URL: "https://store.example.invalid", PLAIN_NOTE: "x" }), decl), []);
+  assert.deepEqual(secretDefaultIssues(manifestWith({}), decl), []);
+  assert.deepEqual(secretDefaultIssues({ ...MANIFEST, env: undefined }, decl), []);
+  // No declaration, a declaration with no secret and one that is malformed (which reads as none, as at launch) have nothing to refuse.
+  assert.deepEqual(secretDefaultIssues(manifestWith({ STORE_TOKEN: "a-default" }), undefined), []);
+  assert.deepEqual(secretDefaultIssues(manifestWith({ STORE_TOKEN: "a-default" }), { env: { STORE_TOKEN: {} } }), []);
+  assert.deepEqual(secretDefaultIssues(manifestWith({ STORE_TOKEN: "a-default" }), { env: { STORE_TOKEN: { secret: "yes" } } }), []);
+  // What is not a manifest has no env to read, and a name that is on Object.prototype is no variable the manifest sets.
+  for (const notManifest of [undefined, null, "x", 3, [], { env: "x" }]) assert.deepEqual(secretDefaultIssues(notManifest, decl), []);
+  assert.deepEqual(secretDefaultIssues(manifestWith({}), { env: { toString: { secret: true } } }), []);
 });
 
 // C3

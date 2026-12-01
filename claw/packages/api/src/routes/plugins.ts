@@ -24,6 +24,7 @@ import {
   UpsertToolTypeChangeError,
 } from "../shared/errors.js";
 import {
+  assertNoSecretManifestDefaults,
   assertStorableAppManifest,
   commitImportSelections,
   enrichDiscoverCandidatesNameFlags,
@@ -556,6 +557,7 @@ export async function registerPluginRoutes(app: FastifyInstance): Promise<void> 
     const body = req.body as JsonObject;
     try {
       assertStorableAppManifest(body?.resource);
+      assertNoSecretManifestDefaults(body);
       const row = await MarketplaceDb.pluginInsert({
         ...body,
         owner_user_id: u.userId,
@@ -673,6 +675,7 @@ export async function registerPluginRoutes(app: FastifyInstance): Promise<void> 
     raw.author = (u.userName || "").trim() || null;
     try {
       if ("resource" in raw) assertStorableAppManifest(raw.resource);
+      assertNoSecretManifestDefaults(raw, existing);
       const out = await MarketplaceDb.pluginUpdate(id, raw);
       if (!out) return reply.status(404).send(authErrorPayload("not_found", "plugin not found"));
       return { ok: true, data: await formatPluginRow(out, true) };

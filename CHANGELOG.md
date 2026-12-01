@@ -121,10 +121,11 @@ release version, and its `appVersion` stays `latest`.
   grant keys are), `metadata.plugin_overrides` and the manifest stored on the run keep `[sealed override secret of <task id>]` in its place, and the
   `Idempotency-Key` hash of a request that sets one holds a keyed digest of the value (a request that sets none hashes as
   before). Brain gives the application the value at every start, including a restart and a takeover, adds it to what it
-  scrubs from `exit.json`, errors and event lines, and the API scrubs it from the `last_exit` it stores; the sealed copy is
+  scrubs from `exit.json`, errors and event lines, and the API scrubs it from the `last_exit` it stores (what the application returns through its
+  session MCP, and the files it writes, are not scrubbed: an application must not put the secret there); the sealed copy is
   dropped when the run ends. A secret's rule has no `enum` or `pattern` (a plugin read returns the declaration), and an ordinary variable whose value is a
   URL that carries a credential is refused whatever it is called. A secret of fewer than 8 characters, or that is the text
-  `[redacted]`, is refused, since it could not be scrubbed, and so is a
+  `[redacted]`, or that holds a control character (a line break, a tab, NUL), is refused, since it could not be scrubbed or put in an environment, and so is a
   request that gives a secret's value again in its input, its resources, an ordinary variable, the plugin's own manifest or its
   `Idempotency-Key` (`400 secret_override_repeated`). A launch that
   sets a variable whose name looks like a credential (token, secret, password, credential, auth, `API_KEY`, those words and
@@ -137,7 +138,7 @@ release version, and its `appVersion` stays `latest`.
   drained), and a Brain starts nothing while the API serves no value for a placeholder in the manifest; a Brain and an API
   replica that both predate this release cannot be held back, so declare `secret` only after the rollout has finished.
   The placeholder names the run, so no text of a plugin's manifest or a request is taken for it, and a plugin's manifest cannot
-  hold a value for a variable the plugin declares secret (`422 app_manifest_invalid` at launch). See
+  hold a value for a variable the plugin declares secret (`422 app_manifest_invalid`, at launch and when the plugin is written). See
   `claw/docs/plugins.md`, "Secret variables".
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox

@@ -41,7 +41,7 @@
 import { createContext, runInContext } from "node:vm";
 import { APP_SECRET_OVERRIDE_MARKER, SCRUB_MIN_SECRET_LENGTH, SCRUB_REPLACEMENT } from "@claw/protocol";
 import { isCredentialBearingUri, isCredentialName } from "@claw/utils";
-import { BadRequestError } from "../shared/errors.js";
+import { BadRequestError, type ManifestIssue } from "../shared/errors.js";
 
 /** The surfaces a plugin is launched from. */
 export type OverrideSurface = "app" | "task";
@@ -611,6 +611,28 @@ export function looksLikeCredentialName(name: string): boolean {
   return isCredentialName(name);
 }
 
+/** A control character: a secret holds none (see {@link checkOverrides}). */
+const SECRET_CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+const SECRET_CONTROL_CHARACTER_REASON =
+  "a secret cannot contain a control character (U+0000 to U+001F, U+007F): it would not be found in output printed line by line, and a NUL cannot reach the environment";
+
+/**
+ * The issues of an app manifest that sets a value (`env`) for a variable the declaration `overridable` marks secret: a launch gives
+ * that variable, sealed, and a value in the plugin's own manifest would be a credential kept in the plugin and copied into every
+ * run's manifest in the clear, and left out of what Brain scrubs. One issue per variable, in the manifest's order; none for anything
+ * that is not a manifest, and none from a declaration that reads as none ({@link secretEnvNames}).
+ *
+ * The one list a launch (tasks/app-run.ts, 422 `app_manifest_invalid`) and every plugin write (marketplace/plugins.ts, the same
+ * refusal) read, so a plugin cannot be stored that every launch then refuses.
+ */
+export function secretDefaultIssues(manifest: unknown, overridable: unknown): ManifestIssue[] {
+  const env = isPlainObject(manifest) && isPlainObject(manifest.env) ? manifest.env : {};
+  return [...secretEnvNames(overridable, Object.keys(env))].map((name) => ({
+    path: `env.${name}`,
+    reason: "the plugin declares this variable secret, so its manifest cannot hold a value for it: a launch gives it",
+  }));
+}
+
 /**
  * Which of `names` the stored declaration `overridable` marks `secret: true`.
  * A malformed declaration reads as none, as {@link storedOverridable} reads it.
@@ -734,6 +756,10 @@ export function checkOverrides(
             continue;
           }
           entries.push([name, s]);
+        } else if (SECRET_CONTROL_CHARACTER.test(s)) {
+          // Surrounding whitespace is refused above; one inside would split the value across the lines an application prints, which the
+          // exact-match scrub does not find, and a NUL cannot be put in an environment variable at all.
+          out.push({ field: `${at}.${name}`, reason: SECRET_CONTROL_CHARACTER_REASON });
         } else if (s.length < SCRUB_MIN_SECRET_LENGTH) {
           out.push({ field: `${at}.${name}`, reason: `a secret must be at least ${SCRUB_MIN_SECRET_LENGTH} characters, or it cannot be scrubbed from the application's output` });
         } else if (s === SCRUB_REPLACEMENT) {

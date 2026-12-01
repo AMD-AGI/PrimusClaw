@@ -21,7 +21,7 @@ import pino from "pino";
 import { S3_API_ENDPOINT, S3_PLUGINS_BUCKET } from "../config.js";
 import { MarketplaceDb, type JsonObject } from "../infra/db.js";
 import { getS3Client, S3_LIST_PAGE_KEYS } from "../infra/s3-client.js";
-import { storedOverridable } from "./plugin-overrides.js";
+import { secretDefaultIssues, storedOverridable } from "./plugin-overrides.js";
 import {
   AccessDeniedError,
   AppManifestInvalidError,
@@ -652,6 +652,24 @@ export function assertStorableAppManifest(resource: unknown): void {
   if (issues.length > 0) throw new AppManifestInvalidError(issues.slice(0, 20));
 }
 
+/**
+ * Refuse a write that leaves a plugin whose app manifest sets a value (`env`) for a variable its `overridable` declaration marks
+ * `secret` ({@link secretDefaultIssues}): every launch of it is refused (422 app_manifest_invalid, the same issue), so it is not stored.
+ *
+ * The two halves are read as the write leaves them: a request's `resource` and `overridable` where it names them, the stored row's
+ * (`stored`) for the one it does not. A write that names neither changes nothing about either and is not checked. The manifest's own
+ * checks are {@link assertStorableAppManifest}'s and are not repeated here, so a declaration can still be fixed on a plugin whose
+ * stored manifest fails them.
+ */
+export function assertNoSecretManifestDefaults(request: JsonObject, stored?: JsonObject): void {
+  if (!("resource" in request) && !("overridable" in request)) return;
+  const resource = "resource" in request ? request.resource : stored?.resource;
+  const overridable = "overridable" in request ? request.overridable : stored?.overridable;
+  const app = isPlainRecord(resource) ? resource.app : undefined;
+  const issues = secretDefaultIssues(isPlainRecord(app) ? app.manifest : undefined, overridable);
+  if (issues.length > 0) throw new AppManifestInvalidError(issues.slice(0, 20));
+}
+
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -665,6 +683,7 @@ async function upsertPluginOnce(
 ): Promise<[JsonObject, string]> {
   const rows = await MarketplaceDb.pluginsActiveByName(name);
   if (!rows.length) {
+    assertNoSecretManifestDefaults(payload);
     const row = await MarketplaceDb.pluginInsert({ ...payload, name, version: ver });
     return [await formatPluginRow(row), "created"];
   }
@@ -679,6 +698,7 @@ async function upsertPluginOnce(
     if (isAdmin && !sameActorOwner(actingUserId, source.owner_user_id)) {
       delete patch.owner_user_id;
     }
+    assertNoSecretManifestDefaults(patch, match);
     const updated = await MarketplaceDb.pluginUpdate(Number(match.id), patch);
     if (!updated) throw new UpsertConflictError();
     return [await formatPluginRow(updated), "updated"];
@@ -752,6 +772,7 @@ export async function createPluginNewVersion(
   };
   if (overrides) Object.assign(payload, overrides);
   assertStorableAppManifest(payload.resource);
+  assertNoSecretManifestDefaults(payload);
   // A new version of a temporary plugin is temporary until the same instant,
   // unless the request names its own expiry (or null for none).
   const inheritExpiresAt = src.expires_at ? new Date(src.expires_at as string | Date) : null;

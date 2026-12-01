@@ -411,7 +411,7 @@ and is returned by every plugin read. An invalid declaration is
   "env": {
     "SOURCE_SHA": { "pattern": "^[0-9a-f]{40}$", "description": "Commit to build from" },
     "MODE": { "enum": ["fast", "full"] },
-    "STORE_TOKEN": { "secret": true, "pattern": "^[A-Za-z0-9_-]{16,}$", "description": "Credential of the store the app writes to" }
+    "STORE_TOKEN": { "secret": true, "maxLength": 256, "description": "Credential of the store the app writes to" }
   },
   "sandbox_templates": {
     "runner": {
@@ -546,8 +546,9 @@ store's address as a second, ordinary variable. No other rule has the key. A plu
 returns the declaration, and an `enum` or a `pattern` can be made to match exactly the secret,
 so a secret's rule has neither (`maxLength` bounds it). The
 launch still gives it in `overrides.env`, and the value is checked against the
-rule like any other (and must be at least 8 characters, and not the text `[redacted]`: a shorter one, or that one, cannot be
-scrubbed from the application's output, so it is `400 plugin_overrides_invalid`).
+rule like any other (and must be at least 8 characters, hold no control character (U+0000 to U+001F, U+007F: a line break, a tab,
+NUL), and not be the text `[redacted]`: a shorter one, one with a line break in it, or that one, cannot be
+scrubbed from the application's output, and a NUL cannot be put in an environment variable, so it is `400 plugin_overrides_invalid`).
 What the platform then does with it:
 
 - **Sealed with the run.** The value goes into `claw_app_runs.override_secrets_enc`,
@@ -574,6 +575,11 @@ What the platform then does with it:
   `exit.json`, errors and forwarded event lines (and the API removes from the
   `last_exit` it stores): the exact value, and its JSON-escaped form, is replaced by
   `[redacted]`, the longest first, so a secret that holds another goes whole. A value the application changed first (encoded, cut) is not recognised.
+  That is the whole of the scrub. It does **not** cover what the application returns through its
+  session MCP: the results of a turn's `mcp__<server>__<tool>` calls go from Brain's MCP client to the model's context and the
+  transcript as the application answered them, without these values being looked for; nor does it cover the files the application
+  writes, those of the shared workspace included, which are stored and read as written. An application must not put
+  the secret into an MCP tool result (an error it returns there included) or into a file.
 - **Given once.** A request that gives a secret's value again in its `input`, its `resources`, an
   ordinary variable, the plugin's own manifest or its `Idempotency-Key` (which the run's row keeps) is refused (`400 secret_override_repeated`, naming the variable), since the copy there would be
   stored in the clear by the caller's own hand.
@@ -600,7 +606,10 @@ as given, and a credential does not belong in them.
 
 The placeholder names the run, so no text in a plugin's manifest or in a caller's request is
 taken for it; Brain looks for the run's own. A plugin's manifest cannot hold a value for a variable
-the plugin declares secret (`422 app_manifest_invalid` at launch): the launch gives it.
+the plugin declares secret: the launch gives it. A write that would leave a plugin so is refused
+(`422 app_manifest_invalid`, an issue at `env.<NAME>`; at create, upsert, `PUT`/`PATCH` and new version,
+whichever of the manifest and the declaration the request changes, read against the other as it is stored), and so is a launch of
+a plugin stored so before (by an API without this check, or by hand).
 
 A plugin can declare `secret` only through an API of the release that has it: an older
 one refuses the declaration when it is written, and reads one stored by a newer API as
