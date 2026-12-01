@@ -3,8 +3,8 @@
 
 /**
  * The Teams settings for Service Bus: a namespace reached as the worker's own identity, or the connection strings. The
- * outbound queue's side (the send connection string) is read only with OUTBOUND_MODE=servicebus; the default, direct,
- * posts to Teams itself and has no outbound queue.
+ * outbound queue's side (the send connection string) is read with OUTBOUND_MODE=servicebus, the default;
+ * OUTBOUND_MODE=direct posts to Teams itself and has no outbound queue.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -23,7 +23,6 @@ function refused(pattern: RegExp | string): (e: unknown) => boolean {
 
 test("with a namespace service bus needs no connection string and both queues use the worker identity", () => {
   const s = teamsSettingsFromEnv({
-    OUTBOUND_MODE: "servicebus",
     SERVICEBUS_NAMESPACE: NAMESPACE.toUpperCase(),
     WORKER_IDENTITY_CLIENT_ID: CLIENT_ID,
     WORKER_IDENTITY_SUBJECT: SUBJECT,
@@ -44,39 +43,28 @@ test("with a namespace service bus needs no connection string and both queues us
 });
 
 test("without a namespace the connection strings are used as before", () => {
-  const s = teamsSettingsFromEnv({
-    OUTBOUND_MODE: "servicebus",
-    SERVICEBUS_LISTEN_CONNECTION_STRING: "l",
-    SERVICEBUS_SEND_CONNECTION_STRING: "s",
-  });
+  const s = teamsSettingsFromEnv({ SERVICEBUS_LISTEN_CONNECTION_STRING: "l", SERVICEBUS_SEND_CONNECTION_STRING: "s" });
   assert.equal(s.workerIdentity, undefined);
   assert.equal(s.bus.namespace, "");
   assert.equal(s.bus.listenConnectionString, "l");
   assert.equal(s.bus.sendConnectionString, "s");
+  assert.throws(() => teamsSettingsFromEnv({}), refused(/SERVICEBUS_LISTEN_CONNECTION_STRING/));
   assert.throws(
-    () => teamsSettingsFromEnv({ OUTBOUND_MODE: "servicebus" }),
-    refused(/SERVICEBUS_LISTEN_CONNECTION_STRING/),
-  );
-  assert.throws(
-    () => teamsSettingsFromEnv({ OUTBOUND_MODE: "servicebus", SERVICEBUS_LISTEN_CONNECTION_STRING: "l" }),
+    () => teamsSettingsFromEnv({ SERVICEBUS_LISTEN_CONNECTION_STRING: "l" }),
     refused("SERVICEBUS_SEND_CONNECTION_STRING is required"),
   );
 });
 
-test("direct mode, the default, needs the inbound queue only: the send connection string is not required or kept", () => {
-  const direct = { BOT_MSI_CLIENT_ID: CLIENT_ID, SERVICEBUS_LISTEN_CONNECTION_STRING: "l" };
-  for (const env of [
-    direct,
-    { ...direct, OUTBOUND_MODE: "direct" },
-    { ...direct, SERVICEBUS_SEND_CONNECTION_STRING: "s" },
-  ]) {
+test("OUTBOUND_MODE=direct needs the inbound queue only: the send connection string is not required or kept", () => {
+  const direct = { OUTBOUND_MODE: "direct", BOT_MSI_CLIENT_ID: CLIENT_ID, SERVICEBUS_LISTEN_CONNECTION_STRING: "l" };
+  for (const env of [direct, { ...direct, SERVICEBUS_SEND_CONNECTION_STRING: "s" }]) {
     const s = teamsSettingsFromEnv(env);
     assert.equal(s.outboundMode, "direct");
     assert.equal(s.bus.listenConnectionString, "l");
     assert.equal(s.bus.sendConnectionString, "");
   }
   assert.throws(
-    () => teamsSettingsFromEnv({ BOT_MSI_CLIENT_ID: CLIENT_ID }),
+    () => teamsSettingsFromEnv({ OUTBOUND_MODE: "direct", BOT_MSI_CLIENT_ID: CLIENT_ID }),
     refused(/SERVICEBUS_LISTEN_CONNECTION_STRING/),
   );
 });
@@ -98,7 +86,7 @@ for (const namespace of ["sb://example-ns.servicebus.windows.net/", "primus-safe
 
 test("a namespace without the worker identity refuses to start", () => {
   assert.throws(
-    () => teamsSettingsFromEnv({ BOT_MSI_CLIENT_ID: CLIENT_ID, SERVICEBUS_NAMESPACE: NAMESPACE }),
+    () => teamsSettingsFromEnv({ SERVICEBUS_NAMESPACE: NAMESPACE }),
     refused(
       "SERVICEBUS_NAMESPACE needs the worker identity: set WORKER_IDENTITY_CLIENT_ID, BOT_TENANT_ID, " +
         "BOT_ASSERTION_ISSUER, WORKER_IDENTITY_SUBJECT, BOT_ASSERTION_KEY_FILE",
@@ -108,8 +96,8 @@ test("a namespace without the worker identity refuses to start", () => {
 
 test("the install link is read from the environment and must be https", () => {
   const base = {
-    BOT_MSI_CLIENT_ID: CLIENT_ID,
     SERVICEBUS_LISTEN_CONNECTION_STRING: "x",
+    SERVICEBUS_SEND_CONNECTION_STRING: "y",
   };
   assert.equal(teamsSettingsFromEnv(base).installHintUrl, "");
   assert.equal(
@@ -128,8 +116,8 @@ test("a word of teams streaming that only an object's prototype knows is a typo 
     assert.throws(
       () =>
         teamsSettingsFromEnv({
-          BOT_MSI_CLIENT_ID: CLIENT_ID,
           SERVICEBUS_LISTEN_CONNECTION_STRING: "l",
+          SERVICEBUS_SEND_CONNECTION_STRING: "s",
           TEAMS_STREAMING: word,
         }),
       TeamsConfigError,

@@ -57,23 +57,12 @@ const deps = (files: Record<string, string> = {}) => ({
   },
 });
 
-const DIRECT: Env = { ...BASE, BOT_MSI_CLIENT_ID: CLIENT_ID };
+const DIRECT: Env = { ...BASE, OUTBOUND_MODE: "direct", BOT_MSI_CLIENT_ID: CLIENT_ID };
 const QUEUE: Env = { ...BASE, OUTBOUND_MODE: "servicebus" };
 
-test("the default outbound mode is direct: the connector alone, with no queue behind it", () => {
-  for (const env of [DIRECT, { ...DIRECT, OUTBOUND_MODE: "direct" }, { ...DIRECT, OUTBOUND_MODE: " " }]) {
+test("the default outbound mode is the queue and changes nothing", () => {
+  for (const env of [BASE, QUEUE, { ...BASE, OUTBOUND_MODE: "ServiceBus" }, { ...BASE, OUTBOUND_MODE: " " }]) {
     const settings = teamsSettingsFromEnv(env);
-    assert.equal(settings.outboundMode, "direct");
-    const built = directOutbound(settings, deps());
-    assert.ok(built.outbox instanceof ConnectorOutbox);
-    assert.ok(built.tokens instanceof ImdsTokenProvider);
-    assert.equal(built.queue, undefined);
-  }
-});
-
-test("OUTBOUND_MODE=servicebus is an explicit opt-in: the queue alone, and no bot token", () => {
-  for (const mode of ["servicebus", "ServiceBus"]) {
-    const settings = teamsSettingsFromEnv({ ...BASE, OUTBOUND_MODE: mode });
     assert.equal(settings.outboundMode, "queue");
     const built = queueOutbound(settings, new FakeBus(), deps());
     assert.ok(built.outbox instanceof ServiceBusOutbox);
@@ -82,15 +71,26 @@ test("OUTBOUND_MODE=servicebus is an explicit opt-in: the queue alone, and no bo
   }
 });
 
+test("OUTBOUND_MODE=direct uses the connector alone, with no queue behind it", () => {
+  for (const env of [DIRECT, { ...DIRECT, OUTBOUND_MODE: "Direct" }]) {
+    const settings = teamsSettingsFromEnv(env);
+    assert.equal(settings.outboundMode, "direct");
+    assert.equal(settings.bot.msiClientId, CLIENT_ID);
+    const built = directOutbound(settings, deps());
+    assert.ok(built.outbox instanceof ConnectorOutbox);
+    assert.ok(built.tokens instanceof ImdsTokenProvider);
+    assert.equal(built.queue, undefined);
+  }
+});
+
 test("direct mode without the identity and an unknown mode refuse to start", () => {
   assert.throws(() => teamsSettingsFromEnv({ ...BASE, OUTBOUND_MODE: "direct" }), /BOT_MSI_CLIENT_ID/);
-  assert.throws(() => teamsSettingsFromEnv(BASE), /BOT_MSI_CLIENT_ID/); // (direct is the default)
   assert.throws(() => teamsSettingsFromEnv({ ...BASE, OUTBOUND_MODE: "true" }), /OUTBOUND_MODE/);
 });
 
 test("the send connection string is the outbound queue's: direct mode needs none and reads none", () => {
   const listenOnly: Env = { SERVICEBUS_LISTEN_CONNECTION_STRING: BASE["SERVICEBUS_LISTEN_CONNECTION_STRING"] };
-  const direct = teamsSettingsFromEnv({ ...listenOnly, BOT_MSI_CLIENT_ID: CLIENT_ID });
+  const direct = teamsSettingsFromEnv({ ...listenOnly, OUTBOUND_MODE: "direct", BOT_MSI_CLIENT_ID: CLIENT_ID });
   assert.equal(direct.bus.sendConnectionString, "");
   // (production sets it until it is dropped: it is not kept, so nothing can use it)
   assert.equal(teamsSettingsFromEnv(DIRECT).bus.sendConnectionString, "");
@@ -369,7 +369,7 @@ test("with a namespace both queues use the worker identity; without one the conn
   assert.throws(() => busConnections(identity, undefined), StartupError);
   assert.equal(workerCredential(plain, deps()), undefined);
   // direct mode reads the inbound queue as the identity and has no outbound connection at all
-  const direct = teamsSettingsFromEnv({ ...identityEnv, BOT_MSI_CLIENT_ID: CLIENT_ID });
+  const direct = teamsSettingsFromEnv({ ...identityEnv, OUTBOUND_MODE: "direct", BOT_MSI_CLIENT_ID: CLIENT_ID });
   assert.deepEqual(busConnections(direct, credential), [inbound, undefined]);
 });
 

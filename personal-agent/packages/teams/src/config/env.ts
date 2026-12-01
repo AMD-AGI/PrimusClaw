@@ -230,7 +230,7 @@ function identityFor(env: Env, why: string): WorkerIdentity {
  * settings, which are then empty.
  */
 export function teamsSettingsFromEnv(env: Env, options: { readonly queues?: boolean } = {}): TeamsSettings {
-  const mode = oneOf(env, "OUTBOUND_MODE", ["direct", "servicebus"], "direct") === "direct" ? "direct" : "queue";
+  const mode = oneOf(env, "OUTBOUND_MODE", ["servicebus", "direct"], "servicebus") === "direct" ? "direct" : "queue";
   const namespace = busNamespace(env["SERVICEBUS_NAMESPACE"] ?? "");
   const keyvault = get(env, "SECRETS_SOURCE").toLowerCase() === "keyvault";
   const why = namespace ? "SERVICEBUS_NAMESPACE" : keyvault ? "SECRETS_SOURCE=keyvault" : "";

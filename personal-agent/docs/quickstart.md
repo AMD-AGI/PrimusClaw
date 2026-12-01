@@ -23,7 +23,7 @@ the agent loop against your LLM gateway. What you bring, and what this page sets
 | The worker (chat logic, Teams cards, its own store) | yes             | a host to run it, one Fernet key                                                                            |
 | Claw and its LLM gateway                            | yes, separately | a running deployment ([`deploy/`](../../deploy/README.md)) and its SaFE endpoint, a Claw API key per person |
 | Teams bot registration and app package              | no              | an Azure Bot, an app registration with a client secret (or a managed identity), a Teams app manifest        |
-| Service Bus queue                                   | no              | an Azure Service Bus namespace with the inbound queue                                                       |
+| Service Bus queues                                  | no              | an Azure Service Bus namespace with the inbound queue (and the outbound one for `OUTBOUND_MODE=servicebus`) |
 | The ingress between the bot and the inbound queue   | yes             | an Azure Function app (Flex Consumption, Node 24+) to deploy it to ([step 4](#4-the-ingress))               |
 
 ## Prerequisites
@@ -230,9 +230,9 @@ two icons) and upload it to your tenant. See Microsoft's
 
 ### 3. Service Bus
 
-One queue: the inbound one, with sessions enabled (one session per conversation keeps a conversation's messages in
-order). The worker posts to Teams itself and needs no outbound queue; create one only for the opt-in
-`OUTBOUND_MODE=servicebus` (the commands for it are marked below).
+The inbound queue, with sessions enabled (one session per conversation keeps a conversation's messages in order). This
+guide sets `OUTBOUND_MODE=direct` (step 5): the worker posts to Teams itself and has no outbound queue. Create the outbound
+queue only for the default `OUTBOUND_MODE=servicebus` (the commands for it are marked below).
 
 ```bash
 az servicebus namespace create -g <group> -n <namespace> --sku Standard
@@ -322,11 +322,9 @@ minutes; any failed enqueue), with what to set up before applying them and the G
 Set the bot's messaging endpoint (the `--endpoint` of step 2) to `https://<host>/api/messages`:
 `az bot update -g <group> -n <bot-name> --endpoint "https://$host/api/messages"`.
 
-**The outbound queue (only for `OUTBOUND_MODE=servicebus`).** With the worker's default, `OUTBOUND_MODE=direct`, skip this:
-the worker posts to Teams itself, there is no outbound queue, and the ingress needs no outbound settings. With the opt-in
-`OUTBOUND_MODE=servicebus`, the same Function app posts what the worker puts on the outbound queue. That needs a bot that is
-a user-assigned managed identity (step 2b), assigned to the Function app, and the app's identity allowed to receive from the
-outbound queue:
+**The outbound queue.** With the worker's default `OUTBOUND_MODE=servicebus`, the same Function app posts what the
+worker puts on the outbound queue. That needs a bot that is a user-assigned managed identity (step 2b), assigned to the
+Function app, and the app's identity allowed to receive from the outbound queue:
 
 ```bash
 az functionapp identity assign -g <group> -n <ingress-app> --identities <identity-resource-id>
@@ -338,29 +336,28 @@ az functionapp config appsettings set -g <group> -n <ingress-app> --settings \
   PRIMUSCLAW_OUTBOUND_SERVICEBUS__credential=managedidentity
 ```
 
-Without those settings the outbound trigger is not registered and the app serves the messaging endpoint alone, which is
-what a worker on `OUTBOUND_MODE=direct` needs.
+Without those settings the outbound trigger is not registered and the app serves the messaging endpoint alone; the
+worker then needs `OUTBOUND_MODE=direct`.
 
 ### 5. Configure the worker
 
 Copy [`examples/minimal-teams/.env.example`](../examples/minimal-teams/.env.example) to `.env` and fill it in. Keep the
 filled-in file out of any repository; it holds the encryption key, the bot's client secret and the connection strings.
 
-| Setting                                                                 | What to put there                                                                   |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `CLAW_API_URL`, `SAFE_API_URL`                                          | step 1                                                                              |
-| `PUBLIC_BASE_URL`                                                       | the worker's public https origin (your reverse proxy in front of port 8080)         |
-| `PA_ENCRYPTION_KEYS`                                                    | `openssl rand -base64 32 \| tr '+/' '-_'`; it encrypts the linked keys in the store |
-| `SERVICEBUS_LISTEN_CONNECTION_STRING`                                   | step 3 (`SERVICEBUS_SEND_CONNECTION_STRING` only with `OUTBOUND_MODE=servicebus`)   |
-| `OUTBOUND_MODE=direct`                                                  | the worker posts to the Bot Connector itself (the default; no outbound queue)       |
-| `BOT_CLIENT_ID`, `BOT_TENANT_ID`, `BOT_CLIENT_SECRET`                   | step 2a; paste the secret from `bot-client-secret` with an editor, then delete it   |
-| `BOT_MSI_CLIENT_ID`, `BOT_TOKEN_SOURCE=federated` and the four after it | step 2b instead of 2a; on an Azure host delete the five federated lines (`imds`)    |
+| Setting                                                                 | What to put there                                                                      |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `CLAW_API_URL`, `SAFE_API_URL`                                          | step 1                                                                                 |
+| `PUBLIC_BASE_URL`                                                       | the worker's public https origin (your reverse proxy in front of port 8080)            |
+| `PA_ENCRYPTION_KEYS`                                                    | `openssl rand -base64 32 \| tr '+/' '-_'`; it encrypts the linked keys in the store    |
+| `SERVICEBUS_LISTEN_CONNECTION_STRING`                                   | step 3 (`SERVICEBUS_SEND_CONNECTION_STRING` is not needed with `OUTBOUND_MODE=direct`) |
+| `OUTBOUND_MODE=direct`                                                  | the worker posts to the Bot Connector itself (no outbound queue, no queue fallback)    |
+| `BOT_CLIENT_ID`, `BOT_TENANT_ID`, `BOT_CLIENT_SECRET`                   | step 2a; paste the secret from `bot-client-secret` with an editor, then delete it      |
+| `BOT_MSI_CLIENT_ID`, `BOT_TOKEN_SOURCE=federated` and the four after it | step 2b instead of 2a; on an Azure host delete the five federated lines (`imds`)       |
 
-Everything else has a default; [configuration.md](configuration.md) describes every setting. The default,
-`OUTBOUND_MODE=direct`, needs nothing more than the bot's identity in the worker's settings; a reply that is not confirmed as delivered
-fails, is logged and is counted, and is never handed to a queue. `OUTBOUND_MODE=servicebus` is the opt-in alternative: it
-posts through the ingress's outbound trigger ([step 4](#4-the-ingress), a managed-identity bot only), without streaming
-or deletes, and never mixes with direct posting in one process.
+Everything else has a default; [configuration.md](configuration.md) describes every setting. The default
+`OUTBOUND_MODE=servicebus` posts through the ingress's outbound trigger ([step 4](#4-the-ingress), a managed-identity
+bot only); `direct` needs nothing more than the bot's identity in the worker's settings, and a reply that is not
+confirmed as delivered fails, is logged and is counted, and is never handed to a queue.
 
 ### 6. Run it
 

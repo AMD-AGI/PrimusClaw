@@ -5,11 +5,11 @@
  * The delivery probe: a synthetic message that takes the path every person's message takes, so a broken or slow path is
  * seen when nobody is writing, not when somebody's message is lost. The ingress puts a `primusclaw.probe` on the inbound
  * queue every few minutes (its timer, PRIMUSCLAW_PROBE_SCHEDULE) under its own session; the worker's consumer takes it
- * like any message and answers it here. With OUTBOUND_MODE=servicebus it answers the way it answers a person: one envelope
- * on the outbound queue, as it would put a typing indicator there, with an ack. The relay takes that envelope (operation
- * `probe`), posts nothing to Teams, and acks it back on the inbound queue as it acks a posted message.
+ * like any message and answers it here. With OUTBOUND_MODE=servicebus (the default) it answers the way it answers a
+ * person: one envelope on the outbound queue, as it would put a typing indicator there, with an ack. The relay takes that
+ * envelope (operation `probe`), posts nothing to Teams, and acks it back on the inbound queue as it acks a posted message.
  *
- * With the worker posting to Teams directly (OUTBOUND_MODE=direct, the default) there is no outbound queue and no relay: the
+ * With the worker posting to Teams directly (OUTBOUND_MODE=direct) there is no outbound queue and no relay: the
  * probe covers the hops that exist, the ingress, the inbound queue, the consumer and the handler, and is answered as soon
  * as the worker has it (`inboundOnly`); nothing is sent anywhere.
  *

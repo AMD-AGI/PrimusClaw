@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * How this worker reaches Teams, as its settings say, by one path and never two: by default the Bot Connector directly,
- * with the bot's token from IMDS, by workload identity federation or with an app registration's client secret, and no
- * queue behind it (a send that is not confirmed as delivered fails); with OUTBOUND_MODE=servicebus the outbound queue alone, for a relay to
- * post; in the release gate's test entry the gate's recording connector alone, with a made-up token and no queue at all.
+ * How this worker reaches Teams, as its settings say, by one path and never two: by default the outbound queue alone, for a
+ * relay to post; with OUTBOUND_MODE=direct the Bot Connector, with the bot's token from IMDS, by workload identity
+ * federation or with an app registration's client secret, and no queue behind it (a send that is not confirmed as
+ * delivered fails); in the release gate's test entry the gate's recording connector alone, with a made-up token and no
+ * queue at all.
  */
 import { readFileSync } from "node:fs";
 
@@ -161,13 +162,13 @@ export function gateOutbound(gate: GateEntry, deps: AssemblyDeps, stats?: Connec
   return { outbox, tokens, policy, close: () => outbox.close() };
 }
 
-/** OUTBOUND_MODE=servicebus: every send goes to the outbound queue, which a relay posts to Teams. */
+/** The default (OUTBOUND_MODE=servicebus): every send goes to the outbound queue, which a relay posts to Teams. */
 export function queueOutbound(settings: TeamsSettings, outbound: BusClient, deps: AssemblyDeps): Outbound {
   const queue = new ServiceBusOutbox(outbound, settings.bus.outboundQueue, deps.clock, deps.logger);
   return { outbox: queue, queue, tokens: undefined, policy: DEFAULT_CONNECTOR_HOSTS, close: () => queue.close() };
 }
 
-/** The default: the worker posts to the Bot Connector itself. There is no queue behind it, and nothing is handed to one. */
+/** OUTBOUND_MODE=direct: the worker posts to the Bot Connector itself. There is no queue behind it, and nothing is handed to one. */
 export function directOutbound(settings: TeamsSettings, deps: AssemblyDeps, stats?: ConnectorStats): Outbound {
   (deps.logger ?? silentLogger).info(
     "outbound mode: direct to the Bot Connector (no queue: a send that is not confirmed as delivered fails)",

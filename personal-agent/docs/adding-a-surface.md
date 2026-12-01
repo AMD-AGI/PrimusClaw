@@ -200,8 +200,8 @@ core's caller then shows the same thing another way. Core does not test the bool
 | `citations`      | Citations are shown.                                                                                                                                                                                           | `true`                | The surface drops them.                                                                                                                                                                                   |
 | `suggestions`    | Suggested replies are shown.                                                                                                                                                                                   | `true`                | The surface drops them.                                                                                                                                                                                   |
 
-Teams' caps are [`teamsCaps`](../packages/teams/src/caps.ts): in queue mode (`OUTBOUND_MODE=servicebus`, an opt-in; the
-default posts directly) a stream and a delete are not possible, so they are false there.
+Teams' caps are [`teamsCaps`](../packages/teams/src/caps.ts): in queue mode (`OUTBOUND_MODE=servicebus`) a stream and a
+delete are not possible, so they are false there.
 
 ## Inbound: the platform's events as core's
 
