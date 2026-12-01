@@ -542,7 +542,9 @@ release that reads them; an earlier one keeps sizing a GPU template per card.
 
 An `env` rule with `"secret": true` says the variable holds a credential, for
 example the token of a store the application writes to, given together with that
-store's address as a second, ordinary variable. No other rule has the key. The
+store's address as a second, ordinary variable. No other rule has the key. A plugin read
+returns the declaration, so a secret's rule cannot list its values (`enum`) or be a
+literal pattern (`^abc123$`); a pattern that describes the shape of the value is fine. The
 launch still gives it in `overrides.env`, and the value is checked against the
 rule like any other (and must be at least 8 characters, and not the text `[redacted]`: a shorter one, or that one, cannot be
 scrubbed from the application's output, so it is `400 plugin_overrides_invalid`).

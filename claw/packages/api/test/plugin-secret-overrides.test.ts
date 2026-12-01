@@ -110,6 +110,21 @@ test("`secret` is a boolean on an env rule and is no key of any other rule", () 
   const asModel = checkOverrides({ model: "kbt_Zk3Qp9Lw7Xv2Nb5Hd8Ts1Ay4Ge6Rj0Uc" }, mixed, "app");
   assert.ok(!asModel.ok);
   assert.deepEqual(asModel.problems, [{ field: "overrides.model", reason: "the plugin does not declare this overridable" }]);
+  // A declaration is returned by plugin reads: a secret's rule cannot hold the secret, as a list or as a literal pattern.
+  assert.deepEqual(
+    overridableDeclarationProblems({ env: { A_NAME: { secret: true, enum: ["kbt_Zk3Qp9Lw7Xv2"] } } }),
+    [{ field: "overridable.env.A_NAME.enum", reason: "a secret's rule cannot list its values: the declaration is returned by plugin reads" }],
+  );
+  for (const pattern of ["kbt_Zk3Qp9Lw7Xv2", "^kbt_Zk3Qp9Lw7Xv2$", "^kbt_Zk3Qp9Lw7Xv2", "kbt_Zk3Qp9Lw7Xv2$"]) {
+    assert.deepEqual(
+      overridableDeclarationProblems({ env: { A_NAME: { secret: true, pattern } } }),
+      [{ field: "overridable.env.A_NAME.pattern", reason: "a secret's rule cannot be a literal: the declaration is returned by plugin reads" }],
+      pattern,
+    );
+  }
+  assert.deepEqual(overridableDeclarationProblems({ env: { A_NAME: { secret: true, pattern: "^kbt_[A-Za-z0-9]{16,}$", maxLength: 64 } } }), []);
+  // An ordinary variable may list its values, and a literal pattern is its own business.
+  assert.deepEqual(overridableDeclarationProblems({ env: { A_NAME: { enum: ["fast", "full"] }, B_NAME: { secret: false, enum: ["x"] }, C_NAME: { pattern: "^fast$" } } }), []);
   assert.throws(() => normalizeOverridable({ env: { A_NAME: { secret: "yes" } } }), BadRequestError);
   assert.throws(() => normalizeOverridable(mixed.overridable), BadRequestError);
   assert.deepEqual(normalizeOverridable({ env: { A_NAME: { secret: true } } }), { env: { A_NAME: { secret: true } } });

@@ -164,6 +164,9 @@ export const OVERRIDE_LIMITS = {
   patternBudgetMs: 50,
 } as const;
 
+/** A pattern with no regular-expression syntax in it but its anchors: the text it matches, written out. */
+const LITERAL_PATTERN_RE = /^\^?[A-Za-z0-9_\-:/@=+%~]+\$?$/;
+
 /** The variable names an app manifest accepts; the manifest validator has the last word on reserved names. */
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A name that is a valid variable name and also a special property of every object; refused outright. */
@@ -317,6 +320,15 @@ function declarationProblems(v: Record<string, unknown>, out: OverrideProblem[],
           const rule = v.env[name];
           if (isPlainObject(rule) && rule.secret !== undefined && typeof rule.secret !== "boolean") {
             out.push({ field: `${at}.secret`, reason: "must be true or false" });
+          }
+          // A declaration is returned by every plugin read: it cannot hold the values of a secret, listed or written out as a pattern.
+          if (isPlainObject(rule) && rule.secret === true) {
+            if (rule.enum !== undefined) {
+              out.push({ field: `${at}.enum`, reason: "a secret's rule cannot list its values: the declaration is returned by plugin reads" });
+            }
+            if (typeof rule.pattern === "string" && LITERAL_PATTERN_RE.test(rule.pattern)) {
+              out.push({ field: `${at}.pattern`, reason: "a secret's rule cannot be a literal: the declaration is returned by plugin reads" });
+            }
           }
         }
       }
