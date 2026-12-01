@@ -359,6 +359,7 @@ export class ReviewChecks {
         lang: pickLang(ctx.text),
         reviewOnly: !ask.merge,
         actorLogin: state.login,
+        onBehalf: ask.origin === "on_behalf",
       });
       reviews.push(review);
       tickets.set(review, ticket);

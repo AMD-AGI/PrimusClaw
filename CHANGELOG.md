@@ -347,6 +347,25 @@ release version, and its `appVersion` stays `latest`.
   session bound to a pull request that no review item runs in is announced as any other). Deploy Claw before the personal agent: the personal agent needs the Claw release with this entry, or the person a
   review is asked of hears nothing of it until Claw is rolled. The summary key is `params.review_digest` on the item and its index is
   `idx_work_items_review_digest` (idempotent DDL at start); nothing else of the schema changes.
+- Claw, personal agent: a review sent for a person by their coordinator (a message posted into their own chat through the deployment's
+  on-behalf route, `channel_context.via: "on_behalf"`) is quiet on that person's side. Claw says so in a new optional field of the review
+  handoff, `review.origin: "on_behalf"` (the protocol's `AssistantReviewHandoff`; absent for a message the person typed, and a value a
+  channel does not know is read as absent, so a channel that ignores it keeps its old behaviour), keeps it in the handoff's record
+  (`claw_assistant_review_handoffs.origin`, nullable, idempotent DDL at start) and on the item the channel starts from it (`params.origin`,
+  also kept by a restart; a request's body cannot set it), and answers with it on that item (the optional `origin: "on_behalf"` of the
+  protocol's `StartedReview` in the answer to `POST /v1/assistant/reviews`). The personal agent goes quiet only for an item whose answer
+  says so, so an older Claw pod that took the handoff leaves the review told as any review is (its receipt, its card, its progress lines). Where it
+  goes quiet, the personal agent sends the person no receipt (unless the review waits for a slot, did not start, or its reviewer cannot be
+  reached for a confirmation), no card and no progress line but a failure. Claw sums up how those reviews ended (but not one the person
+  stopped themselves) in one message at the person's `/approvals summary` interval, apart from the summary the reviewer gets (`params.review_digest`): this one is kept on the item as
+  `params.requester_digest`, with its own index `idx_work_items_requester_digest`, and says how they ended (a line for each pull request, the
+  first eight, then how many more), whom the person asked (the reviewer's name, else who the review acts as), how many are still open and
+  how many failed. A failure still reaches the person at once through the personal agent's follow (what that follow does at its 24-hour
+  deadline is in the personal agent's changelog), and a merge that a conflict blocks through Claw's own notice to them, which is
+  unchanged. The echo line of such a request in the person's chat is written
+  by the deployment's plugin that serves `POST /primus-claw-agent/on-behalf` and is unchanged. Deploy Claw before the personal agent: the
+  personal agent needs the Claw release with this entry to be told `origin` (with an older Claw, or a pod of it that did not record it, it stays as it was), and a Claw ahead of a
+  personal agent that does not read the field only adds the summary to the old lines for a while.
 
 - Claw: a review whose held write lapsed is run again by the server instead of asking its reviewer "Review <pull request> again?". When
   the approval or merge a review held for the acting user went stale (the head moved before they answered) or expired (nobody

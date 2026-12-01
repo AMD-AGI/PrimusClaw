@@ -37,8 +37,15 @@ export const REQUESTER_VIEW_LIMIT_SECONDS = 24 * 3600;
 /** News is held this long for more to join it, at most this long in all. */
 export const VIEW_SETTLE_MS = 90_000;
 export const VIEW_HOLD_MS = 600_000;
-/** How often a last line is tried before it is left (to the next worker that starts). */
+/** How often a last line is tried before it is left (to the next worker that starts; at the deadline the rows go all the same). */
 export const DEADLINE_TRIES = 10;
+/**
+ * How long past its deadline (the stored one, so that a restart of the worker does not start it again) a follow goes on trying while Claw
+ * cannot answer a read or the chat refuses a line: then the rest is said to be open (or not, if nothing could be said) and the rows go, so
+ * that no follow outlives its deadline by more than this and a worker's own count of tries, whatever its restarts do. A worker that starts
+ * after it reads once and tries to say once more.
+ */
+export const DEADLINE_GRACE_SECONDS = 3600;
 
 /** The item waits for its reviewer for something they have not been told of yet. */
 function waitsNewly(entry: Followed, view: AskerView): boolean {
@@ -168,29 +175,42 @@ export class AskerFollow {
       first: 0,
       last: 0,
     };
+    // (tries and reads past the deadline end at `end`, the stored deadline's, whatever a restarted worker has counted of its own)
+    const end = deadline + DEADLINE_GRACE_SECONDS;
     let tries = 0;
+    let readAtDeadline = false;
+    let readTried = false;
     try {
       while (state.open.size || state.news.size) {
         if (!state.open.size) {
           // (all ended, and what they ended with could not be said yet: said again, a while longer)
           await this.deps.clock.sleep(this.viewMs);
-          if (!(await this.tryFlush(entries, conversation, state))) tries += 1;
-          if (tries >= DEADLINE_TRIES) return; // (kept in the store: said by the next worker that starts)
+          if (!(await this.tryFlush(entries, conversation, state))) {
+            tries += 1;
+            if (tries >= DEADLINE_TRIES || this.deps.store.now() >= end) {
+              // (kept in the store while the deadline is ahead: said by the next worker that starts; the follow ends with its deadline)
+              if (this.deps.store.now() >= deadline) this.letGo(entries);
+              return;
+            }
+          }
           continue;
         }
-        if (this.deps.store.now() >= deadline) {
-          if (await this.atDeadline(entries, conversation, state, ++tries)) return;
+        const now = this.deps.store.now();
+        if (now >= deadline) {
+          if (!readAtDeadline && (!readTried || now < end)) {
+            // (one last read first: what came while nothing was reading, a worker that was down for a day, is told as what it is before the
+            // rest is said to be open; read again while Claw cannot answer, until `end`: nothing is said before a view was read or that is
+            // over, so a restart of the worker in between repeats nothing and starts nothing anew)
+            readTried = true;
+            readAtDeadline = await this.safeRound(entries, conversation, state);
+            if (!readAtDeadline) await this.deps.clock.sleep(this.viewMs);
+            continue;
+          }
+          if (await this.atDeadline(entries, conversation, state, ++tries, end)) return;
           continue;
         }
         await this.deps.clock.sleep(this.viewMs);
-        try {
-          await this.round(entries, conversation, state);
-        } catch (err) {
-          // (never the end of the follow: the items run in Claw all the same)
-          this.deps.logger.warn("a round of following a request's reviews for their asker failed", {
-            error: errorName(err),
-          });
-        }
+        await this.safeRound(entries, conversation, state);
       }
     } finally {
       for (const entry of entries) {
@@ -210,19 +230,23 @@ export class AskerFollow {
       await this.flush(entries, conversation, state);
       return true;
     } catch (err) {
-      this.deps.logger.warn("the end of a request's reviews could not be said to their asker", {
+      this.deps.logger.warn("what a request's reviews have to tell could not be said to their asker", {
         error: errorName(err),
       });
       return false;
     }
   }
 
-  /** The deadline: what is held is said, then that the rest is still open; the rows go once the asker has been told. */
+  /**
+   * The deadline: what is held is said, then that the rest is still open; the rows go once the asker has been told (or the tries ran out, or
+   * `end` came).
+   */
   private async atDeadline(
     entries: readonly Followed[],
     conversation: Conversation,
     state: BatchState,
     tries: number,
+    end: number,
   ): Promise<boolean> {
     const left = [...state.open.values()];
     try {
@@ -231,13 +255,19 @@ export class AskerFollow {
       if (first !== undefined) await this.sayToAsker(first.review, conversation, unfinishedText(left));
     } catch (err) {
       this.deps.logger.warn("the asker could not be told their reviews are still open", { error: errorName(err) });
-      if (tries < DEADLINE_TRIES) {
+      if (tries < DEADLINE_TRIES && this.deps.store.now() < end) {
         await this.deps.clock.sleep(this.viewMs);
         return false;
       }
     }
-    for (const entry of left) this.deps.store.reviewDelegation.dropAskerFollow(followedItemId(entry));
+    // (every row of the request, not only the open ones: a review that ended beside them and whose result could not be said goes too)
+    this.letGo(entries);
     return true;
+  }
+
+  /** The follow is over: none of its rows is kept. */
+  private letGo(entries: readonly Followed[]): void {
+    for (const entry of entries) this.deps.store.reviewDelegation.dropAskerFollow(followedItemId(entry));
   }
 
   /** The asker's view of one item now; undefined when it is not followed any more, "running" for a moment's trouble. */
@@ -265,8 +295,29 @@ export class AskerFollow {
     }
   }
 
-  private async round(entries: readonly Followed[], conversation: Conversation, state: BatchState): Promise<void> {
+  /** One round, never the end of the follow (the items run in Claw all the same); false when a view could not be read or the round failed. */
+  private async safeRound(
+    entries: readonly Followed[],
+    conversation: Conversation,
+    state: BatchState,
+  ): Promise<boolean> {
+    try {
+      return await this.round(entries, conversation, state);
+    } catch (err) {
+      this.deps.logger.warn("a round of following a request's reviews for their asker failed", {
+        error: errorName(err),
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Reads each open item's view and says what is due; false when a view could not be read just now (a moment's trouble). Only that: news
+   * that could not be said (a chat that is gone) is held for the next round and leaves the views as read as they were.
+   */
+  private async round(entries: readonly Followed[], conversation: Conversation, state: BatchState): Promise<boolean> {
     let running = false;
+    let read = true;
     const waiting: [Followed, string][] = [];
     for (const entry of [...state.open.values()]) {
       if (await this.endStopped(entry, state)) continue;
@@ -274,6 +325,7 @@ export class AskerFollow {
       if (view === "gone") continue;
       if (view === "trouble") {
         running = true;
+        read = false;
         continue;
       }
       if (waitsNewly(entry, view)) waiting.push([entry, view.prSummary]);
@@ -288,7 +340,8 @@ export class AskerFollow {
     }
     const now = this.deps.clock.monotonicMs();
     const due = !running || !state.open.size || now - state.last >= VIEW_SETTLE_MS || now - state.first >= VIEW_HOLD_MS;
-    if (state.news.size && due) await this.flush(entries, conversation, state);
+    if (state.news.size && due) await this.tryFlush(entries, conversation, state);
+    return read;
   }
 
   /** An item the asker stopped on its card: that card is left as the press made it, and said there. */
@@ -326,7 +379,7 @@ export class AskerFollow {
     const itemId = followedItemId(entry);
     const stage = entryStage(entry, view);
     const held = state.news.get(itemId);
-    if (stage && stage !== entry.said && !isNewsStage(stage)) {
+    if (stage && stage !== entry.said && !isNewsStage(stage, entry.review.onBehalf)) {
       state.news.delete(itemId);
       entry.said = stage;
       this.deps.store.reviewDelegation.askerFollowSaid(itemId, stage);

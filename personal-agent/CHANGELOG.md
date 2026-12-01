@@ -15,6 +15,29 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## Unreleased
+
+### Changed
+
+- `@primusclaw/personal-agent`: a review the person's coordinator sent for them (a handoff that says `origin: "on_behalf"`, the optional field
+  Claw adds, `CHANGELOG.md`, Unreleased) is quiet on their side when Claw made an item of it and said so in its answer (`origin: "on_behalf"` on the started review; a Claw without
+  review items makes the session here, and an older Claw does not say it, so it is told as any review is): no receipt (unless the review waits for a slot, did not start, or its
+  reviewer cannot be reached for a confirmation), no card with Stop, and no progress line but a failure; Claw sums up how they ended (but not one the person stopped themselves). The line that says a review is
+  still open when its follow reaches its 24-hour deadline is said for these as for any review, and for every review the follow now reads
+  the views once more first, so that what came while a worker was down (a failure) is told as what it is, provided Claw answers that read
+  in time. When it cannot, the read is made again every 30 seconds until an hour past the stored deadline (a restart of the worker does not
+  start that hour anew, and a worker that starts after it reads once), and the line is not said before every view was read or that hour is
+  over; where a view still could not be read by then, the line is said without what that read would have found. Then what is held and the
+  line are told, and the follow is let go, with the rows of the reviews of that request that ended and could not be told. A chat that keeps
+  refusing them is given up on after ten rounds of tries by a worker, or when that hour is over (a worker that starts after it makes one
+  round), and the rows go all the same. A restarted worker does not follow again a follow that was let go. The reviewer is told as for any
+  review. A handoff without the field, or with a
+  value this worker does not know, is as it was, so the personal agent needs the Claw release that sends it only to be quiet, and works with
+  an older Claw as before. The field is kept with a followed review (`on_behalf`) and with a request that waits for its reviewer's steps. Two exported
+  types grow by an optional field, `ReviewHandoff.origin` and `ReviewTurn.onBehalf` (absent is "typed" and false): code that builds
+  either by hand still type-checks.
+  The "（协调者代发）" echo is written by the deployment's plugin for the on-behalf route and is not changed here.
+
 ## 0.15.2
 
 A patch release over [0.15.1](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.1). The person a review is

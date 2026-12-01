@@ -190,6 +190,18 @@ and the end, and as many times again for each re-review of a pull request; and t
   conclusion, whether it merged), a failure, a wait for X, changes requested, a comment. Not told: that the review waits for a slot, that
   it started, an approval that is not merged yet (the end carries it within minutes). A merge GitHub refuses on a conflict or the branch's
   rules is told to R as before (`review-conflict.ts`).
+- **A request sent for R by R's coordinator is quiet on R's side.** A message the deployment's on-behalf route posts into R's own chat
+  reaches the assistant with `channel_context.via: "on_behalf"` (a closed set, kept with the message). When the router hands the review to
+  the channel (`review_for_other`), Claw writes that into the handoff's record (`claw_assistant_review_handoffs.origin`) and the payload
+  (`review.origin: "on_behalf"`, an optional field: absent for a message R typed and from a Claw before it; a value a channel does not know
+  is read as absent). The item it starts carries it as `params.origin`, written from the record and never from a request's body, and kept by
+  a restart, and the answer to the channel's `POST /v1/assistant/reviews` says it on that item (`StartedReview.origin`). The channel goes quiet only for an item whose answer says so, and then sends R no receipt (unless the review waits for a slot, did not start, or its reviewer cannot be reached for a
+  confirmation), no card, and no progress line but a failure; the reviewer's side is as for any review. As the review closes it is also
+  marked for R (`params.requester_digest`; not when R stopped it themself), and R is told in one message, at R's `/approvals summary` interval, how the reviews sent for
+  them ended, whom they asked, how many are still open and how many failed and wait for them to ask again. A failure and a conflict reach R
+  at once. The echo of such a request into R's chat ("（协调者代发）...") and the answer when it was not sent are written by the deployment's
+  plugin that serves `POST /primus-claw-agent/on-behalf` (`ON_BEHALF_PATH`, a `RouteExtension`), which this repository does not hold, so
+  they are not changed here.
 
 Deploy Claw first and the personal agent after: the personal agent no longer sends X the start and end lines, so one that runs ahead of a
 Claw without the summary leaves X with nothing until Claw is rolled.

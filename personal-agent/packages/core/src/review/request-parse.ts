@@ -47,6 +47,8 @@ export interface ReviewAsk {
   readonly merge: boolean;
   /** The record Claw kept of a review the assistant handed back; '' for a typed request. */
   readonly handoffId: string;
+  /** `on_behalf`: a handed-back review the person's coordinator sent for them (`ReviewHandoff.origin`); '' otherwise. */
+  readonly origin: "on_behalf" | "";
 }
 
 export function reviewAsk(fields: Partial<ReviewAsk> & Pick<ReviewAsk, "who" | "pulls">): ReviewAsk {
@@ -59,6 +61,7 @@ export function reviewAsk(fields: Partial<ReviewAsk> & Pick<ReviewAsk, "who" | "
     unread: [],
     merge: true,
     handoffId: "",
+    origin: "",
     ...fields,
   };
 }

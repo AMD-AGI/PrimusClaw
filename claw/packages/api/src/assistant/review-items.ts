@@ -110,6 +110,13 @@ export interface ReviewParams {
   requested_by?: string;
   requester_label?: string;
   requester_note?: string | null;
+  /**
+   * For a review asked of the owner by someone else: `on_behalf` when the request was sent for that person by their coordinator
+   * (`channel_context.via` of their message, kept by the handoff the review was started from); the person is then not pushed its stages
+   * and hears how it ended in their summary (`review-digest.ts`). Written by the server from that record, never from a request's body;
+   * kept by a restart. Absent: the person typed it.
+   */
+  origin?: "on_behalf";
   /** Why the server stopped running the review before its turn (`haltRequestedReview`): the reviewer's say was withdrawn, or the budget ran out. */
   halted?: { reason: string; message: string };
   /**
@@ -371,16 +378,16 @@ const prKey = (pr: PrRef): string => `${pr.owner}/${pr.repo}#${pr.number}`.toLow
  * When it may merge, it merges as the reviewer's own review setting says, exactly as a review the person asked of them in the chat would.
  */
 export async function recordReviewHandoff(
-  q: Querier, h: { handoffId: string; userId: string; reviewerUserId: string; prs: PrRef[]; merge: boolean; messageId?: string },
+  q: Querier, h: { handoffId: string; userId: string; reviewerUserId: string; prs: PrRef[]; merge: boolean; messageId?: string; origin?: "on_behalf" },
 ): Promise<void> {
   await q(
     `DELETE FROM claw_assistant_review_handoffs WHERE user_id = $1 AND created_at < NOW() - make_interval(days => $2::int)`,
     [h.userId, REVIEW_HANDOFF_RETENTION_DAYS],
   );
   await q(
-    `INSERT INTO claw_assistant_review_handoffs (handoff_id, user_id, reviewer_user_id, prs, merge, message_id)
-     VALUES ($1, $2, $3, $4::text[], $5, $6) ON CONFLICT (handoff_id) DO NOTHING`,
-    [h.handoffId, h.userId, h.reviewerUserId, h.prs.map(prKey), h.merge, h.messageId ?? null],
+    `INSERT INTO claw_assistant_review_handoffs (handoff_id, user_id, reviewer_user_id, prs, merge, message_id, origin)
+     VALUES ($1, $2, $3, $4::text[], $5, $6, $7) ON CONFLICT (handoff_id) DO NOTHING`,
+    [h.handoffId, h.userId, h.reviewerUserId, h.prs.map(prKey), h.merge, h.messageId ?? null, h.origin ?? null],
   );
 }
 
@@ -390,13 +397,13 @@ export async function recordReviewHandoff(
  * started from, and not expired; it is then started from once, and merges only if the router read a merge. How it merges is the reviewer's
  * own setting's, as for any review asked of them: the gate holds nothing for confirmation itself.
  */
-async function handoffGate(requesterId: string, reviewerId: string, request: ReviewRequest): Promise<{ handoffId: string; merge: boolean } | null> {
+async function handoffGate(requesterId: string, reviewerId: string, request: ReviewRequest): Promise<{ handoffId: string; merge: boolean; origin: "on_behalf" | null } | null> {
   if (!request.handoffId) return null;
   const row = (await db.query(
-    `SELECT prs, merge, used_at FROM claw_assistant_review_handoffs
+    `SELECT prs, merge, used_at, origin FROM claw_assistant_review_handoffs
       WHERE handoff_id = $1 AND user_id = $2 AND reviewer_user_id = $3 AND created_at > NOW() - make_interval(hours => $4::int)`,
     [request.handoffId, requesterId, reviewerId, REVIEW_HANDOFF_HOURS],
-  )).rows[0] as { prs: string[]; merge: boolean; used_at: Date | null } | undefined;
+  )).rows[0] as { prs: string[]; merge: boolean; used_at: Date | null; origin: string | null } | undefined;
   if (!row) {
     throw new ReviewItemRefused(404, "handoff_not_found", "no handoff of this person to this reviewer has that id, or it has expired: nothing was started", { field: "handoff_id" });
   }
@@ -405,7 +412,7 @@ async function handoffGate(requesterId: string, reviewerId: string, request: Rev
   if (outside.length) {
     throw new ReviewItemRefused(409, "handoff_mismatch", `the handoff does not name ${outside.join(", ")}: nothing was started`, { field: "handoff_id" });
   }
-  return { handoffId: request.handoffId, merge: row.merge };
+  return { handoffId: request.handoffId, merge: row.merge, origin: row.origin === "on_behalf" ? "on_behalf" : null };
 }
 
 /** The changes a restart asks for; what it leaves out is the old item's. */
@@ -640,11 +647,13 @@ async function insertReview(q: StatementRunner, owner: UserInfo, plan: Planned):
     requestedBy: plan.params.requested_by ?? null, queueWhenFull: true, ...(plan.hold ? { holdFor: "too_many_in_request" as const } : {}),
   });
   if (!item.ok) throw itemLimitRefusal(item.error, plan.params, owner.userId);
+  // (a review asked of someone else that was sent for the asker says so: the channel goes quiet for it only on this word)
+  const sentFor = plan.params.requested_by && plan.params.origin === "on_behalf" ? { origin: "on_behalf" as const } : {};
   if (item.queued) {   // (its first message waits with it: nothing of it may run before it has a slot)
     return {
       item_id: item.itemId, seq: item.seq, title: name, session_id: plan.sessionId, pr: plan.pr, message_id: null,
       review_only: plan.params.review_only, ...(plan.params.merge_needs_confirmation === true ? { merge_needs_confirmation: true as const } : {}),
-      queued: { reason: item.queued },
+      ...sentFor, queued: { reason: item.queued },
     };
   }
   const queued = await queueServerMessage(q, {
@@ -654,7 +663,7 @@ async function insertReview(q: StatementRunner, owner: UserInfo, plan: Planned):
   return {
     item_id: item.itemId, seq: item.seq, title: name, session_id: plan.sessionId, pr: plan.pr, message_id: queued.pendingId === null ? null : queuedMessageId(queued.pendingId),
     review_only: plan.params.review_only, ...(plan.params.merge_needs_confirmation === true ? { merge_needs_confirmation: true as const } : {}),
-    ...(plan.params.requested_by && !plan.params.review_only ? { merge_by_requester: true as const } : {}),
+    ...(plan.params.requested_by && !plan.params.review_only ? { merge_by_requester: true as const } : {}), ...sentFor,
   };
 }
 
@@ -732,7 +741,9 @@ export async function startReviews(
     return {
       pr, sessionId: randomUUID(), attended: checked.attended, ...(batch && index >= REVIEWS_STARTED_AT_ONCE ? { hold: true } : {}),
       config: forOther ? asRequested(checked.config, { user_id: user.userId, label }) : checked.config,
-      params: forOther ? { ...base, requested_by: user.userId, requester_label: label, requester_note: request.requesterNote ?? null } : base,
+      params: forOther
+        ? { ...base, requested_by: user.userId, requester_label: label, requester_note: request.requesterNote ?? null, ...(handoff?.origin ? { origin: handoff.origin } : {}) }
+        : base,
     };
   });
   const name = request.actingAsName || actingAs;
@@ -813,7 +824,8 @@ function readParams(row: Record<string, unknown>): ReviewParams | null {
     ...(p.started_by_assistant !== undefined && p.started_by_assistant !== null && (p.started_by_assistant as unknown) !== false
       ? { started_by_assistant: true as const } : {}),
     ...(typeof p.requested_by === "string" && p.requested_by
-      ? { requested_by: p.requested_by, requester_label: typeof p.requester_label === "string" ? p.requester_label : p.requested_by, requester_note: typeof p.requester_note === "string" ? p.requester_note : null }
+      ? { requested_by: p.requested_by, requester_label: typeof p.requester_label === "string" ? p.requester_label : p.requested_by, requester_note: typeof p.requester_note === "string" ? p.requester_note : null,
+          ...(p.origin === "on_behalf" ? { origin: "on_behalf" as const } : {}) }
       : {}),
     ...(p.halted && typeof p.halted === "object" ? { halted: p.halted } : {}),
     ...(p.queued && typeof p.queued === "object" ? { queued: p.queued } : {}),
