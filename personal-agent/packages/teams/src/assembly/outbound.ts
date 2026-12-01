@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * How this worker reaches Teams, as its settings say: the outbound queue by default; in direct mode the Bot Connector, with
- * the queue behind it as the fallback and the bot's token from IMDS, by workload identity federation or with an app
- * registration's client secret; in the release
- * gate's test entry the gate's recording connector alone, with a made-up token and no queue at all.
+ * How this worker reaches Teams, as its settings say, by one path and never two: by default the Bot Connector directly,
+ * with the bot's token from IMDS, by workload identity federation or with an app registration's client secret, and no
+ * queue behind it (a send that is not confirmed as delivered fails); with OUTBOUND_MODE=servicebus the outbound queue alone, for a relay to
+ * post; in the release gate's test entry the gate's recording connector alone, with a made-up token and no queue at all.
  */
 import { readFileSync } from "node:fs";
 
@@ -16,13 +16,13 @@ import { StartupError } from "@primusclaw/personal-agent-runtime/worker";
 import { FederatedCredential, readWorkerKey } from "../azure/workload-identity.js";
 import type { TeamsSettings } from "../config/env.js";
 import { DEFAULT_CONNECTOR_HOSTS, onlyConnector, type ServiceUrlPolicy } from "../connector/hosts.js";
-import { ConnectorOutbox } from "../connector/outbox.js";
+import { ConnectorOutbox, type ConnectorStats } from "../connector/outbox.js";
 import type { TokenSource } from "../connector/tokens/cached.js";
 import { ClientSecretTokenProvider } from "../connector/tokens/client-secret.js";
 import { FederatedTokenProvider } from "../connector/tokens/federated.js";
 import { ImdsTokenProvider } from "../connector/tokens/imds.js";
 import type { GateEntry } from "../gate/entry-env.js";
-import { GateToken, NoQueue } from "../gate/no-queue.js";
+import { GateToken } from "../gate/gate-token.js";
 import type { Outbox } from "../outbound/outbox.js";
 import { azureBusClient, type BusClient, type BusConnection } from "../servicebus/client.js";
 import { RECEIVE_DEADLINE_MS, SESSION_HOLD_MS, SETTLE_DEADLINE_MS } from "../servicebus/consumer.js";
@@ -116,16 +116,20 @@ export function workerCredential(settings: TeamsSettings, deps: AssemblyDeps): F
   });
 }
 
-/** (inbound, outbound): the worker identity on the namespace when SERVICEBUS_NAMESPACE is set, else the connection strings. */
+/**
+ * (inbound, outbound): the worker identity on the namespace when SERVICEBUS_NAMESPACE is set, else the connection strings.
+ * Direct mode has no outbound queue: its outbound connection is none.
+ */
 export function busConnections(
   settings: TeamsSettings,
   credential: FederatedCredential | undefined,
-): readonly [BusConnection, BusConnection] {
+): readonly [BusConnection, BusConnection | undefined] {
   const { bus } = settings;
-  if (!bus.namespace) return [bus.listenConnectionString, bus.sendConnectionString];
+  const direct = settings.outboundMode === "direct";
+  if (!bus.namespace) return [bus.listenConnectionString, direct ? undefined : bus.sendConnectionString];
   if (credential === undefined) throw new StartupError("SERVICEBUS_NAMESPACE needs the worker identity");
   const identity: BusConnection = { namespace: bus.namespace, credential };
-  return [identity, identity];
+  return [identity, direct ? undefined : identity];
 }
 
 export interface Outbound {
@@ -134,13 +138,13 @@ export interface Outbound {
   readonly tokens: TokenSource | undefined;
   /** Where the bot's token may go. */
   readonly policy: ServiceUrlPolicy;
-  /** The outbound queue itself (the delivery probe's answer always goes through the relay); none for the gate. */
+  /** The outbound queue itself (OUTBOUND_MODE=servicebus only: the delivery probe's answer goes through the relay). */
   readonly queue?: Outbox;
   close(): Promise<void>;
 }
 
 /** The release gate's test entry: the recording connector and nothing else (Microsoft's hosts included). */
-export function gateOutbound(gate: GateEntry, deps: AssemblyDeps): Outbound {
+export function gateOutbound(gate: GateEntry, deps: AssemblyDeps, stats?: ConnectorStats): Outbound {
   const tokens = new GateToken(gate.runId);
   const policy = onlyConnector(gate.connectorUrl);
   (deps.logger ?? silentLogger).warn("release gate test entry: outbound to the recording connector only; no queue", {
@@ -148,43 +152,45 @@ export function gateOutbound(gate: GateEntry, deps: AssemblyDeps): Outbound {
   });
   const outbox = new ConnectorOutbox({
     tokens,
-    fallback: new NoQueue(deps.logger),
     clock: deps.clock,
     policy,
+    ...(stats ? { stats } : {}),
     ...(deps.logger ? { logger: deps.logger } : {}),
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
   });
   return { outbox, tokens, policy, close: () => outbox.close() };
 }
 
-/** The queue by default; in direct mode the Bot Connector with the queue behind it as the fallback. */
-export function productionOutbound(settings: TeamsSettings, outbound: BusClient, deps: AssemblyDeps): Outbound {
+/** OUTBOUND_MODE=servicebus: every send goes to the outbound queue, which a relay posts to Teams. */
+export function queueOutbound(settings: TeamsSettings, outbound: BusClient, deps: AssemblyDeps): Outbound {
   const queue = new ServiceBusOutbox(outbound, settings.bus.outboundQueue, deps.clock, deps.logger);
-  if (settings.outboundMode !== "direct") {
-    return { outbox: queue, queue, tokens: undefined, policy: DEFAULT_CONNECTOR_HOSTS, close: () => queue.close() };
-  }
-  (deps.logger ?? silentLogger).info("outbound mode: direct to the Bot Connector (the queue is the fallback)");
+  return { outbox: queue, queue, tokens: undefined, policy: DEFAULT_CONNECTOR_HOSTS, close: () => queue.close() };
+}
+
+/** The default: the worker posts to the Bot Connector itself. There is no queue behind it, and nothing is handed to one. */
+export function directOutbound(settings: TeamsSettings, deps: AssemblyDeps, stats?: ConnectorStats): Outbound {
+  (deps.logger ?? silentLogger).info(
+    "outbound mode: direct to the Bot Connector (no queue: a send that is not confirmed as delivered fails)",
+  );
   const tokens = botTokenSource(settings, deps);
   const outbox = new ConnectorOutbox({
     tokens,
-    fallback: queue,
     clock: deps.clock,
+    ...(stats ? { stats } : {}),
     ...(deps.logger ? { logger: deps.logger } : {}),
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
   });
-  return {
-    outbox,
-    queue,
-    tokens,
-    policy: DEFAULT_CONNECTOR_HOSTS,
-    close: async () => {
-      await outbox.close();
-      await queue.close();
-    },
-  };
+  return { outbox, tokens, policy: DEFAULT_CONNECTOR_HOSTS, close: () => outbox.close() };
 }
 
-/** The SDK clients of the two queues. */
-export function busClients(connections: readonly [BusConnection, BusConnection]): readonly [BusClient, BusClient] {
-  return [azureBusClient(connections[0], LOCK_RENEWAL_MS), azureBusClient(connections[1], LOCK_RENEWAL_MS)];
+/** The SDK clients of the queues: the inbound one, and the outbound one when there is an outbound queue. */
+export function busClients(
+  connections: readonly [BusConnection, BusConnection | undefined],
+  makeClient: (connection: BusConnection, lockRenewalMs: number) => BusClient = azureBusClient,
+): readonly [BusClient, BusClient | undefined] {
+  const [inbound, outbound] = connections;
+  return [
+    makeClient(inbound, LOCK_RENEWAL_MS),
+    outbound === undefined ? undefined : makeClient(outbound, LOCK_RENEWAL_MS),
+  ];
 }

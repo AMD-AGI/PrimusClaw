@@ -17,6 +17,21 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 
 ## Unreleased
 
+The Teams worker no longer hands a send that was not confirmed as delivered to the Service Bus outbound queue, and no longer keeps the conversation on that queue
+afterwards. Posting directly to the Bot Connector, with its retries and its overall deadline, is the default and has nothing behind
+it. `OUTBOUND_MODE=servicebus` stays as an explicit opt-in. For this change, what a published package exports changes only by addition: `MetricsPort`
+(and `noMetrics`) gain an optional `outboundUndelivered`, and runtime's `PrometheusMetrics` gains the method that counts it and its
+`HELP_CURRENT_ONLY` table the series (the help text of the three probe series is reworded to say what direct outbound measures). A plugin
+that implements `MetricsPort` itself needs no change.
+
+**Claw and connector, for the Teams outbound change:** nothing is needed from either, and they need nothing from it.
+
+**What a deployment on `direct` can now drop:** `SERVICEBUS_SEND_CONNECTION_STRING` (it is neither required nor read in direct mode,
+and a value left in place is ignored), `OUTBOUND_QUEUE`, the outbound queue itself and the ingress's outbound trigger settings
+(`PRIMUSCLAW_OUTBOUND_SERVICEBUS*`, `PRIMUSCLAW_OUTBOUND_QUEUE`). Do that only after the worker running this release is the only one
+sending and the outbound queue is empty: a worker of an earlier release on `direct` still hands failed sends to the queue, and what is on
+the queue is posted only by the ingress's outbound trigger (removing the trigger strands it, deleting the queue discards it).
+
 ### Changed
 
 - `@primusclaw/personal-agent`: a review the person's coordinator sent for them (a handoff that says `origin: "on_behalf"`, the optional field
@@ -37,6 +52,31 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   types grow by an optional field, `ReviewHandoff.origin` and `ReviewTurn.onBehalf` (absent is "typed" and false): code that builds
   either by hand still type-checks.
   The "（协调者代发）" echo is written by the deployment's plugin for the on-behalf route and is not changed here.
+- `@primusclaw/personal-agent-teams`: a send, reply or update that is not confirmed as delivered (the retries or the overall deadline used up, when the last request may still have reached Teams; a
+  refusal such as a 403, a token that cannot be had, an address the policy refuses) is logged (`direct send not delivered`, with the
+  reason, never the text), counted in the new `personal_agent_outbound_undelivered_total`, and thrown to the code that sent it, like
+  any other failed step. The inbound message being handled is then completed, not redelivered, and its activity is marked processed (by its id, when it has one):
+  a redelivery, or a second copy of the activity that the ingress queued, would run again what the handler did before the send (a
+  setting it changed, a turn it started), and the send has been tried as far as its failure allows. A notice Claw sends is
+  answered `503`, so Claw tries it again. Nothing is queued, and nothing is remembered: the next message to the same conversation goes
+  direct at once. A typing indicator that fails is still dropped, and a delete that fails still ends in `delete_unsupported`. Sends to
+  one conversation are still serialised in order. Streams are no longer refused while a conversation "is on the queue": there is no such
+  state.
+- `@primusclaw/personal-agent-teams`: `OUTBOUND_MODE` defaults to `direct`; `servicebus` stays available when set explicitly, and is
+  the outbound queue alone, with no bot token and no direct post, as before. The two paths are never mixed in one process.
+- `@primusclaw/personal-agent-teams`: `SERVICEBUS_SEND_CONNECTION_STRING` is required only with `OUTBOUND_MODE=servicebus` (and no
+  `SERVICEBUS_NAMESPACE`). In direct mode the worker opens no outbound queue client at all.
+- `@primusclaw/personal-agent-teams`: with direct outbound the delivery probe (`PRIMUSCLAW_PROBE_SCHEDULE` on the ingress) has no
+  outbound queue and no relay to go through: it is answered as soon as the worker has it, so `personal_agent_probe_*` keeps measuring
+  the ingress, the inbound queue, the consumer and the handler, with both times equal. With `OUTBOUND_MODE=servicebus` it is as before.
+
+### Fixed
+
+- `@primusclaw/personal-agent-teams`: after Teams refused a send, the conversation stayed on the outbound queue until it had been
+  quiet for a minute, and every message sent meanwhile went to the queue too. When Teams had refused sends for hours, the replies
+  sent to the queue were not posted (the relay's posts failed, and the queue gave up on each message), and after Teams took sends
+  again the conversations that were still active kept sending to the queue and losing their replies the same way. A refused send
+  now fails where it is made, and the next one is tried directly.
 
 ## 0.15.2
 

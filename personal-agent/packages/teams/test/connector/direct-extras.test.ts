@@ -3,7 +3,7 @@
 
 /**
  * What the direct outbox does beyond the ported Python tests: a publish its caller cancels, the plain retry after a 400,
- * stream requests, opening a 1:1 conversation, listing a chat's members, the queue options and close.
+ * stream requests, opening a 1:1 conversation, listing a chat's members and close.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -34,19 +34,20 @@ test("an update waiting behind the conversation's line and cancelled before its 
   await assert.rejects(settle(b.clock, update), /the turn was cancelled/);
   await settle(b.clock, first);
   assert.deepEqual(t.committed, ["first"]);
-  assert.deepEqual(b.queue.sent, []);
+  assert.equal(b.stats.count, 0); // a cancelled send is not an undelivered one
   assert.equal(b.outbox.lanesInUse, 0);
 });
 
-test("a publish whose signal is already aborted sends nothing and does not go to the queue", async () => {
+test("a publish whose signal is already aborted sends nothing", async () => {
   const b = build();
   const controller = new AbortController();
   controller.abort(new Error("cancelled"));
   await assert.rejects(b.outbox.publish(envelope(), { signal: controller.signal }), /cancelled/);
-  assert.deepEqual([b.teams.calls, b.teams.imds, b.queue.sent], [[], [], []]);
+  assert.deepEqual([b.teams.calls, b.teams.imds], [[], []]);
+  assert.equal(b.stats.count, 0);
 });
 
-test("a send cancelled mid-request is not retried, not queued, and leaves the conversation direct", async () => {
+test("a send cancelled mid-request is not retried, not counted, and leaves the conversation direct", async () => {
   const t = teams();
   t.delayMs = () => 5_000;
   t.answers = [empty(503), json(201, { id: "teams-2" })];
@@ -58,7 +59,7 @@ test("a send cancelled mid-request is not retried, not queued, and leaves the co
   controller.abort(new Error("cancelled mid-send"));
   await assert.rejects(settle(b.clock, sent), /cancelled mid-send/);
   assert.equal(t.calls.length, 1);
-  assert.deepEqual(b.queue.sent, []);
+  assert.equal(b.stats.count, 0);
   t.delayMs = () => 0;
   assert.deepEqual(await settle(b.clock, b.outbox.publish(envelope("two"))), { activityId: "teams-2" });
 });
@@ -74,26 +75,12 @@ test("a send cancelled during its backoff is not retried", async () => {
   controller.abort(new Error("cancelled in backoff"));
   await assert.rejects(settle(b.clock, sent), /cancelled in backoff/);
   assert.equal(t.calls.length, 1);
-  assert.deepEqual(b.queue.sent, []);
-});
-
-test("a conversation on the queue hands the caller's options to the queue", async () => {
-  const t = teams();
-  t.imdsStatus = 400;
-  const b = build({ teams: t });
-  await settle(b.clock, b.outbox.publish(envelope("one")));
-  const options = { signal: new AbortController().signal };
-  await settle(b.clock, b.outbox.publish(envelope("two"), options));
-  assert.equal(b.queue.options[1], options);
-  // a typing indicator while on the queue goes there too, without restarting the window
-  const typing = b.outbox.publish({ operation: "send", reference: reference(), activity: { type: "typing" } });
-  assert.equal(await settle(b.clock, typing), undefined);
-  assert.equal(b.queue.sent.length, 3);
+  assert.equal(b.stats.count, 0);
 });
 
 // --- the plain retry after a 400 ---
 
-test("a 400 for the reply style's extras is sent again without them, and that is what the queue gets if it fails", async () => {
+test("a 400 for the reply style's extras is sent again without them, and the send fails if that is refused too", async () => {
   const t = teams();
   t.answers = [json(400, { error: { code: "BadRequest" } }), json(201, { id: "teams-2" })];
   const b = build({ teams: t });
@@ -114,18 +101,25 @@ test("a 400 for the reply style's extras is sent again without them, and that is
   const c = build({ teams: refused });
   const labelled = envelope("answer");
   labelled.activity = { ...labelled.activity, entities: [ROOT] };
-  assert.equal(await settle(c.clock, c.outbox.publish(labelled)), undefined);
+  await assert.rejects(
+    settle(c.clock, c.outbox.publish(labelled)),
+    (e: unknown) => e instanceof UndeliverableError && e.status === 400,
+  );
   assert.equal(refused.calls.length, 2);
-  assert.equal(c.queue.sent[0]?.activity["entities"], undefined); // the plain one
+  assert.equal(refused.bodies()[1]?.["entities"], undefined); // the second try was the plain one
+  assert.equal(c.stats.count, 1);
 });
 
-test("a 400 for an activity without extras goes to the queue at once", async () => {
+test("a 400 for an activity without extras fails the send at once", async () => {
   const t = teams();
   t.answers = [json(400, {})];
   const b = build({ teams: t });
-  assert.equal(await settle(b.clock, b.outbox.publish(envelope("plain"))), undefined);
+  await assert.rejects(
+    settle(b.clock, b.outbox.publish(envelope("plain"))),
+    (e: unknown) => e instanceof UndeliverableError && e.status === 400,
+  );
   assert.equal(t.calls.length, 1);
-  assert.equal(b.queue.sent.length, 1);
+  assert.equal(b.stats.count, 1);
 });
 
 // --- streams ---
@@ -137,7 +131,7 @@ test("a stream request is sent once, directly, and returns the id", async () => 
   assert.equal(b.teams.calls.length, 1);
 });
 
-test("a refused stream request throws with the status and code and is not retried or queued", async () => {
+test("a refused stream request throws with the status and code and is not retried", async () => {
   const t = teams();
   t.answers = [json(403, { error: { code: "ContentStreamNotAllowed" } })];
   const b = build({ teams: t });
@@ -155,15 +149,11 @@ test("a refused stream request throws with the status and code and is not retrie
     return e instanceof StreamRefusedError && e.status === 503;
   });
   assert.equal(t.calls.length, 2);
-  assert.deepEqual(b.queue.sent, []);
+  assert.equal(b.stats.count, 0); // a stream request has its own refusal; it is not an undelivered send
 });
 
-test("a stream is refused while the conversation is on the queue, for a bad address and at the deadline", async () => {
-  const t = teams();
-  t.imdsStatus = 400;
-  const b = build({ teams: t });
-  await settle(b.clock, b.outbox.publish(envelope("queued")));
-  await assert.rejects(b.outbox.publishStream(envelope("x")), /the conversation is on the queue/);
+test("a stream is refused for a bad address and at the deadline", async () => {
+  const b = build();
   await assert.rejects(
     b.outbox.publishStream(envelope("x", { ref: reference("c2", "https://evil.example/") })),
     (e: unknown) => e instanceof StreamRefusedError && e.message === "UnaddressableError",

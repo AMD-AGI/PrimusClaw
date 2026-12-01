@@ -32,7 +32,7 @@ your own machine without Teams in about five minutes, then a Teams deployment an
 | `@primusclaw/personal-agent`               | `packages/core`          | The channel-neutral domain: routing and commands, turns, the assistant, proactive messages, remote-agent and review state machines, feedback, limits, redaction, view models (no card JSON), locales, and every **port** (`src/ports/`) and **plugin** interface (`src/plugins/`).                                                                                                                                                                                                                                                                                                                              |
 | `@primusclaw/personal-agent-runtime`       | `packages/runtime`       | Node adapters of core's ports: SQLite repositories (`node:sqlite`), Fernet (`node:crypto`), the Claw HTTP client, the token exchange, Prometheus metrics, settings and secrets from the environment, the HTTP server and its generic routes, the system clock and randomness. At `@primusclaw/personal-agent-runtime/worker`, the worker process on any surface: the features behind the router, the store and the Claw client opened from the environment, the HTTP endpoints, `/metrics`, the background loops, and the `SurfaceAdapter` interface a surface package implements to run it (`assembleWorker`). |
 | `@primusclaw/personal-agent-teams`         | `packages/teams`         | The Teams surface: activity parsing, Adaptive Cards rendered from core's views, rich text, streams, the Bot Connector, the Service Bus queues, Azure Key Vault and workload identity, and the Teams `SurfaceAdapter` (`teamsSurface`) with the Teams worker's `buildWorker` and `main`.                                                                                                                                                                                                                                                                                                                         |
-| `@primusclaw/personal-agent-teams-ingress` | `packages/teams-ingress` | The Teams ingress: an Azure Function (its deployable package runs on Node 24 or later) that is the bot's messaging endpoint. It verifies the Bot Framework token, binds it to the activity's serviceUrl (the worker's Bot Connector host rule), puts the activity on the inbound queue, and, as the outbound queue's trigger, posts what the worker queues there. Released as a deployable Function package on the GitHub Release, which is how it is deployed; not published to npm.                                                                                                                           |
+| `@primusclaw/personal-agent-teams-ingress` | `packages/teams-ingress` | The Teams ingress: an Azure Function (its deployable package runs on Node 24 or later) that is the bot's messaging endpoint. It verifies the Bot Framework token, binds it to the activity's serviceUrl (the worker's Bot Connector host rule), puts the activity on the inbound queue, and, only for the opt-in `OUTBOUND_MODE=servicebus`, as the outbound queue's trigger posts what the worker queues there. Released as a deployable Function package on the GitHub Release, which is how it is deployed; not published to npm.                                                                            |
 | (shared fakes, not a package)              | `test-support/`          | Fakes for tests: clock, randomness, surface, store, HTTP server, card catalog and snapshots; the surface conformance kit and its reference echo surface.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ### Layering
@@ -78,9 +78,9 @@ flowchart LR
   end
   runtime -->|HTTPS| claw[Claw API]
   claw -->|"signed events to /claw-events/:route"| runtime
-  teams -->|"OUTBOUND_MODE=servicebus"| outq[("Service Bus outbound queue")]
-  outq --> relay["teams-ingress: outbound trigger"] --> bc[Bot Connector]
-  teams -->|"OUTBOUND_MODE=direct"| bc
+  teams -->|"OUTBOUND_MODE=direct (default)"| bc
+  teams -.->|"OUTBOUND_MODE=servicebus (opt-in)"| outq[("Service Bus outbound queue")]
+  outq -.-> relay["teams-ingress: outbound trigger"] -.-> bc[Bot Connector]
   bc --> user
   connector["claw-connector on a person's machine"] -->|outbound HTTPS| claw
 ```
@@ -89,11 +89,13 @@ flowchart LR
   conversation's messages are handled in order and one poison message never blocks it. The ingress in front of the
   queue (`packages/teams-ingress`, an Azure Function) verifies the Bot Framework token, binds it to the activity's
   serviceUrl and queues the activity unchanged; it holds no state and no business logic.
-- **Outbound.** By default the worker hands replies to the outbound queue, which the ingress's outbound trigger posts
-  (signing in as the bot's user-assigned managed identity). With
-  `OUTBOUND_MODE=direct` it posts to the Bot Connector itself, which is what Teams' streaming and message deletion need;
-  the queue stays as the fallback. The bot's token is only ever sent to Bot Connector hosts on an allow-list
-  (`packages/teams/src/connector/hosts.ts`).
+- **Outbound.** By default (`OUTBOUND_MODE=direct`) the worker posts to the Bot Connector itself, which is what Teams'
+  streaming and message deletion need. Nothing is behind it: a send that is not confirmed as delivered, after any retries its failure allows, is logged,
+  counted (`personal_agent_outbound_undelivered_total`) and fails like any other failed step, and the next message to the
+  conversation goes direct again. With `OUTBOUND_MODE=servicebus` the worker instead hands every reply to the outbound
+  queue, which the ingress's outbound trigger posts (signing in as the bot's user-assigned managed identity; no streaming, no
+  deletes); the two paths are never mixed in one process. The bot's token is only ever sent to Bot Connector hosts on an
+  allow-list (`packages/teams/src/connector/hosts.ts`).
 - **State.** One SQLite database (`PA_DB_PATH`): links between chat identities and Claw, sessions, conversation
   references, subscriptions, pending approvals, feedback. Credentials in it are encrypted with Fernet keys
   (`PA_ENCRYPTION_KEYS`).
@@ -244,8 +246,8 @@ never strands them behind a lock. Give the pod the default 30 s grace or more.
 
 To answer real people it needs, besides Claw: a Teams bot registration and app package, the ingress in front of the
 inbound queue (the released Function package: [quick start](docs/quickstart.md#4-the-ingress)), and a Service Bus
-namespace with the two queues (sessions enabled on the inbound one). For the default outbound mode the same ingress
-posts the outbound queue to the Bot Connector, which needs a bot that is a user-assigned managed identity.
+namespace with the inbound queue (sessions enabled). Only `OUTBOUND_MODE=servicebus` also needs an outbound queue, which the
+same ingress posts to the Bot Connector, and so a bot that is a user-assigned managed identity.
 
 ## Configuration
 
@@ -254,8 +256,9 @@ values (all but the release gate's test entry); [`docs/configuration.md`](docs/c
 In short:
 
 - **Required:** `CLAW_API_URL`, `SAFE_API_URL`, `PUBLIC_BASE_URL`, `PA_ENCRYPTION_KEYS`, and either
-  `SERVICEBUS_NAMESPACE` (with the worker identity) or the two `SERVICEBUS_*_CONNECTION_STRING`s. Direct outbound mode
-  adds the bot's identity (`BOT_*`).
+  `SERVICEBUS_NAMESPACE` (with the worker identity) or `SERVICEBUS_LISTEN_CONNECTION_STRING`, and, in the default direct
+  outbound mode, the bot's identity (`BOT_*`). `OUTBOUND_MODE=servicebus` needs `SERVICEBUS_SEND_CONNECTION_STRING` too and
+  takes no bot identity.
 - **Secrets** (`PA_ENCRYPTION_KEYS`, `PA_EXCHANGE_CLIENT_SECRET`, and a deployment's GitHub App key) come from the
   environment by default, or from Azure Key Vault with `SECRETS_SOURCE=keyvault`. Put them in a secret store, never in
   a file in a repository.

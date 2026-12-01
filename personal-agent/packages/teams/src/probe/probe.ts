@@ -5,9 +5,13 @@
  * The delivery probe: a synthetic message that takes the path every person's message takes, so a broken or slow path is
  * seen when nobody is writing, not when somebody's message is lost. The ingress puts a `primusclaw.probe` on the inbound
  * queue every few minutes (its timer, PRIMUSCLAW_PROBE_SCHEDULE) under its own session; the worker's consumer takes it
- * like any message and answers it here, the way it answers a person: one envelope on the outbound queue, as it would put a
- * typing indicator there, with an ack. The relay takes that envelope (operation `probe`), posts nothing to Teams, and acks
- * it back on the inbound queue as it acks a posted message.
+ * like any message and answers it here. With OUTBOUND_MODE=servicebus it answers the way it answers a person: one envelope
+ * on the outbound queue, as it would put a typing indicator there, with an ack. The relay takes that envelope (operation
+ * `probe`), posts nothing to Teams, and acks it back on the inbound queue as it acks a posted message.
+ *
+ * With the worker posting to Teams directly (OUTBOUND_MODE=direct, the default) there is no outbound queue and no relay: the
+ * probe covers the hops that exist, the ingress, the inbound queue, the consumer and the handler, and is answered as soon
+ * as the worker has it (`inboundOnly`); nothing is sent anywhere.
  *
  * Two times are measured from when the ingress sent the probe: `feedback`, until the worker had queued its answer (when a
  * person's typing indicator is queued), and `reply`, until the relay's ack came back to the worker (the whole round trip
@@ -38,8 +42,10 @@ export interface ProbeStats {
 }
 
 export interface ProbeParts {
-  /** The outbound queue (the relay's); none (the release gate's test entry): probes are not answered. */
+  /** The outbound queue (the relay's); none (the release gate's test entry, or `inboundOnly`): nothing is queued. */
   readonly outbox: Outbox | undefined;
+  /** Direct outbound: no queue and no relay, so a probe is answered, and its times taken, when the worker has it. */
+  readonly inboundOnly?: boolean;
   readonly acks: AckRegistry;
   readonly clock: Clock;
   readonly stats?: ProbeStats;
@@ -81,8 +87,15 @@ export class DeliveryProbe {
       this.logger.warn("delivery probe not read", { why: "malformed" });
       return;
     }
+    if (this.stopping.signal.aborted) return;
+    if (this.parts.inboundOnly === true) {
+      const elapsedMs = this.since(sent);
+      this.logger.info("delivery probe", { id, outcome: "answered", feedback_ms: elapsedMs, reply_ms: elapsedMs });
+      this.parts.stats?.probed(elapsedMs, elapsedMs);
+      return;
+    }
     const outbox = this.parts.outbox;
-    if (outbox === undefined || this.stopping.signal.aborted) return;
+    if (outbox === undefined) return;
     const ack = `probe-${id}`;
     const waiter = this.parts.acks.expect(ack);
     try {

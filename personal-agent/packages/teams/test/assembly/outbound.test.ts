@@ -10,14 +10,18 @@ import { test } from "node:test";
 import { FakeClock } from "../../../../test-support/clock.js";
 import {
   botTokenSource,
+  busClients,
   busConnections,
+  directOutbound,
   gateOutbound,
-  productionOutbound,
+  queueOutbound,
   StartupError,
   workerCredential,
 } from "../../src/assembly/outbound.js";
+import { transport } from "../../src/assembly/worker.js";
 import { teamsSettingsFromEnv, TeamsConfigError, styleFromEnv, type Env } from "../../src/config/env.js";
 import { STREAM_SCOPES } from "../../src/config/style.js";
+import { UndeliverableError } from "../../src/connector/errors.js";
 import { ConnectorOutbox } from "../../src/connector/outbox.js";
 import { ClientSecretTokenProvider } from "../../src/connector/tokens/client-secret.js";
 import { FederatedTokenProvider } from "../../src/connector/tokens/federated.js";
@@ -25,7 +29,7 @@ import { ImdsTokenProvider } from "../../src/connector/tokens/imds.js";
 import { inboundFiles } from "../../src/inbound/attachments.js";
 import { TeamsFileFetcher } from "../../src/inbound/fetcher.js";
 import { ServiceBusOutbox } from "../../src/servicebus/outbox.js";
-import { RecordingLogger } from "../connector/fakes.js";
+import { envelope, FakeTeams, json, RecordingLogger, settle, Undelivered } from "../connector/fakes.js";
 import { FakeBus } from "../servicebus/fakes.js";
 import { own } from "@primusclaw/personal-agent";
 
@@ -53,27 +57,120 @@ const deps = (files: Record<string, string> = {}) => ({
   },
 });
 
-test("the default outbound mode is the queue and changes nothing", () => {
-  for (const env of [BASE, { ...BASE, OUTBOUND_MODE: "servicebus" }, { ...BASE, OUTBOUND_MODE: " " }]) {
+const DIRECT: Env = { ...BASE, BOT_MSI_CLIENT_ID: CLIENT_ID };
+const QUEUE: Env = { ...BASE, OUTBOUND_MODE: "servicebus" };
+
+test("the default outbound mode is direct: the connector alone, with no queue behind it", () => {
+  for (const env of [DIRECT, { ...DIRECT, OUTBOUND_MODE: "direct" }, { ...DIRECT, OUTBOUND_MODE: " " }]) {
     const settings = teamsSettingsFromEnv(env);
+    assert.equal(settings.outboundMode, "direct");
+    const built = directOutbound(settings, deps());
+    assert.ok(built.outbox instanceof ConnectorOutbox);
+    assert.ok(built.tokens instanceof ImdsTokenProvider);
+    assert.equal(built.queue, undefined);
+  }
+});
+
+test("OUTBOUND_MODE=servicebus is an explicit opt-in: the queue alone, and no bot token", () => {
+  for (const mode of ["servicebus", "ServiceBus"]) {
+    const settings = teamsSettingsFromEnv({ ...BASE, OUTBOUND_MODE: mode });
     assert.equal(settings.outboundMode, "queue");
-    const built = productionOutbound(settings, new FakeBus(), deps());
+    const built = queueOutbound(settings, new FakeBus(), deps());
     assert.ok(built.outbox instanceof ServiceBusOutbox);
+    assert.equal(built.queue, built.outbox);
     assert.equal(built.tokens, undefined);
   }
 });
 
-test("direct mode uses the connector with the queue behind it", () => {
-  const settings = teamsSettingsFromEnv({ ...BASE, OUTBOUND_MODE: "Direct", BOT_MSI_CLIENT_ID: CLIENT_ID });
-  assert.equal(settings.bot.msiClientId, CLIENT_ID);
-  const built = productionOutbound(settings, new FakeBus(), deps());
-  assert.ok(built.outbox instanceof ConnectorOutbox);
-  assert.ok(built.tokens instanceof ImdsTokenProvider);
-});
-
 test("direct mode without the identity and an unknown mode refuse to start", () => {
   assert.throws(() => teamsSettingsFromEnv({ ...BASE, OUTBOUND_MODE: "direct" }), /BOT_MSI_CLIENT_ID/);
+  assert.throws(() => teamsSettingsFromEnv(BASE), /BOT_MSI_CLIENT_ID/); // (direct is the default)
   assert.throws(() => teamsSettingsFromEnv({ ...BASE, OUTBOUND_MODE: "true" }), /OUTBOUND_MODE/);
+});
+
+test("the send connection string is the outbound queue's: direct mode needs none and reads none", () => {
+  const listenOnly: Env = { SERVICEBUS_LISTEN_CONNECTION_STRING: BASE["SERVICEBUS_LISTEN_CONNECTION_STRING"] };
+  const direct = teamsSettingsFromEnv({ ...listenOnly, BOT_MSI_CLIENT_ID: CLIENT_ID });
+  assert.equal(direct.bus.sendConnectionString, "");
+  // (production sets it until it is dropped: it is not kept, so nothing can use it)
+  assert.equal(teamsSettingsFromEnv(DIRECT).bus.sendConnectionString, "");
+  assert.deepEqual(busConnections(teamsSettingsFromEnv(DIRECT), undefined), [
+    BASE["SERVICEBUS_LISTEN_CONNECTION_STRING"],
+    undefined,
+  ]);
+  assert.throws(
+    () => teamsSettingsFromEnv({ ...listenOnly, OUTBOUND_MODE: "servicebus" }),
+    /SERVICEBUS_SEND_CONNECTION_STRING is required/,
+  );
+  assert.equal(teamsSettingsFromEnv(QUEUE).bus.sendConnectionString, BASE["SERVICEBUS_SEND_CONNECTION_STRING"]);
+});
+
+test("direct mode creates no outbound queue client, and a send Teams refuses is not queued", async () => {
+  const made: FakeBus[] = [];
+  const makeClient = (): FakeBus => {
+    const bus = new FakeBus();
+    made.push(bus);
+    return bus;
+  };
+  const clock = new FakeClock();
+  const teams = new FakeTeams(clock);
+  teams.answers = [json(403, { error: { code: "BotNotInConversationRoster" } }), json(201, { id: "teams-2" })];
+  const stats = new Undelivered();
+  const { outbound, inbound } = transport(
+    teamsSettingsFromEnv(DIRECT), // (with the send connection string still set, as production has it)
+    undefined,
+    { clock, logger: new RecordingLogger(), fetch: teams.fetch },
+    stats,
+    makeClient,
+  );
+  assert.equal(made.length, 1); // the inbound queue's client only
+  assert.equal(inbound, made[0]);
+  assert.equal(outbound.queue, undefined);
+  await assert.rejects(
+    settle(clock, outbound.outbox.publish(envelope("one"))),
+    (e: unknown) => e instanceof UndeliverableError && e.status === 403,
+  );
+  assert.deepEqual(await settle(clock, outbound.outbox.publish(envelope("two"))), { activityId: "teams-2" });
+  assert.deepEqual(
+    [teams.calls.length, stats.count, made.flatMap((bus) => bus.senders).length],
+    [2, 1, 0], // both went to the connector; the relay's sender was never made
+  );
+  await outbound.close();
+});
+
+test("servicebus mode makes both queue clients and sends only to the queue", async () => {
+  const made: FakeBus[] = [];
+  const makeClient = (): FakeBus => {
+    const bus = new FakeBus();
+    made.push(bus);
+    return bus;
+  };
+  const clock = new FakeClock();
+  const teams = new FakeTeams(clock);
+  const { outbound } = transport(
+    teamsSettingsFromEnv(QUEUE),
+    undefined,
+    { clock, logger: new RecordingLogger(), fetch: teams.fetch },
+    new Undelivered(),
+    makeClient,
+  );
+  assert.equal(made.length, 2);
+  assert.ok(outbound.queue !== undefined);
+  assert.equal(await outbound.outbox.publish(envelope("one")), undefined); // (queued: the relay's ack gives the id)
+  assert.deepEqual([teams.calls.length, made[1]?.senders[0]?.sent.length], [0, 1]);
+  await outbound.close();
+});
+
+test("busClients makes the outbound client only when there is an outbound connection", () => {
+  const seen: string[] = [];
+  const makeClient = (connection: unknown): FakeBus => {
+    seen.push(String(connection));
+    return new FakeBus();
+  };
+  const [inbound, outbound] = busClients(["in", undefined], makeClient);
+  assert.deepEqual([inbound instanceof FakeBus, outbound, seen], [true, undefined, ["in"]]);
+  assert.ok(busClients(["in", "out"], makeClient)[1] instanceof FakeBus);
+  assert.deepEqual(seen, ["in", "in", "out"]);
 });
 
 test("the token source defaults to imds", () => {
@@ -186,7 +283,10 @@ test("federated settings that cannot work refuse to start", () => {
       }),
     /BOT_TOKEN_SOURCE/,
   );
-  assert.throws(() => teamsSettingsFromEnv({ ...BASE, BOT_TOKEN_SOURCE: "federated" }), /OUTBOUND_MODE=direct/);
+  assert.throws(
+    () => teamsSettingsFromEnv({ ...BASE, OUTBOUND_MODE: "servicebus", BOT_TOKEN_SOURCE: "federated" }),
+    /OUTBOUND_MODE=direct/,
+  );
   for (const missing of ["BOT_TENANT_ID", "BOT_ASSERTION_ISSUER", "BOT_ASSERTION_SUBJECT"]) {
     const env = Object.fromEntries(Object.entries(FEDERATED).filter(([k]) => k !== missing));
     assert.throws(() => teamsSettingsFromEnv({ ...env, BOT_ASSERTION_KEY_FILE: "/x" }), new RegExp(missing));
@@ -247,19 +347,20 @@ test("the gate's test entry goes to its recording connector only, with no queue 
 });
 
 test("with a namespace both queues use the worker identity; without one the connection strings", () => {
-  const plain = teamsSettingsFromEnv(BASE);
+  const plain = teamsSettingsFromEnv(QUEUE);
   assert.deepEqual(busConnections(plain, undefined), [
     BASE["SERVICEBUS_LISTEN_CONNECTION_STRING"],
     BASE["SERVICEBUS_SEND_CONNECTION_STRING"],
   ]);
-  const identity = teamsSettingsFromEnv({
+  const identityEnv: Env = {
     SERVICEBUS_NAMESPACE: "personal-agent.servicebus.windows.net",
     WORKER_IDENTITY_CLIENT_ID: "w-1",
     WORKER_IDENTITY_SUBJECT: "system:serviceaccount:ns:w",
     BOT_TENANT_ID: "tenant-1",
     BOT_ASSERTION_ISSUER: "https://issuer.example",
     BOT_ASSERTION_KEY_FILE: "/k.pem",
-  });
+  };
+  const identity = teamsSettingsFromEnv({ ...identityEnv, OUTBOUND_MODE: "servicebus" });
   const credential = workerCredential(identity, deps({ "/k.pem": KEY_PEM }));
   assert.ok(credential);
   const [inbound, outbound] = busConnections(identity, credential);
@@ -267,6 +368,9 @@ test("with a namespace both queues use the worker identity; without one the conn
   assert.equal(inbound, outbound);
   assert.throws(() => busConnections(identity, undefined), StartupError);
   assert.equal(workerCredential(plain, deps()), undefined);
+  // direct mode reads the inbound queue as the identity and has no outbound connection at all
+  const direct = teamsSettingsFromEnv({ ...identityEnv, BOT_MSI_CLIENT_ID: CLIENT_ID });
+  assert.deepEqual(busConnections(direct, credential), [inbound, undefined]);
 });
 
 test("an attached image is fetched with the federated token", async () => {

@@ -35,7 +35,7 @@ test("a stream request given up while Teams has not answered ends at once with t
   controller.abort(new Error("the receipt was dropped"));
   assert.ok(await settledAtOnce(sent), "still waiting for Teams after it was given up");
   await assert.rejects(sent, /the receipt was dropped/);
-  assert.deepEqual([t.calls.length, b.queue.sent.length, b.outbox.lanesInUse], [1, 0, 0]);
+  assert.deepEqual([t.calls.length, b.stats.count, b.outbox.lanesInUse], [1, 0, 0]);
 });
 
 test("a stream request given up while its token is still being fetched ends at once and reaches no one", async () => {
@@ -49,7 +49,7 @@ test("a stream request given up while its token is still being fetched ends at o
   controller.abort(new Error("the receipt was dropped"));
   assert.ok(await settledAtOnce(sent), "still waiting for the token after it was given up");
   await assert.rejects(sent, /the receipt was dropped/);
-  assert.deepEqual([t.calls.length, b.queue.sent.length, b.outbox.lanesInUse], [0, 0, 0]);
+  assert.deepEqual([t.calls.length, b.stats.count, b.outbox.lanesInUse], [0, 0, 0]);
 });
 
 test("a stream request given up before its turn in the conversation's line sends nothing", async () => {

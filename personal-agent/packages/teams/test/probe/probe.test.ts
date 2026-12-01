@@ -1,7 +1,10 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/** The delivery probe: answered through the outbound queue, timed to the answer queued and to the relay's ack. */
+/**
+ * The delivery probe: answered through the outbound queue, timed to the answer queued and to the relay's ack; with direct
+ * outbound (no queue, no relay) answered, and timed, when the worker has it.
+ */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -29,13 +32,14 @@ class RecordingOutbox implements Outbox {
   }
 }
 
-function world(outbox: Outbox | undefined = new RecordingOutbox()) {
+function world(outbox: Outbox | undefined = new RecordingOutbox(), inboundOnly = false) {
   const clock = new FakeClock(SENT);
   const logger = new RecordingLogger();
   const acks = new AckRegistry(clock, logger);
   const probed: Array<[number, number | null]> = [];
   const probe = new DeliveryProbe({
     outbox,
+    inboundOnly,
     acks,
     clock,
     logger,
@@ -66,6 +70,21 @@ test("a probe is answered on the outbound queue and timed to the answer queued a
   const line = w.logger.lines.find((l) => l.message === "delivery probe");
   assert.deepEqual(line?.fields, { id: "4b0c-1", outcome: "answered", feedback_ms: 800, reply_ms: 2300 });
   assert.equal(w.clock.pending, 0); // (the wait for the ack ended with it)
+});
+
+test("with direct outbound a probe is answered when the worker has it: nothing is queued and no reply is awaited", async () => {
+  const outbox = new RecordingOutbox(); // (never used: there is no relay in direct mode)
+  const w = world(outbox, true);
+  await w.clock.advance(800); // (the probe waited 0.8 s on the inbound queue)
+  await w.probe.answer(probeBody());
+  assert.deepEqual(outbox.published, []);
+  assert.deepEqual(w.probed, [[800, 800]]);
+  await w.probe.settled();
+  assert.equal(w.clock.pending, 0); // (no timer waits for a reply)
+  const line = w.logger.lines.find((l) => l.message === "delivery probe");
+  assert.deepEqual(line?.fields, { id: "4b0c-1", outcome: "answered", feedback_ms: 800, reply_ms: 800 });
+  await w.probe.answer({ type: PROBE, id: "bad id", sent_at: "x" }); // (a probe that cannot be read is still dropped)
+  assert.equal(w.probed.length, 1);
 });
 
 test("a probe whose ack does not come back in time is counted unanswered, and a late ack is logged as late", async () => {
