@@ -302,3 +302,28 @@ export function isSensitiveKey(key: string, value?: unknown): boolean {
   }
   return false;
 }
+
+/**
+ * Whether a word of the key ends in one of the credential words of the lists above
+ * with nothing between them: `SERVICEAUTH`, `GITHUBTOKEN`, `DBPWD`. {@link splitWords}
+ * sees such a name as one word, so no rule in {@link isSensitiveKey} can match it;
+ * this is the same lists read from the other end of the word, for a name a person
+ * writes (an environment variable) and not for the fields of a payload, which is
+ * why it is a separate question and `isSensitiveKey` is unchanged.
+ *
+ * `pat` is not tried, since it ends too many words (`COMPAT`); `oauth` is the protocol's
+ * name and not `auth`, as in {@link isSensitiveKey}; `tokens`, which is a counter, is
+ * not on the lists to begin with.
+ */
+export function endsInSensitiveWord(key: string): boolean {
+  for (const word of splitWords(key)) {
+    if (word.length > 3 && word.endsWith("pwd")) return true;
+    for (const credential of SENSITIVE_WORDS) {
+      if (credential === "pat" || credential === "pats") continue;
+      if (word.length <= credential.length || !word.endsWith(credential)) continue;
+      if (word.endsWith("oauth")) continue;
+      return true;
+    }
+  }
+  return false;
+}

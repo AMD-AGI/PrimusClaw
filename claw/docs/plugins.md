@@ -569,8 +569,9 @@ A launch that sets a variable whose name looks like a credential, and which the 
 does not declare `secret`, is refused with `400 plugin_overrides_invalid` (`field`
 `overrides.env.<NAME>`): the same word rules that mask credential-named fields in
 stored events (token, secret, password, credential, auth, `API_KEY`, `SIGNING_KEY`, ...),
-and any name that ends in token, secret, password, credential, cookie, authorization or
-`KEY`, however it is spelled (`SERVICEKEY` and `serviceKey` too). Such a declaration can still be written; it is the launch
+those words at the end of a name written with no boundary in it (`SERVICEAUTH`, `GITHUBTOKEN`), and
+any name that ends in `KEY` (`SERVICEKEY`, `serviceKey`). A credential word glued to the start or the middle
+of a word (`TOKENVALUE`) is not found: the rule goes by the name. Such a declaration can still be written; it is the launch
 that is refused, so a plugin that has to keep launching with other variables does. A
 variable that is not a credential and is named like one (`MONKEY`) is declared `"secret": true`
 and is only sealed. Only `env` values are sealed: `args` and `image` values are stored

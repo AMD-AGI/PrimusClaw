@@ -10,7 +10,7 @@ export {
 } from "./security/redact-secrets.js";
 export { redactStoredText, redactStoredValue } from "./security/stored-secrets.js";
 export { storableText, storableJson, storableJsonText, UNSTORABLE_REPLACEMENT } from "./security/storable.js";
-export { isSensitiveKey } from "./security/sensitive-keys.js";
+export { endsInSensitiveWord, isSensitiveKey } from "./security/sensitive-keys.js";
 export { coerceToolInput, isPlainObject } from "./tool-input.js";
 export {
   ABSENT_RUN_SCOPE, encodeScopePart, decodeScopePart, scopeBytes,

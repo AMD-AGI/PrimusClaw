@@ -40,7 +40,7 @@
  */
 import { createContext, runInContext } from "node:vm";
 import { SCRUB_MIN_SECRET_LENGTH } from "@claw/protocol";
-import { isSensitiveKey } from "@claw/utils";
+import { endsInSensitiveWord, isSensitiveKey } from "@claw/utils";
 import { BadRequestError } from "../shared/errors.js";
 
 /** The surfaces a plugin is launched from. */
@@ -587,25 +587,18 @@ const APPLICABLE: Record<OverrideSurface, ReadonlySet<keyof OverrideValues>> = {
 };
 
 /**
- * The words a credential's name ends in, however the name is written: the rule
- * below splits a name into words, and a name with no boundary in it (`SERVICEKEY`,
- * `GITHUBTOKEN`) is one word to it. `key` is in the list because the rule leaves a
- * bare `key` alone (most are map or sort keys); `tokens` is not, since `MAX_TOKENS`
- * is a counter.
- */
-const CREDENTIAL_NAME_ENDING = /(?:token|secrets?|passwords?|passwd|passphrases?|credentials?|cookies?|authorization|key)$/i;
-
-/**
  * Whether an environment variable's name reads as a credential: the repository's
  * key-name rule (`isSensitiveKey`: a token, secret, password, credential, auth,
- * `API_KEY`, `SIGNING_KEY` and the rest it lists), and any name that ends in one of
- * {@link CREDENTIAL_NAME_ENDING} or in `PWD` after something (`DBPWD`; a bare `PWD`
- * is the working directory). The second half errs towards refusing: a variable that
- * is not a credential and is named so (`MONKEY`) is declared `secret: true` and is
- * merely sealed.
+ * `API_KEY`, `SIGNING_KEY` and the rest it lists), the same words at the end of a
+ * name written with no boundary in it (`endsInSensitiveWord`: `SERVICEAUTH`,
+ * `GITHUBTOKEN`), and any name that ends in `KEY` (`SERVICEKEY`, `serviceKey`), which
+ * the rule leaves alone because a bare `key` is most often a map or sort key. The last
+ * two err towards refusing: a variable that is not a credential and is named so
+ * (`MONKEY`) is declared `secret: true` and is merely sealed. A credential word glued to
+ * the start or middle of a word (`TOKENVALUE`) is not found: the rule goes by the name.
  */
 export function looksLikeCredentialName(name: string): boolean {
-  return isSensitiveKey(name) || CREDENTIAL_NAME_ENDING.test(name) || /.pwd$/i.test(name);
+  return isSensitiveKey(name) || endsInSensitiveWord(name) || /key$/i.test(name);
 }
 
 /**

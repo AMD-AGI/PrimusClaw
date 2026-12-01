@@ -15,7 +15,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isSensitiveKey } from "../src/security/sensitive-keys.js";
+import { endsInSensitiveWord, isSensitiveKey } from "../src/security/sensitive-keys.js";
 
 function assertSensitive(keys: string[], expected: boolean): void {
   for (const key of keys) {
@@ -221,5 +221,29 @@ test("the usage counters keep their names in the plural", () => {
     "tokens", "TOKENS", "keys", "KEYS",
   ]) {
     assert.equal(isSensitiveKey(key), false, key);
+  }
+});
+
+test("a credential word glued to the end of a name is found by endsInSensitiveWord, and isSensitiveKey is unchanged", () => {
+  const glued = [
+    "SERVICEAUTH", "SERVICEAUTHENTICATION", "GITHUBTOKEN", "APPSECRET", "APPSECRETS", "DBPASSWORD", "DBPASSWD", "DBPWD",
+    "SESSIONCOOKIE", "SERVICECREDENTIALS", "MYAPIKEY", "serviceauth", "SERVICEAUTH_REGION", "SIGNINGPASSPHRASE", "AWSSECRETACCESSKEY", "ADMINAUTHORIZATION", "ADMINDSN",
+  ];
+  for (const key of glued) assert.equal(endsInSensitiveWord(key), true, `endsInSensitiveWord(${JSON.stringify(key)})`);
+  // The same names are one word to the key-name rule, which is why they were missed, and it still says so.
+  for (const key of ["SERVICEAUTH", "GITHUBTOKEN", "APPSECRET", "DBPWD"]) {
+    assert.equal(isSensitiveKey(key), false, `isSensitiveKey(${JSON.stringify(key)}) must stay as it was`);
+  }
+  const ordinary = [
+    "MAX_TOKENS", "TOKENIZER_PATH", "OAUTH_CLIENT_ID", "OAUTH", "SERVICEOAUTH", "AUTHOR_NAME", "PWD", "COMPAT", "SECRETARY_NAME",
+    "input_tokens", "tokenUsage", "KEYBOARD_LAYOUT", "KEY_COUNT", "HYPERLOOM_SOURCE_SHA", "KB_STORE_URL", "CLAUDE_MODEL", "PATH",
+    "TOKEN", "SECRET", "PASSWORD", "AUTH",
+  ];
+  for (const key of ordinary) assert.equal(endsInSensitiveWord(key), false, `endsInSensitiveWord(${JSON.stringify(key)})`);
+  assert.equal(endsInSensitiveWord(""), false);
+  // A word that already stands alone is isSensitiveKey's, not this function's.
+  for (const key of ["serviceAuth", "SERVICE_TOKEN"]) {
+    assert.equal(isSensitiveKey(key), true);
+    assert.equal(endsInSensitiveWord(key), false);
   }
 });
