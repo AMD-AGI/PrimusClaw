@@ -1369,7 +1369,7 @@ async function closeCards(): Promise<WaitingCard[] | null> {
  * (`deny` on the card's decision route, with EVAL_SEND_TOKEN_CMD's token: the person's answer, which discards the draft too), then any
  * draft with no card left (`DELETE /v1/users/me/skill-drafts/:id`, the skill routes' Discard). The drafts are the user's, not a
  * session's: the assistant is shown another case's waiting draft card in every session, and points the user at it instead of
- * answering the case (an eval run on claw-v0.5.0 was told to type 批准 for another case's card). An error
+ * answering the case (an eval run was told to type 批准 for another case's card). An error
  * (`infra:`) when one could not be read or is still there after: the attempt is not graded. A draft the server makes later still from an
  * earlier turn is waited for first (EVAL_SKILL_SETTLE_S), and one that comes anyway is caught after the attempt (`foreignSkillCardError`).
  */

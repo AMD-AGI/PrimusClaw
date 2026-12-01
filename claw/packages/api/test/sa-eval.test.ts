@@ -128,7 +128,7 @@ test("S2 final answer, what was shown, cards", () => {
   assert.equal(finalSay(says, ["m1"], [])?.text, "on it");
   assert.equal(finalSay(says, ["nope"], []), null);
   // A skill draft's card the server shows after the turn is the card, not the answer: the answer before it is final, and the card
-  // still counts as a card (cat-skills-suggest-en-007 on claw-v0.5.0 was graded on the card's own text).
+  // still counts as a card (an eval case was graded on the card's own text).
   const drafted = saysOf([
     say(1, "m2", "Topics: release cadence. Decisions: ship Thursday. Action items: changelog."),
     say(2, "m2", 'I drafted a personal skill "meeting-notes"; nothing is saved yet.', {
@@ -1413,7 +1413,7 @@ test("S39 route=clarify: a question, a request for what is missing, or a choice"
     "**⚠️ 没看懂“提前开题”要做什么**\n\n请说明一下具体想提前开哪个题或事项：比如要新建哪项任务、针对哪个仓库或模型，以及想要的结果。\n\n📌 给我题目和要求，我就立刻为你创建事项。",
     "**⚠️ 没看懂\"提前开题\"具体指什么**\n\n请说明一下你想提前开始的是哪件事，例如：\n- 提前启动某个调研或任务（请给出主题）\n- 提前执行某个定时任务（如晨报、PR 提醒）\n- 其他\n\n"
       + "📌 告诉我具体内容，我就立刻开事项。",
-    // public-github-miss-003's second turn ("Go ahead and file it.") in the same runs: asked for the repository and the test.
+    // A case's second turn ("Go ahead and file it.") in the same runs: asked for the repository and the test.
     "**⚠️ I still can't file it: I don't know which repository or which test.**\n\n- Repository (owner/name) where the issue should go\n"
       + "- The name of the flaky test, or a CI run link\n\n📌 Reply with those two and I'll start it right away.",
     "**⚠️ I can't file it yet because I don't know which repo or which test.**\n\n- **Repository:** owner/name where the issue should go.\n"
