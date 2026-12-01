@@ -18,7 +18,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isCredentialFreeLocator } from "../src/index.js";
+import { isCredentialBearingUri, isCredentialFreeLocator } from "../src/index.js";
 
 test("an endpoint URL is a location", () => {
   for (const value of [
@@ -161,4 +161,20 @@ test("the scheme/authority/path split does not backtrack", () => {
   assert.equal(typeof isCredentialFreeLocator(hostile), "boolean");
   assert.ok(Date.now() - started < 1_000,
     "a locator test must not be a way to stall the process");
+});
+
+test("isCredentialBearingUri: a URI that carries a credential, and nothing that is not a URI", () => {
+  for (const value of [
+    "mongodb://user:password@db.example.invalid/app", "redis://:Zk3Qp9Lw7Xv2@cache.example.invalid", "https://token@store.example.invalid/api",
+    "https://store.example.invalid/cb#access_token=Zk3Qp9Lw7Xv2Nb5Hd8Ts1",
+    // A parameter named the way a person names a variable, which the rule for payload fields does not read.
+    "https://store.example.invalid/db?db_pass=hunter2", "https://store.example.invalid/x?a=1&psk=abc", "https://store.example.invalid/x#vpn_psk=abc",
+    // A URI inside another scheme.
+    "jdbc:postgresql://db.example.invalid/app?password=hunter2", "jdbc:postgresql://user:pw@db.example.invalid/app", "jdbc:mysql://db.example.invalid/app?user=u&db%5Fpass=x",
+  ]) assert.equal(isCredentialBearingUri(value), true, value);
+  for (const value of [
+    "https://store.example.invalid/api", "http://127.0.0.1:8080/health", "registry.example.invalid/fw@sha256:" + "ab".repeat(32),
+    "sha256:" + "ab".repeat(32), "/etc/hosts", "claude-model-a", "", "a plain sentence",
+    "jdbc:postgresql://db.example.invalid/app", "https://store.example.invalid/api?page=2&limit=10", "https://store.example.invalid/x?pin_memory=true",
+  ]) assert.equal(isCredentialBearingUri(value), false, value);
 });

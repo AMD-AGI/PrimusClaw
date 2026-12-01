@@ -5,12 +5,12 @@ export { sleep, setLongTimeout, MAX_TIMER_DELAY_MS, type LongTimeout } from "./a
 export { constantTimeEquals } from "./security/constant-time.js";
 export {
   redactSecrets, redactLogSecrets, safePreview, scanForSecretLeak, looksLikeCredentialValue,
-  looksLikeVersionString, isCredentialFreeLocator,
+  looksLikeVersionString, isCredentialFreeLocator, isCredentialBearingUri,
   type RedactResult, type ScanHit,
 } from "./security/redact-secrets.js";
 export { redactStoredText, redactStoredValue } from "./security/stored-secrets.js";
 export { storableText, storableJson, storableJsonText, UNSTORABLE_REPLACEMENT } from "./security/storable.js";
-export { isSensitiveKey } from "./security/sensitive-keys.js";
+export { endsInSensitiveWord, isCredentialName, isSensitiveKey } from "./security/sensitive-keys.js";
 export { coerceToolInput, isPlainObject } from "./tool-input.js";
 export {
   ABSENT_RUN_SCOPE, encodeScopePart, decodeScopePart, scopeBytes,

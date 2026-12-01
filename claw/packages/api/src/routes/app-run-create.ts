@@ -30,7 +30,7 @@ import { callerAuthOf } from "../auth/caller-auth.js";
 import { connectionLost, db } from "../infra/db.js";
 import { singleflightCreate, type FlightResult } from "../shared/singleflight.js";
 import {
-  admitAppRun, appRunPorts, appRunRequestHash, findAppRunByIdempotencyKey, type AppRunByKey, type AppRunOutcome,
+  admitAppRun, appRunPorts, appRunRequestHash, findAppRunByIdempotencyKey, secretEnvOverrideNames, type AppRunByKey, type AppRunOutcome,
 } from "../tasks/app-run.js";
 import {
   acquireIdempotencyLock, extractIdempotencyKey, IDEM_BUSY_POLL_MS, IDEM_BUSY_POLL_TRIES,
@@ -61,8 +61,9 @@ export async function createAppRun(
   // the table, and an existing run must not replay.
   if (!appRunPorts.enabled()) return { statusCode: 501, response: { ok: false, error: "app_runs_disabled" } };
   const idemKey = extractIdempotencyKey(req);
-  // Computed once: it walks the whole input, which may be 1 MiB.
-  const requestHash = appRunRequestHash(body);
+  // Computed once: it walks the whole input, which may be 1 MiB. The values of the env overrides the plugin declares
+  // secret enter it as keyed digests, so the hash that is stored in the clear cannot confirm a guess of one.
+  const requestHash = appRunRequestHash(body, await secretEnvOverrideNames(body));
   const run = (): Promise<AppRunOutcome> => admitAppRun({
     sessionId, user, auth: callerAuthOf(req), body, idemKey, requestHash,
   });
@@ -83,7 +84,12 @@ export async function createAppRun(
       return { statusCode: 409, response: { ok: false, error: "idempotency_key_conflict", message: "this Idempotency-Key belongs to another request" } };
     }
     if (row.requestHash !== requestHash) {
-      return { statusCode: 422, response: { ok: false, error: "idempotency_key_reused", message: "this Idempotency-Key was used with a different request body" } };
+      // The hash above was made under the plugin's declaration as it is now. A declaration that changed since the run was made
+      // (a variable no longer, or now, secret) gives another hash for the very same request: hash it again under the variables
+      // the run itself sealed, which its manifest's placeholders name.
+      if (row.requestHash !== appRunRequestHash(body, new Set(row.secretNames))) {
+        return { statusCode: 422, response: { ok: false, error: "idempotency_key_reused", message: "this Idempotency-Key was used with a different request body" } };
+      }
     }
     return { statusCode: 200, response: { ok: true, task_id: row.taskId } };
   };

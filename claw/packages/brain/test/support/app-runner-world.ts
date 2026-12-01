@@ -95,6 +95,8 @@ export class World {
   terms: string[] = [];
   /** Keys written by a grant re-issue. Absent means the fixture's original key. */
   grantKeys: AppRunSecrets["grant_keys"] = null;
+  /** The values of the env overrides the run's plugin declares secret, as the API opens them; null means the launch gave none. */
+  overrideEnv: Record<string, string> | null = null;
   /** What the application does on SIGTERM; the default is to die at once without writing `final`. */
   onTerm: ((wl: string) => void) | null = null;
   /** Things that happen when the fake clock reaches a time (an app writing `final` mid-grace). */
@@ -180,7 +182,9 @@ export class World {
       this.rec = { ...this.rec, ...fields, ...(grant_revoked ? { grant_revoked_at: new Date(this.now()).toISOString() } : {}) } as AppRunRecord;
       return structuredClone(this.rec);
     },
-    secrets: async (): Promise<AppRunSecrets> => ({ mcp_token: TOKEN, grant_keys: this.grantKeys ?? { measurement: KEY_M } }),
+    secrets: async (): Promise<AppRunSecrets> => ({
+      mcp_token: TOKEN, grant_keys: this.grantKeys ?? { measurement: KEY_M }, override_env: this.overrideEnv ? { ...this.overrideEnv } : null,
+    }),
     putMcp: async (_id, mcp) => { this.mcpRecord = { ...mcp }; },
     deleteMcp: async () => { this.mcpRecord = null; },
   };

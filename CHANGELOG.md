@@ -115,6 +115,32 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
+  run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
+  with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and
+  grant keys are), `metadata.plugin_overrides` and the manifest stored on the run keep `[sealed override secret of <task id>]` in its place, and the
+  `Idempotency-Key` hash of a request that sets one holds a keyed digest of the value (a request that sets none hashes as
+  before). Brain gives the application the value at every start, including a restart and a takeover, adds it to what it
+  scrubs from `exit.json`, errors and event lines, and the API scrubs it from the `last_exit` it stores (what the application returns through its
+  session MCP, and the files it writes, are not scrubbed: an application must not put the secret there); the sealed copy is
+  dropped when the run ends. A secret's rule has no `enum` or `pattern` (a plugin read returns the declaration), and an ordinary variable whose value is a
+  URL that carries a credential is refused whatever it is called. A secret of fewer than 8 characters, or that is the text
+  `[redacted]`, or that holds a control character (a line break, a tab, NUL), is refused, since it could not be scrubbed or put in an environment, and so is a
+  request that gives a secret's value again in its input, its resources, an ordinary variable, the plugin's own manifest or its
+  `Idempotency-Key` (`400 secret_override_repeated`). A launch that
+  sets a variable whose name looks like a credential (token, secret, password, credential, auth, `API_KEY`, those words and
+  compounds at the end of a name written without a boundary, such as `SERVICEAUTH` or `DATABASEURL`, the short spellings of a
+  password such as `DB_PASS` or `DBPASS`, or any name ending in `KEY` or `KEYS`) and that the plugin does not declare secret is refused with `400 plugin_overrides_invalid`; a
+  variable a plugin declares today is affected only if its name looks like a credential. Needs the API of this release to
+  declare `secret` (an older one refuses the declaration) and the Brain of this release to run such a run: the API serves a run
+  that holds sealed secrets only to a Brain that names the `override-secrets` feature in the `x-claw-app-run-features` header of
+  its requests (an older Brain gets `409 override_secrets_unsupported` and holds the run without starting it until it is
+  drained), and a Brain starts nothing while the API serves no value for a placeholder in the manifest; a Brain and an API
+  replica that both predate this release cannot be held back, so declare `secret` only after the rollout has finished.
+  The placeholder names the run, so no text of a plugin's manifest or a request is taken for it, and a plugin's manifest cannot
+  hold a value for a variable the plugin declares secret (`422 app_manifest_invalid`, at launch and when the plugin is written; of two `PUT`, `PATCH` or in-place upsert writes made at once to one version that each change
+  one of the manifest and the declaration, the second is `409 conflict`). See
+  `claw/docs/plugins.md`, "Secret variables".
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node

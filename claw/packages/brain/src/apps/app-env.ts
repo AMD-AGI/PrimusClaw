@@ -13,7 +13,7 @@
  * string: the Router and EnvD log every command string and neither logs the map.
  */
 import { type AppManifestV1, type AppSandboxRole } from "@claw/protocol";
-import { APP_SANDBOX_ROLES, scrubText } from "@claw/protocol";
+import { APP_SANDBOX_ROLES, appSecretOverridePlaceholder, scrubText } from "@claw/protocol";
 
 /** Single-quote `s` for `sh`. */
 export const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -298,6 +298,11 @@ export interface AppEnvSources {
   stateDir: string;
   mcpToken: string;
   grantKeys: Partial<Record<AppSandboxRole, string>>;
+  /**
+   * The values of the env overrides the plugin declares secret, by variable name (the API opens them from the run's
+   * sealed column). They replace the placeholders the stored manifest's `env` holds for them.
+   */
+  overrideEnv?: Record<string, string>;
   grantLimits: Record<string, unknown> | null;
   /** The grant's template names (`{ role: { cards: name } }`); absent when no grant was issued. */
   sandboxTemplates?: Record<string, Record<string, string>> | null;
@@ -309,7 +314,8 @@ export interface AppEnvSources {
 
 /**
  * The application's environment. Later sources win, in this order: the
- * manifest's `env`, the facilities `env_map` names, and last
+ * manifest's `env`, the secret overrides over it (the manifest holds a placeholder
+ * for each), the facilities `env_map` names, and last
  * the two names the platform owns (`CLAW_SESSION_ID`, `NODE_NAME`), which a
  * manifest cannot set at all (validateAppManifest reserves them).
  *
@@ -322,7 +328,7 @@ export function buildAppEnv(s: AppEnvSources): Record<string, string> {
   const map = manifest.env_map ?? {};
   // The run input is not a source: Claw hands it to the app as a file
   // (`env_map.input_file`) and never reads a value out of it.
-  const env: Record<string, string> = { ...(manifest.env ?? {}) };
+  const env: Record<string, string> = { ...(manifest.env ?? {}), ...(s.overrideEnv ?? {}) };
   const set = (name: string | undefined, value: string | undefined): void => {
     if (name && value !== undefined) env[name] = value;
   };
@@ -346,10 +352,28 @@ export function buildAppEnv(s: AppEnvSources): Record<string, string> {
   return env;
 }
 
+/**
+ * The variables of the manifest's `env` that hold run `runId`'s placeholder for a secret override and have no value in
+ * `overrideEnv`: an API that does not serve them (a replica of an older release), or a row that lost them. A run is neither started
+ * nor its output handled as if the set of secrets were complete while this is not empty. The placeholder names the run, so no
+ * other text of a manifest is taken for it. Own keys only: `constructor` is not a served value.
+ */
+export function unservedSecretOverrides(
+  env: Record<string, string> | undefined,
+  overrideEnv: Record<string, string> | null | undefined,
+  runId: string,
+): string[] {
+  const placeholder = appSecretOverridePlaceholder(runId);
+  return Object.entries(env ?? {})
+    .filter(([name, value]) => value === placeholder && !(overrideEnv && Object.hasOwn(overrideEnv, name)))
+    .map(([name]) => name);
+}
+
 /** Every secret value an environment built from these sources carries. */
-export function secretValuesOf(s: Pick<AppEnvSources, "mcpToken" | "grantKeys"> & { platformKey?: string }): string[] {
+export function secretValuesOf(s: Pick<AppEnvSources, "mcpToken" | "grantKeys" | "overrideEnv"> & { platformKey?: string }): string[] {
   // platformKey: the session owner's key the sandbox carries as the model credential.
-  return [s.mcpToken, s.platformKey, ...Object.values(s.grantKeys)].filter((v): v is string => typeof v === "string" && v.length > 0);
+  return [s.mcpToken, s.platformKey, ...Object.values(s.grantKeys), ...Object.values(s.overrideEnv ?? {})]
+    .filter((v): v is string => typeof v === "string" && v.length > 0);
 }
 
 /** `text` with every secret value replaced (the shared rule; see protocol `scrubText`). */

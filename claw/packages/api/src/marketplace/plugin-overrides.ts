@@ -18,17 +18,30 @@
  *   model  the model a run uses. On a task it is the task's model; on an app run
  *          it is written into the env names the declaration lists in `env`.
  *   args   extra arguments appended to an app's `command`.
- *   env    one entry per environment variable an app run may set.
+ *   env    one entry per environment variable an app run may set. A variable
+ *          declared `secret: true` carries a credential: its value is sealed
+ *          with the run and never stored in the clear (see below).
  *   sandbox_templates
  *          per named template of an app manifest: its `fromImage`, its card
  *          count (`per_gpu_count`) and its `resources`, each within the bounds
  *          the declaration sets. App runs only.
  *
+ * Secret variables. An `env` rule with `secret: true` says the variable holds a
+ * credential. {@link checkOverrides} hands the value back apart from everything
+ * else (`secrets`) and puts {@link APP_SECRET_OVERRIDE_MARKER} where it was in
+ * `values`, so what the launch path stores, audits and logs never held the value:
+ * only the run's sealed column does (tasks/app-run.ts). A variable whose name
+ * looks like a credential and is not declared secret is refused, so a variable
+ * named like a credential cannot be declared as an ordinary one and stored in the
+ * clear. (The rule goes by the name: it does not know what a value is.)
+ *
  * This module is pure (no database, no I/O) so the write path (db.ts) and every
  * launch path read the same rules.
  */
 import { createContext, runInContext } from "node:vm";
-import { BadRequestError } from "../shared/errors.js";
+import { APP_SECRET_OVERRIDE_MARKER, SCRUB_MIN_SECRET_LENGTH, SCRUB_REPLACEMENT } from "@claw/protocol";
+import { isCredentialBearingUri, isCredentialName } from "@claw/utils";
+import { BadRequestError, type ManifestIssue } from "../shared/errors.js";
 
 /** The surfaces a plugin is launched from. */
 export type OverrideSurface = "app" | "task";
@@ -74,11 +87,17 @@ export interface TemplateOverridable {
   description?: string;
 }
 
+/** One environment variable's rules: a string rule, and whether the variable holds a credential. */
+export interface EnvRule extends StringRule {
+  /** The value is a credential: sealed with the run, never stored or shown in the clear. */
+  secret?: boolean;
+}
+
 export interface OverridableDeclaration {
   image?: { enum?: string[]; description?: string };
   model?: StringRule & { env?: string[] };
   args?: { type?: "array"; items?: StringRule; maxItems?: number; description?: string };
-  env?: Record<string, StringRule>;
+  env?: Record<string, EnvRule>;
   sandbox_templates?: Record<string, TemplateOverridable>;
 }
 
@@ -96,7 +115,13 @@ export interface TemplateOverrideValues {
   resources?: TemplateResourceValues;
 }
 
-/** A launch's requested values, after they were checked. */
+/**
+ * A launch's requested values, after they were checked. A secret variable's value is
+ * {@link APP_SECRET_OVERRIDE_MARKER} here, never the value: that is only in the
+ * `secrets` that {@link checkOverrides} returns. The admission, which knows the run's
+ * id, replaces the marker by variable name with the run's own placeholder before
+ * `values` is stored as the task's audit and applied to the run's manifest.
+ */
 export interface OverrideValues {
   image?: string;
   model?: string;
@@ -255,6 +280,14 @@ function declarationProblems(v: Record<string, unknown>, out: OverrideProblem[],
       || !env.every(isEnvName))) {
       out.push({ field: "overridable.model.env", reason: "must be a list of environment variable names" });
     }
+    // The model is written into these variables by name, past the secret handling of `overrides.env`: a variable that is
+    // declared secret cannot also carry the model, or a credential could be given as the model and stored as one.
+    const envRules = isPlainObject(v.env) ? v.env : {};
+    const isSecretRule = (rule: unknown): boolean => isPlainObject(rule) && rule.secret === true;
+    const secretNames = (Array.isArray(env) ? env : []).filter((name): name is string => isEnvName(name) && Object.hasOwn(envRules, name) && isSecretRule(envRules[name]));
+    for (const name of secretNames) {
+      out.push({ field: "overridable.model.env", reason: `${name} is declared secret in overridable.env, so it cannot carry the model` });
+    }
   }
   if (v.args !== undefined) {
     if (!isPlainObject(v.args)) out.push({ field: "overridable.args", reason: "must be an object" });
@@ -278,7 +311,23 @@ function declarationProblems(v: Record<string, unknown>, out: OverrideProblem[],
       }
       for (const name of names) {
         if (!isEnvName(name)) out.push({ field: `overridable.env.${name}`, reason: "is not an environment variable name" });
-        else checkStringRule(v.env[name], `overridable.env.${name}`, out, compile);
+        else {
+          const at = `overridable.env.${name}`;
+          checkStringRule(v.env[name], at, out, compile, ["secret"]);
+          const rule = v.env[name];
+          if (isPlainObject(rule) && rule.secret !== undefined && typeof rule.secret !== "boolean") {
+            out.push({ field: `${at}.secret`, reason: "must be true or false" });
+          }
+          // A declaration is returned by every plugin read, and a list or a pattern can be made to match exactly the secret: a secret's
+          // rule has neither (its length can be bounded).
+          if (isPlainObject(rule) && rule.secret === true) {
+            for (const key of ["enum", "pattern"] as const) {
+              if (rule[key] !== undefined) {
+                out.push({ field: `${at}.${key}`, reason: "a secret's rule cannot have an enum or a pattern, which could be made to hold the secret: the declaration is returned by plugin reads" });
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -554,23 +603,76 @@ const APPLICABLE: Record<OverrideSurface, ReadonlySet<keyof OverrideValues>> = {
 };
 
 /**
+ * Whether an environment variable's name reads as a credential: the repository's key-name rule, the same words glued to the end of
+ * a name, the short spellings of a password and any name ending in `KEY` or `KEYS` (`isCredentialName` in `@claw/utils`, which
+ * says what each half finds and what it errs towards).
+ */
+export function looksLikeCredentialName(name: string): boolean {
+  return isCredentialName(name);
+}
+
+/** A control character: a secret holds none (see {@link checkOverrides}). */
+const SECRET_CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+const SECRET_CONTROL_CHARACTER_REASON =
+  "a secret cannot contain a control character (U+0000 to U+001F, U+007F): it would not be found in output printed line by line, and a NUL cannot reach the environment";
+
+/**
+ * The issues of an app manifest that sets a value (`env`) for a variable the declaration `overridable` marks secret: a launch gives
+ * that variable, sealed, and a value in the plugin's own manifest would be a credential kept in the plugin and copied into every
+ * run's manifest in the clear, and left out of what Brain scrubs. One issue per variable, in the manifest's order; none for anything
+ * that is not a manifest, and none from a declaration that reads as none ({@link secretEnvNames}).
+ *
+ * The one list a launch (tasks/app-run.ts, 422 `app_manifest_invalid`) and every plugin write (marketplace/plugins.ts, the same
+ * refusal) read, so a plugin cannot be stored that every launch then refuses.
+ */
+export function secretDefaultIssues(manifest: unknown, overridable: unknown): ManifestIssue[] {
+  const env = isPlainObject(manifest) && isPlainObject(manifest.env) ? manifest.env : {};
+  return [...secretEnvNames(overridable, Object.keys(env))].map((name) => ({
+    path: `env.${name}`,
+    reason: "the plugin declares this variable secret, so its manifest cannot hold a value for it: a launch gives it",
+  }));
+}
+
+/**
+ * Which of `names` the stored declaration `overridable` marks `secret: true`.
+ * A malformed declaration reads as none, as {@link storedOverridable} reads it.
+ */
+export function secretEnvNames(overridable: unknown, names: Iterable<string>): Set<string> {
+  const env = storedOverridable(overridable).env;
+  const out = new Set<string>();
+  if (!env) return out;
+  for (const name of names) if (Object.hasOwn(env, name) && env[name]!.secret === true) out.add(name);
+  return out;
+}
+
+/**
  * Check a launch's `overrides` against the plugin's declaration.
  *
  * `undefined`/`null` is no override at all and is always fine. Anything else must
  * be an object whose every key the plugin declares, applies to this surface, and
  * holds a value the declaration accepts. All problems are reported at once.
+ *
+ * A variable declared `secret: true` comes back twice over: `values.env` holds
+ * {@link APP_SECRET_OVERRIDE_MARKER} for it, and `secrets` holds the value, by
+ * variable name. Only `secrets` may be sealed; `values` is what may be applied to
+ * the manifest, audited and logged (once the admission has put the run's own
+ * placeholder where the marker is). A variable that is not declared
+ * secret and is named like a credential ({@link looksLikeCredentialName}) is
+ * refused, and so is a secret value too short to be scrubbed from the
+ * application's output (`SCRUB_MIN_SECRET_LENGTH`).
  */
 export function checkOverrides(
   requested: unknown,
   plugin: { overridable?: unknown; images?: unknown; resource?: unknown },
   surface: OverrideSurface,
-): { ok: true; values: OverrideValues } | { ok: false; problems: OverrideProblem[] } {
-  if (requested === undefined || requested === null) return { ok: true, values: {} };
+): { ok: true; values: OverrideValues; secrets: Record<string, string> } | { ok: false; problems: OverrideProblem[] } {
+  if (requested === undefined || requested === null) return { ok: true, values: {}, secrets: {} };
   if (!isPlainObject(requested)) return { ok: false, problems: [{ field: "overrides", reason: "must be an object" }] };
   const decl = storedOverridable(plugin.overridable);
   const out: OverrideProblem[] = [];
   const patterns: PatternJob[] = [];
   const values: OverrideValues = {};
+  const secretEntries: Array<[string, string]> = [];
   for (const key of Object.keys(requested)) {
     const at = `overrides.${key}`;
     if (!TOP_KEYS.has(key)) {
@@ -597,6 +699,14 @@ export function checkOverrides(
     } else if (k === "model") {
       if (surface === "app" && !(decl.model!.env && decl.model!.env.length > 0)) {
         out.push({ field: at, reason: "the plugin names no env variable that carries the model of an app run" });
+        continue;
+      }
+      // The model is written into these variables past the handling of `overrides.env`, which seals a credential: into a variable
+      // named like one it would be stored, audited and hashed in the clear. Refused for the model alone, as the env rule is
+      // refused at launch, so the declaration still reads as it is for everything else.
+      const credentialTargets = surface === "app" ? (decl.model!.env ?? []).filter(looksLikeCredentialName) : [];
+      if (credentialTargets.length > 0) {
+        out.push({ field: at, reason: `the plugin writes the model into ${credentialTargets.join(", ")}, named like a credential, which is not a place for a launch's value` });
         continue;
       }
       const v = checkStringValue(value, decl.model!, at, out, patterns);
@@ -629,8 +739,36 @@ export function checkOverrides(
           out.push({ field: `${at}.${name}`, reason: "the plugin does not declare this variable overridable" });
           continue;
         }
+        // A credential is sealed or it is refused: declared secret, or not named like one.
+        if (rule.secret !== true && looksLikeCredentialName(name)) {
+          out.push({
+            field: `${at}.${name}`,
+            reason: "the name looks like a credential, so the plugin must declare this variable with \"secret\": true (its value is then sealed, never stored in the clear)",
+          });
+          continue;
+        }
         const s = checkStringValue(v, rule, `${at}.${name}`, out, patterns);
-        if (s !== undefined) entries.push([name, s]);
+        if (s === undefined) continue;
+        if (rule.secret !== true) {
+          // A URL that carries a credential (a connection string) is a credential whatever the variable is called.
+          if (isCredentialBearingUri(s)) {
+            out.push({ field: `${at}.${name}`, reason: "the value is a URL that carries a credential, so the plugin must declare this variable with \"secret\": true" });
+            continue;
+          }
+          entries.push([name, s]);
+        } else if (SECRET_CONTROL_CHARACTER.test(s)) {
+          // Surrounding whitespace is refused above; one inside would split the value across the lines an application prints, which the
+          // exact-match scrub does not find, and a NUL cannot be put in an environment variable at all.
+          out.push({ field: `${at}.${name}`, reason: SECRET_CONTROL_CHARACTER_REASON });
+        } else if (s.length < SCRUB_MIN_SECRET_LENGTH) {
+          out.push({ field: `${at}.${name}`, reason: `a secret must be at least ${SCRUB_MIN_SECRET_LENGTH} characters, or it cannot be scrubbed from the application's output` });
+        } else if (s === SCRUB_REPLACEMENT) {
+          // What a scrubbed value is replaced with: replacing the value by itself scrubs nothing.
+          out.push({ field: `${at}.${name}`, reason: "a secret cannot be the text a scrubbed value is replaced with, or it cannot be scrubbed from the application's output" });
+        } else {
+          secretEntries.push([name, s]);
+          entries.push([name, APP_SECRET_OVERRIDE_MARKER]);
+        }
       }
       values.env = Object.fromEntries(entries);
     }
@@ -641,7 +779,7 @@ export function checkOverrides(
     else if (!matched[i]) out.push({ field: j.at, reason: "does not match the pattern the plugin declares" });
   });
   if (out.length > 0) return { ok: false, problems: out };
-  return { ok: true, values };
+  return { ok: true, values, secrets: Object.fromEntries(secretEntries) };
 }
 
 /** The sandbox templates (by name) and roles of a plugin's app manifest; none when it has no manifest. */

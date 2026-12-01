@@ -302,3 +302,75 @@ export function isSensitiveKey(key: string, value?: unknown): boolean {
   }
   return false;
 }
+
+/**
+ * Whether a word of the key, or the key with its boundaries taken out, ends in one of the credential words
+ * or compounds of the lists above: `SERVICEAUTH`, `GITHUBTOKEN`, `DBPWD`, `DATABASEURL`,
+ * `MYDATABASE_URL`. {@link splitWords} sees `SERVICEAUTH` as one word, and `MYDATABASE`
+ * is not `database`, so no rule in {@link isSensitiveKey} can match them; this is the
+ * same lists read from the end of the name, for a name a person writes (an environment
+ * variable) and not for the fields of a payload, which is why it is a separate question
+ * and `isSensitiveKey` is unchanged.
+ *
+ * A word must be strictly longer than the credential word it ends in (a name that is the
+ * word alone is `isSensitiveKey`'s). A compound is also found when it is the whole name,
+ * since written without a boundary (`DBURL`) it is one word to the rule, which knows the
+ * compound only as two. `pat` is not tried, since it ends too many words (`COMPAT`);
+ * `oauth` is the protocol's name and not `auth`, as in {@link isSensitiveKey}; `tokens`,
+ * which is a counter, is on none of the lists, and the plural compounds are only the
+ * credential ones in {@link SENSITIVE_PLURAL_PAIRS}.
+ */
+export function endsInSensitiveWord(key: string): boolean {
+  const words = splitWords(key);
+  // Each word on its own (`SERVICEAUTH_REGION`), and the whole name with its boundaries taken out (`MYDATABASE_URL`).
+  for (const form of [...words, words.join("")]) {
+    if (form.length > 3 && form.endsWith("pwd")) return true;
+    for (const word of SENSITIVE_WORDS) {
+      if (word === "pat" || word === "pats") continue;
+      if (form.length > word.length && form.endsWith(word) && !form.endsWith("oauth")) return true;
+    }
+    for (const pair of SENSITIVE_PAIRS) if (form.endsWith(pair.replace(" ", ""))) return true;
+    for (const pair of SENSITIVE_PLURAL_PAIRS) if (form.endsWith(`${pair.replace(" ", "")}s`)) return true;
+  }
+  return false;
+}
+
+/**
+ * Short spellings of a password or a passcode (`DB_PASS`, `MYSQL_PW`, `APP_PSWD`, `ADMIN_PASSCODE`), and the names of a
+ * credential that a variable is often called after (`STORE_JWT`, `AUTH_BEARER`, `VPN_PSK`, `TOTP`, `PASSWORD_SALT`), which
+ * {@link isSensitiveKey} does not list: as words of a payload's fields they are too common (`pass` is a verb, a flag and a
+ * loop count), and only a name a person writes for a variable is read this way. They are found standing alone and, like the
+ * words of the lists above, at the end of a word with no boundary before them (`DBPASS`, `STOREPASSCODE`); `pass` is not
+ * taken from the end of the words that merely end in it ({@link WORDS_ENDING_IN_PASS}).
+ */
+const SHORT_CREDENTIAL_WORDS = ["pass", "pw", "pswd", "passcode", "jwt", "bearer", "psk", "otp", "salt"];
+
+/** Words that end in `pass` and are not a password: `COMPASS`, `BYPASS`, `ENCOMPASS`, `OVERPASS`, `UNDERPASS`, `TRESPASS`, `SURPASS`, `IMPASS`. */
+const WORDS_ENDING_IN_PASS = /(?:com|by|encom|over|under|tres|sur|im)pass$/;
+
+function isShortCredentialSpelling(form: string): boolean {
+  for (const word of SHORT_CREDENTIAL_WORDS) {
+    if (form === word) return true;
+    if (form.length <= word.length || !form.endsWith(word)) continue;
+    if (word === "pass" && WORDS_ENDING_IN_PASS.test(form)) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Whether an environment variable's name reads as a credential, for a name a person writes and not for the fields of a
+ * payload (which {@link isSensitiveKey} is for, and which it keeps masking exactly as before): that rule; the same words
+ * and compounds at the end of a name with no boundary in it ({@link endsInSensitiveWord}: `SERVICEAUTH`, `DATABASEURL`);
+ * the short spellings of a password above (alone or at the end of a word); and a name ending in `KEY` or `KEYS` (`SERVICEKEY`, `SERVICE_KEYS`), which the
+ * rule leaves alone because a bare `key` is most often a map or sort key. The last three err towards refusing: a variable that is
+ * not a credential and is named so (`MONKEY`, `PASS_THROUGH`) is declared secret and is merely sealed. A credential word glued to
+ * the start or the middle of a word (`TOKENVALUE`) is not found: the rule goes by the name.
+ */
+export function isCredentialName(name: string): boolean {
+  if (isSensitiveKey(name) || endsInSensitiveWord(name) || /keys?$/i.test(name)) return true;
+  const words = splitWords(name);
+  // A PIN, as the last word only: `MFA_PIN` is one, `PIN_MEMORY` and `SPIN_LOCK` are not.
+  if (words.at(-1) === "pin") return true;
+  return [...words, words.join("")].some(isShortCredentialSpelling);
+}

@@ -159,21 +159,54 @@ export interface AppRunSecrets {
   mcp_token: string;
   /** The grant's keys by role, when a grant was issued. */
   grant_keys: Record<string, string> | null;
+  /**
+   * The values of the env overrides the plugin declares secret, by variable name: set when the launch gave some,
+   * and until the run ends (the stored manifest holds a placeholder for each). Null when it gave none or the run is over.
+   */
+  override_env: Record<string, string> | null;
+}
+
+/** The sealed override values, opened. Anything but an object of strings is refused: the run must not start with half of them. */
+function openOverrideEnv(sealed: string, taskId: string): Record<string, string> {
+  const parsed: unknown = JSON.parse(openAppRunSecret(sealed, taskId, "override_secrets"));
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)
+    || !Object.values(parsed).every((v) => typeof v === "string")) {
+    throw new Error("sealed override secrets are malformed");
+  }
+  return parsed as Record<string, string>;
 }
 
 export async function readAppRunSecrets(taskId: string): Promise<AppRunSecrets | null> {
-  const r = await db.query(
-    "SELECT mcp_token_enc, grant_keys_enc FROM claw_app_runs WHERE task_id = $1",
-    [taskId],
-  );
-  const row = r.rows[0] as { mcp_token_enc: string; grant_keys_enc: string | null } | undefined;
+  const select = (overrides: string) => `SELECT mcp_token_enc, grant_keys_enc, ${overrides} FROM claw_app_runs WHERE task_id = $1`;
+  // With APP_RUNS_ENABLED off the schema guard only warns about a missing app-run column, and a failed ALTER at start is logged
+  // and not fatal: a run already going must still start, and a database without the column cannot hold override secrets (the
+  // INSERT that writes them needs it, and runs are created only with app runs on).
+  const r = await db.query(select("override_secrets_enc"), [taskId]).catch((err: unknown) => {
+    if ((err as { code?: unknown })?.code !== "42703") throw err;
+    return db.query(select("NULL::text AS override_secrets_enc"), [taskId]);
+  });
+  const row = r.rows[0] as { mcp_token_enc: string; grant_keys_enc: string | null; override_secrets_enc: string | null } | undefined;
   if (!row) return null;
   return {
     mcp_token: openAppRunSecret(row.mcp_token_enc, taskId, "mcp_token"),
     grant_keys: row.grant_keys_enc
       ? JSON.parse(openAppRunSecret(row.grant_keys_enc, taskId, "grant_keys")) as Record<string, string>
       : null,
+    override_env: row.override_secrets_enc ? openOverrideEnv(row.override_secrets_enc, taskId) : null,
   };
+}
+
+/**
+ * Whether the run holds sealed override secrets: what an API asks before it serves the run to a Brain that did not name the
+ * `override-secrets` feature. A database without the column holds none (see {@link readAppRunSecrets}).
+ */
+export async function appRunHasOverrideSecrets(taskId: string): Promise<boolean> {
+  const r = await db.query("SELECT override_secrets_enc IS NOT NULL AS has FROM claw_app_runs WHERE task_id = $1", [taskId])
+    .catch((err: unknown) => {
+      if ((err as { code?: unknown })?.code !== "42703") throw err;
+      return { rows: [] as Array<{ has: boolean }> };
+    });
+  return (r.rows[0] as { has: boolean } | undefined)?.has === true;
 }
 
 /** The fields Brain may change. Absent means unchanged; null clears where the column allows it. */
@@ -204,7 +237,7 @@ export type PatchOutcome =
 async function secretValues(taskId: string): Promise<string[]> {
   const secrets = await readAppRunSecrets(taskId);
   if (!secrets) return [];
-  return [secrets.mcp_token, ...Object.values(secrets.grant_keys ?? {})];
+  return [secrets.mcp_token, ...Object.values(secrets.grant_keys ?? {}), ...Object.values(secrets.override_env ?? {})];
 }
 
 /** Who is writing: the lease holder and the epoch (`claw_tasks.claim_count`) it was given when it took the run. */
@@ -266,8 +299,9 @@ export async function patchAppRun(
   expectState?: AppRunState,
 ): Promise<PatchOutcome> {
   const sets: string[] = [];
-  /** The sandbox columns, kept apart: see the retry below. */
+  /** The sandbox columns, and the override secrets dropped at the end: the columns an older database may lack, kept apart. See the retry below. */
   const sandboxSets: string[] = [];
+  const overrideSets: string[] = [];
   const params: unknown[] = [taskId, fence.brainId, expectState ?? null, fence.claimCount, patch.restarts ?? null];
   const add = (column: string, value: unknown, cast = "") => {
     params.push(value);
@@ -275,6 +309,9 @@ export async function patchAppRun(
   };
   if (patch.state !== undefined) {
     add("state", patch.state);
+    // A run that ended has no use for the override secrets it was launched with: they go with the move. Kept apart from the
+    // sandbox columns, since a database may lack either (one without this column has no secrets to drop).
+    if (patch.state === "ended") overrideSets.push("override_secrets_enc = NULL");
     // The sandbox's state follows the run's (see sandboxStateSql), and its `since`
     // moves when it changes -- or when the run goes back to provisioning to make a
     // new sandbox, whose wait starts now.
@@ -339,12 +376,23 @@ export async function patchAppRun(
   );
   // With APP_RUNS_ENABLED off the schema guard only warns about missing app-run
   // columns, and a run already going must still move: on a database without the
-  // sandbox columns the same write is made without them (it is one statement, so
-  // the failed one wrote nothing), and the reads derive the state from the run's.
-  const updated = await update([...sandboxSets, ...sets]).catch((err: unknown) => {
-    if ((err as { code?: unknown })?.code !== "42703" || sandboxSets.length === 0) throw err;
-    return update(sets);
-  });
+  // sandbox columns, or without the override secrets', the same write is made without
+  // the group that is missing (each attempt is one statement, so a failed one wrote
+  // nothing), and the reads derive the state from the run's. Each group is dropped
+  // alone first, so a database that lacks one keeps what the other does.
+  const attempts: string[][] = [[...sandboxSets, ...overrideSets, ...sets]];
+  if (overrideSets.length > 0) attempts.push([...sandboxSets, ...sets]); // a database without the override column
+  if (sandboxSets.length > 0) attempts.push([...overrideSets, ...sets]); // one without the sandbox columns
+  if (sandboxSets.length > 0 && overrideSets.length > 0) attempts.push(sets); // one without either
+  let updated!: Awaited<ReturnType<typeof update>>;
+  for (const [i, assignments] of attempts.entries()) {
+    try {
+      updated = await update(assignments);
+      break;
+    } catch (err) {
+      if ((err as { code?: unknown })?.code !== "42703" || i === attempts.length - 1) throw err;
+    }
+  }
   if (updated.rowCount === 1) {
     // The session's MCP of an ended run is gone with it, whoever ended it.
     // Best effort: the state change has committed, so a failed delete must not turn
