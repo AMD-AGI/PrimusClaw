@@ -259,6 +259,8 @@ test("isCredentialName: the rule, the glued endings, the short spellings of a pa
     // The same spellings at the end of a word with no boundary before them.
     "STOREPASSCODE", "DBPASS", "DBPW", "APPPSWD", "MYSQL_DBPASS", "STOREPASSCODE_FILE", "HOMEPASS",
     "STORE_JWT", "STOREJWT", "STORE_BEARER", "STOREBEARER", "VPN_PSK", "VPNPSK", "ADMIN_TOTP", "TOTP", "PASSWORD_SALT", "SALT",
+    // A PIN, as the last word.
+    "MFA_PIN", "PIN", "cardPin",
   ];
   for (const key of credentials) assert.equal(isCredentialName(key), true, `isCredentialName(${JSON.stringify(key)})`);
   const ordinary = [
@@ -267,6 +269,7 @@ test("isCredentialName: the rule, the glued endings, the short spellings of a pa
     "KEYBOARD_LAYOUT", "KEY_COUNT", "TURKEY_COUNT",
     // Words that end in `pass` and are not a password.
     "ENCOMPASS", "OVERPASS", "UNDERPASS", "TRESPASS", "SURPASS", "IMPASS", "BYPASS", "BYPASS_CACHE",
+    "PIN_MEMORY", "SPIN_LOCK", "SPIN", "PINNED_VERSION",
   ];
   for (const key of ordinary) assert.equal(isCredentialName(key), false, `isCredentialName(${JSON.stringify(key)})`);
   // isSensitiveKey, which masks the fields of payloads, does not read `pass` as a password.

@@ -370,5 +370,7 @@ function isShortCredentialSpelling(form: string): boolean {
 export function isCredentialName(name: string): boolean {
   if (isSensitiveKey(name) || endsInSensitiveWord(name) || /keys?$/i.test(name)) return true;
   const words = splitWords(name);
+  // A PIN, as the last word only: `MFA_PIN` is one, `PIN_MEMORY` and `SPIN_LOCK` are not.
+  if (words.at(-1) === "pin") return true;
   return [...words, words.join("")].some(isShortCredentialSpelling);
 }

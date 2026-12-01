@@ -580,16 +580,18 @@ What the platform then does with it:
 - **Dropped when the run ends.** The move to `ended` clears the column, and deleting
   the run's row removes it with the row.
 
-An ordinary variable's value that is a URL carrying a credential (`scheme://user:password@host`, or a
-token in its query or fragment) is refused too, whatever the variable is called
-(`400 plugin_overrides_invalid`): such a variable is declared `secret`. A launch that sets a variable
+An ordinary variable's value that is a URL carrying a credential (`scheme://user:password@host`, a
+parameter named like a credential or a token in its query or fragment, also inside another scheme such as
+`jdbc:`) is refused too, whatever the variable is called (`400 plugin_overrides_invalid`): such a
+variable is declared `secret`. These checks of names and values are a safety net for a plugin author's
+slip, not a classifier of credentials: a plugin declares `secret` for every variable that holds one. A launch that sets a variable
 whose name looks like a credential, and which the plugin does not declare `secret`, is refused with `400 plugin_overrides_invalid` (`field`
 `overrides.env.<NAME>`): the same word rules that mask credential-named fields in
 stored events (token, secret, password, credential, auth, `API_KEY`, `SIGNING_KEY`, ...),
 those words and compounds at the end of a name written with no boundary in it (`SERVICEAUTH`, `GITHUBTOKEN`, `DATABASEURL`),
 the short spellings of a password, and the names a credential is often given (`jwt`, `bearer`, `psk`, `otp`, `salt`), alone or at
 the end of a word (`DB_PASS`, `DBPASS`, `MYSQL_PW`, `STOREPASSCODE`, `STORE_JWT`, `VPN_PSK`), and
-any name that ends in `KEY` or `KEYS` (`SERVICEKEY`, `serviceKey`, `SERVICE_KEYS`). A credential word glued to the start or the middle
+a name whose last word is `pin` (`MFA_PIN`), and any name that ends in `KEY` or `KEYS` (`SERVICEKEY`, `serviceKey`, `SERVICE_KEYS`). A credential word glued to the start or the middle
 of a word (`TOKENVALUE`) is not found: the rule goes by the name. Such a declaration can still be written; it is the launch
 that is refused, so a plugin that has to keep launching with other variables does. A
 variable that is not a credential and is named like one (`MONKEY`) is declared `"secret": true`
