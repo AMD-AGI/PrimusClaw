@@ -151,8 +151,8 @@ release version, and its `appVersion` stays `latest`.
 - Claw: tasks handed to the user's seats (for users with seats; `CLAW_DEVENV_SEAT_DISPATCH=off` turns it off). `work_create` takes
   `target: "seat:<seat_id>"`, or 2 to 5 places for a choice card (`confirm_write.options`, decided with `choice`). Each task is its own
   remote item; a card is required unless the user's own attended message names one confirmed seat they already approved a card for
-  (and did not ask to confirm each time, and its agent asks before it acts). One task runs per seat, up to three queue; a terminal in use
-  is not typed into; the end wakes the router; permission requests are pushed with the item number and seat, parked requests reminded
+  (and did not ask to confirm each time, and its agent asks before it acts). One task runs per seat, up to three queue; a terminal with a
+  turn running is not typed into; the end wakes the router; permission requests are pushed with the item number and seat, parked requests reminded
   once; a task running over an hour is said hourly with its latest step. Prompt `router-dispatch-v1`. See `claw/docs/remote-agents.md`.
 - Claw: a sandbox template of an app manifest can mount host directories read-only, `sandbox_templates[].host_mounts:
   [{ "hostPath": "/shared/team/cache", "readOnly": true }]`, for example a cache the application writes through the
@@ -533,6 +533,14 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Claw: a task handed to a seat whose conversation is open in a terminal is typed into it as soon as the turn running there has ended
+  (the connector's `activity: idle`, which the heartbeat that reports it acts on at once), instead of after the terminal had been quiet for
+  ten minutes. A turn running or waiting for the user there, and a terminal that can only be watched, still hold the task in the seat's
+  queue, in order and up to three; the connector still holds a typed message back while the input box holds someone's half-typed text.
+  A turn the user started in the last few seconds, which the connector has not reported yet (it looks every 10 seconds), is not known:
+  a task typed then is queued by Claude Code behind that turn. The router no longer tells the user to wait ten minutes (`router-dispatch-v3`). The guess's one question to a seat is unchanged: it
+  still waits for ten quiet minutes. No connector change: a connector that does not report a terminal's `activity` keeps the task
+  waiting while that terminal is open, as before.
 - Agent Sandbox: a sandbox detail (`GET /sandboxes/{id}`) and every item of the sandbox lists (`GET /sandboxes`, `GET /v2/sandboxes`)
   now carry `pausedRetentionSeconds` and `expiresAt`, both `null`. The E2B API schema made the two keys required in E2B Python SDK
   2.67.0 (released 2026-11-30) and its generated models read them with no default, so `Sandbox.get_info()` and `Sandbox.list()` raised

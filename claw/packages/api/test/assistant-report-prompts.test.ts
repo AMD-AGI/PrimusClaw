@@ -25,7 +25,7 @@ import test from "node:test";
 import { parseReport, REPORT_QUESTION_MAX, REPORT_SUMMARY_MAX } from "../src/assistant/report.js";
 import {
   ROUTER_PROMPT, SAY_MAX_CHARS, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, UNTRUSTED_PREAMBLE, WORKER_DISCIPLINE_PROMPT, WORKER_PROMPT, WORK_CREATE_REPO_PARAM, WORK_EVENT_PREFIX,
-  formatManifestLine, formatWorkEvent, itemStatus, manifestTime, renderRouterSystem, renderWorkerSystem,
+  ROUTER_DISPATCH_PROMPT_VERSION, formatManifestLine, formatWorkEvent, itemStatus, manifestTime, renderRouterDispatchSection, renderRouterSystem, renderWorkerSystem,
 } from "../src/assistant/prompts.js";
 
 const ok = (input: unknown) => { const r = parseReport(input); assert.ok(r.ok, JSON.stringify(r)); return r.report; };
@@ -270,4 +270,19 @@ test("P8 the router is told the list wins over the conversation, and how to desc
   // The list header gives the time the created and closed times are read against, and says what an unlisted item is.
   const system = renderRouterSystem([], [], new Date("2026-11-05T12:28:44Z"));
   assert.match(system, /Work items \(open ones, and ones closed in the last day; now is 2026-11-05 12:28 UTC; any other item is closed and needs nothing\):/);
+});
+
+test("P9 a task waiting for a seat's terminal is said to wait for the turn there to end, never for a quiet time", () => {
+  const waiting = (w: string) => itemStatus({
+    boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null, remote: { errand: { seat_id: "seat_1", alias: null, waiting: w } },
+  } as Parameters<typeof itemStatus>[0]);
+  const inTerminal = waiting("in_terminal");
+  assert.match(inTerminal, /^queued: .*a turn is running.*it is sent when that turn ends/, inTerminal);
+  assert.doesNotMatch(inTerminal, /minute|quiet/i, inTerminal);
+  // The section the router decides by says the same, and gives no waiting time either.
+  const section = renderRouterDispatchSection();
+  assert.match(section, /in_terminal: that session is open in a terminal where a turn is running[^.]*the task is sent when that turn ends, and at once if the terminal is at its prompt/);
+  assert.match(section, /never give a number of minutes/);
+  assert.doesNotMatch(section, /once the terminal is quiet|quiet for ten minutes/);
+  assert.equal(ROUTER_DISPATCH_PROMPT_VERSION, "router-dispatch-v3");
 });
