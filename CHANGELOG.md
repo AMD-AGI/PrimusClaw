@@ -123,8 +123,10 @@ release version, and its `appVersion` stays `latest`.
   and a manifest of the artifacts with their sha256 and its own digest. Artifacts are read from
   `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>` and held for `CODE_CHANGE_HOLD_DAYS` (default 7), or
   until `POST .../attempts/:n/release` names the manifest digest, which deletes them (a read after that is
-  `410 artifacts_released`); while held, the attempt's session cannot be deleted (`409 code_change_artifacts_held`) and
-  archived-session retention does not take it. `POST .../retry` (with the spec digest) starts the next attempt up to
+  `410 artifacts_released`). A hold that runs out without a release is deleted by a sweep on one replica every
+  `CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN` (default 60) minutes, and a read after it runs out is `410 artifacts_expired`;
+  input files stay until the session is deleted. While held, the attempt's session cannot be deleted
+  (`409 code_change_artifacts_held`) and archived-session retention does not take it. `POST .../retry` (with the spec digest) starts the next attempt up to
   `limits.max_attempts`, and `POST .../cancel` stops the running one. Schema: two new tables, `claw_code_changes` and
   `claw_code_change_attempts`, created by `initDb`. `code_change` is now a reserved session config key. Needs a Brain of
   this release: an older one ignores the change, and every attempt ends `agent_failed`.

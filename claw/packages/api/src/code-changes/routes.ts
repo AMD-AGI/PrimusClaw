@@ -116,7 +116,7 @@ export interface CodeChangeDeps {
 /** The most artifact objects one release lists and deletes: the patch, the result and every verification file. */
 const RELEASE_MAX_KEYS = CODE_CHANGE_MAX_VERIFICATION_FILES + 2;
 
-const defaultDeps: CodeChangeDeps = {
+export const defaultDeps: CodeChangeDeps = {
   store: s3ArtifactStore,
   async putInput(key, bytes) {
     await getS3Client().send(new PutObjectCommand({ Bucket: S3_BUCKET, Key: key, Body: bytes, ContentType: "application/octet-stream" }));
@@ -164,6 +164,7 @@ function parseRunOptions(body: Record<string, unknown>): { ok: true; options: Co
 function retentionOf(row: AttemptRow): CodeChangeRetention | null {
   if (row.retention_state === "released" && row.released_at) return { state: "released", released_at: row.released_at };
   if (row.retention_state === "held" && row.hold_until) return { state: "held", hold_until: row.hold_until };
+  if (row.retention_state === "expired" && row.hold_until) return { state: "expired", hold_until: row.hold_until };
   return null;
 }
 
@@ -220,7 +221,10 @@ export async function settleIfEnded(
  * under its `out/`. Its input files stay, since a retry reads them back.
  * False when the store could not be listed or a deletion failed.
  */
-async function deleteArtifacts(row: AttemptRow, deps: CodeChangeDeps): Promise<boolean> {
+export async function deleteArtifacts(
+  row: Pick<AttemptRow, "owner_user_id" | "session_id" | "change_id" | "attempt">,
+  deps: Pick<CodeChangeDeps, "store" | "deleteObjects">,
+): Promise<boolean> {
   const prefix = codeChangeArtifactKey(sessionWorkspacePrefix(row.owner_user_id, row.session_id), "");
   try {
     const keys = (await deps.store.list(prefix, RELEASE_MAX_KEYS)).map((o) => o.key);
@@ -370,6 +374,10 @@ export async function registerCodeChangeRoutes(app: FastifyInstance, deps: CodeC
       const settled = await settleIfEnded(change, row, callerFor(app, req), deps);
       if (!settled.manifest) return reply.status(409).send({ ok: false, error: "attempt_not_ended" });
       if (settled.retention_state === "released") return reply.status(410).send({ ok: false, error: "artifacts_released" });
+      const retention = retentionOf(settled);
+      if (retention && retentionAt(retention, deps.now()).state === "expired") {
+        return reply.status(410).send({ ok: false, error: "artifacts_expired" });
+      }
       const artifact = settled.manifest.artifacts.find((a) => a.name === req.params["*"]);
       if (!artifact) return reply.status(404).send({ ok: false, error: "artifact_not_found" });
       const key = codeChangeArtifactKey(sessionWorkspacePrefix(settled.owner_user_id, settled.session_id), artifact.name);

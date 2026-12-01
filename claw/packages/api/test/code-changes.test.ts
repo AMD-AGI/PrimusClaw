@@ -19,6 +19,10 @@
  *   R2 a replay starts nothing; the same id with another spec is refused
  *   R3 a run that ends is settled on read; artifacts by manifest name; the hold keeps the session; release deletes them
  *   R3c archived-session retention does not take a session whose artifacts are held
+ *   E1 the expiry sweep deletes the artifacts of a hold that ran out, keeps its inputs, and leaves a live hold
+ *   E2 a hold released before it ran out is not the sweep's
+ *   E3 a deletion that fails leaves the hold for the next pass
+ *   E4 two passes at once expire each hold once
  *   R4 retry: the same spec only, one at a time, with the inputs carried over, up to max_attempts
  *   R5 cancel stops the running attempt's run, and is a no-op with none running
  *   R6 a run that could not start is taken back, attempt and session, and can be asked for again
@@ -39,6 +43,7 @@ import { registerCodeChangeRoutes, type CodeChangeDeps } from "../src/code-chang
 import { assessAttempt, attemptRunOf, type ArtifactStore } from "../src/code-changes/settle.js";
 import { sessionHoldsArtifacts } from "../src/code-changes/store.js";
 import { retentionPredicate } from "../src/sessions/retention.js";
+import { sweepExpiredHolds } from "../src/code-changes/expiry.js";
 
 const OWNER: UserInfo = { userId: "u-owner", userName: "u-owner", roles: ["default"], platformKey: "pk", virtualKey: "vk" };
 const OTHER: UserInfo = { ...OWNER, userId: "u-other", userName: "u-other" };
@@ -395,6 +400,83 @@ test("R3c archived-session retention does not take a session whose artifacts are
   assert.deepEqual(await eligible(true), ["s-plain", "s-released"]);
   assert.deepEqual(await eligible(false), ["s-held", "s-plain", "s-released"], "without the table the predicate is as before");
   await r.close();
+});
+
+/** Two changes, each with one ended attempt held: change-1 in session s-1, change-2 in s-2. */
+async function twoHeld(a: FastifyInstance) {
+  await create(a);
+  await create(a, { change_id: "change-2" });
+  for (const sid of ["s-1", "s-2"]) { collected(sid); runs.set(`run-${sid}`, ended()); }
+  const view = async (id: string) => (await a.inject({ method: "GET", url: `/v1/code-changes/${id}` })).json().data.attempts[0];
+  return { view, first: await view("change-1"), second: await view("change-2") };
+}
+const outKeys = (sid: string) => [...objects.keys()].filter((k) => k.startsWith(`users/u-owner/sessions/${sid}/.code-changes/out/`));
+const inKey = (sid: string) => `users/u-owner/sessions/${sid}/.code-changes/in/brief/notes.md`;
+
+test("E1 the expiry sweep deletes the artifacts of a hold that ran out, keeps its inputs, and leaves a live hold", async () => {
+  const a = await app();
+  const { view } = await twoHeld(a);
+  assert.deepEqual(await sweepExpiredHolds(deps), { found: 0, expired: 0, failed: 0 }, "nothing has run out yet");
+  await pg.query("UPDATE claw_code_change_attempts SET hold_until = NOW() - INTERVAL '1 minute' WHERE change_id = 'change-1'");
+  assert.equal((await view("change-1")).retention.state, "expired");
+  const gone = await a.inject({ method: "GET", url: "/v1/code-changes/change-1/attempts/1/artifacts/patch.diff" });
+  assert.equal(gone.statusCode, 410);
+  assert.equal(gone.json().error, "artifacts_expired");
+
+  assert.deepEqual(await sweepExpiredHolds(deps), { found: 1, expired: 1, failed: 0 });
+  assert.deepEqual(outKeys("s-1"), []);
+  assert.ok(objects.has(inKey("s-1")), "the inputs stay with the session");
+  assert.equal(outKeys("s-2").length, 3, "a hold that has not run out is not touched");
+  const expired = await view("change-1");
+  assert.equal(expired.retention.state, "expired");
+  assert.equal((await pg.query<{ retention_state: string }>(
+    "SELECT retention_state FROM claw_code_change_attempts WHERE change_id = 'change-1'")).rows[0]!.retention_state, "expired");
+  assert.equal((await view("change-2")).retention.state, "held");
+  assert.equal(await sessionHoldsArtifacts("s-1"), false);
+  const late = await a.inject({ method: "POST", url: "/v1/code-changes/change-1/attempts/1/release", payload: { manifest_digest: expired.manifest_digest } });
+  assert.equal(late.statusCode, 410);
+
+  assert.deepEqual(await sweepExpiredHolds(deps), { found: 0, expired: 0, failed: 0 }, "a second pass changes nothing");
+  await a.close();
+});
+
+test("E2 a hold released before it ran out is not the sweep's", async () => {
+  const a = await app();
+  const { first } = await twoHeld(a);
+  const ok = await a.inject({ method: "POST", url: "/v1/code-changes/change-1/attempts/1/release", payload: { manifest_digest: first.manifest_digest } });
+  assert.equal(ok.statusCode, 200);
+  await pg.query("UPDATE claw_code_change_attempts SET hold_until = NOW() - INTERVAL '1 minute'");
+  assert.deepEqual(await sweepExpiredHolds(deps), { found: 1, expired: 1, failed: 0 }, "only change-2, whose hold was never released");
+  const states = (await pg.query<{ change_id: string; retention_state: string }>(
+    "SELECT change_id, retention_state FROM claw_code_change_attempts ORDER BY change_id")).rows;
+  assert.deepEqual(states.map((r) => [r.change_id, r.retention_state]), [["change-1", "released"], ["change-2", "expired"]]);
+  await a.close();
+});
+
+test("E3 a deletion that fails leaves the hold for the next pass, which deletes it", async () => {
+  const a = await app();
+  await twoHeld(a);
+  await pg.query("UPDATE claw_code_change_attempts SET hold_until = NOW() - INTERVAL '1 minute' WHERE change_id = 'change-1'");
+  deleteFails = true;
+  assert.deepEqual(await sweepExpiredHolds(deps), { found: 1, expired: 0, failed: 1 });
+  assert.equal(outKeys("s-1").length, 3);
+  assert.equal((await pg.query<{ retention_state: string }>(
+    "SELECT retention_state FROM claw_code_change_attempts WHERE change_id = 'change-1'")).rows[0]!.retention_state, "held");
+  deleteFails = false;
+  assert.deepEqual(await sweepExpiredHolds(deps), { found: 1, expired: 1, failed: 0 });
+  assert.deepEqual(outKeys("s-1"), []);
+  await a.close();
+});
+
+test("E4 two passes at once, as on two replicas without the lock, delete the same artifacts and expire the hold once", async () => {
+  const a = await app();
+  await twoHeld(a);
+  await pg.query("UPDATE claw_code_change_attempts SET hold_until = NOW() - INTERVAL '1 minute'");
+  const [x, y] = await Promise.all([sweepExpiredHolds(deps), sweepExpiredHolds(deps)]);
+  assert.equal(x.expired + y.expired, 2);
+  assert.equal(x.failed + y.failed, 0);
+  assert.deepEqual([...outKeys("s-1"), ...outKeys("s-2")], []);
+  await a.close();
 });
 
 test("R4 retry: the same spec only, one at a time, with the inputs carried over, up to max_attempts", async () => {

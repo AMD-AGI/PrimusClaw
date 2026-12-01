@@ -76,6 +76,7 @@ import { registerTaskDagRoutes } from "./routes/task-dags.js";
 import { registerTaskRoutes } from "./routes/tasks.js";
 import { registerRunRoutes } from "./runs/routes.js";
 import { registerCodeChangeRoutes } from "./code-changes/routes.js";
+import { startCodeChangeExpirySweep } from "./code-changes/expiry.js";
 import { registerWorkbenchRoutes } from "./workbenches/routes.js";
 import { registerTriggerRoutes } from "./routes/triggers.js";
 import { startTriggerScheduler } from "./triggers/scheduler.js";
@@ -510,6 +511,8 @@ async function main() {
     upload_sweeper: () => startUploadSweeper(),
     // Soft-deletes temporary plugins past their expires_at (never a public one).
     plugin_expiry_sweeper: () => startPluginExpirySweeper(db.pool),
+    // Deletes the artifacts of code-change attempts whose hold ran out without a release.
+    code_change_expiry_sweep: () => startCodeChangeExpirySweep(),
     trigger_scheduler: () => startTriggerScheduler(),
     // Outbound notification delivery (HMAC-signed webhooks from the outbox).
     // Gated: with the flag off no table exists and nothing polls.

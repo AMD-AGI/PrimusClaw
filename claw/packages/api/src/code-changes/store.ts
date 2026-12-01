@@ -35,7 +35,7 @@ export interface AttemptRow {
   detail: string | null;
   manifest: CodeChangeManifest | null;
   manifest_digest: string | null;
-  retention_state: "held" | "released" | null;
+  retention_state: "held" | "released" | "expired" | null;
   hold_until: string | null;
   released_at: string | null;
   created_at: string;
@@ -180,4 +180,30 @@ export async function sessionHoldsArtifacts(sessionId: string): Promise<boolean>
     [sessionId],
   );
   return r.rows.length > 0;
+}
+
+/** The held attempts whose hold ran out, oldest first: what the expiry sweep deletes the artifacts of. */
+export async function listExpiredHolds(limit: number): Promise<AttemptRow[]> {
+  const r = await db.query(
+    `SELECT * FROM claw_code_change_attempts
+      WHERE retention_state = 'held' AND hold_until <= NOW()
+      ORDER BY hold_until LIMIT $1`,
+    [limit],
+  );
+  return r.rows.map(attemptOf);
+}
+
+/**
+ * Record that an expired hold's artifacts are deleted. Only a hold that is
+ * still held and has run out moves: a release cannot reach one that ran out,
+ * so the two never cross, and a second sweep of the same row changes nothing.
+ */
+export async function markHoldExpired(row: AttemptRow): Promise<boolean> {
+  const r = await db.query(
+    `UPDATE claw_code_change_attempts SET retention_state = 'expired'
+      WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3
+        AND retention_state = 'held' AND hold_until <= NOW()`,
+    [row.owner_user_id, row.change_id, row.attempt],
+  );
+  return (r.rowCount ?? 0) > 0;
 }
