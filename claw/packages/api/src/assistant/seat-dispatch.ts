@@ -17,8 +17,10 @@
  * One task at a time runs in a seat; the others wait in its queue (at most {@link SEAT_QUEUE_MAX}), in order, and go when it is free:
  * after the events that free it (`drainSeatsOf`), the heartbeat that reports its terminal's turn ended (`drainAfterHeartbeat`), or the
  * sweep. A seat whose conversation is open in a terminal is not typed into while a turn runs there or waits for the user, or when the
- * terminal can only be watched; at its prompt it is typed into at once (`terminalBusy`), however recently it was written. A task
- * waiting for its machine fails after a day.
+ * terminal can only be watched; at its prompt it is typed into at once (`terminalBusy`), however recently it was written. So is a seat
+ * whose session open through Claw already shows that conversation (`SeatLive.held`): a turn the person runs there is not ended in that
+ * session, so only a task of Claw's not yet ended is work in it, and it is the one the next task is sent to. A task waiting for its
+ * machine fails after a day.
  */
 import { createHash, randomUUID } from "node:crypto";
 import pino from "pino";
@@ -238,8 +240,14 @@ function planFor(live: SeatLive, newSession: boolean): { plan: SendPlan } | { wa
   const seat = live.seat;
   const base = { connector_id: String(seat.connector_id), machine: live.machine, agent_id: String(seat.agent_id), agent_name: null, cwd: String(seat.cwd) };
   // ① Its session open through Claw, free.
+  // (One that holds the conversation of a terminal that is at its prompt: its events cannot say so, the terminal's report did; `terminal_held`.)
   if (!newSession && live.session && live.session.read_only !== true) {
-    return { plan: { ...base, session_id: String(live.session.session_id), resume_ref: null, label: `${live.machine}/${String(seat.agent_id)}` } };
+    return {
+      plan: {
+        ...base, session_id: String(live.session.session_id), resume_ref: null, label: `${live.machine}/${String(seat.agent_id)}`,
+        ...(live.held ? { terminal_held: true as const } : {}),
+      },
+    };
   }
   // ② Its conversation open in a terminal, at its prompt, that the connector types into (it holds the message back while the box holds
   // someone's half-typed text).

@@ -124,8 +124,15 @@ export interface SessionReading {
  * What a session's newest events say it is doing. Replayed history (`replay`) says nothing about now, except what it was asked.
  * A permission asked and not yet resolved means it waits for the user; events after the last `turn_end`, or a prompt its
  * connector has not yet collected, mean a turn is under way; anything else is idle.
+ *
+ * `terminalHeld`: the session holds a conversation that a terminal on its machine has open and its connector types into
+ * ({@link heldTerminal}). It shows the turns a person runs in that terminal as they happen, but its connector ends only the turns it
+ * typed itself (a prompt of Claw's, named by its `cmd_seq`): a person's turn gets no `turn_end` there, so events after the last end
+ * say nothing about whether a turn is under way (read so, the session would stay working for good, or until the quiet of
+ * {@link AGENT_TURN_QUIET_MS}). Only a prompt of Claw's not yet ended is work here; whether the person's turn runs is the terminal's own
+ * report (`activity`), which whoever asks for the state reads next to this.
  */
-export function readSession(events: ActivityEvent[], queued: number, now: number = Date.now(), openPrompts = 0): SessionReading {
+export function readSession(events: ActivityEvent[], queued: number, now: number = Date.now(), openPrompts = 0, terminalHeld = false): SessionReading {
   const pending = new Set<string>();
   let lastEnd = -1;
   let prevEnd = -1;
@@ -138,7 +145,7 @@ export function readSession(events: ActivityEvent[], queued: number, now: number
   });
   const live = events.slice(lastEnd + 1).filter((e) => !e.replay);
   const activity = live.filter((e) => TURN_EVENTS.has(e.type));
-  let working = queued > 0 || activity.length > 0;
+  let working = queued > 0 || (terminalHeld ? openPrompts > 0 || promptOpen(events) : activity.length > 0);
   // No prompt of Claw's is open (every `user_prompt` has its own end, named by `cmd_seq`: in the window, and `openPrompts` beyond it):
   // what came is a turn the agent took by itself, which an older connector never ends. Once it has been quiet for AGENT_TURN_QUIET_MS
   // (and asks nothing) it is over. Only when that end is in the window read: without it a prompt may be further back than the window.
@@ -164,8 +171,10 @@ export function readSession(events: ActivityEvent[], queued: number, now: number
 }
 
 /** {@link readSession} of a row of `sessionActivity`: its events, its prompts not yet collected and its prompts not yet ended. */
-export function readActivity(row: { events?: unknown; queued?: unknown; open_prompts?: unknown }, now: number = Date.now()): SessionReading {
-  return readSession(Array.isArray(row.events) ? row.events as ActivityEvent[] : [], Number(row.queued) || 0, now, Number(row.open_prompts) || 0);
+export function readActivity(
+  row: { events?: unknown; queued?: unknown; open_prompts?: unknown }, now: number = Date.now(), terminalHeld = false,
+): SessionReading {
+  return readSession(Array.isArray(row.events) ? row.events as ActivityEvent[] : [], Number(row.queued) || 0, now, Number(row.open_prompts) || 0, terminalHeld);
 }
 
 /** Whether a tool call of these events is still running: started or updated, and neither completed nor failed since (as the connector counts them). */
@@ -449,6 +458,23 @@ export function resumableOf(agent: Row): Resumable[] {
     });
   }
   return out;
+}
+
+/**
+ * The conversation a session open through Claw holds, when a terminal on its machine has it open and its connector types into that
+ * terminal (an entry of any of the machine's agents' `capabilities.resumable` that is `live` with `input: "terminal"`), else undefined;
+ * a session that only watches (`read_only`) holds none. Such a session shows that terminal's turns and is typed into: a turn that a
+ * person runs there is not ended in it, so what its events say is no state ({@link readSession}'s `terminalHeld`), and the entry's
+ * `terminal_state` (Claude Code's own record of its turn) is the word on whether one runs.
+ */
+export function heldTerminal(session: { conversation_ref?: unknown; read_only?: unknown }, agents: readonly Row[]): Resumable | undefined {
+  const ref = typeof session.conversation_ref === "string" ? session.conversation_ref.toLowerCase() : "";
+  if (!ref || session.read_only === true) return undefined;
+  for (const a of agents) {
+    const found = resumableOf(a).find((r) => r.typed && r.ref.toLowerCase() === ref);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 export interface DevenvList {
@@ -959,6 +985,12 @@ export interface SendPlan {
   label: string;
   /** `resume_ref` is open in a terminal there, and what is sent is typed into that terminal (the connector's `input: "terminal"`). */
   terminal?: true;
+  /**
+   * `session_id` holds a conversation that a terminal on the machine has open, typed into ({@link heldTerminal}), and the plan was made
+   * from that terminal's own report that no turn runs there: the session's events cannot say so (a person's turn is not ended in
+   * them), so the busy check at the send counts only a prompt of Claw's still open.
+   */
+  terminal_held?: true;
 }
 
 const lowerFlat = (v: unknown): string => (flat(v, 200) ?? "").toLowerCase();
@@ -1319,7 +1351,7 @@ export async function executeSend(
     if (s.read_only === true) return { ok: false, error: "session_read_only", message: "that session is open in a terminal on the machine and can only be watched: nothing was sent" };
     // Read again now: a session that started working since the plan (or the card) is not sent another instruction.
     const [now] = (await sessionActivity(userId, REMOTE_AGENT_LIMITS.maxActiveSessionsPerUser)).filter((r) => r.session_id === sessionId);
-    if (!opts.queueBehind && now && readActivity(now).state !== "idle") {
+    if (!opts.queueBehind && now && readActivity(now, Date.now(), plan.terminal_held === true).state !== "idle") {
       return { ok: false, error: "busy", message: "that session is working on something now: nothing was sent" };
     }
   } else {
