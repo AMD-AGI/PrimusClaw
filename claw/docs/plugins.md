@@ -608,8 +608,9 @@ The placeholder names the run, so no text in a plugin's manifest or in a caller'
 taken for it; Brain looks for the run's own. A plugin's manifest cannot hold a value for a variable
 the plugin declares secret: the launch gives it. A write that would leave a plugin so is refused
 (`422 app_manifest_invalid`, an issue at `env.<NAME>`; at create, upsert, `PUT`/`PATCH` and new version,
-whichever of the manifest and the declaration the request changes, read against the other as it is stored), and so is a launch of
-a plugin stored so before (by an API without this check, or by hand).
+whichever of the manifest and the declaration the request changes, read against the other as it is stored; a write that changes
+one of them is made only while the other is still as it was read, so of two such writes made at once the second is `409 conflict` and is
+sent again), and so is a launch of a plugin stored so before (by an API without this check, or by hand).
 
 A plugin can declare `secret` only through an API of the release that has it: an older
 one refuses the declaration when it is written, and reads one stored by a newer API as

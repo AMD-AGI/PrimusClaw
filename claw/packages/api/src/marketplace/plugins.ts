@@ -670,6 +670,19 @@ export function assertNoSecretManifestDefaults(request: JsonObject, stored?: Jso
   if (issues.length > 0) throw new AppManifestInvalidError(issues.slice(0, 20));
 }
 
+/**
+ * The half of (`resource`, `overridable`) that a write names one of and not the other, as {@link assertNoSecretManifestDefaults} read it
+ * from `stored`: hand it to {@link MarketplaceDb.pluginUpdate} as `unchanged`, so the row is written only while it still holds what
+ * the check was made against. Two writes that each change one half, each checked against the old other half, cannot both land.
+ */
+export function secretCheckGuard(request: JsonObject, stored: JsonObject): { resource?: unknown; overridable?: unknown } | undefined {
+  const resource = "resource" in request;
+  const overridable = "overridable" in request;
+  // Neither named: nothing was checked. Both: the check read nothing of the row.
+  if (resource === overridable) return undefined;
+  return resource ? { overridable: stored.overridable } : { resource: stored.resource };
+}
+
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -699,7 +712,8 @@ async function upsertPluginOnce(
       delete patch.owner_user_id;
     }
     assertNoSecretManifestDefaults(patch, match);
-    const updated = await MarketplaceDb.pluginUpdate(Number(match.id), patch);
+    // Null when the row is gone or the half the check read from it changed meanwhile: a conflict, to be made again.
+    const updated = await MarketplaceDb.pluginUpdate(Number(match.id), patch, { unchanged: secretCheckGuard(patch, match) });
     if (!updated) throw new UpsertConflictError();
     return [await formatPluginRow(updated), "updated"];
   }

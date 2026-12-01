@@ -26,6 +26,7 @@ import {
 import {
   assertNoSecretManifestDefaults,
   assertStorableAppManifest,
+  secretCheckGuard,
   commitImportSelections,
   enrichDiscoverCandidatesNameFlags,
   createMcpTool,
@@ -676,8 +677,15 @@ export async function registerPluginRoutes(app: FastifyInstance): Promise<void> 
     try {
       if ("resource" in raw) assertStorableAppManifest(raw.resource);
       assertNoSecretManifestDefaults(raw, existing);
-      const out = await MarketplaceDb.pluginUpdate(id, raw);
-      if (!out) return reply.status(404).send(authErrorPayload("not_found", "plugin not found"));
+      const unchanged = secretCheckGuard(raw, existing);
+      const out = await MarketplaceDb.pluginUpdate(id, raw, { unchanged });
+      if (!out) {
+        // Gone, or (with a guard) the half of the plugin this write was checked against changed meanwhile.
+        if (unchanged && (await MarketplaceDb.pluginGetById(id, false))) {
+          return reply.status(409).send(authErrorPayload("conflict", "the plugin changed while this write was being checked; read it and send the request again"));
+        }
+        return reply.status(404).send(authErrorPayload("not_found", "plugin not found"));
+      }
       return { ok: true, data: await formatPluginRow(out, true) };
     } catch (e) {
       const m = mapServiceError(reply, e);

@@ -3273,7 +3273,17 @@ export const MarketplaceDb = {
     return r.rows[0] as JsonObject;
   },
 
-  async pluginUpdate(id: number, patch: JsonObject): Promise<JsonObject | null> {
+  /**
+   * `opts.unchanged` names the stored `resource` and/or `overridable` that the caller's checks of this write read and did not
+   * change: the row is written only while it still holds them (compared as JSON, so key order does not matter), so a write checked
+   * against the other half of the pair cannot land beside a concurrent write that changed it. Null, as for a row that is gone, when
+   * it does not.
+   */
+  async pluginUpdate(
+    id: number,
+    patch: JsonObject,
+    opts: { unchanged?: { resource?: unknown; overridable?: unknown } } = {},
+  ): Promise<JsonObject | null> {
     const sets: string[] = [];
     const vals: unknown[] = [];
     let i = 1;
@@ -3298,8 +3308,16 @@ export const MarketplaceDb = {
     if (!sets.length) return this.pluginGetById(id, true);
     add("updated_at", new Date());
     vals.push(id);
+    const idAt = vals.length;
+    let unchanged = "";
+    for (const col of ["resource", "overridable"] as const) {
+      if (opts.unchanged && Object.hasOwn(opts.unchanged, col)) {
+        vals.push(JSON.stringify(opts.unchanged[col] ?? {}));
+        unchanged += ` AND ${col} = $${vals.length}::jsonb`;
+      }
+    }
     const r = await db.query(
-      `UPDATE plugins SET ${sets.join(", ")} WHERE id = $${i} AND deleted_at IS NULL RETURNING *`,
+      `UPDATE plugins SET ${sets.join(", ")} WHERE id = $${idAt} AND deleted_at IS NULL${unchanged} RETURNING *`,
       vals,
     ).catch((e: unknown) => {
       throw isTemporaryPublicViolation(e) ? temporaryPublicError() : e;
