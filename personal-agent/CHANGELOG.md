@@ -62,7 +62,7 @@ the queue is posted only by the ingress's outbound trigger (removing the trigger
   direct at once. A typing indicator that fails is still dropped, and a delete that fails still ends in `delete_unsupported`. Sends to
   one conversation are still serialised in order. Streams are no longer refused while a conversation "is on the queue": there is no such
   state.
-- `@primusclaw/personal-agent-teams`: `OUTBOUND_MODE` defaults to `direct`; `servicebus` stays available when set explicitly, and is
+- `@primusclaw/personal-agent-teams`: `OUTBOUND_MODE` defaults to `direct`; set `OUTBOUND_MODE=servicebus` to keep sending through the outbound queue. `servicebus` stays available when set explicitly, and is
   the outbound queue alone, with no bot token and no direct post, as before. The two paths are never mixed in one process.
 - `@primusclaw/personal-agent-teams`: `SERVICEBUS_SEND_CONNECTION_STRING` is required only with `OUTBOUND_MODE=servicebus` (and no
   `SERVICEBUS_NAMESPACE`). In direct mode the worker opens no outbound queue client at all.
