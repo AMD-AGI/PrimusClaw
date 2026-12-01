@@ -330,8 +330,8 @@ release version, and its `appVersion` stays `latest`.
   protocol's `StartedReview` in the answer to `POST /v1/assistant/reviews`). The personal agent goes quiet only for an item whose answer
   says so, so an older Claw pod that took the handoff leaves the review told as any review is (its receipt, its card, its progress lines). Where it
   goes quiet, the personal agent sends the person no receipt (unless the review waits for a slot, did not start, or its reviewer cannot be
-  reached for a confirmation), no card and no progress line but a failure. Claw sums up how those reviews ended in one message at the
-  person's `/approvals summary` interval, apart from the summary the reviewer gets (`params.review_digest`): this one is kept on the item as
+  reached for a confirmation), no card and no progress line but a failure. Claw sums up how those reviews ended (but not one the person
+  stopped themselves) in one message at the person's `/approvals summary` interval, apart from the summary the reviewer gets (`params.review_digest`): this one is kept on the item as
   `params.requester_digest`, with its own index `idx_work_items_requester_digest`, and has the pull requests with how they ended, whom the
   person asked (the reviewer's name, else who the review acts as), how many are still open and how many failed. A failure and a merge
   conflict still reach the person as the personal agent's follow reads them; what that follow does at its 24-hour deadline is in the

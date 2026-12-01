@@ -22,7 +22,7 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 - `@primusclaw/personal-agent`: a review the person's coordinator sent for them (a handoff that says `origin: "on_behalf"`, the optional field
   Claw adds, `CHANGELOG.md`, Unreleased) is quiet on their side when Claw made an item of it and said so in its answer (`origin: "on_behalf"` on the started review; a Claw without
   review items makes the session here, and an older Claw does not say it, so it is told as any review is): no receipt (unless the review waits for a slot, did not start, or its
-  reviewer cannot be reached for a confirmation), no card with Stop, and no progress line but a failure; Claw sums up how they ended. The line that says a review is
+  reviewer cannot be reached for a confirmation), no card with Stop, and no progress line but a failure; Claw sums up how they ended (but not one the person stopped themselves). The line that says a review is
   still open when its follow reaches its 24-hour deadline is said for these as for any review, and for every review the follow now reads
   the views once more first, so that what came while a worker was down (a failure) is told as what it is, provided Claw answers that read
   in time. When it cannot, the read is made again every 30 seconds until an hour past the stored deadline (a restart of the worker does not
