@@ -26,6 +26,8 @@
  *   O10c the hour is counted from the stored deadline, not from a worker's start: a worker that starts half way through it reads on only for
  *       the rest, and one that starts after it reads once, so no number of restarts keeps a follow
  *   O11 a chat that cannot be written to does not make a view unread: the views were read, so the rows go after the tries, not never
+ *   O12b the tries at the deadline are bounded by the stored deadline too, not only by a worker's own count: a worker that starts after the
+ *       hour (a restart does not give a budget of its own) tries to say once more and lets go
  *   O12 nor does it keep the rows of a review that ended while another was open (the result could not be said), nor those of a follow whose
  *       reviews all ended, once the follow's deadline is past; before the deadline they are kept for the next worker
  *   O7 where Claw made no item of it (a Claw without review items: the session is made here) nothing sums it up, and it is acknowledged as any
@@ -352,12 +354,17 @@ test("O9 Claw's answer does not say it recorded the review as sent for the perso
 });
 
 /** Every send into `conversation` fails, as a channel that refuses it does (a chat that is gone), until the returned function is called. */
-function failSends(world: HandoffWorld, conversation: string): () => void {
+function failSends(world: HandoffWorld, conversation: string, attempts = { n: 0 }): () => void {
   const surface = world.surface as unknown as { conversation: (ref: { id: string }) => { send: unknown } };
   const real = surface.conversation.bind(world.surface);
   surface.conversation = (ref) => {
     const made = real(ref);
-    if (ref.id === conversation) made.send = () => Promise.reject(new Error("the channel refused it"));
+    if (ref.id === conversation) {
+      made.send = () => {
+        attempts.n += 1;
+        return Promise.reject(new Error("the channel refused it"));
+      };
+    }
     return made;
   };
   return () => {
@@ -492,4 +499,38 @@ test("O12 a result that cannot be said does not keep the follow past its deadlin
     stop();
   }
   assert.deepEqual(alone.store.reviewDelegation.askerFollows(), [], "let go: the deadline is past");
+});
+
+test("O12b the say's tries are bounded by the stored deadline too: a worker that starts after the hour tries once more and lets go", async () => {
+  // (a view that is read, a result to say, every send fails; the follow's deadline was two hours ago)
+  const failed = handoffWorld();
+  const first = { n: 0 };
+  const stop = failSends(failed, ALICE_DM, first);
+  try {
+    const follow = overdueFollow(failed, -2 * 3600);
+    assert.equal(follow.resume(), 1);
+    for (let i = 0; i < 40; i += 1) await failed.clock.advance(30_000);
+    await follow.idle();
+  } finally {
+    stop();
+  }
+  assert.ok(first.n <= 3, `${String(first.n)} sends`);
+  assert.deepEqual(failed.store.reviewDelegation.askerFollows(), []);
+
+  // (the reviews ended, typed requests, whose end is news; the same)
+  const ended = handoffWorld();
+  ended.claw.views.set("item-1", [DONE]);
+  const second = { n: 0 };
+  const stopped = failSends(ended, ALICE_DM, second);
+  try {
+    storedFollow(ended, "item-1", 12, "item-1", -2 * 3600, false);
+    const follow = followOf(ended);
+    assert.equal(follow.resume(), 1);
+    for (let i = 0; i < 40; i += 1) await ended.clock.advance(30_000);
+    await follow.idle();
+  } finally {
+    stopped();
+  }
+  assert.ok(second.n <= 3, `${String(second.n)} sends`);
+  assert.deepEqual(ended.store.reviewDelegation.askerFollows(), []);
 });

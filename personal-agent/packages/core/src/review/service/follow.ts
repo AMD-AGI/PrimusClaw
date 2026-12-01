@@ -40,11 +40,12 @@ export const VIEW_HOLD_MS = 600_000;
 /** How often a last line is tried before it is left (to the next worker that starts; at the deadline the rows go all the same). */
 export const DEADLINE_TRIES = 10;
 /**
- * How long past its deadline (the stored one, so a restart of the worker does not start it again) a follow reads the views again while Claw
- * cannot answer: then the rest is said to be open and the rows go, so that no follow outlives the line that ends it, whatever a worker's
- * restarts do. A worker that starts after it reads once.
+ * How long past its deadline (the stored one, so that a restart of the worker does not start it again) a follow goes on trying while Claw
+ * cannot answer a read or the chat refuses a line: then the rest is said to be open (or not, if nothing could be said) and the rows go, so
+ * that no follow outlives its deadline by more than this and a worker's own count of tries, whatever its restarts do. A worker that starts
+ * after it reads once and tries to say once more.
  */
-export const DEADLINE_READ_SECONDS = 3600;
+export const DEADLINE_GRACE_SECONDS = 3600;
 
 /** The item waits for its reviewer for something they have not been told of yet. */
 function waitsNewly(entry: Followed, view: AskerView): boolean {
@@ -174,6 +175,8 @@ export class AskerFollow {
       first: 0,
       last: 0,
     };
+    // (tries and reads past the deadline end at `end`, the stored deadline's, whatever a restarted worker has counted of its own)
+    const end = deadline + DEADLINE_GRACE_SECONDS;
     let tries = 0;
     let readAtDeadline = false;
     let readTried = false;
@@ -182,26 +185,28 @@ export class AskerFollow {
         if (!state.open.size) {
           // (all ended, and what they ended with could not be said yet: said again, a while longer)
           await this.deps.clock.sleep(this.viewMs);
-          if (!(await this.tryFlush(entries, conversation, state))) tries += 1;
-          if (tries >= DEADLINE_TRIES) {
-            // (kept in the store while the deadline is ahead: said by the next worker that starts; the follow ends with its deadline)
-            if (this.deps.store.now() >= deadline) this.letGo(entries);
-            return;
+          if (!(await this.tryFlush(entries, conversation, state))) {
+            tries += 1;
+            if (tries >= DEADLINE_TRIES || this.deps.store.now() >= end) {
+              // (kept in the store while the deadline is ahead: said by the next worker that starts; the follow ends with its deadline)
+              if (this.deps.store.now() >= deadline) this.letGo(entries);
+              return;
+            }
           }
           continue;
         }
         const now = this.deps.store.now();
         if (now >= deadline) {
-          if (!readAtDeadline && (!readTried || now < deadline + DEADLINE_READ_SECONDS)) {
+          if (!readAtDeadline && (!readTried || now < end)) {
             // (one last read first: what came while nothing was reading, a worker that was down for a day, is told as what it is before the
-            // rest is said to be open; read again while Claw cannot answer, until `DEADLINE_READ_SECONDS` past the stored deadline: nothing
-            // is said before a view was read or that is over, so a restart of the worker in between repeats nothing and starts nothing anew)
+            // rest is said to be open; read again while Claw cannot answer, until `end`: nothing is said before a view was read or that is
+            // over, so a restart of the worker in between repeats nothing and starts nothing anew)
             readTried = true;
             readAtDeadline = await this.safeRound(entries, conversation, state);
             if (!readAtDeadline) await this.deps.clock.sleep(this.viewMs);
             continue;
           }
-          if (await this.atDeadline(entries, conversation, state, ++tries)) return;
+          if (await this.atDeadline(entries, conversation, state, ++tries, end)) return;
           continue;
         }
         await this.deps.clock.sleep(this.viewMs);
@@ -232,12 +237,16 @@ export class AskerFollow {
     }
   }
 
-  /** The deadline: what is held is said, then that the rest is still open; the rows go once the asker has been told (or the tries ran out). */
+  /**
+   * The deadline: what is held is said, then that the rest is still open; the rows go once the asker has been told (or the tries ran out, or
+   * `end` came).
+   */
   private async atDeadline(
     entries: readonly Followed[],
     conversation: Conversation,
     state: BatchState,
     tries: number,
+    end: number,
   ): Promise<boolean> {
     const left = [...state.open.values()];
     try {
@@ -246,7 +255,7 @@ export class AskerFollow {
       if (first !== undefined) await this.sayToAsker(first.review, conversation, unfinishedText(left));
     } catch (err) {
       this.deps.logger.warn("the asker could not be told their reviews are still open", { error: errorName(err) });
-      if (tries < DEADLINE_TRIES) {
+      if (tries < DEADLINE_TRIES && this.deps.store.now() < end) {
         await this.deps.clock.sleep(this.viewMs);
         return false;
       }
