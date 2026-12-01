@@ -3,7 +3,7 @@
 
 /**
  * What "now" is for the person a router turn answers (`assistant/now.ts`), pinned to a UTC time whose date and weekday differ from
- * Beijing's: 2026-11-13 16:40 UTC is Friday in UTC and Saturday 00:40 in Asia/Shanghai (an eval case was answered
+ * Beijing's: 2026-11-13 16:40 UTC is Friday in UTC and Saturday 00:40 in Asia/Shanghai (the router answered
  * with the UTC weekday at that hour).
  */
 import assert from "node:assert/strict";
