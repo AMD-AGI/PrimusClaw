@@ -15,12 +15,26 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
-## Unreleased
+## 0.15.3
+
+A patch release over [0.15.2](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.2). A review the person's coordinator
+sent for them is quiet on their side: Claw sums up how those reviews ended, and the personal agent tells the person only what needs them
+(#970). With `OUTBOUND_MODE=direct` the Teams worker no longer hands a send that Teams refused to an outbound queue: it fails where it is
+made and the next message is tried directly, so an answer is not lost to a queue that cannot post it while Teams refuses a kind of
+request (#975). #963 changes comments and test fixtures only. What the packages export only grows, by members that are optional or new
+(in `@primusclaw/personal-agent`: `origin?` on `ReviewHandoff`, `ReviewStart`, `StartedReview` and `AssistantReviewHandoff`, `onBehalf?` on
+`ReviewTurn`, and `outboundUndelivered?()` on `MetricsPort`; in `@primusclaw/personal-agent-runtime`: the method `outboundUndelivered()` of
+`PrometheusMetrics`), so code that builds or implements them still type-checks, and the store is unchanged.
+
+**Claw:** the quiet review (#970) needs `claw-v0.6.6`, the first Claw release that says `origin` on a review's handoff and sums the person's
+reviews up for them: deploy Claw first. With an older Claw everything is as it was. The rest needs nothing from Claw or the connector.
+
+**Incompatible:** none. A deployment on `OUTBOUND_MODE=direct` may drop the outbound queue settings it no longer uses (see Changed).
 
 ### Changed
 
 - `@primusclaw/personal-agent`: a review the person's coordinator sent for them (a handoff that says `origin: "on_behalf"`, the optional field
-  Claw adds, `CHANGELOG.md`, Unreleased) is quiet on their side when Claw made an item of it and said so in its answer (`origin: "on_behalf"` on the started review; a Claw without
+  Claw adds, `claw-v0.6.6`) is quiet on their side when Claw made an item of it and said so in its answer (`origin: "on_behalf"` on the started review; a Claw without
   review items makes the session here, and an older Claw does not say it, so it is told as any review is): no receipt (unless the review waits for a slot, did not start, or its
   reviewer cannot be reached for a confirmation), no card with Stop, and no progress line but a failure; Claw sums up how they ended (but not one the person stopped themselves). The line that says a review is
   still open when its follow reaches its 24-hour deadline is said for these as for any review, and for every review the follow now reads
