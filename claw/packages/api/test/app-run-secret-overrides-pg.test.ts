@@ -26,6 +26,8 @@
  *   E2 the last_exit the API stores is scrubbed of them
  *   E3 deleting the run's rows leaves no copy
  *   M1 a database that predates the column gets it at the next start, and a run written before it reads as having none
+ *   M2 a database that still lacks it (the ALTER failed with app runs off, which the schema guard only warns about) serves an existing
+ *      run's secrets and lets it move to its end
  */
 import assert from "node:assert/strict";
 import test, { after, before, beforeEach, describe } from "node:test";
@@ -71,7 +73,14 @@ const LIVE_DECL = {
   },
 };
 /** A plugin written before `secret` existed that declares a credential-named variable as an ordinary one. */
-const UNFLAGGED_DECL = { env: { SERVICE_TOKEN: {}, KB_STORE_URL: { pattern: "^https://[a-z0-9.-]+/[a-z0-9/-]*$" } } };
+const UNFLAGGED_DECL = {
+  env: {
+    SERVICE_TOKEN: {},
+    // Names a credential is written under with no boundary in them, declared as ordinary variables.
+    SERVICEAUTH: {}, DATABASEURL: {}, SERVICEKEY: {},
+    KB_STORE_URL: { pattern: "^https://[a-z0-9.-]+/[a-z0-9/-]*$" },
+  },
+};
 
 describe("a secret env override of an app run", { skip }, () => {
   let h: AdmissionCluster;
@@ -221,6 +230,14 @@ describe("a secret env override of an app run", { skip }, () => {
     assert.ok(!refused.body.includes(value));
     assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before, "nothing was written");
     assert.deepEqual(await tablesHolding(value), []);
+    // The same refusal for the names a credential is written under without a boundary in them, which the word rules read as one word.
+    for (const name of ["SERVICEAUTH", "DATABASEURL", "SERVICEKEY"]) {
+      const glued = await create({ env: { [name]: `postgres://app:${value}@db.example.invalid/app` } }, { plugin_id: unflaggedPlugin });
+      assert.equal(glued.statusCode, 400, `${name}: ${glued.body}`);
+      assert.equal(glued.json().problems[0].field, `overrides.env.${name}`);
+      assert.ok(!glued.body.includes(value));
+    }
+    assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before, "nothing was written");
     // The same plugin's ordinary variable is fine, and the same value on a variable declared secret is fine.
     const plain = await create({ env: { KB_STORE_URL: STORE } }, { plugin_id: unflaggedPlugin });
     assert.equal(plain.statusCode, 200, plain.body);
@@ -389,5 +406,25 @@ describe("a secret env override of an app run", { skip }, () => {
     const again = await create({ env: GOOD });
     assert.equal(again.statusCode, 200, again.body);
     assert.deepEqual((await state.readAppRunSecrets(again.json().task_id))?.override_env, { KB_STORE_TOKEN: TOKEN });
+  });
+
+  // M2
+  test("a database that still lacks the column serves an existing run's secrets and lets it move to its end", async () => {
+    const taskId = (await create({ env: { SOURCE_SHA: SHA } })).json().task_id as string;
+    const fence = await held(taskId);
+    await q("ALTER TABLE claw_app_runs DROP COLUMN override_secrets_enc");
+    try {
+      const read = await internal("GET", `/v1/internal/app-runs/${taskId}/secrets`);
+      assert.equal(read.statusCode, 200, read.body);
+      assert.equal(typeof read.json().mcp_token, "string");
+      assert.equal(read.json().override_env, null);
+      assert.equal((await state.readAppRunSecrets(taskId))?.override_env, null);
+      assert.ok((await state.patchAppRun(taskId, fence, { state: "starting" })).ok);
+      const out = await state.patchAppRun(taskId, fence, { state: "ended", last_exit: { at: "2026-01-01T00:00:00.000Z", cause: "exit", final: true } });
+      assert.ok(out.ok, JSON.stringify(out));
+      assert.equal(((await q("SELECT state FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as { state: string }).state, "ended");
+    } finally {
+      await q("ALTER TABLE claw_app_runs ADD COLUMN IF NOT EXISTS override_secrets_enc TEXT");
+    }
   });
 });

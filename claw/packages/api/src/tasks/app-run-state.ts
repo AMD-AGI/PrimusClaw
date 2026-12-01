@@ -177,10 +177,14 @@ function openOverrideEnv(sealed: string, taskId: string): Record<string, string>
 }
 
 export async function readAppRunSecrets(taskId: string): Promise<AppRunSecrets | null> {
-  const r = await db.query(
-    "SELECT mcp_token_enc, grant_keys_enc, override_secrets_enc FROM claw_app_runs WHERE task_id = $1",
-    [taskId],
-  );
+  const select = (overrides: string) => `SELECT mcp_token_enc, grant_keys_enc, ${overrides} FROM claw_app_runs WHERE task_id = $1`;
+  // With APP_RUNS_ENABLED off the schema guard only warns about a missing app-run column, and a failed ALTER at start is logged
+  // and not fatal: a run already going must still start, and a database without the column cannot hold override secrets (the
+  // INSERT that writes them needs it, and runs are created only with app runs on).
+  const r = await db.query(select("override_secrets_enc"), [taskId]).catch((err: unknown) => {
+    if ((err as { code?: unknown })?.code !== "42703") throw err;
+    return db.query(select("NULL::text AS override_secrets_enc"), [taskId]);
+  });
   const row = r.rows[0] as { mcp_token_enc: string; grant_keys_enc: string | null; override_secrets_enc: string | null } | undefined;
   if (!row) return null;
   return {

@@ -228,22 +228,26 @@ test("a credential word glued to the end of a name is found by endsInSensitiveWo
   const glued = [
     "SERVICEAUTH", "SERVICEAUTHENTICATION", "GITHUBTOKEN", "APPSECRET", "APPSECRETS", "DBPASSWORD", "DBPASSWD", "DBPWD",
     "SESSIONCOOKIE", "SERVICECREDENTIALS", "MYAPIKEY", "serviceauth", "SERVICEAUTH_REGION", "SIGNINGPASSPHRASE", "AWSSECRETACCESSKEY", "ADMINAUTHORIZATION", "ADMINDSN",
+    // The compounds of the lists, glued: with nothing between them, or with the front of one glued to the word before it.
+    "DATABASEURL", "DBURL", "DATABASEURI", "DBURI", "MYDATABASE_URL", "APPDB_URL", "SIGNINGKEY", "ACCESSTOKENS", "APITOKENS",
+    "SERVICEAPIKEYS", "SSHKEY", "MYCONNECTION_STRING", "DATABASEURL_REGION",
   ];
   for (const key of glued) assert.equal(endsInSensitiveWord(key), true, `endsInSensitiveWord(${JSON.stringify(key)})`);
   // The same names are one word to the key-name rule, which is why they were missed, and it still says so.
-  for (const key of ["SERVICEAUTH", "GITHUBTOKEN", "APPSECRET", "DBPWD"]) {
+  for (const key of ["SERVICEAUTH", "GITHUBTOKEN", "APPSECRET", "DBPWD", "DATABASEURL", "DBURL"]) {
     assert.equal(isSensitiveKey(key), false, `isSensitiveKey(${JSON.stringify(key)}) must stay as it was`);
   }
   const ordinary = [
     "MAX_TOKENS", "TOKENIZER_PATH", "OAUTH_CLIENT_ID", "OAUTH", "SERVICEOAUTH", "AUTHOR_NAME", "PWD", "COMPAT", "SECRETARY_NAME",
     "input_tokens", "tokenUsage", "KEYBOARD_LAYOUT", "KEY_COUNT", "HYPERLOOM_SOURCE_SHA", "KB_STORE_URL", "CLAUDE_MODEL", "PATH",
-    "TOKEN", "SECRET", "PASSWORD", "AUTH",
+    "TOKEN", "SECRET", "PASSWORD", "AUTH", "INPUT_TOKENS", "PROMPTTOKENS", "DATABASE_NAME", "DB_HOST", "DBHOST", "URL", "DATABASE",
+    "CONNECTION_POOL", "MYDATABASE", "KEYSTONE_URL",
   ];
   for (const key of ordinary) assert.equal(endsInSensitiveWord(key), false, `endsInSensitiveWord(${JSON.stringify(key)})`);
   assert.equal(endsInSensitiveWord(""), false);
-  // A word that already stands alone is isSensitiveKey's, not this function's.
-  for (const key of ["serviceAuth", "SERVICE_TOKEN"]) {
+  // A name the rule already finds is found here too (the whole name with its boundaries out ends in the word); the two together are what a launch asks.
+  for (const key of ["serviceAuth", "SERVICE_TOKEN", "DATABASE_URL"]) {
     assert.equal(isSensitiveKey(key), true);
-    assert.equal(endsInSensitiveWord(key), false);
+    assert.equal(endsInSensitiveWord(key), true);
   }
 });

@@ -176,6 +176,7 @@ describe("a name that looks like a credential", () => {
     // Written with no boundary in them: one word to the key-name rule, a credential by how the name ends.
     "SERVICEKEY", "servicekey", "GITHUBTOKEN", "APPSECRET", "DBPASSWORD", "DBPWD", "SESSIONCOOKIE", "AWSSECRETACCESSKEY",
     "SERVICEAUTH", "SERVICEAUTHENTICATION", "SERVICECREDENTIALS", "ADMINAUTHORIZATION", "ADMINDSN",
+    "DATABASEURL", "DBURL", "DATABASEURI", "MYDATABASE_URL", "SIGNINGKEY", "APITOKENS",
     // Over-refused on purpose: any name that ends in KEY is, and is declared secret to be used.
     "MONKEY",
   ];
@@ -183,6 +184,7 @@ describe("a name that looks like a credential", () => {
     "HYPERLOOM_SOURCE_SHA", "HYPERLOOM_ACTIVE_IMAGE_REF", "HYPERLOOM_ACTIVE_IMAGE_DIGEST", "CLAUDE_MODEL", "ANTHROPIC_MODEL",
     "GEAK_CLAUDE_MODEL", "FORGE_CLAUDE_MODEL", "KB_STORE_URL", "KEYBOARD_LAYOUT", "KEY_COUNT", "TOKENIZER_PATH", "MAX_TOKENS",
     "OAUTH_CLIENT_ID", "AUTHOR_NAME", "PWD", "TURKEY_COUNT", "KEYSTONE_REGION", "SECRETARY_NAME", "COMPAT", "SERVICEOAUTH",
+    "DBHOST", "DATABASE_NAME", "KEYSTONE_URL", "INPUT_TOKENS",
   ];
 
   test("is told from one that does not", () => {

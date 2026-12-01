@@ -304,26 +304,33 @@ export function isSensitiveKey(key: string, value?: unknown): boolean {
 }
 
 /**
- * Whether a word of the key ends in one of the credential words of the lists above
- * with nothing between them: `SERVICEAUTH`, `GITHUBTOKEN`, `DBPWD`. {@link splitWords}
- * sees such a name as one word, so no rule in {@link isSensitiveKey} can match it;
- * this is the same lists read from the other end of the word, for a name a person
- * writes (an environment variable) and not for the fields of a payload, which is
- * why it is a separate question and `isSensitiveKey` is unchanged.
+ * Whether a word of the key, or the key with its boundaries taken out, ends in one of the credential words
+ * or compounds of the lists above: `SERVICEAUTH`, `GITHUBTOKEN`, `DBPWD`, `DATABASEURL`,
+ * `MYDATABASE_URL`. {@link splitWords} sees `SERVICEAUTH` as one word, and `MYDATABASE`
+ * is not `database`, so no rule in {@link isSensitiveKey} can match them; this is the
+ * same lists read from the end of the name, for a name a person writes (an environment
+ * variable) and not for the fields of a payload, which is why it is a separate question
+ * and `isSensitiveKey` is unchanged.
  *
- * `pat` is not tried, since it ends too many words (`COMPAT`); `oauth` is the protocol's
- * name and not `auth`, as in {@link isSensitiveKey}; `tokens`, which is a counter, is
- * not on the lists to begin with.
+ * A word must be strictly longer than the credential word it ends in (a name that is the
+ * word alone is `isSensitiveKey`'s). A compound is also found when it is the whole name,
+ * since written without a boundary (`DBURL`) it is one word to the rule, which knows the
+ * compound only as two. `pat` is not tried, since it ends too many words (`COMPAT`);
+ * `oauth` is the protocol's name and not `auth`, as in {@link isSensitiveKey}; `tokens`,
+ * which is a counter, is on none of the lists, and the plural compounds are only the
+ * credential ones in {@link SENSITIVE_PLURAL_PAIRS}.
  */
 export function endsInSensitiveWord(key: string): boolean {
-  for (const word of splitWords(key)) {
-    if (word.length > 3 && word.endsWith("pwd")) return true;
-    for (const credential of SENSITIVE_WORDS) {
-      if (credential === "pat" || credential === "pats") continue;
-      if (word.length <= credential.length || !word.endsWith(credential)) continue;
-      if (word.endsWith("oauth")) continue;
-      return true;
+  const words = splitWords(key);
+  // Each word on its own (`SERVICEAUTH_REGION`), and the whole name with its boundaries taken out (`MYDATABASE_URL`).
+  for (const form of [...words, words.join("")]) {
+    if (form.length > 3 && form.endsWith("pwd")) return true;
+    for (const word of SENSITIVE_WORDS) {
+      if (word === "pat" || word === "pats") continue;
+      if (form.length > word.length && form.endsWith(word) && !form.endsWith("oauth")) return true;
     }
+    for (const pair of SENSITIVE_PAIRS) if (form.endsWith(pair.replace(" ", ""))) return true;
+    for (const pair of SENSITIVE_PLURAL_PAIRS) if (form.endsWith(`${pair.replace(" ", "")}s`)) return true;
   }
   return false;
 }
