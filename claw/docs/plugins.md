@@ -544,7 +544,7 @@ An `env` rule with `"secret": true` says the variable holds a credential, for
 example the token of a store the application writes to, given together with that
 store's address as a second, ordinary variable. No other rule has the key. The
 launch still gives it in `overrides.env`, and the value is checked against the
-rule like any other (and must be at least 8 characters: a shorter one cannot be
+rule like any other (and must be at least 8 characters, and not the text `[redacted]`: a shorter one, or that one, cannot be
 scrubbed from the application's output, so it is `400 plugin_overrides_invalid`).
 What the platform then does with it:
 
@@ -573,7 +573,7 @@ What the platform then does with it:
   `last_exit` it stores): the exact value, and its JSON-escaped form, is replaced by
   `[redacted]`, the longest first, so a secret that holds another goes whole. A value the application changed first (encoded, cut) is not recognised.
 - **Given once.** A request that gives a secret's value again in its `input`, its `resources`, an
-  ordinary variable or the plugin's own manifest is refused (`400 secret_override_repeated`, naming the variable), since the copy there would be
+  ordinary variable, the plugin's own manifest or its `Idempotency-Key` (which the run's row keeps) is refused (`400 secret_override_repeated`, naming the variable), since the copy there would be
   stored in the clear by the caller's own hand.
 - **Dropped when the run ends.** The move to `ended` clears the column, and deleting
   the run's row removes it with the row.

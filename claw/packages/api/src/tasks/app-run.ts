@@ -41,7 +41,6 @@ import {
   templateMountsOf,
   isGpuResourceKey,
   resolveAppResources,
-  scrubText,
   validateAppManifest,
   type AppContainerCaps,
   type AppGrantLimits,
@@ -599,12 +598,14 @@ export async function checkAppRunRequest(
   const size = Buffer.byteLength(serializedInput, "utf8");
   if (size > limit) return refuse(413, "input_too_large", { max_bytes: limit });
   // A secret override is sealed so that it is stored nowhere else; the same value given again in the input, the resources, an
-  // ordinary variable or the plugin's own manifest would be stored there in the clear (and, but for the manifest, enter the request's
-  // hash). Refused, by variable name, so it is given once.
+  // ordinary variable, the plugin's own manifest or the Idempotency-Key (which the run's row keeps) would be stored there in the clear
+  // (and, but for the manifest, enter the request's hash). Refused, by variable name, so it is given once.
   if (overrides && Object.keys(overrides.secrets).length > 0) {
-    const elsewhere = [serializedInput, JSON.stringify(req.body.resources ?? null), JSON.stringify(overrides.values), JSON.stringify(manifest)];
+    const elsewhere = [serializedInput, JSON.stringify(req.body.resources ?? null), JSON.stringify(overrides.values), JSON.stringify(manifest), req.idemKey ?? ""];
+    // The plain spelling and the JSON-escaped one (a value with a quote or a backslash is written escaped in a serialised document).
+    const occursIn = (text: string, value: string): boolean => text.includes(value) || text.includes(JSON.stringify(value).slice(1, -1));
     const repeated = Object.entries(overrides.secrets)
-      .filter(([, value]) => elsewhere.some((text) => scrubText(text, [value]) !== text))
+      .filter(([, value]) => elsewhere.some((text) => occursIn(text, value)))
       .map(([name]) => name);
     if (repeated.length > 0) return refuse(400, "secret_override_repeated", { variables: repeated });
   }

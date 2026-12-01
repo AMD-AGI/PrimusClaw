@@ -25,7 +25,7 @@
  *   E1 the run's end drops the sealed values; a patch that is not the end keeps them
  *   E2 the last_exit the API stores is scrubbed of them
  *   E3 deleting the run's rows leaves no copy
- *   D2 a secret value given again in the input, the resources, an ordinary variable or the plugin's own manifest is refused (400 secret_override_repeated), and not echoed
+ *   D2 a secret value given again in the input, the resources, an ordinary variable, the plugin's own manifest or the Idempotency-Key is refused (400 secret_override_repeated), and not echoed
  *   R1 a plugin that makes a variable secret between the check and the hold gets the request refused (409 plugin_changed), nothing stored;
  *      one that makes it ordinary is still admitted and sealed
  *   R3 a plugin whose manifest holds a value for a variable it declares secret is refused at launch, with or without the override
@@ -361,7 +361,12 @@ describe("a secret env override of an app run", { skip }, () => {
       assert.deepEqual({ error: res.json().error, variables: res.json().variables }, { error: "secret_override_repeated", variables: ["STORE_TOKEN"] }, where);
       assert.ok(!res.body.includes(secret), `${where}: the answer echoes the value`);
     }
+    // The Idempotency-Key is kept on the run's row, in the clear: it cannot be the secret either.
+    const keyed = await create({ env: { STORE_TOKEN: "kbt-key-Hs82Kd01Qw71" } }, { plugin_id: twoPlugin }, { "idempotency-key": "kbt-key-Hs82Kd01Qw71" });
+    assert.equal(keyed.statusCode, 400, keyed.body);
+    assert.deepEqual({ error: keyed.json().error, variables: keyed.json().variables }, { error: "secret_override_repeated", variables: ["STORE_TOKEN"] });
     assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before, "nothing was written");
+    assert.deepEqual(await tablesHolding("kbt-key-Hs82Kd01Qw71"), []);
     // (The plugin that holds the credential in its own manifest is the fixture's: the plugins table has it.)
     assert.deepEqual((await tablesHolding("kbt_Qz8")).filter((table) => table !== "plugins"), []);
     // Given once, it is admitted, and a different value in the input is no repetition.

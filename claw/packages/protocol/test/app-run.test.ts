@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { APP_RUN_STATES, APP_SECRET_OVERRIDE_MARKER, appSecretOverridePlaceholder, scrubSecrets, scrubText } from "../src/app-run.js";
+import { APP_RUN_STATES, APP_SECRET_OVERRIDE_MARKER, SCRUB_REPLACEMENT, appSecretOverridePlaceholder, scrubSecrets, scrubText } from "../src/app-run.js";
 
 test("the states are one closed list both sides import", () => {
   assert.deepEqual([...APP_RUN_STATES], ["provisioning", "starting", "running", "restarting", "finishing", "ended"]);
@@ -45,4 +45,10 @@ test("a run's placeholder for a secret override names the run, and is not the ma
   assert.equal(appSecretOverridePlaceholder("ktsk_01ABC"), "[sealed override secret of ktsk_01ABC]");
   assert.notEqual(appSecretOverridePlaceholder("ktsk_01ABC"), appSecretOverridePlaceholder("ktsk_01ABD"));
   assert.notEqual(appSecretOverridePlaceholder("ktsk_01ABC"), APP_SECRET_OVERRIDE_MARKER);
+});
+
+test("the replacement text is the one scrubText writes, and a secret equal to it is the one value it cannot remove", () => {
+  assert.equal(SCRUB_REPLACEMENT, "[redacted]");
+  assert.equal(scrubText("a abcdefghij b", ["abcdefghij"]), `a ${SCRUB_REPLACEMENT} b`);
+  assert.equal(scrubText(`x ${SCRUB_REPLACEMENT} y`, [SCRUB_REPLACEMENT]), `x ${SCRUB_REPLACEMENT} y`, "replacing it by itself changes nothing");
 });

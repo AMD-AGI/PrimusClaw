@@ -14,6 +14,7 @@
  *   C1 a secret value comes back apart from `values`, which holds a placeholder; nothing derived from `values` carries it
  *   M1 a model is not given into a variable named like a credential
  *   C2 a secret value is still held to its rule, and the refusal does not echo it
+ *   C4 a secret that is the replacement text itself is refused
  *   C3 a secret too short to be scrubbed is refused (7 characters), one that can be is accepted (8)
  *   N1 a name that looks like a credential and is not declared secret is refused; declared secret it is accepted
  *   N2 the names a live plugin declares overridable today are not credential-looking and still pass
@@ -180,6 +181,18 @@ test("a secret value is held to its rule, and the refusal does not name the valu
   const undeclared = checkOverrides({ env: { OTHER_TOKEN: TOKEN } }, PLUGIN, "app");
   assert.ok(!undeclared.ok);
   assert.deepEqual(undeclared.problems, [{ field: "overrides.env.OTHER_TOKEN", reason: "the plugin does not declare this variable overridable" }]);
+});
+
+// C4
+test("a secret that is the text a scrubbed value is replaced with is refused", () => {
+  const free = { ...PLUGIN, overridable: { env: { STORE_TOKEN: { secret: true } } } };
+  const r = checkOverrides({ env: { STORE_TOKEN: "[redacted]" } }, free, "app");
+  assert.ok(!r.ok);
+  assert.deepEqual(r.problems, [{
+    field: "overrides.env.STORE_TOKEN",
+    reason: "a secret cannot be the text a scrubbed value is replaced with, or it cannot be scrubbed from the application's output",
+  }]);
+  assert.ok(checkOverrides({ env: { STORE_TOKEN: "[redacted]x" } }, free, "app").ok, "only the text itself");
 });
 
 // C3

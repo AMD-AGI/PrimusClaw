@@ -24,6 +24,9 @@ export const APP_EVENT_ID = /^\d{1,20}$/;
 /** Secrets shorter than this are not hunted: they would shred ordinary text, and a real token is far longer. */
 export const SCRUB_MIN_SECRET_LENGTH = 8;
 
+/** What {@link scrubText} puts where a secret was. A secret that is this text is not scrubbed by it. */
+export const SCRUB_REPLACEMENT = "[redacted]";
+
 /**
  * `text` with every occurrence of every secret replaced. The JSON-escaped form of
  * a secret (one holding a quote or a backslash) is replaced too, so the result is
@@ -41,7 +44,7 @@ export function scrubText(text: string, secrets: readonly string[]): string {
     spellings.add(JSON.stringify(secret).slice(1, -1));
   }
   let out = text;
-  for (const spelling of [...spellings].sort((a, b) => b.length - a.length)) out = out.split(spelling).join("[redacted]");
+  for (const spelling of [...spellings].sort((a, b) => b.length - a.length)) out = out.split(spelling).join(SCRUB_REPLACEMENT);
   return out;
 }
 

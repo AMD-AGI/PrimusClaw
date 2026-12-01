@@ -39,7 +39,7 @@
  * launch path read the same rules.
  */
 import { createContext, runInContext } from "node:vm";
-import { APP_SECRET_OVERRIDE_MARKER, SCRUB_MIN_SECRET_LENGTH } from "@claw/protocol";
+import { APP_SECRET_OVERRIDE_MARKER, SCRUB_MIN_SECRET_LENGTH, SCRUB_REPLACEMENT } from "@claw/protocol";
 import { isCredentialName } from "@claw/utils";
 import { BadRequestError } from "../shared/errors.js";
 
@@ -722,6 +722,9 @@ export function checkOverrides(
           entries.push([name, s]);
         } else if (s.length < SCRUB_MIN_SECRET_LENGTH) {
           out.push({ field: `${at}.${name}`, reason: `a secret must be at least ${SCRUB_MIN_SECRET_LENGTH} characters, or it cannot be scrubbed from the application's output` });
+        } else if (s === SCRUB_REPLACEMENT) {
+          // What a scrubbed value is replaced with: replacing the value by itself scrubs nothing.
+          out.push({ field: `${at}.${name}`, reason: "a secret cannot be the text a scrubbed value is replaced with, or it cannot be scrubbed from the application's output" });
         } else {
           secretEntries.push([name, s]);
           entries.push([name, APP_SECRET_OVERRIDE_MARKER]);
