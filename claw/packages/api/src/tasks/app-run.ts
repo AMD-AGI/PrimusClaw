@@ -33,6 +33,7 @@ import {
   APP_GPU_RESOURCE,
   APP_MAX_RUNTIME_SEC,
   APP_SANDBOX_ROLES,
+  APP_SECRET_OVERRIDE_PLACEHOLDER,
   appGrantTemplates,
   appStopGraceSec,
   appTemplateWorkspace,
@@ -373,6 +374,11 @@ export interface AppRunByKey {
   /** Null on a row written before the column existed. */
   createdBy: string | null;
   requestHash: string | null;
+  /**
+   * The env variables the run sealed as secrets, from the placeholders its stored manifest holds: the set its `requestHash`
+   * was computed under, whatever the plugin's declaration says now.
+   */
+  secretNames: string[];
 }
 
 /** The run an Idempotency-Key already created in this session, if any. */
@@ -382,11 +388,15 @@ export async function findAppRunByIdempotencyKey(
   q: { query: typeof db.query } = db,
 ): Promise<AppRunByKey | null> {
   const r = await q.query(
-    "SELECT task_id, created_by, request_hash FROM claw_app_runs WHERE session_id = $1 AND idempotency_key = $2",
+    "SELECT task_id, created_by, request_hash, manifest->'env' AS env FROM claw_app_runs WHERE session_id = $1 AND idempotency_key = $2",
     [sessionId, idemKey],
   );
-  const row = r.rows[0] as { task_id: string; created_by: string | null; request_hash: string | null } | undefined;
-  return row ? { taskId: row.task_id, createdBy: row.created_by, requestHash: row.request_hash } : null;
+  const row = r.rows[0] as { task_id: string; created_by: string | null; request_hash: string | null; env: unknown } | undefined;
+  if (!row) return null;
+  const secretNames = isPlainObject(row.env)
+    ? Object.entries(row.env).filter(([, v]) => v === APP_SECRET_OVERRIDE_PLACEHOLDER).map(([name]) => name)
+    : [];
+  return { taskId: row.task_id, createdBy: row.created_by, requestHash: row.request_hash, secretNames };
 }
 
 /** Canonical JSON: object keys sorted, so the same request hashes the same however it was spelled. */
@@ -530,6 +540,12 @@ export async function checkAppRunRequest(
   const issues = validateAppManifest(rawManifest);
   if (issues.length > 0) return refuse(422, "app_manifest_invalid", { issues: issueText(issues) });
   let manifest = rawManifest as AppManifestV1;
+  // The placeholder is what a run's stored manifest holds for a secret override, and what Brain looks for: a plugin's own manifest
+  // may not carry it as a value.
+  const reserved = Object.entries(manifest.env ?? {})
+    .filter(([, value]) => value === APP_SECRET_OVERRIDE_PLACEHOLDER)
+    .map(([name]): AppManifestIssue => ({ path: `env.${name}`, reason: "this value is reserved for the placeholder of a secret override" }));
+  if (reserved.length > 0) return refuse(422, "app_manifest_invalid", { issues: issueText(reserved) });
 
   // 1b. Run-time overrides: only what the plugin declares, checked before any
   // of them is applied, and the result is a manifest that must still be valid
@@ -754,6 +770,17 @@ export async function admitAppRun(
       // Held until commit, so the expiry sweep cannot delete it under this run.
       if (!(await holdPluginForAdmission(client, pluginId))) {
         return { commit: false, value: refuse(404, "plugin_not_found") };
+      }
+      // The overrides were checked against the plugin as it was read before the hold. A plugin that made one of the variables
+      // secret since would have its value stored in the clear beside a declaration that says not to: the row cannot change now,
+      // so it is read again, and the request is refused, to be made again, if it names a secret the check did not seal.
+      if (overrides && Object.keys(overrides.values.env ?? {}).length > 0) {
+        const held = (await client.query("SELECT overridable FROM plugins WHERE id = $1", [pluginId])).rows[0] as { overridable: unknown } | undefined;
+        const sealed = new Set(Object.keys(overrides.secrets));
+        const unsealed = [...secretEnvNames(held?.overridable, Object.keys(overrides.values.env ?? {}))].filter((name) => !sealed.has(name));
+        if (unsealed.length > 0) {
+          return { commit: false, value: refuse(409, "plugin_changed", { message: "the plugin's declaration changed while the request was admitted; make it again", variables: unsealed }) };
+        }
       }
 
       await stampSessionCredentials(req.sessionId, req.user, client);

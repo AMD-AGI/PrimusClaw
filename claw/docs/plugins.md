@@ -546,12 +546,17 @@ What the platform then does with it:
 - **Sealed with the run.** The value goes into `claw_app_runs.override_secrets_enc`,
   sealed as the run's MCP token and grant keys are (AES-256-GCM under the same
   master key, bound to the run and the field), and nowhere else. `claw_tasks.metadata.plugin_overrides`
-  and the manifest stored on the run hold `[secret]` where the value was; the log line
+  and the manifest stored on the run hold `[sealed override secret]` where the value was; the log line
   `plugin_overrides.applied` names the variable and not the value.
 - **A hash that cannot confirm a guess.** The `Idempotency-Key` hash of a request that
   sets a secret variable holds a keyed digest of the value (HMAC-SHA-256 under a key
   derived from the master key), not the value; the same request still hashes the same,
-  so a replay is answered. A request that sets none hashes as it always did.
+  so a replay is answered, also after the plugin's declaration changed (the replay is
+  checked under the variables the run itself sealed, which its manifest's placeholders
+  name). A request that sets none hashes as it always did. The hash that is stored is
+  made from the declaration the admission itself checked and sealed under; if the plugin
+  made one of the request's variables secret after that check, the admission refuses
+  the request (`409 plugin_changed`, to be made again) instead of storing the value.
 - **Given to the application at every start.** Brain reads the opened values from
   `GET /v1/internal/app-runs/:taskId/secrets` (`override_env`) when it builds the
   application's start environment, so a restart and a Brain that takes the run over
@@ -577,25 +582,32 @@ variable that is not a credential and is named like one (`MONKEY`) is declared `
 and is only sealed. Only `env` values are sealed: `args` and `image` values are stored
 as given, and a credential does not belong in them.
 
+A plugin's own manifest may not carry the placeholder as an env value (`422
+app_manifest_invalid` at launch), since Brain looks for it.
+
 A plugin can declare `secret` only through an API of the release that has it: an older
 one refuses the declaration when it is written, and reads one stored by a newer API as
 invalid (it refuses every override of that plugin). A fleet that mixes releases is held
-safe both ways. The API serves a run that holds sealed override secrets (`GET
+safe in two of the three ways a run can reach the wrong peer. The API serves a run that holds sealed override secrets (`GET
 /v1/internal/app-runs/:taskId` and `.../secrets`) only to a Brain that names the
 `override-secrets` feature in the `x-claw-app-run-features` header, which every request of
 Brain's store carries; any other gets `409 override_secrets_unsupported`, so a Brain of an
 older release holds the run without starting it, and retries, until it is drained and a
-Brain of this release takes the run over. A Brain that finds `[secret]` in a manifest
+Brain of this release takes the run over. A Brain that finds `[sealed override secret]` in a manifest
 variable and no value served for it (an API replica of an older release answered its
 secrets read) starts nothing and tries again at the next tick, which does not count
-against the run's restarts.
+against the run's restarts. The third way cannot be stopped from here: a Brain and an API
+replica that both predate this release, one reading the run through the other, do not know
+the feature and would start the application with the placeholder. So a plugin declares
+`secret`, and is launched with it, only after the rollout of this release has finished,
+as with any feature that needs both sides.
 
 ### Audit
 
 The checked values are recorded on the task, in
 `metadata.plugin_overrides = { plugin_id, plugin_version, values }`; an app run
 also stores the manifest it actually ran with. A variable declared `secret` is
-`[secret]` in both (see "Secret variables"). The API logs
+`[sealed override secret]` in both (see "Secret variables"). The API logs
 `plugin_overrides.applied` with the task, plugin, user and the overridden keys
 (`sandbox_templates.<name>.<key>` for a template), never the values. For an app run, `overrides` is part of what an
 `Idempotency-Key` is bound to; a request without it hashes as before.

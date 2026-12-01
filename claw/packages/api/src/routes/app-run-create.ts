@@ -84,7 +84,12 @@ export async function createAppRun(
       return { statusCode: 409, response: { ok: false, error: "idempotency_key_conflict", message: "this Idempotency-Key belongs to another request" } };
     }
     if (row.requestHash !== requestHash) {
-      return { statusCode: 422, response: { ok: false, error: "idempotency_key_reused", message: "this Idempotency-Key was used with a different request body" } };
+      // The hash above was made under the plugin's declaration as it is now. A declaration that changed since the run was made
+      // (a variable no longer, or now, secret) gives another hash for the very same request: hash it again under the variables
+      // the run itself sealed, which its manifest's placeholders name.
+      if (row.requestHash !== appRunRequestHash(body, new Set(row.secretNames))) {
+        return { statusCode: 422, response: { ok: false, error: "idempotency_key_reused", message: "this Idempotency-Key was used with a different request body" } };
+      }
     }
     return { statusCode: 200, response: { ok: true, task_id: row.taskId } };
   };

@@ -25,6 +25,10 @@
  *   E1 the run's end drops the sealed values; a patch that is not the end keeps them
  *   E2 the last_exit the API stores is scrubbed of them
  *   E3 deleting the run's rows leaves no copy
+ *   R1 a plugin that makes a variable secret between the check and the hold gets the request refused (409 plugin_changed), nothing stored;
+ *      one that makes it ordinary is still admitted and sealed
+ *   R2 a plugin manifest may not carry the placeholder as an env value
+ *   I3 an Idempotency-Key replay is answered when the declaration changed since the run was made, in either direction
  *   G1 a run with sealed override secrets is served only to a Brain that names the `override-secrets` feature; any other run is served to all
  *   M1 a database that predates the column gets it at the next start, and a run written before it reads as having none
  *   M2 a database that still lacks it (the ALTER failed with app runs off, which the schema guard only warns about) serves an existing
@@ -73,6 +77,9 @@ const LIVE_DECL = {
     HYPERLOOM_ACTIVE_IMAGE_DIGEST: { pattern: "^sha256:[0-9a-f]{64}$" },
   },
 };
+/** A variable that is not named like a credential, declared ordinary and then secret, for the cases where the declaration changes under a request. */
+const ACCESS_ORDINARY = { env: { STORE_ACCESS: { pattern: "^[A-Za-z0-9_-]+$" } } };
+const ACCESS_SECRET = { env: { STORE_ACCESS: { secret: true, pattern: "^[A-Za-z0-9_-]+$" } } };
 /** A plugin written before `secret` existed that declares a credential-named variable as an ordinary one. */
 const UNFLAGGED_DECL = {
   env: {
@@ -89,7 +96,7 @@ describe("a secret env override of an app run", { skip }, () => {
   let secrets: typeof import("../src/crypto/app-run-secrets.js");
   let state: typeof import("../src/tasks/app-run-state.js");
   let appRun: typeof import("../src/tasks/app-run.js");
-  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0;
+  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0, racePlugin = 0, reservedPlugin = 0;
   let sessions = 0;
   const q = (text: string, params: unknown[] = []) => h.app.db.db.query(text, params);
   const count = async (table: string) =>
@@ -116,6 +123,12 @@ describe("a secret env override of an app run", { skip }, () => {
     secretPlugin = await add("secret", DECL);
     unflaggedPlugin = await add("unflagged", UNFLAGGED_DECL);
     livePlugin = await add("live", LIVE_DECL);
+    racePlugin = await add("race", ACCESS_ORDINARY);
+    reservedPlugin = Number(((await q(
+      `INSERT INTO plugins (name, version, resource, overridable, owner_user_id, is_public)
+       VALUES ('reserved', '1', $1::jsonb, '{}'::jsonb, 'u1', true) RETURNING id`,
+      [JSON.stringify({ app: { manifest: { ...MANIFEST, env: { ...MANIFEST.env, LITERAL: "[sealed override secret]" } } } })],
+    )).rows[0] as { id: string }).id);
     app = Fastify();
     app.addHook("preHandler", async (req) => {
       if (req.url.startsWith("/v1/internal/")) return;
@@ -173,9 +186,9 @@ describe("a secret env override of an app run", { skip }, () => {
     assert.ok(!res.body.includes(TOKEN));
 
     const task = (await q("SELECT metadata FROM claw_tasks WHERE task_id = $1", [taskId])).rows[0] as any;
-    assert.deepEqual(task.metadata.plugin_overrides.values.env, { KB_STORE_URL: STORE, KB_STORE_TOKEN: "[secret]", SOURCE_SHA: SHA });
+    assert.deepEqual(task.metadata.plugin_overrides.values.env, { KB_STORE_URL: STORE, KB_STORE_TOKEN: "[sealed override secret]", SOURCE_SHA: SHA });
     const run = (await q("SELECT manifest, request_hash FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as any;
-    assert.deepEqual(run.manifest.env, { KEEP: "1", KB_STORE_URL: STORE, KB_STORE_TOKEN: "[secret]", SOURCE_SHA: SHA });
+    assert.deepEqual(run.manifest.env, { KEEP: "1", KB_STORE_URL: STORE, KB_STORE_TOKEN: "[sealed override secret]", SOURCE_SHA: SHA });
     assert.deepEqual(validateAppManifest(run.manifest), [], "the stored manifest is still a valid manifest");
 
     // Both tables, as text, and then every table there is.
@@ -194,7 +207,7 @@ describe("a secret env override of an app run", { skip }, () => {
     const row = await internal("GET", `/v1/internal/app-runs/${taskId}`);
     assert.equal(row.statusCode, 200, row.body);
     assert.ok(!row.body.includes(TOKEN), "the internal run route carries the value");
-    assert.equal(row.json().run.manifest.env.KB_STORE_TOKEN, "[secret]");
+    assert.equal(row.json().run.manifest.env.KB_STORE_TOKEN, "[sealed override secret]");
     assert.equal(row.json().run.manifest.env.KB_STORE_URL, STORE);
   });
 
@@ -304,6 +317,94 @@ describe("a secret env override of an app run", { skip }, () => {
     assert.deepEqual([...await appRun.secretEnvOverrideNames({ ...body, plugin_id: unflaggedPlugin })], [], "read from the plugin's declaration");
     assert.deepEqual([...await appRun.secretEnvOverrideNames({ ...body, plugin_id: 999999 })], [], "a plugin that is not there declares nothing");
     assert.deepEqual([...await appRun.secretEnvOverrideNames({ plugin_id: secretPlugin, overrides: { model: "m" } })], []);
+  });
+
+  const setDeclaration = (pluginId: number, declaration: unknown) =>
+    q("UPDATE plugins SET overridable = $2::jsonb WHERE id = $1", [pluginId, JSON.stringify(declaration)]);
+
+  // R1
+  test("a plugin that makes a variable secret between the check and the hold has the request refused; one that makes it ordinary does not", async () => {
+    const value = "acc_Hs82Kd01Qw71Lp5Zx";
+    const ports = appRun.appRunPorts as any;
+    const grant = ports.grant;
+    try {
+      // The grant is issued after the check and before the hold: the plugin's owner edits the declaration there.
+      await setDeclaration(racePlugin, ACCESS_ORDINARY);
+      ports.grant = { issue: async () => { await setDeclaration(racePlugin, ACCESS_SECRET); return undefined; } };
+      const before = { tasks: await count("claw_tasks"), runs: await count("claw_app_runs") };
+      const refused = await create({ env: { STORE_ACCESS: value } }, { plugin_id: racePlugin });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.deepEqual({ error: refused.json().error, variables: refused.json().variables }, { error: "plugin_changed", variables: ["STORE_ACCESS"] });
+      assert.ok(!refused.body.includes(value));
+      assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before, "nothing was written");
+      assert.deepEqual(await tablesHolding(value), [], "the value is in a table");
+      // Made again against the declaration as it is now, it is admitted and sealed.
+      ports.grant = { issue: async () => undefined };
+      const again = await create({ env: { STORE_ACCESS: value } }, { plugin_id: racePlugin });
+      assert.equal(again.statusCode, 200, again.body);
+      assert.deepEqual((await state.readAppRunSecrets(again.json().task_id))?.override_env, { STORE_ACCESS: value });
+      assert.deepEqual(await tablesHolding(value), [], "only the sealed copy, which is not the value, is stored");
+
+      // The other way: secret when checked, ordinary at the hold. What was sealed stays sealed, under the keyed hash.
+      await setDeclaration(racePlugin, ACCESS_SECRET);
+      ports.grant = { issue: async () => { await setDeclaration(racePlugin, ACCESS_ORDINARY); return undefined; } };
+      const body = { plugin_id: racePlugin, input: { x: 1 }, resources: GOOD_RES, overrides: { env: { STORE_ACCESS: value } } };
+      const kept = await create({ env: { STORE_ACCESS: value } }, { plugin_id: racePlugin });
+      assert.equal(kept.statusCode, 200, kept.body);
+      const row = (await q("SELECT request_hash, override_secrets_enc FROM claw_app_runs WHERE task_id = $1", [kept.json().task_id])).rows[0] as any;
+      assert.ok(row.override_secrets_enc);
+      assert.equal(row.request_hash, appRun.appRunRequestHash(body, new Set(["STORE_ACCESS"])));
+      assert.deepEqual(await tablesHolding(value), []);
+    } finally {
+      ports.grant = grant;
+      await setDeclaration(racePlugin, ACCESS_ORDINARY);
+    }
+  });
+
+  // R2
+  test("a plugin manifest that carries the placeholder as an env value is refused at launch", async () => {
+    const before = { tasks: await count("claw_tasks"), runs: await count("claw_app_runs") };
+    const res = await create(undefined, { plugin_id: reservedPlugin });
+    assert.equal(res.statusCode, 422, res.body);
+    assert.equal(res.json().error, "app_manifest_invalid");
+    assert.deepEqual(res.json().issues, [{ path: "env.LITERAL", reason: "this value is reserved for the placeholder of a secret override" }]);
+    assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before);
+    // The same request on a plugin whose manifest has an ordinary value is admitted.
+    assert.equal((await create(undefined)).statusCode, 200);
+  });
+
+  // I3
+  test("a replay is answered when the declaration changed since the run was made, in either direction", async () => {
+    const value = "acc_Hs82Kd01Qw71Lp5Zx";
+    const sessionId = await newSession();
+    const headers = { "idempotency-key": "k-flip" };
+    try {
+      // Made while the variable is secret, replayed once it is ordinary.
+      await setDeclaration(racePlugin, ACCESS_SECRET);
+      const made = await create({ env: { STORE_ACCESS: value } }, { session_id: sessionId, plugin_id: racePlugin }, headers);
+      assert.equal(made.statusCode, 200, made.body);
+      await setDeclaration(racePlugin, ACCESS_ORDINARY);
+      const replayed = await create({ env: { STORE_ACCESS: value } }, { session_id: sessionId, plugin_id: racePlugin }, headers);
+      assert.equal(replayed.statusCode, 200, replayed.body);
+      assert.equal(replayed.json().task_id, made.json().task_id);
+      // Still another request under that key.
+      const other = await create({ env: { STORE_ACCESS: `${value}x` } }, { session_id: sessionId, plugin_id: racePlugin }, headers);
+      assert.equal(other.statusCode, 422, other.body);
+
+      // Made while it is ordinary, replayed once it is secret.
+      const second = await newSession();
+      const headers2 = { "idempotency-key": "k-flip-2" };
+      const made2 = await create({ env: { STORE_ACCESS: value } }, { session_id: second, plugin_id: racePlugin }, headers2);
+      assert.equal(made2.statusCode, 200, made2.body);
+      await setDeclaration(racePlugin, ACCESS_SECRET);
+      const replayed2 = await create({ env: { STORE_ACCESS: value } }, { session_id: second, plugin_id: racePlugin }, headers2);
+      assert.equal(replayed2.statusCode, 200, replayed2.body);
+      assert.equal(replayed2.json().task_id, made2.json().task_id);
+      const other2 = await create({ env: { STORE_ACCESS: `${value}y` } }, { session_id: second, plugin_id: racePlugin }, headers2);
+      assert.equal(other2.statusCode, 422, other2.body);
+    } finally {
+      await setDeclaration(racePlugin, ACCESS_ORDINARY);
+    }
   });
 
   // G1

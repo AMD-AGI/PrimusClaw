@@ -207,7 +207,7 @@ describe("a secret env override through the API and Brain's runner", { skip }, (
     assert.equal(row.last_exit.final, true);
     assert.match(row.last_exit.error, /store rejected \[redacted\]/);
     assert.match(row.last_exit.stop_reason, /gave up holding \[redacted\]/);
-    assert.equal(row.manifest.env.KB_STORE_TOKEN, "[secret]");
+    assert.equal(row.manifest.env.KB_STORE_TOKEN, "[sealed override secret]");
     assert.equal(row.override_secrets_enc, null, "the sealed values are dropped when the run ends");
     assert.deepEqual(await tablesHolding(TOKEN), [], "a table holds the value");
     assert.deepEqual(await tablesHolding(TOKEN.slice(4, 24)), [], "a table holds a part of the value");

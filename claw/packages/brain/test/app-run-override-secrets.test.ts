@@ -51,7 +51,7 @@ const KB_TOKEN = "kbt_Zk3Qp9Lw7Xv2Nb5Hd8Ts1Ay4Ge6Rj0Uc";
 const OTHER = "kbt_Qp0Ls9Mx3Vc7Bn1Hd4Tf6Ay2Ge8Rj5Uk";
 
 /** The manifest the API stores for a launch that overrode a plain variable and a secret one: a placeholder stands for the secret. */
-const SECRET_MANIFEST: AppManifestV1 = { ...MANIFEST, env: { ...MANIFEST.env, KB_STORE_URL: STORE_URL, KB_STORE_TOKEN: "[secret]" } };
+const SECRET_MANIFEST: AppManifestV1 = { ...MANIFEST, env: { ...MANIFEST.env, KB_STORE_URL: STORE_URL, KB_STORE_TOKEN: "[sealed override secret]" } };
 
 test("the fixture manifest is valid, or every case below is vacuous", () => {
   assert.deepEqual(validateAppManifest(SECRET_MANIFEST), []);
@@ -87,7 +87,7 @@ test("B1 the start environment carries the secret's value in place of the manife
   assert.equal(env.STATIC, "1");
   assert.equal(env.OVERRIDE_ME, "from-manifest");
   assert.equal(env.APP_MCP_TOKEN, TOKEN, "the run's own credentials are as before");
-  assert.ok(!Object.values(env).includes("[secret]"), "no placeholder reaches the application");
+  assert.ok(!Object.values(env).includes("[sealed override secret]"), "no placeholder reaches the application");
   // A run with no secret override has no placeholder in its manifest and starts as it always did.
   const none = new World(MANIFEST);
   const runner = new AppRunner(RUN_ID, PLATFORM_KEY, { store: none.store, sandbox: none.sandbox, now: none.now, sleep: none.sleep, tickMs: 5000 });
@@ -181,7 +181,7 @@ test("B7 buildAppEnv and secretValuesOf take the override values; the facilities
   assert.equal(env.KB_STORE_TOKEN, KB_TOKEN);
   assert.equal(env.OVERRIDDEN_BY_FACILITY, TOKEN, "a facility's name is the platform's last word");
   assert.equal(env.KB_STORE_URL, STORE_URL);
-  assert.equal(buildAppEnv({ ...base, manifest }).KB_STORE_TOKEN, "[secret]");
+  assert.equal(buildAppEnv({ ...base, manifest }).KB_STORE_TOKEN, "[sealed override secret]");
   assert.deepEqual(
     secretValuesOf({ mcpToken: TOKEN, grantKeys: { measurement: W.KEY_M }, overrideEnv: { A_NAME: KB_TOKEN, B_NAME: OTHER }, platformKey: PLATFORM_KEY }).sort(),
     [TOKEN, W.KEY_M, KB_TOKEN, OTHER, PLATFORM_KEY].sort(),
@@ -236,7 +236,7 @@ test("B10 a placeholder with no value served for it is not started with, and the
   await assert.rejects(h.runner.reconcile(), /no value served for the secret override\(s\) KB_STORE_TOKEN/);
   assert.equal(h.world.starts.length, 0);
   // A name that is also a property of every object is not served by that.
-  const inherited = new World({ ...SECRET_MANIFEST, env: { ...SECRET_MANIFEST.env, constructor: "[secret]" } });
+  const inherited = new World({ ...SECRET_MANIFEST, env: { ...SECRET_MANIFEST.env, constructor: "[sealed override secret]" } });
   inherited.overrideEnv = { KB_STORE_TOKEN: KB_TOKEN };
   const r = new AppRunner(RUN_ID, PLATFORM_KEY, { store: inherited.store, sandbox: inherited.sandbox, now: inherited.now, sleep: inherited.sleep, tickMs: 5000 });
   await r.reconcile();

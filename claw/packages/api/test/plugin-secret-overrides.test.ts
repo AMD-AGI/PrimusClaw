@@ -106,18 +106,18 @@ test("a secret value comes back apart; `values` holds a placeholder and nothing 
   assert.ok(r.ok, JSON.stringify(r));
   assert.deepEqual(r.secrets, { STORE_TOKEN: TOKEN });
   assert.deepEqual(r.values, {
-    env: { STORE_URL: "https://store.example.invalid/api", STORE_TOKEN: "[secret]", SOURCE_SHA: SHA },
+    env: { STORE_URL: "https://store.example.invalid/api", STORE_TOKEN: "[sealed override secret]", SOURCE_SHA: SHA },
   });
 
   const manifest = applyAppOverrides(MANIFEST, r.values, PLUGIN.overridable);
-  assert.deepEqual(manifest.env, { KEEP: "1", STORE_URL: "https://store.example.invalid/api", STORE_TOKEN: "[secret]", SOURCE_SHA: SHA });
+  assert.deepEqual(manifest.env, { KEEP: "1", STORE_URL: "https://store.example.invalid/api", STORE_TOKEN: "[sealed override secret]", SOURCE_SHA: SHA });
   assert.deepEqual(validateAppManifest(manifest), [], "the manifest with the placeholder is still a valid manifest");
   const audit = overridesAudit(r.values, PLUGIN);
   assert.deepEqual(overrideKeys(r.values), ["env.STORE_URL", "env.STORE_TOKEN", "env.SOURCE_SHA"]);
   for (const [what, text] of [["values", JSON.stringify(r.values)], ["manifest", JSON.stringify(manifest)], ["audit", JSON.stringify(audit)], ["keys", overrideKeys(r.values).join()]] as const) {
     assert.ok(!text.includes(TOKEN), `${what} carries the secret`);
   }
-  assert.equal((audit.values as { env: Record<string, string> }).env.STORE_TOKEN, "[secret]");
+  assert.equal((audit.values as { env: Record<string, string> }).env.STORE_TOKEN, "[sealed override secret]");
 
   // A launch with no secret variable gets no secrets, and the values are what they were.
   const plain = checkOverrides({ env: { SOURCE_SHA: SHA, PLAIN_NOTE: "ok" } }, PLUGIN, "app");

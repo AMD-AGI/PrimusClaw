@@ -118,7 +118,7 @@ release version, and its `appVersion` stays `latest`.
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
   run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
   with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and
-  grant keys are), `metadata.plugin_overrides` and the manifest stored on the run keep `[secret]` in its place, and the
+  grant keys are), `metadata.plugin_overrides` and the manifest stored on the run keep `[sealed override secret]` in its place, and the
   `Idempotency-Key` hash of a request that sets one holds a keyed digest of the value (a request that sets none hashes as
   before). Brain gives the application the value at every start, including a restart and a takeover, adds it to what it
   scrubs from `exit.json`, errors and event lines, and the API scrubs it from the `last_exit` it stores; the sealed copy is
@@ -129,8 +129,9 @@ release version, and its `appVersion` stays `latest`.
   declare `secret` (an older one refuses the declaration) and the Brain of this release to run such a run: the API serves a run
   that holds sealed secrets only to a Brain that names the `override-secrets` feature in the `x-claw-app-run-features` header of
   its requests (an older Brain gets `409 override_secrets_unsupported` and holds the run without starting it until it is
-  drained), and a Brain starts nothing while the API serves no value for a placeholder in the manifest. See
-  `claw/docs/plugins.md`, "Secret variables".
+  drained), and a Brain starts nothing while the API serves no value for a placeholder in the manifest; a Brain and an API
+  replica that both predate this release cannot be held back, so declare `secret` only after the rollout has finished.
+  A plugin's own manifest may not carry the placeholder as an env value. See `claw/docs/plugins.md`, "Secret variables".
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node

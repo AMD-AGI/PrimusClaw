@@ -51,7 +51,7 @@ export function scrubSecrets<T>(value: T, secrets: readonly string[]): T {
  * application only through the API's internal secrets read, which the Brain puts over the placeholder at
  * every start. A Brain that finds the placeholder in the manifest and no value for it starts nothing.
  */
-export const APP_SECRET_OVERRIDE_PLACEHOLDER = "[secret]";
+export const APP_SECRET_OVERRIDE_PLACEHOLDER = "[sealed override secret]";
 
 /**
  * Where a Brain says which features of the API's internal app-run routes it understands, on every request it
