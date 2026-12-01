@@ -32,6 +32,7 @@
  *   I3 an Idempotency-Key replay is answered when the declaration changed since the run was made, in either direction
  *   G1 a run with sealed override secrets is served only to a Brain that names the `override-secrets` feature; any other run is served to all
  *   M1 a database that predates the column gets it at the next start, and a run written before it reads as having none
+ *   M3 a database that lacks the override column, the sandbox columns or both lets a run end, keeping what it has of the two
  *   M2 a database that still lacks it (the ALTER failed with app runs off, which the schema guard only warns about) serves an existing
  *      run's secrets and lets it move to its end
  */
@@ -600,6 +601,42 @@ describe("a secret env override of an app run", { skip }, () => {
       assert.equal(((await q("SELECT state FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as { state: string }).state, "ended");
     } finally {
       await q("ALTER TABLE claw_app_runs ADD COLUMN IF NOT EXISTS override_secrets_enc TEXT");
+    }
+  });
+
+  // M3
+  test("a database that lacks the override column, the sandbox columns or both lets a run end, keeping what it has of the two", async () => {
+    const columns = async () => (await q(
+      "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'claw_app_runs'",
+    )).rows.map((r: { column_name: string }) => r.column_name);
+    const restore = () => q(
+      `ALTER TABLE claw_app_runs ADD COLUMN IF NOT EXISTS override_secrets_enc TEXT,
+         ADD COLUMN IF NOT EXISTS sandbox_state TEXT, ADD COLUMN IF NOT EXISTS sandbox_since TIMESTAMPTZ`,
+    );
+    const cases: Array<[string, string[]]> = [
+      ["the override column", ["override_secrets_enc"]],
+      ["the sandbox columns", ["sandbox_state", "sandbox_since"]],
+      ["both", ["override_secrets_enc", "sandbox_state", "sandbox_since"]],
+    ];
+    for (const [what, missing] of cases) {
+      const taskId = (await create({ env: GOOD })).json().task_id as string;
+      const fence = await held(taskId);
+      try {
+        for (const column of missing) await q(`ALTER TABLE claw_app_runs DROP COLUMN ${column}`);
+        const now = await columns();
+        for (const column of missing) assert.ok(!now.includes(column), `${what}: ${column} is still there`);
+        assert.ok((await state.patchAppRun(taskId, fence, { state: "starting" })).ok, what);
+        const out = await state.patchAppRun(taskId, fence, { state: "ended", last_exit: { at: "2026-01-01T00:00:00.000Z", cause: "exit", final: true } });
+        assert.ok(out.ok, `${what}: ${JSON.stringify(out)}`);
+        const select = ["state", ...(now.includes("sandbox_state") ? ["sandbox_state"] : []), ...(now.includes("override_secrets_enc") ? ["override_secrets_enc"] : [])];
+        const row = (await q(`SELECT ${select.join(", ")} FROM claw_app_runs WHERE task_id = $1`, [taskId])).rows[0] as Record<string, string | null>;
+        assert.equal(row.state, "ended", what);
+        // What the database has, the end keeps: the sandbox state moves with it, and the sealed values go.
+        if (now.includes("sandbox_state")) assert.equal(row.sandbox_state, "ended", `${what}: the sandbox state did not move`);
+        if (now.includes("override_secrets_enc")) assert.equal(row.override_secrets_enc, null, `${what}: the sealed values stayed`);
+      } finally {
+        await restore();
+      }
     }
   });
 });

@@ -299,8 +299,9 @@ export async function patchAppRun(
   expectState?: AppRunState,
 ): Promise<PatchOutcome> {
   const sets: string[] = [];
-  /** The columns an older database may lack (the sandbox ones, and the override secrets dropped at the end), kept apart: see the retry below. */
+  /** The sandbox columns, and the override secrets dropped at the end: the columns an older database may lack, kept apart. See the retry below. */
   const sandboxSets: string[] = [];
+  const overrideSets: string[] = [];
   const params: unknown[] = [taskId, fence.brainId, expectState ?? null, fence.claimCount, patch.restarts ?? null];
   const add = (column: string, value: unknown, cast = "") => {
     params.push(value);
@@ -308,9 +309,9 @@ export async function patchAppRun(
   };
   if (patch.state !== undefined) {
     add("state", patch.state);
-    // A run that ended has no use for the override secrets it was launched with: they go with the move. Listed with
-    // the sandbox columns, which a database that predates them may lack (an older one has no secrets to drop).
-    if (patch.state === "ended") sandboxSets.push("override_secrets_enc = NULL");
+    // A run that ended has no use for the override secrets it was launched with: they go with the move. Kept apart from the
+    // sandbox columns, since a database may lack either (one without this column has no secrets to drop).
+    if (patch.state === "ended") overrideSets.push("override_secrets_enc = NULL");
     // The sandbox's state follows the run's (see sandboxStateSql), and its `since`
     // moves when it changes -- or when the run goes back to provisioning to make a
     // new sandbox, whose wait starts now.
@@ -375,12 +376,23 @@ export async function patchAppRun(
   );
   // With APP_RUNS_ENABLED off the schema guard only warns about missing app-run
   // columns, and a run already going must still move: on a database without the
-  // sandbox columns the same write is made without them (it is one statement, so
-  // the failed one wrote nothing), and the reads derive the state from the run's.
-  const updated = await update([...sandboxSets, ...sets]).catch((err: unknown) => {
-    if ((err as { code?: unknown })?.code !== "42703" || sandboxSets.length === 0) throw err;
-    return update(sets);
-  });
+  // sandbox columns, or without the override secrets', the same write is made without
+  // the group that is missing (each attempt is one statement, so a failed one wrote
+  // nothing), and the reads derive the state from the run's. Each group is dropped
+  // alone first, so a database that lacks one keeps what the other does.
+  const attempts: string[][] = [[...sandboxSets, ...overrideSets, ...sets]];
+  if (overrideSets.length > 0) attempts.push([...sandboxSets, ...sets]); // a database without the override column
+  if (sandboxSets.length > 0) attempts.push([...overrideSets, ...sets]); // one without the sandbox columns
+  if (sandboxSets.length > 0 && overrideSets.length > 0) attempts.push(sets); // one without either
+  let updated!: Awaited<ReturnType<typeof update>>;
+  for (const [i, assignments] of attempts.entries()) {
+    try {
+      updated = await update(assignments);
+      break;
+    } catch (err) {
+      if ((err as { code?: unknown })?.code !== "42703" || i === attempts.length - 1) throw err;
+    }
+  }
   if (updated.rowCount === 1) {
     // The session's MCP of an ended run is gone with it, whoever ended it.
     // Best effort: the state change has committed, so a failed delete must not turn
