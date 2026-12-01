@@ -173,11 +173,15 @@ describe("a name that looks like a credential", () => {
   const credentialNames = [
     "KB_STORE_TOKEN", "SERVICE_TOKEN", "APP_SECRET", "DB_PASSWORD", "MYSQL_PWD", "PGPASSWORD", "CLIENT_CREDENTIALS",
     "API_KEY", "SIGNING_KEY", "SERVICE_KEY", "serviceKey", "GITHUB_PAT", "AUTH_HEADER", "DATABASE_URL", "ACCESS_TOKENS",
+    // Written with no boundary in them: one word to the key-name rule, a credential by how the name ends.
+    "SERVICEKEY", "servicekey", "GITHUBTOKEN", "APPSECRET", "DBPASSWORD", "DBPWD", "SESSIONCOOKIE", "AWSSECRETACCESSKEY",
+    // Over-refused on purpose: any name that ends in KEY is, and is declared secret to be used.
+    "MONKEY",
   ];
   const ordinaryNames = [
     "HYPERLOOM_SOURCE_SHA", "HYPERLOOM_ACTIVE_IMAGE_REF", "HYPERLOOM_ACTIVE_IMAGE_DIGEST", "CLAUDE_MODEL", "ANTHROPIC_MODEL",
     "GEAK_CLAUDE_MODEL", "FORGE_CLAUDE_MODEL", "KB_STORE_URL", "KEYBOARD_LAYOUT", "KEY_COUNT", "TOKENIZER_PATH", "MAX_TOKENS",
-    "OAUTH_CLIENT_ID", "AUTHOR_NAME", "PWD", "MONKEY", "TURKEY_COUNT",
+    "OAUTH_CLIENT_ID", "AUTHOR_NAME", "PWD", "TURKEY_COUNT", "KEYSTONE_REGION", "SECRETARY_NAME",
   ];
 
   test("is told from one that does not", () => {

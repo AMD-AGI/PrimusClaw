@@ -587,16 +587,25 @@ const APPLICABLE: Record<OverrideSurface, ReadonlySet<keyof OverrideValues>> = {
 };
 
 /**
+ * The words a credential's name ends in, however the name is written: the rule
+ * below splits a name into words, and a name with no boundary in it (`SERVICEKEY`,
+ * `GITHUBTOKEN`) is one word to it. `key` is in the list because the rule leaves a
+ * bare `key` alone (most are map or sort keys); `tokens` is not, since `MAX_TOKENS`
+ * is a counter.
+ */
+const CREDENTIAL_NAME_ENDING = /(?:token|secrets?|passwords?|passwd|passphrases?|credentials?|cookies?|authorization|key)$/i;
+
+/**
  * Whether an environment variable's name reads as a credential: the repository's
  * key-name rule (`isSensitiveKey`: a token, secret, password, credential, auth,
- * `API_KEY`, `SIGNING_KEY` and the rest it lists), and any name that ends in
- * `KEY` (`SERVICE_KEY`, `serviceKey`), which the rule leaves alone because a bare
- * `key` is most often a map or sort key. The second half errs towards refusing:
- * a variable that is not a credential and ends in `KEY` is declared `secret: true`
- * and is merely sealed.
+ * `API_KEY`, `SIGNING_KEY` and the rest it lists), and any name that ends in one of
+ * {@link CREDENTIAL_NAME_ENDING} or in `PWD` after something (`DBPWD`; a bare `PWD`
+ * is the working directory). The second half errs towards refusing: a variable that
+ * is not a credential and is named so (`MONKEY`) is declared `secret: true` and is
+ * merely sealed.
  */
 export function looksLikeCredentialName(name: string): boolean {
-  return isSensitiveKey(name) || /(?:^|_)key$/i.test(name) || /[a-z0-9]Key$/.test(name);
+  return isSensitiveKey(name) || CREDENTIAL_NAME_ENDING.test(name) || /.pwd$/i.test(name);
 }
 
 /**

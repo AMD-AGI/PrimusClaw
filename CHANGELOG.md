@@ -124,7 +124,7 @@ release version, and its `appVersion` stays `latest`.
   scrubs from `exit.json`, errors and event lines, and the API scrubs it from the `last_exit` it stores; the sealed copy is
   dropped when the run ends. A secret of fewer than 8 characters is refused, since it could not be scrubbed. A launch that
   sets a variable whose name looks like a credential (token, secret, password, credential, auth, `API_KEY`, or any name
-  ending in `KEY`) and that the plugin does not declare secret is refused with `400 plugin_overrides_invalid`; a variable a
+  ending in token, secret, password, credential, cookie, authorization or `KEY`) and that the plugin does not declare secret is refused with `400 plugin_overrides_invalid`; a variable a
   plugin declares today is affected only if its name looks like a credential. Needs the API and Brain of this release
   before a plugin declares `secret` (an older API reads such a declaration as invalid and refuses the plugin's overrides; an
   older Brain starts the application with the placeholder). See `claw/docs/plugins.md`, "Secret variables".

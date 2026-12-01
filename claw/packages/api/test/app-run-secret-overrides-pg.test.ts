@@ -285,6 +285,35 @@ describe("a secret env override of an app run", { skip }, () => {
     assert.deepEqual([...await appRun.secretEnvOverrideNames({ plugin_id: secretPlugin, overrides: { model: "m" } })], []);
   });
 
+  // I2
+  test("the hash stored with a run is the one of the declaration this admission sealed under, whatever the route read before", async () => {
+    const body = { plugin_id: secretPlugin, input: { x: 1 }, resources: GOOD_RES, overrides: { env: GOOD } };
+    const keyed = appRun.appRunRequestHash(body, new Set(["KB_STORE_TOKEN"]));
+    const plain = appRun.appRunRequestHash(body);
+    assert.notEqual(keyed, plain);
+    const admit = async (b: typeof body, requestHash: string) => {
+      const out = await appRun.admitAppRun({ sessionId: await newSession(), user: OWNER, auth: {}, body: b, idemKey: null, requestHash });
+      assert.equal(out.statusCode, 200, JSON.stringify(out.response));
+      return ((await q("SELECT request_hash, override_secrets_enc FROM claw_app_runs WHERE task_id = $1", [out.response.task_id])).rows[0]) as
+        { request_hash: string; override_secrets_enc: string | null };
+    };
+    // The route read the declaration before the plugin made the variable secret: it hashed the plain request. The value is
+    // sealed, so what is stored is the keyed hash, not the plain one that holds the value.
+    const flipped = await admit(body, plain);
+    assert.ok(flipped.override_secrets_enc !== null);
+    assert.equal(flipped.request_hash, keyed);
+    assert.deepEqual(await tablesHolding(plain), [], "the plain hash of the request, which a guess of the value could be tested against, is stored");
+    // And the other way round: the variable is no longer secret, nothing is sealed, and the hash is the plain one a replay computes.
+    const ordinary = { plugin_id: livePlugin, input: { x: 1 }, resources: GOOD_RES, overrides: { env: { CLAUDE_MODEL: "claude-model-a" } } };
+    const stale = appRun.appRunRequestHash(ordinary, new Set(["CLAUDE_MODEL"]));
+    const settled = await admit(ordinary as never, stale);
+    assert.equal(settled.override_secrets_enc, null);
+    assert.equal(settled.request_hash, appRun.appRunRequestHash(ordinary));
+    // A request with no env override keeps the hash the route computed.
+    const bare = { plugin_id: secretPlugin, input: { x: 2 }, resources: GOOD_RES };
+    assert.equal((await admit(bare as never, "route-hash-of-a-request-without-env")).request_hash, "route-hash-of-a-request-without-env");
+  });
+
   /** A run held by a Brain, as a claim leaves it, and the fence to write as it. */
   async function held(taskId: string) {
     await q(

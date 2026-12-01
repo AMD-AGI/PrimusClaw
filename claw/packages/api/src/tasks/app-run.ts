@@ -348,7 +348,10 @@ export interface AppRunRequest {
   auth: CallerAuth;
   body: { plugin_id?: unknown; input?: unknown; resources?: unknown; overrides?: unknown };
   idemKey: string | null;
-  /** Hash of the request body, computed once by the route (see appRunRequestHash). */
+  /**
+   * Hash of the request body, computed once by the route (see appRunRequestHash) for its replay checks. The hash
+   * stored with a run that has env overrides is not this one: see {@link storedRequestHash}.
+   */
   requestHash: string;
 }
 
@@ -439,6 +442,20 @@ export function appRunRequestHash(
   return createHash("sha256")
     .update(`claw.app-run-request/v1\n${canonical(doc)}`)
     .digest("hex");
+}
+
+/**
+ * The hash to store with the run. A request without env overrides is hashed the same
+ * whichever of its variables are secret, so the route's hash is the one. One that has
+ * env overrides is hashed again from the variables THIS admission sealed, which come from
+ * the plugin row it checked the request against: the route read the declaration earlier,
+ * and a plugin that made a variable secret in between would otherwise leave a plain hash,
+ * which holds the value, beside the sealed copy.
+ */
+function storedRequestHash(req: AppRunRequest, secrets: Record<string, string> | undefined): string {
+  const overrides = req.body.overrides;
+  if (!isPlainObject(overrides) || !isPlainObject(overrides.env) || Object.keys(overrides.env).length === 0) return req.requestHash;
+  return appRunRequestHash(req.body, new Set(Object.keys(secrets ?? {})));
 }
 
 /**
@@ -670,6 +687,7 @@ export async function admitAppRun(
   const checked = await checkAppRunRequest(req, ports);
   if ("statusCode" in checked) return checked;
   const { pluginId, manifest, input, resolved, plan, overrides } = checked;
+  const requestHash = storedRequestHash(req, overrides?.secrets);
   const taskId = newTaskId();
   const grantId = newGrantId();
   const maxRuntimeSec = appRunMaxRuntimeSec(manifest, req.body.resources);
@@ -774,7 +792,7 @@ export async function admitAppRun(
           issued ? JSON.stringify(issued.limits ?? resolved.grant) : null,
           issued?.expiresAt ?? null,
           req.user.userId,
-          req.requestHash,
+          requestHash,
           issued?.templates ? JSON.stringify(issued.templates) : null,
           // The values of the overrides the plugin declares secret, sealed like the grant's keys; everything stored beside them holds placeholders.
           overrides && Object.keys(overrides.secrets).length > 0
