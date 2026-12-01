@@ -28,8 +28,8 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   in time. When it cannot, the read is made again every 30 seconds until an hour past the stored deadline (a restart of the worker does not
   start that hour anew, and a worker that starts after it reads once), and nothing is said before a view was read or that hour is over;
   where none was read by then, the line is said without what the read would have found. Then the line is said and the follow is let go,
-  with the rows of the reviews of that request that ended and could not be told; a chat that keeps refusing the line gets at most ten
-  tries (one, where that hour is already over), and the rows go all the same. A restart of the worker therefore repeats nothing and keeps
+  with the rows of the reviews of that request that ended and could not be told; a chat that keeps refusing the line is tried at most
+  ten times by a worker and not again once that hour is over, and the rows go all the same. A restart of the worker therefore repeats nothing and keeps
   nothing of a follow that was let go. The reviewer is told as for any review. A handoff without the field, or with a
   value this worker does not know, is as it was, so the personal agent needs the Claw release that sends it only to be quiet, and works with
   an older Claw as before. The field is kept with a followed review (`on_behalf`) and with a request that waits for its reviewer's steps. Two exported
