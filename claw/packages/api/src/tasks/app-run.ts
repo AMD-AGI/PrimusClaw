@@ -575,6 +575,16 @@ export async function checkAppRunRequest(
     const effective = applyAppOverrides(manifest, values, storedOverridable(row.overridable));
     const after = validateAppManifest(effective);
     if (after.length > 0) return refuse(400, "plugin_overrides_invalid", { issues: issueText(after) });
+    // The placeholder in the effective manifest stands for a sealed value, and only for one: a launch's own value (an ordinary
+    // variable's, or the model it names in a variable) that is the placeholder's text would leave a run Brain cannot start.
+    const unbacked = Object.entries(effective.env ?? {})
+      .filter(([name, value]) => value === APP_SECRET_OVERRIDE_PLACEHOLDER && !Object.hasOwn(secrets, name))
+      .map(([name]) => name);
+    if (unbacked.length > 0) {
+      return refuse(400, "plugin_overrides_invalid", {
+        problems: unbacked.map((name) => ({ field: `env.${name}`, reason: "the value is reserved for the placeholder of a secret override" })),
+      });
+    }
     manifest = effective;
     overrides = { values, audit: overridesAudit(values, row), secrets };
   }

@@ -13,7 +13,7 @@
  * string: the Router and EnvD log every command string and neither logs the map.
  */
 import { type AppManifestV1, type AppSandboxRole } from "@claw/protocol";
-import { APP_SANDBOX_ROLES, scrubText } from "@claw/protocol";
+import { APP_SANDBOX_ROLES, APP_SECRET_OVERRIDE_PLACEHOLDER, scrubText } from "@claw/protocol";
 
 /** Single-quote `s` for `sh`. */
 export const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -350,6 +350,20 @@ export function buildAppEnv(s: AppEnvSources): Record<string, string> {
   env.CLAW_SESSION_ID = s.sessionId;
   if (s.nodeName) env.NODE_NAME = s.nodeName;
   return env;
+}
+
+/**
+ * The variables of the manifest's `env` that hold the placeholder of a secret override and have no value in `overrideEnv`: an
+ * API that does not serve them (a replica of an older release), or a row that lost them. A run is neither started nor its output
+ * handled as if the set of secrets were complete while this is not empty. Own keys only: `constructor` is not a served value.
+ */
+export function unservedSecretOverrides(
+  env: Record<string, string> | undefined,
+  overrideEnv: Record<string, string> | null | undefined,
+): string[] {
+  return Object.entries(env ?? {})
+    .filter(([name, value]) => value === APP_SECRET_OVERRIDE_PLACEHOLDER && !(overrideEnv && Object.hasOwn(overrideEnv, name)))
+    .map(([name]) => name);
 }
 
 /** Every secret value an environment built from these sources carries. */

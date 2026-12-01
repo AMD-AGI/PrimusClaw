@@ -24,6 +24,7 @@
  *   B9 the scrub the event tailer is given covers it
  *   B10 a placeholder in the manifest with no value served for it is not started with, and is started with once it is served
  *   B11 every request of the HTTP store names the features this Brain understands
+ *   B12 a worker that takes the run over through an API that serves no value for a placeholder does not treat its scrub set as complete
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -272,4 +273,19 @@ test("B11 every request of the HTTP store names the features this Brain understa
   seen.length = 0;
   await store().load("run-1");
   assert.equal(seen[0]!["x-claw-app-run-features"], "override-secrets");
+});
+
+// B12
+test("B12 a takeover through an API that serves no value for a placeholder hands out no scrub and stores no text of the application", async () => {
+  const seen: Array<((t: string) => string) | undefined> = [];
+  const h = harness({ KB_STORE_TOKEN: KB_TOKEN }, { tailEvents: async (ctx) => { seen.push(ctx.scrub); } });
+  const wl = await toRunning(h);
+  const takeover = h.newRunner(); // it has never launched anything: its scrub set comes only from the API's secrets read
+  h.world.store.secrets = async () => ({ mcp_token: TOKEN, grant_keys: { measurement: W.KEY_M }, override_env: null });
+  h.world.appExits(wl, { final: false, returncode: 2, error: `store said 401 for ${KB_TOKEN}`, stop_reason: `holding ${KB_TOKEN}` });
+  seen.length = 0;
+  await takeover.reconcile().catch(() => undefined);
+  const stored = JSON.stringify(h.world.rec.last_exit ?? {});
+  assert.ok(!stored.includes(KB_TOKEN), "the token is stored");
+  assert.ok(seen.every((scrub) => scrub === undefined), "a scrub that lacks the token was handed to the event tailer");
 });

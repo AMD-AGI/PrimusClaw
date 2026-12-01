@@ -27,7 +27,7 @@
  *   E3 deleting the run's rows leaves no copy
  *   R1 a plugin that makes a variable secret between the check and the hold gets the request refused (409 plugin_changed), nothing stored;
  *      one that makes it ordinary is still admitted and sealed
- *   R2 a plugin manifest may not carry the placeholder as an env value
+ *   R2 a plugin manifest may not carry the placeholder as an env value, nor may a launch's own value (an ordinary variable's or a model's) be it
  *   I3 an Idempotency-Key replay is answered when the declaration changed since the run was made, in either direction
  *   G1 a run with sealed override secrets is served only to a Brain that names the `override-secrets` feature; any other run is served to all
  *   M1 a database that predates the column gets it at the next start, and a run written before it reads as having none
@@ -96,7 +96,7 @@ describe("a secret env override of an app run", { skip }, () => {
   let secrets: typeof import("../src/crypto/app-run-secrets.js");
   let state: typeof import("../src/tasks/app-run-state.js");
   let appRun: typeof import("../src/tasks/app-run.js");
-  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0, racePlugin = 0, reservedPlugin = 0;
+  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0, racePlugin = 0, reservedPlugin = 0, noteModelPlugin = 0;
   let sessions = 0;
   const q = (text: string, params: unknown[] = []) => h.app.db.db.query(text, params);
   const count = async (table: string) =>
@@ -124,6 +124,7 @@ describe("a secret env override of an app run", { skip }, () => {
     unflaggedPlugin = await add("unflagged", UNFLAGGED_DECL);
     livePlugin = await add("live", LIVE_DECL);
     racePlugin = await add("race", ACCESS_ORDINARY);
+    noteModelPlugin = await add("note-model", { env: { NOTE: {} }, model: { env: ["APP_MODEL"] } });
     reservedPlugin = Number(((await q(
       `INSERT INTO plugins (name, version, resource, overridable, owner_user_id, is_public)
        VALUES ('reserved', '1', $1::jsonb, '{}'::jsonb, 'u1', true) RETURNING id`,
@@ -371,6 +372,21 @@ describe("a secret env override of an app run", { skip }, () => {
     assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before);
     // The same request on a plugin whose manifest has an ordinary value is admitted.
     assert.equal((await create(undefined)).statusCode, 200);
+
+    // A launch's own value that is the placeholder's text would leave a manifest no Brain can start: refused, whether it is an
+    // ordinary variable's or the model written into a variable the plugin names.
+    const text = "[sealed override secret]";
+    const admitted = { tasks: await count("claw_tasks"), runs: await count("claw_app_runs") };
+    const cases: Array<[unknown, string]> = [[{ env: { NOTE: text } }, "env.NOTE"], [{ model: text }, "env.APP_MODEL"]];
+    for (const [overrides, field] of cases) {
+      const refused = await create(overrides, { plugin_id: noteModelPlugin });
+      assert.equal(refused.statusCode, 400, refused.body);
+      assert.equal(refused.json().error, "plugin_overrides_invalid");
+      assert.deepEqual(refused.json().problems, [{ field, reason: "the value is reserved for the placeholder of a secret override" }]);
+    }
+    assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, admitted, "nothing was written");
+    const fine = await create({ env: { NOTE: "an ordinary note" }, model: "model-a" }, { plugin_id: noteModelPlugin });
+    assert.equal(fine.statusCode, 200, fine.body);
   });
 
   // I3

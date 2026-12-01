@@ -583,7 +583,8 @@ and is only sealed. Only `env` values are sealed: `args` and `image` values are 
 as given, and a credential does not belong in them.
 
 A plugin's own manifest may not carry the placeholder as an env value (`422
-app_manifest_invalid` at launch), since Brain looks for it.
+app_manifest_invalid` at launch), nor may a launch's own value be that text (`400
+plugin_overrides_invalid`): Brain looks for it.
 
 A plugin can declare `secret` only through an API of the release that has it: an older
 one refuses the declaration when it is written, and reads one stored by a newer API as
@@ -596,7 +597,9 @@ older release holds the run without starting it, and retries, until it is draine
 Brain of this release takes the run over. A Brain that finds `[sealed override secret]` in a manifest
 variable and no value served for it (an API replica of an older release answered its
 secrets read) starts nothing and tries again at the next tick, which does not count
-against the run's restarts. The third way cannot be stopped from here: a Brain and an API
+against the run's restarts; and a Brain that takes a running run over in that state does
+not take its set of secrets for complete, so it withholds the application's text, as it
+does while it cannot read the secrets at all, until an API that serves them answers. The third way cannot be stopped from here: a Brain and an API
 replica that both predate this release, one reading the run through the other, do not know
 the feature and would start the application with the placeholder. So a plugin declares
 `secret`, and is launched with it, only after the rollout of this release has finished,
