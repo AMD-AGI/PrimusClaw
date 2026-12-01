@@ -587,7 +587,7 @@ function mergeTodos(existing: TodoItem[], updates: TodoItem[]): TodoItem[] {
 /** Tool-result size cap fed back to the LLM. Without this each long bash /
  *  read result accumulates verbatim into conversation history and a 30-turn
  *  inference-optimization run inflates input_tokens past 1M (validated:
- *  session 65c2518b reached 1.3M tokens, well past Opus' 200K window, and
+ *  a session reached 1.3M tokens, well past Opus' 200K window, and
  *  the gateway truncated subsequent streams).
  *  Strategy: keep head + tail (most diagnostic info lives at boundaries) and
  *  attach a marker so the LLM knows content was elided. */
@@ -2993,7 +2993,7 @@ class AgentLoopRunner {
       // Skill-read sub-agent guard. Opus persistently wraps multi-file
       // `read`s of skill content in explore sub-agents which (a) adds 4-7
       // wasted LLM turns each, (b) truncates the merged final_text forcing
-      // re-dispatches. Validated regression: session 37dbaecd took 14 min
+      // re-dispatches. Validated regression: a session took 14 min
       // reading skill via 11 explore sub-agents vs ~2 min direct.
       if (BRAIN_BLOCK_SKILL_SUBAGENTS && !this.opts.actingReview) {
         const promptText = String((toolInput.prompt as string) || "")

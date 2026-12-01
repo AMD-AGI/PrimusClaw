@@ -1437,7 +1437,7 @@ export const SUB_AGENT_MODELS: ReadonlyArray<string> = [...new Set([
 // use the direct `read` tool. Mitigates a recurring pattern where Opus
 // wraps multi-file skill reads in explore sub-agents, paying 4-7 LLM turns
 // per dispatch + final_text truncation that triggers re-dispatches
-// (validated regression: session 37dbaecd 14 min vs ~2 min via direct read).
+// (validated regression: a session took 14 min vs ~2 min via direct read).
 // Disable by setting BRAIN_BLOCK_SKILL_SUBAGENTS=false if it bites.
 export const BRAIN_BLOCK_SKILL_SUBAGENTS = envBool("BRAIN_BLOCK_SKILL_SUBAGENTS", true);
 
