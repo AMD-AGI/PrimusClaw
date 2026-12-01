@@ -24,10 +24,11 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   review items makes the session here, and an older Claw does not say it, so it is told as any review is): no receipt (unless the review waits for a slot, did not start, or its
   reviewer cannot be reached for a confirmation), no card with Stop, and no progress line but a failure; Claw sums up how they ended. The line that says a review is
   still open when its follow reaches its 24-hour deadline is said for these as for any review, and for every review the follow now reads
-  the views once more first (again, every 30 seconds for up to an hour past the deadline, when Claw cannot answer: nothing is said before a view
-  was read or that hour is over, then the line is said once and the follow is let go, with the rows of the reviews of that request that
-  ended and could not be told; so a restart of the worker repeats nothing and keeps nothing), so what came while a worker was down (a
-  failure) is told as what it is. The reviewer is told as for any review. A handoff without the field, or with a
+  the views once more first (again, every 30 seconds until an hour past the stored deadline, when Claw cannot answer, so that a restart of
+  the worker does not start that hour anew and a worker that starts after it reads once: nothing is said before a view was read or that hour
+  is over, then the line is said once and the follow is let go, with the rows of the reviews of that request that ended and could not be
+  told; a restart of the worker repeats nothing and keeps nothing), so what came while a worker was down (a failure) is told as what it
+  is. The reviewer is told as for any review. A handoff without the field, or with a
   value this worker does not know, is as it was, so the personal agent needs the Claw release that sends it only to be quiet, and works with
   an older Claw as before. The field is kept with a followed review (`on_behalf`) and with a request that waits for its reviewer's steps. Two exported
   types grow by an optional field, `ReviewHandoff.origin` and `ReviewTurn.onBehalf` (absent is "typed" and false): code that builds

@@ -23,6 +23,8 @@
  *   O10 when Claw cannot answer any read at the deadline, the follow reads again for an hour past it and says nothing yet; once that hour is
  *       over the rest is said to be open, once, and the rows go (no row outlives its asker's last line, and no worker repeats it)
  *   O10b and when Claw answers again within that hour, what came meanwhile is told before the rest is said to be open, and the rows go
+ *   O10c the hour is counted from the stored deadline, not from a worker's start: a worker that starts half way through it reads on only for
+ *       the rest, and one that starts after it reads once, so no number of restarts keeps a follow
  *   O11 a chat that cannot be written to does not make a view unread: the views were read, so the rows go after the tries, not never
  *   O12 nor does it keep the rows of a review that ended while another was open (the result could not be said), nor those of a follow whose
  *       reviews all ended, once the follow's deadline is past; before the deadline they are kept for the next worker
@@ -405,6 +407,37 @@ test("O10b and when Claw answers again within that hour, what came meanwhile is 
   assert.ok(told[0]?.includes("这次代审没有完成（失败），没有合入"), told[0]);
   assert.ok(told[1]?.includes("Bob 的代审还没有结束"), told[1]);
   assert.deepEqual(world.store.reviewDelegation.askerFollows(), []);
+});
+
+test("O10c the hour is counted from the stored deadline: a worker that starts half way through it reads on for the rest, one that starts after it reads once", async () => {
+  const half = handoffWorld();
+  const follow = overdueFollow(half, -1800); // (the deadline was half an hour ago)
+  const port = half.deps.claw.workItems as { requesterView: typeof half.deps.claw.workItems.requesterView };
+  port.requesterView = () => Promise.reject(new ClawError(503));
+  assert.equal(follow.resume(), 1);
+  for (let i = 0; i < 40; i += 1) await half.clock.advance(30_000); // (twenty minutes of the thirty that are left)
+  assert.deepEqual(texts(half, true), []);
+  for (let i = 0; i < 24; i += 1) await half.clock.advance(30_000);
+  await follow.idle();
+  assert.equal(texts(half, true).length, 1);
+  assert.deepEqual(half.store.reviewDelegation.askerFollows(), []);
+
+  const late = handoffWorld();
+  const after = overdueFollow(late, -2 * 3600); // (two hours ago: no worker was running in that hour)
+  const lateView = late.deps.claw.workItems as { requesterView: typeof late.deps.claw.workItems.requesterView };
+  let asked = 0;
+  lateView.requesterView = () => {
+    asked += 1;
+    return Promise.reject(new ClawError(503));
+  };
+  assert.equal(after.resume(), 1);
+  for (let i = 0; i < 40; i += 1) await late.clock.advance(30_000);
+  await after.idle();
+  assert.equal(asked, 1, "one read");
+  const told = texts(late, true);
+  assert.equal(told.length, 1, told.join("\n---\n"));
+  assert.ok(told[0]?.includes("Bob 的代审还没有结束"), told[0]);
+  assert.deepEqual(late.store.reviewDelegation.askerFollows(), []);
 });
 
 test("O11 a chat that cannot be written to does not make a view unread: the rows go after the tries", async () => {

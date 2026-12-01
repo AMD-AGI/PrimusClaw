@@ -40,8 +40,9 @@ export const VIEW_HOLD_MS = 600_000;
 /** How often a last line is tried before it is left (to the next worker that starts; at the deadline the rows go all the same). */
 export const DEADLINE_TRIES = 10;
 /**
- * How long past its deadline a follow reads the views again while Claw cannot answer (at least `DEADLINE_TRIES` reads): then the rest is said
- * to be open and the rows go, so that no follow outlives the line that ends it, whatever a worker's restarts do.
+ * How long past its deadline (the stored one, so a restart of the worker does not start it again) a follow reads the views again while Claw
+ * cannot answer: then the rest is said to be open and the rows go, so that no follow outlives the line that ends it, whatever a worker's
+ * restarts do. A worker that starts after it reads once.
  */
 export const DEADLINE_READ_SECONDS = 3600;
 
@@ -175,7 +176,7 @@ export class AskerFollow {
     };
     let tries = 0;
     let readAtDeadline = false;
-    let unread = 0;
+    let readTried = false;
     try {
       while (state.open.size || state.news.size) {
         if (!state.open.size) {
@@ -191,15 +192,13 @@ export class AskerFollow {
         }
         const now = this.deps.store.now();
         if (now >= deadline) {
-          if (!readAtDeadline && (unread < DEADLINE_TRIES || now < deadline + DEADLINE_READ_SECONDS)) {
+          if (!readAtDeadline && (!readTried || now < deadline + DEADLINE_READ_SECONDS)) {
             // (one last read first: what came while nothing was reading, a worker that was down for a day, is told as what it is before the
-            // rest is said to be open; read again while Claw cannot answer, for a while: nothing is said before a view was read or that
-            // while is over, so a restart of the worker in between repeats nothing)
+            // rest is said to be open; read again while Claw cannot answer, until `DEADLINE_READ_SECONDS` past the stored deadline: nothing
+            // is said before a view was read or that is over, so a restart of the worker in between repeats nothing and starts nothing anew)
+            readTried = true;
             readAtDeadline = await this.safeRound(entries, conversation, state);
-            if (!readAtDeadline) {
-              unread += 1;
-              await this.deps.clock.sleep(this.viewMs);
-            }
+            if (!readAtDeadline) await this.deps.clock.sleep(this.viewMs);
             continue;
           }
           if (await this.atDeadline(entries, conversation, state, ++tries)) return;
