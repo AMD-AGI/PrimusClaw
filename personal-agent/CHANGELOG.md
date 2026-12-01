@@ -24,11 +24,12 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   review items makes the session here, and an older Claw does not say it, so it is told as any review is): no receipt (unless the review waits for a slot, did not start, or its
   reviewer cannot be reached for a confirmation), no card with Stop, and no progress line but a failure; Claw sums up how they ended. The line that says a review is
   still open when its follow reaches its 24-hour deadline is said for these as for any review, and for every review the follow now reads
-  the views once more first, so what came while a worker was down (a failure) is told as what it is. When Claw cannot answer that read it
-  is made again every 30 seconds until an hour past the stored deadline (a restart of the worker does not start that hour anew, and a
-  worker that starts after it reads once), and nothing is said before a view was read or that hour is over. Then the line is said and the
-  follow is let go, with the rows of the reviews of that request that ended and could not be told; a chat that keeps refusing the line
-  gets at most ten tries (one, where that hour is already over), and the rows go all the same. A restart of the worker therefore repeats nothing and keeps
+  the views once more first, so that what came while a worker was down (a failure) is told as what it is, provided Claw answers that read
+  in time. When it cannot, the read is made again every 30 seconds until an hour past the stored deadline (a restart of the worker does not
+  start that hour anew, and a worker that starts after it reads once), and nothing is said before a view was read or that hour is over;
+  where none was read by then, the line is said without what the read would have found. Then the line is said and the follow is let go,
+  with the rows of the reviews of that request that ended and could not be told; a chat that keeps refusing the line gets at most ten
+  tries (one, where that hour is already over), and the rows go all the same. A restart of the worker therefore repeats nothing and keeps
   nothing of a follow that was let go. The reviewer is told as for any review. A handoff without the field, or with a
   value this worker does not know, is as it was, so the personal agent needs the Claw release that sends it only to be quiet, and works with
   an older Claw as before. The field is kept with a followed review (`on_behalf`) and with a request that waits for its reviewer's steps. Two exported
