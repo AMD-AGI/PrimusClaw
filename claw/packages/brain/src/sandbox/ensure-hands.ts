@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * ensureHands / ensureHandsAgentSandbox — provision (or reuse) a session's
+ * ensureHands — provision (or reuse) a session's
  * Hands sandbox. Workload create/poll follows the original Python sandbox
  * executor's `_create_workload` (images + resources
  * + merged env); resource rows come from the API task payload. GPU templates
@@ -10,7 +10,6 @@
  * auto-create them.
  */
 import { randomBytes } from "node:crypto";
-import { webcrypto } from "node:crypto";
 import { StringCodec, type KV } from "nats";
 import pino from "pino";
 import { composeSandboxEnv } from "@claw/protocol";
@@ -22,11 +21,10 @@ import {
 } from "./attribution.js";
 import {
   HANDS_MCP_URL, SAFE_API_URL, SANDBOX_NAMESPACE, AUTH_INTERNAL_TOKEN,
-  ANTHROPIC_BASE_URL, OPENAI_BASE_URL, isKubernetesMode, AGENT_SANDBOX_NAMESPACE, SANDBOX_CPU_NAMESPACE,
+  SANDBOX_CPU_NAMESPACE,
   HANDS_HEALTH_MAX_TRIES, HANDS_HEALTH_INTERVAL_MS,
 } from "../config.js";
 import { getSystemEnv } from "../infra/system-env.js";
-import { resolveRequestLlmKey } from "../llm/key-source.js";
 import { checkHandsHealth } from "./hands-health.js";
 import { rememberRouterCredential, safeHandsBaseUrl } from "./sandbox-router.js";
 import type { HandsHealthResult } from "./hands-health.js";
@@ -50,7 +48,7 @@ import { resourcesJsonToWorkloadArray } from "./workload-resources.js";
 import { sandboxNamespaceForResources } from "./workspace-select.js";
 import type { MultiNodeContext } from "./multi-node/types.js";
 import { writeSandboxSshKey } from "./multi-node/sandbox-key.js";
-import { getAgentSandboxProvider, getSafeWorkloadProvider } from "./factory.js";
+import { getSafeWorkloadProvider } from "./factory.js";
 import {
   DEFAULT_SANDBOX_TTL_SEC, composeSandboxLabels, createSafeWorkloadSandbox, placementNodeLabels,
 } from "./create-sandbox.js";
@@ -161,12 +159,10 @@ function withoutGpu(entry: Record<string, string | number>): Record<string, stri
 
 /**
  * Where a requested review's sandbox goes (`sandbox_profile: "review"`): the deployment's existing CPU sandbox workspace, whatever the
- * request names; Kubernetes mode's own sandbox namespace there. A SaFE deployment without a CPU workspace has no place for it, and the run
- * is refused a sandbox rather than given one in a workspace that would hold the owner's storage (the API offers such a review no sandbox
- * tools in the first place).
+ * request names. A deployment without a CPU workspace has no place for it, and the run is refused a sandbox rather than given one in a
+ * workspace that would hold the owner's storage (the API offers such a review no sandbox tools in the first place).
  */
-export function reviewSandboxNamespace(kubernetes: boolean, cpuNamespace: string, agentNamespace: string): string {
-  if (kubernetes) return agentNamespace;
+export function reviewSandboxNamespace(cpuNamespace: string): string {
   const cpu = cpuNamespace.trim();
   if (!cpu) throw new Error("a requested review has no sandbox on this deployment: SANDBOX_CPU_NAMESPACE is not set");
   return cpu;
@@ -178,12 +174,8 @@ export function reviewSandboxNamespace(kubernetes: boolean, cpuNamespace: string
  * One definition for the comparison and both write sites, because a fingerprint
  * assembled differently in two places is a fingerprint that never matches.
  *
- * The two providers do not read the request identically -- SaFE falls back to
- * the legacy chat fields for resources and timeout and applies a TTL default,
- * agent-sandbox takes only what the resolved spec carries and passes no TTL at
- * all -- so this asks whichever one is configured. A fingerprint written
- * against one provider is wrong on the other in both directions: it misses a
- * change that does reach create, and it rebuilds for a field create ignores.
+ * SaFE falls back to the legacy chat fields for resources and timeout and
+ * applies a TTL default, so the fingerprint reads the request the same way.
  *
  * Defaults are applied here too: an omitted `ttl_sec` and an explicit ten
  * describe the same sandbox, so they have to fingerprint the same.
@@ -193,7 +185,6 @@ export function requestSpecFingerprint(
   action: Extract<SandboxAction, { kind: "create" }>,
   multiNodeContext?: MultiNodeContext,
 ): string {
-  const kubernetes = isKubernetesMode();
   // The same composition the sandbox is actually built from, minus the layers
   // that are not per-request: a key the deny list drops never reaches the pod,
   // so folding the raw request layers in here would rebuild a sandbox over an
@@ -212,29 +203,8 @@ export function requestSpecFingerprint(
   const labels = action.params.labels ?? {};
   // The resources the SaFE create will use; the namespace depends on whether they ask
   // for a GPU, so it is read once and reused for the fingerprint below.
-  const effective = kubernetes ? null : effectiveWorkloadResources(request, action.params);
+  const effective = effectiveWorkloadResources(request, action.params);
   const namespace = sandboxNamespaceFor(request, effective, multiNodeContext);
-  if (kubernetes) {
-    return sandboxSpecFingerprint({
-      image: action.params.image,
-      resources: action.params.resources,
-      env,
-      // No `timeout` here, unlike the SaFE branch below: the agent-sandbox
-      // provider never reads `params.timeout`, so a request that changes it
-      // produces a pod identical to the one already running, and folding it in
-      // would throw that sandbox away to build its twin.
-      labels,
-      namespace,
-      // The caller's own key in this mode, injected at create under the
-      // conventional Anthropic/OpenAI names and never reloaded -- so a
-      // rotation only reaches the sandbox by rebuilding it. safe mode
-      // authenticates with the deployment's platform key instead, which is
-      // not per-request and so is not folded in there.
-      llmKey: withholdKeys ? undefined : resolveRequestLlmKey(request),
-      withholdKeys,
-      ...(isReviewProfile(request) ? { profile: "review" } : {}),
-    });
-  }
   const resources: Record<string, string> = {};
   for (const entry of effective ?? []) {
     for (const [k, v] of Object.entries(entry)) resources[k] = String(v);
@@ -260,8 +230,7 @@ export function requestSpecFingerprint(
  * The namespace this request's pod is created in.
  *
  * `workspace_id` is session-scoped and picked by the caller; the env is the
- * deployment-wide fallback for clients that have not migrated, and which env
- * depends on the provider. Must agree with the workload body, the Hands DNS
+ * deployment-wide fallback for clients that have not migrated. Must agree with the workload body, the Hands DNS
  * name, the SaFE exec URL and the KV entry keepalive reads back -- and with the
  * fingerprint, since a pod cannot move namespace after it is scheduled.
  */
@@ -271,15 +240,14 @@ function sandboxNamespaceFor(
   multiNodeContext?: MultiNodeContext,
 ): string {
   // First: a requested review's sandbox ignores the workspace the request names, a multi-node cluster and the GPU choice alike.
-  if (isReviewProfile(request)) return reviewSandboxNamespace(isKubernetesMode(), SANDBOX_CPU_NAMESPACE, AGENT_SANDBOX_NAMESPACE);
-  if (isKubernetesMode()) return request.workspace_id?.trim() || AGENT_SANDBOX_NAMESPACE;
+  if (isReviewProfile(request)) return reviewSandboxNamespace(SANDBOX_CPU_NAMESPACE);
   // A multi-node run's sandbox goes where its cluster is, whatever the sandbox asks for.
   // The optimizer in it drives the cluster through the Ray head's service and the Infera
   // pods' IPs, which resolve only on the cluster's own cluster; a CPU-only sandbox placed
   // by its resources would land in the CPU workspace, which may be on another one.
   const clusterNamespace = multiNodeContext?.namespace?.trim();
   if (clusterNamespace) return clusterNamespace;
-  // SaFE mode: a deployment with a CPU workspace chooses by what the sandbox asks for
+  // A deployment with a CPU workspace chooses by what the sandbox asks for
   // (see workspace-select.ts); without one this is `workspace_id || SANDBOX_NAMESPACE`.
   return sandboxNamespaceForResources(request.workspace_id, resources);
 }
@@ -514,21 +482,9 @@ async function probeHandleSandbox(
  *
  * One mapping for both readers of a handle row -- the `use` branch and the
  * create path's own-handle gate -- because an identity assembled differently in
- * two places is a sandbox one of them cannot address. The agent-sandbox shape is
- * not the SaFE one: it records no workload id at all and carries the Router's
- * session instead, so a mapping that filled in `workloadId` alone left every
- * kubernetes handle unreachable.
+ * two places is a sandbox one of them cannot address.
  */
 export function identityFromHandleInfo(info: HandleInfo): SandboxEntry {
-  if (info.provider === "agent-sandbox") {
-    return {
-      provider: "agent-sandbox",
-      sessionId: info.session_id,
-      sandboxName: info.sandbox_name,
-      namespace: info.namespace,
-      userId: info.user_id,
-    };
-  }
   return {
     workloadId: info.workload_id,
     platformKey: info.platform_key ?? "",
@@ -570,15 +526,13 @@ export interface ReuseAttempt {
   action?: SandboxAction;
 }
 
+/** The keepalive / teardown identity a `hands.<session>` entry describes. */
 function reuseIdentity(info: any): SandboxEntry {
   return {
-    provider: info.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+    provider: "safe-workload",
     workloadId: info.workloadId,
     platformKey: info.platformKey || "",
-    sessionId: info.sessionId,
-    sandboxName: info.sandboxName,
     namespace: info.namespace,
-    userId: info.userId,
   };
 }
 
@@ -1241,12 +1195,6 @@ async function retainInsteadOfDestroying(
  * goes on to provision a replacement and register it against a name no longer
  * held by a workload that does not exist -- which is what this whole branch is
  * for.
- *
- * An agent-sandbox entry records `workloadId: ""` and there is nothing to pass:
- * `releaseHandlesForWorkload` matches rows on `workload_id`, which such a row
- * leaves empty, so it could free nothing even if called. That gap is the one
- * `handles.ts` documents on the `replaceDagHandle` guard, and closing it means
- * keying the release by identity; it is not closed here.
  */
 async function releaseHandlesForGoneWorkload(sessionId: string, info: any): Promise<void> {
   const goneWorkload = typeof info.workloadId === "string" ? info.workloadId : "";
@@ -1409,14 +1357,8 @@ async function entryOwnedByAnother(
   //
   // So the handle registry decides. A read failure answers "not mine", which
   // keeps the mis-stop this guard exists to prevent.
-  // Not the workload id alone: an agent-sandbox entry records `workloadId: ""`
-  // and names its Router session instead, so keying on the workload id meant
-  // every ownership question about one was answered "nobody else holds it"
-  // without a single query being made -- and a Router sandbox another DAG was
-  // using got deleted on the strength of it.
   const workloadId = handleIdentityKey({
     workload_id: typeof info.workloadId === "string" ? info.workloadId : "",
-    session_id: typeof info.sessionId === "string" ? info.sessionId : "",
   });
   if (!workloadId) return entryRoot !== mineRoot;
   try {
@@ -1468,7 +1410,7 @@ async function entryOwnedByAnother(
  * A row with no image recorded matches, exactly as `evaluateReuse` treats a
  * missing fingerprint: a comparison nobody wrote is not evidence of a change,
  * and the sandbox it would tear down is alive. Both registration paths record
- * the field -- SaFE and agent-sandbox creates, the pending pre-registration,
+ * the field -- the SaFE create, the pending pre-registration,
  * and -- since the fix in `registerReusedDagHandle` -- the reuse, so what
  * still reaches here silent is a legacy bare-string row, which is just a
  * workload id, and a row an older reuse blanked, which DAG_HANDLES has no TTL
@@ -1647,21 +1589,16 @@ async function restoreSessionBinding(
     attemptId: a.attemptId ?? null,
     dagRootTaskId: dagRoot,
     runScope: pickLockKey(a.request),
-    provider: own.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+    provider: "safe-workload",
     workloadId: own.workload_id ?? "",
     handsUrl: own.hands_url,
     sandboxImage: own.image ?? null,
     specFingerprint: a.requestedSpec,
-    // From the identity rather than from the row, so the agent-sandbox shape --
-    // no workload id, a Router session and a pod name instead -- reaches the
-    // sweep addressable, the same mapping `identityFromHandleInfo` states once
-    // for every reader of a handle row.
+    // From the identity rather than from the row: the same mapping
+    // `identityFromHandleInfo` states once for every reader of a handle row.
     platformKey: identity.platformKey ?? "",
     token: own.token,
     namespace: identity.namespace ?? "",
-    sessionId: identity.sessionId,
-    sandboxName: identity.sandboxName,
-    userId: identity.userId,
     createdAt: new Date().toISOString(),
   }));
   try {
@@ -1773,16 +1710,12 @@ async function reuseOwnDagHandle(
   }
   if (!own) return null;
 
-  // Not the workload id alone. An agent-sandbox row records `workload_id: ""`
-  // and names its Router session instead, so comparing on the workload id would
-  // read every kubernetes handle as naming nothing and skip this gate for them.
   const ownKey = handleIdentityKey(own);
   if (!ownKey) return null;
 
   const sessionKey = sessionInfo
     ? handleIdentityKey({
       workload_id: typeof sessionInfo.workloadId === "string" ? sessionInfo.workloadId : "",
-      session_id: typeof sessionInfo.sessionId === "string" ? sessionInfo.sessionId : "",
     })
     : null;
   if (sessionKey && sessionKey === ownKey) return null;
@@ -2351,10 +2284,7 @@ export async function registerReusedDagHandle(
       // the only reader, and a row that says nothing should look like one.
       image: action.params?.image || undefined,
       provider: identity.provider,
-      sandbox_name: identity.sandboxName,
       namespace: identity.namespace,
-      session_id: identity.sessionId,
-      user_id: identity.userId,
       ...handleEnvRecord(request),
     }, { mayTakeFrom: retainedTaker(kv) });
   } catch (e) {
@@ -2380,12 +2310,8 @@ export async function registerReusedDagHandle(
         err: (e as Error).message },
       "ensureHands.reused_handle_register_failed",
     );
-    // The CLAW session, not `identity.sessionId`. For agent-sandbox that field
-    // is the Router's session id, while keepalive registrations and the
-    // `hands.<session>` key are both keyed by Claw's -- so preferring it sent
-    // the unregister and the idle write to a session that does not exist, and
-    // the adoption stayed exactly as un-undone as before, with the undo
-    // reporting success.
+    // The CLAW session: keepalive registrations and the `hands.<session>` key
+    // are both keyed by it.
     const adoptedSession = request.session_id;
     try {
       // The two halves of what `acceptExistingSandbox` just did, undone in the
@@ -2679,12 +2605,9 @@ async function provisionHands(
     }
   }
 
-  // kubernetes/BYOK: the selected LLM key is injected into the sandbox; safe
-  // mode keeps using the SaFE platformKey for sandbox auth/control-plane.
-  const apiKey = isKubernetesMode() ? resolveRequestLlmKey(request) : platformKey;
-  if (isKubernetesMode()) {
-    if (!apiKey) throw new Error("ensureHands: selected LLM key is required in kubernetes mode");
-  } else if (!platformKey) {
+  // The SaFE platformKey is used for sandbox auth/control-plane.
+  const apiKey = platformKey;
+  if (!platformKey) {
     throw new Error("ensureHands: platformKey is required");
   }
 
@@ -2739,9 +2662,9 @@ async function provisionHands(
   // is the caller's per-user `ak-...` SaFE platform key, which means cost
   // tracking + auditing stays per-user at the SaFE layer instead of through
   // a shared virtualKey relay.
-  // In safe mode the same key is also SAFE_API_KEY (platform-owned; the deny
-  // lists keep user/system env from overriding it).
-  applyPlatformKeyEnv(env, apiKey, isKubernetesMode());
+  // The same key is also SAFE_API_KEY (platform-owned; the deny lists keep
+  // user/system env from overriding it).
+  applyPlatformKeyEnv(env, apiKey);
 
   // Multi-node: point Hyperloom's SaFE-less external mode at the cluster Brain
   // already provisioned instead of the per-user SaFE workload it would
@@ -2767,18 +2690,6 @@ async function provisionHands(
   // `apiKey` is still what the workload is created and owned with (below); only a
   // copy a process in the sandbox could read is withheld.
   if (request.withhold_sandbox_keys) withholdSandboxEnv(env);
-
-  // ── kubernetes/BYOK mode: agent-sandbox provider path (design §16.5). ──
-  // safe mode falls through to the SaFE Workload path below (unchanged).
-  if (isKubernetesMode()) {
-    if (action.kind !== "create") {
-      throw new Error("agent-sandbox requires a create action");
-    }
-    return await ensureHandsAgentSandbox(
-      sessionId, request, action, workloadImage, env, handsToken, mcpPort, onEvent,
-      options.attemptId ?? null, requestedSpec, options.signal,
-    );
-  }
 
   const nsForSandbox = sandboxNamespaceFor(request, workloadResourcesArr, multiNodeContext);
   // Sweeper relies on `dag-root` + `sandbox-handle` to reconcile orphan
@@ -3445,12 +3356,8 @@ export async function rollbackUnregisterableWorkload(args: {
       try {
         owner = (JSON.parse(sc.decode(e.value!)) as { workloadId?: string }).workloadId ?? null;
       } catch { readable = false; }
-      // `owner !== workloadId` outright, empty included. A legitimate
-      // agent-sandbox READY binding carries `workloadId: ""` -- its identity is
-      // the Router session id -- so treating a missing owner as "not somebody
-      // else's" let a SaFE rollback overwrite a live Router binding with its own
-      // PENDING row. The strict comparison this replaced was right about that;
-      // the `owner &&` guard I added to it was the regression.
+      // `owner !== workloadId` outright, empty included: a binding this
+      // rollback cannot attribute to its own workload is left alone.
       if (!readable || owner !== workloadId) {
         logger.warn(
           { sessionId, workloadId, key: name, owner, readable },
@@ -3608,236 +3515,5 @@ export async function ensureHands(
       metrics.onSandboxStart("error", (Date.now() - startedAt) / 1000);
     }
     throw err;
-  }
-}
-
-function toHex(buf: ArrayBuffer): string {
-  return Buffer.from(buf).toString("hex");
-}
-
-/** [security] BYOK user identity, matching the API auth fingerprint (byok-<fp>).
- *  Forwarded to the Router as the `userId` header for ownership + audit (#5). */
-async function deriveByokUserId(apiKey: string): Promise<string> {
-  if (!AUTH_INTERNAL_TOKEN) {
-    throw new Error("AUTH_INTERNAL_TOKEN is required to derive BYOK user id");
-  }
-  // Not password storage/verification: this is a keyed tenant fingerprint for BYOK isolation.
-  const enc = new TextEncoder();
-  const key = await webcrypto.subtle.importKey(
-    "raw",
-    enc.encode(AUTH_INTERNAL_TOKEN),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  return "byok-" + toHex(await webcrypto.subtle.sign("HMAC", key, enc.encode(apiKey))).slice(0, 16);
-}
-
-/**
- * kubernetes/BYOK path: provision Hands via the agent-sandbox provider, then
- * bootstrap hands-binary, health-check, single-phase KV, register keepalive.
- * env already carries AUTH_CLAW_TOKEN / MCP_PORT / WORKSPACE_PATH and the BYOK
- * key under ANTHROPIC_API_KEY / OPENAI_API_KEY. See design §16.5.
- */
-async function ensureHandsAgentSandbox(
-  sessionId: string,
-  request: ExecuteRequest,
-  action: Extract<SandboxAction, { kind: "create" }>,
-  workloadImage: string,
-  env: Record<string, string>,
-  handsToken: string,
-  mcpPort: string,
-  onEvent: (evt: Record<string, unknown>) => Promise<void>,
-  /** The attempt asking; recorded on the entry. See sandbox/attribution.ts. */
-  attemptId: string | null,
-  /**
-   * Passed in rather than recomputed, because the value stored here is what a
-   * later request compares itself against: two call sites deriving it
-   * separately would only have to drift once for every reuse check on the
-   * kubernetes path to miss and rebuild.
-   */
-  requestedSpec: string,
-  /** The run's signal: it ends an admission wait the run no longer needs. */
-  signal?: AbortSignal,
-): Promise<EnsureHandsResult> {
-  const kv = getHandsKv();
-  const provider = getAgentSandboxProvider();
-  const ns = sandboxNamespaceFor(request);
-  // BYOK identity forwarded to the Router as `userId` header for ownership/audit (#5).
-  const userId = await deriveByokUserId(resolveRequestLlmKey(request));
-
-  // BYOK env: no SaFE credentials reach this path; inject platform LLM base url
-  // (DK2-A). Only the URL needs deleting -- the base env carries no SaFE key, and
-  // protocol's deny list stops a caller supplying one. Anything SaFE-ish added to
-  // the base env later has to be dropped here too.
-  delete env.SAFE_API_URL;
-  if (ANTHROPIC_BASE_URL) env.ANTHROPIC_BASE_URL = ANTHROPIC_BASE_URL;
-  if (OPENAI_BASE_URL) env.OPENAI_BASE_URL = OPENAI_BASE_URL;
-
-  const labels = composeSandboxLabels({
-    sessionId, component: "hands", extra: action.params.labels,
-  });
-
-  await onEvent({ type: "sandboxStatus", event: "phase", phase: "Creating", status: "creating", log: "" });
-  // Claimed before the provider is called, so two provisions racing the last
-  // slot cannot both start; bound below at the first moment an identity exists.
-  const hold = await admitSandbox(sessionId, signal);
-  let inst;
-  try {
-    inst = await provider.create({
-      sessionId,
-      namespace: ns,
-      image: workloadImage,
-      resources: action.params.resources,
-      env,
-      labels,
-      timeoutSec: action.params.timeout,
-      userId,
-    });
-  } catch (err) {
-    await hold.release();
-    throw err;
-  }
-  let admitted = false;
-  try {
-    // The identity the sweep will ping, field for field, or the slot names a
-    // target nobody looks for and the sandbox reads as un-admitted.
-    await hold.bind(pingTargetIdentity({
-      provider: "agent-sandbox",
-      sessionId: inst.id,
-      sandboxName: inst.sandboxName,
-      namespace: inst.namespace,
-    }));
-    await onEvent({ type: "sandboxStatus", event: "phase", phase: "Running", status: "running" });
-
-    logger.info(
-      { sessionId, sandboxName: inst.sandboxName, handsBaseUrl: inst.handsBaseUrl },
-      "ensureHands.agent.bootstrap_start",
-    );
-    await bootstrapHandsInSandbox(
-      (cmd, t, opts) => provider.exec(inst, cmd, t, undefined, opts),
-      sessionId, mcpPort, handsToken, env,
-    );
-
-    // Health check on Hands MCP (podIP:9100).
-    let handsHealthy = false;
-    for (let i = 0; i < HANDS_HEALTH_MAX_TRIES; i++) {
-      try {
-        const hr = await fetch(`${inst.handsBaseUrl}/health`, { signal: AbortSignal.timeout(3000) });
-        if (hr.ok) { handsHealthy = true; break; }
-      } catch { /* retry */ }
-      await sleep(HANDS_HEALTH_INTERVAL_MS);
-    }
-    if (!handsHealthy) {
-      let logTail = "<unavailable>";
-      try {
-        const tail = await provider.exec(inst, `tail -c 2000 ${HANDS_LOG_PATH} 2>&1 || true`, "15s");
-        logTail = (tail.stdout || tail.stderr || "<empty>").slice(-1800);
-      } catch { /* ignore */ }
-      logger.error({ sessionId, sandboxName: inst.sandboxName, handsLog: logTail }, "hands.health_failed");
-      throw new Error(
-        `Hands health check failed: ${inst.handsBaseUrl}/health; hands.log tail: ${logTail.slice(0, 500)}`,
-      );
-    }
-
-    const handsUrl = `${inst.handsBaseUrl}/mcp`;
-
-    // Single-phase KV: create already blocked until pod healthy (no pending window).
-    // If this write fails, roll back below; without KV, destroyHands cannot stop
-    // the agent-sandbox session later.
-    await kv.put(handsSessionKey(sessionId), sc.encode(JSON.stringify({
-      status: "ready",
-      // Who this sandbox belongs to -- see the note on `entryOwnedByAnother`.
-      taskId: request.task_id ?? null,
-      // Same field, same meaning as the safe-workload path. This provider has
-      // no PENDING phase, so this write is the only place it is recorded.
-      attemptId: attemptId ?? null,
-      dagRootTaskId: request.dag_root_task_id ?? request.task_id ?? null,
-      // The key the run lease is actually under -- see the note on the other
-      // create path: workspace-gated by default, session only as a fallback.
-      runScope: pickLockKey(request),
-      provider: "agent-sandbox",
-      sessionId: inst.id,
-      sandboxName: inst.sandboxName,
-      workloadId: "",
-      handsUrl,
-      sandboxImage: workloadImage,
-      specFingerprint: requestedSpec,
-      platformKey: "",
-      token: handsToken,
-      namespace: inst.namespace,
-      userId,
-      createdAt: new Date().toISOString(),
-    })));
-
-    const identity: SandboxEntry = {
-      provider: "agent-sandbox",
-      sessionId: inst.id,
-      sandboxName: inst.sandboxName,
-      namespace: inst.namespace,
-      userId,
-    };
-    reuseEffects.registerSandbox(sessionId, identity);
-    admitted = true;
-
-    // task-design.md §9.4: publish the handle so downstream DAG nodes with
-    // `sandbox.use=<handle>` can re-attach. agent-sandbox has no workload_id,
-    // so carry the provider + agent-sandbox identity for the use path. A
-    // failure here is fatal and tears the sandbox down, as on the SaFE path.
-    const dagRoot = request.dag_root_task_id ?? request.task_id;
-    // `replace` for the same reason as the SaFE path above: a rebuilt
-    // agent-sandbox is a new instance under the same handle name, and a create
-    // that refuses it leaves the map naming the instance that was just torn
-    // down.
-    if (dagRoot && action.handle) {
-      try {
-        await replaceDagHandle(dagRoot, action.handle, {
-          workload_id: "",
-          provider: "agent-sandbox",
-          session_id: inst.id,
-          sandbox_name: inst.sandboxName,
-          namespace: inst.namespace,
-          user_id: userId,
-          hands_url: handsUrl,
-          token: handsToken,
-          image: workloadImage,
-          ...handleEnvRecord(request),
-        }, { mayTakeFrom: retainedTaker(kv) });
-      } catch (e) {
-        // Same reasoning as the SaFE path, rollback included: the sandbox is
-        // created and registered for keepalive by now, so failing the turn
-        // without tearing it down leaves an allocated sandbox nothing refers
-        // to.
-        logger.error(
-          { sessionId, dagRoot, handle: action.handle, sandboxName: inst.sandboxName,
-            err: (e as Error).message },
-          "ensureHands.agent.handle_register_failed_rollback",
-        );
-        await reuseEffects.destroyHands(sessionId, identity, handsToken).catch((cleanupErr) => {
-          logger.error(
-            { sessionId, sandboxName: inst.sandboxName, err: (cleanupErr as Error).message },
-            "ensureHands.agent.handle_register_rollback_failed",
-          );
-        });
-        throw e;
-      }
-    }
-
-    logger.info({ sessionId, sandboxName: inst.sandboxName, handsUrl }, "ensureHands.agent.ready");
-    return { handsUrl, created: true, token: handsToken, identity };
-  } catch (err) {
-    logger.warn(
-      { err: String(err), sessionId, agentSessionId: inst.id, sandboxName: inst.sandboxName },
-      "ensureHands.agent_rollback",
-    );
-    await provider.stop(inst).catch((stopErr) =>
-      logger.warn({ err: String(stopErr), sessionId, agentSessionId: inst.id }, "ensureHands.agent_rollback_stop_failed"),
-    );
-    throw err;
-  } finally {
-    // A bind that could not commit is one of the ways this lands here, and the
-    // rollback above has already stopped the sandbox -- which is the obligation
-    // a live sandbox holding no slot creates.
-    if (!admitted) await hold.release();
   }
 }

@@ -157,24 +157,15 @@ export const SANDBOX_ADMIN_URL = env(
   "http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080",
 );
 
-// --- Deploy mode ---
-// "safe": existing SaFE deployment (SaFE auth). "kubernetes": standalone BYOK (no SaFE auth).
-export type DeployMode = "safe" | "kubernetes";
-export const CLAW_DEPLOY_MODE: DeployMode =
-  env("CLAW_DEPLOY_MODE", "safe") === "kubernetes" ? "kubernetes" : "safe";
-export function isKubernetesMode(): boolean {
-  return CLAW_DEPLOY_MODE === "kubernetes";
-}
-
-// --- Auth provider (SaFE deploy mode) ---
+// --- Auth provider ---
 // "safe" (default): callers are verified by SaFE's /api/v1/auth/verify, which returns the platform key.
 // "identity": callers are verified by the identity service, which also holds each user's platform key.
 export type AuthProvider = "identity" | "safe";
 export const CLAW_AUTH_PROVIDER: AuthProvider =
   env("CLAW_AUTH_PROVIDER", "safe") === "identity" ? "identity" : "safe";
-/** True when the identity service verifies callers (SaFE deploy mode only). */
+/** True when the identity service verifies callers. */
 export function isIdentityAuthProvider(): boolean {
-  return !isKubernetesMode() && CLAW_AUTH_PROVIDER === "identity";
+  return CLAW_AUTH_PROVIDER === "identity";
 }
 
 // --- LLM key source ---
@@ -552,7 +543,7 @@ export const MEMORY_LLM_API_KEY = env("MEMORY_LLM_API_KEY", env("ANTHROPIC_AUTH_
 export const MEMORY_LLM_BASE_URL = env("MEMORY_LLM_BASE_URL", env("ANTHROPIC_BASE_URL"));
 export type LlmApiStyle = "anthropic" | "openai";
 // Keep this value raw: auth/byok.ts uses the configured source to determine
-// the verification protocol, so falling back to ANTHROPIC_BASE_URL here would
+// the gateway protocol, so falling back to ANTHROPIC_BASE_URL here would
 // incorrectly turn a native Anthropic endpoint into an OpenAI/Bearer target.
 export const OPENAI_BASE_URL = env("OPENAI_BASE_URL");
 export const BYOK_VERIFY_MODELS_URL = env("BYOK_VERIFY_MODELS_URL");

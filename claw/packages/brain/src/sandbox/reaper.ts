@@ -51,7 +51,7 @@ import {
 } from "./registry.js";
 import { isTombstone } from "../tasks/lock.js";
 import { SandboxStopUnavailable } from "./errors.js";
-import { getAgentSandboxProvider, getSafeWorkloadProvider } from "./factory.js";
+import { getSafeWorkloadProvider } from "./factory.js";
 import { pingTargetIdentity, unregisterSandbox } from "./keepalive.js";
 import { deleteReclaimHold } from "./reclaim-hold.js";
 import { releaseAdmission } from "./admission.js";
@@ -259,9 +259,7 @@ async function stopNamedSandbox(
   // No instance to address: nothing was stopped, and nothing may be released
   // on the strength of it.
   if (!inst) return "unavailable";
-  const provider = inst.provider === "agent-sandbox"
-    ? getAgentSandboxProvider()
-    : getSafeWorkloadProvider();
+  const provider = getSafeWorkloadProvider();
   for (let attempt = 1; ; attempt++) {
     // Before EVERY attempt, not once before the loop. A stop that comes back
     // 503 is retried after a wait, and that wait is long enough to stop being
@@ -514,8 +512,8 @@ export async function destroyHands(
     logger.warn(
       {
         sessionId,
-        stoppedWorkload: target.workloadId || target.sandboxName,
-        recordedWorkload: recorded.identity?.workloadId || recorded.identity?.sandboxName,
+        stoppedWorkload: target.workloadId,
+        recordedWorkload: recorded.identity?.workloadId,
         recordedState: recorded.state,
       },
       "sandbox.destroy.left_session_entry",
@@ -555,7 +553,7 @@ export async function destroyHands(
     // a stale record the bucket TTL removes on its own, so the entry is left
     // behind and said out loud instead.
     logger.warn(
-      { sessionId, workloadId: target.workloadId || target.sandboxName },
+      { sessionId, workloadId: target.workloadId },
       "sandbox.destroy.entry_left_after_stop",
     );
     // The slot stays out: a binding still in the bucket under this identity is
@@ -1034,10 +1032,8 @@ async function sweepStaleHandsPass(): Promise<void> {
       //    a non-owner's heartbeat across twice the 5-minute TTL and expired
       //    only once that heartbeat stopped. So the entry is pinned alive by
       //    precisely the tasks that do not own it.
-      //  - SaFE's Workload has no idle timeout. This repo states that twice
-      //    already -- config.ts, where AGENT_SANDBOX_SESSION_TIMEOUT is refused
-      //    outside kubernetes mode, and safe-workload-provider.ts, where
-      //    `workloadTimeoutSeconds` says the same thing. `timeout` runs whether
+      //  - SaFE's Workload has no idle timeout (see `workloadTimeoutSeconds` in
+      //    safe-workload-provider.ts). `timeout` runs whether
       //    or not anyone is using the sandbox and
       //    `ttlSecondsAfterFinished` is cleanup after it ends. The only thing
       //    actually behind an abandoned workload is that absolute timeout,

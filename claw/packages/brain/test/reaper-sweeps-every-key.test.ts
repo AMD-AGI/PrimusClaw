@@ -88,7 +88,7 @@ function recordStops(): string[] {
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
   return stopped;
 }
 

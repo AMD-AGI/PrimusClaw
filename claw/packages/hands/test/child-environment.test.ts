@@ -58,7 +58,7 @@ const RUNTIME_OWNED = {
   ENVD_AUTH_PUBLIC_KEY: "envd-public-key-material",
   ENVD_SESSION_ID_FILE: "/var/run/envd/session-id",
   // Claw's internal namespace, reserved whole as the request gate reserves it.
-  CLAW_DEPLOY_MODE: "claw-internal-setting",
+  CLAW_INTERNAL_SETTING: "claw-internal-setting",
 };
 
 const REQUEST = {

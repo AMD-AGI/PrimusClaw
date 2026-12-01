@@ -64,7 +64,6 @@ process.env.SAFE_API_URL = `http://127.0.0.1:${(safe.address() as AddressInfo).p
 process.env.SANDBOX_NAMESPACE = "gpu-ws";
 process.env.SANDBOX_CPU_NAMESPACE = "cpu-ws";
 process.env.LOCK_REFRESH_INTERVAL_MS = "1000";
-delete process.env.CLAW_DEPLOY_MODE;
 
 const { SafeMultiNodeProvider } = await import("../src/sandbox/multi-node/safe-provider.js");
 const { gpuWorkspaceFor } = await import("../src/sandbox/workspace-select.js");

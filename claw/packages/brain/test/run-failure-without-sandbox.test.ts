@@ -96,7 +96,7 @@ async function runTurn(o: {
     async stop() {},
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
   const naks: number[] = [];
   const msg = {
     seq: 1, info: { deliveryCount: o.deliveryCount ?? 1 }, ack() {}, nak(ms: number) { naks.push(ms); }, working() {}, term() {},

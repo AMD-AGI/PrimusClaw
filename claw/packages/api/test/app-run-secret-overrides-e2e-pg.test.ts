@@ -95,7 +95,6 @@ describe("a secret env override through the API and Brain's runner", { skip }, (
   };
 
   before(async () => {
-    process.env.CLAW_DEPLOY_MODE = "safe";
     process.env.AUTH_INTERNAL_TOKEN = INTERNAL;
     h = await startAdmissionCluster({ APP_RUNS_ENABLED: "true" });
     const ports = (await import("../src/tasks/app-run.js")).appRunPorts as any;

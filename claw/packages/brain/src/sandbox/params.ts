@@ -71,7 +71,7 @@ export interface EffectiveSandboxParams {
 export function resolveSandboxAction(request: ExecuteRequest): SandboxAction {
   const action = resolveSandboxActionFromRequest(request);
   // A requested review's sandbox is a CPU sandbox whatever the request names (`sandbox_profile: "review"`): every GPU key (`gpu`, and a
-  // vendor's `<domain>/gpu`) is dropped here, where every provider (SaFE and Kubernetes alike) and the spec fingerprint read the resources.
+  // vendor's `<domain>/gpu`) is dropped here, where the provider and the spec fingerprint read the resources.
   if (action.kind === "create" && isReviewProfile(request)) action.params.resources = withoutGpuKeys(action.params.resources);
   return action;
 }
@@ -335,11 +335,9 @@ export async function writeTopologyHandoff(
 /**
  * Inject the caller's LLM/platform key into the sandbox base env.
  *
- * The key is exposed as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` in every mode.
- * In safe mode it is the caller's per-user SaFE platform key, so it is also
- * exposed as `SAFE_API_KEY` for tools that authenticate against the platform
- * API directly. In kubernetes/BYOK mode the key is a bring-your-own LLM key and
- * is never a platform credential, so `SAFE_API_KEY` is not set there.
+ * The key is exposed as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`. It is the
+ * caller's per-user SaFE platform key, so it is also exposed as `SAFE_API_KEY`
+ * for tools that authenticate against the platform API directly.
  *
  * `SAFE_API_KEY` is always cleared first: the base env is seeded from the
  * sandbox spec's own env, and a spec must not be able to plant a platform
@@ -349,12 +347,11 @@ export async function writeTopologyHandoff(
 export function applyPlatformKeyEnv(
   env: Record<string, string>,
   apiKey: string | undefined,
-  kubernetesMode: boolean,
 ): void {
   delete env.SAFE_API_KEY;
   if (!apiKey) return;
   applyModelKeyEnv(env, apiKey);
-  if (!kubernetesMode) env.SAFE_API_KEY = apiKey;
+  env.SAFE_API_KEY = apiKey;
 }
 
 /**
@@ -362,7 +359,7 @@ export function applyPlatformKeyEnv(
  * token, the session, the port, the workspace, the platform URL and the topology handoff path). The session's model reads what strangers
  * wrote and runs their code (a pull request's tests), and whatever the sandbox's environment holds that code can read: so nothing of any
  * layer is kept by name of what it is not (the spec's env, the deployment's system env, the owner's variables, the request's own), because
- * a deny list only knows the credentials someone thought of. Kubernetes mode adds the LLM base URLs after this.
+ * a deny list only knows the credentials someone thought of.
  */
 export const ACTING_SANDBOX_ENV_NAMES: ReadonlySet<string> = new Set([
   "AUTH_CLAW_TOKEN",
@@ -406,8 +403,8 @@ export function sandboxUserEnv(request: Pick<ExecuteRequest, "user_env" | "withh
 
 /**
  * Only the two model variables, under the conventional Anthropic / OpenAI
- * names, without `SAFE_API_KEY`. In safe mode the value is still the caller's
- * platform key (see applyPlatformKeyEnv).
+ * names, without `SAFE_API_KEY`. The value is still the caller's platform key
+ * (see applyPlatformKeyEnv).
  */
 export function applyModelKeyEnv(env: Record<string, string>, apiKey: string | undefined): void {
   if (!apiKey) return;

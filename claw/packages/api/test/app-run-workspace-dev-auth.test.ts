@@ -10,7 +10,6 @@ import test from "node:test";
 
 process.env.APP_ENV = "dev";
 process.env.CLAW_INSECURE_DEV_AUTH = "1";
-process.env.CLAW_DEPLOY_MODE = "safe";
 
 test("the workspace check is skipped under the dev bypass", async () => {
   const { safeWorkspaceAccess } = await import("../src/tasks/app-run.js");

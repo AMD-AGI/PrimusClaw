@@ -56,7 +56,7 @@ api:
   # `platform_access_required` ("no access yet - ask an administrator"). The names are
   # SaFE's, not this chart's. Empty (the default) checks nothing and changes nothing.
   # Only a credential SaFE verifies (the session cookie, an `ak-` key) brings roles, so
-  # while this is set a connector token and a BYOK key are refused too, and so is an identity
+  # while this is set a connector token is refused too, and so is an identity
   # token unless it carries a role the identity provider confirmed (identity.tokenAuth.trustedRoles).
   # SaFE's answer is cached for five minutes, so a role granted or withdrawn takes
   # that long to apply. Scheduled triggers already created keep firing: see
@@ -292,24 +292,10 @@ brain:
   # own default, which for the bash ceiling depends on features.backgroundShell
   # -- see the note there before pinning it.
   bashMaxTimeoutSec: ""
-  # Idle timeout and absolute lifetime for the sandboxes Brain creates, as Go
-  # durations ("6h", "48h"). Sent as Workload Manager create overrides, so an
-  # empty value is not sent at all and the template keeps whatever it says --
-  # which is what every deployment gets until it sets one of these.
-  #
-  # The idle clock is pushed back by activity; the lifetime is not. A sandbox
-  # given a longer idle window without a longer lifetime still dies on schedule
-  # with its work running, so raise them together or not at all. A value that is
-  # not a positive Go duration is refused at startup rather than dropped by the
-  # Workload Manager's parse.
-  #
-  # sessionTimeout is an agent-sandbox concept and only reaches a sandbox when
-  # deployMode is kubernetes. SaFE has no idle clock to map it onto, so in the
-  # default safe mode it does nothing at all -- the startup log names it as an
-  # inert setting rather than letting it read back as applied. maxSessionDuration
-  # is honoured in both modes, and on SaFE it is the ceiling a per-request
-  # deadline is clamped to.
-  sessionTimeout: ""
+  # Absolute run ceiling for the sandboxes Brain creates, as a Go duration
+  # ("48h"). Sent as the SaFE workload timeout, and the ceiling a per-request
+  # deadline is clamped to. Empty leaves the provider's default. A value that is
+  # not a positive Go duration is refused at startup.
   maxSessionDuration: ""
   bashDefaultTimeoutSec: ""
   # One wait is one HTTP request whose reply is written only when the wait
@@ -424,30 +410,23 @@ secret:
   # a one-replica `PRIMUS_CLAW_TASKS` lives on a single server, so losing that
   # pod leaves nothing hosting `tasks.>` and every dispatch returns 503.
   natsReplicas: ""
-  # "safe" routes sandboxes through the SaFE workload API; "kubernetes" (BYOK)
-  # drives the agent-sandbox router directly and authenticates callers against
-  # the LLM gateway instead of SaFE. deploy.sh passes "kubernetes"; leaving this
-  # empty selects "safe" in packages/{api,brain}/src/config.ts.
-  clawDeployMode: ""
-  # Router base and workspace for sandboxes. Rendered into both the SANDBOX_*
-  # and AGENT_SANDBOX_* env names because the provider that reads each is
-  # selected by clawDeployMode -- see templates/secret.yaml. The namespace must
-  # already exist; the chart does not create it.
+  # Router base and workspace for sandboxes (SANDBOX_ROUTER_URL and
+  # SANDBOX_NAMESPACE). The namespace must already exist; the chart does not
+  # create it.
   #
   # sandboxNamespace is only the deployment-wide fallback: a request that carries
   # `workspace_id` lands its sandbox there instead (sandbox/ensure-hands.ts). It defaults
   # to `default` so a fresh cluster installs without pre-creating a namespace;
   # point it at a dedicated namespace to keep agent workloads isolated.
   #
-  # In SaFE mode sandboxRouterUrl may list several comma-separated bases for the same
-  # Router, e.g. one per gateway node of a remote cluster; Brain moves to the next only
-  # when a connection cannot be opened. Keep it a single URL in kubernetes mode, where it
-  # is also AGENT_SANDBOX_ROUTER_URL.
+  # sandboxRouterUrl may list several comma-separated bases for the same Router, e.g.
+  # one per gateway node of a remote cluster; Brain moves to the next only when a
+  # connection cannot be opened.
   sandboxRouterUrl: http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080
   sandboxNamespace: default
   # Reach Hands through the Router's port proxy instead of the sandbox's cluster DNS name
   # (SANDBOX_HANDS_VIA_ROUTER). Only needed when sandboxes run in another cluster, where
-  # that name does not resolve. SaFE mode only.
+  # that name does not resolve.
   # With a Router that runs with --enable-auth, set sandboxRouterAuthEnabled too: routed
   # Hands requests then present the sandbox owner's platform key to the Router (and the
   # Hands token in X-Hands-Token, which is what Hands reads); without it they carry only
@@ -637,7 +616,7 @@ identity:
     audience: ""    # the `aud` the token must name, default claw-api
     scope: ""       # the scope the token must carry, default claw.api
     introspect: false  # also ask the provider whether the token is still active, so a revoked grant stops at once
-    # In the SaFE deployment mode the API gets a signed-in person's keys from SaFE without showing SaFE the person's
+    # The API gets a signed-in person's keys from SaFE without showing SaFE the person's
     # token: it exchanges the token at the provider (RFC 8693) for one for SaFE's audience that names the API as the
     # party acting for the person. This is that token's audience and scope. The provider must have registered the
     # API's own client (identity.clientId) for the exchange, and SaFE must be told to accept it as an actor.
@@ -649,27 +628,6 @@ identity:
     # lists it; when the provider cannot be asked the caller is a plain user for that request. Name a role only if the
     # provider's role of that name means the same thing here.
     trustedRoles: []
-
-sandboxTemplate:
-  enabled: true
-  name: primus-claw-sandbox-template
-  codeInterpreterYaml: ""
-  # Pre-warmed sandbox pods the platform keeps ready, so a new session can adopt
-  # one instead of waiting out a cold start. Applies to every rendered template,
-  # not only the inline fallback where the value used to be hard-coded.
-  #
-  # Safe to raise. It was pinned at 0 because the platform's claim path adopts
-  # an already-running pod and so cannot apply the per-request environment,
-  # which left pooled sandboxes running without user_env, session_env or the
-  # LLM keys -- healthy-looking and quietly wrong. Brain now hands that
-  # environment to Hands during bootstrap instead of relying on the pod spec.
-  #
-  # Still off by default because it is a cost: pooled pods are idle pods, and
-  # there is one pool per rendered template, so a deployment using several
-  # images or resource shapes pays for each. Note also that the pool removes
-  # only the pod-creation wait -- bootstrap, the health poll and the workspace
-  # restore all still happen for every session.
-  warmPoolSize: 0
 
 # Workspace garbage collection.
 #
@@ -1015,15 +973,11 @@ networkPolicy:
   # (kubelet probes) is not a pod: kube-router accepts it before any policy,
   # Calico and Cilium allow host-to-local-pod traffic by default; elsewhere
   # add the node's pod-network gateway to fromCIDRs.
-  #
-  # In kubernetes mode the Hands pods do not carry podLabels today (the
-  # agent-sandbox router puts a request's labels on the Sandbox object, not on
-  # its pod), so neither sandbox policy selects anything there yet.
   sandboxIngress:
     enabled: false
     # Also admit this release's Brain and API pods, which reach Hands directly
-    # in kubernetes mode and in safe mode unless secret.sandboxHandsViaRouter
-    # is on (true, 1 or yes) with a non-empty secret.sandboxRouterUrl.
+    # unless secret.sandboxHandsViaRouter is on (true, 1 or yes) with a
+    # non-empty secret.sandboxRouterUrl.
     # "auto": exactly then, read from secret.*; true / false: always / never.
     # A deployment that overrides those settings through api/brain extraEnv
     # (EXTRA_ENV_*) instead of secret.* should set this explicitly.

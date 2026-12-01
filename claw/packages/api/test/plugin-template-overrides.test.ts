@@ -356,7 +356,6 @@ describe("sandbox template overrides against Postgres", { skip }, () => {
   before(async () => {
     assert.deepEqual(validateAppManifest(MANIFEST), [], "the fixture manifest must be valid, or every refusal below is vacuous");
     await new Promise<void>((resolve) => sandbox.server.listen(0, "127.0.0.1", resolve));
-    process.env.CLAW_DEPLOY_MODE = "safe";
     h = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", APP_GRANT_ISSUE_TIMEOUT_MS: "5000", APP_GRANT_REVOKE_RETRY_MS: "1000" });
     ports = (await import("../src/tasks/app-run.js")).appRunPorts;
     ports.enabled = () => true;

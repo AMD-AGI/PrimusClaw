@@ -13,7 +13,7 @@
  *   S4  the backstop: what Brain strips from such a request, and the tools it allows whatever the request lists
  *   S5  the prompt is not configuration for such a request (it holds the requester's words): no multi-node cluster, no image from it
  *   S6  such a request without a positive turn budget is refused (0 is no limit to the agent loop)
- *   S7  the resources every provider builds from (Kubernetes mode reads them as they are) carry no GPU key for such a request
+ *   S7  the resources the provider builds from carry no GPU key for such a request
  */
 process.env.SANDBOX_CPU_NAMESPACE = "pool-cpu";
 process.env.SANDBOX_NAMESPACE = "gpu-default";
@@ -77,7 +77,7 @@ async function created(extra: Partial<ExecuteRequest>): Promise<SandboxCreatePar
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
   restores.push(bindSandboxReuseEffects({ registerSandbox: () => {} }));
   realFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response("ok", { status: 200 })) as unknown as typeof fetch;
@@ -126,9 +126,8 @@ test("S3 the fingerprint tells a review sandbox from any other; a SaFE deploymen
   const b = requestSpecFingerprint(review, resolveSandboxAction(review) as never);
   assert.notEqual(a, b, "a sandbox built for anything else is not reused for a review, even in the same namespace");
   assert.equal(requestSpecFingerprint(plain, action as never), a, "and an ordinary one fingerprints as it did");
-  assert.equal(reviewSandboxNamespace(false, "pool-cpu", "agent-ns"), "pool-cpu");
-  assert.equal(reviewSandboxNamespace(true, "", "agent-ns"), "agent-ns", "Kubernetes mode has its own sandbox namespace and no per-user storage");
-  assert.throws(() => reviewSandboxNamespace(false, " ", "agent-ns"), /SANDBOX_CPU_NAMESPACE is not set/);
+  assert.equal(reviewSandboxNamespace("pool-cpu"), "pool-cpu");
+  assert.throws(() => reviewSandboxNamespace(" "), /SANDBOX_CPU_NAMESPACE is not set/);
 });
 
 test("S4 the backstop strips a review request to its profile, and its tools are the fixed list met by the request's own", () => {

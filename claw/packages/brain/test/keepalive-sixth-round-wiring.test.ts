@@ -80,7 +80,7 @@ test("destroyHandsForReuse forwards activeMessageId so MN cascade skips", async 
     async stop() {},
   } as unknown as SandboxProvider;
   const restoreProviders = bindSandboxProviders({
-    safeWorkload: provider, agentSandbox: provider,
+    safeWorkload: provider,
   });
   t.after(restoreProviders);
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
@@ -169,7 +169,7 @@ test("keepalive failure eviction skips MN cascade only while a run lease is held
     async stop() { stops += 1; },
   } as unknown as SandboxProvider;
   const restoreProviders = bindSandboxProviders({
-    safeWorkload: provider, agentSandbox: provider,
+    safeWorkload: provider,
   });
   t.after(restoreProviders);
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
@@ -221,7 +221,7 @@ test("failure eviction is not vetoed by a live sibling sandbox of the same sessi
     async stop(inst: { id: string }) { stopped.push(inst.id); },
   } as unknown as SandboxProvider;
   const restoreProviders = bindSandboxProviders({
-    safeWorkload: provider, agentSandbox: provider,
+    safeWorkload: provider,
   });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   const restoreReclaim = bindClusterReclaimForTest(async () => 0);
@@ -328,7 +328,7 @@ test("tick renews within-window idle holds after the ping phase", async (t) => {
     async stop() {},
   } as unknown as SandboxProvider;
   const restoreProviders = bindSandboxProviders({
-    safeWorkload: provider, agentSandbox: provider,
+    safeWorkload: provider,
   });
   t.after(() => {
     restoreProviders();

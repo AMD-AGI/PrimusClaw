@@ -81,7 +81,7 @@ test("an expired idle handle CAS-es to closing before stop", async () => {
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0 });
@@ -116,7 +116,7 @@ test("a closing handle is not treated as idle-empty work", async () => {
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0 });
@@ -154,7 +154,7 @@ test("a sandbox without GET /api/jobs is not reclaimed after the idle window", a
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     const absent = async () => {
@@ -228,7 +228,7 @@ test("JobsUnavailable never closes over a concurrent ready write", async () => {
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     let probed = false;
@@ -288,7 +288,7 @@ test("an in-window unknown probe renews the handle without clearing quiescedAt",
     async get() { return { running: true, state: "running" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   try {
     await runKeepaliveTickForTest({
       kv,
@@ -356,7 +356,7 @@ test("a tombstoned hands key during reclaim is treated as already gone", async (
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     const countActiveShells = async () => {
@@ -433,7 +433,7 @@ test("idle reclaim CAS uses the enrollment revision after a concurrent ready wri
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     let probed = false;
@@ -490,7 +490,7 @@ test("a recorded terminalReason stops the sandbox instead of leaking it", async 
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0 });
@@ -520,7 +520,7 @@ test("a handle without platformKey does not reset its idle clock", async () => {
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   try {
     await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0, now: () => 1_000_000 });
     assert.equal(stopped.length, 0);
@@ -555,7 +555,7 @@ test("an absent workload is reaped without a frontend sandbox failure", async ()
     async get() { return { running: false, state: "absent" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     const { SandboxTerminalProbeError } = await import("../src/sandbox/job-probe.js");
@@ -609,7 +609,7 @@ test("a terminal jobs answer closes and records the reason in one reclaim CAS", 
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     const { SandboxTerminalProbeError } = await import("../src/sandbox/job-probe.js");

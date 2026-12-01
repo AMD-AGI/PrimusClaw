@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Multi-node provider for `CLAW_DEPLOY_MODE=safe`: the cluster is a SaFE
+ * Multi-node provider: the cluster is a SaFE
  * workload (RayJob or InferaDeployment) created with the requesting user's
  * platform key, exactly as Hyperloom's own `multi_node` CLI would create it.
  *

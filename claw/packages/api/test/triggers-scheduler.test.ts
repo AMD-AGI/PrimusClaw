@@ -39,7 +39,6 @@ describe("scheduled triggers", { skip }, () => {
   const NOW = new Date("2026-10-27T00:00:30Z");
 
   before(async () => {
-    process.env.CLAW_DEPLOY_MODE = "safe";
     h = await startAdmissionCluster({
       CLAW_TRIGGERS_ENABLED: "true", TRIGGER_DAILY_LIMIT_PER_USER: "2", TRIGGER_RUN_TIME_LIMIT_SECONDS: "60",
       TRIGGER_MAX_PER_USER: "4", TRIGGER_MAX_CONSECUTIVE_FAILURES: "2",

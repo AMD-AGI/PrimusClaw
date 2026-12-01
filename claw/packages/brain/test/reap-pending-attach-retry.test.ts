@@ -107,7 +107,7 @@ async function runRetriedAttach() {
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 
   const msg = {
     seq: 1, info: { deliveryCount: 1 },

@@ -105,7 +105,7 @@ function stubProvider(): void {
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
 }
 
 const REQUEST = {

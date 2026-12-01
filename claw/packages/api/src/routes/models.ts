@@ -25,8 +25,8 @@
  * account SaFE has issued none to) -> 503, never an empty list, because an empty
  * list is a valid answer ("you may use nothing") and this is not that.
  *
- * Which gateway and how to authenticate to it: `gatewayModelsRequest`, shared with
- * BYOK verification (OPENAI_BASE_URL / BYOK_VERIFY_MODELS_URL / BYOK_VERIFY_API_STYLE).
+ * Which gateway and how to authenticate to it: `gatewayModelsRequest`
+ * (OPENAI_BASE_URL / BYOK_VERIFY_MODELS_URL / BYOK_VERIFY_API_STYLE).
  *
  * Failures, always `{ error, reason }` and never a 500 for a dependency:
  *   503 llm_key_unavailable           no key for this account

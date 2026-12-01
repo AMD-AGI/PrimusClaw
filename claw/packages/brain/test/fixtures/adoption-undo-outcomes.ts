@@ -49,8 +49,8 @@ for (const result of CASES) {
     {
       handsUrl: "http://hands", created: false, token: "tok",
       identity: {
-        provider: "agent-sandbox", sessionId: "router-sess-9",
-        sandboxName: "sb-1", namespace: "ns",
+        provider: "safe-workload", workloadId: "wl-1",
+        platformKey: "pk", namespace: "ns",
       },
     } as never,
   ).catch(() => { /* the registration failure is the point; the undo is what we watch */ });

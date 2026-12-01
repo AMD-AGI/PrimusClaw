@@ -19,9 +19,8 @@
  *   (c) it could not be authenticated AND there is no row to record it on --
  *       the mapping is the ONLY thing left naming a running workload.
  *
- * (c) is reachable on the live deployment, not in theory: `CLAW_DEPLOY_MODE`
- * is unset (so "safe", not "kubernetes"), the provider is safe-workload with
- * real workload ids, and `loadPlatformKeyForSession` answers "" for a session
+ * (c) is reachable on the live deployment, not in theory: the provider is
+ * safe-workload with real workload ids, and `loadPlatformKeyForSession` answers "" for a session
  * whose config was never stamped, was cleared, or whose row is gone. SaFE
  * refuses an unauthenticated stop, the DAG row is absent so nothing can be
  * written down, and the mapping goes anyway -- leaving a GPU held by a

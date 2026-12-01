@@ -64,7 +64,7 @@ test("a new sandbox, and the same sandbox reused after a restart, are health-che
     async stop() {},
     async get() { return { running: true, healthy: true, state: "running" }; },
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
   restores.push(bindSandboxReuseEffects({ registerSandbox: () => {} }));
 
   const routed: Array<{ url: string; auth: string | null }> = [];

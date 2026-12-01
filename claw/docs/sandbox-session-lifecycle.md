@@ -365,8 +365,7 @@ changed after the session is created.
 
 `placement` absent, `null`, `{}` or `{"nodeLabels": {}}` means no placement: nothing is stored and the workload
 request is exactly what it was before the field existed. `config.placement` is server-managed and refused
-when a client sends it. A deployment that creates sandboxes through the Kubernetes agent-sandbox backend
-(`CLAW_DEPLOY_MODE=kubernetes`) refuses a placement rather than ignore it. Brain checks the placement again
+when a client sends it. Brain checks the placement again
 before it creates a sandbox or a multi-node cluster, and fails the run with `sandbox_placement_invalid`
 instead of creating either without it.
 

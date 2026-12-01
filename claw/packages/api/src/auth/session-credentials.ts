@@ -20,7 +20,6 @@
  */
 import type { PoolClient } from "pg";
 import { PLATFORM_KEY_REQUIRED } from "@claw/protocol";
-import { CLAW_DEPLOY_MODE } from "../config.js";
 import { db } from "../infra/db.js";
 import { resolveUserLlmKey } from "../llm/key-source.js";
 import { identityTokenSettings } from "./identity-token.js";
@@ -56,12 +55,12 @@ export function sessionCredentialPatch(user: UserInfo): Record<string, unknown> 
   return sealedCredentialFields({ platformKey: user.platformKey || "", llmApiKey: resolveUserLlmKey(user) || "" });
 }
 
-/** Whether this deployment, which must authenticate to SaFE, would run the caller's turn with no platform key. */
+/** Whether the caller's turn would run with no platform key to authenticate to SaFE. */
 function lacksPlatformKey(user: Pick<UserInfo, "platformKey">): boolean {
-  return CLAW_DEPLOY_MODE !== "kubernetes" && !user.platformKey;
+  return !user.platformKey;
 }
 
-/** Refuse only the deployment mode that must authenticate to SaFE. */
+/** Refuse a caller without the platform key SaFE authenticates with. */
 export function assertSessionCredentialsForDispatch(
   sessionId: string,
   user: UserInfo,
@@ -122,12 +121,8 @@ export async function stampSessionCredentials(
   user: UserInfo,
   client?: PoolClient,
 ): Promise<void> {
-  // Only the SaFE path needs a platform key: it is what creates the workload
-  // and what the platform-facts read authenticates with. In kubernetes/BYOK
-  // mode there is no SaFE workload and the caller's key is a virtual key, so
-  // demanding a platform key rejected every task and batch on a deployment
-  // whose own deploy.sh defaults CLAW_DEPLOY_MODE to "kubernetes" -- a 403 on
-  // the default configuration, from a check written for the other one.
+  // The platform key is what creates the workload and what the platform-facts
+  // read authenticates with.
   assertSessionCredentialsForDispatch(sessionId, user);
   const runner = client ?? db;
   await runner.query(

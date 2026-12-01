@@ -50,7 +50,7 @@ import {
   type AppSandboxRole,
   type ResolvedAppResources,
 } from "@claw/protocol";
-import { APP_CONTAINER_CAPS, APP_GRANT_ISSUE_TIMEOUT_MS, APP_GRANT_REVOKE_RETRY_MS, APP_RUNS_ENABLED, APP_SANDBOX_CAPS, SAFE_API_URL, isKubernetesMode } from "../config.js";
+import { APP_CONTAINER_CAPS, APP_GRANT_ISSUE_TIMEOUT_MS, APP_GRANT_REVOKE_RETRY_MS, APP_RUNS_ENABLED, APP_SANDBOX_CAPS, SAFE_API_URL } from "../config.js";
 import { devAuthBypassEnabled } from "../auth/middleware.js";
 import { isAdmin, type UserInfo } from "../auth/models.js";
 import { assertSessionCredentialsForDispatch, MissingPlatformKeyError, stampSessionCredentials } from "../auth/session-credentials.js";
@@ -164,8 +164,6 @@ export interface CallerAuth {
 }
 
 export class WorkspaceCheckUnavailableError extends Error {}
-/** The deployment has no SaFE to ask (kubernetes/BYOK mode): app runs cannot name a workspace there. */
-export class WorkspaceCheckUnsupportedError extends Error {}
 
 export interface AppRunPorts {
   enabled(): boolean;
@@ -202,9 +200,6 @@ export async function safeWorkspaceAccess(
     logger.warn({ workspaceId }, "app_run.workspace_check_skipped_dev_auth_bypass");
     return "ok";
   }
-  // kubernetes/BYOK mode has no SaFE and its callers hold an LLM-gateway key, not
-  // a SaFE credential: asking would answer 403 for a reason that is not theirs.
-  if (isKubernetesMode()) throw new WorkspaceCheckUnsupportedError("no SaFE in kubernetes mode");
   if (!SAFE_API_URL) throw new WorkspaceCheckUnavailableError("SAFE_API_URL is not configured");
   if (!auth.authorization && !auth.cookie) return "forbidden";
   const headers: Record<string, string> = {};
@@ -235,7 +230,6 @@ export async function safeWorkspaceAccess(
  */
 export async function safeWorkspaceVolumes(auth: CallerAuth, workspaceId: string): Promise<WorkspaceVolumes> {
   if (devAuthBypassEnabled()) throw new WorkspaceCheckUnavailableError("the dev auth bypass has no credential to read workspace volumes");
-  if (isKubernetesMode()) throw new WorkspaceCheckUnsupportedError("no SaFE in kubernetes mode");
   if (!SAFE_API_URL) throw new WorkspaceCheckUnavailableError("SAFE_API_URL is not configured");
   if (!auth.authorization && !auth.cookie) return { verdict: "forbidden" };
   const headers: Record<string, string> = {};
@@ -634,7 +628,6 @@ export async function checkAppRunRequest(
     const v = verdicts[i]!;
     const workspaceId = plan.workspaceIds[i]!;
     if (v.status === "rejected") {
-      if (v.reason instanceof WorkspaceCheckUnsupportedError) return refuse(501, "workspace_check_unsupported");
       logger.warn({ sessionId: req.sessionId, err: v.reason instanceof Error ? v.reason.message : String(v.reason) }, "app_run.workspace_check_unavailable");
       return refuse(503, "workspace_check_unavailable");
     }
@@ -673,7 +666,6 @@ async function checkTemplateMounts(
       try {
         answer = await ports.workspaceVolumes(auth, workspace);
       } catch (err) {
-        if (err instanceof WorkspaceCheckUnsupportedError) return refuse(501, "workspace_check_unsupported");
         logger.warn({ workspace, err: err instanceof Error ? err.message : String(err) }, "app_run.workspace_volumes_unavailable");
         return refuse(503, "workspace_check_unavailable");
       }

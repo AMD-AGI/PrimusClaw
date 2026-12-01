@@ -34,7 +34,7 @@ export type AttendedCaller =
   | { ok: false; error: "interactive_sign_in_required" | "service_client_not_allowed" };
 
 /**
- * `method` is how the global authentication hook recorded the request (null: no credential path did, as in BYOK mode and the
+ * `method` is how the global authentication hook recorded the request (null: no credential path did, as in the
  * development bypass). `via` is who stood behind the answer when it is a service, and null when it is the person.
  */
 export function classifyAttendedCaller(method: string | null, user: Pick<UserInfo, "delegation">, allowedClients: readonly string[]): AttendedCaller {

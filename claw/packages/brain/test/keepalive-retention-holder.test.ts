@@ -94,7 +94,7 @@ function stubContainer(): void {
     async get() { return { running: true, healthy: true }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restore.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restore.push(bindSandboxProviders({ safeWorkload: provider }));
   restore.push(bindContainerProbeEffects({
     exec: async () => ({ exitCode: 0, stdout: CLEAR_STATE, stderr: "" }),
   }));

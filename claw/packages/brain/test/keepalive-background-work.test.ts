@@ -74,7 +74,7 @@ function stubPingableProvider(): void {
     async get() { return { running: true, healthy: true }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 /**
@@ -447,7 +447,7 @@ test("the ping fan-out is bounded too, not just the probes", async () => {
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 
   // Every handle is uncached, so every one answers `unknown` and is pinged.
   await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0 });
@@ -514,7 +514,7 @@ test("a target's record is renewed before it waits its turn to be pinged", async
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 
   await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0 });
 
@@ -744,7 +744,7 @@ test("a sweep too large to finish defers the tail instead of letting it expire",
     },
     async stop() {},
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: slow, agentSandbox: slow });
+  restoreProviders = bindSandboxProviders({ safeWorkload: slow });
 
   const kv = manyPingableHandles(200);
   // The real budget is half the record TTL -- minutes -- so it is shortened

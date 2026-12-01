@@ -134,7 +134,7 @@ test("B3 ensureHands creates no workload for a placement that fails the check", 
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
   bindHandsKv({ async get() { return null; }, async put() { return 1; }, async update() { return 1; }, async delete() {} } as never);
   const request = {
     task_id: "task-1",

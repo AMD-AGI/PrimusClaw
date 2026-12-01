@@ -113,7 +113,7 @@ function bindRunningProvider(): () => void {
     async get() { return { running: true, healthy: true, state: "running" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  return bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  return bindSandboxProviders({ safeWorkload: provider });
 }
 
 test("the container probe finds a binding held under the legacy key", async () => {

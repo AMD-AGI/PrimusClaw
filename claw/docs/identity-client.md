@@ -217,7 +217,7 @@ never served keyless:
 | the key is another user's | 401 `key_subject_mismatch` |
 | the value is not an `ak-` key (including an empty `x-api-key`), SaFE does not know it or holds no keys for it | 401 `invalid_api_key` |
 | SaFE 5xx or no answer, a 200 that is not an answer | 503 `authentication_service_unavailable`, not remembered |
-| (no `AUTH_INTERNAL_TOKEN` to ask with, or no SaFE at all: the Kubernetes mode) | 500 `authentication_misconfigured` |
+| (no `AUTH_INTERNAL_TOKEN` to ask with, or no SaFE at all) | 500 `authentication_misconfigured` |
 
 Everything else is as it was. The header is not read for a token that is not delegated, for a service that is not
 named (an empty setting names none), for a client id that only looks like a named one (compared exactly as signed,
@@ -265,8 +265,6 @@ What has to be set up, and what is not done:
   caller's own `Authorization` header to SaFE, sends such a caller's platform key instead (nothing if they have none).
 - The roles in SaFE's answer are ignored, as the token's are: only
   `CLAW_IDENTITY_TOKEN_TRUSTED_ROLES` makes a token's caller an administrator.
-- The Kubernetes deployment mode has no SaFE to ask; a token's caller has no keys there, and a named service
-  that sends a key is refused (500 `authentication_misconfigured`), not served without one.
 
 **Administrators.** A person who signs in through the provider and is an administrator
 there reaches the admin pages (the sandbox admin page, for one) only if the operator
@@ -326,9 +324,6 @@ names differently, and then the setting should stay empty.
   this switch on, a connector's access token (scope `claw.connector`) is judged
   here and refused for its scope (403 `insufficient_scope`) instead of being
   answered as a request with no credential; with the switch off nothing changes.
-- It applies in the Kubernetes deployment mode too, where it is judged before the
-  gateway-key check. In that mode a Bearer value that looks like a JWT is a token,
-  not a key, once the switch is on.
 
 **Limits, stated.**
 
@@ -344,13 +339,12 @@ names differently, and then the setting should stay empty.
   is honoured for its whole life.
 - The roles in the token are not copied. A provider can be shared with other
   applications that define a role named `system-admin` for their own purposes, and
-  copying it would make that caller a platform operator of every tenant's sessions
-  (and, in the Kubernetes deployment mode, give it a route to admin that mode never
-  had). A user authenticated by a token is a plain user, as with a connector token and
-  with BYOK, unless the operator opts in with `CLAW_IDENTITY_TOKEN_TRUSTED_ROLES`; then
-  only the two platform administrator roles can be adopted, only when the provider
-  confirms them for that token as described under "Administrators", and in the
-  Kubernetes deployment mode too. No other provider role is mapped onto anything.
+  copying it would make that caller a platform operator of every tenant's sessions.
+  A user authenticated by a token is a plain user, as with a connector token, unless
+  the operator opts in with `CLAW_IDENTITY_TOKEN_TRUSTED_ROLES`; then only the two
+  platform administrator roles can be adopted, only when the provider confirms them
+  for that token as described under "Administrators". No other provider role is
+  mapped onto anything.
 - Nothing here issues keys. A token's user has the keys SaFE already holds for that
   person (see "Keys for a token's user"), and none where SaFE does not accept the token.
 - Only the Bearer header is read. A browser download by `?token=` is still an `ak-`

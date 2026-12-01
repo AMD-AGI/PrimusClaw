@@ -44,7 +44,7 @@ describe("an app run closed before it reached finishing is finished by the sweep
   const sql = async (text: string, params: unknown[] = []) => (await c.app.db.db.query(text, params)).rows as any[];
 
   before(async () => {
-    c = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", CLAW_DEPLOY_MODE: "kubernetes", LLM_KEY_SOURCE: "virtualKey" });
+    c = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", LLM_KEY_SOURCE: "virtualKey" });
     sweeper = await import("../src/tasks/sweeper.js");
     state = await import("../src/tasks/app-run-state.js");
     dispatcher = await import("../src/tasks/dispatcher.js");

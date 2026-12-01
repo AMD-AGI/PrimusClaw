@@ -37,7 +37,6 @@ const OWN_FILES = [
   join(root, "packages/api/test/identity-token-middleware.test.ts"),
   // What a session that acts as a user is not given: its sandbox's keys.
   join(root, "packages/brain/test/ensure-hands-acting-session-keys.test.ts"),
-  join(root, "packages/brain/test/ensure-hands-acting-session-keys-k8s.test.ts"),
 ];
 
 /**
@@ -57,7 +56,6 @@ const NEUTRAL_FILES = [
   join(root, "packages/api/test/github-review-own-key-chain.test.ts"),
   join(root, "packages/api/test/github-review-acting-dispatch-keys.test.ts"),
   join(root, "packages/brain/test/ensure-hands-acting-session-keys.test.ts"),
-  join(root, "packages/brain/test/ensure-hands-acting-session-keys-k8s.test.ts"),
 ];
 
 test("the default skill is the same text as the skill file anyone can import", () => {

@@ -6,7 +6,6 @@
   },
   "brain": {
     "extra-ca": "/etc/claw-ca",
-    "sandbox-template": "/etc/claw",
     "tmp": "/tmp"
   }
 }

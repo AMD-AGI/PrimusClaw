@@ -119,7 +119,7 @@ function recordStops(): string[] {
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
   return stopped;
 }
 
@@ -308,7 +308,7 @@ test("a stop this deployment cannot issue keeps the entry it would have deleted"
     async stop() { throw new SandboxStopUnavailable("no platform key for this deployment"); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
   healthyEndpoints();
 
   await sweepStaleHandsForTest();
@@ -385,7 +385,7 @@ test("a stop that never happened is not reported as a collection", async () => {
     async stop() { throw new SandboxStopUnavailable("no platform key for this deployment"); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
   healthyEndpoints();
 
   const lines = await captureLogLines(

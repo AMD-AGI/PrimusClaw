@@ -121,8 +121,7 @@ The distinctions do specific work:
 Three deployable components, all TypeScript, plus four external dependencies:
 PostgreSQL for durable state, NATS for both streaming (JetStream) and coordination (KV),
 S3 for workspace and asset storage, and a sandbox provider that creates containers on
-demand — either SaFE's workload API or an agent-sandbox router, selected by
-`CLAW_DEPLOY_MODE`.
+demand — SaFE's workload API.
 
 A request never travels directly from the API to a named Brain. The API publishes an
 execution request onto `tasks.execute`; a Brain replica pulls it from the shared durable

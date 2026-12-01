@@ -33,7 +33,7 @@ import {
   bindHandsKv, handsEntryKeys, readHandsEntry, reconcileReservedKeys, retentionStore,
   readRunLeaseState, sessionHasActiveRunLease,
 } from "./registry.js";
-import { getAgentSandboxProvider, getSafeWorkloadProvider } from "./factory.js";
+import { getSafeWorkloadProvider } from "./factory.js";
 import { dagsNamingWorkload, listAllDagHandles, releaseHandlesForWorkload } from "./handles.js";
 import type { HandleInfo } from "@claw/protocol";
 import { reconcileTargets, renewAndReap, type RosterConfig, type RosterStore } from "./admission-roster.js";
@@ -72,14 +72,10 @@ const sc = StringCodec();
 
 /** Minimal info needed by keepalive to ping a sandbox. */
 export interface SandboxEntry {
-  /** undefined / "safe-workload": SaFE path; "agent-sandbox": kubernetes path. */
-  provider?: "safe-workload" | "agent-sandbox";
-  workloadId?: string;   // safe-workload
-  platformKey?: string;  // safe-workload
-  sessionId?: string;    // agent-sandbox
-  sandboxName?: string;  // agent-sandbox
+  provider?: "safe-workload";
+  workloadId?: string;
+  platformKey?: string;
   namespace?: string;
-  userId?: string;       // agent-sandbox: BYOK identity forwarded to the Router
   /** Multi-node cluster workload id (= message id) for cascade reclaim. */
   messageId?: string;
 }
@@ -94,16 +90,14 @@ export interface SandboxEntry {
  */
 interface HandsKvEntry extends SharedVerdictFields, ReclaimEvidenceFields {
   status?: "pending" | "ready" | "reclaiming" | "closing";
-  provider?: "safe-workload" | "agent-sandbox";
+  provider?: "safe-workload";
   workloadId?: string;
-  sessionId?: string;
   sandboxName?: string;
   handsUrl: string;
   sandboxImage?: string | null;
   platformKey?: string;
   token?: string;
   namespace?: string;
-  userId?: string;
   createdAt?: string;
   /**
    * The key the run lease is under: the DAG root when the run has one, the
@@ -221,7 +215,7 @@ async function probeJobs(
   sessionId: string,
   opts?: { persistIdentity?: boolean },
 ): Promise<JobsProbeResult> {
-  const entry = { ...info, sessionId: info.sessionId || sessionId };
+  const entry = info;
   if (deps.countActiveShells) {
     // The roster read is substituted; the control-plane check is not. A
     // workload reported absent or terminal is that regardless of who counts
@@ -1272,24 +1266,17 @@ async function refreshRetentionLedger(
 /**
  * The sandbox an entry names, or null where it names none this can address.
  *
- * safe-workload needs a workload id and platform key; agent-sandbox needs a
- * session id. An entry short of either is not a sandbox with no work in it --
- * it is one nothing can be sent to, which is a different answer.
+ * It needs a workload id and platform key. An entry short of either is not a
+ * sandbox with no work in it -- it is one nothing can be sent to, which is a
+ * different answer.
  */
 function sandboxEntryFrom(info: HandsKvEntry): SandboxEntry | null {
-  const provider = info.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload";
-  const usable = provider === "agent-sandbox"
-    ? !!info.sessionId
-    : !!(info.workloadId && info.platformKey);
-  if (!usable) return null;
+  if (!(info.workloadId && info.platformKey)) return null;
   return {
-    provider,
+    provider: "safe-workload",
     workloadId: info.workloadId,
     platformKey: info.platformKey,
-    sessionId: info.sessionId,
-    sandboxName: info.sandboxName,
     namespace: info.namespace,
-    userId: info.userId,
     messageId: info.messageId || undefined,
   };
 }
@@ -1317,9 +1304,7 @@ export function pingTargetIdentity(entry: SandboxEntry): string {
  * exactly the number of doubly-named sandboxes.
  */
 function sandboxRegistryKey(entry: SandboxEntry): string {
-  return entry.provider === "agent-sandbox"
-    ? `agent:${entry.sessionId || ""}:${entry.namespace || ""}:${entry.sandboxName || ""}`
-    : `safe:${entry.workloadId || ""}`;
+  return `safe:${entry.workloadId || ""}`;
 }
 
 /**
@@ -1386,10 +1371,8 @@ async function deleteExpiredRetryRecord(
  */
 function entryIdentity(info: HandsKvEntry): string {
   return sandboxRegistryKey({
-    provider: info.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+    provider: "safe-workload",
     workloadId: info.workloadId,
-    sessionId: info.sessionId,
-    sandboxName: info.sandboxName,
     namespace: info.namespace,
   });
 }
@@ -1503,10 +1486,7 @@ async function shouldSkipExpiredRetry(
     workloadId: info.workloadId || entry?.workloadId || pending.workloadId,
     platformKey: info.platformKey || entry?.platformKey,
     token: info.token,
-    sessionId: info.sessionId || entry?.sessionId,
-    sandboxName: info.sandboxName || entry?.sandboxName,
     namespace: info.namespace || entry?.namespace,
-    userId: info.userId || entry?.userId,
     // Only from the handle. `pending.messageId` is the message the retry was
     // for, which every session has; the cascade field is a multi-node cluster
     // id, which only a multi-node handle records. Backfilled from the retry it
@@ -1624,11 +1604,9 @@ async function confirmExpiredRetryStop(
     if (!fresh || isTombstone(fresh)) return false;
     const parsed = JSON.parse(sc.decode(fresh.value)) as HandsKvEntry;
     if (!sameRegisteredSandbox(expected, {
-      provider: parsed.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+      provider: "safe-workload",
       workloadId: parsed.workloadId,
       platformKey: parsed.platformKey,
-      sessionId: parsed.sessionId,
-      sandboxName: parsed.sandboxName,
       namespace: parsed.namespace,
     })) {
       logger.info(
@@ -1702,11 +1680,9 @@ async function confirmExpiredRetryStop(
     if (!latest || isTombstone(latest)) return false;
     const parsed = JSON.parse(sc.decode(latest.value)) as HandsKvEntry;
     if (!sameRegisteredSandbox(expected, {
-      provider: parsed.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+      provider: "safe-workload",
       workloadId: parsed.workloadId,
       platformKey: parsed.platformKey,
-      sessionId: parsed.sessionId,
-      sandboxName: parsed.sandboxName,
       namespace: parsed.namespace,
     })) {
       logger.info(
@@ -1752,19 +1728,9 @@ export function registerSandbox(sessionId: string, entry: SandboxEntry): void {
   logger.info({ sessionId, workloadId: entry.workloadId }, "keepalive.registered");
 }
 
+/** Whether two registrations name the same workload. */
 function sameRegisteredSandbox(a: SandboxEntry, b: SandboxEntry): boolean {
-  const aAgent = a.provider === "agent-sandbox";
-  const bAgent = b.provider === "agent-sandbox";
-  if (aAgent !== bAgent) return false;
-  return aAgent
-    ? !!(
-      a.sessionId
-      && a.sessionId === b.sessionId
-      && a.sandboxName
-      && a.sandboxName === b.sandboxName
-      && (a.namespace || "") === (b.namespace || "")
-    )
-    : !!(a.workloadId && a.workloadId === b.workloadId);
+  return !!(a.workloadId && a.workloadId === b.workloadId);
 }
 
 /**
@@ -1890,10 +1856,8 @@ export function markHandsIdle(
 
       // Verdicts measured while the task held the sandbox cannot cross re-idling.
       forgetBackgroundWork(sandboxRegistryKey({
-        provider: info.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+        provider: "safe-workload",
         workloadId: info.workloadId,
-        sessionId: info.sessionId,
-        sandboxName: info.sandboxName,
         namespace: info.namespace,
       }));
 
@@ -2012,7 +1976,7 @@ async function renewCensusTargets(
   targets: Map<string, RegisteredSandbox>,
 ): Promise<void> {
   for (const registered of targets.values()) {
-    const sid = registered.entry.sessionId || registered.sessionId;
+    const sid = registered.sessionId;
     if (!sid) continue;
     try {
       const existing = await readHandsEntry(deps.kv, sid);
@@ -2482,17 +2446,9 @@ function peekBackgroundWork(
   return { state: "unknown", source: "none" };
 }
 
-/**
- * Whether the handle contains enough control-plane identity to query EnvD jobs.
- *
- * agent-sandbox needs both the Router session id (header) and the CodeInterpreter
- * name (URL path). sessionId alone still builds `.../code-interpreters//...`,
- * which 404s as jobs-unavailable and never reclaim.
- */
+/** Whether the handle contains enough control-plane identity to query EnvD jobs. */
 function canProbeJobs(info: HandsKvEntry, sessionId: string): boolean {
-  return info.provider === "agent-sandbox"
-    ? !!(info.sessionId || sessionId) && !!info.sandboxName
-    : !!(info.workloadId && info.platformKey);
+  return !!(info.workloadId && info.platformKey);
 }
 
 /** Whether this sandbox identity needs a new background-work probe. */
@@ -3774,13 +3730,10 @@ async function collectDagTargets(deps: KeepaliveDeps, census: TargetCensus): Pro
     for (const [dagRoot, handles] of await (deps.listDagHandles ?? listAllDagHandles)()) {
       for (const info of Object.values(handles)) {
         const entry: SandboxEntry = {
-          provider: info.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+          provider: "safe-workload",
           workloadId: info.workload_id,
           platformKey: info.platform_key,
-          sessionId: info.session_id,
-          sandboxName: info.sandbox_name,
           namespace: info.namespace,
-          userId: info.user_id,
         };
         // A handle written before its workload can serve anything is not a
         // ping target. The registration happens as soon as SaFE assigns an id,
@@ -3790,9 +3743,7 @@ async function collectDagTargets(deps: KeepaliveDeps, census: TargetCensus): Pro
         // never unhealthy. The session-row scan already skips PENDING for the
         // same reason.
         if (info.pending) continue;
-        const usable = entry.provider === "agent-sandbox"
-          ? !!entry.sessionId : !!(entry.workloadId && entry.platformKey);
-        if (!usable) continue;
+        if (!(entry.workloadId && entry.platformKey)) continue;
         const key = sandboxRegistryKey(entry);
         census.seenIdentities.add(key);
         if (!census.targets.has(key)) {
@@ -3800,7 +3751,7 @@ async function collectDagTargets(deps: KeepaliveDeps, census: TargetCensus): Pro
           // Using the root here made reportTerminalFailure and the ping renew
           // look up a key that never exists.
           census.targets.set(key, {
-            sessionId: entry.sessionId || dagRoot,
+            sessionId: dagRoot,
             entry,
           });
         }
@@ -4202,30 +4153,20 @@ async function pingSandbox(
   target: RegisteredSandbox,
 ): Promise<KeepaliveFailure | null> {
   const { sessionId, entry } = target;
-  const isAgent = entry.provider === "agent-sandbox";
-  if (isAgent ? !entry.sessionId : (!entry.workloadId || !entry.platformKey)) return null;
+  if (!entry.workloadId || !entry.platformKey) return null;
 
   try {
-    // A control-plane status read on both providers, and no command in the
-    // container. Live targets still need a Running check; idle reclaim reads
-    // the EnvD jobs roster separately and does not refresh LastActivity.
-    const status = isAgent
-      ? await getAgentSandboxProvider().get({
-        provider: "agent-sandbox",
-        id: entry.sessionId!,
-        sandboxName: entry.sandboxName ?? "",
-        namespace: entry.namespace ?? "",
-        handsBaseUrl: "",
-        userId: entry.userId,
-      })
-      : await getSafeWorkloadProvider().get({
-        provider: "safe-workload",
-        id: entry.workloadId!,
-        sandboxName: entry.workloadId!,
-        namespace: entry.namespace ?? "",
-        handsBaseUrl: "",
-        platformKey: entry.platformKey!,
-      });
+    // A control-plane status read, and no command in the container. Live
+    // targets still need a Running check; idle reclaim reads the EnvD jobs
+    // roster separately and does not refresh LastActivity.
+    const status = await getSafeWorkloadProvider().get({
+      provider: "safe-workload",
+      id: entry.workloadId,
+      sandboxName: entry.workloadId,
+      namespace: entry.namespace ?? "",
+      handsBaseUrl: "",
+      platformKey: entry.platformKey,
+    });
     if (status.state === "terminal") {
       throw new SandboxRuntimeTerminalError(
         status.reason ?? "sandbox_workload_terminal",
@@ -4269,7 +4210,7 @@ async function pingSandbox(
     if (error instanceof SandboxRuntimeTerminalError && !target.retention) {
       await reportTerminalFailure(
         deps,
-        entry.sessionId || sessionId,
+        sessionId,
         targetKey,
         error.reason,
       );

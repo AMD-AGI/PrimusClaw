@@ -26,7 +26,7 @@ describe("sealed session credentials", { skip }, () => {
   let stamp: typeof import("../src/auth/session-credentials.js")["stampSessionCredentials"];
 
   before(async () => {
-    h = await startAdmissionCluster({ CLAW_DEPLOY_MODE: "safe" });
+    h = await startAdmissionCluster({});
     mod = await import("../src/auth/sealed-session-credentials.js");
     stamp = (await import("../src/auth/session-credentials.js")).stampSessionCredentials;
   });
