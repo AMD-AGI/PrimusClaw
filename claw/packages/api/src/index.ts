@@ -75,6 +75,7 @@ import { registerInternalSkillRoutes } from "./routes/internal-skills.js";
 import { registerTaskDagRoutes } from "./routes/task-dags.js";
 import { registerTaskRoutes } from "./routes/tasks.js";
 import { registerRunRoutes } from "./runs/routes.js";
+import { registerCodeChangeRoutes } from "./code-changes/routes.js";
 import { registerWorkbenchRoutes } from "./workbenches/routes.js";
 import { registerTriggerRoutes } from "./routes/triggers.js";
 import { startTriggerScheduler } from "./triggers/scheduler.js";
@@ -441,6 +442,7 @@ async function main() {
   await registerTaskDagRoutes(app);
   await registerTaskRoutes(app);
   await registerRunRoutes(app);
+  await registerCodeChangeRoutes(app);
   await registerWorkbenchRoutes(app);
   await registerModelsRoutes(app);
   await registerMeRoutes(app);

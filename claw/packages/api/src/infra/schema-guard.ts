@@ -52,6 +52,18 @@ export interface PresentColumn {
 }
 
 export const REQUIRED_SCHEMA: SchemaRequirement[] = [
+  // Absent, every code-change route fails, and so does every session delete, which reads the held attempts.
+  {
+    table: "claw_code_changes",
+    columns: ["owner_user_id", "change_id", "spec", "spec_digest", "run_options"],
+  },
+  {
+    table: "claw_code_change_attempts",
+    columns: [
+      "owner_user_id", "change_id", "attempt", "session_id", "run_id", "outcome", "violations", "detail",
+      "manifest", "manifest_digest", "retention_state", "hold_until", "released_at", "settled_at",
+    ],
+  },
   {
     table: "claw_sessions",
     // The cleanup columns are in the list because deleting a session writes

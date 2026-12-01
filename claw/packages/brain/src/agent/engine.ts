@@ -18,6 +18,7 @@ import { resolveToolIds } from "../tools/resolve.js";
 import { marketplaceToolIds, pluginToolsHaveHooks, resolvePluginToolsFromMessage } from "../tasks/plugin-from-message.js";
 import { loadRules } from "./rules.js";
 import { bindRepo, renderRepoBlock, repoWithoutSandbox } from "../workspace/repo-binding.js";
+import { collectCodeChange, prepareCodeChange, renderCodeChangeBlock, type CodeChangeContext, type CodeChangeState } from "../workspace/code-change.js";
 import { sandboxUnavailableOf } from "../sandbox/errors.js";
 import { repoSkillsToList } from "../workspace/repo-skills.js";
 import { normalizeMcpConfigs, originsSendingPlaceholder } from "../clients/mcp-config.js";
@@ -52,7 +53,7 @@ import {
 } from "../config.js";
 import { a2aApprovalHold } from "../clients/a2a.js";
 import { WebSearchService, WebFetchService, SimpleSessionCostTracker } from "../tools/web/index.js";
-import { isReasoningEffort, namedUserSkills, type ExecuteRequest, type ExecuteResult, type EventCallback } from "@claw/protocol";
+import { isReasoningEffort, namedUserSkills, parseCodeChangeTurn, type ExecuteRequest, type ExecuteResult, type EventCallback } from "@claw/protocol";
 import type { ExecuteExtras } from "./index.js";
 import { untheadedRunIdentity, type RunIdentity } from "../tasks/run-identity.js";
 import { HookRunner, registryHasAny } from "./hooks.js";
@@ -433,7 +434,26 @@ export class AgentEngine {
       metrics.onUserSkillList("worker", personal.lines.length, personal.listed.length, personal.omitted);
     }
 
-    const repoBlock = binding ? renderRepoBlock(binding, repoProgressive.length) : "";
+    // An attempt of a code change: the bound working tree put at the attempt's commit and the input files placed, before the
+    // model is asked anything (workspace/code-change.ts). No `code_change` on the request, nothing here runs.
+    const codeChangeTurn = request.code_change ? parseCodeChangeTurn(request.code_change) : null;
+    if (codeChangeTurn && !codeChangeTurn.ok) logger.warn({ sessionId, reason: codeChangeTurn.error }, "code_change.turn_refused");
+    const codeChangeCtx: CodeChangeContext | null = codeChangeTurn?.ok && binding
+      ? { sessionPrefix: `users/${request.user_id || "default"}/sessions/${request.session_id}/`, dir: binding.path, signal }
+      : null;
+    const codeChange: { turn: NonNullable<ExecuteRequest["code_change"]>; state: CodeChangeState } | null = codeChangeTurn?.ok && codeChangeCtx
+      ? {
+          turn: codeChangeTurn.turn,
+          state: await prepareCodeChange(
+            repoSandbox && "hands" in repoSandbox && binding!.state !== "failed" ? repoSandbox.hands : null,
+            codeChangeTurn.turn, codeChangeCtx,
+          ),
+        }
+      : null;
+    const repoBlock = [
+      binding ? renderRepoBlock(binding, repoProgressive.length) : "",
+      codeChange && binding ? renderCodeChangeBlock(codeChange.turn, codeChange.state, binding.path) : "",
+    ].filter(Boolean).join("\n\n");
 
     const rules = loadRules();
     const hintsInSystem = skillHintsInSystemFor(request.user_id);
@@ -812,6 +832,16 @@ export class AgentEngine {
         await onEvent({ type: "toolUsed", tool: hook.name, status: "start", brief: "Post-hook" });
         await (await sandbox()).callTool(hook.name, hook.args);
         await onEvent({ type: "toolUsed", tool: hook.name, status: "success" });
+      }
+
+      // 9b. A code change's artifacts, taken from the sandbox the loop ended in.
+      // Not collecting fails the attempt (artifacts_unavailable) through its record; it does not fail the run.
+      if (codeChange && codeChangeCtx) {
+        try {
+          await collectCodeChange(await sandbox(), codeChange.turn, codeChange.state, codeChangeCtx);
+        } catch (err) {
+          logger.warn({ sessionId, err: (err as Error)?.message }, "code_change.collect_failed");
+        }
       }
 
       // 10. Build skillsUsed map: only skills the Agent actually read during this run.

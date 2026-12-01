@@ -109,6 +109,100 @@ export const CODE_CHANGE_RESULT_FILE = "result.json";
 export const CODE_CHANGE_VERIFICATION_DIR = "verification";
 export const CODE_CHANGE_PATCH_FILE = "patch.diff";
 
+/**
+ * The directory under an attempt's session prefix in the object store that holds
+ * its input files (`in/<path>`), its artifacts (`out/<name>`) and Brain's setup
+ * record (`setup.json`). Written by the API and Brain only: the workspace sync
+ * neither restores it into a sandbox nor prunes it.
+ */
+export const CODE_CHANGE_STORE_DIR = ".code-changes";
+export const CODE_CHANGE_SETUP_FILE = "setup.json";
+
+export function codeChangeInputKey(sessionPrefix: string, path: string): string {
+  return `${sessionPrefix}${CODE_CHANGE_STORE_DIR}/in/${path}`;
+}
+
+export function codeChangeArtifactKey(sessionPrefix: string, name: string): string {
+  return `${sessionPrefix}${CODE_CHANGE_STORE_DIR}/out/${name}`;
+}
+
+export function codeChangeSetupKey(sessionPrefix: string): string {
+  return `${sessionPrefix}${CODE_CHANGE_STORE_DIR}/${CODE_CHANGE_SETUP_FILE}`;
+}
+
+/** Whether a path relative to a session prefix is under the code-change store. */
+export function isCodeChangeStorePath(rel: string): boolean {
+  return rel === CODE_CHANGE_STORE_DIR || rel.startsWith(`${CODE_CHANGE_STORE_DIR}/`);
+}
+
+/** The most verification files an attempt's artifacts may hold. */
+export const CODE_CHANGE_MAX_VERIFICATION_FILES = 200;
+
+/**
+ * What a turn of an attempt's session is handed (`ExecuteRequest.code_change`),
+ * kept in the session's `config.code_change` by the API, which alone writes it.
+ */
+export interface CodeChangeTurn {
+  change_id: string;
+  attempt: number;
+  spec_digest: string;
+  spec: CodeChangeSpec;
+}
+
+/**
+ * Check a `config.code_change` value again where it is used. Brain builds shell
+ * commands out of the commit and the paths, and does not know the value came
+ * from the API that checked it.
+ */
+export function parseCodeChangeTurn(raw: unknown): { ok: true; turn: CodeChangeTurn } | { ok: false; error: string } {
+  if (!isObject(raw)) return { ok: false, error: "code_change must be an object" };
+  if (typeof raw.change_id !== "string" || !CODE_CHANGE_ID_RE.test(raw.change_id)) return { ok: false, error: "code_change.change_id is invalid" };
+  if (!intIn(raw.attempt, 1, CODE_CHANGE_MAX_ATTEMPTS)) return { ok: false, error: "code_change.attempt is invalid" };
+  if (typeof raw.spec_digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(raw.spec_digest)) return { ok: false, error: "code_change.spec_digest is invalid" };
+  const s = raw.spec;
+  if (!isObject(s) || !isObject(s.repo) || !isObject(s.limits) || !Array.isArray(s.inputs) || !Array.isArray(s.allowed_paths)) {
+    return { ok: false, error: "code_change.spec is invalid" };
+  }
+  if (s.change_id !== raw.change_id) return { ok: false, error: "code_change.spec.change_id does not match" };
+  if (typeof s.repo.commit !== "string" || !CODE_CHANGE_COMMIT_RE.test(s.repo.commit)) return { ok: false, error: "code_change.spec.repo.commit is invalid" };
+  const repo = parseSessionRepo({ url: s.repo.url });
+  if (!repo.ok) return { ok: false, error: "code_change.spec.repo.url is invalid" };
+  if (typeof s.brief !== "string") return { ok: false, error: "code_change.spec.brief is invalid" };
+  for (const i of s.inputs) {
+    if (!isObject(i) || relativePathError(i.path) || typeof i.sha256 !== "string" || !CODE_CHANGE_SHA256_RE.test(i.sha256)
+      || !intIn(i.size, 0, CODE_CHANGE_INPUT_MAX_BYTES)) {
+      return { ok: false, error: "code_change.spec.inputs is invalid" };
+    }
+  }
+  const allowed = parseAllowedPaths(s.allowed_paths);
+  if (!allowed.ok) return { ok: false, error: "code_change.spec.allowed_paths is invalid" };
+  const limits = parseLimits(s.limits);
+  if (!limits.ok) return { ok: false, error: "code_change.spec.limits is invalid" };
+  if (digestOf(s) !== raw.spec_digest) return { ok: false, error: "code_change.spec does not match its digest" };
+  return { ok: true, turn: raw as unknown as CodeChangeTurn };
+}
+
+/** Brain's record of setting an attempt up and collecting its artifacts (`setup.json`). */
+export interface CodeChangeSetup {
+  version: 1;
+  base: "checked_out" | "unavailable" | "not_reached";
+  inputs: "placed" | "failed" | "not_reached";
+  /** True once the patch (and the result and verification files that exist) were copied to the store. */
+  collected: boolean;
+  /** One line on what failed, secrets scrubbed; `""` when nothing did. */
+  detail: string;
+}
+
+/** A setup record as read back; anything that is not one reads as nothing reached. */
+export function parseCodeChangeSetup(raw: unknown): CodeChangeSetup {
+  const none: CodeChangeSetup = { version: 1, base: "not_reached", inputs: "not_reached", collected: false, detail: "" };
+  if (!isObject(raw) || raw.version !== 1) return none;
+  const base = raw.base === "checked_out" || raw.base === "unavailable" ? raw.base : "not_reached";
+  const inputs = raw.inputs === "placed" || raw.inputs === "failed" ? raw.inputs : "not_reached";
+  const detail = typeof raw.detail === "string" ? raw.detail.slice(0, 300) : "";
+  return { version: 1, base, inputs, collected: raw.collected === true && base === "checked_out", detail };
+}
+
 const SPEC_KEYS = new Set(["change_id", "repo", "brief", "inputs", "allowed_paths", "limits"]);
 const REPO_KEYS = new Set(["url", "commit"]);
 const INPUT_KEYS = new Set(["path", "content_base64", "sha256"]);

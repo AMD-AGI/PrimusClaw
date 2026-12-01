@@ -336,7 +336,7 @@ export async function dispatchTaskToBrain(
       task.sandbox_only = true;
     }
     const sessionMeta = (await db.query(
-      "SELECT parent_session_id, team_role, model, effort, config->'repo' AS repo, config->'placement' AS placement FROM claw_sessions WHERE session_id = $1",
+      "SELECT parent_session_id, team_role, model, effort, config->'repo' AS repo, config->'placement' AS placement, config->'code_change' AS code_change FROM claw_sessions WHERE session_id = $1",
       [sessionId],
     )).rows[0];
     if (sessionMeta?.parent_session_id) {
@@ -359,6 +359,11 @@ export async function dispatchTaskToBrain(
     // idle reclaim is a new one. No field at all for a session with no binding.
     const sessionRepo = sessionRepoFromRow(sessionMeta, sessionId);
     if (sessionRepo) task.repo = sessionRepo;
+    // The code change this session is an attempt at (code-changes/routes.ts), checked again by Brain before it acts on it.
+    // Only on the attempt's own run, which is the first: once its id is recorded a later turn of the session would set the
+    // tree up again and copy over the artifacts being judged. Nor on a sandbox-only run, which asks the model nothing.
+    const codeChange = sessionMeta?.code_change as { run_id?: unknown } | null | undefined;
+    if (codeChange && codeChange.run_id === undefined && !task.sandbox_only) task.code_change = codeChange;
     // Where the session's sandboxes may run, read now for the same reason: the sandbox this
     // turn opens may be a rebuild, and it has to land where the first one was allowed to.
     const sessionPlacement = sessionPlacementFromRow(sessionMeta, sessionId);

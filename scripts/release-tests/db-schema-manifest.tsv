@@ -46,7 +46,12 @@ table	claw_answer_feedback	session_id
 table	claw_answer_feedback	message_id
 table	claw_answer_feedback	vote
 table	claw_answer_feedback	reason
+table	claw_code_changes	spec_digest
+table	claw_code_change_attempts	manifest_digest
+table	claw_code_change_attempts	hold_until
 index	idx_events_unprocessed	-
+index	idx_code_change_attempts_session	-
+index	idx_code_change_attempts_held	-
 index	idx_claw_sessions_status_event_at	-
 index	uq_tools_name_version_active	-
 index	uq_plugins_name_version_active	-

@@ -12,7 +12,8 @@ import { createHash } from "node:crypto";
 import {
   classifyCodeChange, decideCancel, decideRelease, decideRetry, digestOf, canonicalJson,
   isPathAllowed, manifestDigest, parseCodeChangeSpec, patchPaths, pathViolations, retentionAt,
-  artifactNameError, CODE_CHANGE_OUTCOMES,
+  artifactNameError, CODE_CHANGE_OUTCOMES, codeChangeArtifactKey, codeChangeInputKey, codeChangeSetupKey,
+  isCodeChangeStorePath, parseCodeChangeSetup, parseCodeChangeTurn,
   type CodeChangeFacts, type CodeChangeManifest, type CodeChangeSpec,
 } from "../src/code-change.js";
 
@@ -385,4 +386,57 @@ test("cancel stops the running attempt, and is a no-op once every attempt has en
   assert.deepEqual(decideCancel([{ attempt: 1, outcome: "agent_failed" }, { attempt: 2, outcome: null }]), { action: "cancel", attempt: 2 });
   assert.deepEqual(decideCancel([{ attempt: 1, outcome: "changed" }]), { action: "already_terminal" });
   assert.deepEqual(decideCancel([]), { action: "already_terminal" });
+});
+
+// --- what a turn is handed, and what Brain records -------------------------------------
+
+function turn(over: Record<string, unknown> = {}): Record<string, unknown> {
+  const r = parseCodeChangeSpec(request());
+  assert.ok(r.ok);
+  return { change_id: "change-1", attempt: 1, spec_digest: r.spec_digest, spec: r.spec, ...over };
+}
+
+test("a turn's code change is accepted only as the API wrote it", () => {
+  const ok = parseCodeChangeTurn(turn());
+  assert.ok(ok.ok, ok.ok ? "" : ok.error);
+  const s = spec();
+  const cases: Array<[Record<string, unknown>, string]> = [
+    [{ attempt: 0 }, "code_change.attempt is invalid"],
+    [{ change_id: "change-2" }, "code_change.spec.change_id does not match"],
+    [{ spec_digest: "sha256:" + "0".repeat(64) }, "code_change.spec does not match its digest"],
+    [{ spec: { ...s, repo: { ...s.repo, commit: "main; rm -rf /" } } }, "code_change.spec.repo.commit is invalid"],
+    [{ spec: { ...s, inputs: [{ path: "../x", sha256: hex(""), size: 0 }] } }, "code_change.spec.inputs is invalid"],
+    [{ spec: { ...s, allowed_paths: ["src/*"] } }, "code_change.spec.allowed_paths is invalid"],
+  ];
+  for (const [over, error] of cases) {
+    const r = parseCodeChangeTurn(turn(over));
+    assert.equal(r.ok, false, JSON.stringify(over));
+    assert.equal(r.ok ? "" : r.error, error);
+  }
+  assert.deepEqual(parseCodeChangeTurn("x"), { ok: false, error: "code_change must be an object" });
+});
+
+test("a setup record that is not one reads as nothing reached, and collected needs the base", () => {
+  const none = { version: 1, base: "not_reached", inputs: "not_reached", collected: false, detail: "" };
+  assert.deepEqual(parseCodeChangeSetup(null), none);
+  assert.deepEqual(parseCodeChangeSetup({ version: 2, base: "checked_out" }), none);
+  assert.deepEqual(
+    parseCodeChangeSetup({ version: 1, base: "checked_out", inputs: "placed", collected: true, detail: "d" }),
+    { version: 1, base: "checked_out", inputs: "placed", collected: true, detail: "d" },
+  );
+  assert.deepEqual(
+    parseCodeChangeSetup({ version: 1, base: "unavailable", inputs: "bogus", collected: true, detail: 7 }),
+    { version: 1, base: "unavailable", inputs: "not_reached", collected: false, detail: "" },
+  );
+});
+
+test("the store keys sit under the session prefix, in a directory the workspace sync leaves alone", () => {
+  const prefix = "users/u1/sessions/s1/";
+  assert.equal(codeChangeInputKey(prefix, "brief/notes.md"), "users/u1/sessions/s1/.code-changes/in/brief/notes.md");
+  assert.equal(codeChangeArtifactKey(prefix, "patch.diff"), "users/u1/sessions/s1/.code-changes/out/patch.diff");
+  assert.equal(codeChangeSetupKey(prefix), "users/u1/sessions/s1/.code-changes/setup.json");
+  assert.equal(isCodeChangeStorePath(".code-changes"), true);
+  assert.equal(isCodeChangeStorePath(".code-changes/out/patch.diff"), true);
+  assert.equal(isCodeChangeStorePath(".code-changes-x/a"), false);
+  assert.equal(isCodeChangeStorePath("src/.code-changes/a"), false);
 });
