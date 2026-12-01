@@ -24,6 +24,8 @@
  *       over the rest is said to be open, once, and the rows go (no row outlives its asker's last line, and no worker repeats it)
  *   O10b and when Claw answers again within that hour, what came meanwhile is told before the rest is said to be open, and the rows go
  *   O11 a chat that cannot be written to does not make a view unread: the views were read, so the rows go after the tries, not never
+ *   O12 nor does it keep the rows of a review that ended while another was open (the result could not be said), nor those of a follow whose
+ *       reviews all ended, once the follow's deadline is past; before the deadline they are kept for the next worker
  *   O7 where Claw made no item of it (a Claw without review items: the session is made here) nothing sums it up, and it is acknowledged as any
  *      review is
  *   O8 a review that fell back to a local session mid rollout and is asked again as an item has no handoff to say where it came from (the retry
@@ -249,9 +251,15 @@ test("O3b sent for the person, a request of which Claw started some and queued t
   assert.deepEqual(cards(world), [], "and still no card");
 });
 
-/** A follow of an item that failed, as a worker that was down for a day finds it in the store: its deadline has passed, nothing has read it. */
-function overdueFollow(world: HandoffWorld): AskerFollow {
-  world.claw.views.set("item-1", [{ status: "waiting_for_reviewer", prUrl: LINK, waitingFor: "failed" }]);
+/** The stored follow of review item `itemId` (a pull request `number`) of the batch `batchId`, as a worker that stopped left it. */
+function storedFollow(
+  world: HandoffWorld,
+  itemId: string,
+  number: number,
+  batchId: string,
+  deadlineIn: number,
+  onBehalf = true,
+): void {
   const review = reviewTurn({
     requesterId: "aad-a",
     requesterName: "Alice",
@@ -260,12 +268,12 @@ function overdueFollow(world: HandoffWorld): AskerFollow {
     actorUserId: "u-bob",
     actorName: "Bob",
     actorChannelId: "29:b",
-    pull: { owner: "AMD-AGI", repo: "Hyperloom", number: 12 },
+    pull: { owner: "AMD-AGI", repo: "Hyperloom", number },
     fromGroup: false,
-    onBehalf: true,
+    onBehalf,
     item: {
-      target: { owner: "AMD-AGI", repo: "Hyperloom", number: 12 },
-      itemId: "item-1",
+      target: { owner: "AMD-AGI", repo: "Hyperloom", number },
+      itemId,
       seq: 1,
       title: "",
       sessionId: "",
@@ -279,17 +287,25 @@ function overdueFollow(world: HandoffWorld): AskerFollow {
     },
   });
   world.store.reviewDelegation.addAskerFollow({
-    itemId: "item-1",
-    batchId: "item-1",
+    itemId,
+    batchId,
     review: followRecord(review, {}),
     reference: { conversation: { id: ALICE_DM } },
-    deadline: world.store.now() - 60,
+    deadline: world.store.now() + deadlineIn,
   });
-  return new AskerFollow(
-    world.deps,
-    new ItemCards(world.deps, () => false),
-    new Notices(world.deps, () => Promise.resolve()),
-  );
+}
+
+const followOf = (world: HandoffWorld): AskerFollow =>
+  new AskerFollow(world.deps, new ItemCards(world.deps, () => false), new Notices(world.deps, () => Promise.resolve()));
+
+/**
+ * A follow of an item that failed, as a worker that was down for a day finds it in the store: its deadline has passed (`deadlineIn` seconds
+ * from now, a minute ago by default), nothing has read it.
+ */
+function overdueFollow(world: HandoffWorld, deadlineIn = -60): AskerFollow {
+  world.claw.views.set("item-1", [{ status: "waiting_for_reviewer", prUrl: LINK, waitingFor: "failed" }]);
+  storedFollow(world, "item-1", 12, "item-1", deadlineIn);
+  return followOf(world);
 }
 
 test("O6b a worker that starts past a follow's deadline reads the view once before saying the rest is open, so a failure that came meanwhile is told", async () => {
@@ -347,9 +363,6 @@ function failSends(world: HandoffWorld, conversation: string): () => void {
   };
 }
 
-const later = (world: HandoffWorld): AskerFollow =>
-  new AskerFollow(world.deps, new ItemCards(world.deps, () => false), new Notices(world.deps, () => Promise.resolve()));
-
 test("O10 when Claw cannot answer any read at the deadline, the follow reads again for an hour and then says the rest is open, once", async () => {
   const world = handoffWorld();
   const follow = overdueFollow(world);
@@ -370,7 +383,7 @@ test("O10 when Claw cannot answer any read at the deadline, the follow reads aga
     "and the follow is let go: no row outlives that line",
   );
   // A worker that starts now has nothing to follow, so the line is not said again.
-  assert.equal(later(world).resume(), 0);
+  assert.equal(followOf(world).resume(), 0);
   for (let i = 0; i < 40; i += 1) await world.clock.advance(30_000);
   assert.equal(texts(world, true).length, 1);
 });
@@ -407,4 +420,43 @@ test("O11 a chat that cannot be written to does not make a view unread: the rows
   }
   assert.deepEqual(texts(world, true), [], "nothing could be said");
   assert.deepEqual(world.store.reviewDelegation.askerFollows(), [], "and the follow is not kept for ever");
+});
+
+test("O12 a result that cannot be said does not keep the follow past its deadline: not one that ended beside an open review, not one that ended alone", async () => {
+  // (typed requests, whose end is news: item-1 ended, item-2 is still open at the deadline, and every send into the chat fails)
+  const world = handoffWorld();
+  world.claw.views.set("item-1", [DONE]);
+  world.claw.views.set("item-2", [{ status: "in_progress", prUrl: LINK }]);
+  storedFollow(world, "item-1", 12, "item-1", -60, false);
+  storedFollow(world, "item-2", 13, "item-1", -60, false);
+  const restore = failSends(world, ALICE_DM);
+  try {
+    assert.equal(followOf(world).resume(), 2);
+    for (let i = 0; i < 60; i += 1) await world.clock.advance(30_000);
+    await world.service.idle();
+  } finally {
+    restore();
+  }
+  assert.deepEqual(world.store.reviewDelegation.askerFollows(), [], "both rows went with the deadline");
+
+  // (every review ended and nothing could be said: kept for the next worker while the deadline is ahead, let go after it)
+  const alone = handoffWorld();
+  alone.claw.views.set("item-1", [DONE]);
+  const stop = failSends(alone, ALICE_DM);
+  try {
+    storedFollow(alone, "item-1", 12, "item-1", 3600, false);
+    const first = followOf(alone);
+    assert.equal(first.resume(), 1);
+    for (let i = 0; i < 40; i += 1) await alone.clock.advance(30_000);
+    await first.idle();
+    assert.equal(alone.store.reviewDelegation.askerFollows().length, 1, "kept: the deadline is an hour ahead");
+    await alone.clock.advance(2 * 3600_000);
+    const next = followOf(alone);
+    assert.equal(next.resume(), 1);
+    for (let i = 0; i < 40; i += 1) await alone.clock.advance(30_000);
+    await next.idle();
+  } finally {
+    stop();
+  }
+  assert.deepEqual(alone.store.reviewDelegation.askerFollows(), [], "let go: the deadline is past");
 });

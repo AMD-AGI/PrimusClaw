@@ -182,7 +182,11 @@ export class AskerFollow {
           // (all ended, and what they ended with could not be said yet: said again, a while longer)
           await this.deps.clock.sleep(this.viewMs);
           if (!(await this.tryFlush(entries, conversation, state))) tries += 1;
-          if (tries >= DEADLINE_TRIES) return; // (kept in the store: said by the next worker that starts)
+          if (tries >= DEADLINE_TRIES) {
+            // (kept in the store while the deadline is ahead: said by the next worker that starts; the follow ends with its deadline)
+            if (this.deps.store.now() >= deadline) this.letGo(entries);
+            return;
+          }
           continue;
         }
         const now = this.deps.store.now();
@@ -248,8 +252,14 @@ export class AskerFollow {
         return false;
       }
     }
-    for (const entry of left) this.deps.store.reviewDelegation.dropAskerFollow(followedItemId(entry));
+    // (every row of the request, not only the open ones: a review that ended beside them and whose result could not be said goes too)
+    this.letGo(entries);
     return true;
+  }
+
+  /** The follow is over: none of its rows is kept. */
+  private letGo(entries: readonly Followed[]): void {
+    for (const entry of entries) this.deps.store.reviewDelegation.dropAskerFollow(followedItemId(entry));
   }
 
   /** The asker's view of one item now; undefined when it is not followed any more, "running" for a moment's trouble. */
