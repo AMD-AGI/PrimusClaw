@@ -188,6 +188,17 @@ curl -s -X POST -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json"
 curl -s -X DELETE -H "X-API-Key: $E2B_API_KEY" $E2B_API_URL/sandboxes/<sandboxID>
 ```
 
+## SDK versions
+
+The control plane is read by E2B Python SDK 2.51 and later, including 2.67.x. Since 2.67.0 the SDK's models require two keys in every sandbox detail (`GET /sandboxes/{id}`) and every item of the lists (`GET /sandboxes`, `GET /v2/sandboxes`), and read them with no default, so a body without them raises `KeyError` in `Sandbox.get_info()` and `Sandbox.list()`:
+
+| Key                      | E2B meaning                                                                                                      | Value here |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------- | ---------- |
+| `pausedRetentionSeconds` | Seconds a sandbox may stay paused and unused before it is deleted; `null` when no retention is set               | `null`     |
+| `expiresAt`              | When the paused sandbox will be deleted (date-time); `null` while it runs or pauses and when no retention is set | `null`     |
+
+A sandbox here is read and listed only while it runs, nothing pauses it, and there is no paused retention, so both keys are always `null`. `expiresAt` is not the end of a running sandbox: that is `endAt`. Pause and `set_paused_retention()` are not served. The create and connect body has neither key. `pkg/e2b/testdata/e2b_required_keys.json` lists the keys each SDK version reads, per schema, and the tests check every body against it and read the handler's responses with the real SDK (2.66.0 and 2.67.0 in CI).
+
 ## SDK networking
 
 The E2B SDK uses the pyqwest HTTP client, which resolves names with its own resolver and trusts its bundled CA set. On hosts that rely on the system resolver or a private CA, build its transports with system DNS and the CA chain before importing `e2b`:
