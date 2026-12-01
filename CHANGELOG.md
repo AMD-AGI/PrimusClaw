@@ -126,7 +126,7 @@ release version, and its `appVersion` stays `latest`.
   value again in its input, its resources or an ordinary variable (`400 secret_override_repeated`). A launch that
   sets a variable whose name looks like a credential (token, secret, password, credential, auth, `API_KEY`, those words and
   compounds at the end of a name written without a boundary, such as `SERVICEAUTH` or `DATABASEURL`, the short spellings of a
-  password such as `DB_PASS`, or any name ending in `KEY` or `KEYS`) and that the plugin does not declare secret is refused with `400 plugin_overrides_invalid`; a
+  password such as `DB_PASS` or `DBPASS`, or any name ending in `KEY` or `KEYS`) and that the plugin does not declare secret is refused with `400 plugin_overrides_invalid`; a
   variable a plugin declares today is affected only if its name looks like a credential. Needs the API of this release to
   declare `secret` (an older one refuses the declaration) and the Brain of this release to run such a run: the API serves a run
   that holds sealed secrets only to a Brain that names the `override-secrets` feature in the `x-claw-app-run-features` header of

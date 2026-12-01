@@ -256,12 +256,17 @@ test("isCredentialName: the rule, the glued endings, the short spellings of a pa
   const credentials = [
     "API_KEY", "DATABASE_URL", "KB_STORE_TOKEN", "SERVICEAUTH", "DATABASEURL", "GITHUBTOKEN", "SERVICEKEY", "SERVICE_KEYS", "serviceKey",
     "DB_PASS", "MYSQL_PW", "APP_PSWD", "ADMIN_PASSCODE", "dbPass", "PASS", "MYSQL_PASS_FILE",
+    // The same spellings at the end of a word with no boundary before them.
+    "STOREPASSCODE", "DBPASS", "DBPW", "APPPSWD", "MYSQL_DBPASS", "STOREPASSCODE_FILE", "HOMEPASS",
+    "STORE_JWT", "STOREJWT", "STORE_BEARER", "STOREBEARER",
   ];
   for (const key of credentials) assert.equal(isCredentialName(key), true, `isCredentialName(${JSON.stringify(key)})`);
   const ordinary = [
     "HYPERLOOM_SOURCE_SHA", "HYPERLOOM_ACTIVE_IMAGE_REF", "HYPERLOOM_ACTIVE_IMAGE_DIGEST", "CLAUDE_MODEL", "ANTHROPIC_MODEL", "KB_STORE_URL",
     "MAX_TOKENS", "TOKENIZER_PATH", "OAUTH_CLIENT_ID", "AUTHOR_NAME", "PWD", "COMPAT", "COMPASS", "BYPASS_CACHE", "PASSTHROUGH", "PASSENGER_COUNT",
     "KEYBOARD_LAYOUT", "KEY_COUNT", "TURKEY_COUNT",
+    // Words that end in `pass` and are not a password.
+    "ENCOMPASS", "OVERPASS", "UNDERPASS", "TRESPASS", "SURPASS", "IMPASS", "BYPASS", "BYPASS_CACHE",
   ];
   for (const key of ordinary) assert.equal(isCredentialName(key), false, `isCredentialName(${JSON.stringify(key)})`);
   // isSensitiveKey, which masks the fields of payloads, does not read `pass` as a password.
