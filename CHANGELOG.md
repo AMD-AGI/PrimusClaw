@@ -121,9 +121,10 @@ release version, and its `appVersion` stays `latest`.
   under `/workspace/.code-change/in/`, and when the run ends copies the patch against the commit, `result.json` and the
   verification files to the session's prefix. The first read after the run ended settles the attempt: one of 15 outcomes,
   and a manifest of the artifacts with their sha256 and its own digest. Artifacts are read from
-  `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>` and held for 7 days, or until
-  `POST .../attempts/:n/release` names the manifest digest; while held, the attempt's session cannot be deleted
-  (`409 code_change_artifacts_held`). `POST .../retry` (with the spec digest) starts the next attempt up to
+  `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>` and held for `CODE_CHANGE_HOLD_DAYS` (default 7), or
+  until `POST .../attempts/:n/release` names the manifest digest, which deletes them (a read after that is
+  `410 artifacts_released`); while held, the attempt's session cannot be deleted (`409 code_change_artifacts_held`) and
+  archived-session retention does not take it. `POST .../retry` (with the spec digest) starts the next attempt up to
   `limits.max_attempts`, and `POST .../cancel` stops the running one. Schema: two new tables, `claw_code_changes` and
   `claw_code_change_attempts`, created by `initDb`. `code_change` is now a reserved session config key. Needs a Brain of
   this release: an older one ignores the change, and every attempt ends `agent_failed`.

@@ -10,20 +10,21 @@
  *
  * An attempt is settled the first time it is read after its run ended: the
  * stored artifacts are hashed into a manifest and held until the caller
- * confirms, by the manifest's digest, that it persisted them, or the hold runs
- * out. While held, the attempt's session cannot be deleted.
+ * confirms, by the manifest's digest, that it persisted them, which deletes
+ * them, or the hold (CODE_CHANGE_HOLD_DAYS) runs out. While held, the
+ * attempt's session cannot be deleted, by its owner or by retention.
  *
  * Sessions and runs are started, read and cancelled through their own routes
  * (`app.inject`, with the caller's credentials), so every check those routes
  * make on the caller, the workspace and admission applies here unchanged.
  */
 import { createHash } from "node:crypto";
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import pino from "pino";
 import {
-  codeChangeArtifactKey, codeChangeInputKey, decideCancel, decideRelease, decideRetry, parseCodeChangeSpec,
-  retentionAt,
+  CODE_CHANGE_MAX_VERIFICATION_FILES, codeChangeArtifactKey, codeChangeInputKey, decideCancel, decideRelease, decideRetry,
+  parseCodeChangeSpec, retentionAt,
   type CodeChangeInputFile, type CodeChangeRetention, type CodeChangeTurn,
 } from "@claw/protocol";
 import { getUser } from "../auth/middleware.js";
@@ -108,8 +109,12 @@ export interface CodeChangeDeps {
   putInput(key: string, bytes: Buffer): Promise<void>;
   /** Stream a stored artifact to the reply; false when there is none. */
   sendArtifact(reply: FastifyReply, key: string, contentType: string): Promise<boolean>;
+  deleteObjects(keys: readonly string[]): Promise<void>;
   now(): Date;
 }
+
+/** The most artifact objects one release lists and deletes: the patch, the result and every verification file. */
+const RELEASE_MAX_KEYS = CODE_CHANGE_MAX_VERIFICATION_FILES + 2;
 
 const defaultDeps: CodeChangeDeps = {
   store: s3ArtifactStore,
@@ -129,6 +134,9 @@ const defaultDeps: CodeChangeDeps = {
       if (name === "NoSuchKey" || name === "NotFound") return false;
       throw err;
     }
+  },
+  async deleteObjects(keys) {
+    for (const Key of keys) await getS3Client().send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key }));
   },
   now: () => new Date(),
 };
@@ -205,6 +213,24 @@ export async function settleIfEnded(
   }, deps.store);
   logger.info({ changeId: change.change_id, attempt: row.attempt, outcome: assessed.verdict.outcome }, "code_change.attempt_settled");
   return settleAttempt(row, assessed.verdict, assessed.manifest, assessed.manifest_digest);
+}
+
+/**
+ * Delete a released attempt's artifacts from the object store: everything
+ * under its `out/`. Its input files stay, since a retry reads them back.
+ * False when the store could not be listed or a deletion failed.
+ */
+async function deleteArtifacts(row: AttemptRow, deps: CodeChangeDeps): Promise<boolean> {
+  const prefix = codeChangeArtifactKey(sessionWorkspacePrefix(row.owner_user_id, row.session_id), "");
+  try {
+    const keys = (await deps.store.list(prefix, RELEASE_MAX_KEYS)).map((o) => o.key);
+    await deps.deleteObjects(keys);
+    logger.info({ changeId: row.change_id, attempt: row.attempt, deleted: keys.length }, "code_change.artifacts_deleted");
+    return true;
+  } catch (err) {
+    logger.warn({ err, changeId: row.change_id, attempt: row.attempt }, "code_change.artifacts_not_deleted");
+    return false;
+  }
 }
 
 async function settledAttempts(change: CodeChangeRow, call: RouteCaller, deps: CodeChangeDeps): Promise<AttemptRow[]> {
@@ -343,6 +369,7 @@ export async function registerCodeChangeRoutes(app: FastifyInstance, deps: CodeC
       if (!row) return reply.status(404).send({ ok: false, error: "attempt_not_found" });
       const settled = await settleIfEnded(change, row, callerFor(app, req), deps);
       if (!settled.manifest) return reply.status(409).send({ ok: false, error: "attempt_not_ended" });
+      if (settled.retention_state === "released") return reply.status(410).send({ ok: false, error: "artifacts_released" });
       const artifact = settled.manifest.artifacts.find((a) => a.name === req.params["*"]);
       if (!artifact) return reply.status(404).send({ ok: false, error: "artifact_not_found" });
       const key = codeChangeArtifactKey(sessionWorkspacePrefix(settled.owner_user_id, settled.session_id), artifact.name);
@@ -374,7 +401,9 @@ export async function registerCodeChangeRoutes(app: FastifyInstance, deps: CodeC
       const expired = after && retentionAt(after, deps.now()).state === "expired";
       return reply.status(expired ? 410 : 409).send({ ok: false, error: expired ? "expired" : "not_released" });
     }
-    return { ok: true, data: attemptView(current, deps.now()) };
+    // Released is recorded first, so a deletion that fails leaves nothing held; a repeated release deletes again.
+    const deleted = await deleteArtifacts(current, deps);
+    return { ok: true, data: { ...attemptView(current, deps.now()), artifacts_deleted: deleted } };
   });
 
   app.post<{ Params: { change_id: string } }>("/v1/code-changes/:change_id/retry", async (req, reply) => {

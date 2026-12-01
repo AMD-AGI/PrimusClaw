@@ -6,10 +6,8 @@
  * owner: a change another user made is not found.
  */
 import type { CodeChangeManifest, CodeChangeSpec, CodeChangeVerdict } from "@claw/protocol";
+import { CODE_CHANGE_HOLD_DAYS } from "../config.js";
 import { db } from "../infra/db.js";
-
-/** How long an ended attempt's artifacts are held for a caller that does not confirm it persisted them. */
-export const CODE_CHANGE_HOLD_DAYS = 7;
 
 export interface CodeChangeRunOptions {
   workspaceId?: string;

@@ -17,7 +17,8 @@
  *   A4 a platform kill other than the deadline is the sandbox failing
  *   R1 a create starts attempt 1: a bound session, its inputs stored, the change in its config, one message
  *   R2 a replay starts nothing; the same id with another spec is refused
- *   R3 a run that ends is settled on read; artifacts by manifest name; the hold keeps the session; release
+ *   R3 a run that ends is settled on read; artifacts by manifest name; the hold keeps the session; release deletes them
+ *   R3c archived-session retention does not take a session whose artifacts are held
  *   R4 retry: the same spec only, one at a time, with the inputs carried over, up to max_attempts
  *   R5 cancel stops the running attempt's run, and is a no-op with none running
  *   R6 a run that could not start is taken back, attempt and session, and can be asked for again
@@ -37,6 +38,7 @@ import { CODE_CHANGE_SCHEMA_SQL } from "../src/code-changes/schema.js";
 import { registerCodeChangeRoutes, type CodeChangeDeps } from "../src/code-changes/routes.js";
 import { assessAttempt, attemptRunOf, type ArtifactStore } from "../src/code-changes/settle.js";
 import { sessionHoldsArtifacts } from "../src/code-changes/store.js";
+import { retentionPredicate } from "../src/sessions/retention.js";
 
 const OWNER: UserInfo = { userId: "u-owner", userName: "u-owner", roles: ["default"], platformKey: "pk", virtualKey: "vk" };
 const OTHER: UserInfo = { ...OWNER, userId: "u-other", userName: "u-other" };
@@ -57,6 +59,7 @@ let deletes: string[];
 let cancels: string[];
 let runs: Map<string, unknown>;
 let messageAnswer: { status: number; body: Record<string, unknown> } | null;
+let deleteFails: boolean;
 
 const memoryStore: ArtifactStore = {
   async get(key, maxBytes) {
@@ -77,6 +80,10 @@ const deps: CodeChangeDeps = {
     if (!b) return false;
     await reply.header("content-type", contentType).send(b);
     return true;
+  },
+  async deleteObjects(keys) {
+    if (deleteFails) throw new Error("store unavailable");
+    for (const k of keys) objects.delete(k);
   },
   now: () => new Date(),
 };
@@ -99,6 +106,7 @@ beforeEach(async () => {
   cancels = [];
   runs = new Map();
   messageAnswer = null;
+  deleteFails = false;
   db.query = (async (sql: string, params: unknown[] = []) => {
     const r = await pg.query(sql, params);
     return { rows: r.rows, rowCount: r.rows.length || r.affectedRows || 0 };
@@ -293,7 +301,7 @@ test("R2 a replay starts nothing, and the same id with another spec is refused",
   await a.close();
 });
 
-test("R3 a run that ends is settled on read; artifacts by manifest name; the hold keeps the session until released", async () => {
+test("R3 a run that ends is settled on read; artifacts by manifest name; the hold keeps the session until released, which deletes them", async () => {
   const a = await app();
   await create(a);
   const get = async () => (await a.inject({ method: "GET", url: "/v1/code-changes/change-1" })).json().data;
@@ -329,10 +337,21 @@ test("R3 a run that ends is settled on read; artifacts by manifest name; the hol
   const wrong = await release(`sha256:${"0".repeat(64)}`);
   assert.equal(wrong.statusCode, 409);
   assert.equal(wrong.json().error, "digest_mismatch");
+  deleteFails = true;
   const ok = await release(at.manifest_digest);
   assert.equal(ok.statusCode, 200);
   assert.equal(ok.json().data.retention.state, "released");
-  assert.equal((await release(at.manifest_digest)).statusCode, 200, "a repeated confirmation is not an error");
+  assert.equal(ok.json().data.artifacts_deleted, false, "released even when the store could not delete");
+  assert.ok(objects.has(out("s-1", "patch.diff")));
+  deleteFails = false;
+  const again = await release(at.manifest_digest);
+  assert.equal(again.statusCode, 200, "a repeated confirmation is not an error");
+  assert.equal(again.json().data.artifacts_deleted, true);
+  assert.deepEqual([...objects.keys()].filter((k) => k.includes("/.code-changes/out/")), [], "a release deletes the artifacts");
+  assert.ok(objects.has("users/u-owner/sessions/s-1/.code-changes/in/brief/notes.md"), "the inputs stay for a retry");
+  const gone = await a.inject({ method: "GET", url: "/v1/code-changes/change-1/attempts/1/artifacts/patch.diff" });
+  assert.equal(gone.statusCode, 410);
+  assert.equal(gone.json().error, "artifacts_released");
   assert.equal(await sessionHoldsArtifacts("s-1"), false);
   await a.close();
 });
@@ -350,6 +369,32 @@ test("R3b a hold that ran out is not released, and no longer keeps the session",
   assert.equal(late.json().error, "expired");
   assert.equal(await sessionHoldsArtifacts("s-1"), false);
   await a.close();
+});
+
+test("R3c archived-session retention does not take a session whose artifacts are held", async () => {
+  const r = await PGlite.create();
+  await r.exec(`CREATE TABLE claw_sessions (
+    session_id TEXT PRIMARY KEY, status TEXT, config JSONB DEFAULT '{}'::jsonb, deleted_at TIMESTAMPTZ,
+    archived_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, agent_status TEXT, parent_session_id TEXT)`);
+  await r.exec("CREATE TABLE claw_tasks (session_id TEXT, status TEXT)");
+  await r.exec("CREATE TABLE claw_pending_messages (session_id TEXT)");
+  for (const sql of CODE_CHANGE_SCHEMA_SQL) await r.exec(sql);
+  for (const [id, config] of [["s-held", { code_change: {} }], ["s-released", { code_change: {} }], ["s-plain", {}]] as const) {
+    await r.query(
+      `INSERT INTO claw_sessions (session_id, status, config, archived_at, updated_at)
+       VALUES ($1, 'archived', $2::jsonb, NOW() - INTERVAL '30 days', NOW() - INTERVAL '30 days')`,
+      [id, JSON.stringify(config)],
+    );
+  }
+  await r.exec(`INSERT INTO claw_code_change_attempts (owner_user_id, change_id, attempt, session_id, run_id, outcome, retention_state, hold_until)
+    VALUES ('u', 'c', 1, 's-held', 'run-1', 'changed', 'held', NOW() + INTERVAL '1 day'),
+           ('u', 'c', 2, 's-released', 'run-2', 'changed', 'released', NOW() + INTERVAL '1 day')`);
+  const eligible = async (codeChanges: boolean) => (await r.query<{ session_id: string }>(
+    `SELECT s.session_id FROM claw_sessions s WHERE ${retentionPredicate(1, false, codeChanges)} ORDER BY s.session_id`, [7],
+  )).rows.map((x) => x.session_id);
+  assert.deepEqual(await eligible(true), ["s-plain", "s-released"]);
+  assert.deepEqual(await eligible(false), ["s-held", "s-plain", "s-released"], "without the table the predicate is as before");
+  await r.close();
 });
 
 test("R4 retry: the same spec only, one at a time, with the inputs carried over, up to max_attempts", async () => {
