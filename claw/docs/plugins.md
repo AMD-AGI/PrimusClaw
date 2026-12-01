@@ -571,6 +571,9 @@ What the platform then does with it:
   `exit.json`, errors and forwarded event lines (and the API removes from the
   `last_exit` it stores): the exact value, and its JSON-escaped form, is replaced by
   `[redacted]`. A value the application changed first (encoded, cut) is not recognised.
+- **Given once.** A request that gives a secret's value again in its `input`, its `resources` or an
+  ordinary variable is refused (`400 secret_override_repeated`, naming the variable), since the copy there would be
+  stored in the clear by the caller's own hand.
 - **Dropped when the run ends.** The move to `ended` clears the column, and deleting
   the run's row removes it with the row.
 
@@ -578,7 +581,8 @@ A launch that sets a variable whose name looks like a credential, and which the 
 does not declare `secret`, is refused with `400 plugin_overrides_invalid` (`field`
 `overrides.env.<NAME>`): the same word rules that mask credential-named fields in
 stored events (token, secret, password, credential, auth, `API_KEY`, `SIGNING_KEY`, ...),
-those words and compounds at the end of a name written with no boundary in it (`SERVICEAUTH`, `GITHUBTOKEN`, `DATABASEURL`), and
+those words and compounds at the end of a name written with no boundary in it (`SERVICEAUTH`, `GITHUBTOKEN`, `DATABASEURL`),
+the short spellings of a password standing alone in a name (`DB_PASS`, `MYSQL_PW`, `APP_PSWD`), and
 any name that ends in `KEY` or `KEYS` (`SERVICEKEY`, `serviceKey`, `SERVICE_KEYS`). A credential word glued to the start or the middle
 of a word (`TOKENVALUE`) is not found: the rule goes by the name. Such a declaration can still be written; it is the launch
 that is refused, so a plugin that has to keep launching with other variables does. A

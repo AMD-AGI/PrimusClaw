@@ -190,6 +190,8 @@ describe("a name that looks like a credential", () => {
     "SERVICEKEY", "servicekey", "GITHUBTOKEN", "APPSECRET", "DBPASSWORD", "DBPWD", "SESSIONCOOKIE", "AWSSECRETACCESSKEY",
     "SERVICEAUTH", "SERVICEAUTHENTICATION", "SERVICECREDENTIALS", "ADMINAUTHORIZATION", "ADMINDSN",
     "DATABASEURL", "DBURL", "DATABASEURI", "MYDATABASE_URL", "SIGNINGKEY", "APITOKENS",
+    // Short spellings of a password, standing alone in a name.
+    "DB_PASS", "MYSQL_PW", "APP_PSWD", "ADMIN_PASSCODE", "dbPass",
     // The plural of the KEY ending.
     "SERVICE_KEYS", "SERVICEKEYS", "serviceKeys",
     // Over-refused on purpose: any name that ends in KEY is, and is declared secret to be used.
@@ -199,7 +201,7 @@ describe("a name that looks like a credential", () => {
     "HYPERLOOM_SOURCE_SHA", "HYPERLOOM_ACTIVE_IMAGE_REF", "HYPERLOOM_ACTIVE_IMAGE_DIGEST", "CLAUDE_MODEL", "ANTHROPIC_MODEL",
     "GEAK_CLAUDE_MODEL", "FORGE_CLAUDE_MODEL", "KB_STORE_URL", "KEYBOARD_LAYOUT", "KEY_COUNT", "TOKENIZER_PATH", "MAX_TOKENS",
     "OAUTH_CLIENT_ID", "AUTHOR_NAME", "PWD", "TURKEY_COUNT", "KEYSTONE_REGION", "SECRETARY_NAME", "COMPAT", "SERVICEOAUTH",
-    "DBHOST", "DATABASE_NAME", "KEYSTONE_URL", "INPUT_TOKENS",
+    "DBHOST", "DATABASE_NAME", "KEYSTONE_URL", "INPUT_TOKENS", "COMPASS", "BYPASS_CACHE", "PASSTHROUGH", "PASSENGER_COUNT",
   ];
 
   test("is told from one that does not", () => {

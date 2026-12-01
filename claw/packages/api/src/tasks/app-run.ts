@@ -41,6 +41,7 @@ import {
   templateMountsOf,
   isGpuResourceKey,
   resolveAppResources,
+  scrubText,
   validateAppManifest,
   type AppContainerCaps,
   type AppGrantLimits,
@@ -593,8 +594,19 @@ export async function checkAppRunRequest(
   if (!isPlainObject(req.body.input)) return refuse(400, "input_must_be_object");
   const input = req.body.input;
   const limit = manifest.limits?.input_max_bytes ?? APP_INPUT_MAX_BYTES_DEFAULT;
-  const size = Buffer.byteLength(JSON.stringify(input), "utf8");
+  const serializedInput = JSON.stringify(input);
+  const size = Buffer.byteLength(serializedInput, "utf8");
   if (size > limit) return refuse(413, "input_too_large", { max_bytes: limit });
+  // A secret override is sealed so that it is stored nowhere else; the same value given again in the input, the resources or an
+  // ordinary variable would be stored there in the clear (and enter the request's hash), by the caller's own hand. Refused, by
+  // variable name, so the caller gives it once.
+  if (overrides && Object.keys(overrides.secrets).length > 0) {
+    const elsewhere = [serializedInput, JSON.stringify(req.body.resources ?? null), JSON.stringify(overrides.values)];
+    const repeated = Object.entries(overrides.secrets)
+      .filter(([, value]) => elsewhere.some((text) => scrubText(text, [value]) !== text))
+      .map(([name]) => name);
+    if (repeated.length > 0) return refuse(400, "secret_override_repeated", { variables: repeated });
+  }
 
   // 3. The resources, requested explicitly and clamped to the platform caps.
   const resolvedOrIssues = resolveAppResources(manifest, req.body.resources, ports.caps(), ports.containerCaps());

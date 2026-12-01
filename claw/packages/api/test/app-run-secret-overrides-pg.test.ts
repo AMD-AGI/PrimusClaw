@@ -25,6 +25,7 @@
  *   E1 the run's end drops the sealed values; a patch that is not the end keeps them
  *   E2 the last_exit the API stores is scrubbed of them
  *   E3 deleting the run's rows leaves no copy
+ *   D2 a secret value given again in the input, the resources or an ordinary variable is refused (400 secret_override_repeated), and not echoed
  *   R1 a plugin that makes a variable secret between the check and the hold gets the request refused (409 plugin_changed), nothing stored;
  *      one that makes it ordinary is still admitted and sealed
  *   R2 a plugin manifest may not carry the placeholder as an env value, nor may a launch's own value (an ordinary variable's or a model's) be it
@@ -96,7 +97,7 @@ describe("a secret env override of an app run", { skip }, () => {
   let secrets: typeof import("../src/crypto/app-run-secrets.js");
   let state: typeof import("../src/tasks/app-run-state.js");
   let appRun: typeof import("../src/tasks/app-run.js");
-  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0, racePlugin = 0, reservedPlugin = 0, noteModelPlugin = 0;
+  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0, racePlugin = 0, reservedPlugin = 0, noteModelPlugin = 0, twoPlugin = 0;
   let sessions = 0;
   const q = (text: string, params: unknown[] = []) => h.app.db.db.query(text, params);
   const count = async (table: string) =>
@@ -125,6 +126,7 @@ describe("a secret env override of an app run", { skip }, () => {
     livePlugin = await add("live", LIVE_DECL);
     racePlugin = await add("race", ACCESS_ORDINARY);
     noteModelPlugin = await add("note-model", { env: { NOTE: {} }, model: { env: ["APP_MODEL"] } });
+    twoPlugin = await add("two", { env: { NOTE: {}, STORE_TOKEN: { secret: true } } });
     reservedPlugin = Number(((await q(
       `INSERT INTO plugins (name, version, resource, overridable, owner_user_id, is_public)
        VALUES ('reserved', '1', $1::jsonb, '{}'::jsonb, 'u1', true) RETURNING id`,
@@ -318,6 +320,31 @@ describe("a secret env override of an app run", { skip }, () => {
     assert.deepEqual([...await appRun.secretEnvOverrideNames({ ...body, plugin_id: unflaggedPlugin })], [], "read from the plugin's declaration");
     assert.deepEqual([...await appRun.secretEnvOverrideNames({ ...body, plugin_id: 999999 })], [], "a plugin that is not there declares nothing");
     assert.deepEqual([...await appRun.secretEnvOverrideNames({ plugin_id: secretPlugin, overrides: { model: "m" } })], []);
+  });
+
+  // D2
+  test("a secret value given again in the input, the resources or an ordinary variable is refused, and not echoed", async () => {
+    const secret = 'kbt_Qz8"Lw3Hd7Ts1Ay4Ge6';   // a quote in it: the JSON of the request writes it escaped
+    const before = { tasks: await count("claw_tasks"), runs: await count("claw_app_runs") };
+    const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ["the input", { input: { note: `use ${secret} for the store` } }, { env: { STORE_TOKEN: secret } }],
+      ["the input, nested", { input: { a: { b: [{ c: secret }] } } }, { env: { STORE_TOKEN: secret } }],
+      ["the resources", { resources: { ...GOOD_RES, workspace: `ws-${secret}` } }, { env: { STORE_TOKEN: secret } }],
+      ["an ordinary variable", {}, { env: { STORE_TOKEN: secret, NOTE: `the token is ${secret}` } }],
+    ];
+    for (const [where, over, overrides] of cases) {
+      const res = await create(overrides, { plugin_id: twoPlugin, ...over });
+      assert.equal(res.statusCode, 400, `${where}: ${res.body}`);
+      assert.deepEqual({ error: res.json().error, variables: res.json().variables }, { error: "secret_override_repeated", variables: ["STORE_TOKEN"] }, where);
+      assert.ok(!res.body.includes(secret), `${where}: the answer echoes the value`);
+    }
+    assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before, "nothing was written");
+    assert.deepEqual(await tablesHolding("kbt_Qz8"), []);
+    // Given once, it is admitted, and a different value in the input is no repetition.
+    const once = await create({ env: { STORE_TOKEN: secret, NOTE: "an ordinary note" } }, { plugin_id: twoPlugin, input: { note: "unrelated" } });
+    assert.equal(once.statusCode, 200, once.body);
+    assert.deepEqual((await state.readAppRunSecrets(once.json().task_id))?.override_env, { STORE_TOKEN: secret });
+    assert.deepEqual(await tablesHolding("kbt_Qz8"), []);
   });
 
   const setDeclaration = (pluginId: number, declaration: unknown) =>

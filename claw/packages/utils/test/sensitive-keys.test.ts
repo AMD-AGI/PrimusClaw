@@ -15,7 +15,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { endsInSensitiveWord, isSensitiveKey } from "../src/security/sensitive-keys.js";
+import { endsInSensitiveWord, isCredentialName, isSensitiveKey } from "../src/security/sensitive-keys.js";
 
 function assertSensitive(keys: string[], expected: boolean): void {
   for (const key of keys) {
@@ -250,4 +250,21 @@ test("a credential word glued to the end of a name is found by endsInSensitiveWo
     assert.equal(isSensitiveKey(key), true);
     assert.equal(endsInSensitiveWord(key), true);
   }
+});
+
+test("isCredentialName: the rule, the glued endings, the short spellings of a password and the KEY endings", () => {
+  const credentials = [
+    "API_KEY", "DATABASE_URL", "KB_STORE_TOKEN", "SERVICEAUTH", "DATABASEURL", "GITHUBTOKEN", "SERVICEKEY", "SERVICE_KEYS", "serviceKey",
+    "DB_PASS", "MYSQL_PW", "APP_PSWD", "ADMIN_PASSCODE", "dbPass", "PASS", "MYSQL_PASS_FILE",
+  ];
+  for (const key of credentials) assert.equal(isCredentialName(key), true, `isCredentialName(${JSON.stringify(key)})`);
+  const ordinary = [
+    "HYPERLOOM_SOURCE_SHA", "HYPERLOOM_ACTIVE_IMAGE_REF", "HYPERLOOM_ACTIVE_IMAGE_DIGEST", "CLAUDE_MODEL", "ANTHROPIC_MODEL", "KB_STORE_URL",
+    "MAX_TOKENS", "TOKENIZER_PATH", "OAUTH_CLIENT_ID", "AUTHOR_NAME", "PWD", "COMPAT", "COMPASS", "BYPASS_CACHE", "PASSTHROUGH", "PASSENGER_COUNT",
+    "KEYBOARD_LAYOUT", "KEY_COUNT", "TURKEY_COUNT",
+  ];
+  for (const key of ordinary) assert.equal(isCredentialName(key), false, `isCredentialName(${JSON.stringify(key)})`);
+  // isSensitiveKey, which masks the fields of payloads, does not read `pass` as a password.
+  assert.equal(isSensitiveKey("DB_PASS"), false);
+  assert.equal(isSensitiveKey("loop_pass"), false);
 });

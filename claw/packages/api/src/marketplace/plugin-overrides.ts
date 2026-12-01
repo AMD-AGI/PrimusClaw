@@ -40,7 +40,7 @@
  */
 import { createContext, runInContext } from "node:vm";
 import { APP_SECRET_OVERRIDE_PLACEHOLDER, SCRUB_MIN_SECRET_LENGTH } from "@claw/protocol";
-import { endsInSensitiveWord, isSensitiveKey } from "@claw/utils";
+import { isCredentialName } from "@claw/utils";
 import { BadRequestError } from "../shared/errors.js";
 
 /** The surfaces a plugin is launched from. */
@@ -593,19 +593,12 @@ const APPLICABLE: Record<OverrideSurface, ReadonlySet<keyof OverrideValues>> = {
 };
 
 /**
- * Whether an environment variable's name reads as a credential: the repository's
- * key-name rule (`isSensitiveKey`: a token, secret, password, credential, auth,
- * `API_KEY`, `SIGNING_KEY` and the rest it lists), the same words at the end of a
- * name written with no boundary in it (`endsInSensitiveWord`: `SERVICEAUTH`,
- * `GITHUBTOKEN`), and any name that ends in `KEY` or `KEYS` (`SERVICEKEY`, `serviceKey`,
- * `SERVICE_KEYS`), which the rule leaves alone because a bare `key` is most often a map or
- * sort key. The last
- * two err towards refusing: a variable that is not a credential and is named so
- * (`MONKEY`) is declared `secret: true` and is merely sealed. A credential word glued to
- * the start or middle of a word (`TOKENVALUE`) is not found: the rule goes by the name.
+ * Whether an environment variable's name reads as a credential: the repository's key-name rule, the same words glued to the end of
+ * a name, the short spellings of a password and any name ending in `KEY` or `KEYS` (`isCredentialName` in `@claw/utils`, which
+ * says what each half finds and what it errs towards).
  */
 export function looksLikeCredentialName(name: string): boolean {
-  return isSensitiveKey(name) || endsInSensitiveWord(name) || /keys?$/i.test(name);
+  return isCredentialName(name);
 }
 
 /**

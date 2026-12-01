@@ -334,3 +334,27 @@ export function endsInSensitiveWord(key: string): boolean {
   }
   return false;
 }
+
+/**
+ * Short spellings of a password or a passcode that stand alone in a name (`DB_PASS`, `MYSQL_PW`, `APP_PSWD`), which
+ * {@link isSensitiveKey} does not list: as words of a payload's fields they are too common (`pass` is a verb, a flag and a
+ * loop count), and only a name a person writes for a variable is read this way.
+ */
+const SHORT_CREDENTIAL_WORDS = new Set(["pass", "pw", "pswd", "passcode"]);
+
+/**
+ * Whether an environment variable's name reads as a credential, for a name a person writes and not for the fields of a
+ * payload (which {@link isSensitiveKey} is for, and which it keeps masking exactly as before): that rule; the same words
+ * and compounds at the end of a name with no boundary in it ({@link endsInSensitiveWord}: `SERVICEAUTH`, `DATABASEURL`);
+ * the short spellings of a password above; and a name ending in `KEY` or `KEYS` (`SERVICEKEY`, `SERVICE_KEYS`), which the
+ * rule leaves alone because a bare `key` is most often a map or sort key. The last three err towards refusing: a variable that is
+ * not a credential and is named so (`MONKEY`, `PASS_THROUGH`) is declared secret and is merely sealed. A credential word glued to
+ * the start or the middle of a word (`TOKENVALUE`) is not found: the rule goes by the name.
+ */
+export function isCredentialName(name: string): boolean {
+  return isSensitiveKey(name)
+    || endsInSensitiveWord(name)
+    || /keys?$/i.test(name)
+    || splitWords(name).some((word) => SHORT_CREDENTIAL_WORDS.has(word));
+}
+
