@@ -548,6 +548,16 @@ export async function checkAppRunRequest(
   const issues = validateAppManifest(rawManifest);
   if (issues.length > 0) return refuse(422, "app_manifest_invalid", { issues: issueText(issues) });
   let manifest = rawManifest as AppManifestV1;
+  // A variable the plugin declares secret is one whose value a launch gives, sealed. A value for it in the manifest itself would be a
+  // credential kept in the plugin and copied to every run's manifest in the clear, and left out of what Brain scrubs.
+  const defaulted = [...secretEnvNames(row.overridable, Object.keys(manifest.env ?? {}))];
+  if (defaulted.length > 0) {
+    return refuse(422, "app_manifest_invalid", {
+      issues: issueText(defaulted.map((name): AppManifestIssue => ({
+        path: `env.${name}`, reason: "the plugin declares this variable secret, so its manifest cannot hold a value for it: a launch gives it",
+      }))),
+    });
+  }
 
   // 1b. Run-time overrides: only what the plugin declares, checked before any
   // of them is applied, and the result is a manifest that must still be valid

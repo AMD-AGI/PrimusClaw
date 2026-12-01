@@ -133,7 +133,8 @@ release version, and its `appVersion` stays `latest`.
   its requests (an older Brain gets `409 override_secrets_unsupported` and holds the run without starting it until it is
   drained), and a Brain starts nothing while the API serves no value for a placeholder in the manifest; a Brain and an API
   replica that both predate this release cannot be held back, so declare `secret` only after the rollout has finished.
-  The placeholder names the run, so no text of a plugin's manifest or a request is taken for it. See
+  The placeholder names the run, so no text of a plugin's manifest or a request is taken for it, and a plugin's manifest cannot
+  hold a value for a variable the plugin declares secret (`422 app_manifest_invalid` at launch). See
   `claw/docs/plugins.md`, "Secret variables".
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox

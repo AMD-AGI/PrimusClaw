@@ -593,7 +593,8 @@ and is only sealed. Only `env` values are sealed: `args` and `image` values are 
 as given, and a credential does not belong in them.
 
 The placeholder names the run, so no text in a plugin's manifest or in a caller's request is
-taken for it; Brain looks for the run's own.
+taken for it; Brain looks for the run's own. A plugin's manifest cannot hold a value for a variable
+the plugin declares secret (`422 app_manifest_invalid` at launch): the launch gives it.
 
 A plugin can declare `secret` only through an API of the release that has it: an older
 one refuses the declaration when it is written, and reads one stored by a newer API as
