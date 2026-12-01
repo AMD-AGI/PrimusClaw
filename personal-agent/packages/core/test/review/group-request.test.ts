@@ -140,7 +140,7 @@ function items(world: ReviewWorld, queued = ""): void {
     }));
 }
 
-test("a review asked of someone else becomes their item: the reviewer is told, the asker gets a card with Stop", async () => {
+test("a review asked of someone else becomes their item: it is on their board, the asker gets a card with Stop", async () => {
   const world = reviewWorld();
   items(world);
   await ask(world);
@@ -149,7 +149,8 @@ test("a review asked of someone else becomes their item: the reviewer is told, t
   assert.equal(token, "tok-aad-a");
   assert.equal((request as Record<string, unknown>).actingToken, "tok-aad-b");
   assert.equal((request as Record<string, unknown>).actingKey, "ak-bob-linked");
-  assert.ok(saidIn(world.surface, "personal:aad-b").includes("请你代 review 合入 AMD-AGI/Hyperloom#12"));
+  // (the reviewer is not told it started: Claw sums up what others asked of them, once every `/approvals summary` minutes)
+  assert.equal(saidIn(world.surface, "personal:aad-b"), "");
   const card = world.surface.of("personal:aad-a").find((r) => r.op === "post");
   assert.ok(card !== undefined);
   // (followed for the asker, and kept so a restart follows it again)

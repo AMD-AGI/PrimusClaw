@@ -302,7 +302,8 @@ All of these run on your machine and fail closed.
 - **Why, in one sentence.** Every refusal (`session_closed`, `command_rejected`, and a `turn_end` that failed for a known
   reason) carries its stable `reason` code and a `hint`: one English sentence of what to do about it (sign in with which
   command, which folder to pick, `claw-connector doctor`), with no path and nothing secret, for a client to show beside
-  its own translation of the code.
+  its own translation of the code. A `recently_written` refusal also carries `wait_s`, the whole seconds still to wait, and its
+  hint says that number.
 - **Ask mode, read back.** After the adapter creates a session, the connector sets the agent's ask mode and reads the
   mode back from the adapter. Your own agent settings may start an adapter in a mode that never asks (bypass, full
   access); an adapter that does not confirm the ask mode, or that warns it will not invoke its permission callback, is
@@ -388,9 +389,12 @@ roots = ["~/work"]
 ```
 
 Each entry also says, for a conversation a terminal holds open, what Claude Code says that terminal is doing (`activity`:
-`working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed"). The
-connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times only; nothing
-is started) and reports a change at once instead of at the next heartbeat, so a conversation a terminal has just opened, or one
+`working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed" or
+"permission prompt", and `waiting_on`, the tool calls it has no result for as a phone card would say them, such as
+`Run: rm -rf $VICTIM/*` (several are joined by `; `), read from the end of that conversation's transcript with credentials masked,
+and absent when no call is unanswered). The
+connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times, and the end of
+the transcript of a conversation that waits; nothing is started) and reports a change at once instead of at the next heartbeat, so a conversation a terminal has just opened, or one
 that starts waiting, reaches the phone within seconds. A change in the registry itself (a conversation that ended: a `claude -p`
 that returned, a terminal that exited), and the end of a turn or of a conversation in a terminal with the approval hooks installed,
 is looked at a second later, without waiting for the next look; a heartbeat is sent only when what the phone is shown of the
@@ -429,7 +433,7 @@ background task it started finishes and Claude Code answers it with a turn of it
 (`origin.kind: "task-notification"`) about a task whose id the agent's own turn recorded, so the agent is kept and the
 prompt goes through. An entry from any other program
 (a terminal's say `cli`), any other prompt (one a person typed, or a `claude -p`), or anything that cannot be read still
-discards the agent, and the prompt is refused `recently_written` while that write is fresh.
+discards the agent, and the prompt is refused `recently_written` (with `wait_s`, the seconds the write still has to settle) while that write is fresh.
 
 While the connector's own agent is working on the conversation (starting, or running a turn) the size cannot say whether
 someone else wrote, because the agent's own writes grow it too. So during that time the registry is read every second and
@@ -473,7 +477,14 @@ process's own tmux pane in the rule above its input box, and no other conversati
 that name (a `/clear` or `/resume` leaves the old folder open), that conversation is reported `live` (and typed into, as below) and
 the rest of the folder is not held by it. Any doubt (an unnamed conversation, a file or folder that cannot be read) leaves the folder
 `unknown` as above.
-A transcript written within the last 10 seconds is refused too (a terminal that has only just exited may still be writing). The reasons Claw is told are
+A transcript written within the last 10 seconds is held back too (a writer the process checks cannot see may still be at it).
+When a conversation is being taken over and nothing holds it open but its transcript was written a moment ago (a `claude -p`
+that has just returned, a terminal that has just exited), the start waits for the rest of those 10 seconds and then makes the whole
+check again, so a process that opened the conversation meanwhile is still a twin; the phone sees the session starting, not a refusal.
+A writer that is still at it when the 10 seconds and 2 more have passed is refused `recently_written`, and the refusal carries
+`wait_s`, the whole seconds the transcript still has to be quiet (the `hint` names them). The check made before a prompt does not
+wait: when the conversation's agent is gone and its transcript was written a moment ago, the prompt is refused at once, with the
+same `wait_s`, and the person can send it again. The reasons Claw is told are
 `session_live`, `recently_written` and `twin_check_failed`; the agent that this connector itself started for the conversation
 is not mistaken for a twin.
 
@@ -612,6 +623,13 @@ directory only you can enter).
   A plan: *Approve (ask before each edit)*, which also sets the session back to the mode that asks, or *Keep planning*. A
   question (`AskUserQuestion`): its own answers, one card per question. No card switches a session into a mode that stops
   asking (auto, accept edits, bypass).
+- **Bypass mode.** `claude --dangerously-skip-permissions` (or shift+tab into `bypassPermissions`) asks about nothing except the few
+  prompts that stay and block the session until someone answers: a safety check (an `rm -rf` on a variable that may be empty, for
+  one) and a multiple-choice question. Those are carded like any other (measured on 2.1.332: Claude Code raises
+  `PermissionRequest` for both, with `permission_mode: "bypassPermissions"`, and honours the hook's yes, no or chosen answer), so a
+  session nobody watches that stopped at one is not left waiting for a terminal nobody looks at. Claude Code blocks a safety-check
+  dialog itself after about two minutes ("to avoid holding up an unattended session"), so that card is worth answering at once;
+  it is withdrawn when the turn ends. Codex's bypass mode (approval policy `never`) is still left alone.
 - **Nothing is approved unseen.** A card carries the request whole (credentials masked). One too long for that (over 12 KB
   as JSON) is shown cut and offers only the options that turn it down; it is approved at the terminal.
 - **Which conversations.** Only sessions with a person at the terminal. The folder must be inside the roots of the agent that
@@ -621,8 +639,7 @@ directory only you can enter).
   - `claude -p` / `--print`, and `claude` with its stdin piped in: Claude Code sets `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and
     `CLAUDE_CODE_SESSION_ATTENDED=0` for those itself, whatever the shell exported, so a script that runs them is never carded;
   - a session this connector runs (its adapter is `sdk-cli` too): it already asks through its own cards;
-  - a session in `bypassPermissions` (`--dangerously-skip-permissions`) or `dontAsk` mode: bypass mode still raises Claude
-    Code's multiple-choice questions, but those stay in the terminal;
+  - a session in `dontAsk` mode, which asks nothing (`bypassPermissions` is not left out: see "Bypass mode" above);
   - anything started with `CLAW_APPROVAL_HOOKS=off` in its environment (also `0`, `false`, `no`). Use it for what the hook
     cannot tell from a person: a script that drives an interactive `claude` in tmux, or a terminal you do not want on your
     phone (`CLAW_APPROVAL_HOOKS=off claude`, or export it in that shell).
@@ -651,7 +668,8 @@ text. Nothing is said:
 
 - when someone typed in that terminal, sent a new prompt or ended the conversation within that minute;
 - while a chat follows the conversation (taken over, typed into or watched from the phone): it shows the end itself;
-- for a `Stop` that leaves background tasks running (Claude Code wakes the conversation again when they finish);
+- for a `Stop` that leaves background tasks running (Claude Code wakes the conversation again when they finish), unless the turn
+  ended asking you something: a question waits for you, not for those tasks, so that end is told;
 - when the hook cannot name the terminal (nobody can tell whether a person is at it), and for `claude -p`, `codex exec` and
   the sessions this connector runs;
 - more than once every five minutes for one conversation (the work item still records every end).

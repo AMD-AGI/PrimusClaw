@@ -296,7 +296,7 @@ func (r teamReviewer) Create(_ context.Context, sar *authorizationv1.SubjectAcce
 	return out, nil
 }
 
-// TestReviewGroups checks how team ids become review groups.
+// TestReviewGroups checks how team ids become review groups and that team-prefixed token groups are dropped.
 func TestReviewGroups(t *testing.T) {
 	tests := []struct {
 		name string
@@ -309,6 +309,8 @@ func TestReviewGroups(t *testing.T) {
 		{name: "empty id skipped", tok: identity.Token{Teams: []string{"", "a"}}, want: []string{"team:a"}},
 		{name: "colon id skipped", tok: identity.Token{Teams: []string{"x:y", ":", "a"}}, want: []string{"team:a"}},
 		{name: "groups and teams", tok: identity.Token{Groups: []string{"g1"}, Teams: []string{"a"}}, want: []string{"g1", "team:a"}},
+		{name: "team prefixed groups dropped", tok: identity.Token{Groups: []string{"team:a", "g1", "team:"}}, want: []string{"g1"}},
+		{name: "team group only from teams", tok: identity.Token{Groups: []string{"team:a", "g1"}, Teams: []string{"b"}}, want: []string{"g1", "team:b"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -330,11 +332,12 @@ func TestReviewGroupsDoesNotMutateTheToken(t *testing.T) {
 	}
 }
 
-// TestReviewSpecGroupsAreTeamAwareSortedAndCompacted checks the prefixed, sorted and de-duplicated review groups.
+// TestReviewSpecGroupsAreTeamAwareSortedAndCompacted checks the prefixed, sorted and de-duplicated review groups,
+// with team groups taken from the teams claim only.
 func TestReviewSpecGroupsAreTeamAwareSortedAndCompacted(t *testing.T) {
 	rec := &recordingReviewer{}
 	c := NewClient(rec, "primus:")
-	tok := identity.Token{Subject: "u-1", Groups: []string{"team:a", "z", "g1"}, Teams: []string{"b", "a", "a", "", "x:y"}}
+	tok := identity.Token{Subject: "u-1", Groups: []string{"team:c", "z", "g1"}, Teams: []string{"b", "a", "a", "", "x:y"}}
 	if _, err := c.CanUseWorkspace(context.Background(), tok, "lab"); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +347,7 @@ func TestReviewSpecGroupsAreTeamAwareSortedAndCompacted(t *testing.T) {
 	}
 }
 
-// TestTeamGroupGrantsAccess checks that a team group is the only access path for each decision.
+// TestTeamGroupGrantsAccess checks that team groups grant workspace access and never change the platform role.
 func TestTeamGroupGrantsAccess(t *testing.T) {
 	r := teamReviewer{need: map[string]string{
 		"workspaces/use":  "primus:team:a",
@@ -353,6 +356,7 @@ func TestTeamGroupGrantsAccess(t *testing.T) {
 	}}
 	tests := []struct {
 		name      string
+		groups    []string
 		teams     []string
 		workspace bool
 		role      string
@@ -360,15 +364,16 @@ func TestTeamGroupGrantsAccess(t *testing.T) {
 		{name: "no team", teams: nil, role: identity.RoleDefault},
 		{name: "other team", teams: []string{"b"}, role: identity.RoleDefault},
 		{name: "workspace team", teams: []string{"a"}, workspace: true, role: identity.RoleDefault},
-		{name: "admin team", teams: []string{"adm"}, role: identity.RoleSystemAdmin},
-		{name: "audit team", teams: []string{"aud"}, role: identity.RoleSystemAdminReadonly},
+		{name: "admin team", teams: []string{"adm"}, role: identity.RoleDefault},
+		{name: "audit team", teams: []string{"aud"}, role: identity.RoleDefault},
+		{name: "team prefixed token group", groups: []string{"team:a", "team:adm"}, role: identity.RoleDefault},
 		{name: "invalid id never matches", teams: []string{"x:a"}, role: identity.RoleDefault},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			c := NewClient(r, "primus:")
 			ctx := context.Background()
-			tok := identity.Token{Subject: "u-1", Teams: tc.teams}
+			tok := identity.Token{Subject: "u-1", Groups: tc.groups, Teams: tc.teams}
 			if ok, err := c.CanUseWorkspace(ctx, tok, "lab"); err != nil || ok != tc.workspace {
 				t.Fatalf("CanUseWorkspace = %v, %v", ok, err)
 			}

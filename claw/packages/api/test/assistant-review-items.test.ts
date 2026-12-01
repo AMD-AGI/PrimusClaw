@@ -28,6 +28,10 @@
  *   H2  handed over or typed (an earlier handoff of the same pull request notwithstanding), under the reviewer's fully_auto or
  *       high_risk_confirm: the route answers no merge_needs_confirmation, and the review service, given the actor bob's review tools are
  *       built with, merges a high-risk change under fully_auto and holds it (for the risk, not the assistant) under high_risk_confirm
+ *   RD1 a review someone asked that ends is marked for its owner's summary (`assistant/review-digest.ts`), once, as its view is frozen: by the
+ *       state sync, by the sweep that follows its pull request, by a pull request closed without a merge and by the requester's stop (the
+ *       route's and their assistant's work_stop); the
+ *       owner's own stop and restart are not (they know), nor is a review of one's own
  *   G1  a review session is no worker: no role profile, no worker report at its turn's end, not an orphan to the task sweep
  *   G2  nothing the server queues reaches an acting session without the person's proof: work_send into a review is refused
  *   Q8b a requested review with no turn left is refused on the immediate path (a follow-up into its idle session) and halted
@@ -930,6 +934,62 @@ describe("assistant review items", { skip }, () => {
     assert.deepEqual([frozen.verdict, frozen.findings, frozen.note], ["approve", 1, "Nit: a name"]);
   });
 
+  test("RD1 a review someone asked that ends is marked for its owner's summary once, as its view is frozen; the owner's own stop and restart and a review of one's own are not", async () => {
+    const rv = await import("../src/assistant/requester-view.js");
+    const { db } = await import("../src/infra/db.js");
+    const params = async (id: string) => (await w.item(id)).params as Record<string, any>;
+    // Ended by the state sync: its verdict posted and its turn over.
+    const posted = await askedOfBob({ prs: [PR(500)] });
+    await turnRan(posted.session_id);
+    await audit(posted.session_id, "gh_review_submit", "ok", "submitted", "bob", true);
+    await w.q("UPDATE claw_github_audit SET arguments = '{\"event\": \"COMMENT\"}'::jsonb WHERE session_id = $1", [posted.session_id]);
+    assert.equal((await params(posted.item_id)).review_digest, undefined, "open: no mark");
+    const before = Date.now();
+    await ri.syncReviewItem(posted.item_id);
+    const marked = await params(posted.item_id);
+    assert.equal(marked.requester_view.verdict, "comment");
+    assert.ok(Number.isInteger(marked.review_digest?.at) && marked.review_digest.at >= before && marked.review_digest.at <= Date.now(), JSON.stringify(marked.review_digest));
+    // Frozen once: another freeze, or another sync, writes neither the view nor the mark again.
+    await w.q("UPDATE claw_work_items SET params = jsonb_set(params, '{review_digest,at}', '1') WHERE item_id = $1", [posted.item_id]);
+    await rv.freezeRequesterView(db, posted.item_id);
+    await ri.syncReviewItem(posted.item_id);
+    assert.equal((await params(posted.item_id)).review_digest.at, 1);
+    // Stopped by the one who asked: the reviewer did not do it, and is told it ended, as stopped.
+    const stopped = await askedOfBob({ prs: [PR(501)] });
+    assert.equal((await call("alice", `/v1/work-items/${stopped.item_id}/stop`, {})).status, 200);
+    const gone = await params(stopped.item_id);
+    assert.deepEqual([gone.requester_view.status, Number.isInteger(gone.review_digest?.at)], ["stopped", true]);
+    // The same through the requester's own assistant (work_stop in a turn that answers their message naming the pull request).
+    const viaTool = await askedOfBob({ prs: [PR(505)] });
+    const alice = await w.user("alice");
+    const turn = await w.routerTurn(alice);
+    await w.q(
+      `INSERT INTO claw_assistant_messages (session_id, message_id, user_id, content, attended_via) VALUES ($1, $2, 'alice', 'stop 505', '{"kind":"person"}'::jsonb)`,
+      [alice.routerSid, turn.mid],
+    );
+    await w.mod.tools.workStop(turn, { item_id: viaTool.item_id, reason: "stop it" });
+    await w.closeRun(turn.task_id);
+    const viaToolParams = await params(viaTool.item_id);
+    assert.deepEqual([viaToolParams.requester_view.status, Number.isInteger(viaToolParams.review_digest?.at)], ["stopped", true]);
+    // Stopped by the reviewer themself, from their board or through their assistant: they know, so not in their summary.
+    const bobStopped = await askedOfBob({ prs: [PR(504)] });
+    assert.equal((await call("bob", `/v1/work-items/${bobStopped.item_id}/stop`, {})).status, 200);
+    assert.deepEqual([(await params(bobStopped.item_id)).requester_view.status, (await params(bobStopped.item_id)).review_digest], ["stopped", undefined]);
+    // Restarted by the reviewer: the old item is stopped by the same rule, the new one is open.
+    const old = await askedOfBob({ prs: [PR(502)] });
+    const restarted = await call("bob", `/v1/assistant/reviews/${old.item_id}/restart`, {});
+    assert.equal(restarted.status, 200, JSON.stringify(restarted.body));
+    assert.deepEqual([(await params(old.item_id)).requester_view.status, (await params(old.item_id)).review_digest, (await params(restarted.body.data.item.item_id)).review_digest], ["stopped", undefined, undefined]);
+    // A review of one's own: no requester, no view, no mark; its own notices tell how it ended.
+    const own = await one("carol", { prs: [PR(503)] });
+    await turnRan(own.session_id);
+    await audit(own.session_id, "gh_review_submit", "ok", "submitted", "carol", true);
+    await ri.syncReviewItem(own.item_id);
+    const mine = await w.item(own.item_id);
+    assert.equal(mine.board_state, "done");
+    assert.deepEqual(["review_digest" in mine.params, "requester_view" in mine.params], [false, false]);
+  });
+
   test("Q6f the requester's view carries the review's one sentence of what its own pull request does, from accepted calls only, clipped and masked; the router's does not; each held write's listing has its own pull request's", async () => {
     const rv = await import("../src/assistant/requester-view.js");
     const read = async (id: string) => (await app.inject({ method: "GET", url: `/v1/work-items/${id}`, headers: { "x-test-user": "alice" } })).json().data;
@@ -1653,6 +1713,7 @@ describe("assistant review items", { skip }, () => {
       let after = await w.item(it.item_id);
       assert.deepEqual([after.board_state, after.outcome, after.summary], ["done", "accepted", "AMD-AGI/PrimusClaw#254 was merged on GitHub"]);
       assert.equal(after.params.requester_view.merged, true);
+      assert.ok(Number.isInteger(after.params.review_digest?.at), "ended by the sweep that follows its pull request: marked for the reviewer's summary");
       // Closed without a merge: done, as stopped.
       const r2 = await start("alice", { prs: [PR(255)], acting_as: "bob", review_only: false });
       const it2 = await w.item(r2.body.data.items[0].item_id);
@@ -1663,6 +1724,7 @@ describe("assistant review items", { skip }, () => {
       after = await w.item(it2.item_id);
       assert.deepEqual([after.board_state, after.outcome], ["done", "stopped"]);
       assert.equal(after.params.requester_view.merged, false);
+      assert.ok(Number.isInteger(after.params.review_digest?.at), "closed without a merge is decided by the server: the reviewer's summary says it stopped");
     } finally {
       ri.reviewItemPorts.followPullRequest = null;
     }

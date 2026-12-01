@@ -9,6 +9,7 @@
  *   E2 someone typed in that terminal after the end, or a new prompt or the end of the conversation came first: nothing
  *   E3 `StopFailure` (measured: an unknown model, `error: "unknown"`): told as an error, with its reason
  *   E4 not told: no terminal named, a chat follows the conversation, background work still running, the terminal gone, Claw refused
+ *   E4b background work still running does not hold an end that asks the person something (they are the one it waits for)
  *   E5 a newer end replaces an older one of the same conversation: one end told, the newer
  *   E6 a Codex `Stop` (the payload 0.153.4 hands the hook, measured) is told as Codex's
  *   E7 the hook program itself, run in a real pseudo-terminal: it names that terminal, and the connector tells the end
@@ -153,6 +154,37 @@ describe("a turn's end in a terminal nobody is at", () => {
       await until(() => r.skipped().includes(why));
       assert.equal(r.ends().length, 0, why);
     }
+  });
+
+  test("E4b a Stop that asks the person is told with background work still running; one that does not ask is held", async () => {
+    const running = [{ id: "b1" }];
+    // The turn ended on a question or a wait for the person's decision: the background work does not answer it, so the end is told.
+    for (const said of ["The build runs in the background. Should I deploy it to staging?", "测试还在后台跑。请你确认是否继续部署。"]) {
+      const r = rig();
+      r.broker.settled({ ...CLAUDE_STOP, last_assistant_message: said, background_tasks: running }, claude);
+      await until(() => r.ends().length === 1);
+      assert.equal(r.ends()[0]!.data.message, said);
+      assert.equal(r.ends()[0]!.data.outcome, "done");
+      assert.ok(!r.skipped().includes("background_tasks"), said);
+    }
+    // An earlier end waiting to be told is replaced by the question, not held for work that the question does not wait for.
+    const later = rig({ awayMs: 150 });
+    later.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "first part done" }, claude);
+    later.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "Want me to continue?", background_tasks: running }, claude);
+    await until(() => later.ends().length === 1);
+    assert.deepEqual(later.ends().map((e) => e.data.message), ["Want me to continue?"]);
+    assert.equal(later.audited.filter((a) => a.event === "turn_end_held").length, 0);
+    // A turn that says it is done, with the same work running, still waits for that work: nothing is told, the end is held or dropped.
+    const quiet = rig({ awayMs: 100 });
+    quiet.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "Started the build; I will report when it finishes.", background_tasks: running }, claude);
+    await until(() => quiet.skipped().includes("background_tasks"));
+    await wait(250);
+    assert.equal(quiet.ends().length, 0);
+    // A StopFailure with work running is told as an error, as before: only a Stop that is a turn's own end is held for that work.
+    const failed = rig({ awayMs: 100 });
+    failed.broker.settled({ ...CLAUDE_STOP_FAILURE, last_assistant_message: "API Error: should I retry?", background_tasks: running }, claude);
+    await until(() => failed.ends().length === 1);
+    assert.equal(failed.ends()[0]!.data.outcome, "error");
   });
 
   test("E5 a newer end of the same conversation replaces the older: one told, the newer", async () => {

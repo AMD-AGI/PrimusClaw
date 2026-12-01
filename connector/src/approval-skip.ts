@@ -13,8 +13,13 @@
  *    to the phone through the connector's own cards.
  *  - A terminal session: `cli` and `1`, in every permission mode.
  *  - `--dangerously-skip-permissions` (or `--permission-mode bypassPermissions`, or shift+tab into it): no question about a
- *    command or an edit, but `AskUserQuestion` still raises `PermissionRequest`, with `permission_mode: "bypassPermissions"`.
- *    A session in that mode is usually one nobody watches, so its questions stay in the terminal. `dontAsk` never asks at all.
+ *    command or an edit, except the hard prompts, which block the session until someone answers: a safety check (an `rm -rf` on a
+ *    variable path that may be empty, `circuitBreaker: "dangerousRemoval"`, `classifierApprovable: false`) and `AskUserQuestion`.
+ *    Both raise `PermissionRequest` with `permission_mode: "bypassPermissions"` (measured on 2.1.332, in the terminal), and Claude
+ *    Code honours the hook's allow, deny or `updatedInput.answers` for them as for any prompt (a card is answered as usual). So they
+ *    are carded: nobody watching is exactly when a blocked session needs the phone. Claude Code itself blocks a safety-check dialog
+ *    after about two minutes ("to avoid holding up an unattended session", measured on 2.1.332); a card still open then is withdrawn
+ *    when the turn ends, as for any answer given at the terminal. `dontAsk` never asks at all.
  *  - Neither stdin nor the parent's terminal tells anything: a hook's stdin is always a pipe, and the shell Claude Code starts it
  *    from has no controlling terminal, in a terminal session as much as in `-p`.
  *
@@ -23,7 +28,8 @@
  *
  * Codex (`--agent codex`, measured on 0.153.4) sets neither variable, so for Codex the opt-out, the permission mode and
  * `CLAW_CONNECTOR_AGENT` apply here: its events carry `permission_mode` too (`bypassPermissions` under
- * `--dangerously-bypass-approvals-and-sandbox` or approval policy `never`, `default` otherwise), and a session the connector runs
+ * `--dangerously-bypass-approvals-and-sandbox` or approval policy `never`, `default` otherwise; Codex's hard prompts in that mode
+ * were not measured, so for Codex bypass stays left alone), and a session the connector runs
  * (codex-acp) has `CLAW_CONNECTOR_AGENT` in its environment (adapter.ts). That Codex has a person at its terminal is told by the hook itself
  * (approval-hook.ts): only the TUI (`originator: "codex-tui"`, so never `codex exec` or codex-acp), only a terminal device.
  *
@@ -34,8 +40,15 @@
 export const OPT_OUT_ENV = "CLAW_APPROVAL_HOOKS";
 const OFF = new Set(["off", "0", "false", "no", "disable", "disabled"]);
 
-/** Permission modes a session nobody is asked in runs in. */
-export const UNATTENDED_MODES: ReadonlySet<string> = new Set(["bypassPermissions", "dontAsk"]);
+/** Claude Code's permission modes in which it asks nothing a hook could put on a card: `dontAsk` refuses instead of asking. */
+const CLAUDE_NEVER_ASKS: ReadonlySet<string> = new Set(["dontAsk"]);
+/** Codex's: `bypassPermissions` is its approval policy `never` or full access; its hard prompts there are unmeasured, so it stays out. */
+const CODEX_NEVER_ASKS: ReadonlySet<string> = new Set(["bypassPermissions", "dontAsk"]);
+
+/** Whether a session of `agent` in permission mode `mode` is one nobody is asked in (so the hook leaves it alone). */
+export function neverAsksIn(agent: "claude" | "codex", mode: string): boolean {
+  return (agent === "codex" ? CODEX_NEVER_ASKS : CLAUDE_NEVER_ASKS).has(mode);
+}
 
 export function optedOut(env: Record<string, string | undefined>): boolean {
   return OFF.has((env[OPT_OUT_ENV] ?? "").trim().toLowerCase());
@@ -53,6 +66,6 @@ export function skipReason(
   if (agent === "claude" && env.CLAUDE_CODE_ENTRYPOINT !== "cli") return "not_a_terminal";
   if (agent === "claude" && env.CLAUDE_CODE_SESSION_ATTENDED === "0") return "unattended";
   if (agent === "codex" && env.CLAW_CONNECTOR_AGENT) return "connector_session";
-  if (mode === "ask" && event && typeof event.permission_mode === "string" && UNATTENDED_MODES.has(event.permission_mode)) return "unattended_mode";
+  if (mode === "ask" && event && typeof event.permission_mode === "string" && neverAsksIn(agent, event.permission_mode)) return "unattended_mode";
   return null;
 }

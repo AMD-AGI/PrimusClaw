@@ -536,7 +536,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: sandbox/go.mod
           cache-dependency-path: sandbox/go.sum
@@ -548,6 +548,24 @@ jobs:
       # e2e suites are behind the `e2e` build tag and need a cluster, so a plain
       # `go test ./...` covers exactly the unit tests.
       - run: go test ./...
+
+      # The real E2B Python SDK reads the E2B API's own responses. The models of 2.67.0 read
+      # pausedRetentionSeconds and expiresAt with no default, so a body without them raised
+      # KeyError in the client; 2.66.0 is the last version without them. The versions are
+      # pinned so that a new SDK release cannot turn this red: add a version when one ships.
+      - name: E2B Python SDK reads the E2B API responses (2.66.0, 2.67.0)
+        run: |
+          set -euo pipefail
+          pythons=""
+          for v in 2.66.0 2.67.0; do
+            python3 -m venv "$RUNNER_TEMP/e2b-$v"
+            "$RUNNER_TEMP/e2b-$v/bin/pip" install --quiet --disable-pip-version-check "e2b==$v"
+            pythons="$pythons${pythons:+,}$v=$RUNNER_TEMP/e2b-$v/bin/python"
+          done
+          E2B_SDK_PYTHONS="$pythons" go test ./pkg/e2b -run TestE2BPythonSDKParsesOurBodies -count=1 -v | tee "$RUNNER_TEMP/e2b-sdk.log"
+          for v in 2.66.0 2.67.0; do
+            grep -q -- "--- PASS: TestE2BPythonSDKParsesOurBodies/e2b-$v " "$RUNNER_TEMP/e2b-sdk.log"
+          done
 
   sandbox-chart:
     name: Sandbox chart (namespace admission, router Ingress)

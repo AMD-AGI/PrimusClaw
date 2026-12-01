@@ -708,7 +708,7 @@ async function stopAskedOfOther(
   const itemId = String(asked.item_id);
   const pr = (asked.params as { pr?: { owner: string; repo: string; number: number } } | null)?.pr;
   const stopped = await stopWorkItem({
-    userId: String(asked.user_id), itemId, source: "router", reason,
+    userId: String(asked.user_id), itemId, source: "router", closedBy: "requester", reason,
     guard: async (query) => {
       if ((await assertLiveRun(query, claims)).userId !== userId) throw new ToolRefused("turn_not_live", "the session changed hands");
       const { message } = await attendedTurn(query, claims);

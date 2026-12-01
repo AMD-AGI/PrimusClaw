@@ -190,7 +190,7 @@ export async function registerAssistantRoutes(app: FastifyInstance): Promise<voi
       const asked = await requestedItem(userId, itemId);
       if (asked) {
         try {
-          const result = await stopWorkItem({ userId: asked.user_id as string, itemId, source: "user", reason: "stopped by the requester" });
+          const result = await stopWorkItem({ userId: asked.user_id as string, itemId, source: "user", closedBy: "requester", reason: "stopped by the requester" });
           if (result.status === "not_found") return reply.status(404).send({ ok: false, error: "not_found" });
           if (result.status === "conflict" && result.error === "already_merged") await syncReviewItem(itemId).catch(() => null);
           const now = (await db.query("SELECT * FROM claw_work_items WHERE item_id = $1", [itemId])).rows[0] as Record<string, unknown>;

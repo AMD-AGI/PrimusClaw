@@ -59,8 +59,8 @@ export function gather(
   p.digest = d;
 }
 
-/** A span of time as the summary says it: minutes under two hours, else hours. */
-function span(ms: number, zh: boolean): string {
+/** A span of time as a summary says it: minutes under two hours, else hours (the review summary's too, `review-digest.ts`). */
+export function span(ms: number, zh: boolean): string {
   const min = Math.max(1, Math.round(ms / 60_000));
   if (min < 120) return zh ? `${min} 分钟` : `${min} min`;
   const h = Math.round(min / 60);

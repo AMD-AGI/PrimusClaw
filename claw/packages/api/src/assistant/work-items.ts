@@ -518,6 +518,8 @@ export async function stopWorkItem(input: {
   userId: string;
   itemId: string;
   source: "user" | "router";
+  /** Who stopped it, for a review someone asked of the owner: the owner (the default) or the one who asked (`freezeRequesterView`). */
+  closedBy?: "owner" | "requester";
   reason?: string;
   /** Runs first inside the transaction; throwing stops nothing. The router's tool asks whether its turn is still live. */
   guard?: (query: Querier) => Promise<void>;
@@ -562,7 +564,7 @@ export async function stopWorkItem(input: {
     // turn on an item the user has already stopped.
     if (row) await query("DELETE FROM claw_pending_messages WHERE session_id = $1", [row.worker_session_id]);
     // A review someone else asked for: what they may see of it is written as it closes.
-    if (row && open?.kind === "review") await freezeRequesterView({ query }, input.itemId);
+    if (row && open?.kind === "review") await freezeRequesterView({ query }, input.itemId, input.closedBy ?? "owner");
     return row;
   }).catch((err: unknown) => {
     if (!(err instanceof StopRefused)) throw err;

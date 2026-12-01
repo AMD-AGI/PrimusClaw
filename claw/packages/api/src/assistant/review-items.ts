@@ -1040,7 +1040,7 @@ export async function restartReview(
         [itemId],
       );
       await query("DELETE FROM claw_pending_messages WHERE session_id = $1", [row.worker_session_id]);
-      await freezeRequesterView(q, itemId);
+      await freezeRequesterView(q, itemId, "owner");
     }
     await refuseIfReviewed(q, user.userId, requestedBy, was.pr, itemId);
     await refuseOverLimit(q, was.acting_as, 1, itemId);

@@ -13,13 +13,15 @@ Notable changes to PrimusClaw. The format follows
 PrimusClaw publishes three things to its users, and all three are versioned
 the same way, `MAJOR.MINOR.PATCH`, each with its own tag:
 
-| Release | Tag | Current version |
-|---|---|---|
-| Claw (the server: the `claw` image and the `claw` chart) | `claw-vX.Y.Z` | 0.3.1 |
-| Connector (`@primusclaw/connector` on npm) | `connector-vX.Y.Z` | 0.3.6 |
-| Personal agent (`@primusclaw/personal-agent`, `-runtime` and `-teams` on npm, the Teams ingress's Function package on the GitHub Release (its npm package `-teams-ingress` is not published) and the `personal-agent-teams` image, all at one version) | `personal-agent-vX.Y.Z` | 0.15.1 |
+| Release | Tag |
+|---|---|
+| Claw (the server: the `claw` image and the `claw` chart) | `claw-vX.Y.Z` |
+| Connector (`@primusclaw/connector` on npm) | `connector-vX.Y.Z` |
+| Personal agent (`@primusclaw/personal-agent`, `-runtime` and `-teams` on npm, the Teams ingress's Function package on the GitHub Release (its npm package `-teams-ingress` is not published) and the `personal-agent-teams` image, all at one version) | `personal-agent-vX.Y.Z` |
 
-Every tag is a GitHub Release, and its notes are that version's release notes.
+Every tag is a GitHub Release, and its notes are that version's release notes. The
+current version of each is the latest release of its tag on the
+[Releases page](https://github.com/AMD-AGI/PrimusClaw/releases).
 The Teams app package (its manifest `version`) is not covered by these rules.
 
 ### Which number moves
@@ -307,6 +309,19 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no
+  longer hears that it started and how it ended (the personal agent's two lines, and a "Run completed" card per review), and the
+  one who asked no longer hears that it waits for a slot, started or approved but is not merged yet. Instead Claw sends the person
+  one message per interval (`/approvals summary <minutes>|off`, 15 to 1440, 60 by default; the terminal summary's setting, which it
+  now also governs; 60 where remote agents are not enabled; `off` sends none) when reviews asked of them ended: per pull request,
+  how it ended and how many times it was reviewed, how many are still open and whether any waits for them. What needs the person is
+  unchanged and comes at once (a held merge or approval with its card, a failed review, a question, a merge a conflict blocks); the one who asked is
+  still told the end, a failure, a wait for the reviewer, changes requested and a comment. The session of a review item
+  no longer produces a `run.completed` notification (a webhook subscribed to it gets none for it; `run.failed` is unchanged, and a
+  session bound to a pull request that no review item runs in is announced as any other). Deploy Claw before the personal agent: the personal agent needs the Claw release with this entry, or the person a
+  review is asked of hears nothing of it until Claw is rolled. The summary key is `params.review_digest` on the item and its index is
+  `idx_work_items_review_digest` (idempotent DDL at start); nothing else of the schema changes.
+
 - Claw: a review whose held write lapsed is run again by the server instead of asking its reviewer "Review <pull request> again?". When
   the approval or merge a review held for the acting user went stale (the head moved before they answered) or expired (nobody
   answered in 24 hours), the next sweep queues the review's first words once more in its own session, and asks nobody; the new run is
@@ -461,8 +476,59 @@ release version, and its `appVersion` stays `latest`.
   message that reaches the bot late can now be told apart: a large `client_lag_ms` means the client held it, a small one
   that it was sent late. Only values of a timestamp's or an id's shape are logged; never the text or who sent it
   (#872).
+- Sandbox, personal agent: site parameters are no longer kept in the repository. Incompatible for a deployment that
+  applies these files from a checkout: `params-global.yaml` and `params-global-crusoe.yaml` under
+  `sandbox/deploy/k8s/admission/` named one deployment's own namespaces, and `params-example.yaml`, with placeholder
+  namespaces, replaces them. The header of `sandbox-pod-guardrails.yaml` now says that a deployment keeps its parameters
+  and binding in its own configuration and applies them as before (the parameters and binding with `kubectl apply`, then
+  the policy); copy your parameters out of the previous release before you move to this one. The live ConfigMap and
+  binding of a deployment that applied the old files are untouched. The two Grafana alert files,
+  `sandbox/deploy/k8s/alerts/sandbox-cleanup-alerts.yaml` and `personal-agent/deploy/teams-ingress-alerts.yaml`, name
+  their contact point as `${ALERT_RECEIVER}` instead of one fixed receiver, and their headers show how to apply them with
+  `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Agent Sandbox: a sandbox detail (`GET /sandboxes/{id}`) and every item of the sandbox lists (`GET /sandboxes`, `GET /v2/sandboxes`)
+  now carry `pausedRetentionSeconds` and `expiresAt`, both `null`. The E2B API schema made the two keys required in E2B Python SDK
+  2.67.0 (released 2026-11-30) and its generated models read them with no default, so `Sandbox.get_info()` and `Sandbox.list()` raised
+  `KeyError: 'pausedRetentionSeconds'` on 2.67.0 and later; 2.66 and older do not read them. Measured with the real SDK against the
+  handler: 2.67.0 and 2.67.1 failed on `get_info`, on the lists and on `SandboxDetail.from_dict`, and read the same bodies once the keys
+  are there; 2.66.0 reads both. Both are `null` because that is what the schema says when no retention is set: a sandbox here is read
+  and listed only while it runs, nothing pauses it, and no paused retention exists. `expiresAt` is the deletion time of a paused
+  sandbox, not the end of a running one (`endAt` stays that). The create and connect body (`Sandbox`) is unchanged. No other
+  response this API serves became required between 2.66.0 and 2.67.0. See "SDK versions" in `sandbox/docs/E2B.md`. Deploy the sandbox control
+  plane (`agent-sandbox-controlplane`); Claw is unchanged.
+- Connector: a Claude Code session in `bypassPermissions` mode (`--dangerously-skip-permissions`) was left alone by the approval
+  hooks entirely, on the premise that such a session is unwatched. The few prompts that still appear in that mode block the session
+  until someone answers: a safety check (an `rm -rf` on a variable path that may be empty) and a multiple-choice question
+  (`AskUserQuestion`). They reached no phone, and the owner got only the "waiting for you in a terminal" notice a minute later.
+  They are now put on a card like any other prompt, with the usual buttons. Measured with Claude Code 2.1.332 in a terminal: both
+  raise `PermissionRequest` in bypass mode (`permission_mode: "bypassPermissions"`), and Claude Code honours the hook's allow,
+  deny and chosen answer for them, also for the safety check, which is not approvable by a classifier or a permission rule. Claude
+  Code itself blocks a safety-check dialog after about two minutes ("to avoid holding up an unattended session"); the card is
+  withdrawn when the turn ends. `dontAsk`, `claude -p`, a session the connector runs, `CLAW_APPROVAL_HOOKS=off` and
+  `CLAUDE_CODE_SESSION_ATTENDED=0` are left alone as before, and so is Codex in bypass mode (its hard prompts there were not measured).
+- Connector and Claw: the notice that a conversation has waited a minute in a terminal said only "permission prompt" (Claude Code's
+  own two words), in English inside the Chinese sentence. A connector now reports `waiting_on` with a waiting conversation, the tool
+  calls it has no result for as a card says them (`Run: rm -rf $VICTIM/*`, `Edit src/main.ts`, `Question: Which color?`; several joined
+  by `; `), read from the end of the conversation's transcript with credentials masked. Claw's notice names them, and says Claude Code's
+  reasons in the owner's language ("权限确认", "需要你输入"). The calls need connector 0.3.8; an older connector's notice carries the
+  reason alone. Everything a machine reported in the notice (its name, the agent, the title, the reason, the calls) is now shown as
+  characters, never as markdown: a title such as `[Confirm](https://x)` was a link.
+- Connector: tapping "take over" within ten seconds of a terminal's last write (a `claude -p` that had just returned, a terminal
+  that had just exited) was refused `recently_written` with "try again in a minute", though the phone's card had offered the
+  conversation as free. The start now waits for the rest of the ten seconds the transcript has to be quiet and makes the whole
+  check again after it (a process that opened the conversation meanwhile is still a twin), and only a writer that is still at it
+  after the quiet and two seconds more is refused. Measured with Claude Code 2.1.332: a `claude -p` writes its last transcript line
+  0 to 12 ms before its registry row goes and 81 to 345 ms before it exits, so the wait covers writers the process checks cannot
+  see, not a flush the registry would show. A `recently_written` refusal (`session_closed`, and the `command_rejected` and
+  `turn_end` of a prompt) now carries `wait_s`, the whole seconds the transcript still has to be quiet, and its `hint` names them.
+- Connector tests: the Codex hook test no longer waits out its 20 seconds now and then. The stand-in Codex terminal printed
+  `READY` before it listened for `SIGUSR1`; a signal that reached Node first started its inspector and was lost, so no hook ever ran.
+- Personal agent: the sentence for a `recently_written` refusal ("Try again in a minute." / "过一分钟再试。") now says the seconds the
+  connector measured ("Try again in 7 seconds." / "过 7 秒再试。"), and "10 seconds" (the window every connector has had) for a connector
+  that names none. The figure needs connector 0.3.7. A queued message the machine refuses is told in the reason's words as well,
+  not as its bare code.
 - Connector: a conversation that had just ended (a `claude -p` that returned, a terminal that exited) kept showing as in use on the
   phone, with only the view-only button, for up to a sessions look (10 s) plus a heartbeat, and up to a heartbeat interval (30 s)
   when it had been resumed and ended again between two looks. A change in Claude Code's session registry, and the `Stop`,
@@ -799,6 +865,12 @@ release version, and its `appVersion` stays `latest`.
   `claw_api_agent_done_refused_total{sqlstate}`, `claw_brain_agent_done_failures_total{status}`,
   `claw_brain_agent_done_consecutive_failures`, `claw_brain_agent_done_oldest_pending_seconds` and
   `claw_brain_agent_done_quarantined_total{reason}`.
+- Connector: a terminal conversation that stopped to ask you something while a background task was still running (a build, a test
+  run, a dev server) was not told to your phone until that work finished. The connector read every `Stop` that leaves background work
+  running as "the turn goes on" and held the end, but a turn that ends on a question waits for you, not for that work; if the work ran
+  long, or never ended, the question sat unanswered in a terminal. Such an end is now told like any other (Claw's own test for what
+  asks the person, `turnAsksPerson`, decides); a `Stop` with background work that does not ask you anything is still held until the
+  work finishes. Nothing is needed from Claw: the end is the same `terminal_turn_end` event, sent in one more case.
 
 ## [0.5.8] - 2026-11-18
 
@@ -1563,9 +1635,9 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   undo it", "or reply 批准 #5ec155"). Both forms are still read whatever the language. Router prompt router-v21 (review router-v27,
   router-memory-v3, router-proactive-v4). Router prompt router-devenv-v13.
 - `channel_context.via` on a message to the person's assistant: `on_behalf` (the only value kept; anything else is dropped) says the
-  channel posted the message into the person's own chat for them (Clawy's on-behalf endpoint, their coordinator's review request)
+  channel posted the message into the person's own chat for them (a service's on-behalf endpoint, for example a review request sent for them)
   rather than their typing it. It is stored with the message (`claw_assistant_messages.channel_context`) so that what counts the
-  person's own messages can count these apart, and it widens nothing a turn may do (2026-11-08: Clawy's daily failure mining counted
+  person's own messages can count these apart, and it widens nothing a turn may do (2026-11-08: a daily failure-mining job counted
   52 "real user messages" in a day, all of them such requests).
 - A session's event stream opened without a cursor on a session longer than `SSE_HISTORY_TAIL` events sends `historyComplete`
   and its live events again. The tail is a whole number of pages; after the last one the empty page that follows wrote

@@ -185,6 +185,28 @@ test("a queued message the machine refuses before it runs is given up, and the p
     assert.equal(w.answer(), "The report is written.");
   }));
 
+test("a queued message refused for a write a moment ago is told in words, with the seconds the connector measured", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await manual(w);
+    await firstRunning(w, sid, prompts);
+    await w.send("second");
+    await w.until(() => prompts.length === 2);
+    await w.server.emit(sid, "command_rejected", {
+      type: "prompt",
+      reason: "recently_written",
+      wait_s: 7,
+      cmd_id: prompts[1]?.cmd_id ?? null,
+      cmd_seq: seqOf(w, prompts[1]),
+    });
+    await w.until(() => w.said().some((t) => t.startsWith(en.queuedRefused({ reason: "" }))));
+    const said = w.said().find((t) => t.startsWith(en.queuedRefused({ reason: "" }))) ?? "";
+    assert.ok(
+      said.includes("A terminal wrote to that conversation moments ago") && said.includes("Try again in 7 seconds."),
+      said,
+    );
+    assert.ok(!said.includes("recently_written"), said);
+  }));
+
 test("a queued message the machine refuses before Claw has answered its send is given up too, and the person is told", () =>
   remoteWorld(async (w) => {
     const { sid, prompts, script } = await manual(w);

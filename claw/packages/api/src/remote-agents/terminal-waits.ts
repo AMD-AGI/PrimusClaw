@@ -14,12 +14,17 @@
  * terminals' pushes off (`/approvals off`) or muted that conversation (`/approvals mute #<item>`). The episode ends when the conversation stops waiting (answered, ended, or its machine went
  * offline, on a report that says so: one heartbeat that could not see its terminals ends nothing), and a later wait is a new one.
  *
+ * The notice names what waits: Claude Code's reason (`waiting_for`: "permission prompt", "input needed") in the owner's language, and
+ * the tool call the connector says it waits on (`waiting_on`, connector 0.3.8: "Run: rm -rf ...", read from the end of the transcript),
+ * so that a permission prompt is not just "a permission prompt". A connector that reports none says the reason alone.
+ *
  * A sweep, every few seconds on whichever replica takes the lock, keeps one row per waiting conversation
  * (`claw_remote_terminal_waits`: since when the sweep first saw it wait, and whether it was told), so the minute is counted from the
  * sweep's own sight, never from a time a connector wrote; and it is told only on a report made after the minute (and the connector's
  * own lag, `TERMINAL_REPORT_LAG_MS`) that still says it waits.
  */
 import pino from "pino";
+import { inertMd } from "../assistant/inert-md.js";
 import { CLAW_ASSISTANT_ENABLED } from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { approvalsEnabled, onlineSql, terminalMuted } from "./store.js";
@@ -43,6 +48,12 @@ const LOCK_NS = 7_001;
 const NAME_MAX = 64;
 const TITLE_MAX = 80;
 const WAITING_FOR_MAX = 60;
+const WAITING_ON_MAX = 100;
+/** Claude Code's own words for what a terminal waits for (its session registry), in the owner's language; any other is quoted as sent. */
+const REASONS: Readonly<Record<string, { zh: string; en: string }>> = {
+  "permission prompt": { zh: "权限确认", en: "permission prompt" },
+  "input needed": { zh: "需要你输入", en: "input needed" },
+};
 /** A conversation ref as a connector names it (`connector/src/attach.ts`), and nothing else. */
 const REF_RE = "^[A-Za-z0-9._:-]{1,128}$";
 
@@ -56,6 +67,8 @@ export interface TerminalWaitNotice {
   title: string;
   cwd: string;
   waitingFor: string;
+  /** The tool call it waits on, as the connector says it (`Run: rm -rf ...`); empty from a connector older than 0.3.8 or when none is unanswered. */
+  waitingOn: string;
   since: Date;
 }
 
@@ -74,16 +87,21 @@ const oneLine = (text: unknown, max: number): string => {
 
 /** The words of a notice, in `lang`. Pure, for the tests. What the connector reported is quoted text, one line each. */
 export function terminalWaitText(n: TerminalWaitNotice, lang: "zh" | "en"): string {
-  const machine = oneLine(n.machine, NAME_MAX) || n.connectorId.slice(0, 8);
+  // Everything a machine reported is quoted text in a notice the owner reads as markdown: made inert (`inertMd`), so that a title, a
+  // command or a name such as "[Confirm](https://x)" is shown as those characters, never as a link.
+  const machine = inertMd(oneLine(n.machine, NAME_MAX)) || n.connectorId.slice(0, 8);
   // A claude agent's derived agent for the conversations already on the machine (id "<its id>-sessions") is named "<its name>
   // (existing sessions)" (connector/src/config.ts existingSessionAgents): to the owner it is the tool they started in that terminal.
   const name = oneLine(n.agent, NAME_MAX);
-  const agent = (n.agentId.endsWith("-sessions") ? name.replace(/ \(existing sessions\)$/, "") : name) || n.agentId;
-  const what = oneLine(n.title, TITLE_MAX) || oneLine(n.cwd, TITLE_MAX);
-  const why = oneLine(n.waitingFor, WAITING_FOR_MAX);
+  const agent = inertMd((n.agentId.endsWith("-sessions") ? name.replace(/ \(existing sessions\)$/, "") : name) || n.agentId);
+  const what = inertMd(oneLine(n.title, TITLE_MAX) || oneLine(n.cwd, TITLE_MAX));
+  const said = oneLine(n.waitingFor, WAITING_FOR_MAX);
+  const why = REASONS[said.toLowerCase()]?.[lang] ?? inertMd(said);
+  const on = inertMd(oneLine(n.waitingOn, WAITING_ON_MAX));
+  const detail = [why, on].filter((t) => t !== "").join(lang === "zh" ? "：" : ": ");
   return lang === "zh"
-    ? `${machine} 上终端里的 ${agent} 在等你${why ? `（${why}）` : ""}${what ? `：${what}` : ""}。已经等了一分多钟，回到那个终端处理。`
-    : `${agent} in a terminal on ${machine} is waiting for you${why ? ` (${why})` : ""}${what ? `: ${what}` : ""}. It has waited over a minute; answer it in that terminal.`;
+    ? `${machine} 上终端里的 ${agent} 在等你${detail ? `（${detail}）` : ""}${what ? `：${what}` : ""}。已经等了一分多钟，回到那个终端处理。`
+    : `${agent} in a terminal on ${machine} is waiting for you${detail ? ` (${detail})` : ""}${what ? `: ${what}` : ""}. It has waited over a minute; answer it in that terminal.`;
 }
 
 /** The deterministic key of a notice: one per waiting episode of a conversation, whoever sends it and however often. */
@@ -102,7 +120,7 @@ export async function sweepTerminalWaits(onlineWindowMs: number, noticeAfterMs: 
     const now = (await q(
       `SELECT c.connector_id::text AS connector_id, c.owner_user_id, c.name AS machine, a.agent_id, a.name AS agent,
               r.value->>'ref' AS ref, COALESCE(r.value->>'title', '') AS title, COALESCE(r.value->>'cwd', '') AS cwd,
-              COALESCE(r.value->>'waiting_for', '') AS waiting_for, a.updated_at AS reported_at
+              COALESCE(r.value->>'waiting_for', '') AS waiting_for, COALESCE(r.value->>'waiting_on', '') AS waiting_on, a.updated_at AS reported_at
          FROM claw_remote_connectors c
          JOIN claw_remote_agents a ON a.connector_id = c.connector_id
          CROSS JOIN LATERAL jsonb_array_elements(
@@ -187,7 +205,7 @@ export async function sweepTerminalWaits(onlineWindowMs: number, noticeAfterMs: 
       if (!await approvalsEnabled(r.owner_user_id, q) || await terminalMuted(r.owner_user_id, d.connector_id, d.ref, q)) continue;
       notices.push({
         owner: r.owner_user_id, connectorId: r.connector_id, agentId: r.agent_id, ref: r.ref, machine: r.machine, agent: r.agent,
-        title: r.title, cwd: r.cwd, waitingFor: r.waiting_for, since: new Date(d.since),
+        title: r.title, cwd: r.cwd, waitingFor: r.waiting_for, waitingOn: r.waiting_on, since: new Date(d.since),
       });
     }
     return { swept: true, waiting: now.length, notices };

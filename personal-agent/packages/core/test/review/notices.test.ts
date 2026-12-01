@@ -32,16 +32,13 @@ async function ask(world: ReviewWorld, text: string, kind: "group" | "personal" 
   });
 }
 
-test("the reviewer hears that only a review was asked of them", async () => {
+test("the reviewer is not told, line by line, that a review was asked of them and started: Claw sums it up for them", async () => {
   const world = reviewWorld();
   withItems(world, { seqFrom: 4 });
   await ask(world, `请 {Bob} 帮我 review ${PR}`);
-  const bob = saidIn(world.surface, "personal:aad-b");
-  assert.ok(
-    bob.includes(`Alice在Primus 运维群请你代 review（只 review，不合入） ${PR}，已作为你看板上的事项开始（事项 #4）`),
-    bob,
-  );
-  assert.ok(!bob.includes("合入前会先请你确认"));
+  assert.equal(saidIn(world.surface, "personal:aad-b"), "");
+  // (the item is made all the same: it is on Bob's board, where Claw's summary counts it)
+  assert.equal(world.claw.calls.filter((c) => c[0] === "startReviews").length, 1);
 });
 
 test("a reviewer without github who cannot be reached is asked for where the request was made, by the step left", async () => {
