@@ -1,0 +1,364 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A secret env override of an app run, against a real Postgres whose schema
+ * `initDb` built: the value is sealed with the run and is in no table, no route's
+ * answer and no stored hash in the clear.
+ *
+ * The run is created through the task route production uses, the rows are read
+ * from the database, and the routes a caller or a Brain reads are called as they
+ * are. Every refusal is paired with the same request admitted, so a path that
+ * refuses everything cannot pass. Skipped, and printed as skipped, without
+ * DATABASE_URL; a skip is not a pass.
+ *
+ * Coverage:
+ *   S1 the value is in no column of any table (a whole-database sweep), nor in the task read, the internal run read or the answers
+ *      to the request; the stored manifest and the task's audit hold the placeholder; the plain variables stay as given
+ *   S2 `override_secrets_enc` holds the secret variables only, sealed to the run and the field
+ *   S3 the internal secrets read opens them (and is null for a run that has none)
+ *   S4 a credential-named variable the plugin does not declare secret is refused with a 400 that does not echo the value
+ *   S5 a secret that fails its rule or is too short is a 400 that does not echo it
+ *   S6 live-style overrides still pass and are stored as they were
+ *   I1 an Idempotency-Key replay of a request with a secret is the same run; another secret value is `idempotency_key_reused`;
+ *      the stored hash is the keyed one
+ *   E1 the run's end drops the sealed values; a patch that is not the end keeps them
+ *   E2 the last_exit the API stores is scrubbed of them
+ *   E3 deleting the run's rows leaves no copy
+ *   M1 a database that predates the column gets it at the next start, and a run written before it reads as having none
+ */
+import assert from "node:assert/strict";
+import test, { after, before, beforeEach, describe } from "node:test";
+import Fastify, { type FastifyInstance } from "fastify";
+
+import { APP_MANIFEST_SCHEMA, validateAppManifest } from "@claw/protocol";
+import { postgresSkipReason } from "./support/pg-cluster.js";
+import { startAdmissionCluster, type AdmissionCluster } from "./support/admission-cluster.js";
+
+const skip = postgresSkipReason();
+const INTERNAL = "internal-test-token-77aa31c0d2";
+const TOKEN = "kbt_Zk3Qp9Lw7Xv2Nb5Hd8Ts1Ay4Ge6Rj0Uc";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+const STORE = "https://store.example.invalid/api";
+const OWNER = { userId: "u1", userName: "u1", roles: ["default"], platformKey: "pk-u1", virtualKey: "vk-u1" };
+
+const MANIFEST = {
+  schema: APP_MANIFEST_SCHEMA,
+  name: "example-app",
+  version: "1.0.0",
+  container: { image: "registry.example.invalid/app:1" },
+  state_dir: "${USER_DATA_PATH}/.claw-apps/${run_id}",
+  command: ["sh", "-c", "exec app run"],
+  env: { KEEP: "1" },
+  env_map: { run_id: "APP_RUN_ID" },
+};
+const GOOD_RES = { gpus: 0, workspace: "ws-ok", cpu: 2, memory_gi: 4 };
+
+const DECL = {
+  env: {
+    SOURCE_SHA: { pattern: "^[0-9a-f]{40}$" },
+    KB_STORE_URL: { pattern: "^https://[a-z0-9.-]+/[a-z0-9/-]*$" },
+    KB_STORE_TOKEN: { secret: true, pattern: "^[A-Za-z0-9_-]+$" },
+  },
+};
+/** The variables a plugin that already ran on the platform declares: none of them is a credential. */
+const LIVE_DECL = {
+  env: {
+    CLAUDE_MODEL: { pattern: "^[A-Za-z0-9._:/-]+$" },
+    HYPERLOOM_SOURCE_SHA: { pattern: "^[0-9a-f]{40}$" },
+    HYPERLOOM_ACTIVE_IMAGE_REF: { pattern: "^[a-z0-9][a-z0-9._/:@-]{0,254}$" },
+    HYPERLOOM_ACTIVE_IMAGE_DIGEST: { pattern: "^sha256:[0-9a-f]{64}$" },
+  },
+};
+/** A plugin written before `secret` existed that declares a credential-named variable as an ordinary one. */
+const UNFLAGGED_DECL = { env: { SERVICE_TOKEN: {}, KB_STORE_URL: { pattern: "^https://[a-z0-9.-]+/[a-z0-9/-]*$" } } };
+
+describe("a secret env override of an app run", { skip }, () => {
+  let h: AdmissionCluster;
+  let app: FastifyInstance;
+  let secrets: typeof import("../src/crypto/app-run-secrets.js");
+  let state: typeof import("../src/tasks/app-run-state.js");
+  let appRun: typeof import("../src/tasks/app-run.js");
+  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0;
+  let sessions = 0;
+  const q = (text: string, params: unknown[] = []) => h.app.db.db.query(text, params);
+  const count = async (table: string) =>
+    Number(((await q(`SELECT COUNT(*)::int AS n FROM ${table}`)).rows[0] as { n: number }).n);
+
+  before(async () => {
+    assert.deepEqual(validateAppManifest(MANIFEST), [], "the fixture manifest must be valid, or every refusal below is vacuous");
+    process.env.CLAW_DEPLOY_MODE = "safe";
+    process.env.AUTH_INTERNAL_TOKEN = INTERNAL;
+    h = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", APP_GRANT_ISSUE_TIMEOUT_MS: "1000", APP_GRANT_REVOKE_RETRY_MS: "1000" });
+    secrets = await import("../src/crypto/app-run-secrets.js");
+    state = await import("../src/tasks/app-run-state.js");
+    appRun = await import("../src/tasks/app-run.js");
+    const ports = appRun.appRunPorts as any;
+    ports.enabled = () => true;
+    ports.workspaceAccess = async (_a: unknown, ws: string) => (ws === "ws-ok" ? "ok" : "forbidden");
+    ports.grant = { issue: async () => undefined };
+    const add = async (name: string, overridable: unknown) =>
+      Number(((await q(
+        `INSERT INTO plugins (name, version, resource, overridable, owner_user_id, is_public)
+         VALUES ($1, '1', $2::jsonb, $3::jsonb, 'u1', true) RETURNING id`,
+        [name, JSON.stringify({ app: { manifest: MANIFEST } }), JSON.stringify(overridable)],
+      )).rows[0] as { id: string }).id);
+    secretPlugin = await add("secret", DECL);
+    unflaggedPlugin = await add("unflagged", UNFLAGGED_DECL);
+    livePlugin = await add("live", LIVE_DECL);
+    app = Fastify();
+    app.addHook("preHandler", async (req) => {
+      if (req.url.startsWith("/v1/internal/")) return;
+      (req as any).user = OWNER;
+    });
+    const tasks = await import("../src/routes/tasks.js");
+    await tasks.registerTaskCreateRoute(app);
+    await tasks.registerTaskReadRoutes(app);
+    await (await import("../src/routes/internal-apps.js")).registerInternalAppRoutes(app);
+    await app.ready();
+  });
+  after(async () => { await app?.close(); await h?.stop(); });
+  beforeEach(async () => {
+    await q("DELETE FROM claw_app_runs");
+    await q("DELETE FROM claw_tasks");
+  });
+
+  const newSession = async (): Promise<string> => {
+    const id = `s-secret-${++sessions}`;
+    await q("INSERT INTO claw_sessions (session_id, name, user_id, mode) VALUES ($1, 't', 'u1', 'claw')", [id]);
+    return id;
+  };
+  const create = async (overrides: unknown, over: Record<string, unknown> = {}, headers: Record<string, string> = {}) => {
+    const sessionId = (over.session_id as string | undefined) ?? await newSession();
+    return app.inject({
+      method: "POST", url: `/v1/sessions/${sessionId}/tasks`, headers,
+      payload: { mode: "app", plugin_id: secretPlugin, input: { x: 1 }, resources: GOOD_RES, overrides, ...over, session_id: undefined } as object,
+    });
+  };
+  const internal = (method: "GET", url: string) =>
+    app.inject({ method, url, headers: { authorization: `Bearer ${INTERNAL}` } });
+  const GOOD = { KB_STORE_URL: STORE, KB_STORE_TOKEN: TOKEN, SOURCE_SHA: SHA };
+
+  /** Every row of every table in the database, as text, that holds `needle`: `table` names. */
+  async function tablesHolding(needle: string): Promise<string[]> {
+    const tables = (await q("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY 1"))
+      .rows.map((r: { table_name: string }) => r.table_name);
+    assert.ok(tables.includes("claw_app_runs") && tables.includes("claw_tasks"), "the sweep looks at the tables that matter");
+    const found: string[] = [];
+    for (const t of tables) {
+      const r = await q(`SELECT COUNT(*)::int AS n FROM "${t}" x WHERE x::text LIKE '%' || $1 || '%'`, [needle]);
+      if (Number((r.rows[0] as { n: number }).n) > 0) found.push(t);
+    }
+    return found;
+  }
+
+  // S1
+  test("the value is in no table in the clear, nor in a read of the run, nor in an answer to the request", async () => {
+    const res = await create({ env: GOOD });
+    assert.equal(res.statusCode, 200, res.body);
+    const taskId = res.json().task_id as string;
+    assert.ok(!res.body.includes(TOKEN));
+
+    const task = (await q("SELECT metadata FROM claw_tasks WHERE task_id = $1", [taskId])).rows[0] as any;
+    assert.deepEqual(task.metadata.plugin_overrides.values.env, { KB_STORE_URL: STORE, KB_STORE_TOKEN: "[secret]", SOURCE_SHA: SHA });
+    const run = (await q("SELECT manifest, request_hash FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as any;
+    assert.deepEqual(run.manifest.env, { KEEP: "1", KB_STORE_URL: STORE, KB_STORE_TOKEN: "[secret]", SOURCE_SHA: SHA });
+    assert.deepEqual(validateAppManifest(run.manifest), [], "the stored manifest is still a valid manifest");
+
+    // Both tables, as text, and then every table there is.
+    for (const table of ["claw_tasks", "claw_app_runs"]) {
+      const row = (await q(`SELECT row_to_json(t)::text AS j FROM ${table} t WHERE t.task_id = $1`, [taskId])).rows[0] as { j: string };
+      assert.ok(row.j.length > 100 && !row.j.includes(TOKEN), `${table} holds the value`);
+    }
+    assert.deepEqual(await tablesHolding(TOKEN), [], "a table holds the value in the clear");
+    assert.deepEqual(await tablesHolding(TOKEN.slice(4, 24)), [], "a table holds a part of the value");
+    // The same sweep finds a value that is there: a non-secret override is stored, so this is not a sweep that cannot hit.
+    assert.deepEqual((await tablesHolding(STORE)).sort(), ["claw_app_runs", "claw_tasks"].sort());
+
+    const read = await app.inject({ method: "GET", url: `/v1/tasks/${taskId}` });
+    assert.equal(read.statusCode, 200, read.body);
+    assert.ok(!read.body.includes(TOKEN), "GET /v1/tasks/:id carries the value");
+    const row = await internal("GET", `/v1/internal/app-runs/${taskId}`);
+    assert.equal(row.statusCode, 200, row.body);
+    assert.ok(!row.body.includes(TOKEN), "the internal run route carries the value");
+    assert.equal(row.json().run.manifest.env.KB_STORE_TOKEN, "[secret]");
+    assert.equal(row.json().run.manifest.env.KB_STORE_URL, STORE);
+  });
+
+  // S2, S3
+  test("the sealed column holds the secret variables only, bound to the run and the field; the internal secrets read opens them", async () => {
+    const taskId = (await create({ env: GOOD })).json().task_id as string;
+    const { override_secrets_enc: sealed } = (await q("SELECT override_secrets_enc FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as { override_secrets_enc: string };
+    assert.ok(typeof sealed === "string" && sealed.length > 0 && !sealed.includes(TOKEN));
+    assert.deepEqual(JSON.parse(secrets.openAppRunSecret(sealed, taskId, "override_secrets")), { KB_STORE_TOKEN: TOKEN });
+    assert.throws(() => secrets.openAppRunSecret(sealed, "ktsk_OTHER", "override_secrets"), "another run's id opens it");
+    assert.throws(() => secrets.openAppRunSecret(sealed, taskId, "grant_keys"), "another field opens it");
+    assert.throws(() => secrets.openAppRunSecret(sealed, taskId, "mcp_token"), "another field opens it");
+
+    const read = await internal("GET", `/v1/internal/app-runs/${taskId}/secrets`);
+    assert.equal(read.statusCode, 200, read.body);
+    assert.deepEqual(read.json().override_env, { KB_STORE_TOKEN: TOKEN });
+    assert.equal(typeof read.json().mcp_token, "string");
+
+    // A run whose launch had no secret has none, and says so.
+    const plain = (await create({ env: { SOURCE_SHA: SHA, KB_STORE_URL: STORE } })).json().task_id as string;
+    assert.equal(((await q("SELECT override_secrets_enc FROM claw_app_runs WHERE task_id = $1", [plain])).rows[0] as any).override_secrets_enc, null);
+    assert.equal((await internal("GET", `/v1/internal/app-runs/${plain}/secrets`)).json().override_env, null);
+    const bare = (await create(undefined)).json().task_id as string;
+    assert.equal((await internal("GET", `/v1/internal/app-runs/${bare}/secrets`)).json().override_env, null);
+  });
+
+  // S4
+  test("a credential-named variable the plugin does not declare secret is refused, and the answer does not echo the value", async () => {
+    const value = "svc_Kd82Hs0Qw71Lp5Zx";
+    const before = { tasks: await count("claw_tasks"), runs: await count("claw_app_runs") };
+    const refused = await create({ env: { SERVICE_TOKEN: value } }, { plugin_id: unflaggedPlugin });
+    assert.equal(refused.statusCode, 400, refused.body);
+    assert.equal(refused.json().error, "plugin_overrides_invalid");
+    assert.equal(refused.json().problems.length, 1);
+    assert.equal(refused.json().problems[0].field, "overrides.env.SERVICE_TOKEN");
+    assert.match(refused.json().problems[0].reason, /looks like a credential.*"secret": true/);
+    assert.ok(!refused.body.includes(value));
+    assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before, "nothing was written");
+    assert.deepEqual(await tablesHolding(value), []);
+    // The same plugin's ordinary variable is fine, and the same value on a variable declared secret is fine.
+    const plain = await create({ env: { KB_STORE_URL: STORE } }, { plugin_id: unflaggedPlugin });
+    assert.equal(plain.statusCode, 200, plain.body);
+    const flagged = await create({ env: { KB_STORE_TOKEN: value } });
+    assert.equal(flagged.statusCode, 200, flagged.body);
+  });
+
+  // S5
+  test("a secret that fails its rule or is too short is refused, and the answer does not echo it", async () => {
+    for (const bad of ["has spaces in it !!", "short-7", "Ab3-xYz"]) {
+      const res = await create({ env: { KB_STORE_TOKEN: bad } });
+      assert.equal(res.statusCode, 400, `${bad}: ${res.body}`);
+      assert.equal(res.json().error, "plugin_overrides_invalid");
+      assert.ok(!res.body.includes(bad), `the answer echoes ${bad}`);
+    }
+    assert.equal(await count("claw_app_runs"), 0);
+    assert.equal((await create({ env: { KB_STORE_TOKEN: "Ab3-xYz9" } })).statusCode, 200, "eight characters is enough");
+  });
+
+  // S6
+  test("overrides of the kind a live plugin takes still pass, and are stored as they were", async () => {
+    const env = {
+      CLAUDE_MODEL: "claude-model-a",
+      HYPERLOOM_SOURCE_SHA: SHA,
+      HYPERLOOM_ACTIVE_IMAGE_REF: "registry.example.invalid/fw@sha256:" + "ab".repeat(32),
+      HYPERLOOM_ACTIVE_IMAGE_DIGEST: "sha256:" + "ab".repeat(32),
+    };
+    const res = await create({ env }, { plugin_id: livePlugin });
+    assert.equal(res.statusCode, 200, res.body);
+    const taskId = res.json().task_id as string;
+    const run = (await q("SELECT manifest, override_secrets_enc FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as any;
+    assert.deepEqual(run.manifest.env, { KEEP: "1", ...env });
+    assert.equal(run.override_secrets_enc, null, "nothing to seal");
+    const task = (await q("SELECT metadata FROM claw_tasks WHERE task_id = $1", [taskId])).rows[0] as any;
+    assert.deepEqual(task.metadata.plugin_overrides.values, { env });
+    // And a credential-named one on that plugin is refused as undeclared: the rule narrows, it does not widen.
+    const res2 = await create({ env: { KB_STORE_TOKEN: TOKEN } }, { plugin_id: livePlugin });
+    assert.equal(res2.statusCode, 400, res2.body);
+  });
+
+  // I1
+  test("a replay with the same secret is the same run, another secret is a different request, and the stored hash is the keyed one", async () => {
+    const sessionId = await newSession();
+    const headers = { "idempotency-key": "k-secret-1" };
+    const a = await create({ env: GOOD }, { session_id: sessionId }, headers);
+    assert.equal(a.statusCode, 200, a.body);
+    const b = await create({ env: GOOD }, { session_id: sessionId }, headers);
+    assert.equal(b.statusCode, 200, b.body);
+    assert.equal(b.json().task_id, a.json().task_id, "the replay is the run the key made");
+    const other = await create({ env: { ...GOOD, KB_STORE_TOKEN: `${TOKEN}-other` } }, { session_id: sessionId }, headers);
+    assert.equal(other.statusCode, 422, other.body);
+    assert.equal(other.json().error, "idempotency_key_reused");
+    assert.equal(await count("claw_app_runs"), 1);
+
+    const body = { plugin_id: secretPlugin, input: { x: 1 }, resources: GOOD_RES, overrides: { env: GOOD } };
+    const stored = ((await q("SELECT request_hash FROM claw_app_runs WHERE task_id = $1", [a.json().task_id])).rows[0] as { request_hash: string }).request_hash;
+    assert.equal(stored, appRun.appRunRequestHash(body, new Set(["KB_STORE_TOKEN"])));
+    assert.notEqual(stored, appRun.appRunRequestHash(body), "not the plain hash of the request, which a guess of the value could be tested against");
+    assert.deepEqual([...await appRun.secretEnvOverrideNames(body)], ["KB_STORE_TOKEN"]);
+    assert.deepEqual([...await appRun.secretEnvOverrideNames({ ...body, plugin_id: unflaggedPlugin })], [], "read from the plugin's declaration");
+    assert.deepEqual([...await appRun.secretEnvOverrideNames({ ...body, plugin_id: 999999 })], [], "a plugin that is not there declares nothing");
+    assert.deepEqual([...await appRun.secretEnvOverrideNames({ plugin_id: secretPlugin, overrides: { model: "m" } })], []);
+  });
+
+  /** A run held by a Brain, as a claim leaves it, and the fence to write as it. */
+  async function held(taskId: string) {
+    await q(
+      `UPDATE claw_tasks SET lease_owner = 'brain-A', lease_expires_at = NOW() + interval '1 hour', claim_count = 3,
+              status = 'running', started_at = NOW() WHERE task_id = $1`,
+      [taskId],
+    );
+    return { brainId: "brain-A", claimCount: 3 };
+  }
+  const sealedOf = async (taskId: string) =>
+    ((await q("SELECT override_secrets_enc FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as { override_secrets_enc: string | null }).override_secrets_enc;
+
+  // E1
+  test("a run that ends drops the sealed values, and a write that is not its end keeps them", async () => {
+    const taskId = (await create({ env: GOOD })).json().task_id as string;
+    const fence = await held(taskId);
+    assert.ok((await sealedOf(taskId)) !== null);
+    for (const next of ["starting", "running", "restarting", "finishing"] as const) {
+      const out = await state.patchAppRun(taskId, fence, { state: next });
+      assert.ok(out.ok, `${next}: ${JSON.stringify(out)}`);
+      assert.ok((await sealedOf(taskId)) !== null, `${next} dropped them`);
+      assert.deepEqual((await state.readAppRunSecrets(taskId))?.override_env, { KB_STORE_TOKEN: TOKEN });
+    }
+    const out = await state.patchAppRun(taskId, fence, { state: "ended", last_exit: { at: "2026-01-01T00:00:00.000Z", cause: "exit", final: true } });
+    assert.ok(out.ok, JSON.stringify(out));
+    assert.equal(await sealedOf(taskId), null);
+    assert.equal((await state.readAppRunSecrets(taskId))?.override_env, null);
+    assert.deepEqual(await tablesHolding(TOKEN), []);
+  });
+
+  // E2
+  test("the last_exit the API stores is scrubbed of the sealed values", async () => {
+    const taskId = (await create({ env: GOOD })).json().task_id as string;
+    const fence = await held(taskId);
+    const out = await state.patchAppRun(taskId, fence, {
+      state: "starting",
+      last_exit: { at: "2026-01-01T00:00:00.000Z", cause: "exit", final: false, returncode: 2, error: `rejected the token ${TOKEN} twice`, stop_reason: `${TOKEN}` },
+    });
+    assert.ok(out.ok, JSON.stringify(out));
+    const row = (await q("SELECT last_exit FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as any;
+    assert.equal(row.last_exit.error, "rejected the token [redacted] twice");
+    assert.equal(row.last_exit.stop_reason, "[redacted]");
+    assert.deepEqual(await tablesHolding(TOKEN), []);
+  });
+
+  // E3
+  test("deleting the run's rows leaves no copy of the sealed values", async () => {
+    const taskId = (await create({ env: GOOD })).json().task_id as string;
+    const sealed = await sealedOf(taskId);
+    assert.ok(sealed);
+    assert.deepEqual(await tablesHolding(sealed), ["claw_app_runs"], "the sweep finds the sealed copy while the run exists");
+    await q("DELETE FROM claw_app_runs WHERE task_id = $1", [taskId]);
+    await q("DELETE FROM claw_tasks WHERE task_id = $1", [taskId]);
+    assert.deepEqual(await tablesHolding(sealed), []);
+    assert.deepEqual(await tablesHolding(TOKEN), []);
+    assert.equal(await state.readAppRunSecrets(taskId), null);
+  });
+
+  // M1
+  test("a database that predates the column gets it at the next start, and a run written before it reads as having no secrets", async () => {
+    const taskId = (await create({ env: { SOURCE_SHA: SHA } })).json().task_id as string;
+    await q("ALTER TABLE claw_app_runs DROP COLUMN override_secrets_enc");
+    const columns = async () => (await q(
+      "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'claw_app_runs'",
+    )).rows.map((r: { column_name: string }) => r.column_name);
+    assert.ok(!(await columns()).includes("override_secrets_enc"));
+    await h.app.db.initDb();
+    assert.ok((await columns()).includes("override_secrets_enc"));
+    assert.equal((await state.readAppRunSecrets(taskId))?.override_env, null);
+    // The run still moves, and a new run with a secret is sealed.
+    const fence = await held(taskId);
+    assert.ok((await state.patchAppRun(taskId, fence, { state: "starting" })).ok);
+    const again = await create({ env: GOOD });
+    assert.equal(again.statusCode, 200, again.body);
+    assert.deepEqual((await state.readAppRunSecrets(again.json().task_id))?.override_env, { KB_STORE_TOKEN: TOKEN });
+  });
+});

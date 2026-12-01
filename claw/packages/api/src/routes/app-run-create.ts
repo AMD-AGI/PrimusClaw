@@ -30,7 +30,7 @@ import { callerAuthOf } from "../auth/caller-auth.js";
 import { connectionLost, db } from "../infra/db.js";
 import { singleflightCreate, type FlightResult } from "../shared/singleflight.js";
 import {
-  admitAppRun, appRunPorts, appRunRequestHash, findAppRunByIdempotencyKey, type AppRunByKey, type AppRunOutcome,
+  admitAppRun, appRunPorts, appRunRequestHash, findAppRunByIdempotencyKey, secretEnvOverrideNames, type AppRunByKey, type AppRunOutcome,
 } from "../tasks/app-run.js";
 import {
   acquireIdempotencyLock, extractIdempotencyKey, IDEM_BUSY_POLL_MS, IDEM_BUSY_POLL_TRIES,
@@ -61,8 +61,9 @@ export async function createAppRun(
   // the table, and an existing run must not replay.
   if (!appRunPorts.enabled()) return { statusCode: 501, response: { ok: false, error: "app_runs_disabled" } };
   const idemKey = extractIdempotencyKey(req);
-  // Computed once: it walks the whole input, which may be 1 MiB.
-  const requestHash = appRunRequestHash(body);
+  // Computed once: it walks the whole input, which may be 1 MiB. The values of the env overrides the plugin declares
+  // secret enter it as keyed digests, so the hash that is stored in the clear cannot confirm a guess of one.
+  const requestHash = appRunRequestHash(body, await secretEnvOverrideNames(body));
   const run = (): Promise<AppRunOutcome> => admitAppRun({
     sessionId, user, auth: callerAuthOf(req), body, idemKey, requestHash,
   });

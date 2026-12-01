@@ -159,20 +159,36 @@ export interface AppRunSecrets {
   mcp_token: string;
   /** The grant's keys by role, when a grant was issued. */
   grant_keys: Record<string, string> | null;
+  /**
+   * The values of the env overrides the plugin declares secret, by variable name: set when the launch gave some,
+   * and until the run ends (the stored manifest holds a placeholder for each). Null when it gave none or the run is over.
+   */
+  override_env: Record<string, string> | null;
+}
+
+/** The sealed override values, opened. Anything but an object of strings is refused: the run must not start with half of them. */
+function openOverrideEnv(sealed: string, taskId: string): Record<string, string> {
+  const parsed: unknown = JSON.parse(openAppRunSecret(sealed, taskId, "override_secrets"));
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)
+    || !Object.values(parsed).every((v) => typeof v === "string")) {
+    throw new Error("sealed override secrets are malformed");
+  }
+  return parsed as Record<string, string>;
 }
 
 export async function readAppRunSecrets(taskId: string): Promise<AppRunSecrets | null> {
   const r = await db.query(
-    "SELECT mcp_token_enc, grant_keys_enc FROM claw_app_runs WHERE task_id = $1",
+    "SELECT mcp_token_enc, grant_keys_enc, override_secrets_enc FROM claw_app_runs WHERE task_id = $1",
     [taskId],
   );
-  const row = r.rows[0] as { mcp_token_enc: string; grant_keys_enc: string | null } | undefined;
+  const row = r.rows[0] as { mcp_token_enc: string; grant_keys_enc: string | null; override_secrets_enc: string | null } | undefined;
   if (!row) return null;
   return {
     mcp_token: openAppRunSecret(row.mcp_token_enc, taskId, "mcp_token"),
     grant_keys: row.grant_keys_enc
       ? JSON.parse(openAppRunSecret(row.grant_keys_enc, taskId, "grant_keys")) as Record<string, string>
       : null,
+    override_env: row.override_secrets_enc ? openOverrideEnv(row.override_secrets_enc, taskId) : null,
   };
 }
 
@@ -204,7 +220,7 @@ export type PatchOutcome =
 async function secretValues(taskId: string): Promise<string[]> {
   const secrets = await readAppRunSecrets(taskId);
   if (!secrets) return [];
-  return [secrets.mcp_token, ...Object.values(secrets.grant_keys ?? {})];
+  return [secrets.mcp_token, ...Object.values(secrets.grant_keys ?? {}), ...Object.values(secrets.override_env ?? {})];
 }
 
 /** Who is writing: the lease holder and the epoch (`claw_tasks.claim_count`) it was given when it took the run. */
@@ -266,7 +282,7 @@ export async function patchAppRun(
   expectState?: AppRunState,
 ): Promise<PatchOutcome> {
   const sets: string[] = [];
-  /** The sandbox columns, kept apart: see the retry below. */
+  /** The columns an older database may lack (the sandbox ones, and the override secrets dropped at the end), kept apart: see the retry below. */
   const sandboxSets: string[] = [];
   const params: unknown[] = [taskId, fence.brainId, expectState ?? null, fence.claimCount, patch.restarts ?? null];
   const add = (column: string, value: unknown, cast = "") => {
@@ -275,6 +291,9 @@ export async function patchAppRun(
   };
   if (patch.state !== undefined) {
     add("state", patch.state);
+    // A run that ended has no use for the override secrets it was launched with: they go with the move. Listed with
+    // the sandbox columns, which a database that predates them may lack (an older one has no secrets to drop).
+    if (patch.state === "ended") sandboxSets.push("override_secrets_enc = NULL");
     // The sandbox's state follows the run's (see sandboxStateSql), and its `since`
     // moves when it changes -- or when the run goes back to provisioning to make a
     // new sandbox, whose wait starts now.

@@ -5,7 +5,7 @@
  * Brain -> API surface for the AppRunner's own state (hosted-app design §5.3.2).
  *
  *   GET   /v1/internal/app-runs/:taskId           the run row plus what it was asked to do
- *   GET   /v1/internal/app-runs/:taskId/secrets   the MCP token and grant keys, opened
+ *   GET   /v1/internal/app-runs/:taskId/secrets   the MCP token, grant keys and secret override values, opened
  *   PATCH /v1/internal/app-runs/:taskId           fenced state update (lease holder + claim epoch), including
  *                                                 the event-forwarding cursor (5.7)
  *   PUT   /v1/internal/app-runs/:taskId/mcp       record where the app's session MCP answers (fenced)

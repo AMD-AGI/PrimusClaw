@@ -138,6 +138,11 @@ export function runClosedForUser(rec: Pick<AppRunRecord, "task_status" | "sessio
 export interface AppRunSecrets {
   mcp_token: string;
   grant_keys: Partial<Record<AppSandboxRole, string>> | null;
+  /**
+   * The values of the env overrides the run's plugin declares secret, by variable name; the stored manifest holds
+   * a placeholder for each (see `buildAppEnv`). Null or absent when the launch gave none (absent from an API older than the field).
+   */
+  override_env?: Record<string, string> | null;
 }
 
 export interface AppRunPatch {
@@ -198,6 +203,9 @@ export interface HttpStoreOptions {
 
 const TIMEOUT_MS = 10_000;
 
+const isStringMap = (v: unknown): v is Record<string, string> =>
+  typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string");
+
 export function httpAppRunStore(opts: HttpStoreOptions): AppRunStore {
   const doFetch = opts.fetch ?? globalThis.fetch;
   const base = opts.baseUrl ?? apiBase;
@@ -237,7 +245,10 @@ export function httpAppRunStore(opts: HttpStoreOptions): AppRunStore {
     async secrets(runId) {
       const r = await call(url(runId, "/secrets"), { method: "GET" });
       if (r.status !== 200 || typeof r.body?.mcp_token !== "string") return fail("secrets read", r);
-      return { mcp_token: r.body.mcp_token, grant_keys: r.body.grant_keys ?? null };
+      const overrideEnv: unknown = r.body.override_env ?? null;
+      // Not a half-read set: a run started without one of its secrets would run with a placeholder in its place.
+      if (overrideEnv !== null && !isStringMap(overrideEnv)) throw new Error("app run store: secrets read answered an unreadable override_env");
+      return { mcp_token: r.body.mcp_token, grant_keys: r.body.grant_keys ?? null, override_env: overrideEnv };
     },
     async putMcp(runId, mcp) {
       const r = await call(url(runId, "/mcp"), {

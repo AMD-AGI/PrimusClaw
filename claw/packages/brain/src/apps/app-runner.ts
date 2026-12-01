@@ -758,7 +758,9 @@ export class AppRunner {
     if (this.secretsLoaded) return;
     try {
       const stored = await this.deps.store.secrets(this.runId);
-      this.secrets = secretValuesOf({ mcpToken: stored.mcp_token, grantKeys: stored.grant_keys ?? {}, platformKey: this.platformKey });
+      this.secrets = secretValuesOf({
+        mcpToken: stored.mcp_token, grantKeys: stored.grant_keys ?? {}, overrideEnv: stored.override_env ?? undefined, platformKey: this.platformKey,
+      });
       this.secretsLoaded = true;
     } catch (err) {
       logger.warn({ runId: this.runId, err: clip(scrub(err instanceof Error ? err.message : String(err), this.secrets)) }, "app_run.secrets_unavailable_for_scrub");
@@ -1016,6 +1018,7 @@ export class AppRunner {
       stateDir,
       mcpToken: stored.mcp_token,
       grantKeys: { ...(stored.grant_keys ?? {}), ...(granted.keys ?? {}) },
+      overrideEnv: stored.override_env ?? undefined,
       grantLimits: granted.limits ?? rec.grant_limits,
       sandboxTemplates: rec.grant_templates,
       nodeName,

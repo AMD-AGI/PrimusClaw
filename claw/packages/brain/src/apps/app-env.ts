@@ -298,6 +298,11 @@ export interface AppEnvSources {
   stateDir: string;
   mcpToken: string;
   grantKeys: Partial<Record<AppSandboxRole, string>>;
+  /**
+   * The values of the env overrides the plugin declares secret, by variable name (the API opens them from the run's
+   * sealed column). They replace the placeholders the stored manifest's `env` holds for them.
+   */
+  overrideEnv?: Record<string, string>;
   grantLimits: Record<string, unknown> | null;
   /** The grant's template names (`{ role: { cards: name } }`); absent when no grant was issued. */
   sandboxTemplates?: Record<string, Record<string, string>> | null;
@@ -309,7 +314,8 @@ export interface AppEnvSources {
 
 /**
  * The application's environment. Later sources win, in this order: the
- * manifest's `env`, the facilities `env_map` names, and last
+ * manifest's `env`, the secret overrides over it (the manifest holds a placeholder
+ * for each), the facilities `env_map` names, and last
  * the two names the platform owns (`CLAW_SESSION_ID`, `NODE_NAME`), which a
  * manifest cannot set at all (validateAppManifest reserves them).
  *
@@ -322,7 +328,7 @@ export function buildAppEnv(s: AppEnvSources): Record<string, string> {
   const map = manifest.env_map ?? {};
   // The run input is not a source: Claw hands it to the app as a file
   // (`env_map.input_file`) and never reads a value out of it.
-  const env: Record<string, string> = { ...(manifest.env ?? {}) };
+  const env: Record<string, string> = { ...(manifest.env ?? {}), ...(s.overrideEnv ?? {}) };
   const set = (name: string | undefined, value: string | undefined): void => {
     if (name && value !== undefined) env[name] = value;
   };
@@ -347,9 +353,10 @@ export function buildAppEnv(s: AppEnvSources): Record<string, string> {
 }
 
 /** Every secret value an environment built from these sources carries. */
-export function secretValuesOf(s: Pick<AppEnvSources, "mcpToken" | "grantKeys"> & { platformKey?: string }): string[] {
+export function secretValuesOf(s: Pick<AppEnvSources, "mcpToken" | "grantKeys" | "overrideEnv"> & { platformKey?: string }): string[] {
   // platformKey: the session owner's key the sandbox carries as the model credential.
-  return [s.mcpToken, s.platformKey, ...Object.values(s.grantKeys)].filter((v): v is string => typeof v === "string" && v.length > 0);
+  return [s.mcpToken, s.platformKey, ...Object.values(s.grantKeys), ...Object.values(s.overrideEnv ?? {})]
+    .filter((v): v is string => typeof v === "string" && v.length > 0);
 }
 
 /** `text` with every secret value replaced (the shared rule; see protocol `scrubText`). */

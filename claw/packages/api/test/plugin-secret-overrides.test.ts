@@ -1,0 +1,310 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Secret env overrides (marketplace/plugin-overrides.ts, tasks/app-run.ts): a
+ * plugin's `overridable.env.<NAME>` rule can say `secret: true`, and a launch's
+ * value for it is then kept apart from everything that is stored, applied or
+ * logged. The checks are pure and asserted directly here; the stored rows, the
+ * routes and the runner are in app-run-secret-overrides-pg.test.ts and
+ * app-run-secret-overrides-e2e-pg.test.ts.
+ *
+ * Coverage:
+ *   D1 `secret` is a boolean on an env rule and nowhere else
+ *   C1 a secret value comes back apart from `values`, which holds a placeholder; nothing derived from `values` carries it
+ *   C2 a secret value is still held to its rule, and the refusal does not echo it
+ *   C3 a secret too short to be scrubbed is refused (7 characters), one that can be is accepted (8)
+ *   N1 a name that looks like a credential and is not declared secret is refused; declared secret it is accepted
+ *   N2 the names a live plugin declares overridable today are not credential-looking and still pass
+ *   H1 the Idempotency-Key hash of a request that sets no secret env is the one it always was
+ *   H2 a secret value enters the hash as a keyed digest: the plain hash does not match, and another key gives another hash
+ */
+import assert from "node:assert/strict";
+import test, { after, before, describe } from "node:test";
+
+import { APP_MANIFEST_SCHEMA, validateAppManifest } from "@claw/protocol";
+import {
+  applyAppOverrides,
+  checkOverrides,
+  looksLikeCredentialName,
+  normalizeOverridable,
+  overridableDeclarationProblems,
+  overrideKeys,
+  overridesAudit,
+  secretEnvNames,
+} from "../src/marketplace/plugin-overrides.js";
+import { BadRequestError } from "../src/shared/errors.js";
+
+const TOKEN = "kbt_Zk3Qp9Lw7Xv2Nb5Hd8Ts1Ay4Ge6Rj0Uc";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+const MANIFEST = {
+  schema: APP_MANIFEST_SCHEMA,
+  name: "example-app",
+  version: "1.0.0",
+  container: { image: "registry.example.invalid/app:1" },
+  state_dir: "${USER_DATA_PATH}/.claw-apps/${run_id}",
+  command: ["sh", "-c", "exec app run"],
+  env: { KEEP: "1" },
+  env_map: { run_id: "APP_RUN_ID" },
+};
+
+const DECL = {
+  env: {
+    SOURCE_SHA: { pattern: "^[0-9a-f]{40}$" },
+    STORE_URL: { pattern: "^https://[a-z0-9.-]+/[a-z0-9/-]*$" },
+    STORE_TOKEN: { secret: true, pattern: "^[A-Za-z0-9_-]+$" },
+    PLAIN_NOTE: { secret: false, maxLength: 8 },
+  },
+};
+const PLUGIN = { id: 5, version: "1.0.0", resource: { app: { manifest: MANIFEST } }, overridable: DECL };
+
+test("the fixture manifest is valid, or every case below is vacuous", () => {
+  assert.deepEqual(validateAppManifest(MANIFEST), []);
+  assert.deepEqual(overridableDeclarationProblems(DECL), []);
+});
+
+// D1
+test("`secret` is a boolean on an env rule and is no key of any other rule", () => {
+  assert.deepEqual(overridableDeclarationProblems({ env: { A_NAME: { secret: true }, B_NAME: { secret: false } } }), []);
+  assert.deepEqual(
+    overridableDeclarationProblems({ env: { A_NAME: { secret: "yes" } } }),
+    [{ field: "overridable.env.A_NAME.secret", reason: "must be true or false" }],
+  );
+  assert.deepEqual(
+    overridableDeclarationProblems({ env: { A_NAME: { secret: 1 } } }),
+    [{ field: "overridable.env.A_NAME.secret", reason: "must be true or false" }],
+  );
+  // The other rules have no such key: a secret model, argument or template field is not a thing.
+  const elsewhere = overridableDeclarationProblems({
+    image: { secret: true },
+    model: { secret: true, env: ["APP_MODEL"] },
+    args: { items: { secret: true } },
+    sandbox_templates: {
+      runner: {
+        fromImage: { secret: true, enum: ["registry.example.invalid/r:1"] },
+        per_gpu_count: { secret: true, enum: [1] },
+        resources: { cpu: { secret: true, max: "4" } },
+      },
+    },
+  }).map((p) => p.field).sort();
+  assert.deepEqual(elsewhere, [
+    "overridable.args.items.secret",
+    "overridable.image.secret",
+    "overridable.model.secret",
+    "overridable.sandbox_templates.runner.fromImage.secret",
+    "overridable.sandbox_templates.runner.per_gpu_count.secret",
+    "overridable.sandbox_templates.runner.resources.cpu.secret",
+  ]);
+  assert.throws(() => normalizeOverridable({ env: { A_NAME: { secret: "yes" } } }), BadRequestError);
+  assert.deepEqual(normalizeOverridable({ env: { A_NAME: { secret: true } } }), { env: { A_NAME: { secret: true } } });
+});
+
+// C1
+test("a secret value comes back apart; `values` holds a placeholder and nothing derived from it carries the value", () => {
+  const r = checkOverrides({ env: { STORE_URL: "https://store.example.invalid/api", STORE_TOKEN: TOKEN, SOURCE_SHA: SHA } }, PLUGIN, "app");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(r.secrets, { STORE_TOKEN: TOKEN });
+  assert.deepEqual(r.values, {
+    env: { STORE_URL: "https://store.example.invalid/api", STORE_TOKEN: "[secret]", SOURCE_SHA: SHA },
+  });
+
+  const manifest = applyAppOverrides(MANIFEST, r.values, PLUGIN.overridable);
+  assert.deepEqual(manifest.env, { KEEP: "1", STORE_URL: "https://store.example.invalid/api", STORE_TOKEN: "[secret]", SOURCE_SHA: SHA });
+  assert.deepEqual(validateAppManifest(manifest), [], "the manifest with the placeholder is still a valid manifest");
+  const audit = overridesAudit(r.values, PLUGIN);
+  assert.deepEqual(overrideKeys(r.values), ["env.STORE_URL", "env.STORE_TOKEN", "env.SOURCE_SHA"]);
+  for (const [what, text] of [["values", JSON.stringify(r.values)], ["manifest", JSON.stringify(manifest)], ["audit", JSON.stringify(audit)], ["keys", overrideKeys(r.values).join()]] as const) {
+    assert.ok(!text.includes(TOKEN), `${what} carries the secret`);
+  }
+  assert.equal((audit.values as { env: Record<string, string> }).env.STORE_TOKEN, "[secret]");
+
+  // A launch with no secret variable gets no secrets, and the values are what they were.
+  const plain = checkOverrides({ env: { SOURCE_SHA: SHA, PLAIN_NOTE: "ok" } }, PLUGIN, "app");
+  assert.ok(plain.ok);
+  assert.deepEqual(plain.secrets, {});
+  assert.deepEqual(plain.values, { env: { SOURCE_SHA: SHA, PLAIN_NOTE: "ok" } });
+  const none = checkOverrides(undefined, PLUGIN, "app");
+  assert.ok(none.ok && Object.keys(none.secrets).length === 0 && Object.keys(none.values).length === 0);
+  // `secret: false` is the same as no flag.
+  assert.deepEqual(secretEnvNames(PLUGIN.overridable, ["STORE_TOKEN", "PLAIN_NOTE", "SOURCE_SHA", "NOT_DECLARED", "__proto__"]), new Set(["STORE_TOKEN"]));
+  assert.deepEqual(secretEnvNames({ env: { STORE_TOKEN: { secret: "yes" } } }, ["STORE_TOKEN"]), new Set(), "a malformed declaration reads as none");
+});
+
+// C2
+test("a secret value is held to its rule, and the refusal does not name the value", () => {
+  const bad = "has spaces and !! in it";
+  const r = checkOverrides({ env: { STORE_TOKEN: bad } }, PLUGIN, "app");
+  assert.ok(!r.ok);
+  assert.deepEqual(r.problems, [{ field: "overrides.env.STORE_TOKEN", reason: "does not match the pattern the plugin declares" }]);
+  assert.ok(!JSON.stringify(r).includes(bad));
+  // The same name, undeclared, is the existing refusal; and a launch's other problems do not release the secret.
+  const mixed = checkOverrides({ env: { STORE_TOKEN: TOKEN, SOURCE_SHA: "HEAD" } }, PLUGIN, "app");
+  assert.ok(!mixed.ok);
+  assert.ok(!JSON.stringify(mixed).includes(TOKEN));
+  assert.deepEqual(mixed.problems.map((p) => p.field), ["overrides.env.SOURCE_SHA"]);
+  const undeclared = checkOverrides({ env: { OTHER_TOKEN: TOKEN } }, PLUGIN, "app");
+  assert.ok(!undeclared.ok);
+  assert.deepEqual(undeclared.problems, [{ field: "overrides.env.OTHER_TOKEN", reason: "the plugin does not declare this variable overridable" }]);
+});
+
+// C3
+test("a secret the scrub could not find in the application's output is refused", () => {
+  const seven = "Ab3-xYz";
+  const eight = "Ab3-xYz9";
+  assert.equal(seven.length, 7);
+  assert.equal(eight.length, 8);
+  const short = checkOverrides({ env: { STORE_TOKEN: seven } }, PLUGIN, "app");
+  assert.ok(!short.ok);
+  assert.deepEqual(short.problems, [{
+    field: "overrides.env.STORE_TOKEN",
+    reason: "a secret must be at least 8 characters, or it cannot be scrubbed from the application's output",
+  }]);
+  assert.ok(!JSON.stringify(short).includes(seven));
+  const ok = checkOverrides({ env: { STORE_TOKEN: eight } }, PLUGIN, "app");
+  assert.ok(ok.ok);
+  assert.deepEqual(ok.secrets, { STORE_TOKEN: eight });
+  // The length floor is the secret's: a plain variable may be as short as it likes.
+  assert.ok(checkOverrides({ env: { PLAIN_NOTE: "a" } }, PLUGIN, "app").ok);
+});
+
+// N1
+describe("a name that looks like a credential", () => {
+  const credentialNames = [
+    "KB_STORE_TOKEN", "SERVICE_TOKEN", "APP_SECRET", "DB_PASSWORD", "MYSQL_PWD", "PGPASSWORD", "CLIENT_CREDENTIALS",
+    "API_KEY", "SIGNING_KEY", "SERVICE_KEY", "serviceKey", "GITHUB_PAT", "AUTH_HEADER", "DATABASE_URL", "ACCESS_TOKENS",
+  ];
+  const ordinaryNames = [
+    "HYPERLOOM_SOURCE_SHA", "HYPERLOOM_ACTIVE_IMAGE_REF", "HYPERLOOM_ACTIVE_IMAGE_DIGEST", "CLAUDE_MODEL", "ANTHROPIC_MODEL",
+    "GEAK_CLAUDE_MODEL", "FORGE_CLAUDE_MODEL", "KB_STORE_URL", "KEYBOARD_LAYOUT", "KEY_COUNT", "TOKENIZER_PATH", "MAX_TOKENS",
+    "OAUTH_CLIENT_ID", "AUTHOR_NAME", "PWD", "MONKEY", "TURKEY_COUNT",
+  ];
+
+  test("is told from one that does not", () => {
+    for (const name of credentialNames) assert.equal(looksLikeCredentialName(name), true, name);
+    for (const name of ordinaryNames) assert.equal(looksLikeCredentialName(name), false, name);
+  });
+
+  test("is refused unless the plugin declares it secret, and then accepted", () => {
+    const value = "Zk3Qp9Lw7Xv2";
+    for (const name of credentialNames) {
+      const asPlain = { ...PLUGIN, overridable: { env: { [name]: {} } } };
+      const refused = checkOverrides({ env: { [name]: value } }, asPlain, "app");
+      assert.ok(!refused.ok, `${name} was accepted without secret: true`);
+      assert.deepEqual(refused.problems.map((p) => p.field), [`overrides.env.${name}`]);
+      assert.match(refused.problems[0]!.reason, /looks like a credential.*"secret": true/);
+      assert.ok(!JSON.stringify(refused).includes(value));
+      const flagged = { ...PLUGIN, overridable: { env: { [name]: { secret: false } } } };
+      assert.ok(!checkOverrides({ env: { [name]: value } }, flagged, "app").ok, `${name} was accepted with secret: false`);
+
+      const asSecret = { ...PLUGIN, overridable: { env: { [name]: { secret: true } } } };
+      const accepted = checkOverrides({ env: { [name]: value } }, asSecret, "app");
+      assert.ok(accepted.ok, `${name}: ${JSON.stringify(accepted)}`);
+      assert.deepEqual(accepted.secrets, { [name]: value });
+    }
+  });
+
+  test("an ordinary name needs no flag, and a secret flag on one is allowed", () => {
+    for (const name of ordinaryNames) {
+      const decl = { ...PLUGIN, overridable: { env: { [name]: {} } } };
+      const r = checkOverrides({ env: { [name]: "some-value" } }, decl, "app");
+      assert.ok(r.ok, `${name}: ${JSON.stringify(r)}`);
+      assert.deepEqual(r.secrets, {});
+      assert.deepEqual(r.values, { env: { [name]: "some-value" } });
+    }
+    const flagged = { ...PLUGIN, overridable: { env: { KB_STORE_URL: { secret: true } } } };
+    const r = checkOverrides({ env: { KB_STORE_URL: "https://store.example.invalid" } }, flagged, "app");
+    assert.ok(r.ok);
+    assert.deepEqual(r.secrets, { KB_STORE_URL: "https://store.example.invalid" });
+  });
+});
+
+// N2
+test("the variables a live plugin declares overridable today keep working", () => {
+  const live = {
+    env: {
+      CLAUDE_MODEL: { pattern: "^[A-Za-z0-9._:/-]+$" },
+      ANTHROPIC_MODEL: { pattern: "^[A-Za-z0-9._:/-]+$" },
+      GEAK_CLAUDE_MODEL: { pattern: "^[A-Za-z0-9._:/-]+$" },
+      FORGE_CLAUDE_MODEL: { pattern: "^[A-Za-z0-9._:/-]+$" },
+      HYPERLOOM_SOURCE_SHA: { pattern: "^[0-9a-f]{40}$" },
+      HYPERLOOM_ACTIVE_IMAGE_REF: { pattern: "^[a-z0-9][a-z0-9._/:@-]{0,254}$" },
+      HYPERLOOM_ACTIVE_IMAGE_DIGEST: { pattern: "^sha256:[0-9a-f]{64}$" },
+    },
+  };
+  assert.deepEqual(overridableDeclarationProblems(live), []);
+  const given = {
+    CLAUDE_MODEL: "claude-model-a", ANTHROPIC_MODEL: "claude-model-a", GEAK_CLAUDE_MODEL: "claude-model-b", FORGE_CLAUDE_MODEL: "claude-model-b",
+    HYPERLOOM_SOURCE_SHA: SHA,
+    HYPERLOOM_ACTIVE_IMAGE_REF: "registry.example.invalid/fw@sha256:" + "ab".repeat(32),
+    HYPERLOOM_ACTIVE_IMAGE_DIGEST: "sha256:" + "ab".repeat(32),
+  };
+  const r = checkOverrides({ env: given }, { ...PLUGIN, overridable: live }, "app");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(r.values, { env: given }, "every value is kept as given, in the clear");
+  assert.deepEqual(r.secrets, {});
+  for (const name of Object.keys(live.env)) assert.equal(looksLikeCredentialName(name), false, name);
+});
+
+// H1, H2
+describe("the Idempotency-Key hash", () => {
+  const body = {
+    plugin_id: 9, input: { a: 1 }, resources: { gpus: 1 },
+    overrides: { env: { SOURCE_SHA: SHA, NOTE: "x" } },
+  };
+  const withSecret = {
+    plugin_id: 9, input: { a: 1 }, resources: { gpus: 1 },
+    overrides: { env: { SOURCE_SHA: SHA, STORE_TOKEN: TOKEN } },
+  };
+  let hash: typeof import("../src/tasks/app-run.js")["appRunRequestHash"];
+  let user: typeof import("../src/crypto/user-env.js");
+  const KEY_A = Buffer.alloc(32, 7).toString("base64");
+  const KEY_B = Buffer.alloc(32, 9).toString("base64");
+  const was = process.env.USER_ENV_ENCRYPTION_KEY;
+
+  before(async () => {
+    process.env.USER_ENV_ENCRYPTION_KEY = KEY_A;
+    user = await import("../src/crypto/user-env.js");
+    user.initUserEnvCrypto();
+    hash = (await import("../src/tasks/app-run.js")).appRunRequestHash;
+  });
+  after(() => {
+    if (was === undefined) delete process.env.USER_ENV_ENCRYPTION_KEY;
+    else process.env.USER_ENV_ENCRYPTION_KEY = was;
+    if (was !== undefined) user.initUserEnvCrypto();
+  });
+
+  test("of a request that sets no secret env is what it was before the field existed", () => {
+    // sha256 of "claw.app-run-request/v1\n" and the request's canonical JSON, taken from the code before this change.
+    const pinned = "95769cdf484d7aa6d634b9ec178649f11c206300dd499e2b698075a7ae835614";
+    assert.equal(hash(body), pinned);
+    assert.equal(hash(body, new Set()), pinned);
+    assert.equal(hash(body, new Set(["STORE_TOKEN"])), pinned, "a secret name the request does not set changes nothing");
+    assert.equal(hash({ ...body, overrides: { model: "m" } }, new Set(["STORE_TOKEN"])), hash({ ...body, overrides: { model: "m" } }));
+  });
+
+  test("of a request that sets a secret holds a keyed digest of the value, not a plain hash that could confirm a guess", () => {
+    const secret = new Set(["STORE_TOKEN"]);
+    const keyed = hash(withSecret, secret);
+    assert.match(keyed, /^[0-9a-f]{64}$/);
+    assert.notEqual(keyed, hash(withSecret), "it is not the plain hash of the request");
+    assert.equal(keyed, hash(withSecret, secret), "a replay of the request hashes the same");
+    assert.notEqual(keyed, hash({ ...withSecret, overrides: { env: { SOURCE_SHA: SHA, STORE_TOKEN: `${TOKEN}x` } } }, secret), "another value is another hash");
+    assert.notEqual(keyed, hash({ ...withSecret, plugin_id: 10 }, secret), "the rest of the request still counts");
+    assert.notEqual(
+      keyed,
+      hash({ ...withSecret, overrides: { env: { SOURCE_SHA: SHA, OTHER_NAME: TOKEN } } }, new Set(["OTHER_NAME"])),
+      "the variable's name is part of what is digested",
+    );
+    // Keyed: the same request under another master key is another hash, so the hash alone confirms nothing.
+    process.env.USER_ENV_ENCRYPTION_KEY = KEY_B;
+    user.initUserEnvCrypto();
+    try {
+      assert.notEqual(hash(withSecret, secret), keyed);
+    } finally {
+      process.env.USER_ENV_ENCRYPTION_KEY = KEY_A;
+      user.initUserEnvCrypto();
+    }
+    assert.equal(hash(withSecret, secret), keyed);
+  });
+});

@@ -105,9 +105,9 @@ test("a plugin that declares nothing refuses every override", () => {
     assert.equal(out.ok, false, JSON.stringify(decl));
   }
   // No overrides at all is always fine, declared or not.
-  assert.deepEqual(checkOverrides(undefined, { overridable: {} }, "app"), { ok: true, values: {} });
-  assert.deepEqual(checkOverrides(null, { overridable: {} }, "task"), { ok: true, values: {} });
-  assert.deepEqual(checkOverrides({}, { overridable: {} }, "task"), { ok: true, values: {} });
+  assert.deepEqual(checkOverrides(undefined, { overridable: {} }, "app"), { ok: true, values: {}, secrets: {} });
+  assert.deepEqual(checkOverrides(null, { overridable: {} }, "task"), { ok: true, values: {}, secrets: {} });
+  assert.deepEqual(checkOverrides({}, { overridable: {} }, "task"), { ok: true, values: {}, secrets: {} });
   assert.equal(checkOverrides("x", PLUGIN, "task").ok, false);
 });
 
@@ -125,6 +125,7 @@ test("each value is held to its rule", () => {
       image: IMAGES[1]!.repo, model: "model-b", args: ["--fast", "--seed=7"],
       env: { SOURCE_SHA: SHA, MODE: "full", NOTE: "short" },
     },
+    secrets: {},
   });
   const bad = checkOverrides({
     image: "registry.example.invalid/other:1",
