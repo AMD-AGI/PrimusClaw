@@ -37,7 +37,7 @@ import type { KVStore } from "@claw/utils";
 import { createHash } from "node:crypto";
 import pino from "pino";
 import { readTrustedSessionCredentials } from "../auth/session-credentials.js";
-import { isKubernetesMode, SANDBOX_IDLE_REUSE_MS, SAFE_API_URL } from "../config.js";
+import { SANDBOX_IDLE_REUSE_MS, SAFE_API_URL } from "../config.js";
 import { DAG_HANDLES_BUCKET, jsm, kv, kvDagHandles, nc } from "../infra/nats.js";
 import { db } from "../infra/db.js";
 
@@ -1090,9 +1090,9 @@ export type ReleaseOutcome = "confirmed" | "unconfirmed" | "nothing_held";
  * as "the SaFE call cannot be made", and `safeStopWorkload`'s conditional
  * header is the only place that does not:
  *
- *   - `assertSessionCredentialsForDispatch` refuses to dispatch a run at all
- *     outside kubernetes mode, and the reason it gives is that the cluster's
- *     shared identity would leave "its own submitter unable to stop it";
+ *   - `assertSessionCredentialsForDispatch` refuses to dispatch a run at all,
+ *     and the reason it gives is that the cluster's shared identity would
+ *     leave "its own submitter unable to stop it";
  *   - brain's own `SafeWorkloadProvider.stop` -- the normal stopper of these
  *     very workloads -- checks `inst.platformKey` up front, logs
  *     `safe-workload.stop_skipped_no_key`, and raises `SandboxStopUnavailable`
@@ -1105,10 +1105,6 @@ export type ReleaseOutcome = "confirmed" | "unconfirmed" | "nothing_held";
  * admin fallback"). A workload that exists was started under somebody's key,
  * and that key is what can stop it.
  *
- * In kubernetes mode there is no SaFE identity to carry and this is not a
- * blocker -- those handles name no workload either, and the caller answers
- * them one branch earlier.
- *
  * A blocker means "the stop cannot be attempted", which is a different state
  * from "it was attempted and failed". `stopSandboxByHandle` is where the
  * difference earns its keep: it decides whether the last reference to a
@@ -1116,10 +1112,11 @@ export type ReleaseOutcome = "confirmed" | "unconfirmed" | "nothing_held";
  */
 type StopBlocker = "no_workload_id" | "no_safe_url" | "no_platform_key";
 
+/** Why a stop cannot be attempted, or null when it can. */
 function stopBlocker(workloadId: string, platformKey: string): StopBlocker | null {
   if (!workloadId) return "no_workload_id";
   if (!SAFE_API_URL) return "no_safe_url";
-  if (!platformKey && !isKubernetesMode()) return "no_platform_key";
+  if (!platformKey) return "no_platform_key";
   return null;
 }
 

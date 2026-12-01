@@ -75,7 +75,6 @@ describe("an app run in a sandbox SaFE gave no USER_DATA_PATH", { skip }, () => 
   const q = (text: string, params: unknown[] = []) => h.app.db.db.query(text, params);
 
   before(async () => {
-    process.env.CLAW_DEPLOY_MODE = "safe";
     process.env.AUTH_INTERNAL_TOKEN = INTERNAL;
     h = await startAdmissionCluster({ APP_RUNS_ENABLED: "true" });
     (await import("../src/crypto/user-env.js")).initUserEnvCrypto();

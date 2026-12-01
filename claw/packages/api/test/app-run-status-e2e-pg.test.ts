@@ -208,7 +208,6 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
   };
 
   before(async () => {
-    process.env.CLAW_DEPLOY_MODE = "safe";
     process.env.AUTH_INTERNAL_TOKEN = INTERNAL;
     const fake = await startFakeSafe();
     safe = fake.server;

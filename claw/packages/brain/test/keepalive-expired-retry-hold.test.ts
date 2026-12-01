@@ -115,7 +115,7 @@ function bindRunningProvider(): void {
     async get() { return { running: true, healthy: true, state: "running" }; },
     async stop(inst: { id: string }) { stopped.push(inst.id); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 test("a busy retry probe whose write lost a race still holds the destroy on another replica", async (t) => {

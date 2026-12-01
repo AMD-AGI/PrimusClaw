@@ -36,7 +36,7 @@ test("simultaneous gone responses open the circuit instead of stopping every san
     async exec() { throw new SandboxGoneError("router and workload lookup returned 404"); },
     async stop() { stops++; },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const sessions = ["s-1", "s-2"];
   try {
     for (const [index, sessionId] of sessions.entries()) {
@@ -80,7 +80,7 @@ test("a single gone response reaches the verdict and jumps the counter", async (
     async exec() { throw new SandboxGoneError("workload absent (HTTP 404)"); },
     async stop() {},
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   registerSandbox("s-solo", { provider: "safe-workload", workloadId: "wl-solo", platformKey: "pk" });
   try {
     await runKeepaliveTickForTest({ kv: emptyKv() });
@@ -95,26 +95,26 @@ test("a single gone response reaches the verdict and jumps the counter", async (
   }
 });
 
-test("an unknown agent-sandbox state does not count as a keepalive failure", async () => {
+test("an unknown control-plane state does not count as a keepalive failure", async () => {
   const { lastVerdictForTest } = await import("../src/sandbox/keepalive.js") as {
     lastVerdictForTest: (part: string) => { fails: number; gone: boolean } | null;
   };
   const provider = {
-    kind: "agent-sandbox",
+    kind: "safe-workload",
     async get() { return { running: false, healthy: false, state: "unknown" }; },
-    async exec() { throw new Error("exec must not run for agent-sandbox ping"); },
+    async exec() { throw new Error("exec must not run for a keepalive ping"); },
     async stop() {},
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   registerSandbox("s-unknown", {
-    provider: "agent-sandbox",
-    sessionId: "s-unknown",
-    sandboxName: "sbx",
+    provider: "safe-workload",
+    workloadId: "wl-unknown",
+    platformKey: "pk",
     namespace: "ns",
   });
   try {
     await runKeepaliveTickForTest({ kv: emptyKv() });
-    assert.equal(lastVerdictForTest("s-unknown"), null);
+    assert.equal(lastVerdictForTest("wl-unknown"), null);
   } finally {
     unregisterSandbox("s-unknown");
     restore();

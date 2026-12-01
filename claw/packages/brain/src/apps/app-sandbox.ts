@@ -26,7 +26,7 @@
  */
 import pino from "pino";
 import type { SandboxSpecCreate } from "@claw/protocol";
-import { SAFE_API_URL, SANDBOX_DEFAULT_TIMEOUT_SECONDS, isKubernetesMode } from "../config.js";
+import { SAFE_API_URL, SANDBOX_DEFAULT_TIMEOUT_SECONDS } from "../config.js";
 import { sandboxNamespaceForResources } from "../sandbox/workspace-select.js";
 import {
   DEFAULT_SANDBOX_TTL_SEC, composeSandboxLabels, createSafeWorkloadSandbox, SESSION_ID_LABEL, COMPONENT_LABEL,
@@ -275,7 +275,7 @@ export function appStartEnv(
  * The model credential Hands sandboxes get, `ANTHROPIC_API_KEY` /
  * `OPENAI_API_KEY` (applyModelKeyEnv), for the application's start command.
  *
- * In SaFE mode that key is the session owner's SaFE platform key. Code in the
+ * That key is the session owner's SaFE platform key. Code in the
  * sandbox can use it to call the SaFE API as the session owner, exactly as it can
  * in a Hands sandbox. The run's AppRunner scrubs it from forwarded output and it
  * is never stored in `claw_app_runs`. It travels in the execute request's env,
@@ -334,9 +334,6 @@ export async function ensureAppSandbox(
   deps: AppSandboxDeps,
   abort: AppSandboxEnsureOptions = {},
 ): Promise<AppSandbox> {
-  if (isKubernetesMode()) {
-    throw new Error("app sandboxes are created through SaFE; kubernetes mode is not supported");
-  }
   if (!run.platformKey) throw new Error("ensureAppSandbox: platformKey is required");
   if (!run.sandboxSpec?.image?.trim()) throw new Error("ensureAppSandbox: sandbox_spec has no image");
   const ns = appSandboxNamespace(run);
@@ -529,9 +526,6 @@ export async function createAppReaderSandbox(
   deps: Pick<AppSandboxDeps, "create" | "stop"> = {},
   abort: AppSandboxEnsureOptions = {},
 ): Promise<AppSandbox> {
-  if (isKubernetesMode()) {
-    throw new Error("app sandboxes are created through SaFE; kubernetes mode is not supported");
-  }
   if (!run.platformKey) throw new Error("createAppReaderSandbox: platformKey is required");
   if (!run.sandboxSpec?.image?.trim()) throw new Error("createAppReaderSandbox: sandbox_spec has no image");
   if (abort.signal?.aborted) {

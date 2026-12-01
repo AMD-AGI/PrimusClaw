@@ -39,13 +39,6 @@ const SAFE_ENTRY = {
   platformKey: "pk",
   namespace: "ns",
 };
-const AGENT_ENTRY = {
-  provider: "agent-sandbox",
-  sessionId: "sess-1",
-  sandboxName: "box",
-  namespace: "ns",
-  userId: "u-1",
-};
 
 const neverExec = async (): Promise<never> => {
   throw new Error("exec must not run in this scenario");
@@ -188,23 +181,6 @@ test("the incident's own failure shape does not license a destroy", async () => 
   );
 });
 
-test("a session the Router has no record of is dead, in its real wording", async () => {
-  bind({
-    readHandsEntry: async () => AGENT_ENTRY,
-    exec: async () => {
-      throw new Error(
-        'agent-sandbox exec failed: 404 {"error":"session \\"sess_c54e877\\" not found '
-        + '(may have expired or been deleted). Create a new sandbox via POST '
-        + '/v1/code-interpreter to get a fresh sessionId."}',
-      );
-    },
-  });
-  assert.deepEqual(
-    await probeSandboxContainer("sess-1"),
-    { verdict: "dead", reason: "exec_sandbox_gone" },
-  );
-});
-
 test("a nonzero exit proves exec answered but does not authorize destroy", async () => {
   bind({
     readHandsEntry: async () => SAFE_ENTRY,
@@ -228,28 +204,6 @@ test("a response carrying no exit code at all is unknown", async () => {
     await probeSandboxContainer("sess-1"),
     { verdict: "unknown", reason: "exec_no_exit_code" },
   );
-});
-
-test("agent-sandbox probes via exec, not Hands MCP", async () => {
-  let command = "";
-  bind({
-    readHandsEntry: async () => ({
-      provider: "agent-sandbox",
-      sessionId: "as-1",
-      sandboxName: "pod-1",
-      namespace: "ns",
-      userId: "u1",
-    }),
-    exec: async (_inst, cmd) => {
-      command = cmd;
-      return { exitCode: 0, stdout: "", stderr: "" };
-    },
-  });
-  assert.deepEqual(
-    await probeSandboxContainer("sess-1"),
-    { verdict: "alive", reason: "exec_ok" },
-  );
-  assert.equal(command, "true");
 });
 
 test("an explicit identity is probed instead of the session's key", async () => {
@@ -334,27 +288,6 @@ test("sameHandsSandbox compares the workload, not the session", () => {
   assert.equal(sameHandsSandbox(a, { ...a, namespace: "other" }), true);
   assert.equal(sameHandsSandbox(a, b), false);
   assert.equal(sameHandsSandbox(a, null), false);
-  assert.equal(
-    sameHandsSandbox(
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns" },
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns" },
-    ),
-    true,
-  );
-  assert.equal(
-    sameHandsSandbox(
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns" },
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-2", namespace: "ns" },
-    ),
-    false,
-  );
-  assert.equal(
-    sameHandsSandbox(
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns-a" },
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns-b" },
-    ),
-    false,
-  );
 });
 
 test("an entry that was deleted is read as absent, not as corrupt", async () => {

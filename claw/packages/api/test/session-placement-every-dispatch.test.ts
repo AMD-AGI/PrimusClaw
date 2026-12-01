@@ -19,7 +19,6 @@ import assert from "node:assert/strict";
 import type { Harness } from "./scenario-harness.js";
 
 process.env.TASK_DISPATCH_STAGE_TIMEOUT_MS = "500";
-process.env.CLAW_DEPLOY_MODE = "kubernetes";
 process.env.LLM_KEY_SOURCE = "virtualKey";
 
 const { db, MarketplaceDb } = await import("../src/infra/db.js");
@@ -208,7 +207,8 @@ async function task(s: Scenario): Promise<Request> {
     task_id: "t-1", session_id: SESSION, status: "preparing", mode: "script", prompt: "", input: {},
     plugin_id: null, sandbox_spec: "none", dag_root_task_id: null, started_at: now, created_at: now,
   };
-  const config = s.placement === undefined ? {} : { placement: s.placement };
+  const credentials = { platform_key: "pk-owner", _server_managed_credentials: true };
+  const config = s.placement === undefined ? credentials : { ...credentials, placement: s.placement };
   db.query = (async (text: string) => {
     const sql = text.replace(/\s+/g, " ").trim();
     if (/SELECT user_id, config FROM claw_sessions/.test(sql)) return { rows: [{ user_id: OWNER, config }], rowCount: 1 };
@@ -261,25 +261,3 @@ for (const path of PATHS) {
     assert.deepEqual(request.placement, bad);
   });
 }
-
-test("L4 a deployment that does not create sandboxes through SaFE refuses a placement rather than ignore it", async () => {
-  db.query = pgQuery;
-  const Fastify = (await import("fastify")).default;
-  const { registerSessionRoutes } = await import("../src/routes/sessions.js");
-  const app = Fastify();
-  app.addHook("preHandler", async (req) => {
-    (req as unknown as { user: unknown }).user = { userId: OWNER, userName: OWNER, roles: ["default"], virtualKey: "vk" };
-  });
-  await registerSessionRoutes(app);
-  await app.ready();
-  try {
-    const res = await app.inject({ method: "POST", url: "/v1/sessions", payload: { name: "k8s", placement: PLACEMENT } });
-    assert.equal(res.statusCode, 400, res.body);
-    assert.equal((res.json() as { error: string }).error, "placement is supported only when sandboxes are created through SaFE");
-    assert.equal(Number((await h.sql("SELECT count(*)::int AS n FROM claw_sessions"))[0].n), 0);
-    const plain = await app.inject({ method: "POST", url: "/v1/sessions", payload: { name: "k8s" } });
-    assert.equal(plain.statusCode, 200, plain.body);
-  } finally {
-    await app.close();
-  }
-});

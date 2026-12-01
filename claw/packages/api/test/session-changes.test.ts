@@ -26,7 +26,6 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import Fastify, { type FastifyInstance } from "fastify";
 
-process.env.CLAW_DEPLOY_MODE = "kubernetes";
 
 const { registerSessionRoutes } = await import("../src/routes/sessions.js");
 const { changesPorts } = await import("../src/sessions/changes-service.js");

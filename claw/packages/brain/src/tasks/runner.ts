@@ -62,7 +62,7 @@ import { allowsSandboxUse, isSandboxTool } from "../tools/hands.js";
 import { isMultiNodeRequest } from "../sandbox/multi-node/prompt-flags.js";
 import { applyReviewProfileBackstop, reviewTurnBudgetRefusal } from "../agent/review-profile.js";
 import { gpuWorkspaceFor } from "../sandbox/workspace-select.js";
-import { getMultiNodeProvider, multiNodeAvailable } from "../sandbox/multi-node/factory.js";
+import { getMultiNodeProvider } from "../sandbox/multi-node/factory.js";
 import type { MultiNodeContext } from "../sandbox/multi-node/types.js";
 import { destroyHands, reapPendingHands, classifySandboxFailure } from "../sandbox/reaper.js";
 import { rememberRouterCredential } from "../sandbox/sandbox-router.js";
@@ -3270,8 +3270,8 @@ class TaskRunner {
   }
 
   private async openSandbox(prestart?: AbortController): Promise<HandsClient> {
-    // Multi-node: provision the GPU cluster before the Hands sandbox, via
-    // whichever mechanism the deploy mode dictates (see multi-node/factory.ts).
+    // Multi-node: provision the GPU cluster before the Hands sandbox, through
+    // the multi-node provider (see multi-node/factory.ts).
     if (isMultiNodeRequest(this.request) && !this.multiNodeContext) {
       const provider = getMultiNodeProvider();
       logger.info(
@@ -3794,10 +3794,6 @@ class TaskRunner {
     // failed before the context existed still owes the release), by the same rule.
     const namespace = this.multiNodeContext?.namespace ?? gpuWorkspaceFor(this.request.workspace_id);
     if (!namespace || !this.messageId) return;
-    // A deployment without SaFE has no cluster to release. Reachable: a prompt
-    // carrying multi-node flags is not rejected before it gets here, it just
-    // fails to provision, and this still runs on the way out.
-    if (!multiNodeAvailable()) return;
     await getMultiNodeProvider()
       .releaseForMessage(this.sessionId, namespace, this.messageId, { platformKey: this.platformKey });
   }
@@ -3882,9 +3878,7 @@ class TaskRunner {
    * what costs most while it is held.
    *
    * Nothing reaches this catch today: each of the three already swallows its
-   * own failures, and the one call that could throw past them --
-   * `getMultiNodeProvider` -- is behind the `multiNodeAvailable()` check in
-   * `teardownRayJob`. It is here so the day one of them stops doing that -- a
+   * own failures. It is here so the day one of them stops doing that -- a
    * fourth step, a provider that throws where it used to log -- the ordering
    * does not quietly acquire a second meaning as a short circuit for the steps
    * behind it. Being unreachable is also why there is no seam for injecting a

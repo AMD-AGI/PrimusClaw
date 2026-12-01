@@ -104,15 +104,13 @@ test("a chat lease sends a provider handle without sandbox credentials", async (
   }) as typeof fetch;
   for (const entry of [
     { workloadId: "workload-1", platformKey: "private-platform-key" },
-    { provider: "agent-sandbox" as const, sessionId: "router-session-1", userId: "private-user" },
     null,
-    { provider: "agent-sandbox" as const, sandboxName: "pod-is-not-a-session" },
+    { platformKey: "private-platform-key" },
   ]) {
     assert.equal(await postRunLease(request, { ...renewal, sandbox: sandboxForLease(entry) }), "running");
   }
   assert.deepEqual(bodies.map((body) => body.sandbox), [
     { provider: "safe-workload", handle: "workload-1" },
-    { provider: "agent-sandbox", handle: "router-session-1" },
     undefined,
     undefined,
   ]);

@@ -15,7 +15,7 @@
 import { randomUUID } from "node:crypto";
 import { CITE_DROPPED_META, CITE_GITHUB_LATEST_RELEASE, CITE_SOURCES_META, parseSessionRepo } from "@claw/protocol";
 import { readTrustedSessionCredentials, sealedCredentialFields } from "../auth/sealed-session-credentials.js";
-import { CLAW_ASSISTANT_WORKER_MODEL, CLAW_DEPLOY_MODE, CLAW_REMOTE_AGENTS_ENABLED } from "../config.js";
+import { CLAW_ASSISTANT_WORKER_MODEL, CLAW_REMOTE_AGENTS_ENABLED } from "../config.js";
 import pino from "pino";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { insertSessionRow } from "../routes/sessions.js";
@@ -499,7 +499,7 @@ export async function workCreate(
     const router = (await query("SELECT config FROM claw_sessions WHERE session_id = $1", [claims.sid])).rows[0] as
       { config: unknown } | undefined;
     const creds = readTrustedSessionCredentials(router?.config);
-    if (CLAW_DEPLOY_MODE !== "kubernetes" && !creds.platformKey) {
+    if (!creds.platformKey) {
       throw new ToolRefused("no_credentials", "the assistant cannot start work until the user has sent it a message");
     }
     const workerSessionId = randomUUID();

@@ -66,7 +66,7 @@ import { initBgHandleRows } from "./sandbox/bg-row-store.js";
 import {
   assertReservedKeysFree, bindHandsKv, isValidHandsToken,
 } from "./sandbox/registry.js";
-import { getMultiNodeProvider, multiNodeAvailable } from "./sandbox/multi-node/factory.js";
+import { getMultiNodeProvider } from "./sandbox/multi-node/factory.js";
 import type { SessionDestroyResult } from "./sandbox/multi-node/types.js";
 import { destroySessionCompute } from "./sandbox/session-compute-teardown.js";
 import { installSessionCleanupSubscribers } from "./sandbox/session-cleanup-subscriber.js";
@@ -726,7 +726,6 @@ async function teardownDeletedSession(sid: string, payload: Uint8Array): Promise
   let failureReason: SessionCleanupIncompleteReason | undefined;
   try {
     const destroyed: SessionDestroyResult = await destroySessionCompute(sid, offeredKey, {
-      multiNodeAvailable,
       destroyForSession: (sessionId, opts) => getMultiNodeProvider().destroyForSession(sessionId, opts),
     });
     complete = destroyed.complete;

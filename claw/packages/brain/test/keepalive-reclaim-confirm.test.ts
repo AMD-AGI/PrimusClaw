@@ -144,7 +144,7 @@ function stubProvider(): void {
     async get() { return status; },
     async stop(inst: { id: string }) { stops.push(inst.id); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 type Roster =

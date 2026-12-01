@@ -300,7 +300,7 @@ test("classifySandboxFailure maps multi-node cluster provisioning errors", () =>
     "mn_cluster_timeout",
   );
   assert.equal(
-    classifySandboxFailure("multi-node requires CLAW_DEPLOY_MODE=safe (got kubernetes)"),
+    classifySandboxFailure("multi-node request requires image"),
     "rayjob_config_invalid",
   );
 });

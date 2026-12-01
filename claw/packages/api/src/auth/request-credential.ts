@@ -17,7 +17,7 @@ export function recordRequestCredential(req: FastifyRequest, method: string, exp
 
 /**
  * How the caller was authenticated (`cookie`, `api_key`, `connector_token`, ...),
- * or null when no credential path did (dev bypass, BYOK mode, an anonymous route).
+ * or null when no credential path did (dev bypass, an anonymous route).
  */
 export function getAuthMethod(req: FastifyRequest): string | null {
   return (req as any).authMethod ?? null;

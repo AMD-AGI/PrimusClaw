@@ -212,7 +212,7 @@ function stubPingableProvider(): void {
     async get() { return { running: true, healthy: true, state: "running" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 function requestFor(sessionId: string, dagRoot: string, taskId: string): ExecuteRequest {

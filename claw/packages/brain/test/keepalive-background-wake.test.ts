@@ -45,7 +45,7 @@ function stubPingableProvider(): void {
     async get() { return { running: true, healthy: true }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 /** A KV that remembers what was written to it, and lets the test move the entry the way a turn would. */

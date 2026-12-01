@@ -157,7 +157,6 @@ describe("an app run's crash restarts and platform losses, and the longest time 
   };
 
   before(async () => {
-    process.env.CLAW_DEPLOY_MODE = "safe";
     process.env.AUTH_INTERNAL_TOKEN = INTERNAL;
     const fake = await startFakeSafe();
     safe = fake.server;

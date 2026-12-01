@@ -22,6 +22,8 @@ chart_dir="$deploy_dir/charts/claw"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
+# common.sh refuses to run without the SaFE apiserver token.
+export AUTH_INTERNAL_TOKEN="${AUTH_INTERNAL_TOKEN:-release-test-token}"
 
 pass=0
 ok()   { pass=$((pass + 1)); echo "  ok: $1"; }

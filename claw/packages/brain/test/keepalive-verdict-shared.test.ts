@@ -65,7 +65,7 @@ function stubPingableProvider(overrides: Partial<SandboxProvider> = {}): void {
     async stop() {},
     ...overrides,
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 /**

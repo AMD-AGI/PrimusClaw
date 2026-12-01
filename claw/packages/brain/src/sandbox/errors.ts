@@ -7,7 +7,7 @@ import {
   sandboxWorkspaceAllowed,
   sandboxWorkspaceNotAllowedText,
 } from "@claw/protocol";
-import { AGENT_SANDBOX_NAMESPACE, SANDBOX_CPU_NAMESPACE, SANDBOX_NAMESPACE, isKubernetesMode } from "../config.js";
+import { SANDBOX_CPU_NAMESPACE, SANDBOX_NAMESPACE } from "../config.js";
 
 /**
  * A sandbox this deployment has no way to stop, ever.
@@ -519,8 +519,7 @@ export function assertSandboxWorkspaceAllowed(
 ): void {
   const listed = allowedSandboxWorkspaces(env);
   // The workspaces this Brain itself falls back to are on the list whatever
-  // the environment spells: SANDBOX_NAMESPACE and AGENT_SANDBOX_NAMESPACE
-  // default to "default" when unset, and a request that names nothing lands
+  // the environment spells: SANDBOX_NAMESPACE defaults to "default" when unset, and a request that names nothing lands
   // there; refusing it would refuse every unpinned sandbox.
   const allowed = listed === null ? null : new Set([...listed, ...deploymentDefaults.map((d) => d.trim()).filter((d) => d !== "")]);
   if (sandboxWorkspaceAllowed(workspace, allowed)) return;
@@ -530,7 +529,7 @@ export function assertSandboxWorkspaceAllowed(
   );
 }
 
-/** Where this Brain puts a sandbox that names no workspace, in the deploy mode it runs in. */
+/** Where this Brain puts a sandbox that names no workspace. */
 function brainDefaultSandboxWorkspaces(): string[] {
-  return isKubernetesMode() ? [AGENT_SANDBOX_NAMESPACE] : [SANDBOX_NAMESPACE, SANDBOX_CPU_NAMESPACE];
+  return [SANDBOX_NAMESPACE, SANDBOX_CPU_NAMESPACE];
 }

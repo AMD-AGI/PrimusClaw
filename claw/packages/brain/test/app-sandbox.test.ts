@@ -60,7 +60,7 @@ function fakeSafe() {
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
-  restore.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restore.push(bindSandboxProviders({ safeWorkload: provider }));
   const fetch = (async (input: unknown) => {
     const url = new URL(String(input), "http://safe.test");
     if (listStatus !== 200) return new Response("nope", { status: listStatus });
@@ -486,7 +486,7 @@ test("an app sandbox's workload carries the run id and the spec's plain settings
 test("the start command gets the two model variables Hands gets, and no SAFE_API_KEY", () => {
   const env = appModelKeyEnv("ak-owner");
   const hands: Record<string, string> = {};
-  applyPlatformKeyEnv(hands, "ak-owner", false);
+  applyPlatformKeyEnv(hands, "ak-owner");
   for (const k of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) assert.equal(env[k], hands[k], k);
   assert.ok(!("SAFE_API_KEY" in env), "only the two model variables are set, not a SAFE_API_KEY");
   assert.deepEqual(appModelKeyEnv(undefined), {});

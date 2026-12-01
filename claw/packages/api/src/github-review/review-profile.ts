@@ -15,7 +15,7 @@
  * are X's personal review-agent settings; until a person can set their own, every person has the deployment's defaults below, which are
  * deliberately large (a guard against a loop or a flood, not a quota a person is meant to meet).
  */
-import { envInt, isKubernetesMode, SANDBOX_CPU_NAMESPACE } from "../config.js";
+import { envInt, SANDBOX_CPU_NAMESPACE } from "../config.js";
 import { db, type StatementRunner } from "../infra/db.js";
 
 /** The review tools' server; `session-tools.ts` names it for the turn under the same name. */
@@ -30,12 +30,12 @@ export function reviewProfileTools(sandbox: boolean = reviewSandboxAvailable()):
 }
 
 /**
- * Whether a requested review may have a sandbox: on SaFE only in the deployment's existing CPU sandbox workspace (SANDBOX_CPU_NAMESPACE),
+ * Whether a requested review may have a sandbox: only in the deployment's existing CPU sandbox workspace (SANDBOX_CPU_NAMESPACE),
  * where Brain builds it without the owner's storage. A deployment that names none reviews from the diff alone rather than in a
- * workspace that would mount the owner's directory. Kubernetes mode has no per-user storage: its sandbox namespace serves.
+ * workspace that would mount the owner's directory.
  */
 export function reviewSandboxAvailable(): boolean {
-  return isKubernetesMode() || SANDBOX_CPU_NAMESPACE.trim() !== "";
+  return SANDBOX_CPU_NAMESPACE.trim() !== "";
 }
 
 /** Fields of a task that carry the owner's own choices or belongings, none of which a requested review gets. */

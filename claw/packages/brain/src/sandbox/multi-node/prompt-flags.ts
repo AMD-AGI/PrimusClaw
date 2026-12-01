@@ -196,9 +196,8 @@ function readBackendFlag(prompt: string): MultiNodeBackendFlag | null {
  * Extract the multi-node spec from a prompt, or null when the task is not
  * multi-node: either `--nodes` < 2, or `--mn-backend` is missing/unknown.
  *
- * Both backends are returned; whether a backend can actually be provisioned
- * depends on the deploy mode (see multi-node/factory.ts -- the template
- * provider supports rayjob only).
+ * Both backends are returned; provisioning goes through the multi-node
+ * provider (see multi-node/factory.ts).
  */
 export function parseMultiNodePromptFlags(prompt: string): MultiNodePromptSpec | null {
   const text = String(prompt ?? "");

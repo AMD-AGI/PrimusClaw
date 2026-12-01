@@ -8,7 +8,7 @@ import { singleflightCreate, type FlightResult } from "../shared/singleflight.js
 import { loadUserEnvSnapshot } from "../crypto/user-env.js";
 import { asJsonObject, dispatchTaskToBrain, newChatMessageId } from "../sessions/dispatch.js";
 import { submitSessionMessage } from "../sessions/submit-message.js";
-import { CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_FIRST_ACK_USERS, SESSION_SANDBOX_HOLD_MS, SESSION_SANDBOX_START_ENABLED, isKubernetesMode } from "../config.js";
+import { CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_FIRST_ACK_USERS, SESSION_SANDBOX_HOLD_MS, SESSION_SANDBOX_START_ENABLED } from "../config.js";
 import { attendedViaOfRequest, parseChannelContext, preemptReportTurn, recordAssistantMessage } from "../assistant/inbound.js";
 import { armFirstAck } from "../assistant/lookup-ack.js";
 import { actingTurnRefusalFor } from "../github-review/acting-turns.js";
@@ -1167,12 +1167,6 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       return reply.status(400).send({ ok: false, error: parsedPlacement.error });
     }
     if (parsedPlacement.placement) {
-      // Only the SaFE workload backend has node labels to require; refused rather than ignored.
-      if (isKubernetesMode()) {
-        return reply.status(400).send({
-          ok: false, error: "placement is supported only when sandboxes are created through SaFE",
-        });
-      }
       sessionConfig.placement = parsedPlacement.placement;
     }
 

@@ -21,9 +21,9 @@
 #   - the public rule also excludes Azure's host endpoint 168.63.129.16;
 #   - sandboxIngress renders one ingress policy per sandbox namespace admitting
 #     only the listed clients, plus the release's Brain and API pods exactly
-#     when they reach Hands directly (kubernetes mode, or safe mode without
-#     sandboxHandsViaRouter; admitClaw true/false overrides), and refuses an
-#     empty client list or an unknown admitClaw.
+#     when they reach Hands directly (without sandboxHandsViaRouter; admitClaw
+#     true/false overrides), and refuses an empty client list or an unknown
+#     admitClaw.
 #
 # The renders are parsed as YAML, not grepped.
 
@@ -227,7 +227,7 @@ elif case.startswith("claw-sandbox-ingress"):
                  "podSelector": {"matchLabels": {"app": "primus-claw", "component": c}}}
                 for c in ("primus-claw-brain", "primus-claw-api")]
         admits_claw = {"claw-sandbox-ingress-direct": True, "claw-sandbox-ingress-router": False,
-                       "claw-sandbox-ingress-k8s": True, "claw-sandbox-ingress-never": False,
+                       "claw-sandbox-ingress-never": False,
                        "claw-sandbox-ingress-always": True,
                        "claw-sandbox-ingress-router-1": False, "claw-sandbox-ingress-router-yes": False,
                        "claw-sandbox-ingress-router-no-url": True}[case]
@@ -307,17 +307,13 @@ networkPolicy:
     enabled: true
     fromCIDRs: [192.0.2.10/32]
 YAML
-# Safe mode (the default) without the Router's port proxy: Brain and the API
+# Without the Router's port proxy: Brain and the API
 # reach Hands by its cluster DNS name, so they are admitted.
 render_claw "$tmp/claw-sandbox-ingress-direct.yaml" -f "$tmp/si.yaml"
 check "$tmp/claw-sandbox-ingress-direct.yaml" claw-sandbox-ingress-direct
-# Safe mode through the Router: the control plane alone.
+# Through the Router: the control plane alone.
 render_claw "$tmp/claw-sandbox-ingress-router.yaml" -f "$tmp/si.yaml" --set-string secret.sandboxHandsViaRouter=true
 check "$tmp/claw-sandbox-ingress-router.yaml" claw-sandbox-ingress-router
-# Kubernetes mode: Brain and the API use the pod IP, the Router flag does not apply.
-render_claw "$tmp/claw-sandbox-ingress-k8s.yaml" -f "$tmp/si.yaml" --set secret.clawDeployMode=kubernetes \
-  --set-string secret.sandboxHandsViaRouter=true
-check "$tmp/claw-sandbox-ingress-k8s.yaml" claw-sandbox-ingress-k8s
 # Brain's envBool spellings, and the flag without a Router base (Brain then
 # uses the sandbox's cluster DNS name).
 render_claw "$tmp/claw-sandbox-ingress-router-1.yaml" -f "$tmp/si.yaml" --set-string secret.sandboxHandsViaRouter=1

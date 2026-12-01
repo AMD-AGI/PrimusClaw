@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * SafeWorkloadProvider — safe-mode sandbox backend over the SaFE Workload API.
+ * SafeWorkloadProvider — sandbox backend over the SaFE Workload API.
  * Encapsulates workload create + two-phase-pending hook + poll-until-Running +
  * data-plane exec + stop.
  *
@@ -66,19 +66,9 @@ export const SHUTDOWN_BUFFER_SECONDS = 3600;
 /**
  * How long SaFE lets this workload run, in seconds.
  *
- * Not the same clock as agent-sandbox. `maxSessionDuration` there becomes an
- * absolute ShutdownTime from creation; SaFE measures `timeout` from
- * `Status.StartTime` and explicitly does not count queue time. So this is a cap
- * on running, not on existing, and a workload that sat in the queue for an hour
- * gets that hour on top. Close enough in intent to carry the same setting --
- * both answer "do not let this run forever" -- and not close enough to describe
- * as the same guarantee.
- *
- * The knob was reaching neither backend on a `safe` deployment, which is where
- * this started: CLAW_DEPLOY_MODE picks the provider, "kubernetes" gets
- * agent-sandbox and everything else including unset falls here, and only the
- * other one was wired. Setting 48h left every Sandbox on the 24h that
- * SANDBOX_DEFAULT_TIMEOUT_SECONDS put there, with no error and no warning.
+ * SaFE measures `timeout` from `Status.StartTime` and explicitly does not count
+ * queue time. So this is a cap on running, not on existing, and a workload that
+ * sat in the queue for an hour gets that hour on top.
  *
  * A ceiling caps, it does not merely default. An explicit run deadline is still
  * honoured, and still gets the shutdown buffer -- that hour is the room the
@@ -88,13 +78,8 @@ export const SHUTDOWN_BUFFER_SECONDS = 3600;
  * setting was a default wearing a ceiling's name, and any caller naming a
  * timeout walked straight past it.
  *
- * AGENT_SANDBOX_SESSION_TIMEOUT is deliberately absent, and startup says so
- * rather than leaving it silently inert. It is an *idle* timeout -- reclaim once
- * nothing has touched the sandbox for this long -- and SaFE's Workload has no
- * such concept: `timeout` runs whether or not anyone is using it, and
- * `ttlSecondsAfterFinished` is cleanup after the workload ends. Mapping it onto
- * either would make the setting look like it took effect while doing something
- * else.
+ * SaFE's Workload has no idle timeout: `timeout` runs whether or not anyone is
+ * using it, and `ttlSecondsAfterFinished` is cleanup after the workload ends.
  *
  * Takes the ceiling as an argument rather than reading the module constant, so
  * every branch is reachable in one process: the constant is resolved at import.

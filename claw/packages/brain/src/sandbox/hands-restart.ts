@@ -24,20 +24,11 @@
  * puts that copy back for the new Hands to read (sandbox/bootstrap.ts
  * restoreEnvFileCmd). A sandbox bootstrapped before the copy existed still
  * carries its environment in its pod spec, which the new Hands inherits.
- *
- * A pod claimed from the warm pool is the case `restartPreservesEnvironment`
- * was written for: it was created before anyone knew whose request it would
- * take, so its environment arrived only through HANDS_ENV_FILE. The restart
- * copy covers it too, but the refusal is kept until a pooled restart has been
- * exercised: raising AGENT_SANDBOX_WARM_POOL_SIZE turns in-place restart off
- * for agent-sandbox, marked `refused`, so the caller falls back to the rebuild
- * it had before rather than treating it as a container worth keeping.
  */
 import pino from "pino";
 import { sleep } from "@claw/utils";
 import { routedHandsPort } from "@claw/protocol";
 import {
-  AGENT_SANDBOX_WARM_POOL_SIZE,
   LOCAL_MODE_HANDS_BINARY,
   SANDBOX_HANDS_RESTART_ENABLED,
   SANDBOX_HANDS_RESTART_EXEC_DEADLINE_MS,
@@ -229,17 +220,6 @@ export function stopStaleHandsCmd(): string {
 }
 
 /**
- * Whether a restarted Hands would still hold the environment this one has.
- *
- * See the note at the top of this file. safe-workload has no pool, and its
- * restart restores the environment from the copy bootstrap kept, so it is
- * always safe.
- */
-export function restartPreservesEnvironment(inst: SandboxInstance): boolean {
-  return inst.provider !== "agent-sandbox" || AGENT_SANDBOX_WARM_POOL_SIZE === 0;
-}
-
-/**
  * The port a Hands MCP url points at. For a Router port-proxy url that is the
  * port in the proxy path; the host's port there is the Router's.
  */
@@ -384,10 +364,9 @@ function joinUntilAborted(
   });
 }
 
+/** Single-flight key for restarts of the sandbox an instance names. */
 function restartKey(inst: SandboxInstance): string {
-  return inst.provider === "agent-sandbox"
-    ? `agent:${inst.namespace}:${inst.sandboxName}:${inst.id}`
-    : `safe:${inst.id}`;
+  return `safe:${inst.id}`;
 }
 
 /**
@@ -452,14 +431,6 @@ export async function restartHandsInSandbox(
       }
       return shared;
     }
-    if (!restartPreservesEnvironment(inst)) {
-      // Refusing costs the container; going ahead would cost the user's
-      // credentials silently, and a sandbox running without them looks healthy
-      // from every angle the run can see.
-      logger.warn({ sessionId }, "sandbox.hands_restart.env_not_reproducible");
-      return { ok: false, detail: "env_not_reproducible", refused: true };
-    }
-
     const attemptRun = (async (): Promise<HandsRestartResult> => {
     // A deadline here abandons the *exec*, not the launch. `setsid` has already
     // detached the process the command started, so a control plane that stopped

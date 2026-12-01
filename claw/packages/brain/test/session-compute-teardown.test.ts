@@ -39,7 +39,6 @@ function provider(result: SessionDestroyResult = { complete: true, found: 0, del
   return {
     calls,
     deps: {
-      multiNodeAvailable: () => true,
       destroyForSession: async (sessionId: string, opts: { platformKey: string }) => {
         calls.push({ sessionId, platformKey: opts.platformKey });
         return result;
@@ -106,20 +105,10 @@ test("an unreadable store is not read as an absent binding", async () => {
   assert.deepEqual(p.calls, []);
 });
 
-test("a deployment without SaFE has nothing to destroy and reads nothing", async () => {
-  bindStore({ getError: new Error("must not be read") });
-  const p = provider();
-
-  const result = await destroySessionCompute(SID, "", { ...p.deps, multiNodeAvailable: () => false });
-
-  assert.deepEqual(result, { complete: true, found: 0, deleted: 0 });
-});
-
 test("the binding's workspace goes with the key, whichever key it is", async () => {
   bindStore({ entry: { workloadId: "w1", platformKey: "binding-key", namespace: "pool-cpu" } });
   const seen: Array<{ platformKey: string; workspaces: string[] }> = [];
   const deps = {
-    multiNodeAvailable: () => true,
     destroyForSession: async (_sid: string, opts: { platformKey: string; workspaces: string[] }) => {
       seen.push(opts);
       return { complete: true, found: 0, deleted: 0 };
@@ -150,7 +139,6 @@ test("a non-admin session's teardown completes through the real provider", async
   t.after(() => { globalThis.fetch = original; });
 
   const result = await destroySessionCompute(SID, "", {
-    multiNodeAvailable: () => true,
     destroyForSession: (sid, opts) => new SafeMultiNodeProvider().destroyForSession(sid, opts),
   });
 
@@ -169,7 +157,6 @@ test("a failed lookup is asked again before the teardown is called incomplete", 
   let calls = 0;
 
   const result = await destroySessionCompute(SID, "caller-key", {
-    multiNodeAvailable: () => true,
     destroyForSession: async () => answers[calls++],
     sleep: async (ms) => { waits.push(ms); },
   });
@@ -184,7 +171,6 @@ test("a lookup that keeps failing is retried a bounded number of times, and a re
   let lookups = 0;
   const waits: number[] = [];
   const failed = await destroySessionCompute(SID, "caller-key", {
-    multiNodeAvailable: () => true,
     destroyForSession: async () => { lookups += 1; return { complete: false, reason: "lookup_failed", found: 0, deleted: 0 }; },
     sleep: async (ms) => { waits.push(ms); },
   });
@@ -194,7 +180,6 @@ test("a lookup that keeps failing is retried a bounded number of times, and a re
 
   let deletes = 0;
   const refused = await destroySessionCompute(SID, "caller-key", {
-    multiNodeAvailable: () => true,
     destroyForSession: async () => { deletes += 1; return { complete: false, reason: "delete_failed", found: 1, deleted: 0 }; },
     sleep: async () => { throw new Error("must not wait"); },
   });

@@ -32,13 +32,11 @@ const SRC = readFileSync(
   "utf8",
 );
 
-/** The instrumented wrapper, from `export async function ensureHands` to its close. */
+/** The instrumented wrapper, from `export async function ensureHands` to the end of the module, which it closes. */
 function wrapperSource(): string {
   const start = SRC.indexOf("export async function ensureHands(");
   assert.notEqual(start, -1, "could not find the exported ensureHands wrapper");
-  const end = SRC.indexOf("\nfunction toHex(", start);
-  assert.notEqual(end, -1, "could not find the end of the wrapper");
-  return SRC.slice(start, end);
+  return SRC.slice(start);
 }
 
 test("the sandbox-start error counter is not incremented on an aborted call", () => {

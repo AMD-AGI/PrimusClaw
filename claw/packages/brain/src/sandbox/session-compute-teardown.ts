@@ -104,8 +104,6 @@ function bindingWorkspaces(raw: string): string[] {
 }
 
 export interface SessionComputeTeardownDeps {
-  /** Whether this deployment provisions through SaFE at all. */
-  multiNodeAvailable: () => boolean;
   /** The provider's session-scoped destroy. */
   destroyForSession: (sessionId: string, opts: { platformKey: string; workspaces: string[] }) => Promise<SessionDestroyResult>;
   /** Waits between lookup retries; injected by tests. */
@@ -133,7 +131,6 @@ export async function destroySessionCompute(
   offeredKey: string,
   deps: SessionComputeTeardownDeps,
 ): Promise<SessionDestroyResult> {
-  if (!deps.multiNodeAvailable()) return { complete: true, found: 0, deleted: 0 };
   const credential = await resolveCleanupCredential(sessionId, offeredKey);
   switch (credential.kind) {
     case "key": {
