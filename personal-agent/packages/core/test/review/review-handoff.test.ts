@@ -108,7 +108,7 @@ for (const mode of ["fully_auto", "high_risk_confirm"]) {
     assert.deepEqual(await handBack(world, handoffEvent({ prs: [PR, PR2] })), ["delivered"]);
     const text = said(world);
     assert.ok(!text.includes("本人确认") && !text.includes("不会合入"), text);
-    // The reviewer's account merges; the asker is only asked, first, when the reviewer has no permission (2026-11-20).
+    // The reviewer's account merges; the asker is only asked, first, when the reviewer has no permission.
     assert.ok(text.includes("Bob 批准后，用 Bob 的账号合入。"), text);
     assert.ok(text.includes("Bob 没有合入权限时，会先问你要不要用你自己的账号合入。"), text);
     assert.ok(!text.includes("合入不用等") && !text.includes("前提是 PR 是你提的"), text);

@@ -204,7 +204,7 @@ test("R7 a renewal that timed out but was stored is ours, not a takeover", async
   // The next renewal's CAS quotes the revision before the stored write, so it
   // conflicts. Nobody else is holding the lock; the entry is our own.
   assert.equal(await refreshTaskLock("sess-stall"), "renewed",
-    "the 2026-11-06 stand-down: a healthy run read its own write as a takeover");
+    "the stand-down: a healthy run read its own write as a takeover");
   assert.equal(await refreshTaskLock("sess-stall"), "renewed", "and renewals carry on from the adopted revision");
 });
 

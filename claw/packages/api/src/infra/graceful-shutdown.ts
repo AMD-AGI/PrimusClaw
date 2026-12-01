@@ -23,7 +23,7 @@
  *      stream (`answersOneCall`): it ends by itself once the tool has answered,
  *      and ending it first throws that answer away. The tool has done its work
  *      by then; the caller hears nothing and waits out its own timeout
- *      (2026-11-07 07:14Z: a review handed over in 0.4 s, and the router waited
+ *      (a review handed over in 0.4 s, and the router waited
  *      60 s for an answer that this step had cut off). It is waited for in 3,
  *      like any request in flight.
  *   3. The server stops accepting and waits for the requests it has to finish.

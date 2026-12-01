@@ -180,8 +180,8 @@ export interface SyncResult {
  *
  *   /bin/sh: 1: set: Illegal option -o pipefail
  *
- * which silently kills every workspace_sync invocation (observed on dev
- * 2026-05-20, session 2dae63bb logs). Wrapping the script in a here-doc
+ * which silently kills every workspace_sync invocation (observed on dev).
+ * Wrapping the script in a here-doc
  * fed to `bash` makes `set -o pipefail` honoured regardless of which
  * shell launched the wrapper. The terminator is a long, non-overlapping
  * literal so no inner script line can accidentally close the heredoc.

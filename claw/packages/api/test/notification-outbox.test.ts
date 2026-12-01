@@ -113,7 +113,7 @@ describe("notification outbox", { skip }, () => {
     });
 
     test("a long run taken over near its end is still a long run; a short run that queued long is not", async () => {
-      // What a brain roll leaves on the row (2026-11-07 11:21Z): the draining brain hands the run back, which clears
+      // What a brain roll leaves on the row: the draining brain hands the run back, which clears
       // `started_at`, and the claim that resumes it stamps a new one seconds before the end. The run's anchor and its
       // banked queue time are what the run-time ledger keeps across every claim.
       await subscribe();

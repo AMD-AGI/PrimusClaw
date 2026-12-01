@@ -22,7 +22,7 @@
  *       of an early line (K2), the system's notice, said with an internal id left out, or left unsaid after a say that answered; a turn
  *       that said its answer is not counted; an attach command for the user to send is delivered as written
  *   T11 a turn a worker's answer woke that ended without saying it -- stopped for the user's next message, failed, written in plain
- *       text, or silent -- has the answer said by the system at once, once, about the item (release gate run 1108021655-0c1088: the
+ *       text, or silent -- has the answer said by the system at once, once, about the item (a release gate run: the
  *       turn was stopped for the next message and the answer came only from the silent sweep five minutes later); a turn that said it,
  *       naming the item or not, is left alone
  *   T13 a completion that names no message still returns the answer and the lost-turn notice to the surface of the turn's message

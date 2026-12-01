@@ -126,7 +126,7 @@ function runDeliveryId(runId: string): string {
 
 /**
  * A worker that wrote what the user asked for into its last message (a document it could not save, a long answer) after or instead of
- * reporting it: nobody reads that message, and the report the router reads holds a line at most (2026-11-06, F1: "the text is in my
+ * reporting it: nobody reads that message, and the report the router reads holds a line at most ("the text is in my
  * final reply", and the user never got it). When those final words are long and no report of the run carried them, they become a file
  * of the item (`item-<n>-reply.md`), announced to the user as every delivery of the item is. Returns whether a file was written.
  */

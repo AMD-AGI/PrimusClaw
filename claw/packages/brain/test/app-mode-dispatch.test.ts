@@ -384,7 +384,7 @@ test("A1i finish-only without a platform key: nothing is reported and the run ro
   assert.equal(h.acked(), 1);
 });
 
-// The live case (11-06): an app run cancelled while its sandbox was still being created was handed to a
+// The live case: an app run cancelled while its sandbox was still being created was handed to a
 // new Brain to finish (`app_finish_only`). Its earlier delivery had cleared the result outbox, so the
 // key read back as a delete marker; replaying that empty value failed on every delivery until the
 // message was poisoned, and the run row stayed `finishing`.

@@ -396,7 +396,7 @@ export class StatusBoard {
   /**
    * A chat that is the agent's window itself has just asked for a new session: one line says what starts where. Nothing says the
    * chat's messages go there yet: that is said once the agent has started (`sayEntered`), and a session that cannot start says
-   * that the messages still go to the bot (2026-11-24: "now go to" said before a start that failed, then taken back).
+   * that the messages still go to the bot ("now go to" said before a start that failed, then taken back).
    */
   async sayStarting(chatKey: string, to: Conversation, state: RemoteState): Promise<void> {
     const words = remoteAgentText.in(this.state.lang(chatKey));

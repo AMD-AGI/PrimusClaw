@@ -14,7 +14,8 @@
  *       takes none, a typed approval does not answer it, and the seat picked is the one sent to
  *   D4  one task at a time per seat: the rest queue in order with their place, at most three; the next goes when the running one ends;
  *       a queued task stopped leaves the queue
- *   D5  a conversation open in a terminal that someone used in the last ten minutes is not typed into; one quiet for ten is
+ *   D5  a conversation open in a terminal whose turn is running is not typed into; the connector's report that the turn ended sends the
+ *       task at once (the heartbeat, not the sweep), whatever the transcript's last write; no quiet time of ten minutes
  *   D6  a task waiting for its machine fails after a day, said once, and the router hears of it
  *   D7  a task's events and the session's own item never mix
  *   D8  a permission request is a needs_you notice naming the item and seat; a parked one is said once more, once
@@ -52,6 +53,12 @@
  *       is gone, and the task waiting in its queue fails, said
  *   D33 the same when the seat's agent is no longer offered by its machine: while its session is open the seat is unsupported (no_agent);
  *       once that session closes nothing can resume the conversation, so the seat is gone and its queued task fails
+ *   D34 a terminal at its prompt gets a task at once, though its transcript was written a moment ago (no quiet time is waited for)
+ *   D35 nothing is typed into a turn that is running in a terminal: working, waiting for the user, or when its state is not reported;
+ *       the sweep leaves it queued
+ *   D36 a terminal's queue goes one task at a time, in order, each on the report that frees the seat, and holds at three
+ *   D37 a conversation that runs nowhere is taken over at once, though its transcript was written a second ago
+ *   D38 a drain that finds the seat's lock held (another replica) looks again soon, so the freeing heartbeat is not lost
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -198,6 +205,42 @@ describe("seat dispatch", { skip }, () => {
     `SELECT o.payload FROM claw_notification_outbox o JOIN claw_assistant_says s ON s.say_id::text = o.event_id WHERE s.user_id = 'alice' ORDER BY o.id`,
   )).map((r) => r.payload as Recorded).filter((p) => p.remote);
   const wakes = async (routerSid: string) => (await w.pending(routerSid)).map((m: Recorded) => String(m.content));
+  /** A conversation open in a terminal the connector types into: what its turn is doing (none: the connector does not say) and when its transcript was last written. */
+  const TERMINAL_REF = "11111111-1111-4111-8111-111111111111";
+  const terminal = (updatedAgo: number, activity?: string): Recorded => ({
+    agent_id: "claude-sessions", kind: "attach", name: "Claude Code (existing sessions)",
+    capabilities: { terminal_input: true, watch_live: true, resumable: [{
+      ref: TERMINAL_REF, title: "rel", cwd: "/home/u/rel", updated_at: Math.floor(Date.now() / 1000) - updatedAgo, state: "live",
+      ...(activity ? { activity } : {}), input: "terminal",
+    }] },
+  });
+  /** The connector's heartbeat as it arrives, through the route (which is what lets a waiting task go at once). */
+  const beatRoute = async (cid: string, agents: Recorded[]): Promise<void> => {
+    const r = await http("POST", "alice", `/v1/remote-agents/connectors/${cid}/heartbeat`, { version: "0.3.2", agents });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  };
+  /** Wait on a condition (never a fixed sleep) and fail with what was last read. */
+  async function until<T>(what: string, read: () => Promise<T>, ok: (v: T) => boolean, ms = 8000): Promise<T> {
+    const end = Date.now() + ms;
+    let v = await read();
+    while (!ok(v)) {
+      if (Date.now() > end) assert.fail(`${what}: ${JSON.stringify(v)}`);
+      await new Promise((r) => setTimeout(r, 25));
+      v = await read();
+    }
+    return v;
+  }
+  /** A confirmed seat of the terminal's conversation (the seat sync made it from what the connector lists). */
+  async function terminalSeat(cid: string): Promise<string> {
+    await seats.syncSeats("alice");
+    const row = (await w.q("SELECT seat_id FROM claw_devenv_seats WHERE cwd = '/home/u/rel'"))[0];
+    await w.q("UPDATE claw_devenv_seats SET alias = '发布台', role = '负责发布', role_state = 'confirmed', dispatch_mode = 'auto' WHERE seat_id = $1", [row.seat_id]);
+    return String(row.seat_id);
+  }
+  /** The commands that put a task into the terminal's conversation (`session.new` with its resume_ref), as the machine would collect them. */
+  const typedInto = async (cid: string) => (await w.q(
+    "SELECT payload FROM claw_remote_commands WHERE connector_id = $1 AND type = 'session.new' ORDER BY cmd_seq", [cid],
+  )).filter((r) => r.payload?.resume_ref === TERMINAL_REF);
 
   test("D1 only a seat_id is a target; a turn answering no message of the user's hands nothing over; a list too long is none", async () => {
     const alice = await w.user("alice");
@@ -356,30 +399,26 @@ describe("seat dispatch", { skip }, () => {
     assert.equal((await item(queued[2]!.item_id)).params.queued, "seat_busy");
   });
 
-  test("D5 a terminal someone used in the last ten minutes is not typed into; once quiet for ten minutes it is", async () => {
+  test("D5 a terminal whose turn is running is not typed into; the connector's report that it ended sends the task at once, with no sweep", async () => {
     const alice = await w.user("alice");
     await w.subscribe("alice");
-    const now = Math.floor(Date.now() / 1000);
-    const attach = (updated: number, activity = "idle") => ({
-      agent_id: "claude-sessions", kind: "attach", name: "Claude Code (existing sessions)",
-      capabilities: { terminal_input: true, watch_live: true, resumable: [{ ref: "11111111-1111-4111-8111-111111111111", title: "rel", cwd: "/home/u/rel", updated_at: updated, state: "live", activity, input: "terminal" }] },
-    });
-    const cid = await machine("alice", "devbox", [claude(), attach(now)]);
-    await seats.syncSeats("alice");
-    const row = (await w.q("SELECT seat_id FROM claw_devenv_seats WHERE agent_id = 'claude' AND cwd = '/home/u/rel'"))[0]
-      ?? (await w.q("SELECT seat_id FROM claw_devenv_seats WHERE cwd = '/home/u/rel'"))[0];
-    await w.q("UPDATE claw_devenv_seats SET alias = '发布台', role = '负责发布', role_state = 'confirmed', dispatch_mode = 'auto' WHERE seat_id = $1", [row.seat_id]);
-    const out = await create(await userTurn(alice, "发布"), `seat:${row.seat_id}`);
+    const cid = await machine("alice", "devbox", [claude(), terminal(5, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`);
     assert.deepEqual([out.dispatch, out.queued_reason], ["queued", "in_terminal"], JSON.stringify(out));
-    assert.equal((await seats.rosterOf("alice")).find((s) => s.seat_id === row.seat_id)!.state, "in_terminal");
-    // Eleven minutes of quiet: the sweep types it into that terminal's conversation.
-    await beat("alice", cid, [claude(), attach(now - 11 * 60)]);
+    assert.equal((await seats.rosterOf("alice")).find((s) => s.seat_id === seatId)!.state, "in_terminal");
+    // The sweep does not send into the running turn.
     await dispatch.runErrandSweep("alice");
+    assert.equal((await item(out.item_id)).params.queued, "in_terminal");
+    assert.equal((await typedInto(cid)).length, 0, "nothing typed while the turn runs");
+    // Its turn ends (the connector's next heartbeat says idle; the transcript was written a second ago, by that very turn): the task goes
+    // on that heartbeat, not ten minutes later and not at the next sweep.
+    await beatRoute(cid, [claude(), terminal(1, "idle")]);
+    const it0 = await until("the task leaves the queue", () => item(out.item_id), (r) => r.params.queued === undefined);
+    assert.ok(it0.params.session_id, JSON.stringify(it0.params));
+    const [opened] = await typedInto(cid);
+    assert.equal(opened?.payload?.resume_ref, TERMINAL_REF, JSON.stringify(opened));
     const it = await item(out.item_id);
-    assert.equal(it.params.queued, undefined, JSON.stringify(it.params));
-    assert.ok(it.params.session_id);
-    const opened = (await w.q("SELECT payload FROM claw_remote_commands WHERE connector_id = $1 AND type = 'session.new'", [cid]))[0];
-    assert.equal(opened?.payload?.resume_ref, "11111111-1111-4111-8111-111111111111", JSON.stringify(opened));
     // The conversation left the machine before its connector opened it: the start is refused, and the seat is gone. (The prompt behind
     // the start is then answered `unknown_session` too, in the same batch: the task has failed already, and is told so once.)
     await events("alice", cid, String(it.params.session_id), [["session_closed", { reason: "unknown_session" }], ["session_closed", { reason: "unknown_session" }]]);
@@ -389,7 +428,114 @@ describe("seat dispatch", { skip }, () => {
     const toldD5 = (await notices()).filter((n) => n.remote.item_seq === ended.seq).map((n) => n.text);
     assert.equal(toldD5.length, 1, JSON.stringify(toldD5));
     assert.match(toldD5[0]!, /不存在/);
-    assert.equal((await seats.rosterOf("alice")).find((s) => s.seat_id === row.seat_id)!.state, "gone");
+    assert.equal((await seats.rosterOf("alice")).find((s) => s.seat_id === seatId)!.state, "gone");
+  });
+
+  test("D34 a terminal at its prompt gets a task at once, though its transcript was written a moment ago", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "idle")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`);
+    assert.equal(out.dispatch, "sent", JSON.stringify(out));
+    const [opened] = await typedInto(cid);
+    assert.equal(opened?.payload?.resume_ref, TERMINAL_REF, JSON.stringify(opened));
+    assert.equal((await item(out.item_id)).params.queued, undefined);
+    // The pure reading of what the connector reports: a turn running or waiting, or not said, is busy at any age; at its prompt it is free.
+    const { terminalBusy } = seats;
+    const live = (activity?: string, updatedAgo = 0) => ({ state: "live", ...(activity ? { activity } : {}), updated_at: Math.floor(Date.now() / 1000) - updatedAgo });
+    assert.deepEqual(
+      [live("idle", 0), live("idle", 5), live("idle", 3600), live("working", 3600), live("waiting", 3600), live(undefined, 3600), { ...live("idle"), state: "idle" }].map((r) => terminalBusy(r)),
+      [false, false, false, true, true, true, false],
+    );
+  });
+
+  test("D35 nothing is typed into a turn running in a terminal: working, waiting for the user, or its state not reported", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    for (const activity of ["working", "waiting", undefined]) {
+      await beatRoute(cid, [claude(), terminal(1, activity)]);
+      const out = await create(await userTurn(alice, `发布 ${activity ?? "?"}`), `seat:${seatId}`, `任务 ${activity ?? "?"}`);
+      assert.deepEqual([out.dispatch, out.queued_reason], ["queued", "in_terminal"], `${activity}: ${JSON.stringify(out)}`);
+      await dispatch.runErrandSweep("alice");
+      await dispatch.drainAfterHeartbeat("alice");
+      assert.equal((await item(out.item_id)).params.queued, "in_terminal", String(activity));
+      assert.equal((await seats.rosterOf("alice")).find((x) => x.seat_id === seatId)!.state, "in_terminal", String(activity));
+      await tools.workStop(await userTurn(alice, "不要了"), { item_id: String(out.item_id), reason: "not needed" });
+    }
+    assert.equal((await typedInto(cid)).length, 0, "no task went into a turn that was running");
+    assert.deepEqual(await prompted(cid), []);
+  });
+
+  test("D36 a terminal's queue goes one task at a time, in order, each on the report that frees the seat, and holds at three", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    const made: Recorded[] = [];
+    for (let i = 1; i <= 3; i += 1) made.push(await create(await userTurn(alice, `第 ${i} 件`), `seat:${seatId}`, `任务 ${i}`, `做第 ${i} 件`));
+    assert.deepEqual(made.map((m) => [m.dispatch, m.queued_reason, m.position]), [["queued", "in_terminal", 1], ["queued", "in_terminal", 2], ["queued", "in_terminal", 3]]);
+    const full = await refusal(create(await userTurn(alice, "第 4 件"), `seat:${seatId}`, "任务 4", "做第 4 件"));
+    assert.equal(full.code, "seat_queue_full");
+    const texts: string[] = [];
+    for (const [i, m] of made.entries()) {
+      // The terminal's turn ends: the one at the head goes, the others stay where they are.
+      await beatRoute(cid, [claude(), terminal(1, "idle")]);
+      const sent = await until(`task ${i + 1} goes`, () => item(m.item_id), (r) => r.params.queued === undefined);
+      for (const later of made.slice(i + 1)) assert.equal((await item(later.item_id)).params.queued, "in_terminal", `behind #${later.seq}`);
+      const went = await prompted(cid);
+      assert.equal(went.length, 1, "one went, not two");
+      texts.push(String(went[0]!.payload.text));
+      // The terminal runs it; its end reaches Claw before the terminal says it is at its prompt: the next one still waits for that.
+      await beatRoute(cid, [claude(), terminal(1, "working")]);
+      await collect(cid);
+      await events("alice", cid, String(sent.params.session_id), [chunk(`第 ${i + 1} 件好了`), ["turn_end", { stopReason: "end_turn", cmd_seq: Number(sent.params.open_cmd_seqs[0]) }]]);
+      assert.equal((await item(m.item_id)).board_state, "done");
+      for (const later of made.slice(i + 1)) assert.equal((await item(later.item_id)).params.queued, "in_terminal", `still behind #${later.seq}`);
+    }
+    assert.equal(texts.length, 3);
+    texts.forEach((t, i) => assert.ok(t.endsWith(`做第 ${i + 1} 件`), `in order: ${t}`));
+  });
+
+  test("D37 a conversation that runs nowhere is taken over at once, though its terminal has just exited and its transcript was written a second ago", async () => {
+    const alice = await w.user("alice");
+    const ref = "5eb00000-0000-4000-8000-000000000037";
+    const conversations: Recorded = {
+      agent_id: "claude-sessions", kind: "attach", name: "Claude Code (existing sessions)",
+      capabilities: { roots: ["/home/u"], answer_only: true, ask_mode: "default", read_only_modes: ["plan"], unattended: false, takeover: true, watch_live: true,
+        resumable: [{ ref, title: "rel", cwd: "/home/u/rel", updated_at: Math.floor(Date.now() / 1000) - 1, state: "idle" }] },
+    };
+    const cid = await machine("alice", "devbox", [claude(), conversations]);
+    await seats.syncSeats("alice");
+    const seatId = String((await w.q("SELECT seat_id FROM claw_devenv_seats WHERE conversation_ref = $1", [ref]))[0].seat_id);
+    await w.q("UPDATE claw_devenv_seats SET alias = '发布台', role = '负责发布', role_state = 'confirmed', dispatch_mode = 'auto' WHERE seat_id = $1", [seatId]);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`);
+    assert.equal(out.dispatch, "sent", JSON.stringify(out));
+    // Claw sends the takeover now; the connector waits for the transcript's own quiet (`recentWriteMs`) before it starts the agent.
+    const [opened] = await w.q("SELECT payload FROM claw_remote_commands WHERE connector_id = $1 AND type = 'session.new'", [cid]);
+    assert.equal(opened?.payload?.resume_ref, ref, JSON.stringify(opened));
+  });
+
+  test("D38 a drain that finds the seat's lock held by another call looks again soon: the heartbeat that frees the seat is not lost", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(30, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`);
+    assert.equal(out.dispatch, "queued", JSON.stringify(out));
+    // Another replica holds the seat's lock (it read the terminal as busy, and is about to put its own read back); this one's heartbeat
+    // says idle and its drain is shut out.
+    const { db } = await import("../src/infra/db.js");
+    const holder = await db.pool.connect();
+    try {
+      await holder.query("SELECT pg_advisory_lock(hashtext($1))", [`claw-seat-dispatch:${seatId}`]);
+      await beatRoute(cid, [claude(), terminal(30, "idle")]);
+      await dispatch.drainAfterHeartbeat("alice");
+      assert.equal((await item(out.item_id)).params.queued, "in_terminal", "shut out: nothing sent");
+    } finally {
+      await holder.query("SELECT pg_advisory_unlock(hashtext($1))", [`claw-seat-dispatch:${seatId}`]).catch(() => undefined);
+      holder.release();
+    }
+    // No heartbeat and no sweep after this: the look the shut-out drain asked for sends it.
+    await until("the task goes", () => item(out.item_id), (r) => r.params.queued === undefined);
   });
 
   test("D6 a task waiting for its machine fails after a day, said once, and the router hears of it", async () => {
@@ -1426,7 +1572,7 @@ describe("seat dispatch", { skip }, () => {
     assert.match(prompts.renderRouterDevenvSection({ actions: true, send: true }), /"task handed to seat" is not one of these: another instruction for it is work_send/);
   });
   test("D31 one session, one seat: a task resumes that seat's conversation; two seats of a folder queue apart; a conversation gone is said, and its seat takes no more", async () => {
-    // 2026-11-25: a seat is one session. Six sessions in one folder are six seats, and a task for one goes to that conversation.
+    // A seat is one session. Six sessions in one folder are six seats, and a task for one goes to that conversation.
     const alice = await w.user("alice");
     await w.subscribe("alice");
     const ref = (i: number) => `5eb00000-0000-4000-8000-${String(i).padStart(12, "0")}`;

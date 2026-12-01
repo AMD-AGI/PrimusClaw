@@ -19,9 +19,9 @@
  * - The remaining invokes (message extension search, link unfurling, dialogs) cannot be deferred, because Teams is
  *   holding a spinner and there is no "update later". They are answered with an empty result rather than a hang.
  *
- * The outbound trigger is the fallback delivery path (the worker's OUTBOUND_MODE=servicebus): the worker hands what it
- * does not post itself to the outbound queue, and this delivers it, signing in as the bot's user-assigned managed
- * identity.
+ * The outbound trigger is the delivery path of the worker's OUTBOUND_MODE=servicebus (the worker's default; with
+ * OUTBOUND_MODE=direct the worker posts to the Bot Connector itself and uses no outbound queue): the worker hands every
+ * reply to the outbound queue, and this delivers it, signing in as the bot's user-assigned managed identity.
  *
  * Service Bus access is identity based when `<prefix>__fullyQualifiedNamespace` is set (the Azure Functions
  * convention, so the outbound trigger and the inbound sender read the same kind of settings) and falls back to the

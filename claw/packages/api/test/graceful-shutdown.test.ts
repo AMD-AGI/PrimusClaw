@@ -16,7 +16,7 @@
  *   G5 the session event stream resumes from Last-Event-ID
  *   G6 a route's own last frame (the command stream's `event: reconnect`), written on `closing`, comes before the end
  *   G7 an MCP call in flight when the drain starts gets its answer, though streamable HTTP sends it as an event stream, and the
- *      pools close only after it (2026-11-07 07:14Z: the drain ended that stream first, the review it started was handed over,
+ *      pools close only after it (the drain ended that stream first, the review it started was handed over,
  *      and the router waited 60 s for an answer that never came)
  */
 import test, { after } from "node:test";

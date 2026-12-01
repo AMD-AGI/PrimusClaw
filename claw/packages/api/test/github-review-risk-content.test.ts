@@ -664,14 +664,14 @@ const big = Array.from({ length: 45 }, (_, n) => mod(`src/feature/part${n}.ts`, 
 /** `repo`: the repository's own requirement, which holds under every review mode; `hard`: holds whatever the reviewer says; `judged`: the reviewer decides. */
 const HOLD_INPUTS: Array<[string, RiskInput, "repo" | "hard" | "judged"]> = [
   ["an ordinary change", input([mod("src/queue/drain.ts", "@@ -31,2 +31,2 @@\n-  while (q.length > 1) {\n+  while (q.length > 0) {")]), "judged"],
-  // SaFE #823 as measured on 2026-11-03: a large change by an author outside the organisation, the person who asked being that author.
+  // SaFE #823 as measured: a large change by an author outside the organisation, the person who asked being that author.
   ["a large change by a CONTRIBUTOR", input(big, { authorAssociation: "CONTRIBUTOR" }), "judged"],
   ["a fork into another base branch", input([mod("src/a.ts", "@@ -1 +1 @@\n-a\n+b")], { fork: true, baseRef: "release", authorAssociation: "NONE" }), "judged"],
   ["an HTTP route and a lock file", input([
     added("src/routes/orders.ts", "@@ -0,0 +1,3 @@\n+export async function registerOrders(app: FastifyInstance): Promise<void> {\n+  app.post(\"/v1/orders\", h);\n+}"),
     mod("package-lock.json", "@@ -1 +1 @@\n-a\n+b"),
   ]), "judged"],
-  // PrimusClaw #228 as reviewed on 2026-11-03: review-guidance prose that names "credentials", and an exported constant rewritten. The
+  // PrimusClaw #228 as reviewed: review-guidance prose that names "credentials", and an exported constant rewritten. The
   // rules flag both (a line-based reader cannot tell a template literal's text from code); the reviewer judges what it is.
   ["review-guidance prose that names credentials (PrimusClaw #228)", PR228, "judged"],
   ["an authentication module", input([mod("src/auth/session.ts", "@@ -1 +1 @@\n-const TTL = 86400;\n+const TTL = 864000;")]), "judged"],

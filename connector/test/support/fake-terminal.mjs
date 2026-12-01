@@ -15,7 +15,7 @@
  * above the box (`/rename`). FAKE_IDLE_STATUS: what the row says between turns (`idle`; `shell` is what Claude Code 2.1.32x says
  * when background shells run). FAKE_TORN_ROW=1: the row is never written (Claude Code gives up on a row it cannot read). FAKE_TASKS_DIR:
  * a conversation's task folder the process keeps open, as Claude Code does once that conversation ran a background task.
- * A message submitted while a turn runs is queued, as Claude Code 2.1.285 queues it (measured 2026-11-10): `queue-operation`
+ * A message submitted while a turn runs is queued, as Claude Code 2.1.285 queues it (measured): `queue-operation`
  * enqueue with its text at once; then, with FAKE_QUEUE=absorb, taken into the running turn (`remove` absorbed_mid_turn and a
  * `queued_command` attachment, answered in that turn), or else after that turn's end (`dequeue`, then a turn of its own as a typed
  * prompt).
@@ -33,7 +33,7 @@
  * FAKE_ESC_FILE: every Esc the terminal receives is recorded in this file (a line each).
  * FAKE_DIALOG_ON_KEY=1 (with FAKE_DIALOG_FILE): an adversary for the moment between the screen read and the keys. The question shows
  * as the first input arrives, before it is read; while it shows, a typed digit answers it ("approved", as Claude Code 2.1.285 takes a
- * lone `1`) and a paste is dropped (as Claude Code drops one, measured 2026-11-10).
+ * lone `1`) and a paste is dropped (as Claude Code drops one, measured).
  * FAKE_QUESTION_FILE: while this file exists, a permission question of the terminal's own (a background agent's dangerous `rm`) is
  * drawn in place of the box, as Claude Code 2.1.325 draws one (claude-question.mjs): the box, and the conversation's name in the
  * rule above it, are not on the screen until the file is gone (answered at the terminal).
@@ -44,8 +44,7 @@
  * FAKE_PASTE_REF=placeholder: the paste shows in the box the same way, but the prompt records the placeholder as the box showed it
  * (`[Pasted text #n +k lines]`, not expanded): a prompt recorded in words the connector cannot compare with what it pasted.
  * FAKE_ESC_REWIND=1: an Esc while a turn of the phone's prompt runs, before its answer is written, stops it and puts the prompt back
- * into the box as it was submitted (a long paste as its `[Pasted text #n +k lines]`), as Claude Code 2.1.327 does (measured
- * 2026-11-18); nothing more is written for that turn.
+ * into the box as it was submitted (a long paste as its `[Pasted text #n +k lines]`), as Claude Code 2.1.327 does (measured); nothing more is written for that turn.
  * FAKE_ENTER_IGNORE=n: the first n Enters in the box are dropped (a Claude Code that lost the key): the text stays in the box.
  * FAKE_RECORD_LAG_MS: a submitted prompt is recorded in the transcript this much later (a busy Claude Code writing late); the turn
  * starts at once (the row says `busy`).
@@ -251,7 +250,7 @@ process.stdin.on("data", (chunk) => {
       continue;
     }
     if (ch === "\x15") { buffer = ""; continue; }   // Ctrl-U
-    // Backspace (nothing on a question); a `[Pasted text #n …]` it ends on goes whole, as in Claude Code (2.1.327, measured 2026-11-18)
+    // Backspace (nothing on a question); a `[Pasted text #n …]` it ends on goes whole, as in Claude Code (2.1.327, measured)
     if (ch === "\x7f") { if (!dialog) buffer = /\[Pasted text #\d+(?: \+\d+ lines)?\]$/.test(buffer) ? buffer.replace(/\[Pasted text #\d+(?: \+\d+ lines)?\]$/, "") : [...buffer].slice(0, -1).join(""); continue; }
     if (ch === "\x1b" || ch < " ") continue;
     buffer += ch;

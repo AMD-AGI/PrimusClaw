@@ -685,7 +685,7 @@ what the user's word about it is kept on. Claw makes and keeps the seats from wh
 reports (open now, or updated within 30 days), and every one a session open through Claw holds (the one it started or took over, as
 its `session_started.acp_session_id` names it); a conversation that one agent started and another of that machine takes over (Claude
 Code and its existing-sessions entry) is one seat, under the agent that takes it over. A session open through Claw whose conversation
-its machine has not named yet holds a seat of its folder until it does. A seat of a folder (as seats were made before 2026-11-25)
+its machine has not named yet holds a seat of its folder until it does. A seat of a folder (one made when a folder had a single seat)
 moves to the conversation that occupies it: its current session's, else the one open there now (newest first), else the latest its
 agent had there, with its alias, role and dispatch mode; when that conversation already has a seat, the one that holds more of the
 user's (a confirmed or retired role, an alias, a guess) is kept, with the other's tasks and waiting cards; when both hold the user's
@@ -776,7 +776,16 @@ seat whose conversation was held only by a session open through Claw, closed on 
 `gone` as well.
 
 One task runs in a seat at a time; up to three wait in its queue, in order, and go when it is free (after its events, or the sweep).
-A conversation open in a terminal that someone used in the last ten minutes is not typed into. A task waiting for an offline machine
+A conversation open in a terminal is typed into as soon as the turn running there has ended: the connector reports `activity: idle` from
+Claude Code's own record of it, and the heartbeat that carries it sends the task at once (the sweep is the fallback), however recently the
+transcript was written. While a turn runs there or waits for the user (`working`, `waiting`, or no word of what it does), or when the
+terminal can only be watched, the task waits in the queue (`in_terminal`): until that turn ends, or until a terminal that cannot be typed
+into is closed. The connector still holds a typed message back while the input box holds someone's half-typed text, the screen is scrolled
+back or shows a question, and refuses it as `terminal_busy` after its own wait (`terminalWaitMs`). What Claw knows of a terminal is the
+last report: one that lags a turn the user has just started (the connector looks every 10 seconds, at once after a hook) can send the task
+into it, and Claude Code then queues it behind that turn, as it does any message typed while it works. When the sweep or a heartbeat finds
+a seat's lock held by another call, it looks again after a second. A conversation that runs nowhere is
+taken over at once; the connector waits for its transcript to be quiet for `recentWriteMs`. A task waiting for an offline machine
 fails after a day. A connector that can (`permission_park`) keeps a permission request of such a task open past its own wait instead
 of refusing it (`permission_parked`), and the user is reminded once; with an older connector the timeout fails the task. A task
 running for over an hour is said in one line each hour, with its latest plan step.

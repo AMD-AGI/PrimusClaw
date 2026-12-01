@@ -49,7 +49,7 @@ function brain(server: string, spec: Record<string, unknown>) {
 /** Brain's allow-list matching (`tools/allowlist.ts`): an exact name, or a prefix before a trailing `*`. */
 const allows = (list: readonly string[], name: string) => list.some((p) => (p.endsWith("*") ? name.startsWith(p.slice(0, -1)) : name === p));
 
-/** What the site's plugin and platform defaults held on 2026-11-06 for SaFE: 27 names, written by hand. */
+/** What the site's plugin and platform defaults held for SaFE: 27 names, written by hand. */
 const SAFE_HAND_LIST = [
   "apikey_create", "apikey_delete", "cluster_create", "cluster_delete", "cluster_manage_nodes", "cluster_update", "node_cordon",
   "node_create", "node_delete", "node_drain", "node_reboot", "node_uncordon", "node_update", "opsjob_create", "opsjob_delete",
@@ -87,7 +87,7 @@ describe("MCP tool classes", () => {
       for (const w of toolsOfClass(server, "write")) assert.ok(!allows(readToolPatterns(server), `mcp__${server}__${w}`), `${server}: ${w}`);
     }
     // What the hand-written list (main before #313) offered, plus the diagnosis reads the router now makes itself, applied to
-    // each server's tools/list as the live servers answered it on 2026-11-06: written out here, not computed from the catalog,
+    // each server's tools/list as the live servers answered it: written out here, not computed from the catalog,
     // so a tool the catalog dropped would show.
     const before: Record<string, string[]> = {
       autopilot: ["get_allocation_marker", "get_audit", "get_events", "get_gpupools", "get_host_exclusions", "get_metrics", "get_pods", "get_status",

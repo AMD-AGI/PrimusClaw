@@ -4,7 +4,7 @@
 /**
  * Root, an agent with approval = "never", and the Claude adapter: Claude Code offers bypassPermissions to root only
  * with IS_SANDBOX set, so without the connector setting it every phone session of such an agent was refused with
- * mode_unavailable (seen on a development container, 2026-11-07). The stand-in adapter does what claude-agent-acp 0.99.0 does under
+ * mode_unavailable (seen on a development container). The stand-in adapter does what claude-agent-acp 0.99.0 does under
  * FAKE_ROOT=1 (fake-adapter.mjs); the uid is the one `run` is told (`euid: 0`).
  */
 import assert from "node:assert/strict";

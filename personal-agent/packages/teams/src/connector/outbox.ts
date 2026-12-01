@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Direct delivery to the Bot Connector, with the outbound queue (the relay Function) as the fallback.
+ * Direct delivery to the Bot Connector, and nothing behind it.
  *
  * - Order: one conversation's sends are serialised in this process, first come first sent, and a retry holds the line.
- * - Nothing is lost: a send Teams does not take (token unavailable, retries or the overall deadline used up, a refusal,
- *   an address the policy refuses) is handed to the queue, and the conversation stays on the queue until it has been
- *   quiet for `queueStickyMs`, so a later message cannot overtake one the relay is still delivering.
- * - At least once: a request that timed out or was answered with a 5xx may have reached Teams; the retry or the queue
- *   hand-off can then post the message twice.
- * - A delete is never handed to the queue (the relay has no delete): one Teams does not take throws DeleteUnsupportedError.
+ * - A send that is not confirmed as delivered (token unavailable, retries or the overall deadline used up, a refusal by Teams, an
+ *   address the policy refuses, which fails before any request is made) is logged, counted (`stats.undelivered`) and thrown to the caller, like any other failed send. It is
+ *   not handed to another path, and it leaves no state behind: the next send to the conversation goes direct again.
+ * - At least once: a request that timed out or was answered with a 5xx may have reached Teams; the retry can then post
+ *   the message twice.
+ * - A typing indicator that is not confirmed as delivered is dropped: nobody waits for one. A delete that is not confirmed as delivered throws
+ *   DeleteUnsupportedError.
  *
  * Secrets and bodies are never logged: one line per send with the operation, status and latency, and the target
  * conversation's id and the activity's kind (`outboundLogFields`).
@@ -25,11 +26,10 @@ import {
   type ConnectorMember,
   type Delivered,
   type DirectOutbox,
-  type Outbox,
   type PublishOptions,
   type TeamsEnvelope,
 } from "../outbound/outbox.js";
-import { DeadlineError, TokenError, UnaddressableError, UndeliverableError } from "./errors.js";
+import { DeadlineError, isUndelivered, TokenError, UnaddressableError, UndeliverableError } from "./errors.js";
 import { outboundLogFields } from "../outbound/log-fields.js";
 import { DEFAULT_CONNECTOR_HOSTS, type ServiceUrlPolicy } from "./hosts.js";
 import { Lanes } from "./lanes.js";
@@ -40,11 +40,15 @@ import { ConnectorClient, type Answer, type Sleep } from "./retry.js";
 import { raceAbort, reasonOf, startTimer } from "./timer.js";
 import type { TokenSource } from "./tokens/cached.js";
 
+/** What is counted of the sends: the ones that were not confirmed as delivered. */
+export interface ConnectorStats {
+  /** A send, reply or update that was not confirmed as delivered and was thrown to the caller. */
+  undelivered(): void;
+}
+
 export interface ConnectorOutboxOptions {
-  /** The bot's token source (IMDS or federated); it also fetches what a user attached. */
+  /** The bot's token source (IMDS, federated or an app registration's secret); it also fetches what a user attached. */
   readonly tokens: TokenSource;
-  /** The outbound queue: where a send Teams did not take goes. Closed by whoever made it. */
-  readonly fallback: Outbox;
   readonly clock: Clock;
   readonly fetch?: typeof fetch;
   /** The backoff wait; default `clock.sleep`. */
@@ -55,6 +59,8 @@ export interface ConnectorOutboxOptions {
   /** The activity without its reply-style extras, for a second try after a 400 (default `plainDecorations`). */
   readonly plain?: (activity: JsonObject) => JsonObject | undefined;
   readonly limits?: Partial<ConnectorLimits>;
+  /** Where the sends that were not confirmed as delivered are counted; none: they are only logged. */
+  readonly stats?: ConnectorStats;
 }
 
 /** What one envelope is, for the log and the lanes. */
@@ -84,7 +90,6 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 }
 
 export class ConnectorOutbox implements DirectOutbox {
-  private readonly fallback: Outbox;
   private readonly clock: Clock;
   private readonly logger: Logger;
   private readonly policy: ServiceUrlPolicy;
@@ -92,11 +97,8 @@ export class ConnectorOutbox implements DirectOutbox {
   private readonly limits: ConnectorLimits;
   private readonly client: ConnectorClient;
   private readonly lanes = new Lanes();
-  /** conversation -> until when (monotonic ms) its sends go to the queue. */
-  private readonly onQueueUntil = new Map<string, number>();
 
   constructor(private readonly options: ConnectorOutboxOptions) {
-    this.fallback = options.fallback;
     this.clock = options.clock;
     this.logger = options.logger ?? silentLogger;
     this.policy = options.policy ?? DEFAULT_CONNECTOR_HOSTS;
@@ -124,9 +126,10 @@ export class ConnectorOutbox implements DirectOutbox {
   }
 
   /**
-   * Deliver one envelope to Teams. Delivered: Teams has it. undefined: the queue has it (or, for a typing indicator that
-   * could not be sent, it was dropped: nobody waits for one). An aborted `options.signal` sends nothing more and
-   * rejects with its reason: no retry, no queue.
+   * Deliver one envelope to Teams. Delivered: Teams has it. undefined: a typing indicator that could not be sent was
+   * dropped (nobody waits for one). A send that is not confirmed as delivered rejects with the reason (UndeliverableError, or
+   * UnaddressableError for an address the policy refuses, before any request is made). An aborted `options.signal` sends nothing more and rejects
+   * with its reason: no retry.
    */
   async publish(envelope: TeamsEnvelope, options: PublishOptions = {}): Promise<Delivered | undefined> {
     const described = describe(envelope);
@@ -135,7 +138,6 @@ export class ConnectorOutbox implements DirectOutbox {
       described.key,
       async (): Promise<Answer | Delivered | undefined> => {
         throwIfAborted(options.signal);
-        if (this.queuedFor(described.key) > 0) return this.whileOnQueue(envelope, described, options);
         return this.direct(envelope, described, started, options);
       },
       options.signal,
@@ -152,28 +154,6 @@ export class ConnectorOutbox implements DirectOutbox {
       content: described.content,
     });
     return { activityId: answer.id };
-  }
-
-  private async whileOnQueue(
-    envelope: TeamsEnvelope,
-    described: Described,
-    options: PublishOptions,
-  ): Promise<Delivered | undefined> {
-    const { operation, kind, key, conversation, content } = described;
-    this.logger.info("direct send skipped: the conversation stays on the queue", {
-      operation,
-      kind,
-      leftMs: this.queuedFor(key),
-      conversation,
-      content,
-    });
-    if (operation === "delete") {
-      // the queue cannot delete, and a delete must not restart the window
-      throw new DeleteUnsupportedError("the conversation is on the queue, which cannot delete a message");
-    }
-    // the window restarts: it ends after a quiet spell, not a fixed time after the first fallback
-    if (kind !== "typing") this.stayOnQueue(key);
-    return this.fallback.publish(envelope, options);
   }
 
   private async direct(
@@ -203,7 +183,7 @@ export class ConnectorOutbox implements DirectOutbox {
       }
     } catch (error) {
       throwIfAborted(options.signal);
-      return this.notDelivered(error, current, described, started, options);
+      return this.notDelivered(error, described, started);
     }
   }
 
@@ -214,15 +194,10 @@ export class ConnectorOutbox implements DirectOutbox {
     return plain === undefined ? undefined : { ...envelope, activity: plain };
   }
 
-  private async notDelivered(
-    error: unknown,
-    envelope: TeamsEnvelope,
-    described: Described,
-    started: number,
-    options: PublishOptions,
-  ): Promise<Delivered | undefined> {
-    if (!(error instanceof UndeliverableError || error instanceof UnaddressableError)) throw error;
-    const { operation, kind, key, conversation, content } = described;
+  /** A send that was not confirmed as delivered: logged, counted and thrown (a typing indicator is dropped, a delete has its own error). */
+  private notDelivered(error: unknown, described: Described, started: number): Delivered | undefined {
+    if (!isUndelivered(error)) throw error;
+    const { operation, kind, conversation, content } = described;
     const fields = {
       operation,
       kind,
@@ -233,18 +208,17 @@ export class ConnectorOutbox implements DirectOutbox {
       content,
     };
     if (operation === "delete") {
-      // the relay Function has no delete: never handed to the queue
       this.logger.warn("direct delete not delivered", fields);
       throw new DeleteUnsupportedError(`Teams did not take the delete (${error.message})`, { cause: error });
     }
     if (kind === "typing") {
-      // not worth a retry or a trip through the queue
+      // not worth a retry: nobody waits for a typing indicator
       this.logger.warn("direct typing dropped", fields);
       return undefined;
     }
-    this.logger.warn("direct send not delivered, handing it to the queue", fields);
-    this.stayOnQueue(key);
-    return this.fallback.publish(envelope, options);
+    this.logger.warn("direct send not delivered", fields);
+    this.options.stats?.undelivered();
+    throw error;
   }
 
   /** The whole of one send is bounded: a server that answers slowly, or a token source that hangs, cannot hold the line. */
@@ -277,24 +251,10 @@ export class ConnectorOutbox implements DirectOutbox {
     }
   }
 
-  /** Whatever goes to the queue keeps its conversation there for `queueStickyMs` more. */
-  private stayOnQueue(key: string): void {
-    const now = this.clock.monotonicMs();
-    this.onQueueUntil.set(key, now + this.limits.queueStickyMs);
-    for (const [other, until] of this.onQueueUntil) {
-      if (until <= now) this.onQueueUntil.delete(other);
-    }
-  }
-
-  /** Milliseconds the conversation stays on the queue (0 or less: it does not). */
-  private queuedFor(key: string): number {
-    return (this.onQueueUntil.get(key) ?? 0) - this.clock.monotonicMs();
-  }
-
   /**
-   * One request of a Teams stream: sent once, directly, in the conversation's order, never handed to the queue (the
-   * relay cannot carry a stream, and a retry would break the stream's one-request-a-second limit). Throws
-   * StreamRefusedError when Teams did not take it, or when the conversation is on the queue just now.
+   * One request of a Teams stream: sent once, in the conversation's order (a retry would break the stream's
+   * one-request-a-second limit). Throws StreamRefusedError when the request is
+   * not confirmed as delivered (refused by Teams or by the address policy, or not answered in time).
    */
   async publishStream(envelope: TeamsEnvelope, options: PublishOptions = {}): Promise<Delivered> {
     const described = describe(envelope);
@@ -305,7 +265,6 @@ export class ConnectorOutbox implements DirectOutbox {
       key,
       async () => {
         throwIfAborted(signal);
-        if (this.queuedFor(key) > 0) throw new StreamRefusedError("the conversation is on the queue");
         try {
           const request = buildRequestLazily(envelope, this.policy);
           return await this.once(request, this.limits.requestTimeoutMs, 1, "send", signal);
@@ -366,7 +325,7 @@ export class ConnectorOutbox implements DirectOutbox {
 
   /**
    * The bot's 1:1 conversation with `userId` (a `29:` id from a group activity), created if it does not exist yet.
-   * Throws ConversationNotOpenedError, with the status Teams answered (never a body). There is no queue fallback.
+   * Throws ConversationNotOpenedError, with the status Teams answered (never a body).
    */
   async openPersonal(serviceUrl: string, userId: string, tenantId: string, botId: string): Promise<string> {
     const started = this.clock.monotonicMs();
@@ -404,7 +363,7 @@ export class ConnectorOutbox implements DirectOutbox {
   /**
    * The members of a group chat the bot is in, each as the Bot Connector gives it. One request and one retry on a
    * rejected token. Throws UnaddressableError for an address the policy refuses and UndeliverableError when Teams did
-   * not answer. There is no queue fallback.
+   * not answer.
    */
   async listMembers(serviceUrl: string, conversationId: string): Promise<ConnectorMember[]> {
     const request = buildListMembers(serviceUrl, conversationId, this.policy);
@@ -429,7 +388,7 @@ export class ConnectorOutbox implements DirectOutbox {
     }
   }
 
-  /** Closes the token source; the fallback outbox is closed by whoever made it. */
+  /** Closes the token source. */
   async close(): Promise<void> {
     await this.options.tokens.close();
   }

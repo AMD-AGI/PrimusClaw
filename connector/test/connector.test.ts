@@ -245,7 +245,7 @@ describe("the forced ask mode, read back", () => {
     });
   }
   test("a session refused while its mode is being read back is refused once, and its command ends then, not when the read-back would give up", async () => {
-    // CI 2026-11-07: the read-back went on after the refusal, past the end of the run that took the command; it then refused
+    // Seen in CI: the read-back went on after the refusal, past the end of the run that took the command; it then refused
     // the session a second time and, the command done, rewrote connector.json into a state directory removed meanwhile.
     const h = await make({ env: { FAKE_NO_CONFIG_OPTION: "1", FAKE_WARN_AFTER_LOCK: "1" }, timing: { modeConfirmMs: 60_000 } });
     const sid = await h.newSession();
@@ -1561,7 +1561,7 @@ describe("Cursor extension requests are never left unanswered", () => {
     h.prompt(sid, "todos");
     await h.turnEnd(sid);
     // The adapter's notification and its answer to the prompt are dispatched separately: the event may reach Claw just after
-    // the turn's end (CI run 42366684698 saw it absent at the turn's end).
+    // the turn's end (CI saw it absent at the turn's end).
     await h.claw.until("the todo event", () => h.claw.eventsOf(sid, "cursor.update_todos").length > 0);
     assert.equal(h.claw.eventsOf(sid, "cursor.update_todos").length, 1);
   });

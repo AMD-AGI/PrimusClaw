@@ -100,7 +100,7 @@ export function countBy(items: readonly unknown[]): Record<string, Record<string
 /**
  * The count of every match a paged answer gives beside its page (SaFE's totalCount, Pulse's matched), if it gives one. Pulse's
  * upstream_prs answers {matched, shown, items} with the latest `limit` items: without its matched named here, the note called the 50
- * of 193 "all of them", and "现在有几个 upstream PR" was answered from the page's by.state (44 for 193, 2026-11-08).
+ * of 193 "all of them", and "现在有几个 upstream PR" was answered from the page's by.state (44 for 193).
  */
 function ownTotal(value: unknown): { key: string; value: number } | null {
   if (!isObj(value)) return null;

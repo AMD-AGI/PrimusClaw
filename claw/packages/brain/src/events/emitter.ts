@@ -14,7 +14,7 @@ const logger = pino({ name: "nats-emitter" });
 /**
  * How long to wait before each retry of a publish JetStream did not acknowledge.
  *
- * Sized against what was measured, not against a round number: on 2026-11-06 a
+ * Sized against what was measured, not against a round number: a
  * storage node rebooted under the R3 event stream, which then had no quorum
  * for about twenty seconds, and every publish in that window timed out after
  * the client's five. The sleeps here add up to a little over twenty-two

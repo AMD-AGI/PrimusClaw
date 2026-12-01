@@ -4,7 +4,7 @@
 /**
  * A doorbell run whose brain was lost with its node goes back to the queue a
  * minute after its last renewal, not after the lock TTL and the reaper's grace
- * (eleven minutes on 2026-11-06) -- but never on the word of an API that could
+ * (eleven minutes) -- but never on the word of an API that could
  * not have heard the renewals.
  *
  *   K1 the fast pass requeues a lease past the short grace and leaves a fresher

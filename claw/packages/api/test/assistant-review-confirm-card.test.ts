@@ -6,7 +6,7 @@
  * Postgres with the production schema, through the real outbox and its signed delivery. GitHub is the one thing faked (the review
  * service's `decide`). Skipped without DATABASE_URL, and a skip is not a pass.
  *
- * 2026-11-18: Primus-SaFE#892's merge was held for its owner (`confirmation_required`), the item went to "needs you", and the
+ * Primus-SaFE#892's merge was held for its owner (`confirmation_required`), the item went to "needs you", and the
  * assistant told them to press the card's button; no card was ever sent, since only a chat that started the review drew one.
  *
  *   C1  the held merge goes out as an `assistant.say` carrying `confirm_write` (`github_merge`, its ref, the button's label), in the

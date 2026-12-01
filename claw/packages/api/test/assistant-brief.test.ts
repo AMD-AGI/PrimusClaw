@@ -427,7 +427,7 @@ describe("assistant brief", { skip }, () => {
   });
 
   test("B10 a release-gate fixture is neither watched nor reported, and the reviews asked of others are counted over the brief's own range", async () => {
-    // As on 2026-11-08: a weekly report said "#381: 2 comments" for the release-gate fixture, and "23 reviews, 22 merged" from the last
+    // A weekly report said "#381: 2 comments" for the release-gate fixture, and "23 reviews, 22 merged" from the last
     // 24 hours under the week's heading.
     await world();
     const [fx] = await w.q(

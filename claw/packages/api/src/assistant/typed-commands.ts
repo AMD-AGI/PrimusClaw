@@ -7,7 +7,7 @@
  * A card the user may answer by typing (`approve #a3f9c2` / `批准 #a3f9c2`, `deny #a3f9c2` / `拒绝 #a3f9c2`) and a memory entry they may
  * take back (`undo #12` / `撤销 #12`) are read in either language (`approvalCommand`, `denialCommand`, `memory_undo`). What the user is
  * told to type must be in the language of the conversation: tool results that spelt it in Chinese only were repeated word for word into
- * English answers ("Say 撤销 #1343 to undo it", "or reply 批准 #5ec155", 2026-11-09). So every such hint is made here, from the turn's
+ * English answers ("Say 撤销 #1343 to undo it", "or reply 批准 #5ec155"). So every such hint is made here, from the turn's
  * reply language (`language.ts`), never written into a tool result or a card by hand.
  */
 import { replyLanguageFor, type ChosenLanguage } from "./language.js";

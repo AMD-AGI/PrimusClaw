@@ -15,7 +15,7 @@ const words = (policy: RemoteStatusPolicy, text: string) =>
 const textOf = (message: unknown): string => JSON.stringify(message);
 
 test("a reply that begins with a code span ends its bubble with the whole answer, never a lone look-alike backtick", () => {
-  // (2026-11-11 guide re-check: the first chunk was "`", streamed as "ˋ"; the bubble ended on it and the answer came after it)
+  // (a guide re-check: the first chunk was "`", streamed as "ˋ"; the bubble ended on it and the answer came after it)
   const policy = new RemoteStatusPolicy(live, (t) => t, null);
   words(policy, "`");
   const first = policy.streamable("");

@@ -8,7 +8,7 @@
  * answers in GitHub's own shapes and records every request with the token it came with. Skipped without DATABASE_URL, and a skip is
  * not a pass.
  *
- * The rule (2026-11-20): the reviewer's account merges whenever it can; the requester's own account only when the reviewer
+ * The rule: the reviewer's account merges whenever it can; the requester's own account only when the reviewer
  * cannot, and then only on the requester's yes, asked with a card.
  *
  *   MA1 bob is fully_auto: his approval and his merge are made with his account; the sweep only reads; alice's account is never asked for

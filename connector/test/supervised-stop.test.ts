@@ -4,7 +4,7 @@
 /**
  * Only `claw-connector stop` stops a supervised connector for good. A SIGTERM from anywhere else (a bare `kill`, a
  * container runtime) used to end the run with exit 0, which the supervisor took for a stop on purpose: it exited too,
- * and the machine stayed offline until the next keepalive.sh (seen on a development container, 2026-11-07).
+ * and the machine stayed offline until the next keepalive.sh (seen on a development container).
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";

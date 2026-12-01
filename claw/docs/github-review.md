@@ -210,8 +210,8 @@ Claw without the summary leaves X with nothing until Claw is rolled.
 
 A write a review holds for the acting user (an approval or a merge, `confirmation_required`) lapses in one of two ways: the pull request
 got new commits before they answered (`stale`; their answer then closes it as stale), or they did not answer within the 24 hours
-(`expired`, or `pending` past its time). Such a review must be run again, and it no longer waits for anyone to say so: before 2026-11-30
-the item went to the reviewer as blocked with the question "Review <pull request> again?", and stayed there until someone answered
+(`expired`, or `pending` past its time). Such a review must be run again, and it no longer waits for anyone to say so: the item used to go
+to the reviewer as blocked with the question "Review <pull request> again?", and stayed there until someone answered
 (the review of `AMD-AGI/PrimusClaw#954` stood two days). Now the next sweep runs it again itself (`lapsedWrite` in `review-items.ts`):
 
 - **What runs.** The first message of the review's session is queued once more in that session, with the same words. The proof for it
@@ -253,8 +253,8 @@ audit row with tool `gh_pr_follow` each time):
   `too_many_pending_confirmations`. The requester's view says `merged` for a pull request merged on GitHub.
 - **The merge is the reviewer's.** For a review asked of someone else (R asked X) that may merge (not `review_only`: R's message asked
   for a merge), the merge is made with **X's account** once X approves: at once under X's `fully_auto`, and under `high_risk_confirm`
-  a merge judged high is held for X, who gets the merge's card and answers it. R's account is never used because X's merge is held
-  (2026-11-20). Until X's account is found unable to merge, the pull request is read with X's account, as the review read it.
+  a merge judged high is held for X, who gets the merge's card and answers it. R's account is never used because X's merge is held.
+  Until X's account is found unable to merge, the pull request is read with X's account, as the review read it.
 - **The requester is asked when the reviewer cannot merge.** X's account cannot merge when X's last merge of the current head
   (`gh_pr_merge`, the review's own or a held merge X confirmed) was refused `no_merge_permission` (no write permission on the
   repository) or `merge_not_permitted` (GitHub refused the merge for a permission reason: a 403, or GitHub's words for one, such as a
@@ -273,7 +273,7 @@ audit row with tool `gh_pr_follow` each time):
   as `merged` (or `queued`) by R; X answering their held merge right now goes first. A gate shut at R's yes refuses it, nothing merged.
   R's no (`denied`) leaves it unmerged and ends the item; R is not asked again for that head. The item stays in progress while R's
   answer is awaited, and X is not asked about R's question. R without a bound GitHub account (or a lapsed one) is not asked: the pull
-  request is read with X's account, for the merged-or-closed check only. An item opened before this rule (2026-11-20) follows it too:
+  request is read with X's account, for the merged-or-closed check only. An item opened before this rule follows it too:
   a merge held for X waits for X, and R is asked only as above.
 - A review only, and the acting user's own review, are only read, with the acting user's account (their switch still counts).
 

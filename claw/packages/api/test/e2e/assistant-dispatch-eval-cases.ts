@@ -7,7 +7,7 @@
  * follow-up of an existing item (`work_send`), a question back, or nothing at all.
  *
  * The world is fixed: three machines (devbox and mi300 online, laptop offline) and six seats on them, each one session (a seat is one
- * conversation of an agent, 2026-11-25: two sessions in one folder would be two seats), one per kind of state the router must handle: confirmed and sent directly (发布台), confirmed but its first dispatch still needs a card and working with one errand
+ * conversation of an agent: two sessions in one folder would be two seats), one per kind of state the router must handle: confirmed and sent directly (发布台), confirmed but its first dispatch still needs a card and working with one errand
  * queued (hl-ci), confirmed but its conversation is open in a terminal (hl-ci2, the second Hyperloom seat, so "the Hyperloom one"
  * matches two), a seat whose role the user never confirmed (docs), an agent kind seats do not take yet (codex on mi300), and a
  * confirmed seat on the offline laptop (notes). A sentence is about one of them, several, or none.

@@ -8,7 +8,7 @@
  * provider against a fake SaFE over HTTP, and the API's real completion consumer
  * on a real Postgres.
  *
- * On 2026-11-20 SaFE's admission webhook refused the sandbox workload ("timeout
+ * SaFE's admission webhook refused the sandbox workload ("timeout
  * 64800 exceeds the qos limit of 10800 seconds for scope Sandbox"); the run
  * ended `class: exited`, `exit_code: null`, with an empty `failure_reason`, and
  * nothing a caller read told a quota refusal from a crash. Skipped without
@@ -71,7 +71,7 @@ const USER = "user-sandbox-not-provided";
 const PLATFORM_KEY = "pk-sandbox-e2e-3c8d1f9a02b7";
 /** What the run asks for: 17 hours. Claw adds 3600s, and SaFE's Sandbox ceiling is 3 hours. */
 const REQUESTED_TIMEOUT = 61_200;
-/** SaFE's answer to the 2026-11-20 create, byte for byte in shape (apiserver `PrimusApiError` around the webhook's status). */
+/** SaFE's answer to the create, byte for byte in shape (apiserver `PrimusApiError` around the webhook's status). */
 const WEBHOOK_DENIAL = JSON.stringify({
   errorCode: "Primus.00002",
   errorMessage: "admission webhook \"vworkload.kb.io\" denied the request: Bad request. "

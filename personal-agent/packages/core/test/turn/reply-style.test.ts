@@ -298,7 +298,7 @@ it("a group turn stopped while its sandbox is prepared ends its floating status 
 });
 
 it("a Chinese group's turn the person stopped ends with 已停止。 and no Report a problem card under it", async () => {
-  // (2026-11-11 Claw #737 acceptance: the stop line came in English, "Stopped.", and every /stop got a feedback card)
+  // (Claw #737 acceptance: the stop line came in English, "Stopped.", and every /stop got a feedback card)
   const REPORT: OutMessage = { body: { type: "text", text: "REPORT" } };
   const stoppedTurn = (lang: "zh" | "en", confirmed: boolean, subtype = "interrupted") =>
     turn(

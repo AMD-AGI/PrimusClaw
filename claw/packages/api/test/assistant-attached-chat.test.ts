@@ -4,14 +4,14 @@
 /**
  * Which session the chat a message came from is attached to (`channel_context.attached`), as the router is told it.
  *
- * Measured 2026-11-07 (route-guard e2e): a Teams chat attached to a Claude session on a dev machine, and "@<assistant> 这个聊天现在连着
+ * Measured in an end-to-end run: a Teams chat attached to a Claude session on a dev machine, and "@<assistant> 这个聊天现在连着
  * 哪个会话？" reached the assistant, which answered "没有连到任何开发机会话": nothing it was sent named the session.
  *
  *   AC1 the channel's field is kept bounded: a session id is required, phase is watching or attached, busy is a boolean, strings are one
  *       line and cut; null (attached to none) is kept apart from absent (not said)
  *   AC2 the router's text names the agent, the machine, the session and its folder, says read-only for a watching session, and says
  *       "not attached" only when the channel said so; the channel's words are quoted
- *   AC4 either state is said as of this message (measured 2026-11-09: after the user left the session, the assistant answered "not
+ *   AC4 either state is said as of this message (measured: after the user left the session, the assistant answered "not
  *       attached" and called its earlier, correct "attached to X" wrong): an earlier answer is never taken back for a state that changed
  *   AC3 the router turn answering the message carries it (over a real Postgres with the production schema; skipped without DATABASE_URL,
  *       and a skip is not a pass); a turn a report started, and a message whose channel said nothing, carry none

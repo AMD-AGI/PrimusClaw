@@ -7,7 +7,7 @@
  * The tail of such a session is SSE_HISTORY_TAIL events, an exact number of pages. After the last full page the route
  * reads one more page, which is empty and writes nothing, and then waited for 'drain' because the write before it had
  * been buffered -- but that buffer had been flushed (and 'drain' emitted) long before, so nothing came: the client got
- * the history and then only keepalives, never `historyComplete` and never a live event (#540 in production, 2026-11-08).
+ * the history and then only keepalives, never `historyComplete` and never a live event (#540 in production).
  *
  * A real server and socket, because only a socket's buffer fills and drains the way production does; on PGlite.
  */

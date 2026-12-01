@@ -8,7 +8,7 @@
 // -- a SIGTERM drain, a failure that is retried -- used to go back to the
 // start of that turn and ask the model again. The model issued its calls
 // afresh, and a call that had already left the process (a review comment, a
-// message sent to a person) was made a second time. On 2026-11-06 every work
+// message sent to a person) was made a second time. Every work
 // item resumed after a brain rollout replayed one model turn.
 //
 // These drive the real agent loop through an interruption and a resume from

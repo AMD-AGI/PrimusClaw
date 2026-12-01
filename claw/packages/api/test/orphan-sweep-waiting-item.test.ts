@@ -5,7 +5,7 @@
  * Background work does not keep the sandbox of a work item's worker once the
  * item waits for a person or is over, past WAITING_ITEM_SANDBOX_RELEASE_SECONDS.
  *
- * Measured on 2026-11-06: review sessions started a Postgres for their tests
+ * Measured: review sessions started a Postgres for their tests
  * and left it running; Brain's keepalive counted its six processes as running
  * background work (`keepalive.idle_handle_kept_background_work running:6`) and
  * this sweep deferred on the same verdict (`orphan_handles_background_work`),

@@ -5,7 +5,7 @@
  * One message per turn, and each waiting thing brought up once, on a real Postgres. Skipped without DATABASE_URL.
  *
  *   T1  a later say of a turn takes the place of the turn's first one (`replaces`, on the delivery and the session event); the first
- *       say of a turn, and a say of another turn, replace nothing (2026-11-06 gate: an answer, then "更正上一条…" as a second message)
+ *       say of a turn, and a say of another turn, replace nothing (a release-gate run: an answer, then "更正上一条…" as a second message)
  *  T1b a turn that hands a review over carries only the last of a say and those that took its place (`dropHeldSays`)
  *  T1c only what the user can still see tells: not a message whose deliveries were all dropped, nor one a later say replaced
  *   T2  a scheduled task's card is told once its message has gone out; the router's state marks it told, and a card never told is not

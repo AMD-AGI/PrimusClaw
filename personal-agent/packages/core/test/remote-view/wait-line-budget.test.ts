@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Teams' floating status (an informative update) is cut on a phone after a few characters: on 2026-11-10 a phone showed "⏳ 终端里正"
+ * Teams' floating status (an informative update) is cut on a phone after a few characters: a phone showed "⏳ 终端里正"
  * of "⏳ 终端里正在跑一轮，你的消息排队中，跑完就发给它。". Microsoft documents only the 1000-character upper bound of an informative
  * update, no display width, so the budget comes from that one measurement: four Chinese characters after the icon, i.e. 6 code
  * points with "⏳ " in Chinese and 16 in English. The numbers are written here, not read from the module, so that a longer constant

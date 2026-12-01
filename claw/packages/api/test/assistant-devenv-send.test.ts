@@ -648,7 +648,7 @@ describe("development environment items and devenv_send", { skip }, () => {
     const [waitingPart, voidedPart = ""] = state.split("Instruction cards no longer waiting");
     assert.doesNotMatch(waitingPart, /on the machine "laptop"/, "the router is not told the revoked machine's card waits");
     assert.match(waitingPart, /on the machine "desktop"/);
-    // It is told the card is void, and why: never left to guess whether it was pressed (S4 retest, 2026-11-07).
+    // It is told the card is void, and why: never left to guess whether it was pressed.
     const laptopRef = prompts.confirmationRef(String(toLaptop.confirmation_id));
     const voidedLine = voidedPart.split("\n").find((l) => l.startsWith(`- ref #${laptopRef} `));
     assert.ok(voidedLine, voidedPart);

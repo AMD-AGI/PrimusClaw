@@ -518,7 +518,7 @@ export class AttachSupport {
       const listedHolders = live?.filter((e) => e.sessionId.toLowerCase() === l.ref) ?? [];
       // This connector's own adapter is no terminal (a session started from the phone, by another agent of this connector that shares
       // the Claude config directory): reported as `live`, its permission card that waited a minute on the phone was said to be "waiting
-      // in a terminal" (2026-11-11 guide re-check, 3 of 3).
+      // in a terminal" (a guide re-check, 3 of 3).
       const holders = listedHolders.filter((e) => !ownHolder(e));
       // A process proven by this very scan to have it open holds it, whatever the live list (made from another scan) says
       // (#612: two scans that disagree must not make it free).

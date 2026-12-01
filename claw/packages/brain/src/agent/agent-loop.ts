@@ -587,7 +587,7 @@ function mergeTodos(existing: TodoItem[], updates: TodoItem[]): TodoItem[] {
 /** Tool-result size cap fed back to the LLM. Without this each long bash /
  *  read result accumulates verbatim into conversation history and a 30-turn
  *  inference-optimization run inflates input_tokens past 1M (validated:
- *  session 65c2518b reached 1.3M tokens, well past Opus' 200K window, and
+ *  a session reached 1.3M tokens, well past Opus' 200K window, and
  *  the gateway truncated subsequent streams).
  *  Strategy: keep head + tail (most diagnostic info lives at boundaries) and
  *  attach a marker so the LLM knows content was elided. */
@@ -2860,7 +2860,7 @@ class AgentLoopRunner {
     await this.onEvent({
         // The tool's own error bit, which the counts above read: its answer was a failure (a call the platform refused, a refused
         // read, a tool that threw), not data, and the call is recorded as one that failed. A refused review_start (already_merged)
-        // was recorded as "success" and read as a review started (2026-11-07). Its text is still the tool_result a later
+        // was recorded as "success" and read as a review started. Its text is still the tool_result a later
         // turn is rebuilt with (`completion-turns.ts` keeps an "error" result as it keeps a "success" one); is_error says the same
         // for readers of the earlier shape.
         type: "toolUsed", tool: toolName, actionId: toolId, status: toolOutcome.isError ? "error" : "success",
@@ -2993,7 +2993,7 @@ class AgentLoopRunner {
       // Skill-read sub-agent guard. Opus persistently wraps multi-file
       // `read`s of skill content in explore sub-agents which (a) adds 4-7
       // wasted LLM turns each, (b) truncates the merged final_text forcing
-      // re-dispatches. Validated regression: session 37dbaecd took 14 min
+      // re-dispatches. Validated regression: a session took 14 min
       // reading skill via 11 explore sub-agents vs ~2 min direct.
       if (BRAIN_BLOCK_SKILL_SUBAGENTS && !this.opts.actingReview) {
         const promptText = String((toolInput.prompt as string) || "")

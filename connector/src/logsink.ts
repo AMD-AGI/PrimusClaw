@@ -6,8 +6,8 @@
  * (state/run.log).
  *
  * A write to that file can fail: a full disk or a quota used up (ENOSPC, EDQUOT), a network file system gone away. Node
- * turns a failed write to a file-backed stdout into an 'error' event that nobody handles, and the process dies: on
- * 2026-11-07 run.log sat on an NFS share at its quota, and a connector died on the first line it printed (and earlier a
+ * turns a failed write to a file-backed stdout into an 'error' event that nobody handles, and the process dies:
+ * run.log once sat on an NFS share at its quota, and a connector died on the first line it printed (and earlier a
  * supervisor and its connector died together, leaving the machine offline until someone came by). A log line is never
  * worth the connection. So each line is written here, and a line that cannot be written is kept in memory instead (the
  * newest {@link HELD_LINES}; older ones are dropped and counted). The file is tried again after {@link RETRY_PRIMARY_MS};

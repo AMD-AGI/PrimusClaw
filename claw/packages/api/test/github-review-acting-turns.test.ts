@@ -406,7 +406,7 @@ test("A8 every place in the source that can start a turn is gated, or is on a li
   // asked by someone, and still marked as waiting for the author.
   assert.match(actingSession, /AND w\.board_state = 'in_progress'\s*AND w\.params \? 'requested_by' AND w\.params \? 'author_waiting'\) AS waiting/,
     "the author re-run's proof only for an open requested review still marked as waiting for its author");
-  // It was one turn only until 2026-11-30 (the server never ran a review a third time); now it is every turn the day's limit allows, and it
+  // It was one turn only (the server never ran a review a third time); now it is every turn the day's limit allows, and it
   // asks for more than the words of the last turn: the first turn's too, so that nobody has written into the session since.
   assert.match(actingSession, /Number\(row\.turns\) < 1 \|\| Number\(row\.queued\) !== 0\) return null;\s*if \(row\.status !== "completed" \|\| row\.words !== content \|\| row\.first_words !== content \|\| !row\.waiting \|\| Number\(row\.recent\) >= AUTO_REREVIEWS_PER_DAY\) return null;\s*return \{ via: null \} as AttendedProof;/,
     "the author re-run's proof for a completed last turn with the same words as the first, nothing queued, and fewer than the day's limit of automatic re-runs");

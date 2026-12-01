@@ -122,7 +122,7 @@ describe("when a transcript entry happened, and which tool a step runs", () => {
 describe("what a transcript says of a message Claude Code queued (submitted while a turn ran)", () => {
   test("enqueue, taken into the running turn (queued_command), and handed back to the box (popAll); nothing else of the queue", () => {
     const l = (o: Record<string, unknown>) => JSON.stringify({ sessionId: REF, isSidechain: false, ...o });
-    // (the shapes Claude Code 2.1.285 writes, measured 2026-11-10)
+    // (the shapes Claude Code 2.1.285 writes, measured)
     assert.deepEqual(transcriptUpdates(l({ type: "queue-operation", operation: "enqueue", content: "from the phone" })), [{ type: "queued", update: { text: "from the phone" } }]);
     assert.deepEqual(transcriptUpdates(l({ type: "attachment", attachment: { type: "queued_command", prompt: "from the phone", commandMode: "prompt" } })),
       [{ type: "queued_taken", update: { text: "from the phone" } }]);
@@ -298,7 +298,7 @@ function hookRow(dir: string, pid: number, extra: Record<string, unknown> = {}, 
   fs.writeFileSync(path.join(terminalsDir(dir), name), JSON.stringify({ v: 1, pid, procStart: processStart(pid), sessionId: REF, cwd: "/w", at: Date.now(), pidDomain: localPidDomain(), ...extra }));
 }
 
-// A Claude Code process whose registry row is unreadable (an empty sessions/<pid>.json, measured on a dev pod 2026-11-09: a
+// A Claude Code process whose registry row is unreadable (an empty sessions/<pid>.json, measured on a dev pod: a
 // terminal session open for days was offered to be taken over, as "idle").
 const claudeNamed = (cwd: string, detached = false): ChildProcess => {
   const c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", cwd, argv0: "claude", detached });
@@ -511,7 +511,7 @@ describe("a Claude Code process whose registry row cannot be read", () => {
     assert.equal((await support(dir).check(REF, { ownPgid: null, transcript: false })).ok, false, "anyone else's: refused");
   });
 
-  test("a conversation only this connector's own adapter holds is reported attached, never as a terminal that waits (guide re-check 2026-11-11)", { skip: process.platform !== "linux" }, async () => {
+  test("a conversation only this connector's own adapter holds is reported attached, never as a terminal that waits (guide re-check)", { skip: process.platform !== "linux" }, async () => {
     // Another agent of this connector (a session started from the phone) runs Claude Code in the same config directory: its row says
     // it waits (a permission card on the phone). It is no terminal, so nothing may tell the owner a terminal waits for them.
     const dir = configDir();
@@ -714,7 +714,7 @@ roots = ["${os.tmpdir()}"]
 });
 
 describe("which user turns of a terminal's transcript are a person's prompt (what a phone shows as typed in the terminal)", () => {
-  // The shapes Claude Code 2.1.285-2.1.319 writes (measured on real transcripts 2026-11-11; ids, paths and words replaced).
+  // The shapes Claude Code 2.1.285-2.1.319 writes (measured on real transcripts; ids, paths and words replaced).
   const base = { parentUuid: "00000000-0000-4000-8000-000000000001", isSidechain: false, userType: "external", entrypoint: "cli", version: "2.1.312", sessionId: REF, cwd: "/home/dev/repo", timestamp: "2026-11-11T08:00:00.000Z" };
   const human = { promptId: "11111111-1111-4111-8111-111111111111", origin: { kind: "human" }, promptSource: "typed", turnOrigin: "human", permissionMode: "default" };
   const line = (o: Record<string, unknown>) => JSON.stringify({ ...base, uuid: "22222222-2222-4222-8222-222222222222", ...o });
@@ -776,7 +776,7 @@ describe("which user turns of a terminal's transcript are a person's prompt (wha
   });
 
   test("a pasted block is the text that was pasted: the phone's message of several lines matches what it typed, and shows as given", () => {
-    // (Claude Code 2.1.285, 2026-11-11: a 4-line message from the phone, pasted, recorded in place of `[Pasted text #1 +3 lines]`)
+    // (Claude Code 2.1.285: a 4-line message from the phone, pasted, recorded in place of `[Pasted text #1 +3 lines]`)
     const phone = "Quoted your earlier reply:\n> the terminal said something\n\nis this expected?";
     const recorded = `\n\n<pasted_content id="1fe5">\n${phone}\n</pasted_content id="1fe5">\n`;
     assert.deepEqual(shown(user(recorded, human)), [phone]);
@@ -1837,7 +1837,7 @@ describe("the conversations already on the machine show up by themselves", () =>
       work, env: { FAKE_SESSIONS_FILE: listFile }, attach: { sessions: [] }, start: false,
       // Only the watcher may wake a heartbeat here: the timer is a minute away, and so is the stream's watchdog. With the
       // tests' 700 ms watchdog a stalled event loop (a busy runner; this process is the stand-in Claw too) reopened the
-      // stream, and its `ready` frame woke a heartbeat the watcher was blamed for (CI 2026-11-07: 3 where 2 were taken).
+      // stream, and its `ready` frame woke a heartbeat the watcher was blamed for (seen in CI: 3 where 2 were taken).
       timing: { heartbeatMs: 60_000, watchdogMs: 60_000, sessionsWatchMs: 100, catalogMs: 600_000 },
     });
     hs.push(h);
@@ -1847,7 +1847,7 @@ describe("the conversations already on the machine show up by themselves", () =>
     h.start();
     await h.claw.until("the first heartbeat", () => h.claw.heartbeats.find((b) => b.agents[0].capabilities.resumable?.length));
     // The command stream's `ready` frame wakes one more heartbeat; on a slow runner the stream opens after any fixed wait, so
-    // the count is taken once that heartbeat is in (CI 2026-11-07: counted 2 where 1 was taken as the baseline).
+    // the count is taken once that heartbeat is in (seen in CI: counted 2 where 1 was taken as the baseline).
     await h.online();
     await h.claw.until("the heartbeat the stream's ready frame wakes", () => h.claw.heartbeats.length >= 2);
     await new Promise((r) => setTimeout(r, 400));

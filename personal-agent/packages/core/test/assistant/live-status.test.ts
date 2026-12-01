@@ -351,7 +351,7 @@ function assertClosedByItsOwnReply(r: Awaited<ReturnType<typeof otherTurnMeanwhi
 }
 
 it("another turns reply while a queued message waits is a message of its own", async () => {
-  // The release gate's failure (2026-11-10 05:11Z): the message asking for #797 was queued behind the turn reporting #796
+  // The release gate's failure: the message asking for #797 was queued behind the turn reporting #796
   // (claw-pending-3934), whose "❌ #796 … 未执行" closed the receipt under the #797 message.
   const r = await otherTurnMeanwhile({
     queued: true,

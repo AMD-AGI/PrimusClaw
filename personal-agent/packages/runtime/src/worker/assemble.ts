@@ -112,6 +112,9 @@ export function withInboundStats(prometheus: PrometheusMetrics, stats: InboundSt
     inboundRearmed: () => {
       prometheus.inboundRearmed();
     },
+    outboundUndelivered: () => {
+      prometheus.outboundUndelivered();
+    },
   };
 }
 

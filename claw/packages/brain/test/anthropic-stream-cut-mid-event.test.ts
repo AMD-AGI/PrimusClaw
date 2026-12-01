@@ -4,7 +4,7 @@
 /**
  * A stream the gateway cuts in the middle of an event is retried, not fatal.
  *
- * Observed 2026-11-07 19:18Z on a review worker: LiteLLM's own upstream
+ * Observed on a review worker: LiteLLM's own upstream
  * connection closed while it was forwarding a `content_block_delta`, and its
  * pass-through wrote the error frame straight after the partial line. The SDK
  * read `{"type":"content_block_delta","index"data: {"error": ...` as one event,

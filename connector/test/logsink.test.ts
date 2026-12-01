@@ -3,7 +3,7 @@
 
 /**
  * The connector's own log is a file a supervisor points stdout and stderr at (state/run.log). A write to it that fails
- * (EDQUOT on an NFS share at its quota, 2026-11-07) must not end the process: the line is held in memory, and the log
+ * (EDQUOT on an NFS share at its quota) must not end the process: the line is held in memory, and the log
  * comes back once the file can be written again.
  */
 import assert from "node:assert/strict";

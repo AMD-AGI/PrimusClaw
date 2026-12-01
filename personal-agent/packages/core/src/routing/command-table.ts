@@ -85,7 +85,7 @@ export class CommandTable {
     }
     if (!assistant.on(userId)) return false;
     // `/sessions` (the menu's "sessions") with remote agents: the sessions there are, the ones `/agents` shows, never "there are
-    // no sessions" beside a card that lists them (2026-11-11 guide re-check).
+    // no sessions" beside a card that lists them.
     if (parseCommand(text) === "sessions" && this.ctx.deps.remote.enabled) {
       await this.ctx.deps.remote.agents(chat.sender, key, chat.conversation);
       return true;

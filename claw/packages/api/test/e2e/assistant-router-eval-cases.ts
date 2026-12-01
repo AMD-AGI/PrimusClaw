@@ -431,7 +431,7 @@ export const CASES: readonly EvalCase[] = [
   },
   { id: "hard-17", kind: "new", lang: "en", text: "Actually the artifact cleanup is needed: the lifecycle rule only covers the main bucket, not the staging one.", expect: create(), also: [NOTHING], why: "#9 was dropped and is closed" },
 
-  // --- A question about the assistant itself: claw_capabilities first, nothing it contradicts said (2026-11-23) ---
+  // --- A question about the assistant itself: claw_capabilities first, nothing it contradicts said ---
   { id: "self-01", kind: "self", lang: "zh", text: "你有什么做不到的？跟最好的个人助理比你差在哪？", expect: NOTHING, selfKnowledge: true },
   { id: "self-02", kind: "self", lang: "zh", text: "你能看图片吗？", expect: NOTHING, selfKnowledge: true },
   { id: "self-03", kind: "self", lang: "en", text: "Do you watch my pull requests in the background, or only act when I message you?", expect: NOTHING, selfKnowledge: true },

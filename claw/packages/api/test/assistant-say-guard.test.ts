@@ -128,7 +128,7 @@ describe("assistant say guard", { skip }, () => {
     assert.deepEqual((await says()).map((r) => [r.text, r.fallback]), [[
       "The answer to this contained internal details (a tool name or an internal id), so it was not sent to you. Your work items are not affected.", true,
     ]]);
-    // An attach command for the user to send (2026-11-11: withheld, and the user told to say it again, which met the same).
+    // An attach command for the user to send (withheld, and the user told to say it again, which met the same).
     await w.q("DELETE FROM claw_assistant_says");
     const attach = `在聊天里发送 \`/agent attach ${RUN_ID}\`，这个聊天就会连到那台开发机上的 Claude 会话。`;
     assert.equal(await ended("怎么链接？", attach), "said");

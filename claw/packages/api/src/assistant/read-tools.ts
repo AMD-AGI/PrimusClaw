@@ -67,7 +67,7 @@ export const ROUTER_RULES: readonly string[] = chatSurface(undefined).replyRules
 /**
  * The heading a router turn reads such a rule under (Brain puts a rule's description before its text). The rule is written for a
  * chat's own sessions, where what the model writes between tool calls is shown as progress ("Between tool calls, say in one short line
- * what you are doing next"); a router did that with `say`, each call a message of the turn (2026-11-06). So the heading keeps the rule
+ * what you are doing next"); a router did that with `say`, each call a message of the turn. So the heading keeps the rule
  * to how a say's text looks, and leaves when to say to the router's own prompt.
  */
 export const ROUTER_RULE_HEADING =

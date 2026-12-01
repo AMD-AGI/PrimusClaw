@@ -7,7 +7,7 @@
 // its answer without one, so the turn ends as usual. It used to end the run as
 // usual too: `GET /v1/runs` said `exited` with no exit code and no reason, and the
 // session read idle, so a caller could not tell "the agent finished" from "the
-// sandbox never started" (2026-11-17, `sandbox_unschedulable` after 300s). The
+// sandbox never started" (`sandbox_unschedulable` after 300s). The
 // conversation keeps its normal ending; the completion now carries the run's
 // failure beside it, and a task's callback reports it as an error.
 
@@ -34,7 +34,7 @@ const SESSION = "sess-run-failure";
 const PLATFORM_KEY = "safe-key-7f3a9c2e41b8d605";
 const MESSAGE = "msg-run-failure";
 const TASK = "task-run-failure";
-/** The provider's message for the 2026-11-17 sandbox, as the run received it. */
+/** The provider's message for the sandbox, as the run received it. */
 const WHY = "workload claw-1-sandbox-m2c89 could not be scheduled: no node can take the sandbox right now, and no new node "
   + "is being added (admitted by the platform, but no node took its pod for 302s; phase=notready)";
 
@@ -213,7 +213,7 @@ test("an account the platform refuses a sandbox to carries on, and the run is no
   }
 });
 
-/** SaFE's answer to the 2026-11-20 create, as the provider reports it. */
+/** SaFE's answer to the create, as the provider reports it. */
 const REJECTED = "The platform refused to create the sandbox (HTTP 400): admission webhook \"vworkload.kb.io\" denied the request: "
   + "Bad request. timeout 64800 exceeds the qos limit of 10800 seconds for scope Sandbox";
 

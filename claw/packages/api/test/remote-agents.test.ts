@@ -1741,7 +1741,7 @@ describe("remote agents", { skip }, () => {
     });
 
     test("a prompt received in time and queued on the machine behind a turn longer than the TTL is live when asked about after a stall; expired only if it came late", async () => {
-      // FS-Q2 review (2026-11-07): the connector read P2 at once and queued it behind P1, a turn of more than 5 minutes; a short
+      // The connector read P2 at once and queued it behind P1, a turn of more than 5 minutes; a short
       // stall meanwhile made it ask, and Claw answered `expired` by P2's age, so P2 was dropped though it was delivered in time.
       const { cid, stream } = await online1();
       const sid = await session("u1", cid);

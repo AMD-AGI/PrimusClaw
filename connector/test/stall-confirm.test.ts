@@ -4,7 +4,7 @@
 /**
  * A command that reaches the connector late is confirmed with Claw before it runs (connector.ts `confirmLive`).
  *
- * The case it exists for (FS-Q2, 2026-11-07): a laptop lid closes, so the connector process is stopped. A chat message is pushed
+ * The case it exists for: a laptop lid closes, so the connector process is stopped. A chat message is pushed
  * into its command stream and sits in the socket's buffer. The person removes the machine, Claw closes the session and tells them
  * it ended. When the process runs again it reads the buffered frame first, and without this check the agent ran the message. Here
  * the connector is the real CLI in its own process, stopped with SIGSTOP and continued with SIGCONT, against a stand-in Claw.
@@ -108,7 +108,7 @@ describe("a command held in the socket while the connector was stopped", { timeo
     assert.notEqual(code, "still running", "a revoked connector ends its run");
     const a = audit(m);
     // Not handed to the agent at all: a turn started on the old code (the adapter was then killed by the revocation that came
-    // after it in the buffer, sometimes before it logged the prompt, sometimes after: on 2026-11-07 it ran `ls`).
+    // after it in the buffer, sometimes before it logged the prompt, sometimes after: once it ran `ls`).
     assert.deepEqual(a.filter((r) => r.kind === "turn_started"), [], "no turn started after the machine was removed");
     assert.deepEqual(received(m), [], "the agent received nothing after the machine was removed");
     assert.ok(a.some((r) => r.kind === "stall_detected" && r.gap_ms >= 5_000), JSON.stringify(a.map((r) => r.kind)));

@@ -60,7 +60,7 @@ describe("assistant outbound without notifications", { skip }, () => {
     ), (err: any) => err.code === "already_announced");
   });
 
-  test("an answer the assistant said in the session is not said again by the silent sweep (2026-11-06: an item said twice)", async () => {
+  test("an answer the assistant said in the session is not said again by the silent sweep (an item said twice)", async () => {
     const q = (t: string, p: unknown[] = []) => h.app.db.db.query(t, p);
     await q(
       `INSERT INTO claw_work_items (item_id, user_id, seq, title, board_state, outcome, last_report_kind, worker_session_id, closed_at, updated_at)

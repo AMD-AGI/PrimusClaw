@@ -93,7 +93,7 @@ func startProxied(f *drainFixture) <-chan proxied {
 	return out
 }
 
-// The 2026-10-10 rollout: a SIGTERM arrives while a long proxied request is in
+// A rollout: a SIGTERM arrives while a long proxied request is in
 // flight. Readiness must fail at once, new requests must still be accepted
 // during the delay, and the in-flight request must complete, not be cut.
 func TestDrainKeepsInFlightProxyAndFailsReadiness(t *testing.T) {

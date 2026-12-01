@@ -6,7 +6,7 @@
  *
  * A turn handing a review over is answered by the channel, in one message: whether the review started, as whom, how it merges
  * (`review-tools.ts`, `turnHandedOffReview`). A say the router wrote before the handoff in the same turn went out at once and could
- * contradict that answer (2026-11-06: "交给 Quinn, Reed 了" and then the channel's "Quinn, Reed 还没绑定 GitHub"). So in a turn that can hand
+ * contradict that answer ("交给 Quinn, Reed 了" and then the channel's "Quinn, Reed 还没绑定 GitHub"). So in a turn that can hand
  * off (its channel offers `review_for_other` and its message names someone with a Claw user id), a say is stored as usual but its
  * deliveries are held: not due until HOLD_SECONDS from now, marked `held_for_turn:<message id>`. When the turn hands a review over,
  * they are dropped and the channel's answer stands alone (`dropHeldSays`); when the turn ends, they are due at once
@@ -78,7 +78,7 @@ export async function releaseHeldSays(q: Querier, messageId: string): Promise<Ar
 /**
  * Whether the system's start notice of an item ("已开始：#N 标题。…" / "Started #N title. …", `announceStarted` in `tools.ts`) has been
  * told since `since` (the turn began), whether or not any channel got it: what refuses the turn's unsaid final text after it, which
- * would repeat it ("任务已建好…", found by the release gate on 2026-11-06). Read from the stored messages only, so it holds with
+ * would repeat it ("任务已建好…", found by the release gate). Read from the stored messages only, so it holds with
  * notifications off and for a user no channel is subscribed for.
  */
 export async function turnToldStart(q: Querier, userId: string, since: Date | string): Promise<boolean> {
@@ -94,7 +94,7 @@ export async function turnToldStart(q: Querier, userId: string, since: Date | st
  * The system's start notice of an item told in the turn that began at `since` (`announceStarted` in `tools.ts`: "已开始：#N 标题。…" /
  * "Started #N title. …", a system notice about the item), by its say id; null when there is none. A router say after it in the turn
  * adds to that message (`AssistantSayPayload.amends`) instead of being a second one: the gate found a second message ("任务已建好…")
- * beside that notice every time (2026-11-06), and refusing it lost what else it said.
+ * beside that notice every time, and refusing it lost what else it said.
  */
 export async function turnAnnouncedStart(q: Querier, userId: string, since: Date | string, messageId: string): Promise<string | null> {
   // Without notifications there is no channel to show the notice in, and no outbox table to find it by: a say is a message of its own.

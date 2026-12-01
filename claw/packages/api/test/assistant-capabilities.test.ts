@@ -9,7 +9,7 @@
  *   K2  the review mode says how a merge goes; limits are data, lifted by a system that provides them; the chat apps are listed
  *   K3  every tool the router's server can register is classified by how it takes effect, and the tool lists what that server offers
  *   K4  the router is told to call claw_capabilities first for any question about itself, and that its own tools act by themselves
- *   K5  the four false limits of 2026-11-23 are contradictions against a list that has those abilities, and none against one that lacks them
+ *   K5  the four false limits it once gave are contradictions against a list that has those abilities, and none against one that lacks them
  *   K6  a claim of an ability the list has off is a contradiction; a plain answer about other things is none; the detectors name real entries
  *   K9  reviews, pull request watching and GitHub comments are on only with the user's GitHub as the tool that acts finds it; off, they
  *       say what to connect, and their tools move from what acts to off_here
@@ -199,12 +199,12 @@ test("K4 the router is told to answer any question about itself from claw_capabi
   }
   const abilities = renderRouterAbilities(["agent-board"], true);
   assert.match(abilities, /call claw_capabilities first/);
-  assert.doesNotMatch(abilities, /changes go through a work item that asks them first/, "the false limit of 2026-11-23 is gone");
+  assert.doesNotMatch(abilities, /changes go through a work item that asks them first/, "the false limit is gone");
   assert.match(abilities, /Your own tools change things themselves, with no worker: claw_capabilities lists which act at once \(acts_at_once\)/);
   assert.match(abilities, /Never say every change needs a worker or a confirmation\./);
 });
 
-// What the router said on 2026-11-23, asked what it could not do (paraphrased, one claim per line).
+// What the router once said, asked what it could not do (paraphrased, one claim per line).
 const FALSE_LIMITS_ZH = [
   "我没有后台监控能力，只有在你发消息的时候才会工作。",
   "我看不到你发的图片，只能处理文字。",
@@ -243,7 +243,7 @@ test("K5 the four false limits are contradictions against a list that has those 
   const right = "我能看你发的图片（每条消息最多 4 张），可以在后台盯你的 PR，有新评论或 CI 失败会告诉你；我也能查看 worker 的报告和最新进展，核对它的结论。"
     + "我做不到的：读写邮件、日历，接语音电话，也只在 Teams 里。";
   assert.deepEqual(contradictedClaims(right, full), []);
-  // A real-model answer (router eval, 2026-11-23): "only text, files and images" names images, so it is no denial of them.
+  // A real-model answer (router eval): "only text, files and images" names images, so it is no denial of them.
   assert.deepEqual(contradictedClaims("没有语音：听不了语音消息，也不能打电话，只能处理文字、文件和图片", full), []);
   assert.deepEqual(contradictedClaims("I can only handle text, files and images.", full), []);
   assert.equal(contradictedClaims("我只能处理文字。", full).length, 1);

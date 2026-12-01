@@ -14,6 +14,7 @@ import { silentLogger } from "@primusclaw/personal-agent";
 import { applyGroupChange, toInboundEvent, type GroupContextChanges } from "../activity/inbound/index.js";
 import type { JsonObject } from "../cards/json.js";
 import type { AckRegistry } from "../messenger/acks.js";
+import { isUndelivered } from "../connector/errors.js";
 import { DeliveryProbe } from "../probe/probe.js";
 
 export const DELIVERED = "primusclaw.delivered";
@@ -27,6 +28,11 @@ export interface InboundParts {
   readonly groupContext?: GroupContextChanges;
   /** Answers the delivery probe (`primusclaw.probe`); none: a probe is dropped unanswered. */
   readonly probe?: DeliveryProbe;
+  /**
+   * Marks an activity processed: the router does it only after its handler succeeded, so a message completed after a reply
+   * that was not confirmed as delivered is marked here, and a second copy of the activity (the ingress may queue one twice) is dropped.
+   */
+  readonly markProcessed?: (activityId: string) => void;
 }
 
 /** Python's `str(body.get(key) or "")` of an ack's field. */
@@ -35,7 +41,13 @@ function text(value: unknown): string {
   return typeof value === "number" && value !== 0 ? String(value) : "";
 }
 
-/** The handler of one inbound body. */
+/**
+ * The handler of one inbound body. A reply that was not confirmed as delivered (`isUndelivered`: already logged and counted where it was sent,
+ * after any retries its failure allows) ends the handling of the message but does not fail it: the consumer completes it, and the
+ * activity is marked processed (by its id, when it has one). A redelivery, or a second copy of the activity, would run again what the handler did before
+ * the send (a setting it changed, a turn it started), and the send has been tried as far as its failure allows. Any other failure still fails
+ * the handler, so the broker redelivers the message.
+ */
 export function inboundHandler(parts: InboundParts): (body: JsonObject) => Promise<void> {
   const logger = parts.logger ?? silentLogger;
   return async (body) => {
@@ -57,7 +69,16 @@ export function inboundHandler(parts: InboundParts): (body: JsonObject) => Promi
       logger.warn("an inbound activity was not read", { why: event.error.kind });
       return;
     }
-    if (event.value !== undefined) await parts.route(event.value);
+    if (event.value === undefined) return;
+    try {
+      await parts.route(event.value);
+    } catch (error) {
+      if (!isUndelivered(error)) throw error;
+      logger.warn("a reply to an inbound message was not delivered; the message is completed, not redelivered", {
+        error: error.name,
+      });
+      if (event.value.id) parts.markProcessed?.(event.value.id);
+    }
   };
 }
 

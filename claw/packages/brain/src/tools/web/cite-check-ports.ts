@@ -14,7 +14,7 @@ import type { WebToolContext, WebToolOutcome } from "./types.js";
 
 /**
  * The judge's output budget. A gateway model that thinks first spends it before it answers: at 1024, claude-haiku-5.5 returned an
- * empty reply cut at max_tokens for batches of 14 and 15 statements (2026-11-08, 6 of 6 tries), and every statement of those batches
+ * empty reply cut at max_tokens for batches of 14 and 15 statements (6 of 6 tries), and every statement of those batches
  * went out unverified; at 4096 it answered 6 of 6.
  */
 export const CITE_CHECK_JUDGE_MAX_TOKENS = 4096;

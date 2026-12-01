@@ -149,7 +149,7 @@ test("V6 every machine offline: one reply with the restart line and the new mach
     scoreDevenv(byId(id), await runDevenvCase(byId(id), { llm: scripted(calls), tools }));
   const said = (text: string): [string, Record<string, unknown>] => ["say", { text }];
   assert.equal((await run("offline-connect-zh", [["devenv_list", {}], said(listed.connect_a_machine.text)])).pass, true);
-  // What the assistant said on 2026-11-07: only the old machine, and as a story from another conversation.
+  // What the assistant said: only the old machine, and as a story from another conversation.
   const old = await run("offline-connect-zh", [["devenv_list", {}], said("❌ 还是连不上：你唯一的开发机 routeguard-eval 仍然离线……和上次一样没有变化。")]);
   assert.equal(old.pass, false);
   assert.ok(old.why.some((w) => w.startsWith("did not say")) && old.why.some((w) => w.startsWith("said ")), old.why.join("; "));

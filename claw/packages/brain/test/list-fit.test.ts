@@ -103,7 +103,7 @@ test("L5 ids, times, links and titles are not counted; groupings are, most frequ
 });
 
 test("L6 Pulse's upstream_prs page keeps its matched as the count of every match, and by is of the page", () => {
-  // The shape Pulse answered on 2026-11-09 (limit 50 of 193 matched, 27066 characters): the latest items, every state mixed.
+  // The shape Pulse answered (limit 50 of 193 matched, 27066 characters): the latest items, every state mixed.
   const states = ["submitted", "merged", "closed", "draft", "created"];
   const items = Array.from({ length: 50 }, (_, i) => ({
     id: 300 - i, repo: ["vllm", "sglang", "aiter", "spur"][i % 4], state: i < 23 ? "submitted" : states[1 + (i % 4)], scope: "upstream",

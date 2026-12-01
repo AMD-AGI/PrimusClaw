@@ -380,7 +380,7 @@ test("a repository left out is reported beside a partial upload, not instead of 
 });
 
 test("the turn ends on the session before the workspace is saved, and the task is reported done only after", async () => {
-  // Seen on 2026-11-11: a review that cloned a large repository spent 62 minutes
+  // Seen once: a review that cloned a large repository spent 62 minutes
   // uploading 79,353 files after its answer, and the session read `running` the
   // whole time because `exec_complete` -- what the API sets the session idle on --
   // waited for the upload. The turn's end does not depend on the upload; the

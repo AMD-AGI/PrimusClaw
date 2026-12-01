@@ -305,7 +305,7 @@ const HOUR_MS = 3_600_000;
 const TRANSIENT_REFUSALS = new Set(["too_many_concurrent", "rate_limited", "github_rate_limited", "identity_unavailable", "audit_unavailable"]);
 /**
  * Writes (a merge, a review) waiting for one acting user's decision; past it nothing new is asked of them. A batch of ten reviews asked of one
- * reviewer used to fill it (2026-11-06); a held merge whose pull request is merged or closed on GitHub no longer counts (`followPullRequest`).
+ * reviewer used to fill it; a held merge whose pull request is merged or closed on GitHub no longer counts (`followPullRequest`).
  */
 export const MAX_PENDING_CONFIRMATIONS = 30;
 /** The hidden line in a review's footer that names the run; a retry looks for it. The prefix an earlier release wrote is still looked for (legacy-names.ts). */
@@ -344,7 +344,7 @@ const ENQUEUE_REFUSED_STATUSES = new Set([403, 404, 405, 422]);
  * GitHub's refusal of a write that would change a CI workflow file (`.github/workflows/*`) with a token that lacks the `workflow` scope
  * (an OAuth App: "refusing to allow an OAuth App to create or update workflow `<path>` without `workflow` scope"; a GitHub App says
  * `workflows` permission). Merging a pull request that changes one is such a write. The GitHub binding asks for `repo` only, so binding
- * again does not get the scope either: the person merges it on GitHub (2026-11-09).
+ * again does not get the scope either: the person merges it on GitHub.
  */
 const WORKFLOW_SCOPE_RE = /\bwithout\s+`?workflows?`?\s+(?:scope|permission)/i;
 
@@ -931,7 +931,7 @@ export class GithubReview {
    *
    * A review asked of X by R that may merge (`mergeByRequester`: R's message asked for a merge, not a review only) is merged with X's
    * account, as X's review mode says: at once under `fully_auto`, after X's own confirmation when X's merge is held. X's held merge is
-   * X's to answer: R's account is never used because a merge waits for X (2026-11-20). Only when X's account cannot merge the
+   * X's to answer: R's account is never used because a merge waits for X. Only when X's account cannot merge the
    * pull request, X's last merge of the current head having been refused for that (`REVIEWER_CANNOT_MERGE`: no write permission, or GitHub
    * refused it for a permission reason), is R asked, never merged for unasked: a `requester_merge` confirmation that asks R (R is its
    * acting user), opened once per head, answered with R's card or `批准 #<ref>` (`decide`), when every one of these holds, read now:
@@ -1670,8 +1670,8 @@ export class GithubReview {
   /**
    * Why a merge by this session waits for the acting user's own confirmation of that very write, or null when it does not. A review the
    * assistant's router started reads `merge=true` from a sentence: for a person whose review mode is `high_risk_confirm` that sentence never
-   * approves a merge (`ReviewActor.mergeNeedsConfirmation`, resolved when the review started); for one who chose `fully_auto` it does
-   * (2026-11-18), but only while they keep that mode (`ReviewActor.startedByAssistant`, asked of their mode now).
+   * approves a merge (`ReviewActor.mergeNeedsConfirmation`, resolved when the review started); for one who chose `fully_auto` it does,
+   * but only while they keep that mode (`ReviewActor.startedByAssistant`, asked of their mode now).
    */
   private assistantMergeHold(ctx: Ctx): string | null {
     const confirm = `a merge is made only once ${ctx.cred.login} confirms it (the button on its card, or approve #<ref>, 批准 #<ref> in Chinese)`;

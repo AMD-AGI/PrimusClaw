@@ -28,6 +28,8 @@ export interface MetricsPort {
   probed?(feedbackMs: number, replyMs: number | null): void;
   /** A receiver of the surface's inbound queue whose call on the broker hung was dropped and taken again (optional). */
   inboundRearmed?(): void;
+  /** A message a surface posts to its chat directly was not confirmed as delivered and was thrown to the sender (optional). */
+  outboundUndelivered?(): void;
 }
 
 /** Metrics that go nowhere: the default where a caller passes none. */
@@ -39,4 +41,5 @@ export const noMetrics: MetricsPort = {
   filesDropped: () => undefined,
   probed: () => undefined,
   inboundRearmed: () => undefined,
+  outboundUndelivered: () => undefined,
 };
