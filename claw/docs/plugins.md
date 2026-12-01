@@ -551,7 +551,7 @@ What the platform then does with it:
 - **Sealed with the run.** The value goes into `claw_app_runs.override_secrets_enc`,
   sealed as the run's MCP token and grant keys are (AES-256-GCM under the same
   master key, bound to the run and the field), and nowhere else. `claw_tasks.metadata.plugin_overrides`
-  and the manifest stored on the run hold `[sealed override secret]` where the value was; the log line
+  and the manifest stored on the run hold `[sealed override secret of <task id>]` where the value was; the log line
   `plugin_overrides.applied` names the variable and not the value.
 - **A hash that cannot confirm a guess.** The `Idempotency-Key` hash of a request that
   sets a secret variable holds a keyed digest of the value (HMAC-SHA-256 under a key
@@ -572,8 +572,8 @@ What the platform then does with it:
   `exit.json`, errors and forwarded event lines (and the API removes from the
   `last_exit` it stores): the exact value, and its JSON-escaped form, is replaced by
   `[redacted]`, the longest first, so a secret that holds another goes whole. A value the application changed first (encoded, cut) is not recognised.
-- **Given once.** A request that gives a secret's value again in its `input`, its `resources` or an
-  ordinary variable is refused (`400 secret_override_repeated`, naming the variable), since the copy there would be
+- **Given once.** A request that gives a secret's value again in its `input`, its `resources`, an
+  ordinary variable or the plugin's own manifest is refused (`400 secret_override_repeated`, naming the variable), since the copy there would be
   stored in the clear by the caller's own hand.
 - **Dropped when the run ends.** The move to `ended` clears the column, and deleting
   the run's row removes it with the row.
@@ -592,9 +592,8 @@ variable that is not a credential and is named like one (`MONKEY`) is declared `
 and is only sealed. Only `env` values are sealed: `args` and `image` values are stored
 as given, and a credential does not belong in them.
 
-A plugin's own manifest may not carry the placeholder as an env value (`422
-app_manifest_invalid` at launch), nor may a launch's own value be that text (`400
-plugin_overrides_invalid`): Brain looks for it.
+The placeholder names the run, so no text in a plugin's manifest or in a caller's request is
+taken for it; Brain looks for the run's own.
 
 A plugin can declare `secret` only through an API of the release that has it: an older
 one refuses the declaration when it is written, and reads one stored by a newer API as
@@ -604,7 +603,7 @@ safe in two of the three ways a run can reach the wrong peer. The API serves a r
 `override-secrets` feature in the `x-claw-app-run-features` header, which every request of
 Brain's store carries; any other gets `409 override_secrets_unsupported`, so a Brain of an
 older release holds the run without starting it, and retries, until it is drained and a
-Brain of this release takes the run over. A Brain that finds `[sealed override secret]` in a manifest
+Brain of this release takes the run over. A Brain that finds the run's own placeholder in a manifest
 variable and no value served for it (an API replica of an older release answered its
 secrets read) starts nothing and tries again at the next tick, which does not count
 against the run's restarts; and a Brain that takes a running run over in that state does
@@ -620,7 +619,7 @@ as with any feature that needs both sides.
 The checked values are recorded on the task, in
 `metadata.plugin_overrides = { plugin_id, plugin_version, values }`; an app run
 also stores the manifest it actually ran with. A variable declared `secret` is
-`[sealed override secret]` in both (see "Secret variables"). The API logs
+`[sealed override secret of <task id>]` in both (see "Secret variables"). The API logs
 `plugin_overrides.applied` with the task, plugin, user and the overridden keys
 (`sandbox_templates.<name>.<key>` for a template), never the values. For an app run, `overrides` is part of what an
 `Idempotency-Key` is bound to; a request without it hashes as before.

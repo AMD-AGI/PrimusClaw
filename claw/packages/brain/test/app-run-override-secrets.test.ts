@@ -24,6 +24,7 @@
  *   B9 the scrub the event tailer is given covers it
  *   B10 a placeholder in the manifest with no value served for it is not started with, and is started with once it is served
  *   B11 every request of the HTTP store names the features this Brain understands
+ *   B13 only the run's own placeholder is taken for a secret's: the marker's text, another run's placeholder or a plain value is not
  *   B12 a worker that takes the run over through an API that serves no value for a placeholder does not treat its scrub set as complete
  */
 import test from "node:test";
@@ -43,7 +44,7 @@ const W = await import("./support/app-runner-world.js");
 const { World, MANIFEST, RUN_ID, TOKEN } = W;
 
 import type { AppManifestV1 } from "@claw/protocol";
-import { validateAppManifest } from "@claw/protocol";
+import { appSecretOverridePlaceholder, validateAppManifest } from "@claw/protocol";
 import type { AppRunnerSeams } from "../src/apps/app-runner.js";
 
 const PLATFORM_KEY = "ak-platform-key-0123456789";
@@ -52,7 +53,7 @@ const KB_TOKEN = "kbt_Zk3Qp9Lw7Xv2Nb5Hd8Ts1Ay4Ge6Rj0Uc";
 const OTHER = "kbt_Qp0Ls9Mx3Vc7Bn1Hd4Tf6Ay2Ge8Rj5Uk";
 
 /** The manifest the API stores for a launch that overrode a plain variable and a secret one: a placeholder stands for the secret. */
-const SECRET_MANIFEST: AppManifestV1 = { ...MANIFEST, env: { ...MANIFEST.env, KB_STORE_URL: STORE_URL, KB_STORE_TOKEN: "[sealed override secret]" } };
+const SECRET_MANIFEST: AppManifestV1 = { ...MANIFEST, env: { ...MANIFEST.env, KB_STORE_URL: STORE_URL, KB_STORE_TOKEN: appSecretOverridePlaceholder(RUN_ID) } };
 
 test("the fixture manifest is valid, or every case below is vacuous", () => {
   assert.deepEqual(validateAppManifest(SECRET_MANIFEST), []);
@@ -88,7 +89,7 @@ test("B1 the start environment carries the secret's value in place of the manife
   assert.equal(env.STATIC, "1");
   assert.equal(env.OVERRIDE_ME, "from-manifest");
   assert.equal(env.APP_MCP_TOKEN, TOKEN, "the run's own credentials are as before");
-  assert.ok(!Object.values(env).includes("[sealed override secret]"), "no placeholder reaches the application");
+  assert.ok(!Object.values(env).includes(appSecretOverridePlaceholder(RUN_ID)), "no placeholder reaches the application");
   // A run with no secret override has no placeholder in its manifest and starts as it always did.
   const none = new World(MANIFEST);
   const runner = new AppRunner(RUN_ID, PLATFORM_KEY, { store: none.store, sandbox: none.sandbox, now: none.now, sleep: none.sleep, tickMs: 5000 });
@@ -182,7 +183,7 @@ test("B7 buildAppEnv and secretValuesOf take the override values; the facilities
   assert.equal(env.KB_STORE_TOKEN, KB_TOKEN);
   assert.equal(env.OVERRIDDEN_BY_FACILITY, TOKEN, "a facility's name is the platform's last word");
   assert.equal(env.KB_STORE_URL, STORE_URL);
-  assert.equal(buildAppEnv({ ...base, manifest }).KB_STORE_TOKEN, "[sealed override secret]");
+  assert.equal(buildAppEnv({ ...base, manifest }).KB_STORE_TOKEN, appSecretOverridePlaceholder(RUN_ID));
   assert.deepEqual(
     secretValuesOf({ mcpToken: TOKEN, grantKeys: { measurement: W.KEY_M }, overrideEnv: { A_NAME: KB_TOKEN, B_NAME: OTHER }, platformKey: PLATFORM_KEY }).sort(),
     [TOKEN, W.KEY_M, KB_TOKEN, OTHER, PLATFORM_KEY].sort(),
@@ -237,7 +238,7 @@ test("B10 a placeholder with no value served for it is not started with, and the
   await assert.rejects(h.runner.reconcile(), /no value served for the secret override\(s\) KB_STORE_TOKEN/);
   assert.equal(h.world.starts.length, 0);
   // A name that is also a property of every object is not served by that.
-  const inherited = new World({ ...SECRET_MANIFEST, env: { ...SECRET_MANIFEST.env, constructor: "[sealed override secret]" } });
+  const inherited = new World({ ...SECRET_MANIFEST, env: { ...SECRET_MANIFEST.env, constructor: appSecretOverridePlaceholder(RUN_ID) } });
   inherited.overrideEnv = { KB_STORE_TOKEN: KB_TOKEN };
   const r = new AppRunner(RUN_ID, PLATFORM_KEY, { store: inherited.store, sandbox: inherited.sandbox, now: inherited.now, sleep: inherited.sleep, tickMs: 5000 });
   await r.reconcile();
@@ -288,4 +289,24 @@ test("B12 a takeover through an API that serves no value for a placeholder hands
   const stored = JSON.stringify(h.world.rec.last_exit ?? {});
   assert.ok(!stored.includes(KB_TOKEN), "the token is stored");
   assert.ok(seen.every((scrub) => scrub === undefined), "a scrub that lacks the token was handed to the event tailer");
+});
+
+// B13
+test("B13 only the run's own placeholder is taken for a secret's: the marker's text, another run's placeholder and a plain value are data", async () => {
+  const manifest: AppManifestV1 = {
+    ...MANIFEST,
+    env: {
+      ...MANIFEST.env,
+      FROM_A_RUN_BEFORE: "[sealed override secret]", // the text the API's check uses, which a manifest may hold as a value
+      OF_ANOTHER_RUN: appSecretOverridePlaceholder("run-2"),
+      PLAIN: "a value",
+    },
+  };
+  const world = new World(manifest);
+  const runner = new AppRunner(RUN_ID, PLATFORM_KEY, { store: world.store, sandbox: world.sandbox, now: world.now, sleep: world.sleep, tickMs: 5000 });
+  for (let i = 0; i < 6 && world.rec.state !== "running"; i++) await runner.reconcile();
+  assert.equal(world.rec.state, "running", "the run starts: none of them is its own placeholder");
+  assert.equal(world.starts[0]!.env.FROM_A_RUN_BEFORE, "[sealed override secret]");
+  assert.equal(world.starts[0]!.env.OF_ANOTHER_RUN, appSecretOverridePlaceholder("run-2"));
+  assert.equal(world.starts[0]!.env.PLAIN, "a value");
 });

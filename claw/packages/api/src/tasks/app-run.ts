@@ -33,8 +33,8 @@ import {
   APP_GPU_RESOURCE,
   APP_MAX_RUNTIME_SEC,
   APP_SANDBOX_ROLES,
-  APP_SECRET_OVERRIDE_PLACEHOLDER,
   appGrantTemplates,
+  appSecretOverridePlaceholder,
   appStopGraceSec,
   appTemplateWorkspace,
   templateMountRefusals,
@@ -394,8 +394,9 @@ export async function findAppRunByIdempotencyKey(
   );
   const row = r.rows[0] as { task_id: string; created_by: string | null; request_hash: string | null; env: unknown } | undefined;
   if (!row) return null;
+  const placeholder = appSecretOverridePlaceholder(row.task_id);
   const secretNames = isPlainObject(row.env)
-    ? Object.entries(row.env).filter(([, v]) => v === APP_SECRET_OVERRIDE_PLACEHOLDER).map(([name]) => name)
+    ? Object.entries(row.env).filter(([, v]) => v === placeholder).map(([name]) => name)
     : [];
   return { taskId: row.task_id, createdBy: row.created_by, requestHash: row.request_hash, secretNames };
 }
@@ -453,6 +454,12 @@ export function appRunRequestHash(
   return createHash("sha256")
     .update(`claw.app-run-request/v1\n${canonical(doc)}`)
     .digest("hex");
+}
+
+/** `doc` with its `env` entry for each of `names` set to `placeholder`; `doc` itself when there are none. */
+function putPlaceholders<T extends { env?: Record<string, string> }>(doc: T, names: string[], placeholder: string): T {
+  if (names.length === 0) return doc;
+  return { ...doc, env: { ...(doc.env ?? {}), ...Object.fromEntries(names.map((name) => [name, placeholder])) } };
 }
 
 /**
@@ -541,12 +548,6 @@ export async function checkAppRunRequest(
   const issues = validateAppManifest(rawManifest);
   if (issues.length > 0) return refuse(422, "app_manifest_invalid", { issues: issueText(issues) });
   let manifest = rawManifest as AppManifestV1;
-  // The placeholder is what a run's stored manifest holds for a secret override, and what Brain looks for: a plugin's own manifest
-  // may not carry it as a value.
-  const reserved = Object.entries(manifest.env ?? {})
-    .filter(([, value]) => value === APP_SECRET_OVERRIDE_PLACEHOLDER)
-    .map(([name]): AppManifestIssue => ({ path: `env.${name}`, reason: "this value is reserved for the placeholder of a secret override" }));
-  if (reserved.length > 0) return refuse(422, "app_manifest_invalid", { issues: issueText(reserved) });
 
   // 1b. Run-time overrides: only what the plugin declares, checked before any
   // of them is applied, and the result is a manifest that must still be valid
@@ -576,16 +577,6 @@ export async function checkAppRunRequest(
     const effective = applyAppOverrides(manifest, values, storedOverridable(row.overridable));
     const after = validateAppManifest(effective);
     if (after.length > 0) return refuse(400, "plugin_overrides_invalid", { issues: issueText(after) });
-    // The placeholder in the effective manifest stands for a sealed value, and only for one: a launch's own value (an ordinary
-    // variable's, or the model it names in a variable) that is the placeholder's text would leave a run Brain cannot start.
-    const unbacked = Object.entries(effective.env ?? {})
-      .filter(([name, value]) => value === APP_SECRET_OVERRIDE_PLACEHOLDER && !Object.hasOwn(secrets, name))
-      .map(([name]) => name);
-    if (unbacked.length > 0) {
-      return refuse(400, "plugin_overrides_invalid", {
-        problems: unbacked.map((name) => ({ field: `env.${name}`, reason: "the value is reserved for the placeholder of a secret override" })),
-      });
-    }
     manifest = effective;
     overrides = { values, audit: overridesAudit(values, row), secrets };
   }
@@ -597,11 +588,11 @@ export async function checkAppRunRequest(
   const serializedInput = JSON.stringify(input);
   const size = Buffer.byteLength(serializedInput, "utf8");
   if (size > limit) return refuse(413, "input_too_large", { max_bytes: limit });
-  // A secret override is sealed so that it is stored nowhere else; the same value given again in the input, the resources or an
-  // ordinary variable would be stored there in the clear (and enter the request's hash), by the caller's own hand. Refused, by
-  // variable name, so the caller gives it once.
+  // A secret override is sealed so that it is stored nowhere else; the same value given again in the input, the resources, an
+  // ordinary variable or the plugin's own manifest would be stored there in the clear (and, but for the manifest, enter the request's
+  // hash). Refused, by variable name, so it is given once.
   if (overrides && Object.keys(overrides.secrets).length > 0) {
-    const elsewhere = [serializedInput, JSON.stringify(req.body.resources ?? null), JSON.stringify(overrides.values)];
+    const elsewhere = [serializedInput, JSON.stringify(req.body.resources ?? null), JSON.stringify(overrides.values), JSON.stringify(manifest)];
     const repeated = Object.entries(overrides.secrets)
       .filter(([, value]) => elsewhere.some((text) => scrubText(text, [value]) !== text))
       .map(([name]) => name);
@@ -727,6 +718,12 @@ export async function admitAppRun(
   const { pluginId, manifest, input, resolved, plan, overrides } = checked;
   const requestHash = storedRequestHash(req, overrides?.secrets);
   const taskId = newTaskId();
+  // The marker the check left where a secret override's value was becomes this run's own placeholder, by variable name, in what is
+  // stored of the run: its manifest and its task's audit. A text that names the run cannot be one a plugin or a caller wrote.
+  const secretNames = Object.keys(overrides?.secrets ?? {});
+  const placeholder = appSecretOverridePlaceholder(taskId);
+  const storedManifest = putPlaceholders(manifest, secretNames, placeholder);
+  const storedAudit = overrides ? { ...overrides.audit, values: putPlaceholders(overrides.audit.values as { env?: Record<string, string> }, secretNames, placeholder) } : undefined;
   const grantId = newGrantId();
   const maxRuntimeSec = appRunMaxRuntimeSec(manifest, req.body.resources);
   const grantRun: AppGrantRun = { grantId, taskId, sessionId: req.sessionId, userId: req.user.userId, pluginId };
@@ -754,7 +751,7 @@ export async function admitAppRun(
   try {
     issued = await withTimeout(APP_GRANT_ISSUE_TIMEOUT_MS, "grant issue", (signal) => ports.grant.issue(
       grantRun,
-      manifest,
+      storedManifest,
       {
         resources: resolved,
         templates: appGrantTemplates(manifest, resolved),
@@ -815,7 +812,7 @@ export async function admitAppRun(
         mode: "app",
         workspace_id: plan.workspaceId,
         sandbox_spec: plan.sandboxSpec,
-        ...(overrides ? { metadata: { plugin_overrides: overrides.audit } } : {}),
+        ...(storedAudit ? { metadata: { plugin_overrides: storedAudit } } : {}),
       }, client);
       if (isCreateRefusal(created)) {
         const value = isSandboxWorkspaceRefusal(created)
@@ -834,7 +831,7 @@ export async function admitAppRun(
            sandbox_state, sandbox_since, override_secrets_enc
          ) VALUES ($1, $2, $3, $4::jsonb, $5, 'provisioning', $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb, 'pending', NOW(), $14)`,
         [
-          taskId, req.sessionId, pluginId, JSON.stringify(manifest), req.idemKey,
+          taskId, req.sessionId, pluginId, JSON.stringify(storedManifest), req.idemKey,
           sealAppRunSecret(newMcpToken(), taskId, "mcp_token"),
           issued ? grantId : null,
           issued?.keys ? sealAppRunSecret(JSON.stringify(sanitiseKeys(issued.keys)), taskId, "grant_keys") : null,

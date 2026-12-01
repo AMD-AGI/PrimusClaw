@@ -760,7 +760,7 @@ export class AppRunner {
       const stored = await this.deps.store.secrets(this.runId);
       // A set that lacks the values the manifest's placeholders stand for is not complete: it is not marked loaded, so no text of the
       // application goes out as if it were scrubbed, until an API that serves them answers.
-      const unserved = unservedSecretOverrides(this.rec.manifest.env, stored.override_env);
+      const unserved = unservedSecretOverrides(this.rec.manifest.env, stored.override_env, this.runId);
       if (unserved.length > 0) throw new Error(`no value served for the secret override(s) ${unserved.join(", ")}`);
       this.secrets = secretValuesOf({
         mcpToken: stored.mcp_token, grantKeys: stored.grant_keys ?? {}, overrideEnv: stored.override_env ?? undefined, platformKey: this.platformKey,
@@ -1017,7 +1017,7 @@ export class AppRunner {
     // A secret override's placeholder in the manifest with no value to put over it: an API that does not serve them (a replica of
     // an older release), or a row that lost them. Not started with the placeholder as the credential; the tick fails and the next
     // one asks again, like any other failure of what the platform hands over, and it does not count toward the restart budget.
-    const unserved = unservedSecretOverrides(rec.manifest.env, stored.override_env);
+    const unserved = unservedSecretOverrides(rec.manifest.env, stored.override_env, this.runId);
     if (unserved.length > 0) throw new Error(`no value served for the secret override(s) ${unserved.join(", ")}`);
     const sources = {
       runId: this.runId,

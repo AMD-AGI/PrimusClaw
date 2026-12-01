@@ -25,10 +25,10 @@
  *   E1 the run's end drops the sealed values; a patch that is not the end keeps them
  *   E2 the last_exit the API stores is scrubbed of them
  *   E3 deleting the run's rows leaves no copy
- *   D2 a secret value given again in the input, the resources or an ordinary variable is refused (400 secret_override_repeated), and not echoed
+ *   D2 a secret value given again in the input, the resources, an ordinary variable or the plugin's own manifest is refused (400 secret_override_repeated), and not echoed
  *   R1 a plugin that makes a variable secret between the check and the hold gets the request refused (409 plugin_changed), nothing stored;
  *      one that makes it ordinary is still admitted and sealed
- *   R2 a plugin manifest may not carry the placeholder as an env value, nor may a launch's own value (an ordinary variable's or a model's) be it
+ *   R2 the text of the check's marker in a plugin manifest or in a launch's own value is ordinary data: only a run's own placeholder is a secret's
  *   I3 an Idempotency-Key replay is answered when the declaration changed since the run was made, in either direction
  *   G1 a run with sealed override secrets is served only to a Brain that names the `override-secrets` feature; any other run is served to all
  *   M1 a database that predates the column gets it at the next start, and a run written before it reads as having none
@@ -98,7 +98,7 @@ describe("a secret env override of an app run", { skip }, () => {
   let secrets: typeof import("../src/crypto/app-run-secrets.js");
   let state: typeof import("../src/tasks/app-run-state.js");
   let appRun: typeof import("../src/tasks/app-run.js");
-  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0, racePlugin = 0, reservedPlugin = 0, noteModelPlugin = 0, twoPlugin = 0;
+  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0, racePlugin = 0, reservedPlugin = 0, noteModelPlugin = 0, twoPlugin = 0, holdsPlugin = 0;
   let sessions = 0;
   const q = (text: string, params: unknown[] = []) => h.app.db.db.query(text, params);
   const count = async (table: string) =>
@@ -128,10 +128,16 @@ describe("a secret env override of an app run", { skip }, () => {
     racePlugin = await add("race", ACCESS_ORDINARY);
     noteModelPlugin = await add("note-model", { env: { NOTE: {} }, model: { env: ["APP_MODEL"] } });
     twoPlugin = await add("two", { env: { NOTE: {}, STORE_TOKEN: { secret: true } } });
+    // A plugin whose own manifest already holds the credential a launch will give again.
+    holdsPlugin = Number(((await q(
+      `INSERT INTO plugins (name, version, resource, overridable, owner_user_id, is_public)
+       VALUES ('holds', '1', $1::jsonb, $2::jsonb, 'u1', true) RETURNING id`,
+      [JSON.stringify({ app: { manifest: { ...MANIFEST, env: { ...MANIFEST.env, NOTE: 'kbt_Qz8"Lw3Hd7Ts1Ay4Ge6' } } } }), JSON.stringify({ env: { STORE_TOKEN: { secret: true } } })],
+    )).rows[0] as { id: string }).id);
     reservedPlugin = Number(((await q(
       `INSERT INTO plugins (name, version, resource, overridable, owner_user_id, is_public)
-       VALUES ('reserved', '1', $1::jsonb, '{}'::jsonb, 'u1', true) RETURNING id`,
-      [JSON.stringify({ app: { manifest: { ...MANIFEST, env: { ...MANIFEST.env, LITERAL: "[sealed override secret]" } } } })],
+       VALUES ('marker-text', '1', $1::jsonb, $2::jsonb, 'u1', true) RETURNING id`,
+      [JSON.stringify({ app: { manifest: { ...MANIFEST, env: { ...MANIFEST.env, LITERAL: "[sealed override secret]" } } } }), JSON.stringify(DECL)],
     )).rows[0] as { id: string }).id);
     app = Fastify();
     app.addHook("preHandler", async (req) => {
@@ -190,9 +196,11 @@ describe("a secret env override of an app run", { skip }, () => {
     assert.ok(!res.body.includes(TOKEN));
 
     const task = (await q("SELECT metadata FROM claw_tasks WHERE task_id = $1", [taskId])).rows[0] as any;
-    assert.deepEqual(task.metadata.plugin_overrides.values.env, { KB_STORE_URL: STORE, KB_STORE_TOKEN: "[sealed override secret]", SOURCE_SHA: SHA });
+    // The check's marker is replaced, by name, with this run's own placeholder before anything is stored.
+    const placeholder = `[sealed override secret of ${taskId}]`;
+    assert.deepEqual(task.metadata.plugin_overrides.values.env, { KB_STORE_URL: STORE, KB_STORE_TOKEN: placeholder, SOURCE_SHA: SHA });
     const run = (await q("SELECT manifest, request_hash FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as any;
-    assert.deepEqual(run.manifest.env, { KEEP: "1", KB_STORE_URL: STORE, KB_STORE_TOKEN: "[sealed override secret]", SOURCE_SHA: SHA });
+    assert.deepEqual(run.manifest.env, { KEEP: "1", KB_STORE_URL: STORE, KB_STORE_TOKEN: placeholder, SOURCE_SHA: SHA });
     assert.deepEqual(validateAppManifest(run.manifest), [], "the stored manifest is still a valid manifest");
 
     // Both tables, as text, and then every table there is.
@@ -211,7 +219,7 @@ describe("a secret env override of an app run", { skip }, () => {
     const row = await internal("GET", `/v1/internal/app-runs/${taskId}`);
     assert.equal(row.statusCode, 200, row.body);
     assert.ok(!row.body.includes(TOKEN), "the internal run route carries the value");
-    assert.equal(row.json().run.manifest.env.KB_STORE_TOKEN, "[sealed override secret]");
+    assert.equal(row.json().run.manifest.env.KB_STORE_TOKEN, placeholder);
     assert.equal(row.json().run.manifest.env.KB_STORE_URL, STORE);
   });
 
@@ -333,6 +341,7 @@ describe("a secret env override of an app run", { skip }, () => {
       ["the resources", { resources: { ...GOOD_RES, workspace: `ws-${secret}` } }, { env: { STORE_TOKEN: secret } }],
       ["an ordinary variable", {}, { env: { STORE_TOKEN: secret, NOTE: `the token is ${secret}` } }],
     ];
+    cases.push(["the plugin's own manifest", { plugin_id: holdsPlugin }, { env: { STORE_TOKEN: secret } }]);
     for (const [where, over, overrides] of cases) {
       const res = await create(overrides, { plugin_id: twoPlugin, ...over });
       assert.equal(res.statusCode, 400, `${where}: ${res.body}`);
@@ -340,12 +349,13 @@ describe("a secret env override of an app run", { skip }, () => {
       assert.ok(!res.body.includes(secret), `${where}: the answer echoes the value`);
     }
     assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before, "nothing was written");
-    assert.deepEqual(await tablesHolding("kbt_Qz8"), []);
+    // (The plugin that holds the credential in its own manifest is the fixture's: the plugins table has it.)
+    assert.deepEqual((await tablesHolding("kbt_Qz8")).filter((table) => table !== "plugins"), []);
     // Given once, it is admitted, and a different value in the input is no repetition.
     const once = await create({ env: { STORE_TOKEN: secret, NOTE: "an ordinary note" } }, { plugin_id: twoPlugin, input: { note: "unrelated" } });
     assert.equal(once.statusCode, 200, once.body);
     assert.deepEqual((await state.readAppRunSecrets(once.json().task_id))?.override_env, { STORE_TOKEN: secret });
-    assert.deepEqual(await tablesHolding("kbt_Qz8"), []);
+    assert.deepEqual((await tablesHolding("kbt_Qz8")).filter((table) => table !== "plugins"), []);
   });
 
   const setDeclaration = (pluginId: number, declaration: unknown) =>
@@ -391,30 +401,28 @@ describe("a secret env override of an app run", { skip }, () => {
   });
 
   // R2
-  test("a plugin manifest that carries the placeholder as an env value is refused at launch", async () => {
-    const before = { tasks: await count("claw_tasks"), runs: await count("claw_app_runs") };
-    const res = await create(undefined, { plugin_id: reservedPlugin });
-    assert.equal(res.statusCode, 422, res.body);
-    assert.equal(res.json().error, "app_manifest_invalid");
-    assert.deepEqual(res.json().issues, [{ path: "env.LITERAL", reason: "this value is reserved for the placeholder of a secret override" }]);
-    assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before);
-    // The same request on a plugin whose manifest has an ordinary value is admitted.
-    assert.equal((await create(undefined)).statusCode, 200);
-
-    // A launch's own value that is the placeholder's text would leave a manifest no Brain can start: refused, whether it is an
-    // ordinary variable's or the model written into a variable the plugin names.
+  test("the marker's text in a plugin manifest or in a launch's own value is ordinary data; only a run's own placeholder is a secret's", async () => {
     const text = "[sealed override secret]";
-    const admitted = { tasks: await count("claw_tasks"), runs: await count("claw_app_runs") };
-    const cases: Array<[unknown, string]> = [[{ env: { NOTE: text } }, "env.NOTE"], [{ model: text }, "env.APP_MODEL"]];
-    for (const [overrides, field] of cases) {
-      const refused = await create(overrides, { plugin_id: noteModelPlugin });
-      assert.equal(refused.statusCode, 400, refused.body);
-      assert.equal(refused.json().error, "plugin_overrides_invalid");
-      assert.deepEqual(refused.json().problems, [{ field, reason: "the value is reserved for the placeholder of a secret override" }]);
-    }
-    assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, admitted, "nothing was written");
-    const fine = await create({ env: { NOTE: "an ordinary note" }, model: "model-a" }, { plugin_id: noteModelPlugin });
-    assert.equal(fine.statusCode, 200, fine.body);
+    // A plugin manifest that holds the text as a value is admitted, and the text stays what it was: the run's own placeholder is
+    // another text, the one that names the run, and only that is a secret's.
+    const sessionId = await newSession();
+    const res = await create({ env: GOOD }, { session_id: sessionId, plugin_id: reservedPlugin }, { "idempotency-key": "k-marker" });
+    assert.equal(res.statusCode, 200, res.body);
+    const taskId = res.json().task_id as string;
+    const manifest = ((await q("SELECT manifest FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as any).manifest;
+    assert.equal(manifest.env.LITERAL, text);
+    assert.equal(manifest.env.KB_STORE_TOKEN, `[sealed override secret of ${taskId}]`);
+    const found = await appRun.findAppRunByIdempotencyKey(sessionId, "k-marker");
+    assert.deepEqual(found?.secretNames, ["KB_STORE_TOKEN"], "the secrets of the run are the variables that hold its own placeholder");
+
+    // A launch's own value of that text, for an ordinary variable or as the model, is ordinary data too.
+    const note = await create({ env: { NOTE: text } }, { plugin_id: noteModelPlugin });
+    assert.equal(note.statusCode, 200, note.body);
+    const model = await create({ model: text }, { plugin_id: noteModelPlugin });
+    assert.equal(model.statusCode, 200, model.body);
+    const noted = ((await q("SELECT manifest, override_secrets_enc FROM claw_app_runs WHERE task_id = $1", [model.json().task_id])).rows[0] as any);
+    assert.equal(noted.manifest.env.APP_MODEL, text);
+    assert.equal(noted.override_secrets_enc, null, "nothing was sealed for it");
   });
 
   // I3

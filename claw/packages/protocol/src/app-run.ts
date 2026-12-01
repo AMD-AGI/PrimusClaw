@@ -51,12 +51,22 @@ export function scrubSecrets<T>(value: T, secrets: readonly string[]): T {
 }
 
 /**
- * What stands in an app run's stored manifest `env`, and in the task's `plugin_overrides` audit, for an
- * env override its plugin declares `secret: true`. The value itself is sealed on the run and reaches the
- * application only through the API's internal secrets read, which the Brain puts over the placeholder at
- * every start. A Brain that finds the placeholder in the manifest and no value for it starts nothing.
+ * What {@link APP_SECRET_OVERRIDE_MARKER}-checked overrides carry before the run exists, where a secret override's value was:
+ * the API's check puts it in the values it hands on, and the admission, which knows the run's id, replaces it by variable name with
+ * {@link appSecretOverridePlaceholder}. It is never stored, and a value that happens to be this text elsewhere is an ordinary value.
  */
-export const APP_SECRET_OVERRIDE_PLACEHOLDER = "[sealed override secret]";
+export const APP_SECRET_OVERRIDE_MARKER = "[sealed override secret]";
+
+/**
+ * What stands in an app run's stored manifest `env`, and in the task's `plugin_overrides` audit, for an env override its plugin
+ * declares `secret: true`. The value itself is sealed on the run and reaches the application only through the API's internal
+ * secrets read, which the Brain puts over the placeholder at every start; a Brain that finds the placeholder in the manifest and no
+ * value for it starts nothing. It names the run, so no text a plugin's manifest or a caller's request can hold equals it, and a run
+ * that predates it, whatever its manifest says, never held it.
+ */
+export function appSecretOverridePlaceholder(runId: string): string {
+  return `[sealed override secret of ${runId}]`;
+}
 
 /**
  * Where a Brain says which features of the API's internal app-run routes it understands, on every request it

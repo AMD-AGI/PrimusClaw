@@ -28,7 +28,7 @@
  *
  * Secret variables. An `env` rule with `secret: true` says the variable holds a
  * credential. {@link checkOverrides} hands the value back apart from everything
- * else (`secrets`) and puts {@link APP_SECRET_OVERRIDE_PLACEHOLDER} where it was in
+ * else (`secrets`) and puts {@link APP_SECRET_OVERRIDE_MARKER} where it was in
  * `values`, so what the launch path stores, audits and logs never held the value:
  * only the run's sealed column does (tasks/app-run.ts). A variable whose name
  * looks like a credential and is not declared secret is refused, so a variable
@@ -39,7 +39,7 @@
  * launch path read the same rules.
  */
 import { createContext, runInContext } from "node:vm";
-import { APP_SECRET_OVERRIDE_PLACEHOLDER, SCRUB_MIN_SECRET_LENGTH } from "@claw/protocol";
+import { APP_SECRET_OVERRIDE_MARKER, SCRUB_MIN_SECRET_LENGTH } from "@claw/protocol";
 import { isCredentialName } from "@claw/utils";
 import { BadRequestError } from "../shared/errors.js";
 
@@ -117,9 +117,10 @@ export interface TemplateOverrideValues {
 
 /**
  * A launch's requested values, after they were checked. A secret variable's value is
- * {@link APP_SECRET_OVERRIDE_PLACEHOLDER} here, wherever `values` is stored (the task's
- * metadata, the run's manifest); the value itself is only in the `secrets` that
- * {@link checkOverrides} returns.
+ * {@link APP_SECRET_OVERRIDE_MARKER} here, never the value: that is only in the
+ * `secrets` that {@link checkOverrides} returns. The admission, which knows the run's
+ * id, replaces the marker by variable name with the run's own placeholder before
+ * `values` is stored as the task's audit and applied to the run's manifest.
  */
 export interface OverrideValues {
   image?: string;
@@ -621,9 +622,10 @@ export function secretEnvNames(overridable: unknown, names: Iterable<string>): S
  * holds a value the declaration accepts. All problems are reported at once.
  *
  * A variable declared `secret: true` comes back twice over: `values.env` holds
- * {@link APP_SECRET_OVERRIDE_PLACEHOLDER} for it, and `secrets` holds the value, by
- * variable name. Only `secrets` may be sealed; `values` is what may be stored,
- * applied to the manifest, audited and logged. A variable that is not declared
+ * {@link APP_SECRET_OVERRIDE_MARKER} for it, and `secrets` holds the value, by
+ * variable name. Only `secrets` may be sealed; `values` is what may be applied to
+ * the manifest, audited and logged (once the admission has put the run's own
+ * placeholder where the marker is). A variable that is not declared
  * secret and is named like a credential ({@link looksLikeCredentialName}) is
  * refused, and so is a secret value too short to be scrubbed from the
  * application's output (`SCRUB_MIN_SECRET_LENGTH`).
@@ -722,7 +724,7 @@ export function checkOverrides(
           out.push({ field: `${at}.${name}`, reason: `a secret must be at least ${SCRUB_MIN_SECRET_LENGTH} characters, or it cannot be scrubbed from the application's output` });
         } else {
           secretEntries.push([name, s]);
-          entries.push([name, APP_SECRET_OVERRIDE_PLACEHOLDER]);
+          entries.push([name, APP_SECRET_OVERRIDE_MARKER]);
         }
       }
       values.env = Object.fromEntries(entries);
