@@ -784,7 +784,11 @@ into is closed. The connector still holds a typed message back while the input b
 back or shows a question, and refuses it as `terminal_busy` after its own wait (`terminalWaitMs`). What Claw knows of a terminal is the
 last report: one that lags a turn the user has just started (the connector looks every 10 seconds, at once after a hook) can send the task
 into it, and Claude Code then queues it behind that turn, as it does any message typed while it works. When the sweep or a heartbeat finds
-a seat's lock held by another call, it looks again after a second. A conversation that runs nowhere is
+a seat's lock held by another call, it looks again after a second. A seat whose session open through Claw already shows that
+conversation (an earlier task was typed into the terminal, or the phone attached to it) is read the same way: the connector ends in that
+session only the turns it typed itself, so a turn the person runs in the terminal is shown there but not ended, and what the session's
+events say of it is no state; only a task of Claw's not yet ended is work there, and the terminal's own report says whether a turn runs.
+The next task goes into that same session. A conversation that runs nowhere is
 taken over at once; the connector waits for its transcript to be quiet for `recentWriteMs`. A task waiting for an offline machine
 fails after a day. A connector that can (`permission_park`) keeps a permission request of such a task open past its own wait instead
 of refusing it (`permission_parked`), and the user is reminded once; with an older connector the timeout fails the task. A task

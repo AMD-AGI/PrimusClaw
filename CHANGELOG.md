@@ -541,6 +541,15 @@ release version, and its `appVersion` stays `latest`.
   a task typed then is queued by Claude Code behind that turn. The router no longer tells the user to wait ten minutes (`router-dispatch-v3`). The guess's one question to a seat is unchanged: it
   still waits for ten quiet minutes. No connector change: a connector that does not report a terminal's `activity` keeps the task
   waiting while that terminal is open, as before.
+- Claw: a task waiting for a seat whose session open through Claw already shows its terminal's conversation (an earlier task of the seat was
+  typed into that terminal, or the phone attached to it) now goes as soon as the terminal's turn ends, as it does for a seat with no such
+  session. The connector ends in that session only the turns it typed itself; a turn the person runs in the terminal is shown there as
+  it happens and not ended, so the seat read as working for five quiet minutes after it (for good when no end was recorded in the
+  session's newest events), and the task, queued as `seat_busy`, was not sent although the heartbeat already said `activity: idle`. For a session that holds the conversation of a terminal its
+  connector types into, only a task of Claw's not yet ended counts as work there; whether a turn is running is the terminal's own
+  report, as for any seat of a terminal (`in_terminal` while it works or waits for the user). The task goes into that same session.
+  No connector change, so it applies to every connector version that reports `activity`. `devenv_list` and `devenv_send` still read
+  such a session by its events.
 - Agent Sandbox: a sandbox detail (`GET /sandboxes/{id}`) and every item of the sandbox lists (`GET /sandboxes`, `GET /v2/sandboxes`)
   now carry `pausedRetentionSeconds` and `expiresAt`, both `null`. The E2B API schema made the two keys required in E2B Python SDK
   2.67.0 (released 2026-11-30) and its generated models read them with no default, so `Sandbox.get_info()` and `Sandbox.list()` raised
