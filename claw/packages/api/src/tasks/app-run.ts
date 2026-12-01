@@ -800,13 +800,15 @@ export async function admitAppRun(
       if (!(await holdPluginForAdmission(client, pluginId))) {
         return { commit: false, value: refuse(404, "plugin_not_found") };
       }
-      // The overrides were checked against the plugin as it was read before the hold. A plugin that made one of the variables
-      // secret since would have its value stored in the clear beside a declaration that says not to: the row cannot change now,
-      // so it is read again, and the request is refused, to be made again, if it names a secret the check did not seal.
-      if (overrides && Object.keys(overrides.values.env ?? {}).length > 0) {
+      // The request was checked against the plugin as it was read before the hold. A plugin that made one of the variables the run's
+      // manifest sets secret since (one the launch overrides, or a default of the plugin's own) would have its value stored in the
+      // clear beside a declaration that says not to: the row cannot change now, so it is read again, and the request is refused, to
+      // be made again, if a variable is secret that the check did not seal.
+      const manifestNames = Object.keys(manifest.env ?? {});
+      if (manifestNames.length > 0) {
         const held = (await client.query("SELECT overridable FROM plugins WHERE id = $1", [pluginId])).rows[0] as { overridable: unknown } | undefined;
-        const sealed = new Set(Object.keys(overrides.secrets));
-        const unsealed = [...secretEnvNames(held?.overridable, Object.keys(overrides.values.env ?? {}))].filter((name) => !sealed.has(name));
+        const sealed = new Set(Object.keys(overrides?.secrets ?? {}));
+        const unsealed = [...secretEnvNames(held?.overridable, manifestNames)].filter((name) => !sealed.has(name));
         if (unsealed.length > 0) {
           return { commit: false, value: refuse(409, "plugin_changed", { message: "the plugin's declaration changed while the request was admitted; make it again", variables: unsealed }) };
         }

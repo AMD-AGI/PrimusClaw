@@ -337,13 +337,13 @@ export function endsInSensitiveWord(key: string): boolean {
 
 /**
  * Short spellings of a password or a passcode (`DB_PASS`, `MYSQL_PW`, `APP_PSWD`, `ADMIN_PASSCODE`), and the names of a
- * credential that a variable is often called after (`STORE_JWT`, `AUTH_BEARER`), which
+ * credential that a variable is often called after (`STORE_JWT`, `AUTH_BEARER`, `VPN_PSK`, `TOTP`, `PASSWORD_SALT`), which
  * {@link isSensitiveKey} does not list: as words of a payload's fields they are too common (`pass` is a verb, a flag and a
  * loop count), and only a name a person writes for a variable is read this way. They are found standing alone and, like the
  * words of the lists above, at the end of a word with no boundary before them (`DBPASS`, `STOREPASSCODE`); `pass` is not
  * taken from the end of the words that merely end in it ({@link WORDS_ENDING_IN_PASS}).
  */
-const SHORT_CREDENTIAL_WORDS = ["pass", "pw", "pswd", "passcode", "jwt", "bearer"];
+const SHORT_CREDENTIAL_WORDS = ["pass", "pw", "pswd", "passcode", "jwt", "bearer", "psk", "otp", "salt"];
 
 /** Words that end in `pass` and are not a password: `COMPASS`, `BYPASS`, `ENCOMPASS`, `OVERPASS`, `UNDERPASS`, `TRESPASS`, `SURPASS`, `IMPASS`. */
 const WORDS_ENDING_IN_PASS = /(?:com|by|encom|over|under|tres|sur|im)pass$/;

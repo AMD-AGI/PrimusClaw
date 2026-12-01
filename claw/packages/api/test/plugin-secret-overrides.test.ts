@@ -212,7 +212,7 @@ describe("a name that looks like a credential", () => {
     "SERVICEAUTH", "SERVICEAUTHENTICATION", "SERVICECREDENTIALS", "ADMINAUTHORIZATION", "ADMINDSN",
     "DATABASEURL", "DBURL", "DATABASEURI", "MYDATABASE_URL", "SIGNINGKEY", "APITOKENS",
     // Short spellings of a password, standing alone in a name.
-    "DB_PASS", "MYSQL_PW", "APP_PSWD", "ADMIN_PASSCODE", "dbPass", "STOREPASSCODE", "DBPASS", "DBPW", "STORE_JWT",
+    "DB_PASS", "MYSQL_PW", "APP_PSWD", "ADMIN_PASSCODE", "dbPass", "STOREPASSCODE", "DBPASS", "DBPW", "STORE_JWT", "VPN_PSK",
     // The plural of the KEY ending.
     "SERVICE_KEYS", "SERVICEKEYS", "serviceKeys",
     // Over-refused on purpose: any name that ends in KEY is, and is declared secret to be used.

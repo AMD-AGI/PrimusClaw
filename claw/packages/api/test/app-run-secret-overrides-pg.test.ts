@@ -99,7 +99,7 @@ describe("a secret env override of an app run", { skip }, () => {
   let secrets: typeof import("../src/crypto/app-run-secrets.js");
   let state: typeof import("../src/tasks/app-run-state.js");
   let appRun: typeof import("../src/tasks/app-run.js");
-  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0, racePlugin = 0, reservedPlugin = 0, noteModelPlugin = 0, twoPlugin = 0, holdsPlugin = 0, defaultedPlugin = 0;
+  let secretPlugin = 0, unflaggedPlugin = 0, livePlugin = 0, racePlugin = 0, reservedPlugin = 0, noteModelPlugin = 0, twoPlugin = 0, holdsPlugin = 0, defaultedPlugin = 0, defaultFlipPlugin = 0;
   let sessions = 0;
   const q = (text: string, params: unknown[] = []) => h.app.db.db.query(text, params);
   const count = async (table: string) =>
@@ -129,6 +129,12 @@ describe("a secret env override of an app run", { skip }, () => {
     racePlugin = await add("race", ACCESS_ORDINARY);
     noteModelPlugin = await add("note-model", { env: { NOTE: {} }, model: { env: ["APP_MODEL"] } });
     twoPlugin = await add("two", { env: { NOTE: {}, STORE_TOKEN: { secret: true } } });
+    // A plugin whose manifest holds a default for an ordinary variable, which its owner then makes secret under a request.
+    defaultFlipPlugin = Number(((await q(
+      `INSERT INTO plugins (name, version, resource, overridable, owner_user_id, is_public)
+       VALUES ('default-flip', '1', $1::jsonb, $2::jsonb, 'u1', true) RETURNING id`,
+      [JSON.stringify({ app: { manifest: { ...MANIFEST, env: { ...MANIFEST.env, STORE_ACCESS: "a-default-that-is-no-secret-yet" } } } }), JSON.stringify(ACCESS_ORDINARY)],
+    )).rows[0] as { id: string }).id);
     // A plugin that declares a variable secret and keeps a value for it in its own manifest.
     defaultedPlugin = Number(((await q(
       `INSERT INTO plugins (name, version, resource, overridable, owner_user_id, is_public)
@@ -391,6 +397,16 @@ describe("a secret env override of an app run", { skip }, () => {
       assert.deepEqual((await state.readAppRunSecrets(again.json().task_id))?.override_env, { STORE_ACCESS: value });
       assert.deepEqual(await tablesHolding(value), [], "only the sealed copy, which is not the value, is stored");
 
+      // A default of the plugin's own manifest is held to the same: made secret after the check, a launch that does not override it is refused too.
+      await setDeclaration(defaultFlipPlugin, ACCESS_ORDINARY);
+      ports.grant = { issue: async () => { await setDeclaration(defaultFlipPlugin, ACCESS_SECRET); return undefined; } };
+      const countsBefore = { tasks: await count("claw_tasks"), runs: await count("claw_app_runs") };
+      const defaultRefused = await create(undefined, { plugin_id: defaultFlipPlugin });
+      assert.equal(defaultRefused.statusCode, 409, defaultRefused.body);
+      assert.deepEqual({ error: defaultRefused.json().error, variables: defaultRefused.json().variables }, { error: "plugin_changed", variables: ["STORE_ACCESS"] });
+      assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, countsBefore, "nothing was written");
+      await setDeclaration(defaultFlipPlugin, ACCESS_ORDINARY);
+
       // The other way: secret when checked, ordinary at the hold. What was sealed stays sealed, under the keyed hash.
       await setDeclaration(racePlugin, ACCESS_SECRET);
       ports.grant = { issue: async () => { await setDeclaration(racePlugin, ACCESS_ORDINARY); return undefined; } };
@@ -404,6 +420,7 @@ describe("a secret env override of an app run", { skip }, () => {
     } finally {
       ports.grant = grant;
       await setDeclaration(racePlugin, ACCESS_ORDINARY);
+      await setDeclaration(defaultFlipPlugin, ACCESS_ORDINARY);
     }
   });
 

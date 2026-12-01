@@ -258,7 +258,7 @@ test("isCredentialName: the rule, the glued endings, the short spellings of a pa
     "DB_PASS", "MYSQL_PW", "APP_PSWD", "ADMIN_PASSCODE", "dbPass", "PASS", "MYSQL_PASS_FILE",
     // The same spellings at the end of a word with no boundary before them.
     "STOREPASSCODE", "DBPASS", "DBPW", "APPPSWD", "MYSQL_DBPASS", "STOREPASSCODE_FILE", "HOMEPASS",
-    "STORE_JWT", "STOREJWT", "STORE_BEARER", "STOREBEARER",
+    "STORE_JWT", "STOREJWT", "STORE_BEARER", "STOREBEARER", "VPN_PSK", "VPNPSK", "ADMIN_TOTP", "TOTP", "PASSWORD_SALT", "SALT",
   ];
   for (const key of credentials) assert.equal(isCredentialName(key), true, `isCredentialName(${JSON.stringify(key)})`);
   const ordinary = [

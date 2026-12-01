@@ -583,8 +583,8 @@ does not declare `secret`, is refused with `400 plugin_overrides_invalid` (`fiel
 `overrides.env.<NAME>`): the same word rules that mask credential-named fields in
 stored events (token, secret, password, credential, auth, `API_KEY`, `SIGNING_KEY`, ...),
 those words and compounds at the end of a name written with no boundary in it (`SERVICEAUTH`, `GITHUBTOKEN`, `DATABASEURL`),
-the short spellings of a password, and the names a credential is often given (`jwt`, `bearer`), alone or at the end of a
-word (`DB_PASS`, `DBPASS`, `MYSQL_PW`, `STOREPASSCODE`, `STORE_JWT`), and
+the short spellings of a password, and the names a credential is often given (`jwt`, `bearer`, `psk`, `otp`, `salt`), alone or at
+the end of a word (`DB_PASS`, `DBPASS`, `MYSQL_PW`, `STOREPASSCODE`, `STORE_JWT`, `VPN_PSK`), and
 any name that ends in `KEY` or `KEYS` (`SERVICEKEY`, `serviceKey`, `SERVICE_KEYS`). A credential word glued to the start or the middle
 of a word (`TOKENVALUE`) is not found: the rule goes by the name. Such a declaration can still be written; it is the launch
 that is refused, so a plugin that has to keep launching with other variables does. A
