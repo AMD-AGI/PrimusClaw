@@ -453,7 +453,8 @@ set, and `requests`/`limits` take only `cpu`, `memory` and `ephemeral-storage`
 
 A variable declared `"secret": true` cannot also be listed in `model.env`: the model is written into
 those variables by name, past the handling of `overrides.env`, so such a declaration is refused when it
-is written.
+is written, and a launch's `model` is refused (`400 plugin_overrides_invalid`) when `model.env` names a variable
+named like a credential.
 
 A string rule is a small JSON Schema subset: `type` (`"string"`), `enum`
 (1-256 strings), `pattern` (an ECMAScript regular expression, at most 512
@@ -570,7 +571,7 @@ What the platform then does with it:
 - **Scrubbed from what comes back.** The values join the set Brain removes from
   `exit.json`, errors and forwarded event lines (and the API removes from the
   `last_exit` it stores): the exact value, and its JSON-escaped form, is replaced by
-  `[redacted]`. A value the application changed first (encoded, cut) is not recognised.
+  `[redacted]`, the longest first, so a secret that holds another goes whole. A value the application changed first (encoded, cut) is not recognised.
 - **Given once.** A request that gives a secret's value again in its `input`, its `resources` or an
   ordinary variable is refused (`400 secret_override_repeated`, naming the variable), since the copy there would be
   stored in the clear by the caller's own hand.

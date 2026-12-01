@@ -28,15 +28,20 @@ export const SCRUB_MIN_SECRET_LENGTH = 8;
  * `text` with every occurrence of every secret replaced. The JSON-escaped form of
  * a secret (one holding a quote or a backslash) is replaced too, so the result is
  * clean whether `text` is plain or a serialised document.
+ *
+ * Longest first: a secret that contains another (`abcdefgh` and `abcdefghXYZ`) is
+ * replaced whole, where taking the shorter one first would leave `[redacted]XYZ`
+ * and with it the part of the longer that the shorter does not cover.
  */
 export function scrubText(text: string, secrets: readonly string[]): string {
-  let out = text;
+  const spellings = new Set<string>();
   for (const secret of secrets) {
     if (secret.length < SCRUB_MIN_SECRET_LENGTH) continue;
-    const escaped = JSON.stringify(secret).slice(1, -1);
-    out = out.split(secret).join("[redacted]");
-    if (escaped !== secret) out = out.split(escaped).join("[redacted]");
+    spellings.add(secret);
+    spellings.add(JSON.stringify(secret).slice(1, -1));
   }
+  let out = text;
+  for (const spelling of [...spellings].sort((a, b) => b.length - a.length)) out = out.split(spelling).join("[redacted]");
   return out;
 }
 

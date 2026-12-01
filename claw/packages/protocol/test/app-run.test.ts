@@ -25,3 +25,17 @@ test("a secret holding a quote or a backslash is removed in its JSON-escaped for
   // The plain-text rule the Brain uses is the same function.
   assert.equal(scrubText(JSON.stringify(doc), [secret]).includes("with-specials"), false);
 });
+
+test("a secret that contains another is scrubbed whole, whichever comes first", () => {
+  const short = "abcdefgh";
+  const long = "abcdefghXYZ12";
+  for (const order of [[short, long], [long, short]]) {
+    assert.equal(scrubText(`x ${long} y ${short} z`, order), "x [redacted] y [redacted] z", JSON.stringify(order));
+    assert.equal(scrubText(JSON.stringify({ a: long, b: short }), order), '{"a":"[redacted]","b":"[redacted]"}');
+  }
+  // The escaped forms are ordered with the rest: a quote in the longer one does not leave a tail behind either.
+  const quoted = 'abcdefgh"tail9';
+  assert.equal(scrubText(JSON.stringify({ q: quoted, s: short }), [short, quoted]), '{"q":"[redacted]","s":"[redacted]"}');
+  assert.equal(scrubText("no secret here", [short, long]), "no secret here");
+  assert.equal(scrubText(short, ["short"]), short, "a secret under the floor is not hunted");
+});

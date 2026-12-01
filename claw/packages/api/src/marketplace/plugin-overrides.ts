@@ -668,6 +668,14 @@ export function checkOverrides(
         out.push({ field: at, reason: "the plugin names no env variable that carries the model of an app run" });
         continue;
       }
+      // The model is written into these variables past the handling of `overrides.env`, which seals a credential: into a variable
+      // named like one it would be stored, audited and hashed in the clear. Refused for the model alone, as the env rule is
+      // refused at launch, so the declaration still reads as it is for everything else.
+      const credentialTargets = surface === "app" ? (decl.model!.env ?? []).filter(looksLikeCredentialName) : [];
+      if (credentialTargets.length > 0) {
+        out.push({ field: at, reason: `the plugin writes the model into ${credentialTargets.join(", ")}, named like a credential, which is not a place for a launch's value` });
+        continue;
+      }
       const v = checkStringValue(value, decl.model!, at, out, patterns);
       if (v !== undefined) values.model = v;
     } else if (k === "args") {

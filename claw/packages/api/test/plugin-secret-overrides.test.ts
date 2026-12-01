@@ -12,6 +12,7 @@
  * Coverage:
  *   D1 `secret` is a boolean on an env rule and nowhere else, and a variable that carries the model is not secret
  *   C1 a secret value comes back apart from `values`, which holds a placeholder; nothing derived from `values` carries it
+ *   M1 a model is not given into a variable named like a credential
  *   C2 a secret value is still held to its rule, and the refusal does not echo it
  *   C3 a secret too short to be scrubbed is refused (7 characters), one that can be is accepted (8)
  *   N1 a name that looks like a credential and is not declared secret is refused; declared secret it is accepted
@@ -142,6 +143,26 @@ test("a secret value comes back apart; `values` holds a placeholder and nothing 
   // `secret: false` is the same as no flag.
   assert.deepEqual(secretEnvNames(PLUGIN.overridable, ["STORE_TOKEN", "PLAIN_NOTE", "SOURCE_SHA", "NOT_DECLARED", "__proto__"]), new Set(["STORE_TOKEN"]));
   assert.deepEqual(secretEnvNames({ env: { STORE_TOKEN: { secret: "yes" } } }, ["STORE_TOKEN"]), new Set(), "a malformed declaration reads as none");
+});
+
+// M1
+test("a model is not given into a variable named like a credential", () => {
+  const plugin = (env: string[]) => ({ ...PLUGIN, overridable: { model: { env } } });
+  const token = "kbt_Zk3Qp9Lw7Xv2Nb5Hd8Ts1Ay4Ge6Rj0Uc";
+  for (const env of [["SERVICE_TOKEN"], ["APP_MODEL", "DBPASS"], ["SERVICEAUTH"]]) {
+    const r = checkOverrides({ model: token }, plugin(env), "app");
+    assert.ok(!r.ok, JSON.stringify(env));
+    assert.equal(r.problems.length, 1);
+    assert.equal(r.problems[0]!.field, "overrides.model");
+    assert.match(r.problems[0]!.reason, /^the plugin writes the model into .*, named like a credential/);
+    assert.ok(!JSON.stringify(r).includes(token));
+  }
+  // The same model into ordinary variables passes, and the task surface, which has no env, is not affected.
+  const ok = checkOverrides({ model: "model-a" }, plugin(["APP_MODEL", "APP_MODEL_2"]), "app");
+  assert.ok(ok.ok);
+  assert.deepEqual(ok.values, { model: "model-a" });
+  const asTask = checkOverrides({ model: "model-a" }, plugin(["SERVICE_TOKEN"]), "task");
+  assert.ok(asTask.ok);
 });
 
 // C2
