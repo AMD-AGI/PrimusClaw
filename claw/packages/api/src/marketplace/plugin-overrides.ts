@@ -28,7 +28,7 @@
  *
  * Secret variables. An `env` rule with `secret: true` says the variable holds a
  * credential. {@link checkOverrides} hands the value back apart from everything
- * else (`secrets`) and puts {@link SECRET_OVERRIDE_PLACEHOLDER} where it was in
+ * else (`secrets`) and puts {@link APP_SECRET_OVERRIDE_PLACEHOLDER} where it was in
  * `values`, so what the launch path stores, audits and logs never held the value:
  * only the run's sealed column does (tasks/app-run.ts). A variable whose name
  * looks like a credential and is not declared secret is refused, so a variable
@@ -39,7 +39,7 @@
  * launch path read the same rules.
  */
 import { createContext, runInContext } from "node:vm";
-import { SCRUB_MIN_SECRET_LENGTH } from "@claw/protocol";
+import { APP_SECRET_OVERRIDE_PLACEHOLDER, SCRUB_MIN_SECRET_LENGTH } from "@claw/protocol";
 import { endsInSensitiveWord, isSensitiveKey } from "@claw/utils";
 import { BadRequestError } from "../shared/errors.js";
 
@@ -116,13 +116,11 @@ export interface TemplateOverrideValues {
 }
 
 /**
- * What stands in `values.env` for a variable declared secret, wherever `values`
- * is stored: on the task's metadata, in the run's manifest. The value itself
- * is only in the `secrets` that {@link checkOverrides} returns.
+ * A launch's requested values, after they were checked. A secret variable's value is
+ * {@link APP_SECRET_OVERRIDE_PLACEHOLDER} here, wherever `values` is stored (the task's
+ * metadata, the run's manifest); the value itself is only in the `secrets` that
+ * {@link checkOverrides} returns.
  */
-export const SECRET_OVERRIDE_PLACEHOLDER = "[secret]";
-
-/** A launch's requested values, after they were checked. A secret variable's value is {@link SECRET_OVERRIDE_PLACEHOLDER} here. */
 export interface OverrideValues {
   image?: string;
   model?: string;
@@ -591,14 +589,15 @@ const APPLICABLE: Record<OverrideSurface, ReadonlySet<keyof OverrideValues>> = {
  * key-name rule (`isSensitiveKey`: a token, secret, password, credential, auth,
  * `API_KEY`, `SIGNING_KEY` and the rest it lists), the same words at the end of a
  * name written with no boundary in it (`endsInSensitiveWord`: `SERVICEAUTH`,
- * `GITHUBTOKEN`), and any name that ends in `KEY` (`SERVICEKEY`, `serviceKey`), which
- * the rule leaves alone because a bare `key` is most often a map or sort key. The last
+ * `GITHUBTOKEN`), and any name that ends in `KEY` or `KEYS` (`SERVICEKEY`, `serviceKey`,
+ * `SERVICE_KEYS`), which the rule leaves alone because a bare `key` is most often a map or
+ * sort key. The last
  * two err towards refusing: a variable that is not a credential and is named so
  * (`MONKEY`) is declared `secret: true` and is merely sealed. A credential word glued to
  * the start or middle of a word (`TOKENVALUE`) is not found: the rule goes by the name.
  */
 export function looksLikeCredentialName(name: string): boolean {
-  return isSensitiveKey(name) || endsInSensitiveWord(name) || /key$/i.test(name);
+  return isSensitiveKey(name) || endsInSensitiveWord(name) || /keys?$/i.test(name);
 }
 
 /**
@@ -621,7 +620,7 @@ export function secretEnvNames(overridable: unknown, names: Iterable<string>): S
  * holds a value the declaration accepts. All problems are reported at once.
  *
  * A variable declared `secret: true` comes back twice over: `values.env` holds
- * {@link SECRET_OVERRIDE_PLACEHOLDER} for it, and `secrets` holds the value, by
+ * {@link APP_SECRET_OVERRIDE_PLACEHOLDER} for it, and `secrets` holds the value, by
  * variable name. Only `secrets` may be sealed; `values` is what may be stored,
  * applied to the manifest, audited and logged. A variable that is not declared
  * secret and is named like a credential ({@link looksLikeCredentialName}) is
@@ -714,7 +713,7 @@ export function checkOverrides(
           out.push({ field: `${at}.${name}`, reason: `a secret must be at least ${SCRUB_MIN_SECRET_LENGTH} characters, or it cannot be scrubbed from the application's output` });
         } else {
           secretEntries.push([name, s]);
-          entries.push([name, SECRET_OVERRIDE_PLACEHOLDER]);
+          entries.push([name, APP_SECRET_OVERRIDE_PLACEHOLDER]);
         }
       }
       values.env = Object.fromEntries(entries);

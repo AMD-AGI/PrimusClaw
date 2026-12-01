@@ -570,17 +570,25 @@ does not declare `secret`, is refused with `400 plugin_overrides_invalid` (`fiel
 `overrides.env.<NAME>`): the same word rules that mask credential-named fields in
 stored events (token, secret, password, credential, auth, `API_KEY`, `SIGNING_KEY`, ...),
 those words and compounds at the end of a name written with no boundary in it (`SERVICEAUTH`, `GITHUBTOKEN`, `DATABASEURL`), and
-any name that ends in `KEY` (`SERVICEKEY`, `serviceKey`). A credential word glued to the start or the middle
+any name that ends in `KEY` or `KEYS` (`SERVICEKEY`, `serviceKey`, `SERVICE_KEYS`). A credential word glued to the start or the middle
 of a word (`TOKENVALUE`) is not found: the rule goes by the name. Such a declaration can still be written; it is the launch
 that is refused, so a plugin that has to keep launching with other variables does. A
 variable that is not a credential and is named like one (`MONKEY`) is declared `"secret": true`
 and is only sealed. Only `env` values are sealed: `args` and `image` values are stored
 as given, and a credential does not belong in them.
 
-A plugin may declare `secret` once every API replica and Brain of the deployment run
-the release that has it. An older API does not know the key, reads the whole declaration
-as invalid and refuses every override of that plugin; an older Brain starts the
-application with the placeholder in the variable's place.
+A plugin can declare `secret` only through an API of the release that has it: an older
+one refuses the declaration when it is written, and reads one stored by a newer API as
+invalid (it refuses every override of that plugin). A fleet that mixes releases is held
+safe both ways. The API serves a run that holds sealed override secrets (`GET
+/v1/internal/app-runs/:taskId` and `.../secrets`) only to a Brain that names the
+`override-secrets` feature in the `x-claw-app-run-features` header, which every request of
+Brain's store carries; any other gets `409 override_secrets_unsupported`, so a Brain of an
+older release holds the run without starting it, and retries, until it is drained and a
+Brain of this release takes the run over. A Brain that finds `[secret]` in a manifest
+variable and no value served for it (an API replica of an older release answered its
+secrets read) starts nothing and tries again at the next tick, which does not count
+against the run's restarts.
 
 ### Audit
 

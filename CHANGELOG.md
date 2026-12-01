@@ -124,10 +124,13 @@ release version, and its `appVersion` stays `latest`.
   scrubs from `exit.json`, errors and event lines, and the API scrubs it from the `last_exit` it stores; the sealed copy is
   dropped when the run ends. A secret of fewer than 8 characters is refused, since it could not be scrubbed. A launch that
   sets a variable whose name looks like a credential (token, secret, password, credential, auth, `API_KEY`, those words and
-  compounds at the end of a name written without a boundary, such as `SERVICEAUTH` or `DATABASEURL`, or any name ending in `KEY`) and that the plugin does not declare secret is refused with `400 plugin_overrides_invalid`; a variable a
-  plugin declares today is affected only if its name looks like a credential. Needs the API and Brain of this release
-  before a plugin declares `secret` (an older API reads such a declaration as invalid and refuses the plugin's overrides; an
-  older Brain starts the application with the placeholder). See `claw/docs/plugins.md`, "Secret variables".
+  compounds at the end of a name written without a boundary, such as `SERVICEAUTH` or `DATABASEURL`, or any name ending in `KEY` or `KEYS`) and that the plugin does not declare secret is refused with `400 plugin_overrides_invalid`; a
+  variable a plugin declares today is affected only if its name looks like a credential. Needs the API of this release to
+  declare `secret` (an older one refuses the declaration) and the Brain of this release to run such a run: the API serves a run
+  that holds sealed secrets only to a Brain that names the `override-secrets` feature in the `x-claw-app-run-features` header of
+  its requests (an older Brain gets `409 override_secrets_unsupported` and holds the run without starting it until it is
+  drained), and a Brain starts nothing while the API serves no value for a placeholder in the manifest. See
+  `claw/docs/plugins.md`, "Secret variables".
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node

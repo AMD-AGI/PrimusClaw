@@ -177,6 +177,8 @@ describe("a name that looks like a credential", () => {
     "SERVICEKEY", "servicekey", "GITHUBTOKEN", "APPSECRET", "DBPASSWORD", "DBPWD", "SESSIONCOOKIE", "AWSSECRETACCESSKEY",
     "SERVICEAUTH", "SERVICEAUTHENTICATION", "SERVICECREDENTIALS", "ADMINAUTHORIZATION", "ADMINDSN",
     "DATABASEURL", "DBURL", "DATABASEURI", "MYDATABASE_URL", "SIGNINGKEY", "APITOKENS",
+    // The plural of the KEY ending.
+    "SERVICE_KEYS", "SERVICEKEYS", "serviceKeys",
     // Over-refused on purpose: any name that ends in KEY is, and is declared secret to be used.
     "MONKEY",
   ];

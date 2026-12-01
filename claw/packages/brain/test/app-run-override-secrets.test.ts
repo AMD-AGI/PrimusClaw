@@ -22,6 +22,8 @@
  *   B7 `buildAppEnv` and `secretValuesOf` take it; the facilities env_map names still come after it
  *   B8 the HTTP store reads `override_env`, and refuses one that is not an object of strings
  *   B9 the scrub the event tailer is given covers it
+ *   B10 a placeholder in the manifest with no value served for it is not started with, and is started with once it is served
+ *   B11 every request of the HTTP store names the features this Brain understands
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -86,10 +88,13 @@ test("B1 the start environment carries the secret's value in place of the manife
   assert.equal(env.OVERRIDE_ME, "from-manifest");
   assert.equal(env.APP_MCP_TOKEN, TOKEN, "the run's own credentials are as before");
   assert.ok(!Object.values(env).includes("[secret]"), "no placeholder reaches the application");
-  // The same run with no secret in the row starts with what the manifest says, placeholder included: the value is the API's to give.
-  const none = harness(null);
-  await until(none, "running");
-  assert.equal(none.world.starts[0]!.env.KB_STORE_TOKEN, "[secret]");
+  // A run with no secret override has no placeholder in its manifest and starts as it always did.
+  const none = new World(MANIFEST);
+  const runner = new AppRunner(RUN_ID, PLATFORM_KEY, { store: none.store, sandbox: none.sandbox, now: none.now, sleep: none.sleep, tickMs: 5000 });
+  for (let i = 0; i < 6 && none.rec.state !== "running"; i++) await runner.reconcile();
+  assert.equal(none.rec.state, "running");
+  assert.equal(none.starts[0]!.env.KB_STORE_TOKEN, undefined);
+  assert.equal(none.starts[0]!.env.STATIC, "1");
 });
 
 // B2
@@ -157,12 +162,15 @@ test("B5 a failing start does not echo the value", async () => {
 });
 
 // B6
-test("B6 an API that does not send the field leaves the environment as it was", async () => {
-  const h = harness();
-  h.world.store.secrets = async () => ({ mcp_token: TOKEN, grant_keys: { measurement: W.KEY_M } });
-  await until(h, "running");
-  assert.equal(h.world.starts[0]!.env.KB_STORE_TOKEN, "[secret]");
-  assert.equal(h.world.starts[0]!.env.APP_MCP_TOKEN, TOKEN);
+test("B6 an API that does not send the field leaves the environment of a run with no secret override as it was", async () => {
+  const world = new World(MANIFEST);
+  world.store.secrets = async () => ({ mcp_token: TOKEN, grant_keys: { measurement: W.KEY_M } });
+  const runner = new AppRunner(RUN_ID, PLATFORM_KEY, { store: world.store, sandbox: world.sandbox, now: world.now, sleep: world.sleep, tickMs: 5000 });
+  for (let i = 0; i < 6 && world.rec.state !== "running"; i++) await runner.reconcile();
+  assert.equal(world.rec.state, "running");
+  assert.equal(world.starts[0]!.env.APP_MCP_TOKEN, TOKEN);
+  assert.equal(world.starts[0]!.env.KB_STORE_TOKEN, undefined);
+  assert.equal(world.starts[0]!.env.OVERRIDE_ME, "from-manifest");
 });
 
 // B7
@@ -210,4 +218,58 @@ test("B9 the scrub the event tailer is given covers the value", async () => {
   seen.length = 0;
   await taken.reconcile();
   assert.equal(seen.at(-1)?.(`x ${KB_TOKEN} y`), "x [redacted] y");
+});
+
+// B10
+test("B10 a placeholder with no value served for it is not started with, and the next tick that has it starts", async () => {
+  const h = harness();
+  await until(h, "starting");
+  // An API replica of an older release answers the secrets read without the field.
+  const served = h.world.store.secrets;
+  h.world.store.secrets = async () => ({ mcp_token: TOKEN, grant_keys: { measurement: W.KEY_M } });
+  await assert.rejects(h.runner.reconcile(), (e: unknown) => e instanceof Error && e.message === "no value served for the secret override(s) KB_STORE_TOKEN");
+  assert.equal(h.world.starts.length, 0, "nothing was started with the placeholder");
+  assert.equal(h.world.rec.restarts, 0, "and nothing was counted against the restart budget");
+  assert.equal(h.world.rec.state, "starting");
+  // The same answer with the field present but without this variable.
+  h.world.store.secrets = async () => ({ mcp_token: TOKEN, grant_keys: null, override_env: { OTHER_NAME: KB_TOKEN } });
+  await assert.rejects(h.runner.reconcile(), /no value served for the secret override\(s\) KB_STORE_TOKEN/);
+  assert.equal(h.world.starts.length, 0);
+  // A name that is also a property of every object is not served by that.
+  const inherited = new World({ ...SECRET_MANIFEST, env: { ...SECRET_MANIFEST.env, constructor: "[secret]" } });
+  inherited.overrideEnv = { KB_STORE_TOKEN: KB_TOKEN };
+  const r = new AppRunner(RUN_ID, PLATFORM_KEY, { store: inherited.store, sandbox: inherited.sandbox, now: inherited.now, sleep: inherited.sleep, tickMs: 5000 });
+  await r.reconcile();
+  await assert.rejects(r.reconcile(), /no value served for the secret override\(s\) constructor/);
+  assert.equal(inherited.starts.length, 0);
+  // Served again, it starts with the value.
+  h.world.store.secrets = served;
+  await h.runner.reconcile();
+  assert.equal(h.world.starts.length, 1);
+  assert.equal(h.world.starts[0]!.env.KB_STORE_TOKEN, KB_TOKEN);
+});
+
+// B11
+test("B11 every request of the HTTP store names the features this Brain understands", async () => {
+  const seen: Array<Record<string, string>> = [];
+  const store = (headers?: (hasBody: boolean) => Record<string, string>) => httpAppRunStore({
+    baseUrl: () => "http://api.invalid", brainId: "brain-A", claimCount: 1, ...(headers ? { headers } : {}),
+    fetch: (async (_url: string, init: RequestInit) => {
+      seen.push({ ...(init.headers as Record<string, string>) });
+      return new Response(JSON.stringify({ ok: true, mcp_token: TOKEN, grant_keys: null, run: { run_id: "run-1" } }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch,
+  });
+  const custom = store((hasBody) => ({ authorization: "Bearer internal", ...(hasBody ? { "content-type": "application/json" } : {}) }));
+  await custom.load("run-1");
+  await custom.secrets("run-1");
+  await custom.patch("run-1", { restarts: 1 });
+  await custom.putMcp("run-1", { url: "http://mcp.invalid", sandbox_session_id: "s" });
+  await custom.deleteMcp("run-1");
+  assert.equal(seen.length, 5);
+  for (const h of seen) assert.equal(h["x-claw-app-run-features"], "override-secrets", JSON.stringify(Object.keys(h)));
+  assert.equal(seen[0]!.authorization, "Bearer internal", "what the caller's headers say is still sent");
+  // The default headers (the claim's) carry it too.
+  seen.length = 0;
+  await store().load("run-1");
+  assert.equal(seen[0]!["x-claw-app-run-features"], "override-secrets");
 });

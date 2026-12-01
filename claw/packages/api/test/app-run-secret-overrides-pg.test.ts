@@ -25,6 +25,7 @@
  *   E1 the run's end drops the sealed values; a patch that is not the end keeps them
  *   E2 the last_exit the API stores is scrubbed of them
  *   E3 deleting the run's rows leaves no copy
+ *   G1 a run with sealed override secrets is served only to a Brain that names the `override-secrets` feature; any other run is served to all
  *   M1 a database that predates the column gets it at the next start, and a run written before it reads as having none
  *   M2 a database that still lacks it (the ALTER failed with app runs off, which the schema guard only warns about) serves an existing
  *      run's secrets and lets it move to its end
@@ -144,8 +145,11 @@ describe("a secret env override of an app run", { skip }, () => {
       payload: { mode: "app", plugin_id: secretPlugin, input: { x: 1 }, resources: GOOD_RES, overrides, ...over, session_id: undefined } as object,
     });
   };
-  const internal = (method: "GET", url: string) =>
-    app.inject({ method, url, headers: { authorization: `Bearer ${INTERNAL}` } });
+  /** As Brain's store reads them: with the header that names what it understands. */
+  const internal = (method: "GET", url: string, features = "override-secrets") =>
+    app.inject({ method, url, headers: { authorization: `Bearer ${INTERNAL}`, "x-claw-app-run-features": features } });
+  /** As a Brain built before the header reads them. */
+  const internalWithoutHeader = (url: string) => app.inject({ method: "GET", url, headers: { authorization: `Bearer ${INTERNAL}` } });
   const GOOD = { KB_STORE_URL: STORE, KB_STORE_TOKEN: TOKEN, SOURCE_SHA: SHA };
 
   /** Every row of every table in the database, as text, that holds `needle`: `table` names. */
@@ -302,6 +306,31 @@ describe("a secret env override of an app run", { skip }, () => {
     assert.deepEqual([...await appRun.secretEnvOverrideNames({ plugin_id: secretPlugin, overrides: { model: "m" } })], []);
   });
 
+  // G1
+  test("a run with sealed override secrets is served only to a Brain that names the feature; any other run is served to every Brain", async () => {
+    const taskId = (await create({ env: GOOD })).json().task_id as string;
+    const plain = (await create({ env: { SOURCE_SHA: SHA } })).json().task_id as string;
+    for (const suffix of ["", "/secrets"]) {
+      const old = await internalWithoutHeader(`/v1/internal/app-runs/${taskId}${suffix}`);
+      assert.equal(old.statusCode, 409, `${suffix}: ${old.body}`);
+      assert.deepEqual(old.json(), { ok: false, error: "override_secrets_unsupported" });
+      const other = await internal("GET", `/v1/internal/app-runs/${taskId}${suffix}`, "some-other-feature");
+      assert.equal(other.statusCode, 409, `${suffix}: names only another feature: ${other.body}`);
+      const some = await internal("GET", `/v1/internal/app-runs/${taskId}${suffix}`, "some-other-feature, override-secrets");
+      assert.equal(some.statusCode, 200, `${suffix}: ${some.body}`);
+      const named = await internal("GET", `/v1/internal/app-runs/${taskId}${suffix}`);
+      assert.equal(named.statusCode, 200, `${suffix}: ${named.body}`);
+      // A run with nothing sealed is served to a Brain that names nothing, as it always was.
+      const unaffected = await internalWithoutHeader(`/v1/internal/app-runs/${plain}${suffix}`);
+      assert.equal(unaffected.statusCode, 200, `${suffix}: ${unaffected.body}`);
+    }
+    assert.equal((await internalWithoutHeader("/v1/internal/app-runs/ktsk_NOT_THERE")).statusCode, 404, "an unknown run is still not found");
+    // Once the run has ended nothing is sealed, so whichever Brain reads its end gets it.
+    const fence = await held(taskId);
+    assert.ok((await state.patchAppRun(taskId, fence, { state: "ended" })).ok);
+    assert.equal((await internalWithoutHeader(`/v1/internal/app-runs/${taskId}`)).statusCode, 200);
+  });
+
   // I2
   test("the hash stored with a run is the one of the declaration this admission sealed under, whatever the route read before", async () => {
     const body = { plugin_id: secretPlugin, input: { x: 1 }, resources: GOOD_RES, overrides: { env: GOOD } };
@@ -418,6 +447,8 @@ describe("a secret env override of an app run", { skip }, () => {
       assert.equal(read.statusCode, 200, read.body);
       assert.equal(typeof read.json().mcp_token, "string");
       assert.equal(read.json().override_env, null);
+      // Nor is a Brain that names nothing held back by a column that is not there.
+      assert.equal((await internalWithoutHeader(`/v1/internal/app-runs/${taskId}`)).statusCode, 200);
       assert.equal((await state.readAppRunSecrets(taskId))?.override_env, null);
       assert.ok((await state.patchAppRun(taskId, fence, { state: "starting" })).ok);
       const out = await state.patchAppRun(taskId, fence, { state: "ended", last_exit: { at: "2026-01-01T00:00:00.000Z", cause: "exit", final: true } });

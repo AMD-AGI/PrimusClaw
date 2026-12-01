@@ -44,3 +44,26 @@ export function scrubText(text: string, secrets: readonly string[]): string {
 export function scrubSecrets<T>(value: T, secrets: readonly string[]): T {
   return JSON.parse(scrubText(JSON.stringify(value), secrets)) as T;
 }
+
+/**
+ * What stands in an app run's stored manifest `env`, and in the task's `plugin_overrides` audit, for an
+ * env override its plugin declares `secret: true`. The value itself is sealed on the run and reaches the
+ * application only through the API's internal secrets read, which the Brain puts over the placeholder at
+ * every start. A Brain that finds the placeholder in the manifest and no value for it starts nothing.
+ */
+export const APP_SECRET_OVERRIDE_PLACEHOLDER = "[secret]";
+
+/**
+ * Where a Brain says which features of the API's internal app-run routes it understands, on every request it
+ * makes there: the names, comma-separated. An API holds back a run that needs a feature from a Brain that did
+ * not name it (see `override-secrets`), instead of letting it start the run wrongly.
+ */
+export const APP_RUN_FEATURES_HEADER = "x-claw-app-run-features";
+
+/**
+ * The features this build of Brain names in {@link APP_RUN_FEATURES_HEADER}.
+ *
+ * `override-secrets`: it reads `override_env` from the secrets route and puts it into the application's
+ * environment, so it can run an app run whose plugin declared an env override secret.
+ */
+export const APP_RUN_FEATURES = ["override-secrets"] as const;

@@ -196,6 +196,19 @@ export async function readAppRunSecrets(taskId: string): Promise<AppRunSecrets |
   };
 }
 
+/**
+ * Whether the run holds sealed override secrets: what an API asks before it serves the run to a Brain that did not name the
+ * `override-secrets` feature. A database without the column holds none (see {@link readAppRunSecrets}).
+ */
+export async function appRunHasOverrideSecrets(taskId: string): Promise<boolean> {
+  const r = await db.query("SELECT override_secrets_enc IS NOT NULL AS has FROM claw_app_runs WHERE task_id = $1", [taskId])
+    .catch((err: unknown) => {
+      if ((err as { code?: unknown })?.code !== "42703") throw err;
+      return { rows: [] as Array<{ has: boolean }> };
+    });
+  return (r.rows[0] as { has: boolean } | undefined)?.has === true;
+}
+
 /** The fields Brain may change. Absent means unchanged; null clears where the column allows it. */
 export interface AppRunPatch {
   state?: AppRunState;

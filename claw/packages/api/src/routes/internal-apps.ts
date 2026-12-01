@@ -24,10 +24,10 @@
  */
 import type { FastifyInstance, FastifyReply } from "fastify";
 import pino from "pino";
-import { APP_EVENT_ID, APP_EVENT_SEGMENT_NAME } from "@claw/protocol";
+import { APP_EVENT_ID, APP_EVENT_SEGMENT_NAME, APP_RUN_FEATURES_HEADER } from "@claw/protocol";
 import { internalTokenAuth } from "../auth/middleware.js";
 import { extendStoredGrant, reissueStoredGrant, type StoredGrantSign } from "../grants/app-grant.js";
-import { appRunHeldBy } from "../tasks/app-run-state.js";
+import { appRunHasOverrideSecrets, appRunHeldBy } from "../tasks/app-run-state.js";
 import { MCP_URL_MAX, SANDBOX_SESSION_ID_MAX, recordSessionAppMcp, removeSessionAppMcp } from "../tasks/session-app-mcp.js";
 import {
   APP_RUN_STATES, LAST_EXIT_MAX_BYTES, patchAppRun, readAppRun, readAppRunSecrets,
@@ -175,11 +175,36 @@ function isCleanHttpUrl(v: string): boolean {
   }
 }
 
+/**
+ * Whether the Brain on the other end named `feature` in its request (`APP_RUN_FEATURES_HEADER`). A Brain built before the
+ * header names nothing.
+ */
+function brainNames(req: { headers: Record<string, unknown> }, feature: string): boolean {
+  const raw = req.headers[APP_RUN_FEATURES_HEADER];
+  const value = Array.isArray(raw) ? raw.join(",") : raw;
+  return typeof value === "string" && value.split(",").map((f) => f.trim()).includes(feature);
+}
+
+/**
+ * A run whose plugin declared an env override secret is served only to a Brain that names `override-secrets`: an older one would
+ * start the application with the manifest's placeholder in the secret's place. It is told so (409, which its store reads as a
+ * failed read: it holds the run without starting it, and retries, until it is drained and a Brain of this release takes the run).
+ * Answers true when it has refused.
+ */
+async function refuseBrainWithoutOverrideSecrets(
+  req: { headers: Record<string, unknown> }, reply: FastifyReply, taskId: string,
+): Promise<boolean> {
+  if (brainNames(req, "override-secrets") || !(await appRunHasOverrideSecrets(taskId))) return false;
+  await reply.status(409).send({ ok: false, error: "override_secrets_unsupported" });
+  return true;
+}
+
 export async function registerInternalAppRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { taskId: string } }>(
     "/v1/internal/app-runs/:taskId",
     { preHandler: internalTokenAuth },
     async (req, reply) => {
+      if (await refuseBrainWithoutOverrideSecrets(req, reply, req.params.taskId)) return reply;
       const run = await readAppRun(req.params.taskId);
       if (!run) return reply.status(404).send({ ok: false, error: "not_found" });
       return { ok: true, run };
@@ -190,6 +215,7 @@ export async function registerInternalAppRoutes(app: FastifyInstance): Promise<v
     "/v1/internal/app-runs/:taskId/secrets",
     { preHandler: internalTokenAuth },
     async (req, reply) => {
+      if (await refuseBrainWithoutOverrideSecrets(req, reply, req.params.taskId)) return reply;
       let secrets;
       try {
         secrets = await readAppRunSecrets(req.params.taskId);

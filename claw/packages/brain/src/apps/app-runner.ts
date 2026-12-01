@@ -48,7 +48,10 @@
  * {@link AppRunnerSeams}: event tailing and MCP registration.
  */
 import pino from "pino";
-import { APP_MANIFEST_DEFAULTS, APP_MAX_STOP_GRACE_SEC, type AppManifestV1, type AppSandboxRole, type SandboxSpecCreate } from "@claw/protocol";
+import {
+  APP_MANIFEST_DEFAULTS, APP_MAX_STOP_GRACE_SEC, APP_SECRET_OVERRIDE_PLACEHOLDER,
+  type AppManifestV1, type AppSandboxRole, type SandboxSpecCreate,
+} from "@claw/protocol";
 import type {
   SandboxExecOptions, SandboxExecResult, SandboxInstance, SandboxStatus,
 } from "../sandbox/provider.js";
@@ -1010,6 +1013,13 @@ export class AppRunner {
       this.grant.env(run),
       this.deps.sandbox.nodeName(rec.sandbox_workload_id!, this.platformKey).catch(() => null),
     ]);
+    // A secret override's placeholder in the manifest with no value to put over it: an API that does not serve them (a replica of
+    // an older release), or a row that lost them. Not started with the placeholder as the credential; the tick fails and the next
+    // one asks again, like any other failure of what the platform hands over, and it does not count toward the restart budget.
+    const unserved = Object.entries(rec.manifest.env ?? {})
+      .filter(([name, value]) => value === APP_SECRET_OVERRIDE_PLACEHOLDER && !(stored.override_env && Object.hasOwn(stored.override_env, name)))
+      .map(([name]) => name);
+    if (unserved.length > 0) throw new Error(`no value served for the secret override(s) ${unserved.join(", ")}`);
     const sources = {
       runId: this.runId,
       sessionId: rec.session_id,

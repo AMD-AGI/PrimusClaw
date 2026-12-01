@@ -7,7 +7,10 @@
  * database of its own, so this is also what makes a run takeable by another
  * Brain: everything the runner needs to carry on is in the row.
  */
-import { APP_RUN_STATES, type AppManifestV1, type AppRunState, type AppSandboxRole, type SandboxSpecCreate } from "@claw/protocol";
+import {
+  APP_RUN_FEATURES, APP_RUN_FEATURES_HEADER, APP_RUN_STATES,
+  type AppManifestV1, type AppRunState, type AppSandboxRole, type SandboxSpecCreate,
+} from "@claw/protocol";
 import { BRAIN_ID } from "../config.js";
 import { apiBase, claimHeaders } from "../clients/run-claim.js";
 
@@ -209,7 +212,9 @@ const isStringMap = (v: unknown): v is Record<string, string> =>
 export function httpAppRunStore(opts: HttpStoreOptions): AppRunStore {
   const doFetch = opts.fetch ?? globalThis.fetch;
   const base = opts.baseUrl ?? apiBase;
-  const headers = opts.headers ?? claimHeaders;
+  // Whatever else it sends, every request names what this Brain understands, so the API serves it the runs it can run.
+  const baseHeaders = opts.headers ?? claimHeaders;
+  const headers = (hasBody: boolean): Record<string, string> => ({ ...baseHeaders(hasBody), [APP_RUN_FEATURES_HEADER]: APP_RUN_FEATURES.join(",") });
   const brainId = opts.brainId ?? BRAIN_ID;
 
   const url = (runId: string, suffix = ""): string => {
