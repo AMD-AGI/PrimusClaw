@@ -15,7 +15,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isSensitiveKey } from "../src/security/sensitive-keys.js";
+import { endsInSensitiveWord, isCredentialName, isSensitiveKey } from "../src/security/sensitive-keys.js";
 
 function assertSensitive(keys: string[], expected: boolean): void {
   for (const key of keys) {
@@ -222,4 +222,57 @@ test("the usage counters keep their names in the plural", () => {
   ]) {
     assert.equal(isSensitiveKey(key), false, key);
   }
+});
+
+test("a credential word glued to the end of a name is found by endsInSensitiveWord, and isSensitiveKey is unchanged", () => {
+  const glued = [
+    "SERVICEAUTH", "SERVICEAUTHENTICATION", "GITHUBTOKEN", "APPSECRET", "APPSECRETS", "DBPASSWORD", "DBPASSWD", "DBPWD",
+    "SESSIONCOOKIE", "SERVICECREDENTIALS", "MYAPIKEY", "serviceauth", "SERVICEAUTH_REGION", "SIGNINGPASSPHRASE", "AWSSECRETACCESSKEY", "ADMINAUTHORIZATION", "ADMINDSN",
+    // The compounds of the lists, glued: with nothing between them, or with the front of one glued to the word before it.
+    "DATABASEURL", "DBURL", "DATABASEURI", "DBURI", "MYDATABASE_URL", "APPDB_URL", "SIGNINGKEY", "ACCESSTOKENS", "APITOKENS",
+    "SERVICEAPIKEYS", "SSHKEY", "MYCONNECTION_STRING", "DATABASEURL_REGION",
+  ];
+  for (const key of glued) assert.equal(endsInSensitiveWord(key), true, `endsInSensitiveWord(${JSON.stringify(key)})`);
+  // The same names are one word to the key-name rule, which is why they were missed, and it still says so.
+  for (const key of ["SERVICEAUTH", "GITHUBTOKEN", "APPSECRET", "DBPWD", "DATABASEURL", "DBURL"]) {
+    assert.equal(isSensitiveKey(key), false, `isSensitiveKey(${JSON.stringify(key)}) must stay as it was`);
+  }
+  const ordinary = [
+    "MAX_TOKENS", "TOKENIZER_PATH", "OAUTH_CLIENT_ID", "OAUTH", "SERVICEOAUTH", "AUTHOR_NAME", "PWD", "COMPAT", "SECRETARY_NAME",
+    "input_tokens", "tokenUsage", "KEYBOARD_LAYOUT", "KEY_COUNT", "HYPERLOOM_SOURCE_SHA", "KB_STORE_URL", "CLAUDE_MODEL", "PATH",
+    "TOKEN", "SECRET", "PASSWORD", "AUTH", "INPUT_TOKENS", "PROMPTTOKENS", "DATABASE_NAME", "DB_HOST", "DBHOST", "URL", "DATABASE",
+    "CONNECTION_POOL", "MYDATABASE", "KEYSTONE_URL",
+  ];
+  for (const key of ordinary) assert.equal(endsInSensitiveWord(key), false, `endsInSensitiveWord(${JSON.stringify(key)})`);
+  assert.equal(endsInSensitiveWord(""), false);
+  // A name the rule already finds is found here too (the whole name with its boundaries out ends in the word); the two together are what a launch asks.
+  for (const key of ["serviceAuth", "SERVICE_TOKEN", "DATABASE_URL"]) {
+    assert.equal(isSensitiveKey(key), true);
+    assert.equal(endsInSensitiveWord(key), true);
+  }
+});
+
+test("isCredentialName: the rule, the glued endings, the short spellings of a password and the KEY endings", () => {
+  const credentials = [
+    "API_KEY", "DATABASE_URL", "KB_STORE_TOKEN", "SERVICEAUTH", "DATABASEURL", "GITHUBTOKEN", "SERVICEKEY", "SERVICE_KEYS", "serviceKey",
+    "DB_PASS", "MYSQL_PW", "APP_PSWD", "ADMIN_PASSCODE", "dbPass", "PASS", "MYSQL_PASS_FILE",
+    // The same spellings at the end of a word with no boundary before them.
+    "STOREPASSCODE", "DBPASS", "DBPW", "APPPSWD", "MYSQL_DBPASS", "STOREPASSCODE_FILE", "HOMEPASS",
+    "STORE_JWT", "STOREJWT", "STORE_BEARER", "STOREBEARER", "VPN_PSK", "VPNPSK", "ADMIN_TOTP", "TOTP", "PASSWORD_SALT", "SALT",
+    // A PIN, as the last word.
+    "MFA_PIN", "PIN", "cardPin",
+  ];
+  for (const key of credentials) assert.equal(isCredentialName(key), true, `isCredentialName(${JSON.stringify(key)})`);
+  const ordinary = [
+    "HYPERLOOM_SOURCE_SHA", "HYPERLOOM_ACTIVE_IMAGE_REF", "HYPERLOOM_ACTIVE_IMAGE_DIGEST", "CLAUDE_MODEL", "ANTHROPIC_MODEL", "KB_STORE_URL",
+    "MAX_TOKENS", "TOKENIZER_PATH", "OAUTH_CLIENT_ID", "AUTHOR_NAME", "PWD", "COMPAT", "COMPASS", "BYPASS_CACHE", "PASSTHROUGH", "PASSENGER_COUNT",
+    "KEYBOARD_LAYOUT", "KEY_COUNT", "TURKEY_COUNT",
+    // Words that end in `pass` and are not a password.
+    "ENCOMPASS", "OVERPASS", "UNDERPASS", "TRESPASS", "SURPASS", "IMPASS", "BYPASS", "BYPASS_CACHE",
+    "PIN_MEMORY", "SPIN_LOCK", "SPIN", "PINNED_VERSION",
+  ];
+  for (const key of ordinary) assert.equal(isCredentialName(key), false, `isCredentialName(${JSON.stringify(key)})`);
+  // isSensitiveKey, which masks the fields of payloads, does not read `pass` as a password.
+  assert.equal(isSensitiveKey("DB_PASS"), false);
+  assert.equal(isSensitiveKey("loop_pass"), false);
 });

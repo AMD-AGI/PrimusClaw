@@ -64,6 +64,7 @@ function readOne(raw: unknown, followed: boolean): ReviewStart {
     mergeNeedsConfirmation: heldOf(row),
     queued: queuedOf(row),
     mergeByRequester: row["merge_by_requester"] === true,
+    ...(row["origin"] === "on_behalf" ? { origin: "on_behalf" as const } : {}),
   };
 }
 

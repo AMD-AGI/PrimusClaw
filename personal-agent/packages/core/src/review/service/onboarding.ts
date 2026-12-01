@@ -54,6 +54,7 @@ interface Kept {
   readonly models: readonly string[];
   readonly note: string;
   readonly handoffId: string;
+  readonly origin: "on_behalf" | "";
   readonly askedAt: number;
   readonly asked: JsonObject;
   readonly group: boolean;
@@ -88,6 +89,7 @@ function keptOf(row: ReviewOnboarding): Kept | undefined {
     models: Array.isArray(r.models) ? r.models.filter((m): m is string => typeof m === "string" && m !== "") : [],
     note: str(r.note),
     handoffId: str(r.handoffId),
+    origin: r.origin === "on_behalf" ? "on_behalf" : "",
     askedAt: typeof r.askedAt === "number" ? r.askedAt : 0,
     asked: asked as JsonObject,
     group: r.group === true,
@@ -180,6 +182,7 @@ export class ReviewerOnboarding {
       models: [...ask.models],
       note: ctx.text,
       handoffId: ask.handoffId,
+      origin: ask.origin,
       askedAt: epochSeconds(this.deps.clock),
       asked: ctx.conversation.ref.wire as JsonObject,
       group: ctx.group,
@@ -481,6 +484,8 @@ export class ReviewerOnboarding {
       models: kept.models,
       named: [kept.actor.channelUserId],
       handoffId: fresh ? kept.handoffId : "",
+      // (it is Claw's record of the handoff that says where the request came from: an ask without it is an ordinary one)
+      origin: fresh ? kept.origin : "",
     });
     const message: InboundMessage = {
       type: "message",

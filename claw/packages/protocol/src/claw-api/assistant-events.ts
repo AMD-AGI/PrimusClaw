@@ -399,6 +399,14 @@ export interface AssistantReviewHandoff {
   merge: boolean;
   requester_note: string;
   /**
+   * Where the person's message came from, when it was not typed by them: `on_behalf`, a message their coordinator posted into their own
+   * chat for them (`channel_context.via` of the message, which Claw keeps in a closed set). The channel then does not push the person the
+   * stages of the review (its receipt, its card, its progress): Claw sums its end up for them (`review-digest.ts`), and a failure and a
+   * conflict still reach them at once. Absent for a message the person typed, and from a Claw that does not say; a value this field does
+   * not know is read as absent.
+   */
+  origin?: "on_behalf";
+  /**
    * What the router said in the same turn before handing the review over (another question of the person's answered), in order. Held
    * and never delivered on its own (`say-hold.ts`), so the channel's one answer carries it: the channel adds it to that answer. Absent
    * when nothing was said.

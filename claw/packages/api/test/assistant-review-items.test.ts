@@ -32,6 +32,9 @@
  *       state sync, by the sweep that follows its pull request, by a pull request closed without a merge and by the requester's stop (the
  *       route's and their assistant's work_stop); the
  *       owner's own stop and restart are not (they know), nor is a review of one's own
+ *   H3  a review the person's coordinator sent for them (`origin: on_behalf` on the handoff) is an item that says so (`params.origin`), written from
+ *       the record only: a body's `origin`, a handoff without one, and a request that names no handoff say nothing; a restart keeps it; when it
+ *       closes it carries the requester's mark as well as the reviewer's, each left out when that person stopped it themself
  *   G1  a review session is no worker: no role profile, no worker report at its turn's end, not an orphan to the task sweep
  *   G2  nothing the server queues reaches an acting session without the person's proof: work_send into a review is refused
  *   Q8b a requested review with no turn left is refused on the immediate path (a follow-up into its idle session) and halted
@@ -1562,6 +1565,61 @@ describe("assistant review items", { skip }, () => {
     await w.q("UPDATE claw_assistant_review_handoffs SET created_at = NOW() - make_interval(days => $1::int + 1) WHERE handoff_id = 'h-257'", [ri.REVIEW_HANDOFF_RETENTION_DAYS]);
     await handoff("h-later", [263], false);
     assert.deepEqual((await w.q("SELECT handoff_id FROM claw_assistant_review_handoffs WHERE handoff_id IN ('h-257', 'h-later') ORDER BY 1")).map((r) => r.handoff_id), ["h-later"]);
+  }));
+
+  test("H3 a review the coordinator sent for the person says so on its item, from the handoff's record only; a restart keeps it; its close marks the requester too", () => withEnv({
+    ...ROOMY, CLAW_REVIEW_FOR_OTHERS_MAX_ACTIVE: "20", CLAW_REVIEW_FOR_OTHERS_PER_REQUESTER_MAX_ACTIVE: "20", CLAW_ASSISTANT_MAX_ACTIVE_ITEMS: "20",
+  }, async () => {
+    const q = ((text: string, params?: unknown[]) => w.q(text, params as never)) as never;
+    const handoff = (id: string, prs: number[], origin?: "on_behalf") =>
+      ri.recordReviewHandoff(q, { handoffId: id, userId: "alice", reviewerUserId: "bob", prs: prs.map((n) => PR(n)), merge: true, ...(origin ? { origin } : {}) });
+    const params = async (r: Res) => {
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      return (await w.item(r.body.data.items[0].item_id)).params as Record<string, any>;
+    };
+    // Sent for the person: the item says so, and the answer to the channel has nothing more in it.
+    await handoff("h-behalf", [254], "on_behalf");
+    const behalf = await start("alice", { prs: [PR(254)], acting_as: "bob", review_only: false, handoff_id: "h-behalf" });
+    assert.equal((await params(behalf)).origin, "on_behalf");
+    assert.equal(behalf.body.data.items[0].origin, "on_behalf", "the answer says so: the channel goes quiet only on this word");
+    // A handoff without one (typed by the person, or written before), and a request with none: nothing is said, whatever the body says.
+    await handoff("h-typed", [255]);
+    const typedAnswer = await start("alice", { prs: [PR(255)], acting_as: "bob", review_only: false, handoff_id: "h-typed", origin: "on_behalf" });
+    assert.equal((await params(typedAnswer)).origin, undefined);
+    assert.equal("origin" in typedAnswer.body.data.items[0], false, "and the answer does not say it");
+    const noHandoff = await start("alice", { prs: [PR(256)], acting_as: "bob", origin: "on_behalf" });
+    assert.equal((await params(noHandoff)).origin, undefined);
+    assert.equal("origin" in noHandoff.body.data.items[0], false);
+    // A review of one's own is nobody's request: no origin there either.
+    assert.equal((await params(await start("carol", { prs: [PR(257)], origin: "on_behalf" }))).origin, undefined);
+    // Restarted by the reviewer, it is still the one the coordinator sent.
+    const restarted = await call("bob", `/v1/assistant/reviews/${behalf.body.data.items[0].item_id}/restart`, {});
+    assert.equal(restarted.status, 200, JSON.stringify(restarted.body));
+    const again = await w.item(restarted.body.data.item.item_id);
+    assert.deepEqual([again.params.origin, again.params.requested_by], ["on_behalf", "alice"]);
+    // It ends: the reviewer's mark and the requester's, once, together. A review the person typed has the reviewer's only; a stopped one neither.
+    await turnRan(again.worker_session_id);
+    await audit(again.worker_session_id, "gh_review_submit", "ok", "submitted", "bob", true);
+    await ri.syncReviewItem(again.item_id);
+    const closed = (await w.item(again.item_id)).params;
+    assert.deepEqual([Number.isInteger(closed.review_digest?.at), closed.requester_digest?.at === closed.review_digest?.at], [true, true]);
+    const typed = await askedOfBob({ prs: [PR(258)] });
+    await turnRan(typed.session_id);
+    await audit(typed.session_id, "gh_review_submit", "ok", "submitted", "bob", true);
+    await ri.syncReviewItem(typed.item_id);
+    const typedParams = (await w.item(typed.item_id)).params;
+    assert.deepEqual([Number.isInteger(typedParams.review_digest?.at), typedParams.requester_digest], [true, undefined]);
+    await handoff("h-stop", [259], "on_behalf");
+    const stopping = await start("alice", { prs: [PR(259)], acting_as: "bob", review_only: false, handoff_id: "h-stop" });
+    assert.equal((await call("alice", `/v1/work-items/${stopping.body.data.items[0].item_id}/stop`, {})).status, 200);
+    const stopped = (await w.item(stopping.body.data.items[0].item_id)).params;
+    // (who stopped it knows: the requester's own stop is in the reviewer's summary and not in the requester's)
+    assert.deepEqual([stopped.origin, Number.isInteger(stopped.review_digest?.at), stopped.requester_digest], ["on_behalf", true, undefined]);
+    await handoff("h-bob-stop", [262], "on_behalf");
+    const stoppedByBob = await start("alice", { prs: [PR(262)], acting_as: "bob", review_only: false, handoff_id: "h-bob-stop" });
+    assert.equal((await call("bob", `/v1/work-items/${stoppedByBob.body.data.items[0].item_id}/stop`, {})).status, 200);
+    const byBob = (await w.item(stoppedByBob.body.data.items[0].item_id)).params;
+    assert.deepEqual([byBob.review_digest, Number.isInteger(byBob.requester_digest?.at)], [undefined, true], "the reviewer's own stop is in the requester's summary and not in theirs");
   }));
 
   test("H2 handed over by the assistant or asked of the reviewer directly, a review merges as the reviewer's own setting says: four combinations, through the review service", () => withEnv({

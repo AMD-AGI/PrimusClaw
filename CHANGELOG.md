@@ -127,6 +127,32 @@ release version, and its `appVersion` stays `latest`.
   `limits.max_attempts`, and `POST .../cancel` stops the running one. Schema: two new tables, `claw_code_changes` and
   `claw_code_change_attempts`, created by `initDb`. `code_change` is now a reserved session config key. Needs a Brain of
   this release: an older one ignores the change, and every attempt ends `agent_failed`.
+- Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
+  run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
+  with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and
+  grant keys are), `metadata.plugin_overrides` and the manifest stored on the run keep `[sealed override secret of <task id>]` in its place, and the
+  `Idempotency-Key` hash of a request that sets one holds a keyed digest of the value (a request that sets none hashes as
+  before). Brain gives the application the value at every start, including a restart and a takeover, adds it to what it
+  scrubs from `exit.json`, errors and event lines, and the API scrubs it from the `last_exit` it stores (what the application returns through its
+  session MCP, and the files it writes, are not scrubbed: an application must not put the secret there); the sealed copy is
+  dropped when the run ends. A secret's rule has no `enum` or `pattern` (a plugin read returns the declaration), and an ordinary variable whose value is a
+  URL that carries a credential is refused whatever it is called. A secret of fewer than 8 characters, or that is the text
+  `[redacted]`, or that holds a control character (a line break, a tab, NUL), is refused, since it could not be scrubbed or put in an environment, and so is a
+  request that gives a secret's value again in its input, its resources, an ordinary variable, the plugin's own manifest or its
+  `Idempotency-Key` (`400 secret_override_repeated`). A launch that
+  sets a variable whose name looks like a credential (token, secret, password, credential, auth, `API_KEY`, those words and
+  compounds at the end of a name written without a boundary, such as `SERVICEAUTH` or `DATABASEURL`, the short spellings of a
+  password such as `DB_PASS` or `DBPASS`, or any name ending in `KEY` or `KEYS`) and that the plugin does not declare secret is refused with `400 plugin_overrides_invalid`; a
+  variable a plugin declares today is affected only if its name looks like a credential. Needs the API of this release to
+  declare `secret` (an older one refuses the declaration) and the Brain of this release to run such a run: the API serves a run
+  that holds sealed secrets only to a Brain that names the `override-secrets` feature in the `x-claw-app-run-features` header of
+  its requests (an older Brain gets `409 override_secrets_unsupported` and holds the run without starting it until it is
+  drained), and a Brain starts nothing while the API serves no value for a placeholder in the manifest; a Brain and an API
+  replica that both predate this release cannot be held back, so declare `secret` only after the rollout has finished.
+  The placeholder names the run, so no text of a plugin's manifest or a request is taken for it, and a plugin's manifest cannot
+  hold a value for a variable the plugin declares secret (`422 app_manifest_invalid`, at launch and when the plugin is written; of two `PUT`, `PATCH` or in-place upsert writes made at once to one version that each change
+  one of the manifest and the declaration, the second is `409 conflict`). See
+  `claw/docs/plugins.md`, "Secret variables".
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node
@@ -333,6 +359,25 @@ release version, and its `appVersion` stays `latest`.
   session bound to a pull request that no review item runs in is announced as any other). Deploy Claw before the personal agent: the personal agent needs the Claw release with this entry, or the person a
   review is asked of hears nothing of it until Claw is rolled. The summary key is `params.review_digest` on the item and its index is
   `idx_work_items_review_digest` (idempotent DDL at start); nothing else of the schema changes.
+- Claw, personal agent: a review sent for a person by their coordinator (a message posted into their own chat through the deployment's
+  on-behalf route, `channel_context.via: "on_behalf"`) is quiet on that person's side. Claw says so in a new optional field of the review
+  handoff, `review.origin: "on_behalf"` (the protocol's `AssistantReviewHandoff`; absent for a message the person typed, and a value a
+  channel does not know is read as absent, so a channel that ignores it keeps its old behaviour), keeps it in the handoff's record
+  (`claw_assistant_review_handoffs.origin`, nullable, idempotent DDL at start) and on the item the channel starts from it (`params.origin`,
+  also kept by a restart; a request's body cannot set it), and answers with it on that item (the optional `origin: "on_behalf"` of the
+  protocol's `StartedReview` in the answer to `POST /v1/assistant/reviews`). The personal agent goes quiet only for an item whose answer
+  says so, so an older Claw pod that took the handoff leaves the review told as any review is (its receipt, its card, its progress lines). Where it
+  goes quiet, the personal agent sends the person no receipt (unless the review waits for a slot, did not start, or its reviewer cannot be
+  reached for a confirmation), no card and no progress line but a failure. Claw sums up how those reviews ended (but not one the person
+  stopped themselves) in one message at the person's `/approvals summary` interval, apart from the summary the reviewer gets (`params.review_digest`): this one is kept on the item as
+  `params.requester_digest`, with its own index `idx_work_items_requester_digest`, and says how they ended (a line for each pull request, the
+  first eight, then how many more), whom the person asked (the reviewer's name, else who the review acts as), how many are still open and
+  how many failed. A failure still reaches the person at once through the personal agent's follow (what that follow does at its 24-hour
+  deadline is in the personal agent's changelog), and a merge that a conflict blocks through Claw's own notice to them, which is
+  unchanged. The echo line of such a request in the person's chat is written
+  by the deployment's plugin that serves `POST /primus-claw-agent/on-behalf` and is unchanged. Deploy Claw before the personal agent: the
+  personal agent needs the Claw release with this entry to be told `origin` (with an older Claw, or a pod of it that did not record it, it stays as it was), and a Claw ahead of a
+  personal agent that does not read the field only adds the summary to the old lines for a while.
 
 - Claw: a review whose held write lapsed is run again by the server instead of asking its reviewer "Review <pull request> again?". When
   the approval or merge a review held for the acting user went stale (the head moved before they answered) or expired (nobody

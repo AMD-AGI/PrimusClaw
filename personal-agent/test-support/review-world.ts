@@ -471,6 +471,8 @@ export interface ItemOptions {
   readonly queueReason?: string;
   /** The first item's board number. */
   readonly seqFrom?: number;
+  /** Claw says it recorded each item as sent for the asker by their coordinator (`ReviewStart.origin`). */
+  readonly origin?: "on_behalf";
   readonly model?: Partial<
     Pick<ReviewStart, "mergeNeedsConfirmation" | "mergeByRequester" | "model" | "ignored" | "fellBackFrom">
   >;
@@ -496,6 +498,7 @@ export function withItems(world: ReviewWorld, options: ItemOptions = {}): void {
           ? (options.queueReason ?? "")
           : (options.queued?.(p.pull.number) ?? ""),
       mergeByRequester: false,
+      ...(options.origin ? { origin: options.origin } : {}),
       ...options.model,
     }));
 }
@@ -541,6 +544,8 @@ export function handoffEvent(
     merge?: boolean;
     note?: string;
     handoffId?: string | null;
+    /** What Claw says of where the message came from (`review.origin`); left out when undefined. */
+    origin?: unknown;
     extra?: Record<string, unknown>;
   } = {},
 ): Record<string, unknown> {
@@ -551,6 +556,7 @@ export function handoffEvent(
     requester_note: options.note ?? `请 @Bob review 合入 ${PR}`,
   };
   if (options.handoffId !== null) review.handoff_id = options.handoffId ?? "h-1";
+  if (options.origin !== undefined) review.origin = options.origin;
   return {
     type: "assistant.action",
     event_id: options.eventId ?? "ev-h1",
@@ -589,14 +595,14 @@ export async function handBack(world: HandoffWorld, ...events: Record<string, un
 export class ClawReviewsHttp {
   readonly requests: { readonly headers: Record<string, string>; readonly body: Record<string, unknown> }[] = [];
   /** The handoffs the assistant recorded (`claw_assistant_review_handoffs`), by id. */
-  readonly handoffs = new Map<string, { merge: boolean; used: boolean; at: number }>();
+  readonly handoffs = new Map<string, { merge: boolean; used: boolean; at: number; origin: "on_behalf" | "" }>();
   private seq = 0;
 
   constructor(private readonly clock: FakeClock) {}
 
   /** The assistant recorded handoff `id` now (`recordReviewHandoff`). */
-  recordHandoff(id: string, merge = true): void {
-    this.handoffs.set(id, { merge, used: false, at: this.clock.epochMs() });
+  recordHandoff(id: string, merge = true, origin: "on_behalf" | "" = ""): void {
+    this.handoffs.set(id, { merge, used: false, at: this.clock.epochMs(), origin });
   }
 
   handle(url: string, init: RequestInit): Response {
@@ -608,6 +614,7 @@ export class ClawReviewsHttp {
     const refuse = (status: number, error: string) =>
       Response.json({ ok: false, error, message: "nothing was started", data: { field: "handoff_id" } }, { status });
     let reviewOnly = body.review_only === true;
+    let origin: "on_behalf" | "" = "";
     const id = typeof body.handoff_id === "string" ? body.handoff_id : "";
     if (id) {
       const handoff = this.handoffs.get(id);
@@ -616,6 +623,7 @@ export class ClawReviewsHttp {
       if (handoff.used) return refuse(409, "handoff_used");
       handoff.used = true;
       reviewOnly = reviewOnly || !handoff.merge;
+      origin = handoff.origin;
     }
     const items = (body.prs as { owner: string; repo: string; number: number }[]).map((pr) => {
       this.seq += 1;
@@ -626,6 +634,7 @@ export class ClawReviewsHttp {
         pr: { owner: pr.owner, repo: pr.repo, number: pr.number },
         ignored: [],
         review_only: reviewOnly,
+        ...(origin ? { origin } : {}),
       };
     });
     return Response.json({ ok: true, data: { items } });

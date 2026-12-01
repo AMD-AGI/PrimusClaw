@@ -61,7 +61,7 @@ const REMOTE_HIDDEN_KEYS = keysOf<RemoteHidden>()(["changed", "refused"]);
 const HIDDEN_CAPABILITY_KEYS = keysOf<RemoteHiddenCapabilities>()(["resumable", "hidden_count"]);
 const STARTED_REVIEW_KEYS = keysOf<StartedReview>()([
   "item_id", "seq", "title", "session_id", "pr", "message_id", "ignored", "review_only", "merge_needs_confirmation",
-  "merge_by_requester", "model", "fell_back_from", "queued",
+  "merge_by_requester", "model", "fell_back_from", "queued", "origin",
 ]);
 
 export type WireAssertions = [

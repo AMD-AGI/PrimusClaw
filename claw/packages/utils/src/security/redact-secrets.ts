@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-import { isSensitiveKey } from "./sensitive-keys.js";
+import { isCredentialName, isSensitiveKey } from "./sensitive-keys.js";
 
 // Secret redaction utilities used across Brain / API before any out-bound
 // write. redactSecrets() overwrites secret-shaped literals with
@@ -437,6 +437,31 @@ function locatorIsCredentialFree(value: string, depth: number): boolean {
   if (FS_PATH_RE.test(value)) return !segmentCarriesCredential(value);
   return false;
 }
+
+/**
+ * Whether the value is a URI (`scheme://...`) that carries a credential: inline user information, a credential in its
+ * query or fragment, a vendor-shaped token anywhere in it, or a path segment that is one. A value that is not a URI is not
+ * judged here. The same question {@link isCredentialFreeLocator} asks, put the other way round and for URIs only, for a caller
+ * that has to tell an endpoint from a connection string (`https://store.example/api` from `mongodb://user:secret@host/db`).
+ */
+export function isCredentialBearingUri(value: string): boolean {
+  // `jdbc:postgresql://...` wraps a URI in a scheme of its own: the URI inside is what is asked about.
+  const uri = URI_RE.exec(WRAPPED_URI_RE.exec(value)?.[1] ?? value);
+  if (!uri) return false;
+  if (!locatorIsCredentialFree(uri[0], 0)) return true;
+  // The names of the parameters, read as a person writes the name of a variable (`db_pass`, `psk`), which the rule for the fields of
+  // a payload that locatorIsCredentialFree applies does not read.
+  for (const params of [uri[4], uri[5]]) {
+    for (const param of (params ?? "").split(/[&;]/)) {
+      const eq = param.indexOf("=");
+      if (eq > 0 && isCredentialName(percentDecode(param.slice(0, eq)))) return true;
+    }
+  }
+  return false;
+}
+
+/** `scheme:other://...`: a URI inside another scheme, as a JDBC URL is. Group 1 is the inner URI. */
+const WRAPPED_URI_RE = /^[A-Za-z][A-Za-z0-9+.\-]*:(?=[A-Za-z][A-Za-z0-9+.\-]*:\/\/)(.*)$/;
 
 export interface RedactResult {
   text: string;

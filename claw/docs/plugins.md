@@ -410,7 +410,8 @@ and is returned by every plugin read. An invalid declaration is
   "args":  { "items": { "pattern": "^--[a-z-]+(=[A-Za-z0-9._-]+)?$" }, "maxItems": 4 },
   "env": {
     "SOURCE_SHA": { "pattern": "^[0-9a-f]{40}$", "description": "Commit to build from" },
-    "MODE": { "enum": ["fast", "full"] }
+    "MODE": { "enum": ["fast", "full"] },
+    "STORE_TOKEN": { "secret": true, "maxLength": 256, "description": "Credential of the store the app writes to" }
   },
   "sandbox_templates": {
     "runner": {
@@ -432,7 +433,7 @@ and is returned by every plugin read. An invalid declaration is
 | `image` | a string | Must be one of the plugin's `images[].repo`, or of the declaration's own `enum`. |
 | `model` | a string | String rule (below). A task runs on it; an app run gets it in every env name listed in `env` (an app run cannot override `model` when `env` is empty). |
 | `args`  | a list of strings | Appended to the app manifest's `command`. `items` is a string rule for each; `maxItems` 1-64 (default 16). |
-| `env`   | an object of name to string | One string rule per variable name the launch may set. At most 64 names. |
+| `env`   | an object of name to string | One string rule per variable name the launch may set. At most 64 names. A rule may add `"secret": true` for a credential (see "Secret variables"). App runs only. |
 | `sandbox_templates` | an object of template name to values | One declaration per template of the app manifest's `sandbox_templates` (at most 64), each naming at least one of the keys below. App runs only. |
 
 Per template, under `sandbox_templates.<name>`:
@@ -450,10 +451,15 @@ above a `max` of `"64"`; a decimal exponent above 64 is not accepted). A resourc
 set, and `requests`/`limits` take only `cpu`, `memory` and `ephemeral-storage`
 (the GPU count comes from `per_gpu_count` alone).
 
+A variable declared `"secret": true` cannot also be listed in `model.env`: the model is written into
+those variables by name, past the handling of `overrides.env`, so such a declaration is refused when it
+is written, and a launch's `model` is refused (`400 plugin_overrides_invalid`) when `model.env` names a variable
+named like a credential.
+
 A string rule is a small JSON Schema subset: `type` (`"string"`), `enum`
 (1-256 strings), `pattern` (an ECMAScript regular expression, at most 512
 characters; anchor it with `^...$`), `maxLength` (1-4096, default 4096) and
-`description`. Unknown keys are refused. Values and `enum` entries may not
+`description`; an `env` rule also takes `secret` (a boolean). Unknown keys are refused. Values and `enum` entries may not
 have leading or trailing whitespace. All pattern tests of one launch share a
 50 ms budget and run interruptibly, so a pattern that backtracks badly cannot
 stall the API: a value whose test does not finish in time is refused. Whether a
@@ -532,11 +538,106 @@ later reissue or extension of the grant uses). Agent Sandbox registers a templat
 `resources` and `gpu.sharedMemory` in place of its per-card sizes only from the
 release that reads them; an earlier one keeps sizing a GPU template per card.
 
+### Secret variables
+
+An `env` rule with `"secret": true` says the variable holds a credential, for
+example the token of a store the application writes to, given together with that
+store's address as a second, ordinary variable. No other rule has the key. A plugin read
+returns the declaration, and an `enum` or a `pattern` can be made to match exactly the secret,
+so a secret's rule has neither (`maxLength` bounds it). The
+launch still gives it in `overrides.env`, and the value is checked against the
+rule like any other (and must be at least 8 characters, hold no control character (U+0000 to U+001F, U+007F: a line break, a tab,
+NUL), and not be the text `[redacted]`: a shorter one, one with a line break in it, or that one, cannot be
+scrubbed from the application's output, and a NUL cannot be put in an environment variable, so it is `400 plugin_overrides_invalid`).
+What the platform then does with it:
+
+- **Sealed with the run.** The value goes into `claw_app_runs.override_secrets_enc`,
+  sealed as the run's MCP token and grant keys are (AES-256-GCM under the same
+  master key, bound to the run and the field), and nowhere else. `claw_tasks.metadata.plugin_overrides`
+  and the manifest stored on the run hold `[sealed override secret of <task id>]` where the value was; the log line
+  `plugin_overrides.applied` names the variable and not the value.
+- **A hash that cannot confirm a guess.** The `Idempotency-Key` hash of a request that
+  sets a secret variable holds a keyed digest of the value (HMAC-SHA-256 under a key
+  derived from the master key), not the value; the same request still hashes the same,
+  so a replay is answered, also after the plugin's declaration changed (the replay is
+  checked under the variables the run itself sealed, which its manifest's placeholders
+  name). A request that sets none hashes as it always did. The hash that is stored is
+  made from the declaration the admission itself checked and sealed under; if the plugin
+  made one of the request's variables secret after that check, the admission refuses
+  the request (`409 plugin_changed`, to be made again) instead of storing the value.
+- **Given to the application at every start.** Brain reads the opened values from
+  `GET /v1/internal/app-runs/:taskId/secrets` (`override_env`) when it builds the
+  application's start environment, so a restart and a Brain that takes the run over
+  give it again. They replace the placeholders in the manifest's `env`, and the
+  facilities named by `env_map` still come after them. The environment travels in the
+  execute request's `env` map, as the run's other credentials do.
+- **Scrubbed from what comes back.** The values join the set Brain removes from
+  `exit.json`, errors and forwarded event lines (and the API removes from the
+  `last_exit` it stores): the exact value, and its JSON-escaped form, is replaced by
+  `[redacted]`, the longest first, so a secret that holds another goes whole. A value the application changed first (encoded, cut) is not recognised.
+  That is the whole of the scrub. It does **not** cover what the application returns through its
+  session MCP: the results of a turn's `mcp__<server>__<tool>` calls go from Brain's MCP client to the model's context and the
+  transcript as the application answered them, without these values being looked for; nor does it cover the files the application
+  writes, those of the shared workspace included, which are stored and read as written. An application must not put
+  the secret into an MCP tool result (an error it returns there included) or into a file.
+- **Given once.** A request that gives a secret's value again in its `input`, its `resources`, an
+  ordinary variable, the plugin's own manifest or its `Idempotency-Key` (which the run's row keeps) is refused (`400 secret_override_repeated`, naming the variable), since the copy there would be
+  stored in the clear by the caller's own hand.
+- **Dropped when the run ends.** The move to `ended` clears the column, and deleting
+  the run's row removes it with the row.
+
+An ordinary variable's value that is a URL carrying a credential (`scheme://user:password@host`, a
+parameter named like a credential or a token in its query or fragment, also inside another scheme such as
+`jdbc:`) is refused too, whatever the variable is called (`400 plugin_overrides_invalid`): such a
+variable is declared `secret`. These checks of names and values are a safety net for a plugin author's
+slip, not a classifier of credentials: a plugin declares `secret` for every variable that holds one. A launch that sets a variable
+whose name looks like a credential, and which the plugin does not declare `secret`, is refused with `400 plugin_overrides_invalid` (`field`
+`overrides.env.<NAME>`): the same word rules that mask credential-named fields in
+stored events (token, secret, password, credential, auth, `API_KEY`, `SIGNING_KEY`, ...),
+those words and compounds at the end of a name written with no boundary in it (`SERVICEAUTH`, `GITHUBTOKEN`, `DATABASEURL`),
+the short spellings of a password, and the names a credential is often given (`jwt`, `bearer`, `psk`, `otp`, `salt`), alone or at
+the end of a word (`DB_PASS`, `DBPASS`, `MYSQL_PW`, `STOREPASSCODE`, `STORE_JWT`, `VPN_PSK`), and
+a name whose last word is `pin` (`MFA_PIN`), and any name that ends in `KEY` or `KEYS` (`SERVICEKEY`, `serviceKey`, `SERVICE_KEYS`). A credential word glued to the start or the middle
+of a word (`TOKENVALUE`) is not found: the rule goes by the name. Such a declaration can still be written; it is the launch
+that is refused, so a plugin that has to keep launching with other variables does. A
+variable that is not a credential and is named like one (`MONKEY`) is declared `"secret": true`
+and is only sealed. Only `env` values are sealed: `args` and `image` values are stored
+as given, and a credential does not belong in them.
+
+The placeholder names the run, so no text in a plugin's manifest or in a caller's request is
+taken for it; Brain looks for the run's own. A plugin's manifest cannot hold a value for a variable
+the plugin declares secret: the launch gives it. A write that would leave a plugin so is refused
+(`422 app_manifest_invalid`, an issue at `env.<NAME>`; at create, upsert, `PUT`/`PATCH` and new version,
+whichever of the manifest and the declaration the request changes, read against the other as it is stored; a `PUT`, `PATCH` or
+in-place upsert that changes one of them is made only while the other is still as it was read, so of two such writes made at once to
+the same version the second is `409 conflict` and is sent again; a new version is a new row with exactly the pair it checked), and so is
+a launch of a plugin stored so before (by an API without this check, or by hand).
+
+A plugin can declare `secret` only through an API of the release that has it: an older
+one refuses the declaration when it is written, and reads one stored by a newer API as
+invalid (it refuses every override of that plugin). A fleet that mixes releases is held
+safe in two of the three ways a run can reach the wrong peer. The API serves a run that holds sealed override secrets (`GET
+/v1/internal/app-runs/:taskId` and `.../secrets`) only to a Brain that names the
+`override-secrets` feature in the `x-claw-app-run-features` header, which every request of
+Brain's store carries; any other gets `409 override_secrets_unsupported`, so a Brain of an
+older release holds the run without starting it, and retries, until it is drained and a
+Brain of this release takes the run over. A Brain that finds the run's own placeholder in a manifest
+variable and no value served for it (an API replica of an older release answered its
+secrets read) starts nothing and tries again at the next tick, which does not count
+against the run's restarts; and a Brain that takes a running run over in that state does
+not take its set of secrets for complete, so it withholds the application's text, as it
+does while it cannot read the secrets at all, until an API that serves them answers. The third way cannot be stopped from here: a Brain and an API
+replica that both predate this release, one reading the run through the other, do not know
+the feature and would start the application with the placeholder. So a plugin declares
+`secret`, and is launched with it, only after the rollout of this release has finished,
+as with any feature that needs both sides.
+
 ### Audit
 
 The checked values are recorded on the task, in
 `metadata.plugin_overrides = { plugin_id, plugin_version, values }`; an app run
-also stores the manifest it actually ran with. The API logs
+also stores the manifest it actually ran with. A variable declared `secret` is
+`[sealed override secret of <task id>]` in both (see "Secret variables"). The API logs
 `plugin_overrides.applied` with the task, plugin, user and the overridden keys
 (`sandbox_templates.<name>.<key>` for a template), never the values. For an app run, `overrides` is part of what an
 `Idempotency-Key` is bound to; a request without it hashes as before.

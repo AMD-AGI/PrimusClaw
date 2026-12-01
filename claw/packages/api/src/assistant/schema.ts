@@ -105,6 +105,11 @@ export async function ensureAssistantSchema(client: pg.PoolClient): Promise<void
     `CREATE INDEX IF NOT EXISTS idx_work_items_review_digest ON claw_work_items(user_id, ((params->'review_digest'->>'at')::float8))
      WHERE kind = 'review' AND params ? 'review_digest'`,
   );
+  // The same for the one who asked, for a review sent on their behalf (`requester_digest`).
+  await client.query(
+    `CREATE INDEX IF NOT EXISTS idx_work_items_requester_digest ON claw_work_items((params->>'requested_by'), ((params->'requester_digest'->>'at')::float8))
+     WHERE kind = 'review' AND params ? 'requester_digest'`,
+  );
 
   await client.query(`
     CREATE TABLE IF NOT EXISTS claw_work_item_events (
@@ -339,6 +344,9 @@ export async function ensureAssistantSchema(client: pg.PoolClient): Promise<void
   // The router turn that handed it over (the person's message it answered): the channel answers that message about the review itself, in
   // one message, so the turn says nothing more (`say`, `deliverUnsaidAnswer`). Null on a handoff written before this column.
   await client.query("ALTER TABLE claw_assistant_review_handoffs ADD COLUMN IF NOT EXISTS message_id TEXT");
+  // Where the message that asked came from when the person did not type it (`channel_context.via`: `on_behalf`), read when the channel starts the
+  // review from this handoff, so that the item knows its request was sent for the person (`params.origin`). Null: typed, or a handoff written before.
+  await client.query("ALTER TABLE claw_assistant_review_handoffs ADD COLUMN IF NOT EXISTS origin TEXT");
 
   // A write the router proposed and the user confirms with one press (`schedules.ts`): creating or cancelling a scheduled task.
   // Nothing is done until the user answers; the row is the card's meaning and its one-time use.

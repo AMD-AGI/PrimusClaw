@@ -787,7 +787,10 @@ async function handOffReview(
     // One handoff per message, reviewer, pull requests and merge: a replayed call queues nothing more.
     const key = [reviewer.userId, merge ? "merge" : "review", ...prs.map((p) => `${p.owner}/${p.repo}#${p.number}`.toLowerCase()).sort()].join("\u0000");
     const eventId = deterministicEventId("assistant.review_handoff", claims.mid, key);
-    await recordReviewHandoff(q, { handoffId: eventId, userId, reviewerUserId: reviewer.userId, prs, merge, messageId: claims.mid });
+    // Sent for the person by their coordinator (`channel_context.via`): the review's stages are not pushed to them, and the record says so
+    // for the item that is started from it (`params.origin`).
+    const origin = message.context.via;
+    await recordReviewHandoff(q, { handoffId: eventId, userId, reviewerUserId: reviewer.userId, prs, merge, messageId: claims.mid, ...(origin ? { origin } : {}) });
     // What the turn said before this, held until it ended (`say-hold.ts`), does not go out on its own: the channel's answer is the
     // one message, and it carries these words (`held_says`), so nothing the person asked besides the review is lost.
     const held = await dropHeldSays(q, claims.mid);
@@ -798,6 +801,7 @@ async function handOffReview(
       prs: prs.map((p) => ({ owner: p.owner, repo: p.repo, number: p.number })),
       merge,
       requester_note: note.slice(0, REQUESTER_NOTE_MAX_CHARS),
+      ...(origin ? { origin } : {}),
       ...(held.length ? { held_says: held } : {}),
     };
     const payload: AssistantActionPayload = {

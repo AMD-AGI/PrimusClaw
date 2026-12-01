@@ -2540,10 +2540,12 @@ export async function initDb(): Promise<void> {
     // MCP token, the grant) so a replacement Brain can pick it up from here.
     //
     // `manifest` is a copy, not a reference: editing the plugin afterwards must
-    // not change a run that is already under way. `mcp_token_enc` and
-    // `grant_keys_enc` are sealed (see crypto/app-run-secrets.ts); nothing in
-    // this table is a credential in the clear. `archive` is reserved for the
-    // result archive and is not written yet.
+    // not change a run that is already under way. `mcp_token_enc`,
+    // `grant_keys_enc` and `override_secrets_enc` are sealed (see
+    // crypto/app-run-secrets.ts); nothing in this table is a credential in the
+    // clear (an env override its plugin declares secret is a placeholder in
+    // `manifest`). `archive` is reserved for the result archive and is not
+    // written yet.
     // With APP_RUNS_ENABLED off, a table that cannot be created or indexed (an old
     // database missing a column an index names) must not stop the API: it is
     // logged and skipped, and the schema guard decides what is fatal.
@@ -2595,6 +2597,12 @@ export async function initDb(): Promise<void> {
         logger.warn({ column: col, err: err instanceof Error ? err.message : String(err) }, "db.app_runs_alter_failed");
       });
     }
+    // The sealed values of the env overrides the plugin declares secret (`overridable.env.<NAME>.secret`), as one JSON
+    // object sealed like `grant_keys_enc`. Null for every run before it and for a run whose launch had none; cleared when
+    // the run ends. Additive: a row without it is read as having no override secrets.
+    await client.query("ALTER TABLE claw_app_runs ADD COLUMN IF NOT EXISTS override_secrets_enc TEXT").catch((err: unknown) => {
+      logger.warn({ column: "override_secrets_enc", err: err instanceof Error ? err.message : String(err) }, "db.app_runs_alter_failed");
+    });
     // The run's sandbox as callers read it (`pending` / `running` / `ended`) and when it
     // entered that state; maintained by every write that moves the run's state
     // (tasks/app-run-status.ts). A row written before these is read from its state.
@@ -3269,7 +3277,17 @@ export const MarketplaceDb = {
     return r.rows[0] as JsonObject;
   },
 
-  async pluginUpdate(id: number, patch: JsonObject): Promise<JsonObject | null> {
+  /**
+   * `opts.unchanged` names the stored `resource` and/or `overridable` that the caller's checks of this write read and did not
+   * change: the row is written only while it still holds them (compared as JSON, so key order does not matter), so a write checked
+   * against the other half of the pair cannot land beside a concurrent write that changed it. Null, as for a row that is gone, when
+   * it does not.
+   */
+  async pluginUpdate(
+    id: number,
+    patch: JsonObject,
+    opts: { unchanged?: { resource?: unknown; overridable?: unknown } } = {},
+  ): Promise<JsonObject | null> {
     const sets: string[] = [];
     const vals: unknown[] = [];
     let i = 1;
@@ -3294,8 +3312,16 @@ export const MarketplaceDb = {
     if (!sets.length) return this.pluginGetById(id, true);
     add("updated_at", new Date());
     vals.push(id);
+    const idAt = vals.length;
+    let unchanged = "";
+    for (const col of ["resource", "overridable"] as const) {
+      if (opts.unchanged && Object.hasOwn(opts.unchanged, col)) {
+        vals.push(JSON.stringify(opts.unchanged[col] ?? {}));
+        unchanged += ` AND ${col} = $${vals.length}::jsonb`;
+      }
+    }
     const r = await db.query(
-      `UPDATE plugins SET ${sets.join(", ")} WHERE id = $${i} AND deleted_at IS NULL RETURNING *`,
+      `UPDATE plugins SET ${sets.join(", ")} WHERE id = $${idAt} AND deleted_at IS NULL${unchanged} RETURNING *`,
       vals,
     ).catch((e: unknown) => {
       throw isTemporaryPublicViolation(e) ? temporaryPublicError() : e;

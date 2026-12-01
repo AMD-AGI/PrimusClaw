@@ -121,9 +121,11 @@ export function stageVerdict(stage: string): string {
  * Whether a change of the view is news to the asker, told at once: an end, a failure, a wait for the reviewer, and a conclusion that
  * needs the author's hands (changes requested, a comment). Not news: that the review waits for a slot, that it started, and an approval
  * that is not merged yet, which the end's line carries within minutes; a review may wait a day for CI, and the conclusions that ask
- * something of the author are told as they come.
+ * something of the author are told as they come. For a request the person's coordinator sent for them (`onBehalf`), only a failure is.
  */
-export function isNewsStage(stage: string): boolean {
+export function isNewsStage(stage: string, onBehalf = false): boolean {
+  // (a request the person's coordinator sent for them: only a failure is theirs to hear at once; Claw sums up how the rest ended)
+  if (onBehalf) return stage === "failed";
   const [kind, verdict] = stage.split(":");
   if (kind === "end" || kind === "failed" || kind === "wait") return true;
   return kind === "verdict" && (verdict === "request_changes" || verdict === "comment");

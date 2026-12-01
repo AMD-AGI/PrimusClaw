@@ -27,13 +27,14 @@
  * any other and Brain, which does not run apps yet, refuses it as not
  * implemented.
  */
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import type { PoolClient } from "pg";
 import {
   APP_GPU_RESOURCE,
   APP_MAX_RUNTIME_SEC,
   APP_SANDBOX_ROLES,
   appGrantTemplates,
+  appSecretOverridePlaceholder,
   appStopGraceSec,
   appTemplateWorkspace,
   templateMountRefusals,
@@ -54,6 +55,7 @@ import { devAuthBypassEnabled } from "../auth/middleware.js";
 import { isAdmin, type UserInfo } from "../auth/models.js";
 import { assertSessionCredentialsForDispatch, MissingPlatformKeyError, stampSessionCredentials } from "../auth/session-credentials.js";
 import { newMcpToken, sealAppRunSecret } from "../crypto/app-run-secrets.js";
+import { userEnvMasterKey } from "../crypto/user-env.js";
 import { sessionWithholdsSandboxKeys } from "../github-review/session-tools.js";
 import { db } from "../infra/db.js";
 import { canViewPlugin } from "../marketplace/plugins.js";
@@ -64,6 +66,8 @@ import {
   hasOverrides,
   overrideKeys,
   overridesAudit,
+  secretDefaultIssues,
+  secretEnvNames,
   storedOverridable,
   type OverrideValues,
 } from "../marketplace/plugin-overrides.js";
@@ -346,7 +350,10 @@ export interface AppRunRequest {
   auth: CallerAuth;
   body: { plugin_id?: unknown; input?: unknown; resources?: unknown; overrides?: unknown };
   idemKey: string | null;
-  /** Hash of the request body, computed once by the route (see appRunRequestHash). */
+  /**
+   * Hash of the request body, computed once by the route (see appRunRequestHash) for its replay checks. The hash
+   * stored with a run that has env overrides is not this one: see {@link storedRequestHash}.
+   */
   requestHash: string;
 }
 
@@ -368,6 +375,11 @@ export interface AppRunByKey {
   /** Null on a row written before the column existed. */
   createdBy: string | null;
   requestHash: string | null;
+  /**
+   * The env variables the run sealed as secrets, from the placeholders its stored manifest holds: the set its `requestHash`
+   * was computed under, whatever the plugin's declaration says now.
+   */
+  secretNames: string[];
 }
 
 /** The run an Idempotency-Key already created in this session, if any. */
@@ -377,11 +389,16 @@ export async function findAppRunByIdempotencyKey(
   q: { query: typeof db.query } = db,
 ): Promise<AppRunByKey | null> {
   const r = await q.query(
-    "SELECT task_id, created_by, request_hash FROM claw_app_runs WHERE session_id = $1 AND idempotency_key = $2",
+    "SELECT task_id, created_by, request_hash, manifest->'env' AS env FROM claw_app_runs WHERE session_id = $1 AND idempotency_key = $2",
     [sessionId, idemKey],
   );
-  const row = r.rows[0] as { task_id: string; created_by: string | null; request_hash: string | null } | undefined;
-  return row ? { taskId: row.task_id, createdBy: row.created_by, requestHash: row.request_hash } : null;
+  const row = r.rows[0] as { task_id: string; created_by: string | null; request_hash: string | null; env: unknown } | undefined;
+  if (!row) return null;
+  const placeholder = appSecretOverridePlaceholder(row.task_id);
+  const secretNames = isPlainObject(row.env)
+    ? Object.entries(row.env).filter(([, v]) => v === placeholder).map(([name]) => name)
+    : [];
+  return { taskId: row.task_id, createdBy: row.created_by, requestHash: row.request_hash, secretNames };
 }
 
 /** Canonical JSON: object keys sorted, so the same request hashes the same however it was spelled. */
@@ -395,16 +412,85 @@ function canonical(v: unknown): string {
 }
 
 /**
+ * The value of a secret override as the request hash holds it: a keyed digest
+ * (HMAC-SHA-256 under a key derived from the master key that seals the run's
+ * secrets), so the hash, which is stored in the clear, cannot be used to test
+ * guesses of the value the way a plain hash of the whole request could be. The
+ * same value under the same variable name gives the same digest, so a replay of
+ * the request still matches.
+ */
+function secretOverrideDigest(name: string, value: unknown): string {
+  const key = createHmac("sha256", userEnvMasterKey()).update("claw.app-run-request/secret-override-key/v1").digest();
+  return createHmac("sha256", key).update(`${name}\n${canonical(value)}`).digest("hex");
+}
+
+/**
+ * The `overrides` of a request as it is hashed: each env value named in `secretEnv`
+ * is replaced by its keyed digest. Anything else is left exactly as it came.
+ */
+function overridesForHash(overrides: unknown, secretEnv: ReadonlySet<string>): unknown {
+  if (secretEnv.size === 0 || !isPlainObject(overrides) || !isPlainObject(overrides.env)) return overrides;
+  const env = Object.fromEntries(
+    Object.entries(overrides.env).map(([name, value]) => [name, secretEnv.has(name) ? { keyed_digest: secretOverrideDigest(name, value) } : value]),
+  );
+  return { ...overrides, env };
+}
+
+/**
  * What an Idempotency-Key is bound to: the request's plugin, input, resources and
  * overrides. `overrides` joins the hashed document only when the request has
  * one, so a request without it hashes as it did before the field existed.
+ *
+ * `secretEnv` names the env overrides the plugin declares secret
+ * ({@link secretEnvOverrideNames}); their values enter the hash as keyed digests.
+ * A request that sets none of them hashes exactly as before.
  */
-export function appRunRequestHash(body: { plugin_id?: unknown; input?: unknown; resources?: unknown; overrides?: unknown }): string {
+export function appRunRequestHash(
+  body: { plugin_id?: unknown; input?: unknown; resources?: unknown; overrides?: unknown },
+  secretEnv: ReadonlySet<string> = new Set(),
+): string {
   const doc: Record<string, unknown> = { plugin_id: body.plugin_id, input: body.input, resources: body.resources ?? null };
-  if (body.overrides !== undefined && body.overrides !== null) doc.overrides = body.overrides;
+  if (body.overrides !== undefined && body.overrides !== null) doc.overrides = overridesForHash(body.overrides, secretEnv);
   return createHash("sha256")
     .update(`claw.app-run-request/v1\n${canonical(doc)}`)
     .digest("hex");
+}
+
+/** `doc` with its `env` entry for each of `names` set to `placeholder`; `doc` itself when there are none. */
+function putPlaceholders<T extends { env?: Record<string, string> }>(doc: T, names: string[], placeholder: string): T {
+  if (names.length === 0) return doc;
+  return { ...doc, env: { ...(doc.env ?? {}), ...Object.fromEntries(names.map((name) => [name, placeholder])) } };
+}
+
+/**
+ * The hash to store with the run. A request without env overrides is hashed the same
+ * whichever of its variables are secret, so the route's hash is the one. One that has
+ * env overrides is hashed again from the variables THIS admission sealed, which come from
+ * the plugin row it checked the request against: the route read the declaration earlier,
+ * and a plugin that made a variable secret in between would otherwise leave a plain hash,
+ * which holds the value, beside the sealed copy.
+ */
+function storedRequestHash(req: AppRunRequest, secrets: Record<string, string> | undefined): string {
+  const overrides = req.body.overrides;
+  if (!isPlainObject(overrides) || !isPlainObject(overrides.env) || Object.keys(overrides.env).length === 0) return req.requestHash;
+  return appRunRequestHash(req.body, new Set(Object.keys(secrets ?? {})));
+}
+
+/**
+ * The names among the request's `overrides.env` that the plugin declares
+ * `secret: true`, for {@link appRunRequestHash}. Reads only the plugin's
+ * declaration, and only when the request sets an env override at all; a plugin
+ * that is not there declares nothing, and the admission refuses it later.
+ */
+export async function secretEnvOverrideNames(
+  body: { plugin_id?: unknown; overrides?: unknown },
+  q: { query: typeof db.query } = db,
+): Promise<Set<string>> {
+  const env = isPlainObject(body.overrides) && isPlainObject(body.overrides.env) ? body.overrides.env : undefined;
+  const id = body.plugin_id;
+  if (!env || Object.keys(env).length === 0 || typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return new Set();
+  const row = (await q.query("SELECT overridable FROM plugins WHERE id = $1", [id])).rows[0] as { overridable: unknown } | undefined;
+  return row ? secretEnvNames(row.overridable, Object.keys(env)) : new Set();
 }
 
 export async function activeAppRunTaskId(sessionId: string, client: { query: typeof db.query } | PoolClient): Promise<string | null> {
@@ -427,8 +513,11 @@ export async function checkAppRunRequest(
 ): Promise<AppRunOutcome | {
   pluginId: number; manifest: AppManifestV1; input: Record<string, unknown>;
   resolved: ResolvedAppResources; plan: AppRunPlan;
-  /** The checked overrides and what is recorded about them; absent when the request had none. */
-  overrides?: { values: OverrideValues; audit: Record<string, unknown> };
+  /**
+   * The checked overrides and what is recorded about them; absent when the request had none. `values` and `audit` hold
+   * a secret variable's placeholder; `secrets` holds the values, by variable name, and goes only to the run's sealed column.
+   */
+  overrides?: { values: OverrideValues; audit: Record<string, unknown>; secrets: Record<string, string> };
 }> {
   if (!ports.enabled()) return refuse(501, "app_runs_disabled");
   // A session that acts as a user keeps its owner's keys out of every sandbox it is given, and an application's sandbox is made with
@@ -459,6 +548,11 @@ export async function checkAppRunRequest(
   const issues = validateAppManifest(rawManifest);
   if (issues.length > 0) return refuse(422, "app_manifest_invalid", { issues: issueText(issues) });
   let manifest = rawManifest as AppManifestV1;
+  // A variable the plugin declares secret is one whose value a launch gives, sealed. A value for it in the manifest itself would be a
+  // credential kept in the plugin and copied to every run's manifest in the clear, and left out of what Brain scrubs. (A plugin write
+  // refuses the same, with the same list; a plugin stored before that, or by hand, is refused here.)
+  const defaulted = secretDefaultIssues(manifest, row.overridable);
+  if (defaulted.length > 0) return refuse(422, "app_manifest_invalid", { issues: issueText(defaulted) });
 
   // 1b. Run-time overrides: only what the plugin declares, checked before any
   // of them is applied, and the result is a manifest that must still be valid
@@ -477,9 +571,9 @@ export async function checkAppRunRequest(
       });
     }
   }
-  let overrides: { values: OverrideValues; audit: Record<string, unknown> } | undefined;
+  let overrides: { values: OverrideValues; audit: Record<string, unknown>; secrets: Record<string, string> } | undefined;
   if (hasOverrides(checkedOverrides.values)) {
-    const values = checkedOverrides.values;
+    const { values, secrets } = checkedOverrides;
     if (values.image !== undefined && isPlainObject(req.body.resources) && req.body.resources.image !== undefined) {
       return refuse(400, "plugin_overrides_invalid", {
         problems: [{ field: "overrides.image", reason: "resources.image is also set; give the image once" }],
@@ -489,15 +583,28 @@ export async function checkAppRunRequest(
     const after = validateAppManifest(effective);
     if (after.length > 0) return refuse(400, "plugin_overrides_invalid", { issues: issueText(after) });
     manifest = effective;
-    overrides = { values, audit: overridesAudit(values, row) };
+    overrides = { values, audit: overridesAudit(values, row), secrets };
   }
 
   // 2. The input.
   if (!isPlainObject(req.body.input)) return refuse(400, "input_must_be_object");
   const input = req.body.input;
   const limit = manifest.limits?.input_max_bytes ?? APP_INPUT_MAX_BYTES_DEFAULT;
-  const size = Buffer.byteLength(JSON.stringify(input), "utf8");
+  const serializedInput = JSON.stringify(input);
+  const size = Buffer.byteLength(serializedInput, "utf8");
   if (size > limit) return refuse(413, "input_too_large", { max_bytes: limit });
+  // A secret override is sealed so that it is stored nowhere else; the same value given again in the input, the resources, an
+  // ordinary variable, the plugin's own manifest or the Idempotency-Key (which the run's row keeps) would be stored there in the clear
+  // (and, but for the manifest, enter the request's hash). Refused, by variable name, so it is given once.
+  if (overrides && Object.keys(overrides.secrets).length > 0) {
+    const elsewhere = [serializedInput, JSON.stringify(req.body.resources ?? null), JSON.stringify(overrides.values), JSON.stringify(manifest), req.idemKey ?? ""];
+    // The plain spelling and the JSON-escaped one (a value with a quote or a backslash is written escaped in a serialised document).
+    const occursIn = (text: string, value: string): boolean => text.includes(value) || text.includes(JSON.stringify(value).slice(1, -1));
+    const repeated = Object.entries(overrides.secrets)
+      .filter(([, value]) => elsewhere.some((text) => occursIn(text, value)))
+      .map(([name]) => name);
+    if (repeated.length > 0) return refuse(400, "secret_override_repeated", { variables: repeated });
+  }
 
   // 3. The resources, requested explicitly and clamped to the platform caps.
   const resolvedOrIssues = resolveAppResources(manifest, req.body.resources, ports.caps(), ports.containerCaps());
@@ -616,7 +723,14 @@ export async function admitAppRun(
   const checked = await checkAppRunRequest(req, ports);
   if ("statusCode" in checked) return checked;
   const { pluginId, manifest, input, resolved, plan, overrides } = checked;
+  const requestHash = storedRequestHash(req, overrides?.secrets);
   const taskId = newTaskId();
+  // The marker the check left where a secret override's value was becomes this run's own placeholder, by variable name, in what is
+  // stored of the run: its manifest and its task's audit. A text that names the run cannot be one a plugin or a caller wrote.
+  const secretNames = Object.keys(overrides?.secrets ?? {});
+  const placeholder = appSecretOverridePlaceholder(taskId);
+  const storedManifest = putPlaceholders(manifest, secretNames, placeholder);
+  const storedAudit = overrides ? { ...overrides.audit, values: putPlaceholders(overrides.audit.values as { env?: Record<string, string> }, secretNames, placeholder) } : undefined;
   const grantId = newGrantId();
   const maxRuntimeSec = appRunMaxRuntimeSec(manifest, req.body.resources);
   const grantRun: AppGrantRun = { grantId, taskId, sessionId: req.sessionId, userId: req.user.userId, pluginId };
@@ -644,7 +758,7 @@ export async function admitAppRun(
   try {
     issued = await withTimeout(APP_GRANT_ISSUE_TIMEOUT_MS, "grant issue", (signal) => ports.grant.issue(
       grantRun,
-      manifest,
+      storedManifest,
       {
         resources: resolved,
         templates: appGrantTemplates(manifest, resolved),
@@ -683,6 +797,19 @@ export async function admitAppRun(
       if (!(await holdPluginForAdmission(client, pluginId))) {
         return { commit: false, value: refuse(404, "plugin_not_found") };
       }
+      // The request was checked against the plugin as it was read before the hold. A plugin that made one of the variables the run's
+      // manifest sets secret since (one the launch overrides, or a default of the plugin's own) would have its value stored in the
+      // clear beside a declaration that says not to: the row cannot change now, so it is read again, and the request is refused, to
+      // be made again, if a variable is secret that the check did not seal.
+      const manifestNames = Object.keys(manifest.env ?? {});
+      if (manifestNames.length > 0) {
+        const held = (await client.query("SELECT overridable FROM plugins WHERE id = $1", [pluginId])).rows[0] as { overridable: unknown } | undefined;
+        const sealed = new Set(Object.keys(overrides?.secrets ?? {}));
+        const unsealed = [...secretEnvNames(held?.overridable, manifestNames)].filter((name) => !sealed.has(name));
+        if (unsealed.length > 0) {
+          return { commit: false, value: refuse(409, "plugin_changed", { message: "the plugin's declaration changed while the request was admitted; make it again", variables: unsealed }) };
+        }
+      }
 
       await stampSessionCredentials(req.sessionId, req.user, client);
 
@@ -694,7 +821,7 @@ export async function admitAppRun(
         mode: "app",
         workspace_id: plan.workspaceId,
         sandbox_spec: plan.sandboxSpec,
-        ...(overrides ? { metadata: { plugin_overrides: overrides.audit } } : {}),
+        ...(storedAudit ? { metadata: { plugin_overrides: storedAudit } } : {}),
       }, client);
       if (isCreateRefusal(created)) {
         const value = isSandboxWorkspaceRefusal(created)
@@ -710,18 +837,22 @@ export async function admitAppRun(
         `INSERT INTO claw_app_runs (
            task_id, session_id, plugin_id, manifest, idempotency_key, state, mcp_token_enc,
            grant_id, grant_keys_enc, grant_limits, grant_expires_at, created_by, request_hash, grant_templates,
-           sandbox_state, sandbox_since
-         ) VALUES ($1, $2, $3, $4::jsonb, $5, 'provisioning', $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb, 'pending', NOW())`,
+           sandbox_state, sandbox_since, override_secrets_enc
+         ) VALUES ($1, $2, $3, $4::jsonb, $5, 'provisioning', $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb, 'pending', NOW(), $14)`,
         [
-          taskId, req.sessionId, pluginId, JSON.stringify(manifest), req.idemKey,
+          taskId, req.sessionId, pluginId, JSON.stringify(storedManifest), req.idemKey,
           sealAppRunSecret(newMcpToken(), taskId, "mcp_token"),
           issued ? grantId : null,
           issued?.keys ? sealAppRunSecret(JSON.stringify(sanitiseKeys(issued.keys)), taskId, "grant_keys") : null,
           issued ? JSON.stringify(issued.limits ?? resolved.grant) : null,
           issued?.expiresAt ?? null,
           req.user.userId,
-          req.requestHash,
+          requestHash,
           issued?.templates ? JSON.stringify(issued.templates) : null,
+          // The values of the overrides the plugin declares secret, sealed like the grant's keys; everything stored beside them holds placeholders.
+          overrides && Object.keys(overrides.secrets).length > 0
+            ? sealAppRunSecret(JSON.stringify(overrides.secrets), taskId, "override_secrets")
+            : null,
         ],
       );
       // The task's deadline is the run's own: its time limit counted from the run's

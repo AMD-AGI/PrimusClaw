@@ -25,6 +25,12 @@ export interface StartedReview {
   pr: PrRef;
   /** The turn id of the session's first message (`claw-pending-<id>`), for a caller that follows that turn's stream. */
   message_id: string | null;
+  /**
+   * Present on a review asked of someone else that Claw recorded as sent for the asker by their coordinator (`origin: "on_behalf"` on the
+   * handoff it was started from): Claw sums up how it ended for the asker (`review-digest.ts`), so the channel need not push them its stages.
+   * A channel goes quiet only for an item that says so: an older Claw does not, and neither does a request that names no such handoff.
+   */
+  origin?: "on_behalf";
   /** What the request named that the review does not take (a review asked of someone else runs on their settings). */
   ignored?: Array<"model" | "effort">;
   /** The review never merges. */
