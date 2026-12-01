@@ -438,6 +438,16 @@ function locatorIsCredentialFree(value: string, depth: number): boolean {
   return false;
 }
 
+/**
+ * Whether the value is a URI (`scheme://...`) that carries a credential: inline user information, a credential in its
+ * query or fragment, a vendor-shaped token anywhere in it, or a path segment that is one. A value that is not a URI is not
+ * judged here. The same question {@link isCredentialFreeLocator} asks, put the other way round and for URIs only, for a caller
+ * that has to tell an endpoint from a connection string (`https://store.example/api` from `mongodb://user:secret@host/db`).
+ */
+export function isCredentialBearingUri(value: string): boolean {
+  return URI_RE.test(value) && !locatorIsCredentialFree(value, 0);
+}
+
 export interface RedactResult {
   text: string;
   hits: number;

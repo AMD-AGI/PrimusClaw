@@ -69,7 +69,7 @@ const DECL = {
   env: {
     SOURCE_SHA: { pattern: "^[0-9a-f]{40}$" },
     KB_STORE_URL: { pattern: "^https://[a-z0-9.-]+/[a-z0-9/-]*$" },
-    KB_STORE_TOKEN: { secret: true, pattern: "^[A-Za-z0-9_-]+$" },
+    KB_STORE_TOKEN: { secret: true, maxLength: 64 },
   },
 };
 

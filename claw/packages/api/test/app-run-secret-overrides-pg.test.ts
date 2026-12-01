@@ -68,7 +68,7 @@ const DECL = {
   env: {
     SOURCE_SHA: { pattern: "^[0-9a-f]{40}$" },
     KB_STORE_URL: { pattern: "^https://[a-z0-9.-]+/[a-z0-9/-]*$" },
-    KB_STORE_TOKEN: { secret: true, pattern: "^[A-Za-z0-9_-]+$" },
+    KB_STORE_TOKEN: { secret: true, maxLength: 64 },
   },
 };
 /** The variables a plugin that already ran on the platform declares: none of them is a credential. */
@@ -82,7 +82,7 @@ const LIVE_DECL = {
 };
 /** A variable that is not named like a credential, declared ordinary and then secret, for the cases where the declaration changes under a request. */
 const ACCESS_ORDINARY = { env: { STORE_ACCESS: { pattern: "^[A-Za-z0-9_-]+$" } } };
-const ACCESS_SECRET = { env: { STORE_ACCESS: { secret: true, pattern: "^[A-Za-z0-9_-]+$" } } };
+const ACCESS_SECRET = { env: { STORE_ACCESS: { secret: true, maxLength: 64 } } };
 /** A plugin written before `secret` existed that declares a credential-named variable as an ordinary one. */
 const UNFLAGGED_DECL = {
   env: {
@@ -280,6 +280,13 @@ describe("a secret env override of an app run", { skip }, () => {
       assert.ok(!glued.body.includes(value));
     }
     assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before, "nothing was written");
+    // A URL that carries a credential is one whatever its variable is called: refused as an ordinary variable's value.
+    const uri = "mongodb://app:Hs82Kd01Qw71Lp5Zx@db.example.invalid/app";
+    const asUri = await create({ env: { NOTE: uri } }, { plugin_id: noteModelPlugin });
+    assert.equal(asUri.statusCode, 400, asUri.body);
+    assert.equal(asUri.json().problems[0].field, "overrides.env.NOTE");
+    assert.ok(!asUri.body.includes("Hs82Kd01Qw71Lp5Zx"));
+    assert.deepEqual({ tasks: await count("claw_tasks"), runs: await count("claw_app_runs") }, before, "nothing was written");
     // The same plugin's ordinary variable is fine, and the same value on a variable declared secret is fine.
     const plain = await create({ env: { KB_STORE_URL: STORE } }, { plugin_id: unflaggedPlugin });
     assert.equal(plain.statusCode, 200, plain.body);
@@ -289,7 +296,7 @@ describe("a secret env override of an app run", { skip }, () => {
 
   // S5
   test("a secret that fails its rule or is too short is refused, and the answer does not echo it", async () => {
-    for (const bad of ["has spaces in it !!", "short-7", "Ab3-xYz"]) {
+    for (const bad of ["y".repeat(65), "short-7", "Ab3-xYz"]) {
       const res = await create({ env: { KB_STORE_TOKEN: bad } });
       assert.equal(res.statusCode, 400, `${bad}: ${res.body}`);
       assert.equal(res.json().error, "plugin_overrides_invalid");

@@ -543,8 +543,8 @@ release that reads them; an earlier one keeps sizing a GPU template per card.
 An `env` rule with `"secret": true` says the variable holds a credential, for
 example the token of a store the application writes to, given together with that
 store's address as a second, ordinary variable. No other rule has the key. A plugin read
-returns the declaration, so a secret's rule cannot list its values (`enum`) or be a
-literal pattern (`^abc123$`); a pattern that describes the shape of the value is fine. The
+returns the declaration, and an `enum` or a `pattern` can be made to match exactly the secret,
+so a secret's rule has neither (`maxLength` bounds it). The
 launch still gives it in `overrides.env`, and the value is checked against the
 rule like any other (and must be at least 8 characters, and not the text `[redacted]`: a shorter one, or that one, cannot be
 scrubbed from the application's output, so it is `400 plugin_overrides_invalid`).
@@ -580,8 +580,10 @@ What the platform then does with it:
 - **Dropped when the run ends.** The move to `ended` clears the column, and deleting
   the run's row removes it with the row.
 
-A launch that sets a variable whose name looks like a credential, and which the plugin
-does not declare `secret`, is refused with `400 plugin_overrides_invalid` (`field`
+An ordinary variable's value that is a URL carrying a credential (`scheme://user:password@host`, or a
+token in its query or fragment) is refused too, whatever the variable is called
+(`400 plugin_overrides_invalid`): such a variable is declared `secret`. A launch that sets a variable
+whose name looks like a credential, and which the plugin does not declare `secret`, is refused with `400 plugin_overrides_invalid` (`field`
 `overrides.env.<NAME>`): the same word rules that mask credential-named fields in
 stored events (token, secret, password, credential, auth, `API_KEY`, `SIGNING_KEY`, ...),
 those words and compounds at the end of a name written with no boundary in it (`SERVICEAUTH`, `GITHUBTOKEN`, `DATABASEURL`),

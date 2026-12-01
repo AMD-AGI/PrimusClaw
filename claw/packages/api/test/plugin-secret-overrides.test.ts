@@ -16,6 +16,7 @@
  *   C2 a secret value is still held to its rule, and the refusal does not echo it
  *   C4 a secret that is the replacement text itself is refused
  *   C3 a secret too short to be scrubbed is refused (7 characters), one that can be is accepted (8)
+ *   U1 a URL that carries a credential is refused as an ordinary variable's value, whatever the variable is called; endpoints pass
  *   N1 a name that looks like a credential and is not declared secret is refused; declared secret it is accepted
  *   N2 the names a live plugin declares overridable today are not credential-looking and still pass
  *   H1 the Idempotency-Key hash of a request that sets no secret env is the one it always was
@@ -55,7 +56,7 @@ const DECL = {
   env: {
     SOURCE_SHA: { pattern: "^[0-9a-f]{40}$" },
     STORE_URL: { pattern: "^https://[a-z0-9.-]+/[a-z0-9/-]*$" },
-    STORE_TOKEN: { secret: true, pattern: "^[A-Za-z0-9_-]+$" },
+    STORE_TOKEN: { secret: true, maxLength: 64 },
     PLAIN_NOTE: { secret: false, maxLength: 8 },
   },
 };
@@ -110,19 +111,14 @@ test("`secret` is a boolean on an env rule and is no key of any other rule", () 
   const asModel = checkOverrides({ model: "kbt_Zk3Qp9Lw7Xv2Nb5Hd8Ts1Ay4Ge6Rj0Uc" }, mixed, "app");
   assert.ok(!asModel.ok);
   assert.deepEqual(asModel.problems, [{ field: "overrides.model", reason: "the plugin does not declare this overridable" }]);
-  // A declaration is returned by plugin reads: a secret's rule cannot hold the secret, as a list or as a literal pattern.
-  assert.deepEqual(
-    overridableDeclarationProblems({ env: { A_NAME: { secret: true, enum: ["kbt_Zk3Qp9Lw7Xv2"] } } }),
-    [{ field: "overridable.env.A_NAME.enum", reason: "a secret's rule cannot list its values: the declaration is returned by plugin reads" }],
-  );
-  for (const pattern of ["kbt_Zk3Qp9Lw7Xv2", "^kbt_Zk3Qp9Lw7Xv2$", "^kbt_Zk3Qp9Lw7Xv2", "kbt_Zk3Qp9Lw7Xv2$"]) {
-    assert.deepEqual(
-      overridableDeclarationProblems({ env: { A_NAME: { secret: true, pattern } } }),
-      [{ field: "overridable.env.A_NAME.pattern", reason: "a secret's rule cannot be a literal: the declaration is returned by plugin reads" }],
-      pattern,
-    );
+  // A declaration is returned by plugin reads, and an enum or a pattern can be made to match exactly the secret, in any spelling
+  // (`^(?:the_secret)$` too): a secret's rule has neither, and a length bound is all it takes.
+  const refusal = (key: string) => ({ field: `overridable.env.A_NAME.${key}`, reason: "a secret's rule cannot have an enum or a pattern, which could be made to hold the secret: the declaration is returned by plugin reads" });
+  assert.deepEqual(overridableDeclarationProblems({ env: { A_NAME: { secret: true, enum: ["kbt_Zk3Qp9Lw7Xv2"] } } }), [refusal("enum")]);
+  for (const pattern of ["kbt_Zk3Qp9Lw7Xv2", "^kbt_Zk3Qp9Lw7Xv2$", "^(?:kbt_Zk3Qp9Lw7Xv2)$", "^kbt_[A-Za-z0-9]{12}$"]) {
+    assert.deepEqual(overridableDeclarationProblems({ env: { A_NAME: { secret: true, pattern } } }), [refusal("pattern")], pattern);
   }
-  assert.deepEqual(overridableDeclarationProblems({ env: { A_NAME: { secret: true, pattern: "^kbt_[A-Za-z0-9]{16,}$", maxLength: 64 } } }), []);
+  assert.deepEqual(overridableDeclarationProblems({ env: { A_NAME: { secret: true, maxLength: 64, description: "the store's credential" } } }), []);
   // An ordinary variable may list its values, and a literal pattern is its own business.
   assert.deepEqual(overridableDeclarationProblems({ env: { A_NAME: { enum: ["fast", "full"] }, B_NAME: { secret: false, enum: ["x"] }, C_NAME: { pattern: "^fast$" } } }), []);
   assert.throws(() => normalizeOverridable({ env: { A_NAME: { secret: "yes" } } }), BadRequestError);
@@ -183,11 +179,15 @@ test("a model is not given into a variable named like a credential", () => {
 
 // C2
 test("a secret value is held to its rule, and the refusal does not name the value", () => {
-  const bad = "has spaces and !! in it";
+  const bad = "x".repeat(65);
   const r = checkOverrides({ env: { STORE_TOKEN: bad } }, PLUGIN, "app");
   assert.ok(!r.ok);
-  assert.deepEqual(r.problems, [{ field: "overrides.env.STORE_TOKEN", reason: "does not match the pattern the plugin declares" }]);
+  assert.deepEqual(r.problems, [{ field: "overrides.env.STORE_TOKEN", reason: "must be at most 64 characters" }]);
   assert.ok(!JSON.stringify(r).includes(bad));
+  // A value with surrounding whitespace is refused like any other, and not echoed either.
+  const padded = checkOverrides({ env: { STORE_TOKEN: ` ${TOKEN}` } }, PLUGIN, "app");
+  assert.ok(!padded.ok);
+  assert.ok(!JSON.stringify(padded).includes(TOKEN));
   // The same name, undeclared, is the existing refusal; and a launch's other problems do not release the secret.
   const mixed = checkOverrides({ env: { STORE_TOKEN: TOKEN, SOURCE_SHA: "HEAD" } }, PLUGIN, "app");
   assert.ok(!mixed.ok);
@@ -290,6 +290,34 @@ describe("a name that looks like a credential", () => {
     assert.ok(r.ok);
     assert.deepEqual(r.secrets, { KB_STORE_URL: "https://store.example.invalid" });
   });
+});
+
+// U1
+test("a URL that carries a credential is refused as an ordinary variable's value, whatever the variable is called", () => {
+  const plugin = (secret?: boolean) => ({ ...PLUGIN, overridable: { env: { STORE_CONN: secret ? { secret } : {}, STORE_ENDPOINT: {}, STORE_REF: {} } } });
+  const withCredential = [
+    "mongodb://user:password@db.example.invalid/app", "postgres://app:Zk3Qp9Lw7Xv2@db.example.invalid:5432/app", "redis://:Zk3Qp9Lw7Xv2@cache.example.invalid",
+    "https://token@store.example.invalid/api", "https://store.example.invalid/cb#access_token=Zk3Qp9Lw7Xv2Nb5Hd8Ts1",
+  ];
+  for (const value of withCredential) {
+    const r = checkOverrides({ env: { STORE_CONN: value } }, plugin(), "app");
+    assert.ok(!r.ok, value);
+    assert.deepEqual(r.problems, [{
+      field: "overrides.env.STORE_CONN",
+      reason: "the value is a URL that carries a credential, so the plugin must declare this variable with \"secret\": true",
+    }]);
+    assert.ok(!JSON.stringify(r).includes("Zk3Qp9Lw7Xv2"), "the refusal names the value");
+    // Declared secret, it is sealed.
+    const sealed = checkOverrides({ env: { STORE_CONN: value } }, plugin(true), "app");
+    assert.ok(sealed.ok, value);
+    assert.deepEqual(sealed.secrets, { STORE_CONN: value });
+  }
+  // An endpoint, an image reference and the like are not credentials.
+  for (const value of ["https://store.example.invalid/api", "https://store.example.invalid/api/v1?page=2", "http://127.0.0.1:8080", "registry.example.invalid/fw@sha256:" + "ab".repeat(32)]) {
+    const r = checkOverrides({ env: { STORE_ENDPOINT: value } }, plugin(), "app");
+    assert.ok(r.ok, `${value}: ${JSON.stringify(r)}`);
+    assert.deepEqual(r.values, { env: { STORE_ENDPOINT: value } });
+  }
 });
 
 // N2

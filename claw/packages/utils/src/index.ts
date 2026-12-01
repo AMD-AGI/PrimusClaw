@@ -5,7 +5,7 @@ export { sleep, setLongTimeout, MAX_TIMER_DELAY_MS, type LongTimeout } from "./a
 export { constantTimeEquals } from "./security/constant-time.js";
 export {
   redactSecrets, redactLogSecrets, safePreview, scanForSecretLeak, looksLikeCredentialValue,
-  looksLikeVersionString, isCredentialFreeLocator,
+  looksLikeVersionString, isCredentialFreeLocator, isCredentialBearingUri,
   type RedactResult, type ScanHit,
 } from "./security/redact-secrets.js";
 export { redactStoredText, redactStoredValue } from "./security/stored-secrets.js";

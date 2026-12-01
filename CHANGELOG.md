@@ -122,7 +122,9 @@ release version, and its `appVersion` stays `latest`.
   `Idempotency-Key` hash of a request that sets one holds a keyed digest of the value (a request that sets none hashes as
   before). Brain gives the application the value at every start, including a restart and a takeover, adds it to what it
   scrubs from `exit.json`, errors and event lines, and the API scrubs it from the `last_exit` it stores; the sealed copy is
-  dropped when the run ends. A secret of fewer than 8 characters, or that is the text `[redacted]`, is refused, since it could not be scrubbed, and so is a
+  dropped when the run ends. A secret's rule has no `enum` or `pattern` (a plugin read returns the declaration), and an ordinary variable whose value is a
+  URL that carries a credential is refused whatever it is called. A secret of fewer than 8 characters, or that is the text
+  `[redacted]`, is refused, since it could not be scrubbed, and so is a
   request that gives a secret's value again in its input, its resources, an ordinary variable, the plugin's own manifest or its
   `Idempotency-Key` (`400 secret_override_repeated`). A launch that
   sets a variable whose name looks like a credential (token, secret, password, credential, auth, `API_KEY`, those words and

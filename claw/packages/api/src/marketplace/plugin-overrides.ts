@@ -40,7 +40,7 @@
  */
 import { createContext, runInContext } from "node:vm";
 import { APP_SECRET_OVERRIDE_MARKER, SCRUB_MIN_SECRET_LENGTH, SCRUB_REPLACEMENT } from "@claw/protocol";
-import { isCredentialName } from "@claw/utils";
+import { isCredentialBearingUri, isCredentialName } from "@claw/utils";
 import { BadRequestError } from "../shared/errors.js";
 
 /** The surfaces a plugin is launched from. */
@@ -163,9 +163,6 @@ export const OVERRIDE_LIMITS = {
    */
   patternBudgetMs: 50,
 } as const;
-
-/** A pattern with no regular-expression syntax in it but its anchors: the text it matches, written out. */
-const LITERAL_PATTERN_RE = /^\^?[A-Za-z0-9_\-:/@=+%~]+\$?$/;
 
 /** The variable names an app manifest accepts; the manifest validator has the last word on reserved names. */
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -321,13 +318,13 @@ function declarationProblems(v: Record<string, unknown>, out: OverrideProblem[],
           if (isPlainObject(rule) && rule.secret !== undefined && typeof rule.secret !== "boolean") {
             out.push({ field: `${at}.secret`, reason: "must be true or false" });
           }
-          // A declaration is returned by every plugin read: it cannot hold the values of a secret, listed or written out as a pattern.
+          // A declaration is returned by every plugin read, and a list or a pattern can be made to match exactly the secret: a secret's
+          // rule has neither (its length can be bounded).
           if (isPlainObject(rule) && rule.secret === true) {
-            if (rule.enum !== undefined) {
-              out.push({ field: `${at}.enum`, reason: "a secret's rule cannot list its values: the declaration is returned by plugin reads" });
-            }
-            if (typeof rule.pattern === "string" && LITERAL_PATTERN_RE.test(rule.pattern)) {
-              out.push({ field: `${at}.pattern`, reason: "a secret's rule cannot be a literal: the declaration is returned by plugin reads" });
+            for (const key of ["enum", "pattern"] as const) {
+              if (rule[key] !== undefined) {
+                out.push({ field: `${at}.${key}`, reason: "a secret's rule cannot have an enum or a pattern, which could be made to hold the secret: the declaration is returned by plugin reads" });
+              }
             }
           }
         }
@@ -731,6 +728,11 @@ export function checkOverrides(
         const s = checkStringValue(v, rule, `${at}.${name}`, out, patterns);
         if (s === undefined) continue;
         if (rule.secret !== true) {
+          // A URL that carries a credential (a connection string) is a credential whatever the variable is called.
+          if (isCredentialBearingUri(s)) {
+            out.push({ field: `${at}.${name}`, reason: "the value is a URL that carries a credential, so the plugin must declare this variable with \"secret\": true" });
+            continue;
+          }
           entries.push([name, s]);
         } else if (s.length < SCRUB_MIN_SECRET_LENGTH) {
           out.push({ field: `${at}.${name}`, reason: `a secret must be at least ${SCRUB_MIN_SECRET_LENGTH} characters, or it cannot be scrubbed from the application's output` });
