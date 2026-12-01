@@ -750,7 +750,7 @@ describe("assistant review items", { skip }, () => {
     }
   });
 
-  test("Q3b fifteen pull requests in one request asked of someone else: ten start, five wait, and each that ends lets the next one start (2026-11-06)", () => withEnv({
+  test("Q3b fifteen pull requests in one request asked of someone else: ten start, five wait, and each that ends lets the next one start", () => withEnv({
     CLAW_REVIEW_FOR_OTHERS_MAX_ACTIVE: "40", CLAW_REVIEW_FOR_OTHERS_PER_REQUESTER_MAX_ACTIVE: "30",
     CLAW_GITHUB_REVIEWS_PER_TOKEN_PER_HOUR: "1000", CLAW_GITHUB_REVIEWS_PER_HOUR: "1000",
   }, async () => {
@@ -1875,7 +1875,7 @@ describe("assistant review items", { skip }, () => {
     return row.content as string;
   }
 
-  test("RS1 the owner's own review that ends without an approval tells them why and what is next (2026-11-11: nothing was said)", async () => {
+  test("RS1 the owner's own review that ends without an approval tells them why and what is next (nothing was said)", async () => {
     await w.user("alice");
     // CI alone held the approval back: the review waits for CI on that head and says so, naming the check.
     const ci = await one("alice", { review_only: false });

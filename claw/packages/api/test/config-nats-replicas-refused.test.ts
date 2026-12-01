@@ -70,7 +70,7 @@ test("R5 a zero replica count falls back to the working default instead of being
     + "object below inherits, so taking it literally is an API that exits "
     + "while provisioning its first stream");
   assert.equal(TASK_STREAM_REPLICAS, 3,
-    "the task stream is the one the 2026-09-01 outage was on; a create it "
+    "the task stream is the one the earlier outage was on; a create it "
     + "refuses is a deployment that never reaches POST /sessions at all");
   assert.equal(EVENT_STREAM_REPLICAS, 3,
     "and the event stream is created first, so it is the object the start-up dies on");

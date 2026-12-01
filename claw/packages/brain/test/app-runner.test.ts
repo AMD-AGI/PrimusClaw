@@ -366,7 +366,7 @@ test("T15 a sandbox lost after the app finished ends the run as a success with i
   assert.deepEqual(h.world.liveReaders(), []);
 });
 
-test("T15b a Brain that takes over a run whose sandbox went while nobody held it reads the final (the 2026-11-08 run)", async () => {
+test("T15b a Brain that takes over a run whose sandbox went while nobody held it reads the final", async () => {
   // As the row stood when the takeover came: still `running`, the recorded sandbox gone
   // (ContainerStatusUnknown, then deleted), and `final: true, returncode: 0` on shared storage.
   const world = new World(MANIFEST, {

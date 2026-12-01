@@ -98,7 +98,7 @@ const NEVER_REFUSALS = [
 
 // ── reading the state ────────────────────────────────────────────────────────
 
-test("the 2026-11-17 sandbox: an account at its per-user limit is a wait for capacity, not an unschedulable pod", () => {
+test("an account at its per-user limit is a wait for capacity, not an unschedulable pod", () => {
   for (const phase of ["NotReady", "Pending"]) {
     const w = readWaitingState(admitted(onWorkload(PER_USER_LIMIT), phase));
     assert.equal(w?.kind, "queued", phase);

@@ -28,7 +28,7 @@ const { classifyTaskFailure, classifyRetryableReason } = __test__;
 const natsTimeout = () => NatsError.errorForCode("TIMEOUT");
 
 test("S1 a JetStream TIMEOUT, a 503 and a reconnect are retryable; a refusal is not", () => {
-  assert.equal(isRetryable(natsTimeout()), true, "the 2026-11-06 error itself");
+  assert.equal(isRetryable(natsTimeout()), true, "the error itself");
   assert.equal(isRetryable(NatsError.errorForCode("503")), true, "no responders: a stream between leaders");
   assert.equal(isRetryable(NatsError.errorForCode("DISCONNECT")), true);
   assert.equal(isRetryable(NatsError.errorForCode("CONNECTION_REFUSED")), true);

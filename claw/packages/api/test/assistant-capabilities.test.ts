@@ -199,7 +199,7 @@ test("K4 the router is told to answer any question about itself from claw_capabi
   }
   const abilities = renderRouterAbilities(["agent-board"], true);
   assert.match(abilities, /call claw_capabilities first/);
-  assert.doesNotMatch(abilities, /changes go through a work item that asks them first/, "the false limit of 2026-11-23 is gone");
+  assert.doesNotMatch(abilities, /changes go through a work item that asks them first/, "the false limit is gone");
   assert.match(abilities, /Your own tools change things themselves, with no worker: claw_capabilities lists which act at once \(acts_at_once\)/);
   assert.match(abilities, /Never say every change needs a worker or a confirmation\./);
 });

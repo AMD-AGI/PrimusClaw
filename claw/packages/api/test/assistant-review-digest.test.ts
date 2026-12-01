@@ -98,7 +98,7 @@ describe("the review summary", { skip }, () => {
     assert.equal((await says("bob")).length, 1);
   });
 
-  test("S2 five reviews of three pull requests, three of them of one, are one message of three lines (2026-11-24 14:53 to 15:49: fifteen lines)", async () => {
+  test("S2 five reviews of three pull requests, three of them of one, are one message of three lines (fifteen lines)", async () => {
     await w.user("bob");
     await writes("bob", "请帮我看看");
     for (const [i, [number, verdict, merged]] of ([[926, "request_changes", false], [926, "request_changes", false], [926, "request_changes", false], [927, "request_changes", false], [928, "approve", true]] as const).entries()) {

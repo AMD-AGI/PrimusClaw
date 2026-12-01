@@ -145,7 +145,7 @@ async function runFailing(err: () => unknown, deliveryCount = 1) {
 }
 
 for (const [name, err] of [
-  ["a bare NatsError TIMEOUT (the 2026-11-06 error itself)", natsTimeout],
+  ["a bare NatsError TIMEOUT (the error itself)", natsTimeout],
   ["a NatsError TIMEOUT wrapped by the hands KV read", handsKvTimeout],
   ["a NatsError TIMEOUT wrapped by the DAG binding write", bindingWriteTimeout],
 ] as const) {
