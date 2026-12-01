@@ -89,8 +89,11 @@ export const PROMPTS_MAX = 20;
 export const ANSWER_MAX = 600;
 const TITLE_MAX = 80;
 const TITLES_MAX = 5;
-/** Nothing typed in a seat's session (or its terminal) for this long: the question may be put to it. */
-export const QUIET_MS = 10 * 60_000;
+/**
+ * Nothing typed in a seat's session (or its terminal) for this long: the guess's one question may be put to it. Only that question waits
+ * for this: nobody asked for it, so it may wait for the user to be away. A task the user handed to the seat does not (`terminalBusy`).
+ */
+export const PROBE_QUIET_MS = 10 * 60_000;
 /** A question not answered by then is given up, and the guess is made without it. */
 export const PROBE_TIMEOUT_MS = 15 * 60_000;
 /** How long a seat waits to be asked before it is guessed without its answer. */
@@ -492,11 +495,30 @@ export interface RosterSeat {
 
 /**
  * Whether someone is at a conversation of the machine's (one entry of `capabilities.resumable`): it is doing something now, or it was
- * written within {@link QUIET_MS}. What both the question put to a seat and a task typed into a terminal wait for.
+ * written within {@link PROBE_QUIET_MS}. What the question put to a seat waits for (a task handed to a seat waits only for
+ * {@link terminalBusy}).
  */
 export function conversationActive(r: Row, now: number): boolean {
   if (r.state === "live" && r.activity !== "idle") return true;
-  return typeof r.updated_at === "number" && now - r.updated_at * 1000 < QUIET_MS;
+  return typeof r.updated_at === "number" && now - r.updated_at * 1000 < PROBE_QUIET_MS;
+}
+
+/**
+ * Whether a task must wait for this conversation (one entry of `capabilities.resumable`, live in a terminal that the connector types
+ * into): a turn is running there or waits for the user's answer (`working`, `waiting`), or the connector does not say what it
+ * is doing. At its prompt (`idle`, which the connector reads from Claude Code's own record of the turn ending) it is free, however
+ * recently its transcript was written: that write is the turn that just ended, not a person. What a person is doing in that terminal
+ * right now is guarded where it can be seen: a turn they started is `working`, and the connector holds a message back while the
+ * input box holds their half-typed text, or the screen is scrolled back or shows a question (`terminal_busy` after its own wait).
+ *
+ * The report can lag behind a turn the user started this moment: the connector looks at its conversations every `sessionsWatchMs` (10 s;
+ * at once after a hook) and reports a change in the heartbeat it then sends. A message typed in that window is queued by Claude Code
+ * behind that turn, as any message typed into a terminal that is busy is (`devenv_send` types into such a terminal without waiting for
+ * anything). The ten-minute rule this replaces did not close that window reliably either: its `updated_at` is the conversation list's,
+ * which the connector refreshes every `catalogMs` (2 minutes).
+ */
+export function terminalBusy(r: Row): boolean {
+  return r.state === "live" && r.activity !== "idle";
 }
 
 /** A seat as dispatch and the roster read it now: its machine, agent, session, a conversation of its folder open in a terminal, and its tasks. */
@@ -670,7 +692,6 @@ export async function seatsLive(owner: string, onlineWindowMs: number = REMOTE_A
   )).rows as Row[];
   const sessionIds = seats.map((s) => s.current_session_id).filter((x): x is string => typeof x === "string" && activity.has(x));
   const modes = await modesOf(q, sessionIds);
-  const now = Date.now();
   for (const seat of seats) {
     const connector = connectors.find((c) => String(c.connector_id) === String(seat.connector_id));
     const online = connector?.online === true;
@@ -714,7 +735,7 @@ export async function seatsLive(owner: string, onlineWindowMs: number = REMOTE_A
     else if (unsupported) base = "unsupported";
     else if (reading?.state === "waiting_for_you" || running.some((r) => r.waiting)) base = "waiting_for_you";
     else if (reading?.state === "working" || running.length) base = "working";
-    else if (session?.read_only === true || (terminal && (!terminal.typed || (raw ? conversationActive(raw, now) : true)))) base = "in_terminal";
+    else if (session?.read_only === true || (terminal && (!terminal.typed || (raw ? terminalBusy(raw) : true)))) base = "in_terminal";
     else base = "idle";
     out.set(String(seat.seat_id), {
       seat, machine: machineOf(connector), online, connector, agent, base, state: base === "idle" && queue.length ? "queued" : base,
@@ -1265,7 +1286,7 @@ export async function seatInputs(q: Querier, seat: Row, onlineWindowMs: number =
 
 /**
  * Whether the seat's session may be asked now: its machine online, the session open through Claw (not a terminal it only watches), not
- * working or waiting, nothing in it for {@link QUIET_MS}, and no conversation of that folder open in a terminal with anything going on
+ * working or waiting, nothing in it for {@link PROBE_QUIET_MS}, and no conversation of that folder open in a terminal with anything going on
  * or anything typed within that time.
  */
 export function mayAsk(seat: Row, online: boolean, activity: Row | undefined, conversations: Row[], now: number): boolean {
@@ -1276,7 +1297,7 @@ export function mayAsk(seat: Row, online: boolean, activity: Row | undefined, co
     new Date(activity.updated_at ?? 0).getTime() || 0,
     ...events.map((e) => new Date(e.occurred_at ?? 0).getTime() || 0),
   );
-  if (now - last < QUIET_MS) return false;
+  if (now - last < PROBE_QUIET_MS) return false;
   for (const r of conversations) {
     if (r.cwd === seat.cwd && conversationActive(r, now)) return false;
   }
