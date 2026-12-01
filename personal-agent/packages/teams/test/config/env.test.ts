@@ -1,7 +1,11 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/** The Teams settings for Service Bus: a namespace reached as the worker's own identity, or the connection strings. */
+/**
+ * The Teams settings for Service Bus: a namespace reached as the worker's own identity, or the connection strings. The
+ * outbound queue's side (the send connection string) is read with OUTBOUND_MODE=servicebus, the default;
+ * OUTBOUND_MODE=direct posts to Teams itself and has no outbound queue.
+ */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TeamsConfigError, teamsSettingsFromEnv, type Env } from "../../src/config/env.js";
@@ -45,6 +49,32 @@ test("without a namespace the connection strings are used as before", () => {
   assert.equal(s.bus.listenConnectionString, "l");
   assert.equal(s.bus.sendConnectionString, "s");
   assert.throws(() => teamsSettingsFromEnv({}), refused(/SERVICEBUS_LISTEN_CONNECTION_STRING/));
+  assert.throws(
+    () => teamsSettingsFromEnv({ SERVICEBUS_LISTEN_CONNECTION_STRING: "l" }),
+    refused("SERVICEBUS_SEND_CONNECTION_STRING is required"),
+  );
+});
+
+test("OUTBOUND_MODE=direct needs the inbound queue only: the send connection string is not required or kept", () => {
+  const direct = { OUTBOUND_MODE: "direct", BOT_MSI_CLIENT_ID: CLIENT_ID, SERVICEBUS_LISTEN_CONNECTION_STRING: "l" };
+  for (const env of [direct, { ...direct, SERVICEBUS_SEND_CONNECTION_STRING: "s" }]) {
+    const s = teamsSettingsFromEnv(env);
+    assert.equal(s.outboundMode, "direct");
+    assert.equal(s.bus.listenConnectionString, "l");
+    assert.equal(s.bus.sendConnectionString, "");
+  }
+  assert.throws(
+    () => teamsSettingsFromEnv({ OUTBOUND_MODE: "direct", BOT_MSI_CLIENT_ID: CLIENT_ID }),
+    refused(/SERVICEBUS_LISTEN_CONNECTION_STRING/),
+  );
+});
+
+test("the release gate's test entry needs no bot identity and no queue, whichever mode the environment names", () => {
+  for (const env of [{}, { OUTBOUND_MODE: "direct" }, { OUTBOUND_MODE: "servicebus" }]) {
+    const s = teamsSettingsFromEnv(env, { queues: false });
+    assert.equal(s.bot.msiClientId, "");
+    assert.equal(s.bus.sendConnectionString, "");
+  }
 });
 
 for (const namespace of ["sb://example-ns.servicebus.windows.net/", "primus-safe", "primus-safe.example.com"]) {

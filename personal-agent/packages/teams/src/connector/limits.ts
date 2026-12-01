@@ -12,7 +12,7 @@ export interface ConnectorLimits {
   readonly maxAttempts: number;
   /** The first backoff, doubled after every failure. */
   readonly backoffMs: number;
-  /** A longer Retry-After is not waited for: the queue takes the message instead. */
+  /** A longer Retry-After is not waited for: the send is given up and fails. */
   readonly maxRetryAfterMs: number;
   /** Everything one send does (token, requests, waits) together, enforced, not just checked. */
   readonly sendDeadlineMs: number;
@@ -21,8 +21,6 @@ export interface ConnectorLimits {
   readonly openRequestTimeoutMs: number;
   /** Everything one createConversation does together. */
   readonly openDeadlineMs: number;
-  /** A conversation stays on the queue until it has been quiet this long (the relay's cold start was 15-44 s). */
-  readonly queueStickyMs: number;
 }
 
 export const DEFAULT_LIMITS: ConnectorLimits = {
@@ -35,5 +33,4 @@ export const DEFAULT_LIMITS: ConnectorLimits = {
   openAttempts: 2,
   openRequestTimeoutMs: 8_000,
   openDeadlineMs: 12_000,
-  queueStickyMs: 60_000,
 };

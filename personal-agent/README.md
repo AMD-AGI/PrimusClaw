@@ -90,10 +90,12 @@ flowchart LR
   queue (`packages/teams-ingress`, an Azure Function) verifies the Bot Framework token, binds it to the activity's
   serviceUrl and queues the activity unchanged; it holds no state and no business logic.
 - **Outbound.** By default the worker hands replies to the outbound queue, which the ingress's outbound trigger posts
-  (signing in as the bot's user-assigned managed identity). With
-  `OUTBOUND_MODE=direct` it posts to the Bot Connector itself, which is what Teams' streaming and message deletion need;
-  the queue stays as the fallback. The bot's token is only ever sent to Bot Connector hosts on an allow-list
-  (`packages/teams/src/connector/hosts.ts`).
+  (signing in as the bot's user-assigned managed identity; no streaming, no deletes). With
+  `OUTBOUND_MODE=direct` it posts to the Bot Connector itself, which is what Teams' streaming and message deletion need.
+  Nothing is behind it: there is no queue fallback, a send that is not confirmed as delivered, after any retries its failure allows,
+  is logged, counted (`personal_agent_outbound_undelivered_total`) and fails like any other failed step, and the next
+  message to the conversation goes direct again. The two paths are never mixed in one process. The bot's token is only
+  ever sent to Bot Connector hosts on an allow-list (`packages/teams/src/connector/hosts.ts`).
 - **State.** One SQLite database (`PA_DB_PATH`): links between chat identities and Claw, sessions, conversation
   references, subscriptions, pending approvals, feedback. Credentials in it are encrypted with Fernet keys
   (`PA_ENCRYPTION_KEYS`).
@@ -245,7 +247,8 @@ never strands them behind a lock. Give the pod the default 30 s grace or more.
 To answer real people it needs, besides Claw: a Teams bot registration and app package, the ingress in front of the
 inbound queue (the released Function package: [quick start](docs/quickstart.md#4-the-ingress)), and a Service Bus
 namespace with the two queues (sessions enabled on the inbound one). For the default outbound mode the same ingress
-posts the outbound queue to the Bot Connector, which needs a bot that is a user-assigned managed identity.
+posts the outbound queue to the Bot Connector, which needs a bot that is a user-assigned managed identity;
+`OUTBOUND_MODE=direct` has no outbound queue.
 
 ## Configuration
 
@@ -254,7 +257,8 @@ values (all but the release gate's test entry); [`docs/configuration.md`](docs/c
 In short:
 
 - **Required:** `CLAW_API_URL`, `SAFE_API_URL`, `PUBLIC_BASE_URL`, `PA_ENCRYPTION_KEYS`, and either
-  `SERVICEBUS_NAMESPACE` (with the worker identity) or the two `SERVICEBUS_*_CONNECTION_STRING`s. Direct outbound mode
+  `SERVICEBUS_NAMESPACE` (with the worker identity) or the two `SERVICEBUS_*_CONNECTION_STRING`s (with
+  `OUTBOUND_MODE=direct` only `SERVICEBUS_LISTEN_CONNECTION_STRING`: there is no outbound queue). Direct outbound mode
   adds the bot's identity (`BOT_*`).
 - **Secrets** (`PA_ENCRYPTION_KEYS`, `PA_EXCHANGE_CLIENT_SECRET`, and a deployment's GitHub App key) come from the
   environment by default, or from Azure Key Vault with `SECRETS_SOURCE=keyvault`. Put them in a secret store, never in

@@ -8,12 +8,12 @@
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import test from "node:test";
-import { TokenError } from "../../src/connector/errors.js";
+import { TokenError, UndeliverableError } from "../../src/connector/errors.js";
 import { ConnectorOutbox } from "../../src/connector/outbox.js";
 import { ClientSecretTokenProvider } from "../../src/connector/tokens/client-secret.js";
 import { BOT_CONNECTOR_SCOPE } from "../../src/connector/tokens/federated.js";
 import { FakeClock } from "../../../../test-support/clock.js";
-import { envelope, FakeTeams, json, Queue, RecordingLogger, settle, type Answer } from "./fakes.js";
+import { envelope, FakeTeams, json, RecordingLogger, settle, type Answer } from "./fakes.js";
 
 const CLIENT_ID = "00000000-0000-0000-0000-0000000000c1";
 const TENANT = "00000000-0000-0000-0000-0000000000c2";
@@ -106,10 +106,8 @@ test("concurrent callers share one client secret fetch", async () => {
 test("a 401 from the connector invalidates the client secret token and the send is retried", async () => {
   const fake = new FakeTeams(clock());
   fake.answers = [new Response(null, { status: 401 }), json(201, { id: "teams-9" })];
-  const queue = new Queue();
-  const outbox = new ConnectorOutbox({ tokens: provider(fake), fallback: queue, clock: fake.clock, fetch: fake.fetch });
+  const outbox = new ConnectorOutbox({ tokens: provider(fake), clock: fake.clock, fetch: fake.fetch });
   assert.deepEqual(await settle(fake.clock, outbox.publish(envelope("hi"))), { activityId: "teams-9" });
-  assert.deepEqual(queue.sent, []);
   assert.deepEqual(
     fake.calls.map((c) => c.headers["authorization"]),
     ["Bearer fed-token-1", "Bearer fed-token-2"],
@@ -163,20 +161,20 @@ test("an answer without a token is refused", async () => {
   await assert.rejects(provider(fake).get(), /without a usable token/);
 });
 
-test("a refused client secret sends the message to the queue after one try", async () => {
+test("a refused client secret fails the send after one try", async () => {
   const fake = new FakeTeams(clock());
   fake.entra = [entraError(401, "invalid_client", 7000215)];
-  const queue = new Queue();
   const logger = new RecordingLogger();
   const outbox = new ConnectorOutbox({
     tokens: provider(fake, logger),
-    fallback: queue,
     clock: fake.clock,
     fetch: fake.fetch,
     logger,
   });
-  assert.equal(await settle(fake.clock, outbox.publish(envelope("hi"))), undefined);
-  assert.equal(queue.sent.length, 1);
+  await assert.rejects(
+    settle(fake.clock, outbox.publish(envelope("hi"))),
+    (e: unknown) => e instanceof UndeliverableError && e.attempts === 1 && /^token: /.test(e.message),
+  );
   assert.equal(fake.tokenRequests.length, 1);
   assert.deepEqual(fake.calls, []);
   assert.ok(!logger.text().includes(SECRET));

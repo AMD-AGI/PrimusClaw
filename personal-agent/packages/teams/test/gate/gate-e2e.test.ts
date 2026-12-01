@@ -4,7 +4,7 @@
 /**
  * The worker as the release gate's external driver reaches it: activities in over HTTP on the loopback, everything out to
  * the recording Bot Connector and nowhere else (the made-up token never leaves for another host, and what the connector does
- * not take is dropped, never queued), with Teams' stream rules applied by the connector.
+ * not take fails the send, as in production: there is no queue), with Teams' stream rules applied by the connector.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -19,10 +19,11 @@ import { openTestStore } from "../../../../test-support/store.js";
 import { referenceOf } from "../../src/activity/outbound.js";
 import type { JsonObject } from "../../src/cards/json.js";
 import { DEFAULT_STYLE } from "../../src/config/style.js";
+import { UnaddressableError } from "../../src/connector/errors.js";
 import { onlyConnector } from "../../src/connector/hosts.js";
 import { ConnectorOutbox } from "../../src/connector/outbox.js";
 import { gateRoutes, type GateEntryDeps } from "../../src/gate/routes.js";
-import { GateToken, NoQueue } from "../../src/gate/no-queue.js";
+import { GateToken } from "../../src/gate/gate-token.js";
 import { AckRegistry } from "../../src/messenger/acks.js";
 import { noMasking } from "../../src/messenger/masker.js";
 import { TeamsSurface } from "../../src/surface.js";
@@ -33,7 +34,6 @@ async function world(clock: Clock = new FakeClock()) {
   const { store } = openTestStore();
   const outbox = new ConnectorOutbox({
     tokens: new GateToken("run-1"),
-    fallback: new NoQueue(),
     clock,
     policy: onlyConnector(connector.url),
   });
@@ -103,13 +103,14 @@ test("a message posted to the test entry is handled, and the answer reaches the 
   }
 });
 
-test("the made-up token goes to the recording connector only: any other serviceUrl is dropped, never queued", async () => {
+test("the made-up token goes to the recording connector only: any other serviceUrl fails the send", async () => {
   const { connector, surface } = await world();
   try {
     const elsewhere = referenceOf(activity("https://smba.trafficmanager.net/emea/", "x"));
-    await surface
-      .conversation({ id: "a:1on1", kind: "personal", tenantId: "t", wire: elsewhere })
-      .send(textMessage("x"));
+    await assert.rejects(
+      surface.conversation({ id: "a:1on1", kind: "personal", tenantId: "t", wire: elsewhere }).send(textMessage("x")),
+      UnaddressableError,
+    );
     assert.deepEqual(connector.server.requests, []);
   } finally {
     await connector.close();
