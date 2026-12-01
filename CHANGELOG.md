@@ -503,6 +503,16 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Agent Sandbox: a sandbox detail (`GET /sandboxes/{id}`) and every item of the sandbox lists (`GET /sandboxes`, `GET /v2/sandboxes`)
+  now carry `pausedRetentionSeconds` and `expiresAt`, both `null`. The E2B API schema made the two keys required in E2B Python SDK
+  2.67.0 (released 2026-11-30) and its generated models read them with no default, so `Sandbox.get_info()` and `Sandbox.list()` raised
+  `KeyError: 'pausedRetentionSeconds'` on 2.67.0 and later; 2.66 and older do not read them. Measured with the real SDK against the
+  handler: 2.67.0 and 2.67.1 failed on `get_info`, on the lists and on `SandboxDetail.from_dict`, and read the same bodies once the keys
+  are there; 2.66.0 reads both. Both are `null` because that is what the schema says when no retention is set: a sandbox here is read
+  and listed only while it runs, nothing pauses it, and no paused retention exists. `expiresAt` is the deletion time of a paused
+  sandbox, not the end of a running one (`endAt` stays that). The create and connect body (`Sandbox`) is unchanged. No other
+  response this API serves became required between 2.66.0 and 2.67.0. See "SDK versions" in `sandbox/docs/E2B.md`. Deploy the sandbox control
+  plane (`agent-sandbox-controlplane`); Claw is unchanged.
 - Connector: a Claude Code session in `bypassPermissions` mode (`--dangerously-skip-permissions`) was left alone by the approval
   hooks entirely, on the premise that such a session is unwatched. The few prompts that still appear in that mode block the session
   until someone answers: a safety check (an `rm -rf` on a variable path that may be empty) and a multiple-choice question

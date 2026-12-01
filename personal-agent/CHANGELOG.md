@@ -19,13 +19,6 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 
 ### Changed
 
-- `@primusclaw/personal-agent`: the person a review is asked of is no longer sent the lines "asked you to review ... started on your
-  board" and "asked you to review ...: the conclusion" (nor, with it, the note that their confirmation will be asked: the card that
-  asks it still comes when a merge waits), and the one who asked is no longer told that a review waits for a slot, started or
-  approved but is not merged yet; the end, a failure, a wait for the reviewer, changes requested and a comment are told as before.
-  Claw sums up what others asked of a person in one message per interval (`/approvals summary <minutes>|off`, which now says it
-  also sets that), so this needs the Claw release that has `review-digest` (`CHANGELOG.md`, Unreleased): deploy Claw first. With
-  an older Claw the person a review is asked of is told nothing of it until Claw is rolled. Nothing exported changes.
 - `@primusclaw/personal-agent`: a review the person's coordinator sent for them (a handoff that says `origin: "on_behalf"`, the optional field
   Claw adds, `CHANGELOG.md`, Unreleased) is quiet on their side when Claw made an item of it and said so in its answer (`origin: "on_behalf"` on the started review; a Claw without
   review items makes the session here, and an older Claw does not say it, so it is told as any review is): no receipt (unless the review waits for a slot, did not start, or its
@@ -38,6 +31,51 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   types grow by an optional field, `ReviewHandoff.origin` and `ReviewTurn.onBehalf` (absent is "typed" and false): code that builds
   either by hand still type-checks.
   The "（协调者代发）" echo is written by the deployment's plugin for the on-behalf route and is not changed here.
+
+## 0.15.2
+
+A patch release over [0.15.1](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.1). The person a review is
+asked of is no longer sent a line for every step of it: Claw sums up the reviews asked of a person in one message per interval
+(#969). A take-over the connector refuses because the conversation was written to moments ago now says how many seconds to wait,
+as the connector measured them, instead of "a minute" (#962). The Teams ingress's alert rule file takes its Grafana contact point as
+a parameter (#964), and the development and runtime dependencies, a flagged development dependency (#974) and the base image's digest
+are updated (#957). #961 changes fixtures and test names only. Nothing a published package exports changes, and the store is unchanged.
+
+**Claw:** the review summary (#969) needs `claw-v0.6.5`, the first Claw release with `review-digest`: deploy Claw first. With an
+older Claw the person a review is asked of is told nothing of it until Claw is rolled. The rest needs nothing from Claw.
+
+**Connector:** the number of seconds in "Try again in N seconds." (#962) needs connector 0.3.7; with an older connector the sentence
+says "10 seconds", the window every connector has had.
+
+**Incompatible for a deployment that applies a file from a checkout:** `personal-agent/deploy/teams-ingress-alerts.yaml` names its
+Grafana contact point as `${ALERT_RECEIVER}` instead of one fixed receiver, and its header shows how to apply it with `envsubst`
+(the file already went through `envsubst` for `APP_INSIGHTS_RESOURCE_ID`); applied as it is, it names a receiver that does not
+exist. The Function package, the npm packages and the image are not affected (#964).
+
+### Changed
+
+- `@primusclaw/personal-agent`: the person a review is asked of is no longer sent the lines "asked you to review ... started on your
+  board" and "asked you to review ...: the conclusion" (nor, with it, the note that their confirmation will be asked: the card that
+  asks it still comes when a merge waits), and the one who asked is no longer told that a review waits for a slot, started or
+  approved but is not merged yet; the end, a failure, a wait for the reviewer, changes requested and a comment are told as before.
+  Claw sums up what others asked of a person in one message per interval (`/approvals summary <minutes>|off`, which now says it
+  also sets that), so this needs the Claw release that has `review-digest` (`claw-v0.6.5`): deploy Claw first. With
+  an older Claw the person a review is asked of is told nothing of it until Claw is rolled. Nothing exported changes (#969).
+- `personal-agent-teams-ingress` deployment: `deploy/teams-ingress-alerts.yaml` takes the Grafana contact point as `${ALERT_RECEIVER}`
+  and `docs/quickstart.md` says so (#964, incompatible for a deployment that applies the file as it is, see above).
+- Dependencies: development tools (`@types/node`, `dependency-cruiser`, `eslint`, `prettier`, `typescript-eslint`) and the ingress's
+  `jose` and `ws` to newer releases, and the `node:26-bookworm-slim` base of the image to a newer digest. The
+  image still names the patched `libpam`, `libzstd1` and `zlib1g` packages added in 0.15.1 (#957). `cross-spawn` moves to 7.1.2 in
+  the lock file (GHSA-ghv9-86vm-4v8m, command injection on Windows when it spawns batch files; reached through development
+  tooling only, and it failed `npm audit` for every branch) (#974).
+
+### Fixed
+
+- `@primusclaw/personal-agent`: the sentence for a take-over the connector refused with `recently_written` ("Try again in a minute." /
+  "过一分钟再试。") now says the seconds the connector measured ("Try again in 7 seconds." / "过 7 秒再试。"), and "10 seconds" /
+  "10 秒" for a connector that names none. The figure travels in the one string every reader of a reason already passes on
+  (`recently_written:7`, only for the codes that say a figure, 1 to 3600), and a queued message the machine refuses is told in the
+  reason's words as well, not as its bare code. The figure needs connector 0.3.7 (#962).
 
 ## 0.15.1
 

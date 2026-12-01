@@ -173,10 +173,28 @@ type SandboxResponse struct {
 	Metadata        map[string]string `json:"metadata,omitempty"`
 }
 
+// SandboxDetail is the body of GET /sandboxes/{id} (SandboxDetail) and of each
+// item of the lists (ListedSandbox). Since E2B Python SDK 2.67.0 those two
+// schemas require pausedRetentionSeconds and expiresAt, both nullable, and the
+// generated models read them with no default: a body without either key raises
+// KeyError in the client. The create and connect body (Sandbox) has neither.
+//
+// pausedRetentionSeconds is how long a sandbox may stay paused and unused before
+// it is deleted, and expiresAt is when a paused sandbox will be deleted (null
+// while it runs and when it has no retention). It is not the sandbox's end time:
+// endAt is. Nothing here pauses a sandbox, only a running one is read or listed,
+// and no retention exists, so both are always null, which is what the schema
+// says for no retention. Return a value only when a pause and a retention exist.
+type SandboxDetail struct {
+	SandboxResponse
+	PausedRetentionSeconds *int64  `json:"pausedRetentionSeconds"`
+	ExpiresAt              *string `json:"expiresAt"`
+}
+
 // ListResponse is GET /v2/sandboxes.
 type ListResponse struct {
-	Sandboxes []SandboxResponse `json:"sandboxes"`
-	NextToken string            `json:"nextToken,omitempty"`
+	Sandboxes []SandboxDetail `json:"sandboxes"`
+	NextToken string          `json:"nextToken,omitempty"`
 }
 
 // grantWorkspace is the workspace a grant-key sandbox runs in: the one its
@@ -585,17 +603,17 @@ func (s *Service) target(ctx context.Context, who caller, sandboxID string) (str
 }
 
 // Get returns one sandbox for this key's role. Other roles are not found.
-func (s *Service) Get(ctx context.Context, apiKey, sandboxID string) (SandboxResponse, error) {
+func (s *Service) Get(ctx context.Context, apiKey, sandboxID string) (SandboxDetail, error) {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
-		return SandboxResponse{}, err
+		return SandboxDetail{}, err
 	}
 	grantID, ref, err := s.target(ctx, who, sandboxID)
 	if err != nil {
-		return SandboxResponse{}, err
+		return SandboxDetail{}, err
 	}
 	if ref.State != runtimev1alpha1.SandboxRunning {
-		return SandboxResponse{}, grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
+		return SandboxDetail{}, grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
 	}
 	return s.detail(ctx, grantID, ref), nil
 }
@@ -656,7 +674,7 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Ref.ID < filtered[j].Ref.ID })
 	offset, end := pageBounds(offset, limit, len(filtered))
 	page := filtered[offset:end]
-	out := ListResponse{Sandboxes: make([]SandboxResponse, 0, len(page))}
+	out := ListResponse{Sandboxes: make([]SandboxDetail, 0, len(page))}
 	for _, sb := range page {
 		resp := s.detail(ctx, sb.GrantID, sb.Ref)
 		if all {
@@ -813,8 +831,9 @@ func createdResponse(ref runtimev1alpha1.GrantSandboxRef, token string) SandboxR
 // detail is the SandboxDetail body. startedAt is the time the sandbox was
 // first running, else its create time; endAt is the expiry, startedAt plus the
 // sandbox timeout, and state is running. cpuCount and memoryMB meet the
-// schema minimum when the template does not set them.
-func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) SandboxResponse {
+// schema minimum when the template does not set them. pausedRetentionSeconds
+// and expiresAt are null (see SandboxDetail).
+func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) SandboxDetail {
 	spec := ""
 	if snap, err := s.grants.Snapshot(ctx, grantID); err == nil {
 		if tpl, _, _ := templateForExpansion(snap, ref.TemplateID); tpl.Spec != "" {
@@ -831,7 +850,7 @@ func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha
 	}
 	started = started.UTC()
 	end := started.Add(time.Duration(ref.TimeoutSec) * time.Second)
-	return SandboxResponse{
+	return SandboxDetail{SandboxResponse: SandboxResponse{
 		TemplateID:  ref.TemplateID,
 		Alias:       ref.Alias,
 		SandboxID:   ref.ID,
@@ -844,7 +863,7 @@ func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha
 		CPUCount:    cpu,
 		MemoryMB:    mem,
 		DiskSizeMB:  disk,
-	}
+	}}
 }
 
 // sandboxSize reads cpu cores, memory MiB, and disk MiB from a template spec.
