@@ -331,7 +331,7 @@ release version, and its `appVersion` stays `latest`.
   says so, so an older Claw pod that took the handoff leaves the review told as any review is: it then sends the person no receipt (unless
   the review waits for a slot, did not start, or its reviewer cannot be reached for a confirmation), no card and no progress line but a failure. Claw sums up how
   those reviews ended in one message at the person's `/approvals summary` interval, apart from the one the reviewer gets (`params.requester_digest`,
-  index `idx_work_items_requester_digest`): the pull requests with how they ended, whom the person asked, how many are still open and how
+  index `idx_work_items_requester_digest`): the pull requests with how they ended, whom the person asked (the reviewer's name, else who the review acts as), how many are still open and how
   many failed. A failure and a merge conflict still reach the person at once. The echo line of such a request in the person's chat is written
   by the deployment's plugin that serves `POST /primus-claw-agent/on-behalf` and is unchanged. Deploy Claw before the personal agent: the
   personal agent needs the Claw release with this entry to be told `origin` (with an older Claw, or a pod of it that did not record it, it stays as it was), and a Claw ahead of a

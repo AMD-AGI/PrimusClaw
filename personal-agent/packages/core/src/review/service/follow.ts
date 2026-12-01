@@ -37,8 +37,13 @@ export const REQUESTER_VIEW_LIMIT_SECONDS = 24 * 3600;
 /** News is held this long for more to join it, at most this long in all. */
 export const VIEW_SETTLE_MS = 90_000;
 export const VIEW_HOLD_MS = 600_000;
-/** How often a last line is tried before it is left (to the next worker that starts). */
+/** How often a last line is tried before it is left (to the next worker that starts; at the deadline the rows go all the same). */
 export const DEADLINE_TRIES = 10;
+/**
+ * How long past its deadline a follow reads the views again while Claw cannot answer (at least `DEADLINE_TRIES` reads): then the rest is said
+ * to be open and the rows go, so that no follow outlives the line that ends it, whatever a worker's restarts do.
+ */
+export const DEADLINE_READ_SECONDS = 3600;
 
 /** The item waits for its reviewer for something they have not been told of yet. */
 function waitsNewly(entry: Followed, view: AskerView): boolean {
@@ -180,10 +185,12 @@ export class AskerFollow {
           if (tries >= DEADLINE_TRIES) return; // (kept in the store: said by the next worker that starts)
           continue;
         }
-        if (this.deps.store.now() >= deadline) {
-          if (!readAtDeadline && unread < DEADLINE_TRIES) {
+        const now = this.deps.store.now();
+        if (now >= deadline) {
+          if (!readAtDeadline && (unread < DEADLINE_TRIES || now < deadline + DEADLINE_READ_SECONDS)) {
             // (one last read first: what came while nothing was reading, a worker that was down for a day, is told as what it is before the
-            // rest is said to be open; read again a few times when Claw could not answer)
+            // rest is said to be open; read again while Claw cannot answer, for a while: nothing is said before a view was read or that
+            // while is over, so a restart of the worker in between repeats nothing)
             readAtDeadline = await this.safeRound(entries, conversation, state);
             if (!readAtDeadline) {
               unread += 1;
@@ -191,7 +198,7 @@ export class AskerFollow {
             }
             continue;
           }
-          if (await this.atDeadline(entries, conversation, state, ++tries, readAtDeadline)) return;
+          if (await this.atDeadline(entries, conversation, state, ++tries)) return;
           continue;
         }
         await this.deps.clock.sleep(this.viewMs);
@@ -215,23 +222,19 @@ export class AskerFollow {
       await this.flush(entries, conversation, state);
       return true;
     } catch (err) {
-      this.deps.logger.warn("the end of a request's reviews could not be said to their asker", {
+      this.deps.logger.warn("what a request's reviews have to tell could not be said to their asker", {
         error: errorName(err),
       });
       return false;
     }
   }
 
-  /**
-   * The deadline: what is held is said, then that the rest is still open; the rows go once the asker has been told and the views were read
-   * (`read`), else they are kept for the next worker.
-   */
+  /** The deadline: what is held is said, then that the rest is still open; the rows go once the asker has been told (or the tries ran out). */
   private async atDeadline(
     entries: readonly Followed[],
     conversation: Conversation,
     state: BatchState,
     tries: number,
-    read: boolean,
   ): Promise<boolean> {
     const left = [...state.open.values()];
     try {
@@ -245,8 +248,7 @@ export class AskerFollow {
         return false;
       }
     }
-    // (kept in the store when no read of the views went through: the next worker that starts reads them, and says what came meanwhile)
-    if (read) for (const entry of left) this.deps.store.reviewDelegation.dropAskerFollow(followedItemId(entry));
+    for (const entry of left) this.deps.store.reviewDelegation.dropAskerFollow(followedItemId(entry));
     return true;
   }
 
@@ -291,7 +293,10 @@ export class AskerFollow {
     }
   }
 
-  /** Reads each open item's view and says what is due; false when a view could not be read just now (a moment's trouble). */
+  /**
+   * Reads each open item's view and says what is due; false when a view could not be read just now (a moment's trouble). Only that: news
+   * that could not be said (a chat that is gone) is held for the next round and leaves the views as read as they were.
+   */
   private async round(entries: readonly Followed[], conversation: Conversation, state: BatchState): Promise<boolean> {
     let running = false;
     let read = true;
@@ -317,7 +322,7 @@ export class AskerFollow {
     }
     const now = this.deps.clock.monotonicMs();
     const due = !running || !state.open.size || now - state.last >= VIEW_SETTLE_MS || now - state.first >= VIEW_HOLD_MS;
-    if (state.news.size && due) await this.flush(entries, conversation, state);
+    if (state.news.size && due) await this.tryFlush(entries, conversation, state);
     return read;
   }
 

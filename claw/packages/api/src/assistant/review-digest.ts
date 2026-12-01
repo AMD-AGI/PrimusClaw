@@ -187,7 +187,8 @@ const SIDES: Record<DigestSide, { mark: string; person: string; other: (p: Recor
     openOf: `w.kind = 'review' AND w.board_state <> 'done' AND w.params ? 'requested_by'`,
   },
   requester: {
-    mark: "requester_digest", person: "w.params->>'requested_by'", other: (p) => String(p.acting_as_name ?? ""),
+    // (the reviewer's name, else who the review acts as, as the rest of Claw names them; the personal agent leaves the name out when it has none)
+    mark: "requester_digest", person: "w.params->>'requested_by'", other: (p) => [p.acting_as_name, p.acting_as].find((v): v is string => typeof v === "string" && v.trim() !== "") ?? "",
     // what is open for the one it was sent for: the reviews sent on their behalf
     openOf: `w.kind = 'review' AND w.board_state <> 'done' AND w.params->>'origin' = 'on_behalf'`,
   },

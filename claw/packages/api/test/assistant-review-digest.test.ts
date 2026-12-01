@@ -21,6 +21,8 @@
  *   Q1  the one a review was sent for (`origin: on_behalf`) is told in one summary of their own, at their own interval, with whom they asked and
  *       what failed; the reviewer's summary of the same reviews is told at the same time and cleared apart from it
  *   Q2  a review the person typed, or one that was stopped, has no mark for the requester; the person's reviews they typed are not counted open
+ *   Q3  a review sent for the person whose reviewer has no name on the item (the personal agent leaves `acting_as_name` out when it is empty) names
+ *       the reviewer by `acting_as`, as the rest of Claw does; with neither it says "a colleague"
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -53,7 +55,7 @@ describe("the review summary", { skip }, () => {
   async function ended(owner: string, pr: { repo: string; number: number }, o: {
     at?: number | null; verdict?: string | null; merged?: boolean; requester?: string; label?: string; state?: string; outcome?: string | null; requested?: boolean;
     /** Sent for the requester by their coordinator: `params.origin`, the reviewer's name, and the requester's own mark at `requesterAt`. */
-    onBehalf?: boolean; reviewer?: string; requesterAt?: number | null; lastReport?: string | null;
+    onBehalf?: boolean; reviewer?: string | null; requesterAt?: number | null; lastReport?: string | null;
   } = {}): Promise<string> {
     counter += 1;
     const id = `kwi_digest_${counter}`;
@@ -62,7 +64,8 @@ describe("the review summary", { skip }, () => {
     const params: Record<string, unknown> = {
       pr: { owner: "AMD-AGI", ...pr }, acting_as: owner, review_only: false,
       ...(o.requested === false ? {} : { requested_by: o.requester ?? "alice", requester_label: o.label ?? "Ada Quinn" }),
-      ...(o.onBehalf ? { origin: "on_behalf", acting_as_name: o.reviewer ?? "Bo Chen" } : {}),
+      // (`reviewer: null`: the personal agent left the name out, as it does when it has none)
+      ...(o.onBehalf ? { origin: "on_behalf", ...(o.reviewer === null ? {} : { acting_as_name: o.reviewer ?? "Bo Chen" }) } : {}),
       ...(o.requesterAt === null || o.requesterAt === undefined ? {} : { requester_digest: { at: o.requesterAt } }),
       ...(state === "done" ? { requester_view: { status: "done", pr_url: `https://github.com/AMD-AGI/${pr.repo}/pull/${pr.number}`, verdict: o.verdict === undefined ? "approve" : o.verdict, merged: o.merged ?? true } } : {}),
       ...(o.at === null || o.at === undefined ? {} : { review_digest: { at: o.at } }),
@@ -262,5 +265,20 @@ describe("the review summary", { skip }, () => {
     await ended("bob", { repo: "demo", number: 2 }, { at: null, requesterAt: null, onBehalf: true, outcome: "stopped" });
     await digest.runReviewDigestSweep(T0 + 60 * MIN);
     assert.deepEqual([(await says("alice")).length, (await says("bob")).length], [0, 1]);
+  });
+
+  test("Q3 a reviewer with no name on the item is named by who the review acts as, as elsewhere in Claw; with neither, a colleague", async () => {
+    await w.user("alice"); await w.user("bob");
+    await ended("bob", { repo: "demo", number: 1 }, { at: T0, requesterAt: T0, onBehalf: true, reviewer: null });
+    await ended("bob", { repo: "demo", number: 2 }, { at: T0, requesterAt: T0, onBehalf: true, reviewer: "" });
+    assert.deepEqual(await digest.runReviewDigestSweep(T0 + 60 * MIN), { told: 2, dropped: 0 });
+    const [hers] = await says("alice");
+    assert.match(hers!.text, /^\[Review summary\] In the last 60 min, 2 pull requests you asked bob to review have a result/);
+    await w.q("TRUNCATE claw_work_items, claw_assistant_says CASCADE");
+    const id = await ended("bob", { repo: "demo", number: 3 }, { at: T0, requesterAt: T0, onBehalf: true, reviewer: null });
+    await w.q("UPDATE claw_work_items SET params = params - 'acting_as' WHERE item_id = $1", [id]);
+    await digest.runReviewDigestSweep(T0 + 60 * MIN);
+    const [bare] = await says("alice");
+    assert.match(bare!.text, /you asked a colleague to review/);
   });
 });

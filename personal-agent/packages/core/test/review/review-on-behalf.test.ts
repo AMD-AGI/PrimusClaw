@@ -20,7 +20,10 @@
  *   O6b a failure that came while nothing was reading it is read at the deadline and told, before the rest is said to be open; O6c read again
  *       when Claw could not answer that one read
  *   O9 Claw's answer does not say it recorded the review as sent for the person (an older pod took the handoff): it is told as any review is
- *   O10 when no read of the views goes through at the deadline, the follow is kept for the next worker, which tells what came meanwhile
+ *   O10 when Claw cannot answer any read at the deadline, the follow reads again for an hour past it and says nothing yet; once that hour is
+ *       over the rest is said to be open, once, and the rows go (no row outlives its asker's last line, and no worker repeats it)
+ *   O10b and when Claw answers again within that hour, what came meanwhile is told before the rest is said to be open, and the rows go
+ *   O11 a chat that cannot be written to does not make a view unread: the views were read, so the rows go after the tries, not never
  *   O7 where Claw made no item of it (a Claw without review items: the session is made here) nothing sums it up, and it is acknowledged as any
  *      review is
  *   O8 a review that fell back to a local session mid rollout and is asked again as an item has no handoff to say where it came from (the retry
@@ -330,30 +333,78 @@ test("O9 Claw's answer does not say it recorded the review as sent for the perso
   assert.equal(cards(world).length, 1);
 });
 
-test("O10 when no read of the views goes through at the deadline, the follow is kept for the next worker, which tells what came meanwhile", async () => {
+/** Every send into `conversation` fails, as a channel that refuses it does (a chat that is gone), until the returned function is called. */
+function failSends(world: HandoffWorld, conversation: string): () => void {
+  const surface = world.surface as unknown as { conversation: (ref: { id: string }) => { send: unknown } };
+  const real = surface.conversation.bind(world.surface);
+  surface.conversation = (ref) => {
+    const made = real(ref);
+    if (ref.id === conversation) made.send = () => Promise.reject(new Error("the channel refused it"));
+    return made;
+  };
+  return () => {
+    surface.conversation = real;
+  };
+}
+
+const later = (world: HandoffWorld): AskerFollow =>
+  new AskerFollow(world.deps, new ItemCards(world.deps, () => false), new Notices(world.deps, () => Promise.resolve()));
+
+test("O10 when Claw cannot answer any read at the deadline, the follow reads again for an hour and then says the rest is open, once", async () => {
+  const world = handoffWorld();
+  const follow = overdueFollow(world);
+  const port = world.deps.claw.workItems as { requesterView: typeof world.deps.claw.workItems.requesterView };
+  port.requesterView = () => Promise.reject(new ClawError(503));
+  assert.equal(follow.resume(), 1);
+  for (let i = 0; i < 100; i += 1) await world.clock.advance(30_000); // (fifty minutes: the hour is not over)
+  assert.deepEqual(texts(world, true), [], "nothing is said while the views may still be read");
+  assert.equal(world.store.reviewDelegation.askerFollows().length, 1, "and the follow is still there");
+  for (let i = 0; i < 40; i += 1) await world.clock.advance(30_000);
+  await follow.idle();
+  const told = texts(world, true);
+  assert.equal(told.length, 1, told.join("\n---\n"));
+  assert.ok(told[0]?.includes("Bob 的代审还没有结束"), told[0]);
+  assert.deepEqual(
+    world.store.reviewDelegation.askerFollows(),
+    [],
+    "and the follow is let go: no row outlives that line",
+  );
+  // A worker that starts now has nothing to follow, so the line is not said again.
+  assert.equal(later(world).resume(), 0);
+  for (let i = 0; i < 40; i += 1) await world.clock.advance(30_000);
+  assert.equal(texts(world, true).length, 1);
+});
+
+test("O10b and when Claw answers again within that hour, what came meanwhile is told before the rest is said to be open", async () => {
   const world = handoffWorld();
   const follow = overdueFollow(world);
   const port = world.deps.claw.workItems as { requesterView: typeof world.deps.claw.workItems.requesterView };
   const real = port.requesterView.bind(port);
   port.requesterView = () => Promise.reject(new ClawError(503));
   assert.equal(follow.resume(), 1);
-  for (let i = 0; i < 40; i += 1) await world.clock.advance(30_000);
-  await follow.idle();
-  assert.equal(texts(world, true).length, 1, "the rest is said to be open");
-  assert.equal(world.store.reviewDelegation.askerFollows().length, 1, "and the follow is kept: nothing was read");
-  // The next worker reads the view, and what came meanwhile is told.
+  for (let i = 0; i < 40; i += 1) await world.clock.advance(30_000); // (twenty minutes of trouble)
+  assert.deepEqual(texts(world, true), []);
   port.requesterView = real;
-  const next = new AskerFollow(
-    world.deps,
-    new ItemCards(world.deps, () => false),
-    new Notices(world.deps, () => Promise.resolve()),
-  );
-  assert.equal(next.resume(), 1);
   for (let i = 0; i < 10; i += 1) await world.clock.advance(30_000);
-  await next.idle();
+  await follow.idle();
   const told = texts(world, true);
-  assert.ok(
-    told.some((t) => t.includes("这次代审没有完成（失败），没有合入")),
-    told.join("\n---\n"),
-  );
+  assert.equal(told.length, 2, told.join("\n---\n"));
+  assert.ok(told[0]?.includes("这次代审没有完成（失败），没有合入"), told[0]);
+  assert.ok(told[1]?.includes("Bob 的代审还没有结束"), told[1]);
+  assert.deepEqual(world.store.reviewDelegation.askerFollows(), []);
+});
+
+test("O11 a chat that cannot be written to does not make a view unread: the rows go after the tries", async () => {
+  const world = handoffWorld();
+  const follow = overdueFollow(world);
+  const restore = failSends(world, ALICE_DM);
+  try {
+    assert.equal(follow.resume(), 1);
+    for (let i = 0; i < 60; i += 1) await world.clock.advance(30_000);
+    await follow.idle();
+  } finally {
+    restore();
+  }
+  assert.deepEqual(texts(world, true), [], "nothing could be said");
+  assert.deepEqual(world.store.reviewDelegation.askerFollows(), [], "and the follow is not kept for ever");
 });
