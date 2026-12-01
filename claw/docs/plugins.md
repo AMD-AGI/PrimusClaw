@@ -451,6 +451,10 @@ above a `max` of `"64"`; a decimal exponent above 64 is not accepted). A resourc
 set, and `requests`/`limits` take only `cpu`, `memory` and `ephemeral-storage`
 (the GPU count comes from `per_gpu_count` alone).
 
+A variable declared `"secret": true` cannot also be listed in `model.env`: the model is written into
+those variables by name, past the handling of `overrides.env`, so such a declaration is refused when it
+is written.
+
 A string rule is a small JSON Schema subset: `type` (`"string"`), `enum`
 (1-256 strings), `pattern` (an ECMAScript regular expression, at most 512
 characters; anchor it with `^...$`), `maxLength` (1-4096, default 4096) and

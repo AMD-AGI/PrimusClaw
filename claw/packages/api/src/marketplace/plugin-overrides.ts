@@ -279,6 +279,14 @@ function declarationProblems(v: Record<string, unknown>, out: OverrideProblem[],
       || !env.every(isEnvName))) {
       out.push({ field: "overridable.model.env", reason: "must be a list of environment variable names" });
     }
+    // The model is written into these variables by name, past the secret handling of `overrides.env`: a variable that is
+    // declared secret cannot also carry the model, or a credential could be given as the model and stored as one.
+    const envRules = isPlainObject(v.env) ? v.env : {};
+    const isSecretRule = (rule: unknown): boolean => isPlainObject(rule) && rule.secret === true;
+    const secretNames = (Array.isArray(env) ? env : []).filter((name): name is string => isEnvName(name) && Object.hasOwn(envRules, name) && isSecretRule(envRules[name]));
+    for (const name of secretNames) {
+      out.push({ field: "overridable.model.env", reason: `${name} is declared secret in overridable.env, so it cannot carry the model` });
+    }
   }
   if (v.args !== undefined) {
     if (!isPlainObject(v.args)) out.push({ field: "overridable.args", reason: "must be an object" });

@@ -10,7 +10,7 @@
  * app-run-secret-overrides-e2e-pg.test.ts.
  *
  * Coverage:
- *   D1 `secret` is a boolean on an env rule and nowhere else
+ *   D1 `secret` is a boolean on an env rule and nowhere else, and a variable that carries the model is not secret
  *   C1 a secret value comes back apart from `values`, which holds a placeholder; nothing derived from `values` carries it
  *   C2 a secret value is still held to its rule, and the refusal does not echo it
  *   C3 a secret too short to be scrubbed is refused (7 characters), one that can be is accepted (8)
@@ -96,7 +96,20 @@ test("`secret` is a boolean on an env rule and is no key of any other rule", () 
     "overridable.sandbox_templates.runner.per_gpu_count.secret",
     "overridable.sandbox_templates.runner.resources.cpu.secret",
   ]);
+  // The model is written into `model.env` by name, past the handling of `overrides.env`: a secret variable cannot also be one of them.
+  assert.deepEqual(
+    overridableDeclarationProblems({ env: { STORE_TOKEN: { secret: true } }, model: { env: ["APP_MODEL", "STORE_TOKEN"] } }),
+    [{ field: "overridable.model.env", reason: "STORE_TOKEN is declared secret in overridable.env, so it cannot carry the model" }],
+  );
+  assert.deepEqual(overridableDeclarationProblems({ env: { APP_NOTE: { secret: true }, STORE_TOKEN: { secret: false } }, model: { env: ["APP_MODEL", "STORE_TOKEN"] } }), []);
+  assert.deepEqual(overridableDeclarationProblems({ env: { STORE_TOKEN: { secret: true } }, model: { env: ["APP_MODEL"] } }), []);
+  // A stored declaration with that combination reads as none, so the credential cannot be given as the model.
+  const mixed = { ...PLUGIN, overridable: { env: { STORE_TOKEN: { secret: true } }, model: { env: ["STORE_TOKEN"] } } };
+  const asModel = checkOverrides({ model: "kbt_Zk3Qp9Lw7Xv2Nb5Hd8Ts1Ay4Ge6Rj0Uc" }, mixed, "app");
+  assert.ok(!asModel.ok);
+  assert.deepEqual(asModel.problems, [{ field: "overrides.model", reason: "the plugin does not declare this overridable" }]);
   assert.throws(() => normalizeOverridable({ env: { A_NAME: { secret: "yes" } } }), BadRequestError);
+  assert.throws(() => normalizeOverridable(mixed.overridable), BadRequestError);
   assert.deepEqual(normalizeOverridable({ env: { A_NAME: { secret: true } } }), { env: { A_NAME: { secret: true } } });
 });
 
