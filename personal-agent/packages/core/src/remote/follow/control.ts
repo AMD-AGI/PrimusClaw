@@ -101,7 +101,7 @@ export class FollowControl {
   /**
    * A conversation open in a terminal, watched or typed into: what is typed there is answered there, with no turn of the phone's to
    * end it, so its reply is told after a few quiet seconds, as a watch's is. With the half-minute of a session of the phone's own it
-   * came after the person had left (2026-11-11 guide re-check: nothing within 20 s, although the card says replies show up here).
+   * came after the person had left (a guide re-check: nothing within 20 s, although the card says replies show up here).
    * Read each time they are used: a worker that restarted learns only after its reader started whether the session is a terminal's
    * (`resume`).
    */

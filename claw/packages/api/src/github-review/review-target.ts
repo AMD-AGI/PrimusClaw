@@ -57,7 +57,7 @@ export function reviewOnlyOf(config: unknown): boolean {
  * router's `merge=true` is read from a sentence, so such a session merges nothing, and approves nothing GitHub's auto-merge or merge queue
  * would merge, until the acting user has confirmed that very write: the tools hold it (`confirmation_required`) whatever its risk, and it
  * is made only from the card's button or the exact command `批准 #<ref>` / `approve #<ref>` (C2). A person who chose `fully_auto` gets
- * no such hold: their sentence is enough (2026-11-18), and their review merges as one they started themselves would. Absent or `false`
+ * no such hold: their sentence is enough, and their review merges as one they started themselves would. Absent or `false`
  * is no such session; any other stored value reads as one: the caller refuses more, never less.
  */
 export function mergeNeedsConfirmationOf(config: unknown): boolean {

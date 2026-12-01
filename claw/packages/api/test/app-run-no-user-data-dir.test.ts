@@ -4,7 +4,7 @@
 /**
  * An app run in a sandbox SaFE gave no USER_DATA_PATH.
  *
- * The case (2026-11-17): a workspace whose hostpath volume has no `enableUserDir`
+ * The case: a workspace whose hostpath volume has no `enableUserDir`
  * gets no `USER_DATA_PATH` from SaFE, so the manifest's
  * `${USER_DATA_PATH}/.claw-apps/...` state directory could not be expanded (exit
  * 4). The AppRunner counted that like a failing launch: nine refusals, three

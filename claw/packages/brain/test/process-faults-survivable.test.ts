@@ -3,7 +3,7 @@
 
 // One promise nobody awaited must not take a pod's other runs with it.
 //
-// 2026-11-06: a run failed by throwing, the delivery handler logged it, and a
+// A run failed by throwing, the delivery handler logged it, and a
 // promise derived from the same run -- `taskPromise.finally(...)` as a bare
 // statement in task dispatch -- rejected with the same error and nothing
 // handled it. Node's default for that is to exit, and brain had no handler, so

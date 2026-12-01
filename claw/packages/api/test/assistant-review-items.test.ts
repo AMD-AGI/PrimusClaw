@@ -45,7 +45,7 @@
  *       a turn that ended without writing anything is followed too
  *   FW4 the whole way, through the route and the review service: handed over to merge, bob approves and his merge is held for the risk;
  *       the sweep leaves it bob's (it reads with bob's account, merges nothing, asks alice nothing), and bob's allow merges it with his
- *       account (2026-11-20: the reviewer's account merges whenever it can; `assistant-review-merge-actor.test.ts` has the rest)
+ *       account (the reviewer's account merges whenever it can; `assistant-review-merge-actor.test.ts` has the rest)
  *   RS1 the owner's own review that ends without an approval tells them why and what is next: the checks that held it (and it waits for
  *       CI), or its findings; a review asked of someone else is told by the chat that started it
  *   RS2 held back only by CI: the sweep reads CI with the pull request, runs the review once more in its session when the head is green,
@@ -62,13 +62,13 @@
  *   AW1 a merge asked by someone else that GitHub refused on a conflict (DIRTY), on the branch's rules (BLOCKED) or for the missing
  *       `workflow` scope waits for the author: the item stays in progress and says so, the reviewer is not woken, the one who asked is
  *       told, and the sweep closes the item once the pull request is merged; any other refusal, and the owner's own review, still need
- *       the reviewer (2026-11-12: PrimusClaw#770, #784, #806)
+ *       the reviewer (PrimusClaw#770, #784, #806)
  *   AW2 the wait ends when the pull request gets new commits: the review is run once more on them in its session (the same words, no
  *       wake for the reviewer), each time until the day's limit of automatic re-reviews is spent; then it reports the limit to the reviewer
  *   AW3 a wait nobody ends within a day goes to the reviewer; a restart carries neither the wait's mark nor its end over
  *   LR1 a held write that lapsed (the head moved, or nobody answered in time) is run again by the server, within limits, and no state asks its
  *       reviewer whether to review again; each limit (three in a rolling day, the same commit unanswered twice, a run that could not be
- *       queued) reports and asks the one thing left, a restart by hand (2026-11-30, PrimusClaw#954)
+ *       queued) reports and asks the one thing left, a restart by hand (PrimusClaw#954)
  *   LR2 the whole way for an unanswered approval: the next sweep queues the same words once per lapse, the reviewer is not woken, the session
  *       and the GitHub audit are untouched, and a second unanswered hold on one commit stops it
  *   LR3 a stale hold (the head moved) is run again; the day's third is the limit, and a day later it runs again; a restart carries no marks
@@ -83,9 +83,9 @@
  *   RS7 the owner's own review the assistant started under fully_auto that approves is told how it ended, once, through the outbox, by
  *       the server: merged with the merge commit and the pull request; in the merge queue; approved with nothing merged and why. A merge
  *       GitHub refused needs the owner (the wake tells them) and gets no second notice; a merge or approval the owner confirmed is answered
- *       where they confirmed it and is not told again; one without an approval is still told why (2026-11-18: Primus-SaFE#891, #885)
+ *       where they confirmed it and is not told again; one without an approval is still told why (Primus-SaFE#891, #885)
  *   BU1 the whole way, with the review service: the sweep's own follow-ups of a review open for hours make more GitHub requests than the
- *       session's budget, and the review's re-run in the same session still reads the pull request (2026-11-15, PrimusClaw#846)
+ *       session's budget, and the review's re-run in the same session still reads the pull request (PrimusClaw#846)
  *   BU2 a review whose session used up its GitHub requests before it posted anything did not review: the item ends, whoever asked is told
  *       to ask again, the reviewer is not woken
  *   BU3 an item left needing the reviewer by a budget refusal before the fix (its follow-up rows written without the budget mark) ends at
@@ -753,7 +753,7 @@ describe("assistant review items", { skip }, () => {
     }
   });
 
-  test("Q3b fifteen pull requests in one request asked of someone else: ten start, five wait, and each that ends lets the next one start (2026-11-06)", () => withEnv({
+  test("Q3b fifteen pull requests in one request asked of someone else: ten start, five wait, and each that ends lets the next one start", () => withEnv({
     CLAW_REVIEW_FOR_OTHERS_MAX_ACTIVE: "40", CLAW_REVIEW_FOR_OTHERS_PER_REQUESTER_MAX_ACTIVE: "30",
     CLAW_GITHUB_REVIEWS_PER_TOKEN_PER_HOUR: "1000", CLAW_GITHUB_REVIEWS_PER_HOUR: "1000",
   }, async () => {
@@ -1240,7 +1240,7 @@ describe("assistant review items", { skip }, () => {
       if (question) {
         const zh = reviewQuestionZh(question);
         assert.ok(zh && /[\u4e00-\u9fff]/.test(zh) && (!question.includes("AMD-AGI/PrimusClaw#7") || zh.includes("AMD-AGI/PrimusClaw#7")), `${name}: ${question} -> ${zh}`);
-        // A review that must be run again is run again by the server: no state asks its reviewer whether to (2026-11-30).
+        // A review that must be run again is run again by the server: no state asks its reviewer whether to.
         assert.doesNotMatch(question, /again\?$/, `${name}: ${question}`);
       }
     }
@@ -1625,7 +1625,7 @@ describe("assistant review items", { skip }, () => {
   test("H2 handed over by the assistant or asked of the reviewer directly, a review merges as the reviewer's own setting says: four combinations, through the review service", () => withEnv({
     ...ROOMY, CLAW_REVIEW_FOR_OTHERS_MAX_ACTIVE: "20", CLAW_REVIEW_FOR_OTHERS_PER_REQUESTER_MAX_ACTIVE: "20", CLAW_ASSISTANT_MAX_ACTIVE_ITEMS: "20",
   }, async () => {
-    // 2026-11-06: a review the assistant hands to the chat merges as one asked of the reviewer in the chat does, by the reviewer's
+    // A review the assistant hands to the chat merges as one asked of the reviewer in the chat does, by the reviewer's
     // own setting; and an earlier handoff of the same pull request no longer holds a request typed in the chat.
     const { GithubReview } = await import("../src/github-review/service.js");
     const { readGithubReviewSettings } = await import("../src/github-review/settings.js");
@@ -1933,7 +1933,7 @@ describe("assistant review items", { skip }, () => {
     return row.content as string;
   }
 
-  test("RS1 the owner's own review that ends without an approval tells them why and what is next (2026-11-11: nothing was said)", async () => {
+  test("RS1 the owner's own review that ends without an approval tells them why and what is next (nothing was said)", async () => {
     await w.user("alice");
     // CI alone held the approval back: the review waits for CI on that head and says so, naming the check.
     const ci = await one("alice", { review_only: false });

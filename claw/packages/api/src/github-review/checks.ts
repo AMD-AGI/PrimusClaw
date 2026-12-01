@@ -45,7 +45,7 @@ export function appOfRun(run: unknown): string | null {
 /**
  * The check runs on the head without those a later run of the same check superseded, as GitHub's required checks read a re-run. A
  * workflow started twice on the same head (a re-push, a base change) runs every job twice, and its concurrency group cancels the older
- * run; that CANCELLED run is not a failure of the head (2026-11-25: code-metrics and pr-hygiene, each one CANCELLED run and a later
+ * run; that CANCELLED run is not a failure of the head (code-metrics and pr-hygiene, each one CANCELLED run and a later
  * SUCCESS one, were called failing).
  *
  * Only a CANCELLED run is ever superseded, and only by a later run (a larger id) of the same name, the same app and the same workflow that
@@ -163,7 +163,7 @@ export function evaluateChecks(input: {
   const state = new Map<string, "pass" | "fail" | "pending">();
   for (const run of latestCheckRuns(input.checkRuns)) {
     // A run with a conclusion is finished whatever its status says: GitHub has been seen to keep a finished job's run at `in_progress`
-    // with `conclusion: success` and a `completed_at` (PrimusClaw#712, 2026-11-11, run 130456274919), and a review then waited for ever on
+    // with `conclusion: success` and a `completed_at` (PrimusClaw#712), and a review then waited for ever on
     // "1 check(s) are not finished". A conclusion GitHub gives only for a finished run, so it is read as the run's result.
     const finished = run.status === "completed" || (run.conclusion !== null && run.conclusion !== "");
     const v = !finished ? "pending" : PASSING_CONCLUSIONS.has(run.conclusion ?? "") ? "pass" : "fail";

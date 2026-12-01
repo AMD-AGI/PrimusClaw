@@ -426,7 +426,7 @@ test("the reply to a prompt typed at a terminal the chat types into is told afte
       await w.idle();
       const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
       const says = (kind: string, text: string) => w.server.emit(sid, kind, chunk(kind, text));
-      // Typed at the terminal: no turn of the phone's, so nothing but quiet ends it (2026-11-11 guide re-check).
+      // Typed at the terminal: no turn of the phone's, so nothing but quiet ends it.
       await says("user_message_chunk", "Reply with TERMINAL only");
       await says("agent_message_chunk", "TERMINAL");
       // (the session's own timings here are a minute of quiet: only the watch's, TEST_TIMINGS, get it out in time)

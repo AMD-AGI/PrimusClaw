@@ -9,7 +9,7 @@
  * does none of that, and its container is restarted in place under the same pod
  * name within seconds -- but until now the restarted process could not tell its
  * predecessor's runs from anybody else's, so they waited out the lock's TTL and
- * the reaper's grace: eleven minutes on 2026-11-06. The pod name is what both
+ * the reaper's grace: eleven minutes. The pod name is what both
  * processes share, and nothing else carries it, so:
  *
  *   1. locks naming this pod under another holder id are deleted (CAS on the

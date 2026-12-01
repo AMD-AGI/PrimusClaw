@@ -583,7 +583,7 @@ release version, and its `appVersion` stays `latest`.
   on its way follows it at once.
 - Personal agent: a message that starts with the bot's name typed as words ahead of a command (`@clawy /approvals`: what Teams on a
   phone sends when the name was typed and not picked, with no mention behind it) was read as a sentence and answered by the
-  assistant, never as the command it carries (2026-11-26, `/approvals` answered with the assistant's overview). The name (the
+  assistant, never as the command it carries (`/approvals` answered with the assistant's overview). The name (the
   deployment's, with or without the `@`) is now dropped from the text as a picked mention is when a command word follows it, in a 1:1 and in a group chat; any other message, the name alone, a word that merely starts with it
   (`@clawyx`), or the name before words that are not a command, stays as typed, and the mentions of other people keep their place
   in the words. A name dropped this way, with the `@` or without, also names the bot first: in a 1:1 chat attached to a remote
@@ -1494,7 +1494,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `CLAW_ASSISTANT_SAY_EVAL_MAX_PER_HOUR` (default 600): the evaluation identities named there have that hourly say cap instead of
   `CLAW_ASSISTANT_SAY_MAX_PER_HOUR` (120, unchanged for everyone else). `POST /v1/assistant` answers the caller's own cap as
   `say_max_per_hour`, and the sa-eval runner keeps its pace (`EVAL_SAY_PER_HOUR`) at least 20 under it, so a pace raised for an
-  evaluation identity is safe on a server that does not give it the higher cap (2026-11-08: the 359-case nightly spent about
+  evaluation identity is safe on a server that does not give it the higher cap (the 359-case nightly spent about
   three of its first three and a quarter hours waiting at 100 says an hour, about two says a case).
 - `CLAW_ASSISTANT_STREAM_TEXT` (`on`, default off) and `CLAW_ASSISTANT_STREAM_TEXT_USERS` (Claw user ids, the canary): a router turn's
   own text, outside any tool call, is published as its say's preview while the model writes it (`ExecuteRequest.stream_text_as`,
@@ -1502,7 +1502,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   as they come, as a say does. A tool call after the text takes it back (`toolTextVoid`, `reason: "tool_call"`); the run's first say
   ends it. While the text shows, the server's "on it" line is not said over it; a turn whose text is then not said as its answer (it
   failed, handed a review over, wrote internal text, met the say limit) has it taken back. Only for a turn that answers the person,
-  and only with `CLAW_ASSISTANT_STREAM_SAY` (2026-11-08, last 24 h: one router turn in ten ended in plain text; first reply p50 3.5 s
+  and only with `CLAW_ASSISTANT_STREAM_SAY` (last 24 h: one router turn in ten ended in plain text; first reply p50 3.5 s
   against 2.9 s for a turn that said).
 - The router's turn recall (`CLAW_MEMORY_TURN_RECALL`, no new switch) follows `claw_memory_links` from the entries the message
   matched, two hops at most and both ways (what a matched entry cites, and what cites it), and says how each entry it adds was
@@ -1537,7 +1537,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - A router turn that has said nothing 3.5 s after it began is told "收到，我看一下。" ("On it: looking into it now.") by the server, whatever it
   is doing (thinking, the assistant's own tools, a slow start), not only when a lookup starts; the answer takes that line's place, so a
   channel that edits a message shows one. Off unless `CLAW_ASSISTANT_FIRST_ACK_USERS` names the user (`*` for everyone);
-  `CLAW_ASSISTANT_FIRST_ACK_MS` sets the wait (2026-11-06 baseline: first reply p90 7.28 s, 21 turns heard only at their end). The router
+  `CLAW_ASSISTANT_FIRST_ACK_MS` sets the wait (baseline: first reply p90 7.28 s, 21 turns heard only at their end). The router
   says its quick line before `deliver_text`, `trigger_create`, `review_mode_set` and the `devenv_` tools too (`router-v19`).
 - `CLAW_ASSISTANT_ROUTE_DISCIPLINE` (`on`, default off) and `CLAW_ASSISTANT_ROUTE_DISCIPLINE_USERS` (Claw user ids, the canary): the
   assistant answers a reply to a result it already gave (没关系, 就这样吧) with one line and starts nothing; declines in chat a request to
@@ -1682,7 +1682,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - `channel_context.via` on a message to the person's assistant: `on_behalf` (the only value kept; anything else is dropped) says the
   channel posted the message into the person's own chat for them (a service's on-behalf endpoint, for example a review request sent for them)
   rather than their typing it. It is stored with the message (`claw_assistant_messages.channel_context`) so that what counts the
-  person's own messages can count these apart, and it widens nothing a turn may do (2026-11-08: a daily failure-mining job counted
+  person's own messages can count these apart, and it widens nothing a turn may do (a daily failure-mining job counted
   52 "real user messages" in a day, all of them such requests).
 - A session's event stream opened without a cursor on a session longer than `SSE_HISTORY_TAIL` events sends `historyComplete`
   and its live events again. The tail is a whole number of pages; after the last one the empty page that follows wrote
@@ -1753,7 +1753,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - A message sent while the assistant is still answering the one before it hears "收到，我看一下" 3.5 s after it came in again: the
   first-reply line of a turn that has not begun (its message queued, or its run not yet claimed) is held back only by that line
   itself, no longer by the answer the turn in front says meanwhile. A follow-up queued behind a slow answer heard nothing for 7.8 s.
-- The brief also leaves out a release-gate fixture whose watch ended before polls kept a pull request's branches (2026-11-08 retest:
+- The brief also leaves out a release-gate fixture whose watch ended before polls kept a pull request's branches (a retest:
   "#381: 2 comments" still listed): each ended watch whose news is from the last 7 days has its branches read once with its owner's
   token, beside the poll pass and never holding it back (`claw_work_item_subscriptions.refs_read_at`, added at api start), claimed across replicas and
   never again; after the first passes following the release no GitHub call is made.
@@ -1764,12 +1764,12 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   ended without saying it -- stopped for the user's next message, failed, or written in plain text -- has the system say the answer
   at once instead of five minutes later (`claw_assistant_router_unsaid_total{outcome="report_answer"}`).
 - The brief leaves release-gate fixture pull requests out of its pull request section, told by their branches as `pr_list` tells them
-  (a weekly report said "#381: 2 comments" for the fixture on 2026-11-08); a watched pull request's head and base branches are kept
+  (a weekly report said "#381: 2 comments" for the fixture); a watched pull request's head and base branches are kept
   with its watch (`claw_work_item_subscriptions.head_ref`, `base_ref`, added at api start). The brief's pull request section also
   counts the reviews the user asked of others over its own range (a weekly brief, the week). The router's state says its totals of
   those reviews are of the last 24 hours, and that a week's count is the weekly brief's: "23 reviews, 22 merged" from the last 24 hours
   was said under "this week".
-- The assistant no longer answers a partial read as if it were all of it (2026-11-07: "17 merged, only 3 open" from 20 of the merged
+- The assistant no longer answers a partial read as if it were all of it ("17 merged, only 3 open" from 20 of the merged
   pull requests with a release-gate fixture among the open ones; "19 of the 20 merged" when 82 reviews had been handed over; the second
   dev machine said to be unreachable when the list showed one of two). GitHub list answers that are not complete say so in `partial`, and
   the router reads the rest (next page, `pr_list since` for a time window, which counts all of it) or says the scope in its first line,
@@ -1782,20 +1782,20 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   session, or of an agent on their own online machine (its newest open session, or a new one when it has none), as a button, and
   `devenv_send` as a card (`new_session: true` for a new session even when one is open).
   After a `devenv_list`, the old wording sent the router looking for a read it never made, and it told the user it could not open a
-  session on their own machine (2026-11-07).
+  session on their own machine.
 - A review asked of someone through another person's assistant is told to the reviewer in the language of the one who asked when the
-  reviewer has never written to their own assistant, instead of in the language of the item's English title ("Review+merge …"): on
-  2026-11-07 a reviewer asked in Chinese got 23 "is blocked and needs your answer" notices in English. When such a review
+  reviewer has never written to their own assistant, instead of in the language of the item's English title ("Review+merge …"):
+  a reviewer asked in Chinese got 23 "is blocked and needs your answer" notices in English. When such a review
   stops because GitHub refused the merge on a conflict (merge state DIRTY), the one who asked is told too, through their own assistant and
   in their language, that the author has to resolve the conflict; at least 17 of those 23 notices were this, and only the reviewer heard of
   them. Once per item and head commit. The GitHub review audit row records the merge state a merge was refused on (`merge_state`).
 - A worker asked to make a write (push a branch and open a pull request, post a comment) makes it when it gets there and lets the hold
   put it to the user on a card, instead of first reporting a question that only asks whether to make it ("Confirm I should push and
   open the PR?"), which asked a user who had already asked for it again in words, and once more on the card after their yes
-  (2026-11-07 nightly). When it cannot make the write (no GitHub login, no write access) it reports blocked with what
+  (a nightly run). When it cannot make the write (no GitHub login, no write access) it reports blocked with what
   is missing. Logged as worker-v8, and worker-v9 with `CLAW_ASSISTANT_ROUTE_DISCIPLINE`.
 - The server's "on it" line for a silent router turn (`CLAW_ASSISTANT_FIRST_ACK_USERS`) counts from when the person's message came in,
-  not from when its run opened, so a message queued behind a worker's report hears it at 3.5 s too (2026-11-07 run: one case
+  not from when its run opened, so a message queued behind a worker's report hears it at 3.5 s too (a run: one case
   queued 5.5 s, first reply 7.8 s); and a say the router started and that was refused no longer holds the line back (two cases:
   refused at 3.2 s, said again at 5.3 s and 5.9 s).
 - A grant's GPU hours are charged only while a sandbox runs: from the moment it first reaches running (new grant status field
@@ -1814,7 +1814,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `"success"`; the turn rebuilt for the next message still carries what that call answered.
 - An item started after the server's "on it" line is told in that line's message: the start notice takes its place (`replaces`), and
   what the router adds after it goes to the same message, so the channel shows one message rather than the line and the notice
-  (2026-11-07 run on eval-identity-8: 3 of 34 timed lines stayed beside a start notice).
+  (a run on eval-identity-8: 3 of 34 timed lines stayed beside a start notice).
 - A user whose several machines are all offline is told in Chinese to run the restart command on each of them (每台机器), not on
   "that machine". A pairing claimed but not registered yet holds its name: two machines of one hostname claimed one after the
   other, before either registered, no longer both get the same alternate name.
@@ -1894,14 +1894,14 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   told as "上次我多算了 1 个，抱歉".
 - A long run taken over by another brain near its end (a Brain rolling update in the middle of it) is announced as a long run again:
   its `run.completed` was measured from the claim that resumed it, which clears and restamps `started_at`, so a 70-second run
-  resumed three seconds before its end ran "three seconds" and no notification was recorded (release claw-rel-1917, 2026-11-07).
+  resumed three seconds before its end ran "three seconds" and no notification was recorded (a release).
   A run is now measured across every claim from its run-time anchor, less the time it spent queued.
 - A run's `run.completed` / `run.failed` is no longer lost when the outbox write fails at the run's end (an API drain closing
   the database pool under it): the completion was stamped processed regardless, so its redelivery acked and the notification was
   never recorded. What it still owes is now stored with the processed stamp, and the event is redelivered until the notification
   is recorded -- once, by its run-derived key -- without running the rest of the completion again.
 - A connector no longer stops for good (exit 78, `needs-login.json`, offline until someone runs `login`) because Claw's sign-in
-  service was down. On 2026-11-07 09:50-10:15Z, while SaFE was failing, Claw answered a mix of no answer, 503
+  service was down. While SaFE was failing, Claw answered a mix of no answer, 503
   `authentication_service_unavailable` and 401 `invalid_api_key` for a key that was fine, and the connector took four 401s as a
   deleted key. A 401 or 403 that comes while Claw is failing (no answer, 5xx, 429), or within ten minutes of it, or that is not
   Claw's own answer (no JSON error: a gateway's page), is no longer counted and the connector keeps retrying; the same rule now
@@ -2015,7 +2015,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   registered again under a name whose old row was offline had that row revoked and its sessions closed, with no `session_closed`
   said to their items or chats, and a paired machine's grant left pointing at the revoked row; the refusal now rolls all of it back.
 - Asked the same question again ("autopilot现在有几台节点" twice), the router no longer disowns its earlier answer ("上一条回答没有查证，请
-  忽略", 2026-11-06). An earlier turn's lookup results are replaced in the next turn's history (a turn that has read must
+  忽略"). An earlier turn's lookup results are replaced in the next turn's history (a turn that has read must
   not carry that text into one that can act), and the placeholder said only that the result was not kept: next to its own say with
   numbers and no data under it, the model took that answer for unchecked. The placeholder now says the lookup ran and answered in its
   turn, that the answer said after it came from it and is never to be called unchecked, and that a new answer is compared with it.
@@ -2024,7 +2024,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `after_say`). `replaced_early_line` is a case (only "查一下 Autopilot 的状态。" reached the user), which was fixed but
   not counted, so a return of it could only be found by reading transcripts.
 - A translation the user asks for is said at once, alone: `say` no longer refuses the English text a Chinese message asked for
-  (把这句翻成英文，只给译文), which cost a rewrite of about 1.4 s and put a Chinese label before it (2026-11-06). A message in
+  (把这句翻成英文，只给译文), which cost a rewrite of about 1.4 s and put a Chinese label before it. A message in
   the language the user named (翻成/译成/写成/用 X 写/X 版, translate … into X, in X) is let through; any other message in another language
   still is refused (`router-v17`).
 - A request to review and merge pull requests that are already merged is answered with when each merged and its merge commit, and starts
@@ -2042,7 +2042,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - An assistant router turn that looks something up answers through `say` again, with its sources. Beside `web_search` and
   `web_fetch`, which have plain names, the model now and then called `say` by its short name instead of `mcp__assistant__say`; the
   call was outside the run's tool allowlist and refused, so the answer went out as the turn's plain text, without sources, saying its
-  message tool was not available (2026-11-07, 3 of 3 lookup turns). Brain's agent loop now reads a call by an
+  message tool was not available (3 of 3 lookup turns). Brain's agent loop now reads a call by an
   offered MCP tool's short name as that tool (`tools/offered-name.ts`: only when exactly one offered `mcp__<server>__<name>` matches
   and the name itself is not offered), renamed before the allowlist, hooks, approval, the router and the replayed history see it.
 - Router prompts `router-cite-v4` (a page fetched at an address the router knew is never a source, so an official page it wants
@@ -2051,31 +2051,31 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   release) rather than a releases page that lags it, and support from that version's own compatibility matrix.
 - A person who asks something the router answers from a lookup hears from it at once: when the turn's first web search or MCP read starts
   and nothing has been said, the system says one short line in their language ("收到，我查一下。"), and the answer takes that line's place
-  (`CLAW_ASSISTANT_LOOKUP_ACK`, default on; 2026-11-06 nightly: first reply p90 8.4 s against a 5 s target). A router turn that spends every
+  (`CLAW_ASSISTANT_LOOKUP_ACK`, default on; a nightly run: first reply p90 8.4 s against a 5 s target). A router turn that spends every
   step on lookups now answers in text at its cap (Brain `report_at_turn_cap`), and one that still ends with no word is told so once (peer
   run: eleven web lookups, no reply). The message saying an item waits for a write its worker holds carries the write as a card
   (`held_write`) for a reader of the session. The router is told outright that what a worker reported is `work_recall`, that "记住…" is a
   memory entry and never a setting, and that a daily brief or a pause is a channel action, never a scheduled task (`router-v18`,
   `router-memory-v2`).
 - How far an item got is answered from what its job wrote at the question, not from the worker's last look at it: a worker checks a
-  long job only every minute or two, so its last tool output was up to two steps behind the log (2026-11-06: "step 3/16"
+  long job only every minute or two, so its last tool output was up to two steps behind the log ("step 3/16"
   while the log said step 5). While the item's run is going, `work_recall(item, "live")` also returns `files_now`: the tails of the
   newest files of the worker's workspace, read from its running sandbox (never one started for it; hidden files and dependency trees
   skipped; masked and cut), each with the time it was written, and the router answers from them with the line's time and how long ago
   it was (`router-v16`).
 - A difference or percentage between two results is computed from the unrounded values: the router no longer subtracts the rounded
-  figures of two reports itself (2026-11-06: 678.7 where the data gives 678.6) but asks the item that has the data, and
+  figures of two reports itself (678.7 where the data gives 678.6) but asks the item that has the data, and
   a worker rounds only the figure it reports (`worker-v6`).
 - An item's result is no longer said twice. The silent sweep took a say shown in the assistant session as having told nobody when the
   user had no channel subscription, and said the result again about five minutes later, into whichever session was the user's by then
-  (2026-11-06 run: two items into the session that replaced the deleted one, a third into its own). A say whose event was
+  (a run: two items into the session that replaced the deleted one, a third into its own). A say whose event was
   published to a session that is still there (`claw_assistant_says.session_id`, recorded after the publish) now tells a user with no
   channel that takes it. What the system says about an item on its own goes to the session the item was started from
   (`claw_work_items.router_session_id`); when the user deleted that session, once to the one they have now (made, as their next visit
   would, when none was made yet), marked as from an earlier conversation.
 - A result whose router could not be woken is said at once, not about five minutes later by the silent sweep. A session made again after
   the user deleted one holds no credentials until their first message in it, so the wake was refused (`assistant.wake_not_queued
-  error=no_credentials`) and only the sweep said the result (2026-11-07). The system now says it with the report,
+  error=no_credentials`) and only the sweep said the result. The system now says it with the report,
   in its own words and under the sweep's id, so it is still said once. When the user has spoken in the new session, the router is told
   the item came from an earlier conversation, and its message about the item starts with （之前的对话里开始的事项）, as the system's own
   does (said with no marker).
@@ -2712,10 +2712,10 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   (#497).
 - `@primusclaw/connector` 0.1.12: a command held in the socket through a stall (a laptop lid closed, a network gap) is confirmed
   with Claw before it runs, so a prompt the chat has since withdrawn or let go is not run late (#469, connector part; needs Claw
-  with #469, live since :202611080318).
+  with #469).
 - `@primusclaw/connector` 0.1.13: a command waiting behind a turn is confirmed with Claw when the stream missed its pings (a
   short network hold), and a prompt for a session closed meanwhile is refused as `session_closed` (#503, connector part; needs
-  Claw with #503, live since :202611080436); an unchanged connector.json is no longer rewritten (and flushed) after every
+  Claw with #503); an unchanged connector.json is no longer rewritten (and flushed) after every
   heartbeat (its modification time is still set), so on a slow disk a session's start no longer queues behind those durable
   writes (#527).
 - `@primusclaw/connector` 0.1.14: a phone message to a conversation open in a terminal is typed in any permission mode

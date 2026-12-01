@@ -164,8 +164,8 @@ test("a 404 quoted inside another failure's body is not proof of death", async (
 });
 
 test("the incident's own failure shape does not license a destroy", async () => {
-  // Captured from the live Router on 2026-08-21 by reproducing the state of
-  // INCIDENT-20260801: session still registered, backing pod gone so its
+  // Captured from the live Router by reproducing the state of
+  // the incident: session still registered, backing pod gone so its
   // Service had no ready endpoint. The Router answers 502 for that and keeps
   // 404 for a session it has no record of, which is the whole reason the
   // 404-means-gone rule is safe to have. Pinned verbatim: if the Router ever

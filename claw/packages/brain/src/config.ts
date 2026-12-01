@@ -838,8 +838,8 @@ export const LOCK_REFRESH_INTERVAL_MS = envInt(
  * A brain lost with its node is never restarted under its pod name, so the
  * previous-incarnation hand-back cannot happen, and without this its runs
  * waited for the entry to age out of the registry bucket (BRAIN_REGISTRY_TTL_MS,
- * five minutes) on top of the API's reaper grace: eleven minutes on
- * 2026-11-06. The takeover needs both halves to agree that the holder is gone:
+ * five minutes) on top of the API's reaper grace: eleven minutes as
+ * measured. The takeover needs both halves to agree that the holder is gone:
  * the API requeued the run only after the holder's lease went unrenewed for its
  * TTL plus DOORBELL_DEAD_LEASE_GRACE_SEC, and this pod finds the lock -- for
  * that very run -- not rewritten for this long, about six missed renewals at
@@ -1002,7 +1002,7 @@ export const BRAIN_CHECKPOINTS_REPLICAS = envInt("BRAIN_CHECKPOINTS_REPLICAS", N
 // `js.views.kv(BUCKET)` and no options, so it took the JetStream default of a
 // single replica and kept it: one server owning the handles that every
 // `sandbox.use` resolves through. The same single point of failure that took
-// task dispatch down on 2026-09-01, one bucket over.
+// task dispatch down, one bucket over.
 export const DAG_HANDLES_REPLICAS = envInt("DAG_HANDLES_REPLICAS", NATS_REPLICAS, { min: 1 });
 export const BRAIN_CHECKPOINTS_MAX_VALUE_BYTES = envInt(
   "BRAIN_CHECKPOINTS_MAX_VALUE_BYTES",
@@ -1437,7 +1437,7 @@ export const SUB_AGENT_MODELS: ReadonlyArray<string> = [...new Set([
 // use the direct `read` tool. Mitigates a recurring pattern where Opus
 // wraps multi-file skill reads in explore sub-agents, paying 4-7 LLM turns
 // per dispatch + final_text truncation that triggers re-dispatches
-// (validated regression: session 37dbaecd 14 min vs ~2 min via direct read).
+// (validated regression: a session took 14 min vs ~2 min via direct read).
 // Disable by setting BRAIN_BLOCK_SKILL_SUBAGENTS=false if it bites.
 export const BRAIN_BLOCK_SKILL_SUBAGENTS = envBool("BRAIN_BLOCK_SKILL_SUBAGENTS", true);
 
@@ -1915,7 +1915,7 @@ export const BASH_FOREGROUND_MAX_SEC = envInt(
  * started has ended") was only true by killing the command: the drain aborted
  * every run at once, Hands killed the command with its request, and the run
  * resumed on another replica told the call was interrupted. The model then said
- * so in the chat and ran the command again -- on 2026-11-07 one legacy chat turn
+ * so in the chat and ran the command again -- one legacy chat turn
  * was cut twice by one brain rollout and ran its command three times. Letting
  * the call finish puts its real result in the turn journal, and the resumed run
  * answers it from there, so the model never learns of the restart.

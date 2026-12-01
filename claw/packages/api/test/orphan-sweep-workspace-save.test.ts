@@ -5,7 +5,7 @@
  * The orphan sweep leaves a sandbox alone while the session's last turn is still saving its workspace from it, and
  * reaps it as any orphan once the save is over or its hold has run out. An unreadable hold holds.
  *
- * Measured on release 202611120049: a turn's completion closed its run row, the next sweep 4 s later destroyed the
+ * Measured: a turn's completion closed its run row, the next sweep 4 s later destroyed the
  * sandbox as an orphan, and the save that was uploading from it lost all 2,725 files.
  */
 import test, { after, afterEach, beforeEach } from "node:test";

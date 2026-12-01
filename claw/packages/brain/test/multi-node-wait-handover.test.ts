@@ -118,7 +118,7 @@ test("a multi-node cluster the platform is adding nodes for is not given up on, 
   const scaling = JSON.stringify({
     phase: "NotReady", queuePosition: 0, pods: [{ podId: "mn-msg-rayjob-head", phase: "Pending" }],
     message: "In queue - waiting for scale-up - Scheduling is blocked due to non-empty scheduling gates"
-      + " - TriggeredScaleUp: pod triggered scale-up: job 271406 queued in pool 3ae370df-d658-462b-a935-b319be80a2c0",
+      + " - TriggeredScaleUp: pod triggered scale-up: job 100001 queued in pool 7f3c9a52-1d4e-4b86-9c0a-5e2d8b1f6a43",
   });
   let polls = 0;
   const queuePolls = 10_700_000 / 5000;

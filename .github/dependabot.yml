@@ -6,7 +6,7 @@
 # commit message and open-PR limit live on the group, not on the entries.
 #
 # Major versions are ignored for npm, pip, gomod and docker: they break builds
-# (TypeScript 7 broke main on 2026-11-11) and are upgraded deliberately by a
+# (TypeScript 7 broke main) and are upgraded deliberately by a
 # person. GitHub Actions majors stay in the weekly PR; they are tag bumps.
 #
 # Security updates cannot join a multi-ecosystem group (it is version-updates

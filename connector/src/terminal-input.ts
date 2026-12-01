@@ -302,8 +302,7 @@ export const DIALOG_SUMMARY_MAX = 100;
 
 /**
  * What a question on Claude Code's screen asks, in one short line for the phone: its title and the command (a `Bash command`) or what
- * it is about (the file of a `Create file`, `Edit file`), as Claude Code 2.1.325 draws one in place of the input box (measured
- * 2026-11-18):
+ * it is about (the file of a `Create file`, `Edit file`), as Claude Code 2.1.325 draws one in place of the input box (measured):
  *
  * ```
  * ────────────────────────────
@@ -491,7 +490,7 @@ function displayWidth(x: string): number {
  * more or less. A text line goes on to the next box line only where the box wrapped it, which the widths tell (`widths`: each box
  * row's columns, prompt or indent included; `boxWidth`: the rule's): at a space, when the next word would not have fit on the row
  * (the space is not drawn); inside a word, when the next character would not have fit. A row that ends short of that is a line break of the text, never
- * a wrap. Runs of whitespace count as one space (the box draws them so). Measured on Claude Code 2.1.285 and 2.1.322, 2026-11-11, in
+ * a wrap. Runs of whitespace count as one space (the box draws them so). Measured on Claude Code 2.1.285 and 2.1.322, in
  * panes 80, 120, 151 and 200 columns wide (the rule as wide as the pane): rows filled to at most two columns short of the rule (118 of
  * 120), its prompt or indent included; a wide character that would take the last of those columns goes to the next row.
  */
@@ -565,7 +564,7 @@ export interface TypeOptions {
  * in one write and Claude Code reads them as one input, nothing between them. In the box End moves to the end of the text and Enter
  * submits it; on a question or a menu that came up in the moment after the screen was read, End moves to its last option (a
  * permission question's "No") and Enter chooses that, so an Enter from the phone never approves anything. Measured on Claude Code
- * 2.1.285, 2026-11-10, with these four bytes in one write: on a permission question each time "No" ("Interrupted", nothing run);
+ * 2.1.285, with these four bytes in one write: on a permission question each time "No" ("Interrupted", nothing run);
  * in the box, submitted. (A question cannot come up between the two: they are one input.)
  */
 export const SUBMIT_BYTES: readonly string[] = ["1b", "5b", "46", "0d"];
@@ -645,7 +644,7 @@ export class TerminalInput {
   /**
    * Put `text` into the box as one bracketed paste (a named buffer, `paste-buffer -p`, deleted with `-d`), one line or several. Never
    * as keystrokes: a question that shows in the moment between the screen read and the keys takes a typed digit as its choice (a lone
-   * `1` approves a permission question, measured on Claude Code 2.1.285, 2026-11-10), while a paste is not taken as one.
+   * `1` approves a permission question, measured on Claude Code 2.1.285), while a paste is not taken as one.
    */
   private async put(text: string, onPaste?: () => void): Promise<void> {
     const buffer = `claw-${randomUUID()}`;
@@ -789,7 +788,7 @@ export class TerminalInput {
    * Take `text`, a message this connector typed into this pane, out of the box again: only when the box holds exactly that text and
    * no question or menu shows ({@link clearOwn}), looked for over `waitMs` (0: one look). True once the box is empty after it.
    * Claude Code puts a message back into its box when Esc stops the turn the message started before any answer came (measured on
-   * 2.1.327, 2026-11-18: a one-line message back as it was, a long paste as `[Pasted text #n +k lines]`); and a message whose Enter
+   * 2.1.327: a one-line message back as it was, a long paste as `[Pasted text #n +k lines]`); and a message whose Enter
    * did not submit it is left there. Either way it is the phone's own text, not someone typing: anything else in the box is left.
    * A box showing a collapsed paste (`[Pasted text #n +k lines]`) with as many lines counts as that text: it is looked for only right
    * after the phone's own paste or Esc.

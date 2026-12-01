@@ -5,7 +5,7 @@
  * What the assistant can and cannot do, for this user on this deployment (`claw_capabilities`), generated from what the router turn
  * really has: the tools registered on its assistant server (`mcp.ts`), the deployment's features that are on, the lookups it is given
  * (`read-tools.ts`), the user's review mode, and the limits that hold here. Never prose written by hand: asked "what can't you do" or
- * "how do you compare", the router answered from guesswork (2026-11-23) and said it had no background watching (`github-events.ts`
+ * "how do you compare", the router answered from guesswork and said it had no background watching (`github-events.ts`
  * watches pull requests, `job-watch.ts` jobs, triggers run on schedules), could not see images (`files.ts` shows them to it), that every
  * write needs a worker and a confirmation (its own tools act at once, and under fully_auto a review merges by itself), and that it
  * cannot check a worker's conclusions (`work_recall`, `pr_state`). Each entry here is on only when the tool or the setting behind it is.
@@ -14,7 +14,7 @@
  * user (`GET /v1/assistant/capabilities`), which the evaluation grades an answer against (`test/e2e/sa-eval-lib.ts`, `self_knowledge`).
  * The API's list has no Brain to name its web tools, so an entry that depends on them alone (`look_up` without GitHub or other systems)
  * is neither on nor off there but not known (`on: null`), which the evaluation grades neither way: listing it off told the user, and
- * the grader, that a turn which can search the web cannot (2026-11-23).
+ * the grader, that a turn which can search the web cannot.
  */
 import {
   CLAW_ASSISTANT_GITHUB_POLL_SEC, CLAW_ASSISTANT_JOB_POLL_SEC, CLAW_ASSISTANT_TOOLS, CLAW_GITHUB_REVIEW_ENABLED, CLAW_USER_SKILLS_ENABLED,
@@ -257,7 +257,7 @@ const ABILITIES: readonly AbilitySpec[] = [
     off: () => "Nothing to look up in the same turn here: no GitHub, no other systems, no web search and no reading web pages; a work item "
       + "can look things up instead.",
     // Brain's web tools are named only to a turn's own server (WEB_TOOLS_HEADER): without them, no GitHub and no other systems does not
-    // mean nothing to look up, since the Brain running the turn may have web_search or web_fetch (the API's own list, 2026-11-23).
+    // mean nothing to look up, since the Brain running the turn may have web_search or web_fetch (the API's own list).
     unknown: {
       when: (i) => i.lookups.web === null,
       what: () => "Not known to this list: no GitHub and no other systems to look up here, and whether you can search the web or read a "

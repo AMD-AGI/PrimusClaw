@@ -5,7 +5,7 @@
  * A run whose turn has ended keeps its lease while its workspace save holds the session, over the real lease route and
  * a Postgres with the run and session tables (scenario harness).
  *
- * Measured on release 202611120049: the completion closed the run's row; the saving Brain's next renewal was refused as
+ * Measured: the completion closed the run's row; the saving Brain's next renewal was refused as
  * terminal ("gone") and the sandbox was destroyed 4 s into the save, so 0 of 2,725 files were uploaded.
  *
  *   K1 the saving worker's renewal of its closed row is granted while the hold names that run

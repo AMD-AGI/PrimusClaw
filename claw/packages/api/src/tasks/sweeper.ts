@@ -95,7 +95,7 @@ const SESSION_STUCK_TIMEOUT_SEC = envInt(
  * or the item closed, nothing in the session reads what those shells produce,
  * and the person may answer hours later or never. A review session that started
  * a Postgres for its tests and left it running held a pool-cpu sandbox for
- * two hours this way (2026-11-06, a reviewer's held merges). Past this quiet time
+ * two hours this way (a reviewer's held merges). Past this quiet time
  * the sandbox is stopped like any other orphan; the item, the session and its
  * history stay, and the next turn (the person's answer) starts a fresh sandbox.
  */
@@ -748,7 +748,7 @@ const deadLeaseObservation = new LeaseObservation(RUN_LEASE_TTL_MS, RUN_LEASE_HE
  * A brain restarted in place gives its runs back itself (release-orphans). One
  * whose node went away is rescheduled under a new name, so nothing ever speaks
  * for the dead id: its runs used to wait for the lease, the registry TTL on
- * its `lock.<key>` and LEASE_LOST_GRACE_SEC -- 675 s measured on 2026-11-06.
+ * its `lock.<key>` and LEASE_LOST_GRACE_SEC -- 675 s measured.
  * This is the same requeue with DOORBELL_DEAD_LEASE_GRACE_SEC instead, run on
  * its own short loop; brain completes it by taking the stale lock over for the
  * run it was handed (task-lock `deadHolderTakeover`).
@@ -782,8 +782,8 @@ export async function requeueDeadDoorbellLeases(now = Date.now()): Promise<numbe
  * Asked by a brain as it starts, before it claims anything, and only by one
  * whose `BRAIN_ID` is its pod name: a container restarted in place keeps that
  * name and is the only process that can carry it, so a running row leased to
- * it at this moment can only have belonged to the process that just died. On
- * 2026-11-06 a brain container crashed and restarted in seconds, and its runs
+ * it at this moment can only have belonged to the process that just died. In
+ * one case a brain container crashed and restarted in seconds, and its runs
  * then stood for eleven minutes -- the lease's 45 seconds plus the reaper's
  * grace -- for a takeover the restarted container could have made at once.
  * The lock side of the same hand-back is in brain/src/tasks/lock.ts.
@@ -1460,7 +1460,7 @@ const LOST_APP_LEASE_SQL = `mode = 'app'
  * A Brain that drains (a release) or dies leaves its app run to be taken over, and the takeover
  * comes from the queue redelivering the task's message. The task stream keeps a message for
  * `resolveTaskStreamMaxAgeNs` (2 h 41 min on the default budget), and an app run routinely
- * outlives that: on 2026-11-08 a three-hour run's Brain was drained at 3 h 16 min, there was no
+ * outlives that: a three-hour run's Brain was drained at 3 h 16 min, there was no
  * message left to redeliver, nobody took the run over, and `reapLostLeases` closed it as
  * `worker_lost` -- while the application finished normally six minutes later and wrote
  * `final: true, returncode: 0` to its state directory, which nothing then read.

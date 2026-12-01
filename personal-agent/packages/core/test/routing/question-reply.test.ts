@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A message typed while the agent waits on a question card answers it (`routing/question-reply.ts`). On 11-11 such a message
- * went to Claw as a new one, was queued behind the turn that asked, and ran only after the question timed out (9 min 37 s),
+ * A message typed while the agent waits on a question card answers it (`routing/question-reply.ts`). Such a message
+ * once went to Claw as a new one, was queued behind the turn that asked, and ran only after the question timed out (9 min 37 s),
  * with a "Thinking…" stream of its own spinning the whole time.
  */
 import assert from "node:assert/strict";

@@ -5,7 +5,7 @@
  * A read-only GitHub App of the deployment's own, for reads of public repositories made for a person with no GitHub here.
  *
  * Such a read was made with no credential at all, and GitHub allows 60 of those an hour for the deployment's whole address: once they
- * were used up every read failed (2026-11-09: `pr_state_read_failed status=403`). An installation token of an App
+ * were used up every read failed (`pr_state_read_failed status=403`). An installation token of an App
  * raises that to the App's own allowance. Each token is narrowed when it is made, whatever the App itself may do: it is asked for
  * with `metadata: read` alone (which reads any public repository and writes nothing), and, when `CLAW_GITHUB_PUBLIC_READ_REPOSITORIES`
  * names them, for those of the installation's repositories alone. What GitHub grants is then checked: a token whose permissions are

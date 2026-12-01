@@ -257,7 +257,7 @@ export class StatusMessage<S> {
   /**
    * The chat went on below the stream while the turn runs (the person wrote again, or something else was said there): the stream's
    * bubble stays where it opened, above all that. An answer begun in it and continued below would be read from its middle, its first
-   * part out of sight (2026-11-24: "(cont. 2/2)" under a queued message's notice, part 1 above both). So nothing of the agent's goes
+   * part out of sight ("(cont. 2/2)" under a queued message's notice, part 1 above both). So nothing of the agent's goes
    * into the bubble from now on: while it shows only a status, that floats on until the turn ends; one that shows words already is
    * closed at once. Either way it ends with `line`, and the whole answer comes as messages of its own, below what was said since.
    * When it comes while the answer is going out (its first part in the bubble already), the whole answer is sent again below.

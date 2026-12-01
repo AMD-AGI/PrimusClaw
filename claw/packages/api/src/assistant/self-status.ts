@@ -31,12 +31,12 @@ export function selfStatusOn(): boolean {
  * cut list. router-self-v2: v1 with the name the client calls it by (`channel_context.assistant_name`) instead of one Claw wrote in,
  * and no name at all when the client gives none. router-self-v3: v2 with a length budget for a greeting, a thanks or a sign-off and for a
  * question about the assistant itself (who it is, its model, what it can do), with the channel's help command for the full list where
- * it has one (nightly 2026-11-11..13: 9 of the 24 chitchat replies with a length check ran past it, "who are you" at 457-571 characters
+ * it has one (a nightly run: 9 of the 24 chitchat replies with a length check ran past it, "who are you" at 457-571 characters
  * against 400, a sign-off listing the cards that wait). router-self-v4: v3 with the model question answered by the model the turn's
- * state names as the assistant's own (`own-model.ts`), not by the models work items and reviews run on (2026-11-14: "你用的什么模型"
+ * state names as the assistant's own (`own-model.ts`), not by the models work items and reviews run on ("你用的什么模型"
  * answered "I cannot see which model I run on", with the item defaults). router-self-v5: v4 with every question about what the assistant
  * can or cannot do, its limits or how it compares with other assistants answered from claw_capabilities, called first, and never with a
- * limit that list contradicts (2026-11-23: asked what it could not do, it said it had no background watching, could not see images, needed
+ * limit that list contradicts (asked what it could not do, it said it had no background watching, could not see images, needed
  * a worker and a confirmation for every write and could not check a worker's conclusions, all four false, without calling a tool).
  */
 export const ROUTER_SELF_PROMPT_VERSION = "router-self-v5";

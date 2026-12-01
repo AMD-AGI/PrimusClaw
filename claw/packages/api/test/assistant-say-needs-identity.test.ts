@@ -4,7 +4,7 @@
 /**
  * A router turn answering a message that came with a key (no confirmed identity) that was refused something only the person may do
  * (`not_attended`) says so to the channel: its say carries `needs_identity`, so the channel can offer the person to confirm their
- * identity once (2026-11-11: a new user with a key asked "连接我的开发机" and was never told why there was no one-line command).
+ * identity once (a new user with a key asked "连接我的开发机" and was never told why there was no one-line command).
  * Runs on a real Postgres, skipped without DATABASE_URL (a skip is not a pass).
  *
  *   NI1 a key turn refused not_attended: the refusal is noted on its message, and its say carries needs_identity to the channel's

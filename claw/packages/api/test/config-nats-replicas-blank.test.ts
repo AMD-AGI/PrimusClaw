@@ -14,7 +14,7 @@
  *
  * The outcome, not the mechanism: resolve it to 1 and every default install
  * provisions PRIMUS_CLAW_TASKS on exactly one server -- the state that caused
- * the 2026-09-01 outage, where the server hosting `tasks.>` went away, publish
+ * the single-replica outage, where the server hosting `tasks.>` went away, publish
  * returned NO_RESPONDERS (surfaced as the bare code "503") and POST /sessions
  * answered 503 for four and a half hours. 3 -- the code default, matching the
  * clustered NATS the chart installs -- is the only working answer, and it has
@@ -62,7 +62,7 @@ test("R3 a blank deployment-wide default is the code default of 3, not 0 or 1", 
     "the chart writes this key empty, so a blank read as anything but the code "
     + "default is what every default installation runs on");
   assert.equal(TASK_STREAM_REPLICAS, 3,
-    "one replica here is the 2026-09-01 outage: the single server hosting "
+    "one replica here is the earlier outage: the single server hosting "
     + "tasks.> goes away and every POST /sessions answers 503");
   assert.equal(BRAIN_REGISTRY_REPLICAS, 3);
   assert.equal(BRAIN_CHECKPOINTS_REPLICAS, 3);

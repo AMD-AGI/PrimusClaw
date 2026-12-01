@@ -107,7 +107,7 @@ describe("say with citations, on a real Postgres", { skip }, () => {
       }
       const linked = await router.callTool({ name: "say", arguments: { text: "merged [1], see www.example.com" }, _meta: meta([pr(1)]) });
       assert.equal(linked.isError, undefined);
-      // `sources` JSON-encoded as one string (parity R1/R2, 2026-11-07): read as the list it encodes, so a [n] Brain could not link is
+      // `sources` JSON-encoded as one string (as a model sent it): read as the list it encodes, so a [n] Brain could not link is
       // refused rather than shown as a bare number.
       const encoded = JSON.stringify([PR, "https://made-up.example/ci"]);
       const unlinked = await router.callTool({

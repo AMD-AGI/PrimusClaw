@@ -88,7 +88,7 @@ for (const c of shapes) {
 }
 
 test("a turn that looked something up and then answered replays in that order: the answer after the lookup's result", () => {
-  // The router's turn of 2026-11-07 : a GitHub search, then say with the answer, then the turn's final text. Replayed as
+  // A router turn: a GitHub search, then say with the answer, then the turn's final text. Replayed as
   // one message with the text first and both calls side by side, the next turn read its answer as written before the search
   // returned and told the user to distrust it.
   const msgs = reconstructHistory([

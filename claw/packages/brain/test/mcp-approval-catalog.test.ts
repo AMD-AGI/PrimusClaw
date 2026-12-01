@@ -29,7 +29,7 @@ const base = { url: "https://mcp.example.invalid/mcp", type: "http", token: "t" 
 const S = (bare: string) => `mcp__safe__${bare}`;
 const A = (bare: string) => `mcp__autopilot__${bare}`;
 
-/** What the site's plugin and platform defaults held for SaFE until 2026-11-06: 27 names, written by hand. */
+/** What the site's plugin and platform defaults held for SaFE before the catalog took over: 27 names, written by hand. */
 const SAFE_HAND_LIST = [
   "apikey_create", "apikey_delete", "cluster_create", "cluster_delete", "cluster_manage_nodes", "cluster_update", "node_cordon",
   "node_create", "node_delete", "node_drain", "node_reboot", "node_uncordon", "node_update", "opsjob_create", "opsjob_delete",

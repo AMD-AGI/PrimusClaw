@@ -4,7 +4,7 @@
 /**
  * A sandbox the platform takes away is not the application failing.
  *
- * 2026-11-09: a hosted smoke run ended "app run ended: restarts exhausted" while its
+ * A hosted smoke run ended "app run ended: restarts exhausted" while its
  * site was down (134 of 219 nodes down, then none usable). The app was moved about six
  * times in an hour -- node after node lost, then sandboxes no node would take -- and
  * every move spent one of its `max_restarts`, though the application never crashed.
@@ -169,9 +169,9 @@ test("L4 a Brain that takes the run over keeps the platform-loss count and the b
 
 test("L5 SaFE's detail: a disrupted or node-lost pod is disrupted; a container that failed by itself is not", async () => {
   const disrupted = [
-    { conditions: [{ type: "AdminFailed", message: "Pod phase is Failed, details: [{\"pod\":\"p\",\"node\":\"v3-185\",\"message\":\"DisruptionTarget: DeletionByTaintManager (2026-11-09T08:12:00Z): Taint manager: deleting due to NoExecute taint key node.kubernetes.io/unreachable\"}]" }] },
+    { conditions: [{ type: "AdminFailed", message: "Pod phase is Failed, details: [{\"pod\":\"p\",\"node\":\"node-a\",\"message\":\"DisruptionTarget: DeletionByTaintManager (2026-11-09T08:12:00Z): Taint manager: deleting due to NoExecute taint key node.kubernetes.io/unreachable\"}]" }] },
     { conditions: [{ type: "AdminFailed", message: "pod p was taken away by a disruption, DisruptionTarget: PreemptionByScheduler: preempted" }] },
-    { conditions: [{ type: "AdminFailed", message: "Pod phase is Failed, details: [{\"pod\":\"p\",\"message\":\"NodeLost, Node v3-106 which was running pod p is unresponsive\"}]" }] },
+    { conditions: [{ type: "AdminFailed", message: "Pod phase is Failed, details: [{\"pod\":\"p\",\"message\":\"NodeLost, Node node-b which was running pod p is unresponsive\"}]" }] },
     { conditions: [{ type: "AdminFailed", message: "DisruptionTarget: TerminationByKubelet: Pod was terminated in response to imminent node shutdown." }] },
     { conditions: [{ type: "AdminFailed", message: "DisruptionTarget: EvictionByEvictionAPI: Eviction API: evicting (node drain)" }] },
     // Node pressure that names no container over its request is the node's.

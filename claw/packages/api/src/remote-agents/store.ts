@@ -62,7 +62,7 @@ export function writeAudit(q: Querier, e: AuditEntry): Promise<unknown> {
  * How long a connector whose command stream has just ended still counts as online, when its heartbeat is fresh: the time it takes to
  * open the next one. A replica that shuts down gracefully keeps its streams' connectors online itself (`markStreamClosed`'s
  * `restart`); one that crashed or was killed, an ingress or gateway restart, or a token refresh ends a stream with no such word, and
- * the connector is back within seconds (2-7 s measured over four releases on 2026-11-07). A session asked for in that gap is queued
+ * the connector is back within seconds (2-7 s measured over four releases). A session asked for in that gap is queued
  * and delivered on the new stream instead of refused with `connector_offline` and "restart the connector". Never longer than the
  * online window itself.
  */

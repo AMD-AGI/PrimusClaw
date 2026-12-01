@@ -3,8 +3,7 @@
 
 /**
  * A brain container restarted in place gets its predecessor's runs requeued
- * at once, instead of after the lease and the reaper's grace (eleven minutes
- * on 2026-11-06). Against the scenario harness's real SQL.
+ * at once, instead of after the lease and the reaper's grace (eleven minutes). Against the scenario harness's real SQL.
  *
  *   O1 every live doorbell run leased to the id is requeued, with a fresh clock
  *   O2 rows leased to another brain, finished rows, and rows past their deadline

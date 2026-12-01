@@ -34,7 +34,7 @@ test("the same name twice: the worse result stands", () => {
   assert.equal(v.green, false);
 });
 
-/** A review of 2026-11-25: each check ran twice on the head, the older run CANCELLED by the newer one. */
+/** A review in which each check ran twice on the head, the older run CANCELLED by the newer one. */
 const SUPERSEDED = [
   { id: 45538748410, name: "code-metrics", status: "completed", conclusion: "cancelled", app: "15368", workflow: "7", suite: 501 },
   { id: 45538748336, name: "pr-hygiene", status: "completed", conclusion: "cancelled", app: "15368", workflow: "7", suite: 501 },
@@ -207,7 +207,7 @@ test("required contexts come from the rulesets of the branch, and a shape this d
 });
 
 test("a failed check the base branch does not require is advisory when the rules require something; never when they require nothing", () => {
-  // Primus-SaFE#873 (2026-11-11): only "Block Sensitive Secrets Scan" is required; codecov/patch was red and held the approval back.
+  // Primus-SaFE#873: only "Block Sensitive Secrets Scan" is required; codecov/patch was red and held the approval back.
   const runs = [run("Block Sensitive Secrets Scan"), run("Test SaFE Modules")];
   const statuses = [{ context: "codecov/patch", state: "failure" }];
   const v = evaluateChecks({ ...base, checkRuns: runs, statuses, required: ["Block Sensitive Secrets Scan"] });

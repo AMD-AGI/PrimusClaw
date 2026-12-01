@@ -96,7 +96,7 @@ export function typedLine(text: string, lang: Lang): string {
 
 /**
  * Teams' floating status (an informative update) is cut on a phone after a few characters. Microsoft documents only an upper
- * bound (1000 characters) and no display width; the one measurement is a phone on 2026-11-10, which showed four Chinese
+ * bound (1000 characters) and no display width; the one measurement is a phone, which showed four Chinese
  * characters after the icon. So a line saying why a message still waits for its terminal is at most WAIT_LINE_MAX_ZH code points
  * in Chinese and WAIT_LINE_MAX_EN in English, the "⏳ " included.
  */

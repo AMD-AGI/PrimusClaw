@@ -10,16 +10,16 @@
  *       (a second block on the same head is not told again, a new head that still conflicts is)
  *   C2  nothing is told to alice when the block is not a conflict (BEHIND, a merge that later went through, no merge tried), when the
  *       item is bob's own (no requested_by), when it does not need bob, or when alice asked for a review only (no merge)
- *   C3  the shape production has (2026-11-08): a review handed over on someone's behalf whose session posts its review and then has
+ *   C3  the shape production has: a review handed over on someone's behalf whose session posts its review and then has
  *       its merge refused on DIRTY sends no worker report; the item is brought to its state by `syncReviewItem` (a 'policy' event; since
  *       C6 it waits for the author rather than being blocked), and the one who asked is told from there, once per head commit; a sync
  *       that finds the same state again tells nothing new
- *   C4  a merge GitHub refused for the missing `workflow` scope (`github_workflow_scope_missing`, 2026-11-09) is told to the one who
+ *   C4  a merge GitHub refused for the missing `workflow` scope (`github_workflow_scope_missing`) is told to the one who
  *       asked the same way: the pull request changes CI workflow files and has to be merged by hand on GitHub; once per head commit
- *   C5  a merge GitHub refused on merge state BLOCKED (branch protection rules, after the approval; 2026-11-10) is told to the one
+ *   C5  a merge GitHub refused on merge state BLOCKED (branch protection rules, after the approval) is told to the one
  *       who asked the same way: the branch rules block it and the author or CI has to meet them; once per head commit, in her language
- *   C6  such a merge (DIRTY, BLOCKED, the missing `workflow` scope) asked for by someone else no longer wakes the reviewer (2026-11-12,
- *       PrimusClaw#770, #784, #806: three "blocked, needs your reply" with nothing for the reviewer to do): the item stays in progress,
+ *   C6  such a merge (DIRTY, BLOCKED, the missing `workflow` scope) asked for by someone else no longer wakes the reviewer
+ *       (PrimusClaw#770, #784, #806: three "blocked, needs your reply" with nothing for the reviewer to do): the item stays in progress,
  *       waiting for the author (`author_waiting`), with no 'blocked' event and nothing queued to the reviewer's assistant, and the one
  *       who asked is still told, once per head commit, from that state
  * The check runs after the report is answered, not waited for (`checkConflictLater`): the tests wait for it (`conflictChecksSettled`).
@@ -206,7 +206,7 @@ describe("a review stopped by a conflict tells the one who asked", { skip }, () 
   });
 
   test("C4 a merge GitHub refused because the pull request changes a CI workflow file and the reviewer's token has no `workflow` scope is told to the one who asked: merge it by hand on GitHub, not bind again", async () => {
-    // The shape of 2026-11-09 12:05Z: a handed-over review posts its review, its merge is refused, its sync blocks the item.
+    // The shape: a handed-over review posts its review, its merge is refused, its sync blocks the item.
     const item = await reviewFor("alice", {
       acting_as: "bob", acting_as_name: "Name bob", brief: "Review and merge it", effort: null, model: null, requester_note: null,
     });
@@ -252,7 +252,7 @@ describe("a review stopped by a conflict tells the one who asked", { skip }, () 
   });
 
   test("C5 a merge blocked by the branch's protection rules (BLOCKED) after the approval is told to the one who asked: the author or CI has to meet them", async () => {
-    // The shape of 2026-11-10 06:49Z: the review was posted, the merge refused on BLOCKED, and only the reviewer was told.
+    // The shape: the review was posted, the merge refused on BLOCKED, and only the reviewer was told.
     const item = await reviewFor("alice", {
       acting_as: "bob", acting_as_name: "Name bob", brief: "Review and merge it", effort: null, model: null, requester_note: null,
     });
@@ -297,7 +297,7 @@ describe("a review stopped by a conflict tells the one who asked", { skip }, () 
   });
 
   test("C6 a merge someone else asked for, refused on a conflict, waits for the author: the reviewer is not woken, the one who asked is told", async () => {
-    // The shape of 2026-11-12 (PrimusClaw#770, #784, #806): the review was posted, the merge refused on DIRTY, and bob was asked to reply.
+    // The shape of PrimusClaw#770, #784, #806: the review was posted, the merge refused on DIRTY, and bob was asked to reply.
     const item = await reviewFor("alice", {
       acting_as: "bob", acting_as_name: "Name bob", brief: "Review and merge it", effort: null, model: null, requester_note: null,
     });

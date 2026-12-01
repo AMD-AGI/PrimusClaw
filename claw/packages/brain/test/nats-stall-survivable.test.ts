@@ -3,7 +3,7 @@
 
 // A JetStream stall is something a run waits out, not something it dies of.
 //
-// 2026-11-06: one storage node rebooted under the R3 streams and JetStream did
+// One storage node rebooted under the R3 streams and JetStream did
 // not answer for about twenty seconds. Every publish in that window failed with
 // the client's NatsError{code:"TIMEOUT", message:"TIMEOUT"}, and three things
 // went wrong with it, each pinned here:
@@ -28,7 +28,7 @@ const { classifyTaskFailure, classifyRetryableReason } = __test__;
 const natsTimeout = () => NatsError.errorForCode("TIMEOUT");
 
 test("S1 a JetStream TIMEOUT, a 503 and a reconnect are retryable; a refusal is not", () => {
-  assert.equal(isRetryable(natsTimeout()), true, "the 2026-11-06 error itself");
+  assert.equal(isRetryable(natsTimeout()), true, "the error itself");
   assert.equal(isRetryable(NatsError.errorForCode("503")), true, "no responders: a stream between leaders");
   assert.equal(isRetryable(NatsError.errorForCode("DISCONNECT")), true);
   assert.equal(isRetryable(NatsError.errorForCode("CONNECTION_REFUSED")), true);
@@ -94,7 +94,7 @@ test("S3 a refusal is thrown at once, and a stall that outlasts the budget is th
   const forever = scriptedEmitter(Array.from({ length: 50 }, natsTimeout));
   await assert.rejects(forever.emitter.emit("s", { type: "x" }), (e: unknown) => isTransientNatsError(e));
   assert.equal(forever.calls.length, EMIT_RETRY_DELAYS_MS.length + 1, "bounded");
-  // The bound is what was measured, with room: the 2026-11-06 stall was ~20s.
+  // The bound is what was measured, with room: the measured stall was ~20s.
   const sleptMs = EMIT_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
   assert.ok(sleptMs >= 20_000 && sleptMs <= 60_000, `retry sleeps total ${sleptMs}ms`);
 });

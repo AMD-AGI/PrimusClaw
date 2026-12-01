@@ -3,7 +3,7 @@
 
 /**
  * The commands a user types back (approve #ref, deny #ref, undo #N) are given to them in the language they are answered in
- * (`typed-commands.ts`). 2026-11-09, an English conversation: "Say 撤销 #1343 to undo it", "or reply 批准 #5ec155": the tool results and
+ * (`typed-commands.ts`). In an English conversation: "Say 撤销 #1343 to undo it", "or reply 批准 #5ec155": the tool results and
  * the router's state spelt them in Chinese only, and the router repeated them word for word.
  *
  *   C1  each command in each language, as the parsers read it back (`approvalCommand`, `denialCommand`)

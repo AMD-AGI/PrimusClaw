@@ -3,7 +3,7 @@
 
 /**
  * A page that shows a cell only for some choices (rocm-docs `data-show-cond`) keeps saying which, once flattened to text
- * (parity R2, 2026-11-07: the ROCm 10.1.0 compatibility matrix lists Rocky Linux 9 and Oracle Linux 8 for MI300X only, and the
+ * (the ROCm 10.1.0 compatibility matrix lists Rocky Linux 9 and Oracle Linux 8 for MI300X only, and the
  * flattened page read as if they were MI355X distributions).
  */
 import test from "node:test";

@@ -5,7 +5,7 @@
  * Mutes and session counts as the router reads them (`assistant/devenv-tools.ts`), on a real Postgres with the production schema.
  * Skipped without DATABASE_URL, and a skip is not a pass.
  *
- * 2026-11-26 03:21: the user muted one conversation and asked "我静音的只是clean这一个会话吧？". devenv_list carried no mute, so the router
+ * A user muted one conversation and asked "我静音的只是clean这一个会话吧？". devenv_list carried no mute, so the router
  * said it could not tell; and it gave one machine's sessions as "共 8 个会话，列出 8 个，其中 1 个未列出的另算".
  *
  *   MU1 devenv_list gives every conversation the user muted (muted_conversations: machine, id, title now, label, since), and each

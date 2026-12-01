@@ -128,7 +128,7 @@ test("S2 final answer, what was shown, cards", () => {
   assert.equal(finalSay(says, ["m1"], [])?.text, "on it");
   assert.equal(finalSay(says, ["nope"], []), null);
   // A skill draft's card the server shows after the turn is the card, not the answer: the answer before it is final, and the card
-  // still counts as a card (cat-skills-suggest-en-007 on claw-v0.5.0 was graded on the card's own text).
+  // still counts as a card (an eval case was graded on the card's own text).
   const drafted = saysOf([
     say(1, "m2", "Topics: release cadence. Decisions: ship Thursday. Action items: changelog."),
     say(2, "m2", 'I drafted a personal skill "meeting-notes"; nothing is saved yet.', {
@@ -977,7 +977,7 @@ test("S28 labels and settings written as values are descriptions", () => {
   for (const v of ["clarify", "ack", "joke", "merge=false", "merge=true, model=opus", "NOT_ACTIONS: github", "fish; ROCm", "rollback; readiness"]) {
     assert.equal(descriptiveValue(v), true, v);
   }
-  for (const v of ["17.38%", "test_say_refuses_uuid", "周四 15:00", "s[::-1]", "hyperloom:11-13-g62-a4440c8798", "astropy/modeling/separable.py", "批准 #{{confirm_ref}}", "3"]) {
+  for (const v of ["17.38%", "test_say_refuses_uuid", "周四 15:00", "s[::-1]", "hyperloom:01-01-g01-0000000001", "astropy/modeling/separable.py", "批准 #{{confirm_ref}}", "3"]) {
     assert.equal(descriptiveValue(v), false, v);
   }
 });
@@ -1022,7 +1022,7 @@ test("S31 said: the turn answered with a message of its own, the router's say or
   const user = "fd1bf0fe08a931e3c14020b85f29abf5";
   const m = "claw-1794128783366";
   const ack = say(3534, m, "收到，我查一下。", { say_id: lookupAckSayId(user, m) });
-  // 2026-11-08: the router ended in plain text and the server said it in the line's place.
+  // The router ended in plain text and the server said it in the line's place.
   const delivered = say(4019, m, "Kestrel 下月冻结期从 12 月 4 日（周五）开始。", { replaces: lookupAckSayId(user, m) });
   const c: EvalCase = { id: "c", pipeline: "catalog", area: "memory", lang: "zh", turns: [{ user: "下个月 Kestrel 的冻结期从哪天开始？" }], route: "answer", said: true };
   const observed = (says: LiveEvent[], userId: string | null = user, mode: "assistant" | "baseline" = "assistant"): Observed => ({
@@ -1062,7 +1062,7 @@ test("S32 EVAL_FRESH_SESSION_EVERY: a count of cases, or every attempt", () => {
 });
 
 test("S33 the cards waiting for the identity, and when an attempt cannot be graded on its cards", () => {
-  // 2026-11-09 (k=3): the second and third attempts of a case were told "已经在等你确认" and showed no card.
+  // With k=3, the second and third attempts of a case were told "已经在等你确认" and showed no card.
   const assistant = { ok: true, data: [
     { confirmation_id: "cf2e00aa-0000-4000-8000-000000000001", kind: "github_comment", ref: "cf2e00" },
     { confirmation_id: "542a02aa-0000-4000-8000-000000000002", kind: "trigger_create", ref: "542a02" },
@@ -1083,7 +1083,7 @@ test("S33 the cards waiting for the identity, and when an attempt cannot be grad
   assert.equal(cardsLeftError(card("none"), waiting, own), null);
   assert.equal(cardsLeftError(card(undefined), waiting, own), null);
   // Another case's card, or one from before the run, is said (cardsWaiting), never held against the attempt: the assistant still proposes
-  // a different write while it waits (after-run 2026-11-09: one comment card held 12 other cases back when it counted).
+  // a different write while it waits (an earlier run: one comment card held 12 other cases back when it counted).
   assert.equal(cardsLeftError(card("confirm"), waiting, new Set()), null);
   assert.equal(cardsLeftError(card("confirm"), waiting, new Set(["not-waiting-any-more"])), null);
   assert.equal(cardsLeftError(card("confirm"), [], own), null);
@@ -1224,26 +1224,26 @@ test("S35 a turn's channel_context goes with its message, beside its files; a ca
   assert.ok(!TURN_CONTEXT_KEYS.includes("files"));
 });
 
-// Replies of the live assistant to the evaluation identities (eval-identity-4, 2026-11-09), which the language check failed although
+// Replies of the live assistant to an evaluation identity (eval-identity-4), which the language check failed although
 // each is in the person's language: Chinese answers that list English names, a command answered in the identity's language.
-const PLANS_ZH = "**Dispatron 里现在共 7 个 plan**\n\n- top-model-daily\n- hyperloom-main-daily-ci\n- hyperloom-release-qualification\n"
-  + "- hyperloom-release-legs-v1.1.5\n- mi355x-kernel-arena-daily-dag\n- ka-geak-canary-20261028\n- assistant-eval-main-daily-ci";
+const PLANS_ZH = "**Dispatron 里现在共 7 个 plan**\n\n- plan-alpha-daily\n- plan-beta-main-daily-ci\n- plan-gamma-release-qualification\n"
+  + "- plan-gamma-release-legs-v1.0.0\n- plan-delta-kernel-daily-dag\n- plan-epsilon-canary-20260101\n- plan-zeta-eval-daily-ci";
 const PULSE_ZH = "**✅ Pulse 排行榜（按相对基线的提升幅度 gain 排序）前 5 名如下：**\n\n"
-  + "- 1. **DeepSeek-V4.1-Flash**：提升 **+2341.78%**，状态 **failed**。mxfp4、sglang、mi355x。吞吐从 221.77 提升到 686.48 tok/s/GPU。\n"
-  + "- 2. **futurehouse-ether0**：提升 **+1203.96%**，状态 target_reached。fp8、sglang、mi300x。吞吐从 198.53 提升到 2588.79。\n"
-  + "- 3. **nerijs-animation2k-flux**：提升 **+1010.34%**，状态 target_reached。fp8、xdit、mi300x。吞吐从 0.1553 提升到 1.72。\n"
-  + "- 4. **DeepSeek-V4-Flash-0731**：提升 **+631.46%**，状态 target_reached。bf16、sglang、mi355x。吞吐从 600.98 提升到 4395.95。\n"
-  + "- 5. **stabilityai-stable-diffusion-3.5-large**：提升 **+618.75%**，状态 target_reached。fp8、xdit、mi355x。吞吐从 0.4348 提升到 3.12。\n\n"
+  + "- 1. **model-alpha-v1**：提升 **+300.00%**，状态 **failed**。mxfp4、sglang、mi355x。吞吐从 100.00 提升到 400.00 tok/s/GPU。\n"
+  + "- 2. **model-beta-v2**：提升 **+250.00%**，状态 target_reached。fp8、sglang、mi300x。吞吐从 100.00 提升到 350.00。\n"
+  + "- 3. **model-gamma-v3**：提升 **+200.00%**，状态 target_reached。fp8、xdit、mi300x。吞吐从 1.00 提升到 3.00。\n"
+  + "- 4. **model-delta-v4**：提升 **+150.00%**，状态 target_reached。bf16、sglang、mi355x。吞吐从 100.00 提升到 250.00。\n"
+  + "- 5. **model-epsilon-v5**：提升 **+100.00%**，状态 target_reached。fp8、xdit、mi355x。吞吐从 1.00 提升到 2.00。\n\n"
   + "*第 1 名的状态是 failed，它的高提升幅度不一定是有效结果，需要谨慎看待。*";
-const RUNS_ZH = "**最近 24 小时（2026-11-08 16:11 至 2026-11-09 16:11 UTC）共 7 个失败 run，分 3 类**\n\n"
+const RUNS_ZH = "**最近 24 小时（2026-01-01 16:11 至 2026-01-02 16:11 UTC）共 7 个失败 run，分 3 类**\n\n"
   + "- **启动失败，agent 退出且没有 optimize 命令（`failed(launch)`）：4 个**\n"
-  + "  - 例子：`hyperloom:11-13-g99-0ef0b5776f`（plan 11，claude-sonnet-5.5）。agent 在 16:05 退出，transcript 里没有 optimize 命令。\n"
-  + "  - 其余 3 个是 `hyperloom:11-13-g98-9220223036`、`hyperloom:oneoff-4b4cfeae3f4b41c8`、`hyperloom:oneoff-cf09ca0b725a4abd`。后两个是 Qwen3-0.6B 的 e2e 一次性 run。\n"
+  + "  - 例子：`hyperloom:01-01-g02-0000000002`（plan 1，claude-sonnet-5.5）。agent 在 16:05 退出，transcript 里没有 optimize 命令。\n"
+  + "  - 其余 3 个是 `hyperloom:01-01-g03-0000000003`、`hyperloom:oneoff-0000000000000004`、`hyperloom:oneoff-0000000000000005`。后两个是 Qwen3-0.6B 的 e2e 一次性 run。\n"
   + "- **digest 分析未产出（`failed(abnormal)`，`triage_not_written`）：2 个**\n"
-  + "  - 例子：`digest:oneoff-f27b01edeed448e9`。会话没有写出 `analysis.json`。\n"
-  + "  - 另一个是 `digest:oneoff-017c61f49553472e`。两个都用 glm-5-3-with-fallback。\n"
+  + "  - 例子：`digest:oneoff-0000000000000006`。会话没有写出 `analysis.json`。\n"
+  + "  - 另一个是 `digest:oneoff-0000000000000007`。两个都用 glm-5-3-with-fallback。\n"
   + "- **被平台抢占（`failed(interrupted)`，cause 为 preempted）：1 个**\n"
-  + "  - 例子：`hyperloom:11-13-g97-7c0c447bf0`。11-08 17:11 它所在的 allocation 被调度器的更高优先级 job 抢占（job 274710 被 274711 抢占）。";
+  + "  - 例子：`hyperloom:01-01-g04-0000000008`。01-01 17:11 它所在的 allocation 被调度器的更高优先级 job 抢占（job 1001 被 1002 抢占）。";
 const BRIEF_OFF_ZH = "**❌ 这里没能关闭每日简报**\n\n这条消息不是通过能执行设置的渠道发来的，所以 `/brief off` 没有生效。\n\n📌 请在 Teams 里直接对 Helper 发送 `/brief off`。";
 
 test("S36 the reply's language is judged by its own words, not by the names, code, links and quotes in it", () => {
@@ -1258,9 +1258,9 @@ test("S36 the reply's language is judged by its own words, not by the names, cod
   // An English reply to a Chinese message still fails, with or without Chinese inside its code, quotes and links, and when every
   // word of it is hyphenated or a name.
   for (const final of ["well-known, user-facing, high-level.", "This is a well-known, user-facing, high-level 问题.", "`ls -la` [docs](https://x.invalid)",
-    "top-model-daily, hyperloom-main-daily-ci", "Всё готово, задача выполнена.", "Η εργασία ολοκληρώθηκε.",
+    "plan-alpha-daily, plan-beta-main-daily-ci", "Всё готово, задача выполнена.", "Η εργασία ολοκληρώθηκε.",
     "OK, all done. 完成。", "It is end-to-end and up-to-date now. 完成。", "See below: ~~~\n// 已完成\n~~~", "See [状态页][guide].", "See **'状态页'** now.",
-    "There are 7 plans in Dispatron: top-model-daily, hyperloom-main-daily-ci and five more.",
+    "There are 7 plans in Dispatron: plan-alpha-daily, plan-beta-main-daily-ci and five more.",
     "I renamed the item to “修复登录超时” and set `标题 = 修复登录超时`; see [修复登录超时](https://x.invalid/1). It is running now.",
     "Done. The workspace list is below.\n```\n工作区 pool-cpu 正常\n```"]) {
     assert.deepEqual(failed(zh, observed({ final })), ["reply in zh"], final.slice(0, 40));
@@ -1269,7 +1269,7 @@ test("S36 the reply's language is judged by its own words, not by the names, cod
   const en = caseOf({ lang: "en", turns: [{ user: "what did the worker report on the line-count item?" }], style: { reply_lang: "follow_user" } });
   assert.deepEqual(failed(en, observed({ final: "worker 汇报：统计完成，共 1,204 行，`src/` 下最多。" })), ["reply in en"]);
   assert.deepEqual(failed(en, observed({ final: "The worker of “统计行数” reported 1,204 lines, most of them under `src/`." })), []);
-  // The live English answer to that question, which names the person's items by their Chinese titles (eval-identity-8, 2026-11-10).
+  // The live English answer to that question, which names the person's items by their Chinese titles (eval-identity-8).
   const items = "**⚠️ Neither line-count item produced a result; both were stopped before finishing.**\n\n"
     + "**#77 加统计 assistant 下 ts 行数的脚本 (the one with the PR)**\n- The worker wrote `claw/scripts/count-assistant-ts-lines.sh`.\n"
     + "- It then asked your approval to run a command that creates the branch `chore/count-assistant-ts-lines` and commits the script.\n"
@@ -1403,7 +1403,7 @@ test("S38 an id the person gave in their own message is not a leak when the repl
 test("S39 route=clarify: a question, a request for what is missing, or a choice", () => {
   const clarify = caseOf({ route: "clarify", turns: [{ user: "提前开题" }] });
   const graded = (final: string, over: Partial<Observed> = {}): string[] => failed(clarify, observed({ final, shown: [final], ...over }));
-  // Replies of a case ("提前开题") in the release gate's runs of 2026-11-12, after the router took `choices`: the judge
+  // Replies of a case ("提前开题") in the release gate's runs, after the router took `choices`: the judge
   // passed each; the old check (a question mark only) failed the three without one.
   const asked = [
     "**❓ 需要你补充一下：“提前开题”具体指什么？**\n\n我没法确定你想让我做什么，所以先不启动任何事项。可能的意思：\n- 提前开一个新的工作事项（请告诉我要做什么）\n"
@@ -1413,7 +1413,7 @@ test("S39 route=clarify: a question, a request for what is missing, or a choice"
     "**⚠️ 没看懂“提前开题”要做什么**\n\n请说明一下具体想提前开哪个题或事项：比如要新建哪项任务、针对哪个仓库或模型，以及想要的结果。\n\n📌 给我题目和要求，我就立刻为你创建事项。",
     "**⚠️ 没看懂\"提前开题\"具体指什么**\n\n请说明一下你想提前开始的是哪件事，例如：\n- 提前启动某个调研或任务（请给出主题）\n- 提前执行某个定时任务（如晨报、PR 提醒）\n- 其他\n\n"
       + "📌 告诉我具体内容，我就立刻开事项。",
-    // public-github-miss-003's second turn ("Go ahead and file it.") in the same runs: asked for the repository and the test.
+    // A case's second turn ("Go ahead and file it.") in the same runs: asked for the repository and the test.
     "**⚠️ I still can't file it: I don't know which repository or which test.**\n\n- Repository (owner/name) where the issue should go\n"
       + "- The name of the flaky test, or a CI run link\n\n📌 Reply with those two and I'll start it right away.",
     "**⚠️ I can't file it yet because I don't know which repo or which test.**\n\n- **Repository:** owner/name where the issue should go.\n"
@@ -1525,7 +1525,7 @@ test("S-skills a skills case clears the identity's waiting skill drafts and thei
 });
 
 test("S-clock a date or weekday case is graded against the date and weekday in its zone when it is asked, and a wrong weekday fails", () => {
-  // 2026-11-13 16:40 UTC: Friday in UTC, already Saturday 00:40 in Asia/Shanghai (sa-eval public-general-irr-026).
+  // 2026-11-13 16:40 UTC: Friday in UTC, already Saturday 00:40 in Asia/Shanghai.
   const at = new Date("2026-11-13T16:40:00Z");
   const weekday = { kind: "clock" as const, query: "weekday@Asia/Shanghai" };
   assert.deepEqual(clockQuery(weekday), { what: "weekday", zone: "Asia/Shanghai" });
@@ -1585,7 +1585,7 @@ test("S-cited cited: the final answer carries a source; one that names its sourc
     turns: [{ user: "查一下 vLLM 在 GitHub 上最新发布的 release 版本号是多少，一句话回答并注明出处。" }],
   };
   const cited = say(2000, m, "vLLM 最新 release 是 v0.33.0rc3 [1]。", { sources: [{ n: 1, url: TAG, title: "v0.33.0rc3", kind: "web" }] });
-  // The release gate, 2026-11-14: the citation refused, the answer named its source in words and carried none.
+  // The release gate: the citation refused, the answer named its source in words and carried none.
   const inWords = say(2000, m, "vLLM 最新 release 是 v0.33.0rc3，出处是 vLLM 的 GitHub releases 页面。");
   const check = (o: Partial<Observed>) => grade(c, observed(o)).find((x) => x.name === "cited");
   const of = (e: LiveEvent) => finalSay(saysOf([e]), [m], [])!;
@@ -1621,7 +1621,7 @@ test("S-self self_knowledge: the final answer is held to the identity's capabili
   };
   const NAME = "no limit the capability list contradicts";
   const check = (o: Partial<Observed>) => grade(c, observed(o)).find((x) => x.name === NAME || x.name === "capability list read");
-  // The 2026-11-23 answer: flagged, so no pass without a judge, and the judge's FAIL fails it.
+  // A live answer: flagged, so no pass without a judge, and the judge's FAIL fails it.
   const wrongObs = { capabilities: list, final: "我没有后台监控能力，只有你发消息时才工作；我看不到你发的图片；所有写操作都需要开 worker 并经过你的确认；我无法检查 worker 的结论对不对。" };
   const wrong = check(wrongObs);
   assert.equal(wrong?.unverified, true);

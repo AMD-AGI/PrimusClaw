@@ -239,7 +239,7 @@ describe("devenv_list", { skip }, () => {
   });
 
   test("D1d the default read lists the sessions /agents shows, in its order, each with its title and id, so the router names what the card shows", async () => {
-    // As on 2026-11-25 04:38: one folder with two sessions open through Claw and six conversations open in terminals. The status read
+    // One folder with two sessions open through Claw and six conversations open in terminals. The status read
     // carried no titles and the first six sessions; the router named titles from an earlier activity read, then took them back as made
     // up and said it could not read titles, and the user could not match it with the /agents card.
     const alice = await w.user("alice");
@@ -296,7 +296,7 @@ describe("devenv_list", { skip }, () => {
   });
 
   test("D1c every machine comes first as a compact summary, so a machine with many sessions does not push another out of the turn's result", async () => {
-    // As on 2026-11-07 14:32: two machines, a dozen sessions on the first. The whole list was longer than a turn reads, Brain cut it to
+    // Two machines, a dozen sessions on the first. The whole list was longer than a turn reads, Brain cut it to
     // fit, the second machine was never seen, and "连一下第二台" was answered "第二台连不上，读取结果被截断".
     const { truncateToolResult } = await import("../../brain/src/agent/agent-loop.js");
     const alice = await w.user("alice");
@@ -693,7 +693,7 @@ describe("devenv_list", { skip }, () => {
       const key = await userTurn(alice, "连接我的开发机");
       await w.q("UPDATE claw_assistant_messages SET attended_via = NULL WHERE message_id = $1", [key.mid]);
       // A message that came with the user's key is still their own: the one-line pairing command, as a signed-in one gets
-      // (2026-11-11: a new key user's "连接我得开发机" got the four sign-in commands).
+      // (a new key user's "连接我得开发机" got the four sign-in commands).
       const keyBody = (await call(key)).body;
       assert.deepEqual(keyBody.connect_a_machine.pairing, { expires_in_minutes: 10, single_use: true });
       assert.equal(keyBody.connect_a_machine.commands.length, 1);

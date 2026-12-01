@@ -647,7 +647,7 @@ export function denialCommand(text: string): string | null {
 /**
  * The user's `devenv_send` cards Claw closed in the last day because their machine went (`closeCardsOfConnector`): never pressed,
  * nothing sent. The router showed each one and, without this, found it gone from the cards waiting with no word of why, and told the
- * person it could not tell whether it had been pressed or had lapsed (2026-11-07).
+ * person it could not tell whether it had been pressed or had lapsed.
  */
 export async function voidedDevenvCards(userId: string): Promise<Array<Record<string, any>>> {
   return ((await db.query(
@@ -676,8 +676,8 @@ function voidedWhy(r: Record<string, any>): string {
 
 /**
  * What a waiting card would do, in one line for the router, by the card's own kind. A `github_comment` card was once shown as a
- * scheduled task to create, with no name (it has none), and the router told the user of "a scheduled task whose content shows empty"
- * (2026-11-09). A kind this does not know is named as it is, never taken for another.
+ * scheduled task to create, with no name (it has none), and the router told the user of "a scheduled task whose content shows empty".
+ * A kind this does not know is named as it is, never taken for another.
  */
 export function describeCard(kind: string, params: Record<string, unknown> | null | undefined): string {
   const p = params ?? {};

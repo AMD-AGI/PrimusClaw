@@ -13,8 +13,8 @@
 // capacity ceiling (bounded by what the request's own timeout leaves the run),
 // and that the other kind still fails fast.
 //
-// The platform's text below is the shape it had on the live cluster on
-// 2026-11-17: the autoscaler's `NotTriggerScaleUp` event, as the platform writes
+// The platform's text below is the shape it had on the live cluster:
+// the autoscaler's `NotTriggerScaleUp` event, as the platform writes
 // it on an admitted (NotReady) sandbox workload.
 
 import test from "node:test";
@@ -35,7 +35,7 @@ type Body = Record<string, unknown>;
 
 // ── the platform's text ──────────────────────────────────────────────────────
 
-/** The autoscaler's event on the 2026-11-17 sandbox, as it wrote it. */
+/** The autoscaler's event on the sandbox, as it wrote it. */
 const PER_USER_LIMIT = "NotTriggerScaleUp: pod didn't trigger scale-up: the pool's purchase of a node for the Pod's group "
   + "is held back: every account the pool submits as is at the scheduler's per-user limit; the Pod stays Pending "
   + "and is retried every cycle";
@@ -98,7 +98,7 @@ const NEVER_REFUSALS = [
 
 // ── reading the state ────────────────────────────────────────────────────────
 
-test("the 2026-11-17 sandbox: an account at its per-user limit is a wait for capacity, not an unschedulable pod", () => {
+test("an account at its per-user limit is a wait for capacity, not an unschedulable pod", () => {
   for (const phase of ["NotReady", "Pending"]) {
     const w = readWaitingState(admitted(onWorkload(PER_USER_LIMIT), phase));
     assert.equal(w?.kind, "queued", phase);
@@ -243,7 +243,7 @@ test("a wait for capacity the autoscaler later says no wait settles is counted f
 
 test("the capacity ceiling is the deployment's, bounded by what the request's timeout leaves the run", () => {
   const h = 3600;
-  // The 2026-11-17 request: 25200s, on the defaults (3h ceiling, 1h kept for the run).
+  // A request of 25200s, on the defaults (3h ceiling, 1h kept for the run).
   assert.equal(capacityWaitTimeoutMs(25_200, 3 * HOUR, h), 3 * HOUR);
   // A deployment that waits forever is still bounded by the request.
   assert.equal(capacityWaitTimeoutMs(25_200, 0, h), (25_200 - h) * 1000);

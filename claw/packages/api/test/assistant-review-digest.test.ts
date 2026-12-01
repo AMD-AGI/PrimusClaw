@@ -8,7 +8,7 @@
  * Skipped without DATABASE_URL, and a skip is not a pass.
  *
  *   S1  not before the interval after the first mark; then one message, the marks cleared; nothing marked, nothing said
- *   S2  the example of 2026-11-24: five reviews of three pull requests are one message of three lines, the three reviews of one is one line
+ *   S2  the worked example: five reviews of three pull requests are one message of three lines, the three reviews of one is one line
  *   S3  how each ended is said as it was: approved and merged, approved only, changes requested, comment only, merged by someone else, stopped,
  *       no conclusion
  *   S4  `/approvals summary`: 240 waits four hours, 15 is the shortest, off says nothing and drops the marks; each person has their own
@@ -108,7 +108,7 @@ describe("the review summary", { skip }, () => {
     assert.equal((await says("bob")).length, 1);
   });
 
-  test("S2 five reviews of three pull requests, three of them of one, are one message of three lines (2026-11-24 14:53 to 15:49: fifteen lines)", async () => {
+  test("S2 five reviews of three pull requests, three of them of one, are one message of three lines (fifteen lines)", async () => {
     await w.user("bob");
     await writes("bob", "请帮我看看");
     for (const [i, [number, verdict, merged]] of ([[926, "request_changes", false], [926, "request_changes", false], [926, "request_changes", false], [927, "request_changes", false], [928, "approve", true]] as const).entries()) {

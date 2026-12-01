@@ -130,7 +130,7 @@ export const briefPorts: {
 } = {
   /**
    * The user's workloads, newest first. SaFE lists workloads across workspaces only for an administrator: anyone else is answered
-   * 403 ("not allowed to list workload, workspace: []") unless the query names one workspace (measured 2026-11-07 for two
+   * 403 ("not allowed to list workload, workspace: []") unless the query names one workspace (measured for two
    * pool-cpu members: 403 without workspaceId, 200 with it, and 403 again for two workspaces at once). So a 403 is followed by the
    * user's own workspaces (`GET /api/v1/workspaces`, which lists what the key may see), one query each; a workspace that refuses
    * as well is left out, and only when every one refuses (or the list itself is refused) is SaFE said to be unreadable.
@@ -269,7 +269,7 @@ async function itemsSection(q: Querier, userId: string, w: Words, needs: string[
 async function pullRequestSection(q: Querier, userId: string, w: Words, needs: string[], r: BriefRange): Promise<BriefSection> {
   if (!CLAW_ASSISTANT_GITHUB_EVENTS) return { key: "pull_requests", title: w.pull_requests, checked: false, summary: w.couldNot(w.prOff), lines: [] };
   // A release-gate fixture (told by its branches, as pr_list and issue_search tell it: `github-mcp/fixtures.ts`) is nobody's work: it
-  // is neither counted as watched nor reported, as "#381: 2 comments" was in a weekly report on 2026-11-08.
+  // is neither counted as watched nor reported, as "#381: 2 comments" was in a weekly report.
   const fixture = (row: { head_ref: string | null; base_ref: string | null }) => isGateFixture({ head: { ref: row.head_ref }, base: { ref: row.base_ref } });
   const watched = ((await q(
     "SELECT head_ref, base_ref FROM claw_work_item_subscriptions WHERE user_id = $1 AND state = 'active'", [userId],
@@ -349,7 +349,7 @@ async function notificationSection(q: Querier, userId: string, w: Words, needs: 
 
 /**
  * A card of the user's assistant waiting for their press, by its own kind. A comment card was once listed as a scheduled task with an
- * empty name (it has none), 2026-11-09.
+ * empty name (it has none).
  */
 function heldCard(w: Words, kind: string, p: Record<string, unknown>): string {
   const brief = p.action === "brief";

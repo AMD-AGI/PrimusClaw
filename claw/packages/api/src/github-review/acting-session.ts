@@ -155,7 +155,7 @@ export async function proofForFirstMessageAgain(
  * an open review item of the owner's own (nobody else asked for it) whose wait for CI has not ended. Null otherwise: never twice, since the
  * turn it lets through is the session's second.
  *
- * Or, for a review asked of anyone (2026-11-11): its one completed turn read a head the same acting account had already reviewed in
+ * Or, for a review asked of anyone: its one completed turn read a head the same acting account had already reviewed in
  * another session and tried no review or merge call at all (a refused or failed one is not this), as a re-review of a pull request with no
  * new commits does, and the head is green now.
  * The same words, once more; a review someone asked of the owner still passes every gate a queued turn does (`gateRequestedReviewTurn`:
@@ -203,7 +203,7 @@ export async function proofForReviewAfterGreenCi(
  * Made only when the database shows exactly that: the session acts as a user, has had at least one turn, its last turn completed and its
  * words, like its first turn's, are `content` (so nobody wrote anything into it since), nothing is queued, it is the session of an open review
  * item someone asked for that is marked as waiting for the author, and the item has had fewer than {@link AUTO_REREVIEWS_PER_DAY} automatic
- * re-reviews in the last day (it was "never twice" before 2026-11-30, when asking the reviewer "Review it again?" became the server's own
+ * re-reviews in the last day (it was "never twice" before asking the reviewer "Review it again?" became the server's own
  * re-run, with this limit in its place). Null otherwise.
  */
 export async function proofForReviewAfterAuthor(
@@ -261,7 +261,7 @@ export async function proofForReviewAfterLapse(
 
 /**
  * The proof for running a review once more whose one turn called no review tool at all (`assistant/review-items.ts`, `syncReviewItem`;
- * 2026-11-13: the review tools did not connect in time, the turn ended in seconds having read and posted nothing, and the reviewer was
+ * a case: the review tools did not connect in time, the turn ended in seconds having read and posted nothing, and the reviewer was
  * woken for it). It is the same words in the same session, given once more, as the turn did nothing of what they asked. Made only when the
  * database shows exactly that: the session acts as a user, has had one turn and no other, that turn completed and its words are `content`,
  * nothing is queued, the session has no review tool call since its turn began (the pull request check the server audits in it before then,

@@ -4,7 +4,7 @@
 // A brain container restarted in place takes its runs back at once.
 //
 // A crash skips the SIGTERM hand-off, so the runs the dead process held kept
-// their claims and locks until those timed out: eleven minutes on 2026-11-06,
+// their claims and locks until those timed out: eleven minutes,
 // for a container that was back in seconds under the same pod name.
 //
 //   I1 locks naming this pod under another holder are released; nobody else's are

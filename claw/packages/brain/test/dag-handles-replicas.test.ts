@@ -10,7 +10,7 @@
  * takes the JetStream default of a single replica, so one server owns those
  * rows: when that server goes away, `sandbox.use` cannot find a handle its own
  * DAG wrote minutes earlier and the downstream nodes fail with a workload that
- * is still running. That is the 2026-09-01 outage one bucket over -- there it
+ * is still running. That is the single-replica outage one bucket over -- there it
  * was PRIMUS_CLAW_TASKS at one replica, `js.publish` answering NO_RESPONDERS
  * (surfaced by nats.js as the bare code "503"), and four and a half hours of
  * POST /sessions returning 503.

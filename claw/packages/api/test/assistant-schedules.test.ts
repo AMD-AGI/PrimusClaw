@@ -143,7 +143,7 @@ describe("assistant schedules", { skip }, () => {
   });
 
   test("S1e an English request gets the card, the note and the command to type in English", async () => {
-    // 2026-11-09 (English conversation): "Check the card and press it, or reply 批准 #5ec155." The note is what the router repeats.
+    // English conversation: "Check the card and press it, or reply 批准 #5ec155." The note is what the router repeats.
     await w.subscribe(alice.userId);
     const turn = await userTurn(alice, "remind me this Friday at 3 pm to read the ROCm 7.1 release notes");
     const out = await sch.triggerCreateTool(turn, { ...DAILY, name: "Read ROCm 7.1 release notes" }) as Record<string, any>;
