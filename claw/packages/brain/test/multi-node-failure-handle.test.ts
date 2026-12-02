@@ -11,10 +11,10 @@
  * looking through SaFE for it.
  *
  * Two things can be true at once here: no id was returned, and a cluster
- * exists. A create that answers 2xx with no `workloadId`, a conflict whose
- * cleanup and retry both fail, a POST that throws after the request arrived --
- * each of them leaves nothing to report and something to delete. SaFE addresses
- * these clusters by the message id, so the message id is the handle, and the
+ * exists. A create that answers 2xx with no `sandboxID`, or a POST that throws
+ * after the request arrived, leaves nothing to report and something to delete.
+ * The message id is the create's idempotency key and the cluster's
+ * `PRIMUS_CLAW_MESSAGE_ID` env, so the message id is the handle, and the
  * question the event answers is whether a create was asked for rather than
  * whether one came back.
  *
@@ -28,7 +28,7 @@ import type { ExecuteRequest } from "@claw/protocol";
 
 // Read when the provider module loads.
 process.env.SAFE_API_URL = "http://safe.test";
-const { SafeMultiNodeProvider } = await import("../src/sandbox/multi-node/safe-provider.js");
+const { E2bMultiNodeProvider } = await import("../src/sandbox/multi-node/e2b-provider.js");
 
 const REQUEST = {
   session_id: "sess-mn",
@@ -42,7 +42,7 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status });
 }
 
-/** Answer SaFE from the method and path, so a create can land without answering. */
+/** Answer the control plane from the method and path, so a create can land without answering. */
 function stubSafe(t: TestContext, reply: (method: string, url: string) => Response): void {
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
@@ -59,7 +59,7 @@ async function failureEvent(
   const events: Array<Record<string, unknown>> = [];
   stubSafe(t, reply);
   await assert.rejects(
-    () => new SafeMultiNodeProvider().ensure(
+    () => new E2bMultiNodeProvider().ensure(
       "sess-mn", REQUEST, async (e) => { events.push(e as Record<string, unknown>); },
     ),
     expected,
@@ -71,26 +71,26 @@ async function failureEvent(
 
 test("a cluster that answered with an id is named by it when it then fails", async (t) => {
   const event = await failureEvent(t, /terminal phase/, (method, url) => {
-    if (method === "POST") return json({ workloadId: "w1" });
-    if (url.endsWith("/msg-mn")) return json({ message: "not found" }, 404);
-    return json({ phase: "Failed" });
+    if (method === "POST" && url.endsWith("/sandboxes")) return json({ sandboxID: "sbx-1" }, 202);
+    if (method === "DELETE") return new Response(null, { status: 204 });
+    return json({ sandboxID: "sbx-1", state: "ended", endReason: "error" });
   });
 
   assert.equal(event.phase, "terminal");
-  assert.deepEqual([event.ray_job_name, event.workload_name], ["w1", "w1"],
+  assert.deepEqual([event.ray_job_name, event.workload_name], ["sbx-1", "sbx-1"],
     "the id the create returned is the handle, and the failure carries it");
 });
 
 test("a create that landed without answering names the cluster by message id", async (t) => {
-  // A 2xx with no `workloadId` in it: the POST was accepted, so SaFE may well be
-  // starting the cluster, and the id the provider would have reported never
-  // arrived. Reporting nothing here left a run's worth of GPUs with no handle.
-  const event = await failureEvent(t, /no workloadId/, (method) => {
-    if (method === "POST") return json({});
+  // A 2xx with no `sandboxID` in it: the POST was accepted, so the control
+  // plane may well be starting the cluster, and the id the provider would have
+  // reported never arrived.
+  const event = await failureEvent(t, /no sandboxID/, (method) => {
+    if (method === "POST") return json({}, 202);
     return json({ message: "not found" }, 404);
   });
 
   assert.equal(event.phase, "create");
   assert.deepEqual([event.ray_job_name, event.workload_name], ["msg-mn", "msg-mn"],
-    "which is what adoptExisting looks up and deleteWorkload deletes");
+    "which is the idempotency key and the message env the cluster is found by");
 });

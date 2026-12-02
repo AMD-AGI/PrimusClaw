@@ -24,8 +24,11 @@ import assert from "node:assert/strict";
 
 process.env.SAFE_API_URL = "http://safe.test";
 
-const { SafeMultiNodeProvider, reclaimIdleSessionClusters } = await import(
+const { reclaimIdleSessionClusters } = await import(
   "../src/sandbox/multi-node/safe-provider.js"
+);
+const { E2bMultiNodeProvider } = await import(
+  "../src/sandbox/multi-node/e2b-provider.js"
 );
 
 const SESSION = "sess-1";
@@ -66,7 +69,7 @@ function stubSafeApi(t: TestContext, opts: {
       return new Response(null, { status: opts.deleteStatus ?? 204 });
     }
     const status = opts.listStatus ?? 200;
-    const all = opts.list ?? [];
+    const all = matching(url, opts.list ?? []);
     const offset = Number(new URL(url, "http://safe.test").searchParams.get("offset") ?? "0");
     const body = JSON.stringify(
       workloadList(all.slice(offset, offset + PAGE_SIZE), opts.totalCount ?? all.length),
@@ -87,6 +90,18 @@ function workload(id: string, phase: string, kind?: string) {
   return kind ? { workloadId: id, phase, groupVersionKind: { kind } } : { workloadId: id, phase };
 }
 
+/** Tag a list entry with the message that created it (its `PRIMUS_CLAW_MESSAGE_ID` env). */
+function ofMessage(entry: object, messageId: string) {
+  return { ...entry, messageId };
+}
+
+/** The entries a list query keeps: SaFE filters on the message env when it is asked for. */
+function matching(url: string, all: unknown[]): unknown[] {
+  const params = new URL(url, "http://safe.test").searchParams;
+  if (params.get("envKey") !== "PRIMUS_CLAW_MESSAGE_ID") return all;
+  return all.filter((e) => (e as { messageId?: string }).messageId === params.get("envValue"));
+}
+
 /** SaFE returns the list under `items`, alongside a total count. */
 function workloadList(items: unknown[], totalCount?: number) {
   return { totalCount: totalCount ?? items.length, items };
@@ -95,7 +110,7 @@ function workloadList(items: unknown[], totalCount?: number) {
 test("a session with nothing running is complete", async (t) => {
   stubSafeApi(t, { list: [] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.complete, true);
   assert.equal(result.found, 0);
@@ -109,7 +124,7 @@ test("every cluster deleted is complete", async (t) => {
     deleteStatus: 204,
   });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.deepEqual(
     { complete: result.complete, found: result.found, deleted: result.deleted },
@@ -122,7 +137,7 @@ test("a workload already gone still counts as deleted", async (t) => {
   // 404 means somebody else got there first, which is the outcome we wanted.
   stubSafeApi(t, { list: [workload("w1", "running")], deleteStatus: 404 });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.complete, true);
   assert.equal(result.deleted, 1);
@@ -133,7 +148,7 @@ test("a cluster that refused to delete is reported incomplete", async (t) => {
   // have the caller drop the handle the sweeper needs to reach it through.
   stubSafeApi(t, { list: [workload("w1", "running")], deleteStatus: 500 });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.complete, false);
   assert.equal(result.reason, "delete_failed");
@@ -157,7 +172,7 @@ test("a partial teardown is incomplete even though something was deleted", async
     globalThis.fetch = original;
   });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.complete, false);
   assert.equal(result.deleted, 1);
@@ -169,7 +184,7 @@ test("a failed lookup is incomplete, not an empty session", async (t) => {
   // clean teardown is how a whole session's clusters survived a delete.
   stubSafeApi(t, { listStatus: 503 });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.complete, false);
   assert.equal(result.reason, "lookup_failed");
@@ -186,7 +201,7 @@ test("a 200 that is not a workload list is incomplete, not an empty session", as
     globalThis.fetch = original;
   });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.complete, false);
   assert.equal(result.reason, "lookup_failed");
@@ -201,7 +216,7 @@ test("a session spanning more than one page is walked to the end", async (t) => 
   const all = Array.from({ length: PAGE_SIZE + 30 }, (_, i) => workload(`w${i}`, "running"));
   const calls = stubSafeApi(t, { list: all, deleteStatus: 204 });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.found, all.length, "every page counts toward what was found");
   assert.equal(result.deleted, all.length);
@@ -225,7 +240,7 @@ test("the filter and the ordering are asked for, not inherited", async (t) => {
   // newest can still be running.
   const calls = stubSafeApi(t, { list: [] });
 
-  await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   const query = new URL(calls[0].url).searchParams;
   assert.equal(query.get("phase"), "Pending,Running,Updating,NotReady");
@@ -242,7 +257,7 @@ test("an unrecognised phase is treated as alive, not skipped", async (t) => {
   // costs at worst one redundant DELETE on something already dead.
   const calls = stubSafeApi(t, { list: [workload("w1", "Ready")], deleteStatus: 204 });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.found, 1, "an unknown phase is the teardown's business");
   assert.equal(result.deleted, 1);
@@ -264,7 +279,7 @@ test("finished workloads count toward the page but not toward the teardown", asy
     deleteStatus: 204,
   });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.found, 1, "only the live workload is the teardown's business");
   assert.equal(result.deleted, 1);
@@ -283,7 +298,7 @@ test("a shortfall against the reported count still deletes what it enumerated", 
     deleteStatus: 204,
   });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(calls.filter((c) => c.method === "DELETE").length, 1, "the addressable one must go");
   assert.equal(result.deleted, 1);
@@ -304,7 +319,7 @@ test("an entry with no id does not block the entries that have one", async (t) =
     deleteStatus: 204,
   });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(calls.filter((c) => c.method === "DELETE").length, 2);
   assert.equal(result.deleted, 2);
@@ -339,18 +354,21 @@ test("idle reclaim treats an unrecognised list as nothing found, not a failure",
   assert.equal(await reclaimIdleSessionClusters(SESSION, KEY), 0);
 });
 
-test("message-scoped idle reclaim deletes only that workload id", async (t) => {
+test("message-scoped idle reclaim deletes only that message's cluster", async (t) => {
   // destroyHands cascades with the prior handle's messageId so a successor
   // ensure() under the same session is not swept with the sandbox being stopped.
   const calls = stubSafeApi(t, {
-    list: [workload("msg-old", "running", "RayJob"), workload("msg-new", "running", "RayJob")],
+    list: [
+      ofMessage(workload("ray-old", "running", "RayJob"), "msg-old"),
+      ofMessage(workload("ray-new", "running", "RayJob"), "msg-new"),
+    ],
     deleteStatus: 204,
   });
 
   assert.equal(await reclaimIdleSessionClusters(SESSION, KEY, "msg-old"), 1);
   const deletes = calls.filter((c) => c.method === "DELETE");
   assert.equal(deletes.length, 1);
-  assert.match(deletes[0]!.url, /\/workloads\/msg-old$/);
+  assert.match(deletes[0]!.url, /\/workloads\/ray-old$/);
 });
 
 test("message-scoped idle reclaim deletes nothing it cannot place in this session", async (t) => {
@@ -361,7 +379,7 @@ test("message-scoped idle reclaim deletes nothing it cannot place in this sessio
   // session's own listing is what the scoped branch is allowed to act on, the
   // same enumeration the unscoped branch deletes from.
   const calls = stubSafeApi(t, {
-    list: [workload("msg-old", "running", "RayJob")],
+    list: [ofMessage(workload("ray-old", "running", "RayJob"), "msg-old")],
     deleteStatus: 204,
   });
 
@@ -403,7 +421,7 @@ test("message-scoped idle reclaim spares a workload of this session that is not 
   // Same sparing the unscoped branch does: the sandbox's own workload is in
   // the session's listing, and reclaiming GPUs must not stop the sandbox.
   const calls = stubSafeApi(t, {
-    list: [workload("msg-old", "running", "CodeInterpreter")],
+    list: [ofMessage(workload("sandbox-1", "running", "CodeInterpreter"), "msg-old")],
     deleteStatus: 204,
   });
 
@@ -414,7 +432,7 @@ test("message-scoped idle reclaim spares a workload of this session that is not 
 test("no platform key is incomplete, not nothing to do", async (t) => {
   const calls = stubSafeApi(t, { list: [] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: "" });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: "" });
 
   assert.equal(result.complete, false);
   assert.equal(result.reason, "no_platform_key");
@@ -453,7 +471,7 @@ function stubNonAdminSafeApi(
     if (!ws || !(ws in byWorkspace)) {
       return new Response(JSON.stringify({ errorCode: "Primus.00004", errorMessage: "forbidden" }), { status: 403 });
     }
-    const all = byWorkspace[ws];
+    const all = matching(url, byWorkspace[ws]);
     const offset = Number(params.get("offset") ?? "0");
     return new Response(JSON.stringify(workloadList(all.slice(offset, offset + PAGE_SIZE), all.length)), { status: 200 });
   }) as typeof globalThis.fetch;
@@ -468,7 +486,7 @@ test("a non-admin key tears down a session by naming its workspace", async (t) =
     "pool-cpu": [workload("sandbox-1", "running", "Sandbox"), workload("ray-1", "running", "RayJob")],
   });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
 
   assert.deepEqual(
     { complete: result.complete, found: result.found, deleted: result.deleted, reason: result.reason },
@@ -484,7 +502,7 @@ test("a session recorded in two workspaces is listed in each, and nothing is lis
     "gpu-ws": [workload("ray-1", "running", "RayJob"), workload("sandbox-1", "running", "Sandbox")],
   });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, {
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, {
     platformKey: KEY, workspaces: [" pool-cpu ", "gpu-ws", "pool-cpu", ""],
   });
 
@@ -497,7 +515,7 @@ test("a key that may read the unscoped list (an admin's) is not narrowed to the 
   // The unscoped list reaches every workspace; a cluster outside the binding's namespace is still found.
   const calls = stubSafeApi(t, { list: [workload("sandbox-1", "running", "Sandbox"), workload("ray-elsewhere", "running", "RayJob")] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
 
   assert.deepEqual({ complete: result.complete, found: result.found, deleted: result.deleted }, { complete: true, found: 2, deleted: 2 });
   const listed = calls.filter((c) => c.method === "GET").map((c) => new URL(c.url, "http://safe.test").searchParams.get("workspaceId"));
@@ -507,7 +525,7 @@ test("a key that may read the unscoped list (an admin's) is not narrowed to the 
 test("an unscoped list that fails other than 403 is not retried narrower", async (t) => {
   stubSafeApi(t, { listStatus: 500 });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
 
   assert.equal(result.complete, false);
   assert.equal(result.reason, "lookup_failed");
@@ -516,7 +534,7 @@ test("an unscoped list that fails other than 403 is not retried narrower", async
 test("a workspace the key cannot read makes the teardown incomplete, not clean", async (t) => {
   stubNonAdminSafeApi(t, { "pool-cpu": [workload("ray-1", "running", "RayJob")] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, {
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, {
     platformKey: KEY, workspaces: ["pool-cpu", "not-mine"],
   });
 
@@ -533,7 +551,7 @@ test("a workspace the key cannot read makes the teardown incomplete, not clean",
 test("with no workspace recorded, a non-admin key's lookup walks the workspaces its user belongs to", async (t) => {
   const calls = stubNonAdminSafeApi(t, { "pool-cpu": [], "pool-gpu": [] }, { workspaces: ["pool-cpu", "pool-gpu"] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.deepEqual(
     { complete: result.complete, found: result.found, deleted: result.deleted, reason: result.reason },
@@ -548,7 +566,7 @@ test("with no workspace recorded, a non-admin key's lookup walks the workspaces 
 test("with no workspace recorded, a workload in one of the user's workspaces is still found and deleted", async (t) => {
   const calls = stubNonAdminSafeApi(t, { "pool-cpu": [workload("ray-1", "running", "RayJob")], "gpu-ws": [] }, { workspaces: ["gpu-ws", "pool-cpu"] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.deepEqual({ complete: result.complete, found: result.found, deleted: result.deleted }, { complete: true, found: 1, deleted: 1 });
   assert.deepEqual(calls.filter((c) => c.method === "DELETE").map((c) => c.url.split("/").pop()), ["ray-1"]);
@@ -557,7 +575,7 @@ test("with no workspace recorded, a workload in one of the user's workspaces is 
 test("a user who belongs to no workspace owns no workload, so the teardown is finished", async (t) => {
   stubNonAdminSafeApi(t, {}, { workspaces: [] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.deepEqual({ complete: result.complete, found: result.found }, { complete: true, found: 0 });
 });
@@ -565,7 +583,7 @@ test("a user who belongs to no workspace owns no workload, so the teardown is fi
 test("a recorded workspace is still what is listed: the user's own are asked only when none was recorded", async (t) => {
   const calls = stubNonAdminSafeApi(t, { "pool-cpu": [] }, { workspaces: ["pool-cpu", "gpu-ws"] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY, workspaces: ["pool-cpu"] });
 
   assert.equal(result.complete, true);
   assert.equal(calls.some((c) => c.url.includes("/users/self")), false);
@@ -574,7 +592,7 @@ test("a recorded workspace is still what is listed: the user's own are asked onl
 test("membership SaFE will not tell is not an empty one: the lookup fails", async (t) => {
   stubNonAdminSafeApi(t, { "pool-cpu": [workload("ray-1", "running", "RayJob")] }, { status: 503 });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.complete, false);
   assert.equal(result.reason, "lookup_failed");
@@ -583,7 +601,7 @@ test("membership SaFE will not tell is not an empty one: the lookup fails", asyn
 test("a workspace of the user's that refuses its list makes the teardown incomplete, not clean", async (t) => {
   stubNonAdminSafeApi(t, { "pool-cpu": [] }, { workspaces: ["pool-cpu", "not-listable"] });
 
-  const result = await new SafeMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
+  const result = await new E2bMultiNodeProvider().destroyForSession(SESSION, { platformKey: KEY });
 
   assert.equal(result.complete, false);
   assert.equal(result.reason, "lookup_failed");
@@ -591,11 +609,11 @@ test("a workspace of the user's that refuses its list makes the teardown incompl
 
 test("idle reclaim with a non-admin key finds the session's clusters in its workspace", async (t) => {
   const calls = stubNonAdminSafeApi(t, {
-    "pool-cpu": [workload("sandbox-1", "running", "Sandbox"), workload("ray-1", "running", "RayJob")],
+    "pool-cpu": [workload("sandbox-1", "running", "Sandbox"), ofMessage(workload("ray-1", "running", "RayJob"), "msg-1")],
   });
 
   assert.equal(await reclaimIdleSessionClusters(SESSION, KEY, undefined, ["pool-cpu"]), 1);
-  assert.equal(await reclaimIdleSessionClusters(SESSION, KEY, "ray-1", ["pool-cpu"]), 1);
+  assert.equal(await reclaimIdleSessionClusters(SESSION, KEY, "msg-1", ["pool-cpu"]), 1);
   const deleted = calls.filter((c) => c.method === "DELETE").map((c) => c.url.split("/").pop());
   assert.deepEqual(deleted, ["ray-1", "ray-1"], "the sandbox is spared; only the cluster is reclaimed");
 });

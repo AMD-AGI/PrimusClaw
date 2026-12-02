@@ -68,8 +68,8 @@ const INFERA_KV_BACKENDS = new Set(["nixl", "mori", "mooncake"]);
 /**
  * Reserved by the RayJob template (base64 payload the submitter decodes), so
  * `--extra-env` may not override it -- same rule Hyperloom's own CLI documents
- * for this flag. `MN_SSH_*` are owned by the Infera idle-pod control plane (see
- * sandbox/multi-node/safe-body.ts) for the same reason.
+ * for this flag. `MN_SSH_*` are set by the sandbox control plane on every
+ * cluster pod for the same reason.
  */
 const RESERVED_EXTRA_ENV = new Set([
   "RAY_JOB_ENTRYPOINT",

@@ -282,6 +282,10 @@ export interface WorkloadWaitOptions {
    * `capacityWaitTimeoutMs`). 0 means no ceiling; absent keeps the setting.
    */
   pendingTimeoutMs?: number;
+  /** Status URL read each poll; the SaFE workload detail of `workloadId` when absent. */
+  detailUrl?: string;
+  /** Maps a status body to the workload detail shape the loop reads; the body itself when absent. */
+  readDetail?: (body: unknown) => Record<string, unknown>;
   deps?: WorkloadWaitDeps;
 }
 
@@ -365,7 +369,7 @@ export async function waitForWorkloadReady(
   const UNSCHEDULABLE_TIMEOUT_MS = opts.unschedulableTimeoutMs ?? 0;
   const SCALE_UP_TIMEOUT_MS = opts.scaleUpTimeoutMs;
 
-  const detailUrl = `${SAFE_API_URL}/api/v1/workloads/${workloadId}`;
+  const detailUrl = opts.detailUrl ?? `${SAFE_API_URL}/api/v1/workloads/${workloadId}`;
   const pollStart = now();
   let lastNotifyMs = 0;
   let consecutiveNotFound = 0;
@@ -483,7 +487,8 @@ export async function waitForWorkloadReady(
       }
       // A 2xx breaks the streak whatever its body turns out to be.
       consecutiveNotFound = 0;
-      detail = (await resp.json()) as Record<string, unknown>;
+      const body: unknown = await resp.json();
+      detail = opts.readDetail ? opts.readDetail(body) : body as Record<string, unknown>;
       phase = String((detail.phase as string) ?? "").toLowerCase();
       queuePosition = (detail.queuePosition as number) || 0;
 

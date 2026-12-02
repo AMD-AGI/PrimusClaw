@@ -8,7 +8,7 @@
  * neither the owner's directory nor the workspace's volumes. An ordinary request is run beside each as the control.
  *
  *   S1  the namespace, the GPU and the storage flag the provider is handed; the control keeps the request's own workspace and SaFE's default
- *   S2  the workload body SaFE receives carries `useWorkspaceStorage: false` exactly when asked, and nothing otherwise
+ *   S2  a sandbox without workspace storage is created from the review template, and any other from the Hands template
  *   S3  the fingerprint tells a review sandbox from any other; without a CPU workspace there is no review sandbox
  *   S4  the backstop: what Brain strips from such a request, and the tools it allows whatever the request lists
  *   S5  the prompt is not configuration for such a request (it holds the requester's words): no multi-node cluster, no image from it
@@ -17,6 +17,7 @@
  */
 process.env.SANDBOX_CPU_NAMESPACE = "pool-cpu";
 process.env.SANDBOX_NAMESPACE = "gpu-default";
+process.env.E2B_REVIEW_TEMPLATE = "e2b-claw-review";
 
 import test, { afterEach, before } from "node:test";
 import assert from "node:assert/strict";
@@ -101,7 +102,7 @@ test("S1 a review sandbox goes to the CPU workspace, without a GPU or the worksp
   assert.equal(gpuOf(control), true);
 });
 
-test("S2 the workload SaFE is asked for carries useWorkspaceStorage: false exactly when it is asked, and the field is absent otherwise", async () => {
+test("S2 a sandbox without workspace storage is created from the review template, and any other from the Hands template", async () => {
   realFetch = globalThis.fetch;
   const bodies: Array<Record<string, unknown>> = [];
   globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
@@ -112,9 +113,9 @@ test("S2 the workload SaFE is asked for carries useWorkspaceStorage: false exact
   for (const params of [{ ...base, useWorkspaceStorage: false as const }, base]) {
     await assert.rejects(new SafeWorkloadProvider().create(params), /Create Hands failed: HTTP 500/);
   }
-  assert.equal(bodies[0]!.useWorkspaceStorage, false);
-  assert.equal(bodies[0]!.workspace, "pool-cpu");
-  assert.equal("useWorkspaceStorage" in bodies[1]!, false);
+  assert.equal(bodies[0]!.templateID, "e2b-claw-review");
+  assert.equal((bodies[0]!.metadata as Record<string, string>)["agent-sandbox.io/workspace"], "pool-cpu");
+  assert.equal(bodies[1]!.templateID, "e2b-claw-hands");
 });
 
 test("S3 the fingerprint tells a review sandbox from any other; a SaFE deployment without a CPU workspace has no review sandbox", () => {

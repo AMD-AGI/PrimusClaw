@@ -35,7 +35,7 @@ import {
 import { fetchPlatformFacts } from "../sandbox/platform-facts-read.js";
 import { parseWorkloadListPage } from "../sandbox/multi-node/workload-parse.js";
 import { getSafeWorkloadProvider } from "../sandbox/factory.js";
-import { SESSION_ENV } from "../sandbox/multi-node/safe-body.js";
+import { SESSION_ENV } from "../sandbox/multi-node/cluster-common.js";
 import { usableUserDataRoot } from "./app-env.js";
 import { ACTIVE_PHASES, TERMINAL_PHASES } from "../sandbox/workload-wait.js";
 import { pollWorkloadUntilRunning, SHUTDOWN_BUFFER_SECONDS } from "../sandbox/safe-workload-provider.js";

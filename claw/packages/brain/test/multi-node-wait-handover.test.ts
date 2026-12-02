@@ -1,13 +1,13 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// What an aborted multi-node wait does to the cluster, and what its start
+// What an aborted multi-node wait does to the cluster, and what its wait
 // ceiling is by default. The run's signal also fires for a graceful restart and
 // for a successor taking the run over; the redelivered or successor run adopts
-// the cluster by message id, so only a cancel may delete it. And the ceiling that
-// is right for a single sandbox would delete a healthy GPU cluster that is still
-// pulling a large image or waiting for its role pods, so it is off here unless
-// configured.
+// the cluster through its idempotency key, so only a cancel may delete it. The
+// control plane reports a cluster as pending until every role has its pods, so
+// Brain sets no ceiling of its own unless configured and leaves the bound to
+// the cluster template's pending timeout.
 
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import type { ExecuteRequest } from "@claw/protocol";
 import type { WorkloadWaitDeps } from "../src/sandbox/workload-wait.js";
 
 process.env.SAFE_API_URL = "http://safe.test";
-const { SafeMultiNodeProvider } = await import("../src/sandbox/multi-node/safe-provider.js");
+const { E2bMultiNodeProvider } = await import("../src/sandbox/multi-node/e2b-provider.js");
 const { resolveTopology } = await import("../src/sandbox/multi-node/prompt-flags.js");
 const { SandboxProvisionTerminalError } = await import("../src/sandbox/errors.js");
 
@@ -46,19 +46,24 @@ function clock() {
   };
 }
 
-const notReady = () => new Response(JSON.stringify({ phase: "NotReady", pods: [] }), { status: 200 });
+const notReady = () => new Response(JSON.stringify({ sandboxID: "sbx-mn", state: "pending" }), { status: 200 });
+const running = () => new Response(JSON.stringify({
+  sandboxID: "sbx-mn",
+  state: "running",
+  cluster: { kind: "RayJob", roles: { head: [{ name: "rc-head-abc", ip: "10.0.0.1" }] } },
+}), { status: 200 });
 
 function wait(opts: { signal?: AbortSignal; reclaimOnAbort?: () => boolean; sleepAborts?: AbortController; deps?: Partial<WorkloadWaitDeps> }) {
   const c = clock();
   let polls = 0;
-  return new SafeMultiNodeProvider().waitForRunning(
-    "sess", "msg", "mn-msg-rayjob", "key", "ws", spec, async () => {},
+  return new E2bMultiNodeProvider().waitForCluster(
+    "sess", "sbx-mn", "key", "ws", spec, async () => {},
     {
       sleepImpl: async (ms) => {
         if (++polls === 2) opts.sleepAborts?.abort(new Error("stop"));
         await c.sleep(ms);
       },
-      nowImpl: c.now, pollMs: 5000, unreadableTimeoutMs: 0, pendingTimeoutMs: 0, ...opts.deps,
+      nowImpl: c.now, pollMs: 5000, unreadableTimeoutMs: 0, ...opts.deps,
     },
     opts.signal,
     opts.reclaimOnAbort,
@@ -66,7 +71,7 @@ function wait(opts: { signal?: AbortSignal; reclaimOnAbort?: () => boolean; slee
 }
 
 test("a cancel during the wait deletes the cluster", { timeout: 5000 }, async (t) => {
-  const seen = recordSafe(t, (m) => (m === "DELETE" ? new Response("", { status: 204 }) : notReady()));
+  const seen = recordSafe(t, (m) => (m === "DELETE" ? new Response(null, { status: 204 }) : notReady()));
   const ctl = new AbortController();
   await assert.rejects(
     wait({ signal: ctl.signal, sleepAborts: ctl, reclaimOnAbort: () => true }),
@@ -76,7 +81,7 @@ test("a cancel during the wait deletes the cluster", { timeout: 5000 }, async (t
 });
 
 test("an abort that is not a cancel (restart or lease loss) leaves the cluster alone", { timeout: 5000 }, async (t) => {
-  const seen = recordSafe(t, (m) => (m === "DELETE" ? new Response("", { status: 204 }) : notReady()));
+  const seen = recordSafe(t, (m) => (m === "DELETE" ? new Response(null, { status: 204 }) : notReady()));
   const ctl = new AbortController();
   await assert.rejects(
     wait({ signal: ctl.signal, sleepAborts: ctl, reclaimOnAbort: () => false }),
@@ -86,51 +91,22 @@ test("an abort that is not a cancel (restart or lease loss) leaves the cluster a
 });
 
 test("by default a multi-node cluster is not given up on for starting slowly", { timeout: 5000 }, async (t) => {
-  // Three hours of NotReady, then Running: the sandbox ceiling's 15 minutes
-  // must not apply to a GPU cluster.
+  // Three hours of pending, then running: Brain adds no ceiling of its own.
   let polls = 0;
   const seen = recordSafe(t, (m) => {
-    if (m === "DELETE") return new Response("", { status: 204 });
-    return ++polls > 2160
-      ? new Response(JSON.stringify({ phase: "Running", pods: [] }), { status: 200 })
-      : notReady();
+    if (m === "DELETE") return new Response(null, { status: 204 });
+    return ++polls > 2160 ? running() : notReady();
   });
   const detail = await wait({});
   assert.equal(detail.phase, "Running");
   assert.ok(!seen.includes("DELETE"));
 });
 
-test("a configured multi-node start ceiling still ends the wait, deleting the cluster", { timeout: 5000 }, async (t) => {
-  const seen = recordSafe(t, (m) => (m === "DELETE" ? new Response("", { status: 204 }) : notReady()));
+test("a configured multi-node wait ceiling still ends the wait, deleting the cluster", { timeout: 5000 }, async (t) => {
+  const seen = recordSafe(t, (m) => (m === "DELETE" ? new Response(null, { status: 204 }) : notReady()));
   await assert.rejects(
-    wait({ deps: { startTimeoutMs: 600_000 } }),
-    (e: unknown) => e instanceof SandboxProvisionTerminalError && e.reason === "sandbox_start_timeout",
+    wait({ deps: { pendingTimeoutMs: 600_000 } }),
+    (e: unknown) => e instanceof SandboxProvisionTerminalError && e.reason === "sandbox_pending_timeout",
   );
   assert.ok(seen.includes("DELETE"));
-});
-
-test("a multi-node cluster the platform is adding nodes for is not given up on, however long they take", { timeout: 10_000 }, async (t) => {
-  // NotReady with TriggeredScaleUp on the workload for five hours, after nearly three hours in
-  // the queue, then Running. The sandbox's 3-hour ceiling for a node being added is opt-in and
-  // this path does not opt in: with its start ceiling at the default (indefinite) and the queue
-  // ceiling set to the sandbox default, nothing ends the wait and the cluster is not deleted.
-  const queued = new Response(JSON.stringify({ phase: "Pending", queuePosition: 1, message: "In queue - insufficient resources, no amd.com/gpu available" }), { status: 200 });
-  const scaling = JSON.stringify({
-    phase: "NotReady", queuePosition: 0, pods: [{ podId: "mn-msg-rayjob-head", phase: "Pending" }],
-    message: "In queue - waiting for scale-up - Scheduling is blocked due to non-empty scheduling gates"
-      + " - TriggeredScaleUp: pod triggered scale-up: job 100001 queued in pool 7f3c9a52-1d4e-4b86-9c0a-5e2d8b1f6a43",
-  });
-  let polls = 0;
-  const queuePolls = 10_700_000 / 5000;
-  const seen = recordSafe(t, (m) => {
-    if (m === "DELETE") return new Response("", { status: 204 });
-    polls++;
-    if (polls <= queuePolls) return queued.clone();
-    return polls > queuePolls + 3600
-      ? new Response(JSON.stringify({ phase: "Running", pods: [] }), { status: 200 })
-      : new Response(scaling, { status: 200 });
-  });
-  const detail = await wait({ deps: { pendingTimeoutMs: 10_800_000 } });
-  assert.equal(detail.phase, "Running");
-  assert.ok(!seen.includes("DELETE"), "the cluster must not be deleted");
 });

@@ -21,11 +21,24 @@ import {
   SANDBOX_NAMESPACE,
   SANDBOX_CPU_NAMESPACE,
   SANDBOX_WORKLOAD_PRIORITY,
-  SANDBOX_UNSCHEDULABLE_TIMEOUT_MS,
   SANDBOX_PENDING_TIMEOUT_MS,
   SANDBOX_MIN_RUN_SECONDS,
   AUTH_INTERNAL_TOKEN,
+  E2B_HANDS_ENV_NAMES,
+  E2B_HANDS_TEMPLATE,
+  E2B_REVIEW_TEMPLATE,
 } from "../config.js";
+import {
+  E2B_METADATA,
+  e2bDetailAsWorkload,
+  e2bKill,
+  e2bLabelMetadata,
+  e2bNodeLabels,
+  e2bPriority,
+  e2bRequest,
+  e2bSandboxUrl,
+  isE2bSandboxId,
+} from "./e2b-client.js";
 import {
   classifyWorkloadTerminalReason,
   workloadDisrupted,
@@ -44,7 +57,6 @@ import {
 } from "./errors.js";
 import { resourcesMapToWorkloadArray } from "./params.js";
 import { EXEC_TRANSPORT_SLACK_MS, parseExecTimeoutMs } from "./provider.js";
-import { sandboxWorkloadName } from "./workload-naming.js";
 import { fetchThroughRouters, rememberRouterCredential, safeHandsBaseUrl, sandboxRouterBases } from "./sandbox-router.js";
 import { waitForWorkloadReady, type WorkloadWaitDeps, type WorkloadWaitOptions } from "./workload-wait.js";
 import { describeWaiting } from "./workload-stall.js";
@@ -185,6 +197,55 @@ function goJsonEscaped(json: string): string {
 /** The longest answer to a refused create that is read; it is masked whole, then cut for display. */
 const CREATE_ERROR_BODY_LIMIT = 1 << 20;
 
+/** The control plane's ceiling on `agent-sandbox.io/pending-timeout`, in seconds. */
+const E2B_MAX_PENDING_TIMEOUT_SEC = 86_400;
+
+/**
+ * The `POST /sandboxes` body of a Hands sandbox: the template, the request's
+ * image and resources as overrides, the env names the template accepts, and
+ * metadata for async create, workspace, priority, labels, placement and the
+ * pending timeout.
+ */
+export function e2bCreateBody(
+  params: SandboxCreateParams,
+  namespace: string,
+  templateID: string,
+  timeoutSec: number,
+  capacityWaitMs: number,
+): Record<string, unknown> {
+  const entry = (params.resourcesArray ?? resourcesMapToWorkloadArray(params.resources))[0] ?? {};
+  const resources: Record<string, string> = {};
+  for (const key of ["cpu", "memory", "gpu", "ephemeralStorage", "ephemeralStorageLimit"] as const) {
+    const value = entry[key];
+    if (value !== undefined && String(value).trim()) resources[key] = String(value).trim();
+  }
+  const envVars: Record<string, string> = {};
+  for (const [name, value] of Object.entries(params.env ?? {})) {
+    if (E2B_HANDS_ENV_NAMES.has(name)) envVars[name] = value;
+  }
+  const metadata: Record<string, string> = {
+    ...e2bLabelMetadata(params.labels),
+    [E2B_METADATA.async]: "true",
+    [E2B_METADATA.workspace]: namespace,
+    [E2B_METADATA.priority]: e2bPriority(SANDBOX_WORKLOAD_PRIORITY),
+  };
+  if (capacityWaitMs > 0) {
+    metadata[E2B_METADATA.pendingTimeout] = String(
+      Math.min(E2B_MAX_PENDING_TIMEOUT_SEC, Math.max(1, Math.ceil(capacityWaitMs / 1000))),
+    );
+  }
+  const nodeLabels = e2bNodeLabels(params.nodeLabels);
+  if (nodeLabels) metadata[E2B_METADATA.nodeLabels] = nodeLabels;
+  return {
+    templateID,
+    timeout: timeoutSec,
+    image: params.image.trim(),
+    ...(Object.keys(resources).length ? { resources } : {}),
+    envVars,
+    metadata,
+  };
+}
+
 export class SafeWorkloadProvider implements SandboxProvider {
   readonly kind = "safe-workload" as const;
 
@@ -198,26 +259,15 @@ export class SafeWorkloadProvider implements SandboxProvider {
     const timeout = workloadTimeoutSeconds(params.timeoutSec, AGENT_SANDBOX_MAX_SESSION_SECONDS);
     const capacityWaitMs = capacityWaitTimeoutMs(params.timeoutSec, SANDBOX_PENDING_TIMEOUT_MS, SANDBOX_MIN_RUN_SECONDS);
 
-    const workloadBody: Record<string, unknown> = {
-      displayName: sandboxWorkloadName(),
-      groupVersionKind: { kind: "Sandbox", version: "v1" },
-      priority: SANDBOX_WORKLOAD_PRIORITY,
-      // After the sandbox Pod reaches Succeeded/Failed (codeinterpreter exited),
-      // SaFE maps that to a terminal workload phase and this TTL deletes it.
-      ttlSecondsAfterFinished: params.ttlSec ?? 10,
-      workspace: ns,
-      labels: params.labels ?? {},
-      env: params.env,
-      images: [params.image.trim()],
-      resources: params.resourcesArray ?? resourcesMapToWorkloadArray(params.resources),
-      timeout,
-      ...(params.useWorkspaceStorage === false ? { useWorkspaceStorage: false } : {}),
-      // The session's placement: each entry is a node label the sandbox's pod requires. Last,
-      // and only when there is one, so a session without one sends the body it always did.
-      ...(params.nodeLabels && Object.keys(params.nodeLabels).length > 0
-        ? { customerLabels: { ...params.nodeLabels } }
-        : {}),
-    };
+    // A sandbox without workspace storage (a requested review) runs from its own template.
+    const templateID = params.useWorkspaceStorage === false ? E2B_REVIEW_TEMPLATE : E2B_HANDS_TEMPLATE;
+    if (!templateID) {
+      throw new SandboxProvisionTerminalError(
+        SANDBOX_REJECTED,
+        "sandbox not created: E2B_REVIEW_TEMPLATE is not set, so a sandbox without workspace storage cannot be created",
+      );
+    }
+    const workloadBody = e2bCreateBody(params, ns, templateID, timeout, capacityWaitMs);
 
     if (params.timeoutSec !== undefined && timeout !== params.timeoutSec + SHUTDOWN_BUFFER_SECONDS) {
       // The deployment's ceiling cut the padded deadline: say so where it happens,
@@ -228,19 +278,15 @@ export class SafeWorkloadProvider implements SandboxProvider {
       );
     }
 
-    const resp = await fetch(`${SAFE_API_URL}/api/v1/workloads`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify(workloadBody),
-    }).catch((err: unknown) => {
+    const resp = await e2bRequest("/sandboxes", { method: "POST", apiKey, body: workloadBody }).catch((err: unknown) => {
       // Named for the classifier (`classifySandboxFailure`): a create that never
       // reached the platform is a create that failed, and is retried as one.
       throw new Error(`Create Hands failed: platform unreachable: ${String((err as Error)?.message ?? err).slice(0, 200)}`, { cause: err });
     });
-    if (!resp.ok) {
+    if (resp.status !== 201 && resp.status !== 202) {
       // Masked before it goes anywhere: the body is echoed into the run's failure,
       // which the caller, the session's events and a notification all carry.
-      const rawBody = (await resp.text().catch(() => "")).slice(0, CREATE_ERROR_BODY_LIMIT);
+      const rawBody = resp.text.slice(0, CREATE_ERROR_BODY_LIMIT);
       // Everything this request carried that may be a credential: the platform key
       // and every value the sandbox's env was given (a caller's own credential sits
       // there under any name). A platform that echoes the request back -- into this
@@ -251,9 +297,9 @@ export class SafeWorkloadProvider implements SandboxProvider {
       const sent = requestSecrets(apiKey, params.env);
       const mask = (text: string): string => redactSecrets(text, sent).text;
       const errBody = oneLineText(mask(rawBody), 300);
-      if (resp.status === 403) {
+      if (resp.status === 403 && (resp.body.reason === "user_not_in_workspace" || resp.body.code === "user_not_in_workspace")) {
         // The account may not create workloads here. Retrying cannot change
-        // that, and SaFE's body names the user id and an internal error code,
+        // that, and the body names the user id and an internal error code,
         // so the body stays in this log and the user is told what to do.
         logger.warn({ status: resp.status, workspace: ns, body: errBody }, "safe-workload.create_forbidden");
         throw new SandboxProvisionTerminalError(
@@ -261,7 +307,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
           sandboxWorkspaceForbiddenText(ns, !!SANDBOX_CPU_NAMESPACE && ns === SANDBOX_CPU_NAMESPACE.trim()),
         );
       }
-      if (createRefused(resp.status)) {
+      if (createRefused(resp.status) || resp.status === 403) {
         // The platform refused this request -- an admission webhook (SaFE's QoS
         // ceiling on `timeout`), a validation error. Nothing was created and the
         // same request is refused again, so this is terminal for the run and is
@@ -278,10 +324,9 @@ export class SafeWorkloadProvider implements SandboxProvider {
       }
       throw new Error(`Create Hands failed: HTTP ${resp.status} ${errBody}`);
     }
-    const result = (await resp.json()) as Record<string, unknown>;
-    const workloadId = (result.workloadId as string) || "";
-    if (!workloadId) throw new Error(`Create Hands failed: no workloadId returned: ${JSON.stringify(result).slice(0, 300)}`);
-    logger.info({ workloadId, capacityWaitSec: Math.round(capacityWaitMs / 1000) }, "safe-workload.created");
+    const workloadId = typeof resp.body.sandboxID === "string" ? resp.body.sandboxID : "";
+    if (!workloadId) throw new Error(`Create Hands failed: no sandboxID returned: ${resp.text.slice(0, 300)}`);
+    logger.info({ workloadId, templateID, capacityWaitSec: Math.round(capacityWaitMs / 1000) }, "safe-workload.created");
 
     // Two-phase pending hook: caller records a pending KV entry (+ rollback on
     // failure) before we start polling. If it throws, the workload create is
@@ -296,15 +341,12 @@ export class SafeWorkloadProvider implements SandboxProvider {
     await pollWorkloadUntilRunning(workloadId, apiKey, params.onEvent, undefined, "hands", {
       signal: params.signal,
       reclaimOnAbort: params.reclaimOnAbort,
-      // The sandbox a run opens gives up early on an admitted workload that no
-      // node will run; see SANDBOX_UNSCHEDULABLE_TIMEOUT_MS.
-      unschedulableTimeoutMs: SANDBOX_UNSCHEDULABLE_TIMEOUT_MS,
-      // A node being added for it, or capacity the autoscaler says can come, is a
-      // wait for capacity: the queue's ceiling, not the start one (see
-      // scaleUpTimeoutMs), and both are bounded by what the request's own timeout
-      // leaves the run (see capacityWaitTimeoutMs).
-      scaleUpTimeoutMs: capacityWaitMs,
+      // The control plane reports pending until the sandbox runs, and ends it at
+      // the same pending timeout the create sent, so the queue ceiling bounds the
+      // whole wait.
       pendingTimeoutMs: capacityWaitMs,
+      detailUrl: e2bSandboxUrl(workloadId),
+      readDetail: e2bDetailAsWorkload,
       // For a cancelled run, which the failure path does not reap, and for an
       // unschedulable one, which has nothing to wait for or learn from: no pod
       // ever ran, so the platform has no account of it that the failure path
@@ -447,6 +489,19 @@ export class SafeWorkloadProvider implements SandboxProvider {
         "safe-workload stop requires workload id, platform key, and API URL",
       );
     }
+    if (isE2bSandboxId(inst.id)) {
+      // Kill through the control plane, which also gives back the sandbox's quota.
+      const status = await e2bKill(inst.id, inst.platformKey).catch((e: unknown) => {
+        logger.warn({ err: String(e), workloadId: inst.id }, "safe-workload.stop_failed");
+        throw e;
+      });
+      if ([200, 202, 204, 404].includes(status)) {
+        logger.info({ workloadId: inst.id, status }, "safe-workload.stopped");
+        return;
+      }
+      logger.warn({ workloadId: inst.id, status }, "safe-workload.stop_unexpected");
+      throw new Error(`safe-workload stop failed: HTTP ${status}`);
+    }
     try {
       const resp = await fetch(`${SAFE_API_URL}/api/v1/workloads/${inst.id}/stop`, {
         method: "POST",
@@ -492,7 +547,7 @@ export async function pollWorkloadUntilRunning(
   /** Event-name prefix of the wait's logs (`<prefix>.poll_error`); `hands` unless another owner says so. */
   logPrefix = "hands",
   /** The run's cancel signal, and what to do with the workload when the wait is given up. */
-  wait?: Pick<WorkloadWaitOptions, "signal" | "onGiveUp" | "reclaimOnAbort" | "unschedulableTimeoutMs" | "scaleUpTimeoutMs" | "pendingTimeoutMs">,
+  wait?: Pick<WorkloadWaitOptions, "signal" | "onGiveUp" | "reclaimOnAbort" | "unschedulableTimeoutMs" | "scaleUpTimeoutMs" | "pendingTimeoutMs" | "detailUrl" | "readDetail">,
 ): Promise<void> {
   await onEvent?.({ type: "sandboxStatus", event: "phase", phase: "Creating", status: "creating", log: "" });
 
@@ -531,6 +586,8 @@ export async function pollWorkloadUntilRunning(
     unschedulableTimeoutMs: wait?.unschedulableTimeoutMs,
     scaleUpTimeoutMs: wait?.scaleUpTimeoutMs,
     pendingTimeoutMs: wait?.pendingTimeoutMs,
+    detailUrl: wait?.detailUrl,
+    readDetail: wait?.readDetail,
     deps,
   });
 }
