@@ -16,7 +16,7 @@
  * per run, so neither can double what the other did.
  */
 import { createHash } from "node:crypto";
-import { deliveryContentType, deliveryKeyPrefix } from "@claw/protocol";
+import { deliveryContentType, deliveryKeyPrefix, modelKeyRefusalOfCode } from "@claw/protocol";
 import pino from "pino";
 import { redactPublicJson } from "../events/redaction.js";
 import { db } from "../infra/db.js";
@@ -101,7 +101,11 @@ function endReport(
   outcome: TurnEndOutcome, detail: { finalText?: string; failureReason?: string },
 ): WorkReport {
   if (outcome === "failed") {
-    return { kind: "failed", summary: `The run failed: ${detail.failureReason || "unknown error"}.` };
+    // The gateway refused the user's own key (Brain's code): the words of a failed run are not relayed, as a rule, but here they are
+    // the system's own sentence for the user, saying which key and where to update it, and nobody else will tell them what to do.
+    const told = modelKeyRefusalOfCode(detail.failureReason) ? (detail.finalText ?? "").trim() : "";
+    const summary = `The run failed: ${detail.failureReason || "unknown error"}.${told ? ` ${told}` : ""}`;
+    return { kind: "failed", summary: summary.length > REPORT_SUMMARY_MAX ? `${summary.slice(0, REPORT_SUMMARY_MAX - 1)}…` : summary };
   }
   if (outcome === "interrupted") {
     return { kind: "failed", summary: "The run was interrupted before it reported." };

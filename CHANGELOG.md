@@ -546,12 +546,12 @@ release version, and its `appVersion` stays `latest`.
   which is for operators; it is not in the turn's text, the run's row or the session's events. Such a refusal is not tried again by the agent loop's stream retry, which read the words the gateway
   wraps it in ("temporarily unavailable", "timeout") as a transient fault, nor by the task's redelivery. A refusal in a run that called the model with
   the deployment's own key (the request carries no key of the user's), a refusal's sentence from a 5xx, a 401 about the platform's own key
-  (`invalid x-api-key`) and a 401 that wraps an upstream connection failure keep the handling they had. The assistant (with model choice on) reads
-  the same refusal by its code, and now also by the live text, whose provider sentence sits further inside the gateway's JSON than its old reading
+  (`invalid x-api-key`) and a 401 that wraps an upstream connection failure keep the handling they had. The assistant reads the same
+  refusal by its code (a worker's failed report to the router carries the sentence, so the router can tell the user what to do; with model choice on, a turn the
+  gateway refused is also run again on the fallback model as before), and now also by the live text, whose provider sentence sits further inside the gateway's JSON than its old reading
   looked: such a turn was reported as "say it again" and was not run again on the fallback model. Deploy the API before Brain: an API
   without this change reads a turn from this Brain as a plain failure, so the assistant does not run it again on the fallback model and tells the user "say it again".
   The personal agent needs this release to tell the person by the code (`personal-agent/CHANGELOG.md`); an older personal agent shows Brain's sentence as the answer.
-
 - Claw: a task handed to a seat whose conversation is open in a terminal is typed into it as soon as the turn running there has ended
   (the connector's `activity: idle`, which the heartbeat that reports it acts on at once), instead of after the terminal had been quiet for
   ten minutes. A turn running or waiting for the user there, and a terminal that can only be watched, still hold the task in the seat's

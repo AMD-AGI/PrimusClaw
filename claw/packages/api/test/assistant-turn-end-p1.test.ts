@@ -85,6 +85,20 @@ describe("assistant turn ends and sweeps", { skip }, () => {
     assert.doesNotMatch((await turnEnds())[0].summary, /I think it is fine/);
   });
 
+  test("E2b a run whose key the gateway refused is recorded as failed with Brain's sentence, which says what to do about the key", async () => {
+    const turn = await endedRun({ status: "failed", reason: "model_key_invalid" });
+    const told = "The model access key bound to your account in the LLM gateway was refused, so the model could not be called. "
+      + "Update it in the LLM gateway settings in SaFE, then try again.";
+    await end(turn, { failed: true, failureReason: "model_key_invalid", finalText: told });
+    assert.equal((await w.item(item.itemId)).last_report_kind, "failed");
+    assert.equal((await turnEnds())[0].summary, `The run failed: model_key_invalid. ${told}`);
+    // Only for the code: the words of any other failure are still not relayed, whatever they say.
+    const other = await endedRun({ status: "failed", reason: "agent_error" });
+    await end(other, { failed: true, failureReason: "agent_error", finalText: told });
+    const summaries = (await turnEnds()).map((e) => e.summary);
+    assert.ok(summaries.includes("The run failed: agent_error."), summaries.join(" | "));
+  });
+
   test("E3 the same completion delivered twice is one record and one wake", async () => {
     const turn = await endedRun();
     await end(turn, { finalText: "done" });
