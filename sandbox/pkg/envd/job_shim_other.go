@@ -35,7 +35,7 @@ func (s *Server) startTrackedCommand(
 	return pid, exitCh, drained, cancel, err
 }
 
-// startSupervised is startTrackedCommand without a shim, so it has no supervisor pid.
+// startSupervised is startTrackedCommand without a shim, so it returns no supervision.
 func (s *Server) startSupervised(
 	command []string,
 	workDir string,
@@ -43,7 +43,7 @@ func (s *Server) startSupervised(
 	stdout, stderr io.Writer,
 	stdin io.Reader,
 	tracking jobTracking,
-) (int, int, <-chan int, <-chan struct{}, func(), error) {
+) (int, supervision, <-chan int, <-chan struct{}, func(), error) {
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = workDir
 	cmd.Env = env
@@ -56,7 +56,7 @@ func (s *Server) startSupervised(
 	// the goroutines copying its output.
 	done := make(chan struct{})
 	if err := cmd.Start(); err != nil {
-		return 0, 0, nil, nil, func() {}, err
+		return 0, supervision{}, nil, nil, func() {}, err
 	}
 	jobToken := uint64(0)
 	if tracking.track {
@@ -83,7 +83,7 @@ func (s *Server) startSupervised(
 		close(done)
 		ch <- code
 	}()
-	return cmd.Process.Pid, 0, ch, done, func() {
+	return cmd.Process.Pid, supervision{}, ch, done, func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}

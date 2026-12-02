@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	e2brpc "sigs.k8s.io/agent-sandbox/pkg/envd/e2b"
 )
 
 const exitStatusFD = 3
@@ -261,14 +263,17 @@ func (s *Server) startTrackedCommand(
 	stdin io.Reader,
 	tracking jobTracking,
 ) (primaryPID int, exitCh <-chan int, drained <-chan struct{}, cancel func(), err error) {
-	primaryPID, _, exitCh, drained, cancel, err = s.startSupervised(
+	var sup supervision
+	primaryPID, sup, exitCh, drained, cancel, err = s.startSupervised(
 		command, workDir, env, stdout, stderr, stdin, tracking,
 	)
+	sup.close()
 	return primaryPID, exitCh, drained, cancel, err
 }
 
-// startSupervised is startTrackedCommand that also returns the shim's pid, the
-// supervisor that owns the command's tree and reaps its descendants.
+// startSupervised is startTrackedCommand that also identifies the shim, the
+// supervisor that owns the command's tree and reaps its descendants. The
+// caller owns the returned pidfds.
 func (s *Server) startSupervised(
 	command []string,
 	workDir string,
@@ -276,14 +281,14 @@ func (s *Server) startSupervised(
 	stdout, stderr io.Writer,
 	stdin io.Reader,
 	tracking jobTracking,
-) (primaryPID, supervisor int, exitCh <-chan int, drained <-chan struct{}, cancel func(), err error) {
+) (primaryPID int, sup supervision, exitCh <-chan int, drained <-chan struct{}, cancel func(), err error) {
 	self, err := os.Executable()
 	if err != nil {
-		return 0, 0, nil, nil, nil, err
+		return 0, supervision{}, nil, nil, nil, err
 	}
 	exitR, exitW, err := os.Pipe()
 	if err != nil {
-		return 0, 0, nil, nil, nil, err
+		return 0, supervision{}, nil, nil, nil, err
 	}
 
 	shim := exec.Command(self, append([]string{jobShimArg}, command...)...)
@@ -298,10 +303,14 @@ func (s *Server) startSupervised(
 	if err := shim.Start(); err != nil {
 		_ = exitR.Close()
 		_ = exitW.Close()
-		return 0, 0, nil, nil, nil, err
+		return 0, supervision{}, nil, nil, nil, err
 	}
 	_ = exitW.Close()
-	supervisor = shim.Process.Pid
+	// Opened before anything waits on the shim, so the pidfd cannot name a reused pid.
+	sup.pid = shim.Process.Pid
+	if fd, fdErr := e2brpc.OpenPidfd(sup.pid); fdErr == nil {
+		sup.pidFD = fd
+	}
 	// Registered before the handshake, not after it. The shim has already been
 	// exec'd and is starting the command, so a roster that waits for the reply
 	// reports an empty sandbox over the window in which the user's command is
@@ -326,7 +335,8 @@ func (s *Server) startSupervised(
 				s.jobs.markLost()
 			}
 		}
-		return 0, 0, nil, nil, nil, fmt.Errorf("job shim startup handshake: %w", err)
+		sup.close()
+		return 0, supervision{}, nil, nil, nil, fmt.Errorf("job shim startup handshake: %w", err)
 	}
 	primaryPID = int(int32(binary.LittleEndian.Uint32(pidBuf[:])))
 	if primaryPID <= 0 {
@@ -336,8 +346,11 @@ func (s *Server) startSupervised(
 		if tracking.track {
 			s.jobs.remove(shim.Process.Pid, jobToken)
 		}
-		return 0, 0, nil, nil, nil, fmt.Errorf("job shim failed to start primary command")
+		sup.close()
+		return 0, supervision{}, nil, nil, nil, fmt.Errorf("job shim failed to start primary command")
 	}
+	// Nothing waits on the shim yet, so a primary whose parent is the shim is this command's.
+	sup.leaderFD = e2brpc.OpenChildPidfd(primaryPID, sup.pid, sup.pidFD)
 
 	ch := make(chan int, 1)
 	go func() {
@@ -374,7 +387,7 @@ func (s *Server) startSupervised(
 		s.jobs.remove(shim.Process.Pid, jobToken)
 		close(done)
 	}()
-	return primaryPID, supervisor, ch, done, cancel, nil
+	return primaryPID, sup, ch, done, cancel, nil
 }
 
 // supervisorDiedUnexpectedly is true when the shim was signaled or failed

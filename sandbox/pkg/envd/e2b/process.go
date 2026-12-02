@@ -5,7 +5,9 @@ package e2b
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -21,10 +23,22 @@ type Command struct {
 	Stdin  io.WriteCloser
 	Exit   <-chan int
 	Stop   func()
+	// LeaderFD is a pidfd for PID, or nil when none could be opened.
+	LeaderFD *os.File
 	// Supervisor is the pid of the process that owns the command's tree, or 0.
 	Supervisor int
-	// Reaped is closed once the supervisor has been reaped, which means the tree is empty.
-	Reaped <-chan struct{}
+	// SupervisorFD is a pidfd for Supervisor, or nil when none could be opened.
+	SupervisorFD *os.File
+}
+
+// closeHandles releases the command's pidfds.
+func (c Command) closeHandles() {
+	if c.LeaderFD != nil {
+		_ = c.LeaderFD.Close()
+	}
+	if c.SupervisorFD != nil {
+		_ = c.SupervisorFD.Close()
+	}
 }
 
 // Starter launches a command. The process must keep running if the caller stops reading.
@@ -153,9 +167,14 @@ func (s *processes) startOne(req startRequest) (*proc, error) {
 			if cmd.Stop != nil {
 				cmd.Stop()
 			}
+			cmd.closeHandles()
 			return nil, rpcErr("already_exists", "tag is in use")
 		}
 		s.byTag[req.Tag] = p
+	}
+	// A pid already in the table belongs to a reaped command whose number was reused.
+	if old := s.byPID[cmd.PID]; old != nil {
+		old.cmd.closeHandles()
 	}
 	s.byPID[cmd.PID] = p
 	s.evictLocked()
@@ -175,8 +194,8 @@ func (s *processes) startOne(req startRequest) (*proc, error) {
 		code := 1
 		if cmd.Exit != nil {
 			code = <-cmd.Exit
+			p.markLeaderGone()
 		}
-		p.markLeaderGone()
 		closed := make(chan struct{})
 		go func() {
 			wg.Wait()
@@ -302,6 +321,7 @@ func (s *processes) evictLocked() {
 			if p.tag != "" && s.byTag[p.tag] == p {
 				delete(s.byTag, p.tag)
 			}
+			p.cmd.closeHandles()
 		}
 	}
 }
@@ -350,16 +370,61 @@ func (s *processes) signal(sel selector, sig syscall.Signal) error {
 	if err != nil {
 		return err
 	}
+	if p.cmd.LeaderFD != nil {
+		return p.signalByHandle(sig)
+	}
 	if p.leaderExited() {
 		return p.signalAfterExit(sig)
 	}
-	if err := killCommand(p.pid, sig); err != nil {
+	return p.signalByPID(sig)
+}
+
+// isTermination reports whether sig is delivered to the command's whole process group.
+func isTermination(sig syscall.Signal) bool {
+	return sig == syscall.SIGKILL || sig == syscall.SIGTERM
+}
+
+// signalByHandle signals the command through the primary's pidfd. While the
+// primary is unreaped its pid names no other process or group, so SIGKILL and
+// SIGTERM reach the group it leads, and the primary alone when it leads none.
+// Once the primary is reaped, only its remaining group is signalled.
+func (p *proc) signalByHandle(sig syscall.Signal) error {
+	if !pidfdAlive(p.cmd.LeaderFD) {
+		return p.signalAfterExit(sig)
+	}
+	if isTermination(sig) {
+		if err := syscall.Kill(-p.pid, sig); err == nil {
+			return nil
+		}
+	}
+	if err := pidfdSignal(p.cmd.LeaderFD, sig); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return p.signalAfterExit(sig)
+		}
 		return rpcErr("not_found", err.Error())
 	}
 	return nil
 }
 
-// leaderExited reports whether the primary has been reaped, which leaves its pid unsafe to signal.
+// signalByPID signals the command by pid when it has no pidfd. A primary that
+// can no longer be found is treated as reaped, and its pid is not signalled.
+func (p *proc) signalByPID(sig syscall.Signal) error {
+	pgid, err := syscall.Getpgid(p.pid)
+	if err != nil {
+		return p.signalAfterExit(sig)
+	}
+	if isTermination(sig) && pgid == p.pid {
+		if err := syscall.Kill(-p.pid, sig); err == nil {
+			return nil
+		}
+	}
+	if err := syscall.Kill(p.pid, sig); err != nil {
+		return rpcErr("not_found", err.Error())
+	}
+	return nil
+}
+
+// leaderExited reports whether the primary's exit has been reported, after which its pid is not trusted.
 func (p *proc) leaderExited() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -372,58 +437,26 @@ func (p *proc) markLeaderGone() {
 	p.mu.Unlock()
 }
 
-// signalAfterExit terminates background members left in the command's group.
-// The primary's pid is only trusted as a group id while the group still holds
-// a member that descends from this command's supervisor. Once the supervisor
-// is reaped, or no such member remains, the pid may belong to another process
-// and the signal is refused.
+// signalAfterExit terminates background members left in the group of a reaped
+// primary. The primary's pid is trusted as a group id only while the group
+// holds a member that descends from the command's supervisor and the
+// supervisor is still unreaped; otherwise the signal is refused. The group is
+// signalled by number after that check, so the two steps are not atomic.
 func (p *proc) signalAfterExit(sig syscall.Signal) error {
-	if sig != syscall.SIGKILL && sig != syscall.SIGTERM {
-		return rpcErr("not_found", "process not found")
-	}
-	if p.cmd.Supervisor == 0 || supervisorReaped(p.cmd.Reaped) {
+	if !isTermination(sig) || p.cmd.Supervisor == 0 || p.cmd.SupervisorFD == nil {
 		return rpcErr("not_found", "process not found")
 	}
 	if !groupHasSupervisedMember(p.pid, p.cmd.Supervisor) {
+		return rpcErr("not_found", "process not found")
+	}
+	// Parent pids read during the scan name the supervisor only if it is still unreaped afterwards.
+	if !pidfdAlive(p.cmd.SupervisorFD) {
 		return rpcErr("not_found", "process not found")
 	}
 	if err := syscall.Kill(-p.pid, sig); err != nil {
 		return rpcErr("not_found", "process not found")
 	}
 	return nil
-}
-
-// supervisorReaped reports whether the reaped channel has been closed.
-func supervisorReaped(reaped <-chan struct{}) bool {
-	if reaped == nil {
-		return false
-	}
-	select {
-	case <-reaped:
-		return true
-	default:
-		return false
-	}
-}
-
-// killCommand delivers sig to the command started by the user. For SIGKILL and
-// SIGTERM the whole process group is signalled when the command leads its own
-// group, so its descendants do not outlive it. Descendants that moved to
-// another session or group are not touched, and a command that does not lead
-// a group is signalled alone.
-func killCommand(pid int, sig syscall.Signal) error {
-	if (sig == syscall.SIGKILL || sig == syscall.SIGTERM) && ownsProcessGroup(pid) {
-		if err := syscall.Kill(-pid, sig); err == nil {
-			return nil
-		}
-	}
-	return syscall.Kill(pid, sig)
-}
-
-// ownsProcessGroup reports whether pid is the leader of its own process group.
-func ownsProcessGroup(pid int) bool {
-	pgid, err := syscall.Getpgid(pid)
-	return err == nil && pgid == pid
 }
 
 func (s *processes) writeInput(sel selector, data []byte) error {
