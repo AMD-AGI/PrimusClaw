@@ -12,6 +12,17 @@ All traffic enters through the **Router** gateway under `/v1`. Two planes:
 | Access     | Base URL                                                                    |
 | ---------- | --------------------------------------------------------------------------- |
 | In-cluster | `http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080`   |
+| Public     | `https://<safe-host>` (path prefixes below only)                            |
+
+The public Ingress forwards these path prefixes to the Router unchanged:
+
+| Path prefix              | Purpose                          |
+| ------------------------ | -------------------------------- |
+| `/v1/templates`          | Template management              |
+| `/sandboxes`, `/v2/sandboxes` | E2B control plane ([E2B.md](E2B.md)) |
+| `/files`, `/api/files`, `/process.Process`, `/filesystem.Filesystem` | E2B data plane |
+
+The other routes in this document (`/v1/code-interpreter`, `/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are reached through the in-cluster Service.
 
 ## Authentication
 

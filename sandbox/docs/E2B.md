@@ -19,6 +19,21 @@ export E2B_SANDBOX_URL=https://<safe-host>
 
 The data plane uses the `envdAccessToken` returned at create or connect. The SDK sends it as `X-Access-Token` together with `E2b-Sandbox-Id`.
 
+### Public paths
+
+The public Ingress forwards these path prefixes to the Router as they are, with no prefix added or stripped. `E2B_API_URL` and `E2B_SANDBOX_URL` are the host only; the SDK appends the paths.
+
+| Path prefix              | Purpose                                   | Example                                          |
+| ------------------------ | ----------------------------------------- | ------------------------------------------------ |
+| `/sandboxes`             | E2B control plane                         | `https://<safe-host>/sandboxes`                  |
+| `/v2/sandboxes`          | E2B control plane (SDK 2.51+ create and connect) | `https://<safe-host>/v2/sandboxes`        |
+| `/files`, `/api/files`   | Data plane file read and write            | `https://<safe-host>/files?path=/etc/os-release` |
+| `/process.Process`       | Data plane process RPC                    | `https://<safe-host>/process.Process/Start`      |
+| `/filesystem.Filesystem` | Data plane filesystem RPC                 | `https://<safe-host>/filesystem.Filesystem/ListDir` |
+| `/v1/templates`          | Template management (see [API.md](API.md#template-examples)) | `https://<safe-host>/v1/templates` |
+
+Other `/v1` routes (`/v1/code-interpreter`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
+
 ## Keys
 
 | Key                     | Issued by          | Scope                                                      |
