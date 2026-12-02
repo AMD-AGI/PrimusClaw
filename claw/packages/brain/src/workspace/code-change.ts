@@ -19,12 +19,13 @@
 import {
   CODE_CHANGE_INPUT_DIR, CODE_CHANGE_MAX_VERIFICATION_FILES, CODE_CHANGE_OUTPUT_DIR, CODE_CHANGE_PATCH_FILE,
   CODE_CHANGE_RESULT_FILE, CODE_CHANGE_VERIFICATION_DIR, artifactNameError, codeChangeArtifactKey,
-  codeChangeInputKey, codeChangeSetupKey, type CodeChangeSetup, type CodeChangeTurn,
+  codeChangeInputKey, codeChangeSetupKey, parseCodeChangeSetup, type CodeChangeSetup, type CodeChangeTurn,
 } from "@claw/protocol";
 import { randomBytes } from "node:crypto";
 import pino from "pino";
-import { presignGet, presignPut, writeObject } from "./s3-uploader.js";
+import { presignGet, presignPut, readObjectBounded, writeObject } from "./s3-uploader.js";
 import { scrubReason } from "./repo-binding.js";
+import { shq } from "./sync-delta.js";
 
 const logger = pino({ name: "code-change" });
 
@@ -44,6 +45,8 @@ export interface CodeChangePorts {
   download(hands: CodeChangeHands, files: CodeChangeFile[], signal?: AbortSignal): Promise<string | null>;
   upload(hands: CodeChangeHands, files: CodeChangeFile[], signal?: AbortSignal): Promise<string | null>;
   writeObject(key: string, body: string): Promise<void>;
+  /** The object's text, or null when there is none. */
+  readObject(key: string): Promise<string | null>;
 }
 
 async function moveFiles(
@@ -68,7 +71,13 @@ export const defaultCodeChangePorts: CodeChangePorts = {
   download: (hands, files, signal) => moveFiles(hands, "download_from_s3", files, (k) => presignGet(k), signal),
   upload: (hands, files, signal) => moveFiles(hands, "upload_to_s3", files, (k) => presignPut(k), signal),
   writeObject: (key, body) => writeObject(key, body, "application/json"),
+  async readObject(key) {
+    const b = await readObjectBounded(key, SETUP_MAX_BYTES);
+    return Buffer.isBuffer(b) ? b.toString("utf8") : null;
+  },
 };
+
+const SETUP_MAX_BYTES = 4096;
 
 export interface CodeChangeContext {
   /** The session prefix in the store, `users/<id>/sessions/<sid>/`. */
@@ -88,8 +97,6 @@ export interface CodeChangeState {
   inputDir: string;
   outputDir: string;
 }
-
-const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 function marker(out: string, key: string): string | null {
   const m = new RegExp(`^CLAW_CC_${key}=(.*)$`, "m").exec(out);
@@ -141,12 +148,30 @@ export function checkoutCommand(dir: string, commit: string): string {
   ].join(" ");
 }
 
+const inputParents = (inputDir: string, paths: string[]) =>
+  [...new Set(paths.map((p) => `${inputDir}/${p}`.replace(/\/[^/]*$/, "")))];
+
 function inputsCommand(inputDir: string, outputDir: string, paths: string[]): string {
-  const parents = [...new Set(paths.map((p) => `${inputDir}/${p}`.replace(/\/[^/]*$/, "")))];
+  const parents = inputParents(inputDir, paths);
   return [
     `rm -rf ${shq(inputDir)} ${shq(outputDir)} &&`,
     `mkdir -p ${shq(`${outputDir}/${CODE_CHANGE_VERIFICATION_DIR}`)} ${[shq(inputDir), ...parents.map(shq)].join(" ")}`,
     "&& echo CLAW_CC_DIRS=ok",
+  ].join(" ");
+}
+
+/**
+ * A run delivered again (a Brain restart, a lost lease) finds its attempt set
+ * up: the commit must still be in the clone, and the directories are made only
+ * where they are missing. Nothing is checked out and nothing is removed, so the
+ * agent's work and its result are kept.
+ */
+function resumeCommand(dir: string, commit: string, inputDir: string, outputDir: string, paths: string[]): string {
+  const parents = inputParents(inputDir, paths);
+  return [
+    `if git -C ${shq(dir)} cat-file -e ${shq(commit)}'^{commit}' 2>/dev/null`,
+    `&& mkdir -p ${[shq(inputDir), ...parents.map(shq), shq(`${outputDir}/${CODE_CHANGE_VERIFICATION_DIR}`)].join(" ")};`,
+    "then echo CLAW_CC_RESUME=ok; else echo CLAW_CC_RESUME=failed; fi",
   ].join(" ");
 }
 
@@ -166,7 +191,6 @@ export async function prepareCodeChange(
   hands: CodeChangeHands | null, turn: CodeChangeTurn, ctx: CodeChangeContext,
 ): Promise<CodeChangeState> {
   const { inputDir, outputDir } = dirs(ctx);
-  const ports = ctx.ports ?? defaultCodeChangePorts;
   const setup: CodeChangeSetup = { version: 1, base: "unavailable", inputs: "not_reached", collected: false, detail: "" };
   const state = { setup, inputDir, outputDir };
   if (!hands) {
@@ -174,6 +198,7 @@ export async function prepareCodeChange(
     await record(ctx, setup);
     return state;
   }
+  if (await setUpBefore(turn, ctx)) return resumeCodeChange(hands, turn, ctx, state);
   const base = await sh(hands, checkoutCommand(ctx.dir, turn.spec.repo.commit), ctx.signal);
   if (marker(base.out, "BASE") !== "ok") {
     setup.detail = clip(`commit ${turn.spec.repo.commit} could not be checked out (${marker(base.out, "BASE") ?? base.out})`);
@@ -190,9 +215,59 @@ export async function prepareCodeChange(
     await record(ctx, setup);
     return state;
   }
+  return placeInputs(hands, turn, ctx, state, paths.map((_, n) => n));
+}
+
+/** Whether this attempt's record already says its tree was set up: the run is being delivered again. */
+async function setUpBefore(turn: CodeChangeTurn, ctx: CodeChangeContext): Promise<boolean> {
+  const ports = ctx.ports ?? defaultCodeChangePorts;
+  let raw: string | null;
+  try {
+    raw = await ports.readObject(codeChangeSetupKey(ctx.sessionPrefix));
+  } catch (err) {
+    logger.warn({ err: (err as Error)?.message }, "code_change.setup_record_unreadable");
+    return false;
+  }
+  if (raw === null) return false;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return false; }
+  const prior = parseCodeChangeSetup(parsed);
+  return prior.base === "checked_out" && (turn.spec.inputs.length === 0 || prior.inputs === "placed");
+}
+
+async function resumeCodeChange(
+  hands: CodeChangeHands, turn: CodeChangeTurn, ctx: CodeChangeContext, state: CodeChangeState,
+): Promise<CodeChangeState> {
+  const { setup, inputDir, outputDir } = state;
+  const paths = turn.spec.inputs.map((i) => i.path);
+  const resumed = await sh(hands, resumeCommand(ctx.dir, turn.spec.repo.commit, inputDir, outputDir, paths), ctx.signal);
+  if (marker(resumed.out, "RESUME") !== "ok") {
+    setup.detail = clip(`commit ${turn.spec.repo.commit} is no longer in the clone the attempt was set up in`);
+    await record(ctx, setup);
+    return state;
+  }
+  setup.base = "checked_out";
+  if (!paths.length) {
+    setup.inputs = "placed";
+    await record(ctx, setup);
+    return state;
+  }
+  // Only an input that is gone or changed is copied again; the rest stay as the agent last saw them.
+  const sums = await sh(hands, digestCommand(inputDir, paths), ctx.signal);
+  const stale = turn.spec.inputs.map((i, n) => (marker(sums.out, `IN${n}`) === i.sha256 ? -1 : n)).filter((n) => n >= 0);
+  return placeInputs(hands, turn, ctx, state, stale);
+}
+
+/** Copy the inputs numbered `which` from the store and check every input against its digest. */
+async function placeInputs(
+  hands: CodeChangeHands, turn: CodeChangeTurn, ctx: CodeChangeContext, state: CodeChangeState, which: number[],
+): Promise<CodeChangeState> {
+  const { setup, inputDir } = state;
+  const ports = ctx.ports ?? defaultCodeChangePorts;
+  const paths = turn.spec.inputs.map((i) => i.path);
   if (paths.length) {
-    const files = paths.map((p) => ({ key: codeChangeInputKey(ctx.sessionPrefix, p), localPath: `${inputDir}/${p}` }));
-    const copied = await ports.download(hands, files, ctx.signal);
+    const files = which.map((n) => ({ key: codeChangeInputKey(ctx.sessionPrefix, paths[n]), localPath: `${inputDir}/${paths[n]}` }));
+    const copied = files.length ? await ports.download(hands, files, ctx.signal) : null;
     const sums = copied ? null : await sh(hands, digestCommand(inputDir, paths), ctx.signal);
     const bad = copied ? -1 : turn.spec.inputs.findIndex((i, n) => marker(sums!.out, `IN${n}`) !== i.sha256);
     if (copied || bad >= 0) {
@@ -216,7 +291,7 @@ export function patchCommand(dir: string, commit: string, patchFile: string, tmp
     `T=${shq(`${tmp}/.claw-cc-index-${randomBytes(6).toString("hex")}`)};`,
     `GIT_INDEX_FILE="$T" ${git} read-tree ${c}`,
     `&& GIT_INDEX_FILE="$T" ${git} add -A`,
-    `&& GIT_INDEX_FILE="$T" ${git} diff --cached --binary --no-renames --no-color --no-ext-diff --no-textconv ${c} -- > ${shq(patchFile)};`,
+    `&& GIT_INDEX_FILE="$T" ${git} diff --cached --binary --no-renames --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ ${c} -- > ${shq(patchFile)};`,
     `rc=$?; rm -f "$T"; if [ $rc = 0 ]; then echo CLAW_CC_PATCH=ok; else echo CLAW_CC_PATCH=failed; fi`,
   ].join(" ");
 }

@@ -221,7 +221,7 @@ test("patch paths: a path with spaces on both sides of an unquoted header", () =
 });
 
 test("patch paths: git's C-quoted names are decoded, octal bytes as UTF-8", () => {
-  const r = patchPaths('diff --git "a/tab\\there" "b/tab\\there"\n--- "a/tab\\there"\n');
+  const r = patchPaths('diff --git "a/tab\\there" "b/tab\\there"\n--- "a/tab\\there"\n+++ "b/tab\\there"\n@@ -1 +1 @@\n-x\n+y\n');
   assert.ok(r.ok);
   assert.deepEqual(r.paths, ["tab\there"]);
   const utf8 = patchPaths('diff --git "a/caf\\303\\251" "b/caf\\303\\251"\n');
@@ -241,6 +241,66 @@ test("patch paths: what cannot be read for certain is an error, never a shorter 
   assert.equal(patchPaths('diff --git "a/x\\q" "b/x\\q"\n').ok, false);
   assert.equal(patchPaths("diff --git x x\n").ok, false);
   assert.deepEqual(patchPaths(""), { ok: true, paths: [] });
+});
+
+test("patch paths: a section git apply would apply to another file is refused, not listed under its header", () => {
+  const hunk = ["@@ -1 +1 @@", "-secret", "+pwned"];
+  const refused = {
+    "--- and +++ that name another file": ["diff --git a/src/ok.ts b/src/ok.ts", "--- a/other.txt", "+++ b/other.txt", ...hunk],
+    "a second section after a valid one": [...MODIFY.trimEnd().split("\n"), "--- a/other.txt", "+++ b/other.txt", ...hunk],
+    "a new file from /dev/null with no header": [...MODIFY.trimEnd().split("\n"), "--- /dev/null", "+++ b/evil.txt", "@@ -0,0 +1 @@", "+x"],
+    "a plain unified diff": ["--- a/other.txt", "+++ b/other.txt", ...hunk],
+    "a hunk longer than its counts": ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1 +1 @@", "-old", "+new", "+more"],
+    "a hunk cut short": ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,2 +1,2 @@", "-old", "+new"],
+    "a --- with no +++": ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "@@ -1 +1 @@", "-old", "+new"],
+  };
+  for (const [name, lines] of Object.entries(refused)) {
+    const r = patchPaths(`${lines.join("\n")}\n`);
+    assert.equal(r.ok, false, name);
+  }
+});
+
+test("patch paths: what git writes is read whole: new, deleted, mode-only, binary, no newline at the end", () => {
+  const patch = [
+    "diff --git a/src/new file.ts b/src/new file.ts",
+    "new file mode 100644",
+    "index 0000000..1111111",
+    "--- /dev/null",
+    "+++ b/src/new file.ts\t",
+    "@@ -0,0 +1 @@",
+    "+export {};",
+    "\\ No newline at end of file",
+    "diff --git a/old.txt b/old.txt",
+    "deleted file mode 100644",
+    "index 2222222..0000000",
+    "--- a/old.txt",
+    "+++ /dev/null",
+    "@@ -1 +0,0 @@",
+    "-old",
+    "diff --git a/run.sh b/run.sh",
+    "old mode 100644",
+    "new mode 100755",
+    "diff --git a/img.png b/img.png",
+    "new file mode 100644",
+    "index 0000000..3333333",
+    "GIT binary patch",
+    "literal 3",
+    "KcmZQzWB>pF00961",
+    "",
+    "literal 0",
+    "HcmV?d00001",
+    "",
+    "diff --git a/link b/link",
+    "new file mode 120000",
+    "index 0000000..4444444",
+    "--- /dev/null",
+    "+++ b/link",
+    "@@ -0,0 +1 @@",
+    "+target",
+    "\\ No newline at end of file",
+    "",
+  ].join("\n");
+  assert.deepEqual(patchPaths(patch), { ok: true, paths: ["img.png", "link", "old.txt", "run.sh", "src/new file.ts"] });
 });
 
 // --- outcomes ------------------------------------------------------------------------
@@ -280,11 +340,17 @@ test("a rename out of the allowed paths is a violation on its destination", () =
   assert.deepEqual(v.violations, ["lib/a.ts"]);
 });
 
-test("the order of outcomes: cancel and deadline win over whatever the artifacts say", () => {
+test("the order of outcomes: cancel, a sandbox never provided and deadline win over whatever the artifacts say", () => {
   const s = spec({ allowed_paths: [] });
   assert.equal(classifyCodeChange(s, facts({ run: { status: "cancelled" } })).outcome, "cancelled");
   assert.equal(classifyCodeChange(s, facts({ run: { status: "failed", kill_reason: "deadline" } })).outcome, "deadline");
+  assert.equal(classifyCodeChange(s, facts({ run: { status: "failed", kill_reason: "deadline", failure_reason: "run_budget_exhausted" } })).outcome, "deadline");
   assert.equal(classifyCodeChange(s, facts({ run: { status: "failed", failure_reason: "sandbox_unschedulable" } })).outcome, "sandbox_failed");
+  // A sandbox never provided, or a run that never left the queue, is reported by the run as a deadline kill.
+  for (const code of ["sandbox_pending_timeout", "sandbox_start_timeout", "sandbox_timed_out", "queue_timeout"]) {
+    const v = classifyCodeChange(s, facts({ run: { status: "failed", kill_reason: "deadline", failure_reason: code } }));
+    assert.deepEqual(v, { outcome: "sandbox_failed", violations: [], detail: code }, code);
+  }
   assert.equal(classifyCodeChange(s, facts({ base: "unavailable" })).outcome, "base_unavailable");
   assert.equal(classifyCodeChange(s, facts({ inputs: "failed" })).outcome, "input_failed");
   assert.equal(classifyCodeChange(s, facts({ run: { status: "failed", failure_reason: "" } })).outcome, "agent_failed");

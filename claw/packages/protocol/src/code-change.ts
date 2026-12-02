@@ -502,49 +502,128 @@ function stripSide(p: string, side: "a/" | "b/"): string | null {
   return p.startsWith(side) ? p.slice(side.length) : null;
 }
 
+/** The extended header lines git writes between `diff --git` and `---`, other than rename and copy. */
+const EXTENDED_HEADER_RE = /^(old mode|new mode|deleted file mode|new file mode) [0-7]{6}$|^(similarity|dissimilarity) index \d{1,3}%$|^index [0-9a-f]+\.\.[0-9a-f]+( [0-7]{6})?$/;
+const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+/** A line of a `GIT binary patch` block: `literal`/`delta` with a size, base85 data, or the blank line after each. */
+const BINARY_LINE_RE = /^(literal|delta) \d+$|^[A-Za-z][0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]+$|^$/;
+
+/** The path a `---`/`+++` line names after its side's prefix, `/dev/null`, or null when it cannot be read. */
+function fileLinePath(value: string, side: "a/" | "b/"): string | null {
+  if (value === "/dev/null") return value;
+  // git ends the name with a tab when it holds a space.
+  const v = value.endsWith("\t") ? value.slice(0, -1) : value;
+  const p = headerPath(v);
+  return p === null ? null : stripSide(p, side);
+}
+
 /**
  * Every repository path a git patch touches: both sides of each file header,
- * so a rename or a copy names its source and its destination. A patch that is
- * not a git patch, or a header whose paths cannot be read for certain, is an
- * error rather than a shorter list: a path that cannot be read cannot be
- * shown to be allowed.
+ * so a rename or a copy names its source and its destination.
+ *
+ * Read as strictly as `git apply` would apply it, so that what is listed is
+ * what applying the patch changes: each hunk is consumed by the counts in its
+ * `@@` line; outside a hunk only a `diff --git` line, the extended header
+ * lines, a `GIT binary patch` block, and `---`/`+++` lines that name the
+ * section's own paths (or `/dev/null`) are accepted. Anything else, or a header
+ * whose paths cannot be read for certain, is an error rather than a shorter
+ * list: a path that cannot be read cannot be shown to be allowed.
  */
 export function patchPaths(patch: string): { ok: true; paths: string[] } | { ok: false; error: string } {
   if (patch.trim() === "") return { ok: true, paths: [] };
   const paths = new Set<string>();
-  let headers = 0;
-  let pending: { line: number; resolved: boolean } | null = null;
   const lines = patch.split("\n");
-  const unresolved = () => pending && !pending.resolved ? `patch line ${pending.line}: the file header names two different paths and no rename or copy line names them` : null;
-  for (const [i, line] of lines.entries()) {
+  if (lines[lines.length - 1] === "") lines.pop();
+  const fail = (i: number, why: string) => ({ ok: false as const, error: `patch line ${i + 1}: ${why}` });
+
+  type Section = { line: number; a: string | null; b: string | null; minus: string | null; plus: string | null; binary: boolean };
+  let section: Section | null = null;
+  let hunk: { old: number; new: number } | null = null;
+  // Set on the line that ends a hunk, for the `\ No newline at end of file` that may follow it.
+  let hunkJustEnded = false;
+  const close = (): string | null => {
+    if (!section) return null;
+    if (section.a === null || section.b === null) {
+      return `patch line ${section.line}: the file header names two different paths and no rename or copy line names them`;
+    }
+    if (section.minus !== null && section.plus === null) return `patch line ${section.line}: a --- line with no +++ line`;
+    return null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const afterHunk = hunkJustEnded;
+    hunkJustEnded = false;
+    if (hunk) {
+      const c = line[0];
+      if (c === "\\") continue;
+      if (c === " ") { hunk.old -= 1; hunk.new -= 1; }
+      else if (c === "-") hunk.old -= 1;
+      else if (c === "+") hunk.new -= 1;
+      else return fail(i, "a line inside a hunk that is not context, a removal or an addition");
+      if (hunk.old < 0 || hunk.new < 0) return fail(i, "a hunk longer than its @@ line says");
+      if (hunk.old === 0 && hunk.new === 0) { hunk = null; hunkJustEnded = true; }
+      continue;
+    }
     if (line.startsWith("diff --git ")) {
-      const err = unresolved();
+      const err = close();
       if (err) return { ok: false, error: err };
-      headers += 1;
       const sides = diffHeaderPaths(line.slice("diff --git ".length));
+      section = { line: i + 1, a: null, b: null, minus: null, plus: null, binary: false };
       if (sides) {
         const a = stripSide(sides[0], "a/");
         const b = stripSide(sides[1], "b/");
-        if (a === null || b === null) return { ok: false, error: `patch line ${i + 1}: a file header without a/ and b/ prefixes` };
+        if (a === null || b === null) return fail(i, "a file header without a/ and b/ prefixes");
+        section.a = a;
+        section.b = b;
         paths.add(a);
         paths.add(b);
-        pending = null;
-      } else {
-        pending = { line: i + 1, resolved: false };
       }
       continue;
     }
-    const ext = /^(rename|copy) (from|to) (.*)$/.exec(line);
-    if (ext && headers > 0) {
-      const p = headerPath(ext[3]);
-      if (p === null) return { ok: false, error: `patch line ${i + 1}: a ${ext[1]} line whose path cannot be read` };
-      paths.add(p);
-      if (pending && ext[2] === "to") pending.resolved = true;
+    if (!section) return fail(i, "text before the first diff --git file header");
+    if (section.binary) {
+      if (!BINARY_LINE_RE.test(line)) return fail(i, "a line inside a binary patch that is not base85 data");
+      continue;
     }
+    if (section.plus !== null) {
+      if (afterHunk && line.startsWith("\\")) continue;
+      const h = HUNK_RE.exec(line);
+      if (!h) return fail(i, "a line after a file's hunks that starts neither a hunk nor a file");
+      hunk = { old: h[2] === undefined ? 1 : Number(h[2]), new: h[4] === undefined ? 1 : Number(h[4]) };
+      if (hunk.old === 0 && hunk.new === 0) return fail(i, "an empty hunk");
+      continue;
+    }
+    const ext = /^(rename|copy) (from|to) (.*)$/.exec(line);
+    if (ext && section.minus === null) {
+      const p = headerPath(ext[3]);
+      if (p === null) return fail(i, `a ${ext[1]} line whose path cannot be read`);
+      paths.add(p);
+      if (ext[2] === "from") section.a = section.a ?? p;
+      else section.b = section.b ?? p;
+      continue;
+    }
+    if (EXTENDED_HEADER_RE.test(line) && section.minus === null) continue;
+    if (line === "GIT binary patch" && section.minus === null) { section.binary = true; continue; }
+    if (/^Binary files .* differ$/.test(line) && section.minus === null) continue;
+    if (line.startsWith("--- ") && section.minus === null) {
+      const p = fileLinePath(line.slice(4), "a/");
+      if (p === null || (p !== "/dev/null" && p !== section.a)) return fail(i, "a --- line that does not name the file of its header");
+      section.minus = p;
+      continue;
+    }
+    if (line.startsWith("+++ ") && section.minus !== null) {
+      const p = fileLinePath(line.slice(4), "b/");
+      if (p === null || (p !== "/dev/null" && p !== section.b)) return fail(i, "a +++ line that does not name the file of its header");
+      section.plus = p;
+      continue;
+    }
+    return fail(i, "a line that is not part of a git patch");
   }
-  const err = unresolved();
+  if (hunk) return { ok: false, error: "the patch ends inside a hunk" };
+  const err = close();
   if (err) return { ok: false, error: err };
-  if (headers === 0) return { ok: false, error: "the patch has no diff --git file header" };
+  if (!section) return { ok: false, error: "the patch has no diff --git file header" };
   return { ok: true, paths: [...paths].sort() };
 }
 
@@ -624,16 +703,18 @@ export function resultFileError(text: string): string | null {
 
 /**
  * The outcome of an attempt. The order is the contract: an attempt that was
- * cancelled is `cancelled` even if it had written a patch, one stopped at its
- * time limit is `deadline`, and only an attempt that ran to its end is judged
+ * cancelled is `cancelled` even if it had written a patch, one whose sandbox
+ * was never provided or that never left the queue is `sandbox_failed`, one
+ * stopped at its time limit is `deadline`, and only an attempt that ran to its end is judged
  * on its artifacts. Among those, the patch is checked before the result file,
  * so a change outside the allowed paths is never reported as a missing result.
  */
 export function classifyCodeChange(spec: CodeChangeSpec, f: CodeChangeFacts): CodeChangeVerdict {
   if (f.run.status === "cancelled") return verdict("cancelled");
-  if (f.run.kill_reason === "deadline") return verdict("deadline", `the attempt reached its limit of ${spec.limits.max_runtime_sec}s`);
   const failure = f.run.failure_reason ?? "";
-  if (failure.startsWith("sandbox_")) return verdict("sandbox_failed", failure);
+  // A provisioning timeout reads as a `deadline` kill on the run; the time limit is not what it reached.
+  if (failure.startsWith("sandbox_") || failure === "queue_timeout") return verdict("sandbox_failed", failure);
+  if (f.run.kill_reason === "deadline") return verdict("deadline", `the attempt reached its limit of ${spec.limits.max_runtime_sec}s`);
   if (f.base === "unavailable") return verdict("base_unavailable", `commit ${spec.repo.commit} could not be checked out`);
   if (f.inputs === "failed") return verdict("input_failed", "the input files could not be placed with their digests");
   if (f.run.status === "failed") return verdict("agent_failed", failure);

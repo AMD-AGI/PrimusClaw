@@ -16,6 +16,10 @@
  *   P2 a review that changes nothing: an empty patch, collected
  *   P3 the output directory replaced by a link: no result or verification file taken, and said so
  *   P4 an attempt that was not set up collects nothing
+ *   K5 a run delivered again keeps the agent's work, committed or not, and its result; a lost input is put back
+ *   P5 the patch has a/ and b/ prefixes whatever the repository's diff settings
+ *   X1 the store directory belongs to Brain and the API: never synced from the sandbox, pruned or restored
+ *   G1 patchPaths against git apply: every path applying a patch changes is listed, or the patch is refused
  */
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -24,11 +28,13 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseCodeChangeSpec, patchPaths, type CodeChangeTurn } from "@claw/protocol";
+import { CODE_CHANGE_STORE_DIR, parseCodeChangeSpec, patchPaths, type CodeChangeTurn } from "@claw/protocol";
 import {
   collectCodeChange, prepareCodeChange, renderCodeChangeBlock,
   type CodeChangeContext, type CodeChangeHands, type CodeChangePorts,
 } from "../src/workspace/code-change.js";
+import { WORKSPACE_EXCLUDES } from "../src/workspace/excludes.js";
+import { isPruneExempt, isRestoreSkipped } from "../src/workspace/s3-uploader.js";
 
 const PREFIX = "users/u1/sessions/s1/";
 let world: string;
@@ -115,6 +121,7 @@ function store(): { objects: Map<string, Buffer>; ports: CodeChangePorts } {
         return null;
       },
       async writeObject(key, body) { objects.set(key, Buffer.from(body)); },
+      async readObject(key) { return objects.get(key)?.toString("utf8") ?? null; },
     },
   };
 }
@@ -274,4 +281,110 @@ test("P4 an attempt that was not set up collects nothing and keeps its record", 
   assert.equal(b.calls.length, before, "no command was sent");
   assert.equal(setup.collected, false);
   assert.equal(s.objects.has(`${PREFIX}.code-changes/out/patch.diff`), false);
+});
+
+test("K5 a run delivered again keeps the agent's work, committed or not, and its result; a lost input is put back", async () => {
+  const b = box("k5");
+  const s = store();
+  s.objects.set(`${PREFIX}.code-changes/in/brief/notes.md`, Buffer.from("# notes\n"));
+  const turn = turnOf();
+  const firstRun = await prepareCodeChange(b.hands, turn, ctxOf(b, s.ports));
+  assert.equal(firstRun.setup.inputs, "placed");
+  fs.writeFileSync(path.join(b.dir, "src", "range.ts"), "export const n = 2;\n");
+  git(b.dir, "commit", "-q", "-am", "agent commit");
+  fs.writeFileSync(path.join(b.dir, "src", "more.ts"), "export const m = 3;\n");
+  fs.writeFileSync(path.join(firstRun.outputDir, "result.json"), "{\"ok\":true}\n");
+  fs.rmSync(path.join(b.root, ".code-change/in/brief/notes.md"));
+  const head = git(b.dir, "rev-parse", "HEAD");
+
+  const again = await prepareCodeChange(b.hands, turn, ctxOf(b, s.ports));
+  assert.deepEqual(again.setup, { version: 1, base: "checked_out", inputs: "placed", collected: false, detail: "" });
+  assert.equal(git(b.dir, "rev-parse", "HEAD"), head, "nothing is checked out again");
+  assert.equal(fs.readFileSync(path.join(b.dir, "src", "more.ts"), "utf8"), "export const m = 3;\n");
+  assert.equal(fs.readFileSync(path.join(again.outputDir, "result.json"), "utf8"), "{\"ok\":true}\n");
+  assert.equal(fs.readFileSync(path.join(b.root, ".code-change/in/brief/notes.md"), "utf8"), "# notes\n");
+
+  const setup = await collectCodeChange(b.hands, turn, again, ctxOf(b, s.ports));
+  assert.equal(setup.collected, true);
+  const paths = patchPaths(s.objects.get(`${PREFIX}.code-changes/out/patch.diff`)!.toString("utf8"));
+  assert.ok(paths.ok);
+  assert.deepEqual(paths.paths, ["src/more.ts", "src/range.ts"]);
+  assert.equal(s.objects.get(`${PREFIX}.code-changes/out/result.json`)!.toString("utf8"), "{\"ok\":true}\n");
+});
+
+test("P5 the patch has a/ and b/ prefixes whatever the repository's diff settings", async () => {
+  const b = box("p5");
+  const s = store();
+  s.objects.set(`${PREFIX}.code-changes/in/brief/notes.md`, Buffer.from("# notes\n"));
+  git(b.dir, "config", "diff.noprefix", "true");
+  const turn = turnOf();
+  const state = await prepareCodeChange(b.hands, turn, ctxOf(b, s.ports));
+  fs.writeFileSync(path.join(b.dir, "src", "range.ts"), "export const n = 2;\n");
+  assert.equal((await collectCodeChange(b.hands, turn, state, ctxOf(b, s.ports))).collected, true);
+  const patch = s.objects.get(`${PREFIX}.code-changes/out/patch.diff`)!.toString("utf8");
+  assert.match(patch, /^diff --git a\/src\/range\.ts b\/src\/range\.ts$/m);
+  assert.deepEqual(patchPaths(patch), { ok: true, paths: ["src/range.ts"] });
+});
+
+test("X1 the store directory belongs to Brain and the API: never synced from the sandbox, pruned or restored", () => {
+  assert.ok(WORKSPACE_EXCLUDES.includes(CODE_CHANGE_STORE_DIR as never));
+  assert.equal(isPruneExempt(`${CODE_CHANGE_STORE_DIR}/out/patch.diff`), true);
+  assert.equal(isRestoreSkipped(`${CODE_CHANGE_STORE_DIR}/out/patch.diff`), true);
+});
+
+test("G1 patchPaths against git apply: every path applying a patch changes is listed, or the patch is refused", () => {
+  const repo = path.join(world, "g1");
+  git(world, "init", "-q", "-b", "main", repo);
+  fs.mkdirSync(path.join(repo, "src"));
+  fs.writeFileSync(path.join(repo, "src", "ok.ts"), "ok\n");
+  fs.writeFileSync(path.join(repo, "other.txt"), "secret\n");
+  fs.writeFileSync(path.join(repo, "run.sh"), "echo\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  const base = git(repo, "rev-parse", "HEAD");
+
+  // What git itself writes for edits, a new file, a deletion, a mode change, a binary file, a link, a missing newline.
+  fs.writeFileSync(path.join(repo, "src", "ok.ts"), "ok, changed");
+  fs.writeFileSync(path.join(repo, "src", "new file.ts"), "export {};\n");
+  fs.rmSync(path.join(repo, "other.txt"));
+  fs.chmodSync(path.join(repo, "run.sh"), 0o755);
+  fs.writeFileSync(path.join(repo, "src", "img.bin"), Buffer.from([0, 1, 2, 255]));
+  fs.symlinkSync("ok.ts", path.join(repo, "src", "link"));
+  git(repo, "add", "-A");
+  const real = execFileSync("git", ["-C", repo, "diff", "--cached", "--binary", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", base],
+    { encoding: "utf8", env: env() });
+  git(repo, "reset", "-q", "--hard", base);
+
+  const hunk = "@@ -1 +1 @@\n-secret\n+pwned\n";
+  const okSection = "diff --git a/src/ok.ts b/src/ok.ts\n--- a/src/ok.ts\n+++ b/src/ok.ts\n@@ -1 +1 @@\n-ok\n+fine\n";
+  const fixtures: Record<string, string> = {
+    "what git writes": real,
+    "a header for one file, ---/+++ for another": `diff --git a/src/ok.ts b/src/ok.ts\n--- a/other.txt\n+++ b/other.txt\n${hunk}`,
+    "a second section after a valid one": `${okSection}--- a/other.txt\n+++ b/other.txt\n${hunk}`,
+    "a new file from /dev/null with no header": `${okSection}--- /dev/null\n+++ b/evil.txt\n@@ -0,0 +1 @@\n+x\n`,
+    "a plain unified diff": `--- a/other.txt\n+++ b/other.txt\n${hunk}`,
+  };
+  const changedBy = (patch: string): string[] => {
+    git(repo, "reset", "-q", "--hard", base);
+    git(repo, "clean", "-qfdx");
+    const file = path.join(world, "g1.diff");
+    fs.writeFileSync(file, patch);
+    const applied = spawnSync("git", ["-C", repo, "apply", "--binary", file], { env: env() }).status === 0;
+    if (!applied) return [];
+    const status = execFileSync("git", ["-C", repo, "status", "--porcelain", "-z", "--untracked-files=all"], { encoding: "utf8", env: env() });
+    return status.split("\0").filter(Boolean).map((e) => e.slice(3)).sort();
+  };
+  for (const [name, patch] of Object.entries(fixtures)) {
+    const listed = patchPaths(patch);
+    const changed = changedBy(patch);
+    if (name === "what git writes") {
+      assert.ok(listed.ok, name);
+      assert.deepEqual(listed.paths, ["other.txt", "run.sh", "src/img.bin", "src/link", "src/new file.ts", "src/ok.ts"]);
+      assert.deepEqual(changed, listed.paths, "applying it changes exactly what is listed");
+      continue;
+    }
+    assert.ok(changed.length > 0, `${name}: git apply applies it`);
+    if (listed.ok) for (const p of changed) assert.ok(listed.paths.includes(p), `${name}: ${p} is changed but not listed`);
+    else assert.match(listed.error, /^patch line \d+: /, name);
+  }
 });
