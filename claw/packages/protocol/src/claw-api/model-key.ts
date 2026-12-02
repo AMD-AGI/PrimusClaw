@@ -35,13 +35,14 @@ export type ModelKeyRefusal = "missing" | "invalid";
  * `litellm.AuthenticationError: ...`), so the sentence is up to GAP characters behind the status. Anchored at the text's start: an
  * answer that quotes the refusal is an answer. Bounded and without nested quantifiers, so a hostile text costs linear time.
  */
+// Every piece is String.raw, so `\s`, `\b` and `\n` below are the regular expression's own escapes and none is doubled.
 const PREFIX = String.raw`^\s*(?:(?:API |[A-Za-z_.]{1,40})Error:\s*){0,3}`;
 const GAP = String.raw`[^\n]{0,400}?`;
 const MISSING_KEY = new RegExp(
-  `${PREFIX}(?:403\\b${GAP}No APIM Key binding found|401\\b${GAP}missing subscription key)`,
+  String.raw`${PREFIX}(?:403\b${GAP}No APIM Key binding found|401\b${GAP}missing subscription key)`,
   "i",
 );
-const INVALID_KEY = new RegExp(`${PREFIX}401\\b${GAP}invalid subscription key`, "i");
+const INVALID_KEY = new RegExp(String.raw`${PREFIX}401\b${GAP}invalid subscription key`, "i");
 
 /** Which refusal of the user's key a failed call's text is, or null for any other text. */
 export function modelKeyRefusalOf(text: unknown): ModelKeyRefusal | null {
