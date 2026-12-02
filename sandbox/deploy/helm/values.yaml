@@ -268,6 +268,10 @@ router:
       higress.io/proxy-read-timeout: "3600"
       higress.io/proxy-send-timeout: "3600"
       higress.io/timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-body-size: "0"
+      nginx.ingress.kubernetes.io/proxy-buffering: "off"
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
   extraEnv: []
 
 # ── Workload Manager (merged into controlplane; only config/extraEnv are consumed) ──

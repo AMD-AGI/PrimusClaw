@@ -400,18 +400,37 @@ fi
 grep -q 'UPSTREAM_INGRESS_HOST requires SANDBOX_CLUSTER_ID and the managing Router key' "$output"
 
 # Upstream-only refuses every direct call, so the control plane needs the hop receiver to start.
+# The control plane reads the value with strconv.ParseBool, so every spelling of true counts.
+for value in true 1 TRUE; do
+  if env PATH="$tmp/bin:$PATH" \
+    HELM_CAPTURE="$capture" \
+    MOCK_HELM_APPLIED="$tmp/helm.applied" \
+    IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+    SANDBOX_UPSTREAM_ONLY="$value" \
+    FORCE_SANDBOX=true \
+    AUTO_INSTALL_HELM=false \
+    NAMESPACE=release-test \
+    bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+    echo "installer accepted SANDBOX_UPSTREAM_ONLY=$value without a cluster id and key" >&2
+    exit 1
+  fi
+  grep -q 'SANDBOX_UPSTREAM_ONLY=true requires SANDBOX_CLUSTER_ID and the managing Router key' "$output"
+done
+
+# A value the control plane cannot parse stops it at startup.
 if env PATH="$tmp/bin:$PATH" \
   HELM_CAPTURE="$capture" \
   MOCK_HELM_APPLIED="$tmp/helm.applied" \
   IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
-  SANDBOX_UPSTREAM_ONLY=true \
+  SANDBOX_UPSTREAM_ONLY=yes \
   FORCE_SANDBOX=true \
   AUTO_INSTALL_HELM=false \
   NAMESPACE=release-test \
   bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
-  echo "installer accepted upstream-only without a cluster id and key" >&2
+  echo "installer accepted SANDBOX_UPSTREAM_ONLY=yes" >&2
   exit 1
 fi
-grep -q 'SANDBOX_UPSTREAM_ONLY=true requires SANDBOX_CLUSTER_ID and the managing Router key' "$output"
+grep -q 'SANDBOX_UPSTREAM_ONLY must be true or false' "$output"
+[[ ! -e "$capture" ]] || { echo "refused upstream-only values still reached Helm" >&2; exit 1; }
 
 echo "installer behavior: ok"

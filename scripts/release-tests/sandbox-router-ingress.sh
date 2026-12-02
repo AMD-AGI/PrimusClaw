@@ -115,6 +115,13 @@ elif case in ("upstream", "upstream-invocations"):
     ing = ings[0]
     if ing["spec"].get("ingressClassName") != "example-class":
         fail("ingressClassName not taken from values")
+    # Hops stream file bodies and long execs whichever class serves the Ingress.
+    notes = ing["metadata"].get("annotations") or {}
+    for prefix in ("higress.io/", "nginx.ingress.kubernetes.io/"):
+        for key, value in (("proxy-body-size", "0"), ("proxy-buffering", "off"),
+                           ("proxy-read-timeout", "3600"), ("proxy-send-timeout", "3600")):
+            if notes.get(prefix + key) != value:
+                fail(f"upstream Ingress annotation {prefix + key}={notes.get(prefix + key)!r}, want {value!r}")
     rules = ing["spec"]["rules"]
     if len(rules) != 1 or rules[0].get("host") != "sandbox.example.com":
         fail(f"expected one rule for the managing host: {rules}")

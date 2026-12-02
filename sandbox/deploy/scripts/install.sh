@@ -109,6 +109,13 @@ if [[ -n "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" && -z "${SANDBOX_UPSTREAM_KEY_
     SANDBOX_UPSTREAM_KEY_SECRET="envd-router-upstream"
 fi
 SANDBOX_UPSTREAM_ONLY="${SANDBOX_UPSTREAM_ONLY:-}"
+# The control plane reads this with strconv.ParseBool; keep one spelling for the checks below.
+case "${SANDBOX_UPSTREAM_ONLY}" in
+    "") ;;
+    1|t|T|true|TRUE|True) SANDBOX_UPSTREAM_ONLY=true ;;
+    0|f|F|false|FALSE|False) SANDBOX_UPSTREAM_ONLY=false ;;
+    *) SANDBOX_UPSTREAM_ONLY_INVALID=true ;;
+esac
 UPSTREAM_INGRESS_HOST="${UPSTREAM_INGRESS_HOST:-}"
 UPSTREAM_INGRESS_INVOCATIONS="${UPSTREAM_INGRESS_INVOCATIONS:-false}"
 
@@ -132,6 +139,9 @@ section() { echo -e "\n${YELLOW}════════ $* ══════�
 # upstream-only because this installer sets no namespace selector.
 if [[ -n "${UPSTREAM_INGRESS_HOST}" ]] && [[ -z "${SANDBOX_CLUSTER_ID}" || -z "${SANDBOX_UPSTREAM_KEY_SECRET}" ]]; then
     err "UPSTREAM_INGRESS_HOST requires SANDBOX_CLUSTER_ID and the managing Router key (SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG or SANDBOX_UPSTREAM_KEY_SECRET)"
+fi
+if [[ "${SANDBOX_UPSTREAM_ONLY_INVALID:-}" == "true" ]]; then
+    err "SANDBOX_UPSTREAM_ONLY must be true or false, got ${SANDBOX_UPSTREAM_ONLY}"
 fi
 if [[ "${SANDBOX_UPSTREAM_ONLY}" == "true" ]] && [[ -z "${SANDBOX_CLUSTER_ID}" || -z "${SANDBOX_UPSTREAM_KEY_SECRET}" ]]; then
     err "SANDBOX_UPSTREAM_ONLY=true requires SANDBOX_CLUSTER_ID and the managing Router key (SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG or SANDBOX_UPSTREAM_KEY_SECRET): the control plane does not start without the hop receiver"
