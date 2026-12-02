@@ -28,7 +28,7 @@ import pino from "pino";
 import { db } from "../infra/db.js";
 import { CLAW_ASSISTANT_KEY_BINDING_URL } from "../config.js";
 import { detectLanguage } from "./language.js";
-import { keyRefusalOf } from "./key-refusal.js";
+import { keyRefusalOfEnd } from "./key-refusal.js";
 import {
   ANSWERED_UNSAID_SQL, SAY_TEXT_MAX, publishSayEvent, recordAssistantSay, recordNeedsYouFallback, recordSystemNotice, SayRefused,
   turnHandedOffReview, type SayDeps,
@@ -57,6 +57,8 @@ export interface RouterTurnEnd {
   fromSweeper?: boolean;
   /** What the model wrote outside any tool. */
   finalText?: string;
+  /** Why the turn failed, when it did: Brain's code for it (`model_key_invalid`, ...). */
+  failureReason?: string;
 }
 
 /**
@@ -161,11 +163,11 @@ export const EMPTY_TURN_TEXT_RE = /\bended (?:its|its last allowed) turn without
  * them (`/stop` reaches Claw as the session's interrupt; the turns the system itself stops are a worker's report's, which answer
  * nobody), unless the sweeper closed it: then it was lost, not stopped.
  */
-export function lostWhy(end: Pick<RouterTurnEnd, "failed" | "interrupted" | "fromSweeper" | "finalText">): TurnLostWhy {
+export function lostWhy(end: Pick<RouterTurnEnd, "failed" | "interrupted" | "fromSweeper" | "finalText" | "failureReason">): TurnLostWhy {
   if (end.interrupted && !end.fromSweeper) return "stopped";
   if (!end.failed || end.interrupted || end.fromSweeper) return "failed";
   if (EMPTY_TURN_TEXT_RE.test(end.finalText ?? "")) return "declined";
-  const key = keyRefusalOf(end.finalText);
+  const key = keyRefusalOfEnd(end);
   return key ? `key_${key}` : "failed";
 }
 

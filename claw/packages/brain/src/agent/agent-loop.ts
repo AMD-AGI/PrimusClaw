@@ -28,7 +28,7 @@ import {
   type RecreateHandsResult,
 } from "./index.js";
 import type { Message, ReasoningEffort, ToolSchema, TokenUsage, EventCallback } from "@claw/protocol";
-import { GITHUB_LIST_MAX_CHARS, GITHUB_LIST_TOOLS, GITHUB_MCP_SERVER } from "@claw/protocol";
+import { GITHUB_LIST_MAX_CHARS, GITHUB_LIST_TOOLS, GITHUB_MCP_SERVER, modelKeyRefusalOf } from "@claw/protocol";
 import type { RunIdentity } from "../tasks/run-identity.js";
 import { safePreview } from "@claw/utils";
 import {
@@ -2475,10 +2475,16 @@ class AgentLoopRunner {
         const isUpstreamFlaky = isUpstreamConnectError(err);
         const isDrop = isMidStreamDrop(err);
         const isOverload = isOverloaded(err);
+        // The gateway refused the user's own key (`claw-api/model-key.ts`). The same request meets the same refusal until the user
+        // cures it, so it is never tried again, whatever else its text says: the gateway wraps its refusal in words (a model group
+        // "temporarily unavailable", a "timeout") that the checks above read as a transient fault.
+        const keyRefused = modelKeyRefusalOf(errMsg) !== null;
+        if (keyRefused && !code) code = "MODEL_KEY_REFUSED";
         if (isUpstreamFlaky && !code) code = "UPSTREAM_CONNECT_FAILED";
         if (isDrop && !code) code = "MID_STREAM_DROP";
         if (isOverload && !code) code = "UPSTREAM_OVERLOADED";
-        const canRetry = (isTimeout || isUpstreamFlaky || isDrop || isOverload)
+        const canRetry = !keyRefused
+          && (isTimeout || isUpstreamFlaky || isDrop || isOverload)
           && attempt < STREAM_MAX_RETRIES
           && !this.signal?.aborted;
         logger.error(

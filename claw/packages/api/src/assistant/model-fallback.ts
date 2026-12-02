@@ -34,7 +34,7 @@ import { queuedMessageId } from "../tasks/chat-run.js";
 import { detectLanguage } from "./language.js";
 import { drainSessionIfIdle, queueServerMessage, type QueuedServerMessage } from "./messages.js";
 import { fallbackModel, modelChoiceOn } from "./model-choice.js";
-import { keyRefusalOf, type KeyRefusal } from "./key-refusal.js";
+import { keyRefusalOf, keyRefusalOfEnd, type KeyRefusal } from "./key-refusal.js";
 import { recordSystemNotice, type SayDeps } from "./outbound.js";
 import { queueReviewFirstTurnAgain } from "./review-items.js";
 import { redactStoredText } from "@claw/utils";
@@ -107,7 +107,7 @@ function notice(whose: Whose, refusal: KeyRefusal, from: string | null, to: stri
  */
 export async function rerunOnFallback(end: FailedTurn, deps: SayDeps = {}): Promise<"rerun" | "skipped"> {
   if (!modelChoiceOn() || !end.failed || end.interrupted || !end.runIds.length) return "skipped";
-  const refusal = keyRefusalOf(end.finalText) ?? keyRefusalOf(end.failureReason);
+  const refusal = keyRefusalOfEnd(end);
   if (!refusal) return "skipped";
   const to = fallbackModel();
   if (!to) return "skipped";

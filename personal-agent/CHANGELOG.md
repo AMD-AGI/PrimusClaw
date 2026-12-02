@@ -15,6 +15,20 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- `@primusclaw/personal-agent`: a turn Claw ended because the model gateway refused the person's own key (the `failure_reason` `model_key_invalid`
+  or `model_key_missing` on the failed turn's `ResultMessage`, which Claw sends from the release that carries it, `CHANGELOG.md`, Unreleased)
+  tells the person what to do about their key, in their language, instead of "The task ran into an error": the key bound in the LLM gateway was
+  refused or is not bound, and to update it in SaFE's LLM gateway settings, then ask again. It is read from the code, so it needs no refusal
+  policy; a refusal the deployment's policy recognises by its words keeps the policy's wording and is read first. Like any refusal it runs
+  again once on the fallback model when one is set (`models.fallback`), with a line in front of the answer that says why, and the person is told as above
+  when there is none or it is refused too. An older Claw sends no code and everything is as it was. The package exports only grow, by the
+  names the shared contract adds (`TURN_FAILURE_REASON_FIELD`, `MODEL_KEY_INVALID`, `MODEL_KEY_MISSING`, `modelKeyRefusalOf`,
+  `modelKeyRefusalOfCode`, `modelKeyFailureCode` and the type `ModelKeyRefusal`); the plugin ports are unchanged.
+
 ## 0.15.3
 
 A patch release over [0.15.2](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.2). A review the person's coordinator
