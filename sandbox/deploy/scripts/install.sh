@@ -351,7 +351,11 @@ EOF
 # CRDs are still applied: they are outside the Helm release, and a new CRD
 # (SandboxPolicy) has to land on an already-Ready cluster.
 # The public Ingress stays with the Helm release. This path does not rewrite it.
+# A multi-cluster variable is a change to the release, so it also overrides.
 FORCE_SANDBOX="${FORCE_SANDBOX:-false}"
+if [[ -n "${SANDBOX_CLUSTER_ID}${SANDBOX_CLUSTER_ROUTES}${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}${SANDBOX_UPSTREAM_KEY_SECRET}${SANDBOX_UPSTREAM_ONLY}${UPSTREAM_INGRESS_HOST}" ]]; then
+    FORCE_SANDBOX=true
+fi
 if command -v kubectl >/dev/null 2>&1 \
    && [[ "${FORCE_SANDBOX}" != "1" && "${FORCE_SANDBOX}" != "true" && "${DRY_RUN}" != "true" ]]; then
     DEPLOY_STATE="$(kubectl -n "${NAMESPACE}" get deploy agent-sandbox-controlplane \

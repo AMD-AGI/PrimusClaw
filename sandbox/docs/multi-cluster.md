@@ -55,7 +55,9 @@ flowchart LR
   managing Router.
 
 `install.sh` does not reuse the values of an existing release. Pass every
-variable again on a re-run.
+variable again on a re-run. On a control plane that is already Ready,
+`install.sh` skips the Helm upgrade unless a multi-cluster variable is set or
+`FORCE_SANDBOX=1` is given.
 
 ## Prerequisites
 
@@ -179,9 +181,9 @@ that reads Workspaces needs `amd.com/v1` `Workspace` in its sync list.
 
 | Change | Rollback |
 |---|---|
-| Managing route | Re-run `install.sh` without the `test-cluster` pair in `SANDBOX_CLUSTER_ROUTES` |
-| Remote Ingress | Re-run `install.sh` without `UPSTREAM_INGRESS_HOST` |
-| Remote upstream key | Re-run `install.sh` without the upstream key variables, then `kubectl -n agent-sandbox-system delete secret envd-router-upstream` |
+| Managing route | Re-run `FORCE_SANDBOX=1 install.sh` without the `test-cluster` pair in `SANDBOX_CLUSTER_ROUTES` |
+| Remote Ingress | Re-run `FORCE_SANDBOX=1 install.sh` without `UPSTREAM_INGRESS_HOST` |
+| Remote upstream key | Re-run `FORCE_SANDBOX=1 install.sh` without the upstream key variables, then `kubectl -n agent-sandbox-system delete secret envd-router-upstream` |
 
 Removing the managing route first stops new hops to the remote cluster before its
 receiver goes away.

@@ -295,7 +295,8 @@ fi
 grep -q 'public Ingress is rendered by Helm at https://sandbox.example.com' "$output"
 
 # Remote cluster: the managing Router's public key is copied, its private key
-# is not, and the multi-cluster settings reach the chart.
+# is not, and the multi-cluster settings reach the chart, also on a control
+# plane that is already Ready.
 rm -f "$capture" "$tmp/kubectl.log"
 touch "$tmp/managing.kubeconfig"
 if ! env PATH="$tmp/bin:$PATH" \
@@ -311,7 +312,7 @@ if ! env PATH="$tmp/bin:$PATH" \
   SANDBOX_UPSTREAM_ONLY=true \
   UPSTREAM_INGRESS_HOST=sandbox.example.com \
   UPSTREAM_INGRESS_INVOCATIONS=true \
-  FORCE_SANDBOX=true \
+  MOCK_READY=true \
   AUTO_INSTALL_HELM=false \
   NAMESPACE=release-test \
   bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
@@ -341,7 +342,7 @@ if ! env PATH="$tmp/bin:$PATH" \
   IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
   SANDBOX_CLUSTER_ID=managing \
   SANDBOX_CLUSTER_ROUTES="cluster-a=https://sandbox.example.com/cluster-a,cluster-b=https://sandbox.example.com/cluster-b" \
-  FORCE_SANDBOX=true \
+  MOCK_READY=true \
   AUTO_INSTALL_HELM=false \
   NAMESPACE=release-test \
   bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
