@@ -2475,8 +2475,9 @@ class AgentLoopRunner {
         const isUpstreamFlaky = isUpstreamConnectError(err);
         const isDrop = isMidStreamDrop(err);
         const isOverload = isOverloaded(err);
-        // The gateway refused the user's own key (`claw-api/model-key.ts`). The same request meets the same refusal until the user
-        // cures it, so it is never tried again, whatever else its text says: the gateway wraps its refusal in words (a model group
+        // The gateway refused the key (`claw-api/model-key.ts`), whoever's it is (the user's, or the deployment's when the request carries
+        // none: only the sentence the user is told depends on that, `classifyTaskFailure`). The same request meets the same refusal until
+        // the key is cured, so it is not tried again, whatever else its text says: the gateway wraps its refusal in words (a model group
         // "temporarily unavailable", a "timeout") that the checks above read as a transient fault.
         const keyRefused = modelKeyRefusalOf(errMsg) !== null;
         if (keyRefused && !code) code = "MODEL_KEY_REFUSED";

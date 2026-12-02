@@ -210,8 +210,9 @@ export function isRetryable(err: unknown): boolean {
   const msg = String(e?.message || err).toLowerCase();
   const causeMsg = String(e?.cause?.message || "").toLowerCase();
   const causeCode = String(e?.cause?.code || "").toLowerCase();
-  // The gateway refused the user's own key (`claw-api/model-key.ts`): a redelivery meets the same refusal until the user cures it, and
-  // the text around the refusal can carry what the matches below read as a transient fault ("503" in a request id, "connection reset").
+  // The gateway refused the key (`claw-api/model-key.ts`), the user's or the deployment's: a redelivery meets the same refusal until it
+  // is cured, and the text around the refusal can carry what the matches below read as a transient fault ("503" in a request id,
+  // "connection reset").
   if (modelKeyRefusalOf(e?.message ?? err) !== null) return false;
   // Anthropic SDK error classes (top-level message often "Connection error."
   // — the actual fetch/DNS detail lives in `.cause`). Without these checks

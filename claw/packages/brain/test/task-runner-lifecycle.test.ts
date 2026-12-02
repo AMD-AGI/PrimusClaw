@@ -628,6 +628,16 @@ test("the same text from a run on the deployment's own key is not the user's ref
   assert.equal(r.completion?.failure_message, undefined);
 });
 
+test("a refusal on the deployment's own key is not redelivered either: it is the same refusal on every try", async () => {
+  const r = await runScenario({
+    request: { prompt: "hi" },
+    engineBehavior: async () => { throw sdkError(`${INVALID_KEY_ERROR} request req-503-77 (connection reset by gateway)`, 401); },
+  });
+
+  assert.deepEqual(r.verdicts, ["ack"]);
+  assert.equal(r.completion?.failure_reason, "agent_error", "but it is not told to the user as theirs");
+});
+
 test("a 503 that quotes the refusal is the platform's outage: it is redelivered as before", async () => {
   const r = await runScenario({
     request: { llm_api_key: "ak-EXAMPLE-user-key" },

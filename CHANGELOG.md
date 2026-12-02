@@ -544,9 +544,10 @@ release version, and its `appVersion` stays `latest`.
   `CLAW_ASSISTANT_KEY_BINDING_URL` is set on Brain (the setting the API already reads for the assistant's notices; a deployment that
   sets it on the API sets it on Brain too, with `brain.extraEnv`). The gateway's own text is logged (`task.model_key_refused`, scrubbed) and stays in the run's transcript,
   which is for operators; it is not in the turn's text, the run's row or the session's events. Such a refusal is not tried again by the agent loop's stream retry, which read the words the gateway
-  wraps it in ("temporarily unavailable", "timeout") as a transient fault, nor by the task's redelivery. A refusal in a run that called the model with
-  the deployment's own key (the request carries no key of the user's), a refusal's sentence from a 5xx, a 401 about the platform's own key
-  (`invalid x-api-key`) and a 401 that wraps an upstream connection failure keep the handling they had. The assistant reads the same
+  wraps it in ("temporarily unavailable", "timeout") as a transient fault, nor by the task's redelivery. The code and the sentence are for a run that
+  called the model with the user's own key: a refusal in a run on the deployment's own key (the request carries no key of the user's) is not the user's
+  to fix, so it keeps its classification and its text (though it too is not tried again), and a refusal's sentence from a 5xx, a 401 about the
+  platform's own key (`invalid x-api-key`) and a 401 that wraps an upstream connection failure keep the handling they had. The assistant reads the same
   refusal by its code (a worker's failed report to the router, written by the completion handler or by the sweep, says from the code what to tell the user; with model choice on, a turn the
   gateway refused is also run again on the fallback model as before), and now also by the live text, whose provider sentence sits further inside the gateway's JSON than its old reading
   looked: such a turn was reported as "say it again" and was not run again on the fallback model. Deploy the API before Brain: an API
