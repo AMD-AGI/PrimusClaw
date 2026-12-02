@@ -548,6 +548,26 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Claw: a run whose model call the gateway refuses because of the user's own key now ends with a code and one sentence for the user, not the
+  gateway's JSON (a session's turn read `401 {"type":"error","error":{"type":"authentication_error", ...invalid subscription key...}}`, and in Teams only
+  "The task ran into an error"). Two refusals are told apart, by one rule in `@claw/protocol` (`claw-api/model-key.ts`) that Brain and the API
+  both use: the key the user bound is refused (a 401 "invalid subscription key": `model_key_invalid`), and no key is bound (the gateway's 403 "No APIM
+  Key binding found", or the provider's 401 "missing subscription key": `model_key_missing`). Brain ends the turn with the code as the
+  `failure_reason` of `exec_complete`, of the failed turn's `ResultMessage` and of a task's `agent_done`, with the sentence as the run's
+  `failure_message`. The sentence says the model access key bound in the LLM gateway was refused (or is not bound) and to update it in SaFE's LLM
+  gateway settings, in Chinese when the user's message is and in English otherwise, and ends with the page where a user binds it when
+  `CLAW_ASSISTANT_KEY_BINDING_URL` is set on Brain (the setting the API already reads for the assistant's notices; a deployment that
+  sets it on the API sets it on Brain too, with `brain.extraEnv`). The gateway's own text stays in Brain's logs (the `task.failed` line every failure writes, unchanged, and a new
+  `task.model_key_refused` with the code and a scrubbed preview) and in the run's transcript (redacted, as every transcript is); it is not in the turn's text, the run's row or the session's events. Such a refusal is not tried again by the agent loop's stream retry, which read the words the gateway
+  wraps it in ("temporarily unavailable", "timeout") as a transient fault, nor by the task's redelivery. The code and the sentence are for a run that
+  called the model with the user's own key: a refusal in a run on the deployment's own key (the request carries no key of the user's) is not the user's
+  to fix, so it keeps its classification and its text (though it too is not tried again), and a refusal's sentence from a 5xx, a 401 about the
+  platform's own key (`invalid x-api-key`) and a 401 that wraps an upstream connection failure keep the handling they had. The assistant reads the same
+  refusal by its code (a worker's failed report to the router, written by the completion handler or by the sweep, says from the code what to tell the user, as does the notice that a watched run ended, and the Anthropic Managed Agents adapter's `session.error` carries the sentence; with model choice on, a turn the
+  gateway refused is also run again on the fallback model as before), and now also by the live text, whose provider sentence sits further inside the gateway's JSON than its old reading
+  looked: such a turn was reported as "say it again" and was not run again on the fallback model. Deploy the API before Brain: an API
+  without this change reads a turn from this Brain as a plain failure, so the assistant does not run it again on the fallback model and tells the user "say it again".
+  The personal agent needs this release to tell the person by the code (`personal-agent/CHANGELOG.md`); an older personal agent shows Brain's sentence as the answer.
 - Claw: a task handed to a seat whose conversation is open in a terminal is typed into it as soon as the turn running there has ended
   (the connector's `activity: idle`, which the heartbeat that reports it acts on at once), instead of after the terminal had been quiet for
   ten minutes. A turn running or waiting for the user there, and a terminal that can only be watched, still hold the task in the seat's
@@ -556,6 +576,15 @@ release version, and its `appVersion` stays `latest`.
   a task typed then is queued by Claude Code behind that turn. The router no longer tells the user to wait ten minutes (`router-dispatch-v3`). The guess's one question to a seat is unchanged: it
   still waits for ten quiet minutes. No connector change: a connector that does not report a terminal's `activity` keeps the task
   waiting while that terminal is open, as before.
+- Claw: a task waiting for a seat whose session open through Claw already shows its terminal's conversation (an earlier task of the seat was
+  typed into that terminal, or the phone attached to it) now goes as soon as the terminal's turn ends, as it does for a seat with no such
+  session. The connector ends in that session only the turns it typed itself; a turn the person runs in the terminal is shown there as
+  it happens and not ended, so the seat read as working for five quiet minutes after it (for good when no end was recorded in the
+  session's newest events), and the task, queued as `seat_busy`, was not sent although the heartbeat already said `activity: idle`. For a session that holds the conversation of a terminal its
+  connector types into, only a task of Claw's not yet ended counts as work there; whether a turn is running is the terminal's own
+  report, as for any seat of a terminal (`in_terminal` while it works or waits for the user). The task goes into that same session.
+  No connector change, so it applies to every connector version that reports `activity`. `devenv_list` and `devenv_send` still read
+  such a session by its events.
 - Agent Sandbox: a sandbox detail (`GET /sandboxes/{id}`) and every item of the sandbox lists (`GET /sandboxes`, `GET /v2/sandboxes`)
   now carry `pausedRetentionSeconds` and `expiresAt`, both `null`. The E2B API schema made the two keys required in E2B Python SDK
   2.67.0 (released 2026-11-30) and its generated models read them with no default, so `Sandbox.get_info()` and `Sandbox.list()` raised

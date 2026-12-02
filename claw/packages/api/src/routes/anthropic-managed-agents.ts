@@ -44,6 +44,7 @@ import { sessionHoldsArtifacts } from "../code-changes/store.js";
 import pino from "pino";
 import { sandboxWorkspaceRefusal } from "../tasks/sandbox-workspaces.js";
 import { storableJson, storableText } from "@claw/utils";
+import { modelKeyRefusalOfCode } from "@claw/protocol";
 
 const logger = pino({ name: "anthropic-managed-agents" });
 
@@ -350,7 +351,7 @@ function mapAgentStatusToSessionStatus(agentStatus: unknown, status: unknown): s
  * `agent.tool_use`/`agent.tool_result`. This is a naming-convention heuristic,
  * not a Brain-native source tag — see design doc §12 risk table.
  */
-function mapPrimusEventToAnthropic(
+export function mapPrimusEventToAnthropic(
   evt: Record<string, unknown>,
   fallbackId: string,
   mcpToolPrefixes: string[] = [],
@@ -409,9 +410,11 @@ function mapPrimusEventToAnthropic(
     // Emit session.error first (so SDK users can inspect the failure), then
     // session.status_idle (not status_terminated) so `for await` resolves and
     // the session remains usable — see design doc §7.1.
-    const message = typeof evt.failure_reason === "string" && evt.failure_reason
-      ? evt.failure_reason
-      : (typeof evt.error_message === "string" && evt.error_message ? evt.error_message : "task execution failed");
+    const reason = typeof evt.failure_reason === "string" ? evt.failure_reason : "";
+    // A refused model key (Brain's code): the sentence the user was told says what to do about it, which its code does not.
+    const told = modelKeyRefusalOfCode(reason) !== null && typeof evt.failure_message === "string" ? evt.failure_message : "";
+    const message = told || reason
+      || (typeof evt.error_message === "string" && evt.error_message ? evt.error_message : "task execution failed");
     return [
       {
         id: `${fallbackId}-error`, type: "session.error", processed_at: processedAt,

@@ -8,3 +8,4 @@ export * from "./reviews.js";
 export * from "./assistant-events.js";
 export * from "./notifications.js";
 export * from "./session-events.js";
+export * from "./model-key.js";

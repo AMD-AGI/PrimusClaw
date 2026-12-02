@@ -32,6 +32,8 @@ import {
   workspaceSigtermSyncSemaphore,
 } from "../workspace/sync-semaphore.js";
 import { isRetryable, retryableNakMs } from "../infra/retry.js";
+import { resolveRequestLlmKey } from "../llm/key-source.js";
+import { modelKeyFailureText, writesChinese } from "../llm/model-key-text.js";
 import { unregisterSandbox, markHandsIdle } from "../sandbox/keepalive.js";
 import { attributionOf } from "../sandbox/attribution.js";
 import { markRetryPending } from "./retry-pending.js";
@@ -39,7 +41,7 @@ import { isSessionDeletedLocally } from "../infra/deleted-sessions.js";
 import { buildOutstandingStartHint, classifyResumeOutcome } from "./resume-outcome.js";
 import {
   sleep, redactSecrets, isSensitiveKey, looksLikeCredentialValue, isCredentialFreeLocator,
-  decodeAeadKey, setLongTimeout,
+  decodeAeadKey, setLongTimeout, safePreview,
 } from "@claw/utils";
 import {
   BRAIN_ID, BRAIN_VERSION, CHECKPOINT_TTL_MS,
@@ -88,7 +90,7 @@ import {
   AgentDoneDeliveryError, AgentDoneRejectedError, postAgentDone, postAppFinishDone, postAppFinishHandOver, postRunLease, postTaskRunning, sandboxForLease,
   type LeaseRenewal, type RunAttemptToken,
 } from "./callback.js";
-import { taskSubject, type RunTimeReport, RUN_FAILURE_MESSAGE_FIELD, RUN_FAILURE_REASON_FIELD, WORKSPACE_SAVE_EVENT, WORKSPACE_SAVE_ID_FIELD, WORKSPACE_SAVE_PENDING, WORKSPACE_SAVE_PENDING_FIELD, type WorkspaceSaveFinishedEvent, type WorkspaceSaveOutcome } from "@claw/protocol";
+import { modelKeyFailureCode, modelKeyRefusalOf, modelKeyRefusalOfCode, TURN_FAILURE_REASON_FIELD, taskSubject, type RunTimeReport, RUN_FAILURE_MESSAGE_FIELD, RUN_FAILURE_REASON_FIELD, WORKSPACE_SAVE_EVENT, WORKSPACE_SAVE_ID_FIELD, WORKSPACE_SAVE_PENDING, WORKSPACE_SAVE_PENDING_FIELD, type WorkspaceSaveFinishedEvent, type WorkspaceSaveOutcome } from "@claw/protocol";
 import { randomUUID } from "node:crypto";
 import { declareFinalReport } from "../delivery/doorbell-delivery.js";
 import { settleClaimedRun } from "../clients/run-claim.js";
@@ -827,6 +829,14 @@ function checkpointS3Prefix(userId: string, sessionId: string, messageId: string
   return `checkpoints/${userId}/${sessionId}/${messageId}/`;
 }
 
+/** What `classifyTaskFailure` needs to know about the run that failed, beyond the error. */
+interface FailureContext {
+  /** The run called the model with the user's own key, not the deployment's (`resolveRequestLlmKey`). */
+  userKey?: boolean;
+  /** The user's message, for the language the failure is told in. */
+  prompt?: string;
+}
+
 /**
  * Translate a non-sandbox fatal error into a stable reason code + a single
  * readable sentence safe to display in chat. The previous behavior assigned
@@ -837,7 +847,7 @@ function checkpointS3Prefix(userId: string, sessionId: string, messageId: string
  * e32c683c-9809-40c1-a1a7-0cee3565465b. Keep vendor request_id in the
  * surfaced text so support can still trace upstream incidents.
  */
-function classifyTaskFailure(rawMsg: string, err?: unknown): {
+function classifyTaskFailure(rawMsg: string, err?: unknown, ctx: FailureContext = {}): {
   reason: string;
   userText: string;
 } {
@@ -870,6 +880,14 @@ function classifyTaskFailure(rawMsg: string, err?: unknown): {
         "This run used up the time budget allowed for it and was stopped. "
         + "Partial results above are kept. Raise the run's budget or split the work into smaller steps.",
     };
+  }
+
+  // Before the patterns below, which read single words of a body this one wraps in the router's JSON. The gateway refused the user's own
+  // key (`claw-api/model-key.ts`): only they can cure it, so they are told where, in their language, and the gateway's JSON stays in the
+  // log and the run's transcript. A run that used the deployment's own key (`ctx.userKey` false) is not the user's to cure: the platform's key keeps this handling.
+  const refusal = ctx.userKey ? modelKeyRefusalOf(msg) : null;
+  if (refusal) {
+    return { reason: modelKeyFailureCode(refusal), userText: modelKeyFailureText(refusal, writesChinese(ctx.prompt)) };
   }
 
   if (/"type"\s*:\s*"overloaded_error"/i.test(msg)
@@ -4747,8 +4765,22 @@ class TaskRunner {
           ? rawMsg.slice(0, 500)
           : `Sandbox failure (${sandboxReason}): ${rawMsg.slice(0, 500)}`,
       }
-      : classifyTaskFailure(rawMsg, err);
+      : classifyTaskFailure(rawMsg, err, {
+        userKey: Boolean(resolveRequestLlmKey(this.request)),
+        prompt: this.request.prompt,
+      });
     const finalText = taskFailure.userText;
+    // The gateway refused the user's own key: what the user reads is `finalText`. The gateway's words are in the `task.failed` line above, as
+    // every failure's are, and this line adds the code with a scrubbed preview of them for the operator.
+    const keyRefused = modelKeyRefusalOfCode(taskFailure.reason) !== null;
+    if (keyRefused) {
+      logger.warn(
+        { sessionId: this.sessionId, reason: taskFailure.reason, upstream: safePreview(rawMsg, 500) },
+        "task.model_key_refused",
+      );
+    }
+    // What happened, for a person, beside the code: the platform's account of a sandbox it did not provide, or what to do about a key.
+    const failureMessage = sandboxFailureMessage ?? (keyRefused ? finalText : undefined);
     // Partial progress fields. agentLoop's `result` is unavailable on the
     // failure path, so we fall back to the latest checkpoint state captured
     // by onCheckpoint (same source the interrupt path already trusts), and
@@ -4789,7 +4821,9 @@ class TaskRunner {
       type: "AssistantMessage",
       data: { content: [{ type: "text", text: finalText }] },
     });
-    await this.onEvent({ type: "ResultMessage" });
+    // Naming why the turn failed: a reader of the stream (the personal agent) tells the user what to do about a refused key by the code,
+    // in its own language, not by reading `finalText`.
+    await this.onEvent({ type: "ResultMessage", [TURN_FAILURE_REASON_FIELD]: taskFailure.reason });
     await this.onEvent({ type: "statusUpdate", agentStatus: "failed" });
     await this.onEvent({
       type: "exec_complete",
@@ -4799,7 +4833,7 @@ class TaskRunner {
       final_text: finalText,
       failed: true,
       failure_reason: taskFailure.reason,
-      ...(sandboxFailureMessage ? { failure_message: sandboxFailureMessage } : {}),
+      ...(failureMessage ? { failure_message: failureMessage } : {}),
       turns: partialTurns,
       elapsed_ms: elapsedMsAtFailure,
       token_usage: partialTokenUsage,
@@ -4833,8 +4867,8 @@ class TaskRunner {
           toolStats: partialToolStats,
           elapsedMs: elapsedMsAtFailure,
           abortReason: "error",
-          failureReason: sandboxReason || rawMsg.slice(0, 500),
-          ...(sandboxFailureMessage ? { failureMessage: sandboxFailureMessage } : {}),
+          failureReason: sandboxReason || (keyRefused ? taskFailure.reason : rawMsg.slice(0, 500)),
+          ...(failureMessage ? { failureMessage } : {}),
           ...(err instanceof AppRunFailedError && err.captures ? { captures: err.captures } : {}),
         }),
         runtimeSecrets(this.request, this.platformKey),

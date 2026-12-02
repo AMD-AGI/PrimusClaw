@@ -157,6 +157,24 @@ describe("assistant job watches", { skip }, () => {
     assert.equal(reads.length, 0, "SaFE is not asked about a run");
   });
 
+  test("J3b a run that failed because the gateway refused the user's key is ended with what to do about it, not with its code", async () => {
+    const run = await w.openRun(alice.routerSid);
+    await jw.jobWatch(await userTurn(alice, `tell me when run ${run.taskId} finishes`), { kind: "run", id: run.taskId });
+    const told = "The model access key bound to your account in the LLM gateway was refused, so the model could not be called. "
+      + "Update it in the LLM gateway settings in SaFE, then try again.";
+    await w.q("UPDATE claw_tasks SET status = 'failed', failure_reason = 'model_key_invalid', error_message = $2 WHERE task_id = $1", [run.taskId, `${told}\nhttps://console.example.com/llm-gateway`]);
+    await due();
+    assert.deepEqual(await jw.pollDueWatches(), { polled: 1, changed: 1 });
+    assert.equal((await says("alice")).at(-1), `The job you asked me to watch, ${run.taskId}, has ended: failed. ${told}. I stopped watching it.`);
+    // Any other code is told as it was, whatever the run's message says.
+    const other = await w.openRun(alice.routerSid);
+    await jw.jobWatch(await userTurn(alice, `tell me when run ${other.taskId} finishes`), { kind: "run", id: other.taskId });
+    await w.q("UPDATE claw_tasks SET status = 'failed', failure_reason = 'agent_error', error_message = 'Update your key' WHERE task_id = $1", [other.taskId]);
+    await due();
+    await jw.pollDueWatches();
+    assert.equal((await says("alice")).at(-1), `The job you asked me to watch, ${other.taskId}, has ended: failed. agent_error. I stopped watching it.`);
+  });
+
   test("J4 a job that is gone ends its watch and says so; one unreadable for ten minutes says so once", async () => {
     safe.set("wl-g", { kind: "state", state: "Running", detail: null });
     const gone = await jw.jobWatch(await userTurn(alice, "watch wl-g"), { kind: "workload", id: "wl-g" }) as Record<string, any>;

@@ -59,6 +59,13 @@
  *   D36 a terminal's queue goes one task at a time, in order, each on the report that frees the seat, and holds at three
  *   D37 a conversation that runs nowhere is taken over at once, though its transcript was written a second ago
  *   D38 a drain that finds the seat's lock held (another replica) looks again soon, so the freeing heartbeat is not lost
+ *   D39 a seat that already took one task into its terminal holds a session of Claw's that shows the conversation: a turn the person
+ *       then runs in that terminal is not ended in that session (the connector ends only the turns it typed), so the terminal's own
+ *       report is what says it is over: the next task goes on the heartbeat that says idle, into that same session, not five quiet
+ *       minutes later
+ *   D40 while a person's turn runs in that terminal the seat is in_terminal and nothing is typed, as the report says (working,
+ *       waiting, not said)
+ *   D41 a task sent into that session is the seat's work until its own end, whatever the terminal reports; its end frees the seat
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -536,6 +543,100 @@ describe("seat dispatch", { skip }, () => {
     }
     // No heartbeat and no sweep after this: the look the shut-out drain asked for sends it.
     await until("the task goes", () => item(out.item_id), (r) => r.params.queued === undefined);
+  });
+
+  /** What a connector sends for the conversation a person's terminal turn is on: the turn's own lines, and no end of it. */
+  const personsTurn = (said: string): Array<[string, Recorded]> => [
+    ["user_message_chunk", { update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: said } } }],
+    ["tool_call", { update: { sessionUpdate: "tool_call", toolCallId: "t-person", title: "Run sleep 60", status: "pending" } }],
+    ["tool_call_update", { update: { sessionUpdate: "tool_call_update", toolCallId: "t-person", status: "completed" } }],
+    chunk("the person's turn is answered"),
+  ];
+
+  /**
+   * A seat of the terminal's conversation whose first task has been typed into the terminal and has ended: the connector opened a session
+   * of Claw's for it that shows the conversation (typed into, not read-only), and it is the seat's from then on.
+   */
+  async function seatHoldingTerminal(alice: { routerSid: string; userId: string }): Promise<{ cid: string; seatId: string; sid: string }> {
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "idle")]);
+    const seatId = await terminalSeat(cid);
+    const first = await create(await userTurn(alice, "发布 1"), `seat:${seatId}`, "任务 1", "做第 1 件");
+    assert.equal(first.dispatch, "sent", JSON.stringify(first));
+    const started = await item(first.item_id);
+    const sid = String(started.params.session_id);
+    await events("alice", cid, sid, [
+      ["session_started", { acp_session_id: TERMINAL_REF, agent_id: "claude-sessions", kind: "attach", cwd: "/home/u/rel", attached: true, live_terminal: true, input: "terminal", modes: [], currentMode: null }],
+      chunk("第 1 件好了"), ["turn_end", { stopReason: "end_turn", cmd_seq: Number(started.params.open_cmd_seqs[0]) }],
+    ]);
+    await collect(cid);
+    assert.equal((await item(first.item_id)).board_state, "done");
+    assert.equal((await w.q("SELECT current_session_id::text AS sid FROM claw_devenv_seats WHERE seat_id = $1", [seatId]))[0].sid, sid);
+    assert.equal((await seats.rosterOf("alice")).find((s) => s.seat_id === seatId)!.state, "idle", "its own task ended: the seat is free");
+    return { cid, seatId, sid };
+  }
+
+  test("D39 a seat whose session already holds its terminal's conversation: the turn a person runs there ends on the terminal's report, and the waiting task goes then", async () => {
+    const alice = await w.user("alice");
+    const { cid, seatId, sid } = await seatHoldingTerminal(alice);
+    // A person starts a turn in that terminal: the connector reports it working, and shows the turn in the session as it happens.
+    await beatRoute(cid, [claude(), terminal(1, "working")]);
+    await events("alice", cid, sid, personsTurn("跑一下 sleep 60").slice(0, 2));
+    const second = await create(await userTurn(alice, "发布 2"), `seat:${seatId}`, "任务 2", "做第 2 件");
+    assert.equal(second.dispatch, "queued", JSON.stringify(second));
+    assert.deepEqual(await prompted(cid), [], "nothing typed into the person's turn");
+    // Their turn ends. The terminal says idle at once; nothing ends the turn in the session (a person's turn is no prompt of Claw's):
+    // the task goes on that heartbeat, into the session the seat holds.
+    await events("alice", cid, sid, personsTurn("跑一下 sleep 60").slice(2));
+    await beatRoute(cid, [claude(), terminal(1, "idle")]);
+    const sent = await until("the second task leaves the queue", () => item(second.item_id), (r) => r.params.queued === undefined);
+    const went = await prompted(cid);
+    assert.equal(went.length, 1, JSON.stringify(sent.params));
+    assert.equal(went[0]!.session_id, sid, "into the session that holds the conversation, not a new one");
+    assert.ok(String(went[0]!.payload.text).endsWith("做第 2 件"), String(went[0]!.payload.text));
+    assert.equal((await typedInto(cid)).length, 0, "no second session was opened for the conversation (the first start was collected)");
+  });
+
+  test("D40 while a person's turn runs in the terminal of a seat that holds its session, the seat is in_terminal and nothing is typed, as the report says: working, waiting, or not said", async () => {
+    const alice = await w.user("alice");
+    const { cid, seatId, sid } = await seatHoldingTerminal(alice);
+    await events("alice", cid, sid, personsTurn("跑一下 sleep 60"));
+    for (const activity of ["working", "waiting", undefined]) {
+      await beatRoute(cid, [claude(), terminal(1, activity)]);
+      const out = await create(await userTurn(alice, `发布 ${activity ?? "?"}`), `seat:${seatId}`, `任务 ${activity ?? "?"}`);
+      assert.deepEqual([out.dispatch, out.queued_reason], ["queued", "in_terminal"], `${activity}: ${JSON.stringify(out)}`);
+      await dispatch.runErrandSweep("alice");
+      await dispatch.drainAfterHeartbeat("alice");
+      assert.equal((await item(out.item_id)).params.queued, "in_terminal", String(activity));
+      assert.equal((await seats.rosterOf("alice")).find((x) => x.seat_id === seatId)!.state, "in_terminal", String(activity));
+      await tools.workStop(await userTurn(alice, "不要了"), { item_id: String(out.item_id), reason: "not needed" });
+    }
+    assert.deepEqual(await prompted(cid), [], "no task went into a turn that was running");
+  });
+
+  test("D41 a task sent into the session that holds the terminal's conversation is the seat's work until its own end, whatever the terminal reports; its end frees the seat for the next", async () => {
+    const alice = await w.user("alice");
+    const { cid, seatId, sid } = await seatHoldingTerminal(alice);
+    // A person's turn came and went, as D39 has it; the terminal is at its prompt.
+    await events("alice", cid, sid, personsTurn("跑一下 sleep 60"));
+    const second = await create(await userTurn(alice, "发布 2"), `seat:${seatId}`, "任务 2", "做第 2 件");
+    assert.equal(second.dispatch, "sent", JSON.stringify(second));
+    const [typed] = await prompted(cid);
+    assert.equal(typed?.session_id, sid, "into the session that holds the conversation");
+    // Its prompt is not collected yet, then collected with no end: the seat is busy by Claw's own task, though the terminal still says idle.
+    const third = await create(await userTurn(alice, "发布 3"), `seat:${seatId}`, "任务 3", "做第 3 件");
+    assert.deepEqual([third.dispatch, third.queued_reason], ["queued", "seat_busy"], JSON.stringify(third));
+    await collect(cid);
+    await beatRoute(cid, [claude(), terminal(1, "idle")]);
+    await dispatch.runErrandSweep("alice");
+    assert.equal((await item(third.item_id)).params.queued, "seat_busy", "the second task has not ended");
+    assert.equal((await seats.rosterOf("alice")).find((x) => x.seat_id === seatId)!.state, "working");
+    // Its end, as the connector reports the turn it typed: the seat is free at once, and the third task goes into the same session.
+    const running = await item(second.item_id);
+    await events("alice", cid, sid, [chunk("第 2 件好了"), ["turn_end", { stopReason: "end_turn", cmd_seq: Number(running.params.open_cmd_seqs[0]) }]]);
+    const sent = await until("the third task leaves the queue", () => item(third.item_id), (r) => r.params.queued === undefined);
+    const went = await prompted(cid);
+    assert.equal(went.length, 1, JSON.stringify(sent.params));
+    assert.equal(went[0]!.session_id, sid);
   });
 
   test("D6 a task waiting for its machine fails after a day, said once, and the router hears of it", async () => {

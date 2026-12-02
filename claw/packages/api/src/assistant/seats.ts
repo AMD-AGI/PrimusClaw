@@ -41,7 +41,7 @@ import { CLAW_ASSISTANT_ENABLED, CLAW_DEVENV_SEAT_DISPATCH, CLAW_DEVENV_SEATS, C
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { callMemoryLLM } from "../llm/client.js";
 import { CONVERSATION_REF_SQL, issueCommand, listConnectors, listTerminalMutes, muteKey, sessionActivity, wakeConnector, workspacesOf, type Row } from "../remote-agents/store.js";
-import { heldTitle, inertMd, readActivity, resumableOf, type Resumable } from "./devenv-tools.js";
+import { heldTerminal, heldTitle, inertMd, readActivity, resumableOf, type Resumable } from "./devenv-tools.js";
 import { versionVerdict } from "../remote-agents/setup.js";
 import { markUntrustedRead, turnMessage } from "./inbound.js";
 import { briefLanguage } from "./brief.js";
@@ -538,6 +538,12 @@ export interface SeatLive {
   session: Row | undefined;
   /** A conversation of its folder open in a terminal on its machine (any agent's), and whether what is sent may be typed into it. */
   terminal: (Resumable & { agent_id: string }) | undefined;
+  /**
+   * Its session holds a conversation that a terminal on its machine has open and its connector types into ({@link heldTerminal}): that
+   * terminal's entry. What the session's events say of a turn is then no state (a person's turn there is not ended in them); its
+   * `terminal_state` is the word.
+   */
+  held: Resumable | undefined;
   /** Its agent runs in a mode that asks nothing. */
   unattended: boolean;
   /** Its tasks running, and waiting in its queue in order. */
@@ -728,19 +734,23 @@ export async function seatsLive(owner: string, onlineWindowMs: number = REMOTE_A
     else if (!SEAT_DISPATCH_AGENT_KINDS.has(String(agent.kind))) unsupported = closed ? "conversation_closed" : "agent_kind";
     else if (version.version_status === "unsupported") unsupported = "connector_outdated";
     else if (closed) unsupported = "conversation_closed";
-    const reading = session ? readActivity(session) : null;
+    // Its session open through Claw may hold the conversation the terminal has open (a task or the phone's attach put it there): it shows
+    // the turns a person runs in that terminal, which nothing in it ends. Whether one runs is then the terminal's own report (below),
+    // not the session's events; what the session itself is doing is a prompt of Claw's not yet ended.
+    const held = session ? heldTerminal(session, agents) : undefined;
+    const reading = session ? readActivity(session, Date.now(), held !== undefined) : null;
     let base: SeatLive["base"];
     if (unsupported === "conversation_gone" || unsupported === "conversation_closed") base = "gone";
     else if (!online) base = "offline";
     else if (unsupported) base = "unsupported";
     else if (reading?.state === "waiting_for_you" || running.some((r) => r.waiting)) base = "waiting_for_you";
     else if (reading?.state === "working" || running.length) base = "working";
-    else if (session?.read_only === true || (terminal && (!terminal.typed || (raw ? terminalBusy(raw) : true)))) base = "in_terminal";
+    else if (session?.read_only === true || (terminal && (!terminal.typed || (raw ? terminalBusy(raw) : true))) || (held && held.terminal_state !== "idle")) base = "in_terminal";
     else base = "idle";
     out.set(String(seat.seat_id), {
       seat, machine: machineOf(connector), online, connector, agent, base, state: base === "idle" && queue.length ? "queued" : base,
       ...(unsupported ? { unsupported } : {}), ...(unsupported === "connector_outdated" && version.upgrade_command ? { upgrade_command: version.upgrade_command } : {}),
-      session, terminal, unattended, running, queue, ...seatOccupants(seat, agents, openSessions),
+      session, terminal, held, unattended, running, queue, ...seatOccupants(seat, agents, openSessions),
     });
   }
   return out;

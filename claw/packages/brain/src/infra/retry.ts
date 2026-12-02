@@ -3,6 +3,7 @@
 
 import { transientNatsErrorIn } from "./nats-transient.js";
 import { sleep } from "@claw/utils";
+import { modelKeyRefusalOf } from "@claw/protocol";
 import pino from "pino";
 import {
   FETCH_HEADERS_TIMEOUT_MS,
@@ -209,6 +210,10 @@ export function isRetryable(err: unknown): boolean {
   const msg = String(e?.message || err).toLowerCase();
   const causeMsg = String(e?.cause?.message || "").toLowerCase();
   const causeCode = String(e?.cause?.code || "").toLowerCase();
+  // The gateway refused the key (`claw-api/model-key.ts`), the user's or the deployment's: a redelivery meets the same refusal until it
+  // is cured, and the text around the refusal can carry what the matches below read as a transient fault ("503" in a request id,
+  // "connection reset").
+  if (modelKeyRefusalOf(e?.message ?? err) !== null) return false;
   // Anthropic SDK error classes (top-level message often "Connection error."
   // — the actual fetch/DNS detail lives in `.cause`). Without these checks
   // transient gateway hiccups burn the task instead of getting redelivered.

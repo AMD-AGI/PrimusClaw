@@ -157,6 +157,11 @@ export function usePlatformKeyForLlm(): boolean {
   return LLM_KEY_SOURCE === "platformKey";
 }
 
+// Where a user binds the model access key the gateway refused: named in the message of a turn that failed on it
+// (`llm/model-key-text.ts`). The API reads the same setting for the assistant's notices, so one value is set on both. Blank: the
+// message says where in words only.
+export const MODEL_KEY_BINDING_URL = env("CLAW_ASSISTANT_KEY_BINDING_URL");
+
 // --- SaFE Platform ---
 export const SAFE_API_URL = env("SAFE_API_URL");
 export const TOOLS_API_URL = `${SAFE_API_URL}/claw-api/v1/tools`;
