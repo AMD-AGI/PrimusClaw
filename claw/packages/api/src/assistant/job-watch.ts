@@ -23,6 +23,7 @@
  * ends its watch with a message that says so.
  */
 import pino from "pino";
+import { modelKeyRefusalOfCode } from "@claw/protocol";
 import { readTrustedSessionCredentials } from "../auth/sealed-session-credentials.js";
 import {
   CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_JOB_EVENTS, CLAW_ASSISTANT_JOB_HTTP_SOURCES, CLAW_ASSISTANT_JOB_MAX_WATCHES,
@@ -216,12 +217,15 @@ const oneLine = (text: unknown, max: number): string => {
 /** A run of this user's: its task's status, read here. Someone else's run is `gone`, as one that does not exist. */
 async function readRun(q: Querier, userId: string, taskId: string): Promise<JobRead> {
   const row = (await q(
-    `SELECT t.status, t.failure_reason FROM claw_tasks t JOIN claw_sessions s ON s.session_id = t.session_id
+    `SELECT t.status, t.failure_reason, t.error_message FROM claw_tasks t JOIN claw_sessions s ON s.session_id = t.session_id
       WHERE t.task_id = $1 AND s.user_id = $2`,
     [taskId, userId],
-  )).rows[0] as { status: string; failure_reason: string | null } | undefined;
+  )).rows[0] as { status: string; failure_reason: string | null; error_message: string | null } | undefined;
   if (!row) return { kind: "gone" };
-  return { kind: "state", state: row.status, detail: row.failure_reason ?? null };
+  // A run that failed on the gateway's refusal of the user's own key: the sentence the user was told (its first line, the page where the
+  // key is bound, when there is one, being the next and cut by the line's length) says what to do; the code alone does not.
+  const told = modelKeyRefusalOfCode(row.failure_reason) ? (row.error_message ?? "").split("\n")[0].trim() : "";
+  return { kind: "state", state: row.status, detail: told || row.failure_reason || null };
 }
 
 /** The SaFE key the user's messages last gave their assistant, read when it is needed: a later message renews it. */
