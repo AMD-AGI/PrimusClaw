@@ -239,8 +239,8 @@ for tag in API BRAIN; do
 done
 
 # The other container's table is not this one's: the chart mounts /var/run/claw/grant
-# into api only and /etc/claw into brain only.
-extra EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/var/run/claw/grant EXTRA_SECRET_MOUNTS_API=sec-two:/etc/claw \
+# into api only.
+extra EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/var/run/claw/grant \
   >/dev/null 2>"$err" || bad "refused a path the chart mounts into the other container only: $(cat "$err")"
 ok "a path the chart mounts into one container stays free in the other"
 
@@ -522,7 +522,7 @@ upgrade || bad "upgrade.sh did not complete with valid mounts: $(tail -5 "$tmp/u
 grep -q 'apply .*brain-deployment.yaml' "$tmp/kubectl.log" || bad "the stub cluster saw no apply for brain on a valid file, so it cannot show one is absent"
 ok "a valid file runs through to the brain apply"
 
-for collision in "EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/etc/x" "EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/etc/claw"; do
+for collision in "EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/etc/x" "EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/etc/claw-ca"; do
   printf 'REGISTRY="docker.io/primussafe"\nEXTRA_CONFIGMAP_MOUNTS_BRAIN="cm-one:/etc/x"\n%s\n' "$(echo "$collision" | sed 's/=\(.*\)/="\1"/')" >"$values_file"
   if upgrade; then bad "upgrade.sh went ahead with $collision"; fi
   grep -qF EXTRA_SECRET_MOUNTS_BRAIN "$tmp/upgrade.log" || bad "upgrade.sh did not name EXTRA_SECRET_MOUNTS_BRAIN for $collision: $(tail -5 "$tmp/upgrade.log")"
