@@ -139,6 +139,51 @@ it("what Claw refuses is said in words for each refusal, and only an unknown one
   );
 });
 
+it("a turn Claw refuses for want of the person's API key tells them how to link one, in their language, and is no report", async () => {
+  const refused = new ClawError(
+    403,
+    '{"ok":false,"error":"platform_key_required","message":"this caller has no platform key"}',
+  );
+  for (const [text, expected] of [
+    ["go on", "PrimusClaw has no API key of yours to run this with, so nothing was started."],
+    ["继续吧", "PrimusClaw 里还没有你的 API key，这次没有开始。"],
+  ] as const) {
+    let reported = 0;
+    const run = await play([], {
+      request: { text },
+      hooks: {
+        reportMessage: () => {
+          reported += 1;
+          return { body: { type: "text", text: "report" } };
+        },
+      },
+      setUp: (w) => {
+        w.claw.failSendWith = refused;
+        w.claw.failCreateWith = undefined;
+      },
+      sessionId: "s1",
+    });
+    assert.ok(run.final.startsWith(expected), run.final);
+    assert.ok(run.final.includes("/primus-claw/"), "the console page that gives the code");
+    assert.ok(run.final.includes("/link CODE"), "the command that links it");
+    assert.ok(!run.final.includes("/unlink"), "it is not the 'your key was rejected' answer");
+    assert.equal(reported, 0, "it is the person's to fix: no Report a problem card");
+    assert.deepEqual(run.told, ["failed"]);
+  }
+});
+
+it("the same refusal of a review's turn is not the link steps: a review is the asker's request, told as before", async () => {
+  const refused = new ClawError(403, '{"ok":false,"error":"platform_key_required"}');
+  const run = await play([], {
+    request: { actingAs: "u-2" },
+    sessionId: "s1",
+    setUp: (w) => {
+      w.claw.failSendWith = refused;
+    },
+  });
+  assert.ok(run.final.startsWith("PrimusClaw rejected your linked key"), run.final);
+});
+
 it("a session Claw refuses as someone else's is asked for as their item, and the turn then says nothing more", async () => {
   const refused = new ClawError(403, '{"ok": false, "error": "acting_as_must_be_self"}');
   const moved = await play([], {

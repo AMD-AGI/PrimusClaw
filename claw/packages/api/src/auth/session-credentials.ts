@@ -19,9 +19,11 @@
  * the bug was precisely that one path stamped the key and another did not.
  */
 import type { PoolClient } from "pg";
+import { PLATFORM_KEY_REQUIRED } from "@claw/protocol";
 import { CLAW_DEPLOY_MODE } from "../config.js";
 import { db } from "../infra/db.js";
 import { resolveUserLlmKey } from "../llm/key-source.js";
+import { identityTokenSettings } from "./identity-token.js";
 import type { UserInfo } from "./models.js";
 import { PLAINTEXT_CREDENTIAL_FIELDS, sealedCredentialFields } from "./sealed-session-credentials.js";
 
@@ -54,14 +56,53 @@ export function sessionCredentialPatch(user: UserInfo): Record<string, unknown> 
   return sealedCredentialFields({ platformKey: user.platformKey || "", llmApiKey: resolveUserLlmKey(user) || "" });
 }
 
+/** Whether this deployment, which must authenticate to SaFE, would run the caller's turn with no platform key. */
+function lacksPlatformKey(user: Pick<UserInfo, "platformKey">): boolean {
+  return CLAW_DEPLOY_MODE !== "kubernetes" && !user.platformKey;
+}
+
 /** Refuse only the deployment mode that must authenticate to SaFE. */
 export function assertSessionCredentialsForDispatch(
   sessionId: string,
   user: UserInfo,
 ): void {
-  if (CLAW_DEPLOY_MODE !== "kubernetes" && !user.platformKey) {
+  if (lacksPlatformKey(user)) {
     throw new MissingPlatformKeyError(`session ${sessionId}`);
   }
+}
+
+/**
+ * The refusal of a turn whose caller was verified without a platform key, though the service that speaks for it is one the operator
+ * named to run people's turns on their own keys, or null when the turn may start.
+ *
+ * Such a caller is a delegated identity token (RFC 8693 `act`) of a service in `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS` or
+ * `CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS` that brought no `x-api-key`, and for which no key was found. Under
+ * `CLAW_AUTH_PROVIDER=identity` none can be: the identity service hands a platform key to a browser session or to the key itself, and
+ * the token exchange of the SaFE provider that finds a person's key does not exist there (`safeKeysOf`, reason `identity_provider`).
+ * Its turn used to be accepted and to fail in Brain, whose model call carried no key and came back as SaFE's own "token not present"
+ * 401, shown to the person as a task that "ran into an error". Refused here instead, before a row, a message or a run is written,
+ * in the words the assistant routes already use for it (`platform_key_required`), so that the service can tell the person what to do.
+ *
+ * Not every keyless caller: a service that is not named for keys (one that only answers confirmations, a review's acting-as turn)
+ * runs without any, as it always has, and a request that starts no turn is never judged here. Only a turn needs the key: the same
+ * caller may still read, list and create a session that starts nothing.
+ */
+export function keylessTurnRefusal(
+  user: Pick<UserInfo, "platformKey" | "delegation"> | null | undefined,
+): { ok: false; error: string; message: string } | null {
+  if (!user || !lacksPlatformKey(user)) return null;
+  // Delegated, as the key allowlists are: a token that names a client but has no `act` is no service acting for a person.
+  const { clientId, actorSub } = user.delegation ?? {};
+  if (!clientId || !actorSub) return null;
+  const { ownKeyClientIds, delegatedKeyClientIds } = identityTokenSettings();
+  if (!ownKeyClientIds.includes(clientId) && !delegatedKeyClientIds.includes(clientId)) return null;
+  return {
+    ok: false,
+    error: PLATFORM_KEY_REQUIRED,
+    message:
+      "this caller has no platform key, so no turn can run for it: a service acting for a person with an identity token "
+      + "must also send that person's own API key in x-api-key",
+  };
 }
 
 /**

@@ -148,6 +148,37 @@ test("unlinking ends the observing", async () => {
   assert.deepEqual(world.store.observe.observedBy(USER_A.id), []);
 });
 
+test("an accepted task goes to the assistant on the person's token with their linked key beside it, and on the key alone when that is the credential", async () => {
+  // (the chat runs on an exchanged token: Claw refuses a message on that token with no key beside it)
+  const world = aliceObserves();
+  await inGroup(world, "/observe on", USER_A);
+  record(
+    world,
+    [
+      "Bob: CI on main is red",
+      [{ tool: "work_create", args: { title: "Fix main CI", brief: "Find why main is red." } }],
+    ],
+    [
+      "Bob: and the docs build is red too",
+      [{ tool: "work_create", args: { title: "Fix docs build", brief: "Find why docs is red." } }],
+    ],
+  );
+  await board(world);
+  const main = suggestions(world).find((c) => c.what.includes("Fix main CI"));
+  const docs = suggestions(world).find((c) => c.what.includes("Fix docs build"));
+  assert.ok(main && docs);
+  await press(world, main.cardId, "accept", USER_A, "idt-token");
+  // (the other pressed on the key itself: no second key beside it)
+  await press(world, docs.cardId, "accept");
+  assert.deepEqual(
+    world.assistant.sends.map((s) => [s.key, s.modelKey]),
+    [
+      ["idt-token", "ak-alice"],
+      ["ak-alice", undefined],
+    ],
+  );
+});
+
 test("board shows what it would do and accept carries out exactly that once", async () => {
   const world = aliceObserves();
   await inGroup(world, "/observe on", USER_A);

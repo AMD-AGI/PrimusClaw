@@ -173,6 +173,7 @@ export class AssistantWorld {
       users,
       understandingAll: all,
       understanding,
+      publicBaseUrl: "https://claw.example.com",
       pluginId: this.options.pluginId,
       assistantName: "",
       legacyTurn: (aadId) => this.legacy.has(aadId),

@@ -21,6 +21,11 @@ export type CredentialProvider = (() => Promise<string>) | undefined;
 export interface AssistantRouteRequest {
   readonly userId: string;
   readonly credential: string;
+  /**
+   * The person's linked key beside `credential` when that is an exchanged token (absent: they linked none, or `credential` is the
+   * key itself): Claw runs the message on it, as it does one the assistant reads first (`UnderstandRequest.modelKey`).
+   */
+  readonly modelKey?: string;
   readonly prompt: string;
   readonly conversation: Conversation;
   readonly files: readonly InboundFile[];

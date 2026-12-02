@@ -533,6 +533,18 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Claw: a turn asked for by a caller that has no platform key is refused at the door, not started and left to fail. With
+  `CLAW_AUTH_PROVIDER=identity` a service that speaks for a person with a delegated identity token (a service named in
+  `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS` or `CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS`) and brings no `x-api-key` has no key: the
+  identity service gives a platform key only to a browser session or to the key itself, and the SaFE provider's token exchange that found it
+  does not exist there. Such a turn was accepted, Brain's model call carried no key and came back as SaFE's `401 {"errorCode":"Primus.00009",
+  "errorMessage":"token not present"}`, and in Teams the person read only "The task ran into an error". `POST /v1/sessions`
+  with a first message and `POST /v1/sessions/:id/messages` now answer `403 platform_key_required` (the word the assistant routes already use; it is
+  in `@claw/protocol` as `PLATFORM_KEY_REQUIRED`) before a session row, a message, a queue row or a run is written, and name `x-api-key`. A
+  request that starts no turn is not judged, a service that is not named for keys (one that only answers confirmations, a review's acting-as turn)
+  runs as it always did, and Kubernetes (BYOK) mode, which has no platform key, is unchanged. Compatibility: a client that sent such a turn
+  and read the 200 now reads a 403; the personal agent of this release tells the person how to link a key (see `personal-agent/CHANGELOG.md`),
+  an older one says "PrimusClaw rejected your linked key". Deploy the API first.
 - Claw: a run whose model call the gateway refuses because of the user's own key now ends with a code and one sentence for the user, not the
   gateway's JSON (a session's turn read `401 {"type":"error","error":{"type":"authentication_error", ...invalid subscription key...}}`, and in Teams only
   "The task ran into an error"). Two refusals are told apart, by one rule in `@claw/protocol` (`claw-api/model-key.ts`) that Brain and the API

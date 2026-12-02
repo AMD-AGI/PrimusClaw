@@ -272,3 +272,20 @@ test("a person the assistant can reach is told nothing about binding, though the
   );
   assert.deepEqual(cards(unbound.w), []);
 });
+
+test("a person the assistant is on for but does not read first has their linked key sent beside their token, as one it reads first does", async () => {
+  // (the older path: Claw refuses a message on a delegated token alone where the identity service verifies callers)
+  const { aw, w, ways } = await setup({
+    assistant: { understandingAll: false, understanding: [BOB.id] },
+    exchange: true,
+    bound: true,
+  });
+
+  await w.router.handle(message("what is on my board"));
+
+  assert.deepEqual(ways, ["route"]);
+  assert.deepEqual(
+    aw.claw.heard.map((h) => [h.key, h.modelKey]),
+    [[TOKEN, "ak-alice"]],
+  );
+});
