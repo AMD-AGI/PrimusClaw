@@ -142,14 +142,21 @@ that reads Workspaces needs `amd.com/v1` `Workspace` in its sync list.
 
 ## Verify
 
-1. Probe the forward without credentials. Both calls reach the remote Router and
-   return 401. A 404 means the forward or the remote Ingress is missing.
+1. Probe the forward without credentials. The call reaches the remote Router and
+   returns 401. A 404 means the forward or the remote Ingress is missing.
 
    ```bash
    curl -s https://<safe-host>/test-cluster/internal/v1/dataplane/x/files
    # {"code":401,"message":"invalid_token: hop token is not valid for this cluster",...}
+   ```
+
+   With `UPSTREAM_INGRESS_INVOCATIONS=true`, the invocations path also returns
+   401, because upstream-only refuses a call that the managing Router did not
+   forward. Without it, the path is not routed and returns 404.
+
+   ```bash
    curl -s https://<safe-host>/test-cluster/v1/namespaces/<workspace-id>/code-interpreters/x/invocations/
-   # {"code":"caller_credentials_missing",...}
+   # {"code":"upstream_hop_required",...}
    ```
 
 2. Create a sandbox with the key of a non-admin member, in a workspace that runs

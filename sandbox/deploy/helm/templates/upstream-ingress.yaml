@@ -17,6 +17,9 @@
 {{- if and $up.invocations (not (or $upstreamOnlyOn .Values.router.config.namespaceSelector)) }}
 {{- fail "router.upstreamIngress.invocations requires router.config.upstreamOnly or router.config.namespaceSelector: /v1/namespaces/ would otherwise expose every namespace" }}
 {{- end }}
+{{- if and $up.invocations (not $upstreamOnlyOn) (not .Values.router.config.enableAuth) }}
+{{- fail "router.upstreamIngress.invocations requires router.config.enableAuth when router.config.upstreamOnly is off: without caller auth the Workload Manager treats every /v1 request as system-admin" }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

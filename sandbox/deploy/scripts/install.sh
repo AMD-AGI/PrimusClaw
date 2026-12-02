@@ -133,6 +133,9 @@ section() { echo -e "\n${YELLOW}════════ $* ══════�
 if [[ -n "${UPSTREAM_INGRESS_HOST}" ]] && [[ -z "${SANDBOX_CLUSTER_ID}" || -z "${SANDBOX_UPSTREAM_KEY_SECRET}" ]]; then
     err "UPSTREAM_INGRESS_HOST requires SANDBOX_CLUSTER_ID and the managing Router key (SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG or SANDBOX_UPSTREAM_KEY_SECRET)"
 fi
+if [[ "${SANDBOX_UPSTREAM_ONLY}" == "true" ]] && [[ -z "${SANDBOX_CLUSTER_ID}" || -z "${SANDBOX_UPSTREAM_KEY_SECRET}" ]]; then
+    err "SANDBOX_UPSTREAM_ONLY=true requires SANDBOX_CLUSTER_ID and the managing Router key (SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG or SANDBOX_UPSTREAM_KEY_SECRET): the control plane does not start without the hop receiver"
+fi
 if [[ "${UPSTREAM_INGRESS_INVOCATIONS}" == "true" && "${SANDBOX_UPSTREAM_ONLY}" != "true" ]]; then
     err "UPSTREAM_INGRESS_INVOCATIONS=true requires SANDBOX_UPSTREAM_ONLY=true: /v1/namespaces/ would otherwise expose every namespace"
 fi

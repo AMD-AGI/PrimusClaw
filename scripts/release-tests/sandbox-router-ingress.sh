@@ -232,7 +232,8 @@ render "$tmp/upstream-invocations.yaml" "${upstream[@]}" \
 check "$tmp/upstream-invocations.yaml" upstream-invocations
 
 render "$tmp/upstream-selector.yaml" "${upstream[@]}" \
-  --set router.upstreamIngress.invocations=true \
+  --set router.upstreamIngress.invocations=true --set router.config.enableAuth=true \
+  --set-string controlplane.config.identity.introspectUrl=https://identity.example/oauth/introspect \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled
 check "$tmp/upstream-selector.yaml" upstream-invocations
 
@@ -329,5 +330,14 @@ refused upstream-no-key "router.upstreamIngress.enabled requires router.config.u
 refused upstream-invocations-open "router.upstreamIngress.invocations requires router.config.upstreamOnly or router.config.namespaceSelector" \
   --set-string router.config.clusterId=test-cluster \
   --set-string router.config.upstreamPublicKeySecret=envd-router-upstream \
+  --set router.upstreamIngress.enabled=true --set-string router.upstreamIngress.host=sandbox.example.com \
+  --set router.upstreamIngress.invocations=true
+
+# With upstream-only off, invocations reach the namespaced /v1 API, which needs caller auth.
+refused upstream-invocations-no-auth "router.upstreamIngress.invocations requires router.config.enableAuth" \
+  --set-string router.config.clusterId=test-cluster \
+  --set-string router.config.upstreamPublicKeySecret=envd-router-upstream \
+  --set-string router.config.namespaceSelector=example.com/sandbox=enabled \
+  --set router.config.enableAuth=false --set security.allowInsecureNoAuth=true \
   --set router.upstreamIngress.enabled=true --set-string router.upstreamIngress.host=sandbox.example.com \
   --set router.upstreamIngress.invocations=true

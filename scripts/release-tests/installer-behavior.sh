@@ -399,4 +399,19 @@ if env PATH="$tmp/bin:$PATH" \
 fi
 grep -q 'UPSTREAM_INGRESS_HOST requires SANDBOX_CLUSTER_ID and the managing Router key' "$output"
 
+# Upstream-only refuses every direct call, so the control plane needs the hop receiver to start.
+if env PATH="$tmp/bin:$PATH" \
+  HELM_CAPTURE="$capture" \
+  MOCK_HELM_APPLIED="$tmp/helm.applied" \
+  IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+  SANDBOX_UPSTREAM_ONLY=true \
+  FORCE_SANDBOX=true \
+  AUTO_INSTALL_HELM=false \
+  NAMESPACE=release-test \
+  bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+  echo "installer accepted upstream-only without a cluster id and key" >&2
+  exit 1
+fi
+grep -q 'SANDBOX_UPSTREAM_ONLY=true requires SANDBOX_CLUSTER_ID and the managing Router key' "$output"
+
 echo "installer behavior: ok"
