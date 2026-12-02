@@ -437,7 +437,12 @@ export class AgentEngine {
     // An attempt of a code change: the bound working tree put at the attempt's commit and the input files placed, before the
     // model is asked anything (workspace/code-change.ts). No `code_change` on the request, nothing here runs.
     const codeChangeTurn = request.code_change ? parseCodeChangeTurn(request.code_change) : null;
-    if (codeChangeTurn && !codeChangeTurn.ok) logger.warn({ sessionId, reason: codeChangeTurn.error }, "code_change.turn_refused");
+    // Refused rather than run as a plain turn: the brief without its commit and paths is not the attempt.
+    if (codeChangeTurn && (!codeChangeTurn.ok || !binding)) {
+      const reason = !codeChangeTurn.ok ? codeChangeTurn.error : "the session has no bound repository";
+      logger.warn({ sessionId, reason }, "code_change.turn_refused");
+      throw new Error(`code_change_refused: ${reason}`);
+    }
     const codeChangeCtx: CodeChangeContext | null = codeChangeTurn?.ok && binding
       ? { sessionPrefix: `users/${request.user_id || "default"}/sessions/${request.session_id}/`, dir: binding.path, signal }
       : null;

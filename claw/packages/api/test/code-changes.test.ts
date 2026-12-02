@@ -27,6 +27,7 @@
  *   R5 cancel stops the running attempt's run, and is a no-op with none running
  *   R6 a run that could not start is taken back, attempt and session, and can be asked for again
  *   R7 another user's change is not found
+ *   R8 a start left part way is taken back: given the run its session opened, or deleted with its session
  *   D1 the DDL runs twice
  */
 import test, { after, afterEach, before, beforeEach } from "node:test";
@@ -138,6 +139,10 @@ async function app(): Promise<FastifyInstance> {
     deletes.push(req.params.id);
     await pg.query("DELETE FROM claw_sessions WHERE session_id = $1", [req.params.id]);
     return { ok: true, session_id: req.params.id };
+  });
+  instance.get<{ Querystring: { session_ids: string } }>("/v1/runs", async (req) => {
+    const sid = req.query.session_ids;
+    return { runs: runs.has(`run-${sid}`) ? [{ run_id: `run-${sid}`, session_id: sid }] : [], requested: 1 };
   });
   instance.get<{ Params: { runId: string } }>("/v1/runs/:runId", async (req, reply) => {
     const view = runs.get(req.params.runId);
@@ -548,6 +553,40 @@ test("R7 another user's change is not found", async () => {
     assert.equal(res.statusCode, 404, url);
     assert.equal(res.json().error, "code_change_not_found");
   }
+  await a.close();
+});
+
+test("R8 a start left part way is taken back: given the run its session opened, or deleted with its session", async () => {
+  const a = await app();
+  await create(a);
+  const abandon = (age: string) => pg.query(
+    `UPDATE claw_code_change_attempts SET run_id = NULL, created_at = NOW() - INTERVAL '${age}'`);
+  await abandon("1 minute");
+  const starting = await a.inject({ method: "POST", url: "/v1/code-changes/change-1/cancel" });
+  assert.equal(starting.statusCode, 409, "a start still within its time is left to it");
+  assert.equal(starting.json().error, "attempt_starting");
+  assert.equal(await sessionHoldsArtifacts("s-1"), false, "an attempt with no run holds no session");
+
+  await abandon("20 minutes");
+  runs.set("run-s-1", running);
+  const found = await create(a);
+  assert.equal(found.status, 200);
+  assert.equal(found.body.data.attempts[0].run_id, "run-s-1", "the run its session opened is the attempt's");
+  assert.equal(found.body.data.attempts[0].state, "running");
+  assert.equal(sessions, 1);
+  assert.deepEqual(deletes, []);
+
+  await abandon("20 minutes");
+  runs.clear();
+  const cancelled = await a.inject({ method: "POST", url: "/v1/code-changes/change-1/cancel" });
+  assert.equal(cancelled.statusCode, 200);
+  assert.equal(cancelled.json().data.cancelled, false);
+  assert.deepEqual(cancelled.json().data.attempts, []);
+  assert.deepEqual(deletes, ["s-1"]);
+  const again = await create(a);
+  assert.equal(again.status, 200);
+  assert.equal(again.body.data.attempts[0].session_id, "s-2");
+  assert.equal(again.body.data.attempts[0].run_id, "run-s-2");
   await a.close();
 });
 

@@ -32,6 +32,7 @@ import type { PoolClient } from "pg";
 import { decideAdmission, withOwnedAdmissionLock } from "../tasks/admission.js";
 import { admissionAskFor } from "../tasks/run-dispatch.js";
 import { stripRunSecrets } from "../tasks/run-spec.js";
+import { declaredBudgetSec } from "../tasks/run-budget.js";
 import { sessionEffortFromRow, sessionModelFromRow } from "./session-model.js";
 import { sessionRepoFromRow } from "./session-repo.js";
 import { sessionPlacementFromRow } from "./session-placement.js";
@@ -474,6 +475,7 @@ export async function dispatchTaskToBrain(
           // decision, so the GPU ceiling admitted past itself for as long as
           // any fat run was executing.
           spec: { ...stripRunSecrets(task), dispatch: "fat" },
+          budgetSec: declaredBudgetSec(task),
           client,
         }),
       } as const;
@@ -511,6 +513,8 @@ export async function dispatchTaskToBrain(
     runTaskId = run.taskId;
     task.task_id = run.taskId;
     task.run_lease = run.lease;
+    // A fat run is not claimed, so its own budget reaches Brain only in the message (`armDeadline`); a doorbell run reads it at claim.
+    if (task.code_change && run.deadlineAt) task.deadline_at = run.deadlineAt;
 
     subject = taskSubject();
     // A gate, not a note: an unrecorded `attempted` leaves a row denying a

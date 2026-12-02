@@ -259,7 +259,7 @@ export function retentionPredicate(daysParam: number, workItems: boolean, codeCh
         AND NOT (COALESCE(s.config ? 'code_change', false) AND EXISTS (
           SELECT 1 FROM claw_code_change_attempts a
            WHERE a.session_id = s.session_id
-             AND (a.outcome IS NULL OR (a.retention_state = 'held' AND a.hold_until > NOW()))))` : ""}`;
+             AND ((a.outcome IS NULL AND a.run_id IS NOT NULL) OR (a.retention_state = 'held' AND a.hold_until > NOW()))))` : ""}`;
 }
 
 async function tableExists(q: Queryable, name: string): Promise<boolean> {

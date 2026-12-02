@@ -237,10 +237,40 @@ export async function deleteArtifacts(
   }
 }
 
-async function settledAttempts(change: CodeChangeRow, call: RouteCaller, deps: CodeChangeDeps): Promise<AttemptRow[]> {
+/** How long a start may take; an attempt still without a run after this was left by a start that did not finish. */
+export const CODE_CHANGE_START_ABANDONED_SEC = 600;
+
+/**
+ * An attempt a start left without a run (the process ended part way): given
+ * the run its session opened, if it has one, and otherwise taken back with its
+ * session, so the same attempt can be asked for again. Null when taken back.
+ */
+async function reclaimAbandonedStart(row: AttemptRow, call: RouteCaller, deps: CodeChangeDeps): Promise<AttemptRow | null> {
+  if (row.outcome !== null || row.run_id) return row;
+  if (deps.now().getTime() - Date.parse(row.created_at) < CODE_CHANGE_START_ABANDONED_SEC * 1000) return row;
+  const res = await call("GET", `/v1/runs?session_ids=${encodeURIComponent(row.session_id)}`);
+  if (res.status !== 200) return row;
+  const first = (res.body.runs as Array<{ run_id?: unknown }> | undefined)?.[0]?.run_id;
+  if (typeof first === "string" && first !== "") {
+    await setAttemptRun(row.owner_user_id, row.change_id, row.attempt, row.session_id, first);
+  } else {
+    await deleteUnstartedAttempt(row.owner_user_id, row.change_id, row.attempt, row.session_id);
+    const deleted = await call("DELETE", `/v1/sessions/${encodeURIComponent(row.session_id)}`).catch(() => null);
+    if (!deleted || deleted.status !== 200) logger.warn({ sessionId: row.session_id, changeId: row.change_id }, "code_change.session_not_deleted");
+  }
+  logger.warn({ changeId: row.change_id, attempt: row.attempt, runId: first ?? null }, "code_change.abandoned_start_reclaimed");
+  const current = (await listAttempts(row.owner_user_id, row.change_id)).find((a) => a.attempt === row.attempt);
+  return current && current.session_id === row.session_id ? current : null;
+}
+
+/** The attempts, each settled if its run has ended; with `reclaim`, abandoned starts taken back first. */
+async function settledAttempts(change: CodeChangeRow, call: RouteCaller, deps: CodeChangeDeps, reclaim = false): Promise<AttemptRow[]> {
   const rows = await listAttempts(change.owner_user_id, change.change_id);
   const out: AttemptRow[] = [];
-  for (const row of rows) out.push(await settleIfEnded(change, row, call, deps));
+  for (const row of rows) {
+    const current = reclaim ? await reclaimAbandonedStart(row, call, deps) : row;
+    if (current) out.push(await settleIfEnded(change, current, call, deps));
+  }
   return out;
 }
 
@@ -266,7 +296,7 @@ export async function startAttempt(
     return { ok: false, status: created.status >= 400 ? created.status : 502, body: { ok: false, error: "session_not_created", detail: created.body.error ?? null } };
   }
   const undo = async (status: number, body: Record<string, unknown>): Promise<StartResult> => {
-    await deleteUnstartedAttempt(change.owner_user_id, change.change_id, n);
+    await deleteUnstartedAttempt(change.owner_user_id, change.change_id, n, sessionId);
     const deleted = await call("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}`).catch(() => null);
     if (!deleted || deleted.status !== 200) logger.warn({ sessionId, changeId: change.change_id }, "code_change.session_not_deleted");
     return { ok: false, status, body };
@@ -297,9 +327,13 @@ export async function startAttempt(
         ok: false, error: "run_not_started", detail: sent.body.error ?? (sent.body.queued ? "queued" : null),
       });
     }
-    await setAttemptRun(change.owner_user_id, change.change_id, n, sessionId, runId);
-    const rows = await listAttempts(change.owner_user_id, change.change_id);
-    return { ok: true, attempt: rows.find((r) => r.attempt === n)! };
+    const recorded = await setAttemptRun(change.owner_user_id, change.change_id, n, sessionId, runId);
+    const row = (await listAttempts(change.owner_user_id, change.change_id)).find((r) => r.attempt === n);
+    // Not recorded here, the attempt is still this run's only if a reclaim gave it this run first.
+    if (!recorded && (row?.session_id !== sessionId || row.run_id !== runId)) {
+      return await undo(409, { ok: false, error: "attempt_abandoned" });
+    }
+    return { ok: true, attempt: row! };
   } catch (err) {
     logger.error({ err, changeId: change.change_id, attempt: n }, "code_change.attempt_start_failed");
     return await undo(500, { ok: false, error: "attempt_not_started" });
@@ -348,7 +382,7 @@ export async function registerCodeChangeRoutes(app: FastifyInstance, deps: CodeC
       return reply.status(409).send({ ok: false, error: "change_id_in_use", spec_digest: change.spec_digest });
     }
     const call = callerFor(app, req);
-    let attempts = await settledAttempts(change, call, deps);
+    let attempts = await settledAttempts(change, call, deps, true);
     if (attempts.length === 0) {
       const started = await startAttempt(change, 1, parsed.inputs, call, deps);
       if (!started.ok) return reply.status(started.status).send(started.body);
@@ -420,7 +454,7 @@ export async function registerCodeChangeRoutes(app: FastifyInstance, deps: CodeC
     const change = await getChange(ownerOf(req), req.params.change_id);
     if (!change) return reply.status(404).send({ ok: false, error: "code_change_not_found" });
     const call = callerFor(app, req);
-    const attempts = await settledAttempts(change, call, deps);
+    const attempts = await settledAttempts(change, call, deps, true);
     const decision = decideRetry(change.spec, change.spec_digest, attempts, body.spec_digest);
     if (!decision.ok) return reply.status(409).send({ ok: false, error: decision.error });
     const started = await startAttempt(change, decision.attempt, null, call, deps);
@@ -432,7 +466,7 @@ export async function registerCodeChangeRoutes(app: FastifyInstance, deps: CodeC
     const change = await getChange(ownerOf(req), req.params.change_id);
     if (!change) return reply.status(404).send({ ok: false, error: "code_change_not_found" });
     const call = callerFor(app, req);
-    const attempts = await settledAttempts(change, call, deps);
+    const attempts = await settledAttempts(change, call, deps, true);
     const decision = decideCancel(attempts);
     if (decision.action === "already_terminal") return { ok: true, data: { cancelled: false, ...changeView(change, attempts, deps.now()) } };
     const row = attempts.find((a) => a.attempt === decision.attempt)!;

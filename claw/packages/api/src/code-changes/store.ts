@@ -107,23 +107,28 @@ export async function insertAttempt(
 /**
  * Record the attempt's run, on the attempt and in its session's config, where
  * it tells dispatch that a later turn of the session is not the attempt's.
+ * False when the attempt is no longer this session's without a run: it was
+ * taken back as abandoned (`reclaimAbandonedStart`) or already has its run.
  */
-export async function setAttemptRun(owner: string, changeId: string, attempt: number, sessionId: string, runId: string): Promise<void> {
-  await db.query(
-    "UPDATE claw_code_change_attempts SET run_id = $4 WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3",
-    [owner, changeId, attempt, runId],
+export async function setAttemptRun(owner: string, changeId: string, attempt: number, sessionId: string, runId: string): Promise<boolean> {
+  const r = await db.query(
+    `UPDATE claw_code_change_attempts SET run_id = $4
+      WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3 AND session_id = $5 AND run_id IS NULL`,
+    [owner, changeId, attempt, runId, sessionId],
   );
+  if ((r.rowCount ?? 0) === 0) return false;
   await db.query(
     "UPDATE claw_sessions SET config = jsonb_set(config, '{code_change,run_id}', to_jsonb($2::text)) WHERE session_id = $1 AND config ? 'code_change'",
     [sessionId, runId],
   );
+  return true;
 }
 
 /** Take back an attempt whose run was never started, so the same number can be asked for again. */
-export async function deleteUnstartedAttempt(owner: string, changeId: string, attempt: number): Promise<void> {
+export async function deleteUnstartedAttempt(owner: string, changeId: string, attempt: number, sessionId: string): Promise<void> {
   await db.query(
-    "DELETE FROM claw_code_change_attempts WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3 AND run_id IS NULL",
-    [owner, changeId, attempt],
+    "DELETE FROM claw_code_change_attempts WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3 AND session_id = $4 AND run_id IS NULL",
+    [owner, changeId, attempt, sessionId],
   );
 }
 
@@ -168,14 +173,14 @@ export async function releaseAttempt(row: AttemptRow, digest: string): Promise<b
 
 /**
  * Whether a session belongs to an attempt whose artifacts are still to be
- * held: not yet ended (its artifacts are still to come), or ended and held
- * and not run out.
+ * held: running (its artifacts are still to come), or ended and held and not
+ * run out. An attempt that never got a run has none to come.
  */
 export async function sessionHoldsArtifacts(sessionId: string): Promise<boolean> {
   const r = await db.query(
     `SELECT 1 FROM claw_code_change_attempts
       WHERE session_id = $1
-        AND (outcome IS NULL OR (retention_state = 'held' AND hold_until > NOW()))
+        AND ((outcome IS NULL AND run_id IS NOT NULL) OR (retention_state = 'held' AND hold_until > NOW()))
       LIMIT 1`,
     [sessionId],
   );

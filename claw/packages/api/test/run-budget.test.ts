@@ -27,6 +27,7 @@ import {
   deadlineStampSql,
   deadlineAtInsertSql,
   requeueSojournSql,
+  declaredBudgetSec,
 } from "../src/tasks/run-budget.js";
 
 test("each scope reads its own env key, so lowering one does not move the other", async () => {
@@ -133,10 +134,8 @@ test("a declared budget means the same thing zero means anywhere else", async ()
   // declared "no budget" silently inherited whatever ceiling the deployment
   // happened to carry.
   //
-  // Nothing writes `derived.budget_sec` today; `dag-expander` writes its
-  // siblings under `derived` and not this one. So the change is latent, which
-  // is the reason to pin it now rather than leave it for the first writer to
-  // find out about.
+  // A code-change attempt's run writes `derived.budget_sec` (`declaredBudgetSec`);
+  // `dag-expander` writes its siblings under `derived` and not this one.
   const h = await startHarness();
   try {
     const stamp = deadlineStampSql(1, 2);
@@ -157,6 +156,13 @@ test("a declared budget means the same thing zero means anywhere else", async ()
   } finally {
     await h.close();
   }
+});
+
+test("a code-change attempt's run declares its time limit as its budget, and no other run declares one", () => {
+  const attempt = (sec: unknown) => ({ code_change: { spec: { limits: { max_runtime_sec: sec } } } });
+  assert.equal(declaredBudgetSec(attempt(900)), 900);
+  assert.equal(declaredBudgetSec({}), undefined, "a run with no declaration takes its scope default");
+  for (const bad of [0, -1, 1.5, "900", null]) assert.equal(declaredBudgetSec(attempt(bad)), undefined, String(bad));
 });
 
 test("the stamp reads a recorded origin before guessing from the row's shape", () => {

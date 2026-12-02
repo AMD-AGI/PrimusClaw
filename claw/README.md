@@ -212,6 +212,7 @@ next sandbox and will not be there when the session is rehydrated:
 | `.transcripts/` | Per-run transcripts Brain writes straight to object storage |
 | `.tool-results/` | Whole tool outputs too long for the conversation, kept for the agent to page through |
 | `.deliveries/` | Copies of the files the agent handed you with `deliver_file` |
+| `.code-changes/` | A code-change attempt's setup record, patch and artifacts, which Brain writes straight to object storage |
 | `.skills/.personal-skills/` | Your personal skills, written for the run that uses them and kept out of every snapshot; any directory named `.personal-skills` is dropped |
 | `.hands-binary` | Bootstrap artefact from older releases |
 | `hands.log` | The agent runtime's own log, truncated at every launch |
@@ -225,6 +226,7 @@ directory from the frontend:
 |------|-------|
 | `.zip-cache/` | Archives built for download; expired on their own schedule |
 | `.skills/` | Per-session skill state; excluded from the shared-filesystem snapshot only, because the sandbox image provides it |
+| `.code-change/` | In a code-change attempt's session, the input files (`in/`) and the result the agent writes (`out/`) |
 
 Regenerable content is also left out of the snapshot for size rather than
 ownership, and will simply be rebuilt: `node_modules`, `.task-venv`,
