@@ -10,6 +10,7 @@
 #   - an enabled Ingress renders exactly one rule with exactly one Prefix path,
 #     backed by the chart's own router Service and port;
 #   - a namespace selector renders the env var and get/list/watch on namespaces;
+#   - workspace SAR renders create on subjectaccessreviews, and defaults do not;
 #   - an enabled Ingress without a selector refuses to render.
 #
 # The renders are parsed as YAML, not grepped, so "exactly one" is a count of
@@ -72,6 +73,14 @@ def namespace_rules():
                 out.append(r)
     return out
 
+def sar_rules():
+    out = []
+    for cr in kind("ClusterRole"):
+        for r in cr.get("rules", []):
+            if "subjectaccessreviews" in r.get("resources", []):
+                out.append(r)
+    return out
+
 if case == "defaults":
     if kind("Ingress"):
         fail("default values rendered an Ingress")
@@ -79,6 +88,15 @@ if case == "defaults":
         fail("default values granted access to namespaces")
     if "NAMESPACE_SELECTOR" in env_of_controlplane():
         fail("default values set NAMESPACE_SELECTOR")
+    if sar_rules():
+        fail("default values granted subjectaccessreviews")
+
+elif case == "sar":
+    rules = sar_rules()
+    if len(rules) != 1 or rules[0]["apiGroups"] != ["authorization.k8s.io"] or rules[0]["verbs"] != ["create"]:
+        fail(f"workspace SAR RBAC is not exactly create on authorization.k8s.io subjectaccessreviews: {rules}")
+    if env_of_controlplane().get("ENABLE_WORKSPACE_SAR") != "true":
+        fail("ENABLE_WORKSPACE_SAR is not true")
 
 elif case == "selector":
     if kind("Ingress"):
@@ -153,6 +171,9 @@ check "$tmp/defaults.yaml" defaults
 
 render "$tmp/selector.yaml" --set-string router.config.namespaceSelector=example.com/sandbox=enabled
 check "$tmp/selector.yaml" selector
+
+render "$tmp/sar.yaml" --set controlplane.config.rbac.workspaceSAR=true
+check "$tmp/sar.yaml" sar
 
 render "$tmp/ingress.yaml" \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled \
