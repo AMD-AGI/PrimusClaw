@@ -107,9 +107,11 @@ export class Credentials {
    * After a message of a person the assistant is set to read first, which it could not take now and which went the ordinary way
    * instead: the card that confirms their identity, with a line that says what happened, once (`FALLBACK_CARD_INTERVAL_SECONDS`;
    * kept in the store, as `identityAfterRefusal`'s is). Only where confirming adds something: chats run on the exchange and the
-   * person has not confirmed. Nothing otherwise, and a card that was not sent leaves the allowance unspent.
+   * person has not confirmed. Nothing otherwise (a person with no key is asked to bind by `credential`, which this card must not
+   * double), and a card that was not sent leaves the allowance unspent.
    */
   async identityAfterFallback(chat: Chat): Promise<boolean> {
+    if (this.deps.store.links.getKey(chat.sender.id) === null) return false;
     return this.identityOnce(chat, FALLBACK_CARD_NOTICE, FALLBACK_CARD_INTERVAL_SECONDS, "identityFallback");
   }
 

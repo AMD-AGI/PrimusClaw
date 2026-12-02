@@ -22,7 +22,7 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 - `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent`: with `PA_ASSISTANT_UNDERSTANDING` on and no one named (`PA_ASSISTANT_UNDERSTANDING_USERS`
   empty or unset, and `ASSISTANT_USERS` empty), or with `*` in the list, the assistant reads the first message of every person it is on for
   (`ASSISTANT_USERS` still limits it); that combination used to stop the worker at start. The setting is a flag (`AssistantSettings.understandingAll`,
-  a new field; `understandingUsers` stays for the named), and every person's notification subscription then also asks for `assistant.action`, as a named
+  a new optional field; `understandingUsers` stays for the named), and every person's notification subscription then also asks for `assistant.action`, as a named
   person's did. A named list is read as before. A person the assistant is set to read first but cannot reach at that moment (its events are not
   subscribed, or their Claw user id is not known yet) is no longer told "I cannot reach your assistant" and left with no turn: the message goes the
   ordinary way, as a person who is not listed gets (the rule layer, then the assistant or a session). Where chats run on the identity exchange

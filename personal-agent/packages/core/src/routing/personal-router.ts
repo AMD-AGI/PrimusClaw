@@ -117,10 +117,11 @@ export class PersonalRouter {
       understood && (choice || !exactCommand(message.text, { menuCommand, isKnownCommand })) && !switching;
     const text = understood && !choice ? menuCommand(message.text) : this.text.textOf(message);
     learnLang(this.ctx.deps.store, userId, message.text);
+    // (before the rule layer, which may take the message: the person is told on the first message of theirs that goes the ordinary way)
+    if (unreached) await this.toldOnFallback(chat);
     if (!choice && (await this.beforeCredential(message, chat, text, forAssistant))) return;
     const key = await this.ctx.credentials.credential(chat, true);
     if (key === undefined) return;
-    if (unreached) await this.toldOnFallback(chat);
     if (forAssistant && !this.text.talksToAgent(message)) await this.text.understand(message, chat, key);
     else await this.text.onText(message, chat, key);
   }

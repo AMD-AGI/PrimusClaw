@@ -123,9 +123,10 @@ export interface AssistantSettings {
   readonly replyWindowSeconds: number;
   /**
    * PA_ASSISTANT_UNDERSTANDING with no names (or "*") while the assistant is on for everybody: the assistant understands the
-   * first message of every person it is on for. A flag, not a list: `understandingUsers` is empty then.
+   * first message of every person it is on for. A flag, not a list: `understandingUsers` is empty then. `readSettings` always
+   * sets it; absent (a value built by hand) means false.
    */
-  readonly understandingAll: boolean;
+  readonly understandingAll?: boolean;
   /** PA_ASSISTANT_UNDERSTANDING(_USERS): the named people whose every message the assistant understands first (empty: nobody named). */
   readonly understandingUsers: ReadonlySet<string>;
 }

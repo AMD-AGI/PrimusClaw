@@ -195,6 +195,22 @@ test("an unbound person on a linked key (an eval identity) whom the assistant ca
   assert.ok(!said(w).some((t) => CANNOT_REACH.test(t)));
 });
 
+test("the card comes even when the rule layer takes the message, and only once", async () => {
+  // a pre-credential reader that takes every message (an open feedback prompt's reply, say)
+  const takes: MessageInterceptor = { name: "takes", intercept: () => Promise.resolve(true) };
+  const { w, ways } = await setup({ assistant: { oldClaw: true }, exchange: true, interceptors: [takes] });
+
+  await w.router.handle(message("the deployment failed"));
+  await w.router.handle(message("and again"));
+
+  assert.deepEqual(
+    cards(w).map((c) => c.name),
+    ["binding"],
+  );
+  assert.deepEqual(ways, [], "(taken by the rule layer: neither the assistant nor a turn)");
+  assert.deepEqual(w.turns.runs, []);
+});
+
 test("the card that binds is said in the person's language", async () => {
   const { w } = await setup({ assistant: { oldClaw: true }, exchange: true });
 
