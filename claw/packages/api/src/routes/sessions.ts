@@ -22,6 +22,7 @@ import { kv, nc, sc } from "../infra/nats.js";
 import { buildAnswerMessage, buildDecisionMessage } from "../sessions/decision-message.js";
 import { getUser } from "../auth/middleware.js";
 import { getAuthMethod } from "../auth/request-credential.js";
+import { keylessTurnRefusal } from "../auth/session-credentials.js";
 import {
   canAccessSession,
   canAccessSessionAsOperator,
@@ -1281,6 +1282,16 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     }
     const sessionEnv = sessionEnvResult.env;
 
+    // A first message is a turn, and a turn needs the caller's platform key (`keylessTurnRefusal`). Refused before the
+    // idempotency lock and before any row, so nothing is left behind and a retry with a key is not answered from a cache.
+    if (firstMessage !== null) {
+      const keyless = keylessTurnRefusal(user);
+      if (keyless) {
+        logger.warn({ userId, clientId: user?.delegation?.clientId?.slice(0, 128) }, "session.turn_refused_no_platform_key");
+        return reply.status(403).send(keyless);
+      }
+    }
+
     // A (singleflight): all DB-touching work + the advisory lock live in
     // execute(); every exit is normalized to {statusCode, response} so a joiner
     // can faithfully replay the leader's result without re-running side effects.
@@ -1927,6 +1938,14 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     // For "inject" we fall through to the normal path; if the agent is busy it
     // queues into claw_pending_messages (next-turn semantics); if idle it dispatches immediately.
     if (!content) return reply.status(400).send({ ok: false, error: "content required" });
+
+    // A message is a turn, and a turn needs the caller's platform key (`keylessTurnRefusal`): refused before the gate is taken, so
+    // that nothing is written or queued under an empty key.
+    const keyless = keylessTurnRefusal(user);
+    if (keyless) {
+      logger.warn({ sessionId, userId, clientId: user?.delegation?.clientId?.slice(0, 128) }, "session.turn_refused_no_platform_key");
+      return reply.status(403).send(keyless);
+    }
 
     // Lock, gate, queue or dispatch: all of it is `submitSessionMessage`, which is
     // also what a caller that is not an HTTP request goes through.

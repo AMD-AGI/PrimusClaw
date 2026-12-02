@@ -19,6 +19,13 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 
 ### Fixed
 
+- `@primusclaw/personal-agent`: a plain chat turn on an exchanged identity token (`PA_EXCHANGE_FOR_CHAT`) now carries the person's linked key beside
+  it (`x-api-key`), as the assistant's path and a review always did. Where Claw's callers are verified by the identity service
+  (`CLAW_AUTH_PROVIDER=identity`) a service's token alone is no key, so such a turn carried no key whether or not the person had linked one, and failed with the
+  gateway's "token not present" (`TurnRun.modelKey` is new and optional). A person who is bound and has linked no key, whose
+  turn Claw now refuses with `403 platform_key_required` (`CHANGELOG.md`, Unreleased: needs the Claw of this release; an older Claw starts the turn and it fails
+  as before), is told in their language that Claw holds no API key of theirs and how to link one (the console page and `/link CODE`), instead of
+  "The task ran into an error", and gets no Report a problem card: it is theirs to fix. A review's turn with that refusal is told as before.
 - `@primusclaw/personal-agent`: a turn Claw ended because the model gateway refused the person's own key (the `failure_reason` `model_key_invalid`
   or `model_key_missing` on the failed turn's `ResultMessage`, which Claw sends from the release that carries it, `CHANGELOG.md`, Unreleased)
   tells the person what to do about their key, in their language, instead of "The task ran into an error": the key bound in the LLM gateway was

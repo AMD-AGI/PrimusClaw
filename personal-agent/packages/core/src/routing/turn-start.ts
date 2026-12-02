@@ -7,6 +7,7 @@ import { writtenLang } from "../language/detect.js";
 import type { Lang } from "../locales/lang.js";
 import type { Logger } from "../ports/logger.js";
 import type { InboundFile } from "../ports/surface.js";
+import { isApiKey } from "../claw/credential.js";
 import { REPO_HOST } from "../commands/repo.js";
 import { routingText } from "../locales/routing.js";
 import { cpHead, squashSpaces } from "../text/py-text.js";
@@ -270,6 +271,17 @@ export class TurnStarter {
     };
   }
 
+  /**
+   * The person's linked key, for a chat turn that runs on their exchanged token: it goes beside the token, as it does on the
+   * assistant's path and for a review, because a service's token alone carries no key where the identity service verifies callers.
+   * Nothing for a review (its own), for a person with no linked key, and for a credential that is the key itself.
+   */
+  private modelKeyOf(request: Started): { readonly modelKey?: string } {
+    if (request.review !== undefined || isApiKey(request.credential)) return {};
+    const linked = this.ctx.deps.store.links.getKey(request.chat.sender.id);
+    return linked === null || linked === "" ? {} : { modelKey: linked };
+  }
+
   private async runOf(request: Started): Promise<TurnRun> {
     const { chat, review } = request;
     const { store, config, logger } = this.ctx.deps;
@@ -286,6 +298,7 @@ export class TurnStarter {
       ...session,
       conversation: chat.conversation,
       credential: request.credential,
+      ...this.modelKeyOf(request),
       provider: this.providerOf(request),
       text: request.text,
       messageId: request.messageId,
