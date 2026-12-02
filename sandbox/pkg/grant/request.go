@@ -71,6 +71,7 @@ type ExtendRequest struct {
 
 // IssueResponse is the body of a successful issue call.
 // Keys is omitted when the grant already existed.
+// Templates lists the registered template names of each role, keyed by role like Keys.
 // MaxSandboxes and MaxGPUs are the grant caps as stored.
 type IssueResponse struct {
 	GrantID      string              `json:"grantId"`

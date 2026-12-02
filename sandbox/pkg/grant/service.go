@@ -8,7 +8,6 @@ import (
 	"errors"
 	"hash/fnv"
 	"net/http"
-	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -191,7 +190,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 	if err := s.checkWorkspaces(ctx, tok, req.Owner.Workspaces); err != nil {
 		return IssueResponse{}, 0, err
 	}
-	roles, expanded, stored, err := expandTemplates(req.Issuer.AppRunID, req.Roles, req.Templates)
+	roles, _, stored, err := expandTemplates(req.Issuer.AppRunID, req.Roles, req.Templates)
 	if err != nil {
 		return IssueResponse{}, 0, err
 	}
@@ -275,7 +274,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 		if !specMatches(existing, obj.Spec) {
 			return IssueResponse{}, 0, opErr(http.StatusConflict, "grant_conflict", "grantId already exists with a different spec")
 		}
-		return IssueResponse{GrantID: req.GrantID, Templates: expandedFrom(existing), MaxSandboxes: existing.Spec.MaxSandboxes, MaxGPUs: existing.Spec.MaxGPUs}, http.StatusOK, nil
+		return IssueResponse{GrantID: req.GrantID, Templates: templatesByRole(existing.Spec.Roles), MaxSandboxes: existing.Spec.MaxSandboxes, MaxGPUs: existing.Spec.MaxGPUs}, http.StatusOK, nil
 	}
 	if !sameCap(obj.Spec.MaxSandboxes, req.MaxSandboxes) || !sameCap(obj.Spec.MaxGPUs, req.MaxGPUs) {
 		_ = s.client.Delete(ctx, obj)
@@ -295,7 +294,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 		return IssueResponse{}, 0, opWrap(http.StatusInternalServerError, "template_register_failed", "", err)
 	}
 	s.audit(ctx, audit.EventGrantCreated, req.GrantID, req.Issuer.SessionID, req.Issuer.AppRunID, req.Owner.UserID, req.Owner.UserName, "")
-	return IssueResponse{GrantID: req.GrantID, Keys: keys, Templates: expanded, MaxSandboxes: obj.Spec.MaxSandboxes, MaxGPUs: obj.Spec.MaxGPUs}, http.StatusCreated, nil
+	return IssueResponse{GrantID: req.GrantID, Keys: keys, Templates: templatesByRole(roles), MaxSandboxes: obj.Spec.MaxSandboxes, MaxGPUs: obj.Spec.MaxGPUs}, http.StatusCreated, nil
 }
 
 // Get returns the grant without keys or the platform key.
@@ -761,19 +760,11 @@ func issueFrom(g *runtimev1alpha1.SandboxGrant, expires time.Time, attestation s
 	}
 }
 
-func expandedFrom(g *runtimev1alpha1.SandboxGrant) map[string][]string {
-	out := make(map[string][]string, len(g.Spec.Templates))
-	for _, tpl := range g.Spec.Templates {
-		out[tpl.Name] = expandOne(g.Spec.Issuer.AppRunID, TemplateRequest{Name: tpl.Name, PerGPUCount: tpl.PerGPUCount})
+// templatesByRole returns the registered template names of each role.
+func templatesByRole(roles map[string]runtimev1alpha1.GrantRole) map[string][]string {
+	out := make(map[string][]string, len(roles))
+	for role, r := range roles {
+		out[role] = append([]string(nil), r.Templates...)
 	}
-	names := make([]string, 0, len(out))
-	for name := range out {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	sorted := make(map[string][]string, len(out))
-	for _, name := range names {
-		sorted[name] = out[name]
-	}
-	return sorted
+	return out
 }
