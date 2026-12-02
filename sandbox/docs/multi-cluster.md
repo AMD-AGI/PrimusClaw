@@ -37,15 +37,25 @@ flowchart LR
 
 ## Configuration
 
-| Side | Setting | Value |
-|---|---|---|
-| Managing | `SANDBOX_CLUSTER_ROUTES` | Comma-separated `id=baseURL` pairs, one per remote cluster |
-| Remote | `SANDBOX_CLUSTER_ID` | The remote cluster's SaFE cluster id |
-| Remote | `SANDBOX_UPSTREAM_PUBLIC_KEY` | The managing Router's public PEM. Setting it enables the hop receiver |
-| Remote | `router.config.upstreamOnly` | Optional. `true` limits `/v1` to invocations forwarded by the managing Router |
+| Side | `install.sh` variable | Chart value | Router env |
+|---|---|---|---|
+| Both | `SANDBOX_CLUSTER_ID` | `router.config.clusterId` | `SANDBOX_CLUSTER_ID` |
+| Managing | `SANDBOX_CLUSTER_ROUTES` | `router.config.clusterRoutes` | `SANDBOX_CLUSTER_ROUTES` |
+| Remote | `SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG` or `SANDBOX_UPSTREAM_KEY_SECRET` | `router.config.upstreamPublicKeySecret` | `SANDBOX_UPSTREAM_PUBLIC_KEY` |
+| Remote | `SANDBOX_UPSTREAM_ONLY` | `router.config.upstreamOnly` | `SANDBOX_UPSTREAM_ONLY` |
+| Remote | `UPSTREAM_INGRESS_HOST`, `UPSTREAM_INGRESS_INVOCATIONS` | `router.upstreamIngress` | - |
 
-The chart has no dedicated values for the first three settings. Set them through
-`router.extraEnv`.
+- `SANDBOX_CLUSTER_ID` is the SaFE cluster id of the control plane's own
+  cluster. A route whose id equals it is served locally.
+- `SANDBOX_CLUSTER_ROUTES` holds comma-separated `id=baseURL` pairs, one per
+  remote cluster.
+- The upstream key Secret holds the managing Router's public PEM under
+  `public.pem`. Setting it enables the hop receiver.
+- `SANDBOX_UPSTREAM_ONLY=true` limits `/v1` to invocations forwarded by the
+  managing Router.
+
+`install.sh` does not reuse the values of an existing release. Pass every
+variable again on a re-run.
 
 ## Prerequisites
 
@@ -75,29 +85,24 @@ Run these steps against the remote cluster.
    kubectl apply -f k8s/crds/
    ```
 
-2. Copy the managing Router's public key into the remote cluster. Only
-   `public.pem` leaves the managing cluster.
+2. Run `install.sh` with the remote cluster variables, next to the
+   authentication variables of a normal install:
 
    ```bash
-   kubectl --context <managing> -n agent-sandbox-system get secret envd-router-identity \
-     -o jsonpath='{.data.public\.pem}' | base64 -d > managing-router-public.pem
-   kubectl -n agent-sandbox-system create secret generic envd-router-upstream \
-     --from-file=public.pem=managing-router-public.pem
+   SANDBOX_CLUSTER_ID=test-cluster \
+   SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG=<managing-kubeconfig> \
+   UPSTREAM_INGRESS_HOST=<safe-host> \
+   ./deploy/scripts/install.sh
    ```
 
-3. Set the cluster id and the upstream key on the Router:
-
-   ```yaml
-   router:
-     extraEnv:
-       - name: SANDBOX_CLUSTER_ID
-         value: test-cluster
-       - name: SANDBOX_UPSTREAM_PUBLIC_KEY
-         valueFrom:
-           secretKeyRef:
-             name: envd-router-upstream
-             key: public.pem
-   ```
+   - The installer reads `public.pem` of Secret `envd-router-identity` from the
+     managing cluster and writes it to Secret `envd-router-upstream`. Only the
+     public key leaves the managing cluster. To manage that Secret yourself, set
+     `SANDBOX_UPSTREAM_KEY_SECRET=<secret>` instead.
+   - `UPSTREAM_INGRESS_HOST` renders Ingress `agent-sandbox-upstream` with class
+     `INGRESS_CLASS` and the path `/internal/v1/dataplane/` to the remote Router.
+     The managing ingress keeps the `Host` header, so the rule matches
+     `<safe-host>`.
 
    After the rollout, the control plane log reports the hop receiver:
 
@@ -105,54 +110,23 @@ Run these steps against the remote cluster.
    INFO dataplane upstream-only resolved upstream_only=false upstream_key=true cluster_id=test-cluster
    ```
 
-4. Expose the remote Router on the remote ingress for the managing host. The
-   managing ingress keeps the `Host` header, so the rule matches
-   `<safe-host>`.
-
-   ```yaml
-   apiVersion: networking.k8s.io/v1
-   kind: Ingress
-   metadata:
-     name: agent-sandbox-upstream
-     namespace: agent-sandbox-system
-   spec:
-     ingressClassName: higress
-     rules:
-       - host: <safe-host>
-         http:
-           paths:
-             - path: /internal/v1/dataplane/
-               pathType: Prefix
-               backend:
-                 service:
-                   name: agent-sandbox-router
-                   port:
-                     number: 8080
-             - path: /v1/namespaces/
-               pathType: Prefix
-               backend:
-                 service:
-                   name: agent-sandbox-router
-                   port:
-                     number: 8080
-   ```
-
-   The `/v1/namespaces/` path carries code interpreter invocations. Omit it when
-   only E2B sandboxes run in the remote cluster.
-
-5. Optional: set `router.config.upstreamOnly: true` once no caller inside the
-   remote cluster uses its Router directly.
+3. Optional: route code interpreter invocations. Add
+   `SANDBOX_UPSTREAM_ONLY=true UPSTREAM_INGRESS_INVOCATIONS=true` to step 2. The
+   Ingress then also routes `/v1/namespaces/`. The installer refuses
+   `UPSTREAM_INGRESS_INVOCATIONS=true` without `SANDBOX_UPSTREAM_ONLY=true`,
+   because the path would otherwise serve every namespace of the remote cluster.
+   With a Helm values file, `router.config.namespaceSelector` also satisfies the
+   chart.
 
 ## Register the route on the managing control plane
 
-Append the remote cluster to `SANDBOX_CLUSTER_ROUTES` and keep the existing
-pairs:
+Append the remote cluster to `SANDBOX_CLUSTER_ROUTES`, keep the existing pairs,
+and re-run `install.sh` on the managing cluster with its other variables:
 
-```yaml
-router:
-  extraEnv:
-    - name: SANDBOX_CLUSTER_ROUTES
-      value: <existing-pairs>,test-cluster=https://<safe-host>/test-cluster
+```bash
+SANDBOX_CLUSTER_ID=<managing-cluster-id> \
+SANDBOX_CLUSTER_ROUTES=<existing-pairs>,test-cluster=https://<safe-host>/test-cluster \
+./deploy/scripts/install.sh
 ```
 
 Until a cluster is in this list, the managing Workload Manager waits for a Pod IP
@@ -198,9 +172,9 @@ that reads Workspaces needs `amd.com/v1` `Workspace` in its sync list.
 
 | Change | Rollback |
 |---|---|
-| Managing route | Remove the `test-cluster` pair from `SANDBOX_CLUSTER_ROUTES` |
-| Remote Ingress | `kubectl -n agent-sandbox-system delete ingress agent-sandbox-upstream` |
-| Remote upstream key | Remove `SANDBOX_UPSTREAM_PUBLIC_KEY`, then `kubectl -n agent-sandbox-system delete secret envd-router-upstream` |
+| Managing route | Re-run `install.sh` without the `test-cluster` pair in `SANDBOX_CLUSTER_ROUTES` |
+| Remote Ingress | Re-run `install.sh` without `UPSTREAM_INGRESS_HOST` |
+| Remote upstream key | Re-run `install.sh` without the upstream key variables, then `kubectl -n agent-sandbox-system delete secret envd-router-upstream` |
 
 Removing the managing route first stops new hops to the remote cluster before its
 receiver goes away.

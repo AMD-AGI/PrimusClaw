@@ -345,6 +345,21 @@ spec:
             - name: SANDBOX_UPSTREAM_ONLY
               value: {{ $upstreamOnly | toString | quote }}
             {{- end }}
+            {{- with .Values.router.config.clusterId }}
+            - name: SANDBOX_CLUSTER_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.router.config.clusterRoutes }}
+            - name: SANDBOX_CLUSTER_ROUTES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.router.config.upstreamPublicKeySecret }}
+            - name: SANDBOX_UPSTREAM_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: public.pem
+            {{- end }}
             - name: RBAC_SUBJECT_PREFIX
               value: {{ .Values.controlplane.config.rbac.subjectPrefix | quote }}
             - name: ENABLE_WORKSPACE_SAR

@@ -11,6 +11,9 @@
 #     backed by the chart's own router Service and port;
 #   - a namespace selector renders the env var and get/list/watch on namespaces;
 #   - workspace SAR renders create on subjectaccessreviews, and defaults do not;
+#   - the multi-cluster values render their env vars, and defaults do not;
+#   - the upstream Ingress renders the hop path, and the invocations path only
+#     with upstream-only or a selector; it refuses to render without its inputs;
 #   - an enabled Ingress without a selector refuses to render.
 #
 # The renders are parsed as YAML, not grepped, so "exactly one" is a count of
@@ -90,6 +93,41 @@ if case == "defaults":
         fail("default values set NAMESPACE_SELECTOR")
     if sar_rules():
         fail("default values granted subjectaccessreviews")
+    for name in ("SANDBOX_CLUSTER_ID", "SANDBOX_CLUSTER_ROUTES", "SANDBOX_UPSTREAM_PUBLIC_KEY"):
+        if name in env_of_controlplane():
+            fail(f"default values set {name}")
+
+elif case == "cluster":
+    deps = [d for d in kind("Deployment") if d["metadata"]["name"] == "agent-sandbox-controlplane"]
+    env = {e["name"]: e for e in deps[0]["spec"]["template"]["spec"]["containers"][0].get("env", [])}
+    if env.get("SANDBOX_CLUSTER_ID", {}).get("value") != "test-cluster":
+        fail(f"SANDBOX_CLUSTER_ID: {env.get('SANDBOX_CLUSTER_ID')}")
+    if env.get("SANDBOX_CLUSTER_ROUTES", {}).get("value") != "cluster-a=https://sandbox.example.com/cluster-a,cluster-b=https://sandbox.example.com/cluster-b":
+        fail(f"SANDBOX_CLUSTER_ROUTES: {env.get('SANDBOX_CLUSTER_ROUTES')}")
+    ref = env.get("SANDBOX_UPSTREAM_PUBLIC_KEY", {}).get("valueFrom", {}).get("secretKeyRef", {})
+    if ref != {"name": "envd-router-upstream", "key": "public.pem"}:
+        fail(f"SANDBOX_UPSTREAM_PUBLIC_KEY is not public.pem of the named Secret: {env.get('SANDBOX_UPSTREAM_PUBLIC_KEY')}")
+
+elif case in ("upstream", "upstream-invocations"):
+    ings = [d for d in kind("Ingress") if d["metadata"]["name"] == "agent-sandbox-upstream"]
+    if len(ings) != 1:
+        fail(f"expected the upstream Ingress, got {[d['metadata']['name'] for d in kind('Ingress')]}")
+    ing = ings[0]
+    if ing["spec"].get("ingressClassName") != "example-class":
+        fail("ingressClassName not taken from values")
+    rules = ing["spec"]["rules"]
+    if len(rules) != 1 or rules[0].get("host") != "sandbox.example.com":
+        fail(f"expected one rule for the managing host: {rules}")
+    paths = rules[0]["http"]["paths"]
+    want = ["/internal/v1/dataplane/"] + (["/v1/namespaces/"] if case == "upstream-invocations" else [])
+    if [p["path"] for p in paths] != want or any(p["pathType"] != "Prefix" for p in paths):
+        fail(f"upstream paths {[(p['path'], p['pathType']) for p in paths]}, want Prefix {want}")
+    svcs = [s for s in kind("Service")
+            if s["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "router"]
+    for p in paths:
+        backend = p["backend"]["service"]
+        if backend["name"] != svcs[0]["metadata"]["name"] or backend["port"]["number"] != svcs[0]["spec"]["ports"][0]["port"]:
+            fail(f"backend {backend} is not the chart's router Service")
 
 elif case == "sar":
     rules = sar_rules()
@@ -175,6 +213,29 @@ check "$tmp/selector.yaml" selector
 render "$tmp/sar.yaml" --set controlplane.config.rbac.workspaceSAR=true
 check "$tmp/sar.yaml" sar
 
+cluster=(--set-string router.config.clusterId=test-cluster
+  --set-string 'router.config.clusterRoutes=cluster-a=https://sandbox.example.com/cluster-a\,cluster-b=https://sandbox.example.com/cluster-b'
+  --set-string router.config.upstreamPublicKeySecret=envd-router-upstream)
+render "$tmp/cluster.yaml" "${cluster[@]}"
+check "$tmp/cluster.yaml" cluster
+
+upstream=(--set-string router.config.clusterId=test-cluster
+  --set-string router.config.upstreamPublicKeySecret=envd-router-upstream
+  --set router.upstreamIngress.enabled=true
+  --set-string router.upstreamIngress.className=example-class
+  --set-string router.upstreamIngress.host=sandbox.example.com)
+render "$tmp/upstream.yaml" "${upstream[@]}"
+check "$tmp/upstream.yaml" upstream
+
+render "$tmp/upstream-invocations.yaml" "${upstream[@]}" \
+  --set router.upstreamIngress.invocations=true --set router.config.upstreamOnly=true
+check "$tmp/upstream-invocations.yaml" upstream-invocations
+
+render "$tmp/upstream-selector.yaml" "${upstream[@]}" \
+  --set router.upstreamIngress.invocations=true \
+  --set-string router.config.namespaceSelector=example.com/sandbox=enabled
+check "$tmp/upstream-selector.yaml" upstream-invocations
+
 render "$tmp/ingress.yaml" \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled \
   --set router.ingress.enabled=true \
@@ -250,3 +311,23 @@ for path in / /v1/ /v1/namespaces; do
     --set-string router.config.namespaceSelector=example.com/sandbox=enabled \
     --set router.ingress.enabled=true --set-string "router.ingress.path=$path"
 done
+
+# The upstream Ingress serves hops for this cluster, so it needs the cluster id,
+# the managing Router's key and the managing host.
+refused upstream-no-host "router.upstreamIngress.enabled requires router.upstreamIngress.host" \
+  --set-string router.config.clusterId=test-cluster \
+  --set-string router.config.upstreamPublicKeySecret=envd-router-upstream \
+  --set router.upstreamIngress.enabled=true
+refused upstream-no-cluster-id "router.upstreamIngress.enabled requires router.config.clusterId" \
+  --set-string router.config.upstreamPublicKeySecret=envd-router-upstream \
+  --set router.upstreamIngress.enabled=true --set-string router.upstreamIngress.host=sandbox.example.com
+refused upstream-no-key "router.upstreamIngress.enabled requires router.config.upstreamPublicKeySecret" \
+  --set-string router.config.clusterId=test-cluster \
+  --set router.upstreamIngress.enabled=true --set-string router.upstreamIngress.host=sandbox.example.com
+
+# Invocations on the upstream Ingress would otherwise expose every namespace.
+refused upstream-invocations-open "router.upstreamIngress.invocations requires router.config.upstreamOnly or router.config.namespaceSelector" \
+  --set-string router.config.clusterId=test-cluster \
+  --set-string router.config.upstreamPublicKeySecret=envd-router-upstream \
+  --set router.upstreamIngress.enabled=true --set-string router.upstreamIngress.host=sandbox.example.com \
+  --set router.upstreamIngress.invocations=true

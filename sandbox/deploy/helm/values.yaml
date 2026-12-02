@@ -176,6 +176,16 @@ router:
     # SANDBOX_UPSTREAM_PUBLIC_KEY is set only on a cluster Router in multi-cluster
     # mode; a single-cluster deployment leaves it unset.
     upstreamOnly: ""
+    # Multi-cluster mode (docs/multi-cluster.md). Empty leaves each one unset.
+    # clusterId is this control plane's SaFE cluster id (SANDBOX_CLUSTER_ID),
+    # on the managing and on each remote cluster.
+    clusterId: ""
+    # Comma-separated id=baseURL pairs of the remote clusters, set on the managing
+    # control plane only (SANDBOX_CLUSTER_ROUTES).
+    clusterRoutes: ""
+    # Secret in the release namespace whose public.pem is the managing Router's
+    # public key, set on a remote cluster only (SANDBOX_UPSTREAM_PUBLIC_KEY).
+    upstreamPublicKeySecret: ""
     # Label selector (kubectl -l syntax) of the namespaces the Router and the
     # Workload Manager serve, e.g. "example.com/sandbox=enabled". A request for
     # a namespace that does not match gets 403 namespace_not_admitted (not 404,
@@ -240,6 +250,24 @@ router:
       nginx.ingress.kubernetes.io/proxy-buffering: "off"
       nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
       nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  # Ingress on a remote cluster for the hops of the managing Router. host is
+  # the managing host, which the managing ingress keeps when it forwards
+  # /<clusterId>/ here. It requires router.config.clusterId and
+  # router.config.upstreamPublicKeySecret. invocations also routes
+  # /v1/namespaces/ for code interpreter invocations; it requires
+  # router.config.upstreamOnly or router.config.namespaceSelector.
+  upstreamIngress:
+    enabled: false
+    name: agent-sandbox-upstream
+    className: higress
+    host: ""
+    invocations: false
+    annotations:
+      higress.io/proxy-body-size: "0"
+      higress.io/proxy-buffering: "off"
+      higress.io/proxy-read-timeout: "3600"
+      higress.io/proxy-send-timeout: "3600"
+      higress.io/timeout: "3600"
   extraEnv: []
 
 # ── Workload Manager (merged into controlplane; only config/extraEnv are consumed) ──

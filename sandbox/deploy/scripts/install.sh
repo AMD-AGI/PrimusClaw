@@ -31,6 +31,17 @@
 #   IDENTITY_INTROSPECT_URL=                  # set to enable /v1 authentication (recommended)
 #   IDENTITY_TOKEN_URL=                       # token endpoint; the process exits only when ENABLE_WORKLOAD_ASSERTION=true and this is unset
 #   RBAC_SUBJECT_PREFIX=primus:               # prefix of identity users and groups in SubjectAccessReview
+#   IDENTITY_CLIENT_SECRET_NAME=              # client Secret of the identity provider; unset keeps the chart default
+#   SANDBOX_CLUSTER_ID=                       # multi-cluster: this control plane's SaFE cluster id (see sandbox/docs/multi-cluster.md)
+#   SANDBOX_CLUSTER_ROUTES=                   # managing cluster: comma-separated id=baseURL pairs of the remote clusters
+#   SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG=      # remote cluster: kubeconfig of the managing cluster; its Router public key is
+#                                             # copied into Secret envd-router-upstream (public.pem only)
+#   SANDBOX_UPSTREAM_KEY_SRC_NAMESPACE=agent-sandbox-system
+#   SANDBOX_UPSTREAM_KEY_SECRET=              # remote cluster: Secret holding public.pem; defaults to envd-router-upstream
+#                                             # when SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG is set
+#   SANDBOX_UPSTREAM_ONLY=                    # remote cluster: true limits /v1 to invocations forwarded by the managing Router
+#   UPSTREAM_INGRESS_HOST=                    # remote cluster: managing host the upstream Ingress serves (class INGRESS_CLASS)
+#   UPSTREAM_INGRESS_INVOCATIONS=false        # true also routes /v1/namespaces/; requires SANDBOX_UPSTREAM_ONLY=true
 #   ALLOW_INSECURE_NO_AUTH=false              # true = install WITHOUT auth (dev clusters only)
 #   EGRESS_ENABLED=true                       # enable EnvD egress enforcement
 #   EGRESS_EXTRA_BLOCKED_CIDRS=               # comma-separated additional CIDRs
@@ -88,6 +99,18 @@ CONTROLPLANE_INGRESS_CIDRS="${CONTROLPLANE_INGRESS_CIDRS:-}"
 SANDBOX_EXTRA_CA_CONFIGMAP="${SANDBOX_EXTRA_CA_CONFIGMAP:-}"
 SANDBOX_EXTRA_CA_NAMESPACES="${SANDBOX_EXTRA_CA_NAMESPACES:-default}"
 SANDBOX_EXTRA_CA_REQUIRED="${SANDBOX_EXTRA_CA_REQUIRED:-false}"
+IDENTITY_CLIENT_SECRET_NAME="${IDENTITY_CLIENT_SECRET_NAME:-}"
+SANDBOX_CLUSTER_ID="${SANDBOX_CLUSTER_ID:-}"
+SANDBOX_CLUSTER_ROUTES="${SANDBOX_CLUSTER_ROUTES:-}"
+SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG="${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG:-}"
+SANDBOX_UPSTREAM_KEY_SRC_NAMESPACE="${SANDBOX_UPSTREAM_KEY_SRC_NAMESPACE:-agent-sandbox-system}"
+SANDBOX_UPSTREAM_KEY_SECRET="${SANDBOX_UPSTREAM_KEY_SECRET:-}"
+if [[ -n "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" && -z "${SANDBOX_UPSTREAM_KEY_SECRET}" ]]; then
+    SANDBOX_UPSTREAM_KEY_SECRET="envd-router-upstream"
+fi
+SANDBOX_UPSTREAM_ONLY="${SANDBOX_UPSTREAM_ONLY:-}"
+UPSTREAM_INGRESS_HOST="${UPSTREAM_INGRESS_HOST:-}"
+UPSTREAM_INGRESS_INVOCATIONS="${UPSTREAM_INGRESS_INVOCATIONS:-false}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(dirname "${SCRIPT_DIR}")"
@@ -103,6 +126,19 @@ ok()   { echo -e "${GREEN}[OK]${NC}   $*"; }
 warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
 err()  { echo -e "${RED}[ERR]${NC}  $*"; exit 1; }
 section() { echo -e "\n${YELLOW}════════ $* ════════${NC}"; }
+
+# The upstream Ingress serves hops signed for this cluster, so it needs the
+# cluster id and the managing Router key. Its invocations path needs
+# upstream-only because this installer sets no namespace selector.
+if [[ -n "${UPSTREAM_INGRESS_HOST}" ]] && [[ -z "${SANDBOX_CLUSTER_ID}" || -z "${SANDBOX_UPSTREAM_KEY_SECRET}" ]]; then
+    err "UPSTREAM_INGRESS_HOST requires SANDBOX_CLUSTER_ID and the managing Router key (SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG or SANDBOX_UPSTREAM_KEY_SECRET)"
+fi
+if [[ "${UPSTREAM_INGRESS_INVOCATIONS}" == "true" && "${SANDBOX_UPSTREAM_ONLY}" != "true" ]]; then
+    err "UPSTREAM_INGRESS_INVOCATIONS=true requires SANDBOX_UPSTREAM_ONLY=true: /v1/namespaces/ would otherwise expose every namespace"
+fi
+if [[ -n "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" && ! -r "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" ]]; then
+    err "SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG=${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG} not readable"
+fi
 
 # Run cmd or print under DRY_RUN
 run() {
@@ -456,6 +492,29 @@ print(yaml.safe_dump(d))
         ;;
 esac
 
+# Remote cluster: only the public half of the managing Router's key pair is copied.
+if [[ -n "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" ]]; then
+    UPSTREAM_PUB_B64="$(kubectl --kubeconfig="${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" \
+        -n "${SANDBOX_UPSTREAM_KEY_SRC_NAMESPACE}" \
+        get secret envd-router-identity -o jsonpath='{.data.public\.pem}')" \
+        || err "cannot read envd-router-identity from ${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}"
+    TMP_UPSTREAM_PUB="$(mktemp /tmp/envd-upstream-pub.XXXXXX.pem)"
+    printf '%s' "${UPSTREAM_PUB_B64}" | base64 -d > "${TMP_UPSTREAM_PUB}" 2>/dev/null || true
+    grep -q 'BEGIN PUBLIC KEY' "${TMP_UPSTREAM_PUB}" \
+        || { rm -f "${TMP_UPSTREAM_PUB}"; err "envd-router-identity in ${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG} holds no public.pem"; }
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "  [dry-run] create secret ${SANDBOX_UPSTREAM_KEY_SECRET} (public.pem of the managing Router)"
+    else
+        kubectl -n "${NAMESPACE}" create secret generic "${SANDBOX_UPSTREAM_KEY_SECRET}" \
+            --from-file=public.pem="${TMP_UPSTREAM_PUB}" \
+            --dry-run=client -o yaml \
+            | kubectl label --local -f - app=agent-sandbox component=router --dry-run=client -o yaml \
+            | kubectl apply -f -
+    fi
+    rm -f "${TMP_UPSTREAM_PUB}"
+    ok "${SANDBOX_UPSTREAM_KEY_SECRET} holds the managing Router public key"
+fi
+
 # ── Step 4: Helm install ──────────────────────────────────────────────────────
 section "Step 4: Helm install/upgrade"
 VALUES_FILE="$(mktemp /tmp/agent-sandbox-values.XXXXXX.json)"
@@ -463,6 +522,7 @@ chmod 600 "${VALUES_FILE}"
 EGRESS_ENABLED_FOR_VALUES="${EGRESS_ENABLED}" \
 EGRESS_CIDRS_FOR_VALUES="${EGRESS_EXTRA_BLOCKED_CIDRS}" \
 INGRESS_CIDRS_FOR_VALUES="${CONTROLPLANE_INGRESS_CIDRS}" \
+CLUSTER_ROUTES_FOR_VALUES="${SANDBOX_CLUSTER_ROUTES}" \
 python3 - "${VALUES_FILE}" <<'PY'
 import ipaddress
 import json
@@ -482,6 +542,10 @@ for item in ingress:
 # release's values, so a re-run must name them again.
 if ingress:
     values["controlplane"] = {"networkPolicy": {"extraIngressCIDRs": ingress}}
+# The routes go through the values file because --set splits on commas.
+routes = os.environ["CLUSTER_ROUTES_FOR_VALUES"].strip()
+if routes:
+    values["router"] = {"config": {"clusterRoutes": routes}}
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(values, f)
 PY
@@ -536,6 +600,18 @@ if [[ -n "${RBAC_SUBJECT_PREFIX:-}" ]]; then
 fi
 [[ "${ENABLE_WORKSPACE_SAR:-false}" == "true" ]] && HELM_ARGS+=( --set "controlplane.config.rbac.workspaceSAR=true" )
 [[ "${ENABLE_WORKLOAD_ASSERTION:-false}" == "true" ]] && HELM_ARGS+=( --set "controlplane.config.identity.attestWorkloads=true" )
+[[ -n "${IDENTITY_CLIENT_SECRET_NAME}" ]] && HELM_ARGS+=( --set-string "controlplane.config.identity.clientSecret=${IDENTITY_CLIENT_SECRET_NAME}" )
+[[ -n "${SANDBOX_CLUSTER_ID}" ]] && HELM_ARGS+=( --set-string "router.config.clusterId=${SANDBOX_CLUSTER_ID}" )
+[[ -n "${SANDBOX_UPSTREAM_KEY_SECRET}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamPublicKeySecret=${SANDBOX_UPSTREAM_KEY_SECRET}" )
+[[ -n "${SANDBOX_UPSTREAM_ONLY}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamOnly=${SANDBOX_UPSTREAM_ONLY}" )
+if [[ -n "${UPSTREAM_INGRESS_HOST}" ]]; then
+    HELM_ARGS+=(
+        --set "router.upstreamIngress.enabled=true"
+        --set-string "router.upstreamIngress.host=${UPSTREAM_INGRESS_HOST}"
+        --set-string "router.upstreamIngress.className=${INGRESS_CLASS}"
+    )
+    [[ "${UPSTREAM_INGRESS_INVOCATIONS}" == "true" ]] && HELM_ARGS+=( --set "router.upstreamIngress.invocations=true" )
+fi
 if [[ -n "${IDENTITY_INTROSPECT_URL:-}" ]]; then
     HELM_ARGS+=(
         --set "router.config.enableAuth=true"
