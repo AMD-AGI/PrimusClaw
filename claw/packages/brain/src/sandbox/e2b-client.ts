@@ -1,0 +1,142 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Calls to the sandbox E2B control plane (`/sandboxes`), shared by the Hands
+ * sandbox and the multi-node cluster providers.
+ *
+ * A sandbox id (`sbx-...`) is also the name of the SaFE Workload behind it, so
+ * the Router exec path and the SaFE workload reads address it unchanged.
+ */
+
+import { E2B_API_URL, SAFE_API_URL } from "../config.js";
+
+/** Prefix of every E2B sandbox id. */
+export const E2B_SANDBOX_PREFIX = "sbx-";
+
+/** Metadata keys the control plane reads on a create. */
+export const E2B_METADATA = {
+  async: "agent-sandbox.io/async",
+  idempotencyKey: "agent-sandbox.io/idempotency-key",
+  workspace: "agent-sandbox.io/workspace",
+  nodeLabels: "agent-sandbox.io/node-labels",
+  priority: "agent-sandbox.io/priority",
+  pendingTimeout: "agent-sandbox.io/pending-timeout",
+  labelPrefix: "agent-sandbox.io/label.",
+} as const;
+
+/** Whether `id` names an E2B sandbox. */
+export function isE2bSandboxId(id: string | undefined | null): boolean {
+  return typeof id === "string" && id.startsWith(E2B_SANDBOX_PREFIX);
+}
+
+/** One control-plane answer: status, parsed JSON body (empty object when none) and raw text. */
+export interface E2bResponse {
+  status: number;
+  body: Record<string, unknown>;
+  text: string;
+}
+
+/** Options of one control-plane request. */
+export interface E2bRequestOptions {
+  method?: string;
+  apiKey: string;
+  body?: unknown;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}
+
+/** The control-plane base URL: E2B_API_URL, else SAFE_API_URL, without a trailing slash. */
+export function e2bBaseUrl(): string {
+  return (E2B_API_URL || SAFE_API_URL).trim().replace(/\/+$/, "");
+}
+
+/** URL of one sandbox detail. */
+export function e2bSandboxUrl(sandboxId: string): string {
+  return `${e2bBaseUrl()}/sandboxes/${encodeURIComponent(sandboxId)}`;
+}
+
+/** Send one request to the control plane with the caller's key. */
+export async function e2bRequest(path: string, opts: E2bRequestOptions): Promise<E2bResponse> {
+  const headers: Record<string, string> = { "X-API-Key": opts.apiKey };
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const timeout = AbortSignal.timeout(opts.timeoutMs ?? 30_000);
+  const resp = await (opts.fetchImpl ?? fetch)(`${e2bBaseUrl()}${path}`, {
+    method: opts.method ?? "GET",
+    headers,
+    ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
+    signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+  });
+  const text = await resp.text().catch(() => "");
+  let body: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = text ? JSON.parse(text) : {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+  } catch {
+    /* non-JSON body; the raw text stays in `text` */
+  }
+  return { status: resp.status, body, text };
+}
+
+/**
+ * Kill one sandbox. Returns the HTTP status; 404 means it is already gone.
+ * A pending sandbox is ended as `killed` and its Workload removed.
+ */
+export async function e2bKill(sandboxId: string, apiKey: string, timeoutMs = 30_000): Promise<number> {
+  const resp = await e2bRequest(`/sandboxes/${encodeURIComponent(sandboxId)}`, { method: "DELETE", apiKey, timeoutMs });
+  return resp.status;
+}
+
+/**
+ * A sandbox detail (`GET /sandboxes/{id}`) in the shape the workload wait
+ * reads: `phase`, `queuePosition` and `message`. `pending` reads as Pending,
+ * `running` as Running, and `ended` as Stopped for a kill and Failed otherwise,
+ * with the end reason as the message.
+ */
+export function e2bDetailAsWorkload(body: unknown): Record<string, unknown> {
+  const d = body && typeof body === "object" ? body as Record<string, unknown> : {};
+  const state = String(d.state ?? "").toLowerCase();
+  const out: Record<string, unknown> = { ...d };
+  if (state === "pending") {
+    out.phase = "Pending";
+    out.queuePosition = typeof d.queuePosition === "number" ? d.queuePosition : 0;
+    if (typeof d.pendingReason === "string") out.message = d.pendingReason;
+  } else if (state === "running") {
+    out.phase = "Running";
+  } else if (state === "ended") {
+    const reason = String(d.endReason ?? "");
+    out.phase = reason === "killed" ? "Stopped" : "Failed";
+    out.message = reason;
+  } else {
+    out.phase = "";
+  }
+  return out;
+}
+
+/** The `label.<key>` metadata of a label map, skipping empty keys. */
+export function e2bLabelMetadata(labels: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(labels ?? {})) {
+    if (key) out[`${E2B_METADATA.labelPrefix}${key}`] = value;
+  }
+  return out;
+}
+
+/** The `node-labels` metadata value (`k=v,k=v`), or undefined for none. */
+export function e2bNodeLabels(nodeLabels: Record<string, string> | undefined): string | undefined {
+  const entries = Object.entries(nodeLabels ?? {});
+  return entries.length ? entries.map(([k, v]) => `${k}=${v}`).join(",") : undefined;
+}
+
+/** A SaFE workload priority clamped to the control plane's 0 to 2. */
+export function e2bPriority(priority: number): string {
+  return String(Math.min(2, Math.max(0, Math.trunc(Number.isFinite(priority) ? priority : 0))));
+}
+
+/** The control plane's reason and message of a refused request, as one line. */
+export function e2bErrorText(resp: E2bResponse): string {
+  const reason = typeof resp.body.reason === "string" ? resp.body.reason : "";
+  const message = typeof resp.body.message === "string" ? resp.body.message : resp.text;
+  return [reason, message].filter(Boolean).join(": ").replace(/\s+/g, " ").slice(0, 500);
+}

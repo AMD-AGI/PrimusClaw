@@ -26,7 +26,7 @@ const { readWaitingState, cleanPlatformText, describeWaiting, summarizeSchedulin
 const {
   SandboxProvisionTerminalError, SANDBOX_UNAVAILABLE_REASONS, sandboxUnavailableOf,
 } = await import("../src/sandbox/errors.js");
-const { __test__, SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+const { __test__ } = await import("../src/sandbox/safe-workload-provider.js");
 
 type Body = Record<string, unknown>;
 
@@ -948,41 +948,6 @@ test("a node being added is announced once, and the scheduler's account after it
   assert.equal(ended, null);
   const lines = events.filter((e) => e.waiting).map((e) => e.log);
   assert.deepEqual(lines, ["Sandbox is waiting on the platform: the platform is adding a node for the sandbox"]);
-});
-
-// ── what the failure does to the workload, through create ────────────────────
-
-test("create ends an unschedulable sandbox with the reason and stops the workload it made", { timeout: 40_000 }, async (t) => {
-  const calls: string[] = [];
-  const events: Array<Record<string, unknown>> = [];
-  const realFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = realFetch; });
-  globalThis.fetch = (async (url: string, init?: { method?: string }) => {
-    calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
-    if (String(url).endsWith("/api/v1/workloads")) {
-      return { ok: true, status: 200, json: async () => ({ workloadId: "wl-created" }) };
-    }
-    return { ok: true, status: 200, json: async () => incident(), text: async () => "" };
-  }) as unknown as typeof fetch;
-
-  // SANDBOX_UNSCHEDULABLE_TIMEOUT_SECONDS=1 (above) and the real 5s poll: the
-  // first read starts the clock, the second trips it.
-  const err = await new SafeWorkloadProvider().create({
-    sessionId: "s1", namespace: "ns", image: "img:tag", resources: { cpu: "1" }, env: {}, platformKey: "key",
-    onEvent: async (e) => { events.push(e); },
-    // A backstop only: if the limit never fires this ends the wait (as a cancel)
-    // so the test fails on the reason below rather than hanging the process.
-    signal: AbortSignal.timeout(25_000),
-  }).then(() => null, (e: unknown) => e);
-
-  assert.ok(err instanceof SandboxProvisionTerminalError, String(err));
-  assert.equal(err.reason, "sandbox_unschedulable");
-  assert.ok(err.message.includes(INCIDENT_SUMMARY), err.message);
-  assert.doesNotMatch(err.message, IDENTIFIERS);
-  assert.doesNotMatch(JSON.stringify(events), IDENTIFIERS);
-  assert.ok(calls.includes("POST /api/v1/workloads/wl-created/stop"), `the workload is stopped: ${calls.join(", ")}`);
-  assert.ok(events.some((e) => e.waiting === "unscheduled"), "the user was told it was waiting");
-  assert.ok(events.some((e) => e.status === "failed" && e.reason === "sandbox_unschedulable"));
 });
 
 test("the setting reads in seconds, defaults to five minutes, and 0 turns it off", async () => {

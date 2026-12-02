@@ -171,6 +171,33 @@ export const TOOLS_API_URL = `${SAFE_API_URL}/claw-api/v1/tools`;
  * Read it through `sandboxRouterBases()` -- the raw string is not a URL once it holds a list.
  */
 export const SANDBOX_ROUTER_URL = env("SANDBOX_ROUTER_URL", "");
+/** Sandbox E2B control plane base (`POST ${E2B_API_URL}/sandboxes`); defaults to the SaFE host. */
+export const E2B_API_URL = env("E2B_API_URL", SAFE_API_URL).replace(/\/+$/, "");
+/** Owner-policy template the Hands sandbox is created from. */
+export const E2B_HANDS_TEMPLATE = env("E2B_HANDS_TEMPLATE", "e2b-claw-hands");
+/** Owner-policy template of a requested review's sandbox: CPU only, workspace storage off. Empty refuses a review sandbox. */
+export const E2B_REVIEW_TEMPLATE = env("E2B_REVIEW_TEMPLATE", "");
+/**
+ * The env names the Hands template accepts (its `acceptedEnvs`). Only these are
+ * sent as `envVars`; the full environment reaches Hands through the bootstrap env file.
+ * The app run and app reader ids stay in the Workload env, where the app sandbox lookup finds them.
+ */
+export const E2B_HANDS_ENV_NAMES: ReadonlySet<string> = new Set(env(
+  "E2B_HANDS_ENV_NAMES",
+  "CLAW_SESSION_ID,MCP_PORT,WORKSPACE_PATH,SAFE_API_URL,BASH_MAX_TIMEOUT_SEC,BASH_DEFAULT_TIMEOUT_SEC,"
+    + "BASH_OUTPUT_BYTES,WAIT_MAX_SEC,WAIT_DEFAULT_SEC,BG_SHELL_ENABLED,BG_SHELL_MAX_CONCURRENT,"
+    + "BG_SHELL_BUFFER_BYTES,BG_SHELL_MAX_UNREAD_RETAINED,BG_SHELL_REAP_DELAY_MS,BG_SHELL_REAP_GRACE_MS,"
+    + "HANDS_CHILD_ISOLATION,HANDS_CHILD_UID_MIN,HANDS_CHILD_UID_MAX,CLAW_APP_RUN_ID,CLAW_APP_READER_OF",
+).split(",").map((s) => s.trim()).filter(Boolean));
+/**
+ * Multi-node backend to cluster template id, `backend=templateID` comma-separated.
+ * `infera` is the disaggregated Infera cluster and `infera-aggregated` the aggregated one.
+ */
+export const E2B_MULTI_NODE_TEMPLATES: Readonly<Record<string, string>> = Object.fromEntries(env(
+  "E2B_MULTI_NODE_TEMPLATES",
+  "rayjob=e2b-claw-rayjob,infera=e2b-claw-infera,infera-aggregated=e2b-claw-infera-agg,"
+    + "atomesh=e2b-claw-atom,sglangrouter=e2b-claw-sglangrouter",
+).split(",").map((pair) => pair.split("=").map((s) => s.trim())).filter((kv) => kv.length === 2 && kv[0] && kv[1]));
 /**
  * The workspace for a sandbox that asks for no GPU (`gpu` absent or 0), when a
  * deployment keeps CPU-only sandboxes apart from GPU ones. Empty by default: every

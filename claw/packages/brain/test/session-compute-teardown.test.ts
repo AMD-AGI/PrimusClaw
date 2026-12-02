@@ -127,7 +127,7 @@ test("the binding's workspace goes with the key, whichever key it is", async () 
 test("a non-admin session's teardown completes through the real provider", async (t) => {
   // The whole path that parked sessions as cleanup_incomplete_parked: the binding names pool-cpu, the
   // key may list only there, and the provider must ask there.
-  const { SafeMultiNodeProvider } = await import("../src/sandbox/multi-node/safe-provider.js");
+  const { E2bMultiNodeProvider } = await import("../src/sandbox/multi-node/e2b-provider.js");
   bindStore({ entry: { workloadId: "w1", platformKey: "user-key", namespace: "pool-cpu" } });
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -139,7 +139,7 @@ test("a non-admin session's teardown completes through the real provider", async
   t.after(() => { globalThis.fetch = original; });
 
   const result = await destroySessionCompute(SID, "", {
-    destroyForSession: (sid, opts) => new SafeMultiNodeProvider().destroyForSession(sid, opts),
+    destroyForSession: (sid, opts) => new E2bMultiNodeProvider().destroyForSession(sid, opts),
   });
 
   assert.deepEqual(result, { complete: true, found: 1, deleted: 1 });

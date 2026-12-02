@@ -103,6 +103,35 @@ class FakeSafe {
       });
       return answer(200, { workloadId: id });
     }
+    if (url.pathname === "/sandboxes" && method === "POST") {
+      this.onCreate?.();
+      this.creates++;
+      const body = JSON.parse(init!.body!) as { envVars?: Record<string, string>; metadata?: Record<string, string> };
+      const labels: Record<string, string> = {};
+      for (const [k, v] of Object.entries(body.metadata ?? {})) {
+        if (k.startsWith("agent-sandbox.io/label.")) labels[k.slice("agent-sandbox.io/label.".length)] = v;
+      }
+      const id = `sbx-${this.workloads.length + 1}`;
+      this.workloads.push({
+        id, env: body.envVars ?? {}, labels, createdAt: Date.now(), runningAfterMs: this.runningAfterMs, stoppedAt: null,
+      });
+      return answer(202, { sandboxID: id, state: "pending" });
+    }
+    const sandbox = /^\/sandboxes\/([^/]+)$/.exec(url.pathname);
+    if (sandbox && method === "DELETE") {
+      const w = this.workloads.find((x) => x.id === sandbox[1]);
+      if (!w) return answer(404, {});
+      w.stoppedAt ??= Date.now();
+      this.stops.push({ id: w.id, at: Date.now() });
+      return answer(204, {});
+    }
+    if (sandbox && method === "GET") {
+      const w = this.workloads.find((x) => x.id === sandbox[1]);
+      if (!w) return answer(404, {});
+      const phase = this.phaseOf(w);
+      const state = phase === "Running" ? "running" : phase === "Stopped" ? "ended" : "pending";
+      return answer(200, { sandboxID: w.id, state, ...(state === "ended" ? { endReason: "killed" } : {}) });
+    }
     const stop = /^\/api\/v1\/workloads\/([^/]+)\/stop$/.exec(url.pathname);
     if (stop && method === "POST") {
       const w = this.workloads.find((x) => x.id === stop[1]);

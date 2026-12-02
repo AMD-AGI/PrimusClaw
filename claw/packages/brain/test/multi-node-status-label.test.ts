@@ -10,28 +10,31 @@ import { readFileSync } from "node:fs";
  * actually running. An infera run reporting `rayjob_provisioning` is what this
  * guards against.
  *
- * sandbox/multi-node/safe-provider.ts pulls in the k8s client (undici), which cannot load under tsx
- * here, so the contract is asserted against the source text: no hard-coded
- * `rayjob_*` status literal may survive, and every emitted event must carry the
+ * The contract is asserted against the source text: no hard-coded `rayjob_*`
+ * status literal may survive, and every event the provider emits must carry the
  * backend plus a neutral workload name.
  */
 const SRC = readFileSync(
   new URL("../src/sandbox/multi-node/safe-provider.ts", import.meta.url),
   "utf-8",
 );
+const PROVIDER_SRC = readFileSync(
+  new URL("../src/sandbox/multi-node/e2b-provider.ts", import.meta.url),
+  "utf-8",
+);
 
 test("no provisioning event hard-codes a rayjob status label", () => {
   for (const phase of ["creating", "provisioning", "ready", "reused", "failed"]) {
     assert.ok(
-      !SRC.includes(`status: "rayjob_${phase}"`),
+      !SRC.includes(`status: "rayjob_${phase}"`) && !PROVIDER_SRC.includes(`status: "rayjob_${phase}"`),
       `status: "rayjob_${phase}" is hard-coded; derive it from the backend instead`,
     );
   }
 });
 
 test("every sandboxStatus event derives its label from the backend", () => {
-  const events = SRC.split('type: "sandboxStatus"').slice(1);
-  assert.equal(events.length, 5, "expected the five provisioning events");
+  const events = PROVIDER_SRC.split('type: "sandboxStatus"').slice(1);
+  assert.equal(events.length, 4, "expected the four provisioning events");
   for (const [i, body] of events.entries()) {
     const head = body.slice(0, 400);
     assert.match(head, /status: mnStatus\(spec\.backend, "\w+"\)/, `event ${i}: status not backend-derived`);

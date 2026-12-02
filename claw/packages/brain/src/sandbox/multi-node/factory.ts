@@ -2,21 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Multi-node provider factory. Multi-node GPU clusters are provisioned through
- * the SaFE Workload API: SaFE owns cluster quota, priority and dispatch, and an
- * InferaDeployment is only meaningful once its dispatcher renders it into a
- * LeaderWorkerSet.
+ * Multi-node provider factory. Multi-node GPU clusters are created as cluster
+ * sandboxes through the sandbox E2B control plane, which charges their GPUs
+ * and creates the SaFE Workload; session teardown still finds them through
+ * the SaFE workload list.
  */
 
-import { SafeMultiNodeProvider } from "./safe-provider.js";
+import { E2bMultiNodeProvider } from "./e2b-provider.js";
 import type { MultiNodeProvider } from "./types.js";
 
-let safeProvider: MultiNodeProvider | null = null;
+let provider: MultiNodeProvider | null = null;
 
-/** Returns the SaFE multi-node provider singleton. */
+/** Returns the multi-node provider singleton. */
 export function getSafeMultiNodeProvider(): MultiNodeProvider {
-  if (!safeProvider) safeProvider = new SafeMultiNodeProvider();
-  return safeProvider;
+  if (!provider) provider = new E2bMultiNodeProvider();
+  return provider;
 }
 
 /** Returns the multi-node provider. */

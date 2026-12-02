@@ -4,9 +4,9 @@
 // What a person sees when the platform will not let their account start a
 // sandbox in the workspace Claw picked.
 //
-// SaFE refuses a workload in a workspace the account is not a member of with
-// HTTP 403 and a body that names the account's internal user id and a platform
-// error code. That body used to reach the user verbatim, as
+// The sandbox control plane refuses a sandbox in a workspace the account is not
+// a member of with HTTP 403 `user_not_in_workspace` and a body that names the
+// account's internal user id. That body used to reach the user verbatim, as
 // `Sandbox failure (sandbox_create_failed): Create Hands failed: HTTP 403 {...}`,
 // in the chat and in Teams. Asserted where each piece is enforced: the provider
 // turns the 403 into a terminal error written for the person, the model is told
@@ -39,13 +39,15 @@ type NatsEmitter = import("../src/events/emitter.js").NatsEmitter;
 
 const USER_ID = "3f9c2b7d81e04a6fa1c5d2e8b7a90c41";
 const SAFE_403 = JSON.stringify({
-  errorCode: "Primus.00003",
-  errorMessage: `The user(${USER_ID}) is not allowed to create workload, workspace: [pool-cpu]`,
+  code: 403,
+  reason: "user_not_in_workspace",
+  error_code: "user_not_in_workspace",
+  message: `user_not_in_workspace: user ${USER_ID} is not a member of workspace pool-cpu`,
 });
 
 /** Nothing a person cannot act on: no account id, no platform code, no HTTP, no JSON. */
 function assertReadable(text: string): void {
-  for (const leak of [USER_ID, "Primus.00003", "HTTP 403", "errorCode", "{", "Create Hands failed"]) {
+  for (const leak of [USER_ID, "user_not_in_workspace", "HTTP 403", "error_code", "{", "Create Hands failed"]) {
     assert.ok(!text.includes(leak), `"${leak}" reached the user: ${text}`);
   }
 }
@@ -243,5 +245,5 @@ test("a run refused the workspace provisions once, and ends saying the readable 
   // Everything the run sent toward the user, not only the final text.
   for (const e of events) assertReadable(JSON.stringify(e).replaceAll("{", "").replaceAll("Create Hands failed", ""));
   assert.ok(!JSON.stringify(events).includes(USER_ID));
-  assert.ok(!JSON.stringify(events).includes("Primus.00003"));
+  assert.ok(!JSON.stringify(events).includes("user_not_in_workspace"));
 });

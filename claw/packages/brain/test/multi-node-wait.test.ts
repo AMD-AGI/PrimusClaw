@@ -15,11 +15,10 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { ExecuteRequest } from "@claw/protocol";
 import { waitForWorkloadReady, type WorkloadWaitDeps } from "../src/sandbox/workload-wait.js";
-import { gpuPodsReady, discoverRolePods } from "../src/sandbox/multi-node/safe-pods.js";
 
 // Read when the provider module loads.
 process.env.SAFE_API_URL = "http://safe.test";
-const { SafeMultiNodeProvider } = await import("../src/sandbox/multi-node/safe-provider.js");
+const { E2bMultiNodeProvider } = await import("../src/sandbox/multi-node/e2b-provider.js");
 const { resolveTopology } = await import("../src/sandbox/multi-node/prompt-flags.js");
 
 type Entry =
@@ -51,12 +50,6 @@ function fakeClock() {
     get value() { return nowMs; },
   };
 }
-
-/** A live Infera worker pod, the shape discoverRolePods reads.
- *
- *  Resource 1 rather than 0: a colocated topology's positional roles are
- *  ["frontend", "worker"], and readiness is the worker's. */
-const workerPod = { podId: "wl-1-role1-abc-0", podIP: "10.0.0.1", phase: "Running", resourceId: 1 };
 
 interface WaitCase {
   entries: Entry[];
@@ -158,47 +151,6 @@ test("a RayJob is ready on the phase alone", async () => {
   assert.deepEqual(reaped, [], "a cluster that came up must not be reaped");
 });
 
-test("an Infera cluster reporting Running is not ready until its role pods are", async () => {
-  // Running with no live role pod is not usable: external mode addresses the
-  // pods directly over SSH. The wait continues, and the detail it finally
-  // returns is the one carrying the pods.
-  const entries: Entry[] = [
-    { status: 200, body: { phase: "Running", pods: [] } },
-    { status: 200, body: { phase: "Running", pods: [] } },
-    { status: 200, body: { phase: "Running", pods: [workerPod] } },
-  ];
-  const isReady = (d: Record<string, unknown>) =>
-    String(d.phase ?? "").toLowerCase() === "running"
-    && gpuPodsReady(discoverRolePods(d, "colocated", 30000), "colocated");
-
-  const { p, clock } = runWait({ entries, isReady });
-  const detail = await p;
-  assert.ok(Array.isArray(detail.pods) && (detail.pods as unknown[]).length === 1);
-  assert.equal(clock.value, 15_000, "it must have kept polling until the pods arrived");
-});
-
-test("an Infera role pod that dies while Running ends the wait", async () => {
-  // The case a phase check cannot see. discoverRolePods drops a dead pod, so
-  // readiness stays false while the phase says Running -- readable, dispatched,
-  // never ready. The old loop cleared its pending clock on that phase and had
-  // nothing else to stop on, leaving the cluster to its own 24h timeout.
-  const isReady = (d: Record<string, unknown>) =>
-    String(d.phase ?? "").toLowerCase() === "running"
-    && gpuPodsReady(discoverRolePods(d, "colocated", 30000), "colocated");
-
-  const { p, reaped } = runWait({
-    entries: [{ status: 200, body: { phase: "Running", pods: [{ ...workerPod, phase: "Failed" }] } }],
-    isReady,
-    deps: { unreadableTimeoutMs: 0 },
-  });
-
-  await assert.rejects(p, (err: any) => {
-    assert.equal(err.reason, "sandbox_exited_before_ready");
-    return true;
-  });
-  assert.deepEqual(reaped, ["sandbox_exited_before_ready"]);
-});
-
 // ── the queue, and what it must not do ──────────────────────────────────────
 
 test("a cluster queued past the ceiling is reaped so it stops holding GPUs", async () => {
@@ -283,20 +235,23 @@ test("progress is reported once, then throttled for the rest of the wait", async
 // ── the provider's own wiring ───────────────────────────────────────────────
 //
 // The cases above pin the rules with the readiness function written out by hand.
-// These drive the provider's real waitForRunning, which is where the rules are
-// wired to this topology: a readiness check asking about the wrong pdMode, or a
-// give-up that reaps nothing, would pass every test above.
+// These drive the provider's real waitForCluster against the sandbox control
+// plane's detail shape: a readiness check that accepts a sandbox without its
+// cluster, or a give-up that kills nothing, would pass every test above.
 
-/** A prompt's parsed topology, so the spec under test is the one a real prompt
- *  produces rather than one hand-assembled to suit. */
-function topologyFor(prompt: string) {
-  const spec = resolveTopology({ prompt } as ExecuteRequest);
-  assert.ok(spec, `prompt did not parse as multi-node: ${prompt}`);
-  return spec;
-}
+const spec = (() => {
+  const parsed = resolveTopology({ prompt: "train --nodes 2 --mn-backend rayjob --mn-image img:1" } as ExecuteRequest);
+  assert.ok(parsed);
+  return parsed;
+})();
 
-/** Records every SaFE request the provider makes, answering from a script. */
-function recordSafe(t: TestContext, reply: (method: string, url: string) => Response) {
+const cluster = {
+  kind: "RayJob",
+  roles: { head: [{ name: "rc-head-abc", ip: "10.0.0.1" }], worker: [{ name: "rc-worker-0", ip: "10.0.0.2" }] },
+};
+
+/** Records every control-plane request the provider makes, answering from a script. */
+function recordControlPlane(t: TestContext, reply: (method: string, url: string) => Response) {
   const seen: Array<{ method: string; url: string }> = [];
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -317,67 +272,38 @@ const fastClock = () => {
   };
 };
 
-test("the provider asks about readiness with its own topology", async (t) => {
-  // A colocated Infera cluster reporting Running with no live worker pod is not
-  // usable. The pod is only classified as a worker against this prompt's
-  // positional roles, so this fails if the readiness check is handed the wrong
-  // pdMode -- which no hand-written isReady could catch.
-  // The stub stops answering after ten polls and the unreadable backstop is left
-  // on, so a readiness check that never accepts this pod ends the wait with a
-  // reason instead of spinning: "readable but never ready" has no in-loop bound
-  // of its own, by design, and a test must not depend on one.
+const sandbox = (body: Record<string, unknown>) =>
+  new Response(JSON.stringify({ sandboxID: "sbx-mn", ...body }), { status: 200 });
+
+function waitForCluster(deps: WorkloadWaitDeps) {
+  return new E2bMultiNodeProvider().waitForCluster("sess-mn", "sbx-mn", "safe-key", "ws-mn", spec, async () => {}, deps);
+}
+
+test("a running sandbox is not ready until it reports its cluster", async (t) => {
   let polls = 0;
-  recordSafe(t, () => {
+  recordControlPlane(t, () => {
     polls++;
-    if (polls > 10) return new Response("stopped answering", { status: 500 });
-    return new Response(JSON.stringify({
-      phase: "Running",
-      pods: polls < 3 ? [] : [workerPod],
-    }), { status: 200 });
+    if (polls === 1) return sandbox({ state: "pending" });
+    return polls < 3 ? sandbox({ state: "running" }) : sandbox({ state: "running", cluster });
   });
   const { clock, deps } = fastClock();
 
-  const detail = await new SafeMultiNodeProvider().waitForRunning(
-    "sess-mn", "msg-mn", "mn-msg-mn-infera", "safe-key", "ws-mn",
-    topologyFor("serve --nodes 2 --mn-backend infera --mn-model m --mn-image img:1"),
-    async () => {},
-    { ...deps, unreadableTimeoutMs: 60_000, pendingTimeoutMs: 0 },
-  );
+  const detail = await waitForCluster({ ...deps, unreadableTimeoutMs: 0, pendingTimeoutMs: 0 });
 
-  assert.ok(Array.isArray(detail.pods) && (detail.pods as unknown[]).length === 1);
-  assert.equal(clock.value, 15_000, "it must have waited for the worker pod, not the phase");
+  assert.deepEqual(detail.cluster, cluster);
+  assert.equal(clock.value, 15_000, "it must have waited for the cluster, not the state");
 });
 
-test("a rayjob is ready on the phase, without asking about pods", async (t) => {
-  recordSafe(t, () => new Response(JSON.stringify({ phase: "Running", pods: [] }), { status: 200 }));
-  const { deps } = fastClock();
-
-  const detail = await new SafeMultiNodeProvider().waitForRunning(
-    "sess-mn", "msg-mn", "mn-msg-mn-rayjob", "safe-key", "ws-mn",
-    topologyFor("train --nodes 2 --mn-backend rayjob --mn-image img:1"),
-    async () => {},
-    { ...deps, unreadableTimeoutMs: 0, pendingTimeoutMs: 0 },
-  );
-
-  assert.equal(detail.phase, "Running", "a rayjob must not be held back by an empty pod list");
-});
-
-test("giving up reaps this workload, by id", async (t) => {
-  // The reason the wait ended is only half of it: a cluster left behind holds
-  // GPUs for the workload's whole timeout, and this DELETE is what stops that.
-  // Asserted on the request the provider actually made, so a reap aimed at the
-  // wrong id -- or dropped entirely -- is caught.
-  const seen = recordSafe(t, (method) =>
-    method === "DELETE" ? new Response("", { status: 204 }) : new Response("nope", { status: 500 }));
+test("giving up kills this sandbox, by id", async (t) => {
+  // A cluster left behind holds GPUs for the sandbox's whole timeout, and this
+  // DELETE is what stops that. Asserted on the request the provider made, so a
+  // kill aimed at the wrong id -- or dropped entirely -- is caught.
+  const seen = recordControlPlane(t, (method) =>
+    method === "DELETE" ? new Response(null, { status: 204 }) : new Response("nope", { status: 500 }));
   const { deps } = fastClock();
 
   await assert.rejects(
-    () => new SafeMultiNodeProvider().waitForRunning(
-      "sess-mn", "msg-mn", "mn-msg-mn-rayjob", "safe-key", "ws-mn",
-      topologyFor("train --nodes 2 --mn-backend rayjob --mn-image img:1"),
-      async () => {},
-      { ...deps, unreadableTimeoutMs: 30_000, pendingTimeoutMs: 0 },
-    ),
+    () => waitForCluster({ ...deps, unreadableTimeoutMs: 30_000, pendingTimeoutMs: 0 }),
     (err: any) => {
       assert.equal(err.reason, "sandbox_status_unreadable");
       return true;
@@ -385,25 +311,15 @@ test("giving up reaps this workload, by id", async (t) => {
   );
 
   const deletes = seen.filter((r) => r.method === "DELETE");
-  assert.equal(deletes.length, 1, "giving up must reap exactly once");
-  assert.ok(
-    deletes[0]!.url.endsWith("/api/v1/workloads/msg-mn"),
-    `the reap must address this workload, got ${deletes[0]!.url}`,
-  );
+  assert.equal(deletes.length, 1, "giving up must kill exactly once");
+  assert.ok(deletes[0]!.url.endsWith("/sandboxes/sbx-mn"), `the kill must address this sandbox, got ${deletes[0]!.url}`);
 });
 
-test("a cluster that comes up is never reaped", async (t) => {
-  // The other half of the reap: it must be reachable only from a give-up. A
-  // DELETE on a healthy bring-up would destroy the cluster the run needs.
-  const seen = recordSafe(t, () => new Response(JSON.stringify({ phase: "Running" }), { status: 200 }));
+test("a cluster that comes up is never killed", async (t) => {
+  const seen = recordControlPlane(t, () => sandbox({ state: "running", cluster }));
   const { deps } = fastClock();
 
-  await new SafeMultiNodeProvider().waitForRunning(
-    "sess-mn", "msg-mn", "mn-msg-mn-rayjob", "safe-key", "ws-mn",
-    topologyFor("train --nodes 2 --mn-backend rayjob --mn-image img:1"),
-    async () => {},
-    { ...deps, unreadableTimeoutMs: 0, pendingTimeoutMs: 0 },
-  );
+  await waitForCluster({ ...deps, unreadableTimeoutMs: 0, pendingTimeoutMs: 0 });
 
   assert.deepEqual(seen.filter((r) => r.method === "DELETE"), []);
 });
