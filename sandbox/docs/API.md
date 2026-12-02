@@ -190,7 +190,7 @@ curl -s -X POST $BASE/v1/templates \
 
 **Template built from a Dockerfile (system-admin)**
 
-The platform builds the image from `dockerfile` and uses the result as `template.fromImage`. A build failure returns `422` with the build error.
+When the control plane has an image builder configured, it builds the image from `dockerfile` and uses the result as `template.fromImage`; a build failure returns `422` with the build error. Without a builder, `dockerfile` is ignored and the template uses `spec.template.fromImage`.
 
 ```bash
 curl -s -X POST $BASE/v1/templates \
@@ -205,7 +205,7 @@ curl -s -X POST $BASE/v1/templates \
 
 **Template with a warm pool**
 
-With `warmPoolSize` above 0 the create waits up to 3 minutes for the first warm pod and validates the template. `201` carries the template with `build_status`, `build_duration` and `build_log`; a failing build returns `422` with the same fields and an `error`. A template in the control-plane namespace or with a workspace sets no `warmPoolSize` above 0 unless the caller is `system-admin`.
+With `warmPoolSize` above 0 the create waits up to 3 minutes for the first warm pod and validates the template. `201` carries the template with `build_status`, `build_duration` and `build_log`; a failing build returns `422` with the same fields and an `error`. The template is stored before the warm pod starts, so it remains after a `422`; a create with the same name returns `409` until the template is deleted. A template in the control-plane namespace or with a workspace sets no `warmPoolSize` above 0 unless the caller is `system-admin`.
 
 ```bash
 curl -s -X POST $BASE/v1/templates \
@@ -266,7 +266,7 @@ List query parameters:
 | `sortBy`    | `createdAt` (default) or `name`                     |
 | `order`     | `desc` (default) or `asc`                           |
 
-The list response is `{"totalCount": <n>, "items": [...]}`. Update returns `200` with the template, and delete returns `204`; a delete of a missing template also returns `204`. `PUT` accepts `"public": true|false` from a `system-admin` to change visibility.
+The list response is `{"totalCount": <n>, "items": [...]}`. Update returns `200` with the template, and delete returns `204`; a get, update or delete of a missing template returns `404`. `PUT` accepts `"public": true|false` from a `system-admin` to change visibility.
 
 ### Create a sandbox
 

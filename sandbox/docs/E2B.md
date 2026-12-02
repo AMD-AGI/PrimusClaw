@@ -175,7 +175,7 @@ sbx.kill()
 curl -s -X DELETE -H "Authorization: Bearer $E2B_API_KEY" $E2B_API_URL/v1/templates/<control-plane-namespace>/my-python
 ```
 
-The template namespace is the control-plane namespace; `GET /v1/templates?workspace=<workspace-id>` lists the templates of the workspace with their `metadata.namespace`.
+The template namespace is the control-plane namespace; `GET /v1/templates?workspace=<workspace-id>` lists, with their `metadata.namespace`, the templates of the workspace that the caller may read: its own and public ones, or all of them for a `system-admin` or `system-admin-readonly`.
 
 ### Managing policy templates
 
