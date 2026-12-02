@@ -16,9 +16,10 @@
  * per run, so neither can double what the other did.
  */
 import { createHash } from "node:crypto";
-import { deliveryContentType, deliveryKeyPrefix } from "@claw/protocol";
+import { deliveryContentType, deliveryKeyPrefix, modelKeyRefusalOfCode } from "@claw/protocol";
 import pino from "pino";
 import { redactPublicJson } from "../events/redaction.js";
+import { CLAW_ASSISTANT_KEY_BINDING_URL } from "../config.js";
 import { db } from "../infra/db.js";
 import { sessionWorkspacePrefix } from "../workspace/prefix.js";
 import { TEXT_DELIVERY_MAX_BYTES, textDeliveryPorts } from "./text-delivery.js";
@@ -97,11 +98,27 @@ async function runRecord(workerSessionId: string, runId: string): Promise<RunRec
   return row ?? null;
 }
 
+/**
+ * What the router is told to do about a run that failed on the gateway's refusal of the user's own key (Brain's code, `model_key_*`): the
+ * words of a failed run are not relayed, as a rule, but the code alone says nothing the router could pass on, and only the user can cure
+ * it. Made from the code, which the completion handler and the sweep both have, so that a report the handler lost reads the same when the
+ * sweep records it. Empty for any other failure.
+ */
+function keyRefusalAdvice(failureReason: string | undefined): string {
+  const refusal = modelKeyRefusalOfCode(failureReason);
+  if (!refusal) return "";
+  const url = CLAW_ASSISTANT_KEY_BINDING_URL;
+  const what = refusal === "invalid"
+    ? "The model access key the user bound in the LLM gateway was refused"
+    : "No model access key is bound for the user in the LLM gateway";
+  return ` ${what}, so no model could be called; only the user can fix it: tell them to ${refusal === "invalid" ? "update" : "add"} it in SaFE's LLM gateway settings${url ? ` (${url})` : ""}, then ask again.`;
+}
+
 function endReport(
   outcome: TurnEndOutcome, detail: { finalText?: string; failureReason?: string },
 ): WorkReport {
   if (outcome === "failed") {
-    return { kind: "failed", summary: `The run failed: ${detail.failureReason || "unknown error"}.` };
+    return { kind: "failed", summary: `The run failed: ${detail.failureReason || "unknown error"}.${keyRefusalAdvice(detail.failureReason)}` };
   }
   if (outcome === "interrupted") {
     return { kind: "failed", summary: "The run was interrupted before it reported." };

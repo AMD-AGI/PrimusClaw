@@ -41,6 +41,7 @@ import { SandboxProvisionTerminalError } from "../src/sandbox/errors.js";
 import { SandboxAttachError } from "../src/agent/attach-error.js";
 import { TASK_MAX_DELIVER } from "../src/config.js";
 import { forgetDeletedSessions, markSessionDeleted } from "../src/infra/deleted-sessions.js";
+import { INVALID_KEY_ERROR, NO_BINDING_ERROR, sdkError } from "./model-key-fixtures.js";
 
 // ── fakes ────────────────────────────────────────────────────────────────
 
@@ -557,6 +558,104 @@ test("a non-retryable error acks with failed=true and a presentable reason", asy
   assert.ok(r.types.includes("statusUpdate"));
   assert.ok(r.calls.includes("postAgentDone"), "the DAG must learn the node failed");
   assert.equal(r.transcripts.at(-1)?.failed, true);
+});
+
+// ── the gateway refused the user's own key ─────────────────────────────────
+
+/** Everything of the run that a person or an API client can read: the events, and what the DAG was told. */
+function readable(r: { events: Array<Record<string, unknown>> }, done: ExecuteResult[]): string {
+  return JSON.stringify([r.events, done]);
+}
+
+test("a run whose user's key the gateway refused ends failed with a code and a sentence for the user, and never retries", async () => {
+  const done = captureAgentDone();
+  const r = await runScenario({
+    taskId: "task-key-refused",
+    request: { llm_api_key: "ak-EXAMPLE-user-key", prompt: "what projects do we have?" },
+    sideEffects: done.sideEffects,
+    engineBehavior: async () => { throw sdkError(INVALID_KEY_ERROR, 401); },
+  });
+
+  assert.deepEqual(r.verdicts, ["ack"], "the same refusal would come back on every redelivery: terminal");
+  assert.equal(r.completion?.failed, true);
+  assert.equal(r.completion?.failure_reason, "model_key_invalid");
+  const told = String(r.completion?.final_text);
+  assert.match(told, /^The model access key bound to your account in the LLM gateway was refused/);
+  assert.equal(r.completion?.failure_message, told, "the run's row says the same");
+  const assistant = r.events.find((e) => e.type === "AssistantMessage") as { data: { content: Array<{ text: string }> } };
+  assert.equal(assistant.data.content[0].text, told, "the chat shows that sentence");
+  const result = r.events.find((e) => e.type === "ResultMessage");
+  assert.equal(result?.failure_reason, "model_key_invalid", "a reader of the stream is told why by the code");
+  assert.equal(done.seen.length, 1);
+  assert.equal(done.seen[0].failureReason, "model_key_invalid");
+  assert.equal(done.seen[0].failureMessage, told);
+  assert.equal(done.seen[0].finalText, told);
+  assert.doesNotMatch(readable(r, done.seen), /statusCode|litellm|LiteLLM|authentication_error|subscription key/i, "the gateway's JSON is for the log");
+});
+
+test("the same refusal is told in Chinese to a user who writes Chinese", async () => {
+  const r = await runScenario({
+    request: { llm_api_key: "ak-EXAMPLE-user-key", prompt: "你好，我们现在有哪些项目？" },
+    engineBehavior: async () => { throw sdkError(INVALID_KEY_ERROR, 401); },
+  });
+
+  assert.equal(r.completion?.failure_reason, "model_key_invalid");
+  assert.match(String(r.completion?.final_text), /^模型调用被拒绝：你在 LLM 网关中绑定的模型访问 Key 无效或已过期/);
+});
+
+test("a user with no key bound is told so, by its own code", async () => {
+  const r = await runScenario({
+    request: { llm_api_key: "ak-EXAMPLE-user-key", prompt: "hi" },
+    engineBehavior: async () => { throw sdkError(NO_BINDING_ERROR, 403); },
+  });
+
+  assert.deepEqual(r.verdicts, ["ack"]);
+  assert.equal(r.completion?.failure_reason, "model_key_missing");
+  assert.match(String(r.completion?.final_text), /^No model access key is bound to your account in the LLM gateway/);
+});
+
+test("the same text from a run on the deployment's own key is not the user's refusal: it keeps its handling", async () => {
+  // No key of the user's reached the model (`llm_api_key` blank, virtualKey mode): the key refused is the platform's, and telling the
+  // user to update theirs would send them to fix something that is not theirs.
+  const r = await runScenario({
+    request: { prompt: "hi" },
+    engineBehavior: async () => { throw sdkError(INVALID_KEY_ERROR, 401); },
+  });
+
+  assert.deepEqual(r.verdicts, ["ack"]);
+  assert.equal(r.completion?.failure_reason, "agent_error");
+  assert.ok(String(r.completion?.final_text).startsWith("401 {"), "the raw text, capped, as before");
+  assert.equal(r.completion?.failure_message, undefined);
+});
+
+test("a refusal on the deployment's own key is not redelivered either: it is the same refusal on every try", async () => {
+  const r = await runScenario({
+    request: { prompt: "hi" },
+    engineBehavior: async () => { throw sdkError(`${INVALID_KEY_ERROR} request req-503-77 (connection reset by gateway)`, 401); },
+  });
+
+  assert.deepEqual(r.verdicts, ["ack"]);
+  assert.equal(r.completion?.failure_reason, "agent_error", "but it is not told to the user as theirs");
+});
+
+test("a 503 that quotes the refusal is the platform's outage: it is redelivered as before", async () => {
+  const r = await runScenario({
+    request: { llm_api_key: "ak-EXAMPLE-user-key" },
+    engineBehavior: async () => { throw sdkError(INVALID_KEY_ERROR.replace(/^401/, "503"), 503); },
+  });
+
+  assert.deepEqual(r.verdicts, ["nak:5000"]);
+  assert.equal(r.completion, undefined);
+});
+
+test("a refusal that happens to carry 'timeout' and '503' is still terminal", async () => {
+  const r = await runScenario({
+    request: { llm_api_key: "ak-EXAMPLE-user-key" },
+    engineBehavior: async () => { throw sdkError(`${INVALID_KEY_ERROR} request req-503-77 (gateway timeout budget 600s)`, 401); },
+  });
+
+  assert.deepEqual(r.verdicts, ["ack"], "not nak: a redelivery meets the same refusal");
+  assert.equal(r.completion?.failure_reason, "model_key_invalid");
 });
 
 // ── terminal sandbox provisioning ──────────────────────────────────────────

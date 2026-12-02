@@ -10,7 +10,11 @@ import type { Lang } from "../locales/lang.js";
  * `fallbackLead`, and when there is no fallback or it fails too the person is told `guidance` instead of a raw error.
  */
 export interface ModelRefusal {
-  /** Which refusal, in the policy's own words ("missing", "invalid", ...). */
+  /**
+   * Which refusal, in the policy's own words ("missing", "invalid", ...). `missing` and `invalid` are also what the engine
+   * asks `guidance` and `fallbackLead` for when Claw's failure code names the refusal (`model_key_missing`, `model_key_invalid`)
+   * and `classify` read nothing: a policy that has no wording for them returns "", and the person is told in the catalog's.
+   */
   readonly kind: string;
 }
 

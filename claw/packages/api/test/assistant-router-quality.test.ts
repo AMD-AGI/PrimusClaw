@@ -327,6 +327,19 @@ describe("router quality, pure", () => {
     assert.equal(lostWhy({ ...end, interrupted: false, failed: true, finalText: "403 {\"error\":\"No APIM Key binding found. Please upload your APIM Key\"}" }), "key_missing");
     assert.equal(lostWhy({ ...end, interrupted: false, failed: true, finalText: `The gateway said: ${invalid}` }), "failed");
     assert.equal(lostWhy({ ...end, interrupted: true, fromSweeper: true, finalText: invalid }), "failed");
+    // The error as a user's turn carried it live: an error envelope and the router's class around the provider's sentence, which put the
+    // sentence further in than the shape above.
+    const live = "401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"litellm.AuthenticationError: AnthropicException - "
+      + "{ \"statusCode\": 401, \"message\": \"Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription.\" }"
+      + "\\n\\nLiteLLM: model group 'claude-sonnet-5.5' failed with the error above and no fallback model group was found for it ...\"}}";
+    assert.equal(lostWhy({ ...end, interrupted: false, failed: true, finalText: live }), "key_invalid");
+    // Brain's own code for it: the turn's text is then the sentence the user was told, not the gateway's.
+    const told = "The model access key bound to your account in the LLM gateway was refused, so the model could not be called.";
+    assert.equal(lostWhy({ ...end, interrupted: false, failed: true, finalText: told, failureReason: "model_key_invalid" }), "key_invalid");
+    assert.equal(lostWhy({ ...end, interrupted: false, failed: true, finalText: told, failureReason: "model_key_missing" }), "key_missing");
+    assert.equal(lostWhy({ ...end, interrupted: false, failed: true, finalText: told, failureReason: "agent_error" }), "failed");
+    assert.equal(lostWhy({ ...end, interrupted: false, failed: false, finalText: told, failureReason: "model_key_invalid" }), "failed", "a turn that did not fail");
+    assert.equal(lostWhy({ ...end, interrupted: true, fromSweeper: false, finalText: told, failureReason: "model_key_invalid" }), "stopped", "a stop is a stop");
     const zh = turnLostNotice(["为什么没有回答我？"], "key_invalid")!;
     assert.match(zh, /^你绑定的 APIM Key 无效或已过期/);
     assert.doesNotMatch(zh, /请再说一次/);

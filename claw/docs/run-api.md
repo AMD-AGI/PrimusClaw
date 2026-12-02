@@ -139,6 +139,14 @@ nothing more was recorded. The same code and message are on the session's `sandb
 (`status: failed`), the A2A task's status message (text, and `metadata.failure_reason`) and
 the `run.failed` notification's `summary` (`<code>: <message>`).
 
+A run whose model call the gateway refused because of the user's own key records `model_key_invalid` (the key the
+user bound is refused) or `model_key_missing` (none is bound). Its `failure_message` is the sentence the user was told, in
+their language: the key to update in SaFE's LLM gateway settings, and the page for it when the deployment sets one
+(`CLAW_ASSISTANT_KEY_BINDING_URL`); the gateway's own text stays in Brain's logs and the run's transcript, not in this field or the session's events. The failed turn's `ResultMessage` on the
+session stream carries the same code as `failure_reason`, so a chat client can say it in its own words. Such a run is
+not tried again, neither by the agent loop nor by a redelivery. A refusal of the deployment's own key (a run whose request
+carries no key of the user's), which is not the user's to cure, is `agent_error` as before.
+
 `exit_code` is `null` when no exit code was ever reported -- most often because the
 run's worker went away with its node. Null means unknown; it is not a success and not
 a failure, and callers must not read it as `0`. `signal` is `""` unless the exit code
