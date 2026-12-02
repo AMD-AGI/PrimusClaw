@@ -295,7 +295,7 @@ IDENTITY_INTROSPECT_URL=https://<identity>/oauth/introspect deploy/scripts/insta
 ALLOW_INSECURE_NO_AUTH=true deploy/scripts/install.sh
 ```
 
-`ENABLE_WORKSPACE_SAR` defaults to false: workspace use is read from the SaFE User.
+`ENABLE_WORKSPACE_SAR` defaults to false: workspace use is read from the SaFE User listed workspaces, and from the Workspaces that bind a team of the caller token (`teams`).
 A found User is reused for 30s and a missing User for 5s, so a removed member or
 administrator keeps access, and a new member waits, for up to 30s. A User read that
 cannot reach the API server is not reused and answers 503 `membership_unavailable`.

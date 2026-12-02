@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -25,10 +26,14 @@ import (
 // UserGVR is the cluster-scoped SaFE User. Its name is the user id.
 var UserGVR = schema.GroupVersionResource{Group: "amd.com", Version: "v1", Resource: "users"}
 
+// WorkspaceGVR is the cluster-scoped SaFE Workspace.
+var WorkspaceGVR = schema.GroupVersionResource{Group: "amd.com", Version: "v1", Resource: "workspaces"}
+
 // User is the SaFE User data used for membership.
 type User struct {
 	Found      bool
 	Admin      bool
+	Restricted bool
 	Workspaces []string
 }
 
@@ -59,7 +64,7 @@ func (m *UserCR) Read(ctx context.Context, userID string) (User, error) {
 	if err != nil {
 		return User{}, fmt.Errorf("%w: %v", authz.ErrUnavailable, err)
 	}
-	u := User{Found: true, Admin: isSystemAdmin(obj)}
+	u := User{Found: true, Admin: isSystemAdmin(obj), Restricted: isFrozen(obj)}
 	listed, err := listedWorkspaces(obj)
 	if err != nil {
 		return User{}, fmt.Errorf("%w: %v", authz.ErrNotInWorkspace, err)
@@ -82,6 +87,15 @@ func listedWorkspaces(obj *unstructured.Unstructured) ([]string, error) {
 	return nil, nil
 }
 
+// userFrozenType is the spec.restrictedType value of a frozen SaFE User.
+const userFrozenType = 1
+
+// isFrozen reports whether spec.restrictedType is the frozen value.
+func isFrozen(obj *unstructured.Unstructured) bool {
+	restricted, found, err := unstructured.NestedInt64(obj.Object, "spec", "restrictedType")
+	return err == nil && found && restricted == userFrozenType
+}
+
 // isSystemAdmin reports whether spec.roles contains the system-admin role.
 func isSystemAdmin(obj *unstructured.Unstructured) bool {
 	roles, _, err := unstructured.NestedStringSlice(obj.Object, "spec", "roles")
@@ -102,13 +116,58 @@ const (
 	userReadTimeout = 5 * time.Second
 )
 
-// Authorizer decides workspace use from the token and the SaFE User.
+// TeamBindings lists the workspaces bound to each team id.
+type TeamBindings interface {
+	// Read returns workspace names keyed by team id. A failed read wraps authz.ErrUnavailable.
+	Read(ctx context.Context) (map[string][]string, error)
+}
+
+// WorkspaceCR reads the team bindings of cluster-scoped SaFE Workspaces.
+type WorkspaceCR struct {
+	client dynamic.Interface
+}
+
+// NewWorkspaceCR reads Workspace objects through client.
+func NewWorkspaceCR(client dynamic.Interface) *WorkspaceCR {
+	return &WorkspaceCR{client: client}
+}
+
+// Read lists the Workspaces and maps each bound team id to the sorted names of its workspaces.
+func (w *WorkspaceCR) Read(ctx context.Context) (map[string][]string, error) {
+	if w == nil || w.client == nil {
+		return nil, fmt.Errorf("%w: Workspace client is not configured", authz.ErrUnavailable)
+	}
+	list, err := w.client.Resource(WorkspaceGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", authz.ErrUnavailable, err)
+	}
+	out := map[string][]string{}
+	for i := range list.Items {
+		obj := &list.Items[i]
+		teams, _, _ := unstructured.NestedSlice(obj.Object, "spec", "teams")
+		for _, t := range teams {
+			m, _ := t.(map[string]any)
+			if name, _ := m["name"].(string); name != "" {
+				out[name] = append(out[name], obj.GetName())
+			}
+		}
+	}
+	for team := range out {
+		sort.Strings(out[team])
+	}
+	return out, nil
+}
+
+// Authorizer decides workspace use from the token, the SaFE User and the team bindings of Workspaces.
 type Authorizer struct {
-	users   Reader
-	mu      sync.Mutex
-	entries identity.TTL[cachedUser]
-	now     func() time.Time
-	flight  singleflight.Group
+	users       Reader
+	teams       TeamBindings
+	mu          sync.Mutex
+	entries     identity.TTL[cachedUser]
+	teamEntries identity.TTL[map[string][]string]
+	now         func() time.Time
+	flight      singleflight.Group
+	teamFlight  singleflight.Group
 }
 
 type cachedUser struct {
@@ -124,9 +183,14 @@ func WithClock(now func() time.Time) Option {
 	return func(a *Authorizer) { a.now = now }
 }
 
-// New returns an authorizer that reads User objects through client.
+// WithTeamBindings sets the source of the team bindings that grant workspace use.
+func WithTeamBindings(t TeamBindings) Option {
+	return func(a *Authorizer) { a.teams = t }
+}
+
+// New returns an authorizer that reads User objects and Workspace team bindings through client.
 func New(client dynamic.Interface) *Authorizer {
-	return NewFromReader(NewUserCR(client))
+	return NewFromReader(NewUserCR(client), WithTeamBindings(NewWorkspaceCR(client)))
 }
 
 // NewFromReader returns an authorizer that reads users from r.
@@ -195,7 +259,54 @@ func (a *Authorizer) CanUseAllWorkspaces(ctx context.Context, tok identity.Token
 	return u.Admin, nil
 }
 
-// CanUseWorkspace reports whether the subject may use ws. An empty name is rejected.
+// teamBindings returns the workspaces bound to each team. A successful read is reused for 30s.
+// A failed read is not cached, and the caller sees it as unavailable.
+func (a *Authorizer) teamBindings(ctx context.Context) (map[string][]string, error) {
+	now := a.clock()
+	a.mu.Lock()
+	if b, ok := a.teamEntries.Get("bindings", now); ok {
+		a.mu.Unlock()
+		return b, nil
+	}
+	a.mu.Unlock()
+	v, err, _ := a.teamFlight.Do("bindings", func() (any, error) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userReadTimeout)
+		defer cancel()
+		b, err := a.teams.Read(rctx)
+		if err != nil {
+			return map[string][]string(nil), err
+		}
+		a.mu.Lock()
+		a.teamEntries.Put("bindings", b, now.Add(userAllowTTL), now, 1)
+		a.mu.Unlock()
+		return b, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(map[string][]string), nil
+}
+
+// teamGrants reports whether a team of the token is bound to ws. A frozen User gets no team grant,
+// and a token without teams or an authorizer without team bindings reads nothing.
+func (a *Authorizer) teamGrants(ctx context.Context, tok identity.Token, ws string, u User) (bool, error) {
+	if u.Restricted || len(tok.Teams) == 0 || a.teams == nil {
+		return false, nil
+	}
+	bound, err := a.teamBindings(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range tok.Teams {
+		if contains(bound[t], ws) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CanUseWorkspace reports whether the subject may use ws, by its User list or a team bound to ws.
+// An empty name is rejected.
 func (a *Authorizer) CanUseWorkspace(ctx context.Context, tok identity.Token, ws string) (bool, error) {
 	if ws == "" {
 		return false, authz.ErrEmptyWorkspace
@@ -210,7 +321,7 @@ func (a *Authorizer) CanUseWorkspace(ctx context.Context, tok identity.Token, ws
 	if u.Admin || (u.Found && contains(u.Workspaces, ws)) {
 		return true, nil
 	}
-	return false, nil
+	return a.teamGrants(ctx, tok, ws, u)
 }
 
 // ChooseWorkspace returns the requested workspace, or the only listed one when none was requested.
@@ -234,6 +345,13 @@ func (a *Authorizer) ChooseWorkspace(ctx context.Context, tok identity.Token, re
 	}
 	if requested != "" {
 		if u.Found && contains(u.Workspaces, requested) {
+			return requested, nil
+		}
+		ok, err := a.teamGrants(ctx, tok, requested, u)
+		if err != nil {
+			return "", err
+		}
+		if ok {
 			return requested, nil
 		}
 		return "", authz.ErrNotInWorkspace
