@@ -542,8 +542,8 @@ release version, and its `appVersion` stays `latest`.
   `failure_message`. The sentence says the model access key bound in the LLM gateway was refused (or is not bound) and to update it in SaFE's LLM
   gateway settings, in Chinese when the user's message is and in English otherwise, and ends with the page where a user binds it when
   `CLAW_ASSISTANT_KEY_BINDING_URL` is set on Brain (the setting the API already reads for the assistant's notices; a deployment that
-  sets it on the API sets it on Brain too, with `brain.extraEnv`). The gateway's own text is logged (`task.model_key_refused`, scrubbed) and stays in the run's transcript
-  (redacted, as every transcript is); it is not in the turn's text, the run's row or the session's events. Such a refusal is not tried again by the agent loop's stream retry, which read the words the gateway
+  sets it on the API sets it on Brain too, with `brain.extraEnv`). The gateway's own text stays in Brain's logs (the `task.failed` line every failure writes, unchanged, and a new
+  `task.model_key_refused` with the code and a scrubbed preview) and in the run's transcript (redacted, as every transcript is); it is not in the turn's text, the run's row or the session's events. Such a refusal is not tried again by the agent loop's stream retry, which read the words the gateway
   wraps it in ("temporarily unavailable", "timeout") as a transient fault, nor by the task's redelivery. The code and the sentence are for a run that
   called the model with the user's own key: a refusal in a run on the deployment's own key (the request carries no key of the user's) is not the user's
   to fix, so it keeps its classification and its text (though it too is not tried again), and a refusal's sentence from a 5xx, a 401 about the

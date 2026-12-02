@@ -4770,7 +4770,8 @@ class TaskRunner {
         prompt: this.request.prompt,
       });
     const finalText = taskFailure.userText;
-    // The gateway refused the user's own key: what the user reads is `finalText`; the gateway's words stay here, for the operator, scrubbed.
+    // The gateway refused the user's own key: what the user reads is `finalText`. The gateway's words are in the `task.failed` line above, as
+    // every failure's are, and this line adds the code with a scrubbed preview of them for the operator.
     const keyRefused = modelKeyRefusalOfCode(taskFailure.reason) !== null;
     if (keyRefused) {
       logger.warn(
