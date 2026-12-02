@@ -884,7 +884,7 @@ function classifyTaskFailure(rawMsg: string, err?: unknown, ctx: FailureContext 
 
   // Before the patterns below, which read single words of a body this one wraps in the router's JSON. The gateway refused the user's own
   // key (`claw-api/model-key.ts`): only they can cure it, so they are told where, in their language, and the gateway's JSON stays in the
-  // log. A run that used the deployment's own key (`ctx.userKey` false) is not the user's to cure: the platform's key keeps this handling.
+  // log and the run's transcript. A run that used the deployment's own key (`ctx.userKey` false) is not the user's to cure: the platform's key keeps this handling.
   const refusal = ctx.userKey ? modelKeyRefusalOf(msg) : null;
   if (refusal) {
     return { reason: modelKeyFailureCode(refusal), userText: modelKeyFailureText(refusal, writesChinese(ctx.prompt)) };
