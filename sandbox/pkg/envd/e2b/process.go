@@ -21,6 +21,10 @@ type Command struct {
 	Stdin  io.WriteCloser
 	Exit   <-chan int
 	Stop   func()
+	// Supervisor is the pid of the process that owns the command's tree, or 0.
+	Supervisor int
+	// Reaped is closed once the supervisor has been reaped, which means the tree is empty.
+	Reaped <-chan struct{}
 }
 
 // Starter launches a command. The process must keep running if the caller stops reading.
@@ -48,8 +52,10 @@ type proc struct {
 	bytes  int
 	trunc  bool
 	exited bool
-	code   int
-	last   time.Time
+	// leaderGone is set once the primary's exit status is read, after it was reaped.
+	leaderGone bool
+	code       int
+	last       time.Time
 }
 
 func newProc(pid int, tag string, cfg processConfig, cmd Command) *proc {
@@ -170,6 +176,7 @@ func (s *processes) startOne(req startRequest) (*proc, error) {
 		if cmd.Exit != nil {
 			code = <-cmd.Exit
 		}
+		p.markLeaderGone()
 		closed := make(chan struct{})
 		go func() {
 			wg.Wait()
@@ -343,8 +350,8 @@ func (s *processes) signal(sel selector, sig syscall.Signal) error {
 	if err != nil {
 		return err
 	}
-	if p.done() {
-		return signalGroupAfterExit(p.pid, sig)
+	if p.leaderExited() {
+		return p.signalAfterExit(sig)
 	}
 	if err := killCommand(p.pid, sig); err != nil {
 		return rpcErr("not_found", err.Error())
@@ -352,18 +359,51 @@ func (s *processes) signal(sel selector, sig syscall.Signal) error {
 	return nil
 }
 
-// signalGroupAfterExit terminates background members left in the group of a
-// command that has already exited. The kernel does not reuse a pid while it is
-// the id of a live process group, so -pid reaches only this command's group,
-// and fails once that group is empty.
-func signalGroupAfterExit(pgid int, sig syscall.Signal) error {
+// leaderExited reports whether the primary has been reaped, which leaves its pid unsafe to signal.
+func (p *proc) leaderExited() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.exited || p.leaderGone
+}
+
+func (p *proc) markLeaderGone() {
+	p.mu.Lock()
+	p.leaderGone = true
+	p.mu.Unlock()
+}
+
+// signalAfterExit terminates background members left in the command's group.
+// The primary's pid is only trusted as a group id while the group still holds
+// a member that descends from this command's supervisor. Once the supervisor
+// is reaped, or no such member remains, the pid may belong to another process
+// and the signal is refused.
+func (p *proc) signalAfterExit(sig syscall.Signal) error {
 	if sig != syscall.SIGKILL && sig != syscall.SIGTERM {
 		return rpcErr("not_found", "process not found")
 	}
-	if err := syscall.Kill(-pgid, sig); err != nil {
+	if p.cmd.Supervisor == 0 || supervisorReaped(p.cmd.Reaped) {
+		return rpcErr("not_found", "process not found")
+	}
+	if !groupHasSupervisedMember(p.pid, p.cmd.Supervisor) {
+		return rpcErr("not_found", "process not found")
+	}
+	if err := syscall.Kill(-p.pid, sig); err != nil {
 		return rpcErr("not_found", "process not found")
 	}
 	return nil
+}
+
+// supervisorReaped reports whether the reaped channel has been closed.
+func supervisorReaped(reaped <-chan struct{}) bool {
+	if reaped == nil {
+		return false
+	}
+	select {
+	case <-reaped:
+		return true
+	default:
+		return false
+	}
 }
 
 // killCommand delivers sig to the command started by the user. For SIGKILL and
