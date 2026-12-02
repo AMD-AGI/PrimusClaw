@@ -4,7 +4,8 @@
 /**
  * The identity of an application's forwarded event (hosted-app design §5.7).
  *
- * Brain publishes `{type: "appEvent", app_task_id, event}` at least once, and a
+ * Brain publishes `{type: "appEvent", app_task_id, task_id, event}` at least once (`task_id`
+ * repeats `app_task_id` for the task event stream and is not part of the identity), and a
  * crash between the publish and the cursor write makes it publish a batch
  * again. The identity that is the same across those repeats is the run and the
  * CloudEvents `id` the application gave the event, so that is what the consumer

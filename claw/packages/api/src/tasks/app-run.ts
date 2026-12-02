@@ -24,8 +24,7 @@
  * run that was not recorded is revoked.
  *
  * Nothing here executes the app. After this commits the task is dispatched as
- * any other and Brain, which does not run apps yet, refuses it as not
- * implemented.
+ * any other, and Brain runs it with its AppRunner (brain/src/apps/app-runner.ts).
  */
 import { createHash, createHmac } from "node:crypto";
 import type { PoolClient } from "pg";
