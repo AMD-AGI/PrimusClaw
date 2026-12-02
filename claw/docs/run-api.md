@@ -285,6 +285,19 @@ The task's `failure_reason` is unchanged and still carries the same text for a p
 ("app exited final with return code 3", "app run ended: restarts exhausted"); read
 `app.outcome` instead of matching on it.
 
+### Events of an app run
+
+The application's CloudEvents (manifest `events`) reach the session's event stream as
+`{type: "appEvent", app_task_id, task_id, epoch, event}`, at least once, and are kept in
+the session's history (`GET /v1/chat/sessions/{id}/messages?mode=replay`). `task_id`
+equals `app_task_id`, so `GET /v1/tasks/{id}/events` also streams a run's events while
+it is open (it replays no history). An event's identity is `(app_task_id, epoch,
+event.id)`; drop a repeat on it.
+
+Events are for progress. An event line over 64 KiB is skipped, not forwarded, so a
+report larger than that must not be sent as an event; reading a run's files back is not
+available yet.
+
 ## Walk terminal runs
 
 ```text

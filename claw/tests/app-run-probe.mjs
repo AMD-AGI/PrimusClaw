@@ -15,7 +15,8 @@
 //
 // It passes only when the run ended with `outcome.cause` `exited`, `final` and
 // return code 0, the report names this run, the input the program read equals the
-// input that was sent, and the program saw at least the GPUs that were asked for.
+// input that was sent, the program saw at least the GPUs that were asked for, and
+// its container's `cpu.max` and `memory.max` match `APP_CPU` and `APP_MEMORY_GI` when given.
 // It needs a deployment with `APP_RUNS_ENABLED=true`; anything else fails.
 //
 // Usage:
@@ -242,6 +243,17 @@ async function main() {
       try { input = JSON.parse(Buffer.from(String(data.input_b64 ?? ""), "base64").toString("utf8")); } catch { /* checked below */ }
       check("the program read the input that was sent", sameJson(input, INPUT));
       check(`the program sees at least ${GPUS} GPU device(s)`, Number(data.gpu_devices) >= GPUS, data.gpu_devices);
+      // SaFE sets a container's limits equal to its requests, so the cgroup limits show what was granted.
+      if (CPU !== undefined) {
+        const [quota, period] = String(data.cpu_max ?? "").split(" ");
+        const granted = Number(quota) / Number(period);
+        check(`cpu.max grants ${CPU} CPU`, Number.isFinite(granted) && Math.abs(granted - CPU) <= 0.001, data.cpu_max);
+      }
+      if (MEMORY_GI !== undefined) {
+        const want = MEMORY_GI * 2 ** 30;
+        const got = Number(data.memory_max);
+        check(`memory.max grants ${MEMORY_GI} GiB`, Number.isFinite(got) && Math.abs(got - want) < 4096, data.memory_max);
+      }
       const limits = Buffer.from(String(data.grant_limits_b64 ?? ""), "base64").toString("utf8");
       console.log(`container: nproc=${data.nproc} cpu.max=${data.cpu_max} memory.max=${data.memory_max}; grant limits=${limits || "(none)"}`);
     }

@@ -115,6 +115,10 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: an app run's events (`appEvent`) also carry `task_id`, equal to `app_task_id`, so `GET /v1/tasks/{id}/events`
+  streams them for the run; before, that stream dropped them. Additive: the event's identity stays
+  `(app_task_id, epoch, event.id)`, and a Brain older than this release sends events without it. See
+  `claw/docs/run-api.md`, "Events of an app run".
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
   run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
   with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and

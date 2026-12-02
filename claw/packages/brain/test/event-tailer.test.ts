@@ -79,6 +79,7 @@ test("forwards each complete event once, in order, as appEvent for the run", asy
   assert.deepEqual(r.ids(), ["1", "2", "3"]);
   assert.equal(r.published[0]!.type, "appEvent");
   assert.equal(r.published[0]!.app_task_id, RUN_ID);
+  assert.equal(r.published[0]!.task_id, RUN_ID, "the task event stream routes on task_id");
   assert.deepEqual(r.published[0]!.event, JSON.parse(ev(1)));
   await tail(r);
   assert.deepEqual(r.ids(), ["1", "2", "3"], "a second round with nothing new publishes nothing");

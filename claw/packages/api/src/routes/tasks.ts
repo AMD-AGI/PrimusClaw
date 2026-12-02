@@ -37,6 +37,7 @@ import {
 } from "../tasks/dag-expander.js";
 import { getTask, listTasksByDag } from "../tasks/db.js";
 import { readAppRunStatuses } from "../tasks/app-run-status.js";
+import { taskStreamForwards } from "../tasks/task-event-filter.js";
 import { cancelTask, retryTask } from "../tasks/lifecycle.js";
 import { newBatchId } from "../tasks/ids.js";
 import { canViewPlugin, enrichPluginToolsInline, pluginSandboxImage } from "../marketplace/plugins.js";
@@ -681,17 +682,7 @@ async function streamTaskEvents(
       for await (const m of sub) {
         try {
           const evt = JSON.parse(sc.decode(m.data)) as Record<string, unknown>;
-          const evtTaskId = typeof evt.task_id === "string" ? evt.task_id : undefined;
-          const evtMessageId = typeof evt.message_id === "string" ? evt.message_id : undefined;
-          const evtRootId = typeof evt.dag_root_task_id === "string" ? evt.dag_root_task_id : undefined;
-          if (
-            (evtRootId && evtRootId !== rootId) ||
-            (evtTaskId && !taskIds.has(evtTaskId)) ||
-            (evtMessageId && !taskIds.has(evtMessageId))
-          ) {
-            continue;
-          }
-          if (!evtRootId && !evtTaskId && !evtMessageId) continue;
+          if (!taskStreamForwards(evt, rootId, taskIds)) continue;
           reply.raw.write(`data: ${JSON.stringify(redactPublicJson(evt))}\n\n`);
         } catch {
           /* skip malformed */
