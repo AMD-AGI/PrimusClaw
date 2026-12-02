@@ -344,12 +344,46 @@ func (s *processes) signal(sel selector, sig syscall.Signal) error {
 		return err
 	}
 	if p.done() {
-		return rpcErr("not_found", "process not found")
+		return signalGroupAfterExit(p.pid, sig)
 	}
-	if err := syscall.Kill(p.pid, sig); err != nil {
+	if err := killCommand(p.pid, sig); err != nil {
 		return rpcErr("not_found", err.Error())
 	}
 	return nil
+}
+
+// signalGroupAfterExit terminates background members left in the group of a
+// command that has already exited. The kernel does not reuse a pid while it is
+// the id of a live process group, so -pid reaches only this command's group,
+// and fails once that group is empty.
+func signalGroupAfterExit(pgid int, sig syscall.Signal) error {
+	if sig != syscall.SIGKILL && sig != syscall.SIGTERM {
+		return rpcErr("not_found", "process not found")
+	}
+	if err := syscall.Kill(-pgid, sig); err != nil {
+		return rpcErr("not_found", "process not found")
+	}
+	return nil
+}
+
+// killCommand delivers sig to the command started by the user. For SIGKILL and
+// SIGTERM the whole process group is signalled when the command leads its own
+// group, so its descendants do not outlive it. Descendants that moved to
+// another session or group are not touched, and a command that does not lead
+// a group is signalled alone.
+func killCommand(pid int, sig syscall.Signal) error {
+	if (sig == syscall.SIGKILL || sig == syscall.SIGTERM) && ownsProcessGroup(pid) {
+		if err := syscall.Kill(-pid, sig); err == nil {
+			return nil
+		}
+	}
+	return syscall.Kill(pid, sig)
+}
+
+// ownsProcessGroup reports whether pid is the leader of its own process group.
+func ownsProcessGroup(pid int) bool {
+	pgid, err := syscall.Getpgid(pid)
+	return err == nil && pgid == pid
 }
 
 func (s *processes) writeInput(sel selector, data []byte) error {
