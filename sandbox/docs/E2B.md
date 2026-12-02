@@ -38,6 +38,9 @@ A sandbox runs in a SaFE workspace the caller belongs to.
 - With workspace SAR on, every caller sets metadata `agent-sandbox.io/workspace`. An omitted workspace returns `400 workspace_required`. The control plane does not list Workspaces.
 - A `system-admin` always sets metadata `agent-sandbox.io/workspace` and may choose any workspace.
 - A workspace the caller does not belong to returns `403 user_not_in_workspace`.
+- The workspace allows the `Sandbox` workload scope; otherwise SaFE refuses the sandbox Workload.
+
+Create metadata keys start with `agent-sandbox.io/`, `claw.io/` or `hyperloom.`. Any other key returns `403 metadata_not_allowed`. Platform keys (`agent-sandbox.io/node-name`, `owner-user-id`, `same-node`, `preferred-node`, `nodes`, `signing-public-key`) return `403 metadata_reserved`.
 
 ## Templates
 
@@ -111,6 +114,54 @@ A user creates a template for a workspace with `POST /v1/templates` and the `wor
 - The sandbox runs in the template workspace. The caller must belong to it, and metadata `agent-sandbox.io/workspace`, when set, must name it (`400 workspace_mismatch`).
 - The quota of the caller applies. A user template accepts no environment variables from the caller, except from a `system-admin`.
 
+#### Example: create a template and run a sandbox from it
+
+1. Create the template for a workspace. The template id is the template name.
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $E2B_API_KEY" -H "Content-Type: application/json" \
+  $E2B_API_URL/v1/templates \
+  -d '{
+    "name": "my-python",
+    "workspace": "<workspace-id>",
+    "spec": {
+      "template": {
+        "fromImage": "python:3.11-slim",
+        "steps": [{"type": "run", "args": ["pip install numpy -q"]}],
+        "resources": {
+          "requests": {"cpu": "1", "memory": "2Gi"},
+          "limits": {"cpu": "2", "memory": "4Gi"}
+        }
+      }
+    }
+  }'
+```
+
+2. Create a sandbox from it, run a command and delete it.
+
+```python
+from e2b import Sandbox
+
+sbx = Sandbox.create(
+    "my-python",
+    timeout=1800,
+    metadata={"agent-sandbox.io/workspace": "<workspace-id>"},
+    request_timeout=900,
+)
+print(sbx.commands.run("python -c 'import numpy; print(numpy.__version__)'").stdout)
+sbx.files.write("/home/sandbox/hello.txt", "hello")
+print(sbx.files.read("/home/sandbox/hello.txt"))
+sbx.kill()
+```
+
+3. Update or delete the template with the management API (see [API.md](API.md#template-examples)).
+
+```bash
+curl -s -X DELETE -H "Authorization: Bearer $E2B_API_KEY" $E2B_API_URL/v1/templates/<control-plane-namespace>/my-python
+```
+
+The template namespace is the control-plane namespace; `GET /v1/templates?workspace=<workspace-id>` lists the templates of the workspace with their `metadata.namespace`.
+
 ### Managing policy templates
 
 When the policy comes from a ConfigMap (`controlplane.config.identity.ownerPolicyConfigMap`), a `system-admin` manages its templates through the management API. The control plane must run with caller auth; every other caller gets 403.
@@ -158,8 +209,7 @@ from e2b import Sandbox
 sbx = Sandbox.create(
     "<template-id>",
     timeout=1800,
-    metadata={"purpose": "e2b-trial"},
-    # metadata={"agent-sandbox.io/workspace": "<workspace-id>"},
+    metadata={"agent-sandbox.io/workspace": "<workspace-id>"},
     # envs={"<ACCEPTED_ENV>": "<value>"},
     request_timeout=900,
 )
@@ -185,6 +235,9 @@ curl -s -X POST -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json"
   -d '{"templateID":"<template-id>","timeout":1800}' $E2B_API_URL/sandboxes
 curl -s -X POST -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
   -d '{"timeout":3600}' $E2B_API_URL/sandboxes/<sandboxID>/timeout
+# PATCH sets the timeout in the same way
+curl -s -X PATCH -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
+  -d '{"timeout":3600}' $E2B_API_URL/sandboxes/<sandboxID>
 curl -s -X DELETE -H "X-API-Key: $E2B_API_KEY" $E2B_API_URL/sandboxes/<sandboxID>
 ```
 
@@ -230,9 +283,13 @@ from e2b import Sandbox
 | 401    | `invalid_key`           | Key is unknown, inactive, or expired              |
 | 403    | `timeout_not_allowed`   | Timeout exceeds the max lifetime                  |
 | 400    | `workspace_mismatch`    | Workspace metadata differs from the template's    |
+| 400    | `workspace_required`    | The caller must set metadata `agent-sandbox.io/workspace` |
+| 400    | `template_name_reserved` | A user template name starts with `e2b-`          |
+| 400    | `template_field_not_allowed` | A non-admin caller set a restricted template field |
 | 403    | `template_not_allowed`  | Template is not allowed for the caller            |
 | 403    | `env_not_allowed`       | Environment variable is not accepted              |
 | 403    | `metadata_reserved`     | Metadata key is reserved by the platform          |
+| 403    | `metadata_not_allowed`  | Metadata key is outside `agent-sandbox.io/`, `claw.io/` and `hyperloom.` |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
 | 404    | `template_not_found`    | No template the caller may use has this id        |
