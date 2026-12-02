@@ -12,6 +12,17 @@ All traffic enters through the **Router** gateway under `/v1`. Two planes:
 | Access     | Base URL                                                                    |
 | ---------- | --------------------------------------------------------------------------- |
 | In-cluster | `http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080`   |
+| Public     | `https://<safe-host>` (path prefixes below only)                            |
+
+The public Ingress forwards these path prefixes to the Router unchanged:
+
+| Path prefix              | Purpose                          |
+| ------------------------ | -------------------------------- |
+| `/v1/templates`          | Template management              |
+| `/sandboxes`, `/v2/sandboxes` | E2B control plane ([E2B.md](E2B.md)) |
+| `/files`, `/api/files`, `/process.Process`, `/filesystem.Filesystem` | E2B data plane |
+
+The other routes in this document (`/v1/code-interpreter`, `/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are reached through the in-cluster Service.
 
 ## Authentication
 
@@ -30,6 +41,11 @@ An identity provider that cannot answer returns `503` (`caller_auth_unavailable`
 2. POST   /v1/code-interpreter                        create a sandbox -> sessionId
 3. <Sandbox API> + x-session-id                       execute / files / etc.
 4. DELETE /v1/code-interpreter/sessions/{sessionId}   delete the sandbox
+
+The `sessionId` is `<namespace>/<name>`. In a path it is either two segments
+(`/sessions/{namespace}/{name}`) or one percent-encoded segment
+(`/sessions/{namespace}%2F{name}`). A legacy opaque id (`sess_...`) is also
+accepted as one segment.
 ```
 
 ---
@@ -56,7 +72,9 @@ Source: `pkg/router/server.go`
 | PATCH  | `/v1/sandbox/sessions/{id}/policy`        | Update egress policy                     |
 | GET    | `/v1/sandbox/sessions/{id}/logs`          | Get session logs                         |
 
-Any caller may create a private template and update or delete its own private templates. Creating a public template, changing the `public` flag, changing a public template, and changing another user's template require the `system-admin` role.
+`{id}` is the `sessionId` (`<namespace>/<name>`, see Typical Flow).
+
+Any caller may create a private template and update or delete its own private templates. Changing the `public` flag, changing a public template, and changing another user's template require the `system-admin` role. A create with `"public": true` from a caller other than `system-admin` stores a private template. A caller reads its own templates and public templates; reading another user's private template returns 403.
 
 A template created with `workspace` is stored in the control-plane namespace with that workspace and can be used by E2B creates in it (see [E2B.md](E2B.md#user-templates)); its name cannot start with `e2b-`. Without `workspace`, the template is stored in `namespace`, `default` when empty. With caller authentication, a caller other than `system-admin`:
 
@@ -82,12 +100,173 @@ Key `spec` fields: `template.fromImage` (required), `template.runtimeClassName`
 (`""`=runc, `kata-qemu`=VM isolation), `template.resources`, `template.steps`
 (`run`/`env`/`workdir`), `template.sidecars`, `gpu` (`count`, `product`,
 `resourceName`, `sharedMemory`), `warmPoolSize` (default `0`),
-`maxSessionDuration` (default `24h`), `authMode` (`envd`|`none`). Template name
-must be DNS-1035 (`[a-z0-9-]`, no dots). GPU sandboxes are `runc`-only.
+`maxSessionDuration` (default `24h`), `authMode` (`envd`|`none`).
 
 `sessionTimeout` is still accepted and recorded on the Sandbox, and nothing
 acts on it: a sandbox is not reclaimed for being idle. `maxSessionDuration` is
 what ends one.
+
+### Template examples
+
+The examples use `$BASE` for the Router address and `$KEY` for a platform API key (`ak-...`). With caller authentication, a caller other than `system-admin` creates workspace templates (the `workspace` form below) and sets no `namespace`; the examples that set `namespace` are for a `system-admin` or a deployment without caller authentication.
+
+```bash
+export BASE=https://<safe-host>
+export KEY=ak-xxxx
+```
+
+**Template with steps, environment and resources**
+
+`steps` run at Pod startup before EnvD. Each step has a `type` (`run`, `env` or `workdir`) and `args`. `environment` and `resources` follow the Kubernetes container fields.
+
+```bash
+curl -s -X POST $BASE/v1/templates \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "python-data",
+    "namespace": "default",
+    "spec": {
+      "template": {
+        "fromImage": "python:3.11-slim",
+        "steps": [
+          {"type": "run", "args": ["pip install numpy pandas -q"]},
+          {"type": "env", "args": ["PYTHONPATH=/home/sandbox"]},
+          {"type": "workdir", "args": ["/home/sandbox"]}
+        ],
+        "environment": [{"name": "TZ", "value": "UTC"}],
+        "resources": {
+          "requests": {"cpu": "1", "memory": "2Gi"},
+          "limits": {"cpu": "2", "memory": "4Gi"}
+        }
+      },
+      "maxSessionDuration": "2h"
+    }
+  }'
+```
+
+A successful create returns `201` with the stored template (`metadata`, `spec`, `status`).
+
+**GPU template**
+
+```bash
+curl -s -X POST $BASE/v1/templates \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "rocm-gpu",
+    "namespace": "default",
+    "spec": {
+      "template": {"fromImage": "<image>@sha256:<digest>"},
+      "gpu": {"count": 1, "resourceName": "amd.com/gpu", "sharedMemory": "64Gi"}
+    }
+  }'
+```
+
+**Workspace template**
+
+A template with `workspace` is stored in the control-plane namespace and can be used by E2B creates in that workspace (see [E2B.md](E2B.md#user-templates)). Its name does not start with `e2b-`.
+
+```bash
+curl -s -X POST $BASE/v1/templates \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "my-python",
+    "workspace": "<workspace-id>",
+    "spec": {"template": {"fromImage": "python:3.11-slim"}}
+  }'
+```
+
+**Public template (system-admin)**
+
+```bash
+curl -s -X POST $BASE/v1/templates \
+  -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "python-shared",
+    "namespace": "default",
+    "public": true,
+    "spec": {"template": {"fromImage": "python:3.11-slim"}}
+  }'
+```
+
+**Template built from a Dockerfile (system-admin)**
+
+When the control plane has an image builder configured, it builds the image from `dockerfile` and uses the result as `template.fromImage`; a build failure returns `422` with the build error. Without a builder, `dockerfile` is ignored and the template uses `spec.template.fromImage`.
+
+```bash
+curl -s -X POST $BASE/v1/templates \
+  -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "python-custom",
+    "namespace": "default",
+    "dockerfile": "FROM python:3.11-slim\nRUN pip install requests",
+    "spec": {"template": {"fromImage": "python:3.11-slim"}}
+  }'
+```
+
+**Template with a warm pool**
+
+With `warmPoolSize` above 0 the create waits up to 3 minutes for the first warm pod and validates the template. `201` carries the template with `build_status`, `build_duration` and `build_log`; a failing build returns `422` with the same fields and an `error`. The template is stored before the warm pod starts, so it remains after a `422`; a create with the same name returns `409` until the template is deleted. A template in the control-plane namespace or with a workspace sets no `warmPoolSize` above 0 unless the caller is `system-admin`.
+
+```bash
+curl -s -X POST $BASE/v1/templates \
+  -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "python-warm",
+    "namespace": "default",
+    "spec": {"template": {"fromImage": "python:3.11-slim"}, "warmPoolSize": 2}
+  }'
+```
+
+`POST /v1/templates/stream` takes the same body and streams the build progress as SSE.
+
+**Create errors**
+
+| Status | Code                      | Cause                                              |
+| ------ | ------------------------- | -------------------------------------------------- |
+| 400    | `template_name_reserved`  | A workspace template name starts with `e2b-`       |
+| 400    | `workspace_required`      | The caller must name a workspace                   |
+| 400    | `template_field_not_allowed` | A non-admin caller set a restricted spec field  |
+| 403    | `user_not_in_workspace`   | The caller does not belong to the workspace        |
+| 409    |                           | A template with this name already exists           |
+| 422    |                           | Image build or warm pod validation failed          |
+
+**List, get, update and delete**
+
+```bash
+# List: own and public templates, newest first
+curl -s -H "Authorization: Bearer $KEY" "$BASE/v1/templates?limit=20&sortBy=name&order=asc"
+
+# List the templates of one workspace
+curl -s -H "Authorization: Bearer $KEY" "$BASE/v1/templates?workspace=<workspace-id>"
+
+# Get one template
+curl -s -H "Authorization: Bearer $KEY" $BASE/v1/templates/default/python-data
+
+# Update: the spec is replaced as a whole
+curl -s -X PUT $BASE/v1/templates/default/python-data \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"spec": {"template": {"fromImage": "python:3.12-slim"}}}'
+
+# Delete
+curl -s -X DELETE -H "Authorization: Bearer $KEY" $BASE/v1/templates/default/python-data
+```
+
+List query parameters:
+
+| Parameter   | Description                                         |
+| ----------- | --------------------------------------------------- |
+| `namespace` | Exact namespace                                     |
+| `workspace` | Exact template workspace                            |
+| `name`      | Name contains the value                             |
+| `userId`    | Exact creator user id                               |
+| `userName`  | Creator name contains the value                     |
+| `public`    | `true` for public only, `false` for private only    |
+| `limit`     | Page size, default `100`                            |
+| `offset`    | Page offset, default `0`                            |
+| `sortBy`    | `createdAt` (default) or `name`                     |
+| `order`     | `desc` (default) or `asc`                           |
+
+The list response is `{"totalCount": <n>, "items": [...]}`. Update returns `200` with the template, and delete returns `204`; a get, update or delete of a missing template returns `404`. `PUT` accepts `"public": true|false` from a `system-admin` to change visibility.
 
 ### Create a sandbox
 
@@ -101,7 +280,7 @@ Content-Type: application/json
 Returns:
 
 ```json
-{ "sessionId": "sess_xxx",
+{ "sessionId": "default/python-311-runc-a3f8k2m1",
   "sandboxName": "python-311-runc-a3f8k2m1",
   "namespace": "default",
   "entryPoints": { "default": "http://...svc.cluster.local:8080" } }
