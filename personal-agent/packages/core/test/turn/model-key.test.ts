@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import type { SseEvent } from "../../src/claw/model.js";
+import type { ModelRefusalPolicy } from "../../src/plugins/model-refusal-policy.js";
 import { runTurn } from "../../src/turn/engine/run-turn.js";
 import { TurnState } from "../../src/turn/turn-state.js";
 import { fakeRefusals, LINK, RAW401 } from "./fake-refusals.js";
@@ -46,7 +47,7 @@ function failedWith(reason: string | undefined, text = BRAIN_SAID, messageId = "
 
 const at0 = (events: SseEvent[]): Script => events.map((e) => [0, e] as const);
 
-function turnOf(events: SseEvent[], text: string, refusals?: typeof fakeRefusals): Promise<Run> {
+function turnOf(events: SseEvent[], text: string, refusals?: ModelRefusalPolicy): Promise<Run> {
   return play(at0(events), {
     request: { key: "ak-alice", text },
     ...(refusals ? { refusals } : {}),
@@ -120,16 +121,33 @@ it("a turn claw says succeeded is an answer whatever its code field holds", asyn
   assert.equal(last(run), answer);
 });
 
-it("a refusal the policy recognises keeps the policy's own words", async () => {
-  // The gateway's words in the answer, and the code beside them: the deployment's policy reads the words first.
-  const run = await turnOf(failedWith("model_key_invalid", `${RAW401}\nRetrying.`), "hello", fakeRefusals);
+it("a refusal the policy recognises by its words keeps the policy's own words, read first", async () => {
+  // An older Claw (or any producer that does not classify) carries the gateway's words, with no code beside them.
+  const run = await turnOf(failedWith(undefined, `${RAW401}\nRetrying.`), "hello", fakeRefusals);
   assert.ok(last(run).includes(LINK) && last(run).includes("not uploaded your model key"), last(run));
-  assert.ok(!last(run).includes("LLM gateway"));
+  // And when the code is there too: the policy reads the words first.
+  const both = await turnOf(failedWith("model_key_invalid", `${RAW401}\nRetrying.`), "hello", fakeRefusals);
+  assert.equal(last(both), last(run));
 });
 
-it("with a policy that does not match the words the code still tells the person", async () => {
-  const run = await turnOf(failedWith("model_key_invalid", BRAIN_SAID), "hello", fakeRefusals);
-  assert.equal(last(run), INVALID_EN);
+it("a policy that does not see the words still speaks for the code, in its own wording", async () => {
+  // Brain's sentence is the answer now, so the policy's patterns find nothing in it: Claw's code names the refusal.
+  const invalid = await turnOf(failedWith("model_key_invalid", BRAIN_SAID), "hello", fakeRefusals);
+  assert.equal(
+    last(invalid),
+    `The model key you uploaded is invalid or expired.\n\nPlease upload a valid one here:\n${LINK}\n\nThen ask me again.`,
+  );
+  const missing = await turnOf(failedWith("model_key_missing", BRAIN_SAID), "你好，我们现在有哪些项目？", fakeRefusals);
+  assert.equal(
+    last(missing),
+    `你还没有上传模型 Key，所以我暂时无法为你调用模型。\n\n请先在这里上传：\n${LINK}\n\n上传之后再问我一次。`,
+  );
+});
+
+it("a policy with no wording for the refusal leaves it to the catalog", async () => {
+  const silent = { classify: () => undefined, guidance: () => "", fallbackLead: () => "" };
+  assert.equal(last(await turnOf(failedWith("model_key_invalid", BRAIN_SAID), "hello", silent)), INVALID_EN);
+  assert.equal(last(await turnOf(failedWith("model_key_missing", BRAIN_SAID), "hello", silent)), MISSING_EN);
 });
 
 it("the turn state reads the code of a failed end and nothing before it", () => {
@@ -168,12 +186,13 @@ class Claw extends ScriptedClaw {
   }
 }
 
-async function withFallback(script: Script): Promise<{ claw: Claw; said: string[] }> {
+async function withFallback(script: Script, refusals?: ModelRefusalPolicy): Promise<{ claw: Claw; said: string[] }> {
   const clock = new Timeline();
   const bus = new Bus(clock);
   const claw = new Claw(clock, script);
   const w = world(clock, bus, claw, {
     request: { key: "ak-alice", text: "what projects do we have?", model: "model-main", fallbackModel: "model-backup" },
+    ...(refusals ? { refusals } : {}),
   });
   await clock.pump(runTurn(w.ctx, { onSession: () => {}, stopRequested: () => false }));
   await clock.drain();
@@ -212,4 +231,21 @@ it("when the fallback is refused too the person is told to fix the key", async (
     ...at0(failedWith("model_key_invalid", BRAIN_SAID, "m2")),
   ]);
   assert.equal(texts.at(-1), INVALID_EN);
+});
+
+it("a policy's own line leads the answer the fallback model gave for a refusal it read by the code", async () => {
+  const { said: texts } = await withFallback(
+    [
+      ...at0(failedWith("model_key_invalid")),
+      ...at0([
+        ev("AssistantMessage", "m2", { data: { content: [{ type: "text", text: "Here are the projects." }] } }),
+        ev("ResultMessage", "m2", { final_text: "Here are the projects.", data: { subtype: "success" } }),
+      ]),
+    ],
+    fakeRefusals,
+  );
+  assert.equal(
+    texts.at(-1),
+    `Your model key is invalid or expired, so a backup model answered. Upload a valid one to get yours back: ${LINK}\n\nHere are the projects.`,
+  );
 });

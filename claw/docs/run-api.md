@@ -143,8 +143,9 @@ A run whose model call the gateway refused because of the user's own key records
 user bound is refused) or `model_key_missing` (none is bound). Its `failure_message` is the sentence the user was told, in
 their language: the key to update in SaFE's LLM gateway settings, and the page for it when the deployment sets one
 (`CLAW_ASSISTANT_KEY_BINDING_URL`); the gateway's own text is only in the logs. The failed turn's `ResultMessage` on the
-session stream carries the same code as `failure_reason`, so a chat client can say it in its own words. Neither is tried
-again, and a refusal of the deployment's own key, which is not the user's to cure, is `agent_error` as before.
+session stream carries the same code as `failure_reason`, so a chat client can say it in its own words. Such a run is
+not tried again, neither by the agent loop nor by a redelivery. A refusal of the deployment's own key (a run whose request
+carries no key of the user's), which is not the user's to cure, is `agent_error` as before.
 
 `exit_code` is `null` when no exit code was ever reported -- most often because the
 run's worker went away with its node. Null means unknown; it is not a success and not

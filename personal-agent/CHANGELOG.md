@@ -22,12 +22,15 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 - `@primusclaw/personal-agent`: a turn Claw ended because the model gateway refused the person's own key (the `failure_reason` `model_key_invalid`
   or `model_key_missing` on the failed turn's `ResultMessage`, which Claw sends from the release that carries it, `CHANGELOG.md`, Unreleased)
   tells the person what to do about their key, in their language, instead of "The task ran into an error": the key bound in the LLM gateway was
-  refused or is not bound, and to update it in SaFE's LLM gateway settings, then ask again. It is read from the code, so it needs no refusal
-  policy; a refusal the deployment's policy recognises by its words keeps the policy's wording and is read first. Like any refusal it runs
-  again once on the fallback model when one is set (`models.fallback`), with a line in front of the answer that says why, and the person is told as above
-  when there is none or it is refused too. An older Claw sends no code and everything is as it was. The package exports only grow, by the
+  refused or is not bound, and to update it in SaFE's LLM gateway settings, then ask again. A refusal the deployment's refusal policy recognises by
+  the gateway's words is read first, as before. When the policy reads nothing and Claw's code names the refusal, the refusal is `missing` or
+  `invalid` (the two kinds `ModelRefusal.kind` now names in `src/plugins/model-refusal-policy.ts`; the Claw that classifies the failure writes its own
+  sentence as the answer, so the policy's patterns no longer find the gateway's words in it), the policy's `guidance` and `fallbackLead` are asked for
+  that kind, and a policy that returns "" for it (the public default has no wording) leaves the person the built-in text. Like any refusal it runs
+  again once on the fallback model when one is set (`models.fallback`), with a line in front of the answer that says why, and the person is told as
+  above when there is none or it is refused too. An older Claw sends no code and everything is as it was. The package exports only grow, by the
   names the shared contract adds (`TURN_FAILURE_REASON_FIELD`, `MODEL_KEY_INVALID`, `MODEL_KEY_MISSING`, `modelKeyRefusalOf`,
-  `modelKeyRefusalOfCode`, `modelKeyFailureCode` and the type `ModelKeyRefusal`); the plugin ports are unchanged.
+  `modelKeyRefusalOfCode`, `modelKeyFailureCode` and the type `ModelKeyRefusal`); the plugin ports' members are unchanged.
 
 ## 0.15.3
 
