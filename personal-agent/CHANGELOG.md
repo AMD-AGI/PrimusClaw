@@ -15,7 +15,24 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
-## Unreleased
+## 0.15.4
+
+A patch release over [0.15.3](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.3). The assistant reads the first message of every person it is on
+for, and a person it cannot reach at that moment is read the ordinary way, not told "I cannot reach your assistant" and left with no turn (#985). A plain chat turn
+on an exchanged identity token carries the person's linked key beside it, as the assistant's path does, and a person Claw holds no key of is told how to link one
+where it was "The task ran into an error" (#987). A person whose own model key the gateway refused is told what to do about it, in their language (#984).
+What the packages export only grows, by members that are optional or new (in `@primusclaw/personal-agent`: `understandingAll?` on `AssistantSettings` and
+`AssistantChatOptions`, `publicBaseUrl?` on `AssistantChatOptions`, `modelKey?` on `AssistantRouteRequest` and on the request of `AssistantChat.route`,
+the method `identityAfterFallback()` of `Credentials`, the field `failureReason` of the class `TurnState` (the `turn` namespace; its constructor sets it to "", so code that builds a
+`TurnState` with `new` is unaffected, and only an object literal typed as one would need to give it), and the names `PLATFORM_KEY_REQUIRED`, `TURN_FAILURE_REASON_FIELD`, `MODEL_KEY_INVALID`, `MODEL_KEY_MISSING`,
+`modelKeyRefusalOf`, `modelKeyRefusalOfCode`, `modelKeyFailureCode`, `ModelKeyRefusal`, `FALLBACK_CARD_INTERVAL_SECONDS` and `FALLBACK_CARD_NOTICE`; the runtime, teams and
+ingress packages export exactly what they did), so code that builds or implements them still type-checks, and the store is unchanged.
+
+**Claw:** the refusal of a turn that has no key (#987) and the code of a refused model key (#984) need `claw-v0.6.7`: deploy Claw first. With an older Claw a turn that has no key
+is started and fails as before, and a refused model key is told as before; #985 needs nothing from Claw or the connector.
+
+**Incompatible:** none. A deployment that names people in `PA_ASSISTANT_UNDERSTANDING_USERS` reads as before; `PA_ASSISTANT_UNDERSTANDING` on with no names, which stopped the
+worker at start, now means every person the assistant is on for (see Changed).
 
 ### Changed
 
@@ -36,7 +53,7 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   it (`x-api-key`), as the assistant's path and a review always did. Where Claw's callers are verified by the identity service
   (`CLAW_AUTH_PROVIDER=identity`) a service's token alone is no key, so such a turn carried no key whether or not the person had linked one, and failed with the
   gateway's "token not present" (`TurnRun.modelKey` is new and optional). A person who is bound and has linked no key, whose
-  turn Claw now refuses with `403 platform_key_required` (`CHANGELOG.md`, Unreleased: needs the Claw of this release; an older Claw starts the turn and it fails
+  turn Claw now refuses with `403 platform_key_required` (`claw-v0.6.7`: an older Claw starts the turn and it fails
   as before), is told in their language that Claw holds no API key of theirs and how to link one (the console page and `/link CODE`), instead of
   "The task ran into an error", and gets no Report a problem card: it is theirs to fix. A review's turn with that refusal is told as before.
   The assistant's older path (the assistant on for a person but not reading their message first) and the hand-over of an accepted observer suggestion sent the token alone as well, and
@@ -44,7 +61,7 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   the assistant (on either path) is told how to link a key where it was "I cannot reach your assistant just now" or "PrimusClaw rejected your linked key"
   (`AssistantChatOptions.publicBaseUrl` is new and optional: code that builds an `AssistantChat` by hand and does not pass the console's address gets the answers it had).
 - `@primusclaw/personal-agent`: a turn Claw ended because the model gateway refused the person's own key (the `failure_reason` `model_key_invalid`
-  or `model_key_missing` on the failed turn's `ResultMessage`, which Claw sends from the release that carries it, `CHANGELOG.md`, Unreleased)
+  or `model_key_missing` on the failed turn's `ResultMessage`, which Claw sends from `claw-v0.6.7`)
   tells the person what to do about their key, in their language, instead of "The task ran into an error": the key bound in the LLM gateway was
   refused or is not bound, and to update it in SaFE's LLM gateway settings, then ask again. A refusal the deployment's refusal policy recognises by
   the gateway's words is read first, as before. When the policy reads nothing and Claw's code names the refusal, the refusal is `missing` or
