@@ -413,6 +413,26 @@ it("a person the assistant understands sends with their token and model key and 
   assert.deepEqual(unreachable.claw.calls, []);
 });
 
+it("a message on the plain route sends the linked key beside the token, and none beside a key", async () => {
+  const w = world();
+  await w.chat.route({
+    userId: ALICE,
+    credential: "idt-token",
+    modelKey: "ak-alice",
+    prompt: "hello",
+    conversation: w.conversation,
+    files: [],
+  });
+  await route(w, "again");
+  assert.deepEqual(
+    w.claw.heard.map((h) => [h.key, h.modelKey]),
+    [
+      ["idt-token", "ak-alice"],
+      ["ak-alice", ""],
+    ],
+  );
+});
+
 it("a person Claw holds no key of is told how to link one, not that the assistant is out of reach or that their key was rejected", async () => {
   const refused = new ClawError(
     403,
@@ -422,7 +442,10 @@ it("a person Claw holds no key of is told how to link one, not that the assistan
     const [one = "", ...more] = said(w.surface.outbox, false).map((m) => m.replace(/^final:/, ""));
     assert.equal(more.length, 0, "told once");
     assert.ok(one.startsWith(expected), one);
-    assert.ok(one.includes("https://claw.example.com/primus-claw/teams-link"), "the console page that gives the code");
+    assert.ok(
+      one.split("\n").includes("https://claw.example.com/primus-claw/teams-link"),
+      "the console page that gives the code, on a line of its own",
+    );
     assert.ok(one.includes("/link CODE"), "the command that links it");
     assert.ok(!one.includes("/unlink") && !one.includes("cannot reach"), "neither of the other two answers");
   };

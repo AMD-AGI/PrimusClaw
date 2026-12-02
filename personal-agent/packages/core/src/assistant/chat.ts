@@ -252,6 +252,7 @@ export class AssistantChat {
   async route(request: {
     userId: string;
     credential: string;
+    modelKey?: string;
     prompt: string;
     conversation: Conversation;
     files: readonly InboundFile[];
@@ -290,6 +291,7 @@ export class AssistantChat {
   private async sayTo(request: {
     userId: string;
     credential: string;
+    modelKey?: string;
     prompt: string;
     conversation: Conversation;
     files: readonly InboundFile[];
@@ -340,6 +342,7 @@ export class AssistantChat {
         };
         await ready();
         return this.o.claw.assistant.send(request.credential, sessionId, request.prompt, {
+          ...(request.modelKey ? { modelKey: request.modelKey } : {}),
           ...(Object.keys(context).length ? { context } : {}),
           ...(this.o.pluginId === undefined ? {} : { plugin: this.o.pluginId }),
         });
