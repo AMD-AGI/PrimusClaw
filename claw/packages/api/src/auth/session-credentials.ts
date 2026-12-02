@@ -75,7 +75,7 @@ export function assertSessionCredentialsForDispatch(
  * The refusal of a turn whose caller was verified without a platform key, though the service that speaks for it is one the operator
  * named to run people's turns on their own keys, or null when the turn may start.
  *
- * Such a caller is a delegated identity token of a service in `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS` or
+ * Such a caller is a delegated identity token (RFC 8693 `act`) of a service in `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS` or
  * `CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS` that brought no `x-api-key`, and for which no key was found. Under
  * `CLAW_AUTH_PROVIDER=identity` none can be: the identity service hands a platform key to a browser session or to the key itself, and
  * the token exchange of the SaFE provider that finds a person's key does not exist there (`safeKeysOf`, reason `identity_provider`).
@@ -91,8 +91,9 @@ export function keylessTurnRefusal(
   user: Pick<UserInfo, "platformKey" | "delegation"> | null | undefined,
 ): { ok: false; error: string; message: string } | null {
   if (!user || !lacksPlatformKey(user)) return null;
-  const clientId = user.delegation?.clientId;
-  if (!clientId) return null;
+  // Delegated, as the key allowlists are: a token that names a client but has no `act` is no service acting for a person.
+  const { clientId, actorSub } = user.delegation ?? {};
+  if (!clientId || !actorSub) return null;
   const { ownKeyClientIds, delegatedKeyClientIds } = identityTokenSettings();
   if (!ownKeyClientIds.includes(clientId) && !delegatedKeyClientIds.includes(clientId)) return null;
   return {

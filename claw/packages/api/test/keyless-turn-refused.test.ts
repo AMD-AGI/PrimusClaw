@@ -11,7 +11,8 @@
  *   K3 a message that would queue behind a running turn is refused too: nothing is queued under an empty key
  *   K4 a request that starts no turn (a session created without a message) is not refused
  *   K5 the same session takes the same user's message once they bring a key: the refusal left nothing behind
- *   K6 a keyless caller of a service that is not named for keys, and one with no delegation, run as they always did
+ *   K6 a keyless caller of a service that is not named for keys, a named client's token that is not delegated, and one with no
+ *      delegation, run as they always did
  */
 import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -30,7 +31,7 @@ type Harness = import("./scenario-harness.js").Harness;
 const KEYED: UserInfo = { userId: "u-1", userName: "u-1", roles: ["default"], platformKey: "pk", virtualKey: "" };
 const KEYLESS: UserInfo = {
   userId: "u-1", userName: "u-1", roles: ["default"], platformKey: "", virtualKey: "",
-  delegation: { clientId: "svc-test" },
+  delegation: { clientId: "svc-test", actorSub: "svc-test" },
 };
 
 let h: Harness;
@@ -164,9 +165,10 @@ test("K5 the same session takes the same user's message once they bring a key", 
   });
 });
 
-test("K6 a keyless caller of a service that is not named for keys, and one with no delegation, are not refused", async () => {
+test("K6 a keyless caller of a service that is not named for keys, a named client's token that is not delegated, and one with no delegation, are not refused", async () => {
   for (const caller of [
-    { ...KEYLESS, delegation: { clientId: "svc-answers-only" } },
+    { ...KEYLESS, delegation: { clientId: "svc-answers-only", actorSub: "svc-answers-only" } },
+    { ...KEYLESS, delegation: { clientId: "svc-test" } },
     { ...KEYLESS, delegation: undefined },
   ] as UserInfo[]) {
     await h.reset();

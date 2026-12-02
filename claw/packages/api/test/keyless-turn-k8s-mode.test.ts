@@ -14,5 +14,5 @@ process.env.CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS = "svc-delegated";
 const { keylessTurnRefusal } = await import("../src/auth/session-credentials.js");
 
 test("a caller with no platform key is not refused a turn in kubernetes mode", () => {
-  assert.equal(keylessTurnRefusal({ platformKey: "", delegation: { clientId: "svc-delegated" } }), null);
+  assert.equal(keylessTurnRefusal({ platformKey: "", delegation: { clientId: "svc-delegated", actorSub: "svc-delegated" } }), null);
 });

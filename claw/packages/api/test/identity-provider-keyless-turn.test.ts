@@ -9,6 +9,7 @@
  *
  *   I1 the token alone: the first message of a session and a later message are refused, and nothing is created, published or queued
  *   I2 the same token with the person's own key beside it runs the turn on that key
+ *   I3 a token of the same client that is not delegated (no `act`: no service acts for the person) is judged as it always was
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -100,12 +101,12 @@ after(async () => {
 });
 
 /** What the provider issues a service that acts for `sub`. */
-function token(sub: string): string {
+function token(sub: string, delegated = true): string {
   return signJwt({
     key: es,
     claims: {
       iss: fake.issuer, aud: "claw-api", sub, client_id: SERVICE, scope: "openid claw.api", name: sub, jti: randomUUID(),
-      iat: nowSec(), nbf: nowSec() - 1, exp: nowSec() + 300, act: { sub: SERVICE },
+      iat: nowSec(), nbf: nowSec() - 1, exp: nowSec() + 300, ...(delegated ? { act: { sub: SERVICE } } : {}),
     },
   });
 }
@@ -146,4 +147,11 @@ test("I2 the same token with the person's own key beside it runs the turn on tha
   const next = await post(withKey(), `/v1/sessions/${id}/messages`, { content: "go on" });
   assert.equal(next.status, 200, JSON.stringify(next.body));
   assert.equal(published.length, 2);
+});
+
+test("I3 a token of the same client that is not delegated is not refused: no service is acting for the person", async () => {
+  const r = await post({ authorization: `Bearer ${token("u-alice", false)}` }, "/v1/sessions", { name: "chat", message: { content: "hi" } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(published.length, 1);
+  assert.equal(published[0]?.platform_key, "");
 });
