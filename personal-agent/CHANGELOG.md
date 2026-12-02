@@ -39,6 +39,9 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   turn Claw now refuses with `403 platform_key_required` (`CHANGELOG.md`, Unreleased: needs the Claw of this release; an older Claw starts the turn and it fails
   as before), is told in their language that Claw holds no API key of theirs and how to link one (the console page and `/link CODE`), instead of
   "The task ran into an error", and gets no Report a problem card: it is theirs to fix. A review's turn with that refusal is told as before.
+  The same person's message to the assistant (the assistant reading it first, or on the older path) is told the same, where it was "I cannot reach
+  your assistant just now" or "PrimusClaw rejected your linked key" (`AssistantChatOptions.publicBaseUrl` is new and optional: code that builds an `AssistantChat`
+  by hand and does not pass the console's address gets the answers it had).
 - `@primusclaw/personal-agent`: a turn Claw ended because the model gateway refused the person's own key (the `failure_reason` `model_key_invalid`
   or `model_key_missing` on the failed turn's `ResultMessage`, which Claw sends from the release that carries it, `CHANGELOG.md`, Unreleased)
   tells the person what to do about their key, in their language, instead of "The task ran into an error": the key bound in the LLM gateway was

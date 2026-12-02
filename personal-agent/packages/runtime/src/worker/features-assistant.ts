@@ -110,6 +110,7 @@ function assistantChat(
     users: settings.assistant.users,
     understandingAll: settings.assistant.understandingAll === true,
     understanding: settings.assistant.understandingUsers,
+    publicBaseUrl: settings.publicBaseUrl,
     pluginId: settings.claw.pluginId ?? undefined,
     assistantName: settings.botName,
     legacyTurn: (aadId) => hooks.legacyTurn(aadId),

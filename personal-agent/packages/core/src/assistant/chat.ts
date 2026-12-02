@@ -12,6 +12,8 @@ import type { JsonObject } from "../json.js";
 import { errorName } from "../errors.js";
 import type { Lang } from "../locales/lang.js";
 import { assistantChatText } from "../locales/assistant-chat.js";
+import { keyNeededText } from "../locales/key-needed.js";
+import { linkPage } from "../locales/link.js";
 import { commandText } from "../locales/commands.js";
 import { replyLanguageContext } from "../language/chosen.js";
 import { zoneOf } from "../proactive/quiet.js";
@@ -22,6 +24,7 @@ import type { Logger } from "../ports/logger.js";
 import type { Random } from "../ports/random.js";
 import type { StorePort } from "../ports/store/index.js";
 import type { Conversation, InboundFile } from "../ports/surface.js";
+import { PLATFORM_KEY_REQUIRED } from "../protocol.js";
 import { cpHead } from "../text/py-text.js";
 import { uploadFolder } from "../turn/files.js";
 import type { DirectChat } from "../direct-chat/direct-chat.js";
@@ -71,6 +74,11 @@ export interface AssistantChatOptions {
   readonly understandingAll?: boolean;
   /** PA_ASSISTANT_UNDERSTANDING_USERS, lower case (empty: nobody named). */
   readonly understanding: ReadonlySet<string>;
+  /**
+   * PUBLIC_BASE_URL: where the console page that gives a `/link` code is, for a person Claw holds no key of (absent: such a
+   * refusal is told as any other refusal of the message is).
+   */
+  readonly publicBaseUrl?: string;
   /** CLAW_PLUGIN_ID: named on each message; undefined for none. */
   readonly pluginId: number | undefined;
   /**
@@ -227,7 +235,12 @@ export class AssistantChat {
     const linkedKeyRefused = sent.error?.status === 401 || sent.error?.status === 403;
     await this.notTaken(
       request.conversation,
-      linkedKeyRefused && request.credential.startsWith("ak-") ? assistantChatText.in("en").rejected : notUnderstood,
+      this.refusedAs(
+        sent.error,
+        request.conversation,
+        request.lang,
+        linkedKeyRefused && request.credential.startsWith("ak-") ? assistantChatText.in("en").rejected : notUnderstood,
+      ),
     );
     return false;
   }
@@ -296,7 +309,14 @@ export class AssistantChat {
         return false;
       }
       await request.conversation.send(
-        text(refused && (refused.status === 401 || refused.status === 403) ? t.rejected : t.unavailable),
+        text(
+          this.refusedAs(
+            refused,
+            request.conversation,
+            this.langOf(request.userId, request.prompt),
+            refused && (refused.status === 401 || refused.status === 403) ? t.rejected : t.unavailable,
+          ),
+        ),
       );
       return true;
     }
@@ -330,7 +350,12 @@ export class AssistantChat {
       const refused = sent.error;
       await this.notTaken(
         request.conversation,
-        refused && (refused.status === 401 || refused.status === 403) ? t.rejected : t.unavailable,
+        this.refusedAs(
+          refused,
+          request.conversation,
+          handing.lang,
+          refused && (refused.status === 401 || refused.status === 403) ? t.rejected : t.unavailable,
+        ),
       );
     }
     return true;
@@ -349,7 +374,7 @@ export class AssistantChat {
     handing: Handing,
     send: (sessionId: string, ready: () => Promise<void>) => Promise<string | null>,
     knownSession?: string,
-  ): Promise<{ ok: true } | { ok: false; error: { status: number } | undefined }> {
+  ): Promise<{ ok: true } | { ok: false; error: { status: number; code: string } | undefined }> {
     let follower: TurnFollower | undefined;
     let messageId: string | undefined;
     let front: TurnInFront | undefined;
@@ -379,7 +404,7 @@ export class AssistantChat {
         "the assistant did not take a message",
         refused ? { status: refused.status } : { error: errorName(error) },
       );
-      return { ok: false, error: refused ? { status: refused.status } : undefined };
+      return { ok: false, error: refused ? { status: refused.status, code: refused.code } : undefined };
     } finally {
       front?.abandon();
       follower?.answers(messageId);
@@ -460,6 +485,23 @@ export class AssistantChat {
             };
       },
     };
+  }
+
+  /**
+   * What a person is told when Claw refused their message: when it holds no API key of theirs to run it with (403
+   * `platform_key_required`, `claw-api/platform-key.ts`), which key and how to link one, since a retry cannot cure that and their
+   * linked key was not rejected (they have none); otherwise `otherwise`.
+   */
+  private refusedAs(
+    refused: { readonly status: number; readonly code: string } | undefined,
+    conversation: Conversation,
+    lang: Lang,
+    otherwise: string,
+  ): string {
+    const base = this.o.publicBaseUrl;
+    if (base === undefined || refused?.status !== 403 || refused.code !== PLATFORM_KEY_REQUIRED) return otherwise;
+    const { channel, name } = conversation.caps;
+    return keyNeededText.in(lang).keyNeeded({ page: linkPage(base, channel), channel: name });
   }
 
   /** The message did not reach the assistant: said in the receipt's place when one is open (it closes it), else as a message. */
