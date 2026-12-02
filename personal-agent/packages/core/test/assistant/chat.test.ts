@@ -442,8 +442,9 @@ it("a person Claw holds no key of is told how to link one, not that the assistan
     const [one = "", ...more] = said(w.surface.outbox, false).map((m) => m.replace(/^final:/, ""));
     assert.equal(more.length, 0, "told once");
     assert.ok(one.startsWith(expected), one);
-    assert.ok(
-      one.split("\n").includes("https://claw.example.com/primus-claw/teams-link"),
+    assert.equal(
+      one.split("\n").find((line) => line.startsWith("http")),
+      "https://claw.example.com/primus-claw/teams-link",
       "the console page that gives the code, on a line of its own",
     );
     assert.ok(one.includes("/link CODE"), "the command that links it");
