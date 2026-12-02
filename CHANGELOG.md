@@ -547,7 +547,7 @@ release version, and its `appVersion` stays `latest`.
   wraps it in ("temporarily unavailable", "timeout") as a transient fault, nor by the task's redelivery. A refusal in a run that called the model with
   the deployment's own key (the request carries no key of the user's), a refusal's sentence from a 5xx, a 401 about the platform's own key
   (`invalid x-api-key`) and a 401 that wraps an upstream connection failure keep the handling they had. The assistant reads the same
-  refusal by its code (a worker's failed report to the router carries the sentence, so the router can tell the user what to do; with model choice on, a turn the
+  refusal by its code (a worker's failed report to the router, written by the completion handler or by the sweep, says from the code what to tell the user; with model choice on, a turn the
   gateway refused is also run again on the fallback model as before), and now also by the live text, whose provider sentence sits further inside the gateway's JSON than its old reading
   looked: such a turn was reported as "say it again" and was not run again on the fallback model. Deploy the API before Brain: an API
   without this change reads a turn from this Brain as a plain failure, so the assistant does not run it again on the fallback model and tells the user "say it again".
