@@ -36,7 +36,13 @@ export class FakeAssistant {
   readonly observed: { owner: string; scope: string; content: string; messageId: string }[] = [];
   readonly records = new Map<string, JsonObject[]>();
   readonly heard: string[] = [];
-  readonly sends: { key: string; sessionId: string; text: string; plugin: number | undefined }[] = [];
+  readonly sends: {
+    key: string;
+    sessionId: string;
+    text: string;
+    plugin: number | undefined;
+    modelKey: string | undefined;
+  }[] = [];
   readonly calls: string[] = [];
   observeOn = true;
   /** The next `send` fails with this status. */
@@ -65,11 +71,16 @@ export class FakeAssistant {
     return Promise.resolve({ sessionId: `assistant-${key}`, created: false });
   }
 
-  send(key: string, sessionId: string, text: string, options: { plugin?: number } = {}): Promise<string | null> {
+  send(
+    key: string,
+    sessionId: string,
+    text: string,
+    options: { plugin?: number; modelKey?: string } = {},
+  ): Promise<string | null> {
     this.calls.push(`send ${key}`);
     if (this.sendFailure !== undefined) return Promise.reject(new ClawError(this.sendFailure));
     this.heard.push(text);
-    this.sends.push({ key, sessionId, text, plugin: options.plugin });
+    this.sends.push({ key, sessionId, text, plugin: options.plugin, modelKey: options.modelKey });
     return Promise.resolve("m-1");
   }
 }
@@ -202,7 +213,13 @@ export function record(world: ObserveWorld, ...turns: [string, JsonObject[]][]):
 }
 
 /** Alice presses `op` under the suggestion card `cardId`. */
-export async function press(world: ObserveWorld, cardId: string, op: string, user: UserRef = USER_A): Promise<void> {
+export async function press(
+  world: ObserveWorld,
+  cardId: string,
+  op: string,
+  user: UserRef = USER_A,
+  credential?: string,
+): Promise<void> {
   const ref: ConversationRef = { id: `conv-${user.id}`, kind: "personal", tenantId: "t", wire: {} };
   const click: ClickRoute = {
     sender: user,
@@ -227,7 +244,7 @@ export async function press(world: ObserveWorld, cardId: string, op: string, use
       return Promise.resolve(true);
     },
   };
-  await world.observer.clicks.withCredential?.(click, world.store.links.getKey(user.id) ?? "");
+  await world.observer.clicks.withCredential?.(click, credential ?? world.store.links.getKey(user.id) ?? "");
 }
 
 export function board(world: ObserveWorld, user: UserRef = USER_A): Promise<void> {
