@@ -104,10 +104,10 @@ test("a message of a person the assistant understands is logged as the assistant
   noWordsOrIds(lines);
 });
 
-test("a message of a person the assistant understands but cannot reach yet is not logged as started on any route", async () => {
+test("a message of a person the assistant understands but cannot reach now is read the ordinary way and logged as the legacy route", async () => {
   const w = world({
     assistant: {
-      on: () => true,
+      on: () => false,
       understands: () => true,
       reachable: () => false,
       understand: () => Promise.resolve(false),
@@ -118,8 +118,8 @@ test("a message of a person the assistant understands but cannot reach yet is no
   link(w, ALICE.id, KEY);
   await w.router.handle(message(`${MARK} connect my dev environment`));
   await w.router.settled();
-  assert.deepEqual(w.turns.calls, []);
-  assert.deepEqual(started, []);
+  assert.equal(w.turns.calls.length, 1, "(a plain session was used: the person is not left with no turn)");
+  assert.deepEqual(started, [{ platform: "unknown", chat: "1:1", route: "legacy" }]);
 });
 
 test("the line names the client platform and the review route, and nothing else", () => {

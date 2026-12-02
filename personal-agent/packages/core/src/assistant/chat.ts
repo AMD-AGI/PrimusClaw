@@ -67,7 +67,9 @@ export interface AssistantChatOptions {
   readonly enabled: boolean;
   /** ASSISTANT_USERS, lower case (empty: everybody the switch is on for). */
   readonly users: ReadonlySet<string>;
-  /** PA_ASSISTANT_UNDERSTANDING_USERS, lower case (empty: nobody). */
+  /** PA_ASSISTANT_UNDERSTANDING on for everybody the assistant is on for (no names, or "*"); absent: the named people only. */
+  readonly understandingAll?: boolean;
+  /** PA_ASSISTANT_UNDERSTANDING_USERS, lower case (empty: nobody named). */
   readonly understanding: ReadonlySet<string>;
   /** CLAW_PLUGIN_ID: named on each message; undefined for none. */
   readonly pluginId: number | undefined;
@@ -127,9 +129,13 @@ export class AssistantChat {
     );
   }
 
-  /** Every 1:1 message of this person that is not an exact command goes to their assistant first. */
+  /**
+   * Every 1:1 message of this person that is not an exact command goes to their assistant first: they are named, or the switch is
+   * on for everybody, and the assistant is on for them. (Whether it can be reached now is `reachable`: the router reads that too,
+   * and a person it cannot reach is read the ordinary way.)
+   */
   understands(userId: string): boolean {
-    return this.o.understanding.has(userId.toLowerCase()) && this.forUser(userId);
+    return (this.o.understandingAll === true || this.o.understanding.has(userId.toLowerCase())) && this.forUser(userId);
   }
 
   /** The assistant can answer this person: their subscription has its events and their Claw user id is known. */
@@ -175,7 +181,8 @@ export class AssistantChat {
 
   /**
    * A message of a person the assistant understands, with the chat's context. True when the assistant has it; otherwise the
-   * person was told it could not be reached and nothing else was done with it.
+   * person was told it could not be reached and nothing else was done with it. (The router reads a person the assistant cannot
+   * reach the ordinary way and does not come here: this is for one that stopped being reachable since.)
    */
   async understand(request: {
     userId: string;

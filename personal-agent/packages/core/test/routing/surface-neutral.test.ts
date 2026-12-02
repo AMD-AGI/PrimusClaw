@@ -71,7 +71,7 @@ test("the assistant is told the message came through the conversation's own chan
       ...deps.assistant,
       on: () => true,
       understands: () => true,
-      reachable: () => false,
+      reachable: () => true,
       understand: (request: { context: JsonObject }) => {
         heard.push(request.context);
         return Promise.resolve(true);

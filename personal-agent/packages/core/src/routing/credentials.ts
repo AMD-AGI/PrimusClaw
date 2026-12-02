@@ -22,6 +22,13 @@ export class CredentialUnavailable extends Error {
 export const IDENTITY_CARD_INTERVAL_SECONDS = 24 * 3600;
 /** Its kind in the store's notice record (`claimGithubNotice`): the time it was last sent to the person. */
 export const IDENTITY_CARD_NOTICE = "identity_card";
+/**
+ * The identity card beside a message the assistant could not take (`identityAfterFallback`) goes to a person once, and again
+ * only after this long if they still have not confirmed.
+ */
+export const FALLBACK_CARD_INTERVAL_SECONDS = 365 * 24 * 3600;
+/** Its kind in the same record. */
+export const FALLBACK_CARD_NOTICE = "identity_card_fallback";
 
 type CredentialDeps = Pick<RouterDeps, "store" | "exchange" | "config" | "logger">;
 
@@ -93,18 +100,38 @@ export class Credentials {
    * before such an answer: connecting a machine and the rest of what a key may do are not held behind it.
    */
   async identityAfterRefusal(chat: Chat): Promise<boolean> {
+    return this.identityOnce(chat, IDENTITY_CARD_NOTICE, IDENTITY_CARD_INTERVAL_SECONDS, "identityRefused");
+  }
+
+  /**
+   * After a message of a person the assistant is set to read first, which it could not take now and which went the ordinary way
+   * instead: the card that confirms their identity, with a line that says what happened, once (`FALLBACK_CARD_INTERVAL_SECONDS`;
+   * kept in the store, as `identityAfterRefusal`'s is). Only where confirming adds something: chats run on the exchange and the
+   * person has not confirmed. Nothing otherwise, and a card that was not sent leaves the allowance unspent.
+   */
+  async identityAfterFallback(chat: Chat): Promise<boolean> {
+    return this.identityOnce(chat, FALLBACK_CARD_NOTICE, FALLBACK_CARD_INTERVAL_SECONDS, "identityFallback");
+  }
+
+  /** The binding card with the catalog's line `lead`, at most once per `interval` seconds, only to a person who has not confirmed. */
+  private async identityOnce(
+    chat: Chat,
+    kind: string,
+    interval: number,
+    lead: "identityRefused" | "identityFallback",
+  ): Promise<boolean> {
     if (this.chatExchange === undefined) return false;
     const token = await this.chatExchange.tokenFor(chat.sender.id);
     if (token.ok || token.error.kind !== "not_bound") return false;
     // (the store's once-per-interval notice record, shared with the review service's notices under a kind of its own)
     const notices = this.deps.store.reviewDelegation;
     const userId = chat.sender.id;
-    if (!notices.claimGithubNotice(userId, IDENTITY_CARD_NOTICE, IDENTITY_CARD_INTERVAL_SECONDS)) return false;
+    if (!notices.claimGithubNotice(userId, kind, interval)) return false;
     let sent = false;
     try {
-      sent = await this.sendIdentityCard(chat, linkText.in(chat.lang()).identityRefused);
+      sent = await this.sendIdentityCard(chat, linkText.in(chat.lang())[lead]);
     } finally {
-      if (!sent) notices.releaseGithubNotice(userId, IDENTITY_CARD_NOTICE);
+      if (!sent) notices.releaseGithubNotice(userId, kind);
     }
     return sent;
   }
