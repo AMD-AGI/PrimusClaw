@@ -217,7 +217,7 @@ describe("the terminal's permission mode, and whether the agent's policy lets th
   });
   test("Claude Code's prompt suggestion in an empty box is not someone typing: dim on every row it wraps to, the cursor reversed on its first character (release line, #503 acceptance)", () => {
     const boxed = (...rows: string[]) => `  ready\n${RULE}\n${rows.join("\n")}\n${RULE}\n  ⏵⏵ bypass permissions on`;
-    // (as Claude Code 2.1.322 draws one, measured 2026-11-10: `❯\u00a0` then the suggestion dim)
+    // (as Claude Code 2.1.322 draws one, measured: `❯\u00a0` then the suggestion dim)
     assert.equal(inputBox(boxed("\x1b[39m❯\u00a0\x1b[2mReply with exactly one line: ACC-SUGG-TWO.\x1b[0m")), "empty");
     assert.equal(inputBox(boxed("\x1b[39m❯ \x1b[2mReply with exactly one line: ACC503-P2-\x1b[0m", "  \x1b[2mBEFORE-RECONNECT\x1b[0m")), "empty", "a suggestion wrapped to two rows");
     assert.equal(inputBox(boxed("\x1b[39m❯ \x1b[7mR\x1b[27m\x1b[2meply with exactly one line\x1b[0m")), "empty", "the cursor on its first character");
@@ -234,12 +234,12 @@ describe("the terminal's permission mode, and whether the agent's policy lets th
     assert.equal(wholeLinesOf("line a\nother\nline b", "line a\nline b"), false, "not a run of lines");
   });
 
-  test("a pasted message is told in the prompt Claude Code recorded for it, however that prompt wraps and spaces it (2026-11-18)", () => {
+  test("a pasted message is told in the prompt Claude Code recorded for it, however that prompt wraps and spaces it", () => {
     // What the phone sent: several lines with CRLF line breaks, trailing spaces and Chinese text, about 1 KB.
     const phone = "标题：构建流水线的问题\r\n\r\n两位同事的 runner 说明 \r\n\r\n\r\n1. 第一条：镜像 FROM example/base:v1.x 的 runner 了 \r\n\r\n\r\n" +
       "2. 路径 /data/runners/<workload> 报 Permission denied\r\n\r\n\r\n3. exec 进去以后 ENV 里的 HOME 不对".repeat(4);
     const pasted = cleanInput(phone);
-    // As Claude Code 2.1.299 recorded such a message in a real session's transcript (2026-11-18), and 2.1.327 records it in a tmux pane.
+    // As Claude Code 2.1.299 recorded such a message in a real session's transcript, and 2.1.327 records it in a tmux pane.
     const recorded = `\n\n<pasted_content id="9a55">\n${pasted}\n</pasted_content id="9a55">\n`;
     assert.equal(echoOf(recorded, pasted), true, "the wrapped prompt, as the transcript holds it");
     const [u] = transcriptUpdates(JSON.stringify({ type: "user", promptSource: "typed", origin: { kind: "human" }, message: { role: "user", content: recorded } }));
@@ -464,7 +464,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.equal(rejected.data.reason, "terminal_session");
   });
 
-  test("a message of several lines, which Claude Code shows as `[Pasted text #1 +k lines]` and records as a <pasted_content> block, is confirmed by its turn, never 'unconfirmed' (2026-11-11)", async () => {
+  test("a message of several lines, which Claude Code shows as `[Pasted text #1 +k lines]` and records as a <pasted_content> block, is confirmed by its turn, never 'unconfirmed'", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000, terminalEchoMs: 1_500 } as never,
@@ -483,7 +483,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.ok(!h.claw.eventsOf(sid, "user_message_chunk").some((e) => !e.data.replay && /Quoted your earlier reply/.test(e.data.update.content.text)), "its own prompt is not news");
   });
 
-  test("a pasted message the terminal records in words that do not match is followed as the next prompt after its Enter: its reply comes back and its turn ends uncertain, never 'unconfirmed' (2026-11-18)", async () => {
+  test("a pasted message the terminal records in words that do not match is followed as the next prompt after its Enter: its reply comes back and its turn ends uncertain, never 'unconfirmed'", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000, terminalEchoMs: 1_500 } as never,
@@ -506,7 +506,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.ok(h.audit().some((a) => a.kind === "terminal_input_uncertain" && a.cmd_id === end.data.cmd_id));
   });
 
-  test("a prompt taken as the message's whose turn ended before the echo wait did ends the message's turn at once, by that end, not by a later idle look (2026-11-18, review on #870)", async () => {
+  test("a prompt taken as the message's whose turn ended before the echo wait did ends the message's turn at once, by that end, not by a later idle look", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       // (no idle look ends it here: an hour of idle is needed, as a terminal whose state cannot be read never gives one)
@@ -523,7 +523,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.deepEqual([end.data.stopReason, end.data.error, end.data.input_unconfirmed], ["end_turn", undefined, true]);
   });
 
-  test("a prompt the terminal records only after the echo wait: the turn ends unconfirmed, and the prompt and its reply still reach the phone (2026-11-18)", async () => {
+  test("a prompt the terminal records only after the echo wait: the turn ends unconfirmed, and the prompt and its reply still reach the phone", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 60_000, terminalEchoMs: 1_000 } as never,
@@ -581,7 +581,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.deepEqual(preflights, ["1.0.1"]);
   });
 
-  test("a phone cancel that stops its message's turn before any answer: Claude Code puts the message back in the box, it is taken out again, and the next message goes in at once (2026-11-18)", async () => {
+  test("a phone cancel that stops its message's turn before any answer: Claude Code puts the message back in the box, it is taken out again, and the next message goes in at once", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -613,7 +613,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.ok(!h.claw.eventsOf(sid, "terminal_input_queued").some((e) => e.data.reason === "terminal_typing"), "never held as typing");
   });
 
-  test("the same words sent again right after a cancel whose Esc put nothing back are typed and submitted, never taken for the stopped message (2026-11-18)", async () => {
+  test("the same words sent again right after a cancel whose Esc put nothing back are typed and submitted, never taken for the stopped message", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -638,7 +638,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.ok(!h.audit().some((a) => a.kind === "terminal_own_text_cleared"), "nothing was taken out");
   });
 
-  test("what the person types into the box right after a phone cancel stops a turn is left there: only the stopped message itself is taken out (2026-11-18)", async () => {
+  test("what the person types into the box right after a phone cancel stops a turn is left there: only the stopped message itself is taken out", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -663,7 +663,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.ok(!h.audit().some((a) => a.kind === "terminal_own_text_cleared"));
   });
 
-  test("a message refused with its text left in the box (its Enter lost) is taken out at once, so the next one goes in, never held as someone typing; the same words typed by the person later are theirs (2026-11-18)", async () => {
+  test("a message refused with its text left in the box (its Enter lost) is taken out at once, so the next one goes in, never held as someone typing; the same words typed by the person later are theirs", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -701,7 +701,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.equal(h.audit().filter((a) => a.kind === "terminal_own_text_cleared").length, 1);
   });
 
-  test("a message taken as the person's prompt's when its own came late is the matching one's once that comes (2026-11-18, codex r2 on #870)", async () => {
+  test("a message taken as the person's prompt's when its own came late is the matching one's once that comes", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000, terminalEchoMs: 1_000 } as never,
@@ -723,7 +723,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.ok(!h.claw.eventsOf(sid, "user_message_chunk").some((e) => e.data.update.content.text === "from the phone"), "its own prompt is not news");
   });
 
-  test("a person's prompt the terminal records before the phone's Enter, or while Claude Code holds the phone's message queued, is never taken as the phone's (2026-11-18)", async () => {
+  test("a person's prompt the terminal records before the phone's Enter, or while Claude Code holds the phone's message queued, is never taken as the phone's", async () => {
     const person = (file: string, content: string) => fs.appendFileSync(file, `${JSON.stringify({ type: "user", sessionId: REF, timestamp: new Date().toISOString(), promptSource: "typed", origin: { kind: "human" }, message: { role: "user", content } })}\n`);
     {
       // Before the Enter: a question holds it, and a prompt of the person's is recorded meanwhile.
@@ -769,7 +769,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     }
   });
 
-  test("a person's prompt recorded after the phone's Enter but before the phone's own is not taken for it: the phone's, matching, is (2026-11-18, codex r1 on #870)", async () => {
+  test("a person's prompt recorded after the phone's Enter but before the phone's own is not taken for it: the phone's, matching, is", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000, terminalEchoMs: 3_000 } as never,
@@ -790,7 +790,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.ok(!h.audit().some((a) => a.kind === "terminal_input_uncertain"));
   });
 
-  test("a person's prompt recorded before the phone's Enter is not taken for the phone's message even when nothing matches in time: it ends unconfirmed (2026-11-18)", async () => {
+  test("a person's prompt recorded before the phone's Enter is not taken for the phone's message even when nothing matches in time: it ends unconfirmed", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000, terminalEchoMs: 1_500 } as never,
@@ -813,7 +813,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.deepEqual([end.data.stopReason, end.data.error, end.data.input_unconfirmed], ["error", "terminal_input_unconfirmed", undefined]);
   });
 
-  test("a person's paste in the box that collapses to as many lines as the phone's last message is not taken for it (2026-11-18, codex r1 on #870)", async () => {
+  test("a person's paste in the box that collapses to as many lines as the phone's last message is not taken for it", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -952,7 +952,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   };
 
   // The terminal's mode is its owner's choice: whatever the agent's approval, a message is typed in every mode, and in a terminal
-  // whose footer names none (2026-11-09).
+  // whose footer names none.
   for (const approval of ["ask", "never"] as const) {
     test(`approval "${approval}": typed in every mode Claude Code has, and where the footer names none`, async () => {
       const out = await throughModes(approval);
@@ -1074,7 +1074,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   });
 
   test("a busy terminal that draws the paste 5 s late: the paste is waited for (the phone told it waits), then submitted and queued by Claude Code", async () => {
-    // (2026-11-11, a terminal busy with seven background agents and queued notifications: "the terminal did not show the typed
+    // (a terminal busy with seven background agents and queued notifications: "the terminal did not show the typed
     // text" after 3 s, twice, for a message it took at once a minute later)
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
@@ -1118,7 +1118,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   });
 
   test("a terminal whose registry row is torn: proven by the task folder its process holds, listed live, typed into once its screen is free", { skip: process.platform !== "linux" }, async () => {
-    // (Claude Code never writes a torn row again: example-devpod 2026-11-09, every conversation of the folder was "unknown" and
+    // (Claude Code never writes a torn row again: on one dev pod every conversation of the folder was "unknown" and
     // the one in use had no Connect)
     const work = tmpdir("cc-work-");
     const OTHER = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
@@ -1299,7 +1299,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   }
 
   test("a question that shows in the very moment the message goes in does not take it as its choice (a lone 1): it goes in as a paste, then once the question is answered", async () => {
-    // (Claude Code 2.1.285, measured 2026-11-10: a typed `1` while a permission question shows approves it; a pasted one does not)
+    // (Claude Code 2.1.285, measured: a typed `1` while a permission question shows approves it; a pasted one does not)
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
@@ -1520,7 +1520,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.equal(enterGuard(box(["x".repeat(36), "xxxx"]), "x".repeat(40)), null, "wrapped inside a word: the row full");
     assert.equal(enterGuard(box(["x".repeat(35), "x"]), "x".repeat(36)), "the box does not hold exactly what was typed", "one more column was free (codex r3)");
     assert.equal(enterGuard(box([`${"x".repeat(35)}`, "你好"]), `${"x".repeat(35)}你好`), null, "a wide character does not fit the last free column");
-    // As Claude Code 2.1.285 and 2.1.322 drew them in a 120-column pane (2026-11-11; the words replaced): a row ends two columns
+    // As Claude Code 2.1.285 and 2.1.322 drew them in a 120-column pane (the words replaced): a row ends two columns
     // short of the rule. Refused before, so the message stayed in the box unsent ("the box does not hold exactly what was typed").
     const wide = (held: string[], rule = "─".repeat(120)) => `  ready\n${rule}\n❯ ${held[0]}\n${held.slice(1).map((l) => `  ${l}`).join("\n")}\n${rule}\n  ⏵⏵ bypass permissions on`;
     const mixed = `Agent “终端”│${"测".repeat(51)}`;   // (the ambiguous-width “ ” │ take one column each, as Claude Code draws them)

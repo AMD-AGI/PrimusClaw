@@ -3,15 +3,15 @@
 
 /**
  * Fakes for the Bot Connector tests: IMDS, Entra ID's token endpoint and the Bot Connector behind one injected fetch
- * (requests recorded, answers scripted), the outbound queue as the fallback, a recording logger, and a driver that moves
- * a fake clock until a promise settles.
+ * (requests recorded, answers scripted), a counter of the sends not delivered, a recording logger, and a driver that
+ * moves a fake clock until a promise settles.
  */
 import type { LogFields, Logger } from "@primusclaw/personal-agent";
 import type { JsonObject } from "../../src/cards/json.js";
-import { ConnectorOutbox } from "../../src/connector/outbox.js";
+import { ConnectorOutbox, type ConnectorStats } from "../../src/connector/outbox.js";
 import type { ConnectorLimits } from "../../src/connector/limits.js";
 import { ImdsTokenProvider } from "../../src/connector/tokens/imds.js";
-import type { Delivered, Outbox, PublishOptions, TeamsEnvelope } from "../../src/outbound/outbox.js";
+import type { TeamsEnvelope } from "../../src/outbound/outbox.js";
 import { FakeClock, flushMicrotasks } from "../../../../test-support/clock.js";
 
 export const CLIENT_ID = "00000000-0000-0000-0000-0000000000a1";
@@ -122,25 +122,11 @@ export class FakeTeams {
   }
 }
 
-/** The fallback: records envelopes (and the options they came with). */
-export class Queue implements Outbox {
-  readonly sent: TeamsEnvelope[] = [];
-  readonly options: (PublishOptions | undefined)[] = [];
-  constructor(private readonly fail = false) {}
-
-  publish(envelope: TeamsEnvelope, options?: PublishOptions): Promise<Delivered | undefined> {
-    if (this.fail) return Promise.reject(new Error("the queue refused the send"));
-    this.sent.push(envelope);
-    this.options.push(options);
-    return Promise.resolve(undefined);
-  }
-
-  close(): Promise<void> {
-    return Promise.resolve();
-  }
-
-  texts(): unknown[] {
-    return this.sent.map((e) => e.activity["text"]);
+/** Counts the sends the outbox threw to its caller as not delivered. */
+export class Undelivered implements ConnectorStats {
+  count = 0;
+  undelivered(): void {
+    this.count += 1;
   }
 }
 
@@ -224,7 +210,7 @@ export function deleteEnvelope(ref: JsonObject, activityId: string): TeamsEnvelo
 export interface Built {
   readonly outbox: ConnectorOutbox;
   readonly teams: FakeTeams;
-  readonly queue: Queue;
+  readonly stats: Undelivered;
   readonly clock: FakeClock;
   /** The backoff waits, in seconds. */
   readonly slept: number[];
@@ -232,17 +218,17 @@ export interface Built {
 }
 
 export function build(
-  options: { teams?: FakeTeams; queue?: Queue; clock?: FakeClock; limits?: Partial<ConnectorLimits> } = {},
+  options: { teams?: FakeTeams; clock?: FakeClock; limits?: Partial<ConnectorLimits> } = {},
 ): Built {
   const clock = options.clock ?? options.teams?.clock ?? new FakeClock();
   const teams = options.teams ?? new FakeTeams(clock);
-  const queue = options.queue ?? new Queue();
+  const stats = new Undelivered();
   const logger = new RecordingLogger();
   const slept: number[] = [];
   const tokens = new ImdsTokenProvider(CLIENT_ID, { clock, fetch: teams.fetch, logger });
   const outbox = new ConnectorOutbox({
     tokens,
-    fallback: queue,
+    stats,
     clock,
     fetch: teams.fetch,
     logger,
@@ -252,5 +238,5 @@ export function build(
     },
     ...(options.limits === undefined ? {} : { limits: options.limits }),
   });
-  return { outbox, teams, queue, clock, slept, logger };
+  return { outbox, teams, stats, clock, slept, logger };
 }

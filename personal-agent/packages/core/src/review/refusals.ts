@@ -181,8 +181,8 @@ export function modelChosenNote(review: ReviewTurn, who: string, asked: string):
  * What the receipt says of how the merges will be made: only what the reviews started say. A review asked of someone else is merged
  * with that reviewer's account once they approve, said plainly, with "they confirm it first" when its merge waits for them; the
  * reviewer's fully automatic setting is said; and when Claw may put the merge to the asker (`mergeByRequester`), that the asker is
- * asked first, only when the reviewer has no permission to merge. Nothing is merged with the asker's account unasked
- * (2026-11-20). One's own review says only whether its merge waits for one's own confirmation. '' when there is nothing to say.
+ * asked first, only when the reviewer has no permission to merge. Nothing is merged with the asker's account unasked.
+ * One's own review says only whether its merge waits for one's own confirmation. '' when there is nothing to say.
  */
 export function mergeLine(reviews: readonly ReviewTurn[], who: string, merge: boolean, auto: boolean): string {
   if (!merge || !reviews.length) return "";

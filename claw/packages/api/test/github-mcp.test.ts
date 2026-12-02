@@ -504,7 +504,7 @@ describe("B lists a turn sees whole", () => {
   });
 
   test("B23 pr_list leaves the release-gate fixtures out of the list and its count, and lists them when asked", async () => {
-    // As on 2026-11-07 06:09: #381 "release-gate fixture, do not merge" was counted as one of "3 still open", and fixtures that
+    // #381 "release-gate fixture, do not merge" was counted as one of "3 still open", and fixtures that
     // merged into the fixture branch as merged work. A person's own "[do not merge]" pull request stays.
     const open = [
       pr(381, { title: "release-gate fixture, do not merge", head: { ref: "release-gate-fixture/head" }, base: { ref: "release-gate-fixture/base" } }),

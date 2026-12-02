@@ -3,7 +3,7 @@
 
 // A NATS timeout is a reason to try the run again, not a reason it ended.
 //
-// 2026-11-06 14:21:42Z-14:22:07Z JetStream did not answer for about twenty
+// JetStream once did not answer for about twenty
 // seconds. Two review runs (Primus-SaFE #843 and #846, tasks
 // ktsk_01M6RKKX5XWE5EYV56CMPHM30K and ktsk_01M6RKKXSR4JR8S7NFK8468FXZ) logged
 // `task.failed` with errorClass NatsError, errorMessage TIMEOUT, and were stored
@@ -145,7 +145,7 @@ async function runFailing(err: () => unknown, deliveryCount = 1) {
 }
 
 for (const [name, err] of [
-  ["a bare NatsError TIMEOUT (the 2026-11-06 error itself)", natsTimeout],
+  ["a bare NatsError TIMEOUT (the error itself)", natsTimeout],
   ["a NatsError TIMEOUT wrapped by the hands KV read", handsKvTimeout],
   ["a NatsError TIMEOUT wrapped by the DAG binding write", bindingWriteTimeout],
 ] as const) {

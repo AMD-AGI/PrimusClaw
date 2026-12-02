@@ -26,7 +26,7 @@
  *   F6b the router is told an answer was sent in full only when it was stored for sending in the same transaction: a store that fails
  *       fails the report (the worker sends it again), never leaving a router that says one line about an answer nobody sent
  *   F6c a short answer that comes with files the worker delivered is said whole by the system with them, before them, and the router
- *       is told it was sent (release gate run 1108021655-0c1088: the chat showed "交付了文件 result.md" and the router's second turn
+ *       is told it was sent (a release gate run: the chat showed "交付了文件 result.md" and the router's second turn
  *       that was to say the first line never did); an answer whose files were announced before is the router's to say, as any short one
  *   F7  say takes a long answer whole, up to SAY_TEXT_MAX, and refuses past it; a router turn that ended in plain text is cut only there
  *   F8  no delivered file is lost: every one is announced however many there are; a report whose announcement the store failed is
@@ -403,7 +403,7 @@ describe("assistant files in, results out", { skip }, () => {
     const title = "取附件首行写入 result.md 并交付";
     const item = await w.createItem(alice, title);
     stored.set(`${prefix(item.workerSid)}.deliveries/${DELIVERY_A}/result.md`, { size: 28, at: new Date() });
-    const answer = "已把附件第一行原样写入 result.md 并交付。第一行内容逐字为：GATE-FILE-1108021655-0c1088";
+    const answer = "已把附件第一行原样写入 result.md 并交付。第一行内容逐字为：GATE-FILE-0000000000-000000";
     assert.ok(answer.length <= 600, "short: without the file it would be the router's to say (F6)");
     const turn = await w.workerTurn(item.itemId);
     assert.equal((await w.mod.tools.report(turn, { kind: "answer", summary: answer })).status, "recorded");

@@ -15,8 +15,11 @@
  * A press is checked again as it is made: the seat, its agent and machine, and whether it is free.
  *
  * One task at a time runs in a seat; the others wait in its queue (at most {@link SEAT_QUEUE_MAX}), in order, and go when it is free:
- * after the events that free it (`drainSeatsOf`), or the sweep. A seat whose conversation is open in a terminal someone is at (input in
- * the last ten minutes, busy, or one that can only be watched) is not typed into; one quiet for ten minutes is. A task waiting for its
+ * after the events that free it (`drainSeatsOf`), the heartbeat that reports its terminal's turn ended (`drainAfterHeartbeat`), or the
+ * sweep. A seat whose conversation is open in a terminal is not typed into while a turn runs there or waits for the user, or when the
+ * terminal can only be watched; at its prompt it is typed into at once (`terminalBusy`), however recently it was written. So is a seat
+ * whose session open through Claw already shows that conversation (`SeatLive.held`): a turn the person runs there is not ended in that
+ * session, so only a task of Claw's not yet ended is work in it, and it is the one the next task is sent to. A task waiting for its
  * machine fails after a day.
  */
 import { createHash, randomUUID } from "node:crypto";
@@ -237,10 +240,17 @@ function planFor(live: SeatLive, newSession: boolean): { plan: SendPlan } | { wa
   const seat = live.seat;
   const base = { connector_id: String(seat.connector_id), machine: live.machine, agent_id: String(seat.agent_id), agent_name: null, cwd: String(seat.cwd) };
   // ① Its session open through Claw, free.
+  // (One that holds the conversation of a terminal that is at its prompt: its events cannot say so, the terminal's report did; `terminal_held`.)
   if (!newSession && live.session && live.session.read_only !== true) {
-    return { plan: { ...base, session_id: String(live.session.session_id), resume_ref: null, label: `${live.machine}/${String(seat.agent_id)}` } };
+    return {
+      plan: {
+        ...base, session_id: String(live.session.session_id), resume_ref: null, label: `${live.machine}/${String(seat.agent_id)}`,
+        ...(live.held ? { terminal_held: true as const } : {}),
+      },
+    };
   }
-  // ② Its conversation open in a terminal, quiet for ten minutes, that the connector types into.
+  // ② Its conversation open in a terminal, at its prompt, that the connector types into (it holds the message back while the box holds
+  // someone's half-typed text).
   if (!newSession && live.terminal?.typed) {
     return { plan: { ...base, agent_id: live.terminal.agent_id, session_id: null, resume_ref: live.terminal.ref, label: `${live.machine}/${live.terminal.agent_id}`, terminal: true } };
   }
@@ -1046,6 +1056,8 @@ export async function drainSeatsOf(owner: string, _sessionIds: readonly string[]
     [owner, SEAT_QUEUE_REASONS],
   )).rows as Array<{ seat_id: string }>;
   let sent = 0;
+  // Whether a seat's lock was held by another call (maybe on another replica): this drain could not look at that seat, and looks again soon.
+  let locked = false;
   for (const s of seats) {
     try {
       const head = (await db.query(
@@ -1057,6 +1069,7 @@ export async function drainSeatsOf(owner: string, _sessionIds: readonly string[]
       )).rows[0] as { item_id: string } | undefined;
       if (!head) continue;
       const out = await dispatchErrand(owner, head.item_id, { wait: false });
+      if (out === null) locked = true;
       if (out && "dispatch" in out && out.dispatch === "sent") sent += 1;
       if (out && "error" in out && PERMANENT.has(out.error)) {
         // It can never go now (the seat is gone, retired, or cannot take tasks): failed, and said. Anything else is tried again.
@@ -1066,7 +1079,54 @@ export async function drainSeatsOf(owner: string, _sessionIds: readonly string[]
       logger.warn({ err, seat: s.seat_id }, "assistant.seat_drain_failed");
     }
   }
+  if (locked) armRedrain(owner, LOCK_RETRY_MS);
   return sent;
+}
+
+/** A drain that found a seat's lock held by another call looks again this soon. */
+const LOCK_RETRY_MS = 1_000;
+/** The look wanted for an owner's seats: when, and its timer. One per owner, the earliest wanted. */
+const redrains = new Map<string, { at: number; timer: NodeJS.Timeout }>();
+
+function armRedrain(owner: string, ms: number): void {
+  const at = Date.now() + ms;
+  const current = redrains.get(owner);
+  if (current && current.at <= at) return;
+  if (current) clearTimeout(current.timer);
+  const timer = setTimeout(() => {
+    redrains.delete(owner);
+    void drainSeatsOf(owner, []).catch((err) => logger.warn({ err: (err as Error)?.message, owner }, "assistant.seat_redrain_failed"));
+  }, ms);
+  timer.unref();
+  redrains.set(owner, { at, timer });
+}
+
+/**
+ * Owners with a drain after a heartbeat under way in this process, and whether another heartbeat came meanwhile (so that the drain goes
+ * round once more, while no more than one runs for an owner here at a time). Another replica's drain is shut out by the seat's lock
+ * instead, and a drain that was shut out looks again soon (`LOCK_RETRY_MS`).
+ */
+const beatDrains = new Map<string, boolean>();
+
+/**
+ * After a connector's heartbeat: the tasks waiting for the user's seats go if the seat is free now. A conversation's turn running in a
+ * terminal ends without any event of a session of Claw's, so the heartbeat that reports it (`activity: idle`, sent as soon as it changes)
+ * is what frees its seat; waiting for the sweep would add up to a minute. Never throws, and is never waited for by the heartbeat.
+ */
+export async function drainAfterHeartbeat(owner: string): Promise<void> {
+  if (!seatDispatchOn(owner)) return;
+  if (beatDrains.has(owner)) { beatDrains.set(owner, true); return; }
+  beatDrains.set(owner, false);
+  try {
+    do {
+      beatDrains.set(owner, false);
+      await drainSeatsOf(owner, []);
+    } while (beatDrains.get(owner) === true);
+  } catch (err) {
+    logger.warn({ err: (err as Error)?.message, owner }, "assistant.seat_drain_after_heartbeat_failed");
+  } finally {
+    beatDrains.delete(owner);
+  }
 }
 
 /** Refusals a queued task never gets past. */

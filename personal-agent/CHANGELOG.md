@@ -17,6 +17,112 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 
 ## Unreleased
 
+### Fixed
+
+- `@primusclaw/personal-agent`: a turn Claw ended because the model gateway refused the person's own key (the `failure_reason` `model_key_invalid`
+  or `model_key_missing` on the failed turn's `ResultMessage`, which Claw sends from the release that carries it, `CHANGELOG.md`, Unreleased)
+  tells the person what to do about their key, in their language, instead of "The task ran into an error": the key bound in the LLM gateway was
+  refused or is not bound, and to update it in SaFE's LLM gateway settings, then ask again. A refusal the deployment's refusal policy recognises by
+  the gateway's words is read first, as before. When the policy reads nothing and Claw's code names the refusal, the refusal is `missing` or
+  `invalid` (the two kinds `ModelRefusal.kind` now names in `src/plugins/model-refusal-policy.ts`; the Claw that classifies the failure writes its own
+  sentence as the answer, so the policy's patterns no longer find the gateway's words in it), the policy's `guidance` and `fallbackLead` are asked for
+  that kind, and a policy that returns "" for it (the public default has no wording) leaves the person the built-in text. Like any refusal it runs
+  again once on the fallback model when one is set (`models.fallback`), with a line in front of the answer that says why, and the person is told as
+  above when there is none or it is refused too. An older Claw sends no code and everything is as it was. The package exports only grow, by the
+  names the shared contract adds (`TURN_FAILURE_REASON_FIELD`, `MODEL_KEY_INVALID`, `MODEL_KEY_MISSING`, `modelKeyRefusalOf`,
+  `modelKeyRefusalOfCode`, `modelKeyFailureCode` and the type `ModelKeyRefusal`); the plugin ports' members are unchanged.
+
+## 0.15.3
+
+A patch release over [0.15.2](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.2). A review the person's coordinator
+sent for them is quiet on their side: Claw sums up how those reviews ended, and the personal agent tells the person only what needs them
+(#970). With `OUTBOUND_MODE=direct` the Teams worker no longer hands a send that Teams refused to an outbound queue: it fails where it is
+made and the next message is tried directly, so an answer is not lost to a queue that cannot post it while Teams refuses a kind of
+request (#975). #963 changes comments and test fixtures only. What the packages export only grows, by members that are optional or new
+(in `@primusclaw/personal-agent`: `origin?` on `ReviewHandoff`, `ReviewStart`, `StartedReview` and `AssistantReviewHandoff`, `onBehalf?` on
+`ReviewTurn`, and `outboundUndelivered?()` on `MetricsPort`; in `@primusclaw/personal-agent-runtime`: the method `outboundUndelivered()` of
+`PrometheusMetrics`), so code that builds or implements them still type-checks, and the store is unchanged.
+
+**Claw:** the quiet review (#970) needs `claw-v0.6.6`, the first Claw release that says `origin` on a review's handoff and sums the person's
+reviews up for them: deploy Claw first. With an older Claw everything is as it was. The rest needs nothing from Claw or the connector.
+
+**Incompatible:** none. A deployment on `OUTBOUND_MODE=direct` may drop the outbound queue settings it no longer uses (see Changed).
+
+### Changed
+
+- `@primusclaw/personal-agent`: a review the person's coordinator sent for them (a handoff that says `origin: "on_behalf"`, the optional field
+  Claw adds, `claw-v0.6.6`) is quiet on their side when Claw made an item of it and said so in its answer (`origin: "on_behalf"` on the started review; a Claw without
+  review items makes the session here, and an older Claw does not say it, so it is told as any review is): no receipt (unless the review waits for a slot, did not start, or its
+  reviewer cannot be reached for a confirmation), no card with Stop, and no progress line but a failure; Claw sums up how they ended (but not one the person stopped themselves). The line that says a review is
+  still open when its follow reaches its 24-hour deadline is said for these as for any review, and for every review the follow now reads
+  the views once more first, so that what came while a worker was down (a failure) is told as what it is, provided Claw answers that read
+  in time. When it cannot, the read is made again every 30 seconds until an hour past the stored deadline (a restart of the worker does not
+  start that hour anew, and a worker that starts after it reads once), and the line is not said before every view was read or that hour is
+  over; where a view still could not be read by then, the line is said without what that read would have found. Then what is held and the
+  line are told, and the follow is let go, with the rows of the reviews of that request that ended and could not be told. A chat that keeps
+  refusing them is given up on after ten rounds of tries by a worker, or when that hour is over (a worker that starts after it makes one
+  round), and the rows go all the same. A restarted worker does not follow again a follow that was let go. The reviewer is told as for any
+  review. A handoff without the field, or with a
+  value this worker does not know, is as it was, so the personal agent needs the Claw release that sends it only to be quiet, and works with
+  an older Claw as before. The field is kept with a followed review (`on_behalf`) and with a request that waits for its reviewer's steps. Two exported
+  types grow by an optional field, `ReviewHandoff.origin` and `ReviewTurn.onBehalf` (absent is "typed" and false): code that builds
+  either by hand still type-checks.
+  The "（协调者代发）" echo is written by the deployment's plugin for the on-behalf route and is not changed here.
+- `@primusclaw/personal-agent-teams`: with `OUTBOUND_MODE=direct` there is no outbound queue behind the Bot Connector any more and no
+  sticky routing to it: a send, reply or update that is not confirmed as delivered (the retries or the overall deadline used up, when the last request may still have reached Teams; a
+  refusal such as a 403, a token that cannot be had, an address the policy refuses) is logged (`direct send not delivered`, with the
+  reason, never the text), counted in the new `personal_agent_outbound_undelivered_total`, and thrown to the code that sent it, like
+  any other failed step. The inbound message being handled is then completed, not redelivered, and its activity is marked processed (by its id, when it has one):
+  a redelivery, or a second copy of the activity that the ingress queued, would run again what the handler did before the send (a
+  setting it changed, a turn it started), and the send has been tried as far as its failure allows. A notice Claw sends is
+  answered `503`, so Claw tries it again. Nothing is queued, and nothing is remembered: the next message to the same conversation goes
+  direct at once. A typing indicator that fails is still dropped, and a delete that fails still ends in `delete_unsupported`. Sends to
+  one conversation are still serialised in order. Streams are no longer refused while a conversation "is on the queue": there is no such
+  state. Nothing is needed from Claw or the connector.
+- `@primusclaw/personal-agent-teams`: the two paths are never mixed in one process. `OUTBOUND_MODE=servicebus` is the outbound queue
+  alone, with no bot token and no direct post, as before.
+- `@primusclaw/personal-agent-teams`: `SERVICEBUS_SEND_CONNECTION_STRING` is required only with `OUTBOUND_MODE=servicebus` (and no
+  `SERVICEBUS_NAMESPACE`). In direct mode the worker opens no outbound queue client at all, and a value left in place is ignored. A
+  deployment on `direct` can drop `SERVICEBUS_SEND_CONNECTION_STRING`, `OUTBOUND_QUEUE`, the outbound queue itself and the ingress's
+  outbound trigger settings (`PRIMUSCLAW_OUTBOUND_SERVICEBUS*`, `PRIMUSCLAW_OUTBOUND_QUEUE`), once no worker of an earlier release is
+  sending: such a worker on `direct` still hands failed sends to the queue, and what is on the queue is posted only by the ingress's
+  outbound trigger (removing the trigger strands it, deleting the queue discards it).
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-runtime`: `MetricsPort` (and `noMetrics`) gain an optional
+  `outboundUndelivered`, and `PrometheusMetrics` gains the method that counts it and its `HELP_CURRENT_ONLY` table the series
+  `personal_agent_outbound_undelivered_total`; the help text of the three probe series is reworded to say what direct outbound measures. A
+  plugin that implements `MetricsPort` itself needs no change.
+- `@primusclaw/personal-agent-teams`: with direct outbound the delivery probe (`PRIMUSCLAW_PROBE_SCHEDULE` on the ingress) has no
+  outbound queue and no relay to go through: it is answered as soon as the worker has it, so `personal_agent_probe_*` keeps measuring
+  the ingress, the inbound queue, the consumer and the handler, with both times equal. With `OUTBOUND_MODE=servicebus` it is as before.
+
+### Fixed
+
+- `@primusclaw/personal-agent-teams`: with `OUTBOUND_MODE=direct`, after Teams refused a send, the conversation stayed on the outbound queue until it had been
+  quiet for a minute, and every message sent meanwhile went to the queue too. When Teams had refused sends for hours, the replies
+  sent to the queue were not posted (the relay's posts failed, and the queue gave up on each message), and after Teams took sends
+  again the conversations that were still active kept sending to the queue and losing their replies the same way. A refused send
+  now fails where it is made, and the next one is tried directly.
+
+## 0.15.2
+
+A patch release over [0.15.1](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.1). The person a review is
+asked of is no longer sent a line for every step of it: Claw sums up the reviews asked of a person in one message per interval
+(#969). A take-over the connector refuses because the conversation was written to moments ago now says how many seconds to wait,
+as the connector measured them, instead of "a minute" (#962). The Teams ingress's alert rule file takes its Grafana contact point as
+a parameter (#964), and the development and runtime dependencies, a flagged development dependency (#974) and the base image's digest
+are updated (#957). #961 changes fixtures and test names only. Nothing a published package exports changes, and the store is unchanged.
+
+**Claw:** the review summary (#969) needs `claw-v0.6.5`, the first Claw release with `review-digest`: deploy Claw first. With an
+older Claw the person a review is asked of is told nothing of it until Claw is rolled. The rest needs nothing from Claw.
+
+**Connector:** the number of seconds in "Try again in N seconds." (#962) needs connector 0.3.7; with an older connector the sentence
+says "10 seconds", the window every connector has had.
+
+**Incompatible for a deployment that applies a file from a checkout:** `personal-agent/deploy/teams-ingress-alerts.yaml` names its
+Grafana contact point as `${ALERT_RECEIVER}` instead of one fixed receiver, and its header shows how to apply it with `envsubst`
+(the file already went through `envsubst` for `APP_INSIGHTS_RESOURCE_ID`); applied as it is, it names a receiver that does not
+exist. The Function package, the npm packages and the image are not affected (#964).
+
 ### Changed
 
 - `@primusclaw/personal-agent`: the person a review is asked of is no longer sent the lines "asked you to review ... started on your
@@ -24,8 +130,23 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   asks it still comes when a merge waits), and the one who asked is no longer told that a review waits for a slot, started or
   approved but is not merged yet; the end, a failure, a wait for the reviewer, changes requested and a comment are told as before.
   Claw sums up what others asked of a person in one message per interval (`/approvals summary <minutes>|off`, which now says it
-  also sets that), so this needs the Claw release that has `review-digest` (`CHANGELOG.md`, Unreleased): deploy Claw first. With
-  an older Claw the person a review is asked of is told nothing of it until Claw is rolled. Nothing exported changes.
+  also sets that), so this needs the Claw release that has `review-digest` (`claw-v0.6.5`): deploy Claw first. With
+  an older Claw the person a review is asked of is told nothing of it until Claw is rolled. Nothing exported changes (#969).
+- `personal-agent-teams-ingress` deployment: `deploy/teams-ingress-alerts.yaml` takes the Grafana contact point as `${ALERT_RECEIVER}`
+  and `docs/quickstart.md` says so (#964, incompatible for a deployment that applies the file as it is, see above).
+- Dependencies: development tools (`@types/node`, `dependency-cruiser`, `eslint`, `prettier`, `typescript-eslint`) and the ingress's
+  `jose` and `ws` to newer releases, and the `node:26-bookworm-slim` base of the image to a newer digest. The
+  image still names the patched `libpam`, `libzstd1` and `zlib1g` packages added in 0.15.1 (#957). `cross-spawn` moves to 7.1.2 in
+  the lock file (GHSA-ghv9-86vm-4v8m, command injection on Windows when it spawns batch files; reached through development
+  tooling only, and it failed `npm audit` for every branch) (#974).
+
+### Fixed
+
+- `@primusclaw/personal-agent`: the sentence for a take-over the connector refused with `recently_written` ("Try again in a minute." /
+  "过一分钟再试。") now says the seconds the connector measured ("Try again in 7 seconds." / "过 7 秒再试。"), and "10 seconds" /
+  "10 秒" for a connector that names none. The figure travels in the one string every reader of a reason already passes on
+  (`recently_written:7`, only for the codes that say a figure, 1 to 3600), and a queued message the machine refuses is told in the
+  reason's words as well, not as its bare code. The figure needs connector 0.3.7 (#962).
 
 ## 0.15.1
 

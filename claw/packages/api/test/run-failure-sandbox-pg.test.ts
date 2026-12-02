@@ -6,7 +6,7 @@
  * on a real Postgres through the real create route, claim, completion consumer
  * and runs route.
  *
- * On 2026-11-17 such a run answered `GET /v1/runs` with `class: exited`,
+ * Such a run answered `GET /v1/runs` with `class: exited`,
  * `exit_code: null` and an empty `failure_reason`, and the session read idle:
  * nothing a caller could read said the sandbox never started. The worker now
  * reports the run's failure beside the turn's normal ending (`run_failure_reason`,
@@ -35,7 +35,7 @@ import { postgresSkipReason } from "./support/pg-cluster.js";
 
 const skip = postgresSkipReason();
 const USER = "user-run-failure";
-/** The provider's account of the 2026-11-17 sandbox, as the run received it. */
+/** The provider's account of the sandbox, as the run received it. */
 const WHY = "workload claw-1-sandbox-m2c89 could not be scheduled: no node can take the sandbox right now, and no new "
   + "node is being added (admitted by the platform, but no node took its pod for 302s; phase=notready)";
 

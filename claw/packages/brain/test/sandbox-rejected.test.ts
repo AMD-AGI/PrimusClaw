@@ -5,7 +5,7 @@
 // platform's own words and, when the refusal is about the timeout, the number the
 // run asked for beside the one Claw sent.
 //
-// 2026-11-20: SaFE's admission webhook started refusing Sandbox workloads whose
+// SaFE's admission webhook started refusing Sandbox workloads whose
 // `timeout` is above a per-cluster QoS ceiling ("timeout 64800 exceeds the qos
 // limit of 10800 seconds for scope Sandbox"). The provider threw that as an
 // ordinary, retryable error; the run then ended with no failure reason at all.
@@ -23,7 +23,7 @@ import {
 } from "../src/sandbox/errors.js";
 import { classifySandboxFailure } from "../src/sandbox/reaper.js";
 
-/** SaFE's answer to the 2026-11-20 create: the apiserver's error shape around the webhook's status. */
+/** SaFE's answer to the create: the apiserver's error shape around the webhook's status. */
 const WEBHOOK_DENIAL = JSON.stringify({
   errorCode: "Primus.00002",
   errorMessage: "admission webhook \"vworkload.kb.io\" denied the request: Bad request. "

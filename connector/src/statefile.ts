@@ -57,7 +57,7 @@ export async function timed(what: string, op: () => Promise<unknown>, report?: W
  * `durable` also flushes the data to the disk before the rename (and the rename after it), so that holds after the machine
  * went down too. Without it a rename can reach the disk before the data it names (a network file system's client, ext4
  * without auto_da_alloc): after a crash the file is there but empty or garbage. connector.json read that way made a
- * machine register again as a new connector (2026-11-07, a node reboot). A flush costs tens of milliseconds on some
+ * machine register again as a new connector (a node reboot). A flush costs tens of milliseconds on some
  * disks, so only the files that name the connector take it, not the outbox and session files written per event.
  */
 export async function writeWhole(file: string, data: string, mode = 0o600, durable = false): Promise<void> {
@@ -92,7 +92,7 @@ export async function writeWhole(file: string, data: string, mode = 0o600, durab
  *
  * A write that fails (a quota used up, a disk full or gone) is tried again on its own, after {@link RETRY_MIN_MS} and then
  * up to every {@link RETRY_MAX_MS}, until it lands or newer content replaces it: children.json, which `stop` reads to find
- * the agents to end, must not stay stale until something else happens to change (2026-11-07, EDQUOT on an NFS share).
+ * the agents to end, must not stay stale until something else happens to change (EDQUOT on an NFS share).
  */
 export class SnapshotFile {
   private latest = "";

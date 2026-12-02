@@ -5,7 +5,7 @@
  * What a session's delete does to a hosted application run in it, against a real
  * Postgres (skipped without DATABASE_URL, and a skip is not a pass).
  *
- * The case, measured on 2026-11-07: a session with a running app run was deleted;
+ * The case, as measured: a session with a running app run was deleted;
  * the run's grant stayed live, and the two GPU sandboxes the application had made
  * under it kept their GPUs, because the only revoke was the Brain's finishing step
  * and that waited out the application's 900 s SIGTERM grace first. And the task

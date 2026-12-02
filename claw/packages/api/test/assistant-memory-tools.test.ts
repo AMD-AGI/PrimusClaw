@@ -206,7 +206,7 @@ describe("assistant memory tools", { skip }, () => {
   });
 
   test("N3e the undo command a save answers is in the language the person asked in, and the English one undoes it", async () => {
-    // 2026-11-09 (English conversation): "Remembered (#1343) … Say 撤销 #1343 to undo it". The note is repeated to the person word
+    // English conversation: "Remembered (#1343) … Say 撤销 #1343 to undo it". The note is repeated to the person word
     // for word, so its command is theirs: English for an English message, Chinese for a Chinese one (`typed-commands.ts`).
     const zh = await message(alice, "记住：以后回复都用中文，说人话");
     const savedZh = await mt.memorySave(zh, { type: "user", title: "回复用中文，说人话", body: "回复都用中文，说人话", evidence_quote: "以后回复都用中文，说人话" });

@@ -85,6 +85,30 @@ describe("assistant turn ends and sweeps", { skip }, () => {
     assert.doesNotMatch((await turnEnds())[0].summary, /I think it is fine/);
   });
 
+  test("E2b a run whose key the gateway refused is recorded as failed with what to tell the user, whichever of the handler and the sweep records it", async () => {
+    const invalid = "The run failed: model_key_invalid. The model access key the user bound in the LLM gateway was refused, so no model could be called; "
+      + "only the user can fix it: tell them to update it in SaFE's LLM gateway settings, then ask again.";
+    const turn = await endedRun({ status: "failed", reason: "model_key_invalid" });
+    await end(turn, { failed: true, failureReason: "model_key_invalid", finalText: "Brain's sentence for the user" });
+    assert.equal((await w.item(item.itemId)).last_report_kind, "failed");
+    assert.equal((await turnEnds())[0].summary, invalid, "from the code, not from the run's words");
+    // The completion handler lost its write: the sweep reads the run's row, which holds the code, and says the same.
+    await w.q("TRUNCATE claw_work_item_events, claw_work_items, claw_pending_messages, claw_tasks CASCADE");
+    item = await w.createItem(alice, "Fix the build");
+    await endedRun({ status: "failed", reason: "model_key_missing", agoSeconds: 600 });
+    await w.mod.turnEnd.reconcileWorkerRuns();
+    assert.equal(
+      (await turnEnds())[0].summary,
+      "The run failed: model_key_missing. No model access key is bound for the user in the LLM gateway, so no model could be called; "
+      + "only the user can fix it: tell them to add it in SaFE's LLM gateway settings, then ask again.",
+    );
+    // Only for the codes: any other failure is told as it was, whatever the run said.
+    await w.q("TRUNCATE claw_work_item_events, claw_work_items, claw_pending_messages, claw_tasks CASCADE");
+    item = await w.createItem(alice, "Fix the build");
+    await end(await endedRun({ status: "failed", reason: "agent_error" }), { failed: true, failureReason: "agent_error", finalText: "Update your key" });
+    assert.equal((await turnEnds())[0].summary, "The run failed: agent_error.");
+  });
+
   test("E3 the same completion delivered twice is one record and one wake", async () => {
     const turn = await endedRun();
     await end(turn, { finalText: "done" });

@@ -9,7 +9,7 @@
  * or KV write that got no PubAck inside the client's request timeout. The
  * retry policy used to look for "nats" in the message, which that word does
  * not contain, so a twenty-second JetStream stall (one storage node rebooting
- * under the R3 streams, 2026-11-06) failed two runs outright as if the model
+ * under the R3 streams) failed two runs outright as if the model
  * had timed out, and acked them so nothing ever retried them.
  *
  * Every code here is about reachability or a leader that is not there yet:

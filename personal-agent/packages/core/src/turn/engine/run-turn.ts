@@ -24,6 +24,7 @@ import { consume, noteRunning, StreamKeptDropping } from "./consume.js";
 import { langOf, type TurnContext } from "./context.js";
 import { offerChanges, offerDeliveries, offerReport, offerThumbs } from "./extras.js";
 import { rerunOnFallback } from "./fallback.js";
+import { guidanceOf, leadOf, refusalOf } from "./model-key.js";
 import { clawFailure, endingParts, resultLead, stillRunningText, TURN_DEADLINE_SECONDS } from "./outcome.js";
 import { submit } from "./submit.js";
 
@@ -145,23 +146,23 @@ class TurnRun {
     let stopped = this.controls.stopRequested();
     let lead = "";
     let fallbackFailed = false;
-    const refusal = stopped ? undefined : ctx.deps.refusals.classify(state.answer, state.failed);
+    const refusal = stopped ? undefined : refusalOf(ctx, state);
     if (refusal) {
       const rerun = await rerunOnFallback(ctx, sessionId, this.status, this.controls.onSession, this.running);
       if (rerun) {
         ({ state, ok } = rerun);
         this.state = state;
         stopped = this.controls.stopRequested();
-        lead = ctx.deps.refusals.fallbackLead(refusal, langOf(ctx));
+        lead = leadOf(ctx, refusal, langOf(ctx));
         fallbackFailed = Boolean(state.failed);
         if (fallbackFailed && !stopped)
           ctx.deps.log.warn("the fallback model failed too; the user is told to upload the key");
       }
     }
-    const refused = fallbackFailed ? refusal : ctx.deps.refusals.classify(state.answer, state.failed);
+    const refused = fallbackFailed ? refusal : refusalOf(ctx, state);
     if (!stopped && refused) {
       // no fallback, or it failed too: tell the user what to do, not a raw error
-      await this.status.finish([ctx.deps.refusals.guidance(refusal ?? refused, langOf(ctx))], { rich: true });
+      await this.status.finish([guidanceOf(ctx, refusal ?? refused, langOf(ctx))], { rich: true });
       this.tell("failed");
       return;
     }

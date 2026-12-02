@@ -28,7 +28,7 @@ import {
   type RecreateHandsResult,
 } from "./index.js";
 import type { Message, ReasoningEffort, ToolSchema, TokenUsage, EventCallback } from "@claw/protocol";
-import { GITHUB_LIST_MAX_CHARS, GITHUB_LIST_TOOLS, GITHUB_MCP_SERVER } from "@claw/protocol";
+import { GITHUB_LIST_MAX_CHARS, GITHUB_LIST_TOOLS, GITHUB_MCP_SERVER, modelKeyRefusalOf } from "@claw/protocol";
 import type { RunIdentity } from "../tasks/run-identity.js";
 import { safePreview } from "@claw/utils";
 import {
@@ -587,7 +587,7 @@ function mergeTodos(existing: TodoItem[], updates: TodoItem[]): TodoItem[] {
 /** Tool-result size cap fed back to the LLM. Without this each long bash /
  *  read result accumulates verbatim into conversation history and a 30-turn
  *  inference-optimization run inflates input_tokens past 1M (validated:
- *  session 65c2518b reached 1.3M tokens, well past Opus' 200K window, and
+ *  a session reached 1.3M tokens, well past Opus' 200K window, and
  *  the gateway truncated subsequent streams).
  *  Strategy: keep head + tail (most diagnostic info lives at boundaries) and
  *  attach a marker so the LLM knows content was elided. */
@@ -2475,10 +2475,17 @@ class AgentLoopRunner {
         const isUpstreamFlaky = isUpstreamConnectError(err);
         const isDrop = isMidStreamDrop(err);
         const isOverload = isOverloaded(err);
+        // The gateway refused the key (`claw-api/model-key.ts`), whoever's it is (the user's, or the deployment's when the request carries
+        // none: only the sentence the user is told depends on that, `classifyTaskFailure`). The same request meets the same refusal until
+        // the key is cured, so it is not tried again, whatever else its text says: the gateway wraps its refusal in words (a model group
+        // "temporarily unavailable", a "timeout") that the checks above read as a transient fault.
+        const keyRefused = modelKeyRefusalOf(errMsg) !== null;
+        if (keyRefused && !code) code = "MODEL_KEY_REFUSED";
         if (isUpstreamFlaky && !code) code = "UPSTREAM_CONNECT_FAILED";
         if (isDrop && !code) code = "MID_STREAM_DROP";
         if (isOverload && !code) code = "UPSTREAM_OVERLOADED";
-        const canRetry = (isTimeout || isUpstreamFlaky || isDrop || isOverload)
+        const canRetry = !keyRefused
+          && (isTimeout || isUpstreamFlaky || isDrop || isOverload)
           && attempt < STREAM_MAX_RETRIES
           && !this.signal?.aborted;
         logger.error(
@@ -2860,7 +2867,7 @@ class AgentLoopRunner {
     await this.onEvent({
         // The tool's own error bit, which the counts above read: its answer was a failure (a call the platform refused, a refused
         // read, a tool that threw), not data, and the call is recorded as one that failed. A refused review_start (already_merged)
-        // was recorded as "success" and read as a review started (2026-11-07). Its text is still the tool_result a later
+        // was recorded as "success" and read as a review started. Its text is still the tool_result a later
         // turn is rebuilt with (`completion-turns.ts` keeps an "error" result as it keeps a "success" one); is_error says the same
         // for readers of the earlier shape.
         type: "toolUsed", tool: toolName, actionId: toolId, status: toolOutcome.isError ? "error" : "success",
@@ -2993,7 +3000,7 @@ class AgentLoopRunner {
       // Skill-read sub-agent guard. Opus persistently wraps multi-file
       // `read`s of skill content in explore sub-agents which (a) adds 4-7
       // wasted LLM turns each, (b) truncates the merged final_text forcing
-      // re-dispatches. Validated regression: session 37dbaecd took 14 min
+      // re-dispatches. Validated regression: a session took 14 min
       // reading skill via 11 explore sub-agents vs ~2 min direct.
       if (BRAIN_BLOCK_SKILL_SUBAGENTS && !this.opts.actingReview) {
         const promptText = String((toolInput.prompt as string) || "")

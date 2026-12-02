@@ -16,7 +16,7 @@ import { type ModelRefusalPolicy, noModelRefusalPolicy } from "../plugins/model-
 import { NOTHING, type Step } from "./step.js";
 import { isShell, skillInCommand } from "./step-labels.js";
 import type { SseEvent } from "../claw/model.js";
-import { HISTORY_COMPLETE_EVENT as HISTORY_COMPLETE } from "../protocol.js";
+import { HISTORY_COMPLETE_EVENT as HISTORY_COMPLETE, TURN_FAILURE_REASON_FIELD } from "../protocol.js";
 import { looksLikeFailure } from "../public-error/classify.js";
 
 /** The message id of a turn Claw runs from its queue (api tasks/chat-run.ts): `claw-pending-<n>`. */
@@ -87,6 +87,8 @@ export class TurnState {
   prSummary = "";
   /** How Claw ended the turn; undefined: not yet. */
   failed: boolean | undefined = undefined;
+  /** Why Claw says the turn failed (its `failure_reason`, a code); '' when it said none, or the turn did not fail. */
+  failureReason = "";
 
   /**
    * @param messageId undefined: Claw queued the message; its turn is the first queue-run turn newer than `behind`.
@@ -233,6 +235,8 @@ export class TurnState {
     const inner = objectOr(data["data"]);
     this.finalText = textOf(truthy(data["final_text"]) ? data["final_text"] : inner["result"]);
     this.failed = Boolean(this.failed) || inner["subtype"] !== "success";
+    const reason = data[TURN_FAILURE_REASON_FIELD];
+    if (typeof reason === "string") this.failureReason = reason;
     return { finished: true, error: inner["subtype"] === "error" };
   }
 

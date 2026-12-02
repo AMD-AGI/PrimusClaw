@@ -121,7 +121,7 @@ func TestEnsureJWTIdentityAdoptsPersistedKey(t *testing.T) {
 		"must sign with the persisted key, not the one generated at startup")
 }
 
-// A transient API error is the exact shape of the 2026-08-06 incident: the
+// A transient API error is the exact shape of an earlier incident: the
 // create call failed at the network layer, which is neither NotFound nor
 // AlreadyExists. The old code treated that as fatal-but-ignorable and left the
 // Router signing with its throwaway key, so every sandboxExec returned 401

@@ -124,8 +124,15 @@ export interface SessionReading {
  * What a session's newest events say it is doing. Replayed history (`replay`) says nothing about now, except what it was asked.
  * A permission asked and not yet resolved means it waits for the user; events after the last `turn_end`, or a prompt its
  * connector has not yet collected, mean a turn is under way; anything else is idle.
+ *
+ * `terminalHeld`: the session holds a conversation that a terminal on its machine has open and its connector types into
+ * ({@link heldTerminal}). It shows the turns a person runs in that terminal as they happen, but its connector ends only the turns it
+ * typed itself (a prompt of Claw's, named by its `cmd_seq`): a person's turn gets no `turn_end` there, so events after the last end
+ * say nothing about whether a turn is under way (read so, the session would stay working for good, or until the quiet of
+ * {@link AGENT_TURN_QUIET_MS}). Only a prompt of Claw's not yet ended is work here; whether the person's turn runs is the terminal's own
+ * report (`activity`), which whoever asks for the state reads next to this.
  */
-export function readSession(events: ActivityEvent[], queued: number, now: number = Date.now(), openPrompts = 0): SessionReading {
+export function readSession(events: ActivityEvent[], queued: number, now: number = Date.now(), openPrompts = 0, terminalHeld = false): SessionReading {
   const pending = new Set<string>();
   let lastEnd = -1;
   let prevEnd = -1;
@@ -138,7 +145,7 @@ export function readSession(events: ActivityEvent[], queued: number, now: number
   });
   const live = events.slice(lastEnd + 1).filter((e) => !e.replay);
   const activity = live.filter((e) => TURN_EVENTS.has(e.type));
-  let working = queued > 0 || activity.length > 0;
+  let working = queued > 0 || (terminalHeld ? openPrompts > 0 || promptOpen(events) : activity.length > 0);
   // No prompt of Claw's is open (every `user_prompt` has its own end, named by `cmd_seq`: in the window, and `openPrompts` beyond it):
   // what came is a turn the agent took by itself, which an older connector never ends. Once it has been quiet for AGENT_TURN_QUIET_MS
   // (and asks nothing) it is over. Only when that end is in the window read: without it a prompt may be further back than the window.
@@ -164,8 +171,10 @@ export function readSession(events: ActivityEvent[], queued: number, now: number
 }
 
 /** {@link readSession} of a row of `sessionActivity`: its events, its prompts not yet collected and its prompts not yet ended. */
-export function readActivity(row: { events?: unknown; queued?: unknown; open_prompts?: unknown }, now: number = Date.now()): SessionReading {
-  return readSession(Array.isArray(row.events) ? row.events as ActivityEvent[] : [], Number(row.queued) || 0, now, Number(row.open_prompts) || 0);
+export function readActivity(
+  row: { events?: unknown; queued?: unknown; open_prompts?: unknown }, now: number = Date.now(), terminalHeld = false,
+): SessionReading {
+  return readSession(Array.isArray(row.events) ? row.events as ActivityEvent[] : [], Number(row.queued) || 0, now, Number(row.open_prompts) || 0, terminalHeld);
 }
 
 /** Whether a tool call of these events is still running: started or updated, and neither completed nor failed since (as the connector counts them). */
@@ -451,6 +460,23 @@ export function resumableOf(agent: Row): Resumable[] {
   return out;
 }
 
+/**
+ * The conversation a session open through Claw holds, when a terminal on its machine has it open and its connector types into that
+ * terminal (an entry of any of the machine's agents' `capabilities.resumable` that is `live` with `input: "terminal"`), else undefined;
+ * a session that only watches (`read_only`) holds none. Such a session shows that terminal's turns and is typed into: a turn that a
+ * person runs there is not ended in it, so what its events say is no state ({@link readSession}'s `terminalHeld`), and the entry's
+ * `terminal_state` (Claude Code's own record of its turn) is the word on whether one runs.
+ */
+export function heldTerminal(session: { conversation_ref?: unknown; read_only?: unknown }, agents: readonly Row[]): Resumable | undefined {
+  const ref = typeof session.conversation_ref === "string" ? session.conversation_ref.toLowerCase() : "";
+  if (!ref || session.read_only === true) return undefined;
+  for (const a of agents) {
+    const found = resumableOf(a).find((r) => r.typed && r.ref.toLowerCase() === ref);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 export interface DevenvList {
   ok: true;
   detail: "status" | "activity";
@@ -558,7 +584,7 @@ const noteFor = (c: ConnectNew): string => (c.pairing ? PAIRED_NOTE : c.refused 
 /**
  * With no machine at all, what the answer names of machines: none. A machine that appears in the work item list, a memory or an
  * earlier message is where some work ran or what was said then, not one of the user's now: "之前的 dev-box-1 已离线"
- * was said with no machine connected and none in the tool's result (2026-11-07).
+ * was said with no machine connected and none in the tool's result.
  */
 export const NO_MACHINE_NOTE = " The user has no machine at all: name none, not even to say one is offline, was connected before or "
   + "was used last time. A machine named in the work item list, a memory or an earlier message is not one of theirs now.";
@@ -581,7 +607,7 @@ export const RESTART_COMMAND = "claw-connector service install";
 /**
  * What a user whose machines are all offline is told, in one reply: one line for the offline machine(s), how to bring them back,
  * and one for a new machine (`connect`, the pairing command or the setup commands). "连接我的开发环境" from such a user was read as
- * "connect that offline machine" and answered only "it is still offline" (2026-11-07): it left out the new machine they meant.
+ * "connect that offline machine" and answered only "it is still offline": it left out the new machine they meant.
  */
 export function allOfflineText(names: string[], connect: string, zh: boolean): string {
   // Named by the connector: one line each, no backticks (they would end the code span), at most a few.
@@ -608,9 +634,9 @@ const OUTDATED_NOTE = " A machine whose version_status is outdated or unsupporte
 /**
  * The sessions each machine lists when every machine is asked for: the ones the user's agents card (`/agents`) shows, in its order
  * ({@link cardOrder}), so what the router names is what the user sees there. A machine with a dozen sessions filled the turn's result on
- * its own, Brain cut the list to fit, and the second machine was never seen: "第二台连不上，读取结果被截断" (2026-11-07 14:32). So every
+ * its own, Brain cut the list to fit, and the second machine was never seen: "第二台连不上，读取结果被截断". So every
  * machine comes first as a compact summary, and one machine's whole list is asked for by its name. Listing its first six instead of what
- * the card shows named sessions the card did not and left out two it did (2026-11-25 04:38, "和我发送 /agents 的对不上").
+ * the card shows named sessions the card did not and left out two it did ("和我发送 /agents 的对不上").
  */
 export const SESSIONS_CUT_NOTE = " A machine with sessions_not_shown lists only the sessions the user's agents card (/agents) shows of it, in "
   + "its order: session_count and sessions_by_state count all of them, sessions_listed is how many are listed, and session_count = "
@@ -959,6 +985,12 @@ export interface SendPlan {
   label: string;
   /** `resume_ref` is open in a terminal there, and what is sent is typed into that terminal (the connector's `input: "terminal"`). */
   terminal?: true;
+  /**
+   * `session_id` holds a conversation that a terminal on the machine has open, typed into ({@link heldTerminal}), and the plan was made
+   * from that terminal's own report that no turn runs there: the session's events cannot say so (a person's turn is not ended in
+   * them), so the busy check at the send counts only a prompt of Claw's still open.
+   */
+  terminal_held?: true;
 }
 
 const lowerFlat = (v: unknown): string => (flat(v, 200) ?? "").toLowerCase();
@@ -1319,7 +1351,7 @@ export async function executeSend(
     if (s.read_only === true) return { ok: false, error: "session_read_only", message: "that session is open in a terminal on the machine and can only be watched: nothing was sent" };
     // Read again now: a session that started working since the plan (or the card) is not sent another instruction.
     const [now] = (await sessionActivity(userId, REMOTE_AGENT_LIMITS.maxActiveSessionsPerUser)).filter((r) => r.session_id === sessionId);
-    if (!opts.queueBehind && now && readActivity(now).state !== "idle") {
+    if (!opts.queueBehind && now && readActivity(now, Date.now(), plan.terminal_held === true).state !== "idle") {
       return { ok: false, error: "busy", message: "that session is working on something now: nothing was sent" };
     }
   } else {
@@ -1543,7 +1575,7 @@ export async function sendConfirmed(userId: string, confirmationId: string, para
  * A turn that may be given a pairing code: one answering the user's own message, recently. Not only one they sent signed in
  * (`attendedTurn`): a message that came with their key may have one too, as `POST /v1/remote-agents/pairings` gives one to any
  * authenticated user, the key included (`pairing-routes.ts`). A new user with a key who said "连接我的开发机" got the four sign-in
- * commands instead (2026-11-11). The code is shown to that user alone, in their own chat, and connects nothing until they run it on a
+ * commands instead. The code is shown to that user alone, in their own chat, and connects nothing until they run it on a
  * machine. It may have read untrusted text (devenv_list itself marks the turn before it pairs): after a read the turn can only speak to
  * the user (`AFTER_READ_TOOLS`), so the code reaches no one else.
  */

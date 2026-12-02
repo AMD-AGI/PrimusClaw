@@ -210,6 +210,7 @@ export class GithubReview {
       merge: handoff.merge,
       named: [channelUserId],
       handoffId: handoff.handoffId,
+      origin: handoff.origin ?? "",
     });
     const ctx: RequestContext = {
       message,

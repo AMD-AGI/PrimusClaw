@@ -238,7 +238,7 @@ describe("files and inbound counted", () => {
 });
 
 describe("the delivery probe and the inbound receivers", () => {
-  it("keeps the delivery probe's outcomes and its last times, and counts re-armed receivers", async () => {
+  it("keeps the delivery probe's outcomes and its last times, and counts re-armed receivers and undelivered sends", async () => {
     const { clock, metrics } = world();
     const at = (name: string, labels: Readonly<Record<string, string>> = {}): number | undefined =>
       samples(metrics.render()).get(key(name, labels));
@@ -248,13 +248,16 @@ describe("the delivery probe and the inbound receivers", () => {
         at("personal_agent_probe_total", { outcome: "unanswered" }),
         at("personal_agent_probe_last_answered_seconds"),
         at("personal_agent_inbound_rearmed_total"),
+        at("personal_agent_outbound_undelivered_total"),
       ],
-      [0, 0, 0, 0],
+      [0, 0, 0, 0, 0],
       "every series exists before its first probe",
     );
     await clock.advance(5000);
     metrics.probed(420.7, 2300);
     metrics.inboundRearmed();
+    metrics.outboundUndelivered();
+    metrics.outboundUndelivered();
     const answeredAt = Math.trunc(clock.epochMs() / 1000);
     await clock.advance(300_000);
     metrics.probed(900, null); // (unanswered: the reply time stays the last answered one's)
@@ -266,8 +269,9 @@ describe("the delivery probe and the inbound receivers", () => {
         at("personal_agent_probe_reply_ms"),
         at("personal_agent_probe_last_answered_seconds"),
         at("personal_agent_inbound_rearmed_total"),
+        at("personal_agent_outbound_undelivered_total"),
       ],
-      [1, 1, 900, 2300, answeredAt, 1],
+      [1, 1, 900, 2300, answeredAt, 1, 2],
     );
   });
 });

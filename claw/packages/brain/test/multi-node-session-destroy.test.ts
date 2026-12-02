@@ -394,7 +394,7 @@ test("no platform key is incomplete, not nothing to do", async (t) => {
 /**
  * A non-admin key, the way SaFE answers one: the workload list without a workspace is 403, and a list in a
  * workspace the key may read is served. Every ordinary user and every service identity Claw runs for is one;
- * measured 2026-11-06 (unscoped 403, `workspaceId=pool-cpu` 200), and teardown parked their
+ * measured (unscoped 403, `workspaceId=pool-cpu` 200), and teardown parked their
  * sessions as `lookup_failed` until the list named the workspace.
  */
 function stubNonAdminSafeApi(
@@ -495,7 +495,7 @@ test("a workspace the key cannot read makes the teardown incomplete, not clean",
 });
 
 /**
- * The production case of 2026-11-06..07: a non-admin key (eval-identity-5, workspaces pool-cpu and
+ * The production case: a non-admin key (eval-identity-5, workspaces pool-cpu and
  * pool-gpu) deleting a session that never started a sandbox, so no workspace was recorded. SaFE
  * answered the unscoped list 403 "workspace: []", every Brain replica logged
  * `session.cleanup_incomplete_parked reason=lookup_failed`, and there was nothing anywhere to clean up.

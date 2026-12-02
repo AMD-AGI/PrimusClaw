@@ -32,6 +32,9 @@
  *       state sync, by the sweep that follows its pull request, by a pull request closed without a merge and by the requester's stop (the
  *       route's and their assistant's work_stop); the
  *       owner's own stop and restart are not (they know), nor is a review of one's own
+ *   H3  a review the person's coordinator sent for them (`origin: on_behalf` on the handoff) is an item that says so (`params.origin`), written from
+ *       the record only: a body's `origin`, a handoff without one, and a request that names no handoff say nothing; a restart keeps it; when it
+ *       closes it carries the requester's mark as well as the reviewer's, each left out when that person stopped it themself
  *   G1  a review session is no worker: no role profile, no worker report at its turn's end, not an orphan to the task sweep
  *   G2  nothing the server queues reaches an acting session without the person's proof: work_send into a review is refused
  *   Q8b a requested review with no turn left is refused on the immediate path (a follow-up into its idle session) and halted
@@ -42,7 +45,7 @@
  *       a turn that ended without writing anything is followed too
  *   FW4 the whole way, through the route and the review service: handed over to merge, bob approves and his merge is held for the risk;
  *       the sweep leaves it bob's (it reads with bob's account, merges nothing, asks alice nothing), and bob's allow merges it with his
- *       account (2026-11-20: the reviewer's account merges whenever it can; `assistant-review-merge-actor.test.ts` has the rest)
+ *       account (the reviewer's account merges whenever it can; `assistant-review-merge-actor.test.ts` has the rest)
  *   RS1 the owner's own review that ends without an approval tells them why and what is next: the checks that held it (and it waits for
  *       CI), or its findings; a review asked of someone else is told by the chat that started it
  *   RS2 held back only by CI: the sweep reads CI with the pull request, runs the review once more in its session when the head is green,
@@ -59,13 +62,13 @@
  *   AW1 a merge asked by someone else that GitHub refused on a conflict (DIRTY), on the branch's rules (BLOCKED) or for the missing
  *       `workflow` scope waits for the author: the item stays in progress and says so, the reviewer is not woken, the one who asked is
  *       told, and the sweep closes the item once the pull request is merged; any other refusal, and the owner's own review, still need
- *       the reviewer (2026-11-12: PrimusClaw#770, #784, #806)
+ *       the reviewer (PrimusClaw#770, #784, #806)
  *   AW2 the wait ends when the pull request gets new commits: the review is run once more on them in its session (the same words, no
  *       wake for the reviewer), each time until the day's limit of automatic re-reviews is spent; then it reports the limit to the reviewer
  *   AW3 a wait nobody ends within a day goes to the reviewer; a restart carries neither the wait's mark nor its end over
  *   LR1 a held write that lapsed (the head moved, or nobody answered in time) is run again by the server, within limits, and no state asks its
  *       reviewer whether to review again; each limit (three in a rolling day, the same commit unanswered twice, a run that could not be
- *       queued) reports and asks the one thing left, a restart by hand (2026-11-30, PrimusClaw#954)
+ *       queued) reports and asks the one thing left, a restart by hand (PrimusClaw#954)
  *   LR2 the whole way for an unanswered approval: the next sweep queues the same words once per lapse, the reviewer is not woken, the session
  *       and the GitHub audit are untouched, and a second unanswered hold on one commit stops it
  *   LR3 a stale hold (the head moved) is run again; the day's third is the limit, and a day later it runs again; a restart carries no marks
@@ -80,9 +83,9 @@
  *   RS7 the owner's own review the assistant started under fully_auto that approves is told how it ended, once, through the outbox, by
  *       the server: merged with the merge commit and the pull request; in the merge queue; approved with nothing merged and why. A merge
  *       GitHub refused needs the owner (the wake tells them) and gets no second notice; a merge or approval the owner confirmed is answered
- *       where they confirmed it and is not told again; one without an approval is still told why (2026-11-18: Primus-SaFE#891, #885)
+ *       where they confirmed it and is not told again; one without an approval is still told why (Primus-SaFE#891, #885)
  *   BU1 the whole way, with the review service: the sweep's own follow-ups of a review open for hours make more GitHub requests than the
- *       session's budget, and the review's re-run in the same session still reads the pull request (2026-11-15, PrimusClaw#846)
+ *       session's budget, and the review's re-run in the same session still reads the pull request (PrimusClaw#846)
  *   BU2 a review whose session used up its GitHub requests before it posted anything did not review: the item ends, whoever asked is told
  *       to ask again, the reviewer is not woken
  *   BU3 an item left needing the reviewer by a budget refusal before the fix (its follow-up rows written without the budget mark) ends at
@@ -750,7 +753,7 @@ describe("assistant review items", { skip }, () => {
     }
   });
 
-  test("Q3b fifteen pull requests in one request asked of someone else: ten start, five wait, and each that ends lets the next one start (2026-11-06)", () => withEnv({
+  test("Q3b fifteen pull requests in one request asked of someone else: ten start, five wait, and each that ends lets the next one start", () => withEnv({
     CLAW_REVIEW_FOR_OTHERS_MAX_ACTIVE: "40", CLAW_REVIEW_FOR_OTHERS_PER_REQUESTER_MAX_ACTIVE: "30",
     CLAW_GITHUB_REVIEWS_PER_TOKEN_PER_HOUR: "1000", CLAW_GITHUB_REVIEWS_PER_HOUR: "1000",
   }, async () => {
@@ -1237,7 +1240,7 @@ describe("assistant review items", { skip }, () => {
       if (question) {
         const zh = reviewQuestionZh(question);
         assert.ok(zh && /[\u4e00-\u9fff]/.test(zh) && (!question.includes("AMD-AGI/PrimusClaw#7") || zh.includes("AMD-AGI/PrimusClaw#7")), `${name}: ${question} -> ${zh}`);
-        // A review that must be run again is run again by the server: no state asks its reviewer whether to (2026-11-30).
+        // A review that must be run again is run again by the server: no state asks its reviewer whether to.
         assert.doesNotMatch(question, /again\?$/, `${name}: ${question}`);
       }
     }
@@ -1564,10 +1567,65 @@ describe("assistant review items", { skip }, () => {
     assert.deepEqual((await w.q("SELECT handoff_id FROM claw_assistant_review_handoffs WHERE handoff_id IN ('h-257', 'h-later') ORDER BY 1")).map((r) => r.handoff_id), ["h-later"]);
   }));
 
+  test("H3 a review the coordinator sent for the person says so on its item, from the handoff's record only; a restart keeps it; its close marks the requester too", () => withEnv({
+    ...ROOMY, CLAW_REVIEW_FOR_OTHERS_MAX_ACTIVE: "20", CLAW_REVIEW_FOR_OTHERS_PER_REQUESTER_MAX_ACTIVE: "20", CLAW_ASSISTANT_MAX_ACTIVE_ITEMS: "20",
+  }, async () => {
+    const q = ((text: string, params?: unknown[]) => w.q(text, params as never)) as never;
+    const handoff = (id: string, prs: number[], origin?: "on_behalf") =>
+      ri.recordReviewHandoff(q, { handoffId: id, userId: "alice", reviewerUserId: "bob", prs: prs.map((n) => PR(n)), merge: true, ...(origin ? { origin } : {}) });
+    const params = async (r: Res) => {
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      return (await w.item(r.body.data.items[0].item_id)).params as Record<string, any>;
+    };
+    // Sent for the person: the item says so, and the answer to the channel has nothing more in it.
+    await handoff("h-behalf", [254], "on_behalf");
+    const behalf = await start("alice", { prs: [PR(254)], acting_as: "bob", review_only: false, handoff_id: "h-behalf" });
+    assert.equal((await params(behalf)).origin, "on_behalf");
+    assert.equal(behalf.body.data.items[0].origin, "on_behalf", "the answer says so: the channel goes quiet only on this word");
+    // A handoff without one (typed by the person, or written before), and a request with none: nothing is said, whatever the body says.
+    await handoff("h-typed", [255]);
+    const typedAnswer = await start("alice", { prs: [PR(255)], acting_as: "bob", review_only: false, handoff_id: "h-typed", origin: "on_behalf" });
+    assert.equal((await params(typedAnswer)).origin, undefined);
+    assert.equal("origin" in typedAnswer.body.data.items[0], false, "and the answer does not say it");
+    const noHandoff = await start("alice", { prs: [PR(256)], acting_as: "bob", origin: "on_behalf" });
+    assert.equal((await params(noHandoff)).origin, undefined);
+    assert.equal("origin" in noHandoff.body.data.items[0], false);
+    // A review of one's own is nobody's request: no origin there either.
+    assert.equal((await params(await start("carol", { prs: [PR(257)], origin: "on_behalf" }))).origin, undefined);
+    // Restarted by the reviewer, it is still the one the coordinator sent.
+    const restarted = await call("bob", `/v1/assistant/reviews/${behalf.body.data.items[0].item_id}/restart`, {});
+    assert.equal(restarted.status, 200, JSON.stringify(restarted.body));
+    const again = await w.item(restarted.body.data.item.item_id);
+    assert.deepEqual([again.params.origin, again.params.requested_by], ["on_behalf", "alice"]);
+    // It ends: the reviewer's mark and the requester's, once, together. A review the person typed has the reviewer's only; a stopped one neither.
+    await turnRan(again.worker_session_id);
+    await audit(again.worker_session_id, "gh_review_submit", "ok", "submitted", "bob", true);
+    await ri.syncReviewItem(again.item_id);
+    const closed = (await w.item(again.item_id)).params;
+    assert.deepEqual([Number.isInteger(closed.review_digest?.at), closed.requester_digest?.at === closed.review_digest?.at], [true, true]);
+    const typed = await askedOfBob({ prs: [PR(258)] });
+    await turnRan(typed.session_id);
+    await audit(typed.session_id, "gh_review_submit", "ok", "submitted", "bob", true);
+    await ri.syncReviewItem(typed.item_id);
+    const typedParams = (await w.item(typed.item_id)).params;
+    assert.deepEqual([Number.isInteger(typedParams.review_digest?.at), typedParams.requester_digest], [true, undefined]);
+    await handoff("h-stop", [259], "on_behalf");
+    const stopping = await start("alice", { prs: [PR(259)], acting_as: "bob", review_only: false, handoff_id: "h-stop" });
+    assert.equal((await call("alice", `/v1/work-items/${stopping.body.data.items[0].item_id}/stop`, {})).status, 200);
+    const stopped = (await w.item(stopping.body.data.items[0].item_id)).params;
+    // (who stopped it knows: the requester's own stop is in the reviewer's summary and not in the requester's)
+    assert.deepEqual([stopped.origin, Number.isInteger(stopped.review_digest?.at), stopped.requester_digest], ["on_behalf", true, undefined]);
+    await handoff("h-bob-stop", [262], "on_behalf");
+    const stoppedByBob = await start("alice", { prs: [PR(262)], acting_as: "bob", review_only: false, handoff_id: "h-bob-stop" });
+    assert.equal((await call("bob", `/v1/work-items/${stoppedByBob.body.data.items[0].item_id}/stop`, {})).status, 200);
+    const byBob = (await w.item(stoppedByBob.body.data.items[0].item_id)).params;
+    assert.deepEqual([byBob.review_digest, Number.isInteger(byBob.requester_digest?.at)], [undefined, true], "the reviewer's own stop is in the requester's summary and not in theirs");
+  }));
+
   test("H2 handed over by the assistant or asked of the reviewer directly, a review merges as the reviewer's own setting says: four combinations, through the review service", () => withEnv({
     ...ROOMY, CLAW_REVIEW_FOR_OTHERS_MAX_ACTIVE: "20", CLAW_REVIEW_FOR_OTHERS_PER_REQUESTER_MAX_ACTIVE: "20", CLAW_ASSISTANT_MAX_ACTIVE_ITEMS: "20",
   }, async () => {
-    // 2026-11-06: a review the assistant hands to the chat merges as one asked of the reviewer in the chat does, by the reviewer's
+    // A review the assistant hands to the chat merges as one asked of the reviewer in the chat does, by the reviewer's
     // own setting; and an earlier handoff of the same pull request no longer holds a request typed in the chat.
     const { GithubReview } = await import("../src/github-review/service.js");
     const { readGithubReviewSettings } = await import("../src/github-review/settings.js");
@@ -1875,7 +1933,7 @@ describe("assistant review items", { skip }, () => {
     return row.content as string;
   }
 
-  test("RS1 the owner's own review that ends without an approval tells them why and what is next (2026-11-11: nothing was said)", async () => {
+  test("RS1 the owner's own review that ends without an approval tells them why and what is next (nothing was said)", async () => {
     await w.user("alice");
     // CI alone held the approval back: the review waits for CI on that head and says so, naming the check.
     const ci = await one("alice", { review_only: false });

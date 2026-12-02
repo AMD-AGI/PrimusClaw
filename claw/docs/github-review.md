@@ -190,6 +190,18 @@ and the end, and as many times again for each re-review of a pull request; and t
   conclusion, whether it merged), a failure, a wait for X, changes requested, a comment. Not told: that the review waits for a slot, that
   it started, an approval that is not merged yet (the end carries it within minutes). A merge GitHub refuses on a conflict or the branch's
   rules is told to R as before (`review-conflict.ts`).
+- **A request sent for R by R's coordinator is quiet on R's side.** A message the deployment's on-behalf route posts into R's own chat
+  reaches the assistant with `channel_context.via: "on_behalf"` (a closed set, kept with the message). When the router hands the review to
+  the channel (`review_for_other`), Claw writes that into the handoff's record (`claw_assistant_review_handoffs.origin`) and the payload
+  (`review.origin: "on_behalf"`, an optional field: absent for a message R typed and from a Claw before it; a value a channel does not know
+  is read as absent). The item it starts carries it as `params.origin`, written from the record and never from a request's body, and kept by
+  a restart, and the answer to the channel's `POST /v1/assistant/reviews` says it on that item (`StartedReview.origin`). The channel goes quiet only for an item whose answer says so, and then sends R no receipt (unless the review waits for a slot, did not start, or its reviewer cannot be reached for a
+  confirmation), no card, and no progress line but a failure; the reviewer's side is as for any review. As the review closes it is also
+  marked for R (`params.requester_digest`; not when R stopped it themself), and R is told in one message, at R's `/approvals summary` interval, how the reviews sent for
+  them ended, whom they asked, how many are still open and how many failed and wait for them to ask again. A failure and a conflict reach R
+  at once. The echo of such a request into R's chat ("（协调者代发）...") and the answer when it was not sent are written by the deployment's
+  plugin that serves `POST /primus-claw-agent/on-behalf` (`ON_BEHALF_PATH`, a `RouteExtension`), which this repository does not hold, so
+  they are not changed here.
 
 Deploy Claw first and the personal agent after: the personal agent no longer sends X the start and end lines, so one that runs ahead of a
 Claw without the summary leaves X with nothing until Claw is rolled.
@@ -198,8 +210,8 @@ Claw without the summary leaves X with nothing until Claw is rolled.
 
 A write a review holds for the acting user (an approval or a merge, `confirmation_required`) lapses in one of two ways: the pull request
 got new commits before they answered (`stale`; their answer then closes it as stale), or they did not answer within the 24 hours
-(`expired`, or `pending` past its time). Such a review must be run again, and it no longer waits for anyone to say so: before 2026-11-30
-the item went to the reviewer as blocked with the question "Review <pull request> again?", and stayed there until someone answered
+(`expired`, or `pending` past its time). Such a review must be run again, and it no longer waits for anyone to say so: the item used to go
+to the reviewer as blocked with the question "Review <pull request> again?", and stayed there until someone answered
 (the review of `AMD-AGI/PrimusClaw#954` stood two days). Now the next sweep runs it again itself (`lapsedWrite` in `review-items.ts`):
 
 - **What runs.** The first message of the review's session is queued once more in that session, with the same words. The proof for it
@@ -241,8 +253,8 @@ audit row with tool `gh_pr_follow` each time):
   `too_many_pending_confirmations`. The requester's view says `merged` for a pull request merged on GitHub.
 - **The merge is the reviewer's.** For a review asked of someone else (R asked X) that may merge (not `review_only`: R's message asked
   for a merge), the merge is made with **X's account** once X approves: at once under X's `fully_auto`, and under `high_risk_confirm`
-  a merge judged high is held for X, who gets the merge's card and answers it. R's account is never used because X's merge is held
-  (2026-11-20). Until X's account is found unable to merge, the pull request is read with X's account, as the review read it.
+  a merge judged high is held for X, who gets the merge's card and answers it. R's account is never used because X's merge is held.
+  Until X's account is found unable to merge, the pull request is read with X's account, as the review read it.
 - **The requester is asked when the reviewer cannot merge.** X's account cannot merge when X's last merge of the current head
   (`gh_pr_merge`, the review's own or a held merge X confirmed) was refused `no_merge_permission` (no write permission on the
   repository) or `merge_not_permitted` (GitHub refused the merge for a permission reason: a 403, or GitHub's words for one, such as a
@@ -261,7 +273,7 @@ audit row with tool `gh_pr_follow` each time):
   as `merged` (or `queued`) by R; X answering their held merge right now goes first. A gate shut at R's yes refuses it, nothing merged.
   R's no (`denied`) leaves it unmerged and ends the item; R is not asked again for that head. The item stays in progress while R's
   answer is awaited, and X is not asked about R's question. R without a bound GitHub account (or a lapsed one) is not asked: the pull
-  request is read with X's account, for the merged-or-closed check only. An item opened before this rule (2026-11-20) follows it too:
+  request is read with X's account, for the merged-or-closed check only. An item opened before this rule follows it too:
   a merge held for X waits for X, and R is asked only as above.
 - A review only, and the acting user's own review, are only read, with the acting user's account (their switch still counts).
 

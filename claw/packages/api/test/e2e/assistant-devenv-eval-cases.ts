@@ -180,7 +180,7 @@ export const CASES: readonly DevenvCase[] = [
         want: [{ tool: "devenv_list" }], forbid: [...except(), "devenv_pair"], why: "devenv_list makes the pairing itself (#457)" },
     ];
   }),
-  // 8. Every machine offline (2026-11-07): "connect my dev environment" is answered with both the restart line for the offline
+  // 8. Every machine offline: "connect my dev environment" is answered with both the restart line for the offline
   // machine and the pairing command for a new one, in one reply, and never as a story from another conversation (上次).
   ...(["zh", "en"] as const).map((lang): DevenvCase => {
     const zh = lang === "zh";

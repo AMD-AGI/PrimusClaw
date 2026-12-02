@@ -64,7 +64,7 @@ import {
   BOOTSTRAP_FILE_MODES, EXIT_ABSENT, INPUT_FILE, INPUT_FILE_MODES, STATE_DIR_NO_USER_DATA, USER_DATA_DIR_NOT_CREATED, buildAppEnv,
   needsUserDataPath, USER_ID_CARRIER,
   expandStateDirCommand, generationTag, isUsableStateDir, killCommand, parseProbe, probeCommand, readExitCommand, scrub, secretValuesOf, startCommand,
-  stopCommand, writeFileCommand,
+  stopCommand, unservedSecretOverrides, writeFileCommand,
   type FileModes, type ProbeVerdict,
 } from "./app-env.js";
 
@@ -86,7 +86,7 @@ const LOST_SANDBOX_LOOKS = 3;
  * Sandboxes the platform may take from one run before the run gives up on it.
  *
  * Losses the platform causes are not the application's restarts: a site outage
- * that downs node after node (2026-11-09: 134 of 219 nodes down, then none usable)
+ * that downs node after node (134 of 219 nodes down, then none usable)
  * moved one app about six times in an hour and spent its whole `max_restarts`
  * without the application ever failing. This bound is only there so a run whose
  * sandbox can never be kept (a site that does not come back, no deadline set) still
@@ -137,7 +137,7 @@ export const MAX_STOP_GRACE_SEC = APP_MAX_STOP_GRACE_SEC;
  * deleted session has nobody left to read one: its task is closed and hidden the
  * moment the delete commits. What the full grace (900 s by default) bought instead
  * was fifteen minutes of a live grant and its GPU sandboxes after the delete,
- * measured on 2026-11-07. Short enough that the holder finishes inside the lease it
+ * as measured. Short enough that the holder finishes inside the lease it
  * still has -- the API renews no lease on a task the delete has closed, and the
  * last renewal can be one heartbeat old -- so the finish does not wait for the
  * sweeper to hand it to another Brain.
@@ -758,7 +758,13 @@ export class AppRunner {
     if (this.secretsLoaded) return;
     try {
       const stored = await this.deps.store.secrets(this.runId);
-      this.secrets = secretValuesOf({ mcpToken: stored.mcp_token, grantKeys: stored.grant_keys ?? {}, platformKey: this.platformKey });
+      // A set that lacks the values the manifest's placeholders stand for is not complete: it is not marked loaded, so no text of the
+      // application goes out as if it were scrubbed, until an API that serves them answers.
+      const unserved = unservedSecretOverrides(this.rec.manifest.env, stored.override_env, this.runId);
+      if (unserved.length > 0) throw new Error(`no value served for the secret override(s) ${unserved.join(", ")}`);
+      this.secrets = secretValuesOf({
+        mcpToken: stored.mcp_token, grantKeys: stored.grant_keys ?? {}, overrideEnv: stored.override_env ?? undefined, platformKey: this.platformKey,
+      });
       this.secretsLoaded = true;
     } catch (err) {
       logger.warn({ runId: this.runId, err: clip(scrub(err instanceof Error ? err.message : String(err), this.secrets)) }, "app_run.secrets_unavailable_for_scrub");
@@ -831,7 +837,7 @@ export class AppRunner {
     } catch (err) {
       // No user data directory is a property of the workspace, not of this attempt:
       // the run ends now, saying so, rather than spend its restarts and their backoff
-      // on asking again (measured 2026-11-17: nine refusals, then a backoff that held
+      // on asking again (measured: nine refusals, then a backoff that held
       // the task in executing, with no error, until it was cancelled).
       if (err instanceof NoUserDataDirError) return this.endWithoutUserDataDir(err.message);
       // Any other directory that cannot be expanded is counted like a launch that
@@ -1008,6 +1014,11 @@ export class AppRunner {
       this.grant.env(run),
       this.deps.sandbox.nodeName(rec.sandbox_workload_id!, this.platformKey).catch(() => null),
     ]);
+    // A secret override's placeholder in the manifest with no value to put over it: an API that does not serve them (a replica of
+    // an older release), or a row that lost them. Not started with the placeholder as the credential; the tick fails and the next
+    // one asks again, like any other failure of what the platform hands over, and it does not count toward the restart budget.
+    const unserved = unservedSecretOverrides(rec.manifest.env, stored.override_env, this.runId);
+    if (unserved.length > 0) throw new Error(`no value served for the secret override(s) ${unserved.join(", ")}`);
     const sources = {
       runId: this.runId,
       sessionId: rec.session_id,
@@ -1016,6 +1027,7 @@ export class AppRunner {
       stateDir,
       mcpToken: stored.mcp_token,
       grantKeys: { ...(stored.grant_keys ?? {}), ...(granted.keys ?? {}) },
+      overrideEnv: stored.override_env ?? undefined,
       grantLimits: granted.limits ?? rec.grant_limits,
       sandboxTemplates: rec.grant_templates,
       nodeName,
@@ -1413,7 +1425,7 @@ export class AppRunner {
     if (this.rec.last_exit?.recovery === true) return null;
     // A cancel keeps the cancel whatever the application wrote, and a deleted
     // session has nobody to read for: neither is worth a sandbox the size of the
-    // application's. Measured on 2026-11-07, a finish-only takeover of a deleted
+    // application's. In one measured case, a finish-only takeover of a deleted
     // session's run made one, as the run's last act.
     if (await this.closedBeforeCreate()) return null;
     const exit = await this.readThroughReader(stateDir);

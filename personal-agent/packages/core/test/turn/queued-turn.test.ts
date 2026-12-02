@@ -3,7 +3,7 @@
 
 /**
  * A message Claw queues behind a turn it is still running does not say "Thinking…" while it waits, and is told it is queued.
- * On 11-11 a
+ * A
  * message queued behind a question that waited ten minutes had a floating status of its own for nine of them, and no word
  * that it waited (Claw gave it an id, `claw-pending-4691`, and the notice only went out for a message with none).
  */

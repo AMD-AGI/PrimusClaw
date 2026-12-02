@@ -20,7 +20,7 @@
  * as that command with a button, and runs only when they press it. So `merge=true` on a review this router starts or restarts does
  * not merge by itself for a person whose review mode is `high_risk_confirm`: the review's session holds its merge for their confirmation
  * (`config.merge_needs_confirmation`), which only that command or the card's button gives. A person who chose `fully_auto` asked for
- * merges nobody confirms, and their own sentence is enough (2026-11-18): the review merges once it approves, held only by what
+ * merges nobody confirms, and their own sentence is enough: the review merges once it approves, held only by what
  * holds any of their reviews (the repository's own requirements, CI, open threads, an earlier hold of the same commit), and only while they keep that mode
  * (`config.started_by_assistant`). A review of someone else's account is not started here: it is handed to the person's channel
  * (`handOffReview`), which starts it as a review asked of that person, merging as their own review setting says.
@@ -613,7 +613,7 @@ async function refuseMerged(userId: string, sessionId: string, prs: readonly PrR
 /**
  * `pr_state`: where each pull request stands on GitHub (open, merged with when and its merge commit, closed with when), read as the
  * person and only read. The router calls it before review_start, so a request about a pull request that is merged or closed is
- * answered without any write being asked for (2026-11-07). It returns no text anyone wrote on the pull request, so a turn
+ * answered without any write being asked for. It returns no text anyone wrote on the pull request, so a turn
  * that read it may still act for the person.
  */
 export async function prState(claims: AssistantTokenClaims, args: { prs: unknown }): Promise<Record<string, unknown>> {
@@ -725,7 +725,7 @@ export async function reviewStart(
 
 /**
  * Whether a merge of a review the router starts or restarts as `actingAs`, for `userId`, waits for the acting user's own confirmation: not
- * for a review of their own account while their review mode is `fully_auto` (2026-11-18: under fully_auto the person's sentence is
+ * for a review of their own account while their review mode is `fully_auto` (under fully_auto the person's sentence is
  * enough), always otherwise. Read now, when the review starts; the review keeps it until it is restarted.
  */
 export async function assistantMergeNeedsConfirmation(userId: string, actingAs: string): Promise<boolean> {
@@ -787,7 +787,10 @@ async function handOffReview(
     // One handoff per message, reviewer, pull requests and merge: a replayed call queues nothing more.
     const key = [reviewer.userId, merge ? "merge" : "review", ...prs.map((p) => `${p.owner}/${p.repo}#${p.number}`.toLowerCase()).sort()].join("\u0000");
     const eventId = deterministicEventId("assistant.review_handoff", claims.mid, key);
-    await recordReviewHandoff(q, { handoffId: eventId, userId, reviewerUserId: reviewer.userId, prs, merge, messageId: claims.mid });
+    // Sent for the person by their coordinator (`channel_context.via`): the review's stages are not pushed to them, and the record says so
+    // for the item that is started from it (`params.origin`).
+    const origin = message.context.via;
+    await recordReviewHandoff(q, { handoffId: eventId, userId, reviewerUserId: reviewer.userId, prs, merge, messageId: claims.mid, ...(origin ? { origin } : {}) });
     // What the turn said before this, held until it ended (`say-hold.ts`), does not go out on its own: the channel's answer is the
     // one message, and it carries these words (`held_says`), so nothing the person asked besides the review is lost.
     const held = await dropHeldSays(q, claims.mid);
@@ -798,6 +801,7 @@ async function handOffReview(
       prs: prs.map((p) => ({ owner: p.owner, repo: p.repo, number: p.number })),
       merge,
       requester_note: note.slice(0, REQUESTER_NOTE_MAX_CHARS),
+      ...(origin ? { origin } : {}),
       ...(held.length ? { held_says: held } : {}),
     };
     const payload: AssistantActionPayload = {

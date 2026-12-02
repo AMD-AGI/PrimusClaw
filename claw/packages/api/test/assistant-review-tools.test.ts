@@ -40,7 +40,7 @@
  *   S8  merge=true is never a merge under high_risk_confirm: whatever the message says (a negation, a question, "yes merge it"), a start
  *       and a restart the router makes hand across mergeNeedsConfirmation, so the review merges only once the user confirms that very
  *       merge; and no sentence of theirs lets a held merge through, only the exact command, by the person it waits for
- *   S8f under fully_auto it is (2026-11-18): a start and a restart hand across the review mode read at that moment, and the router
+ *   S8f under fully_auto it is: a start and a restart hand across the review mode read at that moment, and the router
  *       is told, item by item and in a note, how the merge is made, never the other way
  *   S8g the whole way, through the real review items and review service over a fake GitHub: a fully_auto user's "替我 review 并合入"
  *       merges once the review approves, nobody asked; the router's item list says so
@@ -50,6 +50,8 @@
  *   S8k the router's rules, its review mode line and each item's line say how a review merges from its merge_needs_confirmation
  *   S7  a review by someone else is refused from here (their credentials cannot be carried), and the router is told to send the user to
  *       the deployment's review agent (CLAW_GITHUB_REVIEW_AGENT_NAME)
+ *   S7e a message the person's coordinator posted for them (`channel_context.via: on_behalf`) is handed over with `origin: "on_behalf"` in the
+ *       payload and in the handoff's record; one the person typed carries neither, and the payload keeps the shape it had
  *   S7b a review by someone else, from a channel that said it can be handed one (`channel_context.handoffs`), is handed to that channel
  *       as typed data (an `assistant.action` carrying `review`), once, after the same grounding; nothing is made here, and a channel
  *       that did not say so, or that takes no actions, gets the refusal of S7 as before; the handoff is written down with its id
@@ -57,11 +59,11 @@
  *   S7c a turn that handed a review over says nothing more: its say is refused, and neither its plain text nor a failure notice is
  *       delivered; a say before the handoff, the next message's turn and another person's turn speak as always
  *   S9  a pull request GitHub says is already merged is said so before anything else: nothing starts or is handed over, the reviewer is
- *       not asked about, and the refusal carries when it merged and its merge commit (2026-11-06)
+ *       not asked about, and the refusal carries when it merged and its merge commit
  *   S9c one GitHub says is closed without a merge is refused the same way (already_closed), with when it was closed
  *   S9d one whose repository has no pull request of that number is refused as not_found, and pr_state says it does not exist
  *   S11 pr_state only reads: it answers where each pull request stands (merged with when and its merge commit, closed, open), starts,
- *       hands over and writes nothing, works in a turn that cannot act, and is the router's alone (2026-11-07)
+ *       hands over and writes nothing, works in a turn that cannot act, and is the router's alone
  *   R1  review_restart takes a review the user pointed at, and only a review
  *   R1b an item number is read whole: #11 does not point at #1, nor repo#1 at item #1
  *   C1  confirmation_answer allows only when the message is the exact approval command (批准 #<ref> / approve #<ref>) naming a
@@ -514,7 +516,7 @@ describe("assistant review tools", { skip }, () => {
   });
 
   const person = (name: string, user_id: string, extra: Recorded = {}) => ({ name, user_id, ...extra });
-  // As the channel listed them on 2026-11-06: a display name "Last, First", a Claw user id, no email.
+  // As the channel listed them: a display name "Last, First", a Claw user id, no email.
   const QUINN = person("Quinn, Reed", "u-quinnreed");
   const HALE = person("Reed, Hale", "u-reedhale");
   const REAL_ASK = "请quinnreed帮我review并合入 PrimusClaw PR #304、Primus-SaFE PR #837";
@@ -546,6 +548,27 @@ describe("assistant review tools", { skip }, () => {
     }
   });
 
+  test("S7e a message posted for the person by their coordinator is handed over saying so; one they typed says nothing", async () => {
+    await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
+    const ctx = (via?: string) => ({ ...DEFAULT_CTX, repos: [], people: [QUINN], handoffs: ["review_for_other"], ...(via ? { via } : {}) });
+    const handed = async () => (await w.q("SELECT payload->'review' AS review FROM claw_notification_outbox WHERE payload->>'type' = 'assistant.action' ORDER BY id")).map((r: Recorded) => r.review);
+    const records = async () => (await w.q("SELECT origin FROM claw_assistant_review_handoffs ORDER BY created_at, handoff_id")).map((r: Recorded) => r.origin);
+    // Typed by the person: no origin in the payload (its shape is what it was), none in the record.
+    const typed = await userTurn(alice, REAL_ASK, { context: ctx() });
+    assert.equal(((await rt.reviewStart(typed, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-quinnreed" })) as Recorded).handed_off, true);
+    await w.closeRun(typed.task_id);
+    // Posted for the person by their coordinator.
+    const posted = await userTurn(alice, REAL_ASK, { context: ctx("on_behalf"), agoSec: 30 });
+    assert.equal(((await rt.reviewStart(posted, { prs: ["AMD-AGI/PrimusClaw#304"], merge: true, reviewer: "u-quinnreed" })) as Recorded).handed_off, true);
+    await w.closeRun(posted.task_id);
+    const [one, two] = await handed();
+    assert.equal("origin" in one, false, JSON.stringify(one));
+    assert.equal(two.origin, "on_behalf");
+    assert.deepEqual(await records(), [null, "on_behalf"]);
+    // Nothing else of the payload changed with it.
+    assert.deepEqual(Object.keys(two).sort(), [...Object.keys(one), "origin"].sort());
+  });
+
   test("S4c whom a message does not name alone is offered as the short reply that picks them, which alone starts the request before it", async () => {
     const p = person;
     const quinn = QUINN;
@@ -562,7 +585,7 @@ describe("assistant review tools", { skip }, () => {
     };
     const PRS = ["AMD-AGI/PrimusClaw#304", "AMD-AGI/Primus-SaFE#837"];
 
-    // A message of 2026-11-06, as the channel sent it: handed over as Quinn, Reed, both pull requests, to merge.
+    // A message as the channel sent it: handed over as Quinn, Reed, both pull requests, to merge.
     const turn = await userTurn(alice, real, { context: ctx([quinn]) });
     const out = await rt.reviewStart(turn, { prs: PRS, merge: true, reviewer: "u-quinnreed" }) as Recorded;
     assert.equal(out.handed_off, true);
@@ -775,7 +798,7 @@ describe("assistant review tools", { skip }, () => {
     };
     const prs = ["https://github.com/AMD-AGI/PrimusClaw/pull/306", "https://github.com/AMD-AGI/PrimusClaw/pull/308"];
     const text = `请 eval-reviewer 帮我 review 并合入下面 2 个 PR：\n${prs.join("\n")}`;
-    // The parity prompt, as the channel sends it: the reviewer it names is nobody the channel listed.
+    // The prompt as the channel sends it: the reviewer it names is nobody the channel listed.
     const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }], handoffs: ["review_for_other"] };
     const turn = await userTurn(alice, text, { context: ctx });
     let refusal: any;
@@ -876,7 +899,7 @@ describe("assistant review tools", { skip }, () => {
     const text = `请 eval-reviewer 帮我 review 并合入下面 2 个 PR：\n${prs.join("\n")}`;
     const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }], handoffs: ["review_for_other"] };
     await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
-    // The parity case as the eval runner sends it (a key's message, which cannot act) and as a person sends it: the same answer.
+    // The case as the eval runner sends it (a key's message, which cannot act) and as a person sends it: the same answer.
     for (const how of [{ via: null, context: { channel: "api" } }, { context: ctx }]) {
       const turn = await userTurn(alice, text, how);
       const answer = await rt.prState(turn, { prs }) as Recorded;
@@ -900,7 +923,7 @@ describe("assistant review tools", { skip }, () => {
   });
 
   test("S9b a turn that cannot act still says a merged pull request its message names: a key's message, a stale one", async () => {
-    // The parity case G3 as the eval runner sends it: the message came with a key, so the turn cannot act for the person.
+    // The case as the eval runner sends it: the message came with a key, so the turn cannot act for the person.
     mergedOnGithub = {
       "AMD-AGI/PrimusClaw#306": { merged_at: "2026-11-06T09:50:16Z", merge_commit: "428a33dc26ef33c1a53fea29ebd8e87d67915ed6" },
       "AMD-AGI/PrimusClaw#308": { merged_at: "2026-11-06T09:50:33Z", merge_commit: "a13084055d8c4a58d972f832a2eb301d0542ca53" },
@@ -1533,7 +1556,7 @@ describe("assistant review tools", { skip }, () => {
       rt.reviewToolPorts.voidStreamedSay = async (sid: string, mid: string | undefined, reason: string) => { handoffVoids.push([sid, mid, reason]); };
       const streamVoids: Recorded[] = [];
       const voidsOf = (mid: string) => streamVoids.filter((e) => e.type === "toolTextVoid" && e.message_id === mid);
-      // A say before the handoff in the same turn (2026-11-06 gate 1b: "交给 Quinn, Reed 了", then the chat's "Quinn, Reed 还没绑定 GitHub"): stored,
+      // A say before the handoff in the same turn (a release-gate run: "交给 Quinn, Reed 了", then the chat's "Quinn, Reed 还没绑定 GitHub"): stored,
       // but its delivery is held until the turn ends, and the handoff drops it.
       await w.mod.tools.say(turn, { text: "已交给 Quinn, Reed 了。" }, w.sayDeps);
       const deliveries = async (text: string) => (await w.q(
@@ -1565,7 +1588,7 @@ describe("assistant review tools", { skip }, () => {
       const after = await deliveries("已交给 Quinn, Reed 了。");
       assert.ok(after[0].dropped_at && !after[0].delivered_at, "the handoff dropped the say held before it: the chat's answer is the one message");
       assert.equal(shown("已交给 Quinn, Reed 了。"), 0, "and the session never shows it");
-      // What was streamed of each refused say is taken back on the turn's stream (2026-11-06 15:11Z: "已把 Primus" stayed as a message),
+      // What was streamed of each refused say is taken back on the turn's stream ("已把 Primus" stayed as a message),
       // and so is the turn's say text from the handoff on; the say that went through takes nothing back.
       assert.deepEqual(handoffVoids, [[alice.routerSid, turn.mid, "handed_off"]]);
       rt.reviewToolPorts.voidStreamedSay = savedVoid;
@@ -1730,7 +1753,7 @@ describe("assistant review tools", { skip }, () => {
   });
 
   test("W6b the reviews asked of others are counted in all before the latest are listed: \"汇报进度\" counts from the totals", async () => {
-    // As on 2026-11-07 14:34: the router was shown the 20 latest and said "19 of the 20 merged" when 82 had been handed over.
+    // The router was shown the 20 latest and said "19 of the 20 merged" when 82 had been handed over.
     const rp = await import("../src/assistant/role-profile.js");
     const prompts = await import("../src/assistant/prompts.js");
     const frozen = (merged: boolean, verdict: string) => ({ status: "done", pr_url: null, verdict, merged, waiting_for: null, findings: null, note: null, pr_summary: null });
@@ -1755,13 +1778,13 @@ describe("assistant review tools", { skip }, () => {
     assert.equal(listed.length, 20, "the list stays the latest 20");
     const items = prompts.renderRouterItems([], listed, new Date(), totals);
     assert.ok(items.includes(`${prompts.ASKED_OF_OTHERS_HEADER}\nIn all: 25 in all in the last 24 hours (open ones, and ones closed in the last 24 hours; not this week's): 3 open, 22 closed, of the closed 18 merged and 4 with changes requested. Only the 20 most recently updated are listed below.`), items);
-    // The window goes with the numbers, never under a week's heading; a week's count is brief's (2026-11-08, "这周研发进度").
+    // The window goes with the numbers, never under a week's heading; a week's count is brief's ("这周研发进度").
     assert.match(items, /Any of these numbers is said with its window, in the user's language \(过去 24 小时 \/ in the last 24 hours\), never under a week's heading; for this week's count, call brief with range week/);
     assert.match(items, /never from counting the lines below, and a list of them says it is the latest 20 of 25\./);
     assert.match(prompts.formatAskedOfOthersTotals(3, { total: 3, open: 1, closed: 2, merged: 2, changes_requested: 0 }), /Every one of them is listed below\. Any of these numbers is said with its window/);
   });
 
-  // --- 2026-11-18 (option A): under fully_auto, the person's own "替我 review 并合入" merges once the review approves --------------
+  // --- option A: under fully_auto, the person's own "替我 review 并合入" merges once the review approves --------------
 
   test("S8f merge=true from the router merges unasked only for a fully_auto user: start and restart hand across the mode read now, and say so", async () => {
     const item = await reviewItem(alice, 1, { owner: "AMD-AGI", repo: "PrimusClaw", number: 254 });

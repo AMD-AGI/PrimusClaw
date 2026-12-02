@@ -289,7 +289,7 @@ jobs:
         run: |
           set -euo pipefail
           tarball="nats-server-${NATS_SERVER_VERSION}-linux-amd64.tar.gz"
-          # --retry: GitHub's release downloads answer 504 for minutes during GitHub incidents (2026-11-09); curl --retry retries 5xx/timeouts.
+          # --retry: GitHub's release downloads answer 504 for minutes during GitHub incidents; curl --retry retries 5xx/timeouts.
           curl -fsSL --retry 6 --retry-delay 20 -o "$RUNNER_TEMP/$tarball" \
             "https://github.com/nats-io/nats-server/releases/download/${NATS_SERVER_VERSION}/$tarball"
           echo "${NATS_SERVER_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
@@ -379,7 +379,7 @@ jobs:
           left="$(find "$TMPDIR" -mindepth 1 -maxdepth 1 ! -name 'tsx-*' ! -name node-compile-cache -printf '%f\n' | sort)"
           if [ -n "$left" ]; then
             echo "::error::the connector tests left $(printf '%s\n' "$left" | wc -l) entries in TMPDIR ($(printf '%s\n' "$left" | grep -c '^cc-' || true) of them cc-*)"
-            # What is in each one says who wrote it (2026-11-07: a cm-* holding only state/connector.json was a command still
+            # What is in each one says who wrote it (a cm-* holding only state/connector.json was a command still
             # being carried out after its connector had stopped).
             printf '%s\n' "$left" | head -50 | while IFS= read -r e; do
               echo "$e"
@@ -548,6 +548,24 @@ jobs:
       # e2e suites are behind the `e2e` build tag and need a cluster, so a plain
       # `go test ./...` covers exactly the unit tests.
       - run: go test ./...
+
+      # The real E2B Python SDK reads the E2B API's own responses. The models of 2.67.0 read
+      # pausedRetentionSeconds and expiresAt with no default, so a body without them raised
+      # KeyError in the client; 2.66.0 is the last version without them. The versions are
+      # pinned so that a new SDK release cannot turn this red: add a version when one ships.
+      - name: E2B Python SDK reads the E2B API responses (2.66.0, 2.67.0)
+        run: |
+          set -euo pipefail
+          pythons=""
+          for v in 2.66.0 2.67.0; do
+            python3 -m venv "$RUNNER_TEMP/e2b-$v"
+            "$RUNNER_TEMP/e2b-$v/bin/pip" install --quiet --disable-pip-version-check "e2b==$v"
+            pythons="$pythons${pythons:+,}$v=$RUNNER_TEMP/e2b-$v/bin/python"
+          done
+          E2B_SDK_PYTHONS="$pythons" go test ./pkg/e2b -run TestE2BPythonSDKParsesOurBodies -count=1 -v | tee "$RUNNER_TEMP/e2b-sdk.log"
+          for v in 2.66.0 2.67.0; do
+            grep -q -- "--- PASS: TestE2BPythonSDKParsesOurBodies/e2b-$v " "$RUNNER_TEMP/e2b-sdk.log"
+          done
 
   sandbox-chart:
     name: Sandbox chart (namespace admission, router Ingress)

@@ -368,7 +368,7 @@ export const SYSTEM_ENV_REPLICAS = envInt("SYSTEM_ENV_REPLICAS", NATS_REPLICAS, 
 
 // The two streams, which had no replica setting at all and so were created at
 // the JetStream default of 1. A single-replica stream lives on exactly one
-// server: when that server's pod went away on 2026-09-01 nothing was hosting
+// server: when that server's pod went away nothing was hosting
 // `tasks.>`, every `js.publish` came back NO_RESPONDERS -- which the client
 // reports as the bare code "503" -- and the API turned that into a 503 on
 // POST /sessions for four and a half hours. Quorum was never the problem;
@@ -1060,7 +1060,7 @@ export const CLAW_ASSISTANT_LOOKUP_ACK_GRACE_MS = envInt("CLAW_ASSISTANT_LOOKUP_
 // Whom the server tells "on it" when a router turn answering them has said nothing CLAW_ASSISTANT_FIRST_ACK_MS after it began, whatever the
 // turn is doing (thinking, the assistant's own tools, a slow start), as the lookup line above is said for a lookup
 // (`assistant/lookup-ack.ts`): `*` for everyone, or a comma-separated list of user ids; blank, the default, for no one. Measured on the
-// evaluation identities first (2026-11-06 baseline: first reply p90 7.28 s, 21 turns that only answered at their end).
+// evaluation identities first (baseline: first reply p90 7.28 s, 21 turns that only answered at their end).
 export const CLAW_ASSISTANT_FIRST_ACK_USERS = env("CLAW_ASSISTANT_FIRST_ACK_USERS");
 // How long after a router turn began (its run row) the server waits for the router's first word before it says its own (milliseconds).
 export const CLAW_ASSISTANT_FIRST_ACK_MS = envInt("CLAW_ASSISTANT_FIRST_ACK_MS", 3500, { min: 0 });

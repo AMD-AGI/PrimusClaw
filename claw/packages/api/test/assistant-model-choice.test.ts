@@ -46,6 +46,9 @@ const APIM_401_INVALID = "401 {\"error\":{\"message\":\"{ \\\"statusCode\\\": 40
   + "Make sure to provide a valid key for an active subscription.\\\" }No fallback model group found for original model_group=claude-sonnet-5.5. "
   + "Fallbacks=[{'glm-5-3-with-fallback': ['sonnet-5.5-alt']}]. Received Model Group=claude-sonnet-5.5\\nAvailable Model Group Fallbacks=None\\n"
   + "Error doing the fallback: { \\\"statusCode\\\": 401, \\\"message\\\": \\\"Access denied due to invalid subscription key.\\\" }\"}}";
+/** What Brain ends a turn with when it classified the refusal: the sentence the user is told, and the code (`model_key_invalid`) beside it. */
+const BRAIN_TOLD_INVALID = "The model access key bound to your account in the LLM gateway was refused, so the model could not be called. "
+  + "Update it in the LLM gateway settings in SaFE, then try again.";
 const APIM_401 = "litellm.AuthenticationError: 401 {\"error\":{\"message\":\"{ \\\"statusCode\\\": 401, \\\"message\\\": \\\"Access denied due to missing subscription key. Make sure to include subscription key\"}}";
 
 describe("assistant model choice", { skip }, () => {
@@ -550,6 +553,50 @@ describe("assistant model choice", { skip }, () => {
       data: sc.encode(JSON.stringify({
         type: "exec_complete", session_id: alice.routerSid, user_id: "alice", message_id: mid, task_id: taskId,
         final_text: APIM_401_INVALID, failed: true, failure_reason: "agent_error", error_count: 1, skills_used: {},
+      })),
+      seq, ack: () => {}, nak: () => {},
+    });
+    try {
+      await complete(turn.mid, turn.task_id, 1);
+      const says = await w.q("SELECT text FROM claw_assistant_says WHERE user_id = 'alice' ORDER BY created_at");
+      assert.equal(says.length, 1, says.map((s) => s.text).join(" | "));
+      assert.equal(says[0].text,
+        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理。重新上传有效的 APIM Key 后即可使用 默认模型：\nhttps://console.example.com/llm-gateway`,
+        "the router runs on the deployment's model, which its session does not name");
+      const [queued] = await w.pending(alice.routerSid);
+      assert.equal(queued?.content, "为什么没有回答我？", "the user's message, queued again");
+      const rerunId = `claw-pending-${queued.id}`;
+      const [fell] = await w.q("SELECT model, from_model, rerun_message_id FROM claw_assistant_model_fallbacks WHERE session_id = $1", [alice.routerSid]);
+      assert.deepEqual(fell, { model: GLM, from_model: null, rerun_message_id: rerunId });
+      // The re-run refused the same way: told what to fix and where, not asked to say it again, and not run a third time.
+      await w.q("DELETE FROM claw_pending_messages WHERE session_id = $1", [alice.routerSid]);
+      const run = await w.openRun(alice.routerSid, { messageId: rerunId });
+      await w.q("UPDATE claw_tasks SET prompt = $2 WHERE task_id = $1", [run.taskId, queued.content]);
+      await complete(rerunId, run.taskId, 2);
+      const after = await w.q("SELECT text FROM claw_assistant_says WHERE user_id = 'alice' ORDER BY created_at");
+      assert.equal(after.length, 2, after.map((s) => s.text).join(" | "));
+      assert.equal(after[1].text, "你绑定的 APIM Key 无效或已过期，模型网关拒绝了这条消息。重新上传有效的 APIM Key 后再发一次即可：\nhttps://console.example.com/llm-gateway");
+      assert.equal((await w.pending(alice.routerSid)).length, 0, "not run a third time");
+      assert.equal((await w.q("SELECT COUNT(*)::int AS n FROM claw_assistant_model_fallbacks WHERE session_id = $1", [alice.routerSid]))[0].n, 1);
+    } finally {
+      Object.assign(tombstoneReader, originalTombstone);
+      resetDeletedSessionCache();
+    }
+  });
+
+  test("F6 a turn Brain ended with the refusal's code, its text the sentence the user was told, runs again and is told as F5 is", async () => {
+    const turn = await userTurn(alice, "为什么没有回答我？");
+    const { consumeEventDelivery, tombstoneReader } = w.mod.consumer;
+    const { sc } = await import("../src/infra/nats.js");
+    const { resetDeletedSessionCache } = await import("../src/sessions/deleted-cache.js");
+    const originalTombstone = { ...tombstoneReader };
+    Object.assign(tombstoneReader, { has: async () => false });
+    resetDeletedSessionCache();
+    const complete = async (mid: string, taskId: string, seq: number) => consumeEventDelivery({
+      subject: `events.${alice.routerSid}`,
+      data: sc.encode(JSON.stringify({
+        type: "exec_complete", session_id: alice.routerSid, user_id: "alice", message_id: mid, task_id: taskId,
+        final_text: BRAIN_TOLD_INVALID, failed: true, failure_reason: "model_key_invalid", error_count: 1, skills_used: {},
       })),
       seq, ack: () => {}, nak: () => {},
     });

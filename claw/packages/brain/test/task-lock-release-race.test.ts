@@ -8,7 +8,7 @@
 // had already sent is not: when the store answers that renewal between the read
 // and the delete, the revision moves, the delete is refused, and the lock used
 // to stay where it was -- renewed by nobody, held by nobody, and refused to every
-// later run of the key until the bucket TTL reaped it (2026-11-09, brain pod
+// later run of the key until the bucket TTL reaped it (brain pod
 // n5ntq: `lock.release.cas_lost_INV13_protected`, then ten
 // `task.lock_not_acquired.nak` across three brains and a six-minute wait for
 // the session's next message).

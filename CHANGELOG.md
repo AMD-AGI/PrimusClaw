@@ -115,6 +115,32 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
+  run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
+  with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and
+  grant keys are), `metadata.plugin_overrides` and the manifest stored on the run keep `[sealed override secret of <task id>]` in its place, and the
+  `Idempotency-Key` hash of a request that sets one holds a keyed digest of the value (a request that sets none hashes as
+  before). Brain gives the application the value at every start, including a restart and a takeover, adds it to what it
+  scrubs from `exit.json`, errors and event lines, and the API scrubs it from the `last_exit` it stores (what the application returns through its
+  session MCP, and the files it writes, are not scrubbed: an application must not put the secret there); the sealed copy is
+  dropped when the run ends. A secret's rule has no `enum` or `pattern` (a plugin read returns the declaration), and an ordinary variable whose value is a
+  URL that carries a credential is refused whatever it is called. A secret of fewer than 8 characters, or that is the text
+  `[redacted]`, or that holds a control character (a line break, a tab, NUL), is refused, since it could not be scrubbed or put in an environment, and so is a
+  request that gives a secret's value again in its input, its resources, an ordinary variable, the plugin's own manifest or its
+  `Idempotency-Key` (`400 secret_override_repeated`). A launch that
+  sets a variable whose name looks like a credential (token, secret, password, credential, auth, `API_KEY`, those words and
+  compounds at the end of a name written without a boundary, such as `SERVICEAUTH` or `DATABASEURL`, the short spellings of a
+  password such as `DB_PASS` or `DBPASS`, or any name ending in `KEY` or `KEYS`) and that the plugin does not declare secret is refused with `400 plugin_overrides_invalid`; a
+  variable a plugin declares today is affected only if its name looks like a credential. Needs the API of this release to
+  declare `secret` (an older one refuses the declaration) and the Brain of this release to run such a run: the API serves a run
+  that holds sealed secrets only to a Brain that names the `override-secrets` feature in the `x-claw-app-run-features` header of
+  its requests (an older Brain gets `409 override_secrets_unsupported` and holds the run without starting it until it is
+  drained), and a Brain starts nothing while the API serves no value for a placeholder in the manifest; a Brain and an API
+  replica that both predate this release cannot be held back, so declare `secret` only after the rollout has finished.
+  The placeholder names the run, so no text of a plugin's manifest or a request is taken for it, and a plugin's manifest cannot
+  hold a value for a variable the plugin declares secret (`422 app_manifest_invalid`, at launch and when the plugin is written; of two `PUT`, `PATCH` or in-place upsert writes made at once to one version that each change
+  one of the manifest and the declaration, the second is `409 conflict`). See
+  `claw/docs/plugins.md`, "Secret variables".
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node
@@ -125,8 +151,8 @@ release version, and its `appVersion` stays `latest`.
 - Claw: tasks handed to the user's seats (for users with seats; `CLAW_DEVENV_SEAT_DISPATCH=off` turns it off). `work_create` takes
   `target: "seat:<seat_id>"`, or 2 to 5 places for a choice card (`confirm_write.options`, decided with `choice`). Each task is its own
   remote item; a card is required unless the user's own attended message names one confirmed seat they already approved a card for
-  (and did not ask to confirm each time, and its agent asks before it acts). One task runs per seat, up to three queue; a terminal in use
-  is not typed into; the end wakes the router; permission requests are pushed with the item number and seat, parked requests reminded
+  (and did not ask to confirm each time, and its agent asks before it acts). One task runs per seat, up to three queue; a terminal with a
+  turn running is not typed into; the end wakes the router; permission requests are pushed with the item number and seat, parked requests reminded
   once; a task running over an hour is said hourly with its latest step. Prompt `router-dispatch-v1`. See `claw/docs/remote-agents.md`.
 - Claw: a sandbox template of an app manifest can mount host directories read-only, `sandbox_templates[].host_mounts:
   [{ "hostPath": "/shared/team/cache", "readOnly": true }]`, for example a cache the application writes through the
@@ -321,6 +347,25 @@ release version, and its `appVersion` stays `latest`.
   session bound to a pull request that no review item runs in is announced as any other). Deploy Claw before the personal agent: the personal agent needs the Claw release with this entry, or the person a
   review is asked of hears nothing of it until Claw is rolled. The summary key is `params.review_digest` on the item and its index is
   `idx_work_items_review_digest` (idempotent DDL at start); nothing else of the schema changes.
+- Claw, personal agent: a review sent for a person by their coordinator (a message posted into their own chat through the deployment's
+  on-behalf route, `channel_context.via: "on_behalf"`) is quiet on that person's side. Claw says so in a new optional field of the review
+  handoff, `review.origin: "on_behalf"` (the protocol's `AssistantReviewHandoff`; absent for a message the person typed, and a value a
+  channel does not know is read as absent, so a channel that ignores it keeps its old behaviour), keeps it in the handoff's record
+  (`claw_assistant_review_handoffs.origin`, nullable, idempotent DDL at start) and on the item the channel starts from it (`params.origin`,
+  also kept by a restart; a request's body cannot set it), and answers with it on that item (the optional `origin: "on_behalf"` of the
+  protocol's `StartedReview` in the answer to `POST /v1/assistant/reviews`). The personal agent goes quiet only for an item whose answer
+  says so, so an older Claw pod that took the handoff leaves the review told as any review is (its receipt, its card, its progress lines). Where it
+  goes quiet, the personal agent sends the person no receipt (unless the review waits for a slot, did not start, or its reviewer cannot be
+  reached for a confirmation), no card and no progress line but a failure. Claw sums up how those reviews ended (but not one the person
+  stopped themselves) in one message at the person's `/approvals summary` interval, apart from the summary the reviewer gets (`params.review_digest`): this one is kept on the item as
+  `params.requester_digest`, with its own index `idx_work_items_requester_digest`, and says how they ended (a line for each pull request, the
+  first eight, then how many more), whom the person asked (the reviewer's name, else who the review acts as), how many are still open and
+  how many failed. A failure still reaches the person at once through the personal agent's follow (what that follow does at its 24-hour
+  deadline is in the personal agent's changelog), and a merge that a conflict blocks through Claw's own notice to them, which is
+  unchanged. The echo line of such a request in the person's chat is written
+  by the deployment's plugin that serves `POST /primus-claw-agent/on-behalf` and is unchanged. Deploy Claw before the personal agent: the
+  personal agent needs the Claw release with this entry to be told `origin` (with an older Claw, or a pod of it that did not record it, it stays as it was), and a Claw ahead of a
+  personal agent that does not read the field only adds the summary to the old lines for a while.
 
 - Claw: a review whose held write lapsed is run again by the server instead of asking its reviewer "Review <pull request> again?". When
   the approval or merge a review held for the acting user went stale (the head moved before they answered) or expired (nobody
@@ -488,6 +533,53 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Claw: a run whose model call the gateway refuses because of the user's own key now ends with a code and one sentence for the user, not the
+  gateway's JSON (a session's turn read `401 {"type":"error","error":{"type":"authentication_error", ...invalid subscription key...}}`, and in Teams only
+  "The task ran into an error"). Two refusals are told apart, by one rule in `@claw/protocol` (`claw-api/model-key.ts`) that Brain and the API
+  both use: the key the user bound is refused (a 401 "invalid subscription key": `model_key_invalid`), and no key is bound (the gateway's 403 "No APIM
+  Key binding found", or the provider's 401 "missing subscription key": `model_key_missing`). Brain ends the turn with the code as the
+  `failure_reason` of `exec_complete`, of the failed turn's `ResultMessage` and of a task's `agent_done`, with the sentence as the run's
+  `failure_message`. The sentence says the model access key bound in the LLM gateway was refused (or is not bound) and to update it in SaFE's LLM
+  gateway settings, in Chinese when the user's message is and in English otherwise, and ends with the page where a user binds it when
+  `CLAW_ASSISTANT_KEY_BINDING_URL` is set on Brain (the setting the API already reads for the assistant's notices; a deployment that
+  sets it on the API sets it on Brain too, with `brain.extraEnv`). The gateway's own text stays in Brain's logs (the `task.failed` line every failure writes, unchanged, and a new
+  `task.model_key_refused` with the code and a scrubbed preview) and in the run's transcript (redacted, as every transcript is); it is not in the turn's text, the run's row or the session's events. Such a refusal is not tried again by the agent loop's stream retry, which read the words the gateway
+  wraps it in ("temporarily unavailable", "timeout") as a transient fault, nor by the task's redelivery. The code and the sentence are for a run that
+  called the model with the user's own key: a refusal in a run on the deployment's own key (the request carries no key of the user's) is not the user's
+  to fix, so it keeps its classification and its text (though it too is not tried again), and a refusal's sentence from a 5xx, a 401 about the
+  platform's own key (`invalid x-api-key`) and a 401 that wraps an upstream connection failure keep the handling they had. The assistant reads the same
+  refusal by its code (a worker's failed report to the router, written by the completion handler or by the sweep, says from the code what to tell the user, as does the notice that a watched run ended, and the Anthropic Managed Agents adapter's `session.error` carries the sentence; with model choice on, a turn the
+  gateway refused is also run again on the fallback model as before), and now also by the live text, whose provider sentence sits further inside the gateway's JSON than its old reading
+  looked: such a turn was reported as "say it again" and was not run again on the fallback model. Deploy the API before Brain: an API
+  without this change reads a turn from this Brain as a plain failure, so the assistant does not run it again on the fallback model and tells the user "say it again".
+  The personal agent needs this release to tell the person by the code (`personal-agent/CHANGELOG.md`); an older personal agent shows Brain's sentence as the answer.
+- Claw: a task handed to a seat whose conversation is open in a terminal is typed into it as soon as the turn running there has ended
+  (the connector's `activity: idle`, which the heartbeat that reports it acts on at once), instead of after the terminal had been quiet for
+  ten minutes. A turn running or waiting for the user there, and a terminal that can only be watched, still hold the task in the seat's
+  queue, in order and up to three; the connector still holds a typed message back while the input box holds someone's half-typed text.
+  A turn the user started in the last few seconds, which the connector has not reported yet (it looks every 10 seconds), is not known:
+  a task typed then is queued by Claude Code behind that turn. The router no longer tells the user to wait ten minutes (`router-dispatch-v3`). The guess's one question to a seat is unchanged: it
+  still waits for ten quiet minutes. No connector change: a connector that does not report a terminal's `activity` keeps the task
+  waiting while that terminal is open, as before.
+- Claw: a task waiting for a seat whose session open through Claw already shows its terminal's conversation (an earlier task of the seat was
+  typed into that terminal, or the phone attached to it) now goes as soon as the terminal's turn ends, as it does for a seat with no such
+  session. The connector ends in that session only the turns it typed itself; a turn the person runs in the terminal is shown there as
+  it happens and not ended, so the seat read as working for five quiet minutes after it (for good when no end was recorded in the
+  session's newest events), and the task, queued as `seat_busy`, was not sent although the heartbeat already said `activity: idle`. For a session that holds the conversation of a terminal its
+  connector types into, only a task of Claw's not yet ended counts as work there; whether a turn is running is the terminal's own
+  report, as for any seat of a terminal (`in_terminal` while it works or waits for the user). The task goes into that same session.
+  No connector change, so it applies to every connector version that reports `activity`. `devenv_list` and `devenv_send` still read
+  such a session by its events.
+- Agent Sandbox: a sandbox detail (`GET /sandboxes/{id}`) and every item of the sandbox lists (`GET /sandboxes`, `GET /v2/sandboxes`)
+  now carry `pausedRetentionSeconds` and `expiresAt`, both `null`. The E2B API schema made the two keys required in E2B Python SDK
+  2.67.0 (released 2026-11-30) and its generated models read them with no default, so `Sandbox.get_info()` and `Sandbox.list()` raised
+  `KeyError: 'pausedRetentionSeconds'` on 2.67.0 and later; 2.66 and older do not read them. Measured with the real SDK against the
+  handler: 2.67.0 and 2.67.1 failed on `get_info`, on the lists and on `SandboxDetail.from_dict`, and read the same bodies once the keys
+  are there; 2.66.0 reads both. Both are `null` because that is what the schema says when no retention is set: a sandbox here is read
+  and listed only while it runs, nothing pauses it, and no paused retention exists. `expiresAt` is the deletion time of a paused
+  sandbox, not the end of a running one (`endAt` stays that). The create and connect body (`Sandbox`) is unchanged. No other
+  response this API serves became required between 2.66.0 and 2.67.0. See "SDK versions" in `sandbox/docs/E2B.md`. Deploy the sandbox control
+  plane (`agent-sandbox-controlplane`); Claw is unchanged.
 - Connector: a Claude Code session in `bypassPermissions` mode (`--dangerously-skip-permissions`) was left alone by the approval
   hooks entirely, on the premise that such a session is unwatched. The few prompts that still appear in that mode block the session
   until someone answers: a safety check (an `rm -rf` on a variable path that may be empty) and a multiple-choice question
@@ -528,7 +620,7 @@ release version, and its `appVersion` stays `latest`.
   on its way follows it at once.
 - Personal agent: a message that starts with the bot's name typed as words ahead of a command (`@clawy /approvals`: what Teams on a
   phone sends when the name was typed and not picked, with no mention behind it) was read as a sentence and answered by the
-  assistant, never as the command it carries (2026-11-26, `/approvals` answered with the assistant's overview). The name (the
+  assistant, never as the command it carries (`/approvals` answered with the assistant's overview). The name (the
   deployment's, with or without the `@`) is now dropped from the text as a picked mention is when a command word follows it, in a 1:1 and in a group chat; any other message, the name alone, a word that merely starts with it
   (`@clawyx`), or the name before words that are not a command, stays as typed, and the mentions of other people keep their place
   in the words. A name dropped this way, with the `@` or without, also names the bot first: in a 1:1 chat attached to a remote
@@ -1439,7 +1531,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `CLAW_ASSISTANT_SAY_EVAL_MAX_PER_HOUR` (default 600): the evaluation identities named there have that hourly say cap instead of
   `CLAW_ASSISTANT_SAY_MAX_PER_HOUR` (120, unchanged for everyone else). `POST /v1/assistant` answers the caller's own cap as
   `say_max_per_hour`, and the sa-eval runner keeps its pace (`EVAL_SAY_PER_HOUR`) at least 20 under it, so a pace raised for an
-  evaluation identity is safe on a server that does not give it the higher cap (2026-11-08: the 359-case nightly spent about
+  evaluation identity is safe on a server that does not give it the higher cap (the 359-case nightly spent about
   three of its first three and a quarter hours waiting at 100 says an hour, about two says a case).
 - `CLAW_ASSISTANT_STREAM_TEXT` (`on`, default off) and `CLAW_ASSISTANT_STREAM_TEXT_USERS` (Claw user ids, the canary): a router turn's
   own text, outside any tool call, is published as its say's preview while the model writes it (`ExecuteRequest.stream_text_as`,
@@ -1447,7 +1539,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   as they come, as a say does. A tool call after the text takes it back (`toolTextVoid`, `reason: "tool_call"`); the run's first say
   ends it. While the text shows, the server's "on it" line is not said over it; a turn whose text is then not said as its answer (it
   failed, handed a review over, wrote internal text, met the say limit) has it taken back. Only for a turn that answers the person,
-  and only with `CLAW_ASSISTANT_STREAM_SAY` (2026-11-08, last 24 h: one router turn in ten ended in plain text; first reply p50 3.5 s
+  and only with `CLAW_ASSISTANT_STREAM_SAY` (last 24 h: one router turn in ten ended in plain text; first reply p50 3.5 s
   against 2.9 s for a turn that said).
 - The router's turn recall (`CLAW_MEMORY_TURN_RECALL`, no new switch) follows `claw_memory_links` from the entries the message
   matched, two hops at most and both ways (what a matched entry cites, and what cites it), and says how each entry it adds was
@@ -1482,7 +1574,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - A router turn that has said nothing 3.5 s after it began is told "收到，我看一下。" ("On it: looking into it now.") by the server, whatever it
   is doing (thinking, the assistant's own tools, a slow start), not only when a lookup starts; the answer takes that line's place, so a
   channel that edits a message shows one. Off unless `CLAW_ASSISTANT_FIRST_ACK_USERS` names the user (`*` for everyone);
-  `CLAW_ASSISTANT_FIRST_ACK_MS` sets the wait (2026-11-06 baseline: first reply p90 7.28 s, 21 turns heard only at their end). The router
+  `CLAW_ASSISTANT_FIRST_ACK_MS` sets the wait (baseline: first reply p90 7.28 s, 21 turns heard only at their end). The router
   says its quick line before `deliver_text`, `trigger_create`, `review_mode_set` and the `devenv_` tools too (`router-v19`).
 - `CLAW_ASSISTANT_ROUTE_DISCIPLINE` (`on`, default off) and `CLAW_ASSISTANT_ROUTE_DISCIPLINE_USERS` (Claw user ids, the canary): the
   assistant answers a reply to a result it already gave (没关系, 就这样吧) with one line and starts nothing; declines in chat a request to
@@ -1627,7 +1719,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - `channel_context.via` on a message to the person's assistant: `on_behalf` (the only value kept; anything else is dropped) says the
   channel posted the message into the person's own chat for them (a service's on-behalf endpoint, for example a review request sent for them)
   rather than their typing it. It is stored with the message (`claw_assistant_messages.channel_context`) so that what counts the
-  person's own messages can count these apart, and it widens nothing a turn may do (2026-11-08: a daily failure-mining job counted
+  person's own messages can count these apart, and it widens nothing a turn may do (a daily failure-mining job counted
   52 "real user messages" in a day, all of them such requests).
 - A session's event stream opened without a cursor on a session longer than `SSE_HISTORY_TAIL` events sends `historyComplete`
   and its live events again. The tail is a whole number of pages; after the last one the empty page that follows wrote
@@ -1698,7 +1790,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - A message sent while the assistant is still answering the one before it hears "收到，我看一下" 3.5 s after it came in again: the
   first-reply line of a turn that has not begun (its message queued, or its run not yet claimed) is held back only by that line
   itself, no longer by the answer the turn in front says meanwhile. A follow-up queued behind a slow answer heard nothing for 7.8 s.
-- The brief also leaves out a release-gate fixture whose watch ended before polls kept a pull request's branches (2026-11-08 retest:
+- The brief also leaves out a release-gate fixture whose watch ended before polls kept a pull request's branches (a retest:
   "#381: 2 comments" still listed): each ended watch whose news is from the last 7 days has its branches read once with its owner's
   token, beside the poll pass and never holding it back (`claw_work_item_subscriptions.refs_read_at`, added at api start), claimed across replicas and
   never again; after the first passes following the release no GitHub call is made.
@@ -1709,12 +1801,12 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   ended without saying it -- stopped for the user's next message, failed, or written in plain text -- has the system say the answer
   at once instead of five minutes later (`claw_assistant_router_unsaid_total{outcome="report_answer"}`).
 - The brief leaves release-gate fixture pull requests out of its pull request section, told by their branches as `pr_list` tells them
-  (a weekly report said "#381: 2 comments" for the fixture on 2026-11-08); a watched pull request's head and base branches are kept
+  (a weekly report said "#381: 2 comments" for the fixture); a watched pull request's head and base branches are kept
   with its watch (`claw_work_item_subscriptions.head_ref`, `base_ref`, added at api start). The brief's pull request section also
   counts the reviews the user asked of others over its own range (a weekly brief, the week). The router's state says its totals of
   those reviews are of the last 24 hours, and that a week's count is the weekly brief's: "23 reviews, 22 merged" from the last 24 hours
   was said under "this week".
-- The assistant no longer answers a partial read as if it were all of it (2026-11-07: "17 merged, only 3 open" from 20 of the merged
+- The assistant no longer answers a partial read as if it were all of it ("17 merged, only 3 open" from 20 of the merged
   pull requests with a release-gate fixture among the open ones; "19 of the 20 merged" when 82 reviews had been handed over; the second
   dev machine said to be unreachable when the list showed one of two). GitHub list answers that are not complete say so in `partial`, and
   the router reads the rest (next page, `pr_list since` for a time window, which counts all of it) or says the scope in its first line,
@@ -1727,20 +1819,20 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   session, or of an agent on their own online machine (its newest open session, or a new one when it has none), as a button, and
   `devenv_send` as a card (`new_session: true` for a new session even when one is open).
   After a `devenv_list`, the old wording sent the router looking for a read it never made, and it told the user it could not open a
-  session on their own machine (2026-11-07).
+  session on their own machine.
 - A review asked of someone through another person's assistant is told to the reviewer in the language of the one who asked when the
-  reviewer has never written to their own assistant, instead of in the language of the item's English title ("Review+merge …"): on
-  2026-11-07 a reviewer asked in Chinese got 23 "is blocked and needs your answer" notices in English. When such a review
+  reviewer has never written to their own assistant, instead of in the language of the item's English title ("Review+merge …"):
+  a reviewer asked in Chinese got 23 "is blocked and needs your answer" notices in English. When such a review
   stops because GitHub refused the merge on a conflict (merge state DIRTY), the one who asked is told too, through their own assistant and
   in their language, that the author has to resolve the conflict; at least 17 of those 23 notices were this, and only the reviewer heard of
   them. Once per item and head commit. The GitHub review audit row records the merge state a merge was refused on (`merge_state`).
 - A worker asked to make a write (push a branch and open a pull request, post a comment) makes it when it gets there and lets the hold
   put it to the user on a card, instead of first reporting a question that only asks whether to make it ("Confirm I should push and
   open the PR?"), which asked a user who had already asked for it again in words, and once more on the card after their yes
-  (2026-11-07 nightly). When it cannot make the write (no GitHub login, no write access) it reports blocked with what
+  (a nightly run). When it cannot make the write (no GitHub login, no write access) it reports blocked with what
   is missing. Logged as worker-v8, and worker-v9 with `CLAW_ASSISTANT_ROUTE_DISCIPLINE`.
 - The server's "on it" line for a silent router turn (`CLAW_ASSISTANT_FIRST_ACK_USERS`) counts from when the person's message came in,
-  not from when its run opened, so a message queued behind a worker's report hears it at 3.5 s too (2026-11-07 run: one case
+  not from when its run opened, so a message queued behind a worker's report hears it at 3.5 s too (a run: one case
   queued 5.5 s, first reply 7.8 s); and a say the router started and that was refused no longer holds the line back (two cases:
   refused at 3.2 s, said again at 5.3 s and 5.9 s).
 - A grant's GPU hours are charged only while a sandbox runs: from the moment it first reaches running (new grant status field
@@ -1759,7 +1851,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `"success"`; the turn rebuilt for the next message still carries what that call answered.
 - An item started after the server's "on it" line is told in that line's message: the start notice takes its place (`replaces`), and
   what the router adds after it goes to the same message, so the channel shows one message rather than the line and the notice
-  (2026-11-07 run on eval-identity-8: 3 of 34 timed lines stayed beside a start notice).
+  (a run on eval-identity-8: 3 of 34 timed lines stayed beside a start notice).
 - A user whose several machines are all offline is told in Chinese to run the restart command on each of them (每台机器), not on
   "that machine". A pairing claimed but not registered yet holds its name: two machines of one hostname claimed one after the
   other, before either registered, no longer both get the same alternate name.
@@ -1839,14 +1931,14 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   told as "上次我多算了 1 个，抱歉".
 - A long run taken over by another brain near its end (a Brain rolling update in the middle of it) is announced as a long run again:
   its `run.completed` was measured from the claim that resumed it, which clears and restamps `started_at`, so a 70-second run
-  resumed three seconds before its end ran "three seconds" and no notification was recorded (release claw-rel-1917, 2026-11-07).
+  resumed three seconds before its end ran "three seconds" and no notification was recorded (a release).
   A run is now measured across every claim from its run-time anchor, less the time it spent queued.
 - A run's `run.completed` / `run.failed` is no longer lost when the outbox write fails at the run's end (an API drain closing
   the database pool under it): the completion was stamped processed regardless, so its redelivery acked and the notification was
   never recorded. What it still owes is now stored with the processed stamp, and the event is redelivered until the notification
   is recorded -- once, by its run-derived key -- without running the rest of the completion again.
 - A connector no longer stops for good (exit 78, `needs-login.json`, offline until someone runs `login`) because Claw's sign-in
-  service was down. On 2026-11-07 09:50-10:15Z, while SaFE was failing, Claw answered a mix of no answer, 503
+  service was down. While SaFE was failing, Claw answered a mix of no answer, 503
   `authentication_service_unavailable` and 401 `invalid_api_key` for a key that was fine, and the connector took four 401s as a
   deleted key. A 401 or 403 that comes while Claw is failing (no answer, 5xx, 429), or within ten minutes of it, or that is not
   Claw's own answer (no JSON error: a gateway's page), is no longer counted and the connector keeps retrying; the same rule now
@@ -1960,7 +2052,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   registered again under a name whose old row was offline had that row revoked and its sessions closed, with no `session_closed`
   said to their items or chats, and a paired machine's grant left pointing at the revoked row; the refusal now rolls all of it back.
 - Asked the same question again ("autopilot现在有几台节点" twice), the router no longer disowns its earlier answer ("上一条回答没有查证，请
-  忽略", 2026-11-06). An earlier turn's lookup results are replaced in the next turn's history (a turn that has read must
+  忽略"). An earlier turn's lookup results are replaced in the next turn's history (a turn that has read must
   not carry that text into one that can act), and the placeholder said only that the result was not kept: next to its own say with
   numbers and no data under it, the model took that answer for unchecked. The placeholder now says the lookup ran and answered in its
   turn, that the answer said after it came from it and is never to be called unchecked, and that a new answer is compared with it.
@@ -1969,7 +2061,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   `after_say`). `replaced_early_line` is a case (only "查一下 Autopilot 的状态。" reached the user), which was fixed but
   not counted, so a return of it could only be found by reading transcripts.
 - A translation the user asks for is said at once, alone: `say` no longer refuses the English text a Chinese message asked for
-  (把这句翻成英文，只给译文), which cost a rewrite of about 1.4 s and put a Chinese label before it (2026-11-06). A message in
+  (把这句翻成英文，只给译文), which cost a rewrite of about 1.4 s and put a Chinese label before it. A message in
   the language the user named (翻成/译成/写成/用 X 写/X 版, translate … into X, in X) is let through; any other message in another language
   still is refused (`router-v17`).
 - A request to review and merge pull requests that are already merged is answered with when each merged and its merge commit, and starts
@@ -1987,7 +2079,7 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
 - An assistant router turn that looks something up answers through `say` again, with its sources. Beside `web_search` and
   `web_fetch`, which have plain names, the model now and then called `say` by its short name instead of `mcp__assistant__say`; the
   call was outside the run's tool allowlist and refused, so the answer went out as the turn's plain text, without sources, saying its
-  message tool was not available (2026-11-07, 3 of 3 lookup turns). Brain's agent loop now reads a call by an
+  message tool was not available (3 of 3 lookup turns). Brain's agent loop now reads a call by an
   offered MCP tool's short name as that tool (`tools/offered-name.ts`: only when exactly one offered `mcp__<server>__<name>` matches
   and the name itself is not offered), renamed before the allowlist, hooks, approval, the router and the replayed history see it.
 - Router prompts `router-cite-v4` (a page fetched at an address the router knew is never a source, so an official page it wants
@@ -1996,31 +2088,31 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   release) rather than a releases page that lags it, and support from that version's own compatibility matrix.
 - A person who asks something the router answers from a lookup hears from it at once: when the turn's first web search or MCP read starts
   and nothing has been said, the system says one short line in their language ("收到，我查一下。"), and the answer takes that line's place
-  (`CLAW_ASSISTANT_LOOKUP_ACK`, default on; 2026-11-06 nightly: first reply p90 8.4 s against a 5 s target). A router turn that spends every
+  (`CLAW_ASSISTANT_LOOKUP_ACK`, default on; a nightly run: first reply p90 8.4 s against a 5 s target). A router turn that spends every
   step on lookups now answers in text at its cap (Brain `report_at_turn_cap`), and one that still ends with no word is told so once (peer
   run: eleven web lookups, no reply). The message saying an item waits for a write its worker holds carries the write as a card
   (`held_write`) for a reader of the session. The router is told outright that what a worker reported is `work_recall`, that "记住…" is a
   memory entry and never a setting, and that a daily brief or a pause is a channel action, never a scheduled task (`router-v18`,
   `router-memory-v2`).
 - How far an item got is answered from what its job wrote at the question, not from the worker's last look at it: a worker checks a
-  long job only every minute or two, so its last tool output was up to two steps behind the log (2026-11-06: "step 3/16"
+  long job only every minute or two, so its last tool output was up to two steps behind the log ("step 3/16"
   while the log said step 5). While the item's run is going, `work_recall(item, "live")` also returns `files_now`: the tails of the
   newest files of the worker's workspace, read from its running sandbox (never one started for it; hidden files and dependency trees
   skipped; masked and cut), each with the time it was written, and the router answers from them with the line's time and how long ago
   it was (`router-v16`).
 - A difference or percentage between two results is computed from the unrounded values: the router no longer subtracts the rounded
-  figures of two reports itself (2026-11-06: 678.7 where the data gives 678.6) but asks the item that has the data, and
+  figures of two reports itself (678.7 where the data gives 678.6) but asks the item that has the data, and
   a worker rounds only the figure it reports (`worker-v6`).
 - An item's result is no longer said twice. The silent sweep took a say shown in the assistant session as having told nobody when the
   user had no channel subscription, and said the result again about five minutes later, into whichever session was the user's by then
-  (2026-11-06 run: two items into the session that replaced the deleted one, a third into its own). A say whose event was
+  (a run: two items into the session that replaced the deleted one, a third into its own). A say whose event was
   published to a session that is still there (`claw_assistant_says.session_id`, recorded after the publish) now tells a user with no
   channel that takes it. What the system says about an item on its own goes to the session the item was started from
   (`claw_work_items.router_session_id`); when the user deleted that session, once to the one they have now (made, as their next visit
   would, when none was made yet), marked as from an earlier conversation.
 - A result whose router could not be woken is said at once, not about five minutes later by the silent sweep. A session made again after
   the user deleted one holds no credentials until their first message in it, so the wake was refused (`assistant.wake_not_queued
-  error=no_credentials`) and only the sweep said the result (2026-11-07). The system now says it with the report,
+  error=no_credentials`) and only the sweep said the result. The system now says it with the report,
   in its own words and under the sweep's id, so it is still said once. When the user has spoken in the new session, the router is told
   the item came from an earlier conversation, and its message about the item starts with （之前的对话里开始的事项）, as the system's own
   does (said with no marker).
@@ -2657,10 +2749,10 @@ The first tagged Claw release, a baseline for what was deployed on that day; eve
   (#497).
 - `@primusclaw/connector` 0.1.12: a command held in the socket through a stall (a laptop lid closed, a network gap) is confirmed
   with Claw before it runs, so a prompt the chat has since withdrawn or let go is not run late (#469, connector part; needs Claw
-  with #469, live since :202611080318).
+  with #469).
 - `@primusclaw/connector` 0.1.13: a command waiting behind a turn is confirmed with Claw when the stream missed its pings (a
   short network hold), and a prompt for a session closed meanwhile is refused as `session_closed` (#503, connector part; needs
-  Claw with #503, live since :202611080436); an unchanged connector.json is no longer rewritten (and flushed) after every
+  Claw with #503); an unchanged connector.json is no longer rewritten (and flushed) after every
   heartbeat (its modification time is still set), so on a slow disk a session's start no longer queues behind those durable
   writes (#527).
 - `@primusclaw/connector` 0.1.14: a phone message to a conversation open in a terminal is typed in any permission mode

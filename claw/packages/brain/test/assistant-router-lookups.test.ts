@@ -340,7 +340,7 @@ test("LK5c earlier runs' results of a source are replaced, and one whose call is
 });
 
 test("LK6b an earlier turn's replaced lookup still tells the model it ran and answered, so that answer is never disowned", async () => {
-  // A run of 2026-11-06: asked "autopilot现在有几台节点" twice, the second turn saw its first say's numbers over a result
+  // In a run, asked "autopilot现在有几台节点" twice, the second turn saw its first say's numbers over a result
   // that only said "not kept", took them for unchecked, and opened with "上一条回答没有查证，请忽略". What stands in for the result has
   // to say the lookup answered in its turn, never that the answer was unchecked, and that a new answer is compared with it.
   const history = [

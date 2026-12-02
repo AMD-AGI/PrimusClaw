@@ -18,7 +18,7 @@
  * an item that needs the user and was not announced is the silent sweep's. Except an answer (`tellUnsaidAnswers`): a report
  * of kind `answer` closes its item with what the user asked for, and nothing else will tell them. A turn woken to say one that
  * ended without saying it -- stopped for the user's next message (`preemptReportTurn`), failed, or written in plain text -- has
- * the system say it in its own words at once, not the silent sweep five minutes later (release gate run 1108021655-0c1088:
+ * the system say it in its own words at once, not the silent sweep five minutes later (a release gate run:
  * the file was delivered, the router's line said its content would follow, and nothing followed inside the scenario).
  *
  * Nor for a turn that handed a review to the person's channel (`turnHandedOffReview`): the channel answers that message itself, in
@@ -28,7 +28,7 @@ import pino from "pino";
 import { db } from "../infra/db.js";
 import { CLAW_ASSISTANT_KEY_BINDING_URL } from "../config.js";
 import { detectLanguage } from "./language.js";
-import { keyRefusalOf } from "./key-refusal.js";
+import { keyRefusalOfEnd } from "./key-refusal.js";
 import {
   ANSWERED_UNSAID_SQL, SAY_TEXT_MAX, publishSayEvent, recordAssistantSay, recordNeedsYouFallback, recordSystemNotice, SayRefused,
   turnHandedOffReview, type SayDeps,
@@ -57,6 +57,8 @@ export interface RouterTurnEnd {
   fromSweeper?: boolean;
   /** What the model wrote outside any tool. */
   finalText?: string;
+  /** Why the turn failed, when it did: Brain's code for it (`model_key_invalid`, ...). */
+  failureReason?: string;
 }
 
 /**
@@ -152,7 +154,7 @@ export type TurnLostWhy = "failed" | "declined" | "stopped" | "key_missing" | "k
  * What Brain ends a run with when its model answered nothing twice in a row (or on its last turn): no text and no tool call
  * (`EmptyAgentTurnError` in `brain/src/agent/agent-loop.ts`, whose words are the run's final text). On a router turn that is the
  * model declining the request (a refusal comes back empty), not a fault: asking again gets the same, so the user is told it was
- * declined instead of being asked to say it again (2026-11-06 baseline).
+ * declined instead of being asked to say it again (a baseline run).
  */
 export const EMPTY_TURN_TEXT_RE = /\bended (?:its|its last allowed) turn without any text or tool call\b/i;
 
@@ -161,11 +163,11 @@ export const EMPTY_TURN_TEXT_RE = /\bended (?:its|its last allowed) turn without
  * them (`/stop` reaches Claw as the session's interrupt; the turns the system itself stops are a worker's report's, which answer
  * nobody), unless the sweeper closed it: then it was lost, not stopped.
  */
-export function lostWhy(end: Pick<RouterTurnEnd, "failed" | "interrupted" | "fromSweeper" | "finalText">): TurnLostWhy {
+export function lostWhy(end: Pick<RouterTurnEnd, "failed" | "interrupted" | "fromSweeper" | "finalText" | "failureReason">): TurnLostWhy {
   if (end.interrupted && !end.fromSweeper) return "stopped";
   if (!end.failed || end.interrupted || end.fromSweeper) return "failed";
   if (EMPTY_TURN_TEXT_RE.test(end.finalText ?? "")) return "declined";
-  const key = keyRefusalOf(end.finalText);
+  const key = keyRefusalOfEnd(end);
   return key ? `key_${key}` : "failed";
 }
 
@@ -292,8 +294,8 @@ export async function saidOnlyBeforeLookups(sessionId: string, messageIds: Reado
 }
 
 /**
- * What the person is told when the turn answering them looked things up and then ended with no word and no text (the 2026-11-06 peer
- * run: eleven web lookups and no reply at all). In the language of what they wrote; the system's words, so they claim nothing
+ * What the person is told when the turn answering them looked things up and then ended with no word and no text (a run:
+ * eleven web lookups and no reply at all). In the language of what they wrote; the system's words, so they claim nothing
  * the turn found. Null for a turn a report started. Pure, for the tests.
  */
 export function silentTurnNotice(prompts: readonly string[]): string | null {
@@ -406,7 +408,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   }
   // The router's own words with internal text in them (a tool name, an item_id, ...): never shown (`say` would have refused the same
   // text). When an id is all there is, the answer is said without it; otherwise the system says why there is no answer, and not "say it
-  // again": the same question would meet the same check (2026-11-11: an attach command's session id, refused before it was allowed).
+  // again": the same question would meet the same check (an attach command's session id, refused before it was allowed).
   const words = userWordsOf(prompts);
   let leaked = !lost && internalTextIn(text, words);
   let redacted = false;
@@ -435,7 +437,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   );
   // A turn that said something has answered, and the closing words it wrote after are not a second message. Unless all it said came
   // before its last lookup answered: then the person holds a line that the turn was on it ("查一下 Autopilot 的状态。") and the answer
-  // is this text, which they would never get (2026-11-06). Said now, it takes that line's place (`replaces`).
+  // is this text, which they would never get. Said now, it takes that line's place (`replaces`).
   if (spoke.rowCount && !(!lost && !leaked && await saidOnlyBeforeLookups(end.sessionId, answered))) {
     if (!lost && !leaked) {
       logger.info({ sessionId: end.sessionId, runIds: end.runIds, chars: text.length }, "assistant.unsaid_text_after_say");

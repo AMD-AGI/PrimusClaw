@@ -30,6 +30,9 @@
  *   D1d the default read lists what the /agents card shows of each machine, in its order, each session with its title (the name the
  *       user gave it on their machine) and id; the rest only when that machine is asked for, marked not on the card
  *   R1  readSession: the state, step, answer and question of a session from its events (pure)
+ *   R6  readSession of a session that holds a terminal's conversation: a person's turn there is not ended in it, so events after the
+ *       last end are no state; a prompt of Claw's not yet ended (or not yet collected) and a question for the user still are
+ *   R7  heldTerminal: the live, typed conversation of any agent of the machine that a session open through Claw holds, by its ref
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -239,7 +242,7 @@ describe("devenv_list", { skip }, () => {
   });
 
   test("D1d the default read lists the sessions /agents shows, in its order, each with its title and id, so the router names what the card shows", async () => {
-    // As on 2026-11-25 04:38: one folder with two sessions open through Claw and six conversations open in terminals. The status read
+    // One folder with two sessions open through Claw and six conversations open in terminals. The status read
     // carried no titles and the first six sessions; the router named titles from an earlier activity read, then took them back as made
     // up and said it could not read titles, and the user could not match it with the /agents card.
     const alice = await w.user("alice");
@@ -296,7 +299,7 @@ describe("devenv_list", { skip }, () => {
   });
 
   test("D1c every machine comes first as a compact summary, so a machine with many sessions does not push another out of the turn's result", async () => {
-    // As on 2026-11-07 14:32: two machines, a dozen sessions on the first. The whole list was longer than a turn reads, Brain cut it to
+    // Two machines, a dozen sessions on the first. The whole list was longer than a turn reads, Brain cut it to
     // fit, the second machine was never seen, and "连一下第二台" was answered "第二台连不上，读取结果被截断".
     const { truncateToolResult } = await import("../../brain/src/agent/agent-loop.js");
     const alice = await w.user("alice");
@@ -693,7 +696,7 @@ describe("devenv_list", { skip }, () => {
       const key = await userTurn(alice, "连接我的开发机");
       await w.q("UPDATE claw_assistant_messages SET attended_via = NULL WHERE message_id = $1", [key.mid]);
       // A message that came with the user's key is still their own: the one-line pairing command, as a signed-in one gets
-      // (2026-11-11: a new key user's "连接我得开发机" got the four sign-in commands).
+      // (a new key user's "连接我得开发机" got the four sign-in commands).
       const keyBody = (await call(key)).body;
       assert.deepEqual(keyBody.connect_a_machine.pairing, { expires_in_minutes: 10, single_use: true });
       assert.equal(keyBody.connect_a_machine.commands.length, 1);
@@ -931,5 +934,46 @@ describe("readSession", () => {
       ends(null, { agent_initiated: true }), build];
     assert.equal(readSession(overOwn, 0, now).state, "working", "the prompt's turn, not the agent's own");
     assert.equal(readSession([...overOwn, ends(2)], 0, now).state, "idle");
+  });
+
+  test("R6 a session that holds a terminal's conversation: the person's turns shown in it have no end, so only a prompt of Claw's not yet ended is work", () => {
+    const { now, old, asked, ends } = late();
+    // Its own task ended; then a person ran a turn in the terminal: shown as it happened, not ended in the session.
+    const persons = [asked(1), e("agent_message_chunk", "ok", old), ends(1), e("user_message_chunk", "run it", old), e("tool_call", "Run sleep 60", { ...old, tool_id: "t", tool_status: "pending" }),
+      e("tool_call_update", "", { ...old, tool_id: "t", tool_status: "in_progress" }), e("agent_message_chunk", "done", old)];
+    const fresh = persons.map((x, i) => (i >= 3 ? { ...x, occurred_at: new Date(now - 1_000).toISOString() } : x));
+    assert.equal(readSession(fresh, 0, now).state, "working", "read from events, a turn that just ran is under way, and so it stays (a tool call is open)");
+    assert.equal(readSession(fresh, 0, now, 0, true).state, "idle", "held by a terminal: the terminal's report says whether it runs, not these");
+    assert.equal(readSession(fresh, 0, now, 0, true).answer, "ok", "the last turn that ended is the one described");
+    // A prompt of Claw's is its work however it shows: not yet collected, open in the window, or open further back.
+    assert.equal(readSession(fresh, 1, now, 0, true).state, "working", "a prompt not yet collected");
+    assert.equal(readSession([...fresh, asked(2)], 0, now, 0, true).state, "working", "a prompt with no end");
+    assert.equal(readSession([...fresh, asked(2), ends(2)], 0, now, 0, true).state, "idle", "its end names it");
+    assert.equal(readSession(fresh, 0, now, 1, true).state, "working", "a prompt beyond the window");
+    // A question for the user still waits for them.
+    assert.equal(readSession([...fresh, e("permissionRequest", "", { action_id: "a" })], 0, now, 0, true).state, "waiting_for_you");
+    // Without the mark nothing changes (a session an agent of Claw's runs ends its own turns).
+    assert.equal(readSession(fresh, 0, now, 0, false).state, "working");
+  });
+
+  test("R7 the conversation a session holds that a terminal has open and its connector types into: by ref, of any agent, never one that only watches", async () => {
+    const { heldTerminal } = await import("../src/assistant/devenv-tools.js");
+    const REF = "11111111-1111-4111-8111-111111111111";
+    const agent = (id: string, resumable: Recorded[], caps: Recorded = { terminal_input: true, watch_live: true }) =>
+      ({ agent_id: id, kind: "attach", name: id, capabilities: { ...caps, resumable } });
+    const entry = (o: Recorded = {}) => ({ ref: REF, title: "rel", cwd: "/home/u/rel", updated_at: 1_800_000_000, state: "live", activity: "idle", input: "terminal", ...o });
+    const session = { conversation_ref: REF, read_only: false };
+    assert.equal(heldTerminal(session, [agent("claude-sessions", [entry()])])?.terminal_state, "idle");
+    assert.equal(heldTerminal({ conversation_ref: REF.toUpperCase() }, [agent("claude-sessions", [entry({ ref: REF.toUpperCase() })])])?.ref, REF.toUpperCase(), "any case");
+    assert.equal(heldTerminal(session, [agent("claude", []), agent("claude-sessions", [entry({ activity: "working" })])])?.terminal_state, "working", "the machine's other agent lists it");
+    assert.equal(heldTerminal(session, [agent("claude-sessions", [entry({ activity: undefined })])])?.terminal_state, null, "not said: not idle");
+    // None: another conversation, one not open in a terminal, one the connector cannot type into, a session that only watches, none named yet.
+    assert.equal(heldTerminal(session, [agent("claude-sessions", [entry({ ref: "22222222-2222-4222-8222-222222222222" })])]), undefined);
+    assert.equal(heldTerminal(session, [agent("claude-sessions", [entry({ state: "idle" })])]), undefined);
+    assert.equal(heldTerminal(session, [agent("claude-sessions", [entry({ input: undefined })])]), undefined);
+    assert.equal(heldTerminal(session, [agent("claude-sessions", [entry()], { watch_live: true })]), undefined);
+    assert.equal(heldTerminal({ ...session, read_only: true }, [agent("claude-sessions", [entry()])]), undefined);
+    assert.equal(heldTerminal({ conversation_ref: null }, [agent("claude-sessions", [entry()])]), undefined);
+    assert.equal(heldTerminal(session, []), undefined);
   });
 });

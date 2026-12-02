@@ -4,7 +4,7 @@
 /**
  * The worker on Teams (`BuildWorker`): runtime's worker assembly with the Teams surface. What is Teams' own is here:
  * its settings (OUTBOUND_MODE, BOT_*, SERVICEBUS_*, the reply style), secrets from Azure Key Vault, how it reaches Teams
- * (the outbound queue or the Bot Connector), its `TeamsSurface` with the Adaptive Card renderers, the inbound queue's
+ * (the Bot Connector directly, or with OUTBOUND_MODE=servicebus the outbound queue), its `TeamsSurface` with the Adaptive Card renderers, the inbound queue's
  * consumer, and the release gate's test entry (its routes on the loopback instead of the queue).
  */
 import {
@@ -35,6 +35,7 @@ import { teamsMasker } from "../activity/redact-activity.js";
 import { restoreConversationRef } from "../activity/reference.js";
 import { isObject, type JsonObject as WireJson } from "../cards/json.js";
 import { teamsSettingsFromEnv, type TeamsSettings } from "../config/env.js";
+import type { ConnectorStats } from "../connector/outbox.js";
 import { streamsIn, type Style } from "../config/style.js";
 import { gateEntryFromEnv, LOOPBACK, type GateEntry } from "../gate/entry-env.js";
 import { gateRoutes } from "../gate/routes.js";
@@ -50,8 +51,9 @@ import { inboundHandler } from "./inbound.js";
 import {
   busClients,
   busConnections,
+  directOutbound,
   gateOutbound,
-  productionOutbound,
+  queueOutbound,
   workerCredential,
   type Outbound,
 } from "./outbound.js";
@@ -125,16 +127,27 @@ export function teamsTypedEvent(botName: string, logger: Logger): OpenedSurface[
   };
 }
 
-interface Transport {
+export interface Transport {
   readonly outbound: Outbound;
   readonly inbound: BusClient | undefined;
 }
 
-function transport(teams: TeamsSettings, gate: GateEntry | undefined, deps: SurfaceDeps): Transport {
-  if (gate !== undefined) return { outbound: gateOutbound(gate, deps), inbound: undefined };
+/** The two ends of the worker's transport: how it posts to Teams, and the inbound queue it reads (none for the gate). */
+export function transport(
+  teams: TeamsSettings,
+  gate: GateEntry | undefined,
+  deps: SurfaceDeps,
+  stats: ConnectorStats,
+  makeClient?: Parameters<typeof busClients>[1],
+): Transport {
+  if (gate !== undefined) return { outbound: gateOutbound(gate, deps, stats), inbound: undefined };
   const credential = workerCredential(teams, deps);
-  const [inbound, out] = busClients(busConnections(teams, credential));
-  return { outbound: productionOutbound(teams, out, deps), inbound };
+  const [inbound, out] = busClients(busConnections(teams, credential), makeClient);
+  // (one path, never two: the outbound queue's client exists only in OUTBOUND_MODE=servicebus)
+  return {
+    outbound: out === undefined ? directOutbound(teams, deps, stats) : queueOutbound(teams, out, deps),
+    inbound,
+  };
 }
 
 function surfaceOf(teams: TeamsSettings, outbound: Outbound, gate: GateEntry | undefined, deps: SurfaceDeps) {
@@ -180,6 +193,9 @@ function connect(
     logger: context.logger,
     groupContext: context.groupContext,
     probe,
+    markProcessed: (activityId) => {
+      context.store.idempotency.markProcessed(activityId);
+    },
   });
   const source =
     inbound === undefined
@@ -218,15 +234,24 @@ function connect(
 }
 
 function opened(teams: TeamsSettings, botName: string, gate: GateEntry | undefined, deps: SurfaceDeps): OpenedSurface {
-  const { outbound, inbound } = transport(teams, gate, deps);
+  // (the metrics exist once the worker connects, before the first message is handled: nothing is sent, so counted, sooner)
+  let metrics: ConnectContext["metrics"] | undefined;
+  const { outbound, inbound } = transport(teams, gate, deps, {
+    undelivered: () => {
+      metrics?.outboundUndelivered?.();
+    },
+  });
   const { acks, surface } = surfaceOf(teams, outbound, gate, deps);
   let probe: DeliveryProbe | undefined;
   return {
     surface,
     typedEvent: teamsTypedEvent(botName, deps.logger),
     connect: (context) => {
+      metrics = context.metrics;
       probe = new DeliveryProbe({
         outbox: outbound.queue,
+        // (no queue and no relay in direct mode: the probe covers the inbound hops; the gate answers none)
+        inboundOnly: gate === undefined && outbound.queue === undefined,
         acks,
         clock: context.clock,
         logger: context.logger,

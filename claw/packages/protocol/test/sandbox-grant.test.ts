@@ -281,7 +281,7 @@ test("issue returns the template names the response carries, and none when it ca
   assert.equal((await without.issue(material())).templates, undefined);
 });
 
-// 2026-11-07: app in pool-gpu, sandbox_workspace and the template in
+// An app in pool-gpu, sandbox_workspace and the template in
 // pool-gpu-2. The grant listed ["pool-gpu", "pool-gpu-2"] (sorted) and Agent
 // Sandbox put both measurement sandboxes in the first one.
 const hostedManifest = (templateWorkspace?: string): AppManifestV1 => ({

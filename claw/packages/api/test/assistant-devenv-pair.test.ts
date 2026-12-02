@@ -82,7 +82,7 @@ describe("devenv_pair", { skip }, () => {
     assert.ok(r1.offered && r1.isError);
     assert.match(JSON.stringify(r1), /not_from_user/);
     // A message that came with the user's key, not signed in, is still their own: it gets a code, as POST
-    // /v1/remote-agents/pairings gives one to any authenticated user (2026-11-11: a key user got the four sign-in commands).
+    // /v1/remote-agents/pairings gives one to any authenticated user (a key user got the four sign-in commands).
     const key = await userTurn(alice, "pair my laptop");
     await w.q("UPDATE claw_assistant_messages SET attended_via = NULL WHERE message_id = $1", [key.mid]);
     const rk = await call(key);
@@ -116,7 +116,7 @@ describe("devenv_pair", { skip }, () => {
     assert.ok((reads.AFTER_READ_TOOLS as readonly string[]).includes("devenv_pair"), "after devenv_list finds no machine, it may still pair");
   });
 
-  test("DP4 the router's prompt reads machines in the turn, and says a terminal session as it is (2026-11-08)", async () => {
+  test("DP4 the router's prompt reads machines in the turn, and says a terminal session as it is", async () => {
     const prompts = await import("../src/assistant/prompts.js");
     for (const section of [prompts.renderRouterDevenvSection({ actions: true, send: true }), prompts.renderRouterDevenvSection({ actions: false })]) {
       // "让 dev pod 的 connector 也重连一下" was answered "0 machines" with no read in the turn.

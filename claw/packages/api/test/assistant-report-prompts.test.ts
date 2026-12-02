@@ -25,7 +25,7 @@ import test from "node:test";
 import { parseReport, REPORT_QUESTION_MAX, REPORT_SUMMARY_MAX } from "../src/assistant/report.js";
 import {
   ROUTER_PROMPT, SAY_MAX_CHARS, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, UNTRUSTED_PREAMBLE, WORKER_DISCIPLINE_PROMPT, WORKER_PROMPT, WORK_CREATE_REPO_PARAM, WORK_EVENT_PREFIX,
-  formatManifestLine, formatWorkEvent, itemStatus, manifestTime, renderRouterSystem, renderWorkerSystem,
+  ROUTER_DISPATCH_PROMPT_VERSION, formatManifestLine, formatWorkEvent, itemStatus, manifestTime, renderRouterDispatchSection, renderRouterSystem, renderWorkerSystem,
 } from "../src/assistant/prompts.js";
 
 const ok = (input: unknown) => { const r = parseReport(input); assert.ok(r.ok, JSON.stringify(r)); return r.report; };
@@ -95,7 +95,7 @@ test("P3 the worker is told how to report, to end with a report, and to check be
   assert.match(renderWorkerSystem({ seq: 7, title: "Fix CI" }), /item #7: Fix CI$/);
 });
 
-// 2026-11-07 (nightly): asked to "add a script and open a PR", the worker reported waiting with
+// In a nightly run, asked to "add a script and open a PR", the worker reported waiting with
 // "Confirm I should push ... and open the PR?" instead of pushing, so no card came and the user was asked again in words.
 test("P3b the worker makes the write the task asks for and lets the hold ask; it never asks first in a report", () => {
   for (const prompt of [WORKER_PROMPT, WORKER_DISCIPLINE_PROMPT]) {
@@ -107,7 +107,7 @@ test("P3b the worker makes the write the task asks for and lets the hold ask; it
   }
 });
 
-// 2026-11-08 (nightly): asked to star vllm, the worker reported failed in 6 s ("no star tool;
+// In a nightly run, asked to star vllm, the worker reported failed in 6 s ("no star tool;
 // the sandbox token cannot go around the card"), so the user got no card. A GitHub write no tool makes goes through gh, which the shell
 // holds for a card (Brain's bash-approval-defaults.ts; its engine test holds `gh api -X PUT user/starred/...`).
 test("P3c a GitHub write no tool makes is made with gh, whose hold asks the user; never failed for want of a tool (both prompts)", () => {
@@ -124,7 +124,7 @@ test("P3c a GitHub write no tool makes is made with gh, whose hold asks the user
   }
 });
 
-// 2026-11-12, an eval case: "star vllm" first read the star state (403 on the eval token), looked into it, then made the PUT,
+// An eval case: "star vllm" first read the star state (403 on the eval token), looked into it, then made the PUT,
 // so the card came at 8.5-17.7 s instead of 2.5-3.9 s. The card already stops the write before it runs; a read first only delays it.
 test("P3d a write that leaves the same state however often it runs is the first command, with no read of its state first (both prompts)", () => {
   for (const prompt of [WORKER_PROMPT, WORKER_DISCIPLINE_PROMPT]) {
@@ -137,7 +137,7 @@ test("P3d a write that leaves the same state however often it runs is the first 
   }
 });
 
-// 2026-11-12, an eval case: the router passed repo { url: vllm } for "star vllm", and the worker's first step waited 27.8-32.3 s
+// An eval case: the router passed repo { url: vllm } for "star vllm", and the worker's first step waited 27.8-32.3 s
 // for a full clone of vllm. The repository is cloned before the work starts, so it is for work on its files only.
 test("P3e work_create's repo is for work on the repository's files only: it is cloned first, and an API-only action has none", () => {
   assert.match(WORK_CREATE_REPO_PARAM, /^The repository whose files the worker needs, if any: \{ url, branch\? \}\./);
@@ -270,4 +270,19 @@ test("P8 the router is told the list wins over the conversation, and how to desc
   // The list header gives the time the created and closed times are read against, and says what an unlisted item is.
   const system = renderRouterSystem([], [], new Date("2026-11-05T12:28:44Z"));
   assert.match(system, /Work items \(open ones, and ones closed in the last day; now is 2026-11-05 12:28 UTC; any other item is closed and needs nothing\):/);
+});
+
+test("P9 a task waiting for a seat's terminal is said to wait for the turn there to end, never for a quiet time", () => {
+  const waiting = (w: string) => itemStatus({
+    boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null, remote: { errand: { seat_id: "seat_1", alias: null, waiting: w } },
+  } as Parameters<typeof itemStatus>[0]);
+  const inTerminal = waiting("in_terminal");
+  assert.match(inTerminal, /^queued: .*a turn is running.*it is sent when that turn ends/, inTerminal);
+  assert.doesNotMatch(inTerminal, /minute|quiet/i, inTerminal);
+  // The section the router decides by says the same, and gives no waiting time either.
+  const section = renderRouterDispatchSection();
+  assert.match(section, /in_terminal: that session is open in a terminal where a turn is running[^.]*the task is sent when that turn ends, and at once if the terminal is at its prompt/);
+  assert.match(section, /never give a number of minutes/);
+  assert.doesNotMatch(section, /once the terminal is quiet|quiet for ten minutes/);
+  assert.equal(ROUTER_DISPATCH_PROMPT_VERSION, "router-dispatch-v3");
 });

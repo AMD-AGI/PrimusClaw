@@ -9,9 +9,9 @@
  * SIGTERM'd the in-container GPU holder. The container itself was still
  * answering data-plane exec.
  *
- *   INCIDENT-20260818  UND_ERR_SOCKET during NFS flush; exec still worked.
- *   INCIDENT-20260801  UND_ERR_SOCKET then ECONNREFUSED after codeinterpreter
- *                      died; keepalive exec still succeeded.
+ *   incident A  UND_ERR_SOCKET during NFS flush; exec still worked.
+ *   incident B  UND_ERR_SOCKET then ECONNREFUSED after codeinterpreter
+ *                died; keepalive exec still succeeded.
  *
  * A holder flag stands in for that process: only a destroy may clear it.
  *
@@ -178,7 +178,7 @@ function sandboxStatuses(world: HolderWorld, status: string): Array<Record<strin
   return world.events.filter((e) => e.type === "sandboxStatus" && e.status === status);
 }
 
-test("INCIDENT-20260818: UND_ERR_SOCKET during a live exec does not SIGTERM the holder", async () => {
+test("incident A: UND_ERR_SOCKET during a live exec does not SIGTERM the holder", async () => {
   const world = await runIncidentBatch({
     fails: [() => netErr("UND_ERR_SOCKET")],
     state: { probe: "alive", handsHealthy: true },
@@ -210,7 +210,7 @@ test("every MCP failure counts, so a live container cannot mask a dead Hands", a
   );
 });
 
-test("INCIDENT-20260801: a dead Hands in a live container is restarted, not replaced", async () => {
+test("incident B: a dead Hands in a live container is restarted, not replaced", async () => {
   const world = await runIncidentBatch({
     fails: [() => netErr("UND_ERR_SOCKET"), () => netErr("ECONNREFUSED")],
     state: { probe: "alive", handsHealthy: false, restartOk: true },
@@ -223,7 +223,7 @@ test("INCIDENT-20260801: a dead Hands in a live container is restarted, not repl
   assert.equal(unreachable[1]?.reason, "ECONNREFUSED");
 });
 
-test("INCIDENT-20260801 destroy gate: ECONNREFUSED keeps the holder when exec works", async () => {
+test("incident B destroy gate: ECONNREFUSED keeps the holder when exec works", async () => {
   const world = await runIncidentBatch({
     fails: [() => netErr("ECONNREFUSED")],
     state: { probe: "alive", handsHealthy: true },

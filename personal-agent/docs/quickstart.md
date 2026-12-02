@@ -10,9 +10,9 @@ Teams bot that people talk to, and finally with a developer machine connected th
 
 | Artifact                                      | Version | Where                                                                                                                                                                                                                                                                       |
 | --------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The Teams worker, as npm packages             | 0.15.1  | [`@primusclaw/personal-agent-teams`](https://www.npmjs.com/package/@primusclaw/personal-agent-teams) (with [`-runtime`](https://www.npmjs.com/package/@primusclaw/personal-agent-runtime) and [`personal-agent`](https://www.npmjs.com/package/@primusclaw/personal-agent)) |
-| The Teams worker, as an image                 | 0.15.1  | [`docker.io/rocm/primusclaw:personal-agent-teams-0.15.1`](https://hub.docker.com/r/rocm/primusclaw/tags) (linux/amd64, runs as uid 65534)                                                                                                                                   |
-| The Teams ingress, as an Azure Function       | 0.15.1  | `personal-agent-teams-ingress-0.15.1.zip` on the GitHub Release `personal-agent-v0.15.1` ([step 4](#4-the-ingress))                                                                                                                                                         |
+| The Teams worker, as npm packages             | 0.15.3  | [`@primusclaw/personal-agent-teams`](https://www.npmjs.com/package/@primusclaw/personal-agent-teams) (with [`-runtime`](https://www.npmjs.com/package/@primusclaw/personal-agent-runtime) and [`personal-agent`](https://www.npmjs.com/package/@primusclaw/personal-agent)) |
+| The Teams worker, as an image                 | 0.15.3  | [`docker.io/rocm/primusclaw:personal-agent-teams-0.15.3`](https://hub.docker.com/r/rocm/primusclaw/tags) (linux/amd64, runs as uid 65534)                                                                                                                                   |
+| The Teams ingress, as an Azure Function       | 0.15.3  | `personal-agent-teams-ingress-0.15.3.zip` on the GitHub Release `personal-agent-v0.15.3` ([step 4](#4-the-ingress))                                                                                                                                                         |
 | claw-connector, for a developer's own machine | 0.1.23  | [`@primusclaw/connector`](https://www.npmjs.com/package/@primusclaw/connector)                                                                                                                                                                                              |
 
 The worker holds no model and no sandbox: every answer comes from a [Claw](../../claw/README.md) deployment, which runs
@@ -23,7 +23,7 @@ the agent loop against your LLM gateway. What you bring, and what this page sets
 | The worker (chat logic, Teams cards, its own store) | yes             | a host to run it, one Fernet key                                                                            |
 | Claw and its LLM gateway                            | yes, separately | a running deployment ([`deploy/`](../../deploy/README.md)) and its SaFE endpoint, a Claw API key per person |
 | Teams bot registration and app package              | no              | an Azure Bot, an app registration with a client secret (or a managed identity), a Teams app manifest        |
-| Service Bus queues                                  | no              | an Azure Service Bus namespace with two queues                                                              |
+| Service Bus queues                                  | no              | an Azure Service Bus namespace with the inbound queue (and the outbound one for `OUTBOUND_MODE=servicebus`) |
 | The ingress between the bot and the inbound queue   | yes             | an Azure Function app (Flex Consumption, Node 24+) to deploy it to ([step 4](#4-the-ingress))               |
 
 ## Prerequisites
@@ -50,7 +50,7 @@ port (`METRICS_PORT` changes the port, not the interfaces).
    ```bash
    mkdir personal-agent-try && cd personal-agent-try
    npm init -y >/dev/null
-   npm install @primusclaw/personal-agent-teams@0.15.1
+   npm install @primusclaw/personal-agent-teams@0.15.3
    base=https://raw.githubusercontent.com/AMD-AGI/PrimusClaw/main/personal-agent/examples/local-taste
    curl -fsSL --remote-name-all "$base/stand-in-connector.mjs" "$base/message.json" "$base/try.env.example"
    ```
@@ -80,7 +80,7 @@ port (`METRICS_PORT` changes the port, not the interfaces).
 
    ```bash
    curl -fsS http://127.0.0.1:8080/healthz; echo                      # ok
-   curl -fsS http://127.0.0.1:9090/metrics | grep build_info           # personal_agent_build_info{version="0.15.1",...} 1
+   curl -fsS http://127.0.0.1:9090/metrics | grep build_info           # personal_agent_build_info{version="0.15.3",...} 1
    say() { n=$((n + 1)); sed "s|__ID__|$(date +%s)-$n|; s|__TEXT__|$1|" message.json |
      curl -fsS -H 'content-type: application/json' --data @- http://127.0.0.1:8080/gate/v1/activity; echo; }
    say hello                                                           # {"status":"handled"}
@@ -110,7 +110,7 @@ otherwise. The answer to a message arrives in the stand-in connector's terminal 
 the host's network; the stand-in connector runs on the host as above):
 
 ```bash
-docker run --rm --network host --env-file try.env docker.io/rocm/primusclaw:personal-agent-teams-0.15.1
+docker run --rm --network host --env-file try.env docker.io/rocm/primusclaw:personal-agent-teams-0.15.3
 ```
 
 **Claw's tool layer, without a cluster.** To see the part of Claw that edits files and runs commands for an agent, clone
@@ -230,17 +230,20 @@ two icons) and upload it to your tenant. See Microsoft's
 
 ### 3. Service Bus
 
-Two queues: the inbound one with sessions enabled (one session per conversation keeps a conversation's messages in
-order), and the outbound one, which direct mode uses as its fallback.
+The inbound queue, with sessions enabled (one session per conversation keeps a conversation's messages in order). This
+guide sets `OUTBOUND_MODE=direct` (step 5): the worker posts to Teams itself and has no outbound queue. Create the outbound
+queue only for the default `OUTBOUND_MODE=servicebus` (the commands for it are marked below).
 
 ```bash
 az servicebus namespace create -g <group> -n <namespace> --sku Standard
 az servicebus queue create -g <group> --namespace-name <namespace> -n primusclaw-inbound --enable-session true
-az servicebus queue create -g <group> --namespace-name <namespace> -n primusclaw-outbound
 az servicebus namespace authorization-rule create -g <group> --namespace-name <namespace> -n worker-listen --rights Listen
-az servicebus namespace authorization-rule create -g <group> --namespace-name <namespace> -n worker-send --rights Send
 az servicebus namespace authorization-rule keys list -g <group> --namespace-name <namespace> -n worker-listen \
   --query primaryConnectionString -o tsv    # SERVICEBUS_LISTEN_CONNECTION_STRING
+
+# only for OUTBOUND_MODE=servicebus:
+az servicebus queue create -g <group> --namespace-name <namespace> -n primusclaw-outbound
+az servicebus namespace authorization-rule create -g <group> --namespace-name <namespace> -n worker-send --rights Send
 az servicebus namespace authorization-rule keys list -g <group> --namespace-name <namespace> -n worker-send \
   --query primaryConnectionString -o tsv    # SERVICEBUS_SEND_CONNECTION_STRING
 ```
@@ -285,7 +288,7 @@ Deploy the release's zip, after checking it is the one the release names. A Flex
 through One Deploy as `application/zip`:
 
 ```bash
-v=0.15.1
+v=0.15.3
 gh release download "personal-agent-v$v" -R AMD-AGI/PrimusClaw -p "personal-agent-teams-ingress-$v.zip*"
 sha256sum -c "personal-agent-teams-ingress-$v.zip.sha256"
 gh attestation verify "personal-agent-teams-ingress-$v.zip" --repo AMD-AGI/PrimusClaw
@@ -341,19 +344,20 @@ worker then needs `OUTBOUND_MODE=direct`.
 Copy [`examples/minimal-teams/.env.example`](../examples/minimal-teams/.env.example) to `.env` and fill it in. Keep the
 filled-in file out of any repository; it holds the encryption key, the bot's client secret and the connection strings.
 
-| Setting                                                                    | What to put there                                                                   |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `CLAW_API_URL`, `SAFE_API_URL`                                             | step 1                                                                              |
-| `PUBLIC_BASE_URL`                                                          | the worker's public https origin (your reverse proxy in front of port 8080)         |
-| `PA_ENCRYPTION_KEYS`                                                       | `openssl rand -base64 32 \| tr '+/' '-_'`; it encrypts the linked keys in the store |
-| `SERVICEBUS_LISTEN_CONNECTION_STRING`, `SERVICEBUS_SEND_CONNECTION_STRING` | step 3                                                                              |
-| `OUTBOUND_MODE=direct`                                                     | the worker posts to the Bot Connector itself                                        |
-| `BOT_CLIENT_ID`, `BOT_TENANT_ID`, `BOT_CLIENT_SECRET`                      | step 2a; paste the secret from `bot-client-secret` with an editor, then delete it   |
-| `BOT_MSI_CLIENT_ID`, `BOT_TOKEN_SOURCE=federated` and the four after it    | step 2b instead of 2a; on an Azure host delete the five federated lines (`imds`)    |
+| Setting                                                                 | What to put there                                                                      |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `CLAW_API_URL`, `SAFE_API_URL`                                          | step 1                                                                                 |
+| `PUBLIC_BASE_URL`                                                       | the worker's public https origin (your reverse proxy in front of port 8080)            |
+| `PA_ENCRYPTION_KEYS`                                                    | `openssl rand -base64 32 \| tr '+/' '-_'`; it encrypts the linked keys in the store    |
+| `SERVICEBUS_LISTEN_CONNECTION_STRING`                                   | step 3 (`SERVICEBUS_SEND_CONNECTION_STRING` is not needed with `OUTBOUND_MODE=direct`) |
+| `OUTBOUND_MODE=direct`                                                  | the worker posts to the Bot Connector itself (no outbound queue, no queue fallback)    |
+| `BOT_CLIENT_ID`, `BOT_TENANT_ID`, `BOT_CLIENT_SECRET`                   | step 2a; paste the secret from `bot-client-secret` with an editor, then delete it      |
+| `BOT_MSI_CLIENT_ID`, `BOT_TOKEN_SOURCE=federated` and the four after it | step 2b instead of 2a; on an Azure host delete the five federated lines (`imds`)       |
 
 Everything else has a default; [configuration.md](configuration.md) describes every setting. The default
 `OUTBOUND_MODE=servicebus` posts through the ingress's outbound trigger ([step 4](#4-the-ingress), a managed-identity
-bot only); `direct` needs nothing more than the bot's identity in the worker's settings.
+bot only); `direct` needs nothing more than the bot's identity in the worker's settings, and a reply that is not
+confirmed as delivered fails, is logged and is counted, and is never handed to a queue.
 
 ### 6. Run it
 
@@ -371,14 +375,14 @@ With plain Docker:
 ```bash
 docker run -d --name personal-agent --env-file .env -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 \
   -v personal-agent-data:/data -v "$PWD/assertion-key.pem:/run/secrets/assertion-key.pem:ro" \
-  docker.io/rocm/primusclaw:personal-agent-teams-0.15.1
+  docker.io/rocm/primusclaw:personal-agent-teams-0.15.3
 ```
 
 From npm (Node 26), with the store in a directory the user running it can write (SQLite creates the file, not the
 directory):
 
 ```bash
-npm install @primusclaw/personal-agent-teams@0.15.1
+npm install @primusclaw/personal-agent-teams@0.15.3
 mkdir -p "$HOME/personal-agent"
 PA_DB_PATH="$HOME/personal-agent/state.db" \
   node --env-file=.env node_modules/@primusclaw/personal-agent-teams/dist/main.js
@@ -397,7 +401,7 @@ exits.
 
 ```bash
 curl -fsS http://127.0.0.1:8080/healthz                    # ok
-curl -fsS http://127.0.0.1:9090/metrics | grep build_info   # personal_agent_build_info{version="0.15.1",node="v26..."} 1
+curl -fsS http://127.0.0.1:9090/metrics | grep build_info   # personal_agent_build_info{version="0.15.3",node="v26..."} 1
 ```
 
 `/healthz` says the process is up, not that it reaches anything. Read the start of the log too: it names the outbound
@@ -458,13 +462,13 @@ machine runs claw-connector, which only makes outbound HTTPS requests to Claw; t
 
 ## Troubleshooting
 
-| What you see                                                                                     | What it means, and the fix                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| The worker exits at once with `CRITICAL the worker does not start: ...` (status 1)               | A required setting is missing, a number is malformed, or a strict switch has an unknown word; the line names it. Status 2 with `CRITICAL secrets: ...` means a secret is missing or could not be loaded (`PA_ENCRYPTION_KEYS` unset, say); a key that is not a Fernet key stops it with status 1 and a decoding error.                                                               |
-| `/healthz` answers, but Teams messages get no reply and the log repeats `inbound receiver error` | The worker cannot read the inbound queue: check the listen connection string, the queue's name, and that sessions are enabled on it. No `inbound message` lines at all, and no errors: nothing reaches the queue, so look at the ingress and the bot's messaging endpoint.                                                                                                           |
-| The log says `direct send not delivered, handing it to the queue`                                | The Bot Connector refused the post or the bot's token could not be had: check the client id and tenant (and for `secret` the secret's expiry; the `AADSTS` code in `Entra ID answered ...` names the cause), and for `federated` the issuer, subject and the published key set. Without the ingress's outbound trigger (step 4), a reply that went to the queue never reaches Teams. |
-| `/primus-claw-agent/link` answers `422 key_rejected`                                             | Claw refused the key, or the worker cannot reach `CLAW_API_URL`. Check the key with `printf 'Authorization: Bearer %s\n' "$CLAW_KEY" \| curl -fsS -H @- '<CLAW_API_URL>/v1/sessions?limit=1'`.                                                                                                                                                                                       |
-| A switch seems to do nothing                                                                     | Some switches read anything but their own words as off: `PROACTIVE_ENABLED` and `REMOTE_AGENTS_ENABLED` are on for exactly `1` (`true` is off). See [How switches read](configuration.md#how-switches-read).                                                                                                                                                                         |
+| What you see                                                                                     | What it means, and the fix                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The worker exits at once with `CRITICAL the worker does not start: ...` (status 1)               | A required setting is missing, a number is malformed, or a strict switch has an unknown word; the line names it. Status 2 with `CRITICAL secrets: ...` means a secret is missing or could not be loaded (`PA_ENCRYPTION_KEYS` unset, say); a key that is not a Fernet key stops it with status 1 and a decoding error.                                                                                                                                                                |
+| `/healthz` answers, but Teams messages get no reply and the log repeats `inbound receiver error` | The worker cannot read the inbound queue: check the listen connection string, the queue's name, and that sessions are enabled on it. No `inbound message` lines at all, and no errors: nothing reaches the queue, so look at the ingress and the bot's messaging endpoint.                                                                                                                                                                                                            |
+| The log says `direct send not delivered`                                                         | The Bot Connector refused the post or the bot's token could not be had (the line's `reason` says which): check the client id and tenant (and for `secret` the secret's expiry; the `AADSTS` code in `Entra ID answered ...` names the cause), and for `federated` the issuer, subject and the published key set. That reply failed and is counted in `personal_agent_outbound_undelivered_total`; it is not queued, and the next message to the conversation is tried directly again. |
+| `/primus-claw-agent/link` answers `422 key_rejected`                                             | Claw refused the key, or the worker cannot reach `CLAW_API_URL`. Check the key with `printf 'Authorization: Bearer %s\n' "$CLAW_KEY" \| curl -fsS -H @- '<CLAW_API_URL>/v1/sessions?limit=1'`.                                                                                                                                                                                                                                                                                        |
+| A switch seems to do nothing                                                                     | Some switches read anything but their own words as off: `PROACTIVE_ENABLED` and `REMOTE_AGENTS_ENABLED` are on for exactly `1` (`true` is off). See [How switches read](configuration.md#how-switches-read).                                                                                                                                                                                                                                                                          |
 
 A store the worker cannot write stops the start with `CRITICAL the worker does not start: unable to open database file`.
 The image runs as uid 65534, so a bind-mounted host directory must be writable by that user.

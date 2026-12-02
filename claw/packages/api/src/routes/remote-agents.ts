@@ -543,6 +543,9 @@ export async function registerRemoteAgentRoutes(app: FastifyInstance, opts: Remo
     // hold up the heartbeat that carries it.
     recordOutboxReport(String(connector.connector_id), owner, hb.value.outbox);
     await sayUndelivered(undelivered, (sid) => waker.wake(`s:${sid}`));
+    // A turn running in a terminal that this beat reports as ended frees its seat: the task waiting for it goes now (off the request path).
+    void import("../assistant/seat-dispatch.js").then((m) => m.drainAfterHeartbeat(owner))
+      .catch((err) => logger.warn({ err: (err as Error)?.message }, "remote_agents.seat_drain_after_heartbeat_failed"));
     // Below the recommended version the answer says so, with the command that upgrades it; a connector may print it.
     const verdict = versionVerdict(hb.value.version ?? (connector.version as string | null));
     return reply.send({ ok: true, data: {

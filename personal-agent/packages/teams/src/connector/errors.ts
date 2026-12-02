@@ -39,6 +39,11 @@ export class UndeliverableError extends Error {
   }
 }
 
+/** A send that was not confirmed as delivered, as `ConnectorOutbox.publish` throws it: any retry its failure allows is over, the reason is in the error. */
+export function isUndelivered(error: unknown): error is UndeliverableError | UnaddressableError {
+  return error instanceof UndeliverableError || error instanceof UnaddressableError;
+}
+
 /** The overall deadline of one operation passed (the `signal.reason` of a deadline, and what a raced wait rejects with). */
 export class DeadlineError extends Error {
   override name = "TimeoutError";

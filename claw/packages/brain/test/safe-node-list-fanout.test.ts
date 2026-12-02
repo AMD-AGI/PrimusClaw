@@ -3,7 +3,7 @@
 
 /**
  * SaFE's node list without a workspace (`tools/workspace-fanout.ts`). SaFE answers a member's unscoped `node_list` with 200 and no
- * nodes (measured 2026-11-07 for a default-role member of pool-gpu and pool-cpu: `{"items": null, "totalCount": 0}`, while
+ * nodes (measured for a default-role member of pool-gpu and pool-cpu: `{"items": null, "totalCount": 0}`, while
  * `workspace_id: pool-cpu` answers 6), so the person was told SaFE has no nodes.
  *
  *   NL1 a member's unscoped node list is read per workspace of user_self, filters kept; `limit: -1` (every node) is not cut; a

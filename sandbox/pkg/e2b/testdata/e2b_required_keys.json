@@ -1,0 +1,72 @@
+{
+  "_source": "required keys of the response schemas in e2b-dev/E2B spec/openapi.yml at the tags @e2b/python-sdk@2.66.0 and @e2b/python-sdk@2.67.0 (the generated Python models read a required key with d.pop(key), no default)",
+  "_since_2.67.0": "pausedRetentionSeconds and expiresAt, both nullable, on SandboxDetail and ListedSandbox only",
+  "2.66.0": {
+    "Sandbox": [
+      "clientID",
+      "envdVersion",
+      "sandboxID",
+      "templateID"
+    ],
+    "SandboxDetail": [
+      "clientID",
+      "cpuCount",
+      "diskSizeMB",
+      "endAt",
+      "envdVersion",
+      "memoryMB",
+      "sandboxID",
+      "startedAt",
+      "state",
+      "templateID"
+    ],
+    "ListedSandbox": [
+      "clientID",
+      "cpuCount",
+      "diskSizeMB",
+      "endAt",
+      "envdVersion",
+      "memoryMB",
+      "sandboxID",
+      "startedAt",
+      "state",
+      "templateID"
+    ]
+  },
+  "2.67.0": {
+    "Sandbox": [
+      "clientID",
+      "envdVersion",
+      "sandboxID",
+      "templateID"
+    ],
+    "SandboxDetail": [
+      "clientID",
+      "cpuCount",
+      "diskSizeMB",
+      "endAt",
+      "envdVersion",
+      "expiresAt",
+      "memoryMB",
+      "pausedRetentionSeconds",
+      "sandboxID",
+      "startedAt",
+      "state",
+      "templateID"
+    ],
+    "ListedSandbox": [
+      "clientID",
+      "cpuCount",
+      "diskSizeMB",
+      "endAt",
+      "envdVersion",
+      "expiresAt",
+      "memoryMB",
+      "pausedRetentionSeconds",
+      "sandboxID",
+      "startedAt",
+      "state",
+      "templateID"
+    ]
+  }
+}

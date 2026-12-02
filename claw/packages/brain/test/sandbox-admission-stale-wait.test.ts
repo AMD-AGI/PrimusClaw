@@ -7,7 +7,7 @@
  *
  * A sweep that cannot read the fleet whole marks the roster stale, and the next
  * sweep that can clears it -- at most one keepalive interval later. Admission
- * used to refuse at once in that window, and on 2026-11-07 that turned two
+ * used to refuse at once in that window, and that turned two
  * replicas sweeping in phase into user tasks failing with "the fleet count is
  * incomplete". Staleness is now waited out for a bounded time; only a count
  * that stays unreadable past the wait, or a fleet genuinely at its ceiling, is

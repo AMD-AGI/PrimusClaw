@@ -196,6 +196,9 @@ export class ReviewItems {
         review.modelReported = true;
       }
       review.forReviewer = Boolean(request.actingToken);
+      // Quiet only for what Claw says it sums up: the handoff said the person's coordinator sent it, and the item says Claw recorded that
+      // (an older Claw pod that took the handoff does not, and the review is then told to the person as any review is).
+      review.onBehalf = review.onBehalf === true && one.origin === "on_behalf";
       taken.push(review);
     }
     return taken;

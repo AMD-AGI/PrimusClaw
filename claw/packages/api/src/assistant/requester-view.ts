@@ -130,7 +130,9 @@ export async function requesterViewOf(q: StatementRunner, row: Record<string, un
  * and it ended, so the person it was asked of hears of it in the next summary rather than in a message of its own. Not when they closed it
  * themself (`closedBy: "owner"`: a stop of theirs, a restart): they know. A review the server ended without a result (it could not run,
  * its pull request was closed) or the requester stopped is summed up too, as stopped. Writing the mark here, once, is what makes each ended
- * review count once: every way an item closes passes through this function.
+ * review count once: every way an item closes passes through this function. A review
+ * the person's coordinator sent for them (`params.origin = "on_behalf"`) carries a second mark, `params.requester_digest`, for the one it was
+ * sent for: they are not pushed its stages, and hear how it ended in their own summary, unless they stopped it themself (`closedBy: "requester"`).
  */
 export async function freezeRequesterView(q: StatementRunner, itemId: string, closedBy: "owner" | "requester" | "server" = "server"): Promise<void> {
   const row = (await q.query(
@@ -153,9 +155,14 @@ export async function freezeRequesterView(q: StatementRunner, itemId: string, cl
     view = await reread();
   }
   // (a review of one's own has no view and no mark: it returned above, and has its own result notices)
+  const at = Date.now();
+  const marks = {
+    ...(closedBy === "owner" ? {} : { review_digest: { at } }),
+    ...(closedBy !== "requester" && row.params.origin === "on_behalf" ? { requester_digest: { at } } : {}),
+  };
   await q.query(
     "UPDATE claw_work_items SET params = params || jsonb_build_object('requester_view', $2::jsonb) || $3::jsonb WHERE item_id = $1 AND NOT (params ? 'requester_view')",
-    [itemId, JSON.stringify(view), JSON.stringify(closedBy === "owner" ? {} : { review_digest: { at: Date.now() } })],
+    [itemId, JSON.stringify(view), JSON.stringify(marks)],
   );
 }
 
@@ -187,7 +194,7 @@ export interface AskedOfOthersTotals {
 
 /**
  * The counts of `askedOfOthers` over the same rows, without its limit: the router was shown the 20 latest and said "19 of the 20
- * merged" when 82 had been handed over that day (2026-11-07 14:34). An open review's view is not frozen yet, so of the open ones only
+ * merged" when 82 had been handed over that day. An open review's view is not frozen yet, so of the open ones only
  * the number is counted.
  */
 export async function askedOfOthersTotals(q: StatementRunner, userId: string, closedWindow: string): Promise<AskedOfOthersTotals> {

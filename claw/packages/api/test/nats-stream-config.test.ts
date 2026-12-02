@@ -149,7 +149,7 @@ test("a stream that does not exist yet is created with what the code asked for",
 // ===== replicas =====
 
 test("a stream left at one replica is raised to the configured count", async () => {
-  // The 2026-09-01 outage in one assertion. PRIMUS_CLAW_TASKS was created
+  // The single-replica outage in one assertion. PRIMUS_CLAW_TASKS was created
   // before `ensureStream` took a replica count, so it lived on exactly one
   // server; when that server's pod went away nothing was hosting `tasks.>`,
   // `js.publish` came back NO_RESPONDERS -- reported as the bare code "503" --
@@ -351,7 +351,7 @@ test("no ensureStream call site can leave the replica count to a default", () =>
   //
   //   await ensureStream(jsm, "PRIMUS_CLAW_AUDIT", ["audit.>"], retentionNs);
   //
-  // -- is the 2026-09-01 outage verbatim in a new stream, and it neither is nor
+  // -- is the single-replica outage verbatim in a new stream, and it neither is nor
   // filters as TASK_STREAM or EVENT_STREAM. What makes that line compile at all
   // is a default on the parameter, which is exactly how the field went missing
   // the first time; requiring the argument is what forces a new call site to say

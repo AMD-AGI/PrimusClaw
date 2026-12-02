@@ -71,6 +71,12 @@ export interface ReviewTurn {
   asItem: (() => Promise<boolean>) | undefined;
   /** The acknowledgement shown at the top of the review's progress message ('' nothing to acknowledge). */
   ack: string;
+  /**
+   * The person's coordinator sent the request for them (`ReviewHandoff.origin`) and Claw says it recorded that (`ReviewStart.origin`): its
+   * receipt, its card and its progress are not pushed to them, Claw sums up how it ended; a failure still comes at once. Kept with the follow, so a restart of the worker keeps it. Optional in
+   * the type (it is exported): absent is false.
+   */
+  onBehalf?: boolean;
 }
 
 export type NewReviewTurn = Pick<
@@ -101,6 +107,7 @@ export function reviewTurn(fields: NewReviewTurn): ReviewTurn {
     forReviewer: false,
     asItem: undefined,
     ack: "",
+    onBehalf: false,
     ...fields,
   };
 }
@@ -152,6 +159,7 @@ const FOLLOW_FIELDS = [
   "mergeHeld:merge_held",
   "lang:lang",
   "where:where",
+  "onBehalf:on_behalf",
 ] as const;
 
 /**
@@ -197,6 +205,7 @@ export function reviewOfRecord(raw: unknown): ReviewTurn | undefined {
     mergeHeld: record.merge_held === true,
     lang: record.lang === "en" ? "en" : "zh",
     where: text(record.where),
+    onBehalf: record.on_behalf === true,
     pull: pullRef,
   });
   review.item = {

@@ -33,7 +33,7 @@ export class FakeClaw {
   unavailable = 0;
   /**
    * Claw's identity service is down: every request is answered, in turn, 503 `authentication_service_unavailable` and
-   * 401 `invalid_api_key` (an API that could not ask SaFE about a key that is fine), as on 2026-11-07 09:50-10:15Z.
+   * 401 `invalid_api_key` (an API that could not ask SaFE about a key that is fine).
    */
   outage = false;
   /** The answers an outage cycles through. */

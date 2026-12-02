@@ -7,9 +7,9 @@
  * (`review-tools.ts`, `reviewStart`).
  *
  * A request to review and merge pull requests that were merged already was answered with a question about the reviewer, twice in real
- * use (those reviews were stopped by hand) and once in a run of 2026-11-06: nothing looked at the pull requests. Then
- * review_start looked first and refused a merged one, but the request still went out as a write the platform refused (parity G3,
- * 2026-11-07, scored as a review started). Now the router reads the state with `pr_state`, which only reads, and answers a merged or
+ * use (those reviews were stopped by hand) and once in a run: nothing looked at the pull requests. Then
+ * review_start looked first and refused a merged one, but the request still went out as a write the platform refused (scored as a
+ * review started). Now the router reads the state with `pr_state`, which only reads, and answers a merged or
  * closed pull request itself; review_start's own check stays behind it.
  *
  * Read with the person's own GitHub (their `GH_TOKEN`, else the account they bound, as the router's GitHub reads are), and a read with
@@ -18,9 +18,9 @@
  * cannot be written, is `unknown` and leaves the request as it was before this check, never refused for it.
  *
  * GitHub's REST API gives a reader with no credential 60 requests an hour per IP, and every pod of a cluster leaves through the same
- * address: on 2026-11-09 the API pods' anonymous quota read 0 of 60 and every `pr_state` of a person with no GitHub here was a 403,
- * so merged pull requests were offered for review again and "#99999" was "could not be read" rather than "does not exist" (parity
- * G3, H2). Such a read that GitHub refuses as over its limit (403 or 429) reads the pull request's public page on github.com instead
+ * address: the API pods' anonymous quota read 0 of 60 and every `pr_state` of a person with no GitHub here was a 403,
+ * so merged pull requests were offered for review again and "#99999" was "could not be read" rather than "does not exist". Such a read
+ * that GitHub refuses as over its limit (403 or 429) reads the pull request's public page on github.com instead
  * (`pageState`), which anyone can open and which the REST limit does not count.
  *
  * A deployment with a read-only GitHub App of its own (`github-mcp/public-read.ts`) reads them with an installation token of that App
@@ -237,7 +237,7 @@ export async function pullStates(userId: string, sessionId: string, prs: readonl
   let failed = 0;
   // GitHub answers 404 both for a number the repository has no pull request of and for a repository the reader cannot see: the
   // repository is read once (per repository) to tell them apart, so only a number missing from a repository that was read is
-  // `not_found` (2026-11-08: "#99999" was said to be "could not be read" rather than "does not exist").
+  // `not_found` ("#99999" was said to be "could not be read" rather than "does not exist").
   const repoSeen = new Map<string, Promise<boolean>>();
   const repoReadable = (p: PrRef): Promise<boolean> => {
     const key = `${p.owner}/${p.repo}`.toLowerCase();

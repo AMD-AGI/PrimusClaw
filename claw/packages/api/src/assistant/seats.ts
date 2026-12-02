@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Seats: what each conversation of an agent on the user's machines is for (`claw_devenv_seats`). One session, one seat (2026-11-25): a
+ * Seats: what each conversation of an agent on the user's machines is for (`claw_devenv_seats`). One session, one seat: a
  * seat is (machine, agent, folder, conversation), the conversation being the agent's own id of it on the machine, which outlives the
  * sessions Claw opens on it (one is closed, another takes it over again). Six named sessions in one folder are six seats, each called
  * what it is called there, each with its own role, queue and tasks; a task for one resumes that conversation, never a new one in its
@@ -41,7 +41,7 @@ import { CLAW_ASSISTANT_ENABLED, CLAW_DEVENV_SEAT_DISPATCH, CLAW_DEVENV_SEATS, C
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { callMemoryLLM } from "../llm/client.js";
 import { CONVERSATION_REF_SQL, issueCommand, listConnectors, listTerminalMutes, muteKey, sessionActivity, wakeConnector, workspacesOf, type Row } from "../remote-agents/store.js";
-import { heldTitle, inertMd, readActivity, resumableOf, type Resumable } from "./devenv-tools.js";
+import { heldTerminal, heldTitle, inertMd, readActivity, resumableOf, type Resumable } from "./devenv-tools.js";
 import { versionVerdict } from "../remote-agents/setup.js";
 import { markUntrustedRead, turnMessage } from "./inbound.js";
 import { briefLanguage } from "./brief.js";
@@ -89,8 +89,11 @@ export const PROMPTS_MAX = 20;
 export const ANSWER_MAX = 600;
 const TITLE_MAX = 80;
 const TITLES_MAX = 5;
-/** Nothing typed in a seat's session (or its terminal) for this long: the question may be put to it. */
-export const QUIET_MS = 10 * 60_000;
+/**
+ * Nothing typed in a seat's session (or its terminal) for this long: the guess's one question may be put to it. Only that question waits
+ * for this: nobody asked for it, so it may wait for the user to be away. A task the user handed to the seat does not (`terminalBusy`).
+ */
+export const PROBE_QUIET_MS = 10 * 60_000;
 /** A question not answered by then is given up, and the guess is made without it. */
 export const PROBE_TIMEOUT_MS = 15 * 60_000;
 /** How long a seat waits to be asked before it is guessed without its answer. */
@@ -219,7 +222,7 @@ interface Place {
 const held = (s: Row): number => (s.role_state === "confirmed" || s.role_state === "retired" ? 3 : s.alias ? 2 : s.role_state === "suggested" ? 1 : 0);
 
 /**
- * The user's seats brought up to date with what Claw has of their machines. A seat is one conversation (2026-11-25: one session, one
+ * The user's seats brought up to date with what Claw has of their machines. A seat is one conversation (one session, one
  * seat): every conversation a connector reports (open now, or updated within {@link CONVERSATION_DAYS} days) and every one a session open
  * through Claw holds (the one it started or took over, as its `session_started` names it) is a seat, called what that conversation is
  * called on the machine; its current session is the newest one open through Claw that holds it (none when there is none). A session open
@@ -492,11 +495,30 @@ export interface RosterSeat {
 
 /**
  * Whether someone is at a conversation of the machine's (one entry of `capabilities.resumable`): it is doing something now, or it was
- * written within {@link QUIET_MS}. What both the question put to a seat and a task typed into a terminal wait for.
+ * written within {@link PROBE_QUIET_MS}. What the question put to a seat waits for (a task handed to a seat waits only for
+ * {@link terminalBusy}).
  */
 export function conversationActive(r: Row, now: number): boolean {
   if (r.state === "live" && r.activity !== "idle") return true;
-  return typeof r.updated_at === "number" && now - r.updated_at * 1000 < QUIET_MS;
+  return typeof r.updated_at === "number" && now - r.updated_at * 1000 < PROBE_QUIET_MS;
+}
+
+/**
+ * Whether a task must wait for this conversation (one entry of `capabilities.resumable`, live in a terminal that the connector types
+ * into): a turn is running there or waits for the user's answer (`working`, `waiting`), or the connector does not say what it
+ * is doing. At its prompt (`idle`, which the connector reads from Claude Code's own record of the turn ending) it is free, however
+ * recently its transcript was written: that write is the turn that just ended, not a person. What a person is doing in that terminal
+ * right now is guarded where it can be seen: a turn they started is `working`, and the connector holds a message back while the
+ * input box holds their half-typed text, or the screen is scrolled back or shows a question (`terminal_busy` after its own wait).
+ *
+ * The report can lag behind a turn the user started this moment: the connector looks at its conversations every `sessionsWatchMs` (10 s;
+ * at once after a hook) and reports a change in the heartbeat it then sends. A message typed in that window is queued by Claude Code
+ * behind that turn, as any message typed into a terminal that is busy is (`devenv_send` types into such a terminal without waiting for
+ * anything). The ten-minute rule this replaces did not close that window reliably either: its `updated_at` is the conversation list's,
+ * which the connector refreshes every `catalogMs` (2 minutes).
+ */
+export function terminalBusy(r: Row): boolean {
+  return r.state === "live" && r.activity !== "idle";
 }
 
 /** A seat as dispatch and the roster read it now: its machine, agent, session, a conversation of its folder open in a terminal, and its tasks. */
@@ -516,6 +538,12 @@ export interface SeatLive {
   session: Row | undefined;
   /** A conversation of its folder open in a terminal on its machine (any agent's), and whether what is sent may be typed into it. */
   terminal: (Resumable & { agent_id: string }) | undefined;
+  /**
+   * Its session holds a conversation that a terminal on its machine has open and its connector types into ({@link heldTerminal}): that
+   * terminal's entry. What the session's events say of a turn is then no state (a person's turn there is not ended in them); its
+   * `terminal_state` is the word.
+   */
+  held: Resumable | undefined;
   /** Its agent runs in a mode that asks nothing. */
   unattended: boolean;
   /** Its tasks running, and waiting in its queue in order. */
@@ -670,7 +698,6 @@ export async function seatsLive(owner: string, onlineWindowMs: number = REMOTE_A
   )).rows as Row[];
   const sessionIds = seats.map((s) => s.current_session_id).filter((x): x is string => typeof x === "string" && activity.has(x));
   const modes = await modesOf(q, sessionIds);
-  const now = Date.now();
   for (const seat of seats) {
     const connector = connectors.find((c) => String(c.connector_id) === String(seat.connector_id));
     const online = connector?.online === true;
@@ -707,19 +734,23 @@ export async function seatsLive(owner: string, onlineWindowMs: number = REMOTE_A
     else if (!SEAT_DISPATCH_AGENT_KINDS.has(String(agent.kind))) unsupported = closed ? "conversation_closed" : "agent_kind";
     else if (version.version_status === "unsupported") unsupported = "connector_outdated";
     else if (closed) unsupported = "conversation_closed";
-    const reading = session ? readActivity(session) : null;
+    // Its session open through Claw may hold the conversation the terminal has open (a task or the phone's attach put it there): it shows
+    // the turns a person runs in that terminal, which nothing in it ends. Whether one runs is then the terminal's own report (below),
+    // not the session's events; what the session itself is doing is a prompt of Claw's not yet ended.
+    const held = session ? heldTerminal(session, agents) : undefined;
+    const reading = session ? readActivity(session, Date.now(), held !== undefined) : null;
     let base: SeatLive["base"];
     if (unsupported === "conversation_gone" || unsupported === "conversation_closed") base = "gone";
     else if (!online) base = "offline";
     else if (unsupported) base = "unsupported";
     else if (reading?.state === "waiting_for_you" || running.some((r) => r.waiting)) base = "waiting_for_you";
     else if (reading?.state === "working" || running.length) base = "working";
-    else if (session?.read_only === true || (terminal && (!terminal.typed || (raw ? conversationActive(raw, now) : true)))) base = "in_terminal";
+    else if (session?.read_only === true || (terminal && (!terminal.typed || (raw ? terminalBusy(raw) : true))) || (held && held.terminal_state !== "idle")) base = "in_terminal";
     else base = "idle";
     out.set(String(seat.seat_id), {
       seat, machine: machineOf(connector), online, connector, agent, base, state: base === "idle" && queue.length ? "queued" : base,
       ...(unsupported ? { unsupported } : {}), ...(unsupported === "connector_outdated" && version.upgrade_command ? { upgrade_command: version.upgrade_command } : {}),
-      session, terminal, unattended, running, queue, ...seatOccupants(seat, agents, openSessions),
+      session, terminal, held, unattended, running, queue, ...seatOccupants(seat, agents, openSessions),
     });
   }
   return out;
@@ -1265,7 +1296,7 @@ export async function seatInputs(q: Querier, seat: Row, onlineWindowMs: number =
 
 /**
  * Whether the seat's session may be asked now: its machine online, the session open through Claw (not a terminal it only watches), not
- * working or waiting, nothing in it for {@link QUIET_MS}, and no conversation of that folder open in a terminal with anything going on
+ * working or waiting, nothing in it for {@link PROBE_QUIET_MS}, and no conversation of that folder open in a terminal with anything going on
  * or anything typed within that time.
  */
 export function mayAsk(seat: Row, online: boolean, activity: Row | undefined, conversations: Row[], now: number): boolean {
@@ -1276,7 +1307,7 @@ export function mayAsk(seat: Row, online: boolean, activity: Row | undefined, co
     new Date(activity.updated_at ?? 0).getTime() || 0,
     ...events.map((e) => new Date(e.occurred_at ?? 0).getTime() || 0),
   );
-  if (now - last < QUIET_MS) return false;
+  if (now - last < PROBE_QUIET_MS) return false;
   for (const r of conversations) {
     if (r.cwd === seat.cwd && conversationActive(r, now)) return false;
   }

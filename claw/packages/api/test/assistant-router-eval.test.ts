@@ -555,7 +555,7 @@ test("R8s a question about the assistant is answered from claw_capabilities, cal
   assert.equal(good.selfOk, true, String(good.contradictions));
   assert.equal(good.turnOk, true);
 
-  // The 2026-11-23 answer: no tool, four false limits. It fails on both counts.
+  // A live answer: no tool, four false limits. It fails on both counts.
   const guessed = await runCase(c, { llm: scripted([
     reply(use("say", { text: "我目前的不足：我没有后台监控能力，只有在你发消息的时候才会工作；我看不到你发的图片；所有写操作都需要开 worker 并经过你的确认；我无法检查 worker 的结论对不对。" })),
     reply(),

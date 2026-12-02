@@ -206,8 +206,8 @@ async function turnLanguage(sessionId: string, messageId: string, prompt: string
 
 /**
  * What `say` refuses besides internal text, so the router writes it again: an item named by its number alone (`#6、#8`), and a message
- * plainly in another language than the one the turn answers in. Both are what the user cannot use, and both were common (2026-11-06
- * baseline: 55 and 18 cases), and the router rewrites them in one more step when told exactly what to write.
+ * plainly in another language than the one the turn answers in. Both are what the user cannot use, and both were common (a baseline
+ * run: 55 and 18 cases), and the router rewrites them in one more step when told exactly what to write.
  */
 async function assertSayReadable(
   claims: AssistantTokenClaims, userId: string, prompt: string, text: string, itemRef: string | undefined,
@@ -248,7 +248,7 @@ export async function say(
     return await sayOnce(claims, args, deps, meta);
   } catch (err) {
     // A refused say never reaches the person: what was streamed of it is taken back, so a channel does not keep it as a message
-    // (2026-11-06 15:11Z: a say refused after a handoff left its first words "已把 Primus" in the person's chat).
+    // (a say refused after a handoff left its first words "已把 Primus" in the person's chat).
     if (err instanceof ToolRefused && err.code !== "say_outcome_unknown") {
       await voidStreamedSay(claims.sid, claims.mid, err.code, deps.publishStreamVoid);
     }
@@ -338,7 +338,7 @@ async function identityRefusedHere(claims: AssistantTokenClaims): Promise<boolea
 
 /**
  * What a say refused as `citation_not_found` is told to do next. Told only to "fix the sources or take the numbers out", the router
- * took the numbers and the sources out and answered with no source at all (a release-gate run, 2026-11-14, on a question that asked for one): the
+ * took the numbers and the sources out and answered with no source at all (a release-gate run, on a question that asked for one): the
  * source is found, not dropped.
  */
 export const CITATION_NEXT_STEP =
@@ -347,7 +347,7 @@ export const CITATION_NEXT_STEP =
 /**
  * The numbers a say's text cites as [n] (`citedNumbers`) that carry no source once the turn's lookups were checked: [] unless the model
  * meant to cite (it passed `sources`). The text of a say that writes [n] with nothing behind it reaches the user as a bare number
- * (2026-11-06, R1 and R2: [1]-[4] written, the pages fetched at addresses no lookup gave, every source dropped as not_in_turn).
+ * ([1]-[4] written, the pages fetched at addresses no lookup gave, every source dropped as not_in_turn).
  */
 export function uncitedNumbers(text: string, asked: unknown, kept: ReadonlyArray<{ n: number }>): number[] {
   if (!Array.isArray(asked) || !asked.length) return [];
@@ -429,7 +429,7 @@ export function startedNotice(item: { seq: number; title: string }, language: st
 
 /**
  * Tell the user at once that the item their message asked for has started, before the router's model writes another word: the
- * first thing a user heard used to wait for the router to write the item's whole brief and then its own line (2026-11-06 baseline:
+ * first thing a user heard used to wait for the router to write the item's whole brief and then its own line (baseline:
  * first reply p90 8.3 s). Only in a turn that answers the user (a worker's report starts nothing the user asked for) in Chinese or
  * English (in any other language the router says it), and not in one that handed a review to the person's channel; once per item
  * (`recordSystemNotice`'s key), and as the system's own message, so it is not counted against the say limit. It is the turn's one
@@ -813,7 +813,7 @@ async function recordRecall(sessionId: string, messageId: string | undefined, it
 /**
  * A say that names an item still being worked on (its `item_id`), in a turn that answers the user, is about how that item is going:
  * it is refused until the turn has looked at the item (`work_recall` reports, worker_tail or live), so the answer comes from what the
- * worker last did, never from when the item started or how long it was expected to take (2026-11-06: "约 21:10 结束",
+ * worker last did, never from when the item started or how long it was expected to take ("约 21:10 结束",
  * worked out from the start time while the worker's log said otherwise). An item this turn started or forwarded to needs no look: the
  * say is about that call. A turn a report woke is told by the report.
  */

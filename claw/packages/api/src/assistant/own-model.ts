@@ -3,7 +3,7 @@
 
 /**
  * Which model the assistant itself runs on, told to every router turn. Asked "你用的什么模型" the router said it could not see which
- * model it ran on and named the defaults that work items and reviews run on instead (an evaluation run, 2026-11-14):
+ * model it ran on and named the defaults that work items and reviews run on instead (an evaluation run):
  * nothing in its prompt named its own model, and the item defaults were the only model names it had.
  *
  * The router's model is the one its turn asks for (the session's model, or the fallback a refused turn is run again on), else the

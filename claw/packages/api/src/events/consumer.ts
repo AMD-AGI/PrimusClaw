@@ -1649,6 +1649,7 @@ async function handleComplete(
       interrupted: Boolean(interrupted),
       fromSweeper: (event as any).completion_source === "sweeper",
       finalText: typeof (event as any).final_text === "string" ? (event as any).final_text : undefined,
+      failureReason: failed && typeof failure_reason === "string" ? failure_reason : undefined,
     };
     for (let attempt = 1; ; attempt += 1) {
       try {

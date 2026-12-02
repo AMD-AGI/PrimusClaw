@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The setting the 2026-09-01 outage produced has to actually reach a pod.
+ * The setting the single-replica outage produced has to actually reach a pod.
  *
  * `NATS_REPLICAS` is the deployment-wide count every JetStream stream and every
  * KV bucket falls back to, and the rest of this set pins what the code does

@@ -3,9 +3,10 @@
 
 /**
  * The Teams worker's own settings, read once from the environment (the Python worker's names, value for value): how it
- * reaches Teams (OUTBOUND_MODE, BOT_*), the queues (SERVICEBUS_*, INBOUND_QUEUE, OUTBOUND_QUEUE, RECEIVER_COUNT), its own
- * Azure identity (WORKER_IDENTITY_*), the install hint and the reply style (TEAMS_*). A value that is not one the worker
- * knows stops it at start: a typo must never quietly pick a path. Core's settings (Claw, store, limits) are read by core.
+ * reaches Teams (OUTBOUND_MODE, BOT_*), the queues (SERVICEBUS_*, INBOUND_QUEUE, RECEIVER_COUNT, and OUTBOUND_QUEUE with
+ * OUTBOUND_MODE=servicebus), its own Azure identity (WORKER_IDENTITY_*), the install hint and the reply style (TEAMS_*). A
+ * value that is not one the worker knows stops it at start: a typo must never quietly pick a path. Core's settings
+ * (Claw, store, limits) are read by core.
  */
 import { pyRstrip, pyStrip, own } from "@primusclaw/personal-agent";
 
@@ -156,7 +157,11 @@ function tokenSourceOf(env: Env, secretSet: boolean): BotTokenSource {
   return oneOf<BotTokenSource>(env, "BOT_TOKEN_SOURCE", ["imds", "federated", "secret"], fallback);
 }
 
-function botFromEnv(env: Env, mode: OutboundMode): BotSettings {
+/**
+ * `holdsToken`: this worker posts to the Bot Connector with a token of its own (direct mode outside the release gate's test
+ * entry, which has a made-up one), so the identity it needs is required.
+ */
+function botFromEnv(env: Env, mode: OutboundMode, holdsToken: boolean): BotSettings {
   const secretSet = get(env, "BOT_CLIENT_SECRET") !== "";
   const tokenSource = tokenSourceOf(env, secretSet);
   const federated = tokenSource === "federated";
@@ -168,7 +173,7 @@ function botFromEnv(env: Env, mode: OutboundMode): BotSettings {
   }
   const settings = {
     tokenSource,
-    msiClientId: mode === "direct" && !secret ? required(env, "BOT_MSI_CLIENT_ID") : get(env, "BOT_MSI_CLIENT_ID"),
+    msiClientId: holdsToken && !secret ? required(env, "BOT_MSI_CLIENT_ID") : get(env, "BOT_MSI_CLIENT_ID"),
     clientId: secret ? required(env, "BOT_CLIENT_ID") : get(env, "BOT_CLIENT_ID"),
     clientSecretIgnored: secretSet && !secret,
     tenantId: federated || secret ? required(env, "BOT_TENANT_ID") : get(env, "BOT_TENANT_ID"),
@@ -197,11 +202,12 @@ const NO_QUEUES: BusSettings = {
   receiverCount: 0,
 };
 
-function busFromEnv(env: Env, namespace: string): BusSettings {
+/** The send connection string is the outbound queue's: only OUTBOUND_MODE=servicebus reads it (direct mode has no outbound queue). */
+function busFromEnv(env: Env, namespace: string, mode: OutboundMode): BusSettings {
   return {
     namespace,
     listenConnectionString: namespace ? "" : required(env, "SERVICEBUS_LISTEN_CONNECTION_STRING"),
-    sendConnectionString: namespace ? "" : required(env, "SERVICEBUS_SEND_CONNECTION_STRING"),
+    sendConnectionString: namespace || mode === "direct" ? "" : required(env, "SERVICEBUS_SEND_CONNECTION_STRING"),
     inboundQueue: env["INBOUND_QUEUE"] ?? "primusclaw-inbound",
     outboundQueue: env["OUTBOUND_QUEUE"] ?? "primusclaw-outbound",
     receiverCount: wholeNumber(env, "RECEIVER_COUNT", 8),
@@ -235,8 +241,8 @@ export function teamsSettingsFromEnv(env: Env, options: { readonly queues?: bool
   const queues = options.queues ?? true;
   return {
     outboundMode: mode,
-    bot: botFromEnv(env, mode),
-    bus: queues ? busFromEnv(env, namespace) : NO_QUEUES,
+    bot: botFromEnv(env, mode, mode === "direct" && queues),
+    bus: queues ? busFromEnv(env, namespace, mode) : NO_QUEUES,
     workerIdentity: why ? identityFor(env, why) : undefined,
     installHintUrl,
     style: styleFromEnv(env),

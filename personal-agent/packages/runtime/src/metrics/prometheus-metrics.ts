@@ -93,15 +93,15 @@ export const HELP: Readonly<Record<string, readonly [string, string]>> = {
 export const HELP_CURRENT_ONLY: Readonly<Record<string, readonly [string, string]>> = {
   personal_agent_probe_total: [
     "counter",
-    "Delivery probes the worker answered, by outcome: answered (the relay's ack came back) or unanswered.",
+    "Delivery probes the worker answered, by outcome: answered (the relay's ack came back; with direct outbound the worker had the probe) or unanswered.",
   ],
   personal_agent_probe_feedback_ms: [
     "gauge",
-    "Milliseconds from the last probe's sending (by the ingress) to the worker's answer queued for the relay.",
+    "Milliseconds from the last probe's sending (by the ingress) to the worker's answer queued for the relay (with direct outbound: to the worker having the probe).",
   ],
   personal_agent_probe_reply_ms: [
     "gauge",
-    "Milliseconds from the last answered probe's sending to the relay's ack of the answer reaching the worker.",
+    "Milliseconds from the last answered probe's sending to the relay's ack of the answer reaching the worker (with direct outbound: to the worker having the probe).",
   ],
   personal_agent_probe_last_answered_seconds: [
     "gauge",
@@ -110,6 +110,10 @@ export const HELP_CURRENT_ONLY: Readonly<Record<string, readonly [string, string
   personal_agent_inbound_rearmed_total: [
     "counter",
     "Times the inbound receivers' connection was re-opened because a call on the broker hung (once per connection).",
+  ],
+  personal_agent_outbound_undelivered_total: [
+    "counter",
+    "Messages (sends, replies, updates) posted directly to the chat service that were not confirmed as delivered (the retries or the deadline used up, a refusal by the service, a token that could not be had, or an address the policy refuses, which fails before any request is made); each was thrown to its sender.",
   ],
 };
 
@@ -143,6 +147,7 @@ export class PrometheusMetrics implements MetricsPort {
   /** Event type -> (receipt to sent, occurred to sent), each written from the start. */
   private probes = { answered: 0, unanswered: 0, feedbackMs: 0, replyMs: 0, answeredAt: 0 };
   private rearmed = 0;
+  private undelivered = 0;
   private readonly eventTimes = new Map(
     DELIVERED_EVENT_TYPES.map((t) => [t as string, [new Histogram(EVENT_BUCKETS), new Histogram(EVENT_BUCKETS)]]),
   );
@@ -222,6 +227,10 @@ export class PrometheusMetrics implements MetricsPort {
     this.rearmed += 1;
   }
 
+  outboundUndelivered(): void {
+    this.undelivered += 1;
+  }
+
   /** The longest wait of the messages handled in the window, in milliseconds (0: none). */
   lagMaxMs(): number {
     this.expire(this.clock.monotonicMs());
@@ -257,6 +266,7 @@ export class PrometheusMetrics implements MetricsPort {
       ["personal_agent_probe_reply_ms", this.probes.replyMs],
       ["personal_agent_probe_last_answered_seconds", this.probes.answeredAt],
       ["personal_agent_inbound_rearmed_total", this.rearmed],
+      ["personal_agent_outbound_undelivered_total", this.undelivered],
     ];
     for (const [name, value] of gauges) {
       head(name);

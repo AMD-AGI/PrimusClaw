@@ -241,7 +241,7 @@ export class Deliveries {
    * Claw's "on it" line for a turn that has already begun to answer: a say of the turn was delivered (or is being), or the
    * receipt under the person's message is showing the reply's words. The line came late (it was decided before the answer,
    * or the two crossed on the way here): it is dropped, never put in the receipt's place, where it would replace the words of
-   * a reply that is being written or close it as if it were the answer (2026-11-11 0.3.0 acceptance: a refusal streamed into
+   * a reply that is being written or close it as if it were the answer (0.3.0 acceptance: a refusal streamed into
    * the receipt, the line closed it as "收到，我看一下。", and the refusal came as a message of its own).
    */
   private lateTurnAck(conversation: Conversation, event: JsonObject): boolean {
