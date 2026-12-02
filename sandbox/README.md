@@ -20,6 +20,7 @@ A **fork** of the open-source project [kubernetes-sigs/agent-sandbox](https://gi
 - **envd** (`pkg/envd`, `cmd/envd`) — the in-Pod runtime agent (port `8080`). Beyond executing code/commands and handling files, persistent shell sessions, interactive terminals and GPU queries, it also governs the sandbox's outbound network behavior. Injected into any base image via an `initContainer`, so no custom image build is required.
 
 See [docs/architecture.md](./docs/architecture.md) for the full architecture diagram.
+See [docs/multi-cluster.md](./docs/multi-cluster.md) to add a remote cluster to a managing control plane.
 
 ### Security model and defaults
 

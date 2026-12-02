@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+{{- $up := .Values.router.upstreamIngress }}
+{{- if and .Values.controlplane.enabled $up.enabled }}
+{{- if not $up.host }}
+{{- fail "router.upstreamIngress.enabled requires router.upstreamIngress.host: the managing host the managing ingress forwards with" }}
+{{- end }}
+{{- if not .Values.router.config.clusterId }}
+{{- fail "router.upstreamIngress.enabled requires router.config.clusterId: a hop token names the cluster that serves it" }}
+{{- end }}
+{{- if not .Values.router.config.upstreamPublicKeySecret }}
+{{- fail "router.upstreamIngress.enabled requires router.config.upstreamPublicKeySecret: without the managing Router's key every hop is refused" }}
+{{- end }}
+{{- $upstreamOnly := .Values.router.config.upstreamOnly }}
+{{- $upstreamOnlyOn := or (and (kindIs "bool" $upstreamOnly) $upstreamOnly) (and (kindIs "string" $upstreamOnly) (eq $upstreamOnly "true")) }}
+{{- if and $up.invocations (not (or $upstreamOnlyOn .Values.router.config.namespaceSelector)) }}
+{{- fail "router.upstreamIngress.invocations requires router.config.upstreamOnly or router.config.namespaceSelector: /v1/namespaces/ would otherwise expose every namespace" }}
+{{- end }}
+{{- if and $up.invocations (not $upstreamOnlyOn) (not .Values.router.config.enableAuth) }}
+{{- fail "router.upstreamIngress.invocations requires router.config.enableAuth when router.config.upstreamOnly is off: without caller auth the Workload Manager treats every /v1 request as system-admin" }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ required "router.upstreamIngress.name is required" $up.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: agent-sandbox-controlplane
+    app.kubernetes.io/component: router
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  {{- with $up.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $up.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ $up.host | quote }}
+      http:
+        paths:
+          - path: /internal/v1/dataplane/
+            pathType: Prefix
+            backend:
+              service:
+                name: agent-sandbox-router
+                port:
+                  number: {{ .Values.controlplane.service.router.port }}
+          {{- if $up.invocations }}
+          - path: /v1/namespaces/
+            pathType: Prefix
+            backend:
+              service:
+                name: agent-sandbox-router
+                port:
+                  number: {{ .Values.controlplane.service.router.port }}
+          {{- end }}
+{{- end }}
