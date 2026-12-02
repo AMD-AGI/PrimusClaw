@@ -52,6 +52,17 @@ before(async () => {
       path: `/v1/remote-agents/sessions/${SESSION}/events`,
       handle: () => ({ status: 200, json: { ok: true, data: [] } }),
     },
+    // (what makes the assistant reachable for a person: the subscription with its events, made when they write)
+    {
+      method: "GET",
+      path: "/v1/notification-subscriptions",
+      handle: () => ({ status: 200, json: { ok: true, data: [] } }),
+    },
+    {
+      method: "POST",
+      path: "/v1/notification-subscriptions",
+      handle: () => ({ status: 200, json: { ok: true, data: { subscription_id: "sub-1", secret: "s" } } }),
+    },
     {
       method: "GET",
       path: "/v1/remote-agents/approvals",
@@ -75,7 +86,8 @@ after(async () => {
   await claw.close();
 });
 
-function assembled() {
+/** `reachable`: the assistant can answer Alice (the worker has the address Claw sends its events to, and her Claw user id is known). */
+function assembled(reachable = false) {
   const settings: Settings = {
     ...readSettings({
       TEAMS_ENCRYPTION_KEYS: "k",
@@ -111,9 +123,13 @@ function assembled() {
     plugins: neutralPlugins(),
     exchange: neutralPlugins().tokenExchange,
     fetch: globalThis.fetch,
-    env: { REMOTE_AGENTS_ENABLED: "1" },
+    env: {
+      REMOTE_AGENTS_ENABLED: "1",
+      ...(reachable ? { PROACTIVE_ENABLED: "1", NOTIFY_WEBHOOK_URL: "http://worker/claw-events" } : {}),
+    },
   };
   store.links.redeemPending(ALICE, "Alice", store.links.stashPending("ak-alice"));
+  if (reachable) store.links.setClawUserId(ALICE, "u-alice");
   return { features: buildFeatures(base), surface, store };
 }
 
@@ -141,8 +157,8 @@ function texts(surface: FakeSurface): string[] {
   });
 }
 
-async function aliceSends(raw: unknown, attached = false) {
-  const { features, surface, store } = assembled();
+async function aliceSends(raw: unknown, attached = false, reachable = false) {
+  const { features, surface, store } = assembled(reachable);
   if (attached) {
     store.remoteState.attachRemote(ALICE, {
       sessionId: SESSION,
@@ -214,11 +230,11 @@ describe("in a chat attached to a remote session", () => {
   it("keeps a slash word that is no command of the bot's from the agent, whichever way the bot is named", async () => {
     const outcomes = new Map<string, { said: string[]; requests: string[] }>();
     for (const text of ["@clawy /clear", "clawy /clear", "CLAWY  /clear", "@Clawy /compact", "Clawy /compact"]) {
-      const { surface, requests } = await aliceSends(typed(text), true);
+      const { surface, requests } = await aliceSends(typed(text), true, true);
       assert.deepEqual(sentToAgent(), [], `${text}: sent to the agent`);
       const said = texts(surface);
       assert.equal(said.length, 1, `${text}: ${JSON.stringify(said)}`);
-      // (the assistant has no subscription in this assembly: its "cannot reach you" line is how its taking the message shows)
+      // (this Claw has no assistant session to give: its "cannot reach you" line is how the assistant's taking the message shows)
       assert.match(said[0] ?? "", /your assistant/u, text);
       outcomes.set(text, { said, requests: asked(requests) });
     }

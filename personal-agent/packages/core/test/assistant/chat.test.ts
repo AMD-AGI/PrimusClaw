@@ -406,6 +406,26 @@ it("a person the assistant understands sends with their token and model key and 
   assert.deepEqual(unreachable.claw.calls, []);
 });
 
+it("with understanding on for everybody, every person the assistant is on for is understood, and no one else", () => {
+  const all = world({ understandingAll: true });
+  assert.equal(all.chat.understands(ALICE), true);
+  assert.equal(
+    all.chat.understands("AAD-Someone-Else"),
+    true,
+    "(a person no list names, whatever the case of their id)",
+  );
+  // (the people the assistant is on for still limit it; the switch off means nobody)
+  const limited = world({ understandingAll: true, users: new Set([ALICE]) });
+  assert.equal(limited.chat.understands(ALICE), true);
+  assert.equal(limited.chat.understands("aad-someone-else"), false);
+  assert.equal(world({ understandingAll: true, enabled: false }).chat.understands(ALICE), false);
+  // (named people are as they were: only they, and no flag means nobody)
+  const named = world({ understanding: new Set([ALICE]) });
+  assert.equal(named.chat.understands(ALICE), true);
+  assert.equal(named.chat.understands("aad-someone-else"), false);
+  assert.equal(world().chat.understands(ALICE), false);
+});
+
 it("files go before the message names them and those that do not are named back", async () => {
   const fetched = { name: "a.png", mediaType: "image/png", bytes: new Uint8Array([1, 2, 3]) };
   const w = world({
