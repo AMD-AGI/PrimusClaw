@@ -2182,6 +2182,51 @@ describe("rows of other pid domains in a shared config directory (S25Y)", { skip
     }
   });
 
+  test("the transcript is found where Claude Code put it, not only where the listed folder says (a folder reached by another path)", async () => {
+    const dir = configDir();
+    foreignRow(dir, 2629190, "busy", HOUR);
+    // The transcript is in a project folder that is not named after the listed folder (its working directory was reached through a link).
+    const other = path.join(dir, "projects", "-some-other-slug", `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    fs.writeFileSync(other, '{"type":"user"}\n');
+    const t = (Date.now() - 10 * 60_000) / 1000;
+    fs.utimesSync(other, t, t);
+    const s = support(dir);
+    assert.equal((await reported(s)).state, "idle", "written 10 minutes ago, after the row: the row is nobody's word");
+    transcript(dir, 3 * HOUR);   // (the same conversation, also under the folder the list names, older than the row)
+    fs.rmSync(other);
+    assert.deepEqual([(await reported(s)).state, (await reported(s)).activity], ["live", "working"], "older than the row: it may be a terminal of another pod");
+  });
+
+  test("a conversation held by this connector's own adapter stays attached when the only other row is one that has aged out", { skip: process.platform !== "linux" }, async () => {
+    const dir = configDir();
+    const mine = sleeper({ detached: true });   // (an adapter of another agent of this connector: it leads its own group)
+    await new Promise((r) => setTimeout(r, 100));
+    const registry = new ChildRegistry(path.join(tmpdir(), "children.json"));
+    registry.add({ pid: mine.pid!, pgid: mine.pid!, agent_id: "claude", session_id: "s-phone" });
+    ownRow(dir, mine, "waiting", { waitingFor: "permission prompt" });
+    foreignRow(dir, 2629190, "busy", 50 * 24 * HOUR);
+    const cfg = parseConfig(`
+[[agents]]
+id = "a"
+preset = "claude-attach"
+roots = [${JSON.stringify(os.tmpdir())}]
+attach_cli = "/nonexistent/claude-for-tests"
+[agents.env]
+CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
+`);
+    const s = new AttachSupport(cfg.agents[0]!, {
+      registry, audit: memoryAudit(), log: silentLogger, logDir: tmpdir(), version: "test", env: process.env, catalogMs: 60_000,
+      cliTimeoutMs: 1500, recentWriteMs: 10_000, attachedRefs: () => new Set(),
+    });
+    const r = await reported(s);
+    assert.deepEqual([r.state, r.activity], ["attached", undefined], "not 'idle' (which a phone offers to take over), and not a terminal that waits");
+    foreignRow(dir, 2629190, "busy", 60_000);
+    const live = await reported(s);
+    assert.deepEqual([live.state, live.activity], ["live", "working"], "a row that can still be a terminal of another pod is one, as before");
+    await stop(mine);
+  });
+
   test("a row the terminal hooks keep for another pid domain ages out the same way", async () => {
     const dir = configDir();
     const row = (pid: number, ageMs: number) => hookRow(dir, pid, { procStart: null, pidDomain: `linux:old-pod-${pid}:pid:[4026531836]`, at: Date.now() - ageMs });

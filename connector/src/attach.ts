@@ -534,28 +534,71 @@ export class AttachSupport {
     // What this report describes, for `poll` to compare with. A look that did not answer in time says
     // `unknown` of every conversation whatever their state, so what the registry says now stands for it.
     this.reported = look?.summary ?? (await within(this.summarize(), capMs, null)) ?? this.reported;
-    const scanned = await within(this.scanBlind().catch(() => null), capMs, null);
-    return this.describe(live, scanned, await within(this.foreignWrites(live), capMs, new Map<string, number>()));
+    const [scanned, writes] = await Promise.all([
+      within(this.scanBlind().catch(() => null), capMs, null),
+      within(this.foreignWrites(live), capMs, new Map<string, number>()),
+    ]);
+    return this.describe(live, scanned, writes);
   }
 
   /**
    * When the transcript of each conversation was last written, for the conversations that a row of another pid domain (written within
    * {@link FOREIGN_ROW_MAX_AGE_MS}) says a terminal has open: what {@link occupants} compares such a row with. Read off the event loop
-   * (the Claude config directory may be on a network disk), at the place the conversation's folder says the transcript is, and only
-   * for these conversations; a transcript that is not there, or does not answer in time, is not in the answer (the row is then judged by its age alone).
+   * (the Claude config directory may be on a network disk), and only for these conversations. One look at a time, shared as `looking`
+   * is: a look stalled on the disk holds one thread of the pool, never one more per heartbeat. A transcript that is not found, or a look
+   * that does not answer in time, leaves the conversation out of the answer (its rows are then judged by their age alone).
    */
-  private async foreignWrites(live: LiveEntry[] | null): Promise<Map<string, number>> {
+  private writesLook: Promise<Map<string, number>> | null = null;
+
+  private foreignWrites(live: LiveEntry[] | null): Promise<Map<string, number>> {
+    if (!live) return Promise.resolve(new Map());
+    this.writesLook ??= this.readForeignWrites(live).finally(() => { this.writesLook = null; });
+    return this.writesLook;
+  }
+
+  private async readForeignWrites(live: LiveEntry[]): Promise<Map<string, number>> {
     const out = new Map<string, number>();
-    if (!live) return out;
     const now = this.now();
     const wanted = this.listed.slice(0, MAX_REPORTED).filter((l) =>
       live.some((e) => e.foreign && e.at !== undefined && now - e.at <= FOREIGN_ROW_MAX_AGE_MS && e.sessionId.toLowerCase() === l.ref));
     await Promise.all(wanted.map(async (l) => {
-      const file = path.join(this.configDir, "projects", l.cwd.replace(/[^A-Za-z0-9]/g, "-"), `${l.ref}.jsonl`);
-      const at = await within(fsp.stat(file).then((st) => st.mtimeMs, () => null), TRANSCRIPT_STAT_MS, null);
+      const at = await within(this.transcriptWrittenAt(l), TRANSCRIPT_STAT_MS, null);
       if (at !== null) out.set(l.ref, at);
     }));
     return out;
+  }
+
+  /**
+   * {@link transcriptFile}'s search, off the event loop, for when the transcript was last written: where it was found before, where the
+   * conversation's folder says it is, else by name in the project folders (Claude Code names one after the working directory as it
+   * knew it, which need not be the folder the list gives). Null when it is nowhere.
+   */
+  private async transcriptWrittenAt(l: Listed): Promise<number | null> {
+    const projects = path.join(this.configDir, "projects");
+    const at = async (file: string): Promise<number | null> => {
+      try {
+        const mtime = (await fsp.stat(file)).mtimeMs;
+        this.transcripts.set(l.ref, file);
+        return mtime;
+      } catch {
+        return null;
+      }
+    };
+    const known = this.transcripts.get(l.ref);
+    if (known) {
+      const t = await at(known);
+      if (t !== null) return t;
+      this.transcripts.delete(l.ref);
+    }
+    const guessed = await at(path.join(projects, l.cwd.replace(/[^A-Za-z0-9]/g, "-"), `${l.ref}.jsonl`));
+    if (guessed !== null) return guessed;
+    let dirs: string[];
+    try { dirs = await fsp.readdir(projects); } catch { return null; }
+    for (const dir of dirs.slice(0, MAX_SCANNED_PROJECT_DIRS)) {
+      const t = await at(path.join(projects, dir, `${l.ref}.jsonl`));
+      if (t !== null) return t;
+    }
+    return null;
   }
 
   /**
@@ -590,11 +633,11 @@ export class AttachSupport {
           holders.push({ pid: b.pid, sessionId: b.sessionId, status: null, waitingFor: null, cwd: b.cwd, foreign: false, via: "blind" });
         }
       }
-      // Held by its own adapter and by nothing else: this connector's, as an attached one is.
-      const mine = holders.length === 0 && listedHolders.length > 0;
       // What says what it is doing, and whether it is open at all, is judged by {@link occupants}: the rows a deleted pod left in a shared
       // config directory neither make an idle terminal of this machine busy nor hold a conversation open for ever.
       const occupying = occupants(holders, this.now(), writes.get(l.ref) ?? null);
+      // Held by its own adapter and by nothing else (that counts): this connector's, as an attached one is.
+      const mine = occupying.length === 0 && listedHolders.some(ownHolder);
       let state: ResumableState = attached.has(l.ref) || mine ? "attached" : live === null ? "unknown" : occupying.length ? "live" : "idle";
       // A Claude Code process here whose registry row cannot be read may be the one that has it open: not "idle" (which a
       // client offers to take over, starting a second writer), but "unknown".
