@@ -594,27 +594,55 @@ export function parseApprovalsSetting(body: unknown): Parsed<{ enabled: boolean 
 
 /** How much of the end of the last paragraph is read for a question: its last few sentences. */
 const ASK_TAIL = 300;
-/** Words that say the agent waits for the person: a choice, an approval, a confirmation, a decision. */
-const ASK_WORDS: readonly RegExp[] = [
+/**
+ * Words that put a request or a question to the person: a choice, an approval, a confirmation asked for ("请你确认", "please confirm",
+ * "should I", "要不要"). A request is not something a "no" in front of it denies ("若无其他事项请您批准" and "if there is nothing else
+ * please confirm" both ask); only a "no need" right before it takes the request back ({@link NO_NEED_BEFORE}: "无需请你确认").
+ */
+const ASK_REQUESTS: readonly RegExp[] = [
   /(?:要不要|是否需要|是否要|是否继续|可以吗|行吗|好吗|同意吗|你看呢|选哪个|选哪一个|哪个方案)/u,
   /(?:请|麻烦)(?:你|您)?(?:确认|决定|拍板|选择|批准|审批|回复|告诉我)/u,
-  /(?:等你|等您|需要你|需要您)(?:的)?(?:确认|决定|拍板|选择|批准|回复|答复|同意|授权)/u,
   /(?:你来|您来)(?:定|决定|选)/u,
-  /\b(?:should I|shall I|do you want(?: me)? to|would you like(?: me)? to|want me to|let me know (?:if|whether|which|how)|please (?:confirm|approve|decide|choose|advise)|(?:waiting|wait) (?:for|on) your|need your (?:input|decision|approval|confirmation|go-ahead)|your call|which (?:option|one) (?:do you|would you|should))\b/iu,
+  /\b(?:should I|shall I|do you want(?: me)? to|would you like(?: me)? to|want me to|let me know (?:if|whether|which|how)|please (?:confirm|approve|decide|choose|advise)|your call|which (?:option|one) (?:do you|would you|should))\b/iu,
+];
+/**
+ * Words that say the agent waits for the person ("需要你决定", "waiting on your approval"). Unlike a request, a statement of that kind
+ * can be denied: "现在没有需要你决定的事" is what a patrol that found nothing says ({@link NEGATED_BEFORE}).
+ */
+const ASK_WAITS: readonly RegExp[] = [
+  /(?:等你|等您|需要你|需要您)(?:的)?(?:确认|决定|拍板|选择|批准|回复|答复|同意|授权)/u,
+  /\b(?:(?:waiting|wait) (?:for|on) your|need your (?:input|decision|approval|confirmation|go-ahead))\b/iu,
 ];
 
 /**
- * A "no" that ends the words in front of an ask word, as in "现在没有需要你决定的事" or "nothing is waiting on your approval": the
- * negation itself and, after it, only the little words that sit between it and what it denies ("任何", "在", "is", "longer"), on one
- * line (spaces and tabs join the words). Anchored at the end of what comes before the match, so none of these counts: a negation in
- * another clause ("没有冲突，需要你确认") or on another line ("No" ending a line, the request on the next), one that only starts a
- * longer phrase ("不过需要你决定", "不确定要不要继续"), an "or not" ("whether it is ready or not please confirm"), a "no" about something
- * else, or one that shares its clause with another negation ({@link negated}).
+ * A "no" that ends the words in front of a statement that the agent waits for the person ({@link ASK_WAITS}), as in "现在没有需要你决定的事"
+ * or "nothing is waiting on your approval": the negation itself and, after it, only the little words that sit between it and what it
+ * denies ("任何", "在", "is", "longer"), on one line (spaces and tabs join the words). Anchored at the end of what comes before the
+ * match, so none of these counts: a negation in another clause ("没有冲突，需要你确认") or on another line ("No" ending a line, the
+ * request on the next), one that only starts a longer phrase ("不过需要你决定", "不确定要不要继续"), the 不 of 要不 ("how about"), an
+ * "or not" ("ready or not, waiting on your approval"), a "no" about something else, or one that shares its clause with another
+ * negation or opens a conditional ({@link negated}).
  */
 const NEGATED_BEFORE = new RegExp(
-  "(?:(?:没有|没|并无|暂无|无需|无|不用|不必|不需要|不需|不再|不|未)(?:再|有|在|人|任何|什么|其他|其它|别的|新的|更多|额外|相关|事项|事情|需要|要|的)*"
+  "(?:(?:没有|没|并无|暂无|无需|无|未|(?<!要)(?:不用|不必|不需要|不需|不再|不))(?:再|有|在|人|任何|什么|其他|其它|别的|新的|更多|额外|相关|事项|事情|需要|要|的)*"
   + "|(?:(?<!\\b(?:or|if|whether)\\s+)\\b(?:no|nothing|not|never|none|nobody|without|cannot)\\b|n[’']t\\b)"
   + "(?:[ \\t]+(?:longer|currently|right|now|yet|still|any|anything|else|more|new|other|is|are|was|were|be|being|that|which|there|here|pending|open|decisions?|items?|questions?|things?))*)[ \\t]*$",
+  "iu",
+);
+/**
+ * What takes a request back: "no need" (or "no longer") right in front of it, with nothing between but "再" ("无需请你确认", "不用麻烦你
+ * 确认了", "无需再请您确认"). Not a bare "没有" or "无": a negation that has a noun to close ("若无其他事项" + "请您批准") is followed by a
+ * request, not denying it.
+ */
+const NO_NEED_BEFORE = /(?:无需|无须|(?<!要)(?:不用|不必|不需要|不需|不再))(?:再|需要|要)*[ \t]*$/u;
+/**
+ * A word that opens a conditional or a question of whether ("如果", "若", "要是", "if", "unless", "whether", "when"): what a negation
+ * says after one, in its clause and up to and including the negation itself ("如没有"), is a supposition, not a fact the agent
+ * reports ("如果没有需要你决定的事我就继续"), and the clause is not denied.
+ */
+const CONDITIONAL = new RegExp(
+  "如(?:果|若|有|无|没|需|不|您|你|已|遇)|假如|假设|倘若|要是|万一|一旦|只要|除非|若"
+  + "|\\b(?:if|unless|whether|when|whenever|once|provided|assuming|suppose|supposing|in case)\\b",
   "iu",
 );
 
@@ -631,21 +659,22 @@ const ANY_NEGATION = new RegExp(
 );
 
 /**
- * Whether the ask words at `text[at, end)` are denied: the text in front of them ends in a negation (`NEGATED_BEFORE`), and no other
- * negation word is in their clause, before or after them.
+ * Whether the ask words at `text[at, end)` are denied: the text in front of them ends in `denial` (a negation of the right kind for
+ * them), no conditional opens their clause before that negation, and no other negation word is in their clause, before or after them.
  */
-function negated(text: string, at: number, end: number): boolean {
+function negated(text: string, at: number, end: number, denial: RegExp): boolean {
   const before = text.slice(0, at);
-  const m = NEGATED_BEFORE.exec(before);
+  const m = denial.exec(before);
   if (m === null) return false;
-  const clause = `${before.slice(0, m.index).split(CLAUSE_BREAK).pop() ?? ""} ${text.slice(end).split(CLAUSE_BREAK)[0] ?? ""}`;
-  return !ANY_NEGATION.test(clause);
+  const head = before.slice(0, m.index).split(CLAUSE_BREAK).pop() ?? "";
+  if (CONDITIONAL.test(head + m[0])) return false;
+  return !ANY_NEGATION.test(`${head} ${text.slice(end).split(CLAUSE_BREAK)[0] ?? ""}`);
 }
 
-/** Whether `re` matches somewhere in `text` in a place no negation denies: "没有需要你决定的事" has the words and does not ask. */
-function asksBy(re: RegExp, text: string): boolean {
+/** Whether `re` matches somewhere in `text` in a place `denial` does not deny: "没有需要你决定的事" has the words and does not ask. */
+function asksBy(re: RegExp, text: string, denial: RegExp): boolean {
   for (const m of text.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`))) {
-    if (!negated(text, m.index, m.index + m[0].length)) return true;
+    if (!negated(text, m.index, m.index + m[0].length, denial)) return true;
   }
   return false;
 }
@@ -654,8 +683,10 @@ function asksBy(re: RegExp, text: string): boolean {
  * Whether what the agent last said asks the person something or waits for their decision: its last paragraph ends in a question, or
  * says in so many words that it waits for them (a choice, an approval, a confirmation), in Chinese or English. Deterministic and narrow
  * on purpose: only the end of the answer is read (where an answer that needs the person says so); a question quoted earlier in a report
- * does not count, and neither do those words when a negation stands right in front of them ("现在没有需要你决定的事": what a patrol
- * that found nothing says, which is no reason to push it). Shared: the connector counts the questions of the ends it folds into one,
+ * does not count, and neither does a statement that it waits for them when a negation stands right in front of it ("现在没有需要你决定
+ * 的事": what a patrol that found nothing says, which is no reason to push it). Only that statement is denied that way: a request
+ * ("请你确认", "please confirm", "要不请你确认") is taken back only by a "no need" right before it, and nothing is denied inside a
+ * conditional ("若无其他事项请您批准"). Shared: the connector counts the questions of the ends it folds into one,
  * and Claw decides what to push with it.
  */
 export function turnAsksPerson(message: string): boolean {
@@ -665,7 +696,7 @@ export function turnAsksPerson(message: string): boolean {
   const last = (blocks[blocks.length - 1] ?? "").replace(/[`*_~>#]+/gu, "").trim();
   const tail = Array.from(last).slice(-ASK_TAIL).join("");
   if (/[?？][\s)）」』"'”’\]】]*[\p{Extended_Pictographic}\s]*$/u.test(tail)) return true;
-  return ASK_WORDS.some((re) => asksBy(re, tail));
+  return ASK_REQUESTS.some((re) => asksBy(re, tail, NO_NEED_BEFORE)) || ASK_WAITS.some((re) => asksBy(re, tail, NEGATED_BEFORE));
 }
 
 /**

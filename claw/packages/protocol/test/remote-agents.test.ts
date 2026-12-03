@@ -358,6 +358,12 @@ test("a last paragraph that says nothing needs the person does not ask them", ()
     "不需要你决定，我先按 A 做。",
     "无需请你确认，已经按原方案处理。",
     "不用你来决定，我已经选了 B。",
+    "不用麻烦你确认了，我已经按 A 做完。",
+    "无需再请您确认，已经合入。",
+    "没有事情需要你决定，也没有人在等你确认。",
+    "如果有变化我会告诉你。现在没有需要你决定的事。",
+    "没有需要你决定的事，如有变化我再告诉你。",
+    "Nothing is waiting on your approval. If that changes I will say so.",
     "I don't need your input on this one.",
     "We do not need your approval to go ahead.",
     "There is nothing waiting on your approval.",
@@ -404,6 +410,56 @@ test("a question after such a sentence, or a negation that is not about the ques
     "It is not that nothing is waiting on your approval.",
     "It isn't true that nothing is waiting for your approval.",
     "It is not the case that nothing is waiting for your approval.",
+  ]) assert.equal(turnAsksPerson(said), true, said);
+});
+
+// A request is not a statement a negation can deny: "how about asking you" (要不: the 不 is no "no"), and a conditional ("if there is
+// nothing else") or a noun the negation already closed ("no other items") followed by "please confirm". All of these asked before the
+// negation rule, and all of them still do.
+test("a request that follows 要不, a conditional or a closed noun phrase still asks the person", () => {
+  for (const said of [
+    "要不请你确认一下",
+    "要不你来决定吧",
+    "改动已推上去，要不请你确认后合入",
+    "改动已推上去，要不请你确认后合入。",
+    "要不您来定",
+    "要不需要你确认一下？",
+    "要不需要你确认一下吧",
+    "若无其他事项请您批准",
+    "如果没有其他事项请你确认合并。",
+    "如果没有别的事情请你决定下一步",
+    "如无其他事项请您批准。",
+    "假如没有别的问题麻烦你确认合并",
+    "没有其他事项请您批准",
+    "没有任何事项请你确认合并。",
+    "没有别的了请你确认",
+    "If there is nothing else please confirm the merge.",
+    "If there are no more questions please approve the PR.",
+    "If there is nothing left please decide the next step.",
+    "Unless there is nothing else, please approve the PR.",
+    "When there are no more open items please confirm the merge.",
+    "There is nothing else please confirm the merge.",
+    "No other items please approve the PR.",
+    "Nothing else so please confirm the merge.",
+    "I have no more questions, should I merge?",
+    "No more questions. Should I merge",
+    "It is not blocked; do you want me to merge",
+  ]) assert.equal(turnAsksPerson(said), true, said);
+});
+
+// "Nothing is waiting on you" said as a condition is not said as a fact: the clause asks, as the base did.
+test("a negated ask word inside a conditional clause is not a statement, so it is not denied", () => {
+  for (const said of [
+    "如果没有需要你决定的事我就继续。",
+    "若没有人在等你确认，我就合入。",
+    "假如没有需要您批准的事项，我会继续。",
+    "要是没有需要你确认的，我就先合了。",
+    "如没有需要你决定的事则自动继续",
+    "If nothing is waiting on your approval I will merge.",
+    "Unless nothing is waiting for your input I will wait.",
+    "Whether nothing is waiting on your approval or not I will go on.",
+    "Once there is nothing waiting on your approval I will merge.",
+    "If there are no decisions waiting for your approval then I will go on",
   ]) assert.equal(turnAsksPerson(said), true, said);
 });
 

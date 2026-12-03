@@ -93,6 +93,11 @@ export const TERMINAL_END_GAP_MS = 5 * 60_000;
 const END_FULL_MAX = 2000;
 /** The earlier ends a connector folded into one (`earlier`) that are read: its own most. */
 const EARLIER_KEPT = 5;
+/**
+ * What the connector cuts each earlier end's words to (its `TURN_END_EARLIER_CHARS`, the end kept, "…" first): UTF-16 units. A carried
+ * text this long may be the end of a longer one, and a question the connector counted may be in the part that was cut.
+ */
+const EARLIER_CUT = 400;
 const MINUTE_MS = 60_000;
 /** The newest message chunks of a turn its answer is read from. */
 const ANSWER_CHUNKS = 400;
@@ -844,6 +849,18 @@ export function terminalAskSummary(message: string, max: number = END_SUMMARY_MA
 }
 
 /**
+ * How many earlier turns of a folded run asked the person, as the connector counted them (`asked_earlier`, `counted`), to go by. The
+ * count is the connector's, made on each turn's whole message with its own copy of `turnAsksPerson`, which an older connector has
+ * without the negation rule: when every turn's words are carried here (`turns` above 1, one text for each of the `turns - 1` earlier
+ * turns) and each is short enough to be whole, they are read here instead and the count adds nothing (0). A carried text as long as
+ * the connector cuts to ({@link EARLIER_CUT}) may have lost its question, which only the connector's count still holds: it stands.
+ */
+export function terminalAskedCounted(turns: number, kept: ReadonlyArray<{ text: string }>, counted: number): number {
+  const readHere = turns > 1 && kept.length >= turns - 1 && kept.every((k) => k.text.length < EARLIER_CUT);
+  return readHere ? 0 : counted;
+}
+
+/**
  * The earlier turns of a folded run (the connector's `earlier`, `earlier_failed`, `asked_earlier` and `failed_earlier`) that the
  * person must hear of when its end is pushed: the latest that asked them something and the latest that failed, each in its own words
  * when the connector still carries them ("" when not), with how many did. Empty when none asked or failed.
@@ -1408,9 +1425,9 @@ async function applyTerminal(
       // or how many when the connector no longer carries them: `asked_earlier`, `failed_earlier` count every folded turn), and the
       // summary says something asked the person. In a folded run (`turns` > 1) that carries every earlier turn's words, they are read
       // here, and the connector's count of the questions adds nothing: it was made by the connector's own copy of `turnAsksPerson`,
-      // which an older connector does not have the negation rule in ("现在没有需要你决定的事" is no question). Any other count stands.
-      const askedCounted = turns > 1 && kept.length >= turns - 1 ? 0 : count(e.data.asked_earlier);
-      const leads = terminalEarlierLeads(kept, askedCounted, count(e.data.failed_earlier));
+      // which an older connector does not have the negation rule in ("现在没有需要你决定的事" is no question). Any other count stands,
+      // one over words the connector cut included ({@link terminalAskedCounted}).
+      const leads = terminalEarlierLeads(kept, terminalAskedCounted(turns, kept, count(e.data.asked_earlier)), count(e.data.failed_earlier));
       const earlierAsks = leads.some((l) => l.kind === "asked");
       const asks = (!failed && asksPerson(message)) || earlierAsks;
       const failedEarlier = leads.find((l) => l.kind === "failed")?.count ?? 0;

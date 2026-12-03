@@ -24,7 +24,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test, { describe } from "node:test";
-import { ApprovalBroker, type BrokerDeps } from "../src/approvals.js";
+import { ApprovalBroker, type BrokerDeps, TURN_END_EARLIER_CHARS } from "../src/approvals.js";
 import { entryOrigin, originOfTail, turnOrigin } from "../src/turn-origin.js";
 import { tmpdir } from "./support/tmp.js";
 
@@ -48,6 +48,12 @@ const assistant = (text: string) => ({ type: "assistant", message: { role: "assi
 const toolResult = () => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] }, toolUseResult: {} });
 const reminder = () => ({ type: "user", isMeta: true, message: { role: "user", content: "<system-reminder>x</system-reminder>" } });
 const lines = (...docs: unknown[]) => docs.map((d) => JSON.stringify(d)).join("\n") + "\n";
+
+// Claw (`EARLIER_CUT` in claw/packages/api/src/assistant/remote-items.ts) reads an earlier turn's carried words of this length as possibly
+// cut, and keeps the connector's count of questions over them: the two numbers go together.
+test("an earlier turn's words are cut to the length Claw reads as cut", () => {
+  assert.equal(TURN_END_EARLIER_CHARS, 400);
+});
 
 describe("who started the turn", () => {
   test("O1 Claude Code's own record of a prompt decides", () => {

@@ -23,7 +23,8 @@
  *       carried), then the latest turn; its card says the same
  *   R12 a patrol that says "现在没有需要你决定的事" asks nobody: gathered, not pushed, also when the connector (an older one, with no
  *       negation rule of its own) counted that sentence of a folded turn as a question; the same sentence followed by a real question,
- *       or a count over words that are no longer carried, is pushed as before
+ *       a count over words that are no longer carried, or one over words the connector cut (the question may be in the part that was
+ *       cut), is pushed as before
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -368,5 +369,13 @@ describe("which terminal ends are pushed, and the summary", { skip }, () => {
     const dave = await convo("dave");
     await events("dave", dave.cid, dave.sid, [auto(patrol, { turns: 7, earlier: ["2", "3", "4", "5", "6"], asked_earlier: 1, since: "2026-12-03T08:00:00Z" })]);
     assert.equal((await pushed((await remoteItem(dave.sid)).item_id)).length, 1);
+
+    // The connector counted a question on a turn's whole message and carries its last 400 units: a last paragraph that is mostly markup
+    // can lose the question to the cut, and the count is then all there is to go by.
+    const cut = `…${`需要你确认这几项：${" **x**".repeat(73)}`.slice(-399)}`;
+    const gina = await convo("gina");
+    await events("gina", gina.cid, gina.sid, [auto(patrol, { turns: 2, earlier: [cut], asked_earlier: 1, since: "2026-12-03T08:00:00Z" })]);
+    const [lost] = await pushed((await remoteItem(gina.sid)).item_id);
+    assert.match(lost.text as string, /早先有 1 轮在问你/u);
   });
 });
