@@ -70,13 +70,17 @@ printf '%s\n' "$args" >>"$KUBECTL_CAPTURE"
 cur_tag() { cat "$s/brain_tag" 2>/dev/null || true; }
 cur_rev() { cat "$s/rev" 2>/dev/null || true; }
 # Brain is rolled to a new template: a new revision, a ReplicaSet and a pod for it.
+# MOCK_NEW_HASH names the ReplicaSet (a tag pushed again keeps its tag and changes it);
+# MOCK_READY_AFTER_QUERIES makes its pod not Ready until the n-th listing of that
+# ReplicaSet's pods.
 roll() {
-  local tag="$1" hash="${2:-h-$1}" rev
+  local tag="$1" hash="${2:-${MOCK_NEW_HASH:-h-$1}}" rev ready=true
+  [ -z "${MOCK_READY_AFTER_QUERIES:-}" ] || ready=false
   rev=$(( $(cur_rev) + 1 ))
   cur_tag >"$s/prev_tag"
   printf '%s' "$tag" >"$s/brain_tag"; printf '%s' "$rev" >"$s/rev"
   printf '%s %s\n' "$rev" "$hash" >>"$s/rs"
-  printf 'brain-%s %s true %s\n' "$hash" "$tag" "$hash" >>"$s/pods"
+  printf 'brain-%s %s %s %s\n' "$hash" "$tag" "$ready" "$hash" >>"$s/pods"
 }
 current_hash() { awk -v r="$(cur_rev)" '$1 == r { print $2; exit }' "$s/rs"; }
 case "$args" in
@@ -109,6 +113,10 @@ case "$args" in
         esac ;;
       *"pod-template-hash="*)
         want="$(printf '%s' "$args" | sed -n 's/.*pod-template-hash=\([^ ,]*\).*/\1/p')"
+        if [ -n "${MOCK_READY_AFTER_QUERIES:-}" ]; then
+          q=$(( $(cat "$s/podq" 2>/dev/null || echo 0) + 1 )); printf '%s' "$q" >"$s/podq"
+          [ "$q" -lt "$MOCK_READY_AFTER_QUERIES" ] || sed -i 's/ false / true /' "$s/pods"
+        fi
         awk -v h="$want" '$4 == h { print $1, $3 }' "$s/pods" ;;
       *"brain-version="*)
         want="$(printf '%s' "$args" | sed -n 's/.*brain-version=\([^ ,]*\).*/\1/p')"
@@ -178,7 +186,7 @@ cluster() {
   printf '%s' "$before" >"$tmp/state/prev_tag"
   : >"$tmp/state/kv"
   : >"$tmp/state/reads"
-  rm -f "$tmp/state/retagged"
+  rm -f "$tmp/state/retagged" "$tmp/state/podq"
   : >"$tmp/state/rs"
   : >"$tmp/state/pods"
   if [ -n "$before" ]; then
@@ -294,6 +302,17 @@ printf 'latest' >"$tmp/state/brain_tag"; printf '2' >"$tmp/state/rev"
 run_script upgrade 0 pushed-again TAG=latest -- -n "$namespace" --only-hands
 mount_is pushed-again "HANDS-OF-NEWBUILD"
 never_exec_on pushed-again brain-old-build
+
+# ── A tag pushed again, rolled by an upgrade: its pods are not Ready when the tag-based gate passes ──
+# wait_for_new_pods_ready counts Ready pods by tag, and the pods being replaced carry the
+# same one, so the copy starts before the new pods are Ready and has to wait for them.
+cluster latest
+: >"$tmp/state/pods"; : >"$tmp/state/rs"
+printf 'brain-h-OLDBUILD latest true h-OLDBUILD\n' >"$tmp/state/pods"
+printf '1 h-OLDBUILD\n' >"$tmp/state/rs"
+run_script upgrade 0 reused-tag-rollout MOCK_NEW_HASH=h-NEWBUILD MOCK_READY_AFTER_QUERIES=2 MOCK_APPLY_TAG=latest TAG=latest -- -n "$namespace" --only-brain --skip-health
+mount_is reused-tag-rollout "HANDS-OF-NEWBUILD"
+never_exec_on reused-tag-rollout brain-h-OLDBUILD
 
 # ── Paths that leave Brain alone, or are told to leave the mount alone ──
 cluster OLD

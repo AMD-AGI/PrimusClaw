@@ -1078,10 +1078,20 @@ _hands_copy_attempt() {
     return 1
   fi
   # A Ready pod of the revision the Deployment is at, so that a rollout still in
-  # progress cannot hand over the binary of the pods it is replacing.
+  # progress cannot hand over the binary of the pods it is replacing. The callers
+  # wait for Brain pods by tag, and a tag that was pushed again is satisfied by the
+  # pods being replaced, so the pods of this revision get a bounded time to come up
+  # (no wait at all when one is Ready already, which is the normal case).
+  local waited=0
   brain_pod=$(brain_ready_pod_of_revision "$rev")
+  while [ -z "$brain_pod" ] && [ "$waited" -lt 120 ]; do
+    sleep 5
+    waited=$((waited + 5))
+    [ "$(brain_deployed_revision)" = "$rev" ] || return 2
+    brain_pod=$(brain_ready_pod_of_revision "$rev")
+  done
   if [ -z "$brain_pod" ]; then
-    log "  WARN: no Ready Brain pod of revision $rev (brain-version=${tag:-unknown}). Sandboxes will use the Brain HTTP fallback."
+    log "  WARN: no Ready Brain pod of revision $rev (brain-version=${tag:-unknown}) after ${waited}s. Sandboxes will use the Brain HTTP fallback."
     return 1
   fi
 
