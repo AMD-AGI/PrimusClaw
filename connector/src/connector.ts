@@ -461,7 +461,7 @@ export class Connector {
         attachedRefs: () => this.manager.attachedRefs(a.id),
         onRegistryChange: () => this.lookSoon(support),
         lookCapMs: this.timing.lookCapMs,
-        onLateLook: () => this.requestHeartbeat(),
+        onLateLook: () => this.requestHeartbeat(true),
       });
       this.attach.set(a.id, support);
     }
@@ -1107,12 +1107,13 @@ export class Connector {
 
   /**
    * What the phone is shown changed: send a heartbeat now, or right after the one on its way (it may have read the conversations
-   * before the change), never while paused. Several requests before it is sent make one.
+   * before the change), never while paused. Several requests before it is sent make one. `keep`: one that comes when no heartbeat is
+   * on its way or waited for (the first is sent by `startup`, before the loops that send the rest have begun) is kept for them.
    */
-  private requestHeartbeat(): void {
+  private requestHeartbeat(keep = false): void {
     if (this.paused) return;
     if (this.wakeHeartbeat) this.wakeHeartbeat();
-    else if (this.heartbeatBusy) this.heartbeatAgain = true;
+    else if (this.heartbeatBusy || keep) this.heartbeatAgain = true;
   }
   private heartbeatBusy = false;
   private heartbeatAgain = false;

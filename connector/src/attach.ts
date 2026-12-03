@@ -549,8 +549,7 @@ export class AttachSupport {
       this.looking ??= this.lookAtLive().catch(() => null).finally(() => { this.looking = null; });
       const pending = this.looking;
       this.waitingOn = pending;
-      look = await within(pending, capMs, null);
-      this.waitingOn = null;
+      try { look = await within(pending, capMs, null); } finally { this.waitingOn = null; }
       if (look === null) this.watchLate(pending);
     }
     const live = look?.live ?? null;
@@ -574,13 +573,16 @@ export class AttachSupport {
   private answeredLate: { look: LookResult; at: number } | null = null;
   /** The look the heartbeat that is building its report waits for: it gets the answer itself, and nothing is kept for the next one. */
   private waitingOn: Promise<unknown> | null = null;
-  private lateSeq = 0;
+  /** The look that is watched for an answer after a heartbeat gave up on it: one watch for each look, however many heartbeats give up on it. */
+  private lateWatched: Promise<unknown> | null = null;
 
   private watchLate(pending: Promise<LookResult | null>): void {
-    // (a heartbeat after it that gave up on the same look takes over: one answer, one more heartbeat)
-    const mine = ++this.lateSeq;
+    if (this.lateWatched === pending) return;
+    this.lateWatched = pending;
     void pending.then((late) => {
-      if (!late || this.closed || mine !== this.lateSeq || this.waitingOn === pending) return;
+      if (this.lateWatched === pending) this.lateWatched = null;
+      // (a heartbeat that is waiting for it as it answers gets the answer itself)
+      if (!late || this.closed || this.waitingOn === pending) return;
       this.answeredLate = { look: late, at: this.now() };
       this.d.onLateLook?.();
     });

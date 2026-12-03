@@ -2351,7 +2351,7 @@ describe("a look at what holds the conversations that is slower than a heartbeat
   test("a heartbeat that waits for the look it gave up on once is told what it found itself: nothing is asked for again", async () => {
     const dir = configDir();
     const term = idleTerminal(dir);
-    const k = slowCli(600);
+    const k = slowCli(1_500);
     fs.writeFileSync(k.slow, "");
     let late = 0;
     const s = support(dir, { cli: k.cli, lookCapMs: 200, onLateLook: () => { late++; } });
@@ -2367,7 +2367,7 @@ describe("a look at what holds the conversations that is slower than a heartbeat
   test("a look that answers when no heartbeat waits for it is reported by one more heartbeat, with what it found", async () => {
     const dir = configDir();
     const term = idleTerminal(dir);
-    const k = slowCli(600);
+    const k = slowCli(1_500);
     fs.writeFileSync(k.slow, "");
     let late = 0;
     const s = support(dir, { cli: k.cli, lookCapMs: 200, onLateLook: () => { late++; } });
@@ -2381,16 +2381,16 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     assert.equal(late, 1, "once");
     // (what was kept is used once: the next heartbeat looks again, and gives up again, as the command is still slow)
     assert.equal((await shown(s))?.state, "unknown");
-    assert.equal(k.calls(), 2);
+    await eventually("the look the heartbeat started", () => k.calls() === 2);
     await stop(term);
   });
 
   test("end to end: a turn that starts while the look is slow is shown once the look has answered, not at the next heartbeat", async () => {
     const work = tmpdir("cc-work-");
-    const k = slowCli(1_200);
+    const k = slowCli(2_000);
     const h = await Harness.create({
       work, attach: { cli: k.cli, sessions: [{ sessionId: REF, cwd: work, title: "the terminal", updatedAt: "2026-12-03T10:00:00.000Z" }] },
-      // The heartbeat is a minute away, and one waits 300 ms for the look: only what follows a look that answers late can tell the phone.
+      // The heartbeat is a minute away, and one waits 300 ms for a look of 2 s: only what follows a look that answers late can tell the phone.
       timing: { heartbeatMs: 60_000, watchdogMs: 60_000, sessionsWatchMs: 100, catalogMs: 600_000, lookCapMs: 300 },
     });
     hs.push(h);
@@ -2403,7 +2403,7 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     await eventually("the terminal to be idle", () => word(h.claw.heartbeats.at(-1))?.activity === "idle");
     // (the heartbeats the stream's ready frame and the first look wake are in)
     for (let n = -1; n !== h.claw.heartbeats.length; await new Promise((r) => setTimeout(r, 300))) n = h.claw.heartbeats.length;
-    fs.writeFileSync(k.slow, "");   // from now on every look takes four times what a heartbeat waits
+    fs.writeFileSync(k.slow, "");   // from now on every look takes seven times what a heartbeat waits
     const before = h.claw.heartbeats.length;
     say("busy");
     await eventually("a heartbeat that could not tell", () => h.claw.heartbeats.slice(before).some((b) => word(b)?.state === "unknown"));
