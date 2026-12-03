@@ -256,6 +256,14 @@ curl -s -X PATCH -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json
 curl -s -X DELETE -H "X-API-Key: $E2B_API_KEY" $E2B_API_URL/sandboxes/<sandboxID>
 ```
 
+## Command kill
+
+Each command runs in its own process group, whose id is the pid the SDK returns.
+
+- `commands.kill(pid)`, and the kill the SDK sends when a command times out, send `SIGKILL` to the whole process group. The children of a compound command (`sleep 300; echo done`), of a pipeline and of a background job (`job &`) end with it, including those left after the command's shell exited.
+- A process that leaves the group, for example through `setsid` or `setpgid`, is not killed and keeps running until the sandbox ends.
+- `commands.kill` returns `False` when nothing is left to kill, for example for an unknown pid or a command already killed.
+
 ## SDK versions
 
 The control plane is read by E2B Python SDK 2.51 and later, including 2.67.x. Since 2.67.0 the SDK's models require two keys in every sandbox detail (`GET /sandboxes/{id}`) and every item of the lists (`GET /sandboxes`, `GET /v2/sandboxes`), and read them with no default, so a body without them raises `KeyError` in `Sandbox.get_info()` and `Sandbox.list()`:
