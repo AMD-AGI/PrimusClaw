@@ -196,10 +196,14 @@ async function fixture(mode = 0o644): Promise<Fixture> {
 const cmdFor = (f: Fixture, digest: string, src: string = f.src): string =>
   sharedStorageStartCmd("ENV=1", digest, undefined, src, f.copy, f.log);
 
-function run(shell: string, cmd: string, toolDir: string): Promise<{ code: number; stderr: string }> {
+/** Run a shell snippet from a file under `shell`'s own interpreter line: the snippet is not a process argument. */
+async function run(shell: string, cmd: string, toolDir: string): Promise<{ code: number; stderr: string }> {
+  const script = path.join(tmpDir("shared-source-script-"), "snippet.sh");
+  await writeFile(script, `#!${shell}\n${cmd}\n`);
+  await chmod(script, 0o755);
   return new Promise((resolve) => {
     // HOME is empty so bash, which reads ~/.bashrc when its stdin is a socket, runs nothing of the host's.
-    execFile(shell, ["-c", cmd], { env: { PATH: toolDir, HOME: toolDir } }, (err, _out, stderr) => {
+    execFile(script, [], { env: { PATH: toolDir, HOME: toolDir } }, (err, _out, stderr) => {
       resolve({ code: err ? Number(err.code ?? -1) : 0, stderr });
     });
   });
