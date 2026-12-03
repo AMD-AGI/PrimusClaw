@@ -291,11 +291,12 @@ describe("a prompt Claude Code put back into the box and the person sent again",
     assert.deepEqual(told(tail.poll(), wordsById(all)), ["retracted: prompt two", "prompt: prompt two, edited", "agent: answer two", "turn_done"]);
   });
 
-  test("the history a watch starts with shows only the prompt that stayed", () => {
+  test("the history a watch starts with shows only the prompt that stayed, and tells the one put back as taken back", () => {
     const all = lines("esc-before-output-first-prompt.jsonl");
     const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
     fs.writeFileSync(file, all.map((l) => `${l}\n`).join(""));
-    assert.deepEqual(told(new TranscriptTail(() => file).backlog(), wordsById(all)), ["prompt: prompt one, edited", "agent: answer", "turn_done"]);
+    // (the prompt put back is not in the history, but it is told as taken back: a chat that showed it in an earlier watch takes it away)
+    assert.deepEqual(told(new TranscriptTail(() => file).backlog(), wordsById(all)), ["retracted: prompt one", "prompt: prompt one, edited", "agent: answer", "turn_done"]);
   });
 });
 

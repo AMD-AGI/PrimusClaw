@@ -543,7 +543,8 @@ release version, and its `appVersion` stays `latest`.
   carries its transcript entry's id as `update.messageId`. A prompt with an answer, a tool's result or the note `[Request interrupted
   by user]` under it is never retracted (Esc after part of the answer came back leaves the prompt on the terminal's screen, and so in
   the chat), and neither is one a terminal's rewind over answered turns removed. Until the second prompt is sent the transcript cannot
-  tell the Esc from a slow first word, so the first prompt stays in the chat until then (a connector that restarts in between reads the
+  tell the Esc from a slow first word, so the first prompt stays in the chat until then (a watch that starts after the second prompt was
+  written leaves the first out of its history and tells it as taken back, not as history) (a connector that restarts in between reads the
   last 4 MiB of the transcript again and tells the prompts it finds taken back there, so the first goes even when the second was written
   while it was down; the rest of what is written while it is down is not sent, as for every event). Needs nothing of Claw: every version stores and relays an event type it does not know. Compatibility: an older personal agent reads the new event as unknown and
   shows both prompts as before; an older connector sends no retraction. Release 0.3.9.

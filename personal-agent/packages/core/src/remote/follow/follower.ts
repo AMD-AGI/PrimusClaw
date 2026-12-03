@@ -339,8 +339,8 @@ export class Follower {
       await this.speaker.typed(step.typed, step.typedId);
     }
     // the terminal took a prompt back (it is in the box again, and the person sent another): what shows it goes, in place
+    await this.speaker.drainRetractions(); // (earlier ones that stay, first: a retraction of this event is not tried twice at once)
     if (step.retracted !== null) await this.speaker.retract(step.retracted);
-    else await this.speaker.drainRetractions();
     if (step.recovered !== null) {
       await this.flush({ force: false, holdOnFailure: false });
       await this.speaker.recovered(step.recovered.interrupted, step.recovered.continuing);

@@ -1943,12 +1943,13 @@ export class TranscriptTail {
   }
 
   /**
-   * The prompts `entry` takes back are dropped from `out` when their update is in it, else told as taken back; `told`: always told (what
-   * is in `out` is not going to be sent).
+   * The prompts `entry` takes back are dropped from `out` when their update is in it, and told as taken back unless they were dropped;
+   * `told`: told all the same.
    */
   private see(entry: RewindEntry | null, out: TranscriptUpdate[], at: number | undefined, told = false): void {
     for (const id of entry ? this.rewinds.see(entry) : []) {
-      if (!told && dropPrompt(out, id)) continue;
+      // (dropped from `out` when it is there; `told`: told all the same, for a chat that may have shown the prompt in an earlier watch)
+      if (dropPrompt(out, id) && !told) continue;
       out.push({ type: "user_message_retracted", update: { messageId: id }, ...(at !== undefined ? { at } : {}) });
     }
   }
@@ -1975,8 +1976,11 @@ export class TranscriptTail {
       const end = text.lastIndexOf("\n");
       this.partial = end === text.length - 1 ? "" : text.slice(end + 1);
       const updates: TranscriptUpdate[] = [];
-      this.fold(text.slice(0, end + 1).split("\n"), updates);
-      return updates.slice(-TAIL_BACKLOG_UPDATES);
+      // (a prompt put back in what is read is told as taken back all the same: a chat that showed it in an earlier watch of this
+      // conversation must take it away)
+      this.fold(text.slice(0, end + 1).split("\n"), updates, true);
+      const from = updates.length - TAIL_BACKLOG_UPDATES;
+      return updates.filter((u, i) => i >= from || u.type === "user_message_retracted");
     } catch {
       return [];
     } finally {

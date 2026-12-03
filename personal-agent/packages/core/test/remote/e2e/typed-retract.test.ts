@@ -259,6 +259,25 @@ test("a message that stays after every try is tried again at the next events of 
     assert.equal(w.operations().filter((o) => o.op === "update" && o.id === first.id).length, edits);
   }));
 
+test("a retraction event also tries again the messages of earlier prompts that stay", () =>
+  remoteWorld(async (w) => {
+    w.settings.watchTimings = { ...TEST_TIMINGS, retractRetryMs: 10 };
+    const { says } = await attached(w);
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await w.until(() => posts(w).length === 1);
+    const first = posts(w)[0];
+    assert.ok(first);
+    (w.surface.caps as { delete: boolean }).delete = false;
+    let refusals = 0;
+    w.refuse = (message) => JSON.stringify(message).includes("Taken back in the terminal") && ++refusals > 0;
+    await says("user_message_retracted", { messageId: "u-1" });
+    await w.until(() => refusals === 3);
+    w.refuse = null;
+    // (the next event is another prompt's retraction, one the chat never showed: it is the event that tries the first again)
+    await says("user_message_retracted", { messageId: "u-2" });
+    await w.until(() => w.operations().some((o) => o.op === "update" && o.id === first.id));
+  }));
+
 test("a message the chat keeps refusing is given up after a few events, not tried for ever", () =>
   remoteWorld(async (w) => {
     w.settings.watchTimings = { ...TEST_TIMINGS, retractRetryMs: 10 };

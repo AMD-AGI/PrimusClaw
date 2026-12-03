@@ -1194,6 +1194,25 @@ describe("attach end to end", () => {
     assert.equal(h.claw.eventsOf(sid, "user_message_retracted").length, 1, "only the prompt that was put back is taken back");
   });
 
+  test("a watch that starts when a prompt was put back already tells it as taken back, and not as history", async () => {
+    const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing: { spectateMs: 20, spectateCheckMs: 60_000 } });
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const prompt = (n: number, text: string) => `${JSON.stringify({
+      sessionId: REF, isSidechain: false, type: "user", uuid: id(n), parentUuid: null, origin: { kind: "human" }, promptSource: "typed", message: { role: "user", content: text },
+    })}\n`;
+    // (a prompt put back and the one sent in its place, both there before the watch starts)
+    fs.writeFileSync(file, prompt(1, "run the tests") + prompt(2, "run the tests in the api package"));
+    const sid = await h.attach(REF);
+    await h.claw.until("the history", () => h.claw.eventsOf(sid).filter((e) => e.type === "user_message_chunk").length >= 1);
+    await h.claw.until("the retraction", () => h.claw.eventsOf(sid, "user_message_retracted")[0]);
+    const retraction = h.claw.eventsOf(sid, "user_message_retracted")[0]!;
+    assert.deepEqual([retraction.data.update.messageId, retraction.data.replay], [id(1), undefined], "told as taken back, not as history");
+    const chunks = h.claw.eventsOf(sid, "user_message_chunk");
+    assert.deepEqual(chunks.map((e) => [e.data.update.content.text, e.data.replay]), [["run the tests in the api package", true]], "only the prompt that stayed is history");
+  });
+
   test("a watched terminal's steps reach Claw dated when Claude Code wrote them, each its own, however many one read takes", async () => {
     const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing: { spectateMs: 20, spectateCheckMs: 60_000 } });
     const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);

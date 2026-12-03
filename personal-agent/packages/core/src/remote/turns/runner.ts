@@ -312,8 +312,8 @@ export class TurnRunner {
     display: TurnDisplay,
     signal: AbortSignal,
   ): Promise<void> {
+    await this.takeBackAgain(chatKey, to, signal); // (earlier ones that stay, first: a retraction of this event is not tried twice at once)
     if (step.retracted !== null) await this.takeBack(chatKey, to, step.retracted, signal);
-    else await this.takeBackAgain(chatKey, to, signal);
     if (step.rowUnreadable) await this.sayRowUnreadable(chatKey, sid, to, display);
   }
 
