@@ -425,10 +425,15 @@ export class BurstSpeaker {
 
   /** `tell`, keeping the message's id under `prompt` so that it can be taken away later. */
   private async tellAs(to: Conversation, message: OutMessage, prompt: string, failed: string): Promise<void> {
-    try {
-      const posted = await unlessCutOff(to.post(message), this.cutOff);
+    const posting = to.post(message);
+    const remember = (posted: string | undefined): void => {
       if (posted) this.deps.echoes.remember(prompt, posted);
+    };
+    try {
+      remember(await unlessCutOff(posting, this.cutOff));
     } catch (error) {
+      // (a post the reader gave up on may still land: its message is kept under the prompt's id all the same)
+      posting.then(remember, () => undefined);
       this.deps.logger.warn(failed, { error: errorName(error) });
     }
   }
