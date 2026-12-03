@@ -64,6 +64,7 @@ export class FollowControl {
       reach: this.ctx.reach,
       remoteState: this.ctx.remoteState,
       references: this.ctx.references,
+      echoes: chats.echoesOf(chatKey),
       permissions: this.ctx.permissions,
       conversationFor: (reference) => this.ctx.conversationFor(reference),
       showPermission: (key, sid, request, to) => this.hooks.showPermission(key, sid, request, to),

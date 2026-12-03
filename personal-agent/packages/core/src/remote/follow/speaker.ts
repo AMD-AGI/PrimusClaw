@@ -20,6 +20,7 @@ import { errorName } from "../../errors.js";
 import type { JsonObject } from "../../json.js";
 import type { Lang } from "../../locales/lang.js";
 import { remoteAgentText } from "../../locales/remote-agents.js";
+import { remoteText } from "../../locales/remote.js";
 import type { Clock } from "../../ports/clock.js";
 import type { Logger } from "../../ports/logger.js";
 import type { ConversationRefRepository } from "../../ports/store/people.js";
@@ -29,6 +30,7 @@ import { answerParts, unsolicitedParts } from "../answer.js";
 import { type RemoteStep } from "../events.js";
 import { TERMINAL_CLOSED, recoveredLine, terminalClosedLine, typedLine } from "../lines.js";
 import { type RemoteTurnState } from "../turn-state.js";
+import type { TypedEchoes } from "./echoes.js";
 import { bareReason } from "../connector/reasons.js";
 import { RETRY_MS, type FollowTimings } from "./timings.js";
 
@@ -52,6 +54,8 @@ export interface SpeakerDeps {
   readonly reach: FollowReach;
   readonly remoteState: RemoteStateRepository;
   readonly references: ConversationRefRepository;
+  /** The messages that show what was typed at the terminal (to take one away when the terminal takes its prompt back). */
+  readonly echoes: TypedEchoes;
   /** The conversation a stored reference posts to. */
   conversationFor(reference: JsonObject): Conversation;
   showPermission(
@@ -315,18 +319,47 @@ export class BurstSpeaker {
     }
   }
 
-  /** A prompt typed at the terminal the chat shares: one message, so the reply that follows reads as its answer. */
-  async typed(text: string): Promise<void> {
+  /**
+   * A prompt typed at the terminal the chat shares: one message, so the reply that follows reads as its answer. `id`: what the
+   * terminal's conversation calls the prompt; the message is kept under it so that `retract` can take it away.
+   */
+  async typed(text: string, id: string | null = null): Promise<void> {
     const to = this.reachable(true);
     if (to !== null) {
       // (the reply is held and says what it answers; a held echo of the question alone helps nobody)
-      await this.tell(
-        to,
-        richMessage(typedLine(text, this.langOr("en"))),
-        "a prompt typed at the terminal could not be shown",
-      );
+      const message = richMessage(typedLine(text, this.langOr("en")));
+      const failed = "a prompt typed at the terminal could not be shown";
+      if (id !== null && to.caps.messageIds && (to.caps.delete || to.caps.edit))
+        await this.tellAs(to, message, id, failed);
+      else await this.tell(to, message, failed);
     }
     this.typedTurn = true; // (what the agent says next answers it, until that is said)
+  }
+
+  /**
+   * The terminal took a prompt back (Claude Code put the text into its box again and the person sent another): the message that
+   * showed it goes, so the chat shows what the terminal shows. Deleted; when the chat cannot delete it, it is edited down to a line
+   * saying so. Nothing when the prompt was not shown (the person could not be woken then, or the worker restarted since), and no
+   * one is woken by a message going.
+   */
+  async retract(id: string): Promise<void> {
+    const message = this.deps.echoes.take(id);
+    if (message === undefined) return;
+    const state = this.deps.remoteState.attachedRemote(this.chatKey);
+    const reference = this.deps.references.getReference(this.chatKey);
+    if (state === null || reference === null) return;
+    this.typedTurn = false; // (what the agent says next no longer answers it; a prompt sent in its place says so again)
+    const to = this.deps.conversationFor(reference);
+    try {
+      if ((await unlessCutOff(to.delete(message), this.cutOff)).ok) return;
+    } catch (error) {
+      this.deps.logger.info("a prompt the terminal took back could not be deleted", { error: errorName(error) });
+    }
+    try {
+      await unlessCutOff(to.update(message, richMessage(remoteText.in(this.langOr("en")).typedTakenBack)), this.cutOff);
+    } catch (error) {
+      this.deps.logger.warn("a prompt the terminal took back could not be taken away", { error: errorName(error) });
+    }
   }
 
   /** The connector restarted and this session is back: one line, never to wake anyone. */
@@ -376,6 +409,16 @@ export class BurstSpeaker {
   private async tell(to: Conversation, message: OutMessage, failed: string): Promise<void> {
     try {
       await unlessCutOff(to.send(message), this.cutOff);
+    } catch (error) {
+      this.deps.logger.warn(failed, { error: errorName(error) });
+    }
+  }
+
+  /** `tell`, keeping the message's id under `prompt` so that it can be taken away later. */
+  private async tellAs(to: Conversation, message: OutMessage, prompt: string, failed: string): Promise<void> {
+    try {
+      const posted = await unlessCutOff(to.post(message), this.cutOff);
+      if (posted) this.deps.echoes.remember(prompt, posted);
     } catch (error) {
       this.deps.logger.warn(failed, { error: errorName(error) });
     }

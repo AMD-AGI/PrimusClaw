@@ -1,0 +1,206 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// A chat attached to a conversation open in a terminal shows what is typed there. When Claude Code puts a prompt back into the
+// terminal's box (the person pressed Esc before anything came of it) and the person sends an edited one, the terminal shows one
+// prompt: the chat takes the first away and shows the second, in order, and never takes away a prompt the agent went on with.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
+import {
+  ALICE,
+  type Operation,
+  type RemoteWorld,
+  Script,
+  remoteWorld,
+} from "../../../../../test-support/remote-world.js";
+import { AAD } from "./helpers.js";
+import { ATTACH_AGENT, type Json, agentsCard, attachCaps, press } from "./menu.js";
+
+const CONNECT = { en: "Connect (the terminal keeps working)", zh: "连上（终端照常用）" };
+const nowOf = (w: RemoteWorld): number => w.test.clock.epochMs() / 1000;
+
+/** The caps of a connector that types into the terminal of the conversation it holds open (`r-live`). */
+function typingCaps(w: RemoteWorld): Record<string, Json> {
+  const caps = attachCaps(nowOf(w), { change: { terminal_input: true } });
+  const live = ((caps["claude-attach"]?.["resumable"] ?? []) as Json[])[1];
+  if (live) live["input"] = "terminal";
+  return caps;
+}
+
+/** A connector for a conversation a terminal has open: it says so when the chat attaches, and the test says the rest. */
+class Terminal extends Script {
+  protected override async handle(srv: FakeRemote, cmd: FakeCommand): Promise<void> {
+    if (cmd.type !== "session.new") return;
+    await srv.emit(cmd.session_id, "session_started", {
+      acp_session_id: "acp-1",
+      attached: true,
+      live_terminal: true,
+      input: "terminal",
+      modes: [],
+      currentMode: null,
+    });
+  }
+}
+
+async function attached(
+  w: RemoteWorld,
+  lang: "en" | "zh" = "en",
+): Promise<{ says: (kind: string, update: Json) => Promise<void> }> {
+  w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: typingCaps(w) });
+  w.server.onCommand = new Terminal().hook;
+  await press(w, await agentsCard(w), CONNECT[lang]);
+  await w.idle();
+  const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
+  assert.ok(sid, w.said().join("\n"));
+  return {
+    says: async (kind, update) => {
+      await w.server.emit(sid, kind, { update });
+    },
+  };
+}
+
+/** What a terminal's connector sends for a prompt typed there (`messageId`: the entry's id in the transcript), and for one taken back. */
+const typedAt = (text: string, messageId?: string): Json => ({
+  sessionUpdate: "user_message_chunk",
+  content: { type: "text", text },
+  ...(messageId === undefined ? {} : { messageId }),
+});
+const reply = (text: string): Json => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+
+const isTyped = (o: Operation): boolean => o.text.includes("Typed in the terminal");
+const posts = (w: RemoteWorld): Operation[] => w.operations().filter((o) => o.op === "post" && isTyped(o));
+/** The prompts the chat shows now: posted and not deleted. */
+const shown = (w: RemoteWorld): string[] => {
+  const gone = new Set(
+    w
+      .operations()
+      .filter((o) => o.op === "delete")
+      .map((o) => o.id),
+  );
+  return posts(w)
+    .filter((o) => !gone.has(o.id))
+    .map((o) => o.text);
+};
+/** The deletions of messages that showed a typed prompt (the status card the attach replaces is deleted too, and is no prompt). */
+const deletes = (w: RemoteWorld): Operation[] => {
+  const prompts = new Set(posts(w).map((o) => o.id));
+  return w.operations().filter((o) => o.op === "delete" && prompts.has(o.id));
+};
+
+test("Esc before output then an edited prompt: the first prompt is taken out of the chat, the second shows, and the reply follows it", () =>
+  remoteWorld(async (w) => {
+    const { says } = await attached(w);
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await w.until(() => posts(w).length === 1);
+    const first = posts(w)[0];
+    assert.ok(first);
+    assert.ok(first.text.includes("run the linter"), first.text);
+    // (Claude Code put it back into the box; the person edits and sends it again)
+    await says("user_message_retracted", { messageId: "u-1" });
+    await w.until(() => deletes(w).length === 1);
+    await says("user_message_chunk", typedAt("run the linter and the tests", "u-2"));
+    await says("agent_message_chunk", reply("Lint is clean."));
+    await w.until(() => w.said().some((t) => t.includes("Lint is clean.")));
+    assert.deepEqual(
+      deletes(w).map((o) => o.id),
+      [first.id],
+      "the message that showed the first prompt, and nothing else",
+    );
+    const shownNow = shown(w);
+    assert.equal(shownNow.length, 1, shownNow.join(" | "));
+    assert.ok(shownNow[0]?.includes("run the linter and the tests"));
+    // order: the first prompt, its removal, the second prompt, then its reply
+    const prompts = new Set(posts(w).map((o) => o.id));
+    const said = w
+      .operations()
+      .map((o) =>
+        o.op === "delete"
+          ? prompts.has(o.id)
+            ? "delete"
+            : ""
+          : o.text.includes("Lint is clean.")
+            ? "reply"
+            : isTyped(o)
+              ? `typed ${o.text.includes("and the tests") ? "2" : "1"}`
+              : "",
+      );
+    assert.deepEqual(said.filter(Boolean), ["typed 1", "delete", "typed 2", "reply"]);
+    // the reply reads as the answer to what was typed there
+    assert.ok(
+      w
+        .said()
+        .find((t) => t.includes("Lint is clean."))
+        ?.includes("replying to what was typed in the terminal"),
+      w.said().join(" | "),
+    );
+  }));
+
+test("a prompt the agent went on with is kept, and so is the one typed after it: no retraction arrives for it", () =>
+  remoteWorld(async (w) => {
+    const { says } = await attached(w);
+    await says("user_message_chunk", typedAt("count to 400", "u-1"));
+    await says("agent_message_chunk", reply("1 2 3 4 5"));
+    await w.until(() => w.said().some((t) => t.includes("1 2 3 4 5")));
+    // (Esc after part of the answer: the terminal keeps the prompt on the screen and the connector sends no retraction)
+    await says("user_message_chunk", typedAt("now say done", "u-2"));
+    await says("agent_message_chunk", reply("Done."));
+    await w.until(() => w.said().some((t) => t.includes("Done.")));
+    assert.equal(shown(w).length, 2, shown(w).join(" | "));
+    assert.deepEqual(deletes(w), []);
+  }));
+
+test("a prompt typed at the terminal and left alone is shown once and stays, with or without an id", () =>
+  remoteWorld(async (w) => {
+    const { says } = await attached(w);
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await says("user_message_chunk", typedAt("and an old connector's prompt, which names no id"));
+    await says("agent_message_chunk", reply("Lint is clean."));
+    await w.until(() => w.said().some((t) => t.includes("Lint is clean.")));
+    assert.equal(w.said().filter((t) => t.includes("Typed in the terminal")).length, 2);
+    assert.deepEqual(deletes(w), []);
+  }));
+
+test("a retraction for a prompt the chat never showed takes nothing away and does not stop the chat following", () =>
+  remoteWorld(async (w) => {
+    const { says } = await attached(w);
+    await says("user_message_retracted", { messageId: "never-shown" });
+    await says("user_message_retracted", {});
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await w.until(() => posts(w).length === 1);
+    assert.deepEqual(deletes(w), []);
+  }));
+
+test("a prompt typed while the person could not be woken was never posted: its retraction takes nothing away, and the one after it shows", () =>
+  remoteWorld(async (w) => {
+    const { says } = await attached(w);
+    w.reachable = false;
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await says("user_message_retracted", { messageId: "u-1" });
+    await w.idle();
+    w.reachable = true;
+    await says("user_message_chunk", typedAt("run the linter and the tests", "u-2"));
+    await w.until(() => posts(w).length === 1);
+    assert.deepEqual(deletes(w), []);
+    assert.ok(shown(w)[0]?.includes("and the tests"));
+  }));
+
+for (const lang of ["en", "zh"] as const) {
+  test(`a chat that cannot delete a message edits the prompt away to a line that says so (${lang})`, () =>
+    remoteWorld(async (w) => {
+      w.setLang(AAD, lang);
+      (w.surface.caps as { delete: boolean }).delete = false;
+      const { says } = await attached(w, lang);
+      await says("user_message_chunk", typedAt("run the linter", "u-1"));
+      await w.until(() => w.operations().some((o) => o.op === "post" && o.text.includes("run the linter")));
+      const first = w.operations().find((o) => o.op === "post" && o.text.includes("run the linter"));
+      assert.ok(first);
+      await says("user_message_retracted", { messageId: "u-1" });
+      await w.until(() => w.operations().some((o) => o.op === "update" && o.id === first.id));
+      const edit = w.operations().find((o) => o.op === "update" && o.id === first.id);
+      assert.ok(edit);
+      assert.ok(edit.text.includes(lang === "zh" ? "终端里已撤回" : "Taken back in the terminal"), edit.text);
+      assert.ok(!edit.text.includes("run the linter"), "the words of the prompt are gone");
+    }));
+}

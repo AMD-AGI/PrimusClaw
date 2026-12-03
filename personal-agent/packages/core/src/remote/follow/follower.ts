@@ -330,13 +330,15 @@ export class Follower {
     }
   }
 
-  /** What is said between two stretches of the agent's text: a prompt typed at the terminal, the connector coming back. */
+  /** What is said between two stretches of the agent's text: a prompt typed at the terminal (or taken back), the connector coming back. */
   private async sayBetween(step: RemoteStep): Promise<void> {
     if (step.typed) {
       // typed at the terminal the chat shares: said after what the agent said before it, so the order holds
       await this.flush({ force: false, holdOnFailure: false });
-      await this.speaker.typed(step.typed);
+      await this.speaker.typed(step.typed, step.typedId);
     }
+    // the terminal took a prompt back (it is in the box again, and the person sent another): what shows it goes, in place
+    if (step.retracted !== null) await this.speaker.retract(step.retracted);
     if (step.recovered !== null) {
       await this.flush({ force: false, holdOnFailure: false });
       await this.speaker.recovered(step.recovered.interrupted, step.recovered.continuing);

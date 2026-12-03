@@ -8,6 +8,7 @@ import { test } from "node:test";
 
 import type { Conversation, OutMessage } from "../../src/ports/surface.js";
 import { silentLogger } from "../../src/ports/logger.js";
+import { TypedEchoes } from "../../src/remote/follow/echoes.js";
 import { BurstSpeaker } from "../../src/remote/follow/speaker.js";
 import { RemoteTurnState } from "../../src/remote/turn-state.js";
 import { FakeClock } from "../../../../test-support/clock.js";
@@ -60,6 +61,7 @@ function speakerThatHangs(cutOff: AbortSignal, reachable = true) {
       },
       remoteState: store.remoteState,
       references: store.references,
+      echoes: new TypedEchoes(),
       conversationFor: () => conversation,
       showPermission: () => new Promise<never>(() => undefined), // (the card's send never comes back either)
       lang: () => "en",

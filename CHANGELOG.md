@@ -533,6 +533,22 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Connector: a prompt typed at a terminal and put back into its box with Esc stayed in the chat, and the edited prompt sent next showed
+  after it, so the chat had two where the terminal has one. Claude Code puts the prompt back whenever Esc comes before anything of the
+  answer was written, and measured on 2.1.334 it leaves the transcript with the prompt in it, nothing under it but attachments and no
+  mark that it was put back; the prompt sent in its place is written with the same `parentUuid`. The watch of a terminal's conversation
+  now sends `user_message_retracted` (`update.messageId`) for the first prompt right before the prompt that took its place, and a prompt
+  taken back in the same look of the transcript (every 250 ms) is not sent at all. Every `user_message_chunk` of a person's prompt now
+  carries its transcript entry's id as `update.messageId`. A prompt with an answer, a tool's result or the note `[Request interrupted
+  by user]` under it is never retracted (Esc after part of the answer came back leaves the prompt on the terminal's screen, and so in
+  the chat), and neither is one a terminal's rewind over answered turns removed. Until the second prompt is sent the transcript cannot
+  tell the Esc from a slow first word, so the first prompt stays in the chat until then, and a connector that restarts in between has
+  forgotten it. Claw relays the event as it does any other. Compatibility: an older personal agent reads the new event as unknown and
+  shows both prompts as before; an older connector sends no retraction. Release 0.3.9.
+- Personal agent: the message that shows a prompt typed at a shared terminal is taken out of the chat when the connector says the terminal
+  took the prompt back (connector 0.3.9): deleted, or, in a chat that cannot delete, edited down to "Taken back in the terminal." ("终端里已撤回。" in Chinese),
+  and the reply that comes after the prompt sent in its place is headed as the answer to that one. A worker that restarted since the
+  prompt was shown has forgotten its message and leaves it, and a prompt not shown (the person could not be woken then) has nothing to take away.
 - Claw: a turn asked for by a caller that has no platform key is refused at the door, not started and left to fail. With
   `CLAW_AUTH_PROVIDER=identity` a service that speaks for a person with a delegated identity token (a service named in
   `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS` or `CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS`) and brings no `x-api-key` has no key: the

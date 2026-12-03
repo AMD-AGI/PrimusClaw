@@ -1,0 +1,215 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A prompt Claude Code put back into the terminal's box (Esc before anything came back), which the person then edited and sent
+ * again: the chat must show what the terminal shows, the prompt that stayed. The shapes are real: `support/transcripts/*.jsonl`
+ * are stretches of transcripts a Claude Code 2.1.334 wrote in a tmux pane (words and ids replaced, links kept).
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import test, { describe } from "node:test";
+import { TranscriptTail, transcriptUpdates, type TranscriptUpdate } from "../src/attach.js";
+import { PromptRewinds, type RewindEntry } from "../src/prompt-rewind.js";
+import { tmpdir } from "./support/tmp.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const lines = (name: string): string[] => fs.readFileSync(path.join(here, "support", "transcripts", name), "utf8").split("\n").filter(Boolean);
+
+/** The text of each prompt of a transcript, by its entry id, to name a retraction by the words of the prompt it takes away. */
+function wordsById(all: string[]): Map<string, string> {
+  const words = new Map<string, string>();
+  for (const l of all) {
+    const doc = JSON.parse(l) as { uuid?: string; type?: string; message?: { content?: unknown } };
+    if (doc.type === "user" && doc.uuid && typeof doc.message?.content === "string") words.set(doc.uuid, doc.message.content);
+  }
+  return words;
+}
+
+/** What a chat is told, one word each: `prompt: <text>`, `agent: <text>`, `retracted: <the words of the prompt>`, and the turn's end. */
+function told(updates: TranscriptUpdate[], words: Map<string, string>): string[] {
+  return updates.map((u) => {
+    const text = String((u.update.content as { text?: unknown } | undefined)?.text ?? "");
+    if (u.type === "user_message_chunk") return `prompt: ${text}`;
+    if (u.type === "agent_message_chunk") return `agent: ${text}`;
+    if (u.type === "user_message_retracted") return `retracted: ${words.get(String(u.update.messageId)) ?? `?${String(u.update.messageId)}`}`;
+    return u.type;
+  });
+}
+
+/** The index of the first line that is a prompt with these words. */
+const promptAt = (all: string[], text: string): number => all.findIndex((l) => (JSON.parse(l) as { message?: { content?: unknown } }).message?.content === text);
+
+/** A tail that follows an empty file and looks after each of the given line counts: what each look told. */
+function looks(all: string[], counts: number[]): string[][] {
+  const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+  fs.writeFileSync(file, "");
+  const tail = new TranscriptTail(() => file);
+  tail.fromEnd();
+  const words = wordsById(all);
+  let from = 0;
+  return counts.map((to) => {
+    fs.appendFileSync(file, all.slice(from, to).map((l) => `${l}\n`).join(""));
+    from = to;
+    return told(tail.poll(), words);
+  });
+}
+
+describe("a prompt Claude Code put back into the box and the person sent again", () => {
+  test("Esc before output at the first prompt of a conversation: one look shows only the prompt that stayed", () => {
+    const all = lines("esc-before-output-first-prompt.jsonl");
+    assert.deepEqual(looks(all, [all.length]), [["prompt: prompt one, edited", "agent: answer", "turn_done"]]);
+  });
+
+  test("Esc before output after an answered turn: the same", () => {
+    const all = lines("esc-before-output-later-turn.jsonl");
+    assert.deepEqual(looks(all, [all.length]), [[
+      "prompt: prompt one", "agent: answer one", "turn_done", "prompt: prompt two, edited", "agent: answer two", "turn_done",
+    ]]);
+  });
+
+  test("the first prompt was shown already: it is taken back right before the prompt that replaced it, and the chat's order holds", () => {
+    const all = lines("esc-before-output-later-turn.jsonl");
+    const resent = promptAt(all, "prompt two, edited");
+    // (a look between the two prompts: a person edits for a while)
+    const got = looks(all, [resent - 2, all.length]);
+    assert.deepEqual(got, [
+      ["prompt: prompt one", "agent: answer one", "turn_done", "prompt: prompt two"],
+      ["retracted: prompt two", "prompt: prompt two, edited", "agent: answer two", "turn_done"],
+    ]);
+  });
+
+  test("the first prompt of a conversation, with the context Claude Code adds under it, is taken back the same", () => {
+    const all = lines("esc-before-output-first-prompt.jsonl");
+    const resent = promptAt(all, "prompt one, edited");
+    assert.deepEqual(looks(all, [resent - 2, all.length]), [
+      ["prompt: prompt one"],
+      ["retracted: prompt one", "prompt: prompt one, edited", "agent: answer", "turn_done"],
+    ]);
+  });
+
+  test("Esc before output twice in a row: each prompt that was put back is taken back by the one that follows it", () => {
+    const all = lines("esc-before-output-twice.jsonl");
+    const second = promptAt(all, "prompt two, edited");
+    const third = promptAt(all, "prompt two, edited twice");
+    assert.deepEqual(looks(all, [second - 2, third - 2, all.length]), [
+      ["agent: answer one", "turn_done", "prompt: prompt two"],
+      ["retracted: prompt two", "prompt: prompt two, edited"],
+      ["retracted: prompt two, edited", "prompt: prompt two, edited twice", "agent: answer two", "turn_done"],
+    ]);
+    // (and read in one look, only the last of the three is ever shown)
+    assert.deepEqual(looks(all, [all.length]), [["agent: answer one", "turn_done", "prompt: prompt two, edited twice", "agent: answer two", "turn_done"]]);
+  });
+
+  test("the history a watch starts with shows only the prompt that stayed", () => {
+    const all = lines("esc-before-output-first-prompt.jsonl");
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    fs.writeFileSync(file, all.map((l) => `${l}\n`).join(""));
+    assert.deepEqual(told(new TranscriptTail(() => file).backlog(), wordsById(all)), ["prompt: prompt one, edited", "agent: answer", "turn_done"]);
+  });
+});
+
+describe("what is never taken back", () => {
+  test("Esc after part of the answer came back: Claude Code keeps the prompt on the screen, so the chat keeps it and the one after it", () => {
+    const all = lines("esc-after-output.jsonl");
+    const whole = [
+      "prompt: prompt one", "agent: answer one, cut short", "turn_interrupted", "prompt: prompt two", "agent: answer two", "turn_done",
+    ];
+    assert.deepEqual(looks(all, [all.length]), [whole]);
+    // (told as the lines come, the same: nothing is taken back at any look)
+    const second = promptAt(all, "prompt two");
+    assert.deepEqual(looks(all, [second - 2, all.length]).flat(), whole);
+  });
+
+  test("Esc with a prompt queued behind the running one: the interrupted prompt had a note written under it, and both stay", () => {
+    const all = lines("esc-with-queued-prompt.jsonl");
+    assert.deepEqual(looks(all, [all.length]), [[
+      "prompt: prompt one", "queued", "turn_interrupted", "prompt: prompt two", "agent: answer two", "turn_done",
+    ]]);
+  });
+
+  test("ordinary turns are told as they were", () => {
+    const all = lines("normal-turns.jsonl");
+    const whole = ["prompt: prompt one", "agent: answer one", "turn_done", "prompt: prompt two", "agent: answer two", "turn_done"];
+    assert.deepEqual(looks(all, [all.length]), [whole]);
+    assert.deepEqual(looks(all, [promptAt(all, "prompt two") - 2, all.length]).flat(), whole);
+  });
+
+  test("a prompt of a conversation whose lines carry no ids (an older Claude Code) is shown as before", () => {
+    const user = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: text } });
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    fs.writeFileSync(file, `${user("first")}\n${user("second")}\n`);
+    const got = new TranscriptTail(() => file).backlog().map((u) => u.type);
+    assert.deepEqual(got, ["user_message_chunk", "user_message_chunk"]);
+  });
+});
+
+describe("the id a prompt is shown with", () => {
+  test("a person's prompt carries its entry's id as messageId; a line with no id carries none", () => {
+    const [shown] = transcriptUpdates(JSON.stringify({ type: "user", uuid: "11111111-1111-4111-8111-111111111111", parentUuid: null, promptSource: "typed", origin: { kind: "human" }, message: { role: "user", content: "hello" } }));
+    assert.deepEqual(shown?.update, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "hello" }, messageId: "11111111-1111-4111-8111-111111111111" });
+    const [bare] = transcriptUpdates(JSON.stringify({ type: "user", message: { role: "user", content: "hello" } }));
+    assert.equal("messageId" in (bare?.update ?? {}), false);
+  });
+});
+
+describe("PromptRewinds", () => {
+  const prompt = (uuid: string, parent: string | null): RewindEntry => ({ uuid, parent, kind: "prompt" });
+  const attach = (uuid: string, parent: string | null): RewindEntry => ({ uuid, parent, kind: "attachment" });
+  const other = (uuid: string, parent: string | null): RewindEntry => ({ uuid, parent, kind: "other" });
+
+  test("a prompt with the parent of one nothing came of takes that one back, and only that one", () => {
+    const r = new PromptRewinds();
+    assert.deepEqual(r.see(prompt("a", "p")), []);
+    assert.deepEqual(r.see(prompt("b", "p")), ["a"]);
+    assert.deepEqual(r.see(prompt("c", "elsewhere")), [], "another parent: another branch");
+    assert.deepEqual(r.see(prompt("d", "p")), ["b"], "the one taken back is forgotten; the one that took it is next");
+  });
+
+  test("the first prompts of a conversation (no parent) are siblings too", () => {
+    const r = new PromptRewinds();
+    assert.deepEqual(r.see(prompt("a", null)), []);
+    assert.deepEqual(r.see(attach("a1", "a")), []);
+    assert.deepEqual(r.see(attach("a2", "a1")), []);
+    assert.deepEqual(r.see(prompt("b", null)), ["a"]);
+  });
+
+  test("anything under a prompt but attachments means it was gone on with, and it is never taken back", () => {
+    const r = new PromptRewinds();
+    r.see(prompt("a", "p"));
+    r.see(attach("a1", "a"));
+    r.see(other("answer", "a1"));
+    assert.deepEqual(r.see(prompt("b", "p")), [], "answered");
+    const direct = new PromptRewinds();
+    direct.see(prompt("a", "p"));
+    direct.see(other("note", "a"));
+    assert.deepEqual(direct.see(prompt("b", "p")), [], "a note straight under it");
+  });
+
+  test("a prompt that follows a prompt's attachments is the conversation going on, not a rewind", () => {
+    const r = new PromptRewinds();
+    r.see(prompt("a", "p"));
+    r.see(attach("a1", "a"));
+    assert.deepEqual(r.see(prompt("next", "a1")), []);
+    assert.deepEqual(r.see(prompt("b", "p")), [], "a has the next prompt under it: it is not taken back");
+  });
+
+  test("it remembers few prompts and attachments: a long conversation of unanswered prompts does not grow it without end", () => {
+    const r = new PromptRewinds();
+    for (let i = 0; i < 1000; i++) {
+      r.see(prompt(`p${i}`, `parent${i}`));
+      r.see(attach(`a${i}`, `p${i}`));
+    }
+    assert.deepEqual(r.see(prompt("late", "parent0")), [], "the oldest was let go");
+    assert.deepEqual(r.see(prompt("late2", "parent999")), ["p999"]);
+  });
+
+  test("reset forgets what was seen", () => {
+    const r = new PromptRewinds();
+    r.see(prompt("a", "p"));
+    r.reset();
+    assert.deepEqual(r.see(prompt("b", "p")), []);
+  });
+});

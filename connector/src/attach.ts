@@ -31,6 +31,7 @@ import type { Audit } from "./audit.js";
 import { isAlive, processStart, type ChildRegistry } from "./children.js";
 import type { AgentConfig } from "./config.js";
 import { hooksStatus } from "./hooks.js";
+import { PromptRewinds, type RewindEntry } from "./prompt-rewind.js";
 import { REMOTE_AGENT_LIMITS } from "./protocol.js";
 import { redactText } from "./redact.js";
 import { checkCwd, resolveCwd } from "./roots.js";
@@ -1672,8 +1673,12 @@ export interface TranscriptUpdate {
    * `queued` (`queue-operation` enqueue, `update.text` the prompt: it was taken, and waits), `queued_taken` (a `queued_command`
    * attachment, `update.text` the prompt: the running turn took it in), `queue_withdrawn` (`popAll`: the queue went back into the
    * terminal's box, to be edited there).
+   * `user_message_retracted`: a prompt that was shown (`update.messageId`, the id its `user_message_chunk` carried) was taken back:
+   * Claude Code put it back into the terminal's box (Esc before anything came back) and the person sent another prompt in its
+   * place, so the conversation the terminal shows no longer has it ({@link PromptRewinds}). Sent on, so that a chat that showed it can
+   * take it away. Never for a prompt Claude Code went on with.
    */
-  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn";
+  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn" | "user_message_retracted";
   update: Record<string, unknown>;
   /**
    * When Claude Code wrote the entry (its `timestamp`, ms since the epoch), absent when the entry does not say. The event goes out
@@ -1743,13 +1748,40 @@ export function unwrapPasted(text: string): string {
  * the line is never written back, and nothing here runs.
  */
 export function transcriptUpdates(line: string): TranscriptUpdate[] {
+  const doc = parseLine(line);
+  return doc ? docUpdates(doc) : [];
+}
+
+function parseLine(line: string): Record<string, unknown> | null {
   let doc: unknown;
-  try { doc = JSON.parse(line); } catch { return []; }
-  if (!isObject(doc)) return [];
-  const out = updatesOf(doc);
+  try { doc = JSON.parse(line); } catch { return null; }
+  return isObject(doc) ? doc : null;
+}
+
+/** When Claude Code wrote the entry (ms since the epoch), undefined when it does not say. */
+function docTime(doc: Record<string, unknown>): number | undefined {
   const at = typeof doc.timestamp === "string" ? Date.parse(doc.timestamp) : NaN;
-  if (Number.isFinite(at) && at > 0) for (const u of out) u.at = at;
+  return Number.isFinite(at) && at > 0 ? at : undefined;
+}
+
+function docUpdates(doc: Record<string, unknown>): TranscriptUpdate[] {
+  const out = updatesOf(doc);
+  const at = docTime(doc);
+  if (at !== undefined) for (const u of out) u.at = at;
   return out;
+}
+
+/**
+ * What an entry is to the watch for prompts that were taken back ({@link PromptRewinds}), null when it says nothing of where it
+ * hangs: a line with no id, a sub-agent's, a kind of line that is no part of the conversation, or one with no `parentUuid` field.
+ */
+function rewindEntry(doc: Record<string, unknown>, updates: TranscriptUpdate[]): RewindEntry | null {
+  if (doc.isSidechain === true || typeof doc.uuid !== "string" || !doc.uuid) return null;
+  if (doc.type !== "user" && doc.type !== "assistant" && doc.type !== "attachment" && doc.type !== "system") return null;
+  const parent = doc.parentUuid;
+  if (parent !== null && typeof parent !== "string") return null;
+  const kind = updates.some((u) => u.type === "user_message_chunk") ? "prompt" : doc.type === "attachment" ? "attachment" : "other";
+  return { uuid: doc.uuid, parent, kind };
 }
 
 function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
@@ -1775,7 +1807,9 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
       if (!isPersonPrompt(user, t)) return t.trimStart().startsWith(INTERRUPTED) ? [{ type: "turn_interrupted", update: {} }] : [];
       t = unwrapPasted(t);
     }
-    return [{ type, update: { sessionUpdate: type, content: { type: "text", text: t } } }];
+    // (a person's prompt carries its entry's id, so that a later `user_message_retracted` can name it)
+    const messageId = type === "user_message_chunk" && typeof user.uuid === "string" && user.uuid ? { messageId: user.uuid } : {};
+    return [{ type, update: { sessionUpdate: type, content: { type: "text", text: t }, ...messageId } }];
   };
   if (typeof msg.content === "string") return text(doc.type === "user" ? "user_message_chunk" : "agent_message_chunk", msg.content);
   if (!Array.isArray(msg.content)) return [];
@@ -1850,8 +1884,37 @@ export class TranscriptTail {
   private skipping = false;
   /** A read can end inside a character; the decoder keeps its first bytes for the next one. */
   private decoder = new StringDecoder("utf8");
+  /** Which prompts Claude Code took back into the terminal's box, as the lines read so far say. */
+  private readonly rewinds = new PromptRewinds();
 
   constructor(private readonly locate: () => string | null) {}
+
+  /**
+   * The updates of whole transcript lines, in order. A prompt that a later line takes back ({@link PromptRewinds}) is not sent when
+   * its update is among these (it never went out: the chat is shown only the prompt that stayed); one that went out in an earlier look
+   * is told as `user_message_retracted`, right before the line that took it back.
+   */
+  private fold(lines: readonly string[]): TranscriptUpdate[] {
+    const out: TranscriptUpdate[] = [];
+    for (const line of lines) {
+      const doc = line ? parseLine(line) : null;
+      if (!doc) continue;
+      const updates = docUpdates(doc);
+      const entry = rewindEntry(doc, updates);
+      for (const id of entry ? this.rewinds.see(entry) : []) {
+        const kept = out.filter((u) => !(u.type === "user_message_chunk" && u.update.messageId === id));
+        if (kept.length < out.length) {
+          out.length = 0;
+          out.push(...kept);
+          continue;
+        }
+        const at = docTime(doc);
+        out.push({ type: "user_message_retracted", update: { messageId: id }, ...(at !== undefined ? { at } : {}) });
+      }
+      out.push(...updates);
+    }
+    return out;
+  }
 
   /** The last updates already in the transcript (at most {@link TAIL_BACKLOG_UPDATES}); from here on `poll()` reads what is new. */
   backlog(): TranscriptUpdate[] {
@@ -1866,13 +1929,14 @@ export class TranscriptTail {
       const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, start) : 0;
       this.offset = start + n;
       this.decoder = new StringDecoder("utf8");
+      this.rewinds.reset();
       // Through the decoder: a read that ends inside a character keeps its first bytes for the next poll.
       let text = this.decoder.write(buf.subarray(0, n));
       // The first line is cut in the middle unless the read began at the start.
       if (start > 0) text = text.slice(text.indexOf("\n") + 1);
       const end = text.lastIndexOf("\n");
       this.partial = end === text.length - 1 ? "" : text.slice(end + 1);
-      const updates = text.slice(0, end + 1).split("\n").flatMap((l) => (l ? transcriptUpdates(l) : []));
+      const updates = this.fold(text.slice(0, end + 1).split("\n"));
       return updates.slice(-TAIL_BACKLOG_UPDATES);
     } catch {
       return [];
@@ -1887,6 +1951,7 @@ export class TranscriptTail {
     try { this.offset = file ? fs.statSync(file).size : null; } catch { this.offset = null; }
     this.partial = "";
     this.decoder = new StringDecoder("utf8");
+    this.rewinds.reset();
   }
 
   /** What was appended since the last look. */
@@ -1898,7 +1963,7 @@ export class TranscriptTail {
       fd = fs.openSync(file, "r");
       const size = fs.fstatSync(fd).size;
       if (this.offset === null) this.offset = 0;   // it did not exist when the watch began: all of it is new
-      if (size < this.offset) { this.offset = size; this.partial = ""; this.decoder = new StringDecoder("utf8"); return []; }
+      if (size < this.offset) { this.offset = size; this.partial = ""; this.decoder = new StringDecoder("utf8"); this.rewinds.reset(); return []; }
       if (size === this.offset) return [];
       const out: TranscriptUpdate[] = [];
       const until = Math.min(size, this.offset + TAIL_LOOK_BYTES);
@@ -1931,6 +1996,6 @@ export class TranscriptTail {
     const lines = text.slice(0, end).split("\n");
     if (this.skipping) { lines.shift(); this.skipping = false; }   // the rest of a line too long to hold
     if (this.partial.length > TAIL_MAX_LINE) { this.partial = ""; this.skipping = true; }
-    return lines.flatMap((l) => (l ? transcriptUpdates(l) : []));
+    return this.fold(lines);
   }
 }
