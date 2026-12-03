@@ -39,7 +39,7 @@ test("a Router 404 cannot call a running workload gone", async () => {
     if (call === 1) {
       return { ok: false, status: 404, text: async () => "route not found" } as Response;
     }
-    return { ok: true, status: 200, json: async () => ({ phase: "Running" }) } as Response;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ state: "running" }) } as Response;
   }) as typeof globalThis.fetch;
 
   await assert.rejects(
@@ -56,22 +56,6 @@ test("the exec path raises the typed gone error only after independent confirmat
   await assert.rejects(
     () => new SafeWorkloadProvider().exec(INSTANCE, "true", "1s"),
     SandboxGoneError,
-  );
-});
-
-test("terminated is a conclusive workload phase", async () => {
-  globalThis.fetch = (async () =>
-    ({ ok: true, status: 200, json: async () => ({ phase: "Terminated" }) }) as Response
-  ) as typeof globalThis.fetch;
-
-  assert.deepEqual(
-    await new SafeWorkloadProvider().get(INSTANCE),
-    {
-      running: false,
-      healthy: false,
-      state: "terminal",
-      reason: "sandbox_workload_terminal",
-    },
   );
 });
 

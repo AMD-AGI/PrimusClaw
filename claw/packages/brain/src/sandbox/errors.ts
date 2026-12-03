@@ -363,6 +363,9 @@ export function classifyWorkloadTerminalReason(info: Record<string, unknown>): s
   return "sandbox_workload_terminal";
 }
 
+/** End reason of a running sandbox whose Workload finished. */
+export const E2B_WORKLOAD_FINISHED = "workload_finished";
+
 /**
  * The provisioning code of an ended async sandbox, from the end reason the
  * sandbox control plane wrote (`<reason>` or `<reason>: <detail>`):
@@ -373,6 +376,9 @@ export function classifyWorkloadTerminalReason(info: Record<string, unknown>): s
  *   - `sandbox_create_failed`, `create_failed` -> sandbox_container_failed or
  *     sandbox_envd_exited when the detail names the pod's exit, else
  *     sandbox_workload_terminal
+ *   - `workload_finished` (a running sandbox whose Workload finished) ->
+ *     sandbox_timed_out when the detail says the Workload timed out, else as
+ *     a failed create
  *
  * Any other reason is sandbox_workload_terminal.
  */
@@ -389,6 +395,7 @@ export function e2bEndReasonCode(endReason: string): string {
       return "sandbox_gone";
   }
   const text = endReason.toLowerCase();
+  if (reason === E2B_WORKLOAD_FINISHED && /timed out|timeout/.test(text)) return "sandbox_timed_out";
   if (/oomkilled|container .*terminated|pod phase is failed|exitcode=/.test(text)) return "sandbox_container_failed";
   if (/pod phase is succeeded|envd exited 0/.test(text)) return "sandbox_envd_exited";
   return "sandbox_workload_terminal";
@@ -447,7 +454,9 @@ const RESOURCE_EVICTION = /exceeds? (?:the |its )?(?:total )?limit|exceeded its 
  * {@link classifyWorkloadTerminalReason} reads (it carries the failed pods'
  * details): never the top-level message, which the scheduler writes and never
  * clears, so an old "Preempted" there would make a later failure of the
- * container look like a disruption. No terminal condition is false.
+ * container look like a disruption. A sandbox the control plane ended as
+ * `workload_finished` is read from its end reason, which carries the same
+ * text. Neither is false.
  */
 export function workloadDisrupted(info: Record<string, unknown>): boolean {
   const conds = Array.isArray(info.conditions) ? (info.conditions as Array<Record<string, unknown> | null>) : [];
@@ -455,7 +464,10 @@ export function workloadDisrupted(info: Record<string, unknown>): boolean {
     const t = String(c?.type ?? "").toLowerCase();
     return t === "adminfailed" || t === "adminstopped";
   });
-  const text = String(terminal?.message ?? "");
+  const endReason = typeof info.endReason === "string" ? info.endReason : "";
+  const text = terminal
+    ? String(terminal.message ?? "")
+    : endReason.startsWith(`${E2B_WORKLOAD_FINISHED}:`) ? endReason : "";
   return WORKLOAD_DISRUPTION.test(text) && !RESOURCE_EVICTION.test(text);
 }
 
