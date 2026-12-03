@@ -15,6 +15,31 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.15.5
+
+A patch release over [0.15.4](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.4). A prompt typed at a shared terminal that Claude Code put back into the
+terminal's box (Esc before any of the answer was written) is taken out of the chat when the connector says the terminal took it back, so the chat no longer shows two
+prompts where the terminal has one (#997). What the packages export only grows, by one new name and four new members (in `@primusclaw/personal-agent`: the function `remoteDomain.typedTakenBackLine`; the fields `typedId` and
+`retracted` (both `string | null`) of the interface `remoteDomain.RemoteStep` that `remoteDomain.remoteStep()` returns, so code that builds one with `remoteStep()` is unaffected and only an object literal typed as a `RemoteStep` would need to give them;
+the string `typedTakenBack` of the text catalog `remoteView.remoteText`; and the optional number `retractRetryMs` of `FollowTimings`, the type of `RemoteSettings.timings`; the runtime, teams and ingress packages export exactly what they did), the store is unchanged, and no environment variable is new.
+
+**Connector:** the retraction (`user_message_retracted`) comes from `connector-v0.3.9`. With an older connector the event is never sent and everything is as it was.
+
+**Claw:** nothing is needed: every Claw version stores and relays an event type it does not know.
+
+**Incompatible:** none. A worker of 0.15.4 or older reads the new event as unknown and shows both prompts as before.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: the message that shows a prompt typed at a shared terminal is taken out of the chat when the connector says the terminal
+  took the prompt back (connector 0.3.9): deleted, or, where the channel refuses the delete, edited down to "Taken back in the terminal." ("终端里已撤回。" in Chinese),
+  and the reply that comes after the prompt sent in its place is headed as the answer to that one (said while a turn of the chat's own is
+  reading the session, the retraction is handled by that turn's reader, in one try, and the follower tries again what stays). A prompt shown as several messages (one
+  for each block of text in it) is taken away whole, a refusal is tried again twice at once (after 2 and 4 seconds), and a message that
+  stays is tried again at each of the next five events of the session. A worker that restarted since the prompt was shown has forgotten its message and leaves it, a
+  prompt not shown (the person could not be woken then) has nothing to take away, and on a channel that cannot delete (one that queues its
+  sends and gives a message's id only with a late acknowledgement) a prompt is shown as before and stays. (#997)
+
 ## 0.15.4
 
 A patch release over [0.15.3](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.3). The assistant reads the first message of every person it is on
