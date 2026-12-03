@@ -54,6 +54,11 @@ function memoryStore(seed: Record<string, string> = {}): RetentionStore & {
       return true;
     },
     async delete(key) { map.delete(key); },
+    async deleteAt(key, expectedRevision) {
+      if (map.get(key)?.revision !== expectedRevision) return false;
+      map.delete(key);
+      return true;
+    },
     async keys(filter: string) {
       return [...map.keys()].filter((k) => matchesKvFilter(k, filter));
     },
@@ -171,4 +176,36 @@ test("a released retention is not put back by the next sweep", async () => {
   assert.equal(store.map.has(retentionLedgerKey(GENERATION)), false, "the record goes too");
   assert.deepEqual((await reassertRetentions(store)).restored, []);
   assert.equal(store.map.has(key), false);
+});
+
+test("a record released between its read and the projection's re-creation leaves no projection behind", async () => {
+  // One replica reads the record to restore a lost projection; another releases
+  // the retention (record first, then projection) before the first creates it.
+  // The create then puts the projection back with nothing behind it, and every
+  // sweep after refreshes and counts it.
+  const store = memoryStore({ [retentionLedgerKey(GENERATION)]: SESSION_BINDING });
+  const projection = retentionKey(GENERATION);
+  const read = store.read.bind(store);
+  let released = false;
+  store.read = async (key) => {
+    const found = await read(key);
+    if (key === retentionLedgerKey(GENERATION) && !released) {
+      released = true;
+      store.map.delete(key);
+    }
+    return found;
+  };
+
+  const result = await reassertRetentions(store);
+
+  assert.ok(released, "precondition: the release landed after the read");
+  assert.deepEqual(result.restored, [], "a retention that was released was reported restored");
+  assert.equal(store.map.has(projection), false, "the projection stands with no record behind it");
+});
+
+test("a record still there after the projection is re-created is restored as before", async () => {
+  const store = memoryStore({ [retentionLedgerKey(GENERATION)]: SESSION_BINDING });
+  const result = await reassertRetentions(store);
+  assert.deepEqual(result.restored, [retentionKey(GENERATION)]);
+  assert.equal(store.map.has(retentionKey(GENERATION)), true);
 });
