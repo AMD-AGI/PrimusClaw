@@ -1289,36 +1289,48 @@ async function failQueued(owner: string, itemId: string, why: string): Promise<v
  */
 async function tellStuckQueues(owner: string, now: number, onlineWindowMs: number): Promise<number> {
   const due = (await db.query(
-    `SELECT w.item_id, w.seq, w.params, a.session_id AS router_sid, COALESCE(w.params->>'queued_reason_at', w.params->>'queued_at') AS waiting_since
-       FROM claw_work_items w JOIN claw_assistants a ON a.user_id = w.user_id
+    `SELECT w.item_id, w.params->>'seat_id' AS seat_id
+       FROM claw_work_items w
       WHERE w.user_id = $1 AND w.kind = 'remote' AND w.params->>'errand' = 'true' AND w.board_state <> 'done' AND w.params->>'queued' = 'in_terminal'
         AND COALESCE(w.params->>'queued_reason_at', w.params->>'queued_at')::timestamptz <= to_timestamp($2::float8 / 1000) - make_interval(secs => $3::float8)
         AND COALESCE((w.params->>'queue_suspect_told_at')::timestamptz < COALESCE(w.params->>'queued_reason_at', w.params->>'queued_at')::timestamptz, true)`,
     [owner, now, QUEUE_SUSPECT_MS / 1000],
-  )).rows as Row[];
-  if (!due.length) return 0;
-  const lives = await seatsLive(owner, onlineWindowMs, [...new Set(due.map((r) => String((r.params as ErrandParams).seat_id)))]);
+  )).rows as Array<{ item_id: string; seat_id: string }>;
   let told = 0;
-  for (const r of due) {
-    const p = r.params as ErrandParams;
-    const live = lives.get(String(p.seat_id));
-    // (Its machine offline: no terminal reports, and the task waits for the machine, which has its own notice: nothing is said of a terminal.)
-    if (!live?.online) continue;
-    const terminal = terminalFactsOf(live);
-    // (Waiting for this terminal that long: a task that waited behind another of Claw's has only just begun to wait for it.)
-    if (!queueLooksWrong(now - Date.parse(String(r.waiting_since)), terminal, now)) continue;
-    const queuedMs = now - Date.parse(String(p.queued_at));
-    const seat = p.seat_id ? { seat_id: p.seat_id, alias: p.alias ?? null } : undefined;
+  for (const d of due) {
     try {
-      await recordSystemNotice({
-        userId: owner, sessionId: String(r.router_sid), text: errandNotice("queue_suspect", p, Number(r.seq), "", { queuedMs, terminal, nowMs: now }),
-        key: `remote:${r.item_id}:queue_suspect:${r.waiting_since}`, itemId: String(r.item_id),
-        remote: { kind: "progress", session_id: p.session_id ?? "", machine: p.machine ?? "", agent: p.agent_id ?? "", item_seq: Number(r.seq), ...(seat ? { seat } : {}) },
+      // Decided under the seat's lock, from the task as it is then: a drain that sent it meanwhile is never followed by a line saying it
+      // still waits. A seat another call is working on is looked at again by the next sweep.
+      const said = await withSeatLock(d.seat_id, false, async () => {
+        const r = (await db.query(
+          `SELECT w.seq, w.params, a.session_id AS router_sid
+             FROM claw_work_items w JOIN claw_assistants a ON a.user_id = w.user_id
+            WHERE w.item_id = $1 AND w.user_id = $2 AND w.board_state <> 'done'`,
+          [d.item_id, owner],
+        )).rows[0] as { seq: number; params: ErrandParams; router_sid: string } | undefined;
+        const p = r?.params;
+        if (!r || !p || p.queued !== "in_terminal") return false;
+        const waitingSince = String(p.queued_reason_at ?? p.queued_at);
+        if (p.queue_suspect_told_at && Date.parse(p.queue_suspect_told_at) >= Date.parse(waitingSince)) return false;
+        const live = (await seatsLive(owner, onlineWindowMs, [d.seat_id])).get(d.seat_id);
+        // (Its machine offline: no terminal reports, and the task waits for the machine, which has its own notice: nothing is said of a terminal.)
+        if (!live?.online) return false;
+        const terminal = terminalFactsOf(live);
+        // (Waiting for this terminal that long: a task that waited behind another of Claw's has only just begun to wait for it.)
+        if (!queueLooksWrong(now - Date.parse(waitingSince), terminal, now)) return false;
+        const queuedMs = now - Date.parse(String(p.queued_at));
+        const seat = p.seat_id ? { seat_id: p.seat_id, alias: p.alias ?? null } : undefined;
+        await recordSystemNotice({
+          userId: owner, sessionId: String(r.router_sid), text: errandNotice("queue_suspect", p, Number(r.seq), "", { queuedMs, terminal, nowMs: now }),
+          key: `remote:${d.item_id}:queue_suspect:${waitingSince}`, itemId: d.item_id,
+          remote: { kind: "progress", session_id: p.session_id ?? "", machine: p.machine ?? "", agent: p.agent_id ?? "", item_seq: Number(r.seq), ...(seat ? { seat } : {}) },
+        });
+        await db.query("UPDATE claw_work_items SET params = params || $2::jsonb WHERE item_id = $1", [d.item_id, JSON.stringify({ queue_suspect_told_at: new Date(now).toISOString() })]);
+        return true;
       });
-      await db.query("UPDATE claw_work_items SET params = params || $2::jsonb WHERE item_id = $1", [r.item_id, JSON.stringify({ queue_suspect_told_at: new Date(now).toISOString() })]);
-      told += 1;
+      if (said) told += 1;
     } catch (err) {
-      logger.warn({ err, itemId: r.item_id }, "assistant.queue_suspect_notice_failed");
+      logger.warn({ err, itemId: d.item_id }, "assistant.queue_suspect_notice_failed");
     }
   }
   return told;
