@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -91,7 +92,7 @@ func (h *Handler) list(c *gin.Context) {
 		}
 		limit = n
 	}
-	resp, err := h.svc.List(c.Request.Context(), key, c.Query("metadata"), c.Query("state"), c.Query("nextToken"), limit)
+	resp, err := h.svc.List(c.Request.Context(), key, c.Query("metadata"), strings.Join(c.QueryArray("state"), ","), c.Query("nextToken"), limit)
 	if err != nil {
 		writeErr(c, err)
 		return

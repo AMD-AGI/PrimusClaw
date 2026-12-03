@@ -6,6 +6,7 @@ package e2b
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -315,5 +316,51 @@ func TestAsyncCreateReportsPendingDetailAndKill(t *testing.T) {
 	}
 	if _, _, err := svc.Create(context.Background(), key, body); !grant.IsReason(err, "idempotency_key_spent") {
 		t.Fatalf("spent err=%v", err)
+	}
+}
+
+// TestListPendingByMetadata checks a pending sandbox is listed only when the
+// state filter names pending, and matches on caller label metadata.
+func TestListPendingByMetadata(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	svc.labelKeyPrefixes = []string{"primus-claw/"}
+	runner.started = make(chan struct{})
+	runner.hold = make(chan struct{})
+	runner.pending = CreateResult{WorkloadPhase: "Pending"}
+	key := keys["measurement"]
+	body := CreateBody{
+		TemplateID: "ar-01ja-runner-g1",
+		Metadata:   map[string]string{asyncMetadata: "true", labelMetadataPrefix + "primus-claw/session": "s1"},
+	}
+	resp, _, err := svc.Create(context.Background(), key, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitStarted(t, runner.started, make(chan error))
+	defer func() { _ = svc.Kill(context.Background(), key, resp.SandboxID) }()
+
+	match := url.Values{labelMetadataPrefix + "primus-claw/session": {"s1"}}.Encode()
+	other := url.Values{labelMetadataPrefix + "primus-claw/session": {"s2"}}.Encode()
+	cases := []struct {
+		state, metadata string
+		want            int
+	}{
+		{"", match, 0},
+		{"running", match, 0},
+		{"pending", match, 1},
+		{"running,pending", match, 1},
+		{"pending", other, 0},
+	}
+	for _, tc := range cases {
+		list, err := svc.List(context.Background(), key, tc.metadata, tc.state, "", 0)
+		if err != nil || len(list.Sandboxes) != tc.want {
+			t.Fatalf("state=%q metadata=%q: got %d err=%v, want %d", tc.state, tc.metadata, len(list.Sandboxes), err, tc.want)
+		}
+		if tc.want == 1 && (list.Sandboxes[0].SandboxID != resp.SandboxID || list.Sandboxes[0].State != runtimev1alpha1.SandboxPending) {
+			t.Fatalf("state=%q: listed %+v", tc.state, list.Sandboxes[0])
+		}
+	}
+	if _, err := svc.List(context.Background(), key, match, "ended", "", 0); !grant.IsReason(err, "invalid_sandbox") {
+		t.Fatalf("ended state err=%v", err)
 	}
 }

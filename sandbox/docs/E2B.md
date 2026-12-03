@@ -370,7 +370,9 @@ With `agent-sandbox.io/async: "true"` the create returns `202 Accepted` once the
 
 Each `pendingPods` entry carries `name`, `phase`, `node`, `hostIP`, `podIP`, `startTime` and `containerCount`, each when SaFE reports it. A pod with a node, an IP, a start time or containers has been scheduled.
 
-A sandbox created without `async` returns `404` from `GET` unless it is running. Lists, metrics and logs show only running sandboxes.
+A sandbox created without `async` returns `404` from `GET` unless it is running. Metrics and logs show only running sandboxes.
+
+`GET /sandboxes` lists running sandboxes. The `state` query takes `running`, `pending` and `paused`, comma-separated or repeated; a pending sandbox is listed with the fields above, and no sandbox is paused. Ended sandboxes are not listed. The `metadata` query matches caller metadata, including `agent-sandbox.io/label.<key>`, for example `metadata=agent-sandbox.io%2Flabel.primus-claw%2Fsession%3Ds1&state=running,pending`.
 
 ### Cluster create
 

@@ -865,8 +865,9 @@ func (s *Service) asyncDetail(ctx context.Context, grantID string, ref runtimev1
 	return out
 }
 
-// List returns running sandboxes for this key's role.
-// state is empty, running, or paused. Ended sandboxes are not listed.
+// List returns the sandboxes of this key's role in the states of the filter
+// (see listStates); a pending sandbox carries its pending detail. Ended
+// sandboxes are not listed.
 // A system-admin identity key lists every sandbox only with metadata scope=all;
 // other keys ignore that filter.
 func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int) (ListResponse, error) {
@@ -888,8 +889,9 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	if limit <= 0 {
 		limit = defaultListLimit
 	}
-	if state != "" && state != runtimev1alpha1.SandboxRunning && state != "paused" {
-		return ListResponse{}, grant.Op(http.StatusBadRequest, "invalid_sandbox", "state must be running or paused")
+	states, err := listStates(state)
+	if err != nil {
+		return ListResponse{}, err
 	}
 	var refs []grant.OwnedSandbox
 	if all {
@@ -906,7 +908,7 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	}
 	var filtered []grant.OwnedSandbox
 	for _, sb := range refs {
-		if sb.Ref.State != runtimev1alpha1.SandboxRunning || state == "paused" {
+		if !states[sb.Ref.State] {
 			continue
 		}
 		md := sb.Ref.Metadata
@@ -924,6 +926,9 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	out := ListResponse{Sandboxes: make([]SandboxDetail, 0, len(page))}
 	for _, sb := range page {
 		resp := s.detail(ctx, sb.GrantID, sb.Ref)
+		if sb.Ref.State != runtimev1alpha1.SandboxRunning {
+			resp = s.asyncDetail(ctx, sb.GrantID, sb.Ref)
+		}
 		if all {
 			resp.Metadata = withOwner(resp.Metadata, sb.UserID)
 		}
@@ -931,6 +936,26 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	}
 	if end < len(filtered) {
 		out.NextToken = encodeOffset(end)
+	}
+	return out, nil
+}
+
+// listStates reads a comma-separated state filter: running, paused or
+// pending. Empty is running. No sandbox is ever paused.
+func listStates(raw string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if strings.TrimSpace(raw) == "" {
+		out[runtimev1alpha1.SandboxRunning] = true
+		return out, nil
+	}
+	for _, part := range strings.Split(raw, ",") {
+		switch part = strings.TrimSpace(part); part {
+		case runtimev1alpha1.SandboxRunning, runtimev1alpha1.SandboxPending:
+			out[part] = true
+		case "paused":
+		default:
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "state must be running, paused or pending")
+		}
 	}
 	return out, nil
 }
