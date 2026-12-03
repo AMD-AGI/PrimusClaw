@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.AUTH_INTERNAL_TOKEN ??= "test-internal-token";
+process.env.SANDBOX_START_TIMEOUT_SECONDS = "900";
 
 const { e2bCreateBody } = await import("../src/sandbox/safe-workload-provider.js");
 const { buildClusterCreateBody } = await import("../src/sandbox/multi-node/e2b-body.js");
@@ -28,7 +29,8 @@ function clusterBody(pendingTimeoutSec?: number): Record<string, unknown> {
 const metadataOf = (body: Record<string, unknown>) => body.metadata as Record<string, string>;
 
 test("the pending timeout is always sent: the wait in whole seconds, 86400 when the wait is unbounded", () => {
-  for (const [waitMs, want] of [[90_500, "91"], [1, "1"], [10 * 86_400_000, "86400"], [0, "86400"]] as const) {
+  // Hands: the queue ceiling plus the start ceiling (900s).
+  for (const [waitMs, want] of [[90_500, "991"], [1, "901"], [10 * 86_400_000, "86400"], [0, "86400"]] as const) {
     assert.equal(metadataOf(e2bCreateBody(handsParams, "ws", "e2b-claw-hands", 3600, waitMs))[PENDING], want, `hands ${waitMs}`);
   }
   for (const [waitSec, want] of [[90.5, "91"], [200_000, "86400"], [0, "86400"], [undefined, "86400"]] as const) {

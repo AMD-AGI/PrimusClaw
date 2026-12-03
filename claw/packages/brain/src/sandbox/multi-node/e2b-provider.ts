@@ -373,14 +373,15 @@ export class E2bMultiNodeProvider extends SafeMultiNodeProvider implements Multi
           mn_backend: spec.backend,
         }).catch(() => {});
       },
-      deps: { pendingTimeoutMs: clusterWaitMs(), ...deps },
+      // This path's own start ceiling, not the sandbox's: see MULTI_NODE_START_TIMEOUT_MS.
+      deps: { ...deps, startTimeoutMs: deps?.startTimeoutMs ?? MULTI_NODE_START_TIMEOUT_MS },
     });
   }
 }
 
 /**
- * How long a cluster may take to run: the queue ceiling plus the start ceiling,
- * since the control plane reports both as pending. 0 when either is unbounded.
+ * The control plane's pending timeout for a cluster: the queue ceiling plus the
+ * start ceiling. 0 when either is unbounded.
  */
 function clusterWaitMs(): number {
   if (SANDBOX_PENDING_TIMEOUT_MS <= 0 || MULTI_NODE_START_TIMEOUT_MS <= 0) return 0;
