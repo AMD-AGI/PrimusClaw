@@ -62,13 +62,24 @@ s="$MOCK_STATE"
 args="$*"
 printf '%s\n' "$args" >>"$KUBECTL_CAPTURE"
 cur_tag() { cat "$s/brain_tag" 2>/dev/null || true; }
+# Another run rolls Brain to $1: the Deployment changes and its pods come up.
+retag() {
+  printf '%s' "$1" >"$s/brain_tag"
+  printf 'brain-%s %s true\n' "$1" "$1" >>"$s/pods"
+}
 case "$args" in
   *"config current-context"*) echo release-test; exit 0 ;;
   *"get sc"*) printf 'fast (default)\n'; exit 0 ;;
   *"get deployment/primus-claw-brain"*)
     t="$(cur_tag)"; [ -n "$t" ] || exit 1
     case "$args" in
-      *"brain-version"*) printf '%s' "$t" ;;
+      *"brain-version"*)
+        printf '%s' "$t"
+        # MOCK_RETAG_AFTER_READ="<n> <tag>": Brain is rolled right after the n-th read of its tag.
+        n=$(( $(cat "$s/reads" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" >"$s/reads"
+        if [ -n "${MOCK_RETAG_AFTER_READ:-}" ] && [ "$n" = "${MOCK_RETAG_AFTER_READ%% *}" ]; then
+          retag "${MOCK_RETAG_AFTER_READ#* }"
+        fi ;;
       *"spec.replicas"*) printf '1' ;;
       *"containers[0].image"*) printf 'registry.example/claw:%s' "$t" ;;
     esac
@@ -125,7 +136,7 @@ case "$args" in
     t="$(awk -v p="$pod" '$1 == p { print $2 }' "$s/pods")"
     printf 'HANDS-OF-%s' "${t:-UNKNOWN-POD-$pod}"
     # Another run rolls Brain while this copy is being taken.
-    [ -z "${MOCK_RETAG_ON_EXEC:-}" ] || printf '%s' "$MOCK_RETAG_ON_EXEC" >"$s/brain_tag"
+    [ -z "${MOCK_RETAG_ON_EXEC:-}" ] || retag "$MOCK_RETAG_ON_EXEC"
     exit 0 ;;
   *"get secret"*|*"get deploy"*|*"get statefulset"*|*"get pod"*)
     case " $args " in *" --ignore-not-found "*) exit 0 ;; esac
@@ -153,6 +164,7 @@ cluster() {
   printf '%s' "$running" >"$tmp/state/brain_tag"
   printf '%s' "$before" >"$tmp/state/prev_tag"
   : >"$tmp/state/kv"
+  : >"$tmp/state/reads"
   printf 'brain-%s %s true\n' "$running" "$running" >"$tmp/state/pods"
   rm -rf "$tmp/mount"; mkdir -p "$tmp/mount/$namespace"
   printf 'STALE' >"$mount_file"
@@ -277,12 +289,25 @@ grep -q "WARN: copying hands-binary" "$tmp/copy-fails.log" || {
   echo "copy-fails: no warning" >&2; command cat "$tmp/copy-fails.log" >&2; exit 1
 }
 
-# ── A copy that another run overtakes is dropped, not renamed over that run's file ──
+# ── A copy that another run overtakes is not left on the mount ──
+# The run that rolled Brain writes its own file, but this one must not undo it, and when
+# it is the last writer it has to leave the file of the Brain that runs: it copies again.
+# Brain is rolled while the copy is taken (the bytes in hand are dropped, not renamed)...
 cluster OLD
 run_script upgrade 0 overtaken MOCK_RETAG_ON_EXEC=LATER MOCK_APPLY_TAG=NEW TAG=NEW -- -n "$namespace" --only-brain --skip-health
-mount_is overtaken "STALE"
-grep -q "no longer runs brain-version=NEW" "$tmp/overtaken.log" || {
-  echo "overtaken: no warning that the copy was dropped" >&2; command cat "$tmp/overtaken.log" >&2; exit 1
+mount_is overtaken "HANDS-OF-LATER"
+grep -q "copying again for the Brain that runs now (attempt 1 of 3)" "$tmp/overtaken.log" || {
+  echo "overtaken: the copy was not taken again" >&2; command cat "$tmp/overtaken.log" >&2; exit 1
+}
+# ...and between the last look at the tag and the rename, which is the gap a recheck
+# before the rename cannot close: the file written is the old Brain's, so it is rewritten.
+# (Reads of the tag in a run of --only-hands: its own check, then per attempt the start,
+# the check before the rename and the check after it; the roll lands after the third.)
+cluster NEW OLD
+run_script upgrade 0 overtaken-late MOCK_RETAG_AFTER_READ="3 LATER" TAG=NEW -- -n "$namespace" --only-hands
+mount_is overtaken-late "HANDS-OF-LATER"
+grep -q "copying again for the Brain that runs now (attempt 1 of 3)" "$tmp/overtaken-late.log" || {
+  echo "overtaken-late: the file written was not replaced" >&2; command cat "$tmp/overtaken-late.log" >&2; exit 1
 }
 
 cluster NEW OLD

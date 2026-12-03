@@ -1038,6 +1038,63 @@ brain_deployed_tag() {
     -o jsonpath='{.spec.template.metadata.labels.brain-version}' 2>/dev/null || true
 }
 
+# One attempt to put the binary of the Brain that runs on the mount. Returns 0 when
+# it did, 1 when it could not (a warning says why), 2 when Brain was rolled again
+# while it ran, so that what it wrote, or was about to write, is another build's.
+_hands_copy_attempt() {
+  local bin_dir="$1" bin_dst="$2"
+  local tag brain_pod tmp="$bin_dir/.hands-binary.$$"
+
+  tag=$(brain_deployed_tag)
+  if [ -z "$tag" ]; then
+    log "  WARN: no Brain Deployment (or no brain-version label) found. Sandboxes will use the Brain HTTP fallback."
+    return 1
+  fi
+  # A Ready pod of the tag the Deployment is set to run, so that a rollout still in
+  # progress cannot hand over the binary of the pods it is replacing.
+  brain_pod=$(kubectl get pods -n "$NAMESPACE" \
+    -l "component=primus-claw-brain,brain-version=$tag" \
+    -o jsonpath="{range .items[*]}{.metadata.name}{' '}{range .status.containerStatuses[?(@.name=='brain')]}{.ready}{end}{'\n'}{end}" \
+    2>/dev/null | awk '$2 == "true" { print $1; exit }' || true)
+  if [ -z "$brain_pod" ]; then
+    log "  WARN: no Ready Brain pod with brain-version=$tag. Sandboxes will use the Brain HTTP fallback."
+    return 1
+  fi
+
+  # Written beside the target and renamed over it: a sandbox that copies the file
+  # while this runs sees the old one or the new one, never half of either.
+  # Every step is inside a condition, so a mount this host cannot write costs a
+  # warning and not the run (a rollback calls this, and must go on to re-point
+  # brain.min_version).
+  log "  Copying hands-binary from $brain_pod (brain-version=$tag) → $bin_dst ..."
+  if ! { mkdir -p "$bin_dir" \
+         && kubectl -n "$NAMESPACE" exec "$brain_pod" -c brain -- cat /app/hands-binary > "$tmp" \
+         && [ -s "$tmp" ] \
+         && chmod +x "$tmp"; }; then
+    rm -f "$tmp"
+    log "  WARN: copying hands-binary out of $brain_pod failed. Sandboxes will use the Brain HTTP fallback until it is rewritten."
+    return 1
+  fi
+  # Brain may have been rolled again while the copy ran (a second upgrade, a
+  # rollback). Renaming these bytes over what that run wrote would put the mount
+  # out of step with the Brain that runs, so they are dropped, not renamed.
+  if [ "$(brain_deployed_tag)" != "$tag" ]; then
+    rm -f "$tmp"
+    return 2
+  fi
+  if ! mv -f "$tmp" "$bin_dst"; then
+    rm -f "$tmp"
+    log "  WARN: could not move the copy of hands-binary into $bin_dst. Sandboxes will use the Brain HTTP fallback until it is rewritten."
+    return 1
+  fi
+  # And once more after the rename: a run that rolled Brain between the check above
+  # and the rename has already written its own file, which this one has just
+  # replaced. The file on the mount is then the other run's Brain's no longer.
+  [ "$(brain_deployed_tag)" = "$tag" ] || return 2
+  log "  hands-binary deployed → $bin_dst ($(wc -c < "$bin_dst") bytes)"
+  return 0
+}
+
 deploy_shared_assets() {
   if [ -z "$CLAW_DEPLOY_ROOT" ]; then
     log "CLAW_DEPLOY_ROOT empty — Brain serves hands-binary via HTTP, skip shared asset deploy."
@@ -1053,53 +1110,17 @@ deploy_shared_assets() {
     return 0
   fi
 
-  local tag brain_pod
-  tag=$(brain_deployed_tag)
-  if [ -z "$tag" ]; then
-    log "  WARN: no Brain Deployment (or no brain-version label) found. Sandboxes will use the Brain HTTP fallback."
-    return 0
-  fi
-  # A Ready pod of the tag the Deployment is set to run, so that a rollout still in
-  # progress cannot hand over the binary of the pods it is replacing.
-  brain_pod=$(kubectl get pods -n "$NAMESPACE" \
-    -l "component=primus-claw-brain,brain-version=$tag" \
-    -o jsonpath="{range .items[*]}{.metadata.name}{' '}{range .status.containerStatuses[?(@.name=='brain')]}{.ready}{end}{'\n'}{end}" \
-    2>/dev/null | awk '$2 == "true" { print $1; exit }' || true)
-  if [ -z "$brain_pod" ]; then
-    log "  WARN: no Ready Brain pod with brain-version=$tag. Sandboxes will use the Brain HTTP fallback."
-    return 0
-  fi
-
-  # Written beside the target and renamed over it: a sandbox that copies the file
-  # while this runs sees the old one or the new one, never half of either.
-  # Every step is inside a condition, so a mount this host cannot write costs a
-  # warning and not the run (a rollback calls this, and must go on to re-point
-  # brain.min_version).
-  local tmp="$bin_dir/.hands-binary.$$"
-  log "  Copying hands-binary from $brain_pod (brain-version=$tag) → $bin_dst ..."
-  if ! { mkdir -p "$bin_dir" \
-         && kubectl -n "$NAMESPACE" exec "$brain_pod" -c brain -- cat /app/hands-binary > "$tmp" \
-         && [ -s "$tmp" ] \
-         && chmod +x "$tmp"; }; then
-    rm -f "$tmp"
-    log "  WARN: copying hands-binary out of $brain_pod failed. Sandboxes will use the Brain HTTP fallback until it is rewritten."
-    return 0
-  fi
-  # Brain may have been rolled again while the copy ran (a second upgrade, a
-  # rollback). The bytes in hand are then another build's, and renaming them over
-  # what that run wrote would put the mount out of step with the Brain that runs.
-  # Its own run writes the file for its Brain, so this one steps aside.
-  if [ "$(brain_deployed_tag)" != "$tag" ]; then
-    rm -f "$tmp"
-    log "  WARN: Brain no longer runs brain-version=$tag, so the copy was dropped and the mount left as it is (the run that changed Brain writes its own)."
-    return 0
-  fi
-  if mv -f "$tmp" "$bin_dst"; then
-    log "  hands-binary deployed → $bin_dst ($(wc -c < "$bin_dst") bytes)"
-  else
-    rm -f "$tmp"
-    log "  WARN: could not move the copy of hands-binary into $bin_dst. Sandboxes will use the Brain HTTP fallback until it is rewritten."
-  fi
+  # No lock is taken, so two runs on one namespace can overlap; each one that finds
+  # Brain rolled under it copies again for the Brain that runs now, which is how
+  # the last writer ends up holding the right file.
+  local attempt rc
+  for attempt in 1 2 3; do
+    rc=0
+    _hands_copy_attempt "$bin_dir" "$bin_dst" || rc=$?
+    [ "$rc" -eq 2 ] || return 0
+    log "  Brain was rolled again while hands-binary was copied; copying again for the Brain that runs now (attempt $attempt of 3) ..."
+  done
+  log "  WARN: Brain kept changing under the copy, so hands-binary on the mount may not be the Brain's that runs. Once the rollout settles, run: bash deploy/upgrade.sh -n $NAMESPACE --only-hands (TAG = the tag Brain runs)."
 }
 
 # ── Auto-discover S3_* values from the minio namespace ──────────────────
