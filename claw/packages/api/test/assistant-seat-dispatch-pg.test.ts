@@ -87,6 +87,7 @@
  *   D43g a send now whose command went but whose noting failed once: noted under the seat's lock by the repair, and nothing is sent again
  *   D43h the same when the repair fails too: the call made again sends the same command (into the session it first went to), which is noted then
  *   D43i the same, when the turn ended before the command was noted: the end is read when it is, and the task is answered
+ *   D43k a stop that comes while the failed send is being repaired waits for the seat's lock, finds the command noted, and cancels it
  *   D47 a machine that went offline reports nothing now: its task's status in the router's list says the machine is offline (not what
  *       its terminal last said) and no terminal facts are attached
  *   D47b nothing is said of a stuck terminal by a sweep that reads its seat as offline
@@ -2309,5 +2310,52 @@ describe("seat dispatch", { skip }, () => {
       assert.equal(done.outcome, "answered");
       assert.equal((await prompted(cid)).length, 0, "nothing more was sent (the first was collected)");
     } finally { await undo(); }
+  });
+  test("D43k a stop that comes while the failed send is being repaired waits for the seat's lock, finds the command noted, and cancels it", async () => {
+    const alice = await w.user("alice");
+    const { cid, out, turn } = await waitingTask(alice);
+    const { db } = await import("../src/infra/db.js");
+    const gate = await db.pool.connect();
+    // The first noting of the task fails; the repair's noting then waits at a gate the test holds, so the stop can be sent while it does.
+    await w.q("CREATE SEQUENCE IF NOT EXISTS d43k_seq");
+    await w.q(`CREATE OR REPLACE FUNCTION d43k_fn() RETURNS trigger AS $$
+      DECLARE n bigint;
+      BEGIN
+        IF NEW.source = 'remote' AND NEW.kind = 'progress' THEN
+          n := nextval('d43k_seq');
+          IF n = 1 THEN RAISE EXCEPTION 'd43k injected'; END IF;
+          IF n = 2 THEN PERFORM pg_advisory_lock(7431); PERFORM pg_advisory_unlock(7431); END IF;
+        END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql`);
+    await w.q("CREATE TRIGGER d43k_trg BEFORE INSERT ON claw_work_item_events FOR EACH ROW EXECUTE FUNCTION d43k_fn()");
+    const waiting = async () => Number((await w.q(
+      "SELECT COUNT(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    ))[0].n);
+    try {
+      await gate.query("SELECT pg_advisory_lock(7431)");
+      const sending = tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
+      sending.catch(() => undefined);
+      await until("the repair waits at the gate", waiting, (n) => n >= 1);
+      assert.equal((await prompted(cid)).length, 1, "the command went");
+      const stopping = tools.workStop(await userTurn(alice, "不要了"), { item_id: String(out.item_id), reason: "not needed" });
+      stopping.catch(() => undefined);
+      await until("the stop waits for the seat's lock", waiting, (n) => n >= 2);
+      const early = await Promise.race([stopping.then(() => "stopped"), new Promise((r) => setTimeout(() => r("waiting"), 300))]);
+      assert.equal(early, "waiting", "the stop cannot come between the queued command and its noting");
+      await gate.query("SELECT pg_advisory_unlock(7431)");
+      await assert.rejects(sending, /d43k injected/);
+      await stopping;
+      const it = await item(out.item_id);
+      assert.deepEqual([it.board_state, it.outcome], ["done", "stopped"], "stopped, and not opened again by the repair");
+      assert.equal((await w.q("SELECT 1 FROM claw_remote_commands WHERE connector_id = $1 AND type = 'cancel'", [cid])).length, 1,
+        "the stop found the command noted, and cancelled it");
+    } finally {
+      await gate.query("SELECT pg_advisory_unlock_all()").catch(() => undefined);
+      gate.release();
+      await w.q("DROP TRIGGER IF EXISTS d43k_trg ON claw_work_item_events");
+      await w.q("DROP FUNCTION IF EXISTS d43k_fn()");
+      await w.q("DROP SEQUENCE IF EXISTS d43k_seq");
+    }
   });
 });
