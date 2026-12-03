@@ -91,6 +91,11 @@ export interface ConnectorTiming extends SessionTiming {
   lookSoonMs: number;
   /** How long the command that lists the open sessions may take before the check is refused as unanswerable. */
   attachCliMs: number;
+  /**
+   * How long a heartbeat waits for the look at what holds the conversations (that command, the registry, the scan for rows that
+   * cannot be read) before it says `unknown` of them. A look that answers later is reported by one more heartbeat.
+   */
+  lookCapMs: number;
   /** A session whose transcript was written this recently is still in someone's hands. */
   recentWriteMs: number;
   /**
@@ -156,6 +161,7 @@ export const DEFAULT_TIMING: ConnectorTiming = {
   sessionsWatchMs: 10_000,
   lookSoonMs: 1_000,
   attachCliMs: 8_000,
+  lookCapMs: 3_000,
   recentWriteMs: 10_000,
   authFailLimit: 4,
   authFailWindowMs: 120_000,
@@ -454,6 +460,8 @@ export class Connector {
         catalogMs: this.timing.catalogMs, cliTimeoutMs: this.timing.attachCliMs, recentWriteMs: this.timing.recentWriteMs,
         attachedRefs: () => this.manager.attachedRefs(a.id),
         onRegistryChange: () => this.lookSoon(support),
+        lookCapMs: this.timing.lookCapMs,
+        onLateLook: () => this.requestHeartbeat(),
       });
       this.attach.set(a.id, support);
     }

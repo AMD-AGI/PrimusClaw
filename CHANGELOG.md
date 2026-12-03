@@ -569,6 +569,15 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Connector: a heartbeat that could not get the look at what holds the conversations in time left the phone with `unknown` of every conversation
+  until the next heartbeat, however soon the look answered. A heartbeat waits 3 seconds for that look (`claude agents --json`, the registry
+  rows, the scan for rows that cannot be read) and says `unknown` of them when it is slower, which is the case where a machine is loaded or a disk
+  stalls: starting the command alone can take seconds. What it took as told to the phone was what the registry said at that moment, so the cheap
+  look that runs every few seconds found nothing to report when the look answered, and the phone kept `unknown` (a conversation neither
+  idle nor working, nothing typed into its terminal) for the rest of the heartbeat interval. The look is now kept when it answers after the heartbeat that gave up on it, and one more heartbeat is sent
+  the moment it does, with what it found (at most one for each look that was too slow, however slow; a heartbeat that was still waiting for it
+  tells the phone itself, and a change since is reported as before). Needs nothing of Claw.
+
 - Claw: a retained container whose workload no longer exists held up every new sandbox in the fleet, and was stopped and
   put back every minute. A retention is released when a live-work read inside its container says nothing is running, and a
   workload that is gone cannot answer, so its two records (`hands.retained-*` and `retention.*`) stood for ever. Each sweep
