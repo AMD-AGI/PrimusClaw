@@ -1015,14 +1015,29 @@ kubectl_apply() {
 }
 
 # ── Deploy Hands binary to shared storage ─────────────────────────────────
-# Extract the Bun-compiled Hands binary from the image to a per-namespace
-# subdirectory under CLAW_DEPLOY_ROOT. dev/prod can share the same root mount
-# without clobbering each other's binary.
+# A sandbox runs the Hands binary on the mount only if its sha256 is the one of the
+# binary the Brain that starts it carries (Brain hashes its own /app/hands-binary
+# at start; see sandbox/hands-digest.ts in the Brain package). A file of any other
+# build is never run: the sandbox downloads from Brain instead, ~90MB each. So the
+# mount has to hold Brain's own bytes, and the one place that is certain to hold
+# them is a Ready Brain pod. The source is therefore that pod's /app/hands-binary,
+# never the API pod (an API that is not rolled with Brain is another build) and never
+# a TAG somebody typed: this is called once the Brain pods that will serve are Ready.
 #
 # Layout:  $CLAW_DEPLOY_ROOT/$NAMESPACE/hands-binary
 # Brain reads the same path via config.ts (LOCAL_MODE_HANDS_BINARY).
 #
 # Skipped entirely when CLAW_DEPLOY_ROOT is empty (Brain serves binary via HTTP).
+# A failed copy only warns: the old file then does not match Brain's, and sandboxes
+# fall back to Brain HTTP, which works.
+
+# The tag Brain's Deployment is set to run: the brain-version label of its pod
+# template, which the chart sets to image.tag. Empty when there is no Deployment.
+brain_deployed_tag() {
+  kubectl get deployment/primus-claw-brain -n "$NAMESPACE" \
+    -o jsonpath='{.spec.template.metadata.labels.brain-version}' 2>/dev/null || true
+}
+
 deploy_shared_assets() {
   if [ -z "$CLAW_DEPLOY_ROOT" ]; then
     log "CLAW_DEPLOY_ROOT empty — Brain serves hands-binary via HTTP, skip shared asset deploy."
@@ -1033,82 +1048,44 @@ deploy_shared_assets() {
   local bin_dst="$bin_dir/hands-binary"
 
   log "Deploying hands-binary to $bin_dst ..."
-
-  # IMG is exported by build.sh; fall back to REGISTRY/REPOSITORY:TAG when build was skipped.
-  local img="${IMG:-${REGISTRY}/${REPOSITORY}:${TAG}}"
   if $DRY_RUN; then
-    log "[dry-run] extract hands-binary from $img → $bin_dst"
+    log "[dry-run] copy /app/hands-binary out of a Ready Brain pod → $bin_dst"
     return 0
   fi
 
-  mkdir -p "$bin_dir"
+  local tag brain_pod
+  tag=$(brain_deployed_tag)
+  if [ -z "$tag" ]; then
+    log "  WARN: no Brain Deployment (or no brain-version label) found. Sandboxes will use the Brain HTTP fallback."
+    return 0
+  fi
+  # A Ready pod of the tag the Deployment is set to run, so that a rollout still in
+  # progress cannot hand over the binary of the pods it is replacing.
+  brain_pod=$(kubectl get pods -n "$NAMESPACE" \
+    -l "component=primus-claw-brain,brain-version=$tag" \
+    -o jsonpath="{range .items[*]}{.metadata.name}{' '}{range .status.containerStatuses[?(@.name=='brain')]}{.ready}{end}{'\n'}{end}" \
+    2>/dev/null | awk '$2 == "true" { print $1; exit }' || true)
+  if [ -z "$brain_pod" ]; then
+    log "  WARN: no Ready Brain pod with brain-version=$tag. Sandboxes will use the Brain HTTP fallback."
+    return 0
+  fi
 
-  # Wait for an API pod with the new image to be ready, then kubectl cp from it.
-  local api_pod
-  api_pod=$(kubectl -n "$NAMESPACE" get pod -l component=primus-claw-api -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-
-  if [ -n "$api_pod" ]; then
-    log "  Copying hands-binary from $api_pod → $bin_dst ..."
-    kubectl -n "$NAMESPACE" exec "$api_pod" -- cat /app/hands-binary > "$bin_dst" \
-      && chmod +x "$bin_dst" \
-      && log "  hands-binary deployed → $bin_dst ($(wc -c < "$bin_dst") bytes)" \
-      || log "  WARN: kubectl exec cat failed. Brain will serve binary via HTTP fallback."
+  # Written beside the target and renamed over it: a sandbox that copies the file
+  # while this runs sees the old one or the new one, never half of either.
+  # Every step is inside the condition, so a mount this host cannot write costs a
+  # warning and not the run (a rollback calls this, and must go on to re-point
+  # brain.min_version).
+  local tmp="$bin_dir/.hands-binary.$$"
+  log "  Copying hands-binary from $brain_pod (brain-version=$tag) → $bin_dst ..."
+  if mkdir -p "$bin_dir" \
+     && kubectl -n "$NAMESPACE" exec "$brain_pod" -c brain -- cat /app/hands-binary > "$tmp" \
+     && [ -s "$tmp" ] \
+     && chmod +x "$tmp" \
+     && mv -f "$tmp" "$bin_dst"; then
+    log "  hands-binary deployed → $bin_dst ($(wc -c < "$bin_dst") bytes)"
   else
-    log "  WARN: no running API pod found. Brain will serve binary via HTTP fallback."
-  fi
-}
-
-# ── Deploy Hands binary straight from the built image ─────────────────────
-# Extracts /app/hands-binary from the local docker image and writes it to
-# shared storage, without touching any cluster pod. Used by
-# `upgrade.sh --only-hands` so the Hands binary can be refreshed in isolation
-# (no API/Brain rollout). Pairs with build.sh, which produces/pushes the image
-# and exports IMG/TAG.
-#
-# Layout:  $CLAW_DEPLOY_ROOT/$NAMESPACE/hands-binary  (same path as Brain reads)
-deploy_hands_from_image() {
-  if [ -z "$CLAW_DEPLOY_ROOT" ]; then
-    log "CLAW_DEPLOY_ROOT empty — nothing to do (Brain serves hands-binary via HTTP)."
-    return 0
-  fi
-
-  local bin_dir="$CLAW_DEPLOY_ROOT/$NAMESPACE"
-  local bin_dst="$bin_dir/hands-binary"
-  local img="${IMG:-${REGISTRY}/${REPOSITORY}:${TAG}}"
-
-  log "Deploying hands-binary from image $img → $bin_dst ..."
-  if $DRY_RUN; then
-    log "[dry-run] docker create $img + stream /app/hands-binary → $bin_dst"
-    return 0
-  fi
-
-  mkdir -p "$bin_dir"
-
-  local cid
-  cid=$(docker create "$img") || fail "docker create failed for image $img"
-
-  # Stream the file out as a tar archive on stdout (`docker cp SRC -`) and
-  # untar to stdout locally. We deliberately AVOID `docker cp SRC <hostpath>`:
-  # docker resolves <hostpath> on the docker DAEMON host, not where this script
-  # runs. When the daemon is remote (or the shared-storage mount only exists on
-  # the operator host) that path is missing daemon-side and docker cp fails with
-  # "invalid output path: directory ... does not exist". A stdout stream always
-  # lands on the LOCAL filesystem regardless of where the daemon lives, mirroring
-  # the `kubectl exec ... cat > file` approach used by deploy_shared_assets.
-  if docker cp "$cid:/app/hands-binary" - | tar -xO > "$bin_dst"; then
-    docker rm -f "$cid" >/dev/null 2>&1 || true
-    local sz
-    sz=$(wc -c < "$bin_dst" 2>/dev/null || echo 0)
-    if [ "$sz" -le 0 ]; then
-      rm -f "$bin_dst" 2>/dev/null || true
-      fail "extracted hands-binary is empty (image $img)"
-    fi
-    chmod +x "$bin_dst"
-    log "  hands-binary deployed → $bin_dst ($sz bytes)"
-  else
-    docker rm -f "$cid" >/dev/null 2>&1 || true
-    rm -f "$bin_dst" 2>/dev/null || true
-    fail "extracting /app/hands-binary failed from image $img"
+    rm -f "$tmp"
+    log "  WARN: copying hands-binary out of $brain_pod failed. Sandboxes will use the Brain HTTP fallback until it is rewritten."
   fi
 }
 

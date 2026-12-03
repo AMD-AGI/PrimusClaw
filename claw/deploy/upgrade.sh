@@ -68,13 +68,21 @@ Required:
 Flags:
   --only-api             Upgrade only the API deployment
   --only-brain           Upgrade only the Brain deployment
-  --only-hands           Only refresh hands-binary on shared storage: pulls
-                         $REGISTRY/$REPOSITORY:$TAG, streams /app/hands-binary out of it
-                         and writes it to CLAW_DEPLOY_ROOT — no API/Brain rollout.
+  --only-hands           Only rewrite hands-binary on shared storage from the Brain
+                         that runs, a Ready Brain pod's own /app/hands-binary — no
+                         API/Brain rollout. A sandbox runs the shared file only if it
+                         is the binary Brain itself carries, so this cannot ship a
+                         different Hands: TAG must be the tag Brain runs (else it
+                         refuses; to ship a new Hands, upgrade Brain). Use it to
+                         repair a file that was replaced or lost, or after Brain was
+                         rolled some other way (helm by hand, the top-level
+                         deploy/upgrade.sh), which never touches the mount.
   --skip-health          Skip post-upgrade health probes
-  --skip-shared-assets   Skip copying hands-binary to CLAW_DEPLOY_ROOT
+  --skip-shared-assets   Skip writing hands-binary to CLAW_DEPLOY_ROOT
                          (use when operator host has no weka/shared-storage mount;
-                          sandbox falls back to Brain HTTP download automatically)
+                          the file there is left as it is, and a sandbox uses it
+                          only while it is still Brain's own binary, otherwise it
+                          downloads from Brain automatically)
   --rollback             Roll the Brain deployment back to its previous version.
                          Use this instead of a bare `kubectl rollout undo`: undo
                          reverts the pods but leaves brain.min_version naming the
@@ -84,6 +92,9 @@ Flags:
                          This reverts the pods, waits for them, re-points
                          brain.min_version at whatever tag the cluster now runs,
                          and verifies the pods report they are taking work again.
+                         It also rewrites the hands-binary on shared storage from
+                         the reverted pods (unless --skip-shared-assets), so the
+                         mount keeps matching the Brain that runs.
                          TAG is not required (and is ignored): the tag to bless is
                          read from the cluster, never typed.
   --dry-run              Preview only, no apply
@@ -108,7 +119,7 @@ source "$SCRIPT_DIR/common.sh"
 
 # TAG is required: image building was removed from the upgrade path. Build &
 # push $REGISTRY/$REPOSITORY:<tag> out-of-band (e.g. deploy/build.sh) first. IMG is
-# consumed by health checks and deploy_hands_from_image / deploy_shared_assets.
+# consumed by the health checks.
 if [[ -z "$TAG" ]] && ! $ROLLBACK; then
   fail "TAG is required (image building was removed). Pass TAG=claw-<version> for a release (docker.io/rocm/primusclaw), or build & push $REGISTRY/$REPOSITORY:<tag> out-of-band (e.g. deploy/build.sh) and pass TAG=<tag>."
 fi
@@ -131,11 +142,11 @@ UPGRADE_API=true
 UPGRADE_BRAIN=true
 if $ONLY_API;   then UPGRADE_BRAIN=false; fi
 if $ONLY_BRAIN; then UPGRADE_API=false;   fi
-# --only-hands refreshes just the hands-binary: no Deployment rollout at all.
+# --only-hands rewrites just the shared hands-binary: no Deployment rollout at all.
 if $ONLY_HANDS; then UPGRADE_API=false; UPGRADE_BRAIN=false; fi
-# --rollback reverts Brain and nothing else. Without this the API upgrade and
-# the shared-asset copy above it would still run first -- and with no TAG, they
-# would push an empty image reference at the cluster.
+# --rollback reverts Brain and nothing else. Without this the API upgrade
+# above it would still run first -- and with no TAG, it would push an empty
+# image reference at the cluster.
 #
 # Refuse the combinations rather than silently winning over them: someone who
 # typed --rollback --only-api meant something this script is not going to do,
@@ -143,10 +154,9 @@ if $ONLY_HANDS; then UPGRADE_API=false; UPGRADE_BRAIN=false; fi
 # incident on top of the one being rolled back.
 if $ROLLBACK; then
   if $ONLY_API;   then fail "--rollback cannot be combined with --only-api (rollback is Brain-only; roll the API back with 'kubectl rollout undo deployment/primus-claw-api -n $NAMESPACE_EXPLICIT')."; fi
-  if $ONLY_HANDS; then fail "--rollback cannot be combined with --only-hands (rollback changes no binaries; the reverted pods carry their own)."; fi
+  if $ONLY_HANDS; then fail "--rollback cannot be combined with --only-hands (a rollback already rewrites the shared hands-binary from the reverted pods)."; fi
   UPGRADE_API=false
   ONLY_HANDS=false
-  SKIP_SHARED_ASSETS=true
 fi
 
 if $ROLLBACK; then
@@ -233,19 +243,34 @@ if $UPGRADE_API; then
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 1.5. Deploy hands-binary to shared storage (after API is ready)
+# 1.5. hands-binary on shared storage
 # ═══════════════════════════════════════════════════════════════════════════
-if $ROLLBACK; then
-  : # a rollback changes no binaries; the reverted pods carry their own
-elif $ONLY_HANDS; then
-  log "═══ Refreshing hands-binary only ═══"
-  deploy_hands_from_image
-elif $UPGRADE_BRAIN; then
+# A sandbox runs the shared file only if it is the binary Brain itself carries, so
+# the mount has to be written from the Brain that serves (deploy_shared_assets in
+# common.sh reads a Ready Brain pod), and only once those pods are Ready. Every
+# path that changes which Brain runs calls this at that point: upgrade_brain, the
+# first install below, and rollback_brain. A path that leaves Brain alone
+# (--only-api) leaves the mount alone, and --only-hands writes it from the Brain
+# that already runs.
+refresh_shared_hands() {
   if $SKIP_SHARED_ASSETS; then
-    log "--skip-shared-assets set; sandbox will pull hands-binary via Brain HTTP fallback."
+    log "--skip-shared-assets set; the hands-binary on shared storage is left as it is. A sandbox uses it only while it is still Brain's own binary, otherwise it downloads from Brain."
   else
     deploy_shared_assets
   fi
+}
+
+if $ONLY_HANDS; then
+  log "═══ Rewriting hands-binary on shared storage ═══"
+  # Hands runs on shared storage only as a copy of Brain's own binary, so a binary of
+  # any other tag could not reach a sandbox. Refuse rather than do a no-op that reads
+  # as a Hands upgrade.
+  RUNNING_BRAIN_TAG="$(brain_deployed_tag)"
+  [ -n "$RUNNING_BRAIN_TAG" ] \
+    || fail "--only-hands: found no Brain Deployment (primus-claw-brain) in $NAMESPACE to take the binary from."
+  [ "$RUNNING_BRAIN_TAG" = "$TAG" ] \
+    || fail "--only-hands: Brain in $NAMESPACE runs $RUNNING_BRAIN_TAG, not TAG=$TAG. A sandbox runs the shared hands-binary only if it is the binary Brain itself carries, so a Hands of another tag cannot reach a sandbox: upgrade Brain to $TAG (omit the flag, or --only-brain) instead. To rewrite the shared file from the Brain that runs, pass TAG=$RUNNING_BRAIN_TAG."
+  refresh_shared_hands
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -448,6 +473,7 @@ rollback_brain() {
     log "[dry-run] kubectl rollout undo deployment/primus-claw-brain -n $NAMESPACE"
     log "[dry-run] wait for $replicas pod(s) Ready → rewrite brain.min_version to the"
     log "[dry-run] reverted tag → verify /health reports the pods are taking work"
+    refresh_shared_hands
     return 0
   fi
 
@@ -492,6 +518,11 @@ brain.min_version was NOT rewritten, so it still names the tag you rolled away f
 rewritten. The fleet is drained and will not take work. Set it by hand: \
 POST /v1/internal/brain/min-version {\"minVersion\":\"$tag\"}"
 
+  # The reverted pods are the Brain that serves again: the mount holds the newer
+  # binary the Brain just rolled away from, which none of them matches. After the
+  # key, so the fleet takes work again first; a failed copy only warns.
+  refresh_shared_hands
+
   ROLLBACK_TAG="$tag"
   ROLLBACK_IMG=$(kubectl get deployment/primus-claw-brain -n "$NAMESPACE" \
     -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
@@ -531,6 +562,11 @@ Rollback with: kubectl rollout undo deployment/primus-claw-brain -n $NAMESPACE"
   log "Brain upgrade: new pods Ready. Signaling old pods to drain (min_version=$TAG) ..."
   nats_kv_put "brain.min_version" "$TAG" \
     || fail "Failed to write brain.min_version. Abort rollout to avoid mixed scheduling behavior."
+
+  # The new pods are the Brain that serves from here on: put their own hands-binary
+  # on the mount. After the key, not before it, so a slow mount does not hold the
+  # old pods' drain; a failed copy only warns.
+  refresh_shared_hands
 
   # Step 4: wait for rollout complete.
   # Timeout must exceed brain-deployment.yaml::terminationGracePeriodSeconds
@@ -577,10 +613,12 @@ if $UPGRADE_BRAIN; then
       if ! wait_pods_ready "primus-claw-brain" "deployment" 300; then
         log "WARNING: Brain pods not fully Ready within 300s."
       fi
+      refresh_shared_hands
     fi
   else
-    log "[dry-run] upgrade_brain (apply → wait Ready → signal → wait complete)"
+    log "[dry-run] upgrade_brain (apply → wait Ready → signal → hands-binary → wait complete)"
     kubectl apply -n "$NAMESPACE" -f "$WORK_DIR/brain-deployment.yaml" --dry-run=client
+    refresh_shared_hands
   fi
   log "Brain upgrade applied."
 fi

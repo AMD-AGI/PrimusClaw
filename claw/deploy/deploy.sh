@@ -37,7 +37,7 @@ for arg in "$@"; do
       echo "  Without REGISTRY the image is the release docker.io/rocm/primusclaw:<TAG>, TAG defaulting to claw-latest;"
       echo "  with one it is \$REGISTRY/claw:<TAG> (REPOSITORY overrides claw), TAG defaulting to latest."
       echo "  DOMAIN is required (cluster ingress host); pass DOMAIN=<host> or set in values.<ns>.env."
-      echo "  --skip-shared-assets: do not cp hands-binary into CLAW_DEPLOY_ROOT (use when host has no weka mount)."
+      echo "  --skip-shared-assets: do not write hands-binary into CLAW_DEPLOY_ROOT (use when host has no weka mount); a sandbox then uses the file there only if it is Brain's own binary, else downloads it from Brain."
       echo "  PG_SSL_NO_VERIFY=true: keep api's PG connection encrypted but skip server-cert validation (needed for PGO's own CA)."
       echo "  SANDBOX_NAMESPACE: where the agent-sandbox control plane runs (router URL is derived from it)."
       echo "  SANDBOX_WORKLOAD_NAMESPACE: where sandboxes land; empty keeps the chart default."
@@ -75,8 +75,7 @@ PGO_WAIT_TIMEOUT="${PGO_WAIT_TIMEOUT:-180}"
 # docker.io/rocm/primusclaw:<TAG> (common.sh), TAG defaulting to claw-latest; an
 # image of your own is built and pushed out-of-band (e.g. deploy/build.sh) as
 # $REGISTRY/$REPOSITORY:<tag>, TAG defaulting to latest. IMG is used by health
-# checks and the hands-binary extraction helpers (deploy_shared_assets /
-# deploy_hands_from_image).
+# checks.
 if [ "$REGISTRY/$REPOSITORY" = docker.io/rocm/primusclaw ]; then TAG="${TAG:-claw-latest}"; else TAG="${TAG:-latest}"; fi
 IMG="${IMG:-$REGISTRY/$REPOSITORY:$TAG}"
 export TAG IMG
@@ -457,16 +456,6 @@ else
 fi
 
 # ═══════════════════════════════════════════════════════════════════
-# Step 3.5: Deploy Hands source + Node tarball to CLAW_DEPLOY_ROOT
-# ═══════════════════════════════════════════════════════════════════
-log "Step 3.5: Shared volume asset deploy ..."
-if $SKIP_SHARED_ASSETS; then
-  log "  --skip-shared-assets set; sandbox will pull hands-binary via Brain HTTP fallback."
-else
-  deploy_shared_assets
-fi
-
-# ═══════════════════════════════════════════════════════════════════
 # Step 4: Apply Claw chart
 # ═══════════════════════════════════════════════════════════════════
 log "Step 4/7: Applying Claw Helm chart ..."
@@ -785,6 +774,20 @@ if ! $DRY_RUN; then
   log "Rollout complete."
 else
   log "Step 5/7: [dry-run] Skipping rollout wait."
+fi
+
+# ═══════════════════════════════════════════════════════════════════
+# Step 5.5: hands-binary on the shared volume (CLAW_DEPLOY_ROOT)
+# ═══════════════════════════════════════════════════════════════════
+# A sandbox runs the shared file only if it is the binary Brain itself carries, so it
+# is written from a Ready Brain pod of this release, after the rollout: before the
+# chart is applied there is no such pod, and the API pod of the release being replaced
+# would hand over the old binary.
+log "Step 5.5: Shared volume asset deploy ..."
+if $SKIP_SHARED_ASSETS; then
+  log "  --skip-shared-assets set; the hands-binary on the shared volume is left as it is. A sandbox uses it only while it is still Brain's own binary, otherwise it downloads from Brain."
+else
+  deploy_shared_assets
 fi
 
 # ═══════════════════════════════════════════════════════════════════

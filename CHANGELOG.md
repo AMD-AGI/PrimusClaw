@@ -345,9 +345,15 @@ release version, and its `appVersion` stays `latest`.
   mismatching file now fails the bootstrap with an error naming each source tried, where it used to start. The image's own `/app/hands-binary` is still tried first and, where it works, no shared file is looked at. Where the mount is writable by sandboxes (an NFS export without root squash), a file written there could
   otherwise have started inside every sandbox, the ones that hold the Hands token and the user's keys included. A Brain that cannot hash its
   binary (no file at `BRAIN_BUNDLED_HANDS_BINARY`) does not offer the shared source and logs `brain.hands_digest.unavailable`; the digest is not
-  taken at all when `CLAW_DEPLOY_ROOT` is empty. Not compatible with a mount that holds a binary of another build than the Brain's image (`deploy.sh` and
-  `upgrade.sh --only-hands` write the image's own): a sandbox whose image has no usable `/app/hands-binary` now downloads from Brain, as it does with no mount. A Hands that an earlier Brain
-  started straight from the mount is still found and replaced by the in-place restart.
+  taken at all when `CLAW_DEPLOY_ROOT` is empty. Not compatible with a mount that holds a binary of another build than the Brain's: a sandbox whose image has no usable
+  `/app/hands-binary` now downloads from Brain, as it does with no mount. So `claw/deploy/deploy.sh` and `claw/deploy/upgrade.sh` write the mount from a Ready Brain pod of the
+  release that now runs (its own `/app/hands-binary`, renamed into place; a failed copy only warns), once those pods are Ready: after the rollout in `deploy.sh` (it copied before the
+  chart was applied, from the API pod of the release being replaced), after the new pods are Ready in a full upgrade and in `--only-brain` (which copied from an API pod it had not
+  upgraded), and after `brain.min_version` is re-pointed in `--rollback` (which left the newer binary behind). `upgrade.sh --only-hands` rewrites the file from the Brain that runs
+  and refuses a TAG other than the one Brain runs, because a Hands of another tag could not reach a sandbox. `--only-api` and `--skip-shared-assets` leave the mount as it is. A Brain rolled any other way
+  (`helm upgrade` by hand, the top-level `deploy/upgrade.sh`) leaves the old file, and its sandboxes download from Brain until `upgrade.sh -n <ns> --only-hands` (TAG the one Brain runs)
+  rewrites it. The in-place restart goes through the same sources, so one that reaches the shared source copies and hashes the file first (seconds for ~90MB, and the
+  download after a mismatch), inside its existing `SANDBOX_HANDS_RESTART_EXEC_DEADLINE_MS`. A Hands that an earlier Brain started straight from the mount is still found and replaced by the in-place restart.
 - Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no
   longer hears that it started and how it ended (the personal agent's two lines, and a "Run completed" card per review), and the
   one who asked no longer hears that it waits for a slot, started or approved but is not merged yet. Instead Claw sends the person
