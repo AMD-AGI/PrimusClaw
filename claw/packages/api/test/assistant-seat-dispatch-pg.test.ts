@@ -73,12 +73,14 @@
  *       task of the seat, or from a turn that is not the user's own
  *   D44 a task queued for a terminal over half an hour with no write to its transcript in that time is said once, in the user's language,
  *       by Claw itself; not when the transcript is being written, nor when the person at the terminal is asked something
+ *   D44e a stuck task for a terminal that can only be watched is told so, never as waiting for its turn to end
  *   D44d the stuck-terminal line is decided under the seat's lock: not while another call works on the seat, and then once
  *   D45 the router's item list says how long a task has queued, what its terminal reports and whether it can be typed into
  *   D46 send now for a seat whose session already holds its terminal's conversation: typed in through that session while a person's
  *       turn runs there, never into a new session
  *   D43c a send now that cannot start the task (the user has no free slot) types nothing and is never told as typed
  *   D43d a send now for a seat that is working on a task of Claw's is refused (seat_busy): nothing typed, the task stays queued
+ *   D43e what a send now that typed nothing tells the router names the reason the task waits for now
  *   D47 a machine that went offline reports nothing now: its task's status in the router's list says the machine is offline (not what
  *       its terminal last said) and no terminal facts are attached
  *   D47b nothing is said of a stuck terminal by a sweep that reads its seat as offline
@@ -2143,5 +2145,32 @@ describe("seat dispatch", { skip }, () => {
     assert.equal(code, "seat_busy");
     assert.equal((await prompted(cid)).length, before, "nothing was typed");
     assert.equal((await item(waiting.item_id)).params.queued, "in_terminal", "and it still waits");
+  });
+  test("D44e a stuck task for a terminal that can only be watched is told so, never as waiting for its turn to end", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe("alice");
+    const MIN = 60_000;
+    const cid = await machine("alice", "devbox", [claude(), watchOnly(5 * 3600, "idle")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1");
+    assert.equal(out.queued_reason, "in_terminal", JSON.stringify(out));
+    await dispatch.runErrandSweep("alice", Date.now() + 31 * MIN);
+    const told = (await notices()).filter((n) => /看起来不对/.test(String(n.text)));
+    assert.equal(told.length, 1, JSON.stringify(await notices()));
+    assert.match(String(told[0]!.text), /终端显示它空闲，在等输入/);
+    assert.match(String(told[0]!.text), /那个终端只能看、不能打字，所以只要那个对话还开在那个终端里，它就发不出去/);
+    assert.doesNotMatch(String(told[0]!.text), /现在发|跑完|结束|关闭/);
+    // The same facts in the router's list.
+    const line = prompts.formatManifestLine((await role.routerManifest("alice")).find((m) => m.itemId === out.item_id)!, new Date(Date.now() + 31 * MIN));
+    assert.match(line, /terminal reports it is at its prompt/, line);
+    assert.match(line, /stays queued for as long as that conversation is open in that terminal/, line);
+    assert.doesNotMatch(line, /send_now/, line);
+  });
+
+  test("D43e what a send now that typed nothing tells the router names the reason the task waits for now", () => {
+    assert.match(dispatch.notTypedNote("in_terminal"), /^Nothing was typed in: the task stays queued \(the user has too many active items for it to start now\)\./);
+    assert.match(dispatch.notTypedNote("seat_busy"), /\(its seat became busy\)/);
+    assert.match(dispatch.notTypedNote("machine_offline"), /\(its seat's machine went offline\)/);
+    for (const r of ["in_terminal", "seat_busy", "machine_offline"] as const) assert.match(dispatch.notTypedNote(r), /never that it was typed in/);
   });
 });

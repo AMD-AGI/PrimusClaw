@@ -300,8 +300,8 @@ function planNow(live: SeatLive): { plan: SendPlan } | { error: string; message:
   }
   return {
     error: "terminal_not_typable",
-    message: "that seat's terminal can only be watched, not typed into, so the task cannot be sent now and waits for the turn there to end: say so, "
-      + "and offer to stop the task or hand it to the sandbox",
+    message: "that seat's terminal can only be watched, not typed into, so the task cannot be sent now and stays queued for as long as that conversation "
+      + "is open there, whatever its turn is doing: say so, and offer to stop the task or hand it to the sandbox",
   };
 }
 
@@ -929,6 +929,13 @@ async function withSeatSendLock<T>(itemId: string, fn: () => Promise<T>): Promis
   }
 }
 
+/** What a send now that typed nothing tells the router: why the task stays queued, by the reason it waits for now. */
+export function notTypedNote(reason: ErrandQueue): string {
+  const why = reason === "machine_offline" ? "its seat's machine went offline"
+    : reason === "seat_busy" ? "its seat became busy" : "the user has too many active items for it to start now";
+  return `Nothing was typed in: the task stays queued (${why}). Say so in one line, never that it was typed in.`;
+}
+
 /** The words `send_now` is counted by in one router turn's sends (`sendKey`): it carries no text of its own. */
 const SEND_NOW_KEY = sendKey("\u0000send_now");
 
@@ -977,7 +984,7 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
     await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
     return {
       ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "queued", queued_reason: out.queued_reason, position: out.position, ahead: out.ahead,
-      note: "Nothing was typed in: the task stays queued (the user has too many active items for it to start now, or the seat became busy). Say so in one line, never that it was typed in.",
+      note: notTypedNote(out.queued_reason),
     };
   }
   return sent();

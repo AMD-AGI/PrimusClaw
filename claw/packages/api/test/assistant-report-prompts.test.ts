@@ -329,7 +329,8 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   // A terminal that can only be watched cannot be typed into: said so, and no send_now offered.
   const watched = waiting("in_terminal", { queued_at: ago(10 * MIN), terminal: { activity: "working", typed: false, last_write: ago(MIN) } });
   assert.match(watched, /cannot be typed into/, watched);
-  assert.doesNotMatch(watched, /send_now/, watched);
+  assert.match(watched, /stays queued for as long as that conversation is open in that terminal, whatever its turn is doing/, watched);
+  assert.doesNotMatch(watched, /send_now|when that turn ends|for the turn there to end/, watched);
   // Nothing known of the terminal now.
   const unknown = waiting("in_terminal", { queued_at: ago(10 * MIN) });
   assert.match(unknown, /^queued 10 min: .*no report from that terminal/, unknown);
@@ -367,6 +368,6 @@ test("P10 a progress ask to a seat that runs on its own is answered from its lat
   assert.match(section, /devenv_list with detail "activity"/);
   assert.match(section, /never reuse a task that has waited/i);
   // send_now that typed nothing (the result says queued) is never told as typed in.
-  assert.match(section, /when it says "queued", nothing was typed[^.]*never that it was typed in/);
+  assert.match(section, /when it says "queued", nothing was typed, and its note says why[^.]*never that it was typed in/);
   assert.equal(ROUTER_DISPATCH_PROMPT_VERSION, "router-dispatch-v4");
 });
