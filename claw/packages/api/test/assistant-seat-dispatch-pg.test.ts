@@ -86,6 +86,7 @@
  *   D43e what a send now that typed nothing tells the router names the reason the task waits for now
  *   D43g a send now whose command went but whose noting failed: noted when the call fails, and the same call again sends nothing more
  *   D43h a send now whose command went and whose noting failed twice: the call made again sends the same command, which is noted then
+ *   D43i the same, when the turn ended before the command was noted: the end is read when it is, and the task is answered
  *   D47 a machine that went offline reports nothing now: its task's status in the router's list says the machine is offline (not what
  *       its terminal last said) and no terminal facts are attached
  *   D47b nothing is said of a stuck terminal by a sweep that reads its seat as offline
@@ -2291,6 +2292,39 @@ describe("seat dispatch", { skip }, () => {
       await w.q("DROP TRIGGER IF EXISTS d43h_fail ON claw_work_item_events");
       await w.q("DROP FUNCTION IF EXISTS d43h_fail_twice()");
       await w.q("DROP SEQUENCE IF EXISTS d43h_fail");
+    }
+  });
+  test("D43i a send now whose command went and was noted late, after its turn ended: the end is read when it is noted, and the task is answered", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1", "按发布流程发 1.2.1");
+    assert.equal(out.queued_reason, "in_terminal");
+    await w.q("CREATE SEQUENCE IF NOT EXISTS d43i_fail");
+    await w.q(`CREATE OR REPLACE FUNCTION d43i_fail_twice() RETURNS trigger AS $$
+      BEGIN IF NEW.source = 'remote' AND NEW.kind = 'progress' AND nextval('d43i_fail') <= 2 THEN RAISE EXCEPTION 'd43i injected'; END IF; RETURN NEW; END
+      $$ LANGUAGE plpgsql`);
+    await w.q("CREATE TRIGGER d43i_fail BEFORE INSERT ON claw_work_item_events FOR EACH ROW EXECUTE FUNCTION d43i_fail_twice()");
+    try {
+      const turn = await userTurn(alice, "不用等，现在发");
+      await assert.rejects(tools.workSend(turn, { item_id: String(out.item_id), send_now: true }), /d43i injected/);
+      const [went] = await prompted(cid);
+      assert.ok(went, "its command went");
+      // The terminal runs it and ends the turn before anything noted the command: the task does not read that session's events yet.
+      await collect(cid);
+      await events("alice", cid, String(went!.session_id), [chunk("1.2.1 发好了"), ["turn_end", { stopReason: "end_turn", cmd_seq: Number(went!.cmd_seq) }]]);
+      assert.equal((await item(out.item_id)).board_state, "in_progress", "the end went by unread");
+      // The call made again notes the command, and reads what the session gained since: its end.
+      const again = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
+      assert.equal(again.dispatch, "sent", JSON.stringify(again));
+      const done = await until("the task is answered", () => item(out.item_id), (r) => r.board_state === "done");
+      assert.equal(done.outcome, "answered");
+      assert.equal((await prompted(cid)).length, 0, "nothing more was sent (the first was collected)");
+    } finally {
+      await w.q("DROP TRIGGER IF EXISTS d43i_fail ON claw_work_item_events");
+      await w.q("DROP FUNCTION IF EXISTS d43i_fail_twice()");
+      await w.q("DROP SEQUENCE IF EXISTS d43i_fail");
     }
   });
 });

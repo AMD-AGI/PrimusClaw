@@ -39,7 +39,7 @@ import { markUntrustedRead, turnMessage } from "./inbound.js";
 import { drainSessionIfIdle, queueServerMessage } from "./messages.js";
 import { recordSystemNotice } from "./outbound.js";
 import {
-  errandNotice, errandText, errandWorkerSessionId, langOf, noteErrandPrompt, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TURN_END, reportErrand,
+  errandNotice, errandText, errandWorkerSessionId, langOf, noteErrandPrompt, noteRemoteEvents, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TURN_END, reportErrand,
   SEAT_QUEUE_REASONS, type ErrandParams, type ErrandQueue, type RemoteLang,
 } from "./remote-items.js";
 import { SEAT_QUEUE_MAX, seatDispatchOn, seatDisplayName, seatsLive, syncSeats, terminalFactsOf, type SeatLive } from "./seats.js";
@@ -879,6 +879,9 @@ export async function noteIssuedPrompt(owner: string, itemId: string, cmdId: str
     owner, itemId, sessionId: c.session_id, connectorId: c.connector_id, agentId: c.agent_id, machine: c.machine, cmdSeq,
     since: Number(c.event_id) - 1,
   });
+  // The events the session gained since that prompt (its turn may have ended before it was noted): read now, in order, as the next post
+  // would read them, so a task noted late is not left waiting for an end that already went by.
+  await noteRemoteEvents(owner, [c.session_id]).catch((err) => logger.warn({ err, itemId }, "assistant.errand_catch_up_failed"));
 }
 
 /** A claim whose instruction went nowhere, given back: the same words may be sent again in this turn. */
