@@ -322,6 +322,13 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   // Nothing known of the terminal now.
   const unknown = waiting("in_terminal", { queued_at: ago(10 * MIN) });
   assert.match(unknown, /^queued 10 min: .*no report from that terminal/, unknown);
+  // A machine that is offline reports nothing now: whatever its terminal last said is not said as if it were current.
+  const offline = itemStatus({
+    boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null,
+    remote: { machine: "m", agent: "a", session: "s", online: false, errand: { seat_id: "seat_1", alias: null, waiting: "in_terminal", queued_at: ago(3 * H), terminal: { activity: "working", typed: true, last_write: ago(3 * H) } } },
+  } as Parameters<typeof itemStatus>[0], NOW);
+  assert.match(offline, /^queued 3 h: its seat's machine is offline; it goes when the machine is back/, offline);
+  assert.doesNotMatch(offline, /working|typed into|looks wrong|transcript/i, offline);
   // The other reasons say how long they have waited too.
   assert.match(waiting("seat_busy", { queued_at: ago(3 * H) }), /^queued 3 h: its seat is busy/);
   assert.match(waiting("machine_offline", { queued_at: ago(30 * H) }), /^queued 30 h: its seat's machine is offline/);

@@ -524,11 +524,12 @@ export function terminalBusy(r: Row): boolean {
 
 /**
  * What the terminal a seat's conversation is open in reports of itself now, as the connector lists it: its turn's activity, whether what
- * is sent can be typed into it, and when its transcript was last written; undefined when no terminal of the seat is listed. Only words
- * of an enumeration, a flag and a time, so they may be said to the router and the user as Claw's own.
+ * is sent can be typed into it, and when its transcript was last written; undefined when no terminal of the seat is listed, and when its
+ * machine is offline (what the connector last said is no report of now: it must not be said as if it were). Only words of an
+ * enumeration, a flag and a time, so they may be said to the router and the user as Claw's own.
  */
-export function terminalFactsOf(live: Pick<SeatLive, "terminal" | "held">): TerminalFacts | undefined {
-  const t = live.terminal ?? live.held;
+export function terminalFactsOf(live: Pick<SeatLive, "terminal" | "held" | "online">): TerminalFacts | undefined {
+  const t = live.online ? live.terminal ?? live.held : undefined;
   if (!t) return undefined;
   // (a time of 1970 is the connector's "no time": its list could not read one)
   const wrote = t.updated_at && Date.parse(t.updated_at) > 0 ? t.updated_at : null;

@@ -672,11 +672,12 @@ export function spanText(ms: number, zh = false): string {
 }
 
 /** The status of a seat's task that waits (`queued`), from what Claw recorded: how long, and for a terminal what it reports and can do. */
-function queuedStatus(e: NonNullable<NonNullable<ManifestItem["remote"]>["errand"]>, now: Date): string {
+function queuedStatus(e: NonNullable<NonNullable<ManifestItem["remote"]>["errand"]>, now: Date, online: boolean): string {
   const since = e.queued_at ? Date.parse(e.queued_at) : NaN;
   const queuedMs = Number.isFinite(since) ? Math.max(0, now.getTime() - since) : null;
   const head = queuedMs === null ? "queued" : `queued ${spanText(queuedMs)}`;
-  if (e.waiting === "machine_offline") return `${head}: its seat's machine is offline; it goes when the machine is back (for a day)`;
+  // (A machine offline reports nothing now, whatever the task waited for before it went: nothing is said of its terminal.)
+  if (e.waiting === "machine_offline" || !online) return `${head}: its seat's machine is offline; it goes when the machine is back (for a day)`;
   if (e.waiting !== "in_terminal") return `${head}: its seat is busy; it goes when the seat is free`;
   const t = e.terminal;
   const doing = !t ? "Claw has no report from that terminal now"
@@ -712,7 +713,7 @@ export function itemStatus(item: Pick<ManifestItem, "boardState" | "lastReportKi
       return "closed, not sent (its card was declined or lapsed, or its seat could not take it); needs nothing";
     }
     if (e.waiting === "card") return "waiting for the user to press its card; nothing was sent yet";
-    if (e.waiting) return queuedStatus(e, now);
+    if (e.waiting) return queuedStatus(e, now, item.remote.online);
     if (item.boardState === "needs_you") {
       return item.lastReportKind === "failed" ? "failed; work_send sends it again (the user says 继续 / continue), or it may go to the sandbox"
         : "the seat's agent waits for the user's approval";

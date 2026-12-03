@@ -74,6 +74,10 @@
  *   D44 a task queued for a terminal over half an hour with no write to its transcript in that time is said once, in the user's language,
  *       by Claw itself; not when the transcript is being written, nor when the person at the terminal is asked something
  *   D45 the router's item list says how long a task has queued, what its terminal reports and whether it can be typed into
+ *   D46 send now for a seat whose session already holds its terminal's conversation: typed in through that session while a person's
+ *       turn runs there, never into a new session
+ *   D47 a machine that went offline reports nothing now: its task's status in the router's list says the machine is offline (not what
+ *       its terminal last said), no terminal facts are attached, and nothing is said of a stuck terminal
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -1853,6 +1857,7 @@ describe("seat dispatch", { skip }, () => {
     assert.equal(h.length, 2, JSON.stringify(h));
     assert.equal(h[1]!.result.reason, "machine_offline");
     assert.equal(h[1]!.result.previous, "in_terminal");
+    assert.equal(h[1]!.result.terminal, null, "an offline machine reports nothing now: no terminal facts are recorded");
     await dispatch.runErrandSweep("alice");
     assert.equal((await history()).length, 2, "offline again: the same reason");
     // It is back and the terminal is at its prompt: the task goes, with no further queue event.
@@ -1985,5 +1990,52 @@ describe("seat dispatch", { skip }, () => {
     const watched = prompts.formatManifestLine((await role.routerManifest("alice")).find((m) => m.itemId === out.item_id)!);
     assert.match(watched, /cannot be typed into/, watched);
     assert.doesNotMatch(watched, /send_now/, watched);
+  });
+  test("D46 send now for a seat whose session holds its terminal's conversation: typed in through that session while a person's turn runs, not into a new one", async () => {
+    const alice = await w.user("alice");
+    const { cid, seatId, sid } = await seatHoldingTerminal(alice);
+    await beatRoute(cid, [claude(), terminal(1, "working")]);
+    await events("alice", cid, sid, personsTurn("跑一下 sleep 60").slice(0, 2));
+    const second = await create(await userTurn(alice, "发布 2"), `seat:${seatId}`, "任务 2", "做第 2 件");
+    assert.deepEqual([second.dispatch, second.queued_reason], ["queued", "in_terminal"], JSON.stringify(second));
+    assert.deepEqual(await prompted(cid), [], "nothing typed while the person's turn runs, as before");
+    const sent = await tools.workSend(await userTurn(alice, "不用等，直接发"), { item_id: String(second.item_id), send_now: true });
+    assert.equal(sent.dispatch, "sent", JSON.stringify(sent));
+    const went = await prompted(cid);
+    assert.equal(went.length, 1);
+    assert.equal(went[0]!.session_id, sid, "into the session that holds the conversation");
+    assert.ok(String(went[0]!.payload.text).endsWith("做第 2 件"), String(went[0]!.payload.text));
+    assert.equal((await typedInto(cid)).length, 0, "no second session was opened for the conversation");
+    const it = await item(second.item_id);
+    assert.equal(it.params.queued, undefined);
+    assert.equal(it.params.open_cmd_seqs.length, 1);
+  });
+  test("D47 a machine that went offline reports nothing now: no terminal facts in the list, and nothing said of a stuck terminal", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe("alice");
+    const MIN = 60_000;
+    const cid = await machine("alice", "devbox", [claude(), terminal(5 * 3600, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1");
+    assert.equal(out.queued_reason, "in_terminal");
+    await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('queued_at', (NOW() - interval '40 minutes')::text) WHERE item_id = $1", [out.item_id]);
+    // Its machine drops, before anything has refreshed the reason the task waits for (another replica holds the seat: this drain is shut out).
+    await w.q("UPDATE claw_remote_connectors SET heartbeat_at = NOW() - interval '2 hours', stream_seen_at = NULL WHERE connector_id = $1", [cid]);
+    const { db } = await import("../src/infra/db.js");
+    const holder = await db.pool.connect();
+    try {
+      await holder.query("SELECT pg_advisory_lock(hashtext($1))", [`claw-seat-dispatch:${seatId}`]);
+      await dispatch.runErrandSweep("alice", Date.now() + 5 * MIN);
+      assert.equal((await item(out.item_id)).params.queued, "in_terminal", "shut out: the reason is still the terminal");
+      assert.equal((await notices()).filter((n) => /看起来不对/.test(String(n.text))).length, 0, "nothing is said of a terminal that is not reporting");
+      const listed = (await role.routerManifest("alice")).find((m) => m.itemId === out.item_id)!;
+      assert.equal(listed.remote?.errand?.terminal, undefined, JSON.stringify(listed.remote));
+      const line = prompts.formatManifestLine(listed);
+      assert.match(line, /status: queued 4\d min: its seat's machine is offline/, line);
+      assert.doesNotMatch(line, /working|typed into|looks wrong/i, line);
+    } finally {
+      await holder.query("SELECT pg_advisory_unlock(hashtext($1))", [`claw-seat-dispatch:${seatId}`]).catch(() => undefined);
+      holder.release();
+    }
   });
 });

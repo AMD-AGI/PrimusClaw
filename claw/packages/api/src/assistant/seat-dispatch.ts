@@ -1295,7 +1295,8 @@ async function tellStuckQueues(owner: string, now: number, onlineWindowMs: numbe
   for (const r of due) {
     const p = r.params as ErrandParams;
     const live = lives.get(String(p.seat_id));
-    if (!live) continue;
+    // (Its machine offline: no terminal reports, and the task waits for the machine, which has its own notice: nothing is said of a terminal.)
+    if (!live?.online) continue;
     const terminal = terminalFactsOf(live);
     const queuedMs = now - Date.parse(String(p.queued_at));
     if (!queueLooksWrong(queuedMs, terminal, now)) continue;
