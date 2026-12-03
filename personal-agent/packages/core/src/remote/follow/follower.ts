@@ -339,6 +339,7 @@ export class Follower {
     }
     // the terminal took a prompt back (it is in the box again, and the person sent another): what shows it goes, in place
     if (step.retracted !== null) await this.speaker.retract(step.retracted);
+    else await this.speaker.drainRetractions();
     if (step.recovered !== null) {
       await this.flush({ force: false, holdOnFailure: false });
       await this.speaker.recovered(step.recovered.interrupted, step.recovered.continuing);

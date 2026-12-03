@@ -33,8 +33,9 @@ import type { TypedEchoes } from "./echoes.js";
 import { bareReason } from "../connector/reasons.js";
 import { RETRACT_RETRY_MS, RETRY_MS, type FollowTimings } from "./timings.js";
 
-/** How many times the message of a prompt the terminal took back is tried to be taken away. */
+/** How many times the message of a prompt the terminal took back is tried to be taken away at once, and how many later events try it once more. */
 const RETRACT_TRIES = 3;
+const RETRACT_DRAINS = 5;
 
 /** Whether a person may be woken now, and where what they may not be told yet is held (`proactive`). */
 export interface FollowReach {
@@ -342,26 +343,47 @@ export class BurstSpeaker {
   /**
    * The terminal took a prompt back (Claude Code put the text into its box again and the person sent another): the messages that
    * showed it go, so the chat shows what the terminal shows. Each is deleted; when the chat cannot delete it, it is edited down to a
-   * line saying so; a refusal is tried again a few times. A message that stays (every try failed) is kept under the prompt's id, for a
-   * retraction that comes again. Nothing when the prompt was not shown (the person could not be woken then, or the worker
-   * restarted since), and no one is woken by a message going.
+   * line saying so; a refusal is tried again a few times at once. A message that stays (every try failed, the chat was out of reach)
+   * is tried again at each of the next events of the session, a few times (`drainRetractions`). Nothing when the prompt was not shown
+   * (the person could not be woken then, or the worker restarted since), and no one is woken by a message going.
    */
   async retract(id: string): Promise<void> {
-    const shown = this.deps.echoes.of(id);
-    if (shown.length === 0) return;
+    if (!this.deps.echoes.takeBack(id)) return;
     const state = this.deps.remoteState.attachedRemote(this.chatKey);
     const reference = this.deps.references.getReference(this.chatKey);
     if (state === null || reference === null) return;
     this.typedTurn = false; // (what the agent says next no longer answers it; a prompt sent in its place says so again)
+    await this.takeAwayAll(id, this.deps.conversationFor(reference), RETRACT_TRIES);
+  }
+
+  /** The messages of the prompts that could not be taken away yet are tried again, once each, until `RETRACT_DRAINS` events went by. */
+  async drainRetractions(): Promise<void> {
+    const pending = this.deps.echoes.pending();
+    if (pending.size === 0) return;
+    const reference = this.deps.references.getReference(this.chatKey);
+    if (reference === null || this.deps.remoteState.attachedRemote(this.chatKey) === null) return;
     const to = this.deps.conversationFor(reference);
+    for (const [id, tries] of pending) {
+      if (tries >= RETRACT_DRAINS) {
+        this.deps.logger.warn("a prompt the terminal took back could not be taken away: given up");
+        this.deps.echoes.settle(id, []);
+      } else {
+        this.deps.echoes.tried(id);
+        await this.takeAwayAll(id, to, 1);
+      }
+    }
+  }
+
+  /** Take away what shows the prompt `id`, each message in up to `tries` tries; what stays is kept for the next drain. */
+  private async takeAwayAll(id: string, to: Conversation, tries: number): Promise<void> {
     const left: string[] = [];
-    for (const message of shown) if (!(await this.takeAway(to, message))) left.push(message);
+    for (const message of this.deps.echoes.of(id)) if (!(await this.takeAway(to, message, tries))) left.push(message);
     this.deps.echoes.settle(id, left);
   }
 
   /** Delete the message, or edit it down to the line that says the terminal took the prompt back; true when it is gone either way. */
-  private async takeAway(to: Conversation, message: string): Promise<boolean> {
-    for (let attempt = 0; attempt < RETRACT_TRIES; attempt += 1) {
+  private async takeAway(to: Conversation, message: string, tries: number): Promise<boolean> {
+    for (let attempt = 0; attempt < tries; attempt += 1) {
       if (attempt > 0) {
         try {
           await unlessCutOff(

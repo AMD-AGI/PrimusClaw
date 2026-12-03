@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ECHOES_KEPT, ECHOES_PER_PROMPT, TypedEchoes } from "../../src/remote/follow/echoes.js";
+import { ECHOES_KEPT, TypedEchoes } from "../../src/remote/follow/echoes.js";
 import type { JsonObject } from "../../src/json.js";
 import { decode } from "../../src/remote/events.js";
 import { WORLD_ERRORS } from "../../../../test-support/remote-world.js";
@@ -36,19 +36,26 @@ test("a prompt typed at the terminal is read with the id the connector gave it, 
   }
 });
 
-test("the record of shown prompts keeps every message of a prompt, forgets a prompt once it is settled, and keeps only the newest few", () => {
+test("the record of shown prompts keeps every message of a prompt, marks one the terminal took back until it is settled, and keeps only the newest few", () => {
   const echoes = new TypedEchoes();
   echoes.remember("a", "m-a1");
   echoes.remember("a", "m-a2"); // (a prompt with two blocks of text is shown as two messages)
   assert.deepEqual(echoes.of("a"), ["m-a1", "m-a2"]);
+  assert.equal(echoes.takeBack("never shown"), false);
+  assert.deepEqual([...echoes.pending()], [], "a prompt that stands is not pending");
+  assert.equal(echoes.takeBack("a"), true);
+  assert.deepEqual([...echoes.pending()], [["a", 0]]);
   echoes.settle("a", ["m-a2"]); // (the first was taken away, the second could not be)
+  echoes.tried("a");
   assert.deepEqual(echoes.of("a"), ["m-a2"]);
+  assert.deepEqual([...echoes.pending()], [["a", 1]]);
   echoes.settle("a", []);
   assert.deepEqual(echoes.of("a"), []);
+  assert.deepEqual([...echoes.pending()], []);
   echoes.settle("never shown", ["m-x"]);
   assert.deepEqual(echoes.of("never shown"), [], "what was never shown is not made up by a settle");
-  for (let i = 0; i < ECHOES_PER_PROMPT + 3; i++) echoes.remember("long", `m${String(i)}`);
-  assert.equal(echoes.of("long").length, ECHOES_PER_PROMPT, "one prompt keeps a few messages at most");
+  for (let i = 0; i < 40; i++) echoes.remember("long", `m${String(i)}`);
+  assert.equal(echoes.of("long").length, 40, "every block of a long prompt is kept");
   for (let i = 0; i < ECHOES_KEPT + 5; i++) echoes.remember(`p${String(i)}`, `m${String(i)}`);
   assert.deepEqual(echoes.of("p0"), [], "the oldest was let go");
   assert.deepEqual(echoes.of(`p${String(ECHOES_KEPT + 4)}`), [`m${String(ECHOES_KEPT + 4)}`]);
