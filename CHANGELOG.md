@@ -576,7 +576,7 @@ release version, and its `appVersion` stays `latest`.
   look that runs every few seconds found nothing to report when the look answered, and the phone kept `unknown` (a conversation neither
   idle nor working, nothing typed into its terminal) for the rest of the heartbeat interval. The look is now kept when it answers after the heartbeat that gave up on it, and one more heartbeat is sent
   the moment it does, with what it found (at most one for each look that was too slow, however slow; a heartbeat that was still waiting for it
-  tells the phone itself, and a change since is reported as before). Needs nothing of Claw.
+  tells the phone itself, and a change since is reported as before). Needs nothing of Claw. Release 0.3.11.
 
 - Claw: a retained container whose workload no longer exists held up every new sandbox in the fleet, and was stopped and
   put back every minute. A retention is released when a live-work read inside its container says nothing is running, and a
@@ -1120,7 +1120,7 @@ release version, and its `appVersion` stays `latest`.
   questions in them, which a connector without this rule makes with the old test; a count over words the connector no longer
   carries, or over words it cut, pushes as before (the question may be in the part that was cut). The connector bundles the same
   function (its count of earlier questions, and the hold of an end while background work runs) and takes the rule with its next
-  release; this needs no other release, and an older connector's count is covered by the recount above whenever the words are
+  release, 0.3.11; this needs no other release, and an older connector's count is covered by the recount above whenever the words are
   carried whole.
 - Claw: the notice that a conversation open in a terminal has waited a minute for you named only the conversation when the connector could
   not say which call it waits on (a connector older than 0.3.8, or no unanswered call at the end of the transcript): `… 在等你（权限确认）：
