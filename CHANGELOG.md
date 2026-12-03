@@ -547,8 +547,10 @@ release version, and its `appVersion` stays `latest`.
   shows both prompts as before; an older connector sends no retraction. Release 0.3.9.
 - Personal agent: the message that shows a prompt typed at a shared terminal is taken out of the chat when the connector says the terminal
   took the prompt back (connector 0.3.9): deleted, or, in a chat that cannot delete, edited down to "Taken back in the terminal." ("终端里已撤回。" in Chinese),
-  and the reply that comes after the prompt sent in its place is headed as the answer to that one. A worker that restarted since the
-  prompt was shown has forgotten its message and leaves it, and a prompt not shown (the person could not be woken then) has nothing to take away.
+  and the reply that comes after the prompt sent in its place is headed as the answer to that one. A prompt shown as several messages (one
+  for each block of text in it) is taken away whole, a refusal is tried again twice (after 2 and 4 seconds), and a message that stays is
+  kept for a retraction that comes again. A worker that restarted since the prompt was shown has forgotten its message and leaves it, and a
+  prompt not shown (the person could not be woken then) has nothing to take away.
 - Claw: a turn asked for by a caller that has no platform key is refused at the door, not started and left to fail. With
   `CLAW_AUTH_PROVIDER=identity` a service that speaks for a person with a delegated identity token (a service named in
   `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS` or `CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS`) and brings no `x-api-key` has no key: the
