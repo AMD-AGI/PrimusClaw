@@ -203,7 +203,12 @@ export class FakeClaw {
     return [...(this.stored.get(sid)?.values() ?? [])].sort((a, b) => a.seq - b.seq).filter((e) => !type || e.type === type);
   }
 
-  async until<T>(what: string, fn: () => T | undefined | false, timeoutMs = 8000): Promise<T> {
+  /**
+   * Wait for `fn` to return something. The wait ends the moment it does, so the budget only bounds a test whose condition never comes: it is
+   * long enough for a runner that takes seconds to start a child process (the adapter, the stand-in `claude`), where every step of a test
+   * that starts one costs that much.
+   */
+  async until<T>(what: string, fn: () => T | undefined | false, timeoutMs = 30_000): Promise<T> {
     const end = Date.now() + timeoutMs;
     for (;;) {
       const v = fn();

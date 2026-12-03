@@ -569,6 +569,14 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Connector: a terminal that began a turn and ended it while a heartbeat was looking at what holds the conversations stayed `working` on the
+  phone (and what Claw sent to it waited for a turn that was not running) until the next heartbeat. The heartbeat described the conversation
+  from the list of processes, made after the turn began, but what it took as told to the phone was the summary of the registry taken before
+  the list, which said idle: once the turn had ended the registry was that summary again, and the cheap look that runs every few seconds
+  found nothing to report. A look that failed (the processes could not be listed, or the scan for rows that cannot be read did not answer in time) left `unknown` the same way. A look during
+  which a row of the registry was written, and one that failed (also after the heartbeat that waited for it had given up), now leave nothing
+  marked as told, so the next cheap look asks for another heartbeat, which makes the look again. Needs nothing of Claw.
+
 - Connector: a heartbeat that could not get the look at what holds the conversations in time left the phone with `unknown` of every conversation
   until the next heartbeat, however soon the look answered. A heartbeat waits 3 seconds for that look (`claude agents --json`, the registry
   rows, the scan for rows that cannot be read) and says `unknown` of them when it is slower, which is the case where a machine is loaded or a disk

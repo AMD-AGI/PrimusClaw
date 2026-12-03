@@ -47,7 +47,7 @@ function configDir(): string {
 const registryRow = (dir: string, pid: number, extra: Record<string, unknown>) =>
   fs.writeFileSync(path.join(dir, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: REF, status: "idle", kind: "interactive", ...extra }));
 
-function support(dir: string, o: { cli?: string; cliEnv?: Record<string, string>; recentWriteMs?: number; attached?: string[]; blindCheckMs?: number; screenName?: (pid: number) => Promise<string | null>; lookCapMs?: number; onLateLook?: () => void } = {}): AttachSupport {
+function support(dir: string, o: { cli?: string; cliEnv?: Record<string, string>; cliTimeoutMs?: number; recentWriteMs?: number; attached?: string[]; blindCheckMs?: number; screenName?: (pid: number) => Promise<string | null>; lookCapMs?: number; onLateLook?: () => void } = {}): AttachSupport {
   const cfg = parseConfig(`
 [[agents]]
 id = "a"
@@ -60,7 +60,7 @@ ${Object.entries(o.cliEnv ?? {}).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).
 `);
   return new AttachSupport(cfg.agents[0]!, {
     registry: new ChildRegistry(path.join(tmpdir(), "children.json")), audit: memoryAudit(), log: silentLogger, logDir: tmpdir(), version: "test",
-    env: process.env, catalogMs: 60_000, cliTimeoutMs: 1500, recentWriteMs: o.recentWriteMs ?? 10_000, attachedRefs: () => new Set(o.attached ?? []),
+    env: process.env, catalogMs: 60_000, cliTimeoutMs: o.cliTimeoutMs ?? 1500, recentWriteMs: o.recentWriteMs ?? 10_000, attachedRefs: () => new Set(o.attached ?? []),
     ...(o.blindCheckMs !== undefined ? { blindCheckMs: o.blindCheckMs } : {}), ...(o.screenName ? { screenName: o.screenName } : {}),
     ...(o.lookCapMs !== undefined ? { lookCapMs: o.lookCapMs } : {}), ...(o.onLateLook ? { onLateLook: o.onLateLook } : {}),
   });
@@ -2292,7 +2292,10 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     const real = fs.realpathSync(work2);
     const h = await Harness.create({
       work: work2, attach: { sessions: [{ sessionId: REF, cwd: work2, title: "dispatron", updatedAt: "2026-12-03T10:00:00.000Z" }] },
-      timing: { heartbeatMs: 60_000, sessionsWatchMs: 100, catalogMs: 600_000 },
+      // Which rows say what the terminal does is the subject, not how long the look at the processes takes (tested below): on a runner that
+      // needs seconds to start the stand-in `claude`, a heartbeat that waited only `lookCapMs` would say `unknown`, and a stream quiet for
+      // `watchdogMs` would be opened again and send one more heartbeat. Here a heartbeat waits for its look and the stream is left alone.
+      timing: { heartbeatMs: 60_000, watchdogMs: 60_000, sessionsWatchMs: 100, catalogMs: 600_000, lookCapMs: 60_000 },
     });
     hs.push(h);
     // The shared config directory as it was found: rows of pods that are gone, busy, in several pid domains.
@@ -2303,7 +2306,7 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     const term = sleeper();
     const say = (status: string) => ownRow(h.attachDir, term, status, { cwd: real });
     const stateNow = () => h.claw.heartbeats.at(-1)?.agents[0].capabilities.resumable?.find((r: any) => r.ref === REF);
-    const until = (what: string, want: string) => h.claw.until(`${what}: ${want}`, () => (stateNow()?.activity === want ? stateNow() : undefined), 15_000);
+    const until = (what: string, want: string) => h.claw.until(`${what}: ${want}`, () => (stateNow()?.activity === want ? stateNow() : undefined), 60_000);
     say("idle");
     await h.online();
     assert.equal((await until("the terminal is at its prompt", "idle")).state, "live", "free to type into at once, not 'working' for as long as those rows are there");
@@ -2331,7 +2334,15 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     fs.writeFileSync(cli, `#!/bin/sh\necho x >> ${JSON.stringify(calls)}\nif [ -e ${JSON.stringify(slow)} ]; then sleep ${ms / 1000}; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_CLAUDE)} "$@"\n`, { mode: 0o755 });
     return { cli, slow, calls: () => (fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").split("\n").filter(Boolean).length : 0) };
   }
-  const eventually = async (what: string, ok: () => boolean, ms = 10_000) => {
+  /** A `claude` whose `agents --json` does not answer while the file `hold` exists: a look slower than a heartbeat waits for, however long a runner takes. */
+  function heldCli(): { cli: string; hold: string } {
+    const bin = tmpdir("cc-bin-");
+    const hold = path.join(bin, "hold");
+    const cli = path.join(bin, "claude");
+    fs.writeFileSync(cli, `#!/bin/sh\nwhile [ -e ${JSON.stringify(hold)} ]; do sleep 0.05; done\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_CLAUDE)} "$@"\n`, { mode: 0o755 });
+    return { cli, hold };
+  }
+  const eventually = async (what: string, ok: () => boolean, ms = 30_000) => {
     for (const end = Date.now() + ms; !ok(); await new Promise((r) => setTimeout(r, 20))) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
   };
   /** The heartbeat's word on the conversation, the list being the one the adapter gave. */
@@ -2354,7 +2365,7 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     const k = slowCli(1_500);
     fs.writeFileSync(k.slow, "");
     let late = 0;
-    const s = support(dir, { cli: k.cli, lookCapMs: 200, onLateLook: () => { late++; } });
+    const s = support(dir, { cli: k.cli, cliTimeoutMs: 60_000, lookCapMs: 200, onLateLook: () => { late++; } });
     assert.equal((await shown(s))?.state, "unknown", "the look is slower than the heartbeat waits");
     const second = await shown(s, 20_000);
     assert.deepEqual([second?.state, second?.activity], ["live", "idle"], "this heartbeat waits for the same look, and has its answer");
@@ -2370,7 +2381,7 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     const k = slowCli(1_500);
     fs.writeFileSync(k.slow, "");
     let late = 0;
-    const s = support(dir, { cli: k.cli, lookCapMs: 200, onLateLook: () => { late++; } });
+    const s = support(dir, { cli: k.cli, cliTimeoutMs: 60_000, lookCapMs: 200, onLateLook: () => { late++; } });
     assert.equal((await shown(s))?.state, "unknown");
     await eventually("the look to answer", () => late > 0);
     assert.equal(late, 1);
@@ -2382,6 +2393,84 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     // (what was kept is used once: the next heartbeat looks again, and gives up again, as the command is still slow)
     assert.equal((await shown(s))?.state, "unknown");
     await eventually("the look the heartbeat started", () => k.calls() === 2);
+    await stop(term);
+  });
+
+  test("a look that stays slow makes no heartbeat for every poll: what the heartbeat that gave up on it described is what the registry says", async () => {
+    const dir = configDir();
+    const term = idleTerminal(dir);
+    const k = heldCli();
+    let late = 0;
+    const s = support(dir, { cli: k.cli, cliTimeoutMs: 60_000, lookCapMs: 1_500, onLateLook: () => { late++; } });
+    assert.equal((await shown(s, 20_000))?.activity, "idle", "a heartbeat whose look answers describes the terminal");
+    fs.writeFileSync(k.hold, "");
+    registryRow(dir, term.pid!, { status: "busy", cwd: os.tmpdir() });
+    assert.equal(await s.poll(), true, "the terminal changed since that heartbeat described it: one more is worth sending");
+    assert.equal((await shown(s))?.state, "unknown", "the look is held: that heartbeat gives up on it");
+    for (let n = 1; n <= 20; n++) assert.equal(await s.poll(), false, `poll ${n}: the registry says what the last heartbeat described`);
+    fs.rmSync(k.hold);
+    await eventually("the look to answer", () => late > 0);
+    await stop(term);
+  });
+
+  /** Make the look at the processes fail while `fails()` says so (what a registry row torn by a writer, or a stalled scan, does to it). */
+  function failingLooks(s: AttachSupport, fails: () => boolean, gate: () => Promise<void> = async () => undefined): void {
+    const any = s as unknown as { liveEntries(blind?: boolean): Promise<unknown[]> };
+    const real = any.liveEntries.bind(s);
+    any.liveEntries = async (blind) => { await gate(); if (fails()) throw new Error("the processes could not be looked at"); return real(blind); };
+  }
+  const pollsUntilAsked = async (s: AttachSupport, ms = 30_000): Promise<boolean> => {
+    for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if (await s.poll()) return true;
+    return false;
+  };
+
+  test("a look that failed is made again by the next poll: the phone is not left with `unknown` until the periodic heartbeat", async () => {
+    const dir = configDir();
+    const term = idleTerminal(dir);
+    let failing = true;
+    const s = support(dir);
+    failingLooks(s, () => failing);
+    assert.equal((await shown(s))?.state, "unknown", "the look failed");
+    failing = false;
+    assert.equal(await s.poll(), true, "what the registry says is not what that heartbeat described: one more is worth sending");
+    const next = await shown(s);
+    assert.deepEqual([next?.state, next?.activity], ["live", "idle"], "the look made again");
+    assert.equal(await s.poll(), false, "and that heartbeat described what the registry says");
+    await stop(term);
+  });
+
+  test("so is a look that outran its heartbeat and then failed", async () => {
+    const dir = configDir();
+    const term = idleTerminal(dir);
+    let release = () => {};
+    const held = new Promise<void>((r) => { release = r; });
+    const s = support(dir, { lookCapMs: 200 });
+    failingLooks(s, () => true, () => held);
+    assert.equal((await shown(s))?.state, "unknown", "the look is held");
+    assert.equal(await s.poll(), false, "nothing changed, and the look has not ended");
+    release();
+    assert.equal(await pollsUntilAsked(s), true, "its failure is a reason for one more heartbeat, as its answer would have been");
+    await stop(term);
+  });
+
+  test("a turn that began and ended while the processes were being listed is reported once it has ended: that heartbeat said `working`", async () => {
+    const dir = configDir();
+    const term = idleTerminal(dir);
+    const s = support(dir);
+    let release = () => {};
+    const held = new Promise<void>((r) => { release = r; });
+    let entered = () => {};
+    const inside = new Promise<void>((r) => { entered = r; });
+    failingLooks(s, () => false, async () => { entered(); await held; });
+    const heartbeat = shown(s, 20_000);
+    await inside;   // (the summary of the registry is taken, idle; the list of the processes is not)
+    registryRow(dir, term.pid!, { status: "busy", cwd: os.tmpdir() });
+    release();
+    assert.equal((await heartbeat)?.activity, "working", "the list was made while the turn ran");
+    registryRow(dir, term.pid!, { status: "idle", cwd: os.tmpdir() });
+    assert.equal(await s.poll(), true, "the registry is as it was when the heartbeat began, but the phone was told `working`: one more heartbeat");
+    assert.equal((await shown(s))?.activity, "idle");
+    assert.equal(await s.poll(), false, "and that heartbeat described what the registry says");
     await stop(term);
   });
 
@@ -2409,7 +2498,6 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     await eventually("a heartbeat that could not tell", () => h.claw.heartbeats.slice(before).some((b) => word(b)?.state === "unknown"));
     await eventually("the turn to be shown", () => word(h.claw.heartbeats.at(-1))?.activity === "working");
     assert.equal(word(h.claw.heartbeats.at(-1)).state, "live");
-    assert.ok(h.claw.heartbeats.length - before <= 4, `a few heartbeats, not one for every poll: ${h.claw.heartbeats.length - before}`);
     await stop(term);
   });
 });
