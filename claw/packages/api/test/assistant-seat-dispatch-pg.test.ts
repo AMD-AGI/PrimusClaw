@@ -73,6 +73,7 @@
  *       task of the seat, or from a turn that is not the user's own
  *   D44 a task queued for a terminal over half an hour with no write to its transcript in that time is said once, in the user's language,
  *       by Claw itself; not when the transcript is being written, nor when the person at the terminal is asked something
+ *   D44g the stuck-terminal line says nothing is known of a terminal that reports nothing, never that it can only be watched
  *   D44f a stuck task whose terminal is at its prompt (nothing runs there, the user has no free slot) offers to try, never to queue it
  *       behind a turn
  *   D44e a stuck task for a terminal that can only be watched is told so, never as waiting for its turn to end
@@ -1898,7 +1899,7 @@ describe("seat dispatch", { skip }, () => {
     const turn = await userTurn(alice, "不用等了，现在就发");
     const sent = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
     assert.equal(sent.dispatch, "sent", JSON.stringify(sent));
-    assert.match(String(sent.note), /^Typed into that seat's terminal now: Claude Code starts it at once when no turn runs there, else queues it behind the turn running there\./, String(sent.note));
+    assert.match(String(sent.note), /^Handed to the connector to type into that seat's terminal now: Claude Code starts it at once when no turn runs there, else queues it behind the turn running there\. If it cannot be typed in/, String(sent.note));
     const typed = await typedInto(cid);
     assert.equal(typed.length, 1, "typed into the terminal's conversation");
     const prompts_ = await prompted(cid);
@@ -2213,5 +2214,17 @@ describe("seat dispatch", { skip }, () => {
     assert.match(String(told[0]!.text), /终端显示它空闲，在等输入/);
     assert.match(String(told[0]!.text), /要现在就试着把它打进终端吗？回复“现在发”；如果你手上未完成的事项已满，它会继续排着。/);
     assert.doesNotMatch(String(told[0]!.text), /当前这一轮/);
+  });
+  test("D44g the stuck-terminal line says nothing is known of a terminal that reports nothing, never that it can only be watched", async () => {
+    const { errandNotice } = await import("../src/assistant/remote-items.js");
+    const zh = errandNotice("queue_suspect", { lang: "zh", alias: "发布台" }, 7, "", { queuedMs: 40 * 60_000, terminal: undefined, nowMs: Date.now() });
+    assert.match(zh, /^#7 发布台 已排队 40 分钟，状态看起来不对：终端显示它没有报告在做什么，没有收到对话记录的写入时间。现在没有收到那个终端的报告，不确定能不能打字；/);
+    assert.doesNotMatch(zh, /只能看/);
+    const en = errandNotice("queue_suspect", { lang: "en", alias: "release" }, 7, "", { queuedMs: 40 * 60_000, terminal: undefined, nowMs: Date.now() });
+    assert.match(en, /Claw has no report from that terminal now, so it is not known whether it can be typed into/);
+    assert.doesNotMatch(en, /can only be watched/);
+    // A terminal that reports it can only be watched says so.
+    const watched = errandNotice("queue_suspect", { lang: "en", alias: "release" }, 7, "", { queuedMs: 40 * 60_000, terminal: { activity: "working", typed: false, last_write: null }, nowMs: Date.now() });
+    assert.match(watched, /can only be watched, not typed into/);
   });
 });

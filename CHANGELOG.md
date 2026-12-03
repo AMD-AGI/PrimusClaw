@@ -116,9 +116,10 @@ release version, and its `appVersion` stays `latest`.
 ### Added
 
 - Claw: a user can say not to wait for a task that is queued for its seat's terminal, and it is typed in at once. `work_send` takes
-  `send_now: true` (with no `text`) for such a task: the task, as it was approved, is typed into the terminal its seat's conversation
-  is open in, whatever the turn there is doing, and Claude Code queues it behind that turn, as it does for a chat attached to the
-  terminal. Only the user's own signed-in message that read nothing Claw did not write may say it. It is refused with
+  `send_now: true` (with no `text`) for such a task: the task, as it was approved, is handed to the connector to type into the
+  terminal its seat's conversation is open in, whatever the turn there is doing, and Claude Code queues it behind that turn, as it
+  does for a chat attached to the terminal (the connector holds it back while someone's half-typed text is in the box or a question
+  is on the screen, and the user is told if it cannot be typed in). Only the user's own signed-in message that read nothing Claw did not write may say it. It is refused with
   `terminal_not_typable` for a terminal that can only be watched, `terminal_waiting_for_person` for one whose screen asks the person
   a question (nothing is typed over it), `queue_ahead` for a task behind another of that seat's (the one ahead is never overtaken),
   `seat_busy` and `machine_offline` when the seat cannot take it now, and `not_waiting_for_terminal` for a task that waits for

@@ -309,7 +309,7 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   assert.doesNotMatch(waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(3 * H), terminal: { activity: "working", typed: true, last_write: ago(2 * MIN) } }), /looks wrong/i);
   const asking = waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(3 * H), terminal: { activity: "waiting_for_you", typed: true, last_write: ago(3 * H) } });
   assert.match(asking, /waits for the person at the terminal/, asking);
-  assert.match(asking, /nothing is typed into a screen that asks the person a question, so it goes when they have answered, and send_now is refused until then/, asking);
+  assert.match(asking, /nothing is typed into a screen that asks the person a question, so it goes after they have answered and the turn there has ended, and send_now is refused while the question is on the screen/, asking);
   assert.doesNotMatch(asking, /can be typed into it now/, asking);
   assert.doesNotMatch(asking, /looks wrong/i, asking);
   // At its prompt and still queued, or no write time known, over half an hour: wrong too.
@@ -360,7 +360,8 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   assert.match(section, /in_terminal: that session is open in a terminal on its machine/);
   assert.match(section, /send_now/);
   assert.match(section, /at once if the terminal is at its prompt and the user has a free slot for another unfinished item/);
-  assert.match(section, /starts at once when no turn runs there, else after the turn running there/);
+  assert.match(section, /handed to the connector to type in now and, as its note says, starts at once when no turn runs there, else after the turn running there, and that the user is told if it cannot be typed in/);
+  assert.match(section, /terminal_waiting_for_person[^;]*the task goes after they have answered and the turn there has ended/);
   assert.match(section, /never tell the user to end, close or exit a terminal/i);
   assert.match(section, /for one that can only be watched it stays queued while that conversation is open there/);
   assert.match(section, /terminal_waiting_for_person/);

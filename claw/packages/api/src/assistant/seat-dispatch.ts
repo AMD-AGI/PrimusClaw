@@ -961,8 +961,10 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
   const p = item.params as ErrandParams;
   const sent = (): Record<string, unknown> => ({
     ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "sent",
-    // (Whether a turn runs there is only known when Claude Code takes the text: it starts it at once when none does, else queues it.)
-    note: "Typed into that seat's terminal now: Claude Code starts it at once when no turn runs there, else queues it behind the turn running there. Say so in one line.",
+    // (Whether a turn runs there is only known when Claude Code takes the text; and the connector, not this call, types it: it holds it back
+    // while someone's half-typed text is in the box or a question is on the screen, and refuses it after its own wait.)
+    note: "Handed to the connector to type into that seat's terminal now: Claude Code starts it at once when no turn runs there, else queues it behind the turn running there. "
+      + "If it cannot be typed in (someone's half-typed text is in the box), the task fails and the user is told. Say so in one line, not that it is already running.",
   });
   // Asked first: the first call typed it, so the task no longer waits, which would read as a refusal.
   if (sentThisTurn(p, claims.task_id, SEND_NOW_KEY)) return { ...sent(), dispatch: "already_sent", note: "Already typed in this turn; nothing was sent again. Do not say it twice." };

@@ -1684,11 +1684,13 @@ export function errandNotice(
         : (t?.activity === "working" ? "it is working on a turn" : t?.activity === "idle" ? "it is at its prompt" : "nothing about what it is doing");
       return zh
         ? `#${seq} ${who} 已排队 ${queued}，状态看起来不对：终端显示它${doing}，${wrote ? `对话记录最后一次写入是 ${wrote}前` : "没有收到对话记录的写入时间"}。`
-          + `${!t?.typed ? "那个终端只能看、不能打字，所以只要那个对话还开在那个终端里，它就发不出去；可以停掉这件事或改交沙箱。"
+          + `${!t ? "现在没有收到那个终端的报告，不确定能不能打字；可以停掉这件事或改交沙箱。"
+            : !t.typed ? "那个终端只能看、不能打字，所以只要那个对话还开在那个终端里，它就发不出去；可以停掉这件事或改交沙箱。"
             : t.activity === "idle" ? "要现在就试着把它打进终端吗？回复“现在发”；如果你手上未完成的事项已满，它会继续排着。"
               : "要现在就把它打进终端吗？回复“现在发”，Claude Code 会把它排在终端当前这一轮后面；如果你手上未完成的事项已满，它会继续排着。"}`
         : `#${seq} ${who} has been queued for ${queued} and the status looks wrong: its terminal reports ${doing}, and ${wrote ? `its transcript was last written ${wrote} ago` : "no transcript write time is reported"}. `
-          + `${!t?.typed ? "That terminal can only be watched, not typed into, so it cannot be sent while that conversation is open there; you can stop it or hand it to the sandbox."
+          + `${!t ? "Claw has no report from that terminal now, so it is not known whether it can be typed into; you can stop it or hand it to the sandbox."
+            : !t.typed ? "That terminal can only be watched, not typed into, so it cannot be sent while that conversation is open there; you can stop it or hand it to the sandbox."
             : t.activity === "idle" ? "Want me to try typing it into the terminal now? Reply \"send now\"; if you have no free slot for another unfinished item, it stays queued."
               : "Want it typed into the terminal now? Reply \"send now\"; Claude Code queues it behind the turn running there. If you have no free slot for another unfinished item, it stays queued."}`;
     }
