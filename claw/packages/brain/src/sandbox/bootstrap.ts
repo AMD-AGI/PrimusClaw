@@ -46,16 +46,7 @@ export interface HandsBinarySource {
 
 /** Path Claw's own Dockerfile installs the compiled binary to. */
 export const HANDS_IN_IMAGE_BINARY = "/app/hands-binary";
-/**
- * Where the binary a source fetched into the sandbox is kept: the Brain HTTP
- * download, and the verified copy of the shared-storage file.
- *
- * The name is not free. EnvD tells Hands from user work by the basename of
- * argv[0], `hands-binary` or `.hands-binary`; a Hands started from any other
- * name would be counted as a job and hold its sandbox open past every idle
- * window. The in-place restart (hands-restart.ts) also finds a wedged Hands by
- * this path.
- */
+/** Where the Brain HTTP fallback stores the downloaded binary. */
 export const HANDS_DOWNLOADED_BINARY = "/tmp/.hands-binary";
 
 /**
@@ -314,7 +305,7 @@ export function sharedStorageStartCmd(
   sha256: string,
   envFile?: string,
   srcPath: string = LOCAL_MODE_HANDS_BINARY,
-  copyPath: string = HANDS_DOWNLOADED_BINARY,
+  copyPath: string = HANDS_SHARED_COPY_BINARY,
   logPath: string = HANDS_LOG_PATH,
   mountTimeoutSec: number = HANDS_SHARED_COPY_TIMEOUT_SEC,
 ): string {
@@ -331,8 +322,10 @@ export function sharedStorageStartCmd(
   return `_t=; command -v timeout >/dev/null 2>&1 && _t="timeout -k 2 ${mountTimeoutSec}"; `
     + `command -v sha256sum >/dev/null 2>&1 || ${giveUp("sha256sum is not available, cannot verify the shared hands-binary", false)}; `
     + `$_t test -f ${srcPath} || ${giveUp("hands-binary not found on shared storage, or the mount did not answer in time", false)}; `
-    // rm first: the copy may be the executable of a Hands that was just killed,
-    // which cp cannot overwrite in place ("Text file busy").
+    // The directory is made private before the copy goes in it (see
+    // HANDS_SHARED_COPY_BINARY). rm first: the copy may be the executable of a
+    // Hands that was just killed, which cp cannot overwrite in place ("Text file busy").
+    + `mkdir -p ${dirOf(copyPath)} && chmod 700 ${dirOf(copyPath)} || ${giveUp(`cannot create ${dirOf(copyPath)}`, false)}; `
     + `rm -f ${copyPath}; `
     + `(umask 077; $_t cp ${srcPath} ${copyPath}) || ${giveUp("copy of the shared hands-binary failed or did not finish in time")}; `
     + `_h=$(sha256sum ${copyPath} 2>/dev/null); _h=\${_h%% *}; `
@@ -453,6 +446,23 @@ function childIsolationEnv(): string {
 
 // Kept outside the synced, user-writable workspace.
 export const HANDS_STATE_DIR = "/tmp/.claw-hands";
+
+/**
+ * Where the verified copy of the shared-storage binary is kept and run from.
+ *
+ * In the state directory, which launchCmd and writeEnvFileCmd keep at 0700 and
+ * which already holds the private copy of the user's environment: only root
+ * can write there, so nothing else in the sandbox can swap the file between the
+ * hash check and the start, or plant a link at the path first. A path in /tmp
+ * itself would leave both open to any other user of the sandbox.
+ *
+ * The name is not free. EnvD tells Hands from user work by the basename of
+ * argv[0], `hands-binary` or `.hands-binary`; a Hands started from any other
+ * name would be counted as a job and hold its sandbox open past every idle
+ * window. The in-place restart (hands-restart.ts) finds a wedged Hands by this
+ * path as well.
+ */
+export const HANDS_SHARED_COPY_BINARY = `${HANDS_STATE_DIR}/hands-binary`;
 
 // Shell ids and PIDs must stay outside the all-runs-writable, externally synced workspace.
 export const HANDS_LOG_PATH = `${HANDS_STATE_DIR}/hands.log`;

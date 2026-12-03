@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpDir } from "../../utils/test/tmp-dirs.js";
 
@@ -30,7 +30,7 @@ process.env.BRAIN_HTTP_URL = "http://brain.test:8100";
 
 const {
   bootstrapHandsInSandbox, handsBinarySources, handsBaseEnv, sharedStorageStartCmd,
-  HANDS_DOWNLOADED_BINARY, HANDS_IN_IMAGE_BINARY,
+  HANDS_DOWNLOADED_BINARY, HANDS_IN_IMAGE_BINARY, HANDS_SHARED_COPY_BINARY, HANDS_STATE_DIR,
 } = await import("../src/sandbox/bootstrap.js");
 const { primeBundledHandsSha256, bundledHandsSha256 } = await import("../src/sandbox/hands-digest.js");
 const { stopStaleHandsCmd } = await import("../src/sandbox/hands-restart.js");
@@ -111,8 +111,8 @@ test("the sandbox copies the shared file, verifies the copy, and runs only the c
   // The shared path may be named only to test for it and to copy from it.
   assert.equal(shared.split(SHARED).length - 1, 2, `unexpected mentions of ${SHARED}:\n${shared}`);
   assert.ok(shared.includes(`test -f ${SHARED} `));
-  assert.ok(shared.includes(`cp ${SHARED} ${HANDS_DOWNLOADED_BINARY}`));
-  assert.ok(shared.includes(`setsid ${HANDS_DOWNLOADED_BINARY} `),
+  assert.ok(shared.includes(`cp ${SHARED} ${HANDS_SHARED_COPY_BINARY}`));
+  assert.ok(shared.includes(`setsid ${HANDS_SHARED_COPY_BINARY} `),
     "what starts is the sandbox-local copy");
   assert.ok(!shared.includes(`setsid ${SHARED}`), "the shared path is never what gets executed");
 
@@ -183,7 +183,8 @@ async function fixture(mode = 0o644): Promise<Fixture> {
   const dir = tmpDir("shared-source-");
   await mkdir(path.join(dir, "mnt"), { recursive: true });
   const src = path.join(dir, "mnt", "hands-binary");
-  const copy = path.join(dir, ".hands-binary");
+  // In a directory of its own, as the production copy is in the state directory.
+  const copy = path.join(dir, "state", "hands-binary");
   const ranFrom = path.join(dir, "ran-from");
   const pidFile = path.join(dir, "pid");
   const log = path.join(dir, "state", "hands.log");
@@ -234,6 +235,25 @@ for (const shell of SHELLS) {
       assert.equal((await readFile(f.ranFrom, "utf8")).trim(), f.copy,
         "the process started is the copy, not the file on the shared mount");
       assert.equal(await readFile(f.copy, "utf8"), await readFile(f.src, "utf8"));
+      // Nobody but the owner can write the copy, or the directory it sits in, between the check and the start.
+      assert.equal((await stat(f.copy)).mode & 0o777, 0o700);
+      assert.equal((await stat(path.dirname(f.copy))).mode & 0o777, 0o700);
+    } finally {
+      await killStarted(f.pidFile);
+    }
+  });
+
+  test(`a link left at the copy's path is replaced, not written through (${shell})`, async () => {
+    const f = await fixture();
+    const victim = path.join(tmpDir("victim-"), "victim");
+    await writeFile(victim, "keep");
+    await mkdir(path.dirname(f.copy), { recursive: true });
+    await symlink(victim, f.copy);
+    try {
+      const { code, stderr } = await run(shell, cmdFor(f, f.digest), await toolPath([...BASE_TOOLS, "sha256sum"]));
+      assert.equal(code, 0, stderr);
+      assert.equal(await readFile(victim, "utf8"), "keep", "cp must not follow the old link");
+      assert.ok(!(await lstat(f.copy)).isSymbolicLink(), "what runs is a regular file the command made");
     } finally {
       await killStarted(f.pidFile);
     }
@@ -307,18 +327,21 @@ for (const shell of SHELLS) {
 
 // --- Restart and identification stay correct for the copy ----------------------
 
-test("the copy sits where EnvD and the restart scanner already look for Hands", () => {
+test("the copy sits where EnvD and the restart scanner look for Hands", () => {
   // EnvD tells Hands from user work by the basename of argv[0] -- `hands-binary` or
   // `.hands-binary` (sandbox/pkg/envd handsBasename). A copy named anything else
   // would be counted as user work and hold its sandbox open past every idle window.
-  assert.equal(path.basename(HANDS_DOWNLOADED_BINARY), ".hands-binary");
+  assert.equal(path.basename(HANDS_SHARED_COPY_BINARY), "hands-binary");
+
+  // Private, like the rest of what Hands keeps there: the state directory is 0700.
+  assert.equal(path.dirname(HANDS_SHARED_COPY_BINARY), HANDS_STATE_DIR);
 
   // The restart scanner kills a wedged Hands by argv[0] before starting a new one; the
-  // copy's path is on that list, and so are the in-image and shared paths, the last for
-  // a sandbox an earlier Brain started straight from the mount.
+  // copy's path is on that list, and so are the in-image, download and shared paths, the
+  // last for a sandbox an earlier Brain started straight from the mount.
   const scan = stopStaleHandsCmd();
   const spelled = (p: string): string => p.replaceAll("hands-binary", "hands-'bin'ary");
-  for (const p of [HANDS_IN_IMAGE_BINARY, HANDS_DOWNLOADED_BINARY, SHARED]) {
+  for (const p of [HANDS_IN_IMAGE_BINARY, HANDS_DOWNLOADED_BINARY, HANDS_SHARED_COPY_BINARY, SHARED]) {
     assert.ok(scan.includes(`'${spelled(p)}'`), `the scanner must match ${p}`);
   }
 });

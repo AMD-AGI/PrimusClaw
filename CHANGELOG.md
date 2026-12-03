@@ -335,7 +335,8 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
-- Claw: the Hands binary on shared storage (`CLAW_DEPLOY_ROOT`) is no longer run from the mount. A sandbox copies it to `/tmp/.hands-binary`,
+- Claw: the Hands binary on shared storage (`CLAW_DEPLOY_ROOT`) is no longer run from the mount. A sandbox copies it to `/tmp/.claw-hands/hands-binary`
+  (in Hands' own 0700 state directory, so nothing but root can change it between the check and the start),
   checks that the copy's sha256 is the one of the binary the starting Brain carries (`BRAIN_BUNDLED_HANDS_BINARY`, hashed once when Brain
   starts), and runs the copy only if it is; the mount path itself is never executed. On a mismatch (a file someone replaced, or one an earlier
   release left behind), a failed copy (the check for the file and the copy are each bounded to 30 seconds where `timeout` exists; a mount that blocks in
