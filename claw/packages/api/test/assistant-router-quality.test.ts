@@ -8,6 +8,7 @@
  *   Q1 an item number without its title is found, and a pull request's, an issue's or another repository's number is not
  *   Q2 a message plainly in another language than the reply language is found; one that only quotes or names things is not
  *   Q3 say refuses both with what to write instead, stores nothing, and lets the rewritten message through
+ *   Q3c say lets through an item number the user wrote in the message the turn answers (not an earlier one, not a pull request's)
  *   Q4 work_create tells the user at once that the item started, in their language, once, only for a turn that answers them
  *   Q5 a router turn its model answered with nothing is told to the user as declined, not as "did not go through"
  *   Q5b a router turn the user stopped (`/stop`) is told as stopped, not as "did not go through, say it again"
@@ -87,6 +88,35 @@ describe("router quality, through the tools", { skip }, () => {
     const turn = await turnFor(`[work_event] #${item.seq} (item_id: ${item.itemId}) answer: the build failed on a flaky test`);
     await assert.rejects(w.mod.tools.say(turn as never, { text: "The build failed on a flaky test." }, w.sayDeps), /reply_language|answered in Chinese/);
     assert.equal((await w.mod.tools.say(turn as never, { text: "构建挂在一个不稳定的测试上。" }, w.sayDeps)).ok, true);
+  });
+
+  test("Q3c say lets an item number through that the user wrote in the message the turn answers, and refuses the others", async () => {
+    const a = await w.createItem(alice, "汇报 PrimusClaw 研发进度");
+    const b = await w.createItem(alice, "升级依赖");
+    const turn = await turnFor(`#${a.seq}取消`);
+    const bare = (what: number) => (err: any) => {
+      assert.equal(err.code, "bare_item_number");
+      assert.match(err.message, new RegExp(`names #${what} by number alone`));
+      return true;
+    };
+    // The number the user wrote, said back with what happened to it, needs no title.
+    assert.equal((await w.mod.tools.say(turn as never, { text: `#${a.seq} 已取消，不再排队。` }, w.sayDeps)).ok, true);
+    // An item the user did not name is still said with its title.
+    await assert.rejects(w.mod.tools.say(turn as never, { text: `#${a.seq} 已取消；#${b.seq} 还在排队。` }, w.sayDeps), bare(b.seq));
+    assert.equal((await w.mod.tools.say(turn as never, { text: `#${a.seq} 已取消；#${b.seq} 升级依赖 还在排队。` }, w.sayDeps)).ok, true);
+    // A number the user wrote in an earlier message is not this turn's.
+    await w.q(
+      `INSERT INTO claw_conversation_turns (session_id, turn_index, role, content) VALUES ($1, 0, 'user', $2)`,
+      [alice.routerSid, `#${b.seq}取消`],
+    );
+    const later = await turnFor("好的，谢谢");
+    await assert.rejects(w.mod.tools.say(later as never, { text: `#${b.seq} 已取消。` }, w.sayDeps), bare(b.seq));
+    // A pull request's number the user wrote is no item's.
+    const pr = await turnFor(`PR #${a.seq} 合了吗？`);
+    await assert.rejects(w.mod.tools.say(pr as never, { text: `#${a.seq} 已经完成。` }, w.sayDeps), bare(a.seq));
+    // What a worker's report wrote is not the user's words.
+    const report = await turnFor(`[work_event] #${a.seq} (item_id: ${a.itemId}) answer: ready, see also #${b.seq}`);
+    await assert.rejects(w.mod.tools.say(report as never, { text: `#${b.seq} 还在排队。` }, w.sayDeps), bare(b.seq));
   });
 
   test("Q9 say lets through the translation the user asked for, in the language they named, and only that", async () => {
@@ -369,6 +399,18 @@ describe("router quality, pure", () => {
     // The item a message is sent with is shown with its number and title.
     assert.deepEqual(bare("Taken on as #6.", 6), []);
     assert.deepEqual(bare("Taken on as #6, and #8 is next.", 6), [8]);
+    // A number the user wrote in the message the turn answers is theirs to see again, and only that number.
+    const bareFor = (text: string, userWords: string) => bareItemNumbers(text, ITEMS, null, userWords).map((i) => i.seq);
+    assert.deepEqual(bareFor("#6 已取消，不再排队。", "#6取消"), []);
+    assert.deepEqual(bareFor("#6 已取消，不再排队。", "＃6 取消"), [], "a full-width sign too");
+    assert.deepEqual(bareFor("#6 已取消，#8 还在排队。", "#6取消"), [8], "another item's number is still bare");
+    assert.deepEqual(bareFor("#6 已取消。", "#66取消"), [6], "another number that starts the same");
+    assert.deepEqual(bareFor("#6 已取消。", "PR #6 合了吗？"), [6], "the user's number there is a pull request's");
+    assert.deepEqual(bareFor("#6 已取消。", "AMD-AGI/PrimusClaw#6 合了吗？"), [6]);
+    assert.deepEqual(bareFor("#6 已取消。", "issue #6 还开着吗"), [6], "an issue's");
+    assert.deepEqual(bareFor("#6 已取消。", "run #6 失败了"), [6], "a run's");
+    assert.deepEqual(bareFor("#6 已取消。", "取消第 6 个"), [6], "no number sign: not written as an item's number");
+    assert.deepEqual(bareFor("#6 已取消。", ""), [6], "no words of the user");
   });
 
   test("Q2c an answer due in English the user chose is refused only when it is Chinese with no English word of its own", async () => {

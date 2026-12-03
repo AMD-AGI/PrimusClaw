@@ -59,22 +59,24 @@ export function userWordsOf(prompts: readonly string[]): string {
  * title. An `#N` counts only when N is the number of one of the user's own items (`items`), and only where nothing makes it something
  * else's number: a pull request, an issue, a run or a topic (`PR #6`, `owner/repo#6`, `run #6`). It is named when the item's title, or
  * its start, follows it (`#6 修复登录超时`, `#6: Fix CI…`), or the whole title is right before it (`修复登录超时（#6）`), or when it is the
- * item the message is sent with (`exceptItemSeq`), which the user sees with its number and title anyway.
+ * item the message is sent with (`exceptItemSeq`), which the user sees with its number and title anyway, or a number the user wrote
+ * themselves in the message the turn answers (`userWords`, `#302取消`), which they know and are told back what became of it.
  *
  * Returns the bare items, each once, in the order the text names them; empty when there is none. Pure, for the tests.
  */
 export function bareItemNumbers(
-  text: string, items: ReadonlyArray<{ seq: number; title: string }>, exceptItemSeq?: number | null,
+  text: string, items: ReadonlyArray<{ seq: number; title: string }>, exceptItemSeq?: number | null, userWords = "",
 ): Array<{ seq: number; title: string }> {
   const bySeq = new Map(items.map((i) => [Number(i.seq), i]));
+  const written = itemNumbersIn(userWords);
   const flat = (s: string) => s.toLowerCase().replace(/[\s"'“”‘’「」『』《》()（）\[\]【】:：,，.。、*_`|\-–—]+/g, "");
   const bare = new Map<number, { seq: number; title: string }>();
   for (const m of text.matchAll(ITEM_NUMBER_RE)) {
     const seq = Number(m[1]);
     const item = bySeq.get(seq);
-    if (!item || seq === exceptItemSeq || bare.has(seq)) continue;
+    if (!item || seq === exceptItemSeq || written.has(seq) || bare.has(seq)) continue;
     const at = m.index ?? 0;
-    if (OTHER_NUMBER_BEFORE_RE.test(text.slice(Math.max(0, at - 24), at))) continue;
+    if (isOtherNumber(text, at)) continue;
     const title = flat(item.title);
     // A title written out names the item; so does its start, for a title the sentence shortens (`#6 修复登录…`).
     const head = title.slice(0, Math.min(title.length, Math.max(TITLE_HEAD_MIN_CHARS, Math.min(TITLE_HEAD_CHARS, Math.ceil(title.length / 2)))));
@@ -87,6 +89,18 @@ export function bareItemNumbers(
     bare.set(seq, item);
   }
   return [...bare.values()];
+}
+
+/** The numbers `text` writes as an item's (`#6`), leaving out each one something else's (`PR #6`), as `bareItemNumbers` counts them. */
+function itemNumbersIn(text: string): Set<number> {
+  const seqs = new Set<number>();
+  for (const m of text.matchAll(ITEM_NUMBER_RE)) if (!isOtherNumber(text, m.index ?? 0)) seqs.add(Number(m[1]));
+  return seqs;
+}
+
+/** Whether the `#N` at `at` is a pull request's, an issue's, a run's or another's: what stands right before it says so. */
+function isOtherNumber(text: string, at: number): boolean {
+  return OTHER_NUMBER_BEFORE_RE.test(text.slice(Math.max(0, at - 24), at));
 }
 
 /** `#6`, `# 6`, `＃6`: not inside a word or a path (`repo#6`, `a/b#6`), and not the start of a longer token (`#6a`). */

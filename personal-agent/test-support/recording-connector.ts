@@ -4,12 +4,14 @@
 /**
  * A recording Bot Connector: the Bot Connector v3 calls a worker makes in direct mode, answered as Teams answers them and
  * recorded, nothing reaching Teams. Teams' stream rules are applied (one open stream per conversation, streamed text only
- * grows, nothing after the final; a request Teams would refuse is refused the same way, 403 ContentStreamNotAllowed, and
- * noted). Creating a 1:1 conversation and reading a group's members are refused (403, 404): its people are in no roster.
- * The same protocol the release gate's external driver serves (its `gate_recording.Recorder` and `connector_app`), so a
- * worker that passes against this one is driven by the gate alike. It also serves files at `/gate-files/<name>`.
+ * grows, a final contains what was streamed, nothing after the final; a request Teams would refuse is refused the same way,
+ * 403 ContentStreamNotAllowed, and noted). A refusal leaves the state as it was: whether Teams keeps a stream open after
+ * refusing its final is not known, and nothing here relies on it. Creating a 1:1 conversation and reading a group's members
+ * are refused (403, 404): its people are in no roster. The same protocol the release gate's external driver serves (its
+ * `gate_recording.Recorder` and `connector_app`), so a worker that passes against this one is driven by the gate alike. It
+ * also serves files at `/gate-files/<name>`.
  */
-import { FakeHttpServer, type ReceivedRequest, type Reply } from "./http-server.js";
+import { FakeHttpServer, type ReceivedRequest } from "./http-server.js";
 
 type Json = Record<string, unknown>;
 
@@ -113,6 +115,7 @@ export class Recorder {
       if (!text.startsWith(current.text)) refuse("streamed text that does not start with what was streamed before");
       current.text = text;
     }
+    if (kind === "final" && !text.startsWith(current.text)) refuse("a final that does not contain what was streamed");
     current.last = now;
     if (kind === "final") {
       this.open.delete(conversation);
@@ -132,6 +135,46 @@ export class Recorder {
 }
 
 const ACTIVITIES = /^\/v3\/conversations\/([^/]+)\/activities(?:\/([^/]+))?$/;
+
+/** What Teams answers a request: a status and the JSON it carries. */
+export interface ConnectorReply {
+  readonly status: number;
+  readonly json: unknown;
+}
+
+/** What Teams answers a POST to a conversation's activities (a message, a reply, a stream's request), recorded in `recorder`. */
+export function answerPost(recorder: Recorder, request: Pick<ReceivedRequest, "path" | "json">): ConnectorReply {
+  const match = ACTIVITIES.exec(request.path);
+  const activity = request.json;
+  if (!match || !isJson(activity))
+    return { status: 400, json: { error: { code: "BadArgument", message: "not an activity" } } };
+  const conversation = decodeURIComponent(match[1] ?? "");
+  const op = match[2] === undefined ? "send" : "reply";
+  try {
+    const answer = streamInfo(activity)
+      ? recorder.takeStream(conversation, activity)
+      : recorder.take(op, conversation, activity);
+    return answer ? { status: 201, json: { id: answer } } : { status: 200, json: {} };
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    return { status: 403, json: { error: { code: "ContentStreamNotAllowed", message: error.message } } };
+  }
+}
+
+/** What Teams answers an edit (PUT) or a delete of a message of a conversation, recorded in `recorder`. */
+export function answerEdit(
+  recorder: Recorder,
+  request: Pick<ReceivedRequest, "path" | "json">,
+  op: "update" | "delete",
+): ConnectorReply {
+  const match = ACTIVITIES.exec(request.path);
+  const activity = op === "delete" ? {} : request.json;
+  if (!match?.[2] || !isJson(activity))
+    return { status: 400, json: { error: { code: "BadArgument", message: "not an activity" } } };
+  const id = decodeURIComponent(match[2]);
+  recorder.take(op, decodeURIComponent(match[1] ?? ""), activity, id);
+  return { status: 200, json: op === "delete" ? {} : { id } };
+}
 
 export class RecordingConnector {
   readonly recorder: Recorder;
@@ -157,38 +200,10 @@ export class RecordingConnector {
     return this.server.url;
   }
 
-  private post(request: ReceivedRequest): Reply {
-    const match = ACTIVITIES.exec(request.path);
-    const activity = request.json;
-    if (!match || !isJson(activity))
-      return { status: 400, json: { error: { code: "BadArgument", message: "not an activity" } } };
-    const conversation = decodeURIComponent(match[1] ?? "");
-    const op = match[2] === undefined ? "send" : "reply";
-    try {
-      const answer = streamInfo(activity)
-        ? this.recorder.takeStream(conversation, activity)
-        : this.recorder.take(op, conversation, activity);
-      return answer ? { status: 201, json: { id: answer } } : { status: 200, json: {} };
-    } catch (error) {
-      if (!(error instanceof Refused)) throw error;
-      return { status: 403, json: { error: { code: "ContentStreamNotAllowed", message: error.message } } };
-    }
-  }
-
-  private edit(request: ReceivedRequest, op: "update" | "delete"): Reply {
-    const match = ACTIVITIES.exec(request.path);
-    const activity = op === "delete" ? {} : request.json;
-    if (!match?.[2] || !isJson(activity))
-      return { status: 400, json: { error: { code: "BadArgument", message: "not an activity" } } };
-    const id = decodeURIComponent(match[2]);
-    this.recorder.take(op, decodeURIComponent(match[1] ?? ""), activity, id);
-    return { status: 200, json: op === "delete" ? {} : { id } };
-  }
-
   private mount(): void {
-    this.server.route("POST", ACTIVITIES, (r) => this.post(r));
-    this.server.route("PUT", ACTIVITIES, (r) => this.edit(r, "update"));
-    this.server.route("DELETE", ACTIVITIES, (r) => this.edit(r, "delete"));
+    this.server.route("POST", ACTIVITIES, (r) => answerPost(this.recorder, r));
+    this.server.route("PUT", ACTIVITIES, (r) => answerEdit(this.recorder, r, "update"));
+    this.server.route("DELETE", ACTIVITIES, (r) => answerEdit(this.recorder, r, "delete"));
     this.server.route("POST", "/v3/conversations", (r) => {
       this.opened.push(r.json);
       return { status: 403, json: { error: { code: "BotNotInConversationRoster", message: "a made-up person" } } };

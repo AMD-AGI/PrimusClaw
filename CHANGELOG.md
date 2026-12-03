@@ -566,6 +566,24 @@ release version, and its `appVersion` stays `latest`.
   unless a process of this machine has the conversation open. Taking a conversation over is unchanged: any row of another pid domain, however old, still refuses it
   (`session_live_elsewhere`), because it may be a terminal of another machine that has been idle for weeks. Needs nothing of Claw: the
   fields are those it reads already, and a task that waited for `working` to end is sent once the report says `idle`. Release 0.3.10.
+- Personal agent: a reply showed twice in a Teams chat when Claw refused a `say` of the assistant and it wrote the message again: the words
+  of the refused `say` stayed in the chat as a message and the rewrite came beside it. The words of a `say` are streamed into the receipt as
+  a preview. An update of them that was already waiting for its turn in Teams' one request a second was still sent after Claw took the
+  `say` back (`toolTextVoid`, or the say's failed `toolUsed`); it is now given up while it has not been sent (the new optional member
+  `beforeSend` of the new type `StreamUpdateOptions`, which `LiveStream.inform` and `emit` take, and the Teams stream reads; one already on
+  its way is carried on to Teams' answer, so that the receipt knows what the chat holds). And a reply that does not start with the words
+  already streamed was sent as the stream's final, which Teams refuses with 403 `ContentStreamNotAllowed` (a final must contain what was
+  streamed) and which the worker then takes as the end of the stream, so the closing with the streamed words and the edit into the reply that were meant to follow never
+  ran and the reply came as a message of its own. The stream is now closed with the words it has, which Teams takes, and that message is
+  edited into the reply (when Teams refuses the edit, the words are deleted if they can be and the reply is sent as a message of its own, as before;
+  a final with the words that fails is tried once more, and then the reply is tried as the final, as before). A stream with no message id to edit by, or on a
+  surface that does not edit messages (`SurfaceCaps.edit`), is closed with the reply itself. Needs nothing of Claw or the connector. Compatibility: the exports only grow
+  (`StreamUpdateOptions`, and `beforeSend` on it); a surface that does not read `beforeSend` sends the update as before, and the reply
+  still replaces its words.
+- Claw: `say` no longer refuses an item named by its number alone (`bare_item_number`) when the user wrote that number themselves in the
+  message the turn answers (`#302取消` answered with `#302 已取消`), since they know what it stands for. Another item's number, a number the
+  user wrote as a pull request's, an issue's or a run's (`PR #302`), a number written in an earlier message and a number in a worker's
+  report are refused as before. Needs nothing of the personal agent or the connector.
 - Claw: the sandbox of a chat turn that ended with a background shell running could be stopped within about 0.1 s of the turn
   ending, killing the shell. The API's orphan sweep read a sandbox entry that had no `idleSince` yet (Brain had not parked it) as
   one with nothing in it, and Brain parked only after it had told the session its workspace save was over, which is what releases

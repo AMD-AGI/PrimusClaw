@@ -13,7 +13,7 @@ import type {
   MessageId,
   OutMessage,
   StreamRefused,
-  UpdateOptions,
+  StreamUpdateOptions,
 } from "../ports/surface.js";
 import type { Result } from "../result.js";
 import type { ReceiptStream } from "./receipt.js";
@@ -34,9 +34,12 @@ export class TrackedStream implements ReceiptStream {
     this.streamId = live.id;
   }
 
-  /** A final may still be refused and then edited into place: the channel gave the stream an id and it was not closed. */
+  /**
+   * The stream can be closed with the words streamed into it and its message edited by id after: the channel gave it an id, edits
+   * messages (`SurfaceCaps.edit`), and it was not closed. On a channel that cannot, the reply itself is the only final to try.
+   */
   get closable(): boolean {
-    return this.open && this.streamId !== "";
+    return this.open && this.streamId !== "" && this.conversation.caps.edit;
   }
 
   get lifetimeSeconds(): number {
@@ -47,11 +50,11 @@ export class TrackedStream implements ReceiptStream {
     return (this.clock.monotonicMs() - this.started) / 1000;
   }
 
-  inform(text: string, options?: UpdateOptions): Promise<Result<void, StreamRefused>> {
+  inform(text: string, options?: StreamUpdateOptions): Promise<Result<void, StreamRefused>> {
     return this.live.inform(text, options);
   }
 
-  async emit(text: string, options?: UpdateOptions): Promise<Result<void, StreamRefused>> {
+  async emit(text: string, options?: StreamUpdateOptions): Promise<Result<void, StreamRefused>> {
     const sent = await this.live.emit(text, options);
     if (sent.ok) this.streamed = text;
     return sent;
