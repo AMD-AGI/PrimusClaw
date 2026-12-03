@@ -1072,20 +1072,33 @@ deploy_shared_assets() {
 
   # Written beside the target and renamed over it: a sandbox that copies the file
   # while this runs sees the old one or the new one, never half of either.
-  # Every step is inside the condition, so a mount this host cannot write costs a
+  # Every step is inside a condition, so a mount this host cannot write costs a
   # warning and not the run (a rollback calls this, and must go on to re-point
   # brain.min_version).
   local tmp="$bin_dir/.hands-binary.$$"
   log "  Copying hands-binary from $brain_pod (brain-version=$tag) → $bin_dst ..."
-  if mkdir -p "$bin_dir" \
-     && kubectl -n "$NAMESPACE" exec "$brain_pod" -c brain -- cat /app/hands-binary > "$tmp" \
-     && [ -s "$tmp" ] \
-     && chmod +x "$tmp" \
-     && mv -f "$tmp" "$bin_dst"; then
+  if ! { mkdir -p "$bin_dir" \
+         && kubectl -n "$NAMESPACE" exec "$brain_pod" -c brain -- cat /app/hands-binary > "$tmp" \
+         && [ -s "$tmp" ] \
+         && chmod +x "$tmp"; }; then
+    rm -f "$tmp"
+    log "  WARN: copying hands-binary out of $brain_pod failed. Sandboxes will use the Brain HTTP fallback until it is rewritten."
+    return 0
+  fi
+  # Brain may have been rolled again while the copy ran (a second upgrade, a
+  # rollback). The bytes in hand are then another build's, and renaming them over
+  # what that run wrote would put the mount out of step with the Brain that runs.
+  # Its own run writes the file for its Brain, so this one steps aside.
+  if [ "$(brain_deployed_tag)" != "$tag" ]; then
+    rm -f "$tmp"
+    log "  WARN: Brain no longer runs brain-version=$tag, so the copy was dropped and the mount left as it is (the run that changed Brain writes its own)."
+    return 0
+  fi
+  if mv -f "$tmp" "$bin_dst"; then
     log "  hands-binary deployed → $bin_dst ($(wc -c < "$bin_dst") bytes)"
   else
     rm -f "$tmp"
-    log "  WARN: copying hands-binary out of $brain_pod failed. Sandboxes will use the Brain HTTP fallback until it is rewritten."
+    log "  WARN: could not move the copy of hands-binary into $bin_dst. Sandboxes will use the Brain HTTP fallback until it is rewritten."
   fi
 }
 

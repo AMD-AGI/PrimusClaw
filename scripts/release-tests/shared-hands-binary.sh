@@ -124,6 +124,8 @@ case "$args" in
     for a in $args; do [ "$prev" = exec ] && pod="$a"; prev="$a"; done
     t="$(awk -v p="$pod" '$1 == p { print $2 }' "$s/pods")"
     printf 'HANDS-OF-%s' "${t:-UNKNOWN-POD-$pod}"
+    # Another run rolls Brain while this copy is being taken.
+    [ -z "${MOCK_RETAG_ON_EXEC:-}" ] || printf '%s' "$MOCK_RETAG_ON_EXEC" >"$s/brain_tag"
     exit 0 ;;
   *"get secret"*|*"get deploy"*|*"get statefulset"*|*"get pod"*)
     case " $args " in *" --ignore-not-found "*) exit 0 ;; esac
@@ -273,6 +275,14 @@ run_script upgrade 0 copy-fails MOCK_EXEC_FAIL=1 MOCK_APPLY_TAG=NEW TAG=NEW -- -
 mount_is copy-fails "STALE"
 grep -q "WARN: copying hands-binary" "$tmp/copy-fails.log" || {
   echo "copy-fails: no warning" >&2; command cat "$tmp/copy-fails.log" >&2; exit 1
+}
+
+# ── A copy that another run overtakes is dropped, not renamed over that run's file ──
+cluster OLD
+run_script upgrade 0 overtaken MOCK_RETAG_ON_EXEC=LATER MOCK_APPLY_TAG=NEW TAG=NEW -- -n "$namespace" --only-brain --skip-health
+mount_is overtaken "STALE"
+grep -q "no longer runs brain-version=NEW" "$tmp/overtaken.log" || {
+  echo "overtaken: no warning that the copy was dropped" >&2; command cat "$tmp/overtaken.log" >&2; exit 1
 }
 
 cluster NEW OLD

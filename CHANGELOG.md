@@ -347,7 +347,7 @@ release version, and its `appVersion` stays `latest`.
   binary (no file at `BRAIN_BUNDLED_HANDS_BINARY`) does not offer the shared source and logs `brain.hands_digest.unavailable`; the digest is not
   taken at all when `CLAW_DEPLOY_ROOT` is empty. Not compatible with a mount that holds a binary of another build than the Brain's: a sandbox whose image has no usable
   `/app/hands-binary` now downloads from Brain, as it does with no mount. So `claw/deploy/deploy.sh` and `claw/deploy/upgrade.sh` write the mount from a Ready Brain pod of the
-  release that now runs (its own `/app/hands-binary`, renamed into place; a failed copy only warns), once those pods are Ready: after the rollout in `deploy.sh` (it copied before the
+  release that now runs (its own `/app/hands-binary`, renamed into place; a failed copy only warns, and one that Brain was rolled past while it ran is dropped), once those pods are Ready: after the rollout in `deploy.sh` (it copied before the
   chart was applied, from the API pod of the release being replaced), after the new pods are Ready in a full upgrade and in `--only-brain` (which copied from an API pod it had not
   upgraded), and after `brain.min_version` is re-pointed in `--rollback` (which left the newer binary behind). `upgrade.sh --only-hands` rewrites the file from the Brain that runs
   and refuses a TAG other than the one Brain runs, because a Hands of another tag could not reach a sandbox. `--only-api` and `--skip-shared-assets` leave the mount as it is. A Brain rolled any other way
