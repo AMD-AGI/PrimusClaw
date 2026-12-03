@@ -314,6 +314,14 @@ function planNow(live: SeatLive): { plan: SendPlan } | { error: string; message:
   };
 }
 
+/**
+ * The session a task's command went to once the task has noted it, else null: its session is set and it no longer waits in a queue. Whether
+ * it still runs does not matter: a turn that ended before the noting was read when it was noted (`noteIssuedPrompt`), and closed the task.
+ */
+export function notedSession(p: Pick<ErrandParams, "queued" | "session_id"> | undefined): string | null {
+  return p && !p.queued && typeof p.session_id === "string" && p.session_id ? p.session_id : null;
+}
+
 /** Where a waiting task stands in its seat's queue: what is ahead of it (the task running there first), and its place. */
 function placeIn(live: SeatLive, itemId: string): { position: number; ahead: number[] } {
   const ahead = [...live.running.map((r) => r.seq)];
@@ -440,9 +448,10 @@ export async function dispatchErrand(
         // Noted: the command went and the task runs under it, which is what the caller was told it would be. Not noted (or nothing to
         // note): the failure stands, and the next look at the seat tries again.
         const now = repaired ? (await db.query("SELECT params FROM claw_work_items WHERE item_id = $1", [itemId])).rows[0]?.params as ErrandParams | undefined : undefined;
-        if (now && !now.queued && Array.isArray(now.open_cmd_seqs) && now.open_cmd_seqs.length > 0 && now.session_id) {
+        const noted = notedSession(now);
+        if (noted) {
           logger.warn({ err, itemId }, "assistant.errand_send_repaired");
-          return { dispatch: "sent", session_id: String(now.session_id) };
+          return { dispatch: "sent", session_id: noted };
         }
       }
       throw err;

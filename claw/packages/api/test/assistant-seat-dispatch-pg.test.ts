@@ -87,6 +87,7 @@
  *   D43g a send now whose command went but whose noting failed once: noted under the seat's lock by the repair, answered as sent, and nothing is sent again
  *   D43h the same when the repair fails too: the call made again sends the same command (into the session it first went to), which is noted then
  *   D43i the same, when the turn ended before the command was noted: the end is read when it is, and the task is answered
+ *   D43l a repaired send is answered as sent whether the task still runs or its turn already ended, and not while it still waits
  *   D43k a stop that comes while the failed send is being repaired waits for the seat's lock, finds the command noted, and cancels it
  *   D43j a stop of a task whose command was queued but never noted (the repair failed too) cancels it, by the id it was sent with
  *   D48 the sweep reads the end of a turn that its task missed (the pass that should have applied it failed), once the task has been quiet
@@ -2425,5 +2426,13 @@ describe("seat dispatch", { skip }, () => {
       await w.q("DROP FUNCTION IF EXISTS d48_fn()");
       await w.q("DROP SEQUENCE IF EXISTS d48_seq");
     }
+  });
+  test("D43l a repaired send is answered as sent whether the task still runs or its turn already ended, and not while it still waits", () => {
+    const sid = "5ec00000-0000-4000-8000-000000000043";
+    assert.equal(dispatch.notedSession({ queued: undefined, session_id: sid }), sid, "noted, running or ended");
+    assert.equal(dispatch.notedSession({ queued: "in_terminal", session_id: "" }), null, "never noted: still waiting");
+    assert.equal(dispatch.notedSession({ queued: "in_terminal", session_id: sid }), null, "waiting again");
+    assert.equal(dispatch.notedSession({ queued: undefined, session_id: "" }), null, "no session");
+    assert.equal(dispatch.notedSession(undefined), null);
   });
 });
