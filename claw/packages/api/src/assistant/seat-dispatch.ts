@@ -956,9 +956,13 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
   const q: Querier = (t, p) => db.query(t, p);
   if (!seatDispatchOn(userId)) throw new ToolRefused("not_enabled", "tasks cannot be handed to seats for this user now");
   if (text) throw new ToolRefused("invalid_arguments", "send_now types the task as it was handed over: leave text out (an addition to a task that has not started cannot be sent)");
-  const item = (await q("SELECT item_id, seq, board_state, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2", [itemId, userId])).rows[0] as Row | undefined;
+  const item = (await q("SELECT item_id, seq, generation, board_state, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2", [itemId, userId])).rows[0] as Row | undefined;
   if (!item) throw new ToolRefused("item_not_found", "no such item");
   const p = item.params as ErrandParams;
+  const already = (): Record<string, unknown> => ({
+    ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "already_sent",
+    note: "Already handed to the connector in this turn; nothing was sent again. Do not say it twice.",
+  });
   const sent = (): Record<string, unknown> => ({
     ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "sent",
     // (Whether a turn runs there is only known when Claude Code takes the text; and the connector, not this call, types it: it holds it back
@@ -967,7 +971,7 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
       + "If it cannot be typed in (someone's half-typed text is in the box), the task fails and the user is told. Say so in one line, not that it is already running.",
   });
   // Asked first: the first call typed it, so the task no longer waits, which would read as a refusal.
-  if (sentThisTurn(p, claims.task_id, SEND_NOW_KEY)) return { ...sent(), dispatch: "already_sent", note: "Already typed in this turn; nothing was sent again. Do not say it twice." };
+  if (sentThisTurn(p, claims.task_id, SEND_NOW_KEY)) return already();
   if (item.board_state === "done" || p.queued !== "in_terminal") {
     throw new ToolRefused("not_waiting_for_terminal", "that task does not wait for its seat's terminal (it is running, waits for its card or for something else, or is closed): nothing was sent");
   }
@@ -977,12 +981,18 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
   const live = (await seatsLive(userId, undefined, [p.seat_id])).get(p.seat_id);
   const refused = seatRefusal(live, p.seat_id);
   if (refused) throw refused;
-  if (!await claimTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY)) return { ...sent(), dispatch: "already_sent", note: "Already typed in this turn; nothing was sent again. Do not say it twice." };
+  if (!await claimTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY)) return already();
   let out: DispatchOutcome;
   try {
     out = (await dispatchErrand(userId, itemId, { sendNow: true }))!;
   } catch (err) {
-    await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
+    // Failed after its command was queued (`dispatchErrand` sends under this generation's id): the connector may still type it, so it is
+    // noted as the task's now when it went (or when that is not known), and its claim kept, so the same call again sends nothing more;
+    // given back only when nothing went (as the follow-up of `errandWorkSendOnce` does).
+    const sentId = `errand:${itemId}:${Number(item.generation)}`;
+    const issued = await commandWasIssued(userId, sentId).catch(() => null);
+    if (issued !== false) await noteIssuedPrompt(userId, itemId, sentId).catch(() => undefined);
+    if (issued !== true) await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
     throw err;
   }
   if ("error" in out) {
