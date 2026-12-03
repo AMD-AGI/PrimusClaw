@@ -547,8 +547,12 @@ export async function addTerminalFacts(
   const waiting = [...manifest.values()].filter((m) => m.errand?.waiting === "in_terminal" && m.errand.seat_id);
   if (!waiting.length) return;
   const all = await seatsLive(owner, onlineWindowMs, [...new Set(waiting.map((m) => m.errand!.seat_id))]);
-  for (const m of waiting) {
-    const live = all.get(m.errand!.seat_id);
+  for (const [itemId, m] of manifest) {
+    if (m.errand?.waiting !== "in_terminal" || !m.errand.seat_id) continue;
+    const live = all.get(m.errand.seat_id);
+    // Behind other tasks of the seat's queue: only the head goes, and a send now never overtakes the ones ahead.
+    const place = live ? live.queue.findIndex((q) => q.item_id === itemId) : -1;
+    if (live && place > 0) m.errand.ahead = live.queue.slice(0, place).map((q) => q.seq);
     const facts = live ? terminalFactsOf(live) : undefined;
     if (facts) m.errand!.terminal = facts;
     // A task of Claw's running in the seat now (the task kept the reason it queued for: only the head of a queue is looked at): it goes after that one.

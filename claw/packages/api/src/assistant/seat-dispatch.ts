@@ -1401,6 +1401,8 @@ async function tellStuckQueues(owner: string, now: number, onlineWindowMs: numbe
         const live = (await seatsLive(owner, onlineWindowMs, [d.seat_id])).get(d.seat_id);
         // (Its machine offline: no terminal reports, and the task waits for the machine, which has its own notice: nothing is said of a terminal.)
         if (!live?.online) return false;
+        // (Behind another task of the seat: only the head of a queue goes, so it is the head that is said to be stuck; this one is said when it is.)
+        if (live.queue.findIndex((q) => q.item_id === d.item_id) > 0) return false;
         const terminal = terminalFactsOf(live);
         // (Waiting for this terminal that long: a task that waited behind another of Claw's has only just begun to wait for it.)
         if (!queueLooksWrong(now - Date.parse(waitingSince), terminal, now)) return false;

@@ -77,6 +77,7 @@
  *   D44f a stuck task whose terminal is at its prompt (nothing runs there, the user has no free slot) offers to try, never to queue it
  *       behind a turn
  *   D44e a stuck task for a terminal that can only be watched is told so, never as waiting for its turn to end
+ *   D44h a task behind another of its seat's queue is not offered a send now (its status, the stuck line): only the head is
  *   D44d the stuck-terminal line is decided under the seat's lock: not while another call works on the seat, and then once
  *   D45 the router's item list says how long a task has queued, what its terminal reports and whether it can be typed into
  *   D46 send now for a seat whose session already holds its terminal's conversation: typed in through that session while a person's
@@ -2434,5 +2435,25 @@ describe("seat dispatch", { skip }, () => {
     assert.equal(dispatch.notedSession({ queued: "in_terminal", session_id: sid }), null, "waiting again");
     assert.equal(dispatch.notedSession({ queued: undefined, session_id: "" }), null, "no session");
     assert.equal(dispatch.notedSession(undefined), null);
+  });
+  test("D44h a task behind another of its seat's queue is not offered a send now, by its status or the stuck line: only the head is", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe("alice");
+    const MIN = 60_000;
+    const cid = await machine("alice", "devbox", [claude(), terminal(5 * 3600, "working")]);
+    const seatId = await terminalSeat(cid);
+    const first = await create(await userTurn(alice, "任务一"), `seat:${seatId}`, "任务一", "做一");
+    const second = await create(await userTurn(alice, "任务二"), `seat:${seatId}`, "任务二", "做二");
+    assert.deepEqual([first.queued_reason, second.queued_reason, second.position], ["in_terminal", "in_terminal", 2], JSON.stringify(second));
+    const listed = (await role.routerManifest("alice"));
+    const headLine = prompts.formatManifestLine(listed.find((m) => m.itemId === first.item_id)!, new Date(Date.now() + 31 * MIN));
+    const secondLine = prompts.formatManifestLine(listed.find((m) => m.itemId === second.item_id)!, new Date(Date.now() + 31 * MIN));
+    assert.match(headLine, /can be typed into it now: work_send with send_now/, headLine);
+    assert.match(secondLine, new RegExp(`it waits behind #${first.seq} of that seat, which go first`), secondLine);
+    assert.doesNotMatch(secondLine, /send_now types the task in|looks wrong/, secondLine);
+    // Over half an hour, the transcript untouched: the head is said to look stuck, and the one behind it is not.
+    await dispatch.runErrandSweep("alice", Date.now() + 31 * MIN);
+    const told = (await notices()).filter((n) => /看起来不对/.test(String(n.text)));
+    assert.deepEqual(told.map((n) => n.remote.item_seq), [first.seq], JSON.stringify(told));
   });
 });

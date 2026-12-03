@@ -599,7 +599,7 @@ export interface ManifestItem {
      * step (untrusted).
      */
     errand?: {
-      seat_id: string; alias: string | null; waiting?: string; queued_at?: string; waiting_since?: string; terminal?: TerminalFacts; seat_busy?: true;
+      seat_id: string; alias: string | null; waiting?: string; queued_at?: string; waiting_since?: string; terminal?: TerminalFacts; seat_busy?: true; ahead?: number[];
       progress?: { current: string; done: number; total: number };
     };
   };
@@ -685,6 +685,8 @@ function queuedStatus(
   if (e.waiting === "machine_offline" || !machine.online) return `${head}: its seat's machine is offline; it goes when the machine is back (for a day)`;
   // (A task of Claw's runs in the seat: this one goes after it, whatever the terminal reports, and send_now is refused meanwhile.)
   if (e.waiting !== "in_terminal" || e.seat_busy) return `${head}: its seat is busy; it goes when the seat is free`;
+  // (Behind other tasks of the seat: only the head of a queue goes, and send_now never overtakes the ones ahead.)
+  if (e.ahead?.length) return `${head}: it waits behind ${e.ahead.map((n) => `#${n}`).join(", ")} of that seat, which go first; it goes after them, and send_now is refused for it meanwhile`;
   const t = e.terminal;
   const doing = !t ? "Claw has no report from that terminal now"
     : t.activity === "working" ? "the terminal reports it is working on a turn"

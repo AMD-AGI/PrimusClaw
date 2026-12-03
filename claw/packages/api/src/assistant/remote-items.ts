@@ -1460,6 +1460,8 @@ export interface RemoteManifest {
     seat_id: string; alias: string | null; waiting?: ErrandQueue; queued_at?: string; waiting_since?: string; terminal?: TerminalFacts;
     /** A task of Claw's runs in the seat now, whatever reason this one kept (`addTerminalFacts`). */
     seat_busy?: true;
+    /** The numbers of the tasks of the seat's queue that go before this one (`addTerminalFacts`); absent for the head. */
+    ahead?: number[];
     progress?: { current: string; done: number; total: number };
   };
 }

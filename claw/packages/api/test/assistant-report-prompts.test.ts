@@ -327,6 +327,10 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   const busy = waiting("in_terminal", { queued_at: ago(10 * MIN), seat_busy: true, terminal: { activity: "idle", typed: true, last_write: ago(MIN) } });
   assert.match(busy, /^queued 10 min: its seat is busy; it goes when the seat is free/, busy);
   assert.doesNotMatch(busy, /send_now|typed into/, busy);
+  // Behind other tasks of the seat: only the head goes, and a send now never overtakes the ones ahead: nothing is offered.
+  const behind = waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(3 * H), ahead: [12, 14], terminal: { activity: "working", typed: true, last_write: ago(3 * H) } });
+  assert.match(behind, /^queued 3 h: it waits behind #12, #14 of that seat, which go first; it goes after them, and send_now is refused for it meanwhile/, behind);
+  assert.doesNotMatch(behind, /looks wrong|can be typed into/, behind);
   // A machine the user no longer has: nothing goes to it, and that is not said as an offline machine that comes back.
   const gone = itemStatus({
     boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null,
