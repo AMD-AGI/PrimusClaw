@@ -1120,7 +1120,7 @@ release version, and its `appVersion` stays `latest`.
   questions in them, which a connector without this rule makes with the old test; a count over words the connector no longer
   carries, or over words it cut, pushes as before (the question may be in the part that was cut). The connector bundles the same
   function (its count of earlier questions, and the hold of an end while background work runs) and takes the rule with its next
-  release; this needs no other release, and an older connector's count is covered by the recount above whenever the words are
+  release, 0.3.11; this needs no other release, and an older connector's count is covered by the recount above whenever the words are
   carried whole.
 - Claw: the notice that a conversation open in a terminal has waited a minute for you named only the conversation when the connector could
   not say which call it waits on (a connector older than 0.3.8, or no unanswered call at the end of the transcript): `… 在等你（权限确认）：
