@@ -70,7 +70,8 @@ Flags:
   --only-brain           Upgrade only the Brain deployment
   --only-hands           Only rewrite hands-binary on shared storage from the Brain
                          that runs, a Ready Brain pod's own /app/hands-binary — no
-                         API/Brain rollout. A sandbox runs the shared file only if it
+                         API/Brain rollout (a rollout of Brain still going is waited
+                         for first). A sandbox runs the shared file only if it
                          is the binary Brain itself carries, so this cannot ship a
                          different Hands: TAG must be the tag Brain runs (else it
                          refuses; to ship a new Hands, upgrade Brain). Use it to

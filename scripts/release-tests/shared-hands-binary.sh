@@ -139,6 +139,7 @@ case "$args" in
     grep -q " $hash\$" "$s/pods" || printf 'brain-%s %s true %s\n' "$hash" "$new" "$hash" >>"$s/pods"
     exit 0 ;;
   *"rollout status"*)
+    [ -z "${MOCK_ROLLOUT_FAILS:-}" ] || { echo "error: timed out waiting for the condition" >&2; exit 1; }
     finish_lagging_roll
     h="$(current_hash)"; awk -v h="$h" '$4 == h' "$s/pods" >"$s/pods.new"; mv "$s/pods.new" "$s/pods"
     exit 0 ;;
@@ -333,6 +334,22 @@ printf '1 h-OLDBUILD\n' >"$tmp/state/rs"
 run_script upgrade 0 reused-tag-rollout MOCK_LAG=1 MOCK_NEW_HASH=h-NEWBUILD MOCK_APPLY_TAG=latest TAG=latest -- -n "$namespace" --only-brain --skip-health
 mount_is reused-tag-rollout "HANDS-OF-NEWBUILD"
 never_exec_on reused-tag-rollout brain-h-OLDBUILD
+
+# ── --only-hands after a rollout somebody else started (helm by hand): the label is new, the revision not yet ──
+cluster OLD
+printf 'NEW' >"$tmp/state/brain_tag"; printf 'NEW' >"$tmp/state/pending"
+run_script upgrade 0 only-hands-mid-rollout TAG=NEW -- -n "$namespace" --only-hands
+mount_is only-hands-mid-rollout "HANDS-OF-NEW"
+never_exec_on only-hands-mid-rollout brain-h-OLD
+
+# ── ... and one whose rollout does not complete leaves the mount alone ──
+cluster OLD
+printf 'NEW' >"$tmp/state/brain_tag"; printf 'NEW' >"$tmp/state/pending"
+run_script upgrade 0 only-hands-stuck MOCK_ROLLOUT_FAILS=1 TAG=NEW -- -n "$namespace" --only-hands
+mount_is only-hands-stuck "STALE"
+grep -q "Brain's rollout did not complete" "$tmp/only-hands-stuck.log" || {
+  echo "only-hands-stuck: no warning that the rollout did not complete" >&2; command cat "$tmp/only-hands-stuck.log" >&2; exit 1
+}
 
 # ── Paths that leave Brain alone, or are told to leave the mount alone ──
 cluster OLD

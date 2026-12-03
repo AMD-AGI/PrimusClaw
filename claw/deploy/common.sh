@@ -1022,10 +1022,12 @@ kubectl_apply() {
 # mount has to hold Brain's own bytes, and the one place that is certain to hold
 # them is a Ready Brain pod. The source is therefore that pod's /app/hands-binary,
 # never the API pod (an API that is not rolled with Brain is another build) and never
-# a TAG somebody typed. Call it once Brain's rollout has completed: until then there
-# are pods of two builds, and nothing that is checked before that point (a count of
-# Ready pods by tag, the Deployment's revision before its controller has seen the
-# spec) says which are the new ones.
+# a TAG somebody typed. It reads only after Brain's rollout has completed: until then
+# there are pods of two builds, and nothing that is checked before that point (a count
+# of Ready pods by tag, the Deployment's revision before its controller has seen the
+# spec) says which are the new ones. Most callers have waited for that already; the
+# wait is repeated here (immediate then) for the one that cannot know, --only-hands
+# after a rollout somebody else started.
 #
 # Which pod is "the Brain that runs" is decided by the Deployment's revision, not by
 # its tag: a tag can be pushed again (claw-latest, latest), and then the pods of the
@@ -1137,6 +1139,13 @@ deploy_shared_assets() {
   log "Deploying hands-binary to $bin_dst ..."
   if $DRY_RUN; then
     log "[dry-run] copy /app/hands-binary out of a Ready Brain pod → $bin_dst"
+    return 0
+  fi
+
+  # `kubectl rollout status` waits for the controller to have seen the latest spec,
+  # for the new pods to be Ready and for the old ones to be gone.
+  if ! kubectl rollout status deployment/primus-claw-brain -n "$NAMESPACE" --timeout=360s >/dev/null; then
+    log "  WARN: Brain's rollout did not complete (or there is no Brain Deployment), so the hands-binary on the mount is left as it is. Once Brain has rolled out, run: bash deploy/upgrade.sh -n $NAMESPACE --only-hands (TAG = the tag Brain runs)."
     return 0
   fi
 
