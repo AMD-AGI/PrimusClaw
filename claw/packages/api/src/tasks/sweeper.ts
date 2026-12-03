@@ -172,8 +172,9 @@ export async function waitingItemPastRelease(
  *
  * It bounds the other wait on this path too: for the park of a sandbox whose run
  * ended and whose entry has no `idleSince` yet (`unparked`), counted from the end
- * of the session's last run. Brain writes the park within a second of the end; a
- * brain that died between the two never does, and past this the sandbox is an
+ * of the session's last run. Brain writes the park right after the end (0.1 s in
+ * the case this came from); a brain that died between the two never does, and past
+ * this the sandbox is an
  * orphan like any other. (A sweep that cannot read that end defers instead; it
  * asks again on the next tick.)
  */
@@ -3249,11 +3250,13 @@ export async function reapOrphanHandles(lease?: LeaderLease): Promise<number> {
       }
       if (bg.state === "unparked") {
         // The entry names this workload and nobody has parked it. A chat turn
-        // ends in this order: Brain's completion closes the run row, the save's
-        // hold is released, and only then does Brain write the park -- measured
-        // 0.1 s after the hold, which is the whole window in which this sweep
-        // read the entry, found no idle period on it, and stopped a sandbox
-        // whose background shell was still running. An entry nobody has parked
+        // used to end in this order, and one with no save to wait for still does:
+        // Brain's completion closes the run row, the save's hold is released, and
+        // only then does Brain write the park -- measured 0.1 s after the hold,
+        // which was the whole window in which this sweep read the entry, found no
+        // idle period on it, and stopped a sandbox whose background shell was
+        // still running. (A turn that saves now parks before it reports the save
+        // over, which is what releases the hold.) An entry nobody has parked
         // is not one with nothing in it, so it waits for the park the way every
         // other unmeasured entry waits for its verdict: for a bounded time, from
         // the end of the run that is expected to write it.

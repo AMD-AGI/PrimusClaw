@@ -2853,23 +2853,23 @@ class TaskRunner {
    * ack and the sync drain -- left a gap with the hold gone and the entry still
    * without `idleSince`: measured at 0.1 s on production, long enough
    * for the sweep to read the entry as one with nothing in it and stop the
-   * sandbox with the turn's background shell running. Parked first, the entry
-   * already carries the idle period (and its reuse window) by the time the hold
-   * goes. It also means the session's next turn, which the finish lets through,
+   * sandbox with the turn's background shell running. When the park lands first,
+   * the entry already carries the idle period (and its reuse window) by the time
+   * the hold goes, and the session's next turn, which the finish lets through,
    * finds the sandbox parked rather than a handle this run is about to park over
    * it.
    *
    * After the save and not before it, so nothing changes for what the save reads:
    * the park writes the shared entry and stops the pinging, and the sandbox, its
    * processes and its files are as they were. The sync drain further on is
-   * bounded (WORKSPACE_SYNC_GRACE_MS) and only reads, inside a reuse window that
-   * is minutes long.
+   * bounded (WORKSPACE_SYNC_GRACE_MS) and only reads, and a parked handle is not
+   * reclaimed until its reuse window has passed.
    *
-   * Only while this run still owns the sandbox: a run that stood down has a
-   * successor who may be driving it, and the park is the shared write
-   * `handleLeaseLost` exists not to make. Never throws and never holds the
-   * finish back longer than the write itself takes -- the session's queue waits
-   * on that finish. A park that did not land is the way out's to try again.
+   * Only while this run still holds its lock: a run that stood down has a
+   * successor who may be driving the sandbox, and the park is the shared write
+   * `handleLeaseLost` exists not to make. Never throws, so the finish always
+   * goes out after it -- the session's queue waits on that finish. A park that
+   * did not land is the way out's to try again.
    */
   private async parkBeforeSaveFinished(): Promise<void> {
     if (!this.stillOwnsLock()) return;
