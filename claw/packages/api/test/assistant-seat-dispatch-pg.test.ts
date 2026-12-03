@@ -76,6 +76,7 @@
  *   D45 the router's item list says how long a task has queued, what its terminal reports and whether it can be typed into
  *   D46 send now for a seat whose session already holds its terminal's conversation: typed in through that session while a person's
  *       turn runs there, never into a new session
+ *   D43c a send now that cannot start the task (the user has no free slot) types nothing and is never told as typed
  *   D47 a machine that went offline reports nothing now: its task's status in the router's list says the machine is offline (not what
  *       its terminal last said), no terminal facts are attached, and nothing is said of a stuck terminal
  */
@@ -1831,6 +1832,19 @@ describe("seat dispatch", { skip }, () => {
     return t;
   };
 
+  /** Run `fn` while no other call is working on the seat (its lock held), so a write of the test is not overwritten by a drain already under way. */
+  async function holdingSeat(seatId: string, fn: () => Promise<void>): Promise<void> {
+    const { db } = await import("../src/infra/db.js");
+    const holder = await db.pool.connect();
+    try {
+      await holder.query("SELECT pg_advisory_lock(hashtext($1))", [`claw-seat-dispatch:${seatId}`]);
+      await fn();
+    } finally {
+      await holder.query("SELECT pg_advisory_unlock(hashtext($1))", [`claw-seat-dispatch:${seatId}`]).catch(() => undefined);
+      holder.release();
+    }
+  }
+
   test("D42 a change of the reason a task waits is written to its history with what the terminal reported; the same reason again is not", async () => {
     const alice = await w.user("alice");
     const cid = await machine("alice", "devbox", [claude(), terminal(60, "working")]);
@@ -1967,6 +1981,20 @@ describe("seat dispatch", { skip }, () => {
     await dispatch.runErrandSweep("alice", Date.now() + 90 * MIN);
     assert.equal((await notices()).filter((n) => /看起来不对/.test(String(n.text))).length, 0);
     assert.equal((await item(busy.item_id)).params.queue_suspect_told_at, undefined);
+    // Queued for hours (behind another task of Claw's), but waiting for this terminal only for 5 minutes: not stuck yet. Then 31 minutes.
+    await holdingSeat(seatId, async () => {
+      await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('queued_at', (NOW() - interval '3 hours')::text, 'queued_reason_at', (NOW() - interval '5 minutes')::text) WHERE item_id = $1", [busy.item_id]);
+    });
+    await beatRoute(cid, [claude(), terminal(5 * 3600, "working")]);
+    await dispatch.runErrandSweep("alice");
+    assert.equal((await notices()).filter((n) => /看起来不对/.test(String(n.text))).length, 0, "only 5 minutes of waiting for this terminal");
+    await holdingSeat(seatId, async () => {
+      await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('queued_reason_at', (NOW() - interval '31 minutes')::text) WHERE item_id = $1", [busy.item_id]);
+    });
+    await dispatch.runErrandSweep("alice");
+    const stuck = (await notices()).filter((n) => /看起来不对/.test(String(n.text)));
+    assert.equal(stuck.length, 1, JSON.stringify(stuck));
+    assert.match(String(stuck[0]!.text), /已排队 3 小时，状态看起来不对/, "said how long it has queued in all");
   });
 
   test("D45 the router's item list says how long a task has queued, what its terminal reports and whether it can be typed into", async () => {
@@ -1975,7 +2003,7 @@ describe("seat dispatch", { skip }, () => {
     const seatId = await terminalSeat(cid);
     const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1");
     assert.equal(out.queued_reason, "in_terminal");
-    await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('queued_at', (NOW() - interval '49 hours')::text) WHERE item_id = $1", [out.item_id]);
+    await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('queued_at', (NOW() - interval '49 hours')::text, 'queued_reason_at', (NOW() - interval '49 hours')::text) WHERE item_id = $1", [out.item_id]);
     const listed = (await role.routerManifest("alice")).find((m) => m.itemId === out.item_id)!;
     assert.deepEqual([listed.remote?.errand?.terminal?.activity, listed.remote?.errand?.terminal?.typed], ["working", true], JSON.stringify(listed.remote));
     const line = prompts.formatManifestLine(listed);
@@ -2037,5 +2065,25 @@ describe("seat dispatch", { skip }, () => {
       await holder.query("SELECT pg_advisory_unlock(hashtext($1))", [`claw-seat-dispatch:${seatId}`]).catch(() => undefined);
       holder.release();
     }
+  });
+  test("D43c a send now that cannot start the task types nothing and says it stays queued", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1");
+    assert.equal(out.queued_reason, "in_terminal");
+    // The user has as many unfinished items as they may have: nothing more starts until one ends.
+    const { insertWorkItem } = await import("../src/assistant/work-items.js");
+    const { db } = await import("../src/infra/db.js");
+    const { randomUUID } = await import("node:crypto");
+    for (let i = 0; i < 20; i += 1) {
+      const made = await insertWorkItem({ query: (t, p) => db.query(t, p) }, { userId: "alice", title: `item ${i}`, workerSessionId: randomUUID() });
+      if (!made.ok) assert.fail(`item ${i}: ${made.error}`);
+    }
+    const sent = await tools.workSend(await userTurn(alice, "不用等，现在就发"), { item_id: String(out.item_id), send_now: true });
+    assert.equal(sent.dispatch, "queued", JSON.stringify(sent));
+    assert.match(String(sent.note), /Nothing was typed in/);
+    assert.deepEqual([(await typedInto(cid)).length, (await prompted(cid)).length], [0, 0]);
+    assert.equal((await item(out.item_id)).params.queued, "in_terminal", "still waiting");
   });
 });

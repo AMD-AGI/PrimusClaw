@@ -1457,7 +1457,7 @@ export interface RemoteManifest {
    * waits for reports now (`addTerminalFacts` of `seats.ts` adds it), and its latest step (untrusted).
    */
   errand?: {
-    seat_id: string; alias: string | null; waiting?: ErrandQueue; queued_at?: string; terminal?: TerminalFacts;
+    seat_id: string; alias: string | null; waiting?: ErrandQueue; queued_at?: string; waiting_since?: string; terminal?: TerminalFacts;
     progress?: { current: string; done: number; total: number };
   };
 }
@@ -1489,6 +1489,7 @@ export async function remoteManifest(
       seat_id: String(e.seat_id ?? ""), alias: typeof e.alias === "string" ? e.alias : null,
       ...(e.queued ? { waiting: e.queued } : {}),
       ...(e.queued && e.queued !== "card" && typeof e.queued_at === "string" ? { queued_at: e.queued_at } : {}),
+      ...(e.queued && e.queued !== "card" && typeof e.queued_reason_at === "string" ? { waiting_since: e.queued_reason_at } : {}),
       ...(e.progress && e.progress.current ? { progress: { current: e.progress.current, done: Number(e.progress.done) || 0, total: Number(e.progress.total) || 0 } } : {}),
     } : undefined;
     // A task still waiting for its card names no machine yet.
@@ -1583,10 +1584,13 @@ export interface ErrandParams extends RemoteParams {
   /** What the router wrote for the seat's agent (sent behind the fixed opening, `errandText`). */
   brief: string;
   queued?: ErrandQueue;
+  /** When it was first queued, kept while the reason it waits changes. */
   queued_at?: string;
+  /** When the reason it waits for last changed (`queue()` of `seat-dispatch.ts`): how long it has waited for what it waits for now. */
+  queued_reason_at?: string;
   /** A task waiting for its machine to come back: when it fails instead (24 hours). */
   queue_expires_at?: string;
-  /** When the user was told that this task, queued for its terminal, looks stuck (`tellStuckQueues`): once for each time it is queued. */
+  /** When the user was told that this task, queued for its terminal, looks stuck (`tellStuckQueues`): once for each time it begins to wait for it. */
   queue_suspect_told_at?: string;
   confirmation_id?: string;
   /** A choice card's options: seat ids, or `sandbox`. */

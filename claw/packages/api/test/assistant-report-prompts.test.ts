@@ -287,7 +287,7 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
     remote: { machine: "m", agent: "a", session: "s", online: true, errand: { seat_id: "seat_1", alias: null, waiting: w, ...extra } },
   } as Parameters<typeof itemStatus>[0], NOW);
   // The case of 2026-12-03: queued for two days behind a terminal that reports it is working, whose transcript was last written long ago.
-  const stuck = waiting("in_terminal", { queued_at: ago(49 * H), terminal: { activity: "working", typed: true, last_write: ago(52 * H) } });
+  const stuck = waiting("in_terminal", { queued_at: ago(49 * H), waiting_since: ago(49 * H), terminal: { activity: "working", typed: true, last_write: ago(52 * H) } });
   assert.match(stuck, /^queued 49 h: /, stuck);
   assert.match(stuck, /open in a terminal/, stuck);
   assert.match(stuck, /terminal reports it is working on a turn/, stuck);
@@ -304,8 +304,8 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   assert.match(fresh, /transcript was last written under 1 min ago/, fresh);
   assert.doesNotMatch(fresh, /looks wrong/i, fresh);
   // Over half an hour, but the transcript is being written: not suspect. Waiting for the person at the terminal: not suspect either.
-  assert.doesNotMatch(waiting("in_terminal", { queued_at: ago(3 * H), terminal: { activity: "working", typed: true, last_write: ago(2 * MIN) } }), /looks wrong/i);
-  const asking = waiting("in_terminal", { queued_at: ago(3 * H), terminal: { activity: "waiting_for_you", typed: true, last_write: ago(3 * H) } });
+  assert.doesNotMatch(waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(3 * H), terminal: { activity: "working", typed: true, last_write: ago(2 * MIN) } }), /looks wrong/i);
+  const asking = waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(3 * H), terminal: { activity: "waiting_for_you", typed: true, last_write: ago(3 * H) } });
   assert.match(asking, /waits for the person at the terminal/, asking);
   assert.doesNotMatch(asking, /looks wrong/i, asking);
   // At its prompt and still queued, or no write time known, over half an hour: wrong too.
@@ -315,6 +315,17 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   const unwritten = waiting("in_terminal", { queued_at: ago(40 * MIN), terminal: { activity: "working", typed: true, last_write: null } });
   assert.match(unwritten, /no transcript write time is reported/, unwritten);
   assert.match(unwritten, /status looks wrong/i, unwritten);
+  // Queued for hours behind another task of Claw's, and only now waiting for this terminal: it has not waited for the terminal long enough.
+  const lately = waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(5 * MIN), terminal: { activity: "working", typed: true, last_write: ago(2 * H) } });
+  assert.match(lately, /^queued 3 h: /, lately);
+  assert.doesNotMatch(lately, /looks wrong/i, lately);
+  // A machine the user no longer has: nothing goes to it, and that is not said as an offline machine that comes back.
+  const gone = itemStatus({
+    boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null,
+    remote: { machine: "", agent: "a", session: "s", online: false, removed: true, errand: { seat_id: "seat_1", alias: null, waiting: "in_terminal", queued_at: ago(3 * H) } },
+  } as Parameters<typeof itemStatus>[0], NOW);
+  assert.match(gone, /^queued 3 h: its seat's machine is no longer connected to the user, so it will not go/, gone);
+  assert.doesNotMatch(gone, /goes when the machine is back/, gone);
   // A terminal that can only be watched cannot be typed into: said so, and no send_now offered.
   const watched = waiting("in_terminal", { queued_at: ago(10 * MIN), terminal: { activity: "working", typed: false, last_write: ago(MIN) } });
   assert.match(watched, /cannot be typed into/, watched);
@@ -355,5 +366,7 @@ test("P10 a progress ask to a seat that runs on its own is answered from its lat
   assert.match(section, /coordinator|automation/);
   assert.match(section, /devenv_list with detail "activity"/);
   assert.match(section, /never reuse a task that has waited/i);
+  // send_now that typed nothing (the result says queued) is never told as typed in.
+  assert.match(section, /when it says "queued", nothing was typed[^.]*never that it was typed in/);
   assert.equal(ROUTER_DISPATCH_PROMPT_VERSION, "router-dispatch-v4");
 });

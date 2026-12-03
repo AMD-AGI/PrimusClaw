@@ -372,12 +372,16 @@ export async function dispatchErrand(
       const now = new Date();
       const previous = item.params.queued ?? null;
       const terminal = terminalFactsOf(live!) ?? null;
+      const queuedAt = item.params.queued_at && item.params.queued !== "card" ? item.params.queued_at : now.toISOString();
       // One transaction: the reason it waits for and the record of its change are never apart.
       await inTransaction(async (tx) => {
         await tx(
           `UPDATE claw_work_items SET params = params || $2::jsonb, updated_at = NOW() WHERE item_id = $1`,
           [itemId, JSON.stringify({
-            queued: reason, queued_at: item.params.queued_at && item.params.queued !== "card" ? item.params.queued_at : now.toISOString(),
+            queued: reason, queued_at: queuedAt,
+            // Since when it waits for this reason: kept while the reason stays (a task queued before this was kept has waited since it
+            // queued, as far as is known), as of now when the reason changes.
+            queued_reason_at: previous === reason ? item.params.queued_reason_at ?? queuedAt : now.toISOString(),
             ...(reason === "machine_offline" ? { queue_expires_at: item.params.queue_expires_at ?? new Date(now.getTime() + OFFLINE_QUEUE_MS).toISOString() } : {}),
           })],
         );
@@ -969,9 +973,12 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
     throw new ToolRefused(out.error, out.message, out.data);
   }
   if (out.dispatch !== "sent") {
-    // (Queued again: the seat took no task now, as when a slot of the user's is not free.)
+    // Still queued: nothing was typed (a slot of the user's is not free, or the seat became busy). Never told as sent.
     await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
-    return { ok: true, item_id: itemId, seq: Number(item.seq), ...dispatchAnswer(out) };
+    return {
+      ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "queued", queued_reason: out.queued_reason, position: out.position, ahead: out.ahead,
+      note: "Nothing was typed in: the task stays queued (the user has too many active items for it to start now, or the seat became busy). Say so in one line, never that it was typed in.",
+    };
   }
   return sent();
 }
@@ -1282,11 +1289,11 @@ async function failQueued(owner: string, itemId: string, why: string): Promise<v
  */
 async function tellStuckQueues(owner: string, now: number, onlineWindowMs: number): Promise<number> {
   const due = (await db.query(
-    `SELECT w.item_id, w.seq, w.params, a.session_id AS router_sid
+    `SELECT w.item_id, w.seq, w.params, a.session_id AS router_sid, COALESCE(w.params->>'queued_reason_at', w.params->>'queued_at') AS waiting_since
        FROM claw_work_items w JOIN claw_assistants a ON a.user_id = w.user_id
       WHERE w.user_id = $1 AND w.kind = 'remote' AND w.params->>'errand' = 'true' AND w.board_state <> 'done' AND w.params->>'queued' = 'in_terminal'
-        AND (w.params->>'queued_at')::timestamptz <= to_timestamp($2::float8 / 1000) - make_interval(secs => $3::float8)
-        AND COALESCE((w.params->>'queue_suspect_told_at')::timestamptz < (w.params->>'queued_at')::timestamptz, true)`,
+        AND COALESCE(w.params->>'queued_reason_at', w.params->>'queued_at')::timestamptz <= to_timestamp($2::float8 / 1000) - make_interval(secs => $3::float8)
+        AND COALESCE((w.params->>'queue_suspect_told_at')::timestamptz < COALESCE(w.params->>'queued_reason_at', w.params->>'queued_at')::timestamptz, true)`,
     [owner, now, QUEUE_SUSPECT_MS / 1000],
   )).rows as Row[];
   if (!due.length) return 0;
@@ -1298,13 +1305,14 @@ async function tellStuckQueues(owner: string, now: number, onlineWindowMs: numbe
     // (Its machine offline: no terminal reports, and the task waits for the machine, which has its own notice: nothing is said of a terminal.)
     if (!live?.online) continue;
     const terminal = terminalFactsOf(live);
+    // (Waiting for this terminal that long: a task that waited behind another of Claw's has only just begun to wait for it.)
+    if (!queueLooksWrong(now - Date.parse(String(r.waiting_since)), terminal, now)) continue;
     const queuedMs = now - Date.parse(String(p.queued_at));
-    if (!queueLooksWrong(queuedMs, terminal, now)) continue;
     const seat = p.seat_id ? { seat_id: p.seat_id, alias: p.alias ?? null } : undefined;
     try {
       await recordSystemNotice({
         userId: owner, sessionId: String(r.router_sid), text: errandNotice("queue_suspect", p, Number(r.seq), "", { queuedMs, terminal, nowMs: now }),
-        key: `remote:${r.item_id}:queue_suspect:${p.queued_at}`, itemId: String(r.item_id),
+        key: `remote:${r.item_id}:queue_suspect:${r.waiting_since}`, itemId: String(r.item_id),
         remote: { kind: "progress", session_id: p.session_id ?? "", machine: p.machine ?? "", agent: p.agent_id ?? "", item_seq: Number(r.seq), ...(seat ? { seat } : {}) },
       });
       await db.query("UPDATE claw_work_items SET params = params || $2::jsonb WHERE item_id = $1", [r.item_id, JSON.stringify({ queue_suspect_told_at: new Date(now).toISOString() })]);

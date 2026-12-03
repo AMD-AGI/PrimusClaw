@@ -121,7 +121,8 @@ release version, and its `appVersion` stays `latest`.
   terminal. Only the user's own signed-in message that read nothing Claw did not write may say it. It is refused with
   `terminal_not_typable` for a terminal that can only be watched, `queue_ahead` for a task behind another of that seat's (the one
   ahead is never overtaken), and `not_waiting_for_terminal` for a task that waits for anything else; the same call again in one
-  router turn types nothing more. A task queued for a terminal for over 30 minutes whose transcript was not written in that time
+  router turn types nothing more; one that cannot start the task (the user has no free slot) types nothing and says it stays queued.
+  A task that has waited for its terminal for over 30 minutes whose transcript was not written in that time
   (a terminal that asks the person at it something is not that) is now said to the user once by the sweep, with what the terminal
   reports and the way out, without waiting to be asked. Needs no newer connector than the one that already types into terminals
   (0.1.9 or later, on a tmux pane, with `terminal_input` on); an older one reports no terminal that can be typed into, so the
@@ -549,8 +550,8 @@ release version, and its `appVersion` stays `latest`.
   closed"): no time, no word on the terminal's real state, a way out that meant closing the terminal, and no way to send the task
   when the user said not to wait. A task for the coordinator's own terminal stayed queued for 49 hours behind it. The status line now
   says how long the task has queued, what its terminal reports (working, waiting for the person at it, at its prompt), when its
-  transcript was last written and whether text can be typed into it, and says "the status looks wrong" for a task queued over 30
-  minutes with no transcript write. The router prompt (`router-dispatch-v4`) never has the user end, close or exit a terminal
+  transcript was last written and whether text can be typed into it (nothing of a terminal whose machine is offline), and says
+  "the status looks wrong" for a task that has waited for its terminal over 30 minutes with no transcript write. The router prompt (`router-dispatch-v4`) never has the user end, close or exit a terminal
   session, promises no time, answers a progress ask for a seat that runs on its own (a coordinator, a loop, an automation) from that
   seat's latest conclusions instead of queueing behind it, and never takes a task that has waited for hours for a new ask. Every change of
   the reason a seat task waits (and its first wait) is written to its history, `claw_work_item_events` kind `queued`, with the
