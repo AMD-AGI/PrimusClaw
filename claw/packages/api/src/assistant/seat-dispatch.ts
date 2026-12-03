@@ -29,7 +29,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import pino from "pino";
-import { REMOTE_AGENT_LIMITS, REMOTE_AGENT_TIMING, REMOTE_EVENT_USER_PROMPT, type AssistantConfirmOption } from "@claw/protocol";
+import { REMOTE_AGENT_LIMITS, REMOTE_AGENT_TIMING, REMOTE_EVENT_SESSION_CLOSED, REMOTE_EVENT_USER_PROMPT, type AssistantConfirmOption } from "@claw/protocol";
 import { readTrustedSessionCredentials, sealedCredentialFields } from "../auth/sealed-session-credentials.js";
 import { CLAW_ASSISTANT_MAX_ACTIVE_ITEMS, CLAW_ASSISTANT_WORKER_MODEL } from "../config.js";
 import { connectionLost, db, inTransaction, type Querier } from "../infra/db.js";
@@ -422,6 +422,9 @@ export async function dispatchErrand(
     const lang: RemoteLang = item.params.lang === "zh" ? "zh" : "en";
     const caps = live!.agent?.capabilities as Row | undefined;
     const cmdId = `errand:${itemId}:${Number(item.generation)}`;
+    // Written before the command is queued: a stop that finds the task with no command noted (its noting failed) cancels the one it was
+    // sent with, by this id (`cancelErrand`).
+    await db.query("UPDATE claw_work_items SET params = params || jsonb_build_object('sending_cmd', $2::text) WHERE item_id = $1", [itemId, cmdId]);
     let sent: Awaited<ReturnType<typeof executeSend>>;
     try {
       sent = await executeSend(owner, planned.plan, errandText(Number(item.seq), String(item.params.brief ?? ""), lang), cmdId, lang, onlineWindowMs,
@@ -1325,6 +1328,28 @@ async function failQueued(owner: string, itemId: string, why: string): Promise<v
 }
 
 /**
+ * The sessions of running seat tasks that gained an end (a turn's end, a refused command, a closed session) their task has not read for
+ * over a minute: read now, in order, as the next post would read it. An end whose post could not be applied (the pass failed) is caught
+ * up by the next event of the session, and a session whose turn has ended posts no more: this is the next one. Never throws.
+ */
+async function catchUpEnds(owner: string): Promise<void> {
+  try {
+    const behind = (await db.query(
+      `SELECT DISTINCT w.params->>'session_id' AS session_id FROM claw_work_items w
+        WHERE w.user_id = $1 AND w.kind = 'remote' AND w.params->>'errand' = 'true' AND w.board_state <> 'done' AND NOT (w.params ? 'queued')
+          AND jsonb_array_length(COALESCE(w.params->'open_cmd_seqs', '[]'::jsonb)) > 0 AND COALESCE(w.params->>'session_id', '') <> ''
+          AND w.updated_at < NOW() - INTERVAL '1 minute'
+          AND EXISTS (SELECT 1 FROM claw_remote_events e WHERE e.session_id = (w.params->>'session_id')::uuid
+                        AND e.id > COALESCE((w.params->>'last_event_id')::bigint, 0) AND e.type = ANY($2::text[]))`,
+      [owner, [REMOTE_EVENT_TURN_END, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_SESSION_CLOSED]],
+    )).rows as Array<{ session_id: string }>;
+    if (behind.length) await noteRemoteEvents(owner, behind.map((r) => r.session_id));
+  } catch (err) {
+    logger.warn({ err, owner }, "assistant.errand_catch_up_sweep_failed");
+  }
+}
+
+/**
  * Tasks queued for their seat's terminal over {@link QUEUE_SUSPECT_MS} whose terminal's transcript was not written in that time (or
  * never reports a write): said to the user once each, in the system's own words, without waiting to be asked, with what the terminal
  * reports and the way out (typing the task in now). Not for a terminal that asks the person at it something (that is its own notice).
@@ -1422,6 +1447,7 @@ export async function runErrandSweep(owner: string, now: number = Date.now(), on
     out.expired += 1;
   }
   out.sent += await drainSeatsOf(owner, []);
+  await catchUpEnds(owner);
   out.told += await tellStuckQueues(owner, now, onlineWindowMs);
   // A task that has run an hour: one line each hour, with its latest step; a machine offline for an hour, once.
   const long = (await q(

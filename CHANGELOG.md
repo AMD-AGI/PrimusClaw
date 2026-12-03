@@ -120,14 +120,16 @@ release version, and its `appVersion` stays `latest`.
   terminal its seat's conversation is open in, whatever the turn there is doing, and Claude Code queues it behind that turn, as it
   does for a chat attached to the terminal (the connector holds it back while someone's half-typed text is in the box or a question
   is on the screen, and the user is told if it cannot be typed in). Only the user's own signed-in message that read nothing Claw did not write may say it. It is refused with
-  `terminal_not_typable` for a terminal that can only be watched, `terminal_waiting_for_person` for one whose screen asks the person
-  a question (nothing is typed over it), `queue_ahead` for a task behind another of that seat's (the one ahead is never overtaken),
+  `terminal_not_typable` for a terminal that can only be watched, `terminal_waiting_for_person` for one that can be typed into but whose
+  screen asks the person a question (nothing is typed over it), `queue_ahead` for a task behind another of that seat's (the one ahead is never overtaken),
   `seat_busy` and `machine_offline` when the seat cannot take it now, and `not_waiting_for_terminal` for a task that waits for
   anything else; the same call again in one
   router turn types nothing more; one that cannot start the task (the user has no free slot) types nothing and says it stays queued.
   A task that has waited for its terminal for over 30 minutes whose transcript was not written in that time
   (a terminal that asks the person at it something is not that) is now said to the user once by the sweep, with what the terminal
-  reports and the way out, without waiting to be asked. Needs no newer connector than the one that already types into terminals
+  reports and the way out, without waiting to be asked. A send whose command was queued but whose noting failed is noted under the
+  seat's lock (else by the next look, which sends the same command id into the session it first went to), a stop that finds such a
+  command cancels it, and the sweep reads the end of a turn its task missed for over a minute. Needs no newer connector than the one that already types into terminals
   (0.1.9 or later, on a tmux pane, with `terminal_input` on); an older one reports no terminal that can be typed into, so the
   task waits as before.
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app

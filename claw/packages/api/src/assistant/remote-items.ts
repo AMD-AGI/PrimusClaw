@@ -1592,6 +1592,11 @@ export interface ErrandParams extends RemoteParams {
   queue_expires_at?: string;
   /** When the user was told that this task, queued for its terminal, looks stuck (`tellStuckQueues`): once for each time it begins to wait for it. */
   queue_suspect_told_at?: string;
+  /**
+   * The id of the command being sent for it (`dispatchErrand`, written before it is queued, dropped when the task notes it): a stop finds
+   * a command whose noting failed by it, in the audit, and cancels it (`cancelErrand`).
+   */
+  sending_cmd?: string;
   confirmation_id?: string;
   /** A choice card's options: seat ids, or `sandbox`. */
   choices?: string[];
@@ -1933,7 +1938,7 @@ export async function noteErrandPrompt(p: NoteErrandPrompt): Promise<void> {
       ...(same ? {} : { last_event_id: since, waiting: [], dispatched_at: new Date().toISOString() }),
     };
     await q(
-      `UPDATE claw_work_items SET params = (params - 'queued' - 'queued_at' - 'queue_expires_at' - 'progress_told_at' - 'progress_told_h' - 'offline_told') || $2::jsonb,
+      `UPDATE claw_work_items SET params = (params - 'queued' - 'queued_at' - 'queue_expires_at' - 'progress_told_at' - 'progress_told_h' - 'offline_told' - 'sending_cmd') || $2::jsonb,
               board_state = CASE WHEN board_state = 'needs_you' AND last_report_kind = 'waiting' THEN board_state ELSE 'in_progress' END,
               updated_at = NOW()
         WHERE item_id = $1`,
@@ -2228,8 +2233,17 @@ async function cancelErrand(userId: string, p: Partial<ErrandParams>): Promise<v
         [p.confirmation_id, userId],
       );
     }
-    const sessionId = String(p.session_id ?? "");
-    if (!sessionId || !Array.isArray(p.open_cmd_seqs) || !p.open_cmd_seqs.length) return;
+    let sessionId = String(p.session_id ?? "");
+    if (!sessionId || !Array.isArray(p.open_cmd_seqs) || !p.open_cmd_seqs.length) {
+      // No command noted: one whose noting failed after it was queued (`sending_cmd`) is found in the audit by the id it was sent with,
+      // and cancelled, so the connector does not run what the user stopped.
+      const sent = p.sending_cmd ? (await db.query(
+        "SELECT session_id::text AS session_id FROM claw_remote_audit WHERE owner_user_id = $1 AND action = 'command.issued' AND detail->>'cmd_id' = $2 ORDER BY id LIMIT 1",
+        [userId, `k:${p.sending_cmd}`],
+      )).rows[0] as { session_id: string } | undefined : undefined;
+      if (!sent) return;
+      sessionId = sent.session_id;
+    }
     const s = await findSession(userId, sessionId);
     if (!s || s.status !== "active") return;
     // (Not noted on the session's own item: the end this cancel brings names the task's prompt, which that item passes over.)

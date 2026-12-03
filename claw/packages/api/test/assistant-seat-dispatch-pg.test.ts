@@ -88,6 +88,9 @@
  *   D43h the same when the repair fails too: the call made again sends the same command (into the session it first went to), which is noted then
  *   D43i the same, when the turn ended before the command was noted: the end is read when it is, and the task is answered
  *   D43k a stop that comes while the failed send is being repaired waits for the seat's lock, finds the command noted, and cancels it
+ *   D43j a stop of a task whose command was queued but never noted (the repair failed too) cancels it, by the id it was sent with
+ *   D48 the sweep reads the end of a turn that its task missed (the pass that should have applied it failed), once the task has been quiet
+ *       for a minute
  *   D47 a machine that went offline reports nothing now: its task's status in the router's list says the machine is offline (not what
  *       its terminal last said) and no terminal facts are attached
  *   D47b nothing is said of a stuck terminal by a sweep that reads its seat as offline
@@ -2356,6 +2359,58 @@ describe("seat dispatch", { skip }, () => {
       await w.q("DROP TRIGGER IF EXISTS d43k_trg ON claw_work_item_events");
       await w.q("DROP FUNCTION IF EXISTS d43k_fn()");
       await w.q("DROP SEQUENCE IF EXISTS d43k_seq");
+    }
+  });
+  test("D43j a stop of a task whose command was queued but never noted cancels it, by the id it was sent with", async () => {
+    const alice = await w.user("alice");
+    const { cid, out, turn } = await waitingTask(alice);
+    const undo = await failNoting("d43j", 2);
+    try {
+      await assert.rejects(tools.workSend(turn, { item_id: String(out.item_id), send_now: true }), /d43j injected/);
+      assert.equal((await prompted(cid)).length, 1, "its command went");
+      const stale = await item(out.item_id);
+      assert.deepEqual([stale.params.queued, stale.params.open_cmd_seqs.length], ["in_terminal", 0], "and is not noted");
+      assert.match(String(stale.params.sending_cmd), /^errand:/, "the id it was sent with is kept");
+      const cancels = async () => (await w.q("SELECT 1 FROM claw_remote_commands WHERE connector_id = $1 AND type = 'cancel'", [cid])).length;
+      assert.equal(await cancels(), 0);
+      await tools.workStop(await userTurn(alice, "不要了"), { item_id: String(out.item_id), reason: "not needed" });
+      assert.deepEqual([(await item(out.item_id)).board_state, (await item(out.item_id)).outcome], ["done", "stopped"]);
+      assert.equal(await cancels(), 1, "the stop found the command it was not told of, and cancelled it");
+    } finally { await undo(); }
+  });
+
+  test("D48 the sweep reads the end of a turn that its task missed, once the task has been quiet for a minute", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "idle")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1", "按发布流程发 1.2.1");
+    assert.equal(out.dispatch, "sent", JSON.stringify(out));
+    const running = await item(out.item_id);
+    const [went] = await prompted(cid);
+    assert.ok(went);
+    await collect(cid);
+    // The pass that applies the end fails once (the task's row cannot take the end it records): the post is acknowledged, the pass rolls
+    // back, and the task still reads as running with its cursor before the end.
+    await w.q("CREATE SEQUENCE IF NOT EXISTS d48_seq");
+    await w.q(`CREATE OR REPLACE FUNCTION d48_fn() RETURNS trigger AS $$
+      BEGIN IF NEW.params ? 'report_due' AND nextval('d48_seq') = 1 THEN RAISE EXCEPTION 'd48 injected'; END IF; RETURN NEW; END
+      $$ LANGUAGE plpgsql`);
+    await w.q("CREATE TRIGGER d48_trg BEFORE UPDATE ON claw_work_items FOR EACH ROW EXECUTE FUNCTION d48_fn()");
+    try {
+      await events("alice", cid, String(running.params.session_id), [chunk("1.2.1 发好了"), ["turn_end", { stopReason: "end_turn", cmd_seq: Number(went!.cmd_seq) }]]);
+      assert.equal((await item(out.item_id)).board_state, "in_progress", "the end was not applied");
+      // Quiet for under a minute: left to the next post. Quiet for longer: the sweep reads it.
+      await dispatch.runErrandSweep("alice");
+      assert.equal((await item(out.item_id)).board_state, "in_progress", "not yet");
+      await holdingSeat(seatId, async () => { await w.q("UPDATE claw_work_items SET updated_at = NOW() - interval '2 minutes' WHERE item_id = $1", [out.item_id]); });
+      await dispatch.runErrandSweep("alice");
+      const done = await until("the end is read", () => item(out.item_id), (r) => r.board_state === "done");
+      assert.equal(done.outcome, "answered");
+    } finally {
+      await w.q("DROP TRIGGER IF EXISTS d48_trg ON claw_work_items");
+      await w.q("DROP FUNCTION IF EXISTS d48_fn()");
+      await w.q("DROP SEQUENCE IF EXISTS d48_seq");
     }
   });
 });
