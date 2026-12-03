@@ -90,7 +90,8 @@ export async function e2bKill(sandboxId: string, apiKey: string, timeoutMs = 30_
 
 /**
  * A sandbox detail (`GET /sandboxes/{id}`) in the shape the workload wait
- * reads: `phase`, `queuePosition` and `message`. `pending` reads as Pending,
+ * reads: `phase`, `queuePosition`, `message` and `pods`. `pending` reads as the
+ * workload phase (Pending when absent, NotReady once the workload left Pending),
  * `running` as Running, and `ended` as Stopped for a kill and Failed otherwise,
  * with the end reason as the message.
  */
@@ -99,9 +100,11 @@ export function e2bDetailAsWorkload(body: unknown): Record<string, unknown> {
   const state = String(d.state ?? "").toLowerCase();
   const out: Record<string, unknown> = { ...d };
   if (state === "pending") {
-    out.phase = "Pending";
+    const workloadPhase = String(d.workloadPhase ?? "");
+    out.phase = !workloadPhase || workloadPhase === "Pending" ? "Pending" : "NotReady";
     out.queuePosition = typeof d.queuePosition === "number" ? d.queuePosition : 0;
     if (typeof d.pendingReason === "string") out.message = d.pendingReason;
+    if (Array.isArray(d.pendingPods)) out.pods = d.pendingPods.map(e2bPendingPod);
   } else if (state === "running") {
     out.phase = "Running";
   } else if (state === "ended") {
@@ -112,6 +115,21 @@ export function e2bDetailAsWorkload(body: unknown): Record<string, unknown> {
     out.phase = "";
   }
   return out;
+}
+
+/** A pending pod of a sandbox detail in the workload pod shape. */
+function e2bPendingPod(pod: unknown): Record<string, unknown> {
+  const p = pod && typeof pod === "object" ? pod as Record<string, unknown> : {};
+  const count = typeof p.containerCount === "number" && p.containerCount > 0 ? Math.floor(p.containerCount) : 0;
+  return {
+    podId: p.name ?? "",
+    phase: p.phase ?? "",
+    adminNodeName: p.node ?? "",
+    hostIP: p.hostIP ?? "",
+    podIP: p.podIP ?? "",
+    startTime: p.startTime ?? "",
+    containers: Array.from({ length: count }, () => ({})),
+  };
 }
 
 /** The `label.<key>` metadata of a label map, skipping empty keys. */

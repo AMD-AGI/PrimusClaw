@@ -22,6 +22,8 @@ import {
   SANDBOX_CPU_NAMESPACE,
   SANDBOX_WORKLOAD_PRIORITY,
   SANDBOX_PENDING_TIMEOUT_MS,
+  SANDBOX_START_TIMEOUT_MS,
+  SANDBOX_UNSCHEDULABLE_TIMEOUT_MS,
   SANDBOX_MIN_RUN_SECONDS,
   AUTH_INTERNAL_TOKEN,
   E2B_HANDS_ENV_NAMES,
@@ -231,7 +233,9 @@ export function e2bCreateBody(
     [E2B_METADATA.async]: "true",
     [E2B_METADATA.workspace]: namespace,
     [E2B_METADATA.priority]: e2bPriority(SANDBOX_WORKLOAD_PRIORITY),
-    [E2B_METADATA.pendingTimeout]: e2bPendingTimeout(capacityWaitMs),
+    [E2B_METADATA.pendingTimeout]: e2bPendingTimeout(
+      capacityWaitMs > 0 && SANDBOX_START_TIMEOUT_MS > 0 ? capacityWaitMs + SANDBOX_START_TIMEOUT_MS : 0,
+    ),
   };
   const nodeLabels = e2bNodeLabels(params.nodeLabels);
   if (nodeLabels) metadata[E2B_METADATA.nodeLabels] = nodeLabels;
@@ -359,9 +363,15 @@ export class SafeWorkloadProvider implements SandboxProvider {
     await pollWorkloadUntilRunning(workloadId, apiKey, params.onEvent, undefined, "hands", {
       signal: params.signal,
       reclaimOnAbort: params.reclaimOnAbort,
-      // The control plane reports pending until the sandbox runs, and ends it at
-      // the same pending timeout the create sent, so the queue ceiling bounds the
-      // whole wait.
+      // The sandbox a run opens gives up early on an admitted workload that no
+      // node will run; see SANDBOX_UNSCHEDULABLE_TIMEOUT_MS.
+      unschedulableTimeoutMs: SANDBOX_UNSCHEDULABLE_TIMEOUT_MS,
+      // A node being added for it, or capacity the autoscaler says can come, is a
+      // wait for capacity: the queue's ceiling, not the start one (see
+      // scaleUpTimeoutMs), and both are bounded by what the request's own timeout
+      // leaves the run (see capacityWaitTimeoutMs). The control plane ends the
+      // sandbox at the queue and start ceilings combined.
+      scaleUpTimeoutMs: capacityWaitMs,
       pendingTimeoutMs: capacityWaitMs,
       detailUrl: e2bSandboxUrl(workloadId),
       readDetail: e2bDetailAsWorkload,
