@@ -21,6 +21,9 @@
  *       finished pushes it and is counted
  *   R11 a run pushed for an earlier turn's question or failure leads with that turn (its words, or how many when they are no longer
  *       carried), then the latest turn; its card says the same
+ *   R12 a patrol that says "现在没有需要你决定的事" asks nobody: gathered, not pushed, also when the connector (an older one, with no
+ *       negation rule of its own) counted that sentence of a folded turn as a question; the same sentence followed by a real question,
+ *       or a count over words that are no longer carried, is pushed as before
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -325,5 +328,45 @@ describe("which terminal ends are pushed, and the summary", { skip }, () => {
     const [plain] = await pushed((await remoteItem(dave.sid)).item_id);
     assert.doesNotMatch(plain.text, /早先|最新一轮/);
     assert.equal(plain.remote.end.earlier, undefined);
+  });
+
+  test("R12 a patrol that says nothing needs the person is gathered; a real question after it, or a count of words no longer carried, is pushed", async () => {
+    // What a scheduled turn of a hosting agent ends with on the live system (names and numbers changed).
+    const NOTHING = "现在没有需要你决定的事。";
+    const patrol = `这轮巡检没有变化：#11、#12、#15 都在等 alice 评审，CI 都是绿的。\n\n${NOTHING}`;
+    const { cid, sid } = await convo();
+    await events("alice", cid, sid, [auto(patrol)]);
+    const item = await remoteItem(sid);
+    assert.equal((await pushed(item.item_id)).length, 0, "not pushed");
+    assert.deepEqual([item.params.digest.turns, item.params.digest.asks], [1, 0], "gathered, and nothing asked");
+
+    // A folded run: the connector's own count says its earlier turn asked (its copy of the test has no negation rule); every earlier
+    // turn's words are carried, they are read here, and they ask nothing.
+    const bob = await convo("bob");
+    await events("bob", bob.cid, bob.sid, [auto(patrol, { turns: 2, earlier: [`plan 12 还停着，没有新会话。\n\n${NOTHING}`], asked_earlier: 1, since: "2026-12-03T08:00:00Z" })]);
+    const folded = await remoteItem(bob.sid);
+    assert.equal((await pushed(folded.item_id)).length, 0, "the older connector's count does not push it");
+    assert.deepEqual([folded.params.digest.turns, folded.params.digest.asks], [2, 0]);
+
+    // The same sentence, then a question that is one: pushed, as the question's turn always was.
+    const carol = await convo("carol");
+    await events("carol", carol.cid, carol.sid, [auto(`${NOTHING}还有一件事等你回复：要不要重新启动发版测试计划？`)]);
+    const [asked] = await pushed((await remoteItem(carol.sid)).item_id);
+    assert.match(asked.text, /要不要重新启动发版测试计划？/);
+    // ... in an earlier turn of a folded run, too.
+    const erin = await convo("erin");
+    await events("erin", erin.cid, erin.sid, [auto(patrol, { turns: 2, earlier: [`${NOTHING}还有一件事等你回复：要不要重新启动发版测试计划？`], asked_earlier: 1, since: "2026-12-03T08:00:00Z" })]);
+    const [leading] = await pushed((await remoteItem(erin.sid)).item_id);
+    assert.match(leading.text, /早先一轮在问你：.*要不要重新启动发版测试计划？/u);
+
+    // A count in an event that is no folded run (`turns` is not a whole number above 1, nothing carried) is all there is to go by.
+    const frank = await convo("frank");
+    await events("frank", frank.cid, frank.sid, [auto(patrol, { turns: 1.5, earlier: [], asked_earlier: 1, since: "2026-12-03T08:00:00Z" })]);
+    assert.equal((await pushed((await remoteItem(frank.sid)).item_id)).length, 1);
+
+    // The connector counted a turn whose words it no longer carries: that count is all there is to go by, and it pushes.
+    const dave = await convo("dave");
+    await events("dave", dave.cid, dave.sid, [auto(patrol, { turns: 7, earlier: ["2", "3", "4", "5", "6"], asked_earlier: 1, since: "2026-12-03T08:00:00Z" })]);
+    assert.equal((await pushed((await remoteItem(dave.sid)).item_id)).length, 1);
   });
 });

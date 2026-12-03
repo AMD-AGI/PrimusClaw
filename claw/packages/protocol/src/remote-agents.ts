@@ -604,10 +604,59 @@ const ASK_WORDS: readonly RegExp[] = [
 ];
 
 /**
+ * A "no" that ends the words in front of an ask word, as in "现在没有需要你决定的事" or "nothing is waiting on your approval": the
+ * negation itself and, after it, only the little words that sit between it and what it denies ("任何", "在", "is", "longer"), on one
+ * line (spaces and tabs join the words). Anchored at the end of what comes before the match, so none of these counts: a negation in
+ * another clause ("没有冲突，需要你确认") or on another line ("No" ending a line, the request on the next), one that only starts a
+ * longer phrase ("不过需要你决定", "不确定要不要继续"), an "or not" ("whether it is ready or not please confirm"), a "no" about something
+ * else, or one that shares its clause with another negation ({@link negated}).
+ */
+const NEGATED_BEFORE = new RegExp(
+  "(?:(?:没有|没|并无|暂无|无需|无|不用|不必|不需要|不需|不再|不|未)(?:再|有|在|人|任何|什么|其他|其它|别的|新的|更多|额外|相关|事项|事情|需要|要|的)*"
+  + "|(?:(?<!\\b(?:or|if|whether)\\s+)\\b(?:no|nothing|not|never|none|nobody|without|cannot)\\b|n[’']t\\b)"
+  + "(?:[ \\t]+(?:longer|currently|right|now|yet|still|any|anything|else|more|new|other|is|are|was|were|be|being|that|which|there|here|pending|open|decisions?|items?|questions?|things?))*)[ \\t]*$",
+  "iu",
+);
+
+/** What ends a clause: a negation is not looked for, or counted, past it. */
+const CLAUSE_BREAK = /[，,、。.；;：:！!？?\n]/u;
+/**
+ * Any negation word. Two of them in one clause may cancel out ("不是没有需要你决定的事", "这一步不得不请你确认", "there isn't anything
+ * that doesn't need your approval"), and which way they go is not for this test to decide: a clause with two of them is taken as
+ * asking, and pushed. What it suppresses is the one negation of a clause that stands right in front of an ask word.
+ */
+const ANY_NEGATION = new RegExp(
+  "[没无不未非别莫勿]|难道|谁说|岂|\\b(?:no|nothing|not|never|none|nobody|nor|neither|without|cannot)\\b|n[’']t\\b",
+  "iu",
+);
+
+/**
+ * Whether the ask words at `text[at, end)` are denied: the text in front of them ends in a negation (`NEGATED_BEFORE`), and no other
+ * negation word is in their clause, before or after them.
+ */
+function negated(text: string, at: number, end: number): boolean {
+  const before = text.slice(0, at);
+  const m = NEGATED_BEFORE.exec(before);
+  if (m === null) return false;
+  const clause = `${before.slice(0, m.index).split(CLAUSE_BREAK).pop() ?? ""} ${text.slice(end).split(CLAUSE_BREAK)[0] ?? ""}`;
+  return !ANY_NEGATION.test(clause);
+}
+
+/** Whether `re` matches somewhere in `text` in a place no negation denies: "没有需要你决定的事" has the words and does not ask. */
+function asksBy(re: RegExp, text: string): boolean {
+  for (const m of text.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`))) {
+    if (!negated(text, m.index, m.index + m[0].length)) return true;
+  }
+  return false;
+}
+
+/**
  * Whether what the agent last said asks the person something or waits for their decision: its last paragraph ends in a question, or
  * says in so many words that it waits for them (a choice, an approval, a confirmation), in Chinese or English. Deterministic and narrow
  * on purpose: only the end of the answer is read (where an answer that needs the person says so); a question quoted earlier in a report
- * does not count. Shared: the connector counts the questions of the ends it folds into one, and Claw decides what to push with it.
+ * does not count, and neither do those words when a negation stands right in front of them ("现在没有需要你决定的事": what a patrol
+ * that found nothing says, which is no reason to push it). Shared: the connector counts the questions of the ends it folds into one,
+ * and Claw decides what to push with it.
  */
 export function turnAsksPerson(message: string): boolean {
   const text = message.replace(/\r\n?/gu, "\n").trim();
@@ -616,7 +665,7 @@ export function turnAsksPerson(message: string): boolean {
   const last = (blocks[blocks.length - 1] ?? "").replace(/[`*_~>#]+/gu, "").trim();
   const tail = Array.from(last).slice(-ASK_TAIL).join("");
   if (/[?？][\s)）」』"'”’\]】]*[\p{Extended_Pictographic}\s]*$/u.test(tail)) return true;
-  return ASK_WORDS.some((re) => re.test(tail));
+  return ASK_WORDS.some((re) => asksBy(re, tail));
 }
 
 /**

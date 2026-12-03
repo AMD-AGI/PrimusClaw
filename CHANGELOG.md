@@ -997,6 +997,26 @@ release version, and its `appVersion` stays `latest`.
   long, or never ended, the question sat unanswered in a terminal. Such an end is now told like any other (Claw's own test for what
   asks the person, `turnAsksPerson`, decides); a `Stop` with background work that does not ask you anything is still held until the
   work finishes. Nothing is needed from Claw: the end is the same `terminal_turn_end` event, sent in one more case.
+- Claw: a turn nobody typed (a scheduled one, or one another session started) that ended with a line saying nothing needs you, such as
+  `现在没有需要你决定的事。` ("nothing needs your decision now", what a patrol that found nothing says), was read as a question to you and
+  pushed at once, every half hour, instead of being gathered into the conversation's summary. `turnAsksPerson` (`@claw/protocol`)
+  now does not count an ask word that a negation stands right in front of (for example `没有`, `暂无`, `无需`, `不`, `不用`, `未`;
+  `no`, `nothing`, `not`, `never`, `without`, `n't`, followed by nothing but the little words that sit between it and what it
+  denies, such as `任何`, `在` or `is`). The same words in another clause, after a "but", in a clause with a second negation, which
+  may cancel the first (`不是没有需要你决定的事`, `这一步不得不请你确认`, "there isn't anything that doesn't need your approval"), or
+  followed by a real question (`现在没有需要你决定的事。还有一件事等你回复：要不要…`) still ask, and a question mark at the end still asks. A long run of the little words cannot make the test slow. When a folded run
+  carries the words of every earlier turn, Claw reads them itself and no longer adds the connector's own count of the questions in
+  them, which a connector without this rule makes with the old test; a count over words the connector no longer carries pushes as
+  before. The connector bundles the same function (its count of earlier questions, and the hold of an end while background work
+  runs) and takes the rule with its next release; this needs no other release, and an older connector's count is covered by the
+  recount above whenever the words are carried.
+- Claw: the notice that a conversation open in a terminal has waited a minute for you named only the conversation when the connector could
+  not say which call it waits on (a connector older than 0.3.8, or no unanswered call at the end of the transcript): `… 在等你（权限确认）：
+  dispatron。已经等了一分多钟，回到那个终端处理。` It now says that the request itself is not visible from Claw and to open the terminal,
+  with `/agent attach <ref>` when the conversation's ref is one the chat attaches by; a notice that has the call is unchanged. The names
+  in that notice also keep their parentheses as they are (stored as `Claude Code (dev pod, /home/u)`, not `Claude Code \(dev pod, /home/u\)`):
+  `inertMd` takes a `plainParens` option that escapes only the `(` right after a `]`, which is what opens a link's address, so
+  `[Confirm](https://…)` in a title is still not a link. Needs no other release.
 
 ## [0.5.8] - 2026-11-18
 

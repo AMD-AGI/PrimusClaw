@@ -1406,8 +1406,11 @@ async function applyTerminal(
       const count = (v: unknown) => (Number.isSafeInteger(v) && Number(v) > 0 ? Math.min(Number(v), Math.max(turns - 1, 1)) : 0);
       // A question or a failure in any turn of a folded run counts: the run is pushed, its message leads with that turn (its words,
       // or how many when the connector no longer carries them: `asked_earlier`, `failed_earlier` count every folded turn), and the
-      // summary says something asked the person.
-      const leads = terminalEarlierLeads(kept, count(e.data.asked_earlier), count(e.data.failed_earlier));
+      // summary says something asked the person. In a folded run (`turns` > 1) that carries every earlier turn's words, they are read
+      // here, and the connector's count of the questions adds nothing: it was made by the connector's own copy of `turnAsksPerson`,
+      // which an older connector does not have the negation rule in ("现在没有需要你决定的事" is no question). Any other count stands.
+      const askedCounted = turns > 1 && kept.length >= turns - 1 ? 0 : count(e.data.asked_earlier);
+      const leads = terminalEarlierLeads(kept, askedCounted, count(e.data.failed_earlier));
       const earlierAsks = leads.some((l) => l.kind === "asked");
       const asks = (!failed && asksPerson(message)) || earlierAsks;
       const failedEarlier = leads.find((l) => l.kind === "failed")?.count ?? 0;

@@ -9,7 +9,7 @@ import {
   REMOTE_AGENT_LIMITS, REMOTE_AGENT_TIMING, REMOTE_COMMANDS, REMOTE_COMMAND_TYPES,
   isRemoteCommandType, parseConnectorRegistration, parseCursor, parseEventBatch, parseHeartbeat,
   parseHiddenRequest, parseRemoteId, parseSessionNew, sseFrame, REMOTE_HIDDEN_INCLUDE, REMOTE_HIDE_LIMITS,
-  normalizeGitBranch, normalizeGitRemote, normalizedRemote, parseWorkspacesReport, REMOTE_WORKSPACE_LIMITS,
+  normalizeGitBranch, normalizeGitRemote, normalizedRemote, parseWorkspacesReport, REMOTE_WORKSPACE_LIMITS, turnAsksPerson,
 } from "../src/remote-agents.js";
 
 const SID = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -341,4 +341,77 @@ test("a prompt may ask that its permission requests park instead of timing out; 
   assert.equal(REMOTE_COMMANDS.prompt.audit({ text: "hi", park_permissions: true }).park_permissions, true);
   assert.equal(PERMISSION_PARK_MAX_MS, 24 * 3600_000);
   assert.equal(REMOTE_EVENT_PERMISSION_PARKED, "permission_parked");
+});
+
+// What an unattended agent ended its turns with on the live system (names and numbers changed): a patrol that finds nothing says so in its
+// last paragraph, and that must not be taken for a question to the person, or every scheduled turn is pushed.
+test("a last paragraph that says nothing needs the person does not ask them", () => {
+  for (const said of [
+    "plan 12 还停着，没有新会话，在等占卡误判的修复 #15 合入后重跑。\n\n现在没有需要你决定的事。",
+    "这轮巡检没有变化：#11、#12、#15 都在等 alice 评审，CI 都是绿的；#23 刚推了新版本，CI 在跑。已经在 board 上请 alice 先看 #15 和 #23，到现在他还没有动静。\n\n现在没有需要你决定的事。",
+    "锚点这轮核对没有异常：没有占卡误判，没有报错，也没有知识库警告。\n\n现在没有需要你决定的事。",
+    "全部测试通过，PR 已合入。目前没有任何需要你决定的事项。",
+    "暂无需要您确认的事。",
+    "没什么需要你拍板的，我先按 A 做了。",
+    "并没有需要你批准的变更。",
+    "没有在等你确认的合入。",
+    "不需要你决定，我先按 A 做。",
+    "无需请你确认，已经按原方案处理。",
+    "不用你来决定，我已经选了 B。",
+    "I don't need your input on this one.",
+    "We do not need your approval to go ahead.",
+    "There is nothing waiting on your approval.",
+    "No decision is waiting for your approval.",
+    "There is no longer anything waiting for your input.",
+    "No, nothing is waiting on your approval.",
+    "全部测试通过，PR 已合入。没有报错，也没有失败的任务。现在没有需要你决定的事。",
+  ]) assert.equal(turnAsksPerson(said), false, said);
+});
+
+test("a question after such a sentence, or a negation that is not about the question, still asks", () => {
+  for (const said of [
+    // Both ended the same unattended turn as the sentences above: the first sentence says nothing, the rest does ask.
+    "现在没有需要你决定的事。还有一件事等你回复：要不要重新启动发版测试计划，补跑 512。",
+    "现在没有需要你决定的事。还有一件事等你定：要不要请 bob 分担削减 PR 的评审。",
+    "没有需要你决定的事，要继续吗？",
+    "没有问题，需要你决定 A 还是 B。",
+    "不过需要你决定用哪个。",
+    "我不确定要不要继续，请你确认。",
+    "没有冲突。需要你确认后合并。",
+    "I have no blockers, but I need your approval to merge.",
+    "No blockers, waiting on your approval.",
+    "Nothing failed. Please confirm before I merge.",
+    "No\nplease confirm which branch to merge.",
+    "没有\n请你确认这一步。",
+    "Whether the deployment is ready or not please confirm which branch to merge.",
+    "I can merge now, and if not please confirm which branch to use.",
+    "Not sure which is better; let me know which option you prefer.",
+    "需要你决定。",
+    "We need your decision.",
+    // Two negations in one clause may cancel out: the clause asks.
+    "不是没有需要你决定的事。",
+    "并非没有需要您确认的事项。",
+    "不是不需要你决定，而是我先按 A 做了。",
+    "这一步不得不请你确认。",
+    "我不能不请你确认这一步。",
+    "没有不需要你决定的事。",
+    "We can't not need your approval here.",
+    "There isn't anything that doesn't need your approval.",
+    "There is nothing that does not need your input.",
+    "There is nothing waiting on your approval and that is not true.",
+    "没有需要你决定的事其实不然。",
+    "我没有任何不需要你决定的事。",
+    "It is not that nothing is waiting on your approval.",
+    "It isn't true that nothing is waiting for your approval.",
+    "It is not the case that nothing is waiting for your approval.",
+  ]) assert.equal(turnAsksPerson(said), true, said);
+});
+
+// The agent's words are untrusted text read on the server and in the connector: a run of the little words the negation allows
+// ("需要需要…") must cost time in proportion to its length, not double with every repeat.
+test("a long run of the words a negation allows in front of an ask word is read in linear time", () => {
+  const started = Date.now();
+  assert.equal(turnAsksPerson(`没有${"需要".repeat(28)}X。需要你决定`), true);
+  assert.equal(turnAsksPerson(`没有${"需要".repeat(28)}需要你决定的事`), false);
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
 });
