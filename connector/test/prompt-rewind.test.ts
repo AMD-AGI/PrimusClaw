@@ -103,6 +103,22 @@ describe("a prompt Claude Code put back into the box and the person sent again",
     assert.deepEqual(looks(all, [all.length]), [["agent: answer one", "turn_done", "prompt: prompt two, edited twice", "agent: answer two", "turn_done"]]);
   });
 
+  test("a prompt put back is never sent when the prompt that replaced it is in the same look, however many reads the look takes", () => {
+    const all = lines("esc-before-output-later-turn.jsonl");
+    const first = promptAt(all, "prompt two");
+    const first_ = JSON.parse(all[first] as string) as { uuid: string };
+    // (Claude Code writes a large attachment under a prompt: a prompt_snapshot is 0.2 MB and more, so the two prompts are in different
+    // reads of one look)
+    const snapshot = JSON.stringify({
+      parentUuid: first_.uuid, isSidechain: false, type: "attachment", uuid: "c1a0ff00-0000-4000-8000-00000000ff00",
+      attachment: { type: "prompt_snapshot", text: "x".repeat(600_000) },
+    });
+    const withSnapshot = [...all.slice(0, first + 1), snapshot, ...all.slice(first + 1)];
+    assert.deepEqual(looks(withSnapshot, [withSnapshot.length]), [[
+      "prompt: prompt one", "agent: answer one", "turn_done", "prompt: prompt two, edited", "agent: answer two", "turn_done",
+    ]]);
+  });
+
   test("the history a watch starts with shows only the prompt that stayed", () => {
     const all = lines("esc-before-output-first-prompt.jsonl");
     const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");

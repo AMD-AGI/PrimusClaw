@@ -1784,6 +1784,15 @@ function rewindEntry(doc: Record<string, unknown>, updates: TranscriptUpdate[]):
   return { uuid: doc.uuid, parent, kind };
 }
 
+/** Removes the updates of the prompt `id` from `updates` (all its blocks of text); whether there were any. */
+function dropPrompt(updates: TranscriptUpdate[], id: string): boolean {
+  let kept = 0;
+  for (const u of updates) if (!(u.type === "user_message_chunk" && u.update.messageId === id)) updates[kept++] = u;
+  const dropped = updates.length - kept;
+  updates.length = kept;
+  return dropped > 0;
+}
+
 function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
   if (doc.isSidechain === true || doc.isMeta === true) return [];
   if (doc.type === "system" && doc.subtype === "turn_duration") return [{ type: "turn_done", update: {} }];
@@ -1890,30 +1899,23 @@ export class TranscriptTail {
   constructor(private readonly locate: () => string | null) {}
 
   /**
-   * The updates of whole transcript lines, in order. A prompt that a later line takes back ({@link PromptRewinds}) is not sent when
-   * its update is among these (it never went out: the chat is shown only the prompt that stayed); one that went out in an earlier look
-   * is told as `user_message_retracted`, right before the line that took it back.
+   * Appends to `out` the updates of whole transcript lines, in order. A prompt that a later line takes back ({@link PromptRewinds}) is
+   * not sent when its update is already in `out` (the look's own, whichever read of it it came in: the chat is shown only the prompt that
+   * stayed); one that went out in an earlier look is told as `user_message_retracted`, right before the line that took it back.
    */
-  private fold(lines: readonly string[]): TranscriptUpdate[] {
-    const out: TranscriptUpdate[] = [];
+  private fold(lines: readonly string[], out: TranscriptUpdate[]): void {
     for (const line of lines) {
       const doc = line ? parseLine(line) : null;
       if (!doc) continue;
       const updates = docUpdates(doc);
       const entry = rewindEntry(doc, updates);
       for (const id of entry ? this.rewinds.see(entry) : []) {
-        const kept = out.filter((u) => !(u.type === "user_message_chunk" && u.update.messageId === id));
-        if (kept.length < out.length) {
-          out.length = 0;
-          out.push(...kept);
-          continue;
-        }
+        if (dropPrompt(out, id)) continue;
         const at = docTime(doc);
         out.push({ type: "user_message_retracted", update: { messageId: id }, ...(at !== undefined ? { at } : {}) });
       }
-      out.push(...updates);
+      for (const u of updates) out.push(u);
     }
-    return out;
   }
 
   /** The last updates already in the transcript (at most {@link TAIL_BACKLOG_UPDATES}); from here on `poll()` reads what is new. */
@@ -1936,7 +1938,8 @@ export class TranscriptTail {
       if (start > 0) text = text.slice(text.indexOf("\n") + 1);
       const end = text.lastIndexOf("\n");
       this.partial = end === text.length - 1 ? "" : text.slice(end + 1);
-      const updates = this.fold(text.slice(0, end + 1).split("\n"));
+      const updates: TranscriptUpdate[] = [];
+      this.fold(text.slice(0, end + 1).split("\n"), updates);
       return updates.slice(-TAIL_BACKLOG_UPDATES);
     } catch {
       return [];
@@ -1974,7 +1977,7 @@ export class TranscriptTail {
         try { n = fs.readSync(fd, buf, 0, Math.min(buf.length, until - this.offset), this.offset); } catch { break; }
         if (n <= 0) break;
         this.offset += n;
-        out.push(...this.take(this.decoder.write(buf.subarray(0, n))));
+        this.take(this.decoder.write(buf.subarray(0, n)), out);
       }
       return out;
     } catch {
@@ -1984,18 +1987,18 @@ export class TranscriptTail {
     }
   }
 
-  private take(chunk: string): TranscriptUpdate[] {
+  private take(chunk: string, out: TranscriptUpdate[]): void {
     const text = this.partial + chunk;
     const end = text.lastIndexOf("\n");
     if (end < 0) {
       this.partial = text;
       if (this.partial.length > TAIL_MAX_LINE) { this.partial = ""; this.skipping = true; }
-      return [];
+      return;
     }
     this.partial = text.slice(end + 1);
     const lines = text.slice(0, end).split("\n");
     if (this.skipping) { lines.shift(); this.skipping = false; }   // the rest of a line too long to hold
     if (this.partial.length > TAIL_MAX_LINE) { this.partial = ""; this.skipping = true; }
-    return this.fold(lines);
+    this.fold(lines, out);
   }
 }

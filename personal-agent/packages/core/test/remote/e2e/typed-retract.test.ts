@@ -188,15 +188,15 @@ test("a prompt typed while the person could not be woken was never posted: its r
   }));
 
 for (const lang of ["en", "zh"] as const) {
-  test(`a chat that cannot delete a message edits the prompt away to a line that says so (${lang})`, () =>
+  test(`a chat that refuses the delete edits the prompt away to a line that says so (${lang})`, () =>
     remoteWorld(async (w) => {
       w.setLang(AAD, lang);
-      (w.surface.caps as { delete: boolean }).delete = false;
       const { says } = await attached(w, lang);
       await says("user_message_chunk", typedAt("run the linter", "u-1"));
       await w.until(() => w.operations().some((o) => o.op === "post" && o.text.includes("run the linter")));
       const first = w.operations().find((o) => o.op === "post" && o.text.includes("run the linter"));
       assert.ok(first);
+      (w.surface.caps as { delete: boolean }).delete = false; // (Teams refuses the delete)
       await says("user_message_retracted", { messageId: "u-1" });
       await w.until(() => w.operations().some((o) => o.op === "update" && o.id === first.id));
       const edit = w.operations().find((o) => o.op === "update" && o.id === first.id);
@@ -220,12 +220,12 @@ test("a prompt shown as several messages (one for each block of text in it) is t
 test("a message that cannot be taken away is tried again, and kept for a retraction that comes again", () =>
   remoteWorld(async (w) => {
     w.settings.watchTimings = { ...TEST_TIMINGS, retractRetryMs: 10 }; // (what follows a terminal's conversation)
-    (w.surface.caps as { delete: boolean }).delete = false; // (so it is edited down to a line, which the channel refuses below)
     const { says } = await attached(w);
     await says("user_message_chunk", typedAt("run the linter", "u-1"));
     await w.until(() => posts(w).length === 1);
     const first = posts(w)[0];
     assert.ok(first);
+    (w.surface.caps as { delete: boolean }).delete = false; // (Teams refuses the delete: the message is edited down to a line, which the channel refuses below)
     // (a refusal that passes: the second try takes the message away)
     let refusals = 0;
     w.refuse = (message) => JSON.stringify(message).includes("Taken back in the terminal") && ++refusals <= 1;
@@ -233,10 +233,12 @@ test("a message that cannot be taken away is tried again, and kept for a retract
     await w.until(() => w.operations().some((o) => o.op === "update" && o.id === first.id));
     assert.equal(refusals, 2, "refused once, then taken away by the second try");
     // (a refusal that stays: every try fails, and the message is kept under the prompt's id)
+    (w.surface.caps as { delete: boolean }).delete = true;
     await says("user_message_chunk", typedAt("run the tests", "u-2"));
     await w.until(() => posts(w).length === 2);
     const second = posts(w)[1];
     assert.ok(second);
+    (w.surface.caps as { delete: boolean }).delete = false;
     refusals = 0;
     w.refuse = (message) => JSON.stringify(message).includes("Taken back in the terminal") && ++refusals > 0;
     await says("user_message_retracted", { messageId: "u-2" });
@@ -251,4 +253,17 @@ test("a message that cannot be taken away is tried again, and kept for a retract
     await says("user_message_retracted", { messageId: "u-2" });
     await w.idle();
     assert.equal(w.operations().filter((o) => o.op === "update").length, edits);
+  }));
+
+test("a channel that cannot delete (it queues its sends) shows a typed prompt as before: sent, with no wait for an id", () =>
+  remoteWorld(async (w) => {
+    (w.surface.caps as { delete: boolean }).delete = false;
+    const { says } = await attached(w);
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await w.until(() => w.said().some((t) => t.includes("Typed in the terminal")));
+    assert.deepEqual(posts(w), [], "no message was posted for its id");
+    await says("user_message_retracted", { messageId: "u-1" });
+    await w.idle();
+    assert.equal(w.operations().filter((o) => o.op === "update" && o.text.includes("Taken back")).length, 0);
+    assert.deepEqual(deletes(w), []);
   }));

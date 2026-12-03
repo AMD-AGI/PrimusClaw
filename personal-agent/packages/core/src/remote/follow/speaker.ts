@@ -331,8 +331,9 @@ export class BurstSpeaker {
       // (the reply is held and says what it answers; a held echo of the question alone helps nobody)
       const message = richMessage(typedLine(text, this.langOr("en")));
       const failed = "a prompt typed at the terminal could not be shown";
-      if (id !== null && to.caps.messageIds && (to.caps.delete || to.caps.edit))
-        await this.tellAs(to, message, id, failed);
+      // (the id is asked for only where the channel gives it at once and can delete the message: a channel that queues its sends gives
+      // it with an acknowledgement that may be a minute late, and no word typed at a terminal is worth the reader waiting for that)
+      if (id !== null && to.caps.messageIds && to.caps.delete) await this.tellAs(to, message, id, failed);
       else await this.tell(to, message, failed);
     }
     this.typedTurn = true; // (what the agent says next answers it, until that is said)
