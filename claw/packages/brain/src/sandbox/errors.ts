@@ -339,6 +339,7 @@ export function sandboxUnavailableOf(err: unknown): SandboxProvisionTerminalErro
  * "the workload has timed out"); everything else is a generic terminal failure.
  */
 export function classifyWorkloadTerminalReason(info: Record<string, unknown>): string {
+  if (typeof info.endReason === "string" && info.endReason) return e2bEndReasonCode(info.endReason);
   const conds = Array.isArray(info.conditions)
     ? (info.conditions as Record<string, unknown>[])
     : [];
@@ -359,6 +360,37 @@ export function classifyWorkloadTerminalReason(info: Record<string, unknown>): s
   if (/pod phase is succeeded|envd exited 0/.test(text)) {
     return "sandbox_envd_exited";
   }
+  return "sandbox_workload_terminal";
+}
+
+/**
+ * The provisioning code of an ended async sandbox, from the end reason the
+ * sandbox control plane wrote (`<reason>` or `<reason>: <detail>`):
+ *
+ *   - `pending_timeout`                       -> sandbox_pending_timeout
+ *   - `sandbox_refused`                       -> sandbox_rejected
+ *   - `killed`, `reclaimed`, `missing`        -> sandbox_gone
+ *   - `sandbox_create_failed`, `create_failed` -> sandbox_container_failed or
+ *     sandbox_envd_exited when the detail names the pod's exit, else
+ *     sandbox_workload_terminal
+ *
+ * Any other reason is sandbox_workload_terminal.
+ */
+export function e2bEndReasonCode(endReason: string): string {
+  const reason = endReason.split(":", 1)[0]!.trim();
+  switch (reason) {
+    case "pending_timeout":
+      return "sandbox_pending_timeout";
+    case "sandbox_refused":
+      return "sandbox_rejected";
+    case "killed":
+    case "reclaimed":
+    case "missing":
+      return "sandbox_gone";
+  }
+  const text = endReason.toLowerCase();
+  if (/oomkilled|container .*terminated|pod phase is failed|exitcode=/.test(text)) return "sandbox_container_failed";
+  if (/pod phase is succeeded|envd exited 0/.test(text)) return "sandbox_envd_exited";
   return "sandbox_workload_terminal";
 }
 
