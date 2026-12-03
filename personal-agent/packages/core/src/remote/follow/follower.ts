@@ -293,6 +293,7 @@ export class Follower {
     const now = this.deps.clock.monotonicMs();
     if (saysModes(step)) this.deps.remoteState.setRemoteModes(this.chatKey, this.sessionId, step);
     if (step.closed !== null) {
+      await this.speaker.drainRetractions(); // (the last try at a prompt the terminal took back and the chat still shows)
       await this.flush({ force: false, holdOnFailure: false }); // (what it said before it ended is not lost)
       await this.speaker.ended(step.closed);
       return false;

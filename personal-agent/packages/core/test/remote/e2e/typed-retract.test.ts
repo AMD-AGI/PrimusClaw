@@ -48,7 +48,7 @@ class Terminal extends Script {
 async function attached(
   w: RemoteWorld,
   lang: "en" | "zh" = "en",
-): Promise<{ says: (kind: string, update: Json) => Promise<void> }> {
+): Promise<{ sid: string; says: (kind: string, update: Json) => Promise<void> }> {
   w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: typingCaps(w) });
   w.server.onCommand = new Terminal().hook;
   await press(w, await agentsCard(w), CONNECT[lang]);
@@ -56,6 +56,7 @@ async function attached(
   const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
   assert.ok(sid, w.said().join("\n"));
   return {
+    sid,
     says: async (kind, update) => {
       await w.server.emit(sid, kind, { update });
     },
@@ -271,6 +272,25 @@ test("a message the chat keeps refusing is given up after a few events, not trie
     for (let i = 0; i < 8; i++) await says("user_message_chunk", typedAt(`event ${String(i)}`));
     await w.until(() => w.said().some((t) => t.includes("event 7")));
     assert.equal(refusals, 3 + 5, "the three tries at once, then one at each of five events, then no more");
+  }));
+
+test("a session that ends gets the last try at a message of a prompt the terminal took back", () =>
+  remoteWorld(async (w) => {
+    w.settings.watchTimings = { ...TEST_TIMINGS, retractRetryMs: 10 };
+    const { sid, says } = await attached(w);
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await w.until(() => posts(w).length === 1);
+    const first = posts(w)[0];
+    assert.ok(first);
+    (w.surface.caps as { delete: boolean }).delete = false;
+    let refusals = 0;
+    w.refuse = (message) => JSON.stringify(message).includes("Taken back in the terminal") && ++refusals > 0;
+    await says("user_message_retracted", { messageId: "u-1" });
+    await w.until(() => refusals === 3);
+    // (the chat is back, and the next event is the end of the session)
+    w.refuse = null;
+    await w.server.emit(sid, "session_closed", { reason: "the connector was stopped" });
+    await w.until(() => w.operations().some((o) => o.op === "update" && o.id === first.id));
   }));
 
 test("a channel that cannot delete (it queues its sends) shows a typed prompt as before: sent, with no wait for an id", () =>

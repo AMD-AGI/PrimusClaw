@@ -142,6 +142,27 @@ describe("a prompt Claude Code put back into the box and the person sent again",
     assert.deepEqual(told(tail.poll(), words), ["retracted: prompt two", "prompt: prompt two, edited", "agent: answer two", "turn_done"]);
   });
 
+  test("a prompt put back right after a restarted watch took the size it starts from is still taken back", () => {
+    const all = lines("esc-before-output-later-turn.jsonl");
+    const resent = promptAt(all, "prompt two, edited");
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    fs.writeFileSync(file, all.slice(0, resent - 1).map((l) => `${l}\n`).join(""));
+    const tail = new TranscriptTail(() => file);
+    const real = { stat: fs.statSync, fstat: fs.fstatSync };
+    let grown = false;
+    // (the replacement prompt is appended right after the first size the watch takes: what it reads of the end of the transcript must
+    // stop at that size, or it would see the replacement without ever having seen the prompt it takes back as still waiting)
+    const grow = <T>(size: T): T => {
+      if (!grown) { grown = true; fs.appendFileSync(file, all.slice(resent - 1).map((l) => `${l}\n`).join("")); }
+      return size;
+    };
+    (fs as { statSync: unknown }).statSync = (...a: unknown[]) => grow((real.stat as (...x: unknown[]) => unknown)(...a));
+    (fs as { fstatSync: unknown }).fstatSync = (...a: unknown[]) => grow((real.fstat as (...x: unknown[]) => unknown)(...a));
+    try { tail.fromEnd(); } finally { (fs as { statSync: unknown }).statSync = real.stat; (fs as { fstatSync: unknown }).fstatSync = real.fstat; }
+    assert.ok(grown, "the transcript grew while the watch started");
+    assert.deepEqual(told(tail.poll(), wordsById(all)), ["retracted: prompt two", "prompt: prompt two, edited", "agent: answer two", "turn_done"]);
+  });
+
   test("the history a watch starts with shows only the prompt that stayed", () => {
     const all = lines("esc-before-output-first-prompt.jsonl");
     const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
