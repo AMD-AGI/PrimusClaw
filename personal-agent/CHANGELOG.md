@@ -15,6 +15,31 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.15.6
+
+A patch release over [0.15.5](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.5). A reply no longer shows twice in a Teams chat when Claw refuses a `say` of the assistant and the assistant then writes the message again: the words of the refused `say` are given up while they wait for Teams' one request a second, and a reply that does not start with the words already streamed is no longer sent as the stream's final, which Teams refuses (#1007). What the packages export only grows (in `@primusclaw/personal-agent`: the new type `StreamUpdateOptions`, which is `UpdateOptions` plus the optional `beforeSend: AbortSignal`, and the optional second parameter of `inform` and `emit` of `LiveStream` and of `ReceiptStream`, which is now typed `StreamUpdateOptions` instead of `UpdateOptions`, so a call or an implementation that uses `UpdateOptions` still type-checks and a surface that does not read `beforeSend` sends the update as before; the runtime, teams and ingress packages export exactly what they did), the store is unchanged, and no environment variable is new.
+
+**Connector:** nothing is needed. **Claw:** nothing is needed for this change to work, and the `say` change that goes with it (`#302取消` answered with `#302 已取消` is no longer refused when the person wrote that number themselves in the message the turn answers) is in `claw-v0.6.9`; each works against every version of the other.
+
+**Incompatible:** none. A surface that implements `LiveStream` and does not read `beforeSend` keeps working: the reply replaces the words it had shown, as before.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: a reply showed twice in a Teams chat when Claw refused a `say` of the assistant and it wrote the message again: the words
+  of the refused `say` stayed in the chat as a message and the rewrite came beside it. The words of a `say` are streamed into the receipt as
+  a preview. An update of them that was already waiting for its turn in Teams' one request a second was still sent after Claw took the
+  `say` back (`toolTextVoid`, or the say's failed `toolUsed`); it is now given up while it has not been sent (the new optional member
+  `beforeSend` of the new type `StreamUpdateOptions`, which `LiveStream.inform` and `emit` take, and the Teams stream reads; one already on
+  its way is carried on to Teams' answer, so that the receipt knows what the chat holds). And a reply that does not start with the words
+  already streamed was sent as the stream's final, which Teams refuses with 403 `ContentStreamNotAllowed` (a final must contain what was
+  streamed) and which the worker then takes as the end of the stream, so the closing with the streamed words and the edit into the reply that were meant to follow never
+  ran and the reply came as a message of its own. The stream is now closed with the words it has, which Teams takes, and that message is
+  edited into the reply (when Teams refuses the edit, the words are deleted if they can be and the reply is sent as a message of its own, as before;
+  a final with the words that fails is tried once more, and then the reply is tried as the final, as before). A stream with no message id to edit by, or on a
+  surface that does not edit messages (`SurfaceCaps.edit`), is closed with the reply itself. Needs nothing of Claw or the connector. Compatibility: the exports only grow
+  (`StreamUpdateOptions`, and `beforeSend` on it); a surface that does not read `beforeSend` sends the update as before, and the reply
+  still replaces its words. (#1007)
+
 ## 0.15.5
 
 A patch release over [0.15.4](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.4). A prompt typed at a shared terminal that Claude Code put back into the
