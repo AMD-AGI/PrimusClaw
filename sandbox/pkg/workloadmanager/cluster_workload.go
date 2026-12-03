@@ -99,47 +99,113 @@ func clusterSSHPortBaseFor(name string) int {
 func clusterWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, image string) (*unstructured.Unstructured, error) {
 	plan := req.Cluster
 	servicePort := clusterServicePort(name, plan.ServicePort)
-	sshBase := clusterSSHPortBaseFor(name)
-	resources := make([]any, 0, len(plan.Roles))
-	images := make([]any, 0, len(plan.Roles))
-	entryPoints := make([]any, 0, len(plan.Roles))
-	records := make([]clusterRoleRecord, 0, len(plan.Roles))
-	sshIndex := 0
-	for _, role := range plan.Roles {
-		res := map[string]any{
-			"replica": int64(role.Replicas),
-			"cpu":     role.CPU,
-			"memory":  role.Memory,
-		}
-		if role.GPUs > 0 {
-			res["gpu"] = strconv.Itoa(int(role.GPUs))
-		}
-		if role.EphemeralStorage != "" {
-			res["ephemeralStorage"] = role.EphemeralStorage
-		}
-		if role.SharedMemory != "" {
-			res["sharedMemory"] = role.SharedMemory
-		}
-		if role.RDMAResource != "" {
-			res["rdmaResource"] = role.RDMAResource
-		}
-		resources = append(resources, res)
-		images = append(images, image)
-		record := clusterRoleRecord{Name: role.Name, Replicas: role.Replicas, Multinode: role.Multinode}
-		if role.SSH {
-			if req.SSHAuthorizedKey == "" {
-				return nil, fmt.Errorf("template %s: role %s runs sshd but the create has no SSH key", req.TemplateID, role.Name)
-			}
-			record.SSHPort = sshBase + sshIndex*clusterSSHRoleStride
-			sshIndex++
-		}
-		records = append(records, record)
-		entryPoints = append(entryPoints, roleEntryPoint(role, record.SSHPort, servicePort))
+	layout, err := clusterRoleLayout(name, req, image, servicePort)
+	if err != nil {
+		return nil, err
 	}
 	priority := workloadPriority
 	if req.Priority != nil {
 		priority = *req.Priority
 	}
+	spec := map[string]any{
+		"workspace":               req.Workspace,
+		"images":                  layout.images,
+		"entryPoints":             layout.entryPoints,
+		"priority":                priority,
+		"ttlSecondsAfterFinished": workloadTTLSeconds,
+		"maxRetry":                int64(0),
+		"groupVersionKind": map[string]any{
+			"kind":    plan.Kind,
+			"version": "v1",
+		},
+		"resources": layout.resources,
+		"service":   clusterServiceSpec(plan, servicePort),
+	}
+	if env := clusterEnv(ci, req); len(env) > 0 {
+		spec["env"] = env
+	}
+	obj, err := finishWorkloadObject(name, req, ci, spec)
+	if err != nil {
+		return nil, err
+	}
+	records, err := json.Marshal(layout.records)
+	if err != nil {
+		return nil, err
+	}
+	annotations := obj.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[clusterRolesAnnotation] = string(records)
+	annotations[clusterServicePortAnnotation] = strconv.Itoa(servicePort)
+	if plan.Kind == grant.ClusterKindInferaDeployment {
+		applyInferaAnnotations(annotations, plan)
+	}
+	obj.SetAnnotations(annotations)
+	return obj, nil
+}
+
+// clusterLayout holds the per-role Workload lists of a cluster and its role records.
+type clusterLayout struct {
+	resources   []any
+	images      []any
+	entryPoints []any
+	records     []clusterRoleRecord
+}
+
+// clusterRoleLayout builds one resource, image and entry point per role and
+// assigns each SSH role its port slice. An SSH role without an SSH key is an error.
+func clusterRoleLayout(name string, req e2b.CreateRequest, image string, servicePort int) (clusterLayout, error) {
+	roles := req.Cluster.Roles
+	out := clusterLayout{
+		resources:   make([]any, 0, len(roles)),
+		images:      make([]any, 0, len(roles)),
+		entryPoints: make([]any, 0, len(roles)),
+		records:     make([]clusterRoleRecord, 0, len(roles)),
+	}
+	sshBase := clusterSSHPortBaseFor(name)
+	sshIndex := 0
+	for _, role := range roles {
+		record := clusterRoleRecord{Name: role.Name, Replicas: role.Replicas, Multinode: role.Multinode}
+		if role.SSH {
+			if req.SSHAuthorizedKey == "" {
+				return clusterLayout{}, fmt.Errorf("template %s: role %s runs sshd but the create has no SSH key", req.TemplateID, role.Name)
+			}
+			record.SSHPort = sshBase + sshIndex*clusterSSHRoleStride
+			sshIndex++
+		}
+		out.resources = append(out.resources, clusterRoleResource(role))
+		out.images = append(out.images, image)
+		out.records = append(out.records, record)
+		out.entryPoints = append(out.entryPoints, roleEntryPoint(role, record.SSHPort, servicePort))
+	}
+	return out, nil
+}
+
+// clusterRoleResource is the Workload resource entry of one role.
+func clusterRoleResource(role e2b.RolePlan) map[string]any {
+	res := map[string]any{
+		"replica": int64(role.Replicas),
+		"cpu":     role.CPU,
+		"memory":  role.Memory,
+	}
+	if role.GPUs > 0 {
+		res["gpu"] = strconv.Itoa(int(role.GPUs))
+	}
+	if role.EphemeralStorage != "" {
+		res["ephemeralStorage"] = role.EphemeralStorage
+	}
+	if role.SharedMemory != "" {
+		res["sharedMemory"] = role.SharedMemory
+	}
+	if role.RDMAResource != "" {
+		res["rdmaResource"] = role.RDMAResource
+	}
+	return res
+}
+
+// clusterServiceSpec is the ClusterIP Service in front of a cluster on servicePort.
+func clusterServiceSpec(plan *e2b.ClusterPlan, servicePort int) map[string]any {
 	service := map[string]any{
 		"protocol":    "TCP",
 		"port":        int64(servicePort),
@@ -153,22 +219,14 @@ func clusterWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alph
 		}
 		service["extraSelectors"] = selectors
 	}
-	spec := map[string]any{
-		"workspace":               req.Workspace,
-		"images":                  images,
-		"entryPoints":             entryPoints,
-		"priority":                priority,
-		"ttlSecondsAfterFinished": workloadTTLSeconds,
-		"maxRetry":                int64(0),
-		"groupVersionKind": map[string]any{
-			"kind":    plan.Kind,
-			"version": "v1",
-		},
-		"resources": resources,
-		"service":   service,
-	}
+	return service
+}
+
+// clusterEnv is the env of every cluster pod: the template and create env, the
+// cluster env where neither sets the name, the sandbox id and the SSH key.
+func clusterEnv(ci *runtimev1alpha1.CodeInterpreter, req e2b.CreateRequest) map[string]any {
 	env := sandboxEnv(ci.Spec.Template.Environment, req.Env)
-	for key, value := range plan.Env {
+	for key, value := range req.Cluster.Env {
 		if _, set := env[key]; !set && key != platformInferenceKey && key != startupEnv {
 			env[key] = value
 		}
@@ -179,28 +237,7 @@ func clusterWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alph
 	if req.SSHAuthorizedKey != "" {
 		env[sshAuthorizedKeyEnv] = req.SSHAuthorizedKey
 	}
-	if len(env) > 0 {
-		spec["env"] = env
-	}
-	obj, err := finishWorkloadObject(name, req, ci, spec)
-	if err != nil {
-		return nil, err
-	}
-	layout, err := json.Marshal(records)
-	if err != nil {
-		return nil, err
-	}
-	annotations := obj.GetAnnotations()
-	if annotations == nil {
-		annotations = map[string]string{}
-	}
-	annotations[clusterRolesAnnotation] = string(layout)
-	annotations[clusterServicePortAnnotation] = strconv.Itoa(servicePort)
-	if plan.Kind == grant.ClusterKindInferaDeployment {
-		applyInferaAnnotations(annotations, plan)
-	}
-	obj.SetAnnotations(annotations)
-	return obj, nil
+	return env
 }
 
 // applyInferaAnnotations sets the InferaDeployment role and option annotations.

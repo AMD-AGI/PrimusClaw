@@ -1,0 +1,319 @@
+// SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package e2b
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
+)
+
+const overrideSpec = `{"acceptedEnvs":["FOO"],"overrides":{
+	"image":{"allowed":true,"registries":["harbor.example.com/team"]},
+	"resources":{"max":{"cpu":"8","memory":"32Gi","ephemeral-storage":"100Gi"},"gpuCounts":[1,4]}}}`
+
+const clusterSpec = `{"cluster":{"kind":"RayJob","acceptedEnvs":["MODEL"],"options":{},
+	"service":{"port":8000},
+	"roles":[
+		{"name":"head","replicas":1,"gpus":8,"cpu":"16","memory":"64Gi","ssh":true,"entryPoint":"sleep infinity"},
+		{"name":"worker","replicas":1,"maxReplicas":32,"gpus":8,"gpuCounts":[4],"cpu":"16","memory":"64Gi",
+		 "max":{"cpu":"32","memory":"128Gi"},"acceptedEnvs":["NCCL_DEBUG"],"entryPoint":"sleep infinity"}]}}`
+
+func int32p(n int32) *int32 { return &n }
+
+// TestOverridesNeedTemplateOverrides checks a template without overrides refuses image and resources.
+func TestOverridesNeedTemplateOverrides(t *testing.T) {
+	svc, _, keys := testPlane(t, 600, []int32{1}, 4)
+	for _, body := range []CreateBody{
+		{TemplateID: "ar-01ja-runner-g1", Image: "harbor.example.com/team/img:1"},
+		{TemplateID: "ar-01ja-runner-g1", Resources: &CreateResources{CPU: "2"}},
+	} {
+		if _, _, err := svc.Create(context.Background(), keys["measurement"], body); !grant.IsReason(err, "override_not_allowed") {
+			t.Fatalf("body=%+v err=%v", body, err)
+		}
+	}
+}
+
+// TestOverridesWithinTemplateBounds checks image, resources and GPU overrides reach the runner and the quota.
+func TestOverridesWithinTemplateBounds(t *testing.T) {
+	svc, runner, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, overrideSpec)
+	key := keys["measurement"]
+	resp, status, err := svc.Create(context.Background(), key, CreateBody{
+		TemplateID: "ar-01ja-runner-g1",
+		Image:      "harbor.example.com/team/img:1",
+		Resources:  &CreateResources{CPU: "4", Memory: "16Gi", GPU: "4", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+	})
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("status=%d err=%v", status, err)
+	}
+	req := runner.created[0]
+	if req.Image != "harbor.example.com/team/img:1" || req.CPU != "4" || req.Memory != "16Gi" ||
+		req.EphemeralStorage != "10Gi" || req.EphemeralStorageLimit != "20Gi" || req.GPUs == nil || *req.GPUs != 4 {
+		t.Fatalf("req=%+v", req)
+	}
+	ref, err := svc.grants.Sandbox(context.Background(), "gr-01jb7m9k2x", "measurement", resp.SandboxID)
+	if err != nil || ref.GPUs != 4 {
+		t.Fatalf("ref gpus=%d err=%v", ref.GPUs, err)
+	}
+
+	refused := []struct {
+		name   string
+		body   CreateBody
+		reason string
+	}{
+		{"registry sibling", CreateBody{Image: "harbor.example.com/teamx/img:1"}, "override_not_allowed"},
+		{"other registry", CreateBody{Image: "docker.io/team/img:1"}, "override_not_allowed"},
+		{"blank in image", CreateBody{Image: "harbor.example.com/team/img 1"}, "invalid_sandbox"},
+		{"cpu above max", CreateBody{Resources: &CreateResources{CPU: "16"}}, "override_not_allowed"},
+		{"gpu not listed", CreateBody{Resources: &CreateResources{GPU: "2"}}, "override_not_allowed"},
+		{"gpu fraction", CreateBody{Resources: &CreateResources{GPU: "1.5"}}, "invalid_sandbox"},
+		{"gpu overflow", CreateBody{Resources: &CreateResources{GPU: "4294967297"}}, "invalid_sandbox"},
+		{"limit without request", CreateBody{Resources: &CreateResources{EphemeralStorageLimit: "20Gi"}}, "invalid_sandbox"},
+		{"limit below request", CreateBody{Resources: &CreateResources{EphemeralStorage: "20Gi", EphemeralStorageLimit: "10Gi"}}, "invalid_sandbox"},
+		{"limit above max", CreateBody{Resources: &CreateResources{EphemeralStorage: "20Gi", EphemeralStorageLimit: "200Gi"}}, "override_not_allowed"},
+		{"topology on a plain template", CreateBody{Topology: &CreateTopology{}}, "invalid_sandbox"},
+	}
+	for _, tc := range refused {
+		tc.body.TemplateID = "ar-01ja-runner-g1"
+		if _, _, err := svc.Create(context.Background(), key, tc.body); !grant.IsReason(err, tc.reason) {
+			t.Errorf("%s: err=%v, want %s", tc.name, err, tc.reason)
+		}
+	}
+}
+
+// TestRegistryAllowed checks a registry entry admits only images under it.
+func TestRegistryAllowed(t *testing.T) {
+	cases := []struct {
+		image      string
+		registries []string
+		want       bool
+	}{
+		{"harbor.example.com/team/img:1", []string{"harbor.example.com/team"}, true},
+		{"harbor.example.com/team:1", []string{"harbor.example.com/team"}, true},
+		{"harbor.example.com/team@sha256:abc", []string{"harbor.example.com/team"}, true},
+		{"harbor.example.com/teamx/img:1", []string{"harbor.example.com/team"}, false},
+		{"harbor.example.com/img:1", []string{"harbor.example.com"}, true},
+		{"harbor.example.com:5000/img:1", []string{"harbor.example.com"}, false},
+		{"harbor.example.com.evil/img:1", []string{"harbor.example.com"}, false},
+		{"harbor.example.com/team/img:1", nil, false},
+	}
+	for _, tc := range cases {
+		if got := registryAllowed(tc.image, tc.registries); got != tc.want {
+			t.Errorf("registryAllowed(%q, %v) = %v, want %v", tc.image, tc.registries, got, tc.want)
+		}
+	}
+}
+
+// TestLabelPrefixAllowed checks a label prefix entry matches whole key segments.
+func TestLabelPrefixAllowed(t *testing.T) {
+	cases := []struct {
+		name     string
+		prefixes []string
+		want     bool
+	}{
+		{"primus-claw/run", []string{"primus-claw/"}, true},
+		{"primus-claw.evil/run", []string{"primus-claw/"}, false},
+		{"team", []string{"team"}, true},
+		{"team/a", []string{"team"}, true},
+		{"teamx", []string{"team"}, false},
+		{"team", nil, false},
+	}
+	for _, tc := range cases {
+		if got := labelPrefixAllowed(tc.name, tc.prefixes); got != tc.want {
+			t.Errorf("labelPrefixAllowed(%q, %v) = %v, want %v", tc.name, tc.prefixes, got, tc.want)
+		}
+	}
+}
+
+// TestWorkloadExtrasReservedKeys checks platform label and node label keys are refused.
+func TestWorkloadExtrasReservedKeys(t *testing.T) {
+	prefixes := []string{"primus-claw/", "team"}
+	cases := []struct {
+		name   string
+		md     map[string]string
+		owner  bool
+		reason string
+	}{
+		{"session label from a grant key", map[string]string{labelMetadataPrefix + sessionSandboxLabel: "s1"}, false, "metadata_reserved"},
+		{"session label from an owner key", map[string]string{labelMetadataPrefix + sessionSandboxLabel: "s1"}, true, ""},
+		{"label outside prefixes", map[string]string{labelMetadataPrefix + "other": "x"}, false, "metadata_not_allowed"},
+		{"label under a prefix", map[string]string{labelMetadataPrefix + "team/a": "x"}, false, ""},
+		{"hostname node label", map[string]string{nodeLabelsMetadata: "kubernetes.io/hostname=n1"}, false, "metadata_reserved"},
+		{"excluded nodes node label", map[string]string{nodeLabelsMetadata: "excluded-nodes=n1"}, false, "metadata_reserved"},
+		{"safe node label prefix", map[string]string{nodeLabelsMetadata: "primus-safe.workspace=w"}, false, "metadata_reserved"},
+		{"node label", map[string]string{nodeLabelsMetadata: "amd.com/gpu.product=mi300x"}, false, ""},
+		{"repeated node label", map[string]string{nodeLabelsMetadata: "a=1,a=2"}, false, "invalid_sandbox"},
+		{"priority", map[string]string{priorityMetadata: "2"}, false, ""},
+		{"bad priority", map[string]string{priorityMetadata: "high"}, false, "invalid_sandbox"},
+		{"bad async", map[string]string{asyncMetadata: "yes"}, false, "invalid_sandbox"},
+	}
+	for _, tc := range cases {
+		_, err := parseWorkloadExtras(tc.md, prefixes, tc.owner)
+		if tc.reason == "" && err != nil || tc.reason != "" && !grant.IsReason(err, tc.reason) {
+			t.Errorf("%s: err=%v, want %q", tc.name, err, tc.reason)
+		}
+	}
+}
+
+// TestSealedTemplateRefusesWorkloadExtras checks a sealed template refuses labels, node labels and priority.
+func TestSealedTemplateRefusesWorkloadExtras(t *testing.T) {
+	svc, _, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, `{"sealed":true,"inputs":["/in"],"outputs":["/out"]}`)
+	svc.labelKeyPrefixes = []string{"team"}
+	for _, md := range []map[string]string{
+		{labelMetadataPrefix + "team": "a"},
+		{nodeLabelsMetadata: "amd.com/gpu.product=mi300x"},
+		{priorityMetadata: "2"},
+	} {
+		_, _, err := svc.Create(context.Background(), keys["measurement"], CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: md})
+		if !grant.IsReason(err, "override_not_allowed") {
+			t.Fatalf("metadata=%v err=%v", md, err)
+		}
+	}
+}
+
+// TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed checks a cluster create
+// plans its roles, charges the cluster GPU total and never stores the SSH key in clear.
+func TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed(t *testing.T) {
+	svc, runner, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, clusterSpec)
+	key := keys["measurement"]
+	resp, status, err := svc.Create(context.Background(), key, CreateBody{
+		TemplateID: "ar-01ja-runner-g1",
+		Metadata:   map[string]string{"agent-sandbox.io/idempotency-key": "c1"},
+		Topology: &CreateTopology{
+			Roles: map[string]RoleRequest{"worker": {Replicas: int32p(3), GPUs: int32p(4), CPU: "24", Multinode: true, Env: map[string]string{"NCCL_DEBUG": "INFO"}}},
+			Env:   map[string]string{"MODEL": "m"},
+		},
+	})
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("status=%d err=%v", status, err)
+	}
+	plan := runner.created[0].Cluster
+	if plan == nil || plan.Kind != "RayJob" || len(plan.Roles) != 2 || plan.ServicePort != 8000 || plan.Env["MODEL"] != "m" {
+		t.Fatalf("plan=%+v", plan)
+	}
+	worker := plan.Roles[1]
+	if worker.Replicas != 3 || worker.GPUs != 4 || worker.CPU != "24" || !worker.Multinode || worker.Env["NCCL_DEBUG"] != "INFO" || worker.Memory != "64Gi" {
+		t.Fatalf("worker=%+v", worker)
+	}
+	if plan.TotalGPUs() != 8+3*4 {
+		t.Fatalf("total gpus=%d", plan.TotalGPUs())
+	}
+	if !strings.Contains(resp.SSHPrivateKey, "PRIVATE KEY") || !strings.HasPrefix(runner.created[0].SSHAuthorizedKey, "ssh-ed25519 ") {
+		t.Fatalf("private=%t authorized=%q", resp.SSHPrivateKey != "", runner.created[0].SSHAuthorizedKey)
+	}
+	ref, err := svc.grants.Sandbox(context.Background(), "gr-01jb7m9k2x", "measurement", resp.SandboxID)
+	if err != nil || ref.GPUs != 20 || ref.Metadata[clusterKindMetadata] != "RayJob" {
+		t.Fatalf("ref=%+v err=%v", ref, err)
+	}
+	sealed := ref.Metadata[sshKeyMetadata]
+	if sealed == "" || strings.Contains(sealed, "PRIVATE KEY") {
+		t.Fatalf("ssh key metadata=%q", sealed)
+	}
+	detail, err := svc.Get(context.Background(), key, resp.SandboxID)
+	if err != nil || detail.Metadata[sshKeyMetadata] != "" || detail.Metadata[clusterKindMetadata] != "RayJob" {
+		t.Fatalf("visible metadata=%v err=%v", detail.Metadata, err)
+	}
+	replayed, status, err := svc.Create(context.Background(), key, CreateBody{
+		TemplateID: "ar-01ja-runner-g1",
+		Metadata:   map[string]string{"agent-sandbox.io/idempotency-key": "c1"},
+	})
+	if err != nil || status != http.StatusCreated || replayed.SSHPrivateKey != resp.SSHPrivateKey {
+		t.Fatalf("replay status=%d err=%v same key=%t", status, err, replayed.SSHPrivateKey == resp.SSHPrivateKey)
+	}
+	connected, err := svc.Connect(context.Background(), key, resp.SandboxID)
+	if err != nil || connected.SSHPrivateKey != resp.SSHPrivateKey {
+		t.Fatalf("connect err=%v same key=%t", err, connected.SSHPrivateKey == resp.SSHPrivateKey)
+	}
+	if len(runner.created) != 1 {
+		t.Fatalf("created=%d", len(runner.created))
+	}
+}
+
+// TestClusterCreateRefusals checks the topology bounds of a cluster template and the GPU quota on the cluster total.
+func TestClusterCreateRefusals(t *testing.T) {
+	svc, _, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, clusterSpec)
+	cases := []struct {
+		name   string
+		body   CreateBody
+		reason string
+	}{
+		{"unknown role", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"x": {}}}}, "invalid_sandbox"},
+		{"replicas above max", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"head": {Replicas: int32p(2)}}}}, "override_not_allowed"},
+		{"replicas zero", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {Replicas: int32p(0)}}}}, "override_not_allowed"},
+		{"gpus not listed", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {GPUs: int32p(2)}}}}, "override_not_allowed"},
+		{"cpu without max", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"head": {CPU: "8"}}}}, "override_not_allowed"},
+		{"cpu above max", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {CPU: "64"}}}}, "override_not_allowed"},
+		{"shared memory above memory", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {SharedMemory: "128Gi"}}}}, "override_not_allowed"},
+		{"role env not accepted", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {Env: map[string]string{"FOO": "1"}}}}}, "env_not_allowed"},
+		{"cluster env not accepted", CreateBody{Topology: &CreateTopology{Env: map[string]string{"FOO": "1"}}}, "env_not_allowed"},
+		{"option not in template", CreateBody{Topology: &CreateTopology{Options: map[string]string{"x": "1"}}}, "override_not_allowed"},
+		{"resources on a cluster", CreateBody{Resources: &CreateResources{CPU: "2"}}, "invalid_sandbox"},
+		{"gpu quota on the total", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {Replicas: int32p(16)}}}}, "grant_quota_exceeded"},
+	}
+	for _, tc := range cases {
+		tc.body.TemplateID = "ar-01ja-runner-g1"
+		if _, _, err := svc.Create(context.Background(), keys["measurement"], tc.body); !grant.IsReason(err, tc.reason) {
+			t.Errorf("%s: err=%v, want %s", tc.name, err, tc.reason)
+		}
+	}
+}
+
+// TestAsyncCreateReportsPendingDetailAndKill checks an async create returns
+// 202, GET reports the Workload pending detail, a replay stays 202 and a kill
+// ends the pending sandbox.
+func TestAsyncCreateReportsPendingDetailAndKill(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	runner.started = make(chan struct{})
+	runner.hold = make(chan struct{})
+	runner.pending = CreateResult{
+		QueuePosition: 3,
+		PendingReason: "0/4 nodes are available; pod triggered scale-up",
+		WorkloadPhase: "Pending",
+		PendingPods:   []PendingPod{{Name: "p-0", Phase: "Pending"}},
+	}
+	key := keys["measurement"]
+	body := CreateBody{
+		TemplateID: "ar-01ja-runner-g1",
+		Metadata:   map[string]string{asyncMetadata: "true", "agent-sandbox.io/idempotency-key": "a1"},
+	}
+	resp, status, err := svc.Create(context.Background(), key, body)
+	if err != nil || status != http.StatusAccepted || resp.State != runtimev1alpha1.SandboxPending {
+		t.Fatalf("status=%d state=%s err=%v", status, resp.State, err)
+	}
+	awaitStarted(t, runner.started, make(chan error))
+	detail, err := svc.Get(context.Background(), key, resp.SandboxID)
+	if err != nil || detail.State != runtimev1alpha1.SandboxPending || detail.QueuePosition != 3 ||
+		detail.WorkloadPhase != "Pending" || len(detail.PendingPods) != 1 || !strings.HasSuffix(detail.PendingReason, "scale-up") {
+		t.Fatalf("detail=%+v err=%v", detail, err)
+	}
+	replayed, status, err := svc.Create(context.Background(), key, body)
+	if err != nil || status != http.StatusAccepted || replayed.SandboxID != resp.SandboxID {
+		t.Fatalf("replay status=%d err=%v", status, err)
+	}
+	if err := svc.Kill(context.Background(), key, resp.SandboxID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, running := svc.placements.Load(resp.SandboxID); !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("placement did not stop after kill")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ended, err := svc.Get(context.Background(), key, resp.SandboxID)
+	if err != nil || ended.State != runtimev1alpha1.SandboxEnded || ended.EndReason != "killed" {
+		t.Fatalf("ended=%+v err=%v", ended, err)
+	}
+	if _, _, err := svc.Create(context.Background(), key, body); !grant.IsReason(err, "idempotency_key_spent") {
+		t.Fatalf("spent err=%v", err)
+	}
+}

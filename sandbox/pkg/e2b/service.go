@@ -82,8 +82,9 @@ type Options struct {
 	// Identity enables identity provider keys. Nil accepts grant keys only.
 	Identity Introspector
 	// LabelKeyPrefixes are the Workload label keys a caller may set through
-	// label.* metadata: a key matches when it equals or starts with an entry.
-	// Empty refuses every label.* key.
+	// label.* metadata: an entry ending in "/" admits every key under it; any
+	// other entry admits that key and the keys under entry + "/". Empty refuses
+	// every label.* key.
 	LabelKeyPrefixes []string
 }
 
@@ -219,6 +220,10 @@ type SandboxResponse struct {
 	QueuePosition int `json:"queuePosition,omitempty"`
 	// PendingReason is the last status text of a pending async sandbox, when known.
 	PendingReason string `json:"pendingReason,omitempty"`
+	// WorkloadPhase is the SaFE Workload phase of a pending async sandbox, when known.
+	WorkloadPhase string `json:"workloadPhase,omitempty"`
+	// PendingPods are the Workload pods of a pending async sandbox.
+	PendingPods []PendingPod `json:"pendingPods,omitempty"`
 	// EndReason is the end reason of an ended async sandbox.
 	EndReason string `json:"endReason,omitempty"`
 	// SSHPrivateKey is the OpenSSH key of a cluster sandbox, returned by create and connect only.
@@ -332,83 +337,8 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err != nil {
 		return SandboxResponse{}, 0, err
 	}
-	if err := checkMetadata(body.Metadata); err != nil {
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	extras, err := parseWorkloadExtras(body.Metadata, s.labelKeyPrefixes)
+	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)
 	if err != nil {
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	tpl, workspace, err := s.createTarget(ctx, who, snap, body)
-	if err != nil {
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	privileged := body.wantsPrivileged()
-	if privileged {
-		if err := s.checkPrivileged(ctx, who, workspace); err != nil {
-			s.grants.AuditDenied(ctx, grantID, "", err)
-			return SandboxResponse{}, 0, err
-		}
-	}
-	cluster, err := planCluster(tpl, body)
-	if err != nil {
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	checked := body
-	if cluster != nil {
-		checked.Resources = nil
-	}
-	overrides, err := checkOverrides(tpl, checked)
-	if err != nil {
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	gpus := tpl.GPUs
-	if overrides.gpus != nil {
-		gpus = int32(*overrides.gpus)
-	}
-	if cluster != nil {
-		gpus = cluster.TotalGPUs()
-	}
-	pending, err := pendingWait(tpl.Pending, body.Metadata[pendingTimeoutMetadata])
-	if err != nil {
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	// A grant key is not an identity subject. It is replaced only when the owner is rechecked.
-	subjectKey := ""
-	if who.owner {
-		subjectKey = apiKey
-	} else if s.grants.ChecksGrantOwner() {
-		subjectKey, err = s.grants.CheckGrantOwner(ctx, grantID, workspace)
-		if err != nil {
-			s.grants.AuditDenied(ctx, grantID, "", err)
-			return SandboxResponse{}, 0, err
-		}
-	}
-	if snap.SessionID == "" {
-		err := grant.Op(http.StatusBadRequest, "invalid_grant", "session is required")
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	timeoutSec := body.Timeout
-	if timeoutSec == 0 {
-		timeoutSec = defaultTimeoutSec
-		if snap.MaxSandboxSeconds > 0 && timeoutSec > snap.MaxSandboxSeconds {
-			timeoutSec = snap.MaxSandboxSeconds
-		}
-	}
-	if timeoutSec < 0 {
-		return SandboxResponse{}, 0, grant.Op(http.StatusBadRequest, "invalid_sandbox", "timeout must be >= 0")
-	}
-	if snap.MaxSandboxSeconds > 0 && timeoutSec > snap.MaxSandboxSeconds {
-		err := grant.Op(http.StatusForbidden, "timeout_not_allowed",
-			"timeout "+strconv.FormatInt(timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(snap.MaxSandboxSeconds, 10))
-		s.grants.AuditDenied(ctx, grantID, "", err)
 		return SandboxResponse{}, 0, err
 	}
 	sandboxID, err := newSandboxID()
@@ -419,35 +349,11 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err != nil {
 		return SandboxResponse{}, 0, grant.Op(http.StatusInternalServerError, "sandbox_create_failed", "token")
 	}
-	metadata := make(map[string]string, len(body.Metadata)+1)
-	for key, value := range body.Metadata {
-		metadata[key] = value
+	keys, err := s.createKeys(sandboxID, plan, body.Metadata)
+	if err != nil {
+		return SandboxResponse{}, 0, err
 	}
-	var privateKey string
-	if tpl.Sealed {
-		publicKey, key, keyErr := newSigningIdentity()
-		if keyErr != nil {
-			return SandboxResponse{}, 0, grant.Op(http.StatusInternalServerError, "sandbox_create_failed", "signing key")
-		}
-		metadata[signingPublicKeyMetadata] = publicKey
-		privateKey = key
-	}
-	var sshPrivateKey, sshAuthorized string
-	if cluster != nil {
-		metadata[clusterKindMetadata] = cluster.Kind
-		if cluster.UsesSSH() {
-			key, line, keyErr := newSSHKeypair(sandboxID)
-			if keyErr != nil {
-				return SandboxResponse{}, 0, grant.Op(http.StatusInternalServerError, "sandbox_create_failed", "ssh key")
-			}
-			sealed, sealErr := s.grants.SealSecret(key)
-			if sealErr != nil {
-				return SandboxResponse{}, 0, sealErr
-			}
-			metadata[sshKeyMetadata] = sealed
-			sshPrivateKey, sshAuthorized = key, line
-		}
-	}
+	tpl := plan.tpl
 	ref, err := s.grants.BeginSandbox(ctx, grant.BeginRequest{
 		GrantID:           grantID,
 		Role:              role,
@@ -455,12 +361,12 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		Alias:             tpl.Alias,
 		TemplateID:        tpl.ID,
 		Namespace:         s.namespace,
-		GPUs:              gpus,
-		TimeoutSec:        timeoutSec,
-		PendingTimeoutSec: int64(pending / time.Second),
-		IdempotencyKey:    metadata[idempotencyMetadataKey],
+		GPUs:              plan.gpus,
+		TimeoutSec:        plan.timeoutSec,
+		PendingTimeoutSec: int64(plan.pending / time.Second),
+		IdempotencyKey:    keys.metadata[idempotencyMetadataKey],
 		AccessTokenHash:   hash,
-		Metadata:          metadata,
+		Metadata:          keys.metadata,
 		Sealed:            tpl.Sealed,
 		Inputs:            tpl.Inputs,
 		Outputs:           tpl.Outputs,
@@ -468,7 +374,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	})
 	var replay *grant.Replay
 	if errors.As(err, &replay) {
-		if ref.TemplateID != tpl.ID || (body.Timeout > 0 && ref.TimeoutSec != timeoutSec) {
+		if ref.TemplateID != tpl.ID || (body.Timeout > 0 && ref.TimeoutSec != plan.timeoutSec) {
 			return SandboxResponse{}, 0, grant.Op(http.StatusConflict, "idempotency_request_mismatch", ref.ID)
 		}
 		return s.replay(ctx, grantID, ref)
@@ -479,53 +385,195 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		}
 		return SandboxResponse{}, 0, err
 	}
-	req := CreateRequest{
-		SandboxID:             sandboxID,
-		TemplateID:            tpl.ID,
-		Namespace:             s.namespace,
-		Timeout:               time.Duration(timeoutSec) * time.Second,
-		UserID:                snap.UserID,
-		UserName:              snap.UserName,
-		Role:                  role,
-		SessionID:             snap.SessionID,
-		Workspace:             workspace,
-		GrantID:               snap.GrantID,
-		Attestation:           snap.Attestation,
-		OwnerKey:              who.owner,
-		SubjectKey:            subjectKey,
-		Env:                   body.EnvVars,
-		SigningKeyPEM:         privateKey,
-		AvoidNodes:            excludedNodesLabel(metadata[avoidNodesMetadata]),
-		Image:                 overrides.image,
-		CPU:                   overrides.cpu,
-		Memory:                overrides.memory,
-		EphemeralStorage:      overrides.ephemeralStorage,
-		EphemeralStorageLimit: overrides.ephemeralStorageLimit,
-		GPUs:                  overrides.gpus,
-		Labels:                extras.labels,
-		NodeLabels:            extras.nodeLabels,
-		Priority:              extras.priority,
-		Cluster:               cluster,
-		SSHAuthorizedKey:      sshAuthorized,
-		Privileged:            privileged,
-	}
-	if extras.async {
-		s.startAsync(ctx, grantID, sandboxID, pending, req, metadata[avoidNodesMetadata])
+	req := plan.request(s.namespace, sandboxID, role, who, snap, body.EnvVars, keys)
+	avoidRaw := keys.metadata[avoidNodesMetadata]
+	if plan.extras.async {
+		s.startAsync(ctx, grantID, sandboxID, plan.pending, req, avoidRaw)
 		resp := createdResponse(ref, token)
 		resp.State = runtimev1alpha1.SandboxPending
 		resp.Metadata = visibleMetadata(ref.Metadata)
-		resp.SSHPrivateKey = sshPrivateKey
+		resp.SSHPrivateKey = keys.sshPrivateKey
 		return resp, http.StatusAccepted, nil
 	}
-	result, err := s.start(context.WithoutCancel(ctx), grantID, sandboxID, pending, req, metadata[avoidNodesMetadata])
+	result, err := s.start(context.WithoutCancel(ctx), grantID, sandboxID, plan.pending, req, avoidRaw)
 	if err != nil {
 		return SandboxResponse{}, 0, err
 	}
 	ref.State = runtimev1alpha1.SandboxRunning
 	ref.SandboxName = result.SandboxName
 	resp := createdResponse(ref, token)
-	resp.SSHPrivateKey = sshPrivateKey
+	resp.SSHPrivateKey = keys.sshPrivateKey
 	return resp, http.StatusCreated, nil
+}
+
+// createPlan is an admitted create: the template, workspace and every value
+// the Workload and the grant charge are built from.
+type createPlan struct {
+	tpl        resolvedTemplate
+	workspace  string
+	privileged bool
+	cluster    *ClusterPlan
+	overrides  overrideValues
+	extras     workloadExtras
+	gpus       int32
+	pending    time.Duration
+	subjectKey string
+	timeoutSec int64
+}
+
+// createKeys are the metadata a sandbox is recorded with and the keys made for it.
+type createKeys struct {
+	metadata      map[string]string
+	signingKeyPEM string
+	sshPrivateKey string
+	sshAuthorized string
+}
+
+// admitCreate validates a create body against the grant snapshot and the
+// template, in the order the checks are reported. A refusal is audited, except
+// a negative timeout, which is a malformed body.
+func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapshot, apiKey string, body CreateBody) (createPlan, error) {
+	grantID := who.grantID
+	deny := func(err error) (createPlan, error) {
+		s.grants.AuditDenied(ctx, grantID, "", err)
+		return createPlan{}, err
+	}
+	var plan createPlan
+	if err := checkMetadata(body.Metadata); err != nil {
+		return deny(err)
+	}
+	extras, err := parseWorkloadExtras(body.Metadata, s.labelKeyPrefixes, who.owner)
+	if err != nil {
+		return deny(err)
+	}
+	plan.extras = extras
+	if plan.tpl, plan.workspace, err = s.createTarget(ctx, who, snap, body); err != nil {
+		return deny(err)
+	}
+	if err := checkSealedExtras(plan.tpl, extras); err != nil {
+		return deny(err)
+	}
+	plan.privileged = body.wantsPrivileged()
+	if plan.privileged {
+		if err := s.checkPrivileged(ctx, who, plan.workspace); err != nil {
+			return deny(err)
+		}
+	}
+	if plan.cluster, err = planCluster(plan.tpl, body); err != nil {
+		return deny(err)
+	}
+	checked := body
+	if plan.cluster != nil {
+		checked.Resources = nil
+	}
+	if plan.overrides, err = checkOverrides(plan.tpl, checked); err != nil {
+		return deny(err)
+	}
+	plan.gpus = plan.tpl.GPUs
+	if plan.overrides.gpus != nil {
+		plan.gpus = int32(*plan.overrides.gpus)
+	}
+	if plan.cluster != nil {
+		plan.gpus = plan.cluster.TotalGPUs()
+	}
+	if plan.pending, err = pendingWait(plan.tpl.Pending, body.Metadata[pendingTimeoutMetadata]); err != nil {
+		return deny(err)
+	}
+	// A grant key is not an identity subject. It is replaced only when the owner is rechecked.
+	if who.owner {
+		plan.subjectKey = apiKey
+	} else if s.grants.ChecksGrantOwner() {
+		if plan.subjectKey, err = s.grants.CheckGrantOwner(ctx, grantID, plan.workspace); err != nil {
+			return deny(err)
+		}
+	}
+	if snap.SessionID == "" {
+		return deny(grant.Op(http.StatusBadRequest, "invalid_grant", "session is required"))
+	}
+	plan.timeoutSec = body.Timeout
+	if plan.timeoutSec == 0 {
+		plan.timeoutSec = defaultTimeoutSec
+		if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
+			plan.timeoutSec = snap.MaxSandboxSeconds
+		}
+	}
+	if plan.timeoutSec < 0 {
+		return createPlan{}, grant.Op(http.StatusBadRequest, "invalid_sandbox", "timeout must be >= 0")
+	}
+	if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
+		return deny(grant.Op(http.StatusForbidden, "timeout_not_allowed",
+			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(snap.MaxSandboxSeconds, 10)))
+	}
+	return plan, nil
+}
+
+// createKeys copies the caller metadata and adds the signing key of a sealed
+// template and the cluster kind and sealed SSH key of a cluster.
+func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata map[string]string) (createKeys, error) {
+	out := createKeys{metadata: make(map[string]string, len(callerMetadata)+1)}
+	for key, value := range callerMetadata {
+		out.metadata[key] = value
+	}
+	if plan.tpl.Sealed {
+		publicKey, key, err := newSigningIdentity()
+		if err != nil {
+			return createKeys{}, grant.Op(http.StatusInternalServerError, "sandbox_create_failed", "signing key")
+		}
+		out.metadata[signingPublicKeyMetadata] = publicKey
+		out.signingKeyPEM = key
+	}
+	if plan.cluster == nil {
+		return out, nil
+	}
+	out.metadata[clusterKindMetadata] = plan.cluster.Kind
+	if !plan.cluster.UsesSSH() {
+		return out, nil
+	}
+	key, line, err := newSSHKeypair(sandboxID)
+	if err != nil {
+		return createKeys{}, grant.Op(http.StatusInternalServerError, "sandbox_create_failed", "ssh key")
+	}
+	sealed, err := s.grants.SealSecret(key)
+	if err != nil {
+		return createKeys{}, err
+	}
+	out.metadata[sshKeyMetadata] = sealed
+	out.sshPrivateKey, out.sshAuthorized = key, line
+	return out, nil
+}
+
+// request is the runner request of an admitted create.
+func (p createPlan) request(namespace, sandboxID, role string, who caller, snap grant.Snapshot, env map[string]string, keys createKeys) CreateRequest {
+	return CreateRequest{
+		SandboxID:             sandboxID,
+		TemplateID:            p.tpl.ID,
+		Namespace:             namespace,
+		Timeout:               time.Duration(p.timeoutSec) * time.Second,
+		UserID:                snap.UserID,
+		UserName:              snap.UserName,
+		Role:                  role,
+		SessionID:             snap.SessionID,
+		Workspace:             p.workspace,
+		GrantID:               snap.GrantID,
+		Attestation:           snap.Attestation,
+		OwnerKey:              who.owner,
+		SubjectKey:            p.subjectKey,
+		Env:                   env,
+		SigningKeyPEM:         keys.signingKeyPEM,
+		AvoidNodes:            excludedNodesLabel(keys.metadata[avoidNodesMetadata]),
+		Image:                 p.overrides.image,
+		CPU:                   p.overrides.cpu,
+		Memory:                p.overrides.memory,
+		EphemeralStorage:      p.overrides.ephemeralStorage,
+		EphemeralStorageLimit: p.overrides.ephemeralStorageLimit,
+		GPUs:                  p.overrides.gpus,
+		Labels:                p.extras.labels,
+		NodeLabels:            p.extras.nodeLabels,
+		Priority:              p.extras.priority,
+		Cluster:               p.cluster,
+		SSHAuthorizedKey:      keys.sshAuthorized,
+		Privileged:            p.privileged,
+	}
 }
 
 // sshKey opens the sealed SSH private key of a cluster sandbox, "" when it has none.
@@ -810,6 +858,8 @@ func (s *Service) asyncDetail(ctx context.Context, grantID string, ref runtimev1
 		if result, phase, err := observer.Observe(ctx, ref.ID); err == nil && phase == WorkloadPending {
 			out.QueuePosition = result.QueuePosition
 			out.PendingReason = result.PendingReason
+			out.WorkloadPhase = result.WorkloadPhase
+			out.PendingPods = result.PendingPods
 		}
 	}
 	return out

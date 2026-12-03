@@ -394,7 +394,7 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 		}
 		ip, node, ok := c.address(ctx, obj, workspace, sandboxID)
 		if !ok {
-			return e2b.CreateResult{}, e2b.WorkloadPending, nil
+			return pendingResult(obj, phase), e2b.WorkloadPending, nil
 		}
 		return e2b.CreateResult{
 			SandboxName:    sandboxID,
@@ -406,9 +406,56 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 			PreferredNodes: workloadPreferredNodes(obj),
 		}, e2b.WorkloadRunning, nil
 	default:
-		position, _, _ := unstructured.NestedInt64(obj.Object, "status", "queuePosition")
-		return e2b.CreateResult{QueuePosition: int(position), PendingReason: workloadFailureText(obj)}, e2b.WorkloadPending, nil
+		return pendingResult(obj, phase), e2b.WorkloadPending, nil
 	}
+}
+
+// pendingStatusLimit bounds the pending status text. It is larger than
+// workloadFailureLimit because a scale-up is told apart by the end of the text.
+const pendingStatusLimit = 4096
+
+// pendingResult reports a Workload that is not running yet: its phase, queue
+// position, status text and pods.
+func pendingResult(obj *unstructured.Unstructured, phase string) e2b.CreateResult {
+	position, _, _ := unstructured.NestedInt64(obj.Object, "status", "queuePosition")
+	message, _, _ := unstructured.NestedString(obj.Object, "status", "message")
+	reason := strings.Join(strings.Fields(message), " ")
+	if reason == "" {
+		reason = workloadFailureText(obj)
+	}
+	return e2b.CreateResult{
+		QueuePosition: int(position),
+		PendingReason: truncateUTF8(reason, pendingStatusLimit),
+		WorkloadPhase: phase,
+		PendingPods:   pendingPods(obj),
+	}
+}
+
+// pendingPods reads status.pods of a Workload.
+func pendingPods(obj *unstructured.Unstructured) []e2b.PendingPod {
+	items, _, _ := unstructured.NestedSlice(obj.Object, "status", "pods")
+	var out []e2b.PendingPod
+	for _, item := range items {
+		pod, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		str := func(key string) string {
+			v, _ := pod[key].(string)
+			return v
+		}
+		containers, _ := pod["containers"].([]any)
+		out = append(out, e2b.PendingPod{
+			Name:           str("podId"),
+			Phase:          str("phase"),
+			Node:           str("adminNodeName"),
+			HostIP:         str("hostIP"),
+			PodIP:          str("podIP"),
+			StartTime:      str("startTime"),
+			ContainerCount: len(containers),
+		})
+	}
+	return out
 }
 
 // Session rebuilds the session record of an E2B Workload named by the sandbox id.
@@ -1014,6 +1061,83 @@ func workloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.Code
 	return finishWorkloadObject(name, req, ci, spec)
 }
 
+// applyNodePlacement sets spec.customerLabels from the create's node labels,
+// avoided nodes and the template's preferred nodes. It reports whether the
+// create avoids or prefers any node.
+func applyNodePlacement(req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, spec map[string]any) bool {
+	avoid := strings.TrimSpace(req.AvoidNodes)
+	preferred := preferredNodes(ci.Spec.Template.PreferredNodes, avoid)
+	customerLabels := map[string]any{}
+	for key, value := range req.NodeLabels {
+		customerLabels[key] = value
+	}
+	if avoid != "" {
+		customerLabels[excludedNodesLabel] = avoid
+	}
+	if preferred != "" {
+		customerLabels[specifiedNodesLabel] = preferred
+	}
+	if len(customerLabels) > 0 {
+		spec["customerLabels"] = customerLabels
+	}
+	return avoid != "" || preferred != ""
+}
+
+// workloadObjectLabels are the Workload labels: the caller labels, then the
+// platform labels, which win on a clash.
+func workloadObjectLabels(name string, req e2b.CreateRequest) map[string]any {
+	labels := map[string]any{}
+	for key, value := range req.Labels {
+		labels[key] = value
+	}
+	labels[safeDisplayNameLabel] = req.Role
+	labels[ownerSessionIDLabel] = req.SessionID
+	labels[sandboxIDLabel] = name
+	if req.UserID != "" {
+		labels[safeUserIDLabel] = req.UserID
+	}
+	if req.GrantID != "" {
+		labels[grantIDLabel] = req.GrantID
+	}
+	if req.OwnerKey {
+		labels[ownerKeyLabel] = "true"
+	}
+	return labels
+}
+
+// workloadObjectAnnotations are the Workload annotations for workspace
+// storage, user, attestations, privilege and node placement.
+func workloadObjectAnnotations(req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, storage runtimev1alpha1.WorkspaceStorageMode, placed bool) map[string]any {
+	annotations := map[string]any{}
+	switch storage {
+	case runtimev1alpha1.WorkspaceStorageOff:
+		annotations[useWorkspaceStorageAnnotation] = "false"
+	case runtimev1alpha1.WorkspaceStorageReadOnly:
+		annotations[workspaceStorageReadOnlyAnnotation] = "true"
+	}
+	if req.UserName != "" {
+		annotations[safeUserNameAnnotation] = req.UserName
+	}
+	if req.Attestation != "" {
+		annotations[grantAttestationAnnotation] = req.Attestation
+	}
+	if req.IdentityAttestation != "" {
+		annotations[identityAttestationAnnotation] = req.IdentityAttestation
+	}
+	if req.Privileged {
+		annotations[privilegedWorkloadAnnotation] = "true"
+	}
+	// A preferred node list never leaves a sandbox pending when the nodes are
+	// full or not in the workspace.
+	if placed {
+		annotations[nodesAffinityAnnotation] = nodesAffinityPreferred
+	}
+	if len(ci.Spec.Template.PreferredNodes) > 0 {
+		annotations[preferredNodesAnnotation] = strings.Join(ci.Spec.Template.PreferredNodes, " ")
+	}
+	return annotations
+}
+
 // finishWorkloadObject adds the template host paths, workspace storage mode,
 // node placement, secrets, labels and annotations to spec and wraps it in a Workload.
 func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, spec map[string]any) (*unstructured.Unstructured, error) {
@@ -1038,67 +1162,12 @@ func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha
 	if err := runtimev1alpha1.ValidatePreferredNodes(ci.Spec.Template.PreferredNodes); err != nil {
 		return nil, fmt.Errorf("template %s: %w", req.TemplateID, err)
 	}
-	avoid := strings.TrimSpace(req.AvoidNodes)
-	preferred := preferredNodes(ci.Spec.Template.PreferredNodes, avoid)
-	customerLabels := map[string]any{}
-	for key, value := range req.NodeLabels {
-		customerLabels[key] = value
-	}
-	if avoid != "" {
-		customerLabels[excludedNodesLabel] = avoid
-	}
-	if preferred != "" {
-		customerLabels[specifiedNodesLabel] = preferred
-	}
-	if len(customerLabels) > 0 {
-		spec["customerLabels"] = customerLabels
-	}
+	placed := applyNodePlacement(req, ci, spec)
 	if req.SigningKeyPEM != "" {
 		spec["secrets"] = []any{map[string]any{"id": signingSecretName(req.SandboxID), "type": "general"}}
 	}
-	labels := map[string]any{}
-	for key, value := range req.Labels {
-		labels[key] = value
-	}
-	labels[safeDisplayNameLabel] = req.Role
-	labels[ownerSessionIDLabel] = req.SessionID
-	labels[sandboxIDLabel] = name
-	if req.UserID != "" {
-		labels[safeUserIDLabel] = req.UserID
-	}
-	if req.GrantID != "" {
-		labels[grantIDLabel] = req.GrantID
-	}
-	if req.OwnerKey {
-		labels[ownerKeyLabel] = "true"
-	}
-	annotations := map[string]any{}
-	switch storage {
-	case runtimev1alpha1.WorkspaceStorageOff:
-		annotations[useWorkspaceStorageAnnotation] = "false"
-	case runtimev1alpha1.WorkspaceStorageReadOnly:
-		annotations[workspaceStorageReadOnlyAnnotation] = "true"
-	}
-	if req.UserName != "" {
-		annotations[safeUserNameAnnotation] = req.UserName
-	}
-	if req.Attestation != "" {
-		annotations[grantAttestationAnnotation] = req.Attestation
-	}
-	if req.IdentityAttestation != "" {
-		annotations[identityAttestationAnnotation] = req.IdentityAttestation
-	}
-	if req.Privileged {
-		annotations[privilegedWorkloadAnnotation] = "true"
-	}
-	// A preferred node list never leaves a sandbox pending when the nodes are
-	// full or not in the workspace.
-	if avoid != "" || preferred != "" {
-		annotations[nodesAffinityAnnotation] = nodesAffinityPreferred
-	}
-	if len(ci.Spec.Template.PreferredNodes) > 0 {
-		annotations[preferredNodesAnnotation] = strings.Join(ci.Spec.Template.PreferredNodes, " ")
-	}
+	labels := workloadObjectLabels(name, req)
+	annotations := workloadObjectAnnotations(req, ci, storage, placed)
 	layers, err := sandboxlayer.Resolve(ci.Spec.Template.Layers, sandboxlayer.TemplateMounts(ci.Spec.Template))
 	if err != nil {
 		return nil, fmt.Errorf("template %s: %w", req.TemplateID, err)

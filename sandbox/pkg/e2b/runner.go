@@ -93,6 +93,21 @@ type CreateResult struct {
 	QueuePosition int
 	// PendingReason is the status text of a pending Workload, when known.
 	PendingReason string
+	// WorkloadPhase is the SaFE phase of a pending Workload, when known.
+	WorkloadPhase string
+	// PendingPods are the pods of a pending Workload as SaFE reports them.
+	PendingPods []PendingPod
+}
+
+// PendingPod is one pod of a Workload that is not running yet.
+type PendingPod struct {
+	Name           string `json:"name,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	Node           string `json:"node,omitempty"`
+	HostIP         string `json:"hostIP,omitempty"`
+	PodIP          string `json:"podIP,omitempty"`
+	StartTime      string `json:"startTime,omitempty"`
+	ContainerCount int    `json:"containerCount,omitempty"`
 }
 
 // Runner creates and deletes sandboxes. It must not inject a platform inference key.

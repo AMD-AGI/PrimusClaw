@@ -109,11 +109,22 @@ var reservedLabelKeys = map[string]struct{}{
 // reservedLabelPrefixes start Workload label keys owned by the platform.
 var reservedLabelPrefixes = []string{"primus-safe.", metadataPrefix}
 
-// reservedNodeLabelKeys are customerLabels keys the platform writes.
+// sessionSandboxLabel marks the Workload Pulse reads as a Claw session's own
+// sandbox. Only an identity-key caller may set it.
+const sessionSandboxLabel = "primus-claw/session-id"
+
+// reservedNodeLabelKeys are customerLabels keys the platform reads as node
+// names or workspace confinement rather than as node labels.
 var reservedNodeLabelKeys = map[string]struct{}{
-	"excluded-nodes":  {},
-	"specified-nodes": {},
+	"excluded-nodes":         {},
+	"specified-nodes":        {},
+	"kubernetes.io/hostname": {},
+	"autopilot.amd.com/w":    {},
+	"safe-exec.amd.com/w":    {},
 }
+
+// reservedNodeLabelPrefixes start customerLabels keys owned by the platform.
+var reservedNodeLabelPrefixes = []string{"primus-safe."}
 
 // workloadExtras are the Workload fields a create sets from its metadata.
 type workloadExtras struct {
@@ -124,10 +135,11 @@ type workloadExtras struct {
 }
 
 // parseWorkloadExtras reads the label.*, node-labels, priority and async
-// metadata keys. prefixes are the label keys a caller may set.
-func parseWorkloadExtras(md map[string]string, prefixes []string) (workloadExtras, error) {
+// metadata keys. prefixes are the label keys a caller may set; owner is true
+// for an identity-key caller.
+func parseWorkloadExtras(md map[string]string, prefixes []string, owner bool) (workloadExtras, error) {
 	var out workloadExtras
-	labels, err := workloadLabels(md, prefixes)
+	labels, err := workloadLabels(md, prefixes, owner)
 	if err != nil {
 		return out, err
 	}
@@ -148,10 +160,22 @@ func parseWorkloadExtras(md map[string]string, prefixes []string) (workloadExtra
 	return out, nil
 }
 
+// checkSealedExtras refuses labels, node labels and priority on a sealed template.
+func checkSealedExtras(tpl resolvedTemplate, extras workloadExtras) error {
+	if !tpl.Sealed {
+		return nil
+	}
+	if len(extras.labels) > 0 || len(extras.nodeLabels) > 0 || extras.priority != nil {
+		return grant.Op(http.StatusForbidden, "override_not_allowed", "template "+tpl.ID+" is sealed: labels, node labels and priority are not allowed")
+	}
+	return nil
+}
+
 // workloadLabels maps each label.<key> metadata key to a Workload label.
 // A malformed key or value is 400, a platform label is 403 metadata_reserved,
-// and a key outside prefixes is 403 metadata_not_allowed.
-func workloadLabels(md map[string]string, prefixes []string) (map[string]string, error) {
+// and a key outside prefixes is 403 metadata_not_allowed. sessionSandboxLabel
+// is reserved unless owner is true.
+func workloadLabels(md map[string]string, prefixes []string, owner bool) (map[string]string, error) {
 	var out map[string]string
 	for key, value := range md {
 		name, ok := strings.CutPrefix(key, labelMetadataPrefix)
@@ -164,7 +188,7 @@ func workloadLabels(md map[string]string, prefixes []string) (map[string]string,
 		if errs := validation.IsValidLabelValue(value); len(errs) > 0 {
 			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", key+": "+strings.Join(errs, "; "))
 		}
-		if reservedLabel(name) {
+		if reservedLabel(name) || (name == sessionSandboxLabel && !owner) {
 			return nil, grant.Op(http.StatusForbidden, "metadata_reserved", key)
 		}
 		if !labelPrefixAllowed(name, prefixes) {
@@ -191,10 +215,22 @@ func reservedLabel(name string) bool {
 	return false
 }
 
-// labelPrefixAllowed reports whether name equals or starts with one of prefixes.
+// labelPrefixAllowed reports whether name is admitted by one of prefixes. An
+// entry ending in '/' admits every key under that prefix; any other entry
+// admits that key and the keys under entry + "/".
 func labelPrefixAllowed(name string, prefixes []string) bool {
 	for _, prefix := range prefixes {
-		if prefix != "" && strings.HasPrefix(name, prefix) {
+		prefix = strings.TrimSpace(prefix)
+		if prefix == "" {
+			continue
+		}
+		if strings.HasSuffix(prefix, "/") {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+			continue
+		}
+		if name == prefix || strings.HasPrefix(name, prefix+"/") {
 			return true
 		}
 	}
@@ -220,7 +256,7 @@ func parseNodeLabels(raw string) (map[string]string, error) {
 		if errs := validation.IsValidLabelValue(value); len(errs) > 0 {
 			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", nodeLabelsMetadata+" value "+strconv.Quote(value)+": "+strings.Join(errs, "; "))
 		}
-		if _, ok := reservedNodeLabelKeys[key]; ok {
+		if reservedNodeLabel(key) {
 			return nil, grant.Op(http.StatusForbidden, "metadata_reserved", nodeLabelsMetadata+" key "+key)
 		}
 		if _, dup := out[key]; dup {
@@ -229,6 +265,19 @@ func parseNodeLabels(raw string) (map[string]string, error) {
 		out[key] = value
 	}
 	return out, nil
+}
+
+// reservedNodeLabel reports whether a customerLabels key is one the platform reads.
+func reservedNodeLabel(key string) bool {
+	if _, ok := reservedNodeLabelKeys[key]; ok {
+		return true
+	}
+	for _, prefix := range reservedNodeLabelPrefixes {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // parsePriority reads the Workload priority. Empty is nil; a value that is not
@@ -332,10 +381,11 @@ func checkOverrides(tpl resolvedTemplate, body CreateBody) (overrideValues, erro
 		out.ephemeralStorageLimit = limit.String()
 	}
 	if res.GPU != "" {
-		n, err := strconv.Atoi(res.GPU)
-		if err != nil || n < 0 {
+		parsed, err := strconv.ParseInt(res.GPU, 10, 32)
+		if err != nil || parsed < 0 {
 			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources gpu must be a whole number")
 		}
+		n := int(parsed)
 		if limits == nil || !containsGPUCount(limits.GPUCounts, n) {
 			return out, grant.Op(http.StatusForbidden, "override_not_allowed", "resources gpu "+res.GPU)
 		}
@@ -344,8 +394,9 @@ func checkOverrides(tpl resolvedTemplate, body CreateBody) (overrideValues, erro
 	return out, nil
 }
 
-// registryAllowed reports whether image is one of registries, or starts with
-// one followed by '/', ':' or '@'.
+// registryAllowed reports whether image is one of registries or lies under one.
+// An entry that is a registry host admits only images followed by '/'; an entry
+// that names a repository path also admits its tags and digests (':' or '@').
 func registryAllowed(image string, registries []string) bool {
 	for _, reg := range registries {
 		reg = strings.TrimSuffix(strings.TrimSpace(reg), "/")
@@ -355,7 +406,15 @@ func registryAllowed(image string, registries []string) bool {
 		if image == reg {
 			return true
 		}
-		if rest, ok := strings.CutPrefix(image, reg); ok && rest != "" && strings.ContainsRune("/:@", rune(rest[0])) {
+		rest, ok := strings.CutPrefix(image, reg)
+		if !ok || rest == "" {
+			continue
+		}
+		separators := "/"
+		if strings.Contains(reg, "/") {
+			separators = "/:@"
+		}
+		if strings.ContainsRune(separators, rune(rest[0])) {
 			return true
 		}
 	}

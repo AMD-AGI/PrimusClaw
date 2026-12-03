@@ -52,6 +52,8 @@ type fakeRunner struct {
 	node      string
 	preferred string
 	adopted   []time.Duration
+	// pending is what Observe reports for a pending Workload.
+	pending CreateResult
 	// onCancel runs when a held create is cancelled, before it returns.
 	onCancel func()
 }
@@ -84,7 +86,7 @@ func (f *fakeRunner) Create(ctx context.Context, req CreateRequest) (CreateResul
 
 func (f *fakeRunner) Observe(_ context.Context, sandboxID string) (CreateResult, string, error) {
 	if f.observed == "" || f.observed == WorkloadPending {
-		return CreateResult{}, WorkloadPending, nil
+		return f.pending, WorkloadPending, nil
 	}
 	node := f.node
 	if node == "" {
