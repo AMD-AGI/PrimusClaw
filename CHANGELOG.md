@@ -533,6 +533,18 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Connector: a conversation open in an idle terminal was reported as `working` for as long as a row of a pod that no longer exists was in
+  the Claude config directory, so everything Claw handed to that terminal waited for a turn that was not running (two seats of one user, for two
+  days: 49 rows in the shared directory, 41 older than a day, 21 of them `busy`, in 11 pid domains). A Claude config directory on a shared
+  disk (CephFS) is read by every pod that mounts it, and a pod that is deleted leaves the rows of its Claude Code processes behind; a row of
+  another pid domain cannot be checked against a process, so it counted as a holder and any `busy` one made the report `working`. The report
+  of a conversation now takes what says what it is doing from the processes of this machine whenever one has it open (their rows can
+  be checked: the process is there), and only from them. With none, a row of another pid domain counts unless it cannot be the word of
+  a process that is still at the conversation: it was last written more than 6 hours ago, or more than 30 seconds before the last write
+  of the conversation's transcript. This covers the registry rows and the rows the terminal hooks keep; a conversation that only such rows held
+  open is then `idle` in the report. Taking a conversation over is unchanged: any row of another pid domain, however old, still refuses it
+  (`session_live_elsewhere`), because it may be a terminal of another machine that has been idle for weeks. Needs nothing of Claw: the
+  fields are those it reads already, and a task that waited for `working` to end is sent once the report says `idle`. Release 0.3.10.
 - Claw: the sandbox of a chat turn that ended with a background shell running could be stopped within about 0.1 s of the turn
   ending, killing the shell. The API's orphan sweep read a sandbox entry that had no `idleSince` yet (Brain had not parked it) as
   one with nothing in it, and Brain parked only after it had told the session its workspace save was over, which is what releases

@@ -55,6 +55,8 @@ export interface TerminalEntry {
   status: string | null;
   foreign: boolean;
   via: "hook";
+  /** When the hook wrote the row, in milliseconds since the epoch (absent when the row does not say). */
+  at?: number;
 }
 
 /** The machine and pid namespace this process is in, written the way Claude Code writes `pidDomain`; null where that is not known. */
@@ -159,7 +161,7 @@ function terminalEntry(doc: unknown, localDomain: string | null): TerminalEntry 
   const row = parseRow(doc);
   if (!row) return null;
   const still = holdsStill(row, localDomain);
-  return still.open ? { pid: row.pid, sessionId: row.sessionId, status: null, foreign: still.foreign, via: "hook" } : null;
+  return still.open ? { pid: row.pid, sessionId: row.sessionId, status: null, foreign: still.foreign, via: "hook", ...(row.at > 0 ? { at: row.at } : {}) } : null;
 }
 
 // --- the hook ----------------------------------------------------------------------------------

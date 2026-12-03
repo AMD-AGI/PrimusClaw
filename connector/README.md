@@ -392,7 +392,13 @@ Each entry also says, for a conversation a terminal holds open, what Claude Code
 `working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed" or
 "permission prompt", and `waiting_on`, the tool calls it has no result for as a phone card would say them, such as
 `Run: rm -rf $VICTIM/*` (several are joined by `; `), read from the end of that conversation's transcript with credentials masked,
-and absent when no call is unanswered). The
+and absent when no call is unanswered). What a terminal is doing
+is read from the registry rows of the processes of this machine whenever one of them has the conversation open (a row that can be
+checked: its process is there). The Claude config directory may be on a disk several machines or pods mount, and a pod that is deleted
+leaves the rows of its Claude Code processes behind, so a row of another pid domain, which cannot be checked, never says `working` or `waiting`
+while a process here has the conversation open. With none, such a row (and a terminal hook's row of another pid domain) counts only while
+it was written within the last 6 hours and not more than 30 seconds before the conversation's transcript was last written; a conversation that only
+older rows hold open is reported `idle`. (Taking over still refuses on any row of another pid domain, however old.) The
 connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times, and the end of
 the transcript of a conversation that waits; nothing is started) and reports a change at once instead of at the next heartbeat, so a conversation a terminal has just opened, or one
 that starts waiting, reaches the phone within seconds. A change in the registry itself (a conversation that ended: a `claude -p`
