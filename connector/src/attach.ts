@@ -305,13 +305,18 @@ const MAX_SCANNED_PROJECT_DIRS = 2000;
 const UNREADABLE_GRACE_MS = 60_000;
 /** How long a check or a poll waits for the unreadable-row scan (`blindHolders`) before it counts as no answer. */
 const BLIND_CHECK_MS = 5_000;
-/** What a look at the conversations' holders found: the processes (and rows) that hold them, and the summary taken just before. */
-type LookResult = { live: LiveEntry[]; summary: string };
+/**
+ * What a look at the conversations' holders found: the processes (and rows) that hold them, the summary taken just before, and whether that
+ * summary stands for the report: no row of the registry was written while the look was made (`clean`).
+ */
+type LookResult = { live: LiveEntry[]; summary: string; clean: boolean };
 /** How long a heartbeat waits for the look at what holds the conversations before it says them `unknown` (see {@link AttachSupport.resumable}). */
 const LOOK_CAP_MS = 3_000;
 /**
  * What `reported` says when it stands for nothing the phone was told (a look that failed, or during which a row of the registry was written): no
- * summary of the registry equals it, so the next `poll` asks for another heartbeat, which makes the look again.
+ * summary of the registry equals it, so the next `poll` asks for another heartbeat, which makes the look again. Only the first look of a run
+ * of such looks is made again that way ({@link AttachSupport.noteFailure}, {@link AttachSupport.noteAnswer}): one that keeps failing, on a
+ * machine too loaded to make it, is not a heartbeat for every poll.
  */
 const UNSETTLED = "\0unsettled";
 /** A look that answered after the heartbeat gave up on it is still what the next heartbeat reports for this long. */
@@ -549,6 +554,7 @@ export class AttachSupport {
     // A look the last heartbeat gave up on has answered since: that is what this one reports (see `answeredLate`).
     let look = this.takeLateLook();
     let failed = false;
+    let gaveUpOn: Promise<LookResult | null> | null = null;
     if (look === null) {
       // One look at a time: a look still waiting on a stalled disk is shared, not started again by every heartbeat (each
       // would hold a thread of the pool until the disk answers).
@@ -557,15 +563,22 @@ export class AttachSupport {
       this.waitingOn = pending;
       let got: LookResult | null | undefined;
       try { got = await within<LookResult | null | undefined>(pending, capMs, undefined); } finally { this.waitingOn = null; }
-      if (got === undefined) this.watchLate(pending);
+      if (got === undefined) { this.watchLate(pending); gaveUpOn = pending; }
       look = got ?? null;
       failed = got === null;
     }
     const live = look?.live ?? null;
     // What this report describes, for `poll` to compare with. A look that did not answer in time says `unknown` of every conversation
-    // whatever their state, so what the registry says now stands for it. A look that could not be made at all stands for nothing: the
-    // next `poll` finds a difference and asks for another heartbeat, rather than leaving the phone with `unknown` until the periodic one.
-    this.reported = look?.summary ?? (failed ? UNSETTLED : (await within(this.summarize(), capMs, null)) ?? this.reported);
+    // whatever their state, so what the registry says now stands for it. A look that could not be made at all, or during which a row of the
+    // registry was written, stands for nothing: the next `poll` finds a difference and asks for another heartbeat, rather than leaving the
+    // phone with `unknown` (or with a turn that has ended as `working`) until the periodic one. That is done once for a run of such looks.
+    if (look !== null) this.reported = this.noteAnswer(look.clean) ? UNSETTLED : look.summary;
+    else if (failed) this.reported = this.noteFailure() ? UNSETTLED : await this.registrySummary(capMs);
+    else {
+      const registry = await this.registrySummary(capMs);
+      // (the look it gave up on may have failed while that summary was taken: what that left in `reported` stands)
+      if (this.lateUnsettled !== gaveUpOn) this.reported = registry;
+    }
     const [scanned, writes] = await Promise.all([
       within(this.scanBlind().catch(() => null), capMs, null),
       within(this.foreignWrites(live), capMs, new Map<string, number>()),
@@ -580,13 +593,53 @@ export class AttachSupport {
    * however soon the look answered. Instead the answer is kept, and one more heartbeat is asked for the moment it comes (`onLateLook`)
    * and reports it: at most one for each look that was too slow, whatever its length, and a change since is what `poll` sees as usual.
    * A look that fails after the heartbeat gave up on it has nothing to report: `reported` is marked as standing for nothing ({@link UNSETTLED}),
-   * so that the next `poll` asks for another heartbeat, which makes the look again.
+   * so that the next `poll` asks for another heartbeat, which makes the look again (once for a run of failed looks, {@link noteFailure}).
    */
   private answeredLate: { look: LookResult; at: number } | null = null;
   /** The look the heartbeat that is building its report waits for: it gets the answer itself, and nothing is kept for the next one. */
   private waitingOn: Promise<unknown> | null = null;
   /** The look that is watched for an answer after a heartbeat gave up on it: one watch for each look, however many heartbeats give up on it. */
   private lateWatched: Promise<unknown> | null = null;
+
+  /** Whether the last look that stood for a report failed ({@link noteFailure}), and whether the last one that answered was written to ({@link noteAnswer}). */
+  private lookFailed = false;
+  private lookWrittenTo = false;
+  /** The look whose failure, after the heartbeat gave up on it, marked `reported` as standing for nothing: that heartbeat must not overwrite it. */
+  private lateUnsettled: Promise<unknown> | null = null;
+
+  /**
+   * A look that failed is made again at once, unless the look before it failed too: one more look is a reason for one more heartbeat, but a
+   * look that keeps failing, on a machine too loaded to make it, must not be a heartbeat for every poll (every `sessionsWatchMs`), which is
+   * the load it fails on. A look that answers ends the run.
+   */
+  private noteFailure(): boolean {
+    const again = !this.lookFailed;
+    this.lookFailed = true;
+    return again;
+  }
+
+  /**
+   * A look that answered while a row of the registry was written (`clean` false) is made again at once, unless the look before it was written
+   * to as well: a turn that began and ended during one look is made up for by one more, and when that one is written to too (rows written all
+   * the time, by the terminals of a shared directory), the phone has what the heartbeat said until the next periodic one, as it did before
+   * these looks were made again at all, rather than a look and a heartbeat for every poll. A look that answers ends a run of failures.
+   */
+  private noteAnswer(clean: boolean): boolean {
+    this.lookFailed = false;
+    const again = !clean && !this.lookWrittenTo;
+    this.lookWrittenTo = !clean;
+    return again;
+  }
+
+  /**
+   * What `reported` becomes for a report that is not made again: what the registry says, or, when it cannot be read within `capMs` (the scan for
+   * the unreadable rows may be stalled), what it was before. A report that stood for nothing ({@link UNSETTLED}) is not kept that way: that
+   * look was made again once, and the next `poll` would find a difference for as long as the disk stalls. Nothing is then known of what the
+   * phone was told (`null`), and `poll` reports a change since its last look, as it does before the first heartbeat.
+   */
+  private async registrySummary(capMs: number): Promise<string | null> {
+    return (await within(this.summarize(), capMs, null)) ?? (this.reported === UNSETTLED ? null : this.reported);
+  }
 
   private watchLate(pending: Promise<LookResult | null>): void {
     if (this.lateWatched === pending) return;
@@ -595,7 +648,10 @@ export class AttachSupport {
       if (this.lateWatched === pending) this.lateWatched = null;
       // (a heartbeat that is waiting for it as it answers gets the answer itself)
       if (this.closed || this.waitingOn === pending) return;
-      if (!late) { this.reported = UNSETTLED; return; }
+      if (!late) {
+        if (this.noteFailure()) { this.reported = UNSETTLED; this.lateUnsettled = pending; }
+        return;
+      }
       this.answeredLate = { look: late, at: this.now() };
       this.d.onLateLook?.();
     });
@@ -858,14 +914,14 @@ export class AttachSupport {
 
   /**
    * The summary taken just before the live list is read, so that it can be older than what the list says, never newer. It stands for the
-   * heartbeat only if no row of the registry was written meanwhile: a turn that began and ended while the processes were being listed leaves
-   * a summary that is the registry's state again and a list that says `busy`, and `poll` would find nothing to report once the turn is over.
+   * heartbeat only if no row of the registry was written meanwhile (`clean`): a turn that began and ended while the processes were being listed
+   * leaves a summary that is the registry's state again and a list that says `busy`, and `poll` would find nothing to report once the turn is over.
    */
   private async lookAtLive(): Promise<LookResult> {
     const rowsBefore = await this.fingerprint();
     const summary = await this.summarize();
     const live = await this.liveEntries();
-    return { live, summary: (await this.fingerprint()) === rowsBefore ? summary : UNSETTLED };
+    return { live, summary, clean: (await this.fingerprint()) === rowsBefore };
   }
 
   /**

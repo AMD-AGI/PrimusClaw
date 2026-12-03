@@ -575,7 +575,9 @@ release version, and its `appVersion` stays `latest`.
   the list, which said idle: once the turn had ended the registry was that summary again, and the cheap look that runs every few seconds
   found nothing to report. A look that failed (the processes could not be listed, or the scan for rows that cannot be read did not answer in time) left `unknown` the same way. A look during
   which a row of the registry was written, and one that failed (also after the heartbeat that waited for it had given up), now leave nothing
-  marked as told, so the next cheap look asks for another heartbeat, which makes the look again. Needs nothing of Claw.
+  marked as told, so the next cheap look asks for another heartbeat, which makes the look again. That is done once for a run of looks that failed (a look that
+  keeps failing, on a machine too loaded to make it, is not a heartbeat for every cheap look) and once for a run of looks during which a row was written (when the
+  next one is written to as well, the phone has what its heartbeat said until the periodic one, as before). Needs nothing of Claw.
 
 - Connector: a heartbeat that could not get the look at what holds the conversations in time left the phone with `unknown` of every conversation
   until the next heartbeat, however soon the look answered. A heartbeat waits 3 seconds for that look (`claude agents --json`, the registry
