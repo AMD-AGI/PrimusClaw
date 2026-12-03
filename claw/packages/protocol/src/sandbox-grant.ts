@@ -419,10 +419,25 @@ function perGpu(value: unknown): number[] | undefined {
   return nums;
 }
 
+/** Largest per-pod GPU count of any template: card counts, override GPU counts and cluster role GPUs. */
 function maxCards(templates: WiredTemplate[]): number {
   let max = 0;
-  for (const t of templates) for (const n of t.perGpuCount ?? []) if (n > max) max = n;
+  for (const t of templates) for (const n of templateCards(t)) if (n > max) max = n;
   return max;
+}
+
+/** Every per-pod GPU count a template allows. */
+function templateCards(t: WiredTemplate): number[] {
+  const counts = [...(t.perGpuCount ?? [])];
+  const numbers = (value: unknown): number[] => Array.isArray(value) ? value.filter((n): n is number => typeof n === "number") : [];
+  const overrides = t.spec?.overrides as { resources?: { gpuCounts?: unknown } } | undefined;
+  counts.push(...numbers(overrides?.resources?.gpuCounts));
+  const cluster = t.spec?.cluster as { roles?: unknown } | undefined;
+  for (const role of Array.isArray(cluster?.roles) ? cluster.roles : []) {
+    const r = role as { gpus?: unknown; gpuCounts?: unknown };
+    counts.push(...numbers([r.gpus]), ...numbers(r.gpuCounts));
+  }
+  return counts;
 }
 
 function whole(value: unknown): number | undefined {
