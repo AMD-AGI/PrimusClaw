@@ -105,6 +105,16 @@ Run these steps against the remote cluster.
      `INGRESS_CLASS` and the path `/internal/v1/dataplane/` to the remote Router.
      The managing ingress keeps the `Host` header, so the rule matches
      `<safe-host>`.
+   - The installer applies the sandbox Pod admission policy
+     `sandbox-pod-guardrails` (`deploy/k8s/admission/`). On a cluster without
+     them it creates the parameter ConfigMap `kube-system/sandbox-pod-guardrails`
+     from `SANDBOX_GUARDRAILS_HOSTPATHS`, `SANDBOX_GUARDRAILS_VK_NAMESPACES` and
+     `SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES`, and the binding with
+     `SANDBOX_GUARDRAILS_ACTIONS` (default `Audit,Warn`). An existing ConfigMap
+     or binding is kept; edit it in place. `INSTALL_SANDBOX_GUARDRAILS=false`
+     skips the policy. After removing the policy (see the header of
+     `sandbox-pod-guardrails.yaml`), run the installer with
+     `INSTALL_SANDBOX_GUARDRAILS=false`; otherwise it creates the policy again.
 
    After the rollout, the control plane log reports the hop receiver:
 

@@ -52,6 +52,12 @@
 #   SANDBOX_EXTRA_CA_CONFIGMAP=               # ConfigMap of PEM CA certs mounted into every sandbox
 #   SANDBOX_EXTRA_CA_NAMESPACES=default       # comma-separated sandbox namespaces the ConfigMap must exist in
 #   SANDBOX_EXTRA_CA_REQUIRED=false           # true = the envd-injector image carries the CA (EXTRA_CA_CERT_URLS)
+#   INSTALL_SANDBOX_GUARDRAILS=true           # apply the sandbox-pod-guardrails admission policy (deploy/k8s/admission)
+#   SANDBOX_GUARDRAILS_ACTIONS=Audit,Warn     # validationActions of a new binding; Deny,Audit refuses violating Pods
+#   SANDBOX_GUARDRAILS_HOSTPATHS=             # new ConfigMap: ns=/root[,/root...][;ns=...], host path roots per namespace
+#   SANDBOX_GUARDRAILS_VK_NAMESPACES=         # new ConfigMap: comma-separated namespaces on virtual-kubelet nodes
+#   SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES= # new ConfigMap: comma-separated namespaces that may run privileged sandboxes
+#                                             # The ConfigMap and the binding are created only when missing; existing ones are kept.
 #   AUTO_INSTALL_HELM=true                    # auto-download helm to HELM_INSTALL_DIR if missing
 #   HELM_VERSION=v3.14.0
 #   HELM_INSTALL_DIR=$HOME/.local/bin
@@ -118,6 +124,11 @@ case "${SANDBOX_UPSTREAM_ONLY}" in
 esac
 UPSTREAM_INGRESS_HOST="${UPSTREAM_INGRESS_HOST:-}"
 UPSTREAM_INGRESS_INVOCATIONS="${UPSTREAM_INGRESS_INVOCATIONS:-false}"
+INSTALL_SANDBOX_GUARDRAILS="${INSTALL_SANDBOX_GUARDRAILS:-true}"
+SANDBOX_GUARDRAILS_ACTIONS="${SANDBOX_GUARDRAILS_ACTIONS:-Audit,Warn}"
+SANDBOX_GUARDRAILS_HOSTPATHS="${SANDBOX_GUARDRAILS_HOSTPATHS:-}"
+SANDBOX_GUARDRAILS_VK_NAMESPACES="${SANDBOX_GUARDRAILS_VK_NAMESPACES:-}"
+SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES="${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(dirname "${SCRIPT_DIR}")"
@@ -126,6 +137,7 @@ CHART_DIR="${DEPLOY_DIR}/helm"
 CORE_CRD_DIR="${REPO_ROOT}/k8s/crds"
 RUNTIME_CRD_DIR="${DEPLOY_DIR}/crds/runtime"
 NAMESPACE_YAML="${DEPLOY_DIR}/k8s/namespace.yaml"
+GUARDRAILS_YAML="${DEPLOY_DIR}/k8s/admission/sandbox-pod-guardrails.yaml"
 
 GREEN='\033[0;32m'; CYAN='\033[0;36m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 log()  { echo -e "${CYAN}[INFO]${NC} $*"; }
@@ -231,6 +243,147 @@ dns_name_ok() {
         domain) [[ "${value}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] ;;
         *) return 1 ;;
     esac
+}
+
+# validate_namespace_list checks a comma-separated list of distinct namespaces named by var.
+validate_namespace_list() {
+    local var="$1" value="$2" ns seen=","
+    local -a list
+    IFS=',' read -r -a list <<<"${value}"
+    for ns in "${list[@]}"; do
+        ns="${ns// /}"
+        [[ -n "${ns}" ]] || continue
+        dns_name_ok "${ns}" label || err "${var} must list namespaces (DNS labels), got ${ns}"
+        [[ "${seen}" != *",${ns},"* ]] || err "${var} lists ${ns} more than once"
+        seen+="${ns},"
+    done
+}
+
+# validate_sandbox_guardrails checks the guardrails variables before the cluster is changed.
+validate_sandbox_guardrails() {
+    [[ "${INSTALL_SANDBOX_GUARDRAILS}" == "true" ]] || return 0
+    local action entry ns roots root seen_actions="," seen_ns=","
+    local -a actions entries root_list
+    IFS=',' read -r -a actions <<<"${SANDBOX_GUARDRAILS_ACTIONS// /}"
+    [[ ${#actions[@]} -gt 0 ]] || err "SANDBOX_GUARDRAILS_ACTIONS is empty"
+    for action in "${actions[@]}"; do
+        case "${action}" in
+            Deny|Warn|Audit) ;;
+            *) err "SANDBOX_GUARDRAILS_ACTIONS takes Deny, Warn and Audit, got ${action}" ;;
+        esac
+        [[ "${seen_actions}" != *",${action},"* ]] || err "SANDBOX_GUARDRAILS_ACTIONS lists ${action} more than once"
+        seen_actions+="${action},"
+    done
+    if [[ ",${SANDBOX_GUARDRAILS_ACTIONS// /}," == *",Deny,"* && ",${SANDBOX_GUARDRAILS_ACTIONS// /}," == *",Warn,"* ]]; then
+        err "SANDBOX_GUARDRAILS_ACTIONS cannot hold both Deny and Warn"
+    fi
+    IFS=';' read -r -a entries <<<"${SANDBOX_GUARDRAILS_HOSTPATHS}"
+    for entry in "${entries[@]}"; do
+        entry="${entry// /}"
+        [[ -n "${entry}" ]] || continue
+        [[ "${entry}" == *=* ]] || err "SANDBOX_GUARDRAILS_HOSTPATHS entries are ns=/root[,/root...], got ${entry}"
+        ns="${entry%%=*}"
+        roots="${entry#*=}"
+        dns_name_ok "${ns}" label || err "SANDBOX_GUARDRAILS_HOSTPATHS: ${ns} is not a namespace"
+        [[ "${seen_ns}" != *",${ns},"* ]] || err "SANDBOX_GUARDRAILS_HOSTPATHS lists ${ns} more than once"
+        seen_ns+="${ns},"
+        IFS=',' read -r -a root_list <<<"${roots}"
+        [[ ${#root_list[@]} -gt 0 ]] || err "SANDBOX_GUARDRAILS_HOSTPATHS: ${ns} lists no root"
+        for root in "${root_list[@]}"; do
+            [[ "${root}" =~ ^/[A-Za-z0-9._/-]*$ ]] \
+                || err "SANDBOX_GUARDRAILS_HOSTPATHS: ${root} is not an absolute path"
+        done
+    done
+    validate_namespace_list SANDBOX_GUARDRAILS_VK_NAMESPACES "${SANDBOX_GUARDRAILS_VK_NAMESPACES}"
+    validate_namespace_list SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES "${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES}"
+}
+
+# guardrails_params_manifest prints the parameter ConfigMap of sandbox-pod-guardrails from the variables.
+guardrails_params_manifest() {
+    local entry
+    local -a entries
+    cat <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sandbox-pod-guardrails
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: agent-sandbox
+data:
+EOF
+    IFS=';' read -r -a entries <<<"${SANDBOX_GUARDRAILS_HOSTPATHS}"
+    for entry in "${entries[@]}"; do
+        entry="${entry// /}"
+        [[ -n "${entry}" ]] || continue
+        echo "  ${entry%%=*}: \"${entry#*=}\""
+    done
+    [[ -z "${SANDBOX_GUARDRAILS_VK_NAMESPACES// /}" ]] \
+        || echo "  virtual-kubelet.namespaces: \"${SANDBOX_GUARDRAILS_VK_NAMESPACES// /}\""
+    [[ -z "${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES// /}" ]] \
+        || echo "  privileged.namespaces: \"${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES// /}\""
+}
+
+# guardrails_binding_manifest prints the binding of sandbox-pod-guardrails with SANDBOX_GUARDRAILS_ACTIONS.
+guardrails_binding_manifest() {
+    local actions="${SANDBOX_GUARDRAILS_ACTIONS// /}"
+    cat <<EOF
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: sandbox-pod-guardrails
+  labels:
+    app.kubernetes.io/part-of: agent-sandbox
+spec:
+  policyName: sandbox-pod-guardrails
+  paramRef:
+    name: sandbox-pod-guardrails
+    namespace: kube-system
+    parameterNotFoundAction: Deny
+  validationActions: [${actions//,/, }]
+EOF
+}
+
+# create_if_missing creates the object that manifest_fn prints unless kind/name (in namespace ns) exists.
+create_if_missing() {
+    local kind="$1" name="$2" ns="$3" manifest_fn="$4" manifest
+    local -a ns_args=()
+    [[ -z "${ns}" ]] || ns_args=(-n "${ns}")
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "  [dry-run] create ${kind} ${name} when missing:"
+        "${manifest_fn}" | sed 's/^/    /'
+        return 0
+    fi
+    if kubectl "${ns_args[@]}" get "${kind}" "${name}" >/dev/null 2>&1; then
+        log "${kind} ${name} exists; kept as is"
+        return 0
+    fi
+    manifest="$(mktemp /tmp/sandbox-guardrails.XXXXXX.yaml)"
+    "${manifest_fn}" >"${manifest}"
+    kubectl create -f "${manifest}" >/dev/null || { rm -f "${manifest}"; err "failed to create ${kind} ${name}"; }
+    rm -f "${manifest}"
+    ok "${kind} ${name} created"
+}
+
+# ensure_sandbox_guardrails applies the sandbox-pod-guardrails policy and creates its parameter
+# ConfigMap and binding when they are missing. The ConfigMap goes first: the binding refuses every
+# sandbox Pod while its parameters are missing.
+ensure_sandbox_guardrails() {
+    if [[ "${INSTALL_SANDBOX_GUARDRAILS}" != "true" ]]; then
+        log "sandbox-pod-guardrails skipped (INSTALL_SANDBOX_GUARDRAILS=${INSTALL_SANDBOX_GUARDRAILS})"
+        return 0
+    fi
+    [[ -f "${GUARDRAILS_YAML}" ]] || err "missing ${GUARDRAILS_YAML}"
+    if [[ "${DRY_RUN}" != "true" ]] \
+       && ! kubectl get --raw /apis/admissionregistration.k8s.io/v1 2>/dev/null \
+            | grep -q '"name":"validatingadmissionpolicies"'; then
+        warn "the cluster serves no admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy; sandbox-pod-guardrails skipped"
+        return 0
+    fi
+    create_if_missing configmap sandbox-pod-guardrails kube-system guardrails_params_manifest
+    run "kubectl apply -f \"${GUARDRAILS_YAML}\""
+    create_if_missing validatingadmissionpolicybinding sandbox-pod-guardrails "" guardrails_binding_manifest
+    ok "sandbox-pod-guardrails policy applied"
 }
 
 # prompt_ingress_host asks for the public host on an interactive terminal.
@@ -352,6 +505,7 @@ EOF
 # (SandboxPolicy) has to land on an already-Ready cluster.
 # The public Ingress stays with the Helm release. This path does not rewrite it.
 # A multi-cluster variable is a change to the release, so it also overrides.
+validate_sandbox_guardrails
 FORCE_SANDBOX="${FORCE_SANDBOX:-false}"
 if [[ -n "${SANDBOX_CLUSTER_ID}${SANDBOX_CLUSTER_ROUTES}${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}${SANDBOX_UPSTREAM_KEY_SECRET}${SANDBOX_UPSTREAM_ONLY}${UPSTREAM_INGRESS_HOST}" ]]; then
     FORCE_SANDBOX=true
@@ -369,6 +523,8 @@ if command -v kubectl >/dev/null 2>&1 \
         ok "Sandbox Helm release ${RELEASE} is fully ready in ${NAMESPACE} — applying CRDs, then skipping the rest (set FORCE_SANDBOX=1 to reinstall)"
         section "CRDs"
         ensure_crds
+        section "Sandbox Pod guardrails"
+        ensure_sandbox_guardrails
         section "Router Ingress"
         apply_router_ingress
         exit 0
@@ -436,6 +592,8 @@ log "Dry-run:         ${DRY_RUN}"
 # ── Step 1: CRDs ──────────────────────────────────────────────────────────────
 section "Step 1: Apply CRDs"
 ensure_crds
+section "Step 1b: Sandbox Pod guardrails"
+ensure_sandbox_guardrails
 
 # ── Step 2: Namespace ─────────────────────────────────────────────────────────
 section "Step 2: Namespace"
@@ -810,6 +968,7 @@ cat <<EOF
   Resources installed:
     - 7 CRDs (sandboxes / sandboxclaims / sandboxtemplates / sandboxwarmpools / codeinterpreters / clustersandboxpolicies / sandboxpolicies)
     - Namespace ${NAMESPACE}
+    - ValidatingAdmissionPolicy sandbox-pod-guardrails (INSTALL_SANDBOX_GUARDRAILS=${INSTALL_SANDBOX_GUARDRAILS}; ConfigMap and binding kept when present)
     - Secret envd-router-identity (mode=${ENVD_KEY_SOURCE})
     - Helm release ${RELEASE}:
         Deployment   agent-sandbox-controlplane

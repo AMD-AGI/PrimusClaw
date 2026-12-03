@@ -1,7 +1,11 @@
 # Example parameters and binding of sandbox-pod-guardrails (see sandbox-pod-guardrails.yaml).
 #
-# Copy this file into your deployment's own configuration, not into this repository, replace the
-# placeholder namespaces and apply it before the policy:
+# deploy/scripts/install.sh applies the policy and, on a cluster without them, creates this ConfigMap
+# from SANDBOX_GUARDRAILS_HOSTPATHS, SANDBOX_GUARDRAILS_VK_NAMESPACES and
+# SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES and this binding from SANDBOX_GUARDRAILS_ACTIONS.
+#
+# To apply them by hand, copy this file into your deployment's own configuration, not into this
+# repository, replace the placeholder namespaces and apply it before the policy:
 #   kubectl --context <cluster> apply -f params.yaml
 #   kubectl --context <cluster> apply -f sandbox-pod-guardrails.yaml
 #
