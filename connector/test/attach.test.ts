@@ -2169,7 +2169,11 @@ describe("rows of other pid domains in a shared config directory (S25Y)", { skip
       { name: "written an hour ago, no transcript to compare with: counts", rows: [["busy", HOUR]], transcriptAge: null, expect: ["live", "working"] },
       { name: "more than 6 h old: its pod is long gone", rows: [["busy", 6 * HOUR + 60_000]], transcriptAge: null, expect: ["idle", undefined] },
       { name: "more than 6 h old, though the transcript is older still", rows: [["busy", 7 * HOUR]], transcriptAge: 30 * HOUR, expect: ["idle", undefined] },
-      { name: "older than the transcript's last write: nobody who wrote that row is writing it now", rows: [["busy", HOUR]], transcriptAge: 10 * 60_000, expect: ["idle", undefined] },
+      { name: "an idle row older than the transcript's last write: someone else wrote to the conversation after that terminal was done", rows: [["idle", HOUR]], transcriptAge: 10 * 60_000, expect: ["idle", undefined] },
+      { name: "so is a row of a terminal that is idle with background shells running", rows: [["shell", HOUR]], transcriptAge: 10 * 60_000, expect: ["idle", undefined] },
+      { name: "a busy row is not: a terminal that works writes its transcript all through its turn, which started when the row was written", rows: [["busy", HOUR]], transcriptAge: 10 * 60_000, expect: ["live", "working"] },
+      { name: "a turn that has run for five minutes, its transcript written seconds ago: working", rows: [["busy", 5 * 60_000]], transcriptAge: 5_000, expect: ["live", "working"] },
+      { name: "nor is a row of a terminal that waits for its person", rows: [["waiting", HOUR]], transcriptAge: 10 * 60_000, expect: ["live", "waiting"] },
       { name: "the transcript's last lines come right after the row (the end of a turn): still there", rows: [["idle", 20_000]], transcriptAge: 10_000, expect: ["live", "idle"] },
       { name: "one stale busy row and one that counts: the one that counts says it", rows: [["busy", 7 * HOUR], ["idle", HOUR]], transcriptAge: 2 * HOUR, expect: ["live", "idle"] },
     ];
@@ -2184,7 +2188,7 @@ describe("rows of other pid domains in a shared config directory (S25Y)", { skip
 
   test("the transcript is found where Claude Code put it, not only where the listed folder says (a folder reached by another path)", async () => {
     const dir = configDir();
-    foreignRow(dir, 2629190, "busy", HOUR);
+    foreignRow(dir, 2629190, "idle", HOUR);
     // The transcript is in a project folder that is not named after the listed folder (its working directory was reached through a link).
     const other = path.join(dir, "projects", "-some-other-slug", `${REF}.jsonl`);
     fs.mkdirSync(path.dirname(other), { recursive: true });
@@ -2195,7 +2199,7 @@ describe("rows of other pid domains in a shared config directory (S25Y)", { skip
     assert.equal((await reported(s)).state, "idle", "written 10 minutes ago, after the row: the row is nobody's word");
     transcript(dir, 3 * HOUR);   // (the same conversation, also under the folder the list names, older than the row)
     fs.rmSync(other);
-    assert.deepEqual([(await reported(s)).state, (await reported(s)).activity], ["live", "working"], "older than the row: it may be a terminal of another pod");
+    assert.deepEqual([(await reported(s)).state, (await reported(s)).activity], ["live", "idle"], "older than the row: it may be a terminal of another pod");
   });
 
   test("two looks at the transcripts at once, for different rows, each get the transcripts of their own conversations", async () => {
@@ -2208,7 +2212,7 @@ describe("rows of other pid domains in a shared config directory (S25Y)", { skip
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, '{"type":"user"}\n');
     }
-    const row = (sessionId: string) => ({ pid: 7, sessionId, status: "busy", foreign: true, at: Date.now() - HOUR });
+    const row = (sessionId: string) => ({ pid: 7, sessionId, status: "idle", foreign: true, at: Date.now() - HOUR });
     // (the poll of the registry and the heartbeat's report overlap, each with the rows it read)
     const [a, b] = await Promise.all([any.foreignWrites([row(REF)]), any.foreignWrites([row(REF2)])]);
     assert.deepEqual([...a.keys()], [REF]);

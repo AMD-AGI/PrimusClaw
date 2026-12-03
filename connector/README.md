@@ -397,8 +397,10 @@ is read from the registry rows of the processes of this machine whenever one of 
 checked: its process is there). The Claude config directory may be on a disk several machines or pods mount, and a pod that is deleted
 leaves the rows of its Claude Code processes behind, so a row of another pid domain, which cannot be checked, never says `working` or `waiting`
 while a process here has the conversation open. With none, such a row counts only while it was written within the last 6 hours and,
-when the conversation's transcript is found, not more than 30 seconds before the transcript was last written (a transcript that is not found
-leaves the row judged by its age alone); a conversation that only rows that no longer count hold open is reported `idle`. A terminal hook's row
+when it says `idle` (or `shell`) and the conversation's transcript is found, not more than 30 seconds before the transcript was last written
+(someone wrote to the conversation after that terminal was done; a `busy` or `waiting` row is not judged by the transcript, which a terminal that
+works writes all through its turn; a transcript that is not found leaves the row judged by its age alone); a conversation that only rows that no
+longer count hold open is reported `idle`. A terminal hook's row
 of another pid domain is written once, when its session starts, and says nothing of what the terminal did since: it counts for as long as it is
 there (and, like every other row of another pid domain, not at all while a process of this machine has the conversation open). (Taking over still refuses on any row of another pid domain, however old.) The
 connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times, and the end of

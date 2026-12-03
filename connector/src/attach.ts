@@ -116,7 +116,7 @@ export interface LiveEntry {
  */
 export const FOREIGN_ROW_MAX_AGE_MS = 6 * 3_600_000;
 /**
- * How much later than a foreign row its conversation's transcript may have been written and the row still be the last word of the
+ * How much later than an idle foreign row its conversation's transcript may have been written and the row still be the last word of the
  * process (a turn that ends writes its row and the last lines of its transcript within a second or two of each other).
  */
 const FOREIGN_ROW_SLACK_MS = 30_000;
@@ -124,11 +124,13 @@ const FOREIGN_ROW_SLACK_MS = 30_000;
 /**
  * Which of the processes that hold a conversation open say what it is doing: the ones of this machine, when there is one (a row it
  * can check, its process there), and then only they. Without one, the rows of other pid domains, each unless it cannot be the word of a
- * process that is still writing (a row of Claude Code's registry that has an age: {@link LiveEntry.at}; one that has none, a terminal hook's,
- * always counts): older than {@link FOREIGN_ROW_MAX_AGE_MS}, or older than the last write of the conversation's
- * transcript (`writtenAt`; {@link FOREIGN_ROW_SLACK_MS} apart at least), since whoever wrote the row is not the one that has written to
- * the conversation since. When the transcript's last write is not known (null: it cannot be found, or the disk did not answer in time)
- * a row is judged by its age alone.
+ * process that is still at the conversation. That is a row of Claude Code's registry (one that has an age: {@link LiveEntry.at}; one that
+ * has none, a terminal hook's, always counts) that is older than {@link FOREIGN_ROW_MAX_AGE_MS}, or that says its terminal is idle
+ * (`idle`, `shell`) and is older than the last write of the conversation's transcript (`writtenAt`) by more than
+ * {@link FOREIGN_ROW_SLACK_MS}: whoever wrote that row was done when it did, and is not the one that has written to the conversation
+ * since. A row that says `busy` or `waiting` is not judged by the transcript: a terminal that works writes its transcript all through
+ * its turn, which began when the row was written, so a row that is still true is older than the last write. When the transcript's last write
+ * is not known (null: it cannot be found, or the disk did not answer in time) a row is judged by its age alone.
  * A terminal here that is at its prompt is idle, whatever a row left by a pod that was deleted says: such a row said `busy` for two days,
  * and everything handed to the terminal waited for a turn that was not running.
  * Only what the heartbeat reports is judged so: a takeover still refuses on any row of another domain, however old ({@link AttachSupport.check}).
@@ -139,7 +141,7 @@ export function occupants(holders: LiveEntry[], now: number, writtenAt: number |
   return holders.filter((e) => {
     if (e.at === undefined) return true;
     if (now - e.at > FOREIGN_ROW_MAX_AGE_MS) return false;
-    return writtenAt === null || e.at + FOREIGN_ROW_SLACK_MS >= writtenAt;
+    return writtenAt === null || !isIdleStatus(e.status) || e.at + FOREIGN_ROW_SLACK_MS >= writtenAt;
   });
 }
 
@@ -545,8 +547,8 @@ export class AttachSupport {
   }
 
   /**
-   * When the transcript of each conversation was last written, for the conversations that a row of another pid domain (written within
-   * {@link FOREIGN_ROW_MAX_AGE_MS}) says a terminal has open: what {@link occupants} compares such a row with. Read off the event loop
+   * When the transcript of each conversation was last written, for the conversations that a row of another pid domain that says its
+   * terminal is idle (written within {@link FOREIGN_ROW_MAX_AGE_MS}) says a terminal has open: what {@link occupants} compares such a row with. Read off the event loop
    * (the Claude config directory may be on a network disk), and only for these conversations. A conversation's look is shared by whoever
    * asks for it while it is under way (`writesLooks`, one at a time for each, as `looking` is for all: a look stalled on the disk holds
    * one thread of the pool, never one more per heartbeat), and each caller gets the conversations of the rows it passed. A transcript that
@@ -559,7 +561,7 @@ export class AttachSupport {
     if (!live) return out;
     const now = this.now();
     const wanted = this.listed.slice(0, MAX_REPORTED).filter((l) =>
-      live.some((e) => e.foreign && e.at !== undefined && now - e.at <= FOREIGN_ROW_MAX_AGE_MS && e.sessionId.toLowerCase() === l.ref));
+      live.some((e) => e.foreign && e.at !== undefined && isIdleStatus(e.status) && now - e.at <= FOREIGN_ROW_MAX_AGE_MS && e.sessionId.toLowerCase() === l.ref));
     await Promise.all(wanted.map(async (l) => {
       let look = this.writesLooks.get(l.ref);
       if (!look) {
