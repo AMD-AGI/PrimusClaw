@@ -135,6 +135,29 @@ export function e2bPriority(priority: number): string {
 }
 
 /** The control plane's reason and message of a refused request, as one line. */
+/** The reason code of a control-plane refusal, or "" when it names none. */
+export function e2bReason(resp: E2bResponse): string {
+  const reason = resp.body.reason ?? resp.body.error_code;
+  return typeof reason === "string" ? reason : "";
+}
+
+/**
+ * The lifetime cap in seconds a `403 timeout_not_allowed` names
+ * ("timeout N exceeds the grant cap M", "N > M"), or undefined.
+ */
+export function e2bTimeoutCap(resp: E2bResponse): number | undefined {
+  if (resp.status !== 403 || e2bReason(resp) !== "timeout_not_allowed") return undefined;
+  const text = typeof resp.body.message === "string" ? resp.body.message : resp.text;
+  const match = /grant cap (\d+)|\d+ > (\d+)/.exec(text);
+  const cap = match ? Number(match[1] ?? match[2]) : NaN;
+  return Number.isSafeInteger(cap) && cap > 0 ? cap : undefined;
+}
+
+/** Whether the answer is the caller's used-up quota (`429 grant_quota_exceeded`). */
+export function e2bQuotaExceeded(resp: E2bResponse): boolean {
+  return resp.status === 429 && e2bReason(resp) === "grant_quota_exceeded";
+}
+
 export function e2bErrorText(resp: E2bResponse): string {
   const reason = typeof resp.body.reason === "string" ? resp.body.reason : "";
   const message = typeof resp.body.message === "string" ? resp.body.message : resp.text;

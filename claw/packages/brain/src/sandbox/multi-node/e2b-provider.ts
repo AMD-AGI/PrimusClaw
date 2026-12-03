@@ -22,11 +22,15 @@ import {
   SANDBOX_PENDING_TIMEOUT_MS,
 } from "../../config.js";
 import { normalizeWorkloadTimeout, resolveSandboxImageFromRequest } from "../ensure-hands.js";
-import { SandboxFailure, assertSandboxWorkspaceAllowed } from "../errors.js";
+import {
+  SANDBOX_QUOTA_EXCEEDED, SandboxFailure, SandboxProvisionTerminalError, assertSandboxWorkspaceAllowed, sandboxQuotaText,
+} from "../errors.js";
 import { placementNodeLabels } from "../create-sandbox.js";
 import { gpuWorkspaceFor } from "../workspace-select.js";
 import { TERMINAL_PHASES, waitForWorkloadReady, type WorkloadWaitDeps } from "../workload-wait.js";
-import { e2bBaseUrl, e2bDetailAsWorkload, e2bErrorText, e2bKill, e2bRequest, e2bSandboxUrl } from "../e2b-client.js";
+import {
+  e2bBaseUrl, e2bDetailAsWorkload, e2bErrorText, e2bKill, e2bQuotaExceeded, e2bRequest, e2bSandboxUrl, e2bTimeoutCap,
+} from "../e2b-client.js";
 import { assertMultiNodeModel, ephemeralGiPerNode, resolveTopology, type MultiNodePromptSpec } from "./prompt-flags.js";
 import { PD_ENGINE_DECODE_PORT, PD_ENGINE_PREFILL_PORT, MESSAGE_ENV } from "./cluster-common.js";
 import { buildClusterCreateBody, clusterTemplateKey } from "./e2b-body.js";
@@ -296,9 +300,20 @@ export class E2bMultiNodeProvider extends SafeMultiNodeProvider implements Multi
     apiKey: string,
     bodyFor: (idempotencyKey: string) => Record<string, unknown>,
   ): Promise<CreatedCluster> {
+    let timeoutCap: number | undefined;
     for (let attempt = 0; attempt < MAX_IDEMPOTENCY_ATTEMPTS; attempt++) {
       const idempotencyKey = attempt === 0 ? messageId : `${messageId}.${attempt}`;
-      const resp = await e2bRequest("/sandboxes", { method: "POST", apiKey, body: bodyFor(idempotencyKey) });
+      const body = bodyFor(idempotencyKey);
+      if (timeoutCap !== undefined) body.timeout = timeoutCap;
+      let resp = await e2bRequest("/sandboxes", { method: "POST", apiKey, body });
+      const cap = e2bTimeoutCap(resp);
+      if (cap !== undefined && cap < Number(body.timeout)) {
+        // The caller's lifetime cap is below the timeout: the cluster runs at the cap.
+        logger.warn({ sessionId, messageId, sentSec: body.timeout, capSec: cap }, "mn.e2b_timeout_clamped_to_quota");
+        timeoutCap = cap;
+        body.timeout = cap;
+        resp = await e2bRequest("/sandboxes", { method: "POST", apiKey, body });
+      }
       if (resp.status === 201 || resp.status === 202) {
         const sandboxId = typeof resp.body.sandboxID === "string" ? resp.body.sandboxID : "";
         if (!sandboxId) throw new Error(`multi-node workload create failed: no sandboxID in ${resp.text.slice(0, 200)}`);
@@ -309,6 +324,9 @@ export class E2bMultiNodeProvider extends SafeMultiNodeProvider implements Multi
       if (resp.status === 410 || resp.status === 409) {
         logger.info({ sessionId, messageId, idempotencyKey, status: resp.status }, "mn.e2b_idempotency_key_spent");
         continue;
+      }
+      if (e2bQuotaExceeded(resp)) {
+        throw new SandboxProvisionTerminalError(SANDBOX_QUOTA_EXCEEDED, sandboxQuotaText(e2bErrorText(resp)));
       }
       throw new Error(`multi-node workload create failed: HTTP ${resp.status} ${e2bErrorText(resp)}`);
     }

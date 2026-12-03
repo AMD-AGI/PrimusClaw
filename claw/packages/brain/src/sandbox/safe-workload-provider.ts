@@ -35,16 +35,21 @@ import {
   e2bLabelMetadata,
   e2bNodeLabels,
   e2bPriority,
+  e2bQuotaExceeded,
   e2bRequest,
   e2bSandboxUrl,
+  e2bTimeoutCap,
   isE2bSandboxId,
+  type E2bResponse,
 } from "./e2b-client.js";
 import {
   classifyWorkloadTerminalReason,
   workloadDisrupted,
   SANDBOX_WORKSPACE_FORBIDDEN,
+  SANDBOX_QUOTA_EXCEEDED,
   SANDBOX_REJECTED,
   platformErrorText,
+  sandboxQuotaText,
   sandboxRejectedText,
   SandboxExecRouteUnavailableError,
   SandboxProvisionTerminalError,
@@ -256,7 +261,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
     assertSandboxWorkspaceAllowed(ns);
     const apiKey = params.platformKey ?? "";
 
-    const timeout = workloadTimeoutSeconds(params.timeoutSec, AGENT_SANDBOX_MAX_SESSION_SECONDS);
+    let timeout = workloadTimeoutSeconds(params.timeoutSec, AGENT_SANDBOX_MAX_SESSION_SECONDS);
     const capacityWaitMs = capacityWaitTimeoutMs(params.timeoutSec, SANDBOX_PENDING_TIMEOUT_MS, SANDBOX_MIN_RUN_SECONDS);
 
     // A sandbox without workspace storage (a requested review) runs from its own template.
@@ -278,11 +283,20 @@ export class SafeWorkloadProvider implements SandboxProvider {
       );
     }
 
-    const resp = await e2bRequest("/sandboxes", { method: "POST", apiKey, body: workloadBody }).catch((err: unknown) => {
+    const send = (): Promise<E2bResponse> => e2bRequest("/sandboxes", { method: "POST", apiKey, body: workloadBody }).catch((err: unknown) => {
       // Named for the classifier (`classifySandboxFailure`): a create that never
       // reached the platform is a create that failed, and is retried as one.
       throw new Error(`Create Hands failed: platform unreachable: ${String((err as Error)?.message ?? err).slice(0, 200)}`, { cause: err });
     });
+    let resp = await send();
+    const cap = e2bTimeoutCap(resp);
+    if (cap !== undefined && cap < timeout) {
+      // The caller's lifetime cap is below the timeout: the sandbox runs at the cap.
+      logger.warn({ requestedSec: params.timeoutSec, sentSec: timeout, capSec: cap }, "safe-workload.timeout_clamped_to_quota");
+      timeout = cap;
+      workloadBody.timeout = cap;
+      resp = await send();
+    }
     if (resp.status !== 201 && resp.status !== 202) {
       // Masked before it goes anywhere: the body is echoed into the run's failure,
       // which the caller, the session's events and a notification all carry.
@@ -306,6 +320,16 @@ export class SafeWorkloadProvider implements SandboxProvider {
           SANDBOX_WORKSPACE_FORBIDDEN,
           sandboxWorkspaceForbiddenText(ns, !!SANDBOX_CPU_NAMESPACE && ns === SANDBOX_CPU_NAMESPACE.trim()),
         );
+      }
+      if (e2bQuotaExceeded(resp)) {
+        // The caller's quota is used up until one of their sandboxes ends: a
+        // redelivery is refused the same way.
+        const message = sandboxQuotaText(platformErrorText(rawBody, mask));
+        logger.warn({ status: resp.status, workspace: ns, body: errBody }, "safe-workload.quota_exceeded");
+        await params.onEvent?.({
+          type: "sandboxStatus", event: "phase", phase: "Rejected", status: "failed", reason: SANDBOX_QUOTA_EXCEEDED, message,
+        }).catch(() => {});
+        throw new SandboxProvisionTerminalError(SANDBOX_QUOTA_EXCEEDED, message);
       }
       if (createRefused(resp.status) || resp.status === 403) {
         // The platform refused this request -- an admission webhook (SaFE's QoS

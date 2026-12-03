@@ -133,6 +133,9 @@ export const SANDBOX_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
   // Nor this: the platform refused the create request itself (an admission
   // webhook, a validation error), and a second try sends the same request.
   "sandbox_rejected",
+  // Nor this: the caller's sandbox or GPU quota is used up until one of their
+  // own sandboxes ends.
+  "sandbox_quota_exceeded",
 ]);
 
 /**
@@ -143,6 +146,18 @@ export const SANDBOX_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
  * platform's own words (see `sandboxRejectedText`).
  */
 export const SANDBOX_REJECTED = "sandbox_rejected";
+
+/**
+ * The control plane refused the create because the caller's per-person quota
+ * (concurrent sandboxes or GPUs) is used up (`429 grant_quota_exceeded`).
+ */
+export const SANDBOX_QUOTA_EXCEEDED = "sandbox_quota_exceeded";
+
+/** What the user is told when their sandbox quota is used up, with the platform's words. */
+export function sandboxQuotaText(platformText: string): string {
+  return `Your sandbox quota is used up: ${platformText || "no detail given"}.`
+    + " Stop one of your running sandboxes or ask an administrator to raise the quota, then try again.";
+}
 
 /**
  * Provisioning endings that do NOT fail a run that goes on without a sandbox:

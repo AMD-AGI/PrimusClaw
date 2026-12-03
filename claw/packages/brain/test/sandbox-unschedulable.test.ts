@@ -974,7 +974,7 @@ test("the endings that mean the platform has no sandbox are a closed, named set"
   assert.deepEqual(
     [...SANDBOX_UNAVAILABLE_REASONS].sort(),
     [
-      "sandbox_pending_timeout", "sandbox_rejected", "sandbox_start_timeout", "sandbox_unschedulable",
+      "sandbox_pending_timeout", "sandbox_quota_exceeded", "sandbox_rejected", "sandbox_start_timeout", "sandbox_unschedulable",
       "sandbox_workspace_forbidden", "sandbox_workspace_not_allowed",
     ],
   );
