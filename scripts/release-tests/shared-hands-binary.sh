@@ -70,17 +70,26 @@ printf '%s\n' "$args" >>"$KUBECTL_CAPTURE"
 cur_tag() { cat "$s/brain_tag" 2>/dev/null || true; }
 cur_rev() { cat "$s/rev" 2>/dev/null || true; }
 # Brain is rolled to a new template: a new revision, a ReplicaSet and a pod for it.
-# MOCK_NEW_HASH names the ReplicaSet (a tag pushed again keeps its tag and changes it);
-# MOCK_READY_AFTER_QUERIES makes its pod not Ready until the n-th listing of that
-# ReplicaSet's pods.
+# MOCK_NEW_HASH names the ReplicaSet (a tag pushed again keeps its tag and changes it).
 roll() {
-  local tag="$1" hash="${2:-${MOCK_NEW_HASH:-h-$1}}" rev ready=true
-  [ -z "${MOCK_READY_AFTER_QUERIES:-}" ] || ready=false
+  local tag="$1" hash="${2:-${MOCK_NEW_HASH:-h-$1}}" rev
   rev=$(( $(cur_rev) + 1 ))
   cur_tag >"$s/prev_tag"
   printf '%s' "$tag" >"$s/brain_tag"; printf '%s' "$rev" >"$s/rev"
   printf '%s %s\n' "$rev" "$hash" >>"$s/rs"
-  printf 'brain-%s %s %s %s\n' "$hash" "$tag" "$ready" "$hash" >>"$s/pods"
+  printf 'brain-%s %s true %s\n' "$hash" "$tag" "$hash" >>"$s/pods"
+}
+# The controller is slow to act on an applied spec (MOCK_LAG): the template, and so the tag
+# label, change at once, but the revision, the ReplicaSet and its pod only appear when
+# `rollout status`, which waits for the controller, returns.
+finish_lagging_roll() {
+  [ -e "$s/pending" ] || return 0
+  local tag hash rev
+  tag="$(cat "$s/pending")"; hash="${MOCK_NEW_HASH:-h-$tag}"; rev=$(( $(cur_rev) + 1 ))
+  printf '%s' "$rev" >"$s/rev"
+  printf '%s %s\n' "$rev" "$hash" >>"$s/rs"
+  printf 'brain-%s %s true %s\n' "$hash" "$tag" "$hash" >>"$s/pods"
+  rm -f "$s/pending"
 }
 current_hash() { awk -v r="$(cur_rev)" '$1 == r { print $2; exit }' "$s/rs"; }
 case "$args" in
@@ -113,10 +122,6 @@ case "$args" in
         esac ;;
       *"pod-template-hash="*)
         want="$(printf '%s' "$args" | sed -n 's/.*pod-template-hash=\([^ ,]*\).*/\1/p')"
-        if [ -n "${MOCK_READY_AFTER_QUERIES:-}" ]; then
-          q=$(( $(cat "$s/podq" 2>/dev/null || echo 0) + 1 )); printf '%s' "$q" >"$s/podq"
-          [ "$q" -lt "$MOCK_READY_AFTER_QUERIES" ] || sed -i 's/ false / true /' "$s/pods"
-        fi
         awk -v h="$want" '$4 == h { print $1, $3 }' "$s/pods" ;;
       *"brain-version="*)
         want="$(printf '%s' "$args" | sed -n 's/.*brain-version=\([^ ,]*\).*/\1/p')"
@@ -134,12 +139,19 @@ case "$args" in
     grep -q " $hash\$" "$s/pods" || printf 'brain-%s %s true %s\n' "$hash" "$new" "$hash" >>"$s/pods"
     exit 0 ;;
   *"rollout status"*)
+    finish_lagging_roll
     h="$(current_hash)"; awk -v h="$h" '$4 == h' "$s/pods" >"$s/pods.new"; mv "$s/pods.new" "$s/pods"
     exit 0 ;;
   "apply "*|*" apply "*)
     case " $args " in *" --dry-run"*) exit 0 ;; esac
     case "$args" in
-      *"brain-deployment.yaml"*) [ -z "${MOCK_APPLY_TAG:-}" ] || roll "$MOCK_APPLY_TAG" ;;
+      *"brain-deployment.yaml"*)
+        [ -n "${MOCK_APPLY_TAG:-}" ] || exit 0
+        if [ -n "${MOCK_LAG:-}" ]; then
+          cur_tag >"$s/prev_tag"; printf '%s' "$MOCK_APPLY_TAG" >"$s/brain_tag"; printf '%s' "$MOCK_APPLY_TAG" >"$s/pending"
+        else
+          roll "$MOCK_APPLY_TAG"
+        fi ;;
     esac
     exit 0 ;;
   "exec "*|*" exec "*)
@@ -186,7 +198,7 @@ cluster() {
   printf '%s' "$before" >"$tmp/state/prev_tag"
   : >"$tmp/state/kv"
   : >"$tmp/state/reads"
-  rm -f "$tmp/state/retagged" "$tmp/state/podq"
+  rm -f "$tmp/state/retagged" "$tmp/state/pending"
   : >"$tmp/state/rs"
   : >"$tmp/state/pods"
   if [ -n "$before" ]; then
@@ -249,6 +261,13 @@ run_script upgrade 0 only-brain MOCK_APPLY_TAG=NEW TAG=NEW -- -n "$namespace" --
 mount_is only-brain "HANDS-OF-NEW"
 never_exec_on only-brain api-old
 never_exec_on only-brain brain-h-OLD
+# The copy waits for the rollout to have completed: only the new pods are left by then.
+roll_line="$(grep -n "rollout status deployment/primus-claw-brain" "$capture" | tail -1 | cut -d: -f1)"
+cp_line="$(grep -n " exec brain-h-NEW " "$capture" | head -1 | cut -d: -f1)"
+[ -n "$roll_line" ] && [ -n "$cp_line" ] && [ "$roll_line" -lt "$cp_line" ] || {
+  echo "only-brain: the copy did not follow the Brain rollout (rollout=$roll_line copy=$cp_line)" >&2
+  exit 1
+}
 
 # ── The whole upgrade: same file, written once the new Brain pods are Ready ──
 cluster OLD
@@ -303,14 +322,15 @@ run_script upgrade 0 pushed-again TAG=latest -- -n "$namespace" --only-hands
 mount_is pushed-again "HANDS-OF-NEWBUILD"
 never_exec_on pushed-again brain-old-build
 
-# ── A tag pushed again, rolled by an upgrade: its pods are not Ready when the tag-based gate passes ──
-# wait_for_new_pods_ready counts Ready pods by tag, and the pods being replaced carry the
-# same one, so the copy starts before the new pods are Ready and has to wait for them.
+# ── A tag pushed again, rolled by an upgrade: nothing before `rollout status` says which pods are new ──
+# wait_for_new_pods_ready counts Ready pods by tag, and the pods being replaced carry the same
+# one, so it passes at once; and the controller has not acted on the applied spec yet, so the
+# Deployment still reports the old revision. Copying then would take the old build's file.
 cluster latest
 : >"$tmp/state/pods"; : >"$tmp/state/rs"
 printf 'brain-h-OLDBUILD latest true h-OLDBUILD\n' >"$tmp/state/pods"
 printf '1 h-OLDBUILD\n' >"$tmp/state/rs"
-run_script upgrade 0 reused-tag-rollout MOCK_NEW_HASH=h-NEWBUILD MOCK_READY_AFTER_QUERIES=2 MOCK_APPLY_TAG=latest TAG=latest -- -n "$namespace" --only-brain --skip-health
+run_script upgrade 0 reused-tag-rollout MOCK_LAG=1 MOCK_NEW_HASH=h-NEWBUILD MOCK_APPLY_TAG=latest TAG=latest -- -n "$namespace" --only-brain --skip-health
 mount_is reused-tag-rollout "HANDS-OF-NEWBUILD"
 never_exec_on reused-tag-rollout brain-h-OLDBUILD
 

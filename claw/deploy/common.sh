@@ -1022,7 +1022,10 @@ kubectl_apply() {
 # mount has to hold Brain's own bytes, and the one place that is certain to hold
 # them is a Ready Brain pod. The source is therefore that pod's /app/hands-binary,
 # never the API pod (an API that is not rolled with Brain is another build) and never
-# a TAG somebody typed: this is called once the Brain pods that will serve are Ready.
+# a TAG somebody typed. Call it once Brain's rollout has completed: until then there
+# are pods of two builds, and nothing that is checked before that point (a count of
+# Ready pods by tag, the Deployment's revision before its controller has seen the
+# spec) says which are the new ones.
 #
 # Which pod is "the Brain that runs" is decided by the Deployment's revision, not by
 # its tag: a tag can be pushed again (claw-latest, latest), and then the pods of the
@@ -1077,21 +1080,14 @@ _hands_copy_attempt() {
     log "  WARN: no Brain Deployment found. Sandboxes will use the Brain HTTP fallback."
     return 1
   fi
-  # A Ready pod of the revision the Deployment is at, so that a rollout still in
-  # progress cannot hand over the binary of the pods it is replacing. The callers
-  # wait for Brain pods by tag, and a tag that was pushed again is satisfied by the
-  # pods being replaced, so the pods of this revision get a bounded time to come up
-  # (no wait at all when one is Ready already, which is the normal case).
-  local waited=0
+  # A Ready pod of the revision the Deployment is at. Callers come here once the
+  # rollout has completed (`kubectl rollout status`, which also waits for the
+  # controller to have seen the latest spec), so that revision is the only one
+  # left; it is still asked for by revision, because a tag can be pushed again and
+  # then every pod of the old build has the same brain-version label.
   brain_pod=$(brain_ready_pod_of_revision "$rev")
-  while [ -z "$brain_pod" ] && [ "$waited" -lt 120 ]; do
-    sleep 5
-    waited=$((waited + 5))
-    [ "$(brain_deployed_revision)" = "$rev" ] || return 2
-    brain_pod=$(brain_ready_pod_of_revision "$rev")
-  done
   if [ -z "$brain_pod" ]; then
-    log "  WARN: no Ready Brain pod of revision $rev (brain-version=${tag:-unknown}) after ${waited}s. Sandboxes will use the Brain HTTP fallback."
+    log "  WARN: no Ready Brain pod of revision $rev (brain-version=${tag:-unknown}). Sandboxes will use the Brain HTTP fallback."
     return 1
   fi
 

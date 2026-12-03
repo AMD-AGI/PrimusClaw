@@ -247,9 +247,9 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════
 # A sandbox runs the shared file only if it is the binary Brain itself carries, so
 # the mount has to be written from the Brain that serves (deploy_shared_assets in
-# common.sh reads a Ready Brain pod), and only once those pods are Ready. Every
-# path that changes which Brain runs calls this at that point: upgrade_brain, the
-# first install below, and rollback_brain. A path that leaves Brain alone
+# common.sh reads a Ready Brain pod), and only once Brain's rollout has completed.
+# Every path that changes which Brain runs calls this at that point: upgrade_brain,
+# the first install below, and rollback_brain. A path that leaves Brain alone
 # (--only-api) leaves the mount alone, and --only-hands writes it from the Brain
 # that already runs.
 refresh_shared_hands() {
@@ -563,11 +563,6 @@ Rollback with: kubectl rollout undo deployment/primus-claw-brain -n $NAMESPACE"
   nats_kv_put "brain.min_version" "$TAG" \
     || fail "Failed to write brain.min_version. Abort rollout to avoid mixed scheduling behavior."
 
-  # The new pods are the Brain that serves from here on: put their own hands-binary
-  # on the mount. After the key, not before it, so a slow mount does not hold the
-  # old pods' drain; a failed copy only warns.
-  refresh_shared_hands
-
   # Step 4: wait for rollout complete.
   # Timeout must exceed brain-deployment.yaml::terminationGracePeriodSeconds
   # (300s for Plan Y v2 SIGTERM checkpoint) plus a small buffer; old pods
@@ -576,6 +571,12 @@ Rollback with: kubectl rollout undo deployment/primus-claw-brain -n $NAMESPACE"
   log "Brain upgrade: waiting for old pods to exit ..."
   kubectl rollout status deployment/primus-claw-brain \
     -n "$NAMESPACE" --timeout=360s
+  # Only the new pods are left, and the controller has seen the spec: put their own
+  # hands-binary on the mount. Not earlier: before this point the pods of the build
+  # being replaced are still there (and, for a tag pushed again, carry the same
+  # tag). Until it is written a sandbox of a new pod downloads from Brain. A failed
+  # copy only warns.
+  refresh_shared_hands
   log "Brain upgrade complete."
 }
 
