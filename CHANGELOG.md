@@ -340,7 +340,8 @@ release version, and its `appVersion` stays `latest`.
   starts), and runs the copy only if it is; the mount path itself is never executed. On a mismatch (a file someone replaced, or one an earlier
   release left behind), a failed copy (the check for the file and the copy are each bounded to 30 seconds where `timeout` exists; a mount that blocks in
   uninterruptible I/O can still hold the start until its own deadline, as a plain `test -f` on it always did) or a sandbox without `sha256sum`, the source fails and bootstrap goes on to the Brain HTTP
-  download, as it did before for a missing file. The image's own `/app/hands-binary` is still tried first and, where it works, no shared file is looked at. Where the mount is writable by sandboxes (an NFS export without root squash), a file written there could
+  download, as it did before for a missing file; where `BRAIN_HTTP_URL` is empty (it is derived from `POD_NAMESPACE`, so empty only outside a cluster) there is no download source, and a
+  mismatching file now fails the bootstrap with an error naming each source tried, where it used to start. The image's own `/app/hands-binary` is still tried first and, where it works, no shared file is looked at. Where the mount is writable by sandboxes (an NFS export without root squash), a file written there could
   otherwise have started inside every sandbox, the ones that hold the Hands token and the user's keys included. A Brain that cannot hash its
   binary (no file at `BRAIN_BUNDLED_HANDS_BINARY`) does not offer the shared source and logs `brain.hands_digest.unavailable`; the digest is not
   taken at all when `CLAW_DEPLOY_ROOT` is empty. Not compatible with a mount that holds a binary of another build than the Brain's image (`deploy.sh` and
