@@ -119,8 +119,10 @@ release version, and its `appVersion` stays `latest`.
   `send_now: true` (with no `text`) for such a task: the task, as it was approved, is typed into the terminal its seat's conversation
   is open in, whatever the turn there is doing, and Claude Code queues it behind that turn, as it does for a chat attached to the
   terminal. Only the user's own signed-in message that read nothing Claw did not write may say it. It is refused with
-  `terminal_not_typable` for a terminal that can only be watched, `queue_ahead` for a task behind another of that seat's (the one
-  ahead is never overtaken), and `not_waiting_for_terminal` for a task that waits for anything else; the same call again in one
+  `terminal_not_typable` for a terminal that can only be watched, `terminal_waiting_for_person` for one whose screen asks the person
+  a question (nothing is typed over it), `queue_ahead` for a task behind another of that seat's (the one ahead is never overtaken),
+  `seat_busy` and `machine_offline` when the seat cannot take it now, and `not_waiting_for_terminal` for a task that waits for
+  anything else; the same call again in one
   router turn types nothing more; one that cannot start the task (the user has no free slot) types nothing and says it stays queued.
   A task that has waited for its terminal for over 30 minutes whose transcript was not written in that time
   (a terminal that asks the person at it something is not that) is now said to the user once by the sweep, with what the terminal
