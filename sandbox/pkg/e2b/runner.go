@@ -50,6 +50,8 @@ type CreateRequest struct {
 	SigningKeyPEM string
 	// AvoidNodes are node names the Workload prefers not to run on, space-separated.
 	AvoidNodes string
+	// Privileged asks SaFE for a privileged sandbox container.
+	Privileged bool
 }
 
 // CreateResult is the running sandbox address.
