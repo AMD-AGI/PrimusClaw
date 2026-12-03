@@ -313,6 +313,44 @@ test("a prompt the terminal takes back while a message of the chat's own runs is
     await sent;
   }));
 
+test("a take-back that failed in a turn's reader is tried again at the next events of that turn", () =>
+  remoteWorld(async (w) => {
+    const script = new Terminal();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let ended: Promise<void> = Promise.resolve();
+    script.onPrompt = (srv, sid) => {
+      ended = gate.then(async () => {
+        await srv.end(sid, "end_turn");
+      });
+      return Promise.resolve();
+    };
+    const { says } = await attached(w, "en", script);
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await w.until(() => posts(w).length === 1);
+    const first = posts(w)[0];
+    assert.ok(first);
+    (w.surface.caps as { delete: boolean }).delete = false; // (Teams refuses the delete: the message is edited down to a line)
+    let refusals = 0;
+    w.refuse = (message) => JSON.stringify(message).includes("Taken back in the terminal") && ++refusals > 0;
+    const turns = (w.remote as unknown as { chats: { turns: Map<string, unknown> } }).chats.turns;
+    const sent = w.say("and run the tests");
+    try {
+      await w.until(() => turns.has(AAD));
+      await says("user_message_retracted", { messageId: "u-1" });
+      await w.until(() => refusals === 1); // (the turn's reader tries once)
+      w.refuse = null; // (the chat is back; the turn goes on)
+      await says("user_message_chunk", typedAt("and the build"));
+      await w.until(() => w.operations().some((o) => o.op === "update" && o.id === first.id));
+    } finally {
+      release();
+    }
+    await ended;
+    await sent;
+  }));
+
 test("a session that ends gets the last try at a message of a prompt the terminal took back", () =>
   remoteWorld(async (w) => {
     w.settings.watchTimings = { ...TEST_TIMINGS, retractRetryMs: 10 };

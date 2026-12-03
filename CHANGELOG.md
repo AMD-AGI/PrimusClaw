@@ -544,8 +544,8 @@ release version, and its `appVersion` stays `latest`.
   by user]` under it is never retracted (Esc after part of the answer came back leaves the prompt on the terminal's screen, and so in
   the chat), and neither is one a terminal's rewind over answered turns removed. Until the second prompt is sent the transcript cannot
   tell the Esc from a slow first word, so the first prompt stays in the chat until then (a connector that restarts in between reads the
-  end of the transcript again and still takes the first back once the second is written after the restart; what is written while it is
-  down is not sent, as for every event). Needs nothing of Claw: every version stores and relays an event type it does not know. Compatibility: an older personal agent reads the new event as unknown and
+  end of the transcript again and tells the prompts it finds taken back, so the first goes even when the second was written while it
+  was down; the rest of what is written while it is down is not sent, as for every event). Needs nothing of Claw: every version stores and relays an event type it does not know. Compatibility: an older personal agent reads the new event as unknown and
   shows both prompts as before; an older connector sends no retraction. Release 0.3.9.
 - Personal agent: the message that shows a prompt typed at a shared terminal is taken out of the chat when the connector says the terminal
   took the prompt back (connector 0.3.9): deleted, or, where the channel refuses the delete, edited down to "Taken back in the terminal." ("终端里已撤回。" in Chinese),

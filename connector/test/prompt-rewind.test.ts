@@ -216,6 +216,29 @@ describe("a prompt Claude Code put back into the box and the person sent again",
     assert.deepEqual(told(tail.poll(), wordsById(all)).slice(0, 2), ["retracted: prompt two", "prompt: prompt two, edited"]);
   });
 
+  test("a prompt shown before a restart that a prompt written while the connector was down took back goes from the chat all the same", () => {
+    const all = lines("esc-before-output-twice.jsonl");
+    const second = promptAt(all, "prompt two, edited");
+    const third = promptAt(all, "prompt two, edited twice");
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    const words = wordsById(all);
+    // the first watch showed the first of the three prompts
+    fs.writeFileSync(file, "");
+    const before = new TranscriptTail(() => file);
+    before.fromEnd();
+    fs.appendFileSync(file, all.slice(0, second - 1).map((l) => `${l}\n`).join(""));
+    assert.deepEqual(told(before.poll(), words), ["agent: answer one", "turn_done", "prompt: prompt two"]);
+    // the connector is down while the second prompt takes its place; the restarted watch starts from the end
+    fs.appendFileSync(file, all.slice(second - 1, third - 1).map((l) => `${l}\n`).join(""));
+    const after = new TranscriptTail(() => file);
+    after.fromEnd();
+    fs.appendFileSync(file, all.slice(third - 1).map((l) => `${l}\n`).join(""));
+    // what the chat is told: the first prompt goes (told by the restart), the second (never shown) is taken back too, and the third shows
+    assert.deepEqual(told(after.poll(), words), [
+      "retracted: prompt two", "retracted: prompt two, edited", "prompt: prompt two, edited twice", "agent: answer two", "turn_done",
+    ]);
+  });
+
   test("a prompt put back right after a restarted watch took the size it starts from is still taken back", () => {
     const all = lines("esc-before-output-later-turn.jsonl");
     const resent = promptAt(all, "prompt two, edited");

@@ -21,7 +21,7 @@ import type { StatusBoard } from "../board.js";
 import { type RemoteTurn, newTurn } from "../chats.js";
 import type { RemoteContext } from "../context.js";
 import { type EndedWords, type Provider, credentialOf } from "../ended.js";
-import { takeAwayAll } from "../follow/retract.js";
+import { type RetractContext, drainTakenBack, takeAwayAll } from "../follow/retract.js";
 import { saysModes } from "../follow/follower.js";
 import type { FollowControl } from "../follow/control.js";
 import { failureText, saidIn } from "../refusals.js";
@@ -307,6 +307,7 @@ export class TurnRunner {
     display: TurnDisplay,
   ): Promise<void> {
     if (step.retracted !== null) await this.takeBack(chatKey, to, step.retracted);
+    else await this.takeBackAgain(chatKey, to);
     if (step.rowUnreadable) await this.sayRowUnreadable(chatKey, sid, to, display);
   }
 
@@ -317,11 +318,18 @@ export class TurnRunner {
   private async takeBack(chatKey: string, to: Conversation, prompt: string): Promise<void> {
     const echoes = this.state.chats.echoesOf(chatKey);
     if (!echoes.takeBack(prompt)) return;
-    await takeAwayAll(echoes, prompt, to, 1, {
-      clock: this.ctx.clock,
-      logger: this.ctx.logger,
-      lang: () => this.state.lang(chatKey),
-    });
+    await takeAwayAll(echoes, prompt, to, 1, this.retractContext(chatKey));
+  }
+
+  /** One more try, at an event of the turn, at the messages of prompts the terminal took back that could not be taken away yet. */
+  private async takeBackAgain(chatKey: string, to: Conversation): Promise<void> {
+    const echoes = this.state.chats.echoesOf(chatKey);
+    if (echoes.pending().size === 0) return;
+    await drainTakenBack(echoes, to, this.retractContext(chatKey));
+  }
+
+  private retractContext(chatKey: string): RetractContext {
+    return { clock: this.ctx.clock, logger: this.ctx.logger, lang: () => this.state.lang(chatKey) };
   }
 
   /**
