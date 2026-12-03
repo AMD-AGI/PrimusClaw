@@ -34,6 +34,7 @@ import {
   e2bKill,
   e2bLabelMetadata,
   e2bNodeLabels,
+  e2bPendingTimeout,
   e2bPriority,
   e2bQuotaExceeded,
   e2bRequest,
@@ -202,9 +203,6 @@ function goJsonEscaped(json: string): string {
 /** The longest answer to a refused create that is read; it is masked whole, then cut for display. */
 const CREATE_ERROR_BODY_LIMIT = 1 << 20;
 
-/** The control plane's ceiling on `agent-sandbox.io/pending-timeout`, in seconds. */
-const E2B_MAX_PENDING_TIMEOUT_SEC = 86_400;
-
 /**
  * The `POST /sandboxes` body of a Hands sandbox: the template, the request's
  * image and resources as overrides, the env names the template accepts, and
@@ -233,12 +231,8 @@ export function e2bCreateBody(
     [E2B_METADATA.async]: "true",
     [E2B_METADATA.workspace]: namespace,
     [E2B_METADATA.priority]: e2bPriority(SANDBOX_WORKLOAD_PRIORITY),
+    [E2B_METADATA.pendingTimeout]: e2bPendingTimeout(capacityWaitMs),
   };
-  if (capacityWaitMs > 0) {
-    metadata[E2B_METADATA.pendingTimeout] = String(
-      Math.min(E2B_MAX_PENDING_TIMEOUT_SEC, Math.max(1, Math.ceil(capacityWaitMs / 1000))),
-    );
-  }
   const nodeLabels = e2bNodeLabels(params.nodeLabels);
   if (nodeLabels) metadata[E2B_METADATA.nodeLabels] = nodeLabels;
   return {
