@@ -165,6 +165,9 @@ function knownHandsBinaryPaths(): string[] {
  * "Hands is wedged" into "Hands cannot be started", with the wedged process
  * still there. Only the three bootstrap paths are matched, as space-delimited
  * argv tokens (`/app/hands-binary`, the shared mount, `/tmp/.hands-binary`).
+ * A Hands started from shared storage now runs a verified copy at
+ * `/tmp/.hands-binary` (sandbox/bootstrap.ts sharedStorageStartCmd); the mount
+ * path stays on the list for a sandbox an earlier Brain started from it directly.
  *
  * SIGKILL, and never SIGTERM, which is the whole point of this function. Hands
  * installs a SIGTERM handler that deliberately takes every background shell

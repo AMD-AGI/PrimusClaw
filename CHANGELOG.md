@@ -335,6 +335,16 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: the Hands binary on shared storage (`CLAW_DEPLOY_ROOT`) is no longer run from the mount. A sandbox copies it to `/tmp/.hands-binary`,
+  checks that the copy's sha256 is the one of the binary the starting Brain carries (`BRAIN_BUNDLED_HANDS_BINARY`, hashed once when Brain
+  starts), and runs the copy only if it is; the mount path itself is never executed. On a mismatch (a file someone replaced, or one an earlier
+  release left behind), a failed copy (it is bounded to 60 seconds where `timeout` exists) or a sandbox without `sha256sum`, the source fails and bootstrap goes on to the Brain HTTP
+  download, as it did before for a missing file. Where the mount is writable by sandboxes (an NFS export without root squash), a file written there could
+  otherwise have started inside every sandbox, the ones that hold the Hands token and the user's keys included. A Brain that cannot hash its
+  binary (no file at `BRAIN_BUNDLED_HANDS_BINARY`) does not offer the shared source and logs `brain.hands_digest.unavailable`; the digest is not
+  taken at all when `CLAW_DEPLOY_ROOT` is empty. Not compatible with a mount that holds a binary of another build than the Brain's image (`deploy.sh` and
+  `upgrade.sh --only-hands` write the image's own): such a sandbox now downloads from Brain, as it does with no mount. A Hands that an earlier Brain
+  started straight from the mount is still found and replaced by the in-place restart.
 - Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no
   longer hears that it started and how it ended (the personal agent's two lines, and a "Run completed" card per review), and the
   one who asked no longer hears that it waits for a slot, started or approved but is not merged yet. Instead Claw sends the person
