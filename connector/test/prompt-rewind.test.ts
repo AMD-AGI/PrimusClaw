@@ -4,7 +4,7 @@
 /**
  * A prompt Claude Code put back into the terminal's box (Esc before anything came back), which the person then edited and sent
  * again: the chat must show what the terminal shows, the prompt that stayed. The shapes are real: `support/transcripts/*.jsonl`
- * are stretches of transcripts a Claude Code 2.1.334 wrote in a tmux pane (words and ids replaced, links kept).
+ * are stretches of transcripts a Claude Code (2.1.334 and 2.1.335) wrote in a tmux pane (words and ids replaced, links kept).
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -84,6 +84,16 @@ describe("a prompt Claude Code put back into the box and the person sent again",
   test("the first prompt of a conversation, with the context Claude Code adds under it, is taken back the same", () => {
     const all = lines("esc-before-output-first-prompt.jsonl");
     const resent = promptAt(all, "prompt one, edited");
+    assert.deepEqual(looks(all, [resent - 2, all.length]), [
+      ["prompt: prompt one"],
+      ["retracted: prompt one", "prompt: prompt one, edited", "agent: answer", "turn_done"],
+    ]);
+  });
+
+  test("the first prompt of a conversation with hooks installed, where the prompt sent in its place hangs from the last attachment of the first", () => {
+    const all = lines("esc-before-output-first-prompt-with-hooks.jsonl");
+    const resent = promptAt(all, "prompt one, edited");
+    assert.deepEqual(looks(all, [all.length]), [["prompt: prompt one, edited", "agent: answer", "turn_done"]]);
     assert.deepEqual(looks(all, [resent - 2, all.length]), [
       ["prompt: prompt one"],
       ["retracted: prompt one", "prompt: prompt one, edited", "agent: answer", "turn_done"],
@@ -214,12 +224,30 @@ describe("PromptRewinds", () => {
     assert.deepEqual(direct.see(prompt("b", "p")), [], "a note straight under it");
   });
 
-  test("a prompt that follows a prompt's attachments is the conversation going on, not a rewind", () => {
+  test("a prompt that follows the attachments of one nothing came of takes it back: Claude Code kept the context it attached and goes on from the last", () => {
+    const r = new PromptRewinds();
+    r.see(prompt("a", null));
+    r.see(attach("a1", "a"));
+    r.see(attach("a2", "a1"));
+    assert.deepEqual(r.see(prompt("b", "a2")), ["a"]);
+    r.see(attach("b1", "b"));
+    assert.deepEqual(r.see(prompt("c", "b1")), ["b"], "and again, from the last attachment of the one that took its place");
+    assert.deepEqual(r.see(prompt("d", "b1")), ["c"], "a sibling of one that follows attachments takes it back too");
+  });
+
+  test("a prompt written right under one nothing came of is the conversation going on, and neither is taken back", () => {
+    const r = new PromptRewinds();
+    r.see(prompt("a", "p"));
+    assert.deepEqual(r.see(prompt("next", "a")), []);
+    assert.deepEqual(r.see(prompt("b", "p")), [], "a has the next prompt under it: it is not taken back");
+  });
+
+  test("a prompt that follows the attachments of one that was answered takes nothing back", () => {
     const r = new PromptRewinds();
     r.see(prompt("a", "p"));
     r.see(attach("a1", "a"));
-    assert.deepEqual(r.see(prompt("next", "a1")), []);
-    assert.deepEqual(r.see(prompt("b", "p")), [], "a has the next prompt under it: it is not taken back");
+    r.see(other("answer", "a1"));
+    assert.deepEqual(r.see(prompt("b", "a1")), []);
   });
 
   test("it remembers few prompts and attachments: a long conversation of unanswered prompts does not grow it without end", () => {

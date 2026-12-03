@@ -535,8 +535,9 @@ release version, and its `appVersion` stays `latest`.
 
 - Connector: a prompt typed at a terminal and put back into its box with Esc stayed in the chat, and the edited prompt sent next showed
   after it, so the chat had two where the terminal has one. Claude Code puts the prompt back whenever Esc comes before anything of the
-  answer was written, and measured on 2.1.334 it leaves the transcript with the prompt in it, nothing under it but attachments and no
-  mark that it was put back; the prompt sent in its place is written with the same `parentUuid`. The watch of a terminal's conversation
+  answer was written, and measured on 2.1.334 and 2.1.335 it leaves the transcript with the prompt in it, nothing under it but attachments
+  and no mark that it was put back; the prompt sent in its place is written with the same `parentUuid` (for the first prompt of a
+  conversation with hooks installed, as the connector installs them, under the last attachment of the first one). The watch of a terminal's conversation
   now sends `user_message_retracted` (`update.messageId`) for the first prompt right before the prompt that took its place, and a prompt
   taken back in the same look of the transcript (every 250 ms) is not sent at all. Every `user_message_chunk` of a person's prompt now
   carries its transcript entry's id as `update.messageId`. A prompt with an answer, a tool's result or the note `[Request interrupted

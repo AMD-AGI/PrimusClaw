@@ -504,8 +504,9 @@ above. A watched session stays read-only across a restart of the connector.
 
 A person's prompt is sent with the id of its transcript entry (`update.messageId`). A person who presses Esc before anything has
 come back gets the prompt put back into the terminal's box by Claude Code, and the transcript keeps it (measured on Claude Code
-2.1.334: with nothing under it but attachments, and no mark that it was put back); the prompt they then send is written as a new branch
-of the conversation, with the parent the first one had. When that happens the connector sends `user_message_retracted`
+2.1.334 and 2.1.335: with nothing under it but attachments, and no mark that it was put back); the prompt they then send is written as a
+new branch of the conversation, with the parent the first one had (for the first prompt of a conversation with hooks installed, under the
+last attachment of the first). When that happens the connector sends `user_message_retracted`
 (`update.messageId`: the first prompt's id) just before the prompt that took its place, so a client shows what the terminal shows, one
 prompt; both prompts in one look of the transcript are never sent. A prompt with anything under it but attachments (an answer, a tool's
 result, the note `[Request interrupted by user]`) is never retracted: Esc after part of the answer came back leaves the prompt on the
