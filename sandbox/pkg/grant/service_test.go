@@ -377,6 +377,32 @@ func TestIssueRejectsExistingTemplateAboveGPUCap(t *testing.T) {
 	}
 }
 
+func TestIssueRejectsClusterRoleAboveGPUCap(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, priv, _, _ := testService(t, now)
+	for name, role := range map[string]string{
+		"gpus":      `{"name":"worker","replicas":2,"gpus":16,"cpu":"8","memory":"32Gi"}`,
+		"gpuCounts": `{"name":"worker","replicas":2,"gpus":8,"gpuCounts":[16],"cpu":"8","memory":"32Gi"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := sampleRequest(now.Add(time.Hour))
+			req.GrantID = "gr-cluster-cap-" + strings.ToLower(name)
+			req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(`{"cluster":{"kind":"RayJob","roles":[` + role + `]}}`)}}
+			req.Attestation = signGrant(t, priv, req)
+			if _, _, err := svc.Issue(context.Background(), req); !IsReason(err, "attestation_invalid") {
+				t.Fatalf("err=%v", err)
+			}
+		})
+	}
+	req := sampleRequest(now.Add(time.Hour))
+	req.GrantID = "gr-cluster-cap-ok"
+	req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(`{"cluster":{"kind":"RayJob","roles":[{"name":"worker","replicas":16,"gpus":8,"gpuCounts":[4],"cpu":"8","memory":"32Gi"}]}}`)}}
+	req.Attestation = signGrant(t, priv, req)
+	if _, _, err := svc.Issue(context.Background(), req); err != nil {
+		t.Fatalf("per-pod counts within the cap: err=%v", err)
+	}
+}
+
 func TestIssueRejectsLongGrantID(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	svc, priv, _, _ := testService(t, now)

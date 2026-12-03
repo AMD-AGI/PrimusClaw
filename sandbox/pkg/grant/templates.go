@@ -318,8 +318,8 @@ func (s *Service) resolveTemplateGPUCounts(ctx context.Context, appRunID string,
 	return nil
 }
 
-// checkResolvedGPUs rejects a template whose card count, or a GPU count its
-// overrides allow, exceeds the attestation.
+// checkResolvedGPUs rejects a template whose card count, a GPU count its
+// overrides allow, or a per-pod GPU count of a cluster role exceeds the attestation.
 func (s *Service) checkResolvedGPUs(token string, templates []runtimev1alpha1.GrantTemplate) error {
 	limit, err := s.attest.GPULimit(token)
 	if err != nil {
@@ -329,6 +329,12 @@ func (s *Service) checkResolvedGPUs(token string, templates []runtimev1alpha1.Gr
 		counts := append([]int32(nil), tpl.GPUCounts...)
 		if _, overrides, err := specOverrides(tpl.Spec); err == nil && overrides != nil && overrides.Resources != nil {
 			counts = append(counts, overrides.Resources.GPUCounts...)
+		}
+		if cluster, err := specCluster(tpl.Spec); err == nil && cluster != nil {
+			for _, role := range cluster.Roles {
+				counts = append(counts, role.GPUs)
+				counts = append(counts, role.GPUCounts...)
+			}
 		}
 		for _, n := range counts {
 			if int(n) > limit {
