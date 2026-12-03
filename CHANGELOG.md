@@ -540,8 +540,8 @@ release version, and its `appVersion` stays `latest`.
   another pid domain cannot be checked against a process, so it counted as a holder and any `busy` one made the report `working`. The report
   of a conversation now takes what says what it is doing from the processes of this machine whenever one has it open (their rows can
   be checked: the process is there), and only from them. With none, a row of another pid domain counts unless it cannot be the word of
-  a process that is still at the conversation: it was last written more than 6 hours ago, or more than 30 seconds before the last write
-  of the conversation's transcript. This covers the registry rows and the rows the terminal hooks keep; a conversation that only such rows held
+  a process that is still at the conversation: it was last written more than 6 hours ago, or (when the conversation's transcript is found; one
+  that is not leaves the row judged by its age alone) more than 30 seconds before the last write of the transcript. This covers the registry rows and the rows the terminal hooks keep; a conversation that only such rows held
   open is then `idle` in the report. Taking a conversation over is unchanged: any row of another pid domain, however old, still refuses it
   (`session_live_elsewhere`), because it may be a terminal of another machine that has been idle for weeks. Needs nothing of Claw: the
   fields are those it reads already, and a task that waited for `working` to end is sent once the report says `idle`. Release 0.3.10.

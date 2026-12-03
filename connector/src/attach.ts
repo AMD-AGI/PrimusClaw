@@ -124,8 +124,9 @@ const FOREIGN_ROW_SLACK_MS = 30_000;
  * Which of the processes that hold a conversation open say what it is doing: the ones of this machine, when there is one (a row it
  * can check, its process there), and then only they. Without one, the rows of other pid domains, each unless it cannot be the word of a
  * process that is still writing: older than {@link FOREIGN_ROW_MAX_AGE_MS}, or older than the last write of the conversation's
- * transcript (`writtenAt`, null when it is not known; {@link FOREIGN_ROW_SLACK_MS} apart at least), since whoever wrote the row
- * is not the one that has written to the conversation since.
+ * transcript (`writtenAt`; {@link FOREIGN_ROW_SLACK_MS} apart at least), since whoever wrote the row is not the one that has written to
+ * the conversation since. When the transcript's last write is not known (null: it cannot be found, or the disk did not answer in time)
+ * a row is judged by its age alone.
  * A terminal here that is at its prompt is idle, whatever a row left by a pod that was deleted says: such a row said `busy` for two days,
  * and everything handed to the terminal waited for a turn that was not running.
  * Only what the heartbeat reports is judged so: a takeover still refuses on any row of another domain, however old ({@link AttachSupport.check}).
@@ -544,25 +545,27 @@ export class AttachSupport {
   /**
    * When the transcript of each conversation was last written, for the conversations that a row of another pid domain (written within
    * {@link FOREIGN_ROW_MAX_AGE_MS}) says a terminal has open: what {@link occupants} compares such a row with. Read off the event loop
-   * (the Claude config directory may be on a network disk), and only for these conversations. One look at a time, shared as `looking`
-   * is: a look stalled on the disk holds one thread of the pool, never one more per heartbeat. A transcript that is not found, or a look
-   * that does not answer in time, leaves the conversation out of the answer (its rows are then judged by their age alone).
+   * (the Claude config directory may be on a network disk), and only for these conversations. A conversation's look is shared by whoever
+   * asks for it while it is under way (`writesLooks`, one at a time for each, as `looking` is for all: a look stalled on the disk holds
+   * one thread of the pool, never one more per heartbeat), and each caller gets the conversations of the rows it passed. A transcript that
+   * is not found, or a look that does not answer in time, leaves the conversation out of the answer (its rows are then judged by their age alone).
    */
-  private writesLook: Promise<Map<string, number>> | null = null;
+  private readonly writesLooks = new Map<string, Promise<number | null>>();
 
-  private foreignWrites(live: LiveEntry[] | null): Promise<Map<string, number>> {
-    if (!live) return Promise.resolve(new Map());
-    this.writesLook ??= this.readForeignWrites(live).finally(() => { this.writesLook = null; });
-    return this.writesLook;
-  }
-
-  private async readForeignWrites(live: LiveEntry[]): Promise<Map<string, number>> {
+  private async foreignWrites(live: LiveEntry[] | null): Promise<Map<string, number>> {
     const out = new Map<string, number>();
+    if (!live) return out;
     const now = this.now();
     const wanted = this.listed.slice(0, MAX_REPORTED).filter((l) =>
       live.some((e) => e.foreign && e.at !== undefined && now - e.at <= FOREIGN_ROW_MAX_AGE_MS && e.sessionId.toLowerCase() === l.ref));
     await Promise.all(wanted.map(async (l) => {
-      const at = await within(this.transcriptWrittenAt(l), TRANSCRIPT_STAT_MS, null);
+      let look = this.writesLooks.get(l.ref);
+      if (!look) {
+        const mine: Promise<number | null> = this.transcriptWrittenAt(l).finally(() => { if (this.writesLooks.get(l.ref) === mine) this.writesLooks.delete(l.ref); });
+        this.writesLooks.set(l.ref, mine);
+        look = mine;
+      }
+      const at = await within(look, TRANSCRIPT_STAT_MS, null);
       if (at !== null) out.set(l.ref, at);
     }));
     return out;

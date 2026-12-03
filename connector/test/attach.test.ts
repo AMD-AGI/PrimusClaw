@@ -2198,6 +2198,23 @@ describe("rows of other pid domains in a shared config directory (S25Y)", { skip
     assert.deepEqual([(await reported(s)).state, (await reported(s)).activity], ["live", "working"], "older than the row: it may be a terminal of another pod");
   });
 
+  test("two looks at the transcripts at once, for different rows, each get the transcripts of their own conversations", async () => {
+    const dir = configDir();
+    const s = support(dir);
+    const any = s as unknown as { listed: unknown[]; foreignWrites(live: unknown[] | null): Promise<Map<string, number>> };
+    any.listed = [REF, REF2].map((ref) => ({ ref, title: ref, cwd: work, updatedAt: Date.now() }));
+    for (const ref of [REF, REF2]) {
+      const file = path.join(dir, "projects", work.replace(/[^A-Za-z0-9]/g, "-"), `${ref}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{"type":"user"}\n');
+    }
+    const row = (sessionId: string) => ({ pid: 7, sessionId, status: "busy", foreign: true, at: Date.now() - HOUR });
+    // (the poll of the registry and the heartbeat's report overlap, each with the rows it read)
+    const [a, b] = await Promise.all([any.foreignWrites([row(REF)]), any.foreignWrites([row(REF2)])]);
+    assert.deepEqual([...a.keys()], [REF]);
+    assert.deepEqual([...b.keys()], [REF2], "not the first look's answer, which has no word of this conversation");
+  });
+
   test("a conversation held by this connector's own adapter stays attached when the only other row is one that has aged out", { skip: process.platform !== "linux" }, async () => {
     const dir = configDir();
     const mine = sleeper({ detached: true });   // (an adapter of another agent of this connector: it leads its own group)
