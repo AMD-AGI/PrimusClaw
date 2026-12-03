@@ -378,7 +378,7 @@ async function readAndStore(row: SweptRow): Promise<boolean> {
   const resolved = await resolveSandbox(row);
   if (!resolved) return false;
   if (resolved.sandbox.provider === "agent-sandbox") {
-    // The router's session/recovery/audit endpoints have no pod termination
+    // A legacy agent-sandbox record. The router's session/recovery/audit endpoints have no pod termination
     // facts. Keep this unresolved rather than recording a successful empty read.
     cannotRead(row, "termination_facts_unavailable", resolved.sandbox);
     return false;
