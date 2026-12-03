@@ -861,10 +861,14 @@ export async function noteIssuedPrompt(owner: string, itemId: string, cmdId: str
   const cmdSeq = Number(c?.cmd_seq);
   if (!c || !Number.isSafeInteger(cmdSeq)) return;
   const item = (await db.query(
-    "SELECT params->'open_cmd_seqs' AS seqs, params->>'session_id' AS session_id, params->>'last_event_id' AS last FROM claw_work_items WHERE item_id = $1 AND user_id = $2",
+    `SELECT params->'open_cmd_seqs' AS seqs, params->>'session_id' AS session_id, params->>'last_event_id' AS last, board_state, outcome
+       FROM claw_work_items WHERE item_id = $1 AND user_id = $2`,
     [itemId, owner],
-  )).rows[0] as { seqs: unknown; session_id: string | null; last: string | null } | undefined;
+  )).rows[0] as { seqs: unknown; session_id: string | null; last: string | null; board_state: string; outcome: string | null } | undefined;
   if (!item) return;
+  // A task the user stopped (or that was dropped) while its command was not yet noted is not opened again by the late noting: the stop
+  // found nothing running to cancel, and that is the user's say. (One that ended by its answer may be opened by a new prompt, as ever.)
+  if (item.board_state === "done" && item.outcome !== "answered") return;
   const open = Array.isArray(item.seqs) ? item.seqs.map(Number) : [];
   if (open.includes(cmdSeq)) return;
   const read = Number(item.last) || 0;
@@ -994,14 +998,10 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
   try {
     out = (await dispatchErrand(userId, itemId, { sendNow: true }))!;
   } catch (err) {
-    // Failed after its command was queued (`dispatchErrand` sends under this generation's id): the connector may still type it, so it is
-    // noted as the task's now when it went (or when that is not known). The turn's claim stays only when it went and is noted, so the same
-    // call again sends nothing more; else it is given back, and the call made again sends the same command id, whose duplicate
-    // `dispatchErrand` notes (as `executeSend` answers a repeat with the first), so nothing reaches the machine twice.
-    const sentId = `errand:${itemId}:${Number(item.generation)}`;
-    const issued = await commandWasIssued(userId, sentId).catch(() => null);
-    const noted = issued === false ? false : await noteIssuedPrompt(userId, itemId, sentId).then(() => true, () => false);
-    if (!(issued === true && noted)) await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
+    // (Failed after its command was queued, it may still be typed: the call made again sends the same command id, and `dispatchErrand`
+    // notes that duplicate as the task's, as does every later look at the seat, so nothing reaches the machine twice and no task is left
+    // reading as queued.)
+    await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
     throw err;
   }
   if ("error" in out) {
