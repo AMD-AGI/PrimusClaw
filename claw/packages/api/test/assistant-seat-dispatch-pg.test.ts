@@ -2235,6 +2235,13 @@ describe("seat dispatch", { skip }, () => {
     const en = errandNotice("queue_suspect", { lang: "en", alias: "release" }, 7, "", { queuedMs: 40 * 60_000, terminal: undefined, nowMs: Date.now() });
     assert.match(en, /Claw has no report from that terminal now, so it is not known whether it can be typed into/);
     assert.doesNotMatch(en, /can only be watched/);
+    // A terminal that can be typed into and reports nothing of its turn offers to try, and says nothing of a turn running there.
+    const unknown = errandNotice("queue_suspect", { lang: "zh", alias: "发布台" }, 7, "", { queuedMs: 40 * 60_000, terminal: { activity: "unknown", typed: true, last_write: null }, nowMs: Date.now() });
+    assert.match(unknown, /要现在就试着把它打进终端吗？回复“现在发”；如果你手上未完成的事项已满，它会继续排着。/);
+    assert.doesNotMatch(unknown, /当前这一轮/);
+    const unknownEn = errandNotice("queue_suspect", { lang: "en", alias: "release" }, 7, "", { queuedMs: 40 * 60_000, terminal: { activity: "unknown", typed: true, last_write: null }, nowMs: Date.now() });
+    assert.match(unknownEn, /Want me to try typing it into the terminal now\?/);
+    assert.doesNotMatch(unknownEn, /behind the turn/);
     // A terminal that reports it can only be watched says so.
     const watched = errandNotice("queue_suspect", { lang: "en", alias: "release" }, 7, "", { queuedMs: 40 * 60_000, terminal: { activity: "working", typed: false, last_write: null }, nowMs: Date.now() });
     assert.match(watched, /can only be watched, not typed into/);

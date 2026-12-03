@@ -129,7 +129,7 @@ release version, and its `appVersion` stays `latest`.
   (a terminal that asks the person at it something is not that) is now said to the user once by the sweep, with what the terminal
   reports and the way out, without waiting to be asked. A send whose command was queued but whose noting failed is noted under the
   seat's lock (else by the next look, which sends the same command id into the session it first went to), a stop that finds such a
-  command cancels it, and the sweep reads the end of a turn its task missed for over a minute. Needs no newer connector than the one that already types into terminals
+  command cancels it as it cancels a command it knows of, and the sweep reads the end of a turn its task missed for over a minute. Needs no newer connector than the one that already types into terminals
   (0.1.9 or later, on a tmux pane, with `terminal_input` on); an older one reports no terminal that can be typed into, so the
   task waits as before.
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app

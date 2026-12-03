@@ -1691,12 +1691,12 @@ export function errandNotice(
         ? `#${seq} ${who} 已排队 ${queued}，状态看起来不对：终端显示它${doing}，${wrote ? `对话记录最后一次写入是 ${wrote}前` : "没有收到对话记录的写入时间"}。`
           + `${!t ? "现在没有收到那个终端的报告，不确定能不能打字；可以停掉这件事或改交沙箱。"
             : !t.typed ? "那个终端只能看、不能打字，所以只要那个对话还开在那个终端里，它就发不出去；可以停掉这件事或改交沙箱。"
-            : t.activity === "idle" ? "要现在就试着把它打进终端吗？回复“现在发”；如果你手上未完成的事项已满，它会继续排着。"
+            : t.activity !== "working" ? "要现在就试着把它打进终端吗？回复“现在发”；如果你手上未完成的事项已满，它会继续排着。"
               : "要现在就把它打进终端吗？回复“现在发”，Claude Code 会把它排在终端当前这一轮后面；如果你手上未完成的事项已满，它会继续排着。"}`
         : `#${seq} ${who} has been queued for ${queued} and the status looks wrong: its terminal reports ${doing}, and ${wrote ? `its transcript was last written ${wrote} ago` : "no transcript write time is reported"}. `
           + `${!t ? "Claw has no report from that terminal now, so it is not known whether it can be typed into; you can stop it or hand it to the sandbox."
             : !t.typed ? "That terminal can only be watched, not typed into, so it cannot be sent while that conversation is open there; you can stop it or hand it to the sandbox."
-            : t.activity === "idle" ? "Want me to try typing it into the terminal now? Reply \"send now\"; if you have no free slot for another unfinished item, it stays queued."
+            : t.activity !== "working" ? "Want me to try typing it into the terminal now? Reply \"send now\"; if you have no free slot for another unfinished item, it stays queued."
               : "Want it typed into the terminal now? Reply \"send now\"; Claude Code queues it behind the turn running there. If you have no free slot for another unfinished item, it stays queued."}`;
     }
   }
@@ -2236,7 +2236,7 @@ async function cancelErrand(userId: string, p: Partial<ErrandParams>): Promise<v
     let sessionId = String(p.session_id ?? "");
     if (!sessionId || !Array.isArray(p.open_cmd_seqs) || !p.open_cmd_seqs.length) {
       // No command noted: one whose noting failed after it was queued (`sending_cmd`) is found in the audit by the id it was sent with,
-      // and cancelled, so the connector does not run what the user stopped.
+      // and cancelled as a stop cancels a command it knows of (what Claude Code already took from a busy terminal is out of reach of that).
       const sent = p.sending_cmd ? (await db.query(
         "SELECT session_id::text AS session_id FROM claw_remote_audit WHERE owner_user_id = $1 AND action = 'command.issued' AND detail->>'cmd_id' = $2 ORDER BY id LIMIT 1",
         [userId, `k:${p.sending_cmd}`],
