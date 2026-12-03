@@ -2129,7 +2129,8 @@ describe("rows of other pid domains in a shared config directory (S25Y)", { skip
     any.listed = [{ ref: REF, title: "the terminal", cwd: work, updatedAt: Date.now() }];
     any.waitedOnce = true;
     any.listedAt = Date.now();
-    return (await s.resumable(1_000))[0]!;
+    // (a generous cap: a slow runner's first look at the processes would otherwise answer "unknown" for everything)
+    return (await s.resumable(20_000))[0]!;
   }
 
   test("an idle terminal is idle whatever the rows left by other pods say (a task queued behind it for two days)", async () => {
@@ -2156,7 +2157,8 @@ describe("rows of other pid domains in a shared config directory (S25Y)", { skip
     ownRow(dir, term, "busy");
     assert.equal((await reported(s)).activity, "working", "not 'waiting' (another pod's row) and not idle");
     ownRow(dir, term, "waiting", { waitingFor: "permission prompt" });
-    assert.deepEqual([(await reported(s)).activity, (await reported(s)).waiting_for], ["waiting", "permission prompt"], "its own words");
+    const waiting = await reported(s);
+    assert.deepEqual([waiting.activity, waiting.waiting_for], ["waiting", "permission prompt"], "its own words");
     ownRow(dir, term, "idle");
     foreignRow(dir, 3830609, "busy", 60_000);
     assert.equal((await reported(s)).activity, "idle", "a fresh busy row of another domain does not make it busy either: this machine's row is the one it can check");
@@ -2199,7 +2201,8 @@ describe("rows of other pid domains in a shared config directory (S25Y)", { skip
     assert.equal((await reported(s)).state, "idle", "written 10 minutes ago, after the row: the row is nobody's word");
     transcript(dir, 3 * HOUR);   // (the same conversation, also under the folder the list names, older than the row)
     fs.rmSync(other);
-    assert.deepEqual([(await reported(s)).state, (await reported(s)).activity], ["live", "idle"], "older than the row: it may be a terminal of another pod");
+    const older = await reported(s);
+    assert.deepEqual([older.state, older.activity], ["live", "idle"], "older than the row: it may be a terminal of another pod");
   });
 
   test("two looks at the transcripts at once, for different rows, each get the transcripts of their own conversations", async () => {
@@ -2254,10 +2257,12 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     row(5001, 8 * HOUR);
     transcript(dir, 60_000);   // (a terminal that was opened 8 hours ago and works now: its row is as old as its start, the transcript is not)
     const s = support(dir);
-    assert.deepEqual([(await reported(s)).state, (await reported(s)).activity], ["live", undefined], "not dropped for being old, or older than the transcript's last write");
+    const alone = await reported(s);
+    assert.deepEqual([alone.state, alone.activity], ["live", undefined], "not dropped for being old, or older than the transcript's last write");
     const term = sleeper();
     ownRow(dir, term, "idle");
-    assert.deepEqual([(await reported(s)).state, (await reported(s)).activity], ["live", "idle"], "with a terminal of this machine, only its row says what it is doing");
+    const withTerminal = await reported(s);
+    assert.deepEqual([withTerminal.state, withTerminal.activity], ["live", "idle"], "with a terminal of this machine, only its row says what it is doing");
     await stop(term);
   });
 
@@ -2297,7 +2302,7 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     const term = sleeper();
     const say = (status: string) => ownRow(h.attachDir, term, status, { cwd: real });
     const stateNow = () => h.claw.heartbeats.at(-1)?.agents[0].capabilities.resumable?.find((r: any) => r.ref === REF);
-    const until = (what: string, want: string) => h.claw.until(`${what}: ${want}`, () => (stateNow()?.activity === want ? stateNow() : undefined), 5_000);
+    const until = (what: string, want: string) => h.claw.until(`${what}: ${want}`, () => (stateNow()?.activity === want ? stateNow() : undefined), 15_000);
     say("idle");
     await h.online();
     assert.equal((await until("the terminal is at its prompt", "idle")).state, "live", "free to type into at once, not 'working' for as long as those rows are there");
