@@ -1867,6 +1867,11 @@ function errandOwns(e: MovingEvent, seqs: ReadonlySet<number>, running: boolean)
 
 export interface NoteErrandPrompt {
   owner: string; itemId: string; sessionId: string; connectorId: string; agentId: string; machine: string; cmdSeq: number; since?: number;
+  /**
+   * A noting made after the command went (a repair, a duplicate of it): a task that is done and was not answered (stopped, dropped) is
+   * left as it is. Decided in the transaction that holds the task's row, so a stop that commits meanwhile is never undone.
+   */
+  late?: true;
 }
 
 /**
@@ -1881,6 +1886,7 @@ export async function noteErrandPrompt(p: NoteErrandPrompt): Promise<void> {
       "SELECT board_state, outcome, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2 AND kind = 'remote' FOR UPDATE", [p.itemId, p.owner],
     )).rows[0] as { board_state: string; outcome: string | null; params: ErrandParams } | undefined;
     if (!row) return null;
+    if (p.late && row.board_state === "done" && row.outcome !== "answered") return null;
     // An end recorded and not yet reported is reported here, in this transaction, before the item is opened again for this prompt: its
     // answer reaches the router, and the report made of it elsewhere afterwards finds the item moved on (a new generation) and does nothing.
     // As `ingestReport` does it: a long answer stored to be said whole, the router woken, and, when it cannot be, the system says it.

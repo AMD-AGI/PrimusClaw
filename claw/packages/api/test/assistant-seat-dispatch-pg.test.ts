@@ -2257,6 +2257,7 @@ describe("seat dispatch", { skip }, () => {
       const again = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
       assert.equal(again.dispatch, "sent", JSON.stringify(again));
       assert.equal((await prompted(cid)).length, 1, "nothing more was sent");
+      assert.equal((await typedInto(cid)).length, 1, "and no second session was opened for the terminal's conversation");
       const it = await item(out.item_id);
       assert.equal(it.params.queued, undefined);
       assert.equal(it.params.open_cmd_seqs.length, 1, "its end will be read as the task's");

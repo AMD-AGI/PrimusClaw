@@ -861,14 +861,10 @@ export async function noteIssuedPrompt(owner: string, itemId: string, cmdId: str
   const cmdSeq = Number(c?.cmd_seq);
   if (!c || !Number.isSafeInteger(cmdSeq)) return;
   const item = (await db.query(
-    `SELECT params->'open_cmd_seqs' AS seqs, params->>'session_id' AS session_id, params->>'last_event_id' AS last, board_state, outcome
-       FROM claw_work_items WHERE item_id = $1 AND user_id = $2`,
+    "SELECT params->'open_cmd_seqs' AS seqs, params->>'session_id' AS session_id, params->>'last_event_id' AS last FROM claw_work_items WHERE item_id = $1 AND user_id = $2",
     [itemId, owner],
-  )).rows[0] as { seqs: unknown; session_id: string | null; last: string | null; board_state: string; outcome: string | null } | undefined;
+  )).rows[0] as { seqs: unknown; session_id: string | null; last: string | null } | undefined;
   if (!item) return;
-  // A task the user stopped (or that was dropped) while its command was not yet noted is not opened again by the late noting: the stop
-  // found nothing running to cancel, and that is the user's say. (One that ended by its answer may be opened by a new prompt, as ever.)
-  if (item.board_state === "done" && item.outcome !== "answered") return;
   const open = Array.isArray(item.seqs) ? item.seqs.map(Number) : [];
   if (open.includes(cmdSeq)) return;
   const read = Number(item.last) || 0;
@@ -879,9 +875,11 @@ export async function noteIssuedPrompt(owner: string, itemId: string, cmdId: str
     )).rows.length > 0;
     if (gone) return;
   }
+  // (`late`: a task the user stopped, or that was dropped, while its command was not yet noted is not opened again by this noting: the stop
+  // found nothing running to cancel, and that is the user's say. Decided in the noting's own transaction, so a stop meanwhile is kept.)
   await noteErrandPrompt({
     owner, itemId, sessionId: c.session_id, connectorId: c.connector_id, agentId: c.agent_id, machine: c.machine, cmdSeq,
-    since: Number(c.event_id) - 1,
+    since: Number(c.event_id) - 1, late: true,
   });
   // The events the session gained since that prompt (its turn may have ended before it was noted): read now, in order, as the next post
   // would read them, so a task noted late is not left waiting for an end that already went by.
