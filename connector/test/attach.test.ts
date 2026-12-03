@@ -47,7 +47,7 @@ function configDir(): string {
 const registryRow = (dir: string, pid: number, extra: Record<string, unknown>) =>
   fs.writeFileSync(path.join(dir, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: REF, status: "idle", kind: "interactive", ...extra }));
 
-function support(dir: string, o: { cli?: string; cliEnv?: Record<string, string>; recentWriteMs?: number; attached?: string[]; blindCheckMs?: number; screenName?: (pid: number) => Promise<string | null> } = {}): AttachSupport {
+function support(dir: string, o: { cli?: string; cliEnv?: Record<string, string>; recentWriteMs?: number; attached?: string[]; blindCheckMs?: number; screenName?: (pid: number) => Promise<string | null>; lookCapMs?: number; onLateLook?: () => void } = {}): AttachSupport {
   const cfg = parseConfig(`
 [[agents]]
 id = "a"
@@ -62,6 +62,7 @@ ${Object.entries(o.cliEnv ?? {}).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).
     registry: new ChildRegistry(path.join(tmpdir(), "children.json")), audit: memoryAudit(), log: silentLogger, logDir: tmpdir(), version: "test",
     env: process.env, catalogMs: 60_000, cliTimeoutMs: 1500, recentWriteMs: o.recentWriteMs ?? 10_000, attachedRefs: () => new Set(o.attached ?? []),
     ...(o.blindCheckMs !== undefined ? { blindCheckMs: o.blindCheckMs } : {}), ...(o.screenName ? { screenName: o.screenName } : {}),
+    ...(o.lookCapMs !== undefined ? { lookCapMs: o.lookCapMs } : {}), ...(o.onLateLook ? { onLateLook: o.onLateLook } : {}),
   });
 }
 
@@ -2311,6 +2312,104 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     await new Promise((r) => setTimeout(r, 600));   // (a turn lasts longer than the look that tells its start: seconds, not a moment)
     say("idle");
     await until("the turn ends", "idle");
+    await stop(term);
+  });
+});
+
+// A heartbeat waits only so long (`lookCapMs`) for the look at what holds the conversations (`claude agents --json`, the registry, the
+// scan for rows that cannot be read), and says `unknown` of them when the look is slower: on a machine that is loaded or whose disk
+// stalls, starting that command can take seconds. `poll` compares what the registry says with what the last heartbeat described, and
+// that heartbeat's description stands for the registry (a look that is slow every time must not make a heartbeat for every poll), so
+// the phone was left with `unknown` until the next heartbeat, however soon the look answered.
+describe("a look at what holds the conversations that is slower than a heartbeat waits for", { skip: process.platform !== "linux" }, () => {
+  /** A `claude` whose `agents --json` takes `ms` longer while the file `slow` exists, and that counts how often it was asked. */
+  function slowCli(ms: number): { cli: string; slow: string; calls(): number } {
+    const bin = tmpdir("cc-bin-");
+    const slow = path.join(bin, "slow");
+    const calls = path.join(bin, "calls");
+    const cli = path.join(bin, "claude");
+    fs.writeFileSync(cli, `#!/bin/sh\necho x >> ${JSON.stringify(calls)}\nif [ -e ${JSON.stringify(slow)} ]; then sleep ${ms / 1000}; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_CLAUDE)} "$@"\n`, { mode: 0o755 });
+    return { cli, slow, calls: () => (fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").split("\n").filter(Boolean).length : 0) };
+  }
+  const eventually = async (what: string, ok: () => boolean, ms = 10_000) => {
+    for (const end = Date.now() + ms; !ok(); await new Promise((r) => setTimeout(r, 20))) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+  };
+  /** The heartbeat's word on the conversation, the list being the one the adapter gave. */
+  function shown(s: AttachSupport, capMs?: number): Promise<Resumable | undefined> {
+    const any = s as unknown as { listed: unknown[]; waitedOnce: boolean; listedAt: number };
+    any.listed = [{ ref: REF, title: "the terminal", cwd: os.tmpdir(), updatedAt: Date.now() }];
+    any.waitedOnce = true;
+    any.listedAt = Date.now();
+    return s.resumable(capMs).then((list) => list[0]);
+  }
+  function idleTerminal(dir: string): ChildProcess {
+    const term = sleeper();
+    registryRow(dir, term.pid!, { status: "idle", cwd: os.tmpdir() });
+    return term;
+  }
+
+  test("a heartbeat that waits for the look it gave up on once is told what it found itself: nothing is asked for again", async () => {
+    const dir = configDir();
+    const term = idleTerminal(dir);
+    const k = slowCli(1_500);
+    fs.writeFileSync(k.slow, "");
+    let late = 0;
+    const s = support(dir, { cli: k.cli, lookCapMs: 200, onLateLook: () => { late++; } });
+    assert.equal((await shown(s))?.state, "unknown", "the look is slower than the heartbeat waits");
+    const second = await shown(s, 20_000);
+    assert.deepEqual([second?.state, second?.activity], ["live", "idle"], "this heartbeat waits for the same look, and has its answer");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(late, 0, "no heartbeat is asked for: the one that waited has told the phone");
+    assert.equal(k.calls(), 1, "one look, shared");
+    await stop(term);
+  });
+
+  test("a look that answers when no heartbeat waits for it is reported by one more heartbeat, with what it found", async () => {
+    const dir = configDir();
+    const term = idleTerminal(dir);
+    const k = slowCli(1_500);
+    fs.writeFileSync(k.slow, "");
+    let late = 0;
+    const s = support(dir, { cli: k.cli, lookCapMs: 200, onLateLook: () => { late++; } });
+    assert.equal((await shown(s))?.state, "unknown");
+    await eventually("the look to answer", () => late > 0);
+    assert.equal(late, 1);
+    const next = await shown(s);
+    assert.deepEqual([next?.state, next?.activity], ["live", "idle"], "what the look found, though this heartbeat would not have waited for one");
+    assert.equal(k.calls(), 1, "the answer was kept, not asked for again");
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(late, 1, "once");
+    // (what was kept is used once: the next heartbeat looks again, and gives up again, as the command is still slow)
+    assert.equal((await shown(s))?.state, "unknown");
+    await eventually("the look the heartbeat started", () => k.calls() === 2);
+    await stop(term);
+  });
+
+  test("end to end: a turn that starts while the look is slow is shown once the look has answered, not at the next heartbeat", async () => {
+    const work = tmpdir("cc-work-");
+    const k = slowCli(2_000);
+    const h = await Harness.create({
+      work, attach: { cli: k.cli, sessions: [{ sessionId: REF, cwd: work, title: "the terminal", updatedAt: "2026-12-03T10:00:00.000Z" }] },
+      // The heartbeat is a minute away, and one waits 300 ms for a look of 2 s: only what follows a look that answers late can tell the phone.
+      timing: { heartbeatMs: 60_000, watchdogMs: 60_000, sessionsWatchMs: 100, catalogMs: 600_000, lookCapMs: 300 },
+    });
+    hs.push(h);
+    const term = sleeper();
+    fs.mkdirSync(path.join(h.attachDir, "sessions"), { recursive: true });
+    const say = (status: string) => registryRow(h.attachDir, term.pid!, { status, cwd: fs.realpathSync(work) });
+    const word = (b: any) => b.agents[0].capabilities.resumable?.find((r: any) => r.ref === REF);
+    say("idle");
+    await h.online();
+    await eventually("the terminal to be idle", () => word(h.claw.heartbeats.at(-1))?.activity === "idle");
+    // (the heartbeats the stream's ready frame and the first look wake are in)
+    for (let n = -1; n !== h.claw.heartbeats.length; await new Promise((r) => setTimeout(r, 300))) n = h.claw.heartbeats.length;
+    fs.writeFileSync(k.slow, "");   // from now on every look takes seven times what a heartbeat waits
+    const before = h.claw.heartbeats.length;
+    say("busy");
+    await eventually("a heartbeat that could not tell", () => h.claw.heartbeats.slice(before).some((b) => word(b)?.state === "unknown"));
+    await eventually("the turn to be shown", () => word(h.claw.heartbeats.at(-1))?.activity === "working");
+    assert.equal(word(h.claw.heartbeats.at(-1)).state, "live");
+    assert.ok(h.claw.heartbeats.length - before <= 4, `a few heartbeats, not one for every poll: ${h.claw.heartbeats.length - before}`);
     await stop(term);
   });
 });

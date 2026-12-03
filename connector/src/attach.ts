@@ -305,6 +305,12 @@ const MAX_SCANNED_PROJECT_DIRS = 2000;
 const UNREADABLE_GRACE_MS = 60_000;
 /** How long a check or a poll waits for the unreadable-row scan (`blindHolders`) before it counts as no answer. */
 const BLIND_CHECK_MS = 5_000;
+/** What a look at the conversations' holders found: the processes (and rows) that hold them, and the summary taken just before. */
+type LookResult = { live: LiveEntry[]; summary: string };
+/** How long a heartbeat waits for the look at what holds the conversations before it says them `unknown` (see {@link AttachSupport.resumable}). */
+const LOOK_CAP_MS = 3_000;
+/** A look that answered after the heartbeat gave up on it is still what the next heartbeat reports for this long. */
+const LATE_LOOK_MAX_AGE_MS = 10_000;
 /** How long the look at a transcript's last write ({@link AttachSupport.foreignWrites}) waits for the disk. */
 const TRANSCRIPT_STAT_MS = 2_000;
 /**
@@ -337,6 +343,10 @@ export interface AttachDeps {
   screenName?: (pid: number) => Promise<string | null>;
   /** Called when a file of the session registry changes (see {@link AttachSupport.close}); it must not throw. */
   onRegistryChange?: () => void;
+  /** How long a heartbeat waits for the look at what holds the conversations (default LOOK_CAP_MS; tests). */
+  lookCapMs?: number;
+  /** Called when a look the last heartbeat gave up on has answered, so that the next heartbeat tells the phone what it found; it must not throw. */
+  onLateLook?: () => void;
 }
 
 const NO_HOOKS: AdapterHooks = {
@@ -483,7 +493,7 @@ export class AttachSupport {
    * refresh (a new one starts in the background when it is old); the state is read fresh, but never holds the
    * heartbeat for more than `capMs`.
    */
-  private looking: Promise<{ live: LiveEntry[]; summary: string } | null> | null = null;
+  private looking: Promise<LookResult | null> | null = null;
   /**
    * The scan for Claude Code processes with an unreadable registry row (`blindHolders`), shared as `looking` is: one at a time, so
    * a scan stalled on a network disk holds one thread of the pool, never one more per heartbeat or per check (service.ts: once the
@@ -525,16 +535,23 @@ export class AttachSupport {
     return fresh;
   }
 
-  async resumable(capMs = 3_000): Promise<Resumable[]> {
+  async resumable(capMs = this.d.lookCapMs ?? LOOK_CAP_MS): Promise<Resumable[]> {
     if (!this.waitedOnce) {
       // Only the very first report waits (briefly) for a list; a list that cannot be had must not slow every heartbeat.
       this.waitedOnce = true;
       await within(this.refreshCatalog().then(() => true), 5_000, false);
     } else if (this.now() - this.listedAt > this.d.catalogMs) void this.refreshCatalog();
-    // One look at a time: a look still waiting on a stalled disk is shared, not started again by every heartbeat (each
-    // would hold a thread of the pool until the disk answers).
-    this.looking ??= this.lookAtLive().catch(() => null).finally(() => { this.looking = null; });
-    const look = await within(this.looking, capMs, null);
+    // A look the last heartbeat gave up on has answered since: that is what this one reports (see `answeredLate`).
+    let look = this.takeLateLook();
+    if (look === null) {
+      // One look at a time: a look still waiting on a stalled disk is shared, not started again by every heartbeat (each
+      // would hold a thread of the pool until the disk answers).
+      this.looking ??= this.lookAtLive().catch(() => null).finally(() => { this.looking = null; });
+      const pending = this.looking;
+      this.waitingOn = pending;
+      try { look = await within(pending, capMs, null); } finally { this.waitingOn = null; }
+      if (look === null) this.watchLate(pending);
+    }
     const live = look?.live ?? null;
     // What this report describes, for `poll` to compare with. A look that did not answer in time says
     // `unknown` of every conversation whatever their state, so what the registry says now stands for it.
@@ -544,6 +561,37 @@ export class AttachSupport {
       within(this.foreignWrites(live), capMs, new Map<string, number>()),
     ]);
     return this.describe(live, scanned, writes);
+  }
+
+  /**
+   * A look that a heartbeat gave up waiting for (`capMs`), once it has answered. That heartbeat told the phone `unknown` of every
+   * conversation, and `reported` stands for what the registry says (so that a look that is slow every time is not a heartbeat for every
+   * poll), so `poll` finds nothing to report and the phone would be left with `unknown` until the next heartbeat, a minute away or more,
+   * however soon the look answered. Instead the answer is kept, and one more heartbeat is asked for the moment it comes (`onLateLook`)
+   * and reports it: at most one for each look that was too slow, whatever its length, and a change since is what `poll` sees as usual.
+   */
+  private answeredLate: { look: LookResult; at: number } | null = null;
+  /** The look the heartbeat that is building its report waits for: it gets the answer itself, and nothing is kept for the next one. */
+  private waitingOn: Promise<unknown> | null = null;
+  /** The look that is watched for an answer after a heartbeat gave up on it: one watch for each look, however many heartbeats give up on it. */
+  private lateWatched: Promise<unknown> | null = null;
+
+  private watchLate(pending: Promise<LookResult | null>): void {
+    if (this.lateWatched === pending) return;
+    this.lateWatched = pending;
+    void pending.then((late) => {
+      if (this.lateWatched === pending) this.lateWatched = null;
+      // (a heartbeat that is waiting for it as it answers gets the answer itself)
+      if (!late || this.closed || this.waitingOn === pending) return;
+      this.answeredLate = { look: late, at: this.now() };
+      this.d.onLateLook?.();
+    });
+  }
+
+  private takeLateLook(): LookResult | null {
+    const late = this.answeredLate;
+    this.answeredLate = null;
+    return late !== null && this.now() - late.at <= LATE_LOOK_MAX_AGE_MS ? late.look : null;
   }
 
   /**
@@ -796,7 +844,7 @@ export class AttachSupport {
   }
 
   /** The summary taken just before the live list is read, so that it can be older than what the list says, never newer. */
-  private async lookAtLive(): Promise<{ live: LiveEntry[]; summary: string }> {
+  private async lookAtLive(): Promise<LookResult> {
     const summary = await this.summarize();
     return { live: await this.liveEntries(), summary };
   }
