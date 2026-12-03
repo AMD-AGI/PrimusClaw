@@ -66,6 +66,14 @@
  *   D40 while a person's turn runs in that terminal the seat is in_terminal and nothing is typed, as the report says (working,
  *       waiting, not said)
  *   D41 a task sent into that session is the seat's work until its own end, whatever the terminal reports; its end frees the seat
+ *   D42 a change of the reason a task waits (and its first wait) is written to its history, with what the terminal reported; the same
+ *       reason again is not
+ *   D43 the user says not to wait: the task is typed into its terminal now, whatever its turn is doing (Claude Code queues it there), once
+ *       per turn; nothing is typed into a terminal that can only be watched, for a task that waits for something else, behind another
+ *       task of the seat, or from a turn that is not the user's own
+ *   D44 a task queued for a terminal over half an hour with no write to its transcript in that time is said once, in the user's language,
+ *       by Claw itself; not when the transcript is being written, nor when the person at the terminal is asked something
+ *   D45 the router's item list says how long a task has queued, what its terminal reports and whether it can be typed into
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -1810,5 +1818,172 @@ describe("seat dispatch", { skip }, () => {
     const it = await item(queued.item_id);
     assert.deepEqual([it.last_report_kind, it.params.queued], ["failed", undefined], JSON.stringify(it));
     assert.match((await notices()).filter((n) => n.remote.item_seq === queued.seq).map((n) => n.text).join("\n"), /closed and no agent on its machine can take it over/);
+  });
+  /** The conversation's terminal as the connector reports it when its pane cannot be typed into (a watch-only terminal). */
+  const watchOnly = (updatedAgo: number, activity?: string): Recorded => {
+    const t = terminal(updatedAgo, activity);
+    delete (t.capabilities.resumable[0] as Recorded).input;
+    t.capabilities.terminal_input = false;
+    return t;
+  };
+
+  test("D42 a change of the reason a task waits is written to its history with what the terminal reported; the same reason again is not", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(60, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`);
+    assert.deepEqual([out.dispatch, out.queued_reason], ["queued", "in_terminal"], JSON.stringify(out));
+    const history = async () => (await w.q("SELECT kind, source, generation, summary, result FROM claw_work_item_events WHERE item_id = $1 AND kind = 'queued' ORDER BY id", [out.item_id]));
+    let h = await history();
+    assert.equal(h.length, 1, JSON.stringify(h));
+    assert.equal(h[0]!.source, "remote");
+    assert.equal(h[0]!.result.reason, "in_terminal");
+    assert.equal(h[0]!.result.previous, null);
+    assert.equal(h[0]!.result.terminal.activity, "working");
+    assert.equal(h[0]!.result.terminal.typed, true);
+    assert.ok(Math.abs(Date.parse(h[0]!.result.terminal.last_write) - (Date.now() - 60_000)) < 5_000, JSON.stringify(h[0]!.result));
+    assert.match(String(h[0]!.summary), /in_terminal/);
+    // The same reason, looked at again and again: nothing more is written.
+    for (let i = 0; i < 3; i += 1) { await dispatch.runErrandSweep("alice"); await dispatch.drainAfterHeartbeat("alice"); }
+    assert.equal((await history()).length, 1);
+    // Its machine goes away: the reason changes, and that is written with what it was.
+    await w.q("UPDATE claw_remote_connectors SET heartbeat_at = NOW() - interval '2 hours', stream_seen_at = NULL WHERE connector_id = $1", [cid]);
+    await dispatch.runErrandSweep("alice");
+    h = await history();
+    assert.equal(h.length, 2, JSON.stringify(h));
+    assert.equal(h[1]!.result.reason, "machine_offline");
+    assert.equal(h[1]!.result.previous, "in_terminal");
+    await dispatch.runErrandSweep("alice");
+    assert.equal((await history()).length, 2, "offline again: the same reason");
+    // It is back and the terminal is at its prompt: the task goes, with no further queue event.
+    await w.q("UPDATE claw_remote_connectors SET stream_seen_at = NOW() WHERE connector_id = $1", [cid]);
+    await beatRoute(cid, [claude(), terminal(1, "idle")]);
+    await until("the task goes", () => item(out.item_id), (r) => r.params.queued === undefined);
+    assert.equal((await history()).length, 2);
+  });
+
+  test("D43 the user says not to wait: the task is typed into its terminal now, whatever its turn is doing, once per turn", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1", "按发布流程发 1.2.1");
+    assert.deepEqual([out.dispatch, out.queued_reason], ["queued", "in_terminal"], JSON.stringify(out));
+    assert.equal((await typedInto(cid)).length, 0, "nothing goes while the turn runs, as before");
+    const turn = await userTurn(alice, "不用等了，现在就发");
+    const sent = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
+    assert.equal(sent.dispatch, "sent", JSON.stringify(sent));
+    const typed = await typedInto(cid);
+    assert.equal(typed.length, 1, "typed into the terminal's conversation");
+    const prompts_ = await prompted(cid);
+    assert.equal(prompts_.length, 1);
+    assert.match(String(prompts_[0]!.payload.text), /^（你的助手 代你交代的任务，事项 #\d+。完成时用一段话总结：结果、改了什么、还剩什么。）\n\n按发布流程发 1.2.1$/);
+    const it = await item(out.item_id);
+    assert.equal(it.params.queued, undefined, "no longer waiting");
+    assert.equal(it.params.open_cmd_seqs.length, 1, "its end will be read as the task's");
+    assert.equal(it.board_state, "in_progress");
+    // The same call again in the same turn sends nothing more.
+    const again = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
+    assert.equal(again.dispatch, "already_sent", JSON.stringify(again));
+    assert.equal((await prompted(cid)).length, 1);
+    assert.equal((await typedInto(cid)).length, 1);
+    // A task that waits for nothing (this one is running) is not "sent now".
+    assert.equal((await refusal(tools.workSend(await userTurn(alice, "现在发"), { item_id: String(out.item_id), send_now: true }))).code, "not_waiting_for_terminal");
+  });
+
+  test("D43b nothing is typed now into a terminal that can only be watched, behind another task of the seat, or from a turn that is not the user's", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), watchOnly(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    const first = await create(await userTurn(alice, "任务一"), `seat:${seatId}`, "任务一", "做一");
+    assert.equal(first.queued_reason, "in_terminal", JSON.stringify(first));
+    const code = async (turn: Promise<Claims> | Claims, id: unknown) => (await refusal(tools.workSend(await turn, { item_id: String(id), send_now: true }))).code;
+    assert.equal(await code(userTurn(alice, "现在发"), first.item_id), "terminal_not_typable");
+    assert.deepEqual([(await typedInto(cid)).length, (await prompted(cid)).length], [0, 0]);
+    assert.equal((await item(first.item_id)).params.queued, "in_terminal", "it still waits");
+    // A terminal that is typed into: a message that came with a key, and a report's turn, may not do it.
+    await beatRoute(cid, [claude(), terminal(1, "working")]);
+    assert.equal(await code(userTurn(alice, "现在发", false), first.item_id), "not_attended");
+    assert.equal(await code(w.routerTurn(alice), first.item_id), "not_from_user");
+    assert.deepEqual([(await typedInto(cid)).length, (await prompted(cid)).length], [0, 0]);
+    // Behind another task: the one ahead goes first (naming it), never overtaken.
+    const second = await create(await userTurn(alice, "任务二"), `seat:${seatId}`, "任务二", "做二");
+    assert.equal(second.position, 2, JSON.stringify(second));
+    assert.equal(await code(userTurn(alice, "第二个也现在发"), second.item_id), "queue_ahead");
+    assert.deepEqual([(await typedInto(cid)).length, (await prompted(cid)).length], [0, 0]);
+    // The head goes now; then the second is the head of what is left.
+    assert.equal((await tools.workSend(await userTurn(alice, "现在发"), { item_id: String(first.item_id), send_now: true })).dispatch, "sent");
+    assert.equal((await prompted(cid)).length, 1);
+    // An item that is not there.
+    const bad = await refusal(tools.workSend(await userTurn(alice, "现在发"), { item_id: "no-such-item", send_now: true }));
+    assert.equal(bad.code, "invalid_item_ref");
+  });
+
+  test("D44 a task queued for a terminal over half an hour with no transcript write is said once, by Claw, without being asked", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe("alice");
+    const MIN = 60_000;
+    const cid = await machine("alice", "devbox", [claude(), terminal(2 * 3600, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1");
+    assert.equal(out.queued_reason, "in_terminal");
+    const stale = () => notices().then((ns) => ns.filter((n) => n.remote.item_seq === out.seq && /看起来不对/.test(String(n.text))));
+    const at = (min: number) => Date.now() + min * MIN;
+    // Inside the first half hour: nothing is said.
+    await dispatch.runErrandSweep("alice", at(20));
+    assert.equal((await stale()).length, 0);
+    // Over half an hour, the transcript untouched for two hours: said once, in the user's language, with the numbers and the way out.
+    await dispatch.runErrandSweep("alice", at(31));
+    await dispatch.runErrandSweep("alice", at(32));
+    const told = await stale();
+    assert.equal(told.length, 1, JSON.stringify(await notices()));
+    assert.equal(told[0]!.remote.kind, "progress");
+    assert.match(String(told[0]!.text), new RegExp(`#${out.seq} 发布台 已排队 3[12] 分钟，状态看起来不对`));
+    assert.match(String(told[0]!.text), /终端显示它在运行一个回合/);
+    assert.match(String(told[0]!.text), /对话记录最后一次写入是 2 小时前/);
+    assert.match(String(told[0]!.text), /现在发/);
+    assert.doesNotMatch(String(told[0]!.text), /结束|关闭|关掉/);
+    assert.ok((await item(out.item_id)).params.queue_suspect_told_at, "marked as told");
+    await dispatch.runErrandSweep("alice", at(120));
+    assert.equal((await stale()).length, 1, "not again");
+  });
+
+  test("D44b not said when the transcript is being written, or when the person at the terminal is asked something", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe("alice");
+    const MIN = 60_000;
+    const cid = await machine("alice", "devbox", [claude(), terminal(-40 * 60, "working")]);   // written 40 minutes from now
+    const seatId = await terminalSeat(cid);
+    const busy = await create(await userTurn(alice, "任务一"), `seat:${seatId}`, "任务一");
+    assert.equal(busy.queued_reason, "in_terminal");
+    await dispatch.runErrandSweep("alice", Date.now() + 45 * MIN);
+    assert.equal((await notices()).filter((n) => /看起来不对/.test(String(n.text))).length, 0, "its transcript was written 5 minutes before the sweep");
+    // Waiting for the person at that terminal for hours: that is what it is, not a wrong status.
+    await beatRoute(cid, [claude(), terminal(5 * 3600, "waiting")]);
+    await dispatch.runErrandSweep("alice", Date.now() + 90 * MIN);
+    assert.equal((await notices()).filter((n) => /看起来不对/.test(String(n.text))).length, 0);
+    assert.equal((await item(busy.item_id)).params.queue_suspect_told_at, undefined);
+  });
+
+  test("D45 the router's item list says how long a task has queued, what its terminal reports and whether it can be typed into", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(3 * 3600, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1");
+    assert.equal(out.queued_reason, "in_terminal");
+    await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('queued_at', (NOW() - interval '49 hours')::text) WHERE item_id = $1", [out.item_id]);
+    const listed = (await role.routerManifest("alice")).find((m) => m.itemId === out.item_id)!;
+    assert.deepEqual([listed.remote?.errand?.terminal?.activity, listed.remote?.errand?.terminal?.typed], ["working", true], JSON.stringify(listed.remote));
+    const line = prompts.formatManifestLine(listed);
+    assert.match(line, /status: queued 49 h: /, line);
+    assert.match(line, /terminal reports it is working on a turn/, line);
+    assert.match(line, /transcript was last written 3 h ago/, line);
+    assert.match(line, /can be typed into it now/, line);
+    assert.match(line, /status looks wrong/i, line);
+    assert.doesNotMatch(line, /end that|close the terminal|when it is closed/i, line);
+    // A watch-only terminal.
+    await beatRoute(cid, [claude(), watchOnly(60, "working")]);
+    const watched = prompts.formatManifestLine((await role.routerManifest("alice")).find((m) => m.itemId === out.item_id)!);
+    assert.match(watched, /cannot be typed into/, watched);
+    assert.doesNotMatch(watched, /send_now/, watched);
   });
 });

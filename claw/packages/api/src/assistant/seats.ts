@@ -45,7 +45,8 @@ import { heldTerminal, heldTitle, inertMd, readActivity, resumableOf, type Resum
 import { versionVerdict } from "../remote-agents/setup.js";
 import { markUntrustedRead, turnMessage } from "./inbound.js";
 import { briefLanguage } from "./brief.js";
-import { langOf, SEAT_QUEUE_REASONS } from "./remote-items.js";
+import type { TerminalFacts } from "./prompts.js";
+import { langOf, SEAT_QUEUE_REASONS, type RemoteManifest } from "./remote-items.js";
 import type { AssistantTokenClaims } from "./token.js";
 import { assertLiveRun, attendedTurn, ToolRefused } from "./tools.js";
 import { typedCommand } from "./typed-commands.js";
@@ -519,6 +520,37 @@ export function conversationActive(r: Row, now: number): boolean {
  */
 export function terminalBusy(r: Row): boolean {
   return r.state === "live" && r.activity !== "idle";
+}
+
+/**
+ * What the terminal a seat's conversation is open in reports of itself now, as the connector lists it: its turn's activity, whether what
+ * is sent can be typed into it, and when its transcript was last written; undefined when no terminal of the seat is listed. Only words
+ * of an enumeration, a flag and a time, so they may be said to the router and the user as Claw's own.
+ */
+export function terminalFactsOf(live: Pick<SeatLive, "terminal" | "held">): TerminalFacts | undefined {
+  const t = live.terminal ?? live.held;
+  if (!t) return undefined;
+  // (a time of 1970 is the connector's "no time": its list could not read one)
+  const wrote = t.updated_at && Date.parse(t.updated_at) > 0 ? t.updated_at : null;
+  return { activity: t.terminal_state ?? "unknown", typed: t.typed, last_write: wrote };
+}
+
+/**
+ * The router's item list, for each task waiting for its seat's terminal: what that terminal reports now (`errand.terminal`), so the
+ * status says how it is and what can be done, rather than a sentence that holds whatever the terminal is doing. Nothing is read when no
+ * task waits for a terminal.
+ */
+export async function addTerminalFacts(
+  owner: string, manifest: Map<string, RemoteManifest>, onlineWindowMs: number = REMOTE_AGENT_TIMING.onlineWindowMs,
+): Promise<void> {
+  const waiting = [...manifest.values()].filter((m) => m.errand?.waiting === "in_terminal" && m.errand.seat_id);
+  if (!waiting.length) return;
+  const all = await seatsLive(owner, onlineWindowMs, [...new Set(waiting.map((m) => m.errand!.seat_id))]);
+  for (const m of waiting) {
+    const live = all.get(m.errand!.seat_id);
+    const facts = live ? terminalFactsOf(live) : undefined;
+    if (facts) m.errand!.terminal = facts;
+  }
 }
 
 /** A seat as dispatch and the roster read it now: its machine, agent, session, a conversation of its folder open in a terminal, and its tasks. */

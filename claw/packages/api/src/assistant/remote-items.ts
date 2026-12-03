@@ -48,6 +48,7 @@ import { ensureLiveAssistant, itemSession, personWritesChinese, recordSystemNoti
 import { inertMd } from "./inert-md.js";
 import { asksPerson, gather, type TerminalDigest } from "./terminal-digest.js";
 import { applyWorkerReport, clipOneLine, clipWords, graphemes, TITLE_MAX } from "./work-items.js";
+import { spanText, type TerminalFacts } from "./prompts.js";
 
 const logger = pino({ name: "assistant-remote-items" });
 
@@ -1451,8 +1452,14 @@ async function applyTerminal(
  */
 export interface RemoteManifest {
   machine: string; agent: string; session: string; online: boolean; removed?: true; title?: string;
-  /** A task handed to a seat: which (its alias when the user confirmed one), why it waits if it does, and its latest step (untrusted). */
-  errand?: { seat_id: string; alias: string | null; waiting?: ErrandQueue; progress?: { current: string; done: number; total: number } };
+  /**
+   * A task handed to a seat: which (its alias when the user confirmed one), why it waits if it does and since when, what the terminal it
+   * waits for reports now (`addTerminalFacts` of `seats.ts` adds it), and its latest step (untrusted).
+   */
+  errand?: {
+    seat_id: string; alias: string | null; waiting?: ErrandQueue; queued_at?: string; terminal?: TerminalFacts;
+    progress?: { current: string; done: number; total: number };
+  };
 }
 
 /** The remote items among `items`, by item id, with whether their machine is online now, or removed. */
@@ -1481,6 +1488,7 @@ export async function remoteManifest(
     const errand = e.errand === true ? {
       seat_id: String(e.seat_id ?? ""), alias: typeof e.alias === "string" ? e.alias : null,
       ...(e.queued ? { waiting: e.queued } : {}),
+      ...(e.queued && e.queued !== "card" && typeof e.queued_at === "string" ? { queued_at: e.queued_at } : {}),
       ...(e.progress && e.progress.current ? { progress: { current: e.progress.current, done: Number(e.progress.done) || 0, total: Number(e.progress.total) || 0 } } : {}),
     } : undefined;
     // A task still waiting for its card names no machine yet.
@@ -1578,6 +1586,8 @@ export interface ErrandParams extends RemoteParams {
   queued_at?: string;
   /** A task waiting for its machine to come back: when it fails instead (24 hours). */
   queue_expires_at?: string;
+  /** When the user was told that this task, queued for its terminal, looks stuck (`tellStuckQueues`): once for each time it is queued. */
+  queue_suspect_told_at?: string;
   confirmation_id?: string;
   /** A choice card's options: seat ids, or `sandbox`. */
   choices?: string[];
@@ -1630,10 +1640,13 @@ export function errandText(seq: number, brief: string, lang: RemoteLang): string
 export const errandWho = (p: Partial<ErrandParams>): string =>
   (typeof p.alias === "string" && p.alias) || `${String(p.machine ?? "") || "?"}/${String(p.agent_id ?? "")}`;
 
-export type ErrandNoticeKind = "needs_you" | "parked" | "failed" | "progress" | "offline" | "asks_waiting";
+export type ErrandNoticeKind = "needs_you" | "parked" | "failed" | "progress" | "offline" | "asks_waiting" | "queue_suspect";
 
 /** What a seat's task says to the user, in their language. Words of the agent's (`detail`) are quoted text. */
-export function errandNotice(kind: ErrandNoticeKind, p: Partial<ErrandParams>, seq: number, detail = "", extra: { hours?: number; waiting?: number } = {}): string {
+export function errandNotice(
+  kind: ErrandNoticeKind, p: Partial<ErrandParams>, seq: number, detail = "",
+  extra: { hours?: number; waiting?: number; queuedMs?: number; terminal?: TerminalFacts; nowMs?: number } = {},
+): string {
   const zh = p.lang === "zh";
   const who = errandWho(p);
   switch (kind) {
@@ -1656,6 +1669,21 @@ export function errandNotice(kind: ErrandNoticeKind, p: Partial<ErrandParams>, s
       return zh ? `#${seq} ${who} 所在的机器离线超过 1 小时了，上线后会接着做。` : `#${seq}: the machine of ${who} has been offline for over an hour; it goes on when the machine is back.`;
     case "asks_waiting":
       return zh ? `还有 ${extra.waiting ?? 0} 个交给工位的事项在等你批准，见事项列表。` : `${extra.waiting ?? 0} more seat tasks are waiting for your approval; see your items.`;
+    case "queue_suspect": {
+      // A task queued for a terminal over half an hour whose transcript was not written in that time (`queueLooksWrong`): what the terminal
+      // reports, said as it is, and the way out that needs no one to close anything.
+      const t = extra.terminal;
+      const queued = spanText(extra.queuedMs ?? 0, zh);
+      const wrote = t?.last_write && Number.isFinite(Date.parse(t.last_write)) ? spanText((extra.nowMs ?? Date.now()) - Date.parse(t.last_write), zh) : null;
+      const doing = zh
+        ? (t?.activity === "working" ? "在运行一个回合" : t?.activity === "idle" ? "空闲，在等输入" : "没有报告在做什么")
+        : (t?.activity === "working" ? "it is working on a turn" : t?.activity === "idle" ? "it is at its prompt" : "nothing about what it is doing");
+      return zh
+        ? `#${seq} ${who} 已排队 ${queued}，状态看起来不对：终端显示它${doing}，${wrote ? `对话记录最后一次写入是 ${wrote}前` : "没有收到对话记录的写入时间"}。`
+          + `${t?.typed ? "要现在就把它打进终端吗？回复“现在发”，Claude Code 会把它排在终端当前这一轮后面。" : "那个终端只能看、不能打字，所以只能等它当前这一轮跑完；也可以停掉这件事或改交沙箱。"}`
+        : `#${seq} ${who} has been queued for ${queued} and the status looks wrong: its terminal reports ${doing}, and ${wrote ? `its transcript was last written ${wrote} ago` : "no transcript write time is reported"}. `
+          + `${t?.typed ? "Want it typed into the terminal now? Reply \"send now\"; Claude Code queues it behind the turn running there." : "That terminal can only be watched, not typed into, so it waits for its turn there to end; you can also stop it or hand it to the sandbox."}`;
+    }
   }
 }
 
