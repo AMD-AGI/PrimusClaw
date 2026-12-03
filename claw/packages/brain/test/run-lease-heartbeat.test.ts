@@ -634,6 +634,35 @@ test("a run that stands down during its save does not park the sandbox it no lon
   assert.equal(parks, 0, "a stood-down run writes nothing to the shared entry");
 });
 
+test("the park before the save's finish asks the run's own lock again once its read is done", async (t) => {
+  // The ownership claim handed to the park reads the run's live state: true while
+  // the run holds its lock, false the moment the fence goes up, so a park that
+  // is mid-read when the run stands down writes nothing (markHandsIdle's own
+  // test pins that half).
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let fenced = false;
+  const asked: boolean[] = [];
+  await runScenario({
+    lease: { url: "http://api.test/v1/internal/tasks/t-1/lease", token: "tok" },
+    identity: { provider: "safe-workload", workloadId: "wl-lease", platformKey: "pk" } as SandboxEntry,
+    async engineBehavior(extras) {
+      await extras?.attachHands?.();
+      return result();
+    },
+    overrides: {
+      lockPastSelfFence: (() => fenced) as never,
+      markHandsIdle: (async (_kv: unknown, _sid: unknown, _known: unknown, opts?: { stillOwned?: () => boolean }) => {
+        asked.push(opts?.stillOwned?.() ?? false);
+        fenced = true;
+        t.mock.timers.tick(SELF_FENCE_CHECK_MS);
+        asked.push(opts?.stillOwned?.() ?? true);
+        return { outcome: "superseded" };
+      }) as never,
+    },
+  });
+  assert.deepEqual(asked, [true, false]);
+});
+
 test("a claimed doorbell's completion names the claim it holds", async () => {
   // Without it the API closes the row whatever claim now holds it, so a
   // completion that was already in flight when its holder stood down could

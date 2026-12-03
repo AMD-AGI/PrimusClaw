@@ -2867,15 +2867,18 @@ class TaskRunner {
    *
    * Only while this run still holds its lock: a run that stood down has a
    * successor who may be driving the sandbox, and the park is the shared write
-   * `handleLeaseLost` exists not to make. Never throws, so the finish always
-   * goes out after it -- the session's queue waits on that finish. A park that
-   * did not land is the way out's to try again.
+   * `handleLeaseLost` exists not to make. Asked before the park and again by the
+   * park itself after it has read the entry and before it writes (`stillOwned`):
+   * the read is a round trip, and a successor that took the lock and reused the
+   * sandbox in that time must not find its entry parked under it. Never throws, so
+   * the finish always goes out after it -- the session's queue waits on that
+   * finish. A park that did not land is the way out's to try again.
    */
   private async parkBeforeSaveFinished(): Promise<void> {
     if (!this.stillOwnsLock()) return;
     try {
       this.unregisterKeepalive();
-      const outcome = await this.parkHandsForIdleReuse();
+      const outcome = await this.parkHandsForIdleReuse({ stillOwned: () => this.stillOwnsLock() });
       if (outcome === "parked") this.handsParked = true;
       // The line an operator reads to find out whether the handle was put away,
       // so it is the same line, with where in the run it was written.
@@ -2905,12 +2908,12 @@ class TaskRunner {
    * writes nothing for a handle that is gone, still provisioning, or now naming
    * a different sandbox, and can lose its conditional write to a concurrent one.
    */
-  private async parkHandsForIdleReuse(): Promise<PostTaskParkOutcome> {
+  private async parkHandsForIdleReuse(opts?: { stillOwned: () => boolean }): Promise<PostTaskParkOutcome> {
     if (this.handsIdentity) {
-      return (await fx().markHandsIdle(this.kv, this.sessionId, this.handsIdentity)).outcome;
+      return (await fx().markHandsIdle(this.kv, this.sessionId, this.handsIdentity, opts)).outcome;
     }
     if (this.handsWorkloadId) {
-      return (await fx().markHandsIdle(this.kv, this.sessionId, this.handsWorkloadId)).outcome;
+      return (await fx().markHandsIdle(this.kv, this.sessionId, this.handsWorkloadId, opts)).outcome;
     }
     return "no_sandbox";
   }
