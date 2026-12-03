@@ -39,7 +39,7 @@ import { markUntrustedRead, turnMessage } from "./inbound.js";
 import { drainSessionIfIdle, queueServerMessage } from "./messages.js";
 import { recordSystemNotice } from "./outbound.js";
 import {
-  errandNotice, errandText, errandWorkerSessionId, langOf, noteErrandPrompt, noteRemoteEvents, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TURN_END, reportErrand,
+  cancelRemoteItem, errandNotice, errandText, errandWorkerSessionId, langOf, noteErrandPrompt, noteRemoteEvents, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TURN_END, reportErrand,
   SEAT_QUEUE_REASONS, type ErrandParams, type ErrandQueue, type RemoteLang,
 } from "./remote-items.js";
 import { SEAT_QUEUE_MAX, seatDispatchOn, seatDisplayName, seatsLive, syncSeats, terminalFactsOf, type SeatLive } from "./seats.js";
@@ -877,10 +877,16 @@ export async function noteIssuedPrompt(owner: string, itemId: string, cmdId: str
   }
   // (`late`: a task the user stopped, or that was dropped, while its command was not yet noted is not opened again by this noting: the stop
   // found nothing running to cancel, and that is the user's say. Decided in the noting's own transaction, so a stop meanwhile is kept.)
-  await noteErrandPrompt({
+  const stopped = await noteErrandPrompt({
     owner, itemId, sessionId: c.session_id, connectorId: c.connector_id, agentId: c.agent_id, machine: c.machine, cmdSeq,
     since: Number(c.event_id) - 1, late: true,
   });
+  // Its stop could not cancel a command it did not know of: cancelled now, so the connector does not run what the user stopped.
+  if (stopped) {
+    await cancelRemoteItem(owner, { errand: true, session_id: c.session_id, open_cmd_seqs: [cmdSeq] })
+      .catch((err) => logger.warn({ err, itemId }, "assistant.errand_late_cancel_failed"));
+    return;
+  }
   // The events the session gained since that prompt (its turn may have ended before it was noted): read now, in order, as the next post
   // would read them, so a task noted late is not left waiting for an end that already went by.
   await noteRemoteEvents(owner, [c.session_id]).catch((err) => logger.warn({ err, itemId }, "assistant.errand_catch_up_failed"));
