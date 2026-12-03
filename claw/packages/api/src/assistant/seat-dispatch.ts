@@ -435,7 +435,16 @@ export async function dispatchErrand(
       // not left reading as queued while the connector runs it. A repair that fails too is left to the next look at the seat, which sends
       // the same command id (the session it first went to) and notes that duplicate.
       const issued = await commandWasIssued(owner, cmdId).catch(() => null);
-      if (issued !== false) await noteIssuedPrompt(owner, itemId, cmdId).catch((e) => logger.warn({ err: e, itemId }, "assistant.errand_repair_failed"));
+      if (issued !== false) {
+        const repaired = await noteIssuedPrompt(owner, itemId, cmdId).then(() => true, (e) => { logger.warn({ err: e, itemId }, "assistant.errand_repair_failed"); return false; });
+        // Noted: the command went and the task runs under it, which is what the caller was told it would be. Not noted (or nothing to
+        // note): the failure stands, and the next look at the seat tries again.
+        const now = repaired ? (await db.query("SELECT params FROM claw_work_items WHERE item_id = $1", [itemId])).rows[0]?.params as ErrandParams | undefined : undefined;
+        if (now && !now.queued && Array.isArray(now.open_cmd_seqs) && now.open_cmd_seqs.length > 0 && now.session_id) {
+          logger.warn({ err, itemId }, "assistant.errand_send_repaired");
+          return { dispatch: "sent", session_id: String(now.session_id) };
+        }
+      }
       throw err;
     }
     if (!sent.ok) {

@@ -551,6 +551,8 @@ export async function addTerminalFacts(
     const live = all.get(m.errand!.seat_id);
     const facts = live ? terminalFactsOf(live) : undefined;
     if (facts) m.errand!.terminal = facts;
+    // A task of Claw's running in the seat now (the task kept the reason it queued for: only the head of a queue is looked at): it goes after that one.
+    if (live && (live.base === "working" || live.base === "waiting_for_you")) m.errand!.seat_busy = true;
   }
 }
 

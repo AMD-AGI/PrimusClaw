@@ -84,7 +84,7 @@
  *   D43c a send now that cannot start the task (the user has no free slot) types nothing and is never told as typed
  *   D43d a send now for a seat that is working on a task of Claw's is refused (seat_busy): nothing typed, the task stays queued
  *   D43e what a send now that typed nothing tells the router names the reason the task waits for now
- *   D43g a send now whose command went but whose noting failed once: noted under the seat's lock by the repair, and nothing is sent again
+ *   D43g a send now whose command went but whose noting failed once: noted under the seat's lock by the repair, answered as sent, and nothing is sent again
  *   D43h the same when the repair fails too: the call made again sends the same command (into the session it first went to), which is noted then
  *   D43i the same, when the turn ended before the command was noted: the end is read when it is, and the task is answered
  *   D43k a stop that comes while the failed send is being repaired waits for the seat's lock, finds the command noted, and cancels it
@@ -2165,6 +2165,10 @@ describe("seat dispatch", { skip }, () => {
       await w.q("UPDATE claw_work_items SET params = params || '{\"queued\": \"in_terminal\"}'::jsonb WHERE item_id = $1", [waiting.item_id]);
     });
     const before = (await prompted(cid)).length;
+    // Its status says the seat is busy (not that text can be typed into the terminal now), as the tool then refuses.
+    const status = prompts.formatManifestLine((await role.routerManifest("alice")).find((m) => m.itemId === waiting.item_id)!);
+    assert.match(status, /status: queued [^:]*: its seat is busy; it goes when the seat is free/, status);
+    assert.doesNotMatch(status, /send_now/, status);
     const code = (await refusal(tools.workSend(await userTurn(alice, "不用等了，现在发"), { item_id: String(waiting.item_id), send_now: true }))).code;
     assert.equal(code, "seat_busy");
     assert.equal((await prompted(cid)).length, before, "nothing was typed");
@@ -2269,17 +2273,19 @@ describe("seat dispatch", { skip }, () => {
     return { cid, out, turn: await userTurn(alice, "不用等，现在发") };
   }
 
-  test("D43g a send now whose command went but whose noting failed once: noted under the seat's lock by the repair, and nothing is sent again", async () => {
+  test("D43g a send now whose command went but whose noting failed once: noted under the seat's lock by the repair, answered as sent, and nothing is sent again", async () => {
     const alice = await w.user("alice");
     const { cid, out, turn } = await waitingTask(alice);
     const undo = await failNoting("d43g", 1);
     try {
-      await assert.rejects(tools.workSend(turn, { item_id: String(out.item_id), send_now: true }), /d43g injected/);
+      const sent = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
+      assert.equal(sent.dispatch, "sent", JSON.stringify(sent));
       assert.equal((await prompted(cid)).length, 1, "its command went");
       const it = await item(out.item_id);
       assert.deepEqual([it.params.queued, it.params.open_cmd_seqs.length], [undefined, 1], `noted by the repair: ${JSON.stringify(it.params)}`);
-      // The call made again finds a task that is running, and sends nothing.
-      assert.equal((await refusal(tools.workSend(turn, { item_id: String(out.item_id), send_now: true }))).code, "not_waiting_for_terminal");
+      // The same call again in this turn sends nothing more.
+      const again = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
+      assert.equal(again.dispatch, "already_sent", JSON.stringify(again));
       assert.deepEqual([(await prompted(cid)).length, (await typedInto(cid)).length], [1, 1]);
     } finally { await undo(); }
   });
@@ -2354,7 +2360,7 @@ describe("seat dispatch", { skip }, () => {
       const early = await Promise.race([stopping.then(() => "stopped"), new Promise((r) => setTimeout(() => r("waiting"), 300))]);
       assert.equal(early, "waiting", "the stop cannot come between the queued command and its noting");
       await gate.query("SELECT pg_advisory_unlock(7431)");
-      await assert.rejects(sending, /d43k injected/);
+      assert.equal(((await sending) as Recorded).dispatch, "sent", "the repair noted it, so the send is answered as sent");
       await stopping;
       const it = await item(out.item_id);
       assert.deepEqual([it.board_state, it.outcome], ["done", "stopped"], "stopped, and not opened again by the repair");

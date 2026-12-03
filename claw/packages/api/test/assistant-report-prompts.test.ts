@@ -323,6 +323,10 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   const lately = waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(5 * MIN), terminal: { activity: "working", typed: true, last_write: ago(2 * H) } });
   assert.match(lately, /^queued 3 h: /, lately);
   assert.doesNotMatch(lately, /looks wrong/i, lately);
+  // A task of Claw's runs in the seat now (this one kept the reason it queued for): it goes after that one, and nothing is offered meanwhile.
+  const busy = waiting("in_terminal", { queued_at: ago(10 * MIN), seat_busy: true, terminal: { activity: "idle", typed: true, last_write: ago(MIN) } });
+  assert.match(busy, /^queued 10 min: its seat is busy; it goes when the seat is free/, busy);
+  assert.doesNotMatch(busy, /send_now|typed into/, busy);
   // A machine the user no longer has: nothing goes to it, and that is not said as an offline machine that comes back.
   const gone = itemStatus({
     boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null,
@@ -378,6 +382,7 @@ test("P10 a progress ask to a seat that runs on its own is answered from its lat
   assert.match(section, /coordinator|automation/);
   assert.match(section, /devenv_list with detail "activity"/);
   assert.match(section, /never reuse a task that has waited/i);
+  assert.match(section, /a turn that read the seat's words puts a task for a seat to the user as a card to press: say so/);
   // send_now that typed nothing (the result says queued) is never told as typed in.
   assert.match(section, /when it says "queued", nothing was typed, and its note says why[^.]*never that it was typed in/);
   assert.equal(ROUTER_DISPATCH_PROMPT_VERSION, "router-dispatch-v4");
