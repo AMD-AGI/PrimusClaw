@@ -33,7 +33,7 @@ function typingCaps(w: RemoteWorld): Record<string, Json> {
 /** A connector for a conversation a terminal has open: it says so when the chat attaches, and the test says the rest. */
 class Terminal extends Script {
   protected override async handle(srv: FakeRemote, cmd: FakeCommand): Promise<void> {
-    if (cmd.type !== "session.new") return;
+    if (cmd.type !== "session.new") return super.handle(srv, cmd);
     await srv.emit(cmd.session_id, "session_started", {
       acp_session_id: "acp-1",
       attached: true,
@@ -48,9 +48,10 @@ class Terminal extends Script {
 async function attached(
   w: RemoteWorld,
   lang: "en" | "zh" = "en",
+  script = new Terminal(),
 ): Promise<{ sid: string; says: (kind: string, update: Json) => Promise<void> }> {
   w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: typingCaps(w) });
-  w.server.onCommand = new Terminal().hook;
+  w.server.onCommand = script.hook;
   await press(w, await agentsCard(w), CONNECT[lang]);
   await w.idle();
   const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
@@ -272,6 +273,44 @@ test("a message the chat keeps refusing is given up after a few events, not trie
     for (let i = 0; i < 8; i++) await says("user_message_chunk", typedAt(`event ${String(i)}`));
     await w.until(() => w.said().some((t) => t.includes("event 7")));
     assert.equal(refusals, 3 + 5, "the three tries at once, then one at each of five events, then no more");
+  }));
+
+test("a prompt the terminal takes back while a message of the chat's own runs is taken away at once, by the reader of that turn", () =>
+  remoteWorld(async (w) => {
+    const script = new Terminal();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let ended: Promise<void> = Promise.resolve();
+    script.onPrompt = (srv, sid) => {
+      // (the command is answered at once, and the turn runs until the test lets it end)
+      ended = gate.then(async () => {
+        await srv.say(sid, "Ran it.");
+        await srv.end(sid, "end_turn");
+      });
+      return Promise.resolve();
+    };
+    const { says } = await attached(w, "en", script);
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await w.until(() => posts(w).length === 1);
+    const first = posts(w)[0];
+    assert.ok(first);
+    const turns = (w.remote as unknown as { chats: { turns: Map<string, unknown> } }).chats.turns;
+    const sent = w.say("and run the tests"); // (the chat's own message: a turn reads the session now, not the follower)
+    try {
+      await w.until(() => turns.has(AAD));
+      await says("user_message_retracted", { messageId: "u-1" });
+      await w.until(() => deletes(w).length === 1);
+      assert.deepEqual(
+        deletes(w).map((o) => o.id),
+        [first.id],
+      );
+    } finally {
+      release();
+    }
+    await ended;
+    await sent;
   }));
 
 test("a session that ends gets the last try at a message of a prompt the terminal took back", () =>

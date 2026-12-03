@@ -1880,6 +1880,12 @@ const TAIL_LOOK_BYTES = 32 * 1024 * 1024;
 const TAIL_MAX_LINE = 1024 * 1024;
 /** How many of the backlog's updates are passed on. */
 export const TAIL_BACKLOG_UPDATES = 20;
+/**
+ * How much of the end of a transcript a watch that starts again from its end reads, to know which prompts nothing has come of yet: the
+ * attachments Claude Code writes under a prompt are large (a `prompt_snapshot` is 0.2 MB and more, and the first prompt of a
+ * conversation has several), so the prompt can lie that far from the end by the time the prompt that replaces it is written.
+ */
+const TAIL_SEED_BYTES = 4 * 1024 * 1024;
 
 /**
  * Follows a transcript another process is writing, from its end, by reading it: the file is opened read-only and nothing
@@ -1973,9 +1979,9 @@ export class TranscriptTail {
     }
   }
 
-  /** Reads the last {@link TAIL_BACKLOG_BYTES} of the first `size` bytes, whole lines only, for the watch of prompts taken back; tells nothing of them. */
+  /** Reads the last {@link TAIL_SEED_BYTES} of the first `size` bytes, whole lines only, for the watch of prompts taken back; tells nothing of them. */
   private seed(fd: number, size: number): void {
-    const start = Math.max(0, size - TAIL_BACKLOG_BYTES);
+    const start = Math.max(0, size - TAIL_SEED_BYTES);
     const buf = Buffer.alloc(size - start);
     const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, start) : 0;
     let text = new StringDecoder("utf8").write(buf.subarray(0, n));

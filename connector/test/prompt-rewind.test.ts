@@ -142,6 +142,27 @@ describe("a prompt Claude Code put back into the box and the person sent again",
     assert.deepEqual(told(tail.poll(), words), ["retracted: prompt two", "prompt: prompt two, edited", "agent: answer two", "turn_done"]);
   });
 
+  test("a restarted watch reaches back over the large attachments Claude Code writes under a prompt to find the prompt it had shown", () => {
+    const all = lines("esc-before-output-later-turn.jsonl");
+    const first = promptAt(all, "prompt two");
+    const resent = promptAt(all, "prompt two, edited");
+    const first_ = JSON.parse(all[first] as string) as { uuid: string };
+    // (a prompt_snapshot attachment is 0.2 MB and more, and the first prompt of a conversation has a few attachments under it: the
+    // prompt is far from the end of the transcript by the time the prompt that replaces it is written)
+    const snapshot = (uuid: string, parent: string) => JSON.stringify({
+      parentUuid: parent, isSidechain: false, type: "attachment", uuid, attachment: { type: "prompt_snapshot", text: "x".repeat(900_000) },
+    });
+    const a1 = snapshot("c1a0ff01-0000-4000-8000-00000000ff01", first_.uuid);
+    const a2 = snapshot("c1a0ff02-0000-4000-8000-00000000ff02", "c1a0ff01-0000-4000-8000-00000000ff01");
+    const before = [...all.slice(0, first + 1), a1, a2, ...all.slice(first + 1, resent - 1)];
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    fs.writeFileSync(file, before.map((l) => `${l}\n`).join(""));
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    fs.appendFileSync(file, all.slice(resent - 1).map((l) => `${l}\n`).join(""));
+    assert.deepEqual(told(tail.poll(), wordsById(all)).slice(0, 2), ["retracted: prompt two", "prompt: prompt two, edited"]);
+  });
+
   test("a prompt put back right after a restarted watch took the size it starts from is still taken back", () => {
     const all = lines("esc-before-output-later-turn.jsonl");
     const resent = promptAt(all, "prompt two, edited");

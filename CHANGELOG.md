@@ -548,7 +548,8 @@ release version, and its `appVersion` stays `latest`.
   shows both prompts as before; an older connector sends no retraction. Release 0.3.9.
 - Personal agent: the message that shows a prompt typed at a shared terminal is taken out of the chat when the connector says the terminal
   took the prompt back (connector 0.3.9): deleted, or, where the channel refuses the delete, edited down to "Taken back in the terminal." ("终端里已撤回。" in Chinese),
-  and the reply that comes after the prompt sent in its place is headed as the answer to that one. A prompt shown as several messages (one
+  and the reply that comes after the prompt sent in its place is headed as the answer to that one (said while a turn of the chat's own is
+  reading the session, the retraction is handled by that turn's reader, in one try, and the follower tries again what stays). A prompt shown as several messages (one
   for each block of text in it) is taken away whole, a refusal is tried again twice at once (after 2 and 4 seconds), and a message that
   stays is tried again at each of the next five events of the session. A worker that restarted since the prompt was shown has forgotten its message and leaves it, a
   prompt not shown (the person could not be woken then) has nothing to take away, and on a channel that cannot delete (one that queues its

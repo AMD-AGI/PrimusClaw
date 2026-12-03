@@ -27,15 +27,12 @@ import type { RemoteState, RemoteStateRepository } from "../../ports/store/remot
 import { type Conversation, type OutMessage, richMessage, textMessage } from "../../ports/surface.js";
 import { answerParts, unsolicitedParts } from "../answer.js";
 import { type RemoteStep } from "../events.js";
-import { TERMINAL_CLOSED, recoveredLine, terminalClosedLine, typedLine, typedTakenBackLine } from "../lines.js";
+import { TERMINAL_CLOSED, recoveredLine, terminalClosedLine, typedLine } from "../lines.js";
 import { type RemoteTurnState } from "../turn-state.js";
 import type { TypedEchoes } from "./echoes.js";
 import { bareReason } from "../connector/reasons.js";
-import { RETRACT_RETRY_MS, RETRY_MS, type FollowTimings } from "./timings.js";
-
-/** How many times the message of a prompt the terminal took back is tried to be taken away at once, and how many later events try it once more. */
-const RETRACT_TRIES = 3;
-const RETRACT_DRAINS = 5;
+import { RETRACT_TRIES, drainTakenBack, takeAwayAll, unlessCutOff, type RetractContext } from "./retract.js";
+import { RETRY_MS, type FollowTimings } from "./timings.js";
 
 /** Whether a person may be woken now, and where what they may not be told yet is held (`proactive`). */
 export interface FollowReach {
@@ -353,57 +350,25 @@ export class BurstSpeaker {
     const reference = this.deps.references.getReference(this.chatKey);
     if (state === null || reference === null) return;
     this.typedTurn = false; // (what the agent says next no longer answers it; a prompt sent in its place says so again)
-    await this.takeAwayAll(id, this.deps.conversationFor(reference), RETRACT_TRIES);
+    await takeAwayAll(this.deps.echoes, id, this.deps.conversationFor(reference), RETRACT_TRIES, this.retractContext());
   }
 
-  /** The messages of the prompts that could not be taken away yet are tried again, once each, until `RETRACT_DRAINS` events went by. */
+  /** The messages of the prompts that could not be taken away yet are tried again, once each, until a few events went by. */
   async drainRetractions(): Promise<void> {
-    const pending = this.deps.echoes.pending();
-    if (pending.size === 0) return;
+    if (this.deps.echoes.pending().size === 0) return;
     const reference = this.deps.references.getReference(this.chatKey);
     if (reference === null || this.deps.remoteState.attachedRemote(this.chatKey) === null) return;
-    const to = this.deps.conversationFor(reference);
-    for (const [id, tries] of pending) {
-      if (tries >= RETRACT_DRAINS) {
-        this.deps.logger.warn("a prompt the terminal took back could not be taken away: given up");
-        this.deps.echoes.settle(id, []);
-      } else {
-        this.deps.echoes.tried(id);
-        await this.takeAwayAll(id, to, 1);
-      }
-    }
+    await drainTakenBack(this.deps.echoes, this.deps.conversationFor(reference), this.retractContext());
   }
 
-  /** Take away what shows the prompt `id`, each message in up to `tries` tries; what stays is kept for the next drain. */
-  private async takeAwayAll(id: string, to: Conversation, tries: number): Promise<void> {
-    const left: string[] = [];
-    for (const message of this.deps.echoes.of(id)) if (!(await this.takeAway(to, message, tries))) left.push(message);
-    this.deps.echoes.settle(id, left);
-  }
-
-  /** Delete the message, or edit it down to the line that says the terminal took the prompt back; true when it is gone either way. */
-  private async takeAway(to: Conversation, message: string, tries: number): Promise<boolean> {
-    for (let attempt = 0; attempt < tries; attempt += 1) {
-      if (attempt > 0) {
-        try {
-          await unlessCutOff(
-            this.deps.clock.sleep((this.deps.timings.retractRetryMs ?? RETRACT_RETRY_MS) * attempt),
-            this.cutOff,
-          );
-        } catch {
-          return false; // (the reader was cancelled: the message stays kept for whoever reads on)
-        }
-      }
-      try {
-        if ((await unlessCutOff(to.delete(message), this.cutOff)).ok) return true;
-        // (the chat cannot delete it)
-        await unlessCutOff(to.update(message, richMessage(typedTakenBackLine(this.langOr("en")))), this.cutOff);
-        return true;
-      } catch (error) {
-        this.deps.logger.warn("a prompt the terminal took back could not be taken away", { error: errorName(error) });
-      }
-    }
-    return false;
+  private retractContext(): RetractContext {
+    return {
+      clock: this.deps.clock,
+      logger: this.deps.logger,
+      ...(this.deps.timings.retractRetryMs === undefined ? {} : { retryMs: this.deps.timings.retractRetryMs }),
+      lang: () => this.langOr("en"),
+      ...(this.cutOff === undefined ? {} : { cutOff: this.cutOff }),
+    };
   }
 
   /** The connector restarted and this session is back: one line, never to wake anyone. */
@@ -467,23 +432,4 @@ export class BurstSpeaker {
       this.deps.logger.warn(failed, { error: errorName(error) });
     }
   }
-}
-
-/**
- * `work`, or a rejection as soon as `signal` aborts (the work itself is left to settle on its own). Every wait of the reader's on
- * the chat goes through it: a cancelled reader is never held by one that does not come back (Python's task cancel ends any await).
- * A message whose send was in flight may still arrive, and is also held: said at least once, never lost (Python's `_abandon`).
- */
-function unlessCutOff<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (signal === undefined) return work;
-  if (signal.aborted) return Promise.reject(new Error("cut off"));
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => {
-      reject(new Error("cut off"));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    work.then(resolve, reject).finally(() => {
-      signal.removeEventListener("abort", onAbort);
-    });
-  });
 }
