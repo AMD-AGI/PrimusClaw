@@ -1980,9 +1980,10 @@ export class TranscriptTail {
   }
 
   /**
-   * Start from the end without telling what is there (a watcher that was already following, after a restart). What is there is
-   * read all the same, up to the very point the watch starts from, to know which prompts nothing has come of yet: one it had shown
-   * before the restart is still taken back.
+   * Start from the end without telling what is there (a watcher that was already following, after a restart: what was written while
+   * the connector was down is not sent, as for every event). What is there is read all the same, up to the very point the watch starts
+   * from, to know which prompts nothing has come of yet: one it had shown before the restart is still taken back by a prompt written
+   * after it.
    */
   fromEnd(): void {
     const file = this.locate();
