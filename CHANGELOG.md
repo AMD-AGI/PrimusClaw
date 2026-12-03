@@ -576,7 +576,7 @@ release version, and its `appVersion` stays `latest`.
   look that runs every few seconds found nothing to report when the look answered, and the phone kept `unknown` (a conversation neither
   idle nor working, nothing typed into its terminal) for the rest of the heartbeat interval. The look is now kept when it answers after the heartbeat that gave up on it, and one more heartbeat is sent
   the moment it does, with what it found (at most one for each look that was too slow, however slow; a heartbeat that was still waiting for it
-  tells the phone itself, and a change since is reported as before). Needs nothing of Claw.
+  tells the phone itself, and a change since is reported as before). Needs nothing of Claw. Release 0.3.11.
 
 - Claw: a retained container whose workload no longer exists held up every new sandbox in the fleet, and was stopped and
   put back every minute. A retention is released when a live-work read inside its container says nothing is running, and a
