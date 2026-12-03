@@ -351,6 +351,41 @@ test("a take-back that failed in a turn's reader is tried again at the next even
     await sent;
   }));
 
+test("a take-back that never comes back in a turn's reader does not hold the turn: leaving the session lets it go", () =>
+  remoteWorld(async (w) => {
+    const script = new Terminal();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let ended: Promise<void> = Promise.resolve();
+    script.onPrompt = (srv, sid) => {
+      ended = gate.then(async () => {
+        await srv.end(sid, "cancelled");
+      });
+      return Promise.resolve();
+    };
+    const { says } = await attached(w, "en", script);
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await w.until(() => posts(w).length === 1);
+    (w.surface.caps as { delete: boolean }).delete = false; // (Teams refuses the delete: the message is edited down to a line)
+    let hung = 0;
+    w.hang = (message) => JSON.stringify(message).includes("Taken back in the terminal") && ++hung > 0; // (and the edit is never answered)
+    const turns = (w.remote as unknown as { chats: { turns: Map<string, unknown> } }).chats.turns;
+    const sent = w.say("and run the tests");
+    try {
+      await w.until(() => turns.has(AAD));
+      await says("user_message_retracted", { messageId: "u-1" });
+      await w.until(() => hung === 1); // (the turn's reader waits for the edit)
+      await w.say("/agent detach");
+      await w.until(() => !turns.has(AAD)); // (the turn is let go although the edit never came back)
+    } finally {
+      release();
+    }
+    await ended;
+    await sent;
+  }));
+
 test("a session that ends gets the last try at a message of a prompt the terminal took back", () =>
   remoteWorld(async (w) => {
     w.settings.watchTimings = { ...TEST_TIMINGS, retractRetryMs: 10 };

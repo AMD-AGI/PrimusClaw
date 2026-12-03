@@ -36,6 +36,15 @@ test("a prompt typed at the terminal is read with the id the connector gave it, 
   }
 });
 
+test("a prompt taken back before any message of it is recorded is marked taken back when one is", () => {
+  const echoes = new TypedEchoes();
+  assert.equal(echoes.takeBack("a"), false, "nothing to take away yet");
+  echoes.remember("a", "m-a1");
+  assert.deepEqual([...echoes.pending()], [["a", 0]]);
+  echoes.remember("b", "m-b1"); // (another prompt is not touched)
+  assert.deepEqual([...echoes.pending()], [["a", 0]]);
+});
+
 test("the record of shown prompts keeps every message of a prompt, marks one the terminal took back until it is settled, and keeps only the newest few", () => {
   const echoes = new TypedEchoes();
   echoes.remember("a", "m-a1");

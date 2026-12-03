@@ -266,7 +266,7 @@ export class TurnRunner {
     for await (const event of this.ctx.claw.stream(credential, sid, reading.cursor || undefined, signal)) {
       reading.came = true;
       if (event.id) reading.cursor = event.id;
-      await this.apply(request, fold.feed(event), display);
+      await this.apply(request, fold.feed(event), display, signal);
       reading.handled += 1;
       if (event.id && reading.handled % CURSOR_EVERY === 0)
         this.ctx.remoteState.setRemoteCursor(request.chatKey, sid, event.id);
@@ -274,7 +274,12 @@ export class TurnRunner {
     }
   }
 
-  private async apply(request: TurnRequest, step: RemoteStep, display: TurnDisplay): Promise<void> {
+  private async apply(
+    request: TurnRequest,
+    step: RemoteStep,
+    display: TurnDisplay,
+    signal: AbortSignal,
+  ): Promise<void> {
     if (step.replay) return;
     const { chatKey, to } = request;
     const sid = request.state.sessionId ?? "";
@@ -284,7 +289,7 @@ export class TurnRunner {
     }
     if (step.queued !== null) await this.showWait(request, step, display);
     else display.progress(step);
-    await this.terminalNotes(chatKey, sid, to, step, display);
+    await this.terminalNotes(chatKey, sid, to, step, display, signal);
     if (saysModes(step)) this.ctx.remoteState.setRemoteModes(chatKey, sid, step);
     if (step.permission !== null) {
       display.movedOn?.(); // (its card goes below the turn's stream: the answer must come below it too)
@@ -305,9 +310,10 @@ export class TurnRunner {
     to: Conversation,
     step: RemoteStep,
     display: TurnDisplay,
+    signal: AbortSignal,
   ): Promise<void> {
-    if (step.retracted !== null) await this.takeBack(chatKey, to, step.retracted);
-    else await this.takeBackAgain(chatKey, to);
+    if (step.retracted !== null) await this.takeBack(chatKey, to, step.retracted, signal);
+    else await this.takeBackAgain(chatKey, to, signal);
     if (step.rowUnreadable) await this.sayRowUnreadable(chatKey, sid, to, display);
   }
 
@@ -315,21 +321,22 @@ export class TurnRunner {
    * The terminal took back a prompt the chat showed (said while this turn reads the session, so the follower does not hear it): the
    * message that shows it goes now, in one try; what stays is tried again by the follower, at its next events.
    */
-  private async takeBack(chatKey: string, to: Conversation, prompt: string): Promise<void> {
+  private async takeBack(chatKey: string, to: Conversation, prompt: string, signal: AbortSignal): Promise<void> {
     const echoes = this.state.chats.echoesOf(chatKey);
     if (!echoes.takeBack(prompt)) return;
-    await takeAwayAll(echoes, prompt, to, 1, this.retractContext(chatKey));
+    await takeAwayAll(echoes, prompt, to, 1, this.retractContext(chatKey, signal));
   }
 
   /** One more try, at an event of the turn, at the messages of prompts the terminal took back that could not be taken away yet. */
-  private async takeBackAgain(chatKey: string, to: Conversation): Promise<void> {
+  private async takeBackAgain(chatKey: string, to: Conversation, signal: AbortSignal): Promise<void> {
     const echoes = this.state.chats.echoesOf(chatKey);
     if (echoes.pending().size === 0) return;
-    await drainTakenBack(echoes, to, this.retractContext(chatKey));
+    await drainTakenBack(echoes, to, this.retractContext(chatKey, signal));
   }
 
-  private retractContext(chatKey: string): RetractContext {
-    return { clock: this.ctx.clock, logger: this.ctx.logger, lang: () => this.state.lang(chatKey) };
+  /** What taking a message away needs here: the turn being cancelled gives up what waits (the message stays kept for the follower). */
+  private retractContext(chatKey: string, cutOff: AbortSignal): RetractContext {
+    return { clock: this.ctx.clock, logger: this.ctx.logger, lang: () => this.state.lang(chatKey), cutOff };
   }
 
   /**

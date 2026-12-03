@@ -510,7 +510,7 @@ last attachment of the first). When that happens the connector sends `user_messa
 (`update.messageId`: the first prompt's id) just before the prompt that took its place, so a client shows what the terminal shows, one
 prompt; both prompts in one look of the transcript are never sent. A prompt with anything under it but attachments (an answer, a tool's
 result, the note `[Request interrupted by user]`) is never retracted: Esc after part of the answer came back leaves the prompt on the
-terminal's screen too, and a conversation rewound over turns that were answered is not touched either. A watch that starts again after a restart of the connector reads the end of the transcript to know which prompts wait, and tells the prompts it finds taken back (again, for one told before, which a client takes no notice of), so the first prompt is taken back whether the second was written before or after the restart; the rest of what is written while the connector is down is not sent, as for every event.
+terminal's screen too, and a conversation rewound over turns that were answered is not touched either. A watch that starts again after a restart of the connector reads the last 4 MiB of the transcript to know which prompts wait, and tells the prompts it finds taken back (again, for one told before, which a client takes no notice of), so the first prompt is taken back whether the second was written before or after the restart; the rest of what is written while the connector is down is not sent, as for every event.
 
 When the terminal that has the conversation open is a **tmux pane**, the phone can talk to it without taking it over: what
 is sent is typed into that terminal, as the person at it would type it, and the replies are read from the transcript as for a

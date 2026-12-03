@@ -22,10 +22,12 @@ interface Shown {
 
 export class TypedEchoes {
   private readonly posted = new Map<string, Shown>();
+  /** Prompts the terminal took back before any message of theirs was recorded (a post that landed late may still be). */
+  private readonly early = new Set<string>();
 
   /** `message` shows `prompt` (or one more block of it). */
   remember(prompt: string, message: MessageId): void {
-    const shown = this.posted.get(prompt) ?? { messages: [], tries: null };
+    const shown = this.posted.get(prompt) ?? { messages: [], tries: this.early.delete(prompt) ? 0 : null };
     this.posted.delete(prompt); // (the newest prompt goes last, so the oldest is the one let go)
     shown.messages.push(message);
     this.posted.set(prompt, shown);
@@ -40,10 +42,21 @@ export class TypedEchoes {
     return this.posted.get(prompt)?.messages ?? [];
   }
 
-  /** The terminal took `prompt` back: false when it was not shown (nothing to take away). */
+  /**
+   * The terminal took `prompt` back: false when it was not shown (nothing to take away now). One whose post is still in flight (it
+   * lands after the reader was cancelled) is remembered as taken back, so that its message goes as soon as it is recorded.
+   */
   takeBack(prompt: string): boolean {
     const shown = this.posted.get(prompt);
-    if (shown === undefined) return false;
+    if (shown === undefined) {
+      this.early.delete(prompt);
+      this.early.add(prompt);
+      for (const oldest of this.early) {
+        if (this.early.size <= ECHOES_KEPT) break;
+        this.early.delete(oldest);
+      }
+      return false;
+    }
     shown.tries ??= 0;
     return true;
   }

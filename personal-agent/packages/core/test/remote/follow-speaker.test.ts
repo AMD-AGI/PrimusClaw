@@ -35,8 +35,13 @@ function speakerThatHangs(
     cwd: "/repo",
   });
   const sends: OutMessage[] = [];
+  const deleted: string[] = [];
   const conversation = {
     caps: { messageIds: true, delete: true, edit: true },
+    delete: (id: string) => {
+      deleted.push(id);
+      return Promise.resolve({ ok: true, value: undefined });
+    },
     send: (message: OutMessage) => {
       sends.push(message);
       return new Promise<never>(() => undefined); // (Teams never answers)
@@ -79,7 +84,7 @@ function speakerThatHangs(
     cutOff,
   );
   speaker.feed(chunk("41", "Said on its own."));
-  return { speaker, sends, held, chunk, echoes };
+  return { speaker, sends, held, chunk, echoes, deleted };
 }
 
 /** Every continuation that is ready runs (no timer, no clock). */
@@ -176,4 +181,27 @@ test("a prompt typed at the terminal whose post lands after the reader was cance
   land("m-1"); // (Teams posts it late)
   await ready();
   assert.deepEqual(echoes.of("u-1"), ["m-1"]);
+});
+
+test("a retraction that comes before the post of a typed prompt lands takes its message away once it is recorded", async () => {
+  const cancel = new AbortController();
+  let land: (id: string) => void = () => undefined;
+  const { speaker, echoes, deleted } = speakerThatHangs(
+    cancel.signal,
+    true,
+    () =>
+      new Promise<string>((resolve) => {
+        land = resolve;
+      }),
+  );
+  void speaker.typed("run the linter", "u-1");
+  await ready();
+  cancel.abort(); // (the reader was stopped to hand the session on; its post is still in flight)
+  await ready();
+  await speaker.retract("u-1"); // (the next reader hears the retraction first: nothing is recorded yet)
+  assert.deepEqual(deleted, []);
+  land("m-1"); // (Teams posts it late)
+  await ready();
+  assert.deepEqual(echoes.of("u-1"), ["m-1"]);
+  assert.deepEqual([...echoes.pending()], [["u-1", 0]], "it is marked as taken back");
 });
