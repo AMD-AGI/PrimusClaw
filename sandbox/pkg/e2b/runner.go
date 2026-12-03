@@ -52,6 +52,26 @@ type CreateRequest struct {
 	AvoidNodes string
 	// Privileged asks SaFE for a privileged sandbox container.
 	Privileged bool
+	// Image replaces the template image when set.
+	Image string
+	// CPU, Memory and EphemeralStorage replace the template quantities when set.
+	CPU              string
+	Memory           string
+	EphemeralStorage string
+	// EphemeralStorageLimit is the Workload ephemeral-storage limit; empty sets none.
+	EphemeralStorageLimit string
+	// GPUs replaces the template GPU count when not nil.
+	GPUs *int
+	// Labels are added to the Workload labels. Platform labels win.
+	Labels map[string]string
+	// NodeLabels are required node labels merged into the Workload customerLabels.
+	NodeLabels map[string]string
+	// Priority is the Workload priority. Nil keeps the default.
+	Priority *int64
+	// Cluster is the resolved multi-pod layout; nil creates one Sandbox pod.
+	Cluster *ClusterPlan
+	// SSHAuthorizedKey is the authorized_keys line the cluster SSH roles trust.
+	SSHAuthorizedKey string
 }
 
 // CreateResult is the running sandbox address.
@@ -69,6 +89,10 @@ type CreateResult struct {
 	// space-separated (including any the create also avoided), or "" when it
 	// prefers none.
 	PreferredNodes string
+	// QueuePosition is the queue position of a pending Workload, 0 when unknown.
+	QueuePosition int
+	// PendingReason is the status text of a pending Workload, when known.
+	PendingReason string
 }
 
 // Runner creates and deletes sandboxes. It must not inject a platform inference key.

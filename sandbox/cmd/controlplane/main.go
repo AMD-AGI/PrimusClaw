@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -462,9 +463,10 @@ func main() {
 		policyStore := newOwnerPolicyStore(k8sCfg, mgr, wmCfg.Namespace, grants)
 		idClient, policySupplied := ownerKeys(ctx, grants, policyStore)
 		opts := e2b.Options{
-			Grants:    grants,
-			Runner:    apiServer,
-			Namespace: grant.Namespace(wmCfg.Namespace),
+			Grants:           grants,
+			Runner:           apiServer,
+			Namespace:        grant.Namespace(wmCfg.Namespace),
+			LabelKeyPrefixes: labelKeyPrefixes(os.Getenv("E2B_LABEL_KEY_PREFIXES")),
 		}
 		if idClient != nil {
 			opts.Identity = idClient
@@ -604,6 +606,18 @@ func ownerKeys(ctx context.Context, grants *grant.Service, store *grant.OwnerPol
 	log.Warn("owner policy was not applied, retrying", "error", err)
 	go retryOwnerPolicy(ctx, grants, *policy)
 	return client, true
+}
+
+// labelKeyPrefixes splits a comma-separated list of label key prefixes,
+// dropping blank entries.
+func labelKeyPrefixes(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 // transientPolicyError reports whether an owner policy error may clear on retry.

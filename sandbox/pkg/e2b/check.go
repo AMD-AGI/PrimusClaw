@@ -5,11 +5,17 @@ package e2b
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/envd/e2b/envdversion"
@@ -70,6 +76,302 @@ const scopeMetadata = metadataPrefix + "scope"
 // scopeAll is the scopeMetadata value that lists every sandbox.
 const scopeAll = "all"
 
+// labelMetadataPrefix starts a metadata key whose remainder is a Workload label key.
+const labelMetadataPrefix = metadataPrefix + "label."
+
+// nodeLabelsMetadata lists required node labels as k=v pairs separated by commas.
+const nodeLabelsMetadata = metadataPrefix + "node-labels"
+
+// priorityMetadata is the Workload priority, an integer from minWorkloadPriority to maxWorkloadPriority.
+const priorityMetadata = metadataPrefix + "priority"
+
+// asyncMetadata "true" makes a create return before the sandbox is running.
+const asyncMetadata = grant.AsyncMetadataKey
+
+// Workload priority range SaFE admits.
+const (
+	minWorkloadPriority int64 = 0
+	maxWorkloadPriority int64 = 2
+)
+
+// reservedLabelKeys are Workload labels the platform writes.
+var reservedLabelKeys = map[string]struct{}{
+	"primus-safe.display.name":     {},
+	"primus-safe.user.id":          {},
+	"primus-safe.workload.id":      {},
+	"primus-safe.cluster.id":       {},
+	"primus-claw/owner-session-id": {},
+	"agent-sandbox.io/grant-id":    {},
+	"agent-sandbox.io/owner-key":   {},
+	"agent-sandbox.io/sandbox-id":  {},
+}
+
+// reservedLabelPrefixes start Workload label keys owned by the platform.
+var reservedLabelPrefixes = []string{"primus-safe.", metadataPrefix}
+
+// reservedNodeLabelKeys are customerLabels keys the platform writes.
+var reservedNodeLabelKeys = map[string]struct{}{
+	"excluded-nodes":  {},
+	"specified-nodes": {},
+}
+
+// workloadExtras are the Workload fields a create sets from its metadata.
+type workloadExtras struct {
+	labels     map[string]string
+	nodeLabels map[string]string
+	priority   *int64
+	async      bool
+}
+
+// parseWorkloadExtras reads the label.*, node-labels, priority and async
+// metadata keys. prefixes are the label keys a caller may set.
+func parseWorkloadExtras(md map[string]string, prefixes []string) (workloadExtras, error) {
+	var out workloadExtras
+	labels, err := workloadLabels(md, prefixes)
+	if err != nil {
+		return out, err
+	}
+	out.labels = labels
+	if out.nodeLabels, err = parseNodeLabels(md[nodeLabelsMetadata]); err != nil {
+		return out, err
+	}
+	if out.priority, err = parsePriority(md[priorityMetadata]); err != nil {
+		return out, err
+	}
+	switch md[asyncMetadata] {
+	case "", "false":
+	case "true":
+		out.async = true
+	default:
+		return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", asyncMetadata+" must be true or false")
+	}
+	return out, nil
+}
+
+// workloadLabels maps each label.<key> metadata key to a Workload label.
+// A malformed key or value is 400, a platform label is 403 metadata_reserved,
+// and a key outside prefixes is 403 metadata_not_allowed.
+func workloadLabels(md map[string]string, prefixes []string) (map[string]string, error) {
+	var out map[string]string
+	for key, value := range md {
+		name, ok := strings.CutPrefix(key, labelMetadataPrefix)
+		if !ok {
+			continue
+		}
+		if errs := validation.IsQualifiedName(name); len(errs) > 0 {
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", key+": "+strings.Join(errs, "; "))
+		}
+		if errs := validation.IsValidLabelValue(value); len(errs) > 0 {
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", key+": "+strings.Join(errs, "; "))
+		}
+		if reservedLabel(name) {
+			return nil, grant.Op(http.StatusForbidden, "metadata_reserved", key)
+		}
+		if !labelPrefixAllowed(name, prefixes) {
+			return nil, grant.Op(http.StatusForbidden, "metadata_not_allowed", key)
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[name] = value
+	}
+	return out, nil
+}
+
+// reservedLabel reports whether a label key is one the platform writes.
+func reservedLabel(name string) bool {
+	if _, ok := reservedLabelKeys[name]; ok {
+		return true
+	}
+	for _, prefix := range reservedLabelPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// labelPrefixAllowed reports whether name equals or starts with one of prefixes.
+func labelPrefixAllowed(name string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if prefix != "" && strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseNodeLabels reads k=v pairs separated by commas. A malformed pair or a
+// repeated key is 400; a key the platform writes is 403 metadata_reserved.
+func parseNodeLabels(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for _, pair := range strings.Split(raw, ",") {
+		key, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok {
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", nodeLabelsMetadata+" entry "+strconv.Quote(pair)+" is not k=v")
+		}
+		if errs := validation.IsQualifiedName(key); len(errs) > 0 {
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", nodeLabelsMetadata+" key "+strconv.Quote(key)+": "+strings.Join(errs, "; "))
+		}
+		if errs := validation.IsValidLabelValue(value); len(errs) > 0 {
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", nodeLabelsMetadata+" value "+strconv.Quote(value)+": "+strings.Join(errs, "; "))
+		}
+		if _, ok := reservedNodeLabelKeys[key]; ok {
+			return nil, grant.Op(http.StatusForbidden, "metadata_reserved", nodeLabelsMetadata+" key "+key)
+		}
+		if _, dup := out[key]; dup {
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", nodeLabelsMetadata+" repeats key "+key)
+		}
+		out[key] = value
+	}
+	return out, nil
+}
+
+// parsePriority reads the Workload priority. Empty is nil; a value that is not
+// an integer within the SaFE range is 400.
+func parsePriority(raw string) (*int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < minWorkloadPriority || n > maxWorkloadPriority {
+		return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox",
+			fmt.Sprintf("%s must be an integer from %d to %d", priorityMetadata, minWorkloadPriority, maxWorkloadPriority))
+	}
+	return &n, nil
+}
+
+// overrideValues are the image and resources that replace the template's.
+type overrideValues struct {
+	image            string
+	cpu              string
+	memory           string
+	ephemeralStorage string
+	// ephemeralStorageLimit is at least ephemeralStorage and within the template max.
+	ephemeralStorageLimit string
+	gpus                  *int
+}
+
+// checkOverrides validates the image and resources of a create against the
+// template overrides. A malformed value is 400 invalid_sandbox; an override
+// the template does not allow is 403 override_not_allowed.
+func checkOverrides(tpl resolvedTemplate, body CreateBody) (overrideValues, error) {
+	var out overrideValues
+	res := body.Resources
+	if res == nil {
+		res = &CreateResources{}
+	}
+	if body.Image == "" && *res == (CreateResources{}) {
+		return out, nil
+	}
+	if tpl.Sealed || tpl.Overrides == nil {
+		return out, grant.Op(http.StatusForbidden, "override_not_allowed", "template "+tpl.ID+" allows no overrides")
+	}
+	if body.Image != "" {
+		if strings.ContainsFunc(body.Image, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", "image must not contain a blank or a control character")
+		}
+		img := tpl.Overrides.Image
+		if img == nil || !img.Allowed || !registryAllowed(body.Image, img.Registries) {
+			return out, grant.Op(http.StatusForbidden, "override_not_allowed", "image "+body.Image)
+		}
+		out.image = body.Image
+	}
+	limits := tpl.Overrides.Resources
+	quantities := []struct {
+		name  corev1.ResourceName
+		value string
+		dst   *string
+	}{
+		{corev1.ResourceCPU, res.CPU, &out.cpu},
+		{corev1.ResourceMemory, res.Memory, &out.memory},
+		{corev1.ResourceEphemeralStorage, res.EphemeralStorage, &out.ephemeralStorage},
+	}
+	for _, item := range quantities {
+		if item.value == "" {
+			continue
+		}
+		q, err := resource.ParseQuantity(item.value)
+		if err != nil || q.Sign() <= 0 {
+			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources "+string(item.name)+" must be a positive quantity")
+		}
+		var max resource.Quantity
+		ok := false
+		if limits != nil {
+			max, ok = limits.Max[item.name]
+		}
+		if !ok || q.Cmp(max) > 0 {
+			return out, grant.Op(http.StatusForbidden, "override_not_allowed", "resources "+string(item.name)+" "+q.String())
+		}
+		*item.dst = q.String()
+	}
+	if res.EphemeralStorageLimit != "" {
+		limit, err := resource.ParseQuantity(res.EphemeralStorageLimit)
+		if err != nil || limit.Sign() <= 0 {
+			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources ephemeralStorageLimit must be a positive quantity")
+		}
+		if out.ephemeralStorage == "" {
+			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources ephemeralStorageLimit requires ephemeralStorage")
+		}
+		if limit.Cmp(resource.MustParse(out.ephemeralStorage)) < 0 {
+			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources ephemeralStorageLimit is below ephemeralStorage")
+		}
+		var max resource.Quantity
+		ok := false
+		if limits != nil {
+			max, ok = limits.Max[corev1.ResourceEphemeralStorage]
+		}
+		if !ok || limit.Cmp(max) > 0 {
+			return out, grant.Op(http.StatusForbidden, "override_not_allowed", "resources ephemeralStorageLimit "+limit.String())
+		}
+		out.ephemeralStorageLimit = limit.String()
+	}
+	if res.GPU != "" {
+		n, err := strconv.Atoi(res.GPU)
+		if err != nil || n < 0 {
+			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources gpu must be a whole number")
+		}
+		if limits == nil || !containsGPUCount(limits.GPUCounts, n) {
+			return out, grant.Op(http.StatusForbidden, "override_not_allowed", "resources gpu "+res.GPU)
+		}
+		out.gpus = &n
+	}
+	return out, nil
+}
+
+// registryAllowed reports whether image is one of registries, or starts with
+// one followed by '/', ':' or '@'.
+func registryAllowed(image string, registries []string) bool {
+	for _, reg := range registries {
+		reg = strings.TrimSuffix(strings.TrimSpace(reg), "/")
+		if reg == "" {
+			continue
+		}
+		if image == reg {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(image, reg); ok && rest != "" && strings.ContainsRune("/:@", rune(rest[0])) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsGPUCount reports whether n is one of counts.
+func containsGPUCount(counts []int32, n int) bool {
+	for _, c := range counts {
+		if int(c) == n {
+			return true
+		}
+	}
+	return false
+}
+
 // callerMetadataKeys may be set by the SDK under agent-sandbox.io/.
 var callerMetadataKeys = map[string]struct{}{
 	"idempotency-key": {},
@@ -88,6 +390,8 @@ var reservedMetadataKeys = map[string]struct{}{
 	"preferred-node":     {},
 	"nodes":              {},
 	"owner-user-id":      {},
+	"cluster-kind":       {},
+	"ssh-key-sealed":     {},
 }
 
 // checkMetadata accepts agent-sandbox.io/ keys, including the caller keys above.
@@ -125,6 +429,10 @@ type resolvedTemplate struct {
 	Workspace string
 	// User marks a user template from the template API rather than the grant list.
 	User bool
+	// Overrides is what a create may replace; nil allows nothing.
+	Overrides *grant.TemplateOverrides
+	// Cluster is the multi-pod layout of a cluster template; nil for one pod.
+	Cluster *grant.ClusterSpec
 }
 
 // resolveTemplate matches an expanded name, or a short name with one expansion.
@@ -202,6 +510,8 @@ func resolvedFrom(id, alias string, gpus int32, body specBody) resolvedTemplate 
 		AcceptedEnvs: body.AcceptedEnvs,
 		Pending:      pending,
 		Workspace:    strings.TrimSpace(body.Workspace),
+		Overrides:    body.Overrides,
+		Cluster:      body.Cluster,
 	}
 }
 
@@ -231,12 +541,14 @@ func templateGPUCount(tpl runtimev1alpha1.GrantTemplate, index int) int32 {
 }
 
 type specBody struct {
-	Sealed            bool     `json:"sealed"`
-	AcceptedEnvs      []string `json:"acceptedEnvs"`
-	Inputs            []string `json:"inputs"`
-	Outputs           []string `json:"outputs"`
-	PendingTimeoutSec int64    `json:"pendingTimeoutSec"`
-	Workspace         string   `json:"workspace"`
+	Sealed            bool                     `json:"sealed"`
+	AcceptedEnvs      []string                 `json:"acceptedEnvs"`
+	Inputs            []string                 `json:"inputs"`
+	Outputs           []string                 `json:"outputs"`
+	PendingTimeoutSec int64                    `json:"pendingTimeoutSec"`
+	Workspace         string                   `json:"workspace"`
+	Overrides         *grant.TemplateOverrides `json:"overrides"`
+	Cluster           *grant.ClusterSpec       `json:"cluster"`
 }
 
 func parseSpec(spec string) (specBody, error) {

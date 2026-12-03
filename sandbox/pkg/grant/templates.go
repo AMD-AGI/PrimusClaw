@@ -318,14 +318,19 @@ func (s *Service) resolveTemplateGPUCounts(ctx context.Context, appRunID string,
 	return nil
 }
 
-// checkResolvedGPUs rejects a template whose card count exceeds the attestation.
+// checkResolvedGPUs rejects a template whose card count, or a GPU count its
+// overrides allow, exceeds the attestation.
 func (s *Service) checkResolvedGPUs(token string, templates []runtimev1alpha1.GrantTemplate) error {
 	limit, err := s.attest.GPULimit(token)
 	if err != nil {
 		return err
 	}
 	for _, tpl := range templates {
-		for _, n := range tpl.GPUCounts {
+		counts := append([]int32(nil), tpl.GPUCounts...)
+		if _, overrides, err := specOverrides(tpl.Spec); err == nil && overrides != nil && overrides.Resources != nil {
+			counts = append(counts, overrides.Resources.GPUCounts...)
+		}
+		for _, n := range counts {
 			if int(n) > limit {
 				return opErr(http.StatusBadRequest, "attestation_invalid", "maxGpusPerSandbox is below a template card count")
 			}
@@ -631,6 +636,100 @@ func sharedMemoryOf(raw json.RawMessage) (*resource.Quantity, error) {
 		return nil, fmt.Errorf("gpu may set only sharedMemory (count, product and resourceName are ignored): %w", err)
 	}
 	return gpu.SharedMemory, nil
+}
+
+// TemplateOverrides is the "overrides" object of a template spec: the image
+// and resources a sandbox create may replace.
+type TemplateOverrides struct {
+	Image     *ImageOverride    `json:"image,omitempty"`
+	Resources *ResourceOverride `json:"resources,omitempty"`
+}
+
+// ImageOverride allows a create to replace the template image with one from
+// the listed registries.
+type ImageOverride struct {
+	Allowed    bool     `json:"allowed"`
+	Registries []string `json:"registries,omitempty"`
+}
+
+// ResourceOverride bounds the cpu, memory and ephemeral-storage a create may
+// ask for, and lists the GPU counts it may choose.
+type ResourceOverride struct {
+	Max       map[corev1.ResourceName]resource.Quantity `json:"max,omitempty"`
+	GPUCounts []int32                                   `json:"gpuCounts,omitempty"`
+}
+
+// specOverrides reads the sealed flag and the overrides object at the top of a template spec.
+func specOverrides(spec string) (bool, *TemplateOverrides, error) {
+	if spec == "" {
+		return false, nil, nil
+	}
+	var body struct {
+		Sealed    bool               `json:"sealed"`
+		Overrides *TemplateOverrides `json:"overrides"`
+	}
+	if err := json.Unmarshal([]byte(spec), &body); err != nil {
+		return false, nil, err
+	}
+	return body.Sealed, body.Overrides, nil
+}
+
+// checkOverrides rejects overrides on a sealed template, an empty registry
+// entry, a max for any resource other than cpu, memory and ephemeral-storage,
+// a max that is not positive, and a negative GPU count.
+func checkOverrides(sealed bool, o *TemplateOverrides) error {
+	if o == nil {
+		return nil
+	}
+	if sealed {
+		return fmt.Errorf("a sealed template cannot set overrides")
+	}
+	if o.Image != nil {
+		for _, reg := range o.Image.Registries {
+			if strings.TrimSpace(reg) == "" || strings.ContainsFunc(reg, unicode.IsSpace) {
+				return fmt.Errorf("overrides.image.registries has an empty or blank entry %q", reg)
+			}
+		}
+	}
+	if o.Resources != nil {
+		for name, q := range o.Resources.Max {
+			if !sized(name) {
+				return fmt.Errorf("overrides.resources.max may set only cpu, memory and ephemeral-storage, not %s", name)
+			}
+			if q.Sign() <= 0 {
+				return fmt.Errorf("overrides.resources.max.%s must be positive, got %s", name, q.String())
+			}
+		}
+		for _, n := range o.Resources.GPUCounts {
+			if n < 0 {
+				return fmt.Errorf("overrides.resources.gpuCounts must not be negative, got %d", n)
+			}
+		}
+	}
+	return nil
+}
+
+// validateTemplateOverrides rejects a template whose overrides object cannot
+// be read or fails checkOverrides. reason is the error reason of the caller
+// (invalid_grant, invalid_owner_policy).
+func validateTemplateOverrides(templates []runtimev1alpha1.GrantTemplate, reason string) error {
+	for _, tpl := range templates {
+		sealed, overrides, err := specOverrides(tpl.Spec)
+		if err != nil {
+			return specError(reason, tpl.Name, err)
+		}
+		if err := checkOverrides(sealed, overrides); err != nil {
+			return opWrap(http.StatusBadRequest, reason, "template "+tpl.Name+": "+err.Error(), err)
+		}
+		cluster, err := specCluster(tpl.Spec)
+		if err != nil {
+			return specError(reason, tpl.Name, err)
+		}
+		if err := checkCluster(sealed, cluster); err != nil {
+			return opWrap(http.StatusBadRequest, reason, "template "+tpl.Name+": "+err.Error(), err)
+		}
+	}
+	return nil
 }
 
 func digestOf(image string) string {

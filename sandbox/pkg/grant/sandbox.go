@@ -581,7 +581,7 @@ func endOne(g *runtimev1alpha1.SandboxGrant, sandboxID, reason string, now time.
 	ref.SandboxName = ""
 	ref.Namespace = ""
 	ref.NodeName = ""
-	ref.Metadata = nil
+	ref.Metadata = endedMetadata(ref.Metadata)
 	ref.Inputs = nil
 	ref.Outputs = nil
 	g.Status.Sandboxes[idx] = ref
@@ -601,6 +601,19 @@ func endOne(g *runtimev1alpha1.SandboxGrant, sandboxID, reason string, now time.
 		g.Status.GPUSeconds += seconds
 	}
 	return nil
+}
+
+// AsyncMetadataKey is the sandbox metadata key whose value "true" marks a
+// create that returned before the sandbox was running.
+const AsyncMetadataKey = "agent-sandbox.io/async"
+
+// endedMetadata is the metadata an ended ref keeps: only AsyncMetadataKey
+// when it is "true", else nil.
+func endedMetadata(md map[string]string) map[string]string {
+	if md[AsyncMetadataKey] != "true" {
+		return nil
+	}
+	return map[string]string{AsyncMetadataKey: "true"}
 }
 
 // chargedGPUSeconds is the GPU time a sandbox ending at now spends from the grant budget.

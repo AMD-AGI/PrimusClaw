@@ -65,7 +65,7 @@ A template id has the form `e2b-<name>-g<gpus>`, one per GPU count listed for th
 
 A template fixes:
 
-- the image, pinned by digest; the caller cannot change it;
+- the image, pinned by digest; the caller cannot change it unless the template sets `overrides`;
 - the startup steps and environment;
 - `acceptedEnvs`: the only environment variables a caller may pass; others return `403 env_not_allowed`;
 - `sealed`, `inputs`, `outputs`: the sealed mode and its directories.
@@ -119,6 +119,32 @@ A SaFE Workload takes one CPU and one memory value per sandbox: it is sent the l
 The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) and nothing is registered when a value is zero, negative or not a quantity, a request exceeds its limit, `gpu.sharedMemory` exceeds the memory limit, `resources` on a GPU template names anything other than `cpu`, `memory` and `ephemeral-storage` (the GPU count is not set there), `gpu` sets a key other than `sharedMemory`, `count`, `product` and `resourceName`, or a template without GPU counts sets `gpu.sharedMemory`. A template without GPU counts keeps its `resources` as written; its `cpu`, `memory` and `ephemeral-storage` are checked the same way.
 
 `gpu.count`, `gpu.product` and `gpu.resourceName` (the CodeInterpreter `gpu` fields) are accepted and ignored, as before: the card count is `perGpuCount` and the resource is `amd.com/gpu`. A policy stored with them keeps applying.
+
+### Overrides
+
+A template may let a create replace its image and resources with the top-level spec field `overrides`:
+
+```json
+{
+  "fromImage": "<image>@sha256:<digest>",
+  "overrides": {
+    "image": { "allowed": true, "registries": ["docker.io/rocm/primusclaw", "harbor.x/primus-claw"] },
+    "resources": {
+      "max": { "cpu": "96", "memory": "1024Gi", "ephemeral-storage": "400Gi" },
+      "gpuCounts": [0, 1, 2, 4, 8]
+    }
+  }
+}
+```
+
+| Field                        | Meaning                                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------------------- |
+| `image.allowed`              | `true` lets a create set `image`                                                              |
+| `image.registries`           | An image must equal an entry or start with an entry followed by `/`, `:` or `@`               |
+| `resources.max`              | Upper bound of `cpu`, `memory` and `ephemeral-storage`; a resource not listed cannot be set    |
+| `resources.gpuCounts`        | The GPU counts a create may choose                                                            |
+
+The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `overrides` is set on a sealed template, a registry entry is empty, a `max` value is not a positive quantity or names a resource other than `cpu`, `memory` and `ephemeral-storage`, or a GPU count is negative. On a grant, every GPU count in `gpuCounts` must also be within the attestation `maxGpusPerSandbox`.
 
 ### User templates
 
@@ -234,6 +260,57 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
 - A `system-admin` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
 
+## Create options
+
+A create that sets none of the fields and metadata keys below behaves as described above.
+
+### Image and resources
+
+`POST /sandboxes` accepts two optional fields, applied when the template `overrides` allow them:
+
+```json
+{
+  "templateID": "<template-id>",
+  "image": "docker.io/rocm/primusclaw:<tag>",
+  "resources": { "cpu": "32", "memory": "256Gi", "gpu": "2", "ephemeralStorage": "200Gi" }
+}
+```
+
+Each field replaces the template value; an empty field keeps it. `cpu`, `memory` and `ephemeralStorage` are Kubernetes quantities greater than zero and at most the template `max`; `gpu` is a whole number listed in `gpuCounts`. `ephemeralStorageLimit` sets an ephemeral-storage limit above the request: it requires `ephemeralStorage` in the same create, is at least that value, and is at most the template `max` of `ephemeral-storage`. The GPU quota is charged for the GPU count the sandbox runs with.
+
+- A malformed value (not a quantity, zero or negative, a GPU count that is not a whole number) returns `400 invalid_sandbox`.
+- Any override on a template without `overrides`, on a sealed template, or outside what `overrides` allows returns `403 override_not_allowed`.
+
+### Metadata keys
+
+| Key                                | Value                  | Effect                                                                 |
+| ---------------------------------- | ---------------------- | ---------------------------------------------------------------------- |
+| `agent-sandbox.io/label.<key>`     | label value            | Workload label `<key>=<value>`                                         |
+| `agent-sandbox.io/node-labels`     | `k=v,k=v`              | Required node labels, merged into the Workload `customerLabels`        |
+| `agent-sandbox.io/priority`        | `0`, `1` or `2`        | Workload priority; default `2`                                         |
+| `agent-sandbox.io/async`           | `true` or `false`      | `true` returns `202` before the sandbox is running                     |
+
+- `label.<key>`: the key must be a Kubernetes qualified name and the value a label value (`400 invalid_sandbox`). The key must equal or start with one of the prefixes in `controlplane.config.e2bLabelKeyPrefixes` (`E2B_LABEL_KEY_PREFIXES`, comma-separated), else `403 metadata_not_allowed`; with no prefixes configured every `label.*` key is refused. Labels the platform writes (`primus-safe.*`, `agent-sandbox.io/*`, `primus-claw/owner-session-id`) return `403 metadata_reserved`.
+- `node-labels`: each key and value must be a Kubernetes label key and value, and a key appears once (`400 invalid_sandbox`). `excluded-nodes` and `specified-nodes` return `403 metadata_reserved`.
+- `priority`: a value that is not an integer from 0 to 2 returns `400 invalid_sandbox`.
+- `async`: any value other than `true` or `false` returns `400 invalid_sandbox`.
+
+### Async create
+
+With `agent-sandbox.io/async: "true"` the create returns `202 Accepted` once the quota is charged. The body carries `sandboxID`, `templateID`, `envdAccessToken`, `metadata` and `state: "pending"`. The control plane keeps placing the sandbox with the same pending timeout; a sandbox that fails or is not running in time is ended.
+
+- A replay of the idempotency key returns `202` with `state: "pending"` while the sandbox is pending, `201` once it runs, and `410 idempotency_key_spent` after it ended.
+- `DELETE /sandboxes/{id}` of a pending sandbox ends it as `killed` and removes its Workload.
+- `GET /sandboxes/{id}` returns `200` for an async sandbox in every state:
+
+| `state`   | Extra fields                                                                                                 |
+| --------- | ------------------------------------------------------------------------------------------------------------ |
+| `pending` | `queuePosition`: the Workload queue position, when known; `pendingReason`: the last Workload status text      |
+| `running` | none                                                                                                         |
+| `ended`   | `endReason`: the end reason, such as `killed`, `pending_timeout: ...` or `sandbox_create_failed: ...`; `endAt` is the end time |
+
+A sandbox created without `async` returns `404` from `GET` unless it is running. Lists, metrics and logs show only running sandboxes.
+
 ## Example
 
 ```python
@@ -321,8 +398,10 @@ from e2b import Sandbox
 | 400    | `template_field_not_allowed` | A non-admin caller set a restricted template field |
 | 403    | `template_not_allowed`  | Template is not allowed for the caller            |
 | 403    | `env_not_allowed`       | Environment variable is not accepted              |
-| 403    | `metadata_reserved`     | Metadata key is reserved by the platform          |
-| 403    | `metadata_not_allowed`  | Metadata key is outside `agent-sandbox.io/`, `claw.io/` and `hyperloom.` |
+| 400    | `invalid_sandbox`       | A create field or metadata value is malformed     |
+| 403    | `metadata_reserved`     | Metadata key, label or node label is reserved by the platform |
+| 403    | `metadata_not_allowed`  | Metadata key is outside `agent-sandbox.io/`, `claw.io/` and `hyperloom.`, or a label key is not allowed |
+| 403    | `override_not_allowed`  | Image or resource override is not allowed by the template |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
 | 404    | `template_not_found`    | No template the caller may use has this id        |

@@ -406,6 +406,10 @@ spec:
             - name: REGISTRY_SECRET
               value: {{ .Values.controlplane.config.registrySecret | quote }}
             {{- end }}
+            {{- if .Values.controlplane.config.e2bLabelKeyPrefixes }}
+            - name: E2B_LABEL_KEY_PREFIXES
+              value: {{ .Values.controlplane.config.e2bLabelKeyPrefixes | quote }}
+            {{- end }}
             {{- with .Values.controlplane.config.identity }}
             {{- if and .tokenUrl (not .introspectUrl) }}
             {{- fail "controlplane.config.identity.tokenUrl requires controlplane.config.identity.introspectUrl" }}

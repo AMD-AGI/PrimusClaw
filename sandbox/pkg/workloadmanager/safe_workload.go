@@ -198,7 +198,11 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	name := req.SandboxID
 	// SaFE admits a privileged Workload only on the claims of an identity assertion.
 	if c.attestWorkloads || req.OwnerKey || req.Privileged {
-		token, err := c.identityAttestation(ctx, req, name, gpuCount(ci))
+		gpus := effectiveGPUs(req, ci)
+		if req.Cluster != nil {
+			gpus = int(req.Cluster.TotalGPUs())
+		}
+		token, err := c.identityAttestation(ctx, req, name, gpus)
 		if err != nil {
 			return nil, err
 		}
@@ -355,6 +359,7 @@ func (c *SafeWorkloadCreator) Present(ctx context.Context, name string) (bool, e
 }
 
 // Observe reports whether a sandbox Workload is running, still pending, finished, or gone.
+// A pending result carries status.queuePosition and the Workload status text.
 func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2b.CreateResult, string, error) {
 	if c == nil || c.dynamic == nil || !strings.HasPrefix(sandboxID, e2bSandboxPrefix) {
 		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
@@ -401,7 +406,8 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 			PreferredNodes: workloadPreferredNodes(obj),
 		}, e2b.WorkloadRunning, nil
 	default:
-		return e2b.CreateResult{}, e2b.WorkloadPending, nil
+		position, _, _ := unstructured.NestedInt64(obj.Object, "status", "queuePosition")
+		return e2b.CreateResult{QueuePosition: int(position), PendingReason: workloadFailureText(obj)}, e2b.WorkloadPending, nil
 	}
 }
 
@@ -846,6 +852,9 @@ func firstPodFailure(obj *unstructured.Unstructured) string {
 
 // address reads the pod IP from workload status, then from a pod labeled with the workload id.
 func (c *SafeWorkloadCreator) address(ctx context.Context, obj *unstructured.Unstructured, workspace, name string) (string, string, bool) {
+	if roles, ok := clusterRoles(obj); ok {
+		return clusterAddress(obj, roles)
+	}
 	if ip, node, ok := addressFromStatus(obj); ok {
 		return ip, node, true
 	}
@@ -933,30 +942,59 @@ func validateWorkloadRequest(req e2b.CreateRequest) error {
 	return nil
 }
 
+// workloadObject builds the SaFE Workload of a sandbox from its CodeInterpreter.
+// The request image, cpu, memory, ephemeral storage, GPU count and priority
+// replace the template values when set; request labels and node labels are
+// added, and the platform labels and customerLabels win over them.
 func workloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter) (*unstructured.Unstructured, error) {
 	if ci.Spec.Template == nil || ci.Spec.Template.FromImage == "" {
 		return nil, fmt.Errorf("template %s has no image", req.TemplateID)
 	}
+	image := ci.Spec.Template.FromImage
+	if req.Image != "" {
+		image = req.Image
+	}
+	if req.Cluster != nil {
+		return clusterWorkloadObject(name, req, ci, image)
+	}
 	cpu, memory := resourcePair(ci.Spec.Template.Resources)
+	if req.CPU != "" {
+		cpu = req.CPU
+	}
+	if req.Memory != "" {
+		memory = req.Memory
+	}
 	if cpu == "" || memory == "" {
 		return nil, fmt.Errorf("template %s has no cpu or memory", req.TemplateID)
+	}
+	storageSize := ephemeralStorage(ci.Spec.Template.Resources)
+	if req.EphemeralStorage != "" {
+		storageSize = req.EphemeralStorage
 	}
 	resource := map[string]any{
 		"replica":          int64(1),
 		"cpu":              cpu,
 		"memory":           memory,
-		"ephemeralStorage": ephemeralStorage(ci.Spec.Template.Resources),
+		"ephemeralStorage": storageSize,
 	}
-	if ci.Spec.GPU != nil && ci.Spec.GPU.Count > 0 {
-		resource["gpu"] = strconv.Itoa(ci.Spec.GPU.Count)
-		if ci.Spec.GPU.SharedMemory != "" {
+	if req.EphemeralStorageLimit != "" {
+		resource["ephemeralStorageLimit"] = req.EphemeralStorageLimit
+	}
+	gpus := effectiveGPUs(req, ci)
+	if gpus > 0 {
+		resource["gpu"] = strconv.Itoa(gpus)
+		if ci.Spec.GPU != nil && ci.Spec.GPU.SharedMemory != "" {
 			resource["sharedMemory"] = ci.Spec.GPU.SharedMemory
 		}
 	}
+	priority := workloadPriority
+	if req.Priority != nil {
+		priority = *req.Priority
+	}
 	spec := map[string]any{
 		"workspace":               req.Workspace,
-		"images":                  []any{ci.Spec.Template.FromImage},
-		"priority":                workloadPriority,
+		"images":                  []any{image},
+		"priority":                priority,
 		"ttlSecondsAfterFinished": workloadTTLSeconds,
 		"maxRetry":                int64(0),
 		"groupVersionKind": map[string]any{
@@ -967,12 +1005,18 @@ func workloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.Code
 	}
 	env := sandboxEnv(ci.Spec.Template.Environment, req.Env)
 	applyTemplateRuntime(ci.Spec.Template, env)
-	for key, value := range platformSandboxEnv(req, gpuCount(ci)) {
+	for key, value := range platformSandboxEnv(req, gpus) {
 		env[key] = value
 	}
 	if len(env) > 0 {
 		spec["env"] = env
 	}
+	return finishWorkloadObject(name, req, ci, spec)
+}
+
+// finishWorkloadObject adds the template host paths, workspace storage mode,
+// node placement, secrets, labels and annotations to spec and wraps it in a Workload.
+func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, spec map[string]any) (*unstructured.Unstructured, error) {
 	paths := templateHostPaths(ci.Spec.Template)
 	if len(paths) > 0 {
 		spec["hostpath"] = paths
@@ -997,6 +1041,9 @@ func workloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.Code
 	avoid := strings.TrimSpace(req.AvoidNodes)
 	preferred := preferredNodes(ci.Spec.Template.PreferredNodes, avoid)
 	customerLabels := map[string]any{}
+	for key, value := range req.NodeLabels {
+		customerLabels[key] = value
+	}
 	if avoid != "" {
 		customerLabels[excludedNodesLabel] = avoid
 	}
@@ -1009,11 +1056,13 @@ func workloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.Code
 	if req.SigningKeyPEM != "" {
 		spec["secrets"] = []any{map[string]any{"id": signingSecretName(req.SandboxID), "type": "general"}}
 	}
-	labels := map[string]any{
-		safeDisplayNameLabel: req.Role,
-		ownerSessionIDLabel:  req.SessionID,
-		sandboxIDLabel:       name,
+	labels := map[string]any{}
+	for key, value := range req.Labels {
+		labels[key] = value
 	}
+	labels[safeDisplayNameLabel] = req.Role
+	labels[ownerSessionIDLabel] = req.SessionID
+	labels[sandboxIDLabel] = name
 	if req.UserID != "" {
 		labels[safeUserIDLabel] = req.UserID
 	}
@@ -1134,6 +1183,15 @@ func gpuCount(ci *runtimev1alpha1.CodeInterpreter) int {
 		return 0
 	}
 	return ci.Spec.GPU.Count
+}
+
+// effectiveGPUs is the GPU count the Workload requests: the request count when
+// set, else the template count.
+func effectiveGPUs(req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter) int {
+	if req.GPUs != nil {
+		return *req.GPUs
+	}
+	return gpuCount(ci)
 }
 
 // rocrVisibleDevices lists GPU indexes from zero. One GPU is "0".
