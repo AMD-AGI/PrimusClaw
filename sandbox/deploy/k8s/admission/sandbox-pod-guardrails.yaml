@@ -30,13 +30,17 @@
 # any seccomp profile and any capability added or dropped. There a container may
 # have no seccomp profile at all (Unconfined is still refused) and need not drop
 # ALL (it still may add nothing outside the list above). Everything else holds.
+# A Pod labeled primus-safe.sandbox.privileged=true in a namespace the parameter key
+# privileged.namespaces lists may be privileged, allow privilege escalation and keep
+# any capabilities; everything else holds. A virtual-kubelet namespace never gets
+# that exemption.
 # Running Pods are not affected; only creation (and ephemeral containers) is checked.
 #
 # Parameters: ConfigMap kube-system/sandbox-pod-guardrails, one key per namespace
 # whose sandboxes may mount host paths, value = comma-separated allowed roots
-# (a path equal to a root or below it), and the key virtual-kubelet.namespaces,
-# a comma-separated list of namespaces (a namespace name cannot contain a dot, so
-# the key never collides with one). A missing ConfigMap refuses every sandbox Pod
+# (a path equal to a root or below it), and the keys virtual-kubelet.namespaces and
+# privileged.namespaces, each a comma-separated list of namespaces (a namespace name
+# cannot contain a dot, so the keys never collide with one). A missing ConfigMap refuses every sandbox Pod
 # (parameterNotFoundAction: Deny).
 #
 # The parameters name a deployment's own namespaces, so they live in that
@@ -111,6 +115,11 @@ spec:
   - name: virtualKubeletNamespace
     expression: >-
       params.?data.orValue({})[?'virtual-kubelet.namespaces'].orValue('').split(',').map(n, n.trim()).exists(n, n == request.namespace)
+  - name: privilegedExempt
+    expression: >-
+      !variables.virtualKubeletNamespace &&
+      object.metadata.?labels.orValue({})[?'primus-safe.sandbox.privileged'].orValue('') == 'true' &&
+      params.?data.orValue({})[?'privileged.namespaces'].orValue('').split(',').map(n, n.trim()).exists(n, n == request.namespace)
   - name: podSeccompType
     expression: object.spec.?securityContext.?seccompProfile.?type.orValue('')
   - name: allowedSeccompTypes
@@ -178,15 +187,15 @@ spec:
       !object.spec.?hostNetwork.orValue(false) && !object.spec.?hostPID.orValue(false) && !object.spec.?hostIPC.orValue(false)
     reason: Forbidden
     message: 'sandbox pod: hostNetwork, hostPID and hostIPC are not allowed'
-  - expression: size(variables.bad_privileged) == 0
+  - expression: variables.privilegedExempt || size(variables.bad_privileged) == 0
     reason: Forbidden
     messageExpression: >-
       'sandbox pod: ' + variables.bad_privileged.join(',') + ': privileged containers are not allowed'
-  - expression: size(variables.bad_allowPrivilegeEscalation) == 0
+  - expression: variables.privilegedExempt || size(variables.bad_allowPrivilegeEscalation) == 0
     reason: Forbidden
     messageExpression: >-
       'sandbox pod: ' + variables.bad_allowPrivilegeEscalation.join(',') + ': securityContext.allowPrivilegeEscalation must be false'
-  - expression: size(variables.bad_capabilities) == 0
+  - expression: variables.privilegedExempt || size(variables.bad_capabilities) == 0
     reason: Forbidden
     messageExpression: >-
       'sandbox pod: ' + variables.bad_capabilities.join(',') +

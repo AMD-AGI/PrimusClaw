@@ -58,6 +58,9 @@ const pendingTimeoutMetadata = metadataPrefix + "pending-timeout"
 // workspaceMetadata selects the SaFE workspace of an identity-key sandbox.
 const workspaceMetadata = metadataPrefix + "workspace"
 
+// privilegedMetadata "true" requests a privileged sandbox for an identity-key create.
+const privilegedMetadata = metadataPrefix + "privileged"
+
 // ownerUserMetadata is the owner user id shown to a system-admin listing.
 const ownerUserMetadata = metadataPrefix + "owner-user-id"
 
@@ -74,6 +77,7 @@ var callerMetadataKeys = map[string]struct{}{
 	"pending-timeout": {},
 	"priority":        {},
 	"workspace":       {},
+	"privileged":      {},
 }
 
 // reservedMetadataKeys are assigned by the platform and rejected from callers.

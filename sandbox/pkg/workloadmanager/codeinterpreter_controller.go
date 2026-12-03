@@ -738,7 +738,7 @@ func (r *CodeInterpreterReconciler) buildPodTemplate(ci *runtimev1alpha1.CodeInt
 
 	podMeta := sandboxv1alpha1.PodMetadata{}
 	if tmpl.Labels != nil {
-		podMeta.Labels = tmpl.Labels
+		podMeta.Labels = withoutPrivilegedLabel(tmpl.Labels)
 	}
 	if tmpl.Annotations != nil {
 		podMeta.Annotations = tmpl.Annotations
