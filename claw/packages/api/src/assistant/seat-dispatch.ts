@@ -970,7 +970,7 @@ const SEND_NOW_KEY = sendKey("\u0000send_now");
 
 /**
  * `work_send` with `send_now` to a task waiting for its seat's terminal: the user said not to wait, so the task, as it was approved,
- * is typed into that terminal now (`planNow`) and Claude Code queues it behind the turn running there. Only the user's own message,
+ * is typed into that terminal now (`planNow`): Claude Code starts it at once when no turn runs there, else queues it behind the turn there. Only the user's own message,
  * signed in, and a turn that read nothing Claw did not write may say it (as a card is pressed by them): a report or a text an agent
  * wrote never does. Typed once per router turn: the same call again answers that it was sent.
  */

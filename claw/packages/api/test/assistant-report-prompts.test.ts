@@ -294,7 +294,7 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   assert.match(stuck, /transcript was last written 52 h ago/, stuck);
   assert.match(stuck, /can be typed into it now/, stuck);
   assert.match(stuck, /send_now/, stuck);
-  assert.match(stuck, /with no free slot of the user's for another unfinished item it stays queued, and the answer says so/, stuck);
+  assert.match(stuck, /Claude Code starts it at once when no turn runs there, else queues it behind the turn there; with no free slot of the user's for another unfinished item it stays queued, and the answer says so/, stuck);
   assert.match(stuck, /otherwise it is sent when the seat is next free: the turn there ends or, for a terminal at its prompt, the user has a free slot/, stuck);
   assert.match(stuck, /status looks wrong/i, stuck);
   assert.match(stuck, /tell the user/i, stuck);
@@ -360,6 +360,7 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   assert.match(section, /in_terminal: that session is open in a terminal on its machine/);
   assert.match(section, /send_now/);
   assert.match(section, /at once if the terminal is at its prompt and the user has a free slot for another unfinished item/);
+  assert.match(section, /typed into that terminal now: Claude Code starts it at once when no turn runs there, else queues it behind the turn running there, as in an attached chat/);
   assert.match(section, /handed to the connector to type in now and, as its note says, starts at once when no turn runs there, else after the turn running there, and that the user is told if it cannot be typed in/);
   assert.match(section, /terminal_waiting_for_person[^;]*the task goes after they have answered and the turn there has ended/);
   assert.match(section, /never tell the user to end, close or exit a terminal/i);
