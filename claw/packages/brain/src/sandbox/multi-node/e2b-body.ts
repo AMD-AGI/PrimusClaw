@@ -14,7 +14,7 @@
  * Kept import-free of config so it is a pure function of its inputs.
  */
 
-import { E2B_METADATA, e2bLabelMetadata, e2bNodeLabels, e2bPriority } from "../e2b-client.js";
+import { E2B_METADATA, e2bLabelMetadata, e2bNodeLabels, e2bPendingTimeout, e2bPriority } from "../e2b-client.js";
 import { resolvePdClusterReplicas, type MultiNodePromptSpec } from "./prompt-flags.js";
 import { BACKEND_ENV, MESSAGE_ENV, SESSION_ENV, shellWords } from "./cluster-common.js";
 
@@ -44,7 +44,7 @@ export interface ClusterCreateParams {
   idempotencyKey: string;
   /** Running lifetime in seconds, shutdown buffer included. */
   timeoutSec: number;
-  /** Seconds the control plane waits for the cluster to run; absent keeps the template value. */
+  /** Seconds the control plane waits for the cluster to run; 0 or absent is unbounded. */
   pendingTimeoutSec?: number;
   nodeLabels?: Record<string, string>;
 }
@@ -158,10 +158,8 @@ export function buildClusterCreateBody(p: ClusterCreateParams, ephemeralGi: numb
     [E2B_METADATA.idempotencyKey]: p.idempotencyKey,
     [E2B_METADATA.workspace]: p.namespace,
     [E2B_METADATA.priority]: e2bPriority(CLUSTER_PRIORITY),
+    [E2B_METADATA.pendingTimeout]: e2bPendingTimeout((p.pendingTimeoutSec ?? 0) * 1000),
   };
-  if (p.pendingTimeoutSec && p.pendingTimeoutSec > 0) {
-    metadata[E2B_METADATA.pendingTimeout] = String(Math.min(86_400, Math.ceil(p.pendingTimeoutSec)));
-  }
   const nodeLabels = e2bNodeLabels(p.nodeLabels);
   if (nodeLabels) metadata[E2B_METADATA.nodeLabels] = nodeLabels;
   return {

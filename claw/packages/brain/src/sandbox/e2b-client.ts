@@ -129,6 +129,19 @@ export function e2bNodeLabels(nodeLabels: Record<string, string> | undefined): s
   return entries.length ? entries.map(([k, v]) => `${k}=${v}`).join(",") : undefined;
 }
 
+/** The control plane's ceiling on `agent-sandbox.io/pending-timeout`, in seconds. */
+export const E2B_MAX_PENDING_TIMEOUT_SEC = 86_400;
+
+/**
+ * The `pending-timeout` metadata value for a wait of `waitMs`: whole seconds from
+ * 1 to the ceiling, and the ceiling for an unbounded wait (0), since an absent
+ * value leaves the control plane's shorter default.
+ */
+export function e2bPendingTimeout(waitMs: number): string {
+  if (!(waitMs > 0)) return String(E2B_MAX_PENDING_TIMEOUT_SEC);
+  return String(Math.min(E2B_MAX_PENDING_TIMEOUT_SEC, Math.max(1, Math.ceil(waitMs / 1000))));
+}
+
 /** A SaFE workload priority clamped to the control plane's 0 to 2. */
 export function e2bPriority(priority: number): string {
   return String(Math.min(2, Math.max(0, Math.trunc(Number.isFinite(priority) ? priority : 0))));
