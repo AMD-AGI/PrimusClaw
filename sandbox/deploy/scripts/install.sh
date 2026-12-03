@@ -245,22 +245,24 @@ dns_name_ok() {
     esac
 }
 
-# validate_namespace_list checks a comma-separated list of namespaces named by var.
+# validate_namespace_list checks a comma-separated list of distinct namespaces named by var.
 validate_namespace_list() {
-    local var="$1" value="$2" ns
+    local var="$1" value="$2" ns seen=","
     local -a list
     IFS=',' read -r -a list <<<"${value}"
     for ns in "${list[@]}"; do
         ns="${ns// /}"
-        [[ -z "${ns}" ]] || dns_name_ok "${ns}" label \
-            || err "${var} must list namespaces (DNS labels), got ${ns}"
+        [[ -n "${ns}" ]] || continue
+        dns_name_ok "${ns}" label || err "${var} must list namespaces (DNS labels), got ${ns}"
+        [[ "${seen}" != *",${ns},"* ]] || err "${var} lists ${ns} more than once"
+        seen+="${ns},"
     done
 }
 
 # validate_sandbox_guardrails checks the guardrails variables before the cluster is changed.
 validate_sandbox_guardrails() {
     [[ "${INSTALL_SANDBOX_GUARDRAILS}" == "true" ]] || return 0
-    local action entry ns roots root
+    local action entry ns roots root seen_actions="," seen_ns=","
     local -a actions entries root_list
     IFS=',' read -r -a actions <<<"${SANDBOX_GUARDRAILS_ACTIONS// /}"
     [[ ${#actions[@]} -gt 0 ]] || err "SANDBOX_GUARDRAILS_ACTIONS is empty"
@@ -269,6 +271,8 @@ validate_sandbox_guardrails() {
             Deny|Warn|Audit) ;;
             *) err "SANDBOX_GUARDRAILS_ACTIONS takes Deny, Warn and Audit, got ${action}" ;;
         esac
+        [[ "${seen_actions}" != *",${action},"* ]] || err "SANDBOX_GUARDRAILS_ACTIONS lists ${action} more than once"
+        seen_actions+="${action},"
     done
     if [[ ",${SANDBOX_GUARDRAILS_ACTIONS// /}," == *",Deny,"* && ",${SANDBOX_GUARDRAILS_ACTIONS// /}," == *",Warn,"* ]]; then
         err "SANDBOX_GUARDRAILS_ACTIONS cannot hold both Deny and Warn"
@@ -281,6 +285,8 @@ validate_sandbox_guardrails() {
         ns="${entry%%=*}"
         roots="${entry#*=}"
         dns_name_ok "${ns}" label || err "SANDBOX_GUARDRAILS_HOSTPATHS: ${ns} is not a namespace"
+        [[ "${seen_ns}" != *",${ns},"* ]] || err "SANDBOX_GUARDRAILS_HOSTPATHS lists ${ns} more than once"
+        seen_ns+="${ns},"
         IFS=',' read -r -a root_list <<<"${roots}"
         [[ ${#root_list[@]} -gt 0 ]] || err "SANDBOX_GUARDRAILS_HOSTPATHS: ${ns} lists no root"
         for root in "${root_list[@]}"; do
@@ -369,9 +375,9 @@ ensure_sandbox_guardrails() {
     fi
     [[ -f "${GUARDRAILS_YAML}" ]] || err "missing ${GUARDRAILS_YAML}"
     if [[ "${DRY_RUN}" != "true" ]] \
-       && ! kubectl api-resources --api-group=admissionregistration.k8s.io -o name 2>/dev/null \
-            | grep -qx 'validatingadmissionpolicies.admissionregistration.k8s.io'; then
-        warn "the cluster serves no ValidatingAdmissionPolicy; sandbox-pod-guardrails skipped"
+       && ! kubectl get --raw /apis/admissionregistration.k8s.io/v1 2>/dev/null \
+            | grep -q '"name":"validatingadmissionpolicies"'; then
+        warn "the cluster serves no admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy; sandbox-pod-guardrails skipped"
         return 0
     fi
     create_if_missing configmap sandbox-pod-guardrails kube-system guardrails_params_manifest

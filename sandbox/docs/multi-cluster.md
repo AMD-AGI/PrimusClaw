@@ -112,7 +112,9 @@ Run these steps against the remote cluster.
      `SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES`, and the binding with
      `SANDBOX_GUARDRAILS_ACTIONS` (default `Audit,Warn`). An existing ConfigMap
      or binding is kept; edit it in place. `INSTALL_SANDBOX_GUARDRAILS=false`
-     skips the policy.
+     skips the policy. After removing the policy (see the header of
+     `sandbox-pod-guardrails.yaml`), run the installer with
+     `INSTALL_SANDBOX_GUARDRAILS=false`; otherwise it creates the policy again.
 
    After the rollout, the control plane log reports the hop receiver:
 

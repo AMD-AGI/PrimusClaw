@@ -60,6 +60,7 @@
 #   kubectl --context <cluster> delete validatingadmissionpolicybinding sandbox-pod-guardrails
 #   kubectl --context <cluster> delete validatingadmissionpolicy sandbox-pod-guardrails
 #   kubectl --context <cluster> -n kube-system delete configmap sandbox-pod-guardrails
+# deploy/scripts/install.sh creates them again on its next run unless INSTALL_SANDBOX_GUARDRAILS=false.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
