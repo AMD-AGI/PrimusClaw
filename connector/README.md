@@ -396,10 +396,11 @@ and absent when no call is unanswered). What a terminal is doing
 is read from the registry rows of the processes of this machine whenever one of them has the conversation open (a row that can be
 checked: its process is there). The Claude config directory may be on a disk several machines or pods mount, and a pod that is deleted
 leaves the rows of its Claude Code processes behind, so a row of another pid domain, which cannot be checked, never says `working` or `waiting`
-while a process here has the conversation open. With none, such a row (and a terminal hook's row of another pid domain) counts only while
-it was written within the last 6 hours and, when the conversation's transcript is found, not more than 30 seconds before the transcript was last
-written (a transcript that is not found leaves the row judged by its age alone); a conversation that only rows that no longer count hold open is
-reported `idle`. (Taking over still refuses on any row of another pid domain, however old.) The
+while a process here has the conversation open. With none, such a row counts only while it was written within the last 6 hours and,
+when the conversation's transcript is found, not more than 30 seconds before the transcript was last written (a transcript that is not found
+leaves the row judged by its age alone); a conversation that only rows that no longer count hold open is reported `idle`. A terminal hook's row
+of another pid domain is written once, when its session starts, and says nothing of what the terminal did since: it counts for as long as it is
+there (and, like every other row of another pid domain, not at all while a process of this machine has the conversation open). (Taking over still refuses on any row of another pid domain, however old.) The
 connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times, and the end of
 the transcript of a conversation that waits; nothing is started) and reports a change at once instead of at the next heartbeat, so a conversation a terminal has just opened, or one
 that starts waiting, reaches the phone within seconds. A change in the registry itself (a conversation that ended: a `claude -p`

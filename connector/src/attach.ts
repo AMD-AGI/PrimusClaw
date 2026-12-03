@@ -95,9 +95,10 @@ export interface LiveEntry {
   /** Registered by a process this machine cannot see (another host or container sharing the directory): not provably gone. */
   foreign: boolean;
   /**
-   * When the row was last written, in milliseconds since the epoch: what Claude Code wrote in it (`updatedAt`) or, when it says
-   * none, the file's modification time (a foreign registry row), or the time the terminal hook wrote (a hook row). Absent when the
-   * source does not say; {@link occupants} reads it to tell a row of a pod that is gone from one that may still be there.
+   * When a foreign row of Claude Code's registry was last written, in milliseconds since the epoch: what Claude Code wrote in it
+   * (`updatedAt`) or, when it says none, the file's modification time. Claude Code rewrites its row whenever a turn starts or ends,
+   * which is what lets {@link occupants} tell a row of a pod that is gone from one that may still be there. Absent for every other
+   * row, a terminal hook's included: that one is written once, when the session starts, and says nothing of what the terminal did since.
    */
   at?: number;
   /**
@@ -108,7 +109,7 @@ export interface LiveEntry {
 }
 
 /**
- * A row of another pid domain that has not been written for this long no longer says that a process holds the session. The rows of a
+ * A row of Claude Code's registry of another pid domain that has not been written for this long no longer says that a process holds the session. The rows of a
  * Claude config directory on a shared disk outlive their pod (Claude Code never got to remove them), and nothing here can tell such
  * a row from the row of a terminal on another machine, which Claude Code rewrites whenever a turn starts or ends: a terminal that
  * says nothing for this long is not one that a task is waiting on.
@@ -123,7 +124,8 @@ const FOREIGN_ROW_SLACK_MS = 30_000;
 /**
  * Which of the processes that hold a conversation open say what it is doing: the ones of this machine, when there is one (a row it
  * can check, its process there), and then only they. Without one, the rows of other pid domains, each unless it cannot be the word of a
- * process that is still writing: older than {@link FOREIGN_ROW_MAX_AGE_MS}, or older than the last write of the conversation's
+ * process that is still writing (a row of Claude Code's registry that has an age: {@link LiveEntry.at}; one that has none, a terminal hook's,
+ * always counts): older than {@link FOREIGN_ROW_MAX_AGE_MS}, or older than the last write of the conversation's
  * transcript (`writtenAt`; {@link FOREIGN_ROW_SLACK_MS} apart at least), since whoever wrote the row is not the one that has written to
  * the conversation since. When the transcript's last write is not known (null: it cannot be found, or the disk did not answer in time)
  * a row is judged by its age alone.

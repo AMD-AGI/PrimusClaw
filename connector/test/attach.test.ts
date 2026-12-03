@@ -2244,16 +2244,16 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     await stop(mine);
   });
 
-  test("a row the terminal hooks keep for another pid domain ages out the same way", async () => {
+  test("a row the terminal hooks keep for another pid domain says nothing of its age (it is written once, when the session starts): it counts until a terminal of this machine has the conversation", async () => {
     const dir = configDir();
     const row = (pid: number, ageMs: number) => hookRow(dir, pid, { procStart: null, pidDomain: `linux:old-pod-${pid}:pid:[4026531836]`, at: Date.now() - ageMs });
     row(5001, 8 * HOUR);
-    assert.equal((await reported(support(dir))).state, "idle", "a hook row of a pod long gone holds nothing");
-    row(5002, 60_000);
-    assert.equal((await reported(support(dir))).state, "live", "a fresh one may be a terminal of another machine");
+    transcript(dir, 60_000);   // (a terminal that was opened 8 hours ago and works now: its row is as old as its start, the transcript is not)
+    const s = support(dir);
+    assert.deepEqual([(await reported(s)).state, (await reported(s)).activity], ["live", undefined], "not dropped for being old, or older than the transcript's last write");
     const term = sleeper();
     ownRow(dir, term, "idle");
-    assert.deepEqual([(await reported(support(dir))).state, (await reported(support(dir))).activity], ["live", "idle"]);
+    assert.deepEqual([(await reported(s)).state, (await reported(s)).activity], ["live", "idle"], "with a terminal of this machine, only its row says what it is doing");
     await stop(term);
   });
 
