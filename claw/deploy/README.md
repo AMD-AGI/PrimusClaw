@@ -102,7 +102,7 @@ exist before the first session runs, or workspace sync has nowhere to write.
 | `--skip-nats`          | Skip NATS Helm install (reuse existing)           |
 | `--skip-pg`            | Skip PostgresCluster creation, readiness and grants |
 | `--skip-lifecycle`     | Skip lifecycle rules reminder                     |
-| `--skip-shared-assets` | Skip the shared-volume hands-binary deploy        |
+| `--skip-shared-assets` | Skip writing hands-binary to the shared volume (a sandbox then uses the file there only while it is Brain's own binary) |
 
 ## Configuration Reference
 
