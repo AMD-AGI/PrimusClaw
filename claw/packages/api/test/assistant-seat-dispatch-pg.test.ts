@@ -83,7 +83,6 @@
  *   D43c a send now that cannot start the task (the user has no free slot) types nothing and is never told as typed
  *   D43d a send now for a seat that is working on a task of Claw's is refused (seat_busy): nothing typed, the task stays queued
  *   D43e what a send now that typed nothing tells the router names the reason the task waits for now
- *   D43f a send now typed into a terminal that is at its prompt says it starts at once, not that it is queued behind a turn
  *   D47 a machine that went offline reports nothing now: its task's status in the router's list says the machine is offline (not what
  *       its terminal last said) and no terminal facts are attached
  *   D47b nothing is said of a stuck terminal by a sweep that reads its seat as offline
@@ -1899,7 +1898,7 @@ describe("seat dispatch", { skip }, () => {
     const turn = await userTurn(alice, "不用等了，现在就发");
     const sent = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
     assert.equal(sent.dispatch, "sent", JSON.stringify(sent));
-    assert.match(String(sent.note), /queues it behind the turn running there/, "the terminal's turn is running: it is queued behind it");
+    assert.match(String(sent.note), /^Typed into that seat's terminal now: Claude Code starts it at once when no turn runs there, else queues it behind the turn running there\./, String(sent.note));
     const typed = await typedInto(cid);
     assert.equal(typed.length, 1, "typed into the terminal's conversation");
     const prompts_ = await prompted(cid);
@@ -1933,6 +1932,11 @@ describe("seat dispatch", { skip }, () => {
     assert.equal(await code(userTurn(alice, "现在发", false), first.item_id), "not_attended");
     assert.equal(await code(w.routerTurn(alice), first.item_id), "not_from_user");
     assert.deepEqual([(await typedInto(cid)).length, (await prompted(cid)).length], [0, 0]);
+    // A terminal that asks the person at it a question: nothing is typed over it.
+    await beatRoute(cid, [claude(), terminal(1, "waiting")]);
+    assert.equal(await code(userTurn(alice, "现在发"), first.item_id), "terminal_waiting_for_person");
+    assert.deepEqual([(await typedInto(cid)).length, (await prompted(cid)).length], [0, 0]);
+    await beatRoute(cid, [claude(), terminal(1, "working")]);
     // Behind another task: the one ahead goes first (naming it), never overtaken.
     const second = await create(await userTurn(alice, "任务二"), `seat:${seatId}`, "任务二", "做二");
     assert.equal(second.position, 2, JSON.stringify(second));
@@ -2209,20 +2213,5 @@ describe("seat dispatch", { skip }, () => {
     assert.match(String(told[0]!.text), /终端显示它空闲，在等输入/);
     assert.match(String(told[0]!.text), /要现在就试着把它打进终端吗？回复“现在发”；如果你手上未完成的事项已满，它会继续排着。/);
     assert.doesNotMatch(String(told[0]!.text), /当前这一轮/);
-  });
-  test("D43f a send now typed into a terminal that is at its prompt says it starts at once, not that it is queued behind a turn", async () => {
-    const alice = await w.user("alice");
-    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
-    const seatId = await terminalSeat(cid);
-    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1", "按发布流程发 1.2.1");
-    assert.equal(out.queued_reason, "in_terminal");
-    // The turn ended, and no drain has looked since (the heartbeat that says so, stored without the route's drain).
-    await holdingSeat(seatId, async () => { await beat("alice", cid, [claude(), terminal(1, "idle")]); });
-    const sent = await tools.workSend(await userTurn(alice, "不用等，现在发"), { item_id: String(out.item_id), send_now: true });
-    assert.equal(sent.dispatch, "sent", JSON.stringify(sent));
-    assert.match(String(sent.note), /it is at its prompt, so it starts at once/);
-    assert.doesNotMatch(String(sent.note), /behind the turn/);
-    assert.equal((await typedInto(cid)).length, 1);
-    // A terminal whose turn is running says it is queued behind it (D43).
   });
 });

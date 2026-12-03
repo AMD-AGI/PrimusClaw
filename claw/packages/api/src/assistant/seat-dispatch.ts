@@ -289,6 +289,13 @@ function planNow(live: SeatLive): { plan: SendPlan } | { error: string; message:
     const free = planFor(live, false);
     return "wait" in free ? { error: "seat_busy", message: "that seat is not free: nothing was typed in" } : free;
   }
+  // A question on its screen is waited out by the connector, never typed over: nothing is "typed now" there.
+  if (terminalFactsOf(live)?.activity === "waiting_for_you") {
+    return {
+      error: "terminal_waiting_for_person",
+      message: "that seat's terminal asks the person at it a question, and nothing is typed into a screen that asks one: the task goes when they have answered; say so",
+    };
+  }
   const seat = live.seat;
   const base = { connector_id: String(seat.connector_id), machine: live.machine, agent_id: String(seat.agent_id), agent_name: null, cwd: String(seat.cwd) };
   // Its session open through Claw holds the terminal's conversation: typed into through it, as the queue does when the turn there ends.
@@ -952,11 +959,10 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
   const item = (await q("SELECT item_id, seq, board_state, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2", [itemId, userId])).rows[0] as Row | undefined;
   if (!item) throw new ToolRefused("item_not_found", "no such item");
   const p = item.params as ErrandParams;
-  const sent = (atPrompt = false): Record<string, unknown> => ({
+  const sent = (): Record<string, unknown> => ({
     ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "sent",
-    note: atPrompt
-      ? "Typed into that seat's terminal now: it is at its prompt, so it starts at once. Say so in one line."
-      : "Typed into that seat's terminal now: Claude Code queues it behind the turn running there and starts it when that turn ends. Say so in one line.",
+    // (Whether a turn runs there is only known when Claude Code takes the text: it starts it at once when none does, else queues it.)
+    note: "Typed into that seat's terminal now: Claude Code starts it at once when no turn runs there, else queues it behind the turn running there. Say so in one line.",
   });
   // Asked first: the first call typed it, so the task no longer waits, which would read as a refusal.
   if (sentThisTurn(p, claims.task_id, SEND_NOW_KEY)) return { ...sent(), dispatch: "already_sent", note: "Already typed in this turn; nothing was sent again. Do not say it twice." };
@@ -970,7 +976,6 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
   const refused = seatRefusal(live, p.seat_id);
   if (refused) throw refused;
   if (!await claimTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY)) return { ...sent(), dispatch: "already_sent", note: "Already typed in this turn; nothing was sent again. Do not say it twice." };
-  const atPrompt = terminalFactsOf(live!)?.activity === "idle";
   let out: DispatchOutcome;
   try {
     out = (await dispatchErrand(userId, itemId, { sendNow: true }))!;
@@ -990,7 +995,7 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
       note: notTypedNote(out.queued_reason),
     };
   }
-  return sent(atPrompt);
+  return sent();
 }
 
 async function errandWorkSendOnce(
