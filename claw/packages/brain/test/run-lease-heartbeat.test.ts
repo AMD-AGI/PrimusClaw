@@ -604,6 +604,36 @@ test("a run that passes its self-fence while saving its work ended its turn but 
   assert.ok(!verdicts.includes("ack"), `verdicts: ${verdicts.join(", ")}`);
 });
 
+test("a run that stands down during its save does not park the sandbox it no longer owns", async (t) => {
+  // The park is a write to the session's shared entry, and a run that lost its
+  // lease may have a successor driving that sandbox: parking it would tell the
+  // fleet to stop pinging a sandbox in use (`handleLeaseLost`). The park that
+  // now comes before the save's finish is the run's own, so only while it holds.
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let fenced = false;
+  let parks = 0;
+  const { completions } = await runScenario({
+    lease: { url: "http://api.test/v1/internal/tasks/t-1/lease", token: "tok" },
+    // A sandbox the run opened and so has a handle to park.
+    identity: { provider: "safe-workload", workloadId: "wl-lease", platformKey: "pk" } as SandboxEntry,
+    async engineBehavior(extras) {
+      await extras?.attachHands?.();
+      return result();
+    },
+    overrides: {
+      lockPastSelfFence: (() => fenced) as never,
+      markHandsIdle: (async () => { parks++; return { outcome: "parked" }; }) as never,
+      syncWorkspaceToS3: (async () => {
+        fenced = true;
+        t.mock.timers.tick(SELF_FENCE_CHECK_MS);
+        return { uploaded: 1, totalFiles: 1, failedCount: 0, exhausted: false, empty: false };
+      }) as never,
+    },
+  });
+  assert.equal(completions.length, 1, "the turn had ended on the session");
+  assert.equal(parks, 0, "a stood-down run writes nothing to the shared entry");
+});
+
 test("a claimed doorbell's completion names the claim it holds", async () => {
   // Without it the API closes the row whatever claim now holds it, so a
   // completion that was already in flight when its holder stood down could

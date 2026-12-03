@@ -393,7 +393,7 @@ export interface HandsReadKv {
  * What a session's `hands.<session>` binding establishes about background work
  * still running inside a particular workload.
  *
- * Four answers, not two, because the caller's action differs for each and
+ * Six answers, not two, because the caller's action differs for each and
  * collapsing any pair of them loses something:
  *
  *   - `running`  a verdict measured in THIS idle period found live shells.
@@ -403,6 +403,12 @@ export interface HandsReadKv {
  *                and Brain's keepalive sweep is the thing that will publish
  *                one. A measurement that has not happened is not a measurement
  *                of zero.
+ *   - `unparked` the binding names this workload and no idle period is open on
+ *                it: nobody has parked it, so a run is still using it, is
+ *                mid-start, or has ended and not yet written the park. No
+ *                verdict can exist about it, which is a reason to wait for the
+ *                park and not a reason to read it as empty.
+ *   - `reusable` parked, inside the window the next message is expected in.
  *   - `unreadable` the store or the entry could not be read. Not absence:
  *                classifying it as absence is how an unavailable bucket turns
  *                into a confident "nothing is running in there".
@@ -428,6 +434,15 @@ export type SessionBackgroundWork =
     workSeenAt?: number;
   }
   | { state: "unreadable"; reason: string }
+  | {
+    /**
+     * The binding names this workload and has no `idleSince`. How long it may be
+     * waited for is the caller's to say: this read has no clock for it, only the
+     * run's end does (the sweep reads that from the run rows).
+     */
+    state: "unparked";
+    workloadId: string;
+  }
   | {
     /**
      * Parked and idle, inside the window in which the session's next message is
@@ -490,6 +505,24 @@ export function reuseWindowRemaining(
   const idleForMs = Math.max(0, now - anchor);
   const remainingMs = windowMs - idleForMs;
   return remainingMs > 0 ? { idleForMs, remainingMs } : null;
+}
+
+/**
+ * Whether an entry nobody has parked may still be about to be used.
+ *
+ * True for a handle a run holds, one still being created, and one whose run has
+ * just ended and has not written its park: each is a sandbox with a writer on its
+ * way. False for the entries `reuseWindowRemaining` also turns away because there
+ * is nothing left to wait for -- closing, being reclaimed, dead (a terminal reason
+ * was recorded) or parked by a session delete -- which are stopped as they always
+ * were. A status this does not know is held: the wait is bounded by the caller,
+ * and the other direction stops a sandbox that may still have a writer.
+ */
+function unparkedMayStillBeInUse(info: Record<string, unknown>): boolean {
+  if (info.sessionDeleted === true) return false;
+  if (info.status === "closing" || info.status === "reclaiming") return false;
+  if (typeof info.terminalReason === "string" && info.terminalReason) return false;
+  return true;
 }
 
 /**
@@ -599,9 +632,16 @@ export async function readSessionBackgroundWork(
   //
   // With no `idleSince` the entry has no idle period open on it, and
   // `measuredUnderThisIdlePeriod` rejects every verdict against such an entry
-  // by its first line -- so waiting here is waiting for something the rule
-  // itself will never accept. Every deployed writer stamps the field when it
-  // parks a handle; an entry without it has not been parked.
+  // by its first line -- so no verdict will be accepted until Brain parks the
+  // handle. Every deployed writer stamps the field when it parks a handle; an
+  // entry without it has not been parked, which is the state of a sandbox a run
+  // is using, one that is mid-start, and one whose run ended a moment ago and
+  // has not written its park yet. None of those is an entry with nothing in it:
+  // answering `clear` here stopped the sandbox of a turn that had just ended with
+  // a background shell running, 0.1 s before its park landed. It is `unparked`,
+  // and the caller decides how long a park is waited for -- this read has no
+  // clock for the run's end. Only an entry with nothing left to wait for (see
+  // `unparkedMayStillBeInUse`) is still `clear`.
   //
   // Without `handsUrl` and `token` nobody can probe the sandbox again, which is
   // not the same as the answer being no -- it is the same "no credentials and
@@ -609,7 +649,9 @@ export async function readSessionBackgroundWork(
   // legacy idle behaviour, and it resolves it the same way here, AFTER the
   // verdict above has been read rather than before it.
   if (typeof fields.idleSince !== "number") {
-    return { state: "clear", reason: "no_idle_period", workloadId };
+    return unparkedMayStillBeInUse(info)
+      ? { state: "unparked", workloadId }
+      : { state: "clear", reason: "no_idle_period", workloadId };
   }
   if (!info.handsUrl || !info.token) {
     return { state: "clear", reason: "no_credentials", workloadId };

@@ -169,6 +169,12 @@ export async function waitingItemPastRelease(
  * that is measuring, the wait is never reached -- the answer arrives in about a
  * minute, well inside it -- so this bound bites only where the alternative is
  * waiting forever.
+ *
+ * It bounds the other wait on this path too: for the park of a sandbox whose run
+ * ended and whose entry has no `idleSince` yet (`unparked`), counted from the end
+ * of the session's last run. Brain writes the park within a second of the end; a
+ * brain that died between the two never does, and past this the sandbox is an
+ * orphan like any other.
  */
 const ORPHAN_BG_VERDICT_WAIT_MS = BG_VERDICT_TTL_MS;
 
@@ -313,6 +319,45 @@ async function resolveLiveWorkHoldings(sessionId: string): Promise<SessionHoldin
 }
 
 /**
+ * How long ago the last run of a session ended, by the database's own clock.
+ *
+ * What the orphan sweep dates an unparked sandbox from: the park is written by
+ * the run that ended, so the wait for it starts at that end, and the end is on
+ * the run rows (`completed_at`, stamped by every terminalization). The session's
+ * latest rather than the DAG owner's, because a sandbox is passed from one run
+ * to the next in a session and the run that parks it is the last one to end, not
+ * the one that created it.
+ *
+ * Three answers kept apart: `ended` (a run of the session ended that long ago),
+ * `none` (no run of it has ended, so there is no park to wait for) and
+ * `unreadable` (the read failed, which is not `none`).
+ */
+type SessionRunEnd =
+  | { state: "ended"; agoMs: number }
+  | { state: "none" }
+  | { state: "unreadable"; reason: string };
+
+async function sessionLastRunEndedAgo(sessionId: string): Promise<SessionRunEnd> {
+  try {
+    const r = await db.query(
+      `SELECT EXTRACT(EPOCH FROM NOW() - MAX(completed_at))::float8 AS ended_ago_sec
+         FROM claw_tasks
+        WHERE session_id = $1 AND completed_at IS NOT NULL`,
+      [sessionId],
+    );
+    const raw = (r.rows[0] as { ended_ago_sec?: number | string | null } | undefined)?.ended_ago_sec;
+    if (raw === null || raw === undefined) return { state: "none" };
+    const sec = Number(raw);
+    if (!Number.isFinite(sec)) return { state: "unreadable", reason: `not_a_number(${String(raw)})` };
+    // A completion stamped by a clock ahead of this one reads as the future; zero
+    // keeps the wait bounded from now rather than stretching it by the skew.
+    return { state: "ended", agoMs: Math.max(0, Math.round(sec * 1000)) };
+  } catch (e) {
+    return { state: "unreadable", reason: errMsg(e) };
+  }
+}
+
+/**
  * Does the session's `hands.<session>` slot currently name one of the
  * workloads this sweep is about to stop?
  *
@@ -326,7 +371,10 @@ async function resolveLiveWorkHoldings(sessionId: string): Promise<SessionHoldin
  */
 function bindingNamesOneOf(bg: SessionBackgroundWork): boolean | "unknown" {
   if (bg.state === "unreadable") return "unknown";
-  if (bg.state === "running" || bg.state === "awaiting" || bg.state === "reusable") return true;
+  if (
+    bg.state === "running" || bg.state === "awaiting" || bg.state === "unparked"
+    || bg.state === "reusable"
+  ) return true;
   return bg.reason !== "no_binding" && bg.reason !== "other_sandbox"
     && bg.reason !== "no_workload";
 }
@@ -3195,6 +3243,60 @@ export async function reapOrphanHandles(lease?: LeaderLease): Promise<number> {
         );
         deferred++;
         continue;
+      }
+      if (bg.state === "unparked") {
+        // The entry names this workload and nobody has parked it. A chat turn
+        // ends in this order: Brain's completion closes the run row, the save's
+        // hold is released, and only then does Brain write the park -- measured
+        // 0.1 s after the hold, which is the whole window in which this sweep
+        // read the entry, found no idle period on it, and stopped a sandbox
+        // whose background shell was still running. An entry nobody has parked
+        // is not one with nothing in it, so it waits for the park the way every
+        // other unmeasured entry waits for its verdict: for a bounded time, from
+        // the end of the run that is expected to write it.
+        //
+        // Bounded because the writer may not exist any more: a Brain that died
+        // between closing its run and parking leaves this entry for good, and
+        // an unbounded wait would be the leak this sweep exists to stop. A
+        // session with no run that ever ended has no park to wait for, and an
+        // end time that cannot be read is an unknown, which defers like every
+        // other unknown here.
+        const end = await sessionLastRunEndedAgo(sessionId);
+        if (end.state === "unreadable") {
+          logger.warn(
+            { dagRoot, sessionId, workloadId: bg.workloadId, reason: end.reason },
+            "sweeper.orphan_handles_unparked_unreadable",
+          );
+          deferred++;
+          continue;
+        }
+        if (end.state === "ended") {
+          if (end.agoMs < ORPHAN_BG_VERDICT_WAIT_MS) {
+            // Its own line, as the `awaiting` one is: this repeats every tick
+            // for the same handle while the park has not landed.
+            logger.info(
+              {
+                dagRoot, sessionId, workloadId: bg.workloadId, endedAgoMs: end.agoMs,
+                waitMs: ORPHAN_BG_VERDICT_WAIT_MS,
+              },
+              "sweeper.orphan_handles_unparked",
+            );
+            deferred++;
+            continue;
+          }
+          logger.warn(
+            {
+              dagRoot, sessionId, workloadId: bg.workloadId, endedAgoMs: end.agoMs,
+              waitMs: ORPHAN_BG_VERDICT_WAIT_MS,
+            },
+            "sweeper.orphan_handles_unparked_unresolved",
+          );
+        } else {
+          logger.info(
+            { dagRoot, sessionId, workloadId: bg.workloadId },
+            "sweeper.orphan_handles_unparked_no_ended_run",
+          );
+        }
       }
       if (bg.state === "awaiting") {
         if (bg.sinceMs < ORPHAN_BG_VERDICT_WAIT_MS) {
