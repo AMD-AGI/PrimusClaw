@@ -19,6 +19,7 @@ import { ByokInvalidKeyError, ByokRateLimitError, ByokUpstreamUnavailableError, 
 import { constantTimeEquals, readIdentityConfig } from "@claw/utils";
 import { verifyConnectorToken } from "./connector-token.js";
 import { verifyConnectorGrant } from "./connector-grant.js";
+import { isNotifyEntryRoute, notifyEntryEnabled, setNotifyCaller, verifyNotifyCaller } from "./notify-caller.js";
 import { verifyIdentityAccessToken } from "./identity-token.js";
 import { safeFailureOf } from "./delegated-keys.js";
 import { recordRequestCredential } from "./request-credential.js";
@@ -260,7 +261,7 @@ function capitalized(s: string): string {
 }
 
 /** An error response a credential path asks {@link authMiddleware} to send. */
-type AuthErrorSpec = {
+export type AuthErrorSpec = {
   status: number;
   legacyError: string;
   anthropicType: string;
@@ -565,6 +566,19 @@ export async function authMiddleware(req: FastifyRequest, reply: FastifyReply): 
   // unauthenticated by spec. See {@link ANONYMOUS_PATHS}.
   const pathname = authLogPath(req.url);
   if (isAnonymousPath(pathname)) {
+    return;
+  }
+
+  // The notification entry's routes take a service's own access token and nothing else (auth/notify-caller.ts), before
+  // the dev bypass too: a caller is never a user, and no user credential reaches these routes.
+  if (notifyEntryEnabled() && isNotifyEntryRoute(req.method, pathname)) {
+    const outcome = await verifyNotifyCaller(req, pathname);
+    if (outcome.status === "rejected") {
+      const { status, legacyError, anthropicType, message } = outcome.error;
+      return sendAuthError(req, reply, status, legacyError, anthropicType, message) as any;
+    }
+    logger.info({ path: pathname, clientId: outcome.caller.clientId }, "auth.notify_caller.verified");
+    setNotifyCaller(req, outcome.caller);
     return;
   }
 
