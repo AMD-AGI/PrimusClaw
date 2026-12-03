@@ -952,9 +952,11 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
   const item = (await q("SELECT item_id, seq, board_state, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2", [itemId, userId])).rows[0] as Row | undefined;
   if (!item) throw new ToolRefused("item_not_found", "no such item");
   const p = item.params as ErrandParams;
-  const sent = (): Record<string, unknown> => ({
+  const sent = (atPrompt = false): Record<string, unknown> => ({
     ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "sent",
-    note: "Typed into that seat's terminal now: Claude Code queues it behind the turn running there and starts it when that turn ends. Say so in one line.",
+    note: atPrompt
+      ? "Typed into that seat's terminal now: it is at its prompt, so it starts at once. Say so in one line."
+      : "Typed into that seat's terminal now: Claude Code queues it behind the turn running there and starts it when that turn ends. Say so in one line.",
   });
   // Asked first: the first call typed it, so the task no longer waits, which would read as a refusal.
   if (sentThisTurn(p, claims.task_id, SEND_NOW_KEY)) return { ...sent(), dispatch: "already_sent", note: "Already typed in this turn; nothing was sent again. Do not say it twice." };
@@ -968,6 +970,7 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
   const refused = seatRefusal(live, p.seat_id);
   if (refused) throw refused;
   if (!await claimTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY)) return { ...sent(), dispatch: "already_sent", note: "Already typed in this turn; nothing was sent again. Do not say it twice." };
+  const atPrompt = terminalFactsOf(live!)?.activity === "idle";
   let out: DispatchOutcome;
   try {
     out = (await dispatchErrand(userId, itemId, { sendNow: true }))!;
@@ -987,7 +990,7 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
       note: notTypedNote(out.queued_reason),
     };
   }
-  return sent();
+  return sent(atPrompt);
 }
 
 async function errandWorkSendOnce(

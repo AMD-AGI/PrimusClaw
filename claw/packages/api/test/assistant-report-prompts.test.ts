@@ -356,6 +356,7 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   const section = renderRouterDispatchSection();
   assert.match(section, /in_terminal: that session is open in a terminal on its machine/);
   assert.match(section, /send_now/);
+  assert.match(section, /at once if the terminal is at its prompt and the user has a free slot for another unfinished item/);
   assert.match(section, /never tell the user to end, close or exit a terminal/i);
   assert.match(section, /never promise when/i);
   assert.match(section, /status looks wrong/i);
