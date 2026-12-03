@@ -43,48 +43,62 @@ case "${1:-}" in
     # The chart apply of deploy.sh: Brain now runs MOCK_APPLY_TAG, next to the old pods.
     case " $* " in *" --dry-run "*) exit 0 ;; esac
     if [ -n "${MOCK_APPLY_TAG:-}" ]; then
+      tag="$MOCK_APPLY_TAG"; hash="h-$tag"
+      rev=$(( $(cat "$s/rev" 2>/dev/null || echo 0) + 1 ))
       cat "$s/brain_tag" >"$s/prev_tag" 2>/dev/null || true
-      printf '%s' "$MOCK_APPLY_TAG" >"$s/brain_tag"
-      printf 'brain-%s %s true\n' "$MOCK_APPLY_TAG" "$MOCK_APPLY_TAG" >>"$s/pods"
+      printf '%s' "$tag" >"$s/brain_tag"; printf '%s' "$rev" >"$s/rev"
+      printf '%s %s\n' "$rev" "$hash" >>"$s/rs"
+      printf 'brain-%s %s true %s\n' "$hash" "$tag" "$hash" >>"$s/pods"
     fi
     ;;
 esac
 exit 0
 EOF
 
-# A cluster with one Brain Deployment, its pods, an API pod that is never rolled and a
-# NATS box. Reads are answered from files in $MOCK_STATE, so what a path reads depends on
-# what it did before: a rollout adds the new pods beside the old ones and only
-# `rollout status` retires the old ones, which is the window the copy must not trust.
+# A cluster with one Brain Deployment, its ReplicaSets and pods, an API pod that is
+# never rolled and a NATS box. Reads are answered from files in $MOCK_STATE, so what a
+# path reads depends on what it did before: a rollout adds the new ReplicaSet and its pods
+# beside the old ones and only `rollout status` retires the old ones, which is the
+# window the copy must not trust. A pod's bytes are named by its ReplicaSet's hash, and
+# two ReplicaSets can carry one tag (a tag pushed again), as a real cluster allows.
+#   pods: <name> <tag> <ready> <hash>      rs: <revision> <hash>      rev: the Deployment's
 cat >"$tmp/bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
 s="$MOCK_STATE"
 args="$*"
 printf '%s\n' "$args" >>"$KUBECTL_CAPTURE"
 cur_tag() { cat "$s/brain_tag" 2>/dev/null || true; }
-# Another run rolls Brain to $1: the Deployment changes and its pods come up.
-retag() {
-  printf '%s' "$1" >"$s/brain_tag"
-  printf 'brain-%s %s true\n' "$1" "$1" >>"$s/pods"
+cur_rev() { cat "$s/rev" 2>/dev/null || true; }
+# Brain is rolled to a new template: a new revision, a ReplicaSet and a pod for it.
+roll() {
+  local tag="$1" hash="${2:-h-$1}" rev
+  rev=$(( $(cur_rev) + 1 ))
+  cur_tag >"$s/prev_tag"
+  printf '%s' "$tag" >"$s/brain_tag"; printf '%s' "$rev" >"$s/rev"
+  printf '%s %s\n' "$rev" "$hash" >>"$s/rs"
+  printf 'brain-%s %s true %s\n' "$hash" "$tag" "$hash" >>"$s/pods"
 }
+current_hash() { awk -v r="$(cur_rev)" '$1 == r { print $2; exit }' "$s/rs"; }
 case "$args" in
   *"config current-context"*) echo release-test; exit 0 ;;
   *"get sc"*) printf 'fast (default)\n'; exit 0 ;;
   *"get deployment/primus-claw-brain"*)
     t="$(cur_tag)"; [ -n "$t" ] || exit 1
     case "$args" in
-      *"brain-version"*)
-        printf '%s' "$t"
-        # MOCK_RETAG_AFTER_READ="<n> <tag>": Brain is rolled right after the n-th read of its tag.
+      *"brain-version"*) printf '%s' "$t" ;;
+      *'deployment\.kubernetes\.io/revision'*)
+        printf '%s' "$(cur_rev)"
+        # MOCK_RETAG_AFTER_READ="<n> <tag>": Brain is rolled right after the n-th read of its revision.
         n=$(( $(cat "$s/reads" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" >"$s/reads"
         if [ -n "${MOCK_RETAG_AFTER_READ:-}" ] && [ "$n" = "${MOCK_RETAG_AFTER_READ%% *}" ]; then
-          retag "${MOCK_RETAG_AFTER_READ#* }"
+          roll "${MOCK_RETAG_AFTER_READ#* }"
         fi ;;
       *"spec.replicas"*) printf '1' ;;
       *"containers[0].image"*) printf 'registry.example/claw:%s' "$t" ;;
     esac
     exit 0 ;;
   *"get deployment/"*) exit 1 ;;
+  *"get rs "*) awk '{ print $1, $2 }' "$s/rs"; exit 0 ;;
   *"get pods"*)
     case "$args" in
       *"nats-box"*) echo nats-box-0 ;;
@@ -93,33 +107,31 @@ case "$args" in
           *"spec.containers"*) printf 'registry.example/claw:%s true\n' "${MOCK_APPLY_TAG:-none}" ;;
           *) echo api-old ;;
         esac ;;
+      *"pod-template-hash="*)
+        want="$(printf '%s' "$args" | sed -n 's/.*pod-template-hash=\([^ ,]*\).*/\1/p')"
+        awk -v h="$want" '$4 == h { print $1, $3 }' "$s/pods" ;;
       *"brain-version="*)
         want="$(printf '%s' "$args" | sed -n 's/.*brain-version=\([^ ,]*\).*/\1/p')"
-        case "$args" in
-          *"metadata.name"*) awk -v t="$want" '$2 == t { print $1, $3 }' "$s/pods" ;;
-          *) awk -v t="$want" '$2 == t && $3 == "true" { print "true" }' "$s/pods" ;;
-        esac ;;
+        awk -v t="$want" '$2 == t && $3 == "true" { print "true" }' "$s/pods" ;;
       *"component=primus-claw-brain"*)
         t="$(cur_tag)"; [ -z "$t" ] || printf 'registry.example/claw:%s true\n' "$t" ;;
     esac
     exit 0 ;;
   *"rollout undo"*)
-    old="$(cur_tag)"; new="$(cat "$s/prev_tag")"
-    printf '%s' "$new" >"$s/brain_tag"; printf '%s' "$old" >"$s/prev_tag"
-    grep -q " $new " "$s/pods" || printf 'brain-%s %s true\n' "$new" "$new" >>"$s/pods"
+    # Back to the previous revision: its ReplicaSet becomes the newest revision.
+    old="$(cur_tag)"; new="$(cat "$s/prev_tag")"; rev=$(( $(cur_rev) + 1 ))
+    hash="h-$new"
+    awk -v h="$hash" -v r="$rev" '$2 == h { print r, h; next } { print }' "$s/rs" >"$s/rs.new"; mv "$s/rs.new" "$s/rs"
+    printf '%s' "$new" >"$s/brain_tag"; printf '%s' "$old" >"$s/prev_tag"; printf '%s' "$rev" >"$s/rev"
+    grep -q " $hash\$" "$s/pods" || printf 'brain-%s %s true %s\n' "$hash" "$new" "$hash" >>"$s/pods"
     exit 0 ;;
   *"rollout status"*)
-    t="$(cur_tag)"; awk -v t="$t" '$2 == t' "$s/pods" >"$s/pods.new"; mv "$s/pods.new" "$s/pods"
+    h="$(current_hash)"; awk -v h="$h" '$4 == h' "$s/pods" >"$s/pods.new"; mv "$s/pods.new" "$s/pods"
     exit 0 ;;
   "apply "*|*" apply "*)
     case " $args " in *" --dry-run"*) exit 0 ;; esac
     case "$args" in
-      *"brain-deployment.yaml"*)
-        if [ -n "${MOCK_APPLY_TAG:-}" ]; then
-          cur_tag >"$s/prev_tag"
-          printf '%s' "$MOCK_APPLY_TAG" >"$s/brain_tag"
-          printf 'brain-%s %s true\n' "$MOCK_APPLY_TAG" "$MOCK_APPLY_TAG" >>"$s/pods"
-        fi ;;
+      *"brain-deployment.yaml"*) [ -z "${MOCK_APPLY_TAG:-}" ] || roll "$MOCK_APPLY_TAG" ;;
     esac
     exit 0 ;;
   "exec "*|*" exec "*)
@@ -133,10 +145,10 @@ case "$args" in
     [ -z "${MOCK_EXEC_FAIL:-}" ] || { echo "error: unable to upgrade connection" >&2; exit 1; }
     pod=""; prev=""
     for a in $args; do [ "$prev" = exec ] && pod="$a"; prev="$a"; done
-    t="$(awk -v p="$pod" '$1 == p { print $2 }' "$s/pods")"
-    printf 'HANDS-OF-%s' "${t:-UNKNOWN-POD-$pod}"
+    h="$(awk -v p="$pod" '$1 == p { print $4 }' "$s/pods")"
+    if [ -n "$h" ]; then printf 'HANDS-OF-%s' "${h#h-}"; else printf 'HANDS-OF-UNKNOWN-POD-%s' "$pod"; fi
     # Another run rolls Brain while this copy is being taken.
-    [ -z "${MOCK_RETAG_ON_EXEC:-}" ] || retag "$MOCK_RETAG_ON_EXEC"
+    if [ -n "${MOCK_RETAG_ON_EXEC:-}" ] && [ ! -e "$s/retagged" ]; then : >"$s/retagged"; roll "$MOCK_RETAG_ON_EXEC"; fi
     exit 0 ;;
   *"get secret"*|*"get deploy"*|*"get statefulset"*|*"get pod"*)
     case " $args " in *" --ignore-not-found "*) exit 0 ;; esac
@@ -157,7 +169,8 @@ EOF
 chmod +x "$tmp/bin/helm" "$tmp/bin/kubectl" "$tmp/bin/openssl" "$tmp/bin/curl"
 
 # Brain runs $1 with a Ready pod of it, and ran $2 before (the revision a rollback goes to).
-# An old pod stays beside it: a copy taken from the wrong pod shows up in the file.
+# The old pod of the revision before stays beside it: a copy taken from the wrong pod shows
+# up in the file.
 cluster() {
   local running="$1" before="${2:-}"
   : >"$capture"
@@ -165,7 +178,18 @@ cluster() {
   printf '%s' "$before" >"$tmp/state/prev_tag"
   : >"$tmp/state/kv"
   : >"$tmp/state/reads"
-  printf 'brain-%s %s true\n' "$running" "$running" >"$tmp/state/pods"
+  rm -f "$tmp/state/retagged"
+  : >"$tmp/state/rs"
+  : >"$tmp/state/pods"
+  if [ -n "$before" ]; then
+    printf '1 h-%s\n' "$before" >>"$tmp/state/rs"
+    printf '2' >"$tmp/state/rev"
+    printf 'brain-h-%s %s true h-%s\n' "$before" "$before" "$before" >>"$tmp/state/pods"
+  else
+    printf '1' >"$tmp/state/rev"
+  fi
+  printf '%s h-%s\n' "$(command cat "$tmp/state/rev")" "$running" >>"$tmp/state/rs"
+  printf 'brain-h-%s %s true h-%s\n' "$running" "$running" "$running" >>"$tmp/state/pods"
   rm -rf "$tmp/mount"; mkdir -p "$tmp/mount/$namespace"
   printf 'STALE' >"$mount_file"
 }
@@ -216,20 +240,20 @@ cluster OLD
 run_script upgrade 0 only-brain MOCK_APPLY_TAG=NEW TAG=NEW -- -n "$namespace" --only-brain --skip-health
 mount_is only-brain "HANDS-OF-NEW"
 never_exec_on only-brain api-old
-never_exec_on only-brain brain-OLD
+never_exec_on only-brain brain-h-OLD
 
 # ── The whole upgrade: same file, written once the new Brain pods are Ready ──
 cluster OLD
 run_script upgrade 0 full MOCK_APPLY_TAG=NEW TAG=NEW -- -n "$namespace" --skip-health
 mount_is full "HANDS-OF-NEW"
 never_exec_on full api-old
-if grep -n "^-n $namespace exec brain-NEW \|exec brain-NEW " "$capture" | head -1 | grep -q .; then :; else
+grep -q " exec brain-h-NEW " "$capture" || {
   echo "full: hands-binary was not read from a new Brain pod" >&2; exit 1
-fi
+}
 
 # ── A first install: there is no Brain before the apply, so the file is written after it ──
-cluster ""
-rm -f "$tmp/state/brain_tag"
+cluster NEW
+: >"$tmp/state/brain_tag"; : >"$tmp/state/rev"; : >"$tmp/state/rs"; : >"$tmp/state/pods"
 run_script upgrade 0 first-install MOCK_APPLY_TAG=NEW TAG=NEW -- -n "$namespace" --only-brain --skip-health
 mount_is first-install "HANDS-OF-NEW"
 
@@ -240,7 +264,7 @@ mount_is rollback "HANDS-OF-OLD"
 never_exec_on rollback api-old
 # The fleet takes work first: brain.min_version is re-pointed before the copy.
 kv_line="$(grep -n "kv put BRAIN_REGISTRY" "$capture" | head -1 | cut -d: -f1)"
-cp_line="$(grep -n " exec brain-OLD " "$capture" | head -1 | cut -d: -f1)"
+cp_line="$(grep -n " exec brain-h-OLD " "$capture" | head -1 | cut -d: -f1)"
 [ -n "$kv_line" ] && [ -n "$cp_line" ] && [ "$kv_line" -lt "$cp_line" ] || {
   echo "rollback: the copy did not follow the re-pointing of brain.min_version (kv=$kv_line copy=$cp_line)" >&2
   exit 1
@@ -258,6 +282,18 @@ grep -q "runs NEW, not TAG=OTHER" "$tmp/only-hands-other-tag.log" || {
   echo "only-hands-other-tag: the refusal does not name the tag Brain runs" >&2
   command cat "$tmp/only-hands-other-tag.log" >&2; exit 1
 }
+
+# ── A tag that was pushed again: the pods of the build being replaced carry the same tag ──
+# The label cannot tell them apart; the Deployment's revision can. (The old pod is listed
+# first, as a name-ordered or creation-ordered listing would have it.)
+cluster NEW OLD
+: >"$tmp/state/pods"; : >"$tmp/state/rs"
+printf 'brain-old-build latest true h-OLDBUILD\nbrain-new-build latest true h-NEWBUILD\n' >"$tmp/state/pods"
+printf '1 h-OLDBUILD\n2 h-NEWBUILD\n' >"$tmp/state/rs"
+printf 'latest' >"$tmp/state/brain_tag"; printf '2' >"$tmp/state/rev"
+run_script upgrade 0 pushed-again TAG=latest -- -n "$namespace" --only-hands
+mount_is pushed-again "HANDS-OF-NEWBUILD"
+never_exec_on pushed-again brain-old-build
 
 # ── Paths that leave Brain alone, or are told to leave the mount alone ──
 cluster OLD
@@ -301,10 +337,10 @@ grep -q "copying again for the Brain that runs now (attempt 1 of 3)" "$tmp/overt
 }
 # ...and between the last look at the tag and the rename, which is the gap a recheck
 # before the rename cannot close: the file written is the old Brain's, so it is rewritten.
-# (Reads of the tag in a run of --only-hands: its own check, then per attempt the start,
-# the check before the rename and the check after it; the roll lands after the third.)
+# (Reads of the revision, per attempt: the start, the check before the rename and the check
+# after it; the roll lands right after the second, so only the third can see it.)
 cluster NEW OLD
-run_script upgrade 0 overtaken-late MOCK_RETAG_AFTER_READ="3 LATER" TAG=NEW -- -n "$namespace" --only-hands
+run_script upgrade 0 overtaken-late MOCK_RETAG_AFTER_READ="2 LATER" TAG=NEW -- -n "$namespace" --only-hands
 mount_is overtaken-late "HANDS-OF-LATER"
 grep -q "copying again for the Brain that runs now (attempt 1 of 3)" "$tmp/overtaken-late.log" || {
   echo "overtaken-late: the file written was not replaced" >&2; command cat "$tmp/overtaken-late.log" >&2; exit 1
@@ -324,7 +360,7 @@ run_script deploy 0 deploy MOCK_APPLY_TAG=NEW TAG=NEW -- --skip-pgo --skip-nats 
 mount_is deploy "HANDS-OF-NEW"
 never_exec_on deploy api-old
 roll_line="$(grep -n "rollout status deployment/primus-claw-brain" "$capture" | tail -1 | cut -d: -f1)"
-cp_line="$(grep -n " exec brain-NEW " "$capture" | head -1 | cut -d: -f1)"
+cp_line="$(grep -n " exec brain-h-NEW " "$capture" | head -1 | cut -d: -f1)"
 [ -n "$roll_line" ] && [ -n "$cp_line" ] && [ "$roll_line" -lt "$cp_line" ] || {
   echo "deploy: the copy did not follow the Brain rollout (rollout=$roll_line copy=$cp_line)" >&2
   exit 1

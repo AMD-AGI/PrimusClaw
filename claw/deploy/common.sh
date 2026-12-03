@@ -1024,6 +1024,11 @@ kubectl_apply() {
 # never the API pod (an API that is not rolled with Brain is another build) and never
 # a TAG somebody typed: this is called once the Brain pods that will serve are Ready.
 #
+# Which pod is "the Brain that runs" is decided by the Deployment's revision, not by
+# its tag: a tag can be pushed again (claw-latest, latest), and then the pods of the
+# build being replaced carry the same brain-version label as the pods replacing them.
+# The revision names the ReplicaSet that is current, and so the pods that are.
+#
 # Layout:  $CLAW_DEPLOY_ROOT/$NAMESPACE/hands-binary
 # Brain reads the same path via config.ts (LOCAL_MODE_HANDS_BINARY).
 #
@@ -1038,26 +1043,45 @@ brain_deployed_tag() {
     -o jsonpath='{.spec.template.metadata.labels.brain-version}' 2>/dev/null || true
 }
 
+# The revision of Brain's Deployment, which moves with every change of its pod
+# template (a new image, a rollback, a changed env), tag or no tag.
+brain_deployed_revision() {
+  kubectl get deployment/primus-claw-brain -n "$NAMESPACE" \
+    -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' 2>/dev/null || true
+}
+
+# A Ready Brain pod of revision $1: the pods of the ReplicaSet that carries it.
+# Prints its name, or nothing.
+brain_ready_pod_of_revision() {
+  local hash
+  hash=$(kubectl get rs -n "$NAMESPACE" -l component=primus-claw-brain \
+    -o jsonpath="{range .items[*]}{.metadata.annotations.deployment\.kubernetes\.io/revision}{' '}{.metadata.labels.pod-template-hash}{'\n'}{end}" \
+    2>/dev/null | awk -v r="$1" '$1 == r { print $2; exit }' || true)
+  [ -n "$hash" ] || return 0
+  kubectl get pods -n "$NAMESPACE" \
+    -l "component=primus-claw-brain,pod-template-hash=$hash" \
+    -o jsonpath="{range .items[*]}{.metadata.name}{' '}{range .status.containerStatuses[?(@.name=='brain')]}{.ready}{end}{'\n'}{end}" \
+    2>/dev/null | awk '$2 == "true" { print $1; exit }' || true
+}
+
 # One attempt to put the binary of the Brain that runs on the mount. Returns 0 when
 # it did, 1 when it could not (a warning says why), 2 when Brain was rolled again
 # while it ran, so that what it wrote, or was about to write, is another build's.
 _hands_copy_attempt() {
   local bin_dir="$1" bin_dst="$2"
-  local tag brain_pod tmp="$bin_dir/.hands-binary.$$"
+  local rev tag brain_pod tmp="$bin_dir/.hands-binary.$$"
 
+  rev=$(brain_deployed_revision)
   tag=$(brain_deployed_tag)
-  if [ -z "$tag" ]; then
-    log "  WARN: no Brain Deployment (or no brain-version label) found. Sandboxes will use the Brain HTTP fallback."
+  if [ -z "$rev" ]; then
+    log "  WARN: no Brain Deployment found. Sandboxes will use the Brain HTTP fallback."
     return 1
   fi
-  # A Ready pod of the tag the Deployment is set to run, so that a rollout still in
+  # A Ready pod of the revision the Deployment is at, so that a rollout still in
   # progress cannot hand over the binary of the pods it is replacing.
-  brain_pod=$(kubectl get pods -n "$NAMESPACE" \
-    -l "component=primus-claw-brain,brain-version=$tag" \
-    -o jsonpath="{range .items[*]}{.metadata.name}{' '}{range .status.containerStatuses[?(@.name=='brain')]}{.ready}{end}{'\n'}{end}" \
-    2>/dev/null | awk '$2 == "true" { print $1; exit }' || true)
+  brain_pod=$(brain_ready_pod_of_revision "$rev")
   if [ -z "$brain_pod" ]; then
-    log "  WARN: no Ready Brain pod with brain-version=$tag. Sandboxes will use the Brain HTTP fallback."
+    log "  WARN: no Ready Brain pod of revision $rev (brain-version=${tag:-unknown}). Sandboxes will use the Brain HTTP fallback."
     return 1
   fi
 
@@ -1066,7 +1090,7 @@ _hands_copy_attempt() {
   # Every step is inside a condition, so a mount this host cannot write costs a
   # warning and not the run (a rollback calls this, and must go on to re-point
   # brain.min_version).
-  log "  Copying hands-binary from $brain_pod (brain-version=$tag) → $bin_dst ..."
+  log "  Copying hands-binary from $brain_pod (revision $rev, brain-version=${tag:-unknown}) → $bin_dst ..."
   if ! { mkdir -p "$bin_dir" \
          && kubectl -n "$NAMESPACE" exec "$brain_pod" -c brain -- cat /app/hands-binary > "$tmp" \
          && [ -s "$tmp" ] \
@@ -1078,7 +1102,7 @@ _hands_copy_attempt() {
   # Brain may have been rolled again while the copy ran (a second upgrade, a
   # rollback). Renaming these bytes over what that run wrote would put the mount
   # out of step with the Brain that runs, so they are dropped, not renamed.
-  if [ "$(brain_deployed_tag)" != "$tag" ]; then
+  if [ "$(brain_deployed_revision)" != "$rev" ]; then
     rm -f "$tmp"
     return 2
   fi
@@ -1090,7 +1114,7 @@ _hands_copy_attempt() {
   # And once more after the rename: a run that rolled Brain between the check above
   # and the rename has already written its own file, which this one has just
   # replaced. The file on the mount is then the other run's Brain's no longer.
-  [ "$(brain_deployed_tag)" = "$tag" ] || return 2
+  [ "$(brain_deployed_revision)" = "$rev" ] || return 2
   log "  hands-binary deployed → $bin_dst ($(wc -c < "$bin_dst") bytes)"
   return 0
 }
