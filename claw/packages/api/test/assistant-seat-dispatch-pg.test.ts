@@ -2314,11 +2314,12 @@ describe("seat dispatch", { skip }, () => {
     try {
       await assert.rejects(tools.workSend(await userTurn(alice, "不用等，现在发"), { item_id: String(out.item_id), send_now: true }), /d43j injected/);
       assert.equal((await prompted(cid)).length, 1, "its command went, unnoted");
+      const sentId = `errand:${String(out.item_id)}:${Number((await item(out.item_id)).generation)}`;
       // The user stops the task: it waits in the queue as far as Claw knows, so there is nothing running to cancel.
       await tools.workStop(await userTurn(alice, "不要了"), { item_id: String(out.item_id), reason: "not needed" });
       assert.deepEqual([(await item(out.item_id)).board_state, (await item(out.item_id)).outcome], ["done", "stopped"]);
       // A late noting of that command (a repair, or a duplicate of it sent again) finds the task closed and leaves it so.
-      await dispatch.noteIssuedPrompt("alice", String(out.item_id), `errand:${String(out.item_id)}:${Number((await item(out.item_id)).generation)}`);
+      await dispatch.noteIssuedPrompt("alice", String(out.item_id), sentId);
       const after = await item(out.item_id);
       assert.deepEqual([after.board_state, after.outcome, after.params.open_cmd_seqs.length], ["done", "stopped", 0], JSON.stringify(after.params));
     } finally {
