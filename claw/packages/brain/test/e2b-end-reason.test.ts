@@ -23,6 +23,9 @@ const CASES: Array<[string, string, string]> = [
   ["sandbox_create_failed: workload sbx-1 is Failed: the workload has timed out", "Failed", "sandbox_workload_terminal"],
   ["sandbox_create_failed: workload sbx-1 is Failed: container main terminated, exitCode=137", "Failed", "sandbox_container_failed"],
   ["something new", "Failed", "sandbox_workload_terminal"],
+  ["workload_finished: workload sbx-1 phase Stopped: the workload has timed out", "Failed", "sandbox_timed_out"],
+  ["workload_finished: workload sbx-1 phase Failed: Pod phase is Failed, details: [{\"container\":{\"reason\":\"OOMKilled\",\"exitCode\":137}}]", "Failed", "sandbox_container_failed"],
+  ["workload_finished: workload sbx-1 phase Failed", "Failed", "sandbox_workload_terminal"],
 ];
 
 for (const [endReason, phase, code] of CASES) {

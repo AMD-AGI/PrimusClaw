@@ -42,7 +42,7 @@ import {
   e2bRequest,
   e2bSandboxUrl,
   e2bTimeoutCap,
-  isE2bSandboxId,
+  e2bBaseUrl,
   type E2bResponse,
 } from "./e2b-client.js";
 import {
@@ -404,31 +404,31 @@ export class SafeWorkloadProvider implements SandboxProvider {
     };
   }
 
+  /**
+   * The sandbox status from the control plane (`GET /sandboxes/{id}`). An
+   * unknown sandbox, and one killed, reclaimed or missing, is absent; another
+   * ended one is terminal with its provisioning code.
+   */
   async get(inst: SandboxInstance, signal?: AbortSignal): Promise<SandboxStatus> {
     try {
-      const r = await fetch(`${SAFE_API_URL}/api/v1/workloads/${inst.id}`, {
-        headers: { Authorization: `Bearer ${inst.platformKey ?? ""}` },
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
-          : AbortSignal.timeout(15_000),
+      const resp = await e2bRequest(`/sandboxes/${encodeURIComponent(inst.id)}`, {
+        apiKey: inst.platformKey ?? "", timeoutMs: 15_000, ...(signal ? { signal } : {}),
       });
-      if (r.status === 404 || r.status === 410) {
-        return { running: false, healthy: false, state: "absent" };
-      }
-      if (!r.ok) return { running: false, healthy: false, state: "unknown" };
-      const info = (await r.json()) as Record<string, unknown>;
+      if (resp.status === 404 || resp.status === 410) return { running: false, healthy: false, state: "absent" };
+      if (resp.status !== 200) return { running: false, healthy: false, state: "unknown" };
+      const info = e2bDetailAsWorkload(resp.body);
       const phase = String(info.phase ?? "").toLowerCase();
       if (phase === "running") return { running: true, healthy: true, state: "running" };
-      if (["failed", "stopped", "succeeded", "completed", "cancelled", "terminated"].includes(phase)) {
-        return {
-          running: false,
-          healthy: false,
-          state: "terminal",
-          reason: classifyWorkloadTerminalReason(info),
-          ...(workloadDisrupted(info) ? { disrupted: true } : {}),
-        };
-      }
-      return { running: false, healthy: false, state: "unknown" };
+      if (phase !== "failed" && phase !== "stopped") return { running: false, healthy: false, state: "unknown" };
+      const reason = classifyWorkloadTerminalReason(info);
+      if (reason === "sandbox_gone") return { running: false, healthy: false, state: "absent" };
+      return {
+        running: false,
+        healthy: false,
+        state: "terminal",
+        reason,
+        ...(workloadDisrupted(info) ? { disrupted: true } : {}),
+      };
     } catch {
       return { running: false, healthy: false, state: "unknown" };
     }
@@ -508,45 +508,26 @@ export class SafeWorkloadProvider implements SandboxProvider {
     };
   }
 
+  /** Kill the sandbox through the control plane, which also gives back its quota. */
   async stop(inst: SandboxInstance): Promise<void> {
-    if (!inst.id || !inst.platformKey || !SAFE_API_URL) {
+    if (!inst.id || !inst.platformKey || !e2bBaseUrl()) {
       if (inst.id) logger.warn({ workloadId: inst.id }, "safe-workload.stop_skipped_no_key");
       // Unavailable, not failed: nothing here becomes true on a retry. See
       // SandboxStopUnavailable for why teardown must not refuse forever on it.
       throw new SandboxStopUnavailable(
-        "safe-workload stop requires workload id, platform key, and API URL",
+        "safe-workload stop requires sandbox id, platform key, and API URL",
       );
     }
-    if (isE2bSandboxId(inst.id)) {
-      // Kill through the control plane, which also gives back the sandbox's quota.
-      const status = await e2bKill(inst.id, inst.platformKey).catch((e: unknown) => {
-        logger.warn({ err: String(e), workloadId: inst.id }, "safe-workload.stop_failed");
-        throw e;
-      });
-      if ([200, 202, 204, 404].includes(status)) {
-        logger.info({ workloadId: inst.id, status }, "safe-workload.stopped");
-        return;
-      }
-      logger.warn({ workloadId: inst.id, status }, "safe-workload.stop_unexpected");
-      throw new Error(`safe-workload stop failed: HTTP ${status}`);
-    }
-    try {
-      const resp = await fetch(`${SAFE_API_URL}/api/v1/workloads/${inst.id}/stop`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${inst.platformKey}` },
-        signal: AbortSignal.timeout(30_000),
-      });
-      if ([200, 202, 204, 404].includes(resp.status)) {
-        logger.info({ workloadId: inst.id, status: resp.status }, "safe-workload.stopped");
-      } else {
-        const body = await resp.text().catch(() => "");
-        logger.warn({ workloadId: inst.id, status: resp.status, body: body.slice(0, 300) }, "safe-workload.stop_unexpected");
-        throw new Error(`safe-workload stop failed: HTTP ${resp.status}`);
-      }
-    } catch (e) {
+    const status = await e2bKill(inst.id, inst.platformKey).catch((e: unknown) => {
       logger.warn({ err: String(e), workloadId: inst.id }, "safe-workload.stop_failed");
       throw e;
+    });
+    if ([200, 202, 204, 404].includes(status)) {
+      logger.info({ workloadId: inst.id, status }, "safe-workload.stopped");
+      return;
     }
+    logger.warn({ workloadId: inst.id, status }, "safe-workload.stop_unexpected");
+    throw new Error(`safe-workload stop failed: HTTP ${status}`);
   }
 
 }

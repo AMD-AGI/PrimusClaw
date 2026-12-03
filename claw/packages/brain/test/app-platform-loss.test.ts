@@ -195,6 +195,19 @@ test("L5 SaFE's detail: a disrupted or node-lost pod is disrupted; a container t
   ];
   for (const info of own) assert.equal(workloadDisrupted(info), false, JSON.stringify(info));
 
+  // The control plane ends such a sandbox as workload_finished with the same text.
+  const { e2bDetailAsWorkload } = await import("../src/sandbox/e2b-client.js");
+  const conditionText = (info: Record<string, unknown>) =>
+    String((info.conditions as Array<{ message: string }> | undefined)?.[0]?.message ?? "");
+  const finished = (info: Record<string, unknown>) => ({
+    sandboxID: "sbx-x", state: "ended", endReason: `workload_finished: workload sbx-x phase Failed: ${conditionText(info)}`,
+  });
+  for (const info of disrupted) assert.equal(workloadDisrupted(e2bDetailAsWorkload(finished(info))), true, JSON.stringify(info));
+  for (const info of own.filter((i) => conditionText(i))) {
+    assert.equal(workloadDisrupted(e2bDetailAsWorkload(finished(info))), false, JSON.stringify(info));
+  }
+  assert.equal(workloadDisrupted(e2bDetailAsWorkload({ state: "ended", endReason: "sandbox_create_failed: NodeLost" })), false);
+
   // And the provider says so on the status it answers.
   const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
   const realFetch = globalThis.fetch;
@@ -202,10 +215,10 @@ test("L5 SaFE's detail: a disrupted or node-lost pod is disrupted; a container t
     let body: Record<string, unknown> = {};
     globalThis.fetch = (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
     const provider = new SafeWorkloadProvider();
-    const inst = { provider: "safe-workload", id: "wl-x", sandboxName: "wl-x", namespace: "ws", handsBaseUrl: "", platformKey: "pk" } as const;
-    body = { phase: "Failed", ...disrupted[0] };
+    const inst = { provider: "safe-workload", id: "sbx-x", sandboxName: "sbx-x", namespace: "ws", handsBaseUrl: "", platformKey: "pk" } as const;
+    body = finished(disrupted[0]!);
     assert.deepEqual(await provider.get(inst), { running: false, healthy: false, state: "terminal", reason: "sandbox_container_failed", disrupted: true });
-    body = { phase: "Failed", ...own[0] };
+    body = finished(own[0]!);
     assert.deepEqual(await provider.get(inst), { running: false, healthy: false, state: "terminal", reason: "sandbox_container_failed" });
   } finally {
     globalThis.fetch = realFetch;
