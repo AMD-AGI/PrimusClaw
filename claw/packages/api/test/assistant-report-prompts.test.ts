@@ -294,6 +294,7 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   assert.match(stuck, /transcript was last written 52 h ago/, stuck);
   assert.match(stuck, /can be typed into it now/, stuck);
   assert.match(stuck, /send_now/, stuck);
+  assert.match(stuck, /with no free slot of the user's for another unfinished item it stays queued, and the answer says so/, stuck);
   assert.match(stuck, /status looks wrong/i, stuck);
   assert.match(stuck, /tell the user/i, stuck);
   // Never an instruction to end or close the terminal, and no promise of when it will go.

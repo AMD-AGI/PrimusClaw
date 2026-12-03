@@ -73,6 +73,8 @@
  *       task of the seat, or from a turn that is not the user's own
  *   D44 a task queued for a terminal over half an hour with no write to its transcript in that time is said once, in the user's language,
  *       by Claw itself; not when the transcript is being written, nor when the person at the terminal is asked something
+ *   D44f a stuck task whose terminal is at its prompt (nothing runs there, the user has no free slot) offers to try, never to queue it
+ *       behind a turn
  *   D44e a stuck task for a terminal that can only be watched is told so, never as waiting for its turn to end
  *   D44d the stuck-terminal line is decided under the seat's lock: not while another call works on the seat, and then once
  *   D45 the router's item list says how long a task has queued, what its terminal reports and whether it can be typed into
@@ -1996,8 +1998,11 @@ describe("seat dispatch", { skip }, () => {
     await holdingSeat(seatId, async () => {
       await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('queued_reason_at', (NOW() - interval '31 minutes')::text) WHERE item_id = $1", [busy.item_id]);
     });
-    await dispatch.runErrandSweep("alice");
-    const stuck = (await notices()).filter((n) => /看起来不对/.test(String(n.text)));
+    // (A heartbeat's drain may still hold the seat: a sweep that finds it so leaves it to the next one.)
+    const stuck = await until("the line is said", async () => {
+      await dispatch.runErrandSweep("alice");
+      return (await notices()).filter((n) => /看起来不对/.test(String(n.text)));
+    }, (n) => n.length >= 1);
     assert.equal(stuck.length, 1, JSON.stringify(stuck));
     assert.match(String(stuck[0]!.text), /已排队 3 小时，状态看起来不对/, "said how long it has queued in all");
   });
@@ -2172,5 +2177,35 @@ describe("seat dispatch", { skip }, () => {
     assert.match(dispatch.notTypedNote("seat_busy"), /\(its seat became busy\)/);
     assert.match(dispatch.notTypedNote("machine_offline"), /\(its seat's machine went offline\)/);
     for (const r of ["in_terminal", "seat_busy", "machine_offline"] as const) assert.match(dispatch.notTypedNote(r), /never that it was typed in/);
+  });
+  test("D44f a stuck task whose terminal is at its prompt offers to try typing it in, and never says it is queued behind a turn", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe("alice");
+    const MIN = 60_000;
+    const cid = await machine("alice", "devbox", [claude(), terminal(5 * 3600, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1");
+    assert.equal(out.queued_reason, "in_terminal");
+    // The user has as many unfinished items as they may have: the terminal turns idle, and the task still cannot start.
+    const { insertWorkItem } = await import("../src/assistant/work-items.js");
+    const { db } = await import("../src/infra/db.js");
+    const { randomUUID } = await import("node:crypto");
+    for (let i = 0; i < 20; i += 1) {
+      const made = await insertWorkItem({ query: (t, p) => db.query(t, p) }, { userId: "alice", title: `item ${i}`, workerSessionId: randomUUID() });
+      if (!made.ok) assert.fail(`item ${i}: ${made.error}`);
+    }
+    await beatRoute(cid, [claude(), terminal(5 * 3600, "idle")]);
+    await dispatch.drainAfterHeartbeat("alice");
+    assert.equal((await item(out.item_id)).params.queued, "in_terminal", "no free slot: it stays queued");
+    // (The heartbeat's own drain may still hold the seat: a sweep that finds it so leaves it to the next one.)
+    const at = Date.now() + 31 * MIN;
+    const told = await until("the line is said", async () => {
+      await dispatch.runErrandSweep("alice", at);
+      return (await notices()).filter((n) => /看起来不对/.test(String(n.text)));
+    }, (n) => n.length >= 1);
+    assert.equal(told.length, 1, JSON.stringify(await notices()));
+    assert.match(String(told[0]!.text), /终端显示它空闲，在等输入/);
+    assert.match(String(told[0]!.text), /要现在就试着把它打进终端吗？回复“现在发”；如果你手上未完成的事项已满，它会继续排着。/);
+    assert.doesNotMatch(String(told[0]!.text), /当前这一轮/);
   });
 });

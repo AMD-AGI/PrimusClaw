@@ -695,7 +695,7 @@ function queuedStatus(
     : ", and no transcript write time is reported";
   const typing = !t ? "; it is sent when that terminal's turn ends"
     : t.typed
-      ? "; text can be typed into it now: work_send with send_now types the task in (Claude Code queues it behind the turn there), for when the user says not to wait; otherwise it is sent when the turn there ends"
+      ? "; text can be typed into it now: work_send with send_now types the task in (Claude Code queues it behind the turn there; with no free slot of the user's for another unfinished item it stays queued, and the answer says so), for when the user says not to wait; otherwise it is sent when the turn there ends"
       : "; it cannot be typed into (it can only be watched), so it stays queued for as long as that conversation is open in that terminal, whatever its turn is doing: offer to stop it or hand it to the sandbox";
   // (How long it has waited for this terminal: a task that waited behind another of Claw's for hours has only just begun to wait for it.)
   const sinceReason = e.waiting_since ? Date.parse(e.waiting_since) : since;
