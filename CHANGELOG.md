@@ -533,6 +533,15 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Claw: the sandbox of a chat turn that ended with a background shell running could be stopped within about 0.1 s of the turn
+  ending, killing the shell. The API's orphan sweep read a sandbox entry that had no `idleSince` yet (Brain had not parked it) as
+  one with nothing in it, and Brain parked only after it had told the session its workspace save was over, which is what releases
+  the API's hold on the sandbox. The sweep now waits for the park of such an entry (not for one that is closing, dead or left by a
+  session delete, and not for a session no run of which has ended), counted from the end of the session's last run and for at most
+  30 minutes, the lifetime of a background-work verdict, so a Brain that died before parking does not keep the sandbox for good (a
+  sweep that cannot read that end time waits and asks again on its next tick); cancel and session delete still stop it at once.
+  Brain now parks the sandbox right after the save and before it reports the save over, only while it still holds the run. Each
+  half works without the other (the API's alone closes the gap), so no peer version is needed.
 - Connector: a prompt typed at a terminal and put back into its box with Esc stayed in the chat, and the edited prompt sent next showed
   after it, so the chat had two where the terminal has one. Claude Code puts the prompt back whenever Esc comes before anything of the
   answer was written, and measured on 2.1.334 and 2.1.335 it leaves the transcript with the prompt in it, nothing under it but attachments

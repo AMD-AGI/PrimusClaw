@@ -1789,11 +1789,19 @@ async function idleWriteOutcome(
  * Mark a READY `hands.<sid>` entry idle (keepalive:false) so it is kept as a
  * reuse handle but no longer pinged. The promise reports failures rather than
  * rejecting, and unreadable ownership entries are preserved.
+ *
+ * `stillOwned`, when given, is the caller's claim that it is still the run this
+ * entry belongs to, asked after the entry has been read and before anything is
+ * written: a check made before the call is a read's round trip older than the
+ * entry it is about to rewrite, and in that time the run can lose its lock and a
+ * successor reuse the sandbox. A claim that no longer holds writes nothing and
+ * reports `superseded`, as a write that lost to the successor's would.
  */
 export function markHandsIdle(
   kv: KV,
   sessionId: string,
   known: SandboxEntry | string,
+  opts: { stillOwned?: () => boolean } = {},
 ): Promise<RunEndedParkResult> {
   return readHandsEntry(kv, sessionId)
     .then(async (entry): Promise<RunEndedParkResult> => {
@@ -1824,6 +1832,7 @@ export function markHandsIdle(
         ? !(known && info.workloadId && info.workloadId !== known)
         : sameRegisteredSandbox(known, info);
       if (!sameTarget) return { outcome: "skipped", reason: "other_sandbox" };
+      if (opts.stillOwned && !opts.stillOwned()) return { outcome: "superseded" };
 
       // Verdicts measured while the task held the sandbox cannot cross re-idling.
       forgetBackgroundWork(sandboxRegistryKey({
