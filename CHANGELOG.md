@@ -552,6 +552,23 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Claw: a retained container whose workload no longer exists held up every new sandbox in the fleet, and was stopped and
+  put back every minute. A retention is released when a live-work read inside its container says nothing is running, and a
+  workload that is gone cannot answer, so its two records (`hands.retained-*` and `retention.*`) stood for ever. Each sweep
+  of each Brain then read the retention's key as a session's binding when its ping said the workload was absent, closed the
+  entry and stopped the workload, and deleted the projection, and the next sweep restored the projection from the record that
+  was never deleted. The replicas run that sweep on one cadence, so they raced each other to refresh the same key on one
+  revision, and a replica that lost counted it as a gap in its census: the shared roster was marked stale (`census_incomplete`)
+  and a new sandbox waited up to 75 s for it and was refused when it did not clear. Now a retention whose workload the control
+  plane reports absent, or in a terminal phase, is released by one replica (each record removed at the revision it was read at;
+  the others re-read and find it gone) under the verdict and the threshold that evict a session's sandbox
+  (`SANDBOX_KEEPALIVE_FAIL_LIMIT`, and the multi-target circuit; with eviction off, the default of 0, nothing is released on a
+  failed ping, as before); a workload that a retention names is no longer closed, stopped or deleted because its ping failed,
+  also where this Brain has it registered, and a retention that an older Brain left marked `closing` is read as a retention; and a
+  refresh that lost its revision to another replica is not a gap in the census (unless the key now holds something that is not that
+  retention). A retention whose workload is merely unreachable is kept as before. Needs nothing of the API or an older Brain: the records are the ones
+  Brain already writes, and a replica of an older release goes on running the old sweep until it is rolled.
+
 - Connector: a conversation open in an idle terminal was reported as `working` for as long as a row of a pod that no longer exists was in
   the Claude config directory, so everything Claw handed to that terminal waited for a turn that was not running (two seats of one user, for two
   days: 49 rows in the shared directory, 41 older than a day, 21 of them `busy`, in 11 pid domains). A Claude config directory on a shared
