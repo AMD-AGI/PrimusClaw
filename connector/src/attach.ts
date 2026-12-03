@@ -31,6 +31,7 @@ import type { Audit } from "./audit.js";
 import { isAlive, processStart, type ChildRegistry } from "./children.js";
 import type { AgentConfig } from "./config.js";
 import { hooksStatus } from "./hooks.js";
+import { PromptRewinds, type RewindEntry } from "./prompt-rewind.js";
 import { REMOTE_AGENT_LIMITS } from "./protocol.js";
 import { redactText } from "./redact.js";
 import { checkCwd, resolveCwd } from "./roots.js";
@@ -1672,8 +1673,12 @@ export interface TranscriptUpdate {
    * `queued` (`queue-operation` enqueue, `update.text` the prompt: it was taken, and waits), `queued_taken` (a `queued_command`
    * attachment, `update.text` the prompt: the running turn took it in), `queue_withdrawn` (`popAll`: the queue went back into the
    * terminal's box, to be edited there).
+   * `user_message_retracted`: a prompt that was shown (`update.messageId`, the id its `user_message_chunk` carried) was taken back:
+   * Claude Code put it back into the terminal's box (Esc before anything came back) and the person sent another prompt in its
+   * place, so the conversation the terminal shows no longer has it ({@link PromptRewinds}). Sent on, so that a chat that showed it can
+   * take it away. Never for a prompt Claude Code went on with.
    */
-  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn";
+  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn" | "user_message_retracted";
   update: Record<string, unknown>;
   /**
    * When Claude Code wrote the entry (its `timestamp`, ms since the epoch), absent when the entry does not say. The event goes out
@@ -1743,13 +1748,64 @@ export function unwrapPasted(text: string): string {
  * the line is never written back, and nothing here runs.
  */
 export function transcriptUpdates(line: string): TranscriptUpdate[] {
+  const doc = parseLine(line);
+  return doc ? docUpdates(doc) : [];
+}
+
+function parseLine(line: string): Record<string, unknown> | null {
   let doc: unknown;
-  try { doc = JSON.parse(line); } catch { return []; }
-  if (!isObject(doc)) return [];
-  const out = updatesOf(doc);
+  try { doc = JSON.parse(line); } catch { return null; }
+  return isObject(doc) ? doc : null;
+}
+
+/** When Claude Code wrote the entry (ms since the epoch), undefined when it does not say. */
+function docTime(doc: Record<string, unknown>): number | undefined {
   const at = typeof doc.timestamp === "string" ? Date.parse(doc.timestamp) : NaN;
-  if (Number.isFinite(at) && at > 0) for (const u of out) u.at = at;
+  return Number.isFinite(at) && at > 0 ? at : undefined;
+}
+
+function docUpdates(doc: Record<string, unknown>): TranscriptUpdate[] {
+  const out = updatesOf(doc);
+  const at = docTime(doc);
+  if (at !== undefined) for (const u of out) u.at = at;
   return out;
+}
+
+/**
+ * What an entry is to the watch for prompts that were taken back ({@link PromptRewinds}), null when it says nothing of where it
+ * hangs: a line with no id, a sub-agent's, a kind of line that is no part of the conversation, or one with no `parentUuid` field.
+ */
+function rewindEntry(doc: Record<string, unknown>, updates: TranscriptUpdate[]): RewindEntry | null {
+  if (doc.isSidechain === true || typeof doc.uuid !== "string" || !doc.uuid) return null;
+  if (doc.type !== "user" && doc.type !== "assistant" && doc.type !== "attachment" && doc.type !== "system") return null;
+  const parent = doc.parentUuid;
+  if (parent !== null && typeof parent !== "string") return null;
+  const kind = updates.some((u) => u.type === "user_message_chunk") ? "prompt" : doc.type === "attachment" ? "attachment" : "other";
+  return { uuid: doc.uuid, parent, kind };
+}
+
+/**
+ * What a transcript line too long to be read (a `prompt_snapshot` attachment can pass a megabyte) is to the watch for prompts taken back,
+ * from its start (`{"parentUuid":…,"isSidechain":…,`) and its end (`…,"type":"attachment","uuid":"…","timestamp":…`), which is where
+ * Claude Code writes them: an attachment under a prompt keeps the prompt waiting, and the prompt that follows the attachment is still
+ * known to follow it. `null`: a sub-agent's line, or one whose place cannot be told (then what is waiting is let go, see the caller).
+ */
+function oversizedEntry(head: string, tail: string): RewindEntry | null | "unknown" {
+  if (/"isSidechain":true/.test(head)) return null;
+  const parent = /^\{"parentUuid":(?:null|"([^"]{1,64})")/.exec(head);
+  const own = /"type":"(attachment|user|assistant|system)","uuid":"([^"]{1,64})"/.exec(tail);
+  const uuid = own?.[2] ?? [...tail.matchAll(/"uuid":"([^"]{1,64})"/g)].at(-1)?.[1];
+  if (!parent || !uuid) return "unknown";
+  return { uuid, parent: parent[1] ?? null, kind: own?.[1] === "attachment" ? "attachment" : "other" };
+}
+
+/** Removes the updates of the prompt `id` from `updates` (all its blocks of text); whether there were any. */
+function dropPrompt(updates: TranscriptUpdate[], id: string): boolean {
+  let kept = 0;
+  for (const u of updates) if (!(u.type === "user_message_chunk" && u.update.messageId === id)) updates[kept++] = u;
+  const dropped = updates.length - kept;
+  updates.length = kept;
+  return dropped > 0;
 }
 
 function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
@@ -1775,7 +1831,9 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
       if (!isPersonPrompt(user, t)) return t.trimStart().startsWith(INTERRUPTED) ? [{ type: "turn_interrupted", update: {} }] : [];
       t = unwrapPasted(t);
     }
-    return [{ type, update: { sessionUpdate: type, content: { type: "text", text: t } } }];
+    // (a person's prompt carries its entry's id, so that a later `user_message_retracted` can name it)
+    const messageId = type === "user_message_chunk" && typeof user.uuid === "string" && user.uuid ? { messageId: user.uuid } : {};
+    return [{ type, update: { sessionUpdate: type, content: { type: "text", text: t }, ...messageId } }];
   };
   if (typeof msg.content === "string") return text(doc.type === "user" ? "user_message_chunk" : "agent_message_chunk", msg.content);
   if (!Array.isArray(msg.content)) return [];
@@ -1835,8 +1893,17 @@ const TAIL_READ_BYTES = 256 * 1024;
 const TAIL_LOOK_BYTES = 32 * 1024 * 1024;
 /** A line longer than this (one huge tool result) is skipped rather than held. */
 const TAIL_MAX_LINE = 1024 * 1024;
+/** Of a line too long to hold, the start and the end are kept, to tell where it hangs in the conversation (see {@link oversizedEntry}). */
+const SKIP_HEAD = 512;
+const SKIP_TAIL = 1024;
 /** How many of the backlog's updates are passed on. */
 export const TAIL_BACKLOG_UPDATES = 20;
+/**
+ * How much of the end of a transcript a watch that starts again from its end reads, to know which prompts nothing has come of yet: the
+ * attachments Claude Code writes under a prompt are large (a `prompt_snapshot` is 0.2 MB and more, and the first prompt of a
+ * conversation has several), so the prompt can lie that far from the end by the time the prompt that replaces it is written.
+ */
+const TAIL_SEED_BYTES = 4 * 1024 * 1024;
 
 /**
  * Follows a transcript another process is writing, from its end, by reading it: the file is opened read-only and nothing
@@ -1848,10 +1915,44 @@ export class TranscriptTail {
   private offset: number | null = null;
   private partial = "";
   private skipping = false;
+  /** Of a line being skipped (too long to hold), its start and its end so far. */
+  private skipHead = "";
+  private skipTail = "";
   /** A read can end inside a character; the decoder keeps its first bytes for the next one. */
   private decoder = new StringDecoder("utf8");
+  /** Which prompts Claude Code took back into the terminal's box, as the lines read so far say. */
+  private readonly rewinds = new PromptRewinds();
+  /** The prompts taken back in what a watch that starts again read of the end (see {@link fromEnd}), told with the next look. */
+  private carried: TranscriptUpdate[] = [];
 
   constructor(private readonly locate: () => string | null) {}
+
+  /**
+   * Appends to `out` the updates of whole transcript lines, in order. A prompt that a later line takes back ({@link PromptRewinds}) is
+   * not sent when its update is already in `out` (the look's own, whichever read of it it came in: the chat is shown only the prompt that
+   * stayed); one that went out in an earlier look is told as `user_message_retracted`, right before the line that took it back.
+   */
+  private fold(lines: readonly string[], out: TranscriptUpdate[], told = false): void {
+    for (const line of lines) {
+      const doc = line ? parseLine(line) : null;
+      if (!doc) continue;
+      const updates = docUpdates(doc);
+      this.see(rewindEntry(doc, updates), out, docTime(doc), told);
+      for (const u of updates) out.push(u);
+    }
+  }
+
+  /**
+   * The prompts `entry` takes back are dropped from `out` when their update is in it, and told as taken back unless they were dropped;
+   * `told`: told all the same.
+   */
+  private see(entry: RewindEntry | null, out: TranscriptUpdate[], at: number | undefined, told = false): void {
+    for (const id of entry ? this.rewinds.see(entry) : []) {
+      // (dropped from `out` when it is there; `told`: told all the same, for a chat that may have shown the prompt in an earlier watch)
+      if (dropPrompt(out, id) && !told) continue;
+      out.push({ type: "user_message_retracted", update: { messageId: id }, ...(at !== undefined ? { at } : {}) });
+    }
+  }
 
   /** The last updates already in the transcript (at most {@link TAIL_BACKLOG_UPDATES}); from here on `poll()` reads what is new. */
   backlog(): TranscriptUpdate[] {
@@ -1866,14 +1967,20 @@ export class TranscriptTail {
       const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, start) : 0;
       this.offset = start + n;
       this.decoder = new StringDecoder("utf8");
+      this.rewinds.reset();
+      this.skipping = false;
       // Through the decoder: a read that ends inside a character keeps its first bytes for the next poll.
       let text = this.decoder.write(buf.subarray(0, n));
       // The first line is cut in the middle unless the read began at the start.
       if (start > 0) text = text.slice(text.indexOf("\n") + 1);
       const end = text.lastIndexOf("\n");
       this.partial = end === text.length - 1 ? "" : text.slice(end + 1);
-      const updates = text.slice(0, end + 1).split("\n").flatMap((l) => (l ? transcriptUpdates(l) : []));
-      return updates.slice(-TAIL_BACKLOG_UPDATES);
+      const updates: TranscriptUpdate[] = [];
+      // (a prompt put back in what is read is told as taken back all the same: a chat that showed it in an earlier watch of this
+      // conversation must take it away)
+      this.fold(text.slice(0, end + 1).split("\n"), updates, true);
+      const from = updates.length - TAIL_BACKLOG_UPDATES;
+      return updates.filter((u, i) => i >= from || u.type === "user_message_retracted");
     } catch {
       return [];
     } finally {
@@ -1881,16 +1988,63 @@ export class TranscriptTail {
     }
   }
 
-  /** Start from the end without reading what is there (a watcher that was already following, after a restart). */
+  /**
+   * Start from the end (the end of the last whole line: one still being written is read whole by the next look) without telling what is
+   * there (a watcher that was already following, after a restart: what was written while
+   * the connector was down is not sent, as for every event). What is there is read all the same, up to the very point the watch starts
+   * from, to know which prompts nothing has come of yet, and the prompts taken back in it are told with the next look: a prompt shown
+   * before the restart that a prompt written while the connector was down took back goes from the chat all the same (told twice for
+   * one that was told before, which a chat takes no notice of), and one a prompt written after it takes back is still known.
+   */
   fromEnd(): void {
     const file = this.locate();
-    try { this.offset = file ? fs.statSync(file).size : null; } catch { this.offset = null; }
     this.partial = "";
+    this.skipping = false;
     this.decoder = new StringDecoder("utf8");
+    this.rewinds.reset();
+    this.carried = [];
+    this.offset = null;
+    if (!file) return;
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(file, "r");
+      const size = fs.fstatSync(fd).size;
+      this.offset = size;
+      this.offset = this.seed(fd, size);
+    } catch {
+      /* not there (or unread): from its start when it comes; a prompt shown before is then not taken back, as before */
+    } finally {
+      if (fd !== null) try { fs.closeSync(fd); } catch { /* closed */ }
+    }
   }
 
-  /** What was appended since the last look. */
+  /**
+   * Reads the last {@link TAIL_SEED_BYTES} of the first `size` bytes, whole lines only, for the watch of prompts taken back, and tells
+   * where the whole lines end: a line still being written is left to the next look, which reads it from its start.
+   */
+  private seed(fd: number, size: number): number {
+    const start = Math.max(0, size - TAIL_SEED_BYTES);
+    const buf = Buffer.alloc(size - start);
+    const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, start) : 0;
+    const last = buf.subarray(0, n).lastIndexOf(0x0a);
+    let text = new StringDecoder("utf8").write(buf.subarray(0, last + 1));
+    if (start > 0) text = text.slice(text.indexOf("\n") + 1);   // (the first line is cut in the middle unless the read began at the start)
+    const seen: TranscriptUpdate[] = [];
+    this.fold(text.split("\n"), seen, true);
+    this.carried = seen.filter((u) => u.type === "user_message_retracted");
+    // (no line end in what was read: nothing to go back to)
+    return last >= 0 ? start + last + 1 : size;
+  }
+
+  /** What was appended since the last look, after the prompts a restarted watch found taken back (see {@link fromEnd}). */
   poll(): TranscriptUpdate[] {
+    const carried = this.carried;
+    this.carried = [];
+    const got = this.look();
+    return carried.length > 0 ? [...carried, ...got] : got;
+  }
+
+  private look(): TranscriptUpdate[] {
     const file = this.locate();
     if (!file) return [];
     let fd: number | null = null;
@@ -1898,7 +2052,7 @@ export class TranscriptTail {
       fd = fs.openSync(file, "r");
       const size = fs.fstatSync(fd).size;
       if (this.offset === null) this.offset = 0;   // it did not exist when the watch began: all of it is new
-      if (size < this.offset) { this.offset = size; this.partial = ""; this.decoder = new StringDecoder("utf8"); return []; }
+      if (size < this.offset) { this.offset = size; this.partial = ""; this.skipping = false; this.decoder = new StringDecoder("utf8"); this.rewinds.reset(); return []; }
       if (size === this.offset) return [];
       const out: TranscriptUpdate[] = [];
       const until = Math.min(size, this.offset + TAIL_LOOK_BYTES);
@@ -1909,7 +2063,7 @@ export class TranscriptTail {
         try { n = fs.readSync(fd, buf, 0, Math.min(buf.length, until - this.offset), this.offset); } catch { break; }
         if (n <= 0) break;
         this.offset += n;
-        out.push(...this.take(this.decoder.write(buf.subarray(0, n))));
+        this.take(this.decoder.write(buf.subarray(0, n)), out);
       }
       return out;
     } catch {
@@ -1919,18 +2073,45 @@ export class TranscriptTail {
     }
   }
 
-  private take(chunk: string): TranscriptUpdate[] {
-    const text = this.partial + chunk;
+  private take(chunk: string, out: TranscriptUpdate[]): void {
+    let more = chunk;
+    if (this.skipping) {
+      // (the rest of a line too long to hold: only its end is kept)
+      const nl = more.indexOf("\n");
+      if (nl < 0) { this.skipTail = (this.skipTail + more).slice(-SKIP_TAIL); return; }
+      this.skipTail = (this.skipTail + more.slice(0, nl)).slice(-SKIP_TAIL);
+      this.skipping = false;
+      this.skipped(out);
+      more = more.slice(nl + 1);
+    }
+    const text = this.partial + more;
     const end = text.lastIndexOf("\n");
     if (end < 0) {
       this.partial = text;
-      if (this.partial.length > TAIL_MAX_LINE) { this.partial = ""; this.skipping = true; }
-      return [];
+      if (this.partial.length > TAIL_MAX_LINE) this.startSkipping();
+      return;
     }
     this.partial = text.slice(end + 1);
     const lines = text.slice(0, end).split("\n");
-    if (this.skipping) { lines.shift(); this.skipping = false; }   // the rest of a line too long to hold
-    if (this.partial.length > TAIL_MAX_LINE) { this.partial = ""; this.skipping = true; }
-    return lines.flatMap((l) => (l ? transcriptUpdates(l) : []));
+    if (this.partial.length > TAIL_MAX_LINE) this.startSkipping();
+    this.fold(lines, out);
+  }
+
+  /** The line being held is too long: it is let go, but for its start and its end. */
+  private startSkipping(): void {
+    this.skipHead = this.partial.slice(0, SKIP_HEAD);
+    this.skipTail = this.partial.slice(-SKIP_TAIL);
+    this.partial = "";
+    this.skipping = true;
+  }
+
+  /** A line too long to hold ended: it says nothing to show, but where it hangs matters to the watch for prompts taken back. */
+  private skipped(out: TranscriptUpdate[]): void {
+    const entry = oversizedEntry(this.skipHead, this.skipTail);
+    // (a line whose place cannot be told may be anything under a prompt: what waits is let go rather than taken back wrongly)
+    if (entry === "unknown") this.rewinds.reset();
+    else this.see(entry, out, undefined);
+    this.skipHead = "";
+    this.skipTail = "";
   }
 }

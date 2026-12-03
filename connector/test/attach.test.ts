@@ -1158,6 +1158,61 @@ describe("attach end to end", () => {
     assert.equal(adapterMethods(h).filter((m) => m === "session/resume").length, 1);
   });
 
+  test("a prompt Claude Code put back into the terminal's box is taken back on its way to Claw when the person sends another, and one Claude Code went on with is not", async () => {
+    const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing: { spectateMs: 20, spectateCheckMs: 60_000 } });
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "");
+    // (ids and links as Claude Code writes them: a prompt hangs from the entry before it)
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const entry = (doc: Record<string, unknown>) => fs.appendFileSync(file, `${JSON.stringify({ sessionId: REF, isSidechain: false, ...doc })}\n`);
+    const prompt = (n: number, parent: number | null, text: string) => entry({
+      type: "user", uuid: id(n), parentUuid: parent === null ? null : id(parent), origin: { kind: "human" }, promptSource: "typed", message: { role: "user", content: text },
+    });
+    const sid = await h.attach(REF);
+    const kinds = ["user_message_chunk", "user_message_retracted", "agent_message_chunk"];
+    const seen = () => h.claw.eventsOf(sid).filter((e) => kinds.includes(e.type) && e.data.replay !== true)
+      .map((e) => [e.type, e.type === "user_message_retracted" ? e.data.update.messageId : e.data.update.content.text, e.data.read_only]);
+
+    // Esc before anything came back, and the same prompt again: the first is shown, then taken back before the second.
+    prompt(1, null, "run the tests");
+    await h.claw.until("the first prompt", () => seen().length >= 1);
+    assert.equal(h.claw.eventsOf(sid, "user_message_chunk").find((e) => e.data.update.content.text === "run the tests")?.data.update.messageId, id(1), "the prompt carries the entry's id");
+    prompt(2, null, "run the tests in the api package");
+    await h.claw.until("the second prompt", () => seen().length >= 3);
+    assert.deepEqual(seen(), [
+      ["user_message_chunk", "run the tests", true],
+      ["user_message_retracted", id(1), true],
+      ["user_message_chunk", "run the tests in the api package", true],
+    ]);
+
+    // An answer comes: the prompt is gone on with, and a later prompt hanging from the same entry (a rewind of the terminal's own) takes nothing back.
+    entry({ type: "assistant", uuid: id(3), parentUuid: id(2), message: { role: "assistant", content: [{ type: "text", text: "Running them now." }] } });
+    prompt(4, null, "never mind, stop");
+    await h.claw.until("the last prompt", () => seen().length >= 5);
+    assert.deepEqual(seen().slice(3), [["agent_message_chunk", "Running them now.", true], ["user_message_chunk", "never mind, stop", true]]);
+    assert.equal(h.claw.eventsOf(sid, "user_message_retracted").length, 1, "only the prompt that was put back is taken back");
+  });
+
+  test("a watch that starts when a prompt was put back already tells it as taken back, and not as history", async () => {
+    const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing: { spectateMs: 20, spectateCheckMs: 60_000 } });
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const prompt = (n: number, text: string) => `${JSON.stringify({
+      sessionId: REF, isSidechain: false, type: "user", uuid: id(n), parentUuid: null, origin: { kind: "human" }, promptSource: "typed", message: { role: "user", content: text },
+    })}\n`;
+    // (a prompt put back and the one sent in its place, both there before the watch starts)
+    fs.writeFileSync(file, prompt(1, "run the tests") + prompt(2, "run the tests in the api package"));
+    const sid = await h.attach(REF);
+    await h.claw.until("the history", () => h.claw.eventsOf(sid).filter((e) => e.type === "user_message_chunk").length >= 1);
+    await h.claw.until("the retraction", () => h.claw.eventsOf(sid, "user_message_retracted")[0]);
+    const retraction = h.claw.eventsOf(sid, "user_message_retracted")[0]!;
+    assert.deepEqual([retraction.data.update.messageId, retraction.data.replay], [id(1), undefined], "told as taken back, not as history");
+    const chunks = h.claw.eventsOf(sid, "user_message_chunk");
+    assert.deepEqual(chunks.map((e) => [e.data.update.content.text, e.data.replay]), [["run the tests in the api package", true]], "only the prompt that stayed is history");
+  });
+
   test("a watched terminal's steps reach Claw dated when Claude Code wrote them, each its own, however many one read takes", async () => {
     const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing: { spectateMs: 20, spectateCheckMs: 60_000 } });
     const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);

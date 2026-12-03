@@ -94,6 +94,12 @@ export function typedLine(text: string, lang: Lang): string {
   return remoteText.in(lang).typedInTerminal({ quoted });
 }
 
+/** What a message that showed a prompt typed at the terminal is edited down to when the terminal took the prompt back and the chat
+ * cannot delete the message. */
+export function typedTakenBackLine(lang: Lang): string {
+  return remoteText.in(lang).typedTakenBack;
+}
+
 /**
  * Teams' floating status (an informative update) is cut on a phone after a few characters. Microsoft documents only an upper
  * bound (1000 characters) and no display width; the one measurement is a phone, which showed four Chinese

@@ -8,6 +8,7 @@
  * is lost when the process restarts, as it was in the Python worker; what must survive is in the store.
  */
 import { groupConversationOf } from "./chat-key.js";
+import { TypedEchoes } from "./follow/echoes.js";
 import type { Follower } from "./follow/follower.js";
 import type { Task } from "./tasks.js";
 import type { TurnDisplay } from "./turns/display.js";
@@ -89,6 +90,8 @@ export class ChatRegistry {
   /** Whether the agent of the attached session can take over a conversation a terminal has open. */
   readonly agentTakeover = new Map<string, boolean>();
   private readonly typed = new Map<string, Map<string, { path: string; until: number }>>();
+  /** The messages that show what was typed at the terminal the chat shares, to take one away when the terminal takes its prompt back. */
+  private readonly echoes = new Map<string, TypedEchoes>();
   private readonly readOnly = new Map<string, string>();
   private readonly readOnlyKnown = new Map<string, string>();
   private readonly terminalInput = new Map<string, string>();
@@ -226,6 +229,13 @@ export class ChatRegistry {
     return true;
   }
 
+  /** The chat's record of the messages that show prompts typed at its terminal. */
+  echoesOf(chatKey: string): TypedEchoes {
+    const kept = this.echoes.get(chatKey) ?? new TypedEchoes();
+    this.echoes.set(chatKey, kept);
+    return kept;
+  }
+
   /** What is sent to the chat's session is typed into a terminal on the machine. */
   typesIntoTerminal(chatKey: string, sessionId: string | null): boolean {
     return sessionId !== null && this.terminalInput.get(chatKey) === sessionId;
@@ -268,6 +278,7 @@ export class ChatRegistry {
   /** Everything known of a chat whose person unlinked (its session's reader is stopped by the caller). */
   forget(chatKey: string): void {
     this.typed.delete(chatKey);
+    this.echoes.delete(chatKey);
     this.agentUnattended.delete(chatKey);
     this.readOnly.delete(chatKey);
     this.readOnlyKnown.delete(chatKey);

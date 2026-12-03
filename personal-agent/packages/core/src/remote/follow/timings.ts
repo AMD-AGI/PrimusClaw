@@ -17,6 +17,8 @@ export interface FollowTimings {
   readonly retryMs?: number;
   /** How long a stop waits for the reader to deliver what it read (`STOP_WAIT_MS` when not given). */
   readonly stopWaitMs?: number;
+  /** The wait before the second try of taking away the message of a prompt the terminal took back, doubled for the third (`RETRACT_RETRY_MS` when not given). */
+  readonly retractRetryMs?: number;
 }
 
 export const DEFAULT_TIMINGS: FollowTimings = {
@@ -39,6 +41,8 @@ export const WATCH_TIMINGS: FollowTimings = {
 export const RECONNECT_MAX_MS = 60_000;
 /** A message that could not be sent is tried again after this long. */
 export const RETRY_MS = 15_000;
+/** A message of a prompt the terminal took back that could not be taken away is tried again after this long. */
+export const RETRACT_RETRY_MS = 2_000;
 /** `stop` waits this long for the reader to finish what it was doing. */
 export const STOP_WAIT_MS = 15_000;
 /** Events between two writes of the read position (a write also follows every delivery). */
