@@ -1948,13 +1948,36 @@ export class TranscriptTail {
     }
   }
 
-  /** Start from the end without reading what is there (a watcher that was already following, after a restart). */
+  /**
+   * Start from the end without telling what is there (a watcher that was already following, after a restart). What is there is
+   * read all the same, to know which prompts nothing has come of yet: one it had shown before the restart is still taken back.
+   */
   fromEnd(): void {
     const file = this.locate();
     try { this.offset = file ? fs.statSync(file).size : null; } catch { this.offset = null; }
     this.partial = "";
     this.decoder = new StringDecoder("utf8");
     this.rewinds.reset();
+    if (file) this.seed(file);
+  }
+
+  /** Reads the last {@link TAIL_BACKLOG_BYTES} of the transcript, whole lines only, for the watch of prompts taken back; tells nothing of them. */
+  private seed(file: string): void {
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(file, "r");
+      const size = fs.fstatSync(fd).size;
+      const start = Math.max(0, size - TAIL_BACKLOG_BYTES);
+      const buf = Buffer.alloc(size - start);
+      const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, start) : 0;
+      let text = new StringDecoder("utf8").write(buf.subarray(0, n));
+      if (start > 0) text = text.slice(text.indexOf("\n") + 1);   // (the first line is cut in the middle unless the read began at the start)
+      this.fold(text.slice(0, text.lastIndexOf("\n") + 1).split("\n"), []);
+    } catch {
+      /* unread: a prompt shown before is then not taken back, as before */
+    } finally {
+      if (fd !== null) fs.closeSync(fd);
+    }
   }
 
   /** What was appended since the last look. */

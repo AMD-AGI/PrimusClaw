@@ -129,6 +129,19 @@ describe("a prompt Claude Code put back into the box and the person sent again",
     ]]);
   });
 
+  test("a watch that starts again from the end of the transcript (the connector restarted) still takes back a prompt it had shown", () => {
+    const all = lines("esc-before-output-later-turn.jsonl");
+    const resent = promptAt(all, "prompt two, edited");
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    fs.writeFileSync(file, all.slice(0, resent - 1).map((l) => `${l}\n`).join(""));
+    const words = wordsById(all);
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd(); // (nothing of what is there is told again)
+    assert.deepEqual(tail.poll(), []);
+    fs.appendFileSync(file, all.slice(resent - 1).map((l) => `${l}\n`).join(""));
+    assert.deepEqual(told(tail.poll(), words), ["retracted: prompt two", "prompt: prompt two, edited", "agent: answer two", "turn_done"]);
+  });
+
   test("the history a watch starts with shows only the prompt that stayed", () => {
     const all = lines("esc-before-output-first-prompt.jsonl");
     const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
