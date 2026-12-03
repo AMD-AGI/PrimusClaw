@@ -71,19 +71,36 @@ export class TeamsStream {
     return this.openedAt === undefined ? 0 : this.parts.clock.monotonicMs() - this.openedAt;
   }
 
-  private async send(activity: JsonObject, final = false, signal?: AbortSignal): Promise<string | undefined> {
+  /**
+   * `signal` gives the request up wherever it is; `beforeSend` only while it waits for its turn (Teams' second between a stream's
+   * requests): once the request is on its way it is carried on to Teams' answer, so that what Teams holds is known.
+   */
+  private async send(
+    activity: JsonObject,
+    final = false,
+    signal?: AbortSignal,
+    beforeSend?: AbortSignal,
+  ): Promise<string | undefined> {
     if (this.closed || (this.broken && !final)) throw new StreamRefusedError("the stream is over");
+    let posted = false;
     try {
-      const wait = this.lastAt === undefined ? 0 : this.lastAt + MIN_INTERVAL_MS - this.parts.clock.monotonicMs();
-      if (wait > 0) await this.parts.clock.sleep(wait, signal);
-      if (signal?.aborted === true) throw signal.reason as Error;
+      await this.waitForTurn(signal, beforeSend);
+      posted = true;
       return await this.parts.post(activity, signal);
     } catch (error) {
-      if (signal?.aborted === true) throw this.dropped();
+      if (aborted(signal) || (!posted && aborted(beforeSend))) throw this.dropped();
       throw this.refused(error);
     } finally {
       this.lastAt = this.parts.clock.monotonicMs();
     }
+  }
+
+  /** Wait out Teams' second since the stream's last request; rejects with the reason once the request is given up meanwhile. */
+  private async waitForTurn(signal?: AbortSignal, beforeSend?: AbortSignal): Promise<void> {
+    const wait = this.lastAt === undefined ? 0 : this.lastAt + MIN_INTERVAL_MS - this.parts.clock.monotonicMs();
+    if (wait > 0) await this.parts.clock.sleep(wait, anyOf(signal, beforeSend));
+    if (signal?.aborted === true) throw signal.reason as Error;
+    if (beforeSend?.aborted === true) throw beforeSend.reason as Error;
   }
 
   /** Whoever sent it gave the update up (the stream was dropped): it takes no more, and nothing went wrong. */
@@ -126,20 +143,21 @@ export class TeamsStream {
     });
   }
 
-  /** A new informative update (shown only until text is streamed). */
-  inform(text: string, signal?: AbortSignal): Promise<void> {
+  /** A new informative update (shown only until text is streamed). `signal`, `beforeSend`: as `send`. */
+  inform(text: string, signal?: AbortSignal, beforeSend?: AbortSignal): Promise<void> {
     return this.lock.run(async () => {
       this.sequence += 1;
       await this.send(
         streamActivity("informative", text, this.parts.replyTo, this.sequence, this.streamId),
         false,
         signal,
+        beforeSend,
       );
     });
   }
 
   /** The streamed text so far. What was streamed before must be its start (Teams refuses anything else). */
-  emit(text: string, signal?: AbortSignal): Promise<void> {
+  emit(text: string, signal?: AbortSignal, beforeSend?: AbortSignal): Promise<void> {
     if (!text.startsWith(this.streamed)) {
       return Promise.reject(new RangeError("streamed text must grow from what was streamed before"));
     }
@@ -149,6 +167,7 @@ export class TeamsStream {
         streamActivity("streaming", text, this.parts.replyTo, this.sequence, this.streamId),
         false,
         signal,
+        beforeSend,
       );
       this.streamed = text;
     });
@@ -205,4 +224,14 @@ export class TeamsStream {
  */
 function refusedForGood(error: unknown): boolean {
   return error instanceof StreamRefusedError && error.status === 403 && error.code === "ContentStreamNotAllowed";
+}
+
+/** One signal that aborts when either does (undefined when there is none). */
+function anyOf(first: AbortSignal | undefined, second: AbortSignal | undefined): AbortSignal | undefined {
+  const given = [first, second].filter((s): s is AbortSignal => s !== undefined);
+  return given.length === 0 ? undefined : AbortSignal.any(given);
+}
+
+function aborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }

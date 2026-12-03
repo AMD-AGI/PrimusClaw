@@ -352,6 +352,25 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: the Hands binary on shared storage (`CLAW_DEPLOY_ROOT`) is no longer run from the mount. A sandbox copies it to `/tmp/.claw-hands/hands-binary`
+  (in Hands' own 0700 state directory, so nothing but root can change it between the check and the start),
+  checks that the copy's sha256 is the one of the binary the starting Brain carries (`BRAIN_BUNDLED_HANDS_BINARY`, hashed once when Brain
+  starts), and runs the copy only if it is; the mount path itself is never executed. On a mismatch (a file someone replaced, or one an earlier
+  release left behind), a failed copy (the check for the file and the copy are each bounded to 30 seconds where `timeout` exists; a mount that blocks in
+  uninterruptible I/O can still hold the start until its own deadline, as a plain `test -f` on it always did) or a sandbox without `sha256sum`, the source fails and bootstrap goes on to the Brain HTTP
+  download, as it did before for a missing file; where `BRAIN_HTTP_URL` is empty (it is derived from `POD_NAMESPACE`, so empty only outside a cluster) there is no download source, and a
+  mismatching file now fails the bootstrap with an error naming each source tried, where it used to start. The image's own `/app/hands-binary` is still tried first and, where it works, no shared file is looked at. Where the mount is writable by sandboxes (an NFS export without root squash), a file written there could
+  otherwise have started inside every sandbox, the ones that hold the Hands token and the user's keys included. A Brain that cannot hash its
+  binary (no file at `BRAIN_BUNDLED_HANDS_BINARY`) does not offer the shared source and logs `brain.hands_digest.unavailable`; the digest is not
+  taken at all when `CLAW_DEPLOY_ROOT` is empty. Not compatible with a mount that holds a binary of another build than the Brain's: a sandbox whose image has no usable
+  `/app/hands-binary` now downloads from Brain, as it does with no mount. So `claw/deploy/deploy.sh` and `claw/deploy/upgrade.sh` write the mount from a Ready Brain pod of the
+  Deployment's current revision (not picked by tag, which can be pushed again; its own `/app/hands-binary`, renamed into place; a failed copy only warns, and where Brain is rolled again while it runs the copy is made again for the Brain that runs, three times at most), once Brain's rollout has completed: after it in `deploy.sh` (it copied before the
+  chart was applied, from the API pod of the release being replaced), after the old pods have exited in a full upgrade and in `--only-brain` (which copied from an API pod it had not
+  upgraded; a sandbox of a new pod downloads from Brain until then), and after `brain.min_version` is re-pointed in `--rollback` (which left the newer binary behind). `upgrade.sh --only-hands` rewrites the file from the Brain that runs (it waits for a rollout of Brain still going to complete first)
+  and refuses a TAG other than the one Brain runs, because a Hands of another tag could not reach a sandbox. `--only-api` and `--skip-shared-assets` leave the mount as it is. A Brain rolled any other way
+  (`helm upgrade` by hand, the top-level `deploy/upgrade.sh`) leaves the old file, and its sandboxes download from Brain until `upgrade.sh -n <ns> --only-hands` (TAG the one Brain runs)
+  rewrites it. The in-place restart goes through the same sources, so one that reaches the shared source copies and hashes the file first (seconds for ~90MB, and the
+  download after a mismatch), inside its existing `SANDBOX_HANDS_RESTART_EXEC_DEADLINE_MS`. A Hands that an earlier Brain started straight from the mount is still found and replaced by the in-place restart.
 - Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no
   longer hears that it started and how it ended (the personal agent's two lines, and a "Run completed" card per review), and the
   one who asked no longer hears that it waits for a slot, started or approved but is not merged yet. Instead Claw sends the person
@@ -550,6 +569,55 @@ release version, and its `appVersion` stays `latest`.
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
 ### Fixed
 
+- Claw: a retained container whose workload no longer exists held up every new sandbox in the fleet, and was stopped and
+  put back every minute. A retention is released when a live-work read inside its container says nothing is running, and a
+  workload that is gone cannot answer, so its two records (`hands.retained-*` and `retention.*`) stood for ever. Each sweep
+  of each Brain then read the retention's key as a session's binding when its ping said the workload was absent, closed the
+  entry and stopped the workload, and deleted the projection, and the next sweep restored the projection from the record that
+  was never deleted. The replicas run that sweep on one cadence, so they raced each other to refresh the same key on one
+  revision, and a replica that lost counted it as a gap in its census: the shared roster was marked stale (`census_incomplete`)
+  and a new sandbox waited up to 75 s for it and was refused when it did not clear. Now a retention whose workload the control
+  plane reports absent, or in a terminal phase, is released by one replica (each record removed at the revision it was read at;
+  the others re-read and find it gone) under the verdict and the threshold that evict a session's sandbox
+  (`SANDBOX_KEEPALIVE_FAIL_LIMIT`, and the multi-target circuit; with eviction off, the default of 0, nothing is released on a
+  failed ping, as before); a workload that a retention names is no longer closed, stopped or deleted because its ping failed,
+  also where this Brain has it registered, and a retention that an older Brain left marked `closing` is read as a retention; and a
+  refresh that lost its revision to another replica is not a gap in the census (unless the key now holds something that is not that
+  retention). A retention whose workload is merely unreachable is kept as before. Needs nothing of the API or an older Brain: the records are the ones
+  Brain already writes, and a replica of an older release goes on running the old sweep until it is rolled.
+
+- Connector: a conversation open in an idle terminal was reported as `working` for as long as a row of a pod that no longer exists was in
+  the Claude config directory, so everything Claw handed to that terminal waited for a turn that was not running (two seats of one user, for two
+  days: 49 rows in the shared directory, 41 older than a day, 21 of them `busy`, in 11 pid domains). A Claude config directory on a shared
+  disk (CephFS) is read by every pod that mounts it, and a pod that is deleted leaves the rows of its Claude Code processes behind; a row of
+  another pid domain cannot be checked against a process, so it counted as a holder and any `busy` one made the report `working`. The report
+  of a conversation now takes what says what it is doing from the processes of this machine whenever one has it open (their rows can
+  be checked: the process is there), and only from them. With none, a row of another pid domain counts unless it cannot be the word of
+  a process that is still at the conversation: it was last written more than 6 hours ago, or it says its terminal is `idle` (or `shell`) and was last written
+  more than 30 seconds before the last write of the conversation's transcript (when that is found; someone wrote to the conversation after that terminal was done. A `busy` or
+  `waiting` row is not judged by the transcript, which a terminal that works writes all through its turn); a conversation that only rows that no longer count held open is then `idle` in the report.
+  A terminal hook's row of another pid domain is written once, when its session starts, so it says nothing of what the terminal did since: it counts for as long as it is there,
+  unless a process of this machine has the conversation open. Taking a conversation over is unchanged: any row of another pid domain, however old, still refuses it
+  (`session_live_elsewhere`), because it may be a terminal of another machine that has been idle for weeks. Needs nothing of Claw: the
+  fields are those it reads already, and a task that waited for `working` to end is sent once the report says `idle`. Release 0.3.10.
+- Personal agent: a reply showed twice in a Teams chat when Claw refused a `say` of the assistant and it wrote the message again: the words
+  of the refused `say` stayed in the chat as a message and the rewrite came beside it. The words of a `say` are streamed into the receipt as
+  a preview. An update of them that was already waiting for its turn in Teams' one request a second was still sent after Claw took the
+  `say` back (`toolTextVoid`, or the say's failed `toolUsed`); it is now given up while it has not been sent (the new optional member
+  `beforeSend` of the new type `StreamUpdateOptions`, which `LiveStream.inform` and `emit` take, and the Teams stream reads; one already on
+  its way is carried on to Teams' answer, so that the receipt knows what the chat holds). And a reply that does not start with the words
+  already streamed was sent as the stream's final, which Teams refuses with 403 `ContentStreamNotAllowed` (a final must contain what was
+  streamed) and which the worker then takes as the end of the stream, so the closing with the streamed words and the edit into the reply that were meant to follow never
+  ran and the reply came as a message of its own. The stream is now closed with the words it has, which Teams takes, and that message is
+  edited into the reply (when Teams refuses the edit, the words are deleted if they can be and the reply is sent as a message of its own, as before;
+  a final with the words that fails is tried once more, and then the reply is tried as the final, as before). A stream with no message id to edit by, or on a
+  surface that does not edit messages (`SurfaceCaps.edit`), is closed with the reply itself. Needs nothing of Claw or the connector. Compatibility: the exports only grow
+  (`StreamUpdateOptions`, and `beforeSend` on it); a surface that does not read `beforeSend` sends the update as before, and the reply
+  still replaces its words.
+- Claw: `say` no longer refuses an item named by its number alone (`bare_item_number`) when the user wrote that number themselves in the
+  message the turn answers (`#302取消` answered with `#302 已取消`), since they know what it stands for. Another item's number, a number the
+  user wrote as a pull request's, an issue's or a run's (`PR #302`), a number written in an earlier message and a number in a worker's
+  report are refused as before. Needs nothing of the personal agent or the connector.
 - Claw: a task queued for its seat's terminal was described, to the router and so to the user, by one sentence that held whatever
   the terminal was doing ("a turn is running (or waits for the user) ... or, for a terminal that cannot be typed into, when it is
   closed"): no time, no word on the terminal's real state, a way out that meant closing the terminal, and no way to send the task

@@ -1015,14 +1015,118 @@ kubectl_apply() {
 }
 
 # ── Deploy Hands binary to shared storage ─────────────────────────────────
-# Extract the Bun-compiled Hands binary from the image to a per-namespace
-# subdirectory under CLAW_DEPLOY_ROOT. dev/prod can share the same root mount
-# without clobbering each other's binary.
+# A sandbox runs the Hands binary on the mount only if its sha256 is the one of the
+# binary the Brain that starts it carries (Brain hashes its own /app/hands-binary
+# at start; see sandbox/hands-digest.ts in the Brain package). A file of any other
+# build is never run: the sandbox downloads from Brain instead, ~90MB each. So the
+# mount has to hold Brain's own bytes, and the one place that is certain to hold
+# them is a Ready Brain pod. The source is therefore that pod's /app/hands-binary,
+# never the API pod (an API that is not rolled with Brain is another build) and never
+# a TAG somebody typed. It reads only after Brain's rollout has completed: until then
+# there are pods of two builds, and nothing that is checked before that point (a count
+# of Ready pods by tag, the Deployment's revision before its controller has seen the
+# spec) says which are the new ones. Most callers have waited for that already; the
+# wait is repeated here (immediate then) for the one that cannot know, --only-hands
+# after a rollout somebody else started.
+#
+# Which pod is "the Brain that runs" is decided by the Deployment's revision, not by
+# its tag: a tag can be pushed again (claw-latest, latest), and then the pods of the
+# build being replaced carry the same brain-version label as the pods replacing them.
+# The revision names the ReplicaSet that is current, and so the pods that are.
 #
 # Layout:  $CLAW_DEPLOY_ROOT/$NAMESPACE/hands-binary
 # Brain reads the same path via config.ts (LOCAL_MODE_HANDS_BINARY).
 #
 # Skipped entirely when CLAW_DEPLOY_ROOT is empty (Brain serves binary via HTTP).
+# A failed copy only warns: the old file then does not match Brain's, and sandboxes
+# fall back to Brain HTTP, which works.
+
+# The tag Brain's Deployment is set to run: the brain-version label of its pod
+# template, which the chart sets to image.tag. Empty when there is no Deployment.
+brain_deployed_tag() {
+  kubectl get deployment/primus-claw-brain -n "$NAMESPACE" \
+    -o jsonpath='{.spec.template.metadata.labels.brain-version}' 2>/dev/null || true
+}
+
+# The revision of Brain's Deployment, which moves with every change of its pod
+# template (a new image, a rollback, a changed env), tag or no tag.
+brain_deployed_revision() {
+  kubectl get deployment/primus-claw-brain -n "$NAMESPACE" \
+    -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' 2>/dev/null || true
+}
+
+# A Ready Brain pod of revision $1: the pods of the ReplicaSet that carries it.
+# Prints its name, or nothing.
+brain_ready_pod_of_revision() {
+  local hash
+  hash=$(kubectl get rs -n "$NAMESPACE" -l component=primus-claw-brain \
+    -o jsonpath="{range .items[*]}{.metadata.annotations.deployment\.kubernetes\.io/revision}{' '}{.metadata.labels.pod-template-hash}{'\n'}{end}" \
+    2>/dev/null | awk -v r="$1" '$1 == r { print $2; exit }' || true)
+  [ -n "$hash" ] || return 0
+  kubectl get pods -n "$NAMESPACE" \
+    -l "component=primus-claw-brain,pod-template-hash=$hash" \
+    -o jsonpath="{range .items[*]}{.metadata.name}{' '}{range .status.containerStatuses[?(@.name=='brain')]}{.ready}{end}{'\n'}{end}" \
+    2>/dev/null | awk '$2 == "true" { print $1; exit }' || true
+}
+
+# One attempt to put the binary of the Brain that runs on the mount. Returns 0 when
+# it did, 1 when it could not (a warning says why), 2 when Brain was rolled again
+# while it ran, so that what it wrote, or was about to write, is another build's.
+_hands_copy_attempt() {
+  local bin_dir="$1" bin_dst="$2"
+  local rev tag brain_pod tmp="$bin_dir/.hands-binary.$$"
+
+  rev=$(brain_deployed_revision)
+  tag=$(brain_deployed_tag)
+  if [ -z "$rev" ]; then
+    log "  WARN: no Brain Deployment found. Sandboxes will use the Brain HTTP fallback."
+    return 1
+  fi
+  # A Ready pod of the revision the Deployment is at. Callers come here once the
+  # rollout has completed (`kubectl rollout status`, which also waits for the
+  # controller to have seen the latest spec), so that revision is the only one
+  # left; it is still asked for by revision, because a tag can be pushed again and
+  # then every pod of the old build has the same brain-version label.
+  brain_pod=$(brain_ready_pod_of_revision "$rev")
+  if [ -z "$brain_pod" ]; then
+    log "  WARN: no Ready Brain pod of revision $rev (brain-version=${tag:-unknown}). Sandboxes will use the Brain HTTP fallback."
+    return 1
+  fi
+
+  # Written beside the target and renamed over it: a sandbox that copies the file
+  # while this runs sees the old one or the new one, never half of either.
+  # Every step is inside a condition, so a mount this host cannot write costs a
+  # warning and not the run (a rollback calls this, and must go on to re-point
+  # brain.min_version).
+  log "  Copying hands-binary from $brain_pod (revision $rev, brain-version=${tag:-unknown}) → $bin_dst ..."
+  if ! { mkdir -p "$bin_dir" \
+         && kubectl -n "$NAMESPACE" exec "$brain_pod" -c brain -- cat /app/hands-binary > "$tmp" \
+         && [ -s "$tmp" ] \
+         && chmod +x "$tmp"; }; then
+    rm -f "$tmp"
+    log "  WARN: copying hands-binary out of $brain_pod failed. Sandboxes will use the Brain HTTP fallback until it is rewritten."
+    return 1
+  fi
+  # Brain may have been rolled again while the copy ran (a second upgrade, a
+  # rollback). Renaming these bytes over what that run wrote would put the mount
+  # out of step with the Brain that runs, so they are dropped, not renamed.
+  if [ "$(brain_deployed_revision)" != "$rev" ]; then
+    rm -f "$tmp"
+    return 2
+  fi
+  if ! mv -f "$tmp" "$bin_dst"; then
+    rm -f "$tmp"
+    log "  WARN: could not move the copy of hands-binary into $bin_dst. Sandboxes will use the Brain HTTP fallback until it is rewritten."
+    return 1
+  fi
+  # And once more after the rename: a run that rolled Brain between the check above
+  # and the rename has already written its own file, which this one has just
+  # replaced. The file on the mount is then the other run's Brain's no longer.
+  [ "$(brain_deployed_revision)" = "$rev" ] || return 2
+  log "  hands-binary deployed → $bin_dst ($(wc -c < "$bin_dst") bytes)"
+  return 0
+}
+
 deploy_shared_assets() {
   if [ -z "$CLAW_DEPLOY_ROOT" ]; then
     log "CLAW_DEPLOY_ROOT empty — Brain serves hands-binary via HTTP, skip shared asset deploy."
@@ -1033,83 +1137,29 @@ deploy_shared_assets() {
   local bin_dst="$bin_dir/hands-binary"
 
   log "Deploying hands-binary to $bin_dst ..."
-
-  # IMG is exported by build.sh; fall back to REGISTRY/REPOSITORY:TAG when build was skipped.
-  local img="${IMG:-${REGISTRY}/${REPOSITORY}:${TAG}}"
   if $DRY_RUN; then
-    log "[dry-run] extract hands-binary from $img → $bin_dst"
+    log "[dry-run] copy /app/hands-binary out of a Ready Brain pod → $bin_dst"
     return 0
   fi
 
-  mkdir -p "$bin_dir"
-
-  # Wait for an API pod with the new image to be ready, then kubectl cp from it.
-  local api_pod
-  api_pod=$(kubectl -n "$NAMESPACE" get pod -l component=primus-claw-api -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-
-  if [ -n "$api_pod" ]; then
-    log "  Copying hands-binary from $api_pod → $bin_dst ..."
-    kubectl -n "$NAMESPACE" exec "$api_pod" -- cat /app/hands-binary > "$bin_dst" \
-      && chmod +x "$bin_dst" \
-      && log "  hands-binary deployed → $bin_dst ($(wc -c < "$bin_dst") bytes)" \
-      || log "  WARN: kubectl exec cat failed. Brain will serve binary via HTTP fallback."
-  else
-    log "  WARN: no running API pod found. Brain will serve binary via HTTP fallback."
-  fi
-}
-
-# ── Deploy Hands binary straight from the built image ─────────────────────
-# Extracts /app/hands-binary from the local docker image and writes it to
-# shared storage, without touching any cluster pod. Used by
-# `upgrade.sh --only-hands` so the Hands binary can be refreshed in isolation
-# (no API/Brain rollout). Pairs with build.sh, which produces/pushes the image
-# and exports IMG/TAG.
-#
-# Layout:  $CLAW_DEPLOY_ROOT/$NAMESPACE/hands-binary  (same path as Brain reads)
-deploy_hands_from_image() {
-  if [ -z "$CLAW_DEPLOY_ROOT" ]; then
-    log "CLAW_DEPLOY_ROOT empty — nothing to do (Brain serves hands-binary via HTTP)."
+  # `kubectl rollout status` waits for the controller to have seen the latest spec,
+  # for the new pods to be Ready and for the old ones to be gone.
+  if ! kubectl rollout status deployment/primus-claw-brain -n "$NAMESPACE" --timeout=360s >/dev/null; then
+    log "  WARN: Brain's rollout did not complete (or there is no Brain Deployment), so the hands-binary on the mount is left as it is. Once Brain has rolled out, run: bash deploy/upgrade.sh -n $NAMESPACE --only-hands (TAG = the tag Brain runs)."
     return 0
   fi
 
-  local bin_dir="$CLAW_DEPLOY_ROOT/$NAMESPACE"
-  local bin_dst="$bin_dir/hands-binary"
-  local img="${IMG:-${REGISTRY}/${REPOSITORY}:${TAG}}"
-
-  log "Deploying hands-binary from image $img → $bin_dst ..."
-  if $DRY_RUN; then
-    log "[dry-run] docker create $img + stream /app/hands-binary → $bin_dst"
-    return 0
-  fi
-
-  mkdir -p "$bin_dir"
-
-  local cid
-  cid=$(docker create "$img") || fail "docker create failed for image $img"
-
-  # Stream the file out as a tar archive on stdout (`docker cp SRC -`) and
-  # untar to stdout locally. We deliberately AVOID `docker cp SRC <hostpath>`:
-  # docker resolves <hostpath> on the docker DAEMON host, not where this script
-  # runs. When the daemon is remote (or the shared-storage mount only exists on
-  # the operator host) that path is missing daemon-side and docker cp fails with
-  # "invalid output path: directory ... does not exist". A stdout stream always
-  # lands on the LOCAL filesystem regardless of where the daemon lives, mirroring
-  # the `kubectl exec ... cat > file` approach used by deploy_shared_assets.
-  if docker cp "$cid:/app/hands-binary" - | tar -xO > "$bin_dst"; then
-    docker rm -f "$cid" >/dev/null 2>&1 || true
-    local sz
-    sz=$(wc -c < "$bin_dst" 2>/dev/null || echo 0)
-    if [ "$sz" -le 0 ]; then
-      rm -f "$bin_dst" 2>/dev/null || true
-      fail "extracted hands-binary is empty (image $img)"
-    fi
-    chmod +x "$bin_dst"
-    log "  hands-binary deployed → $bin_dst ($sz bytes)"
-  else
-    docker rm -f "$cid" >/dev/null 2>&1 || true
-    rm -f "$bin_dst" 2>/dev/null || true
-    fail "extracting /app/hands-binary failed from image $img"
-  fi
+  # No lock is taken, so two runs on one namespace can overlap; each one that finds
+  # Brain rolled under it copies again for the Brain that runs now, which is how
+  # the last writer ends up holding the right file.
+  local attempt rc
+  for attempt in 1 2 3; do
+    rc=0
+    _hands_copy_attempt "$bin_dir" "$bin_dst" || rc=$?
+    [ "$rc" -eq 2 ] || return 0
+    log "  Brain was rolled again while hands-binary was copied; copying again for the Brain that runs now (attempt $attempt of 3) ..."
+  done
+  log "  WARN: Brain kept changing under the copy, so hands-binary on the mount may not be the Brain's that runs. Once the rollout settles, run: bash deploy/upgrade.sh -n $NAMESPACE --only-hands (TAG = the tag Brain runs)."
 }
 
 # ── Auto-discover S3_* values from the minio namespace ──────────────────

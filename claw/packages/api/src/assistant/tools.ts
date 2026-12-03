@@ -205,9 +205,10 @@ async function turnLanguage(sessionId: string, messageId: string, prompt: string
 }
 
 /**
- * What `say` refuses besides internal text, so the router writes it again: an item named by its number alone (`#6、#8`), and a message
- * plainly in another language than the one the turn answers in. Both are what the user cannot use, and both were common (a baseline
- * run: 55 and 18 cases), and the router rewrites them in one more step when told exactly what to write.
+ * What `say` refuses besides internal text, so the router writes it again: an item named by its number alone (`#6、#8`; not the number the
+ * user wrote themselves in the message the turn answers, `#6取消`), and a message plainly in another language than the one the turn
+ * answers in. Both are what the user cannot use, and both were common (a baseline run: 55 and 18 cases), and the router rewrites them in
+ * one more step when told exactly what to write.
  */
 async function assertSayReadable(
   claims: AssistantTokenClaims, userId: string, prompt: string, text: string, itemRef: string | undefined,
@@ -217,7 +218,7 @@ async function assertSayReadable(
   )).rows as Array<{ item_id: string; seq: number; title: string }>;
   const ref = itemRef ? parseItemRef(itemRef) : null;
   const sentWith = ref?.ok ? (ref.ref.by === "seq" ? ref.ref.seq : items.find((i) => i.item_id === (ref.ref as { itemId: string }).itemId)?.seq) : undefined;
-  const bare = bareItemNumbers(text, items, sentWith ?? null);
+  const bare = bareItemNumbers(text, items, sentWith ?? null, userWordsOf([prompt]));
   if (bare.length) {
     const named = bare.slice(0, 5).map((i) => `#${i.seq} ${i.title}`).join(", ");
     throw new ToolRefused(
