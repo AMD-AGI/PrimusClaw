@@ -59,14 +59,18 @@ export const HANDS_IN_IMAGE_BINARY = "/app/hands-binary";
 export const HANDS_DOWNLOADED_BINARY = "/tmp/.hands-binary";
 
 /**
- * Seconds the copy off shared storage may take before the source gives up.
+ * Seconds each step that touches the shared mount may take before the source
+ * gives up: the check that the file is there, and the copy.
  *
- * A mount that has stopped answering must cost this source, not the whole
+ * A mount that has stopped answering should cost this source, not the whole
  * bootstrap: the exec budget (HANDS_BOOTSTRAP_START_TIMEOUT) is shared by every
- * source, so a copy that hangs to the end of it leaves the download no time.
- * A healthy copy of the ~90MB binary takes seconds.
+ * source, so a step that hangs to the end of it leaves the download no time. A
+ * healthy copy of the ~90MB binary takes seconds. The bound is `timeout`'s, so
+ * it cannot free a process stuck in uninterruptible I/O on a hard mount; that
+ * one still holds the exec until its own deadline, as a plain `test -f` on the
+ * mount always did.
  */
-export const HANDS_SHARED_COPY_TIMEOUT_SEC = 60;
+export const HANDS_SHARED_COPY_TIMEOUT_SEC = 30;
 
 /**
  * How long the in-image probe may run before it is killed.
@@ -300,9 +304,10 @@ export function inImageStartCmd(
  * pass), a file somebody replaced, and a file an older release left behind --
  * whose hash is simply not this Brain's.
  *
- * `srcPath`, `copyPath` and `logPath` are parameters so a test can run the
- * command against a stand-in and not write the production paths on the host;
- * production callers pass none of them.
+ * `srcPath`, `copyPath`, `logPath` and `mountTimeoutSec` are parameters so a
+ * test can run the command against a stand-in, not write the production paths
+ * on the host and not wait out the production bound; production callers pass
+ * none of them.
  */
 export function sharedStorageStartCmd(
   baseEnv: string,
@@ -311,6 +316,7 @@ export function sharedStorageStartCmd(
   srcPath: string = LOCAL_MODE_HANDS_BINARY,
   copyPath: string = HANDS_DOWNLOADED_BINARY,
   logPath: string = HANDS_LOG_PATH,
+  mountTimeoutSec: number = HANDS_SHARED_COPY_TIMEOUT_SEC,
 ): string {
   // Interpolated into a shell below, so only the shape a digest has gets in.
   if (!SHA256_HEX.test(sha256)) throw new Error("sharedStorageStartCmd: sha256 must be 64 lowercase hex characters");
@@ -318,14 +324,17 @@ export function sharedStorageStartCmd(
   // the sandbox for a later source to run.
   const giveUp = (msg: string, copied = true): string =>
     `{ echo "${msg}" >&2; ${copied ? `rm -f ${copyPath}; ` : ""}exit 1; }`;
-  return `command -v sha256sum >/dev/null 2>&1 || ${giveUp("sha256sum is not available, cannot verify the shared hands-binary", false)}; `
-    + `test -f ${srcPath} || ${giveUp("hands-binary not found on shared storage", false)}; `
+  // `timeout` where there is one, for each step that touches the mount; without
+  // it the steps are simply unbounded. (An external `test`, run by `timeout`,
+  // replaces the shell's builtin one; a `test` that cannot be found fails the
+  // source, the safe way round.)
+  return `_t=; command -v timeout >/dev/null 2>&1 && _t="timeout -k 2 ${mountTimeoutSec}"; `
+    + `command -v sha256sum >/dev/null 2>&1 || ${giveUp("sha256sum is not available, cannot verify the shared hands-binary", false)}; `
+    + `$_t test -f ${srcPath} || ${giveUp("hands-binary not found on shared storage, or the mount did not answer in time", false)}; `
     // rm first: the copy may be the executable of a Hands that was just killed,
     // which cp cannot overwrite in place ("Text file busy").
     + `rm -f ${copyPath}; `
-    // `timeout` where there is one; without it the copy is simply unbounded.
-    + `_t=; command -v timeout >/dev/null 2>&1 && _t="timeout -k 2 ${HANDS_SHARED_COPY_TIMEOUT_SEC}"; `
-    + `(umask 077; $_t cp ${srcPath} ${copyPath}) || ${giveUp("copy of the shared hands-binary failed")}; `
+    + `(umask 077; $_t cp ${srcPath} ${copyPath}) || ${giveUp("copy of the shared hands-binary failed or did not finish in time")}; `
     + `_h=$(sha256sum ${copyPath} 2>/dev/null); _h=\${_h%% *}; `
     + `[ "$_h" = "${sha256}" ] || ${giveUp(`shared hands-binary sha256 \${_h:-unreadable} does not match this Brain's ${sha256}`)}; `
     + `chmod 700 ${copyPath} || ${giveUp("chmod of the shared hands-binary copy failed")}; `

@@ -171,7 +171,7 @@ async function toolPath(names: string[]): Promise<string> {
   }
   return dir;
 }
-const BASE_TOOLS = ["cp", "rm", "chmod", "mkdir", "sleep", "setsid", "cat", "timeout"];
+const BASE_TOOLS = ["cp", "rm", "chmod", "mkdir", "sleep", "setsid", "cat", "timeout", "test"];
 
 interface Fixture { src: string; copy: string; ranFrom: string; pidFile: string; log: string; digest: string }
 
@@ -193,8 +193,16 @@ async function fixture(mode = 0o644): Promise<Fixture> {
   return { src, copy, ranFrom, pidFile, log, digest: sha256(bytes) };
 }
 
-const cmdFor = (f: Fixture, digest: string, src: string = f.src): string =>
-  sharedStorageStartCmd("ENV=1", digest, undefined, src, f.copy, f.log);
+const cmdFor = (f: Fixture, digest: string, src: string = f.src, mountTimeoutSec?: number): string =>
+  sharedStorageStartCmd("ENV=1", digest, undefined, src, f.copy, f.log, mountTimeoutSec);
+
+/** A tool dir where `hang` is a stand-in that never returns, as a tool touching a dead mount does. */
+async function toolPathWithHang(hang: "test" | "cp"): Promise<string> {
+  const dir = await toolPath([...BASE_TOOLS.filter((t) => t !== hang), "sha256sum"]);
+  await writeFile(path.join(dir, hang), "#!/bin/sh\nexec sleep 60\n");
+  await chmod(path.join(dir, hang), 0o755);
+  return dir;
+}
 
 /** Run a shell snippet from a file under `shell`'s own interpreter line: the snippet is not a process argument. */
 async function run(shell: string, cmd: string, toolDir: string): Promise<{ code: number; stderr: string }> {
@@ -269,6 +277,23 @@ for (const shell of SHELLS) {
       await killStarted(f.pidFile);
     }
   });
+
+  for (const hang of ["test", "cp"] as const) {
+    test(`a mount that stops answering at \`${hang}\` costs the source its bound, not the exec budget (${shell})`, async (t) => {
+      const f = await fixture();
+      const tools = await toolPathWithHang(hang);
+      if (!existsSync(path.join(tools, "timeout"))) { t.skip("no timeout(1) on this host"); return; }
+      const started = Date.now();
+      const { code, stderr } = await run(shell, cmdFor(f, f.digest, f.src, 1), tools);
+      assert.notEqual(code, 0, "a non-zero exit is what lets the next source run");
+      const took = Date.now() - started;
+      assert.ok(took >= 900, `the bound is what ended it, not an early failure: ${took}ms`);
+      assert.ok(took < 20_000, `the stand-in sleeps 60s; the source took ${took}ms`);
+      assert.match(stderr, /did not (answer|finish) in time|failed or did not finish/);
+      assert.ok(!existsSync(f.ranFrom), "nothing ran");
+      assert.ok(!existsSync(f.copy), "and no partial copy is left behind");
+    });
+  }
 
   test(`a missing shared file fails the source (${shell})`, async () => {
     const f = await fixture();
