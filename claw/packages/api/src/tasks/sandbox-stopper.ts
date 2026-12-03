@@ -515,8 +515,10 @@ export function reuseWindowRemaining(
  * way. False for the entries `reuseWindowRemaining` also turns away because there
  * is nothing left to wait for -- closing, being reclaimed, dead (a terminal reason
  * was recorded) or parked by a session delete -- which are stopped as they always
- * were. A status this does not know is held: the wait is bounded by the caller,
- * and the other direction stops a sandbox that may still have a writer.
+ * were. A status this does not know is held: waiting is the safe direction, since
+ * the other one stops a sandbox that may still have a writer. How long to wait,
+ * and what to do when that cannot be worked out, is the caller's (the sweep dates
+ * it from the run's end and defers when it cannot read that).
  */
 function unparkedMayStillBeInUse(info: Record<string, unknown>): boolean {
   if (info.sessionDeleted === true) return false;

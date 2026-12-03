@@ -174,7 +174,8 @@ export async function waitingItemPastRelease(
  * ended and whose entry has no `idleSince` yet (`unparked`), counted from the end
  * of the session's last run. Brain writes the park within a second of the end; a
  * brain that died between the two never does, and past this the sandbox is an
- * orphan like any other.
+ * orphan like any other. (A sweep that cannot read that end defers instead; it
+ * asks again on the next tick.)
  */
 const ORPHAN_BG_VERDICT_WAIT_MS = BG_VERDICT_TTL_MS;
 
@@ -349,8 +350,10 @@ async function sessionLastRunEndedAgo(sessionId: string): Promise<SessionRunEnd>
     if (raw === null || raw === undefined) return { state: "none" };
     const sec = Number(raw);
     if (!Number.isFinite(sec)) return { state: "unreadable", reason: `not_a_number(${String(raw)})` };
-    // A completion stamped by a clock ahead of this one reads as the future; zero
-    // keeps the wait bounded from now rather than stretching it by the skew.
+    // A completion stamped ahead of the database's clock (it moved back, as a
+    // failover to a replica running behind does) reads as the future. Zero age,
+    // so the wait runs from the moment the clock reaches the stamp: bounded by the
+    // skew plus the wait, and by no more than that, rather than negative.
     return { state: "ended", agoMs: Math.max(0, Math.round(sec * 1000)) };
   } catch (e) {
     return { state: "unreadable", reason: errMsg(e) };
