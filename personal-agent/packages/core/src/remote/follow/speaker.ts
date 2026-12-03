@@ -427,7 +427,15 @@ export class BurstSpeaker {
   private async tellAs(to: Conversation, message: OutMessage, prompt: string, failed: string): Promise<void> {
     const posting = to.post(message);
     const remember = (posted: string | undefined): void => {
-      if (posted) this.deps.echoes.remember(prompt, posted);
+      if (!posted) return;
+      this.deps.echoes.remember(prompt, posted);
+      // (the terminal took the prompt back before this message was recorded: it goes now, nothing else would take it away)
+      if (this.deps.echoes.pending().has(prompt)) {
+        // (not bound to the reader: it was cancelled)
+        const { clock, logger, retryMs, lang } = this.retractContext();
+        const unbound: RetractContext = { clock, logger, lang, ...(retryMs === undefined ? {} : { retryMs }) };
+        void takeAwayAll(this.deps.echoes, prompt, to, 1, unbound).catch(() => undefined);
+      }
     };
     try {
       remember(await unlessCutOff(posting, this.cutOff));

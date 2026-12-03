@@ -183,7 +183,7 @@ test("a prompt typed at the terminal whose post lands after the reader was cance
   assert.deepEqual(echoes.of("u-1"), ["m-1"]);
 });
 
-test("a retraction that comes before the post of a typed prompt lands takes its message away once it is recorded", async () => {
+test("a retraction that comes before the post of a typed prompt lands takes its message away as soon as it is recorded", async () => {
   const cancel = new AbortController();
   let land: (id: string) => void = () => undefined;
   const { speaker, echoes, deleted } = speakerThatHangs(
@@ -202,6 +202,7 @@ test("a retraction that comes before the post of a typed prompt lands takes its 
   assert.deepEqual(deleted, []);
   land("m-1"); // (Teams posts it late)
   await ready();
-  assert.deepEqual(echoes.of("u-1"), ["m-1"]);
-  assert.deepEqual([...echoes.pending()], [["u-1", 0]], "it is marked as taken back");
+  assert.deepEqual(deleted, ["m-1"], "the message goes as soon as it is recorded");
+  assert.deepEqual(echoes.of("u-1"), [], "and is forgotten");
+  assert.deepEqual([...echoes.pending()], []);
 });
