@@ -1894,7 +1894,6 @@ const TAIL_LOOK_BYTES = 32 * 1024 * 1024;
 /** A line longer than this (one huge tool result) is skipped rather than held. */
 const TAIL_MAX_LINE = 1024 * 1024;
 /** Of a line too long to hold, the start and the end are kept, to tell where it hangs in the conversation (see {@link oversizedEntry}). */
-const MAX_CARRIED = 20;
 const SKIP_HEAD = 512;
 const SKIP_TAIL = 1024;
 /** How many of the backlog's updates are passed on. */
@@ -1986,7 +1985,8 @@ export class TranscriptTail {
   }
 
   /**
-   * Start from the end without telling what is there (a watcher that was already following, after a restart: what was written while
+   * Start from the end (the end of the last whole line: one still being written is read whole by the next look) without telling what is
+   * there (a watcher that was already following, after a restart: what was written while
    * the connector was down is not sent, as for every event). What is there is read all the same, up to the very point the watch starts
    * from, to know which prompts nothing has come of yet, and the prompts taken back in it are told with the next look: a prompt shown
    * before the restart that a prompt written while the connector was down took back goes from the chat all the same (told twice for
@@ -2006,7 +2006,7 @@ export class TranscriptTail {
       fd = fs.openSync(file, "r");
       const size = fs.fstatSync(fd).size;
       this.offset = size;
-      this.seed(fd, size);
+      this.offset = this.seed(fd, size);
     } catch {
       /* not there (or unread): from its start when it comes; a prompt shown before is then not taken back, as before */
     } finally {
@@ -2014,16 +2014,22 @@ export class TranscriptTail {
     }
   }
 
-  /** Reads the last {@link TAIL_SEED_BYTES} of the first `size` bytes, whole lines only, for the watch of prompts taken back; tells nothing of them. */
-  private seed(fd: number, size: number): void {
+  /**
+   * Reads the last {@link TAIL_SEED_BYTES} of the first `size` bytes, whole lines only, for the watch of prompts taken back, and tells
+   * where the whole lines end: a line still being written is left to the next look, which reads it from its start.
+   */
+  private seed(fd: number, size: number): number {
     const start = Math.max(0, size - TAIL_SEED_BYTES);
     const buf = Buffer.alloc(size - start);
     const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, start) : 0;
-    let text = new StringDecoder("utf8").write(buf.subarray(0, n));
+    const last = buf.subarray(0, n).lastIndexOf(0x0a);
+    let text = new StringDecoder("utf8").write(buf.subarray(0, last + 1));
     if (start > 0) text = text.slice(text.indexOf("\n") + 1);   // (the first line is cut in the middle unless the read began at the start)
     const seen: TranscriptUpdate[] = [];
-    this.fold(text.slice(0, text.lastIndexOf("\n") + 1).split("\n"), seen, true);
-    this.carried = seen.filter((u) => u.type === "user_message_retracted").slice(-MAX_CARRIED);
+    this.fold(text.split("\n"), seen, true);
+    this.carried = seen.filter((u) => u.type === "user_message_retracted");
+    // (no line end in what was read: nothing to go back to)
+    return last >= 0 ? start + last + 1 : size;
   }
 
   /** What was appended since the last look, after the prompts a restarted watch found taken back (see {@link fromEnd}). */

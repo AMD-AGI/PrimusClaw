@@ -239,6 +239,37 @@ describe("a prompt Claude Code put back into the box and the person sent again",
     ]);
   });
 
+  test("a restart in the middle of a line Claude Code is writing reads that line whole afterwards: the answer under a prompt is not lost", () => {
+    const all = lines("normal-turns.jsonl");
+    const first = promptAt(all, "prompt one");
+    const answer = all.findIndex((l, i) => i > first && (JSON.parse(l) as { type?: string }).type === "assistant");
+    const resent = JSON.parse(all[promptAt(all, "prompt two")] as string) as Record<string, unknown>;
+    const firstDoc = JSON.parse(all[first] as string) as { parentUuid: string | null };
+    // (a rewind of the terminal over the answered first turn: the prompt written next has the first prompt's parent)
+    const again = JSON.stringify({ ...resent, uuid: "c1a0ff09-0000-4000-8000-00000000ff09", parentUuid: firstDoc.parentUuid });
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    const answerLine = all[answer] as string;
+    const cut = Math.floor(answerLine.length / 2);
+    fs.writeFileSync(file, `${all.slice(0, answer).map((l) => `${l}\n`).join("")}${answerLine.slice(0, cut)}`);
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd(); // (the connector restarts while the answer is being written)
+    fs.appendFileSync(file, `${answerLine.slice(cut)}\n${again}\n`);
+    const got = told(tail.poll(), wordsById(all));
+    assert.ok(!got.some((w) => w.startsWith("retracted")), got.join(" | "));
+    assert.ok(got.includes("agent: answer one"), "the answer is read whole");
+  });
+
+  test("a restarted watch tells every prompt it finds taken back, however many", () => {
+    const user = (uuid: string, parent: string, text: string) => JSON.stringify({
+      parentUuid: parent, isSidechain: false, type: "user", uuid, promptSource: "typed", origin: { kind: "human" }, message: { role: "user", content: text },
+    });
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    fs.writeFileSync(file, Array.from({ length: 41 }, (_, i) => `${user(`c1a0${String(i).padStart(4, "0")}-0000-4000-8000-000000000000`, "c1a0aaaa-0000-4000-8000-00000000aaaa", `try ${String(i)}`)}\n`).join(""));
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    assert.equal(tail.poll().filter((u) => u.type === "user_message_retracted").length, 40, "each prompt but the last was put back");
+  });
+
   test("a prompt put back right after a restarted watch took the size it starts from is still taken back", () => {
     const all = lines("esc-before-output-later-turn.jsonl");
     const resent = promptAt(all, "prompt two, edited");
