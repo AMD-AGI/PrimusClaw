@@ -130,6 +130,16 @@ describe("what is never taken back", () => {
     ]]);
   });
 
+  test("the terminal's own rewind over an answered turn: the prompt the agent answered stays, though the new one has its parent", () => {
+    const all = lines("rewind-over-answered-turn.jsonl");
+    const whole = [
+      "prompt: prompt one", "agent: answer one", "turn_done", "prompt: prompt two", "agent: answer two", "turn_done",
+      "prompt: prompt two, sent again", "agent: answer two", "turn_done",
+    ];
+    assert.deepEqual(looks(all, [all.length]), [whole]);
+    assert.deepEqual(looks(all, [promptAt(all, "prompt two, sent again") - 2, all.length]).flat(), whole);
+  });
+
   test("ordinary turns are told as they were", () => {
     const all = lines("normal-turns.jsonl");
     const whole = ["prompt: prompt one", "agent: answer one", "turn_done", "prompt: prompt two", "agent: answer two", "turn_done"];

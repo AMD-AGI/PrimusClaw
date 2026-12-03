@@ -13,7 +13,7 @@ import type { StatusBoard } from "../board.js";
 import type { ChatState } from "../state.js";
 import { errorName } from "../../errors.js";
 import { Follower } from "./follower.js";
-import { RETRY_MS, STOP_WAIT_MS, type FollowTimings } from "./timings.js";
+import { RETRACT_RETRY_MS, RETRY_MS, STOP_WAIT_MS, type FollowTimings } from "./timings.js";
 import type { RemoteState } from "../../ports/store/remote.js";
 
 /** How the follower says a session's end and shows a permission request (the domain's own sentences and cards). */
@@ -132,6 +132,9 @@ export class FollowControl {
       },
       get stopWaitMs() {
         return pick().stopWaitMs ?? STOP_WAIT_MS;
+      },
+      get retractRetryMs() {
+        return pick().retractRetryMs ?? RETRACT_RETRY_MS;
       },
     };
   }

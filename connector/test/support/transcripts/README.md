@@ -18,3 +18,4 @@ the lines keep the fields, their order and their `uuid` / `parentUuid` links as 
 | `esc-after-output.jsonl` | Esc after part of the answer was written (Claude Code keeps the prompt on the screen and writes `[Request interrupted by user]`), then a new prompt. |
 | `esc-with-queued-prompt.jsonl` | A second prompt typed while the first ran, then Esc: the first is interrupted and the queued one runs. |
 | `normal-turns.jsonl` | Two prompts, each answered. |
+| `rewind-over-answered-turn.jsonl` | The terminal's own rewind (Esc twice, "Restore conversation") over an answered turn, then the prompt sent again. |

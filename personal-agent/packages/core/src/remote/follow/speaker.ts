@@ -20,7 +20,6 @@ import { errorName } from "../../errors.js";
 import type { JsonObject } from "../../json.js";
 import type { Lang } from "../../locales/lang.js";
 import { remoteAgentText } from "../../locales/remote-agents.js";
-import { remoteText } from "../../locales/remote.js";
 import type { Clock } from "../../ports/clock.js";
 import type { Logger } from "../../ports/logger.js";
 import type { ConversationRefRepository } from "../../ports/store/people.js";
@@ -28,11 +27,14 @@ import type { RemoteState, RemoteStateRepository } from "../../ports/store/remot
 import { type Conversation, type OutMessage, richMessage, textMessage } from "../../ports/surface.js";
 import { answerParts, unsolicitedParts } from "../answer.js";
 import { type RemoteStep } from "../events.js";
-import { TERMINAL_CLOSED, recoveredLine, terminalClosedLine, typedLine } from "../lines.js";
+import { TERMINAL_CLOSED, recoveredLine, terminalClosedLine, typedLine, typedTakenBackLine } from "../lines.js";
 import { type RemoteTurnState } from "../turn-state.js";
 import type { TypedEchoes } from "./echoes.js";
 import { bareReason } from "../connector/reasons.js";
-import { RETRY_MS, type FollowTimings } from "./timings.js";
+import { RETRACT_RETRY_MS, RETRY_MS, type FollowTimings } from "./timings.js";
+
+/** How many times the message of a prompt the terminal took back is tried to be taken away. */
+const RETRACT_TRIES = 3;
 
 /** Whether a person may be woken now, and where what they may not be told yet is held (`proactive`). */
 export interface FollowReach {
@@ -337,29 +339,48 @@ export class BurstSpeaker {
   }
 
   /**
-   * The terminal took a prompt back (Claude Code put the text into its box again and the person sent another): the message that
-   * showed it goes, so the chat shows what the terminal shows. Deleted; when the chat cannot delete it, it is edited down to a line
-   * saying so. Nothing when the prompt was not shown (the person could not be woken then, or the worker restarted since), and no
-   * one is woken by a message going.
+   * The terminal took a prompt back (Claude Code put the text into its box again and the person sent another): the messages that
+   * showed it go, so the chat shows what the terminal shows. Each is deleted; when the chat cannot delete it, it is edited down to a
+   * line saying so; a refusal is tried again a few times. A message that stays (every try failed) is kept under the prompt's id, for a
+   * retraction that comes again. Nothing when the prompt was not shown (the person could not be woken then, or the worker
+   * restarted since), and no one is woken by a message going.
    */
   async retract(id: string): Promise<void> {
-    const message = this.deps.echoes.take(id);
-    if (message === undefined) return;
+    const shown = this.deps.echoes.of(id);
+    if (shown.length === 0) return;
     const state = this.deps.remoteState.attachedRemote(this.chatKey);
     const reference = this.deps.references.getReference(this.chatKey);
     if (state === null || reference === null) return;
     this.typedTurn = false; // (what the agent says next no longer answers it; a prompt sent in its place says so again)
     const to = this.deps.conversationFor(reference);
-    try {
-      if ((await unlessCutOff(to.delete(message), this.cutOff)).ok) return;
-    } catch (error) {
-      this.deps.logger.info("a prompt the terminal took back could not be deleted", { error: errorName(error) });
+    const left: string[] = [];
+    for (const message of shown) if (!(await this.takeAway(to, message))) left.push(message);
+    this.deps.echoes.settle(id, left);
+  }
+
+  /** Delete the message, or edit it down to the line that says the terminal took the prompt back; true when it is gone either way. */
+  private async takeAway(to: Conversation, message: string): Promise<boolean> {
+    for (let attempt = 0; attempt < RETRACT_TRIES; attempt += 1) {
+      if (attempt > 0) {
+        try {
+          await unlessCutOff(
+            this.deps.clock.sleep((this.deps.timings.retractRetryMs ?? RETRACT_RETRY_MS) * attempt),
+            this.cutOff,
+          );
+        } catch {
+          return false; // (the reader was cancelled: the message stays kept for whoever reads on)
+        }
+      }
+      try {
+        if ((await unlessCutOff(to.delete(message), this.cutOff)).ok) return true;
+        // (the chat cannot delete it)
+        await unlessCutOff(to.update(message, richMessage(typedTakenBackLine(this.langOr("en")))), this.cutOff);
+        return true;
+      } catch (error) {
+        this.deps.logger.warn("a prompt the terminal took back could not be taken away", { error: errorName(error) });
+      }
     }
-    try {
-      await unlessCutOff(to.update(message, richMessage(remoteText.in(this.langOr("en")).typedTakenBack)), this.cutOff);
-    } catch (error) {
-      this.deps.logger.warn("a prompt the terminal took back could not be taken away", { error: errorName(error) });
-    }
+    return false;
   }
 
   /** The connector restarted and this session is back: one line, never to wake anyone. */

@@ -13,6 +13,7 @@ import {
   type Operation,
   type RemoteWorld,
   Script,
+  TEST_TIMINGS,
   remoteWorld,
 } from "../../../../../test-support/remote-world.js";
 import { AAD } from "./helpers.js";
@@ -204,3 +205,50 @@ for (const lang of ["en", "zh"] as const) {
       assert.ok(!edit.text.includes("run the linter"), "the words of the prompt are gone");
     }));
 }
+
+test("a prompt shown as several messages (one for each block of text in it) is taken away whole", () =>
+  remoteWorld(async (w) => {
+    const { says } = await attached(w);
+    await says("user_message_chunk", typedAt("first block of the prompt", "u-1"));
+    await says("user_message_chunk", typedAt("second block of the prompt", "u-1"));
+    await w.until(() => posts(w).length === 2);
+    await says("user_message_retracted", { messageId: "u-1" });
+    await w.until(() => deletes(w).length === 2);
+    assert.deepEqual(shown(w), []);
+  }));
+
+test("a message that cannot be taken away is tried again, and kept for a retraction that comes again", () =>
+  remoteWorld(async (w) => {
+    w.settings.watchTimings = { ...TEST_TIMINGS, retractRetryMs: 10 }; // (what follows a terminal's conversation)
+    (w.surface.caps as { delete: boolean }).delete = false; // (so it is edited down to a line, which the channel refuses below)
+    const { says } = await attached(w);
+    await says("user_message_chunk", typedAt("run the linter", "u-1"));
+    await w.until(() => posts(w).length === 1);
+    const first = posts(w)[0];
+    assert.ok(first);
+    // (a refusal that passes: the second try takes the message away)
+    let refusals = 0;
+    w.refuse = (message) => JSON.stringify(message).includes("Taken back in the terminal") && ++refusals <= 1;
+    await says("user_message_retracted", { messageId: "u-1" });
+    await w.until(() => w.operations().some((o) => o.op === "update" && o.id === first.id));
+    assert.equal(refusals, 2, "refused once, then taken away by the second try");
+    // (a refusal that stays: every try fails, and the message is kept under the prompt's id)
+    await says("user_message_chunk", typedAt("run the tests", "u-2"));
+    await w.until(() => posts(w).length === 2);
+    const second = posts(w)[1];
+    assert.ok(second);
+    refusals = 0;
+    w.refuse = (message) => JSON.stringify(message).includes("Taken back in the terminal") && ++refusals > 0;
+    await says("user_message_retracted", { messageId: "u-2" });
+    await w.until(() => refusals === 3);
+    assert.equal(w.operations().filter((o) => o.op === "update" && o.id === second.id).length, 0, "no try got through");
+    // (the channel is back, and the terminal says it again)
+    w.refuse = null;
+    await says("user_message_retracted", { messageId: "u-2" });
+    await w.until(() => w.operations().some((o) => o.op === "update" && o.id === second.id));
+    // (taken away once: a third word of it does nothing)
+    const edits = w.operations().filter((o) => o.op === "update").length;
+    await says("user_message_retracted", { messageId: "u-2" });
+    await w.idle();
+    assert.equal(w.operations().filter((o) => o.op === "update").length, edits);
+  }));
