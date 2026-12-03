@@ -367,6 +367,7 @@ test("P9 a task waiting for a seat's terminal says how long it has queued, what 
   assert.match(section, /terminal_waiting_for_person/);
   assert.match(section, /never promise when/i);
   assert.match(section, /status looks wrong/i);
+  assert.match(section, /and, where the status says text can be typed into it now, offer to send it now/);
   assert.doesNotMatch(section, /never give a number of minutes|when it is closed|once the terminal is quiet|quiet for ten minutes/);
 });
 

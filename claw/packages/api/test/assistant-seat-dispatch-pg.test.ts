@@ -85,6 +85,7 @@
  *   D43d a send now for a seat that is working on a task of Claw's is refused (seat_busy): nothing typed, the task stays queued
  *   D43e what a send now that typed nothing tells the router names the reason the task waits for now
  *   D43g a send now whose command went but whose noting failed: noted when the call fails, and the same call again sends nothing more
+ *   D43h a send now whose command went and whose noting failed twice: the call made again sends the same command, which is noted then
  *   D47 a machine that went offline reports nothing now: its task's status in the router's list says the machine is offline (not what
  *       its terminal last said) and no terminal facts are attached
  *   D47b nothing is said of a stuck terminal by a sweep that reads its seat as offline
@@ -1935,6 +1936,10 @@ describe("seat dispatch", { skip }, () => {
     assert.equal(await code(userTurn(alice, "现在发", false), first.item_id), "not_attended");
     assert.equal(await code(w.routerTurn(alice), first.item_id), "not_from_user");
     assert.deepEqual([(await typedInto(cid)).length, (await prompted(cid)).length], [0, 0]);
+    // A terminal that can only be watched and asks a question: it is not typed into, whatever it reports.
+    await beatRoute(cid, [claude(), watchOnly(1, "waiting")]);
+    assert.equal(await code(userTurn(alice, "现在发"), first.item_id), "terminal_not_typable");
+    await beatRoute(cid, [claude(), terminal(1, "working")]);
     // A terminal that asks the person at it a question: nothing is typed over it.
     await beatRoute(cid, [claude(), terminal(1, "waiting")]);
     assert.equal(await code(userTurn(alice, "现在发"), first.item_id), "terminal_waiting_for_person");
@@ -2255,6 +2260,37 @@ describe("seat dispatch", { skip }, () => {
       await w.q("DROP TRIGGER IF EXISTS d43g_fail ON claw_work_item_events");
       await w.q("DROP FUNCTION IF EXISTS d43g_fail_once()");
       await w.q("DROP SEQUENCE IF EXISTS d43g_fail");
+    }
+  });
+  test("D43h a send now whose command went and whose noting failed twice: the call made again sends the same command, which is noted then", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1", "按发布流程发 1.2.1");
+    assert.equal(out.queued_reason, "in_terminal");
+    // The task's noting fails twice: once after the command's own commit, and once more when the failed call tries to note it.
+    await w.q("CREATE SEQUENCE IF NOT EXISTS d43h_fail");
+    await w.q(`CREATE OR REPLACE FUNCTION d43h_fail_twice() RETURNS trigger AS $$
+      BEGIN IF NEW.source = 'remote' AND NEW.kind = 'progress' AND nextval('d43h_fail') <= 2 THEN RAISE EXCEPTION 'd43h injected'; END IF; RETURN NEW; END
+      $$ LANGUAGE plpgsql`);
+    await w.q("CREATE TRIGGER d43h_fail BEFORE INSERT ON claw_work_item_events FOR EACH ROW EXECUTE FUNCTION d43h_fail_twice()");
+    try {
+      const turn = await userTurn(alice, "不用等，现在发");
+      await assert.rejects(tools.workSend(turn, { item_id: String(out.item_id), send_now: true }), /d43h injected/);
+      assert.equal((await prompted(cid)).length, 1, "its command went");
+      const stale = await item(out.item_id);
+      assert.deepEqual([stale.params.queued, stale.params.open_cmd_seqs.length], ["in_terminal", 0], "and is not noted: the task still reads as queued");
+      // The same call again: the same command (nothing reaches the machine twice), and now noted.
+      const again = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
+      assert.equal(again.dispatch, "sent", JSON.stringify(again));
+      assert.equal((await prompted(cid)).length, 1, "nothing more was sent");
+      const it = await item(out.item_id);
+      assert.equal(it.params.queued, undefined);
+      assert.equal(it.params.open_cmd_seqs.length, 1, "its end will be read as the task's");
+    } finally {
+      await w.q("DROP TRIGGER IF EXISTS d43h_fail ON claw_work_item_events");
+      await w.q("DROP FUNCTION IF EXISTS d43h_fail_twice()");
+      await w.q("DROP SEQUENCE IF EXISTS d43h_fail");
     }
   });
 });

@@ -289,18 +289,20 @@ function planNow(live: SeatLive): { plan: SendPlan } | { error: string; message:
     const free = planFor(live, false);
     return "wait" in free ? { error: "seat_busy", message: "that seat is not free: nothing was typed in" } : free;
   }
-  // A question on its screen is waited out by the connector, never typed over: nothing is "typed now" there.
-  if (terminalFactsOf(live)?.activity === "waiting_for_you") {
-    return {
-      error: "terminal_waiting_for_person",
-      message: "that seat's terminal asks the person at it a question, and nothing is typed into a screen that asks one: the task goes when they have answered; say so",
-    };
-  }
   const seat = live.seat;
   const base = { connector_id: String(seat.connector_id), machine: live.machine, agent_id: String(seat.agent_id), agent_name: null, cwd: String(seat.cwd) };
   // Its session open through Claw holds the terminal's conversation: typed into through it, as the queue does when the turn there ends.
-  if (live.held && live.session && live.session.read_only !== true) {
+  if (live.held && live.session && live.session.read_only !== true && terminalFactsOf(live)?.activity !== "waiting_for_you") {
     return { plan: { ...base, session_id: String(live.session.session_id), resume_ref: null, label: `${live.machine}/${String(seat.agent_id)}`, terminal_held: true } };
+  }
+  const facts = terminalFactsOf(live);
+  if (facts && facts.typed && facts.activity === "waiting_for_you") {
+    // A question on its screen is waited out by the connector, never typed over: nothing is "typed now" there. (A terminal that cannot be
+    // typed into at all is refused below, whatever it reports.)
+    return {
+      error: "terminal_waiting_for_person",
+      message: "that seat's terminal asks the person at it a question, and nothing is typed into a screen that asks one: the task goes after they have answered and the turn there has ended; say so",
+    };
   }
   if (live.terminal?.typed) {
     return { plan: { ...base, agent_id: live.terminal.agent_id, session_id: null, resume_ref: live.terminal.ref, label: `${live.machine}/${live.terminal.agent_id}`, terminal: true } };
@@ -427,6 +429,9 @@ export async function dispatchErrand(
       if (sent.error === "connector_offline" || sent.error === "machine_reconnected") return queue("machine_offline");
       return { error: sent.error, message: sent.message };
     }
+    // The same command sent again (a call that failed after it was queued, made again): its first sending was not noted, or is noted
+    // already; the noting is idempotent, so the task's state follows the command that went.
+    if (sent.duplicate) await noteIssuedPrompt(owner, itemId, `errand:${itemId}:${Number(item.generation)}`).catch((err) => logger.warn({ err, itemId }, "assistant.errand_duplicate_note_failed"));
     // A session opened for it (its conversation taken over, or a new one in its folder) is the seat's own from now on: the next task
     // goes into it, not into one more.
     if (!planned.plan.session_id) {
@@ -987,12 +992,13 @@ async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, i
     out = (await dispatchErrand(userId, itemId, { sendNow: true }))!;
   } catch (err) {
     // Failed after its command was queued (`dispatchErrand` sends under this generation's id): the connector may still type it, so it is
-    // noted as the task's now when it went (or when that is not known), and its claim kept, so the same call again sends nothing more;
-    // given back only when nothing went (as the follow-up of `errandWorkSendOnce` does).
+    // noted as the task's now when it went (or when that is not known). The turn's claim stays only when it went and is noted, so the same
+    // call again sends nothing more; else it is given back, and the call made again sends the same command id, whose duplicate
+    // `dispatchErrand` notes (as `executeSend` answers a repeat with the first), so nothing reaches the machine twice.
     const sentId = `errand:${itemId}:${Number(item.generation)}`;
     const issued = await commandWasIssued(userId, sentId).catch(() => null);
-    if (issued !== false) await noteIssuedPrompt(userId, itemId, sentId).catch(() => undefined);
-    if (issued !== true) await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
+    const noted = issued === false ? false : await noteIssuedPrompt(userId, itemId, sentId).then(() => true, () => false);
+    if (!(issued === true && noted)) await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
     throw err;
   }
   if ("error" in out) {
