@@ -10,7 +10,7 @@ import { createHmac } from "node:crypto";
 import test from "node:test";
 
 import { SIGNATURE_TOLERANCE_SECONDS, signPayload, verifySignature } from "../src/notifications/signing.js";
-import { guardWebhookUrl, isPrivateAddress } from "../src/notifications/url-guard.js";
+import { guardLinkUrl, guardWebhookUrl, isPrivateAddress } from "../src/notifications/url-guard.js";
 
 const SECRET = "s3cret-for-tests";
 const BODY = JSON.stringify({ event_id: "e1", type: "run.completed" });
@@ -92,4 +92,16 @@ test("only https to a public address passes; the operator's allow-list is the on
   const allowed = new Set(["worker.svc.cluster.local"]);
   const r = await guardWebhookUrl("http://worker.svc.cluster.local:8080/hook", allowed, priv);
   assert.equal(r.ok, true);
+});
+
+test("a link a notice carries is parsed only: https, no credentials, and its host is never resolved", () => {
+  assert.deepEqual(guardLinkUrl("https://ci.example.com/run/1?x=1#y"), { ok: true, url: "https://ci.example.com/run/1?x=1#y" });
+  // Claw never fetches a link, so a private or internal host is the reader's to open, not a request Claw makes.
+  assert.equal(guardLinkUrl("https://10.0.0.7/x").ok, true);
+  assert.equal(guardLinkUrl("https://worker.svc.cluster.local/x").ok, true);
+  assert.deepEqual(guardLinkUrl("http://ci.example.com/x"), { ok: false, reason: "https_required" });
+  assert.deepEqual(guardLinkUrl("javascript:alert(1)"), { ok: false, reason: "https_required" });
+  assert.deepEqual(guardLinkUrl("https://u:p@ci.example.com/x"), { ok: false, reason: "credentials_in_url" });
+  assert.deepEqual(guardLinkUrl("https://token@ci.example.com/x"), { ok: false, reason: "credentials_in_url" });
+  assert.deepEqual(guardLinkUrl("not a url"), { ok: false, reason: "invalid_url" });
 });

@@ -14,12 +14,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BOARD_STATES, HISTORY_COMPLETE_EVENT, ITEM_KINDS, NOTIFICATION_SOURCES, NOTIFICATION_SUBSCRIPTION_EVENT_TYPES,
-  REPORT_KINDS, ASSISTANT_EVENT_TYPES,
+  REPORT_KINDS, ASSISTANT_EVENT_TYPES, SERVICE_NOTICE_EVENT_TYPE, SERVICE_NOTICE_RECIPIENT_STATES,
   type AskedOfOther, type AssistantActionPayload, type AssistantEventPayload, type AssistantSayPayload,
   type HistoryCompleteData, type NotificationPayload, type NotificationSubscription, type OutboundPayload,
   type RequesterView, type RetryRefusal, type StartedReview, type StartedReviewForRequester, type WorkItemDecisionError,
   type WorkItemDetail, type WorkItemEvent, type WorkItemNeedsYouPayload, type WorkItemView,
   type RemoteHidden, type RemoteHiddenCapabilities, type RemoteResumableListed,
+  type ServiceNoticePayload, type ServiceNoticeRecipientState, type ServiceNoticeView,
 } from "../src/index.js";
 // Runtime imports of the API's serializers: pure functions over a row, no database or network.
 import { itemView } from "../../api/src/assistant/work-items.js";
@@ -33,6 +34,7 @@ import type { askedOfOthers, requesterViewOf } from "../../api/src/assistant/req
 import type { CreatedReview, startReviews } from "../../api/src/assistant/review-items.js";
 import type { HideOutcome, setHidden } from "../../api/src/remote-agents/store.js";
 import type { NotificationPayload as ApiNotificationPayload, OutboundPayload as ApiOutboundPayload } from "../../api/src/notifications/outbox.js";
+import type { readNotice } from "../../api/src/notifications/service-notices.js";
 
 // ------------------------------------------------------------------------------------------- compile-time
 
@@ -86,7 +88,11 @@ export type WireAssertions = [
   // Notifications: the outbox's payloads are the protocol's.
   Expect<Equal<ApiNotificationPayload, NotificationPayload>>,
   Expect<Equal<ApiOutboundPayload, OutboundPayload>>,
-  Expect<Equal<OutboundPayload, NotificationPayload | AssistantEventPayload>>,
+  Expect<Equal<OutboundPayload, NotificationPayload | AssistantEventPayload | ServiceNoticePayload>>,
+  Expect<Equal<ServiceNoticePayload["type"], typeof SERVICE_NOTICE_EVENT_TYPE>>,
+  Expect<Equal<Awaited<ReturnType<typeof readNotice>>, ServiceNoticeView<Date> | null>>,
+  Expect<Equal<Jsonified<ServiceNoticeView<Date>>, ServiceNoticeView>>,
+  Expect<Equal<ServiceNoticeRecipientState, (typeof SERVICE_NOTICE_RECIPIENT_STATES)[number]>>,
   Expect<Equal<AssistantEventPayload["type"], (typeof ASSISTANT_EVENT_TYPES)[number]>>,
   Expect<Equal<Jsonified<NotificationSubscription<Date>>, NotificationSubscription>>,
   // Every field the protocol says is always there.
@@ -178,9 +184,10 @@ test("the history marker on the SSE stream is the protocol's", () => {
   assert.deepEqual(data, { type: "historyComplete", count: 12, has_more: true });
 });
 
-test("a subscription may list every run and assistant event type, and the sources a subscription names", () => {
+test("a subscription may list every run, assistant and service notice event type, and the sources a subscription names", () => {
   assert.deepEqual([...NOTIFICATION_SUBSCRIPTION_EVENT_TYPES], [
     "run.completed", "run.failed", "approval.requested", "assistant.say", "work_item.needs_you", "assistant.action",
+    "service.notice",
   ]);
   assert.deepEqual([...NOTIFICATION_SOURCES], ["trigger", "long_run", "assistant_item"]);
 });
@@ -215,7 +222,12 @@ test("representative payloads of each event type round-trip unchanged", () => {
     approval: { tool_use_id: "tu", tool: "ask_user_question", target: "", expires_at: "2026-11-09T12:00:00.000+00:00" },
     questions: [{ id: "q1", question: "Which?", options: [{ id: "a", label: "A" }], allow_multiple: false }],
   };
-  const payloads: OutboundPayload[] = [say, needsYou, action, approval];
+  const notice: ServiceNoticePayload = {
+    event_id: "e5", type: "service.notice", occurred_at: "2026-11-09T10:00:00.000Z", user_id: "u1",
+    notification_id: "00000000-0000-4000-8000-000000000001", source: "pulse", event_type: "ci.failed", title: "CI failed",
+    body: "Two jobs failed.", fields: [{ key: "Branch", value: "main" }], links: [{ label: "Open", url: "https://ci.example/r/1" }],
+  };
+  const payloads: OutboundPayload[] = [say, needsYou, action, approval, notice];
   for (const p of payloads) assert.deepEqual(wire(p), p);
   const subscription: NotificationSubscription<Date> = {
     subscription_id: "00000000-0000-4000-8000-000000000000", url: "https://hooks.example/claw", event_types: ["assistant.say"],
