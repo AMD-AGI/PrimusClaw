@@ -556,11 +556,21 @@ export function createAssistantMcpServer(
     );
     mcp.tool(
       "work_send",
-      "Forward a new instruction or the user's answer to the worker of an item. The item goes back to in progress.",
+      "Forward a new instruction or the user's answer to the worker of an item. The item goes back to in progress."
+        + (seatDispatch ? " With send_now, instead: type a seat's queued task into its terminal now (text left out)." : ""),
       {
-        item_id: z.string().describe(ITEM_ID_PARAM), text: z.string(),
+        item_id: z.string().describe(ITEM_ID_PARAM),
+        text: seatDispatch ? z.string().optional().describe("The instruction. Left out only with send_now.") : z.string(),
         ...(modelChoice ? { model: z.string().optional().describe(`${MODEL_PARAM_ASKED}; the item runs on it from now on. Left out keeps the one it has.`) } : {}),
-        ...(seatDispatch ? { new_session: z.boolean().optional().describe("A seat's task only, of a seat that is still a folder's (a seat that is one session refuses it): send it again in a new session in that folder.") } : {}),
+        ...(seatDispatch
+          ? {
+            new_session: z.boolean().optional().describe("A seat's task only, of a seat that is still a folder's (a seat that is one session refuses it): send it again in a new session in that folder."),
+            send_now: z.boolean().optional().describe(
+              "A seat's task that waits for its terminal (its status says queued ... open in a terminal), only when the user says not to wait (不用等, 现在就发, "
+              + "send it now): type it into that terminal now; Claude Code starts it at once when no turn runs there, else queues it behind the turn running there. Leave text out.",
+            ),
+          }
+          : {}),
       },
       (args) => answer(claims, "work_send", () => workSend(claims, args)),
     );

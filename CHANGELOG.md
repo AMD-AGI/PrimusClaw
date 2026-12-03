@@ -115,6 +115,23 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: a user can say not to wait for a task that is queued for its seat's terminal, and it is typed in at once. `work_send` takes
+  `send_now: true` (with no `text`) for such a task: the task, as it was approved, is handed to the connector to type into the
+  terminal its seat's conversation is open in, whatever the turn there is doing (Claude Code starts it at once when no turn runs there, else queues it behind that turn), as it
+  does for a chat attached to the terminal (the connector holds it back while someone's half-typed text is in the box or a question
+  is on the screen, and the user is told if it cannot be typed in). Only the user's own signed-in message that read nothing Claw did not write may say it. It is refused with
+  `terminal_not_typable` for a terminal that can only be watched, `terminal_waiting_for_person` for one that can be typed into but whose
+  screen asks the person a question (nothing is typed over it), `queue_ahead` for a task behind another of that seat's (the one ahead is never overtaken),
+  `seat_busy` and `machine_offline` when the seat cannot take it now, and `not_waiting_for_terminal` for a task that waits for
+  anything else; the same call again in one
+  router turn types nothing more; one that cannot start the task (the user has no free slot) types nothing and says it stays queued.
+  A task that has waited for its terminal for over 30 minutes whose transcript was not written in that time
+  (a terminal that asks the person at it something is not that) is now said to the user once by the sweep, with what the terminal
+  reports and the way out, without waiting to be asked. A send whose command was queued but whose noting failed is noted under the
+  seat's lock (else by the next look, which sends the same command id into the session it first went to), a stop that finds such a
+  command cancels it as it cancels a command it knows of, and the sweep reads the end of a turn its task missed for over a minute. Needs no newer connector than the one that already types into terminals
+  (0.1.9 or later, on a tmux pane, with `terminal_input` on); an older one reports no terminal that can be typed into, so the
+  task waits as before.
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
   run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
   with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and
@@ -601,6 +618,17 @@ release version, and its `appVersion` stays `latest`.
   message the turn answers (`#302取消` answered with `#302 已取消`), since they know what it stands for. Another item's number, a number the
   user wrote as a pull request's, an issue's or a run's (`PR #302`), a number written in an earlier message and a number in a worker's
   report are refused as before. Needs nothing of the personal agent or the connector.
+- Claw: a task queued for its seat's terminal was described, to the router and so to the user, by one sentence that held whatever
+  the terminal was doing ("a turn is running (or waits for the user) ... or, for a terminal that cannot be typed into, when it is
+  closed"): no time, no word on the terminal's real state, a way out that meant closing the terminal, and no way to send the task
+  when the user said not to wait. A task for the coordinator's own terminal stayed queued for 49 hours behind it. The status line now
+  says how long the task has queued, what its terminal reports (working, waiting for the person at it, at its prompt), when its
+  transcript was last written and whether text can be typed into it (nothing of a terminal whose machine is offline), and says
+  "the status looks wrong" for a task that has waited for its terminal over 30 minutes with no transcript write. The router prompt (`router-dispatch-v4`) never has the user end, close or exit a terminal
+  session, promises no time, answers a progress ask for a seat that runs on its own (a coordinator, a loop, an automation) from that
+  seat's latest conclusions instead of queueing behind it, and never takes a task that has waited for hours for a new ask. Every change of
+  the reason a seat task waits (and its first wait) is written to its history, `claw_work_item_events` kind `queued`, with the
+  previous reason and what the terminal reported; before, a task queued for two days had only its `created` and `stopped` events.
 - Claw: the sandbox of a chat turn that ended with a background shell running could be stopped within about 0.1 s of the turn
   ending, killing the shell. The API's orphan sweep read a sandbox entry that had no `idleSince` yet (Brain had not parked it) as
   one with nothing in it, and Brain parked only after it had told the session its workspace save was over, which is what releases
