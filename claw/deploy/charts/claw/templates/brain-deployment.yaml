@@ -321,6 +321,24 @@ spec:
         # of them and the sandbox never starts.
         - name: HANDS_ENV_FILE_WAIT_SEC
           value: {{ .Values.brain.handsEnvFileWaitSec | quote }}
+        {{- with .Values.brain.e2b }}
+        {{- if .handsTemplate }}
+        - name: E2B_HANDS_TEMPLATE
+          value: {{ .handsTemplate | quote }}
+        {{- end }}
+        {{- if .reviewTemplate }}
+        - name: E2B_REVIEW_TEMPLATE
+          value: {{ .reviewTemplate | quote }}
+        {{- end }}
+        {{- if .multiNodeTemplates }}
+        - name: E2B_MULTI_NODE_TEMPLATES
+          value: {{ .multiNodeTemplates | quote }}
+        {{- end }}
+        {{- if .handsEnvNames }}
+        - name: E2B_HANDS_ENV_NAMES
+          value: {{ .handsEnvNames | quote }}
+        {{- end }}
+        {{- end }}
         {{- if .Values.grantSigningKey.enabled }}
         - name: AGENT_SANDBOX_GRANT_URL
           value: {{ .Values.grantSigningKey.url | quote }}

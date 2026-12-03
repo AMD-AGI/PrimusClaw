@@ -312,6 +312,14 @@ brain:
   # the code's own default. Zero is refused (the floor is 1) and the default
   # is kept; it does not turn the guard off.
   handsEnvFileWaitSec: ""
+  # Sandbox E2B templates, rendered as E2B_HANDS_TEMPLATE, E2B_REVIEW_TEMPLATE,
+  # E2B_MULTI_NODE_TEMPLATES and E2B_HANDS_ENV_NAMES. Empty means the code's own
+  # default; an empty reviewTemplate refuses a review sandbox.
+  e2b:
+    handsTemplate: ""
+    reviewTemplate: ""
+    multiNodeTemplates: ""
+    handsEnvNames: ""
   resources:
     requests:
       cpu: "4"

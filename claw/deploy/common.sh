@@ -275,6 +275,11 @@ fi
 REPOSITORY="${REPOSITORY:-claw}"
 set +a
 
+case "${CLAW_DEPLOY_MODE:-safe}" in
+  safe) ;;
+  *) fail "CLAW_DEPLOY_MODE=${CLAW_DEPLOY_MODE} is not supported: Claw creates every sandbox through the sandbox control plane (E2B_API_URL). Remove CLAW_DEPLOY_MODE from ${_VALUES_FILE}." ;;
+esac
+
 # Backfill BRAIN_CHECKPOINT_KEY.
 #
 # The block above only writes a values file that does not exist yet, so a
