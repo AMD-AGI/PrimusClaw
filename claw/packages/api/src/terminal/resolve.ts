@@ -254,7 +254,7 @@ export async function resolveTerminal(input: ResolveInput): Promise<TerminalReso
   const fetchImpl: FetchLike = input.fetchImpl ?? ((url, init) => fetch(url, init));
   const enc = encodeURIComponent;
 
-  // An agent-sandbox has no SaFE workload, and so no SaFE webshell.
+  // A legacy agent-sandbox binding has no workload, and so no webshell.
   if (input.binding?.provider === "agent-sandbox") {
     return {
       state: "none",

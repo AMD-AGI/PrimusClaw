@@ -16,6 +16,7 @@
 
 import { E2B_METADATA, e2bLabelMetadata, e2bNodeLabels, e2bPendingTimeout, e2bPriority } from "../e2b-client.js";
 import { resolvePdClusterReplicas, type MultiNodePromptSpec } from "./prompt-flags.js";
+import { shq } from "../../workspace/sync-delta.js";
 import { BACKEND_ENV, MESSAGE_ENV, SESSION_ENV, shellWords } from "./cluster-common.js";
 
 /** Priority every multi-node cluster is created with, as the SaFE path did. */
@@ -54,14 +55,9 @@ export function clusterTemplateKey(spec: Pick<MultiNodePromptSpec, "backend" | "
   return spec.backend === "infera" && spec.pdMode !== "disaggregated" ? "infera-aggregated" : spec.backend;
 }
 
-/** Quote a value as one single-quoted shell word. */
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'"'"'`)}'`;
-}
-
 /** The engine args of a role as shell words, each quoted, for `eval set -- $MN_SERVER_ARGS`. */
 function quotedArgs(serverArgs: string, roleArgs: string): string {
-  return [...shellWords(serverArgs), ...shellWords(roleArgs)].map(shellQuote).join(" ");
+  return [...shellWords(serverArgs), ...shellWords(roleArgs)].map(shq).join(" ");
 }
 
 /** The `--extra-env` entries a create may send: no control-plane or correlation name. */

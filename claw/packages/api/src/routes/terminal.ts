@@ -86,6 +86,7 @@ export const terminalPorts = {
       const info = JSON.parse(new TextDecoder().decode(entry.value)) as {
         provider?: unknown; workloadId?: unknown; namespace?: unknown;
       };
+      // A legacy agent-sandbox record names no workload.
       if (info.provider === "agent-sandbox") return { provider: "agent-sandbox", workloadId: "" };
       if (typeof info.workloadId !== "string" || !info.workloadId) return null;
       // Brain records the workload's SaFE workspace as `namespace`.
