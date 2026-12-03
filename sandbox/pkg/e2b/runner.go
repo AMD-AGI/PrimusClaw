@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 )
 
 // ErrTemplateMissing is returned by a Runner when the CodeInterpreter does not exist.
@@ -97,6 +99,76 @@ type CreateResult struct {
 	WorkloadPhase string
 	// PendingPods are the pods of a pending Workload as SaFE reports them.
 	PendingPods []PendingPod
+	// Pods are the pods of the Workload as SaFE reports them.
+	Pods []WorkloadPod
+}
+
+// WorkloadPod is one pod of a sandbox Workload.
+type WorkloadPod struct {
+	Name      string `json:"name,omitempty"`
+	Phase     string `json:"phase,omitempty"`
+	Node      string `json:"node,omitempty"`
+	HostIP    string `json:"hostIP,omitempty"`
+	PodIP     string `json:"podIP,omitempty"`
+	StartTime string `json:"startTime,omitempty"`
+	EndTime   string `json:"endTime,omitempty"`
+	// Message is the pod failure message.
+	Message    string         `json:"message,omitempty"`
+	Containers []PodContainer `json:"containers,omitempty"`
+}
+
+// PodContainer is one container of a WorkloadPod. ExitCode, Reason and
+// Message are those of its last termination, when it has terminated.
+type PodContainer struct {
+	Name     string `json:"name,omitempty"`
+	ExitCode *int32 `json:"exitCode,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Message  string `json:"message,omitempty"`
+}
+
+// WorkloadFinishedError is a create whose Workload finished before it ran.
+// Pods are the Workload pods at that time.
+type WorkloadFinishedError struct {
+	Text string
+	Pods []WorkloadPod
+}
+
+func (e *WorkloadFinishedError) Error() string { return e.Text }
+
+// EndedPodOf is the pod a finished Workload ended with: the failed pod that
+// ended last, else the pod that ended last, with the first container that
+// reports an exit code. Nil when there are no pods.
+func EndedPodOf(pods []WorkloadPod) *runtimev1alpha1.EndedPod {
+	var pick *WorkloadPod
+	for i := range pods {
+		p := &pods[i]
+		if pick == nil {
+			pick = p
+			continue
+		}
+		pickFailed, failed := pick.Phase == "Failed", p.Phase == "Failed"
+		if failed != pickFailed {
+			if failed {
+				pick = p
+			}
+			continue
+		}
+		if p.EndTime > pick.EndTime {
+			pick = p
+		}
+	}
+	if pick == nil {
+		return nil
+	}
+	out := &runtimev1alpha1.EndedPod{Name: pick.Name, Node: pick.Node, Phase: pick.Phase, Message: pick.Message}
+	for _, c := range pick.Containers {
+		if c.ExitCode != nil {
+			code := *c.ExitCode
+			out.ExitCode, out.Reason = &code, c.Reason
+			break
+		}
+	}
+	return out
 }
 
 // PendingPod is one pod of a Workload that is not running yet.

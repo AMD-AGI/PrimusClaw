@@ -220,12 +220,16 @@ type SandboxResponse struct {
 	QueuePosition int `json:"queuePosition,omitempty"`
 	// PendingReason is the last status text of a pending async sandbox, when known.
 	PendingReason string `json:"pendingReason,omitempty"`
-	// WorkloadPhase is the SaFE Workload phase of a pending async sandbox, when known.
+	// WorkloadPhase is the SaFE Workload phase of a pending or running sandbox, when known.
 	WorkloadPhase string `json:"workloadPhase,omitempty"`
 	// PendingPods are the Workload pods of a pending async sandbox.
 	PendingPods []PendingPod `json:"pendingPods,omitempty"`
+	// Pods are the Workload pods of a pending or running sandbox.
+	Pods []WorkloadPod `json:"pods,omitempty"`
 	// EndReason is the end reason of an ended async sandbox.
 	EndReason string `json:"endReason,omitempty"`
+	// EndPod is the pod an ended async sandbox ended with, when known.
+	EndPod *runtimev1alpha1.EndedPod `json:"endPod,omitempty"`
 	// SSHPrivateKey is the OpenSSH key of a cluster sandbox, returned by create and connect only.
 	SSHPrivateKey string `json:"sshPrivateKey,omitempty"`
 	// Cluster lists the pods of a running cluster sandbox.
@@ -655,7 +659,12 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 		if timedOut {
 			failed = pendingTimeoutError(pending, runErr.Error())
 		}
-		_ = s.grants.FailSandbox(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error())
+		var finished *WorkloadFinishedError
+		var pod *runtimev1alpha1.EndedPod
+		if errors.As(runErr, &finished) {
+			pod = EndedPodOf(finished.Pods)
+		}
+		_ = s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error(), pod)
 		return CreateResult{}, failed
 	}
 	if timedOut {
@@ -738,6 +747,42 @@ func (s *Service) PromotePending(ctx context.Context, grantID string, ref runtim
 	return err
 }
 
+// workloadFinishedReason is the end reason of a running sandbox whose
+// Workload finished.
+const workloadFinishedReason = "workload_finished"
+
+// FinishRunning ends a running sandbox whose Workload has finished: the
+// Workload is deleted and the sandbox ends as workload_finished with the
+// failure text and the pod it ended with.
+func (s *Service) FinishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error {
+	_, _, err := s.finishRunning(ctx, grantID, ref)
+	return err
+}
+
+// finishRunning observes a running sandbox. It ends the sandbox when its
+// Workload has finished and reports true; otherwise it returns what it observed.
+func (s *Service) finishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) (CreateResult, bool, error) {
+	observer, ok := s.runner.(WorkloadObserver)
+	if !ok || ref.State != runtimev1alpha1.SandboxRunning {
+		return CreateResult{}, false, nil
+	}
+	result, phase, err := observer.Observe(ctx, ref.ID)
+	if err != nil || phase != WorkloadFinished {
+		return result, false, err
+	}
+	reason := workloadFinishedReason
+	if result.Failure != "" {
+		reason += ": " + result.Failure
+	}
+	if err := s.runner.Delete(context.WithoutCancel(ctx), ref.ID); err != nil {
+		return result, false, err
+	}
+	if err := s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, ref.ID, reason, EndedPodOf(result.Pods)); err != nil {
+		return result, false, err
+	}
+	return result, true, nil
+}
+
 // adoptPending marks a pending sandbox running, or ended when its Workload has finished.
 // The second result is true when the grant record was updated.
 func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) (runtimev1alpha1.GrantSandboxRef, bool, error) {
@@ -754,7 +799,7 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 		if result.Failure != "" {
 			reason = grant.Op(http.StatusInternalServerError, "sandbox_create_failed", result.Failure).Error()
 		}
-		if err := s.grants.FailSandbox(context.WithoutCancel(ctx), grantID, ref.ID, reason); err != nil {
+		if err := s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, ref.ID, reason, EndedPodOf(result.Pods)); err != nil {
 			return ref, false, err
 		}
 		ended, err := s.grants.Sandbox(ctx, grantID, ref.Role, ref.ID)
@@ -833,7 +878,15 @@ func (s *Service) Get(ctx context.Context, apiKey, sandboxID string) (SandboxDet
 		return SandboxDetail{}, err
 	}
 	if ref.State == runtimev1alpha1.SandboxRunning {
-		return s.detail(ctx, grantID, ref), nil
+		result, ended, err := s.finishRunning(ctx, grantID, ref)
+		if err != nil || !ended {
+			out := s.detail(ctx, grantID, ref)
+			out.WorkloadPhase, out.Pods = result.WorkloadPhase, result.Pods
+			return out, nil
+		}
+		if ref, err = s.grants.Sandbox(ctx, grantID, ref.Role, ref.ID); err != nil {
+			return SandboxDetail{}, err
+		}
 	}
 	if ref.Metadata[asyncMetadata] != "true" {
 		return SandboxDetail{}, grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
@@ -849,6 +902,7 @@ func (s *Service) asyncDetail(ctx context.Context, grantID string, ref runtimev1
 	out.State = ref.State
 	if ref.State == runtimev1alpha1.SandboxEnded {
 		out.EndReason = ref.EndReason
+		out.EndPod = ref.EndPod.DeepCopy()
 		if !ref.EndedAt.IsZero() {
 			out.EndAt = ref.EndedAt.UTC().Format(time.RFC3339)
 		}
@@ -860,6 +914,7 @@ func (s *Service) asyncDetail(ctx context.Context, grantID string, ref runtimev1
 			out.PendingReason = result.PendingReason
 			out.WorkloadPhase = result.WorkloadPhase
 			out.PendingPods = result.PendingPods
+			out.Pods = result.Pods
 		}
 	}
 	return out

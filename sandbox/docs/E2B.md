@@ -364,11 +364,17 @@ With `agent-sandbox.io/async: "true"` the create returns `202 Accepted` once the
 
 | `state`   | Extra fields                                                                                                 |
 | --------- | ------------------------------------------------------------------------------------------------------------ |
-| `pending` | `queuePosition`: the Workload queue position, when known; `pendingReason`: the Workload status text, up to 4096 bytes; `workloadPhase`: the Workload phase, when known; `pendingPods`: the Workload pods |
-| `running` | none                                                                                                         |
-| `ended`   | `endReason`: the end reason, such as `killed`, `pending_timeout: ...` or `sandbox_create_failed: ...`; `endAt` is the end time |
+| `pending` | `queuePosition`: the Workload queue position, when known; `pendingReason`: the Workload status text, up to 4096 bytes; `workloadPhase`: the Workload phase, when known; `pendingPods` and `pods`: the Workload pods |
+| `running` | `workloadPhase` and `pods`, when the Workload is read                                                        |
+| `ended`   | `endReason`: the end reason, such as `killed`, `pending_timeout: ...`, `sandbox_create_failed: ...` or `workload_finished: ...`; `endPod`: the pod the sandbox ended with, when known; `endAt` is the end time |
 
 Each `pendingPods` entry carries `name`, `phase`, `node`, `hostIP`, `podIP`, `startTime` and `containerCount`, each when SaFE reports it. A pod with a node, an IP, a start time or containers has been scheduled.
+
+Each `pods` entry carries `name`, `phase`, `node`, `hostIP`, `podIP`, `startTime`, `endTime`, `message` (the pod failure message) and `containers`, each when SaFE reports it; a container carries `name` and, once terminated, `exitCode`, `reason` (such as `OOMKilled`) and `message`.
+
+`endPod` is the failed pod that ended last, else the pod that ended last: `name`, `node`, `phase`, `message`, and the `exitCode` and `reason` of its first container that reports an exit code. It is recorded for a create that failed and for a sandbox ended as `workload_finished`.
+
+A running sandbox whose Workload reaches `Failed`, `Succeeded` or `Stopped` is ended by the control plane, on the next read of the sandbox or the next grant reconcile: its Workload is deleted, its quota is released, and it ends as `workload_finished: <failure text>`. The failure text names the Workload phase and the failure SaFE reports, such as a container exit or a lost node.
 
 A sandbox created without `async` returns `404` from `GET` unless it is running. Metrics and logs show only running sandboxes.
 

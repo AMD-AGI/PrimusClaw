@@ -173,6 +173,21 @@ spec:
                         type: string
                       endReason:
                         type: string
+                      endPod:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                          node:
+                            type: string
+                          phase:
+                            type: string
+                          message:
+                            type: string
+                          exitCode:
+                            type: integer
+                          reason:
+                            type: string
                       timeoutSec:
                         type: integer
                       pendingTimeoutSec:

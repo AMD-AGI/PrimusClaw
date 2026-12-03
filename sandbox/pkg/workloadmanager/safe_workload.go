@@ -374,11 +374,11 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
 	if obj.GetDeletionTimestamp() != nil {
 		failure := pendingWorkloadError(fmt.Sprintf("workload %s is being deleted", sandboxID), phase, workloadFailureText(obj))
-		return e2b.CreateResult{Failure: failure.Error()}, e2b.WorkloadFinished, nil
+		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished, nil
 	}
 	switch phase {
 	case "Failed", "Succeeded", "Stopped":
-		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error()}, e2b.WorkloadFinished, nil
+		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished, nil
 	case "Running":
 		workspace, _, _ := unstructured.NestedString(obj.Object, "spec", "workspace")
 		cluster := obj.GetLabels()[safeClusterIDLabel]
@@ -390,6 +390,8 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 				NodeName:       nodeFromUsage(obj),
 				Cluster:        cluster,
 				PreferredNodes: workloadPreferredNodes(obj),
+				WorkloadPhase:  phase,
+				Pods:           workloadPods(obj),
 			}, e2b.WorkloadRunning, nil
 		}
 		ip, node, ok := c.address(ctx, obj, workspace, sandboxID)
@@ -404,6 +406,8 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 			NodeName:       node,
 			Cluster:        cluster,
 			PreferredNodes: workloadPreferredNodes(obj),
+			WorkloadPhase:  phase,
+			Pods:           workloadPods(obj),
 		}, e2b.WorkloadRunning, nil
 	default:
 		return pendingResult(obj, phase), e2b.WorkloadPending, nil
@@ -428,6 +432,7 @@ func pendingResult(obj *unstructured.Unstructured, phase string) e2b.CreateResul
 		PendingReason: truncateUTF8(reason, pendingStatusLimit),
 		WorkloadPhase: phase,
 		PendingPods:   pendingPods(obj),
+		Pods:          workloadPods(obj),
 	}
 }
 
@@ -456,6 +461,59 @@ func pendingPods(obj *unstructured.Unstructured) []e2b.PendingPod {
 		})
 	}
 	return out
+}
+
+// workloadPods reads status.pods with each container's last termination.
+func workloadPods(obj *unstructured.Unstructured) []e2b.WorkloadPod {
+	items, _, _ := unstructured.NestedSlice(obj.Object, "status", "pods")
+	var out []e2b.WorkloadPod
+	for _, item := range items {
+		pod, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, e2b.WorkloadPod{
+			Name:       mapString(pod, "podId"),
+			Phase:      mapString(pod, "phase"),
+			Node:       mapString(pod, "adminNodeName"),
+			HostIP:     mapString(pod, "hostIP"),
+			PodIP:      mapString(pod, "podIP"),
+			StartTime:  mapString(pod, "startTime"),
+			EndTime:    mapString(pod, "endTime"),
+			Message:    truncateUTF8(mapString(pod, "failedMessage"), workloadFailureLimit),
+			Containers: podContainers(pod["containers"]),
+		})
+	}
+	return out
+}
+
+// podContainers reads the containers of one status.pods entry.
+func podContainers(raw any) []e2b.PodContainer {
+	items, _ := raw.([]any)
+	var out []e2b.PodContainer
+	for _, item := range items {
+		container, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		c := e2b.PodContainer{
+			Name:    mapString(container, "name"),
+			Reason:  mapString(container, "reason"),
+			Message: truncateUTF8(mapString(container, "message"), workloadFailureLimit),
+		}
+		if code, ok := jsonNumber(container["exitCode"]); ok {
+			exit := int32(code)
+			c.ExitCode = &exit
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// mapString is m[key] when it is a string, else "".
+func mapString(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
 }
 
 // Session rebuilds the session record of an E2B Workload named by the sandbox id.
@@ -742,12 +800,13 @@ func nodeFromUsage(obj *unstructured.Unstructured) string {
 const workloadFailureLimit = 480
 
 // terminalWorkloadError names the finished phase and the failure text SaFE stored.
+// The error carries the Workload pods (e2b.WorkloadFinishedError).
 func terminalWorkloadError(name, phase string, obj *unstructured.Unstructured) error {
-	text := workloadFailureText(obj)
-	if text == "" {
-		return fmt.Errorf("workload %s phase %s", name, phase)
+	text := fmt.Sprintf("workload %s phase %s", name, phase)
+	if failure := workloadFailureText(obj); failure != "" {
+		text += ": " + failure
 	}
-	return fmt.Errorf("workload %s phase %s: %s", name, phase, text)
+	return &e2b.WorkloadFinishedError{Text: text, Pods: workloadPods(obj)}
 }
 
 // workloadFailureText is status.message, else the failed condition, plus the first pod detail.

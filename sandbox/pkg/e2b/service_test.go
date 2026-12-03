@@ -54,6 +54,8 @@ type fakeRunner struct {
 	adopted   []time.Duration
 	// pending is what Observe reports for a pending Workload.
 	pending CreateResult
+	// pods are the Workload pods Observe reports once the Workload left Pending.
+	pods []WorkloadPod
 	// onCancel runs when a held create is cancelled, before it returns.
 	onCancel func()
 }
@@ -92,7 +94,7 @@ func (f *fakeRunner) Observe(_ context.Context, sandboxID string) (CreateResult,
 	if node == "" {
 		node = "node-a"
 	}
-	return CreateResult{SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node, Failure: f.failure, PreferredNodes: f.preferred}, f.observed, nil
+	return CreateResult{SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node, Failure: f.failure, PreferredNodes: f.preferred, Pods: f.pods}, f.observed, nil
 }
 
 func (f *fakeRunner) Delete(_ context.Context, sandboxID string) error {

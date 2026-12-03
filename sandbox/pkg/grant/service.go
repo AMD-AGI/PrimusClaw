@@ -100,6 +100,12 @@ type PendingPromoter interface {
 	PromotePending(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error
 }
 
+// RunningFinisher ends a running sandbox whose Workload has finished.
+// A PendingPromoter that implements it is asked about every running sandbox.
+type RunningFinisher interface {
+	FinishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error
+}
+
 // SetPromoter adopts pending sandboxes that are already running after a control-plane restart.
 func (s *Service) SetPromoter(p PendingPromoter) {
 	if s != nil {
@@ -481,6 +487,7 @@ func (s *Service) ReapOnce(ctx context.Context) {
 		}
 		if g.Status.State == runtimev1alpha1.GrantStateActive {
 			s.promotePending(ctx, g)
+			s.finishRunning(ctx, g)
 			s.expireOverduePending(ctx, g)
 		}
 		if s.exists != nil && g.Status.State == runtimev1alpha1.GrantStateActive {
@@ -593,6 +600,25 @@ func (s *Service) promotePending(ctx context.Context, g *runtimev1alpha1.Sandbox
 		}
 		if err := s.promoter.PromotePending(ctx, g.Name, ref); err != nil {
 			log.Warn("pending sandbox adopt failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
+		}
+	}
+}
+
+// finishRunning asks the promoter to end running sandboxes whose Workload finished.
+func (s *Service) finishRunning(ctx context.Context, g *runtimev1alpha1.SandboxGrant) {
+	if s == nil {
+		return
+	}
+	finisher, ok := s.promoter.(RunningFinisher)
+	if !ok {
+		return
+	}
+	for _, ref := range g.Status.Sandboxes {
+		if ref.State != runtimev1alpha1.SandboxRunning {
+			continue
+		}
+		if err := finisher.FinishRunning(ctx, g.Name, ref); err != nil {
+			log.Warn("finished sandbox end failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
 		}
 	}
 }

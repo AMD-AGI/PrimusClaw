@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -362,5 +363,103 @@ func TestListPendingByMetadata(t *testing.T) {
 	}
 	if _, err := svc.List(context.Background(), key, match, "ended", "", 0); !grant.IsReason(err, "invalid_sandbox") {
 		t.Fatalf("ended state err=%v", err)
+	}
+}
+
+// TestRunningSandboxEndsWhenWorkloadFinishes checks a running sandbox whose
+// Workload finished is ended as workload_finished with the pod it ended with,
+// and its Workload deleted.
+func TestRunningSandboxEndsWhenWorkloadFinishes(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	key := keys["measurement"]
+	body := CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: map[string]string{asyncMetadata: "true"}}
+	resp, _, err := svc.Create(context.Background(), key, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if d, err := svc.Get(context.Background(), key, resp.SandboxID); err == nil && d.State == runtimev1alpha1.SandboxRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("sandbox did not run")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	exit := int32(137)
+	runner.observed = WorkloadRunning
+	runner.pods = []WorkloadPod{{Name: "p-0", Phase: "Running", Node: "n1"}}
+	running, err := svc.Get(context.Background(), key, resp.SandboxID)
+	if err != nil || running.State != runtimev1alpha1.SandboxRunning || len(running.Pods) != 1 || running.Pods[0].Node != "n1" {
+		t.Fatalf("running=%+v err=%v", running, err)
+	}
+
+	runner.observed = WorkloadFinished
+	runner.failure = "workload " + resp.SandboxID + " phase Failed: OOMKilled"
+	runner.pods = []WorkloadPod{
+		{Name: "p-0", Phase: "Succeeded", Node: "n0", EndTime: "2026-01-01T00:00:09Z"},
+		{Name: "p-1", Phase: "Failed", Node: "n1", EndTime: "2026-01-01T00:00:05Z", Message: "OOM",
+			Containers: []PodContainer{{Name: "main", ExitCode: &exit, Reason: "OOMKilled"}}},
+	}
+	ended, err := svc.Get(context.Background(), key, resp.SandboxID)
+	if err != nil || ended.State != runtimev1alpha1.SandboxEnded || !strings.HasPrefix(ended.EndReason, "workload_finished: workload ") {
+		t.Fatalf("ended=%+v err=%v", ended, err)
+	}
+	pod := ended.EndPod
+	if pod == nil || pod.Name != "p-1" || pod.Node != "n1" || pod.ExitCode == nil || *pod.ExitCode != 137 || pod.Reason != "OOMKilled" || pod.Message != "OOM" {
+		t.Fatalf("endPod=%+v", pod)
+	}
+	if !slices.Contains(runner.deleted, resp.SandboxID) {
+		t.Fatalf("deleted=%v", runner.deleted)
+	}
+}
+
+// TestFailedCreateRecordsEndPod checks a create whose Workload finished
+// records the pod it ended with.
+func TestFailedCreateRecordsEndPod(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	exit := int32(1)
+	runner.fail = &WorkloadFinishedError{
+		Text: "workload x phase Failed: container main terminated, exitCode=1",
+		Pods: []WorkloadPod{{Name: "p-0", Phase: "Failed", Node: "n2", Containers: []PodContainer{{ExitCode: &exit, Reason: "Error"}}}},
+	}
+	key := keys["measurement"]
+	body := CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: map[string]string{asyncMetadata: "true"}}
+	resp, _, err := svc.Create(context.Background(), key, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		d, err := svc.Get(context.Background(), key, resp.SandboxID)
+		if err == nil && d.State == runtimev1alpha1.SandboxEnded {
+			if !strings.HasPrefix(d.EndReason, "sandbox_create_failed: ") || d.EndPod == nil || d.EndPod.Node != "n2" || d.EndPod.Reason != "Error" {
+				t.Fatalf("ended=%+v endPod=%+v", d, d.EndPod)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("sandbox did not end")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestEndedPodOf checks the failed pod that ended last is picked.
+func TestEndedPodOf(t *testing.T) {
+	exit := int32(2)
+	pods := []WorkloadPod{
+		{Name: "a", Phase: "Failed", EndTime: "2026-01-01T00:00:01Z"},
+		{Name: "b", Phase: "Failed", EndTime: "2026-01-01T00:00:03Z", Containers: []PodContainer{{Name: "side"}, {Name: "main", ExitCode: &exit, Reason: "Error"}}},
+		{Name: "c", Phase: "Succeeded", EndTime: "2026-01-01T00:00:09Z"},
+	}
+	got := EndedPodOf(pods)
+	if got == nil || got.Name != "b" || got.ExitCode == nil || *got.ExitCode != 2 || got.Reason != "Error" {
+		t.Fatalf("got %+v", got)
+	}
+	if EndedPodOf(nil) != nil {
+		t.Fatal("no pods must be nil")
 	}
 }

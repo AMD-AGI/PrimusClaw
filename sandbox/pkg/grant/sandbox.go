@@ -201,6 +201,20 @@ func (s *Service) FailSandbox(ctx context.Context, grantID, sandboxID, reason st
 	})
 }
 
+// FailSandboxPod is FailSandbox that also records the pod the sandbox ended
+// with. A nil pod records none.
+func (s *Service) FailSandboxPod(ctx context.Context, grantID, sandboxID, reason string, pod *runtimev1alpha1.EndedPod) error {
+	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+		if err := s.failRef(g, sandboxID, reason); err != nil {
+			return err
+		}
+		if ref, idx := findSandbox(g, sandboxID); idx >= 0 && pod != nil && ref.State == runtimev1alpha1.SandboxEnded {
+			g.Status.Sandboxes[idx].EndPod = pod.DeepCopy()
+		}
+		return nil
+	})
+}
+
 // ExpirePending ends a sandbox that is not running yet, as FailSandbox does.
 // It reports false and leaves the ref unchanged when the sandbox is already running.
 func (s *Service) ExpirePending(ctx context.Context, grantID, sandboxID, reason string) (bool, error) {

@@ -5,6 +5,7 @@ package workloadmanager
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -112,5 +113,38 @@ func TestPendingResultReportsPhasePodsAndWholeMessage(t *testing.T) {
 	}}, "")
 	if len(capped.PendingReason) > pendingStatusLimit {
 		t.Fatalf("reason length=%d", len(capped.PendingReason))
+	}
+}
+
+// TestTerminalWorkloadErrorCarriesPods checks a finished Workload's error
+// carries its pods with each container's last termination.
+func TestTerminalWorkloadErrorCarriesPods(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"status": map[string]any{
+			"phase": "Failed",
+			"pods": []any{map[string]any{
+				"podId": "p-0", "phase": "Failed", "adminNodeName": "n1", "endTime": "2026-01-01T00:00:05Z",
+				"failedMessage": "OOM",
+				"containers": []any{
+					map[string]any{"name": "side"},
+					map[string]any{"name": "main", "exitCode": float64(137), "reason": "OOMKilled"},
+				},
+			}},
+		},
+	}}
+	err := terminalWorkloadError("sbx-1", "Failed", obj)
+	var finished *e2b.WorkloadFinishedError
+	if !errors.As(err, &finished) || !strings.HasPrefix(err.Error(), "workload sbx-1 phase Failed") {
+		t.Fatalf("err=%v", err)
+	}
+	if len(finished.Pods) != 1 {
+		t.Fatalf("pods=%+v", finished.Pods)
+	}
+	pod := finished.Pods[0]
+	if pod.Name != "p-0" || pod.Node != "n1" || pod.Message != "OOM" || pod.EndTime == "" || len(pod.Containers) != 2 {
+		t.Fatalf("pod=%+v", pod)
+	}
+	if c := pod.Containers[1]; c.ExitCode == nil || *c.ExitCode != 137 || c.Reason != "OOMKilled" || pod.Containers[0].ExitCode != nil {
+		t.Fatalf("containers=%+v", pod.Containers)
 	}
 }
