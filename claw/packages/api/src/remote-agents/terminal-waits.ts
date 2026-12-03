@@ -16,7 +16,10 @@
  *
  * The notice names what waits: Claude Code's reason (`waiting_for`: "permission prompt", "input needed") in the owner's language, and
  * the tool call the connector says it waits on (`waiting_on`, connector 0.3.8: "Run: rm -rf ...", read from the end of the transcript),
- * so that a permission prompt is not just "a permission prompt". A connector that reports none says the reason alone.
+ * so that a permission prompt is not just "a permission prompt". A connector that reports none (older than 0.3.8, or no unanswered call
+ * at the end of that transcript) says the reason alone, and that the request is to be read in the terminal, with the command that
+ * attaches the chat to that conversation (`/agent attach <ref>`, as a turn's end offers it): a conversation's name alone told the owner
+ * nothing to decide by.
  *
  * A sweep, every few seconds on whichever replica takes the lock, keeps one row per waiting conversation
  * (`claw_remote_terminal_waits`: since when the sweep first saw it wait, and whether it was told), so the minute is counted from the
@@ -25,6 +28,7 @@
  */
 import pino from "pino";
 import { inertMd } from "../assistant/inert-md.js";
+import { terminalAttachCommand } from "../assistant/remote-items.js";
 import { CLAW_ASSISTANT_ENABLED } from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { approvalsEnabled, onlineSql, terminalMuted } from "./store.js";
@@ -88,20 +92,30 @@ const oneLine = (text: unknown, max: number): string => {
 /** The words of a notice, in `lang`. Pure, for the tests. What the connector reported is quoted text, one line each. */
 export function terminalWaitText(n: TerminalWaitNotice, lang: "zh" | "en"): string {
   // Everything a machine reported is quoted text in a notice the owner reads as markdown: made inert (`inertMd`), so that a title, a
-  // command or a name such as "[Confirm](https://x)" is shown as those characters, never as a link.
-  const machine = inertMd(oneLine(n.machine, NAME_MAX)) || n.connectorId.slice(0, 8);
+  // command or a name such as "[Confirm](https://x)" is shown as those characters, never as a link. Its parentheses stay as they are
+  // ("Claude Code (dev pod, /home/u)" is a name an owner gave their agent): only the one that would open a link's address is escaped.
+  const inert = (text: string) => inertMd(text, { plainParens: true });
+  const machine = inert(oneLine(n.machine, NAME_MAX)) || n.connectorId.slice(0, 8);
   // A claude agent's derived agent for the conversations already on the machine (id "<its id>-sessions") is named "<its name>
   // (existing sessions)" (connector/src/config.ts existingSessionAgents): to the owner it is the tool they started in that terminal.
   const name = oneLine(n.agent, NAME_MAX);
-  const agent = inertMd((n.agentId.endsWith("-sessions") ? name.replace(/ \(existing sessions\)$/, "") : name) || n.agentId);
-  const what = inertMd(oneLine(n.title, TITLE_MAX) || oneLine(n.cwd, TITLE_MAX));
+  const agent = inert((n.agentId.endsWith("-sessions") ? name.replace(/ \(existing sessions\)$/, "") : name) || n.agentId);
+  const what = inert(oneLine(n.title, TITLE_MAX) || oneLine(n.cwd, TITLE_MAX));
   const said = oneLine(n.waitingFor, WAITING_FOR_MAX);
-  const why = REASONS[said.toLowerCase()]?.[lang] ?? inertMd(said);
-  const on = inertMd(oneLine(n.waitingOn, WAITING_ON_MAX));
+  const why = REASONS[said.toLowerCase()]?.[lang] ?? inert(said);
+  const on = inert(oneLine(n.waitingOn, WAITING_ON_MAX));
   const detail = [why, on].filter((t) => t !== "").join(lang === "zh" ? "：" : ": ");
+  // What to do next: with the call in the notice, answer it in that terminal; without it, the request itself is only there to be read.
+  // (a ref may hold "_", which a reader of markdown takes for emphasis: made inert like every other word a machine reported)
+  const attach = inert(terminalAttachCommand(n.ref) ?? "");
+  const next = on !== ""
+    ? (lang === "zh" ? "已经等了一分多钟，回到那个终端处理。" : "It has waited over a minute; answer it in that terminal.")
+    : lang === "zh"
+      ? `已经等了一分多钟。这里看不到它具体在等什么，请打开那个终端查看${attach ? `，或发 ${attach} 接入` : ""}。`
+      : `It has waited over a minute. The request itself is not visible from here: open the terminal to see it${attach ? `, or send ${attach} to attach` : ""}.`;
   return lang === "zh"
-    ? `${machine} 上终端里的 ${agent} 在等你${detail ? `（${detail}）` : ""}${what ? `：${what}` : ""}。已经等了一分多钟，回到那个终端处理。`
-    : `${agent} in a terminal on ${machine} is waiting for you${detail ? ` (${detail})` : ""}${what ? `: ${what}` : ""}. It has waited over a minute; answer it in that terminal.`;
+    ? `${machine} 上终端里的 ${agent} 在等你${detail ? `（${detail}）` : ""}${what ? `：${what}` : ""}。${next}`
+    : `${agent} in a terminal on ${machine} is waiting for you${detail ? ` (${detail})` : ""}${what ? `: ${what}` : ""}. ${next}`;
 }
 
 /** The deterministic key of a notice: one per waiting episode of a conversation, whoever sends it and however often. */
