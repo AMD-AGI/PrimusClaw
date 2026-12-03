@@ -115,6 +115,18 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: a notification entry for platform services, off by default (`CLAW_NOTIFY_ENTRY_ENABLED`, with
+  `CLAW_NOTIFICATIONS_ENABLED`). `POST /v1/notifications` takes one notice (source, event type, title, body, fields,
+  https links) for up to 100 named people and `GET /v1/notifications/{id}` reads each recipient's state (`pending`,
+  `delivered`, `held`, `muted`, `unreachable`, `rate_limited`, `failed`). A caller is a service's own identity-provider
+  access token for `CLAW_NOTIFY_CALLER_AUDIENCE` with scope `claw.notify` (`sub` equal to `client_id`, no `act`), listed with
+  the sources it may send in `CLAW_NOTIFY_CALLERS`; the token works on these routes only. Notices go through the outbox as
+  the new event type `service.notice`, to subscriptions that list it, and the outbox reads the receiver's small
+  `{"status"}` answer for that type. Limits per caller and source (`CLAW_NOTIFY_CALLS_PER_MINUTE`) and per person
+  (`CLAW_NOTIFY_RECIPIENT_PER_SOURCE_PER_HOUR`, `CLAW_NOTIFY_RECIPIENT_PER_HOUR`); `dedupe_key` per caller and source, kept
+  `CLAW_NOTIFY_RETENTION_DAYS` (7). New tables `claw_service_notices` and `claw_service_notice_recipients`, created only with
+  the entry on, and the `service_notice_sweeper` background loop. The router gains `notifications_read`, which reads a
+  person's own notices back as quoted data and marks the turn (prompt section `router-notices-v1`).
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
   run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
   with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and

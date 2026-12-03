@@ -95,6 +95,8 @@ describe("the notification entry", { skip }, () => {
     notices = await import("../src/notifications/service-notices.js");
     (await import("../src/auth/identity.js")).startIdentityClient({ info() {}, warn() {}, error() {} });
     notices.registerServiceNoticeDeliveryHook();
+    // The test delivers with its own receiver (`deliver`): no kick may claim a row first with the real transport.
+    notices.serviceNoticePorts.kickDelivery = async () => {};
     const { authMiddleware } = await import("../src/auth/middleware.js");
     app = Fastify();
     await app.register((await import("@fastify/cookie")).default);
@@ -126,6 +128,7 @@ describe("the notification entry", { skip }, () => {
       const cases: Array<[string, Res, number, string]> = [
         ["no credential", await call("POST", "/v1/notifications", {}, notice()), 401, "authentication_required"],
         ["a user's API key", await call("POST", "/v1/notifications", { authorization: "Bearer ak-u1" }, notice()), 401, "authentication_required"],
+        ["a connector's token", await post(notice(), mint({ sub: "u1", client_id: undefined, scope: "claw.connector" })), 403, "insufficient_scope"],
         ["another scope", await post(notice(), mint({ scope: "claw.api" })), 403, "insufficient_scope"],
         ["a delegated token", await post(notice(), mint({ act: { sub: "notify-svc" }, sub: "u1" })), 403, "not_a_service_token"],
         ["a person's token from the same client", await post(notice(), mint({ sub: "u1" })), 403, "not_a_service_token"],

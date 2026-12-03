@@ -40,6 +40,7 @@ const REGISTRARS: Record<string, string> = {
   registerA2ARoutes: "routes/a2a.js",
   registerPluginRoutes: "routes/plugins.js",
   registerUserEnvVarRoutes: "routes/user-env-vars.js",
+  registerNotificationEntryRoutes: "routes/notifications.js",
   registerNotificationSubscriptionRoutes: "routes/notification-subscriptions.js",
   registerRemoteAgentRoutes: "routes/remote-agents.js",
   registerAssistantRoutes: "routes/assistant.js",

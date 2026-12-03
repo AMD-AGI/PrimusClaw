@@ -3,7 +3,8 @@
 
 /**
  * The notification entry is off unless its own setting turns it on: with notifications on and
- * `CLAW_NOTIFY_ENTRY_ENABLED` unset, no route is registered and the authentication hook does not take the entry's path.
+ * `CLAW_NOTIFY_ENTRY_ENABLED` unset, no route is registered, the authentication hook does not take the entry's path, and the
+ * router has no notifications_read.
  * Its own process, because the setting is read once when the config module loads.
  */
 import assert from "node:assert/strict";
@@ -15,9 +16,13 @@ delete process.env.CLAW_NOTIFY_ENTRY_ENABLED;
 
 const { notifyEntryEnabled, isNotifyEntryRoute } = await import("../src/auth/notify-caller.js");
 const { registerNotificationEntryRoutes } = await import("../src/routes/notifications.js");
+const { noticesReadOn } = await import("../src/assistant/notices-read.js");
+const { AFTER_READ_TOOLS, ROUTER_ASSISTANT_READS } = await import("../src/assistant/read-tools.js");
 
-test("with notifications on but the entry's setting unset, the entry is off and has no routes", async () => {
+test("with notifications on but the entry's setting unset, the entry is off, has no routes, and the router no tool", async () => {
   assert.equal(notifyEntryEnabled(), false);
+  assert.equal(noticesReadOn(), false);
+  assert.ok(!AFTER_READ_TOOLS.includes("notifications_read") && !ROUTER_ASSISTANT_READS.includes("notifications_read"));
   const app = Fastify();
   try {
     await registerNotificationEntryRoutes(app);

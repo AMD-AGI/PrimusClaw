@@ -23,8 +23,8 @@
  * fields or links) is a conflict. The recipients are not compared: a caller that filters its recipients again on a retry
  * may name fewer people, and that is the same notice.
  *
- * Text the service wrote is stored as data and is never put into an assistant's context (`notices-read.ts` reads it back, as
- * quoted data, only when the person asks).
+ * Text the service wrote is stored as data and is never put into an assistant's context (`assistant/notices-read.ts` reads it back,
+ * as quoted data, only when the person asks).
  */
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
@@ -198,6 +198,9 @@ export function noticeEventId(noticeId: string, userId: string): string {
 const lockAll = (q: Querier, keys: string[]) =>
   q("SELECT pg_advisory_xact_lock(hashtextextended(k, 0)) FROM unnest($1::text[]) AS k ORDER BY k", [[...keys].sort()]);
 
+/** Seam for a test: the after-commit kick of the outbox's delivery. */
+export const serviceNoticePorts = { kickDelivery };
+
 export type AcceptResult =
   | { status: 200 | 201; view: ServiceNoticeView<Date> }
   | { status: number; refusal: Refusal };
@@ -338,7 +341,7 @@ export async function acceptNotice(caller: NotifyCaller, n: NoticeRequest): Prom
     if (!view) throw new Error("a notice written in this transaction was not found in it");
     return { result: { status: 201, view } as AcceptResult, queued };
   });
-  if (result.queued > 0) void kickDelivery();
+  if (result.queued > 0) void serviceNoticePorts.kickDelivery();
   if (result.result.status === 201 && "view" in result.result) {
     logger.info({ caller: caller.clientId, source: n.source, noticeId: result.result.view.id, recipients: n.recipients.length, queued: result.queued }, "service_notice.accepted");
   }
@@ -368,7 +371,18 @@ async function readNoticeWith(q: Querier, callerClientId: string, noticeId: stri
     "SELECT user_id, state, reason, event_id FROM claw_service_notice_recipients WHERE notice_id = $1 ORDER BY user_id",
     [noticeId],
   )).rows as Array<{ user_id: string; state: ServiceNoticeRecipientState; reason: string | null; event_id: string }>;
-  const pending = recipients.filter((r) => r.state === "pending").map((r) => r.event_id);
+  const now = await currentStates(q, recipients);
+  return {
+    id: notice.notice_id, source: notice.source, event_type: notice.event_type, created_at: notice.created_at,
+    recipients: recipients.map((r, i): ServiceNoticeRecipient => ({ user_id: r.user_id, ...now[i] })),
+  };
+}
+
+type RecordedState = { state: ServiceNoticeRecipientState; reason: string | null; event_id: string };
+
+/** Each recipient's state now: as recorded, or, while it is still `pending`, from its outbox rows. */
+async function currentStates(q: Querier, rows: readonly RecordedState[]): Promise<Array<{ state: ServiceNoticeRecipientState; reason?: string }>> {
+  const pending = rows.filter((r) => r.state === "pending").map((r) => r.event_id);
   const outbox = new Map<string, OutboxSummary>();
   if (pending.length) {
     for (const r of (await q(
@@ -378,13 +392,51 @@ async function readNoticeWith(q: Querier, callerClientId: string, noticeId: stri
       [pending],
     )).rows as Array<OutboxSummary & { event_id: string }>) outbox.set(r.event_id, r);
   }
-  return {
-    id: notice.notice_id, source: notice.source, event_type: notice.event_type, created_at: notice.created_at,
-    recipients: recipients.map((r): ServiceNoticeRecipient => {
-      const now = r.state === "pending" ? stateFromOutbox(outbox.get(r.event_id)) : { state: r.state, reason: r.reason ?? undefined };
-      return { user_id: r.user_id, state: now.state, ...(now.reason ? { reason: now.reason } : {}) };
-    }),
-  };
+  return rows.map((r) => {
+    const now = r.state === "pending" ? stateFromOutbox(outbox.get(r.event_id)) : { state: r.state, reason: r.reason ?? undefined };
+    return { state: now.state, ...(now.reason ? { reason: now.reason } : {}) };
+  });
+}
+
+/** One notice as the person it was sent to may read it back: what the service wrote, and where it stands for them. */
+export interface RecipientNotice {
+  id: string;
+  source: string;
+  event_type: string;
+  occurred_at: Date;
+  title: string;
+  body: string;
+  fields: ServiceNoticeField[];
+  links: ServiceNoticeLink[];
+  state: ServiceNoticeRecipientState;
+  reason?: string;
+}
+
+/** The most notices one read returns. */
+export const RECIPIENT_NOTICES_MAX = 20;
+
+/** A person's own notices still kept, newest first, optionally only one source, one event type or one notice. */
+export async function recipientNotices(
+  userId: string,
+  filter: { source?: string; eventType?: string; noticeId?: string; limit?: number } = {},
+): Promise<RecipientNotice[]> {
+  const q: Querier = (text, params) => db.query(text, params);
+  const rows = (await q(
+    `SELECT n.notice_id, n.source, n.event_type, n.occurred_at, n.content, r.state, r.reason, r.event_id
+       FROM claw_service_notice_recipients r JOIN claw_service_notices n ON n.notice_id = r.notice_id
+      WHERE r.user_id = $1 AND n.expires_at > NOW()
+        AND ($2::text IS NULL OR n.source = $2) AND ($3::text IS NULL OR n.event_type = $3) AND ($4::text IS NULL OR n.notice_id = $4)
+      ORDER BY n.occurred_at DESC, n.notice_id LIMIT $5`,
+    [userId, filter.source ?? null, filter.eventType ?? null, filter.noticeId ?? null, Math.min(filter.limit ?? RECIPIENT_NOTICES_MAX, RECIPIENT_NOTICES_MAX)],
+  )).rows as Array<RecordedState & {
+    notice_id: string; source: string; event_type: string; occurred_at: Date;
+    content: { title: string; body: string; fields: ServiceNoticeField[]; links: ServiceNoticeLink[] };
+  }>;
+  const now = await currentStates(q, rows);
+  return rows.map((r, i) => ({
+    id: r.notice_id, source: r.source, event_type: r.event_type, occurred_at: r.occurred_at,
+    title: r.content.title, body: r.content.body, fields: r.content.fields, links: r.content.links, ...now[i],
+  }));
 }
 
 /** A notice as its caller may read it; null for a notice that is not the caller's, or no longer kept. */
