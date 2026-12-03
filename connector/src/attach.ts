@@ -95,10 +95,54 @@ export interface LiveEntry {
   /** Registered by a process this machine cannot see (another host or container sharing the directory): not provably gone. */
   foreign: boolean;
   /**
+   * When a foreign row of Claude Code's registry was last written, in milliseconds since the epoch: what Claude Code wrote in it
+   * (`updatedAt`) or, when it says none, the file's modification time. Claude Code rewrites its row whenever a turn starts or ends,
+   * which is what lets {@link occupants} tell a row of a pod that is gone from one that may still be there. Absent for every other
+   * row, a terminal hook's included: that one is written once, when the session starts, and says nothing of what the terminal did since.
+   */
+  at?: number;
+  /**
    * `hook`: read from the rows the terminal hooks keep, not from Claude Code's own registry. `blind`: a process whose registry row
    * cannot be read, proven to hold it by what it has open ({@link provenBlindHold}); Claude Code says nothing of what it is doing.
    */
   via?: "hook" | "blind";
+}
+
+/**
+ * A row of Claude Code's registry of another pid domain that has not been written for this long no longer says that a process holds the session. The rows of a
+ * Claude config directory on a shared disk outlive their pod (Claude Code never got to remove them), and nothing here can tell such
+ * a row from the row of a terminal on another machine, which Claude Code rewrites whenever a turn starts or ends: a terminal that
+ * says nothing for this long is not one that a task is waiting on.
+ */
+export const FOREIGN_ROW_MAX_AGE_MS = 6 * 3_600_000;
+/**
+ * How much later than an idle foreign row its conversation's transcript may have been written and the row still be the last word of the
+ * process (a turn that ends writes its row and the last lines of its transcript within a second or two of each other).
+ */
+const FOREIGN_ROW_SLACK_MS = 30_000;
+
+/**
+ * Which of the processes that hold a conversation open say what it is doing: the ones of this machine, when there is one (a row it
+ * can check, its process there), and then only they. Without one, the rows of other pid domains, each unless it cannot be the word of a
+ * process that is still at the conversation. That is a row of Claude Code's registry (one that has an age: {@link LiveEntry.at}; one that
+ * has none, a terminal hook's, always counts) that is older than {@link FOREIGN_ROW_MAX_AGE_MS}, or that says its terminal is idle
+ * (`idle`, `shell`) and is older than the last write of the conversation's transcript (`writtenAt`) by more than
+ * {@link FOREIGN_ROW_SLACK_MS}: whoever wrote that row was done when it did, and is not the one that has written to the conversation
+ * since. A row that says `busy` or `waiting` is not judged by the transcript: a terminal that works writes its transcript all through
+ * its turn, which began when the row was written, so a row that is still true is older than the last write. When the transcript's last write
+ * is not known (null: it cannot be found, or the disk did not answer in time) a row is judged by its age alone.
+ * A terminal here that is at its prompt is idle, whatever a row left by a pod that was deleted says: such a row said `busy` for two days,
+ * and everything handed to the terminal waited for a turn that was not running.
+ * Only what the heartbeat reports is judged so: a takeover still refuses on any row of another domain, however old ({@link AttachSupport.check}).
+ */
+export function occupants(holders: LiveEntry[], now: number, writtenAt: number | null): LiveEntry[] {
+  const here = holders.filter((e) => !e.foreign);
+  if (here.length > 0) return here;
+  return holders.filter((e) => {
+    if (e.at === undefined) return true;
+    if (now - e.at > FOREIGN_ROW_MAX_AGE_MS) return false;
+    return writtenAt === null || !isIdleStatus(e.status) || e.at + FOREIGN_ROW_SLACK_MS >= writtenAt;
+  });
 }
 
 export type Verdict =
@@ -261,6 +305,14 @@ const MAX_SCANNED_PROJECT_DIRS = 2000;
 const UNREADABLE_GRACE_MS = 60_000;
 /** How long a check or a poll waits for the unreadable-row scan (`blindHolders`) before it counts as no answer. */
 const BLIND_CHECK_MS = 5_000;
+/** What a look at the conversations' holders found: the processes (and rows) that hold them, and the summary taken just before. */
+type LookResult = { live: LiveEntry[]; summary: string };
+/** How long a heartbeat waits for the look at what holds the conversations before it says them `unknown` (see {@link AttachSupport.resumable}). */
+const LOOK_CAP_MS = 3_000;
+/** A look that answered after the heartbeat gave up on it is still what the next heartbeat reports for this long. */
+const LATE_LOOK_MAX_AGE_MS = 10_000;
+/** How long the look at a transcript's last write ({@link AttachSupport.foreignWrites}) waits for the disk. */
+const TRANSCRIPT_STAT_MS = 2_000;
 /**
  * A check that waits for a transcript's quiet ({@link AttachSupport.check} with `waitQuiet`) gives up this long after the quiet it
  * was waiting for would have been over: a writer that is still at it by then is a refusal, not a longer wait.
@@ -291,6 +343,10 @@ export interface AttachDeps {
   screenName?: (pid: number) => Promise<string | null>;
   /** Called when a file of the session registry changes (see {@link AttachSupport.close}); it must not throw. */
   onRegistryChange?: () => void;
+  /** How long a heartbeat waits for the look at what holds the conversations (default LOOK_CAP_MS; tests). */
+  lookCapMs?: number;
+  /** Called when a look the last heartbeat gave up on has answered, so that the next heartbeat tells the phone what it found; it must not throw. */
+  onLateLook?: () => void;
 }
 
 const NO_HOOKS: AdapterHooks = {
@@ -437,7 +493,7 @@ export class AttachSupport {
    * refresh (a new one starts in the background when it is old); the state is read fresh, but never holds the
    * heartbeat for more than `capMs`.
    */
-  private looking: Promise<{ live: LiveEntry[]; summary: string } | null> | null = null;
+  private looking: Promise<LookResult | null> | null = null;
   /**
    * The scan for Claude Code processes with an unreadable registry row (`blindHolders`), shared as `looking` is: one at a time, so
    * a scan stalled on a network disk holds one thread of the pool, never one more per heartbeat or per check (service.ts: once the
@@ -479,21 +535,125 @@ export class AttachSupport {
     return fresh;
   }
 
-  async resumable(capMs = 3_000): Promise<Resumable[]> {
+  async resumable(capMs = this.d.lookCapMs ?? LOOK_CAP_MS): Promise<Resumable[]> {
     if (!this.waitedOnce) {
       // Only the very first report waits (briefly) for a list; a list that cannot be had must not slow every heartbeat.
       this.waitedOnce = true;
       await within(this.refreshCatalog().then(() => true), 5_000, false);
     } else if (this.now() - this.listedAt > this.d.catalogMs) void this.refreshCatalog();
-    // One look at a time: a look still waiting on a stalled disk is shared, not started again by every heartbeat (each
-    // would hold a thread of the pool until the disk answers).
-    this.looking ??= this.lookAtLive().catch(() => null).finally(() => { this.looking = null; });
-    const look = await within(this.looking, capMs, null);
+    // A look the last heartbeat gave up on has answered since: that is what this one reports (see `answeredLate`).
+    let look = this.takeLateLook();
+    if (look === null) {
+      // One look at a time: a look still waiting on a stalled disk is shared, not started again by every heartbeat (each
+      // would hold a thread of the pool until the disk answers).
+      this.looking ??= this.lookAtLive().catch(() => null).finally(() => { this.looking = null; });
+      const pending = this.looking;
+      this.waitingOn = pending;
+      try { look = await within(pending, capMs, null); } finally { this.waitingOn = null; }
+      if (look === null) this.watchLate(pending);
+    }
     const live = look?.live ?? null;
     // What this report describes, for `poll` to compare with. A look that did not answer in time says
     // `unknown` of every conversation whatever their state, so what the registry says now stands for it.
     this.reported = look?.summary ?? (await within(this.summarize(), capMs, null)) ?? this.reported;
-    return this.describe(live, await within(this.scanBlind().catch(() => null), capMs, null));
+    const [scanned, writes] = await Promise.all([
+      within(this.scanBlind().catch(() => null), capMs, null),
+      within(this.foreignWrites(live), capMs, new Map<string, number>()),
+    ]);
+    return this.describe(live, scanned, writes);
+  }
+
+  /**
+   * A look that a heartbeat gave up waiting for (`capMs`), once it has answered. That heartbeat told the phone `unknown` of every
+   * conversation, and `reported` stands for what the registry says (so that a look that is slow every time is not a heartbeat for every
+   * poll), so `poll` finds nothing to report and the phone would be left with `unknown` until the next heartbeat, a minute away or more,
+   * however soon the look answered. Instead the answer is kept, and one more heartbeat is asked for the moment it comes (`onLateLook`)
+   * and reports it: at most one for each look that was too slow, whatever its length, and a change since is what `poll` sees as usual.
+   */
+  private answeredLate: { look: LookResult; at: number } | null = null;
+  /** The look the heartbeat that is building its report waits for: it gets the answer itself, and nothing is kept for the next one. */
+  private waitingOn: Promise<unknown> | null = null;
+  /** The look that is watched for an answer after a heartbeat gave up on it: one watch for each look, however many heartbeats give up on it. */
+  private lateWatched: Promise<unknown> | null = null;
+
+  private watchLate(pending: Promise<LookResult | null>): void {
+    if (this.lateWatched === pending) return;
+    this.lateWatched = pending;
+    void pending.then((late) => {
+      if (this.lateWatched === pending) this.lateWatched = null;
+      // (a heartbeat that is waiting for it as it answers gets the answer itself)
+      if (!late || this.closed || this.waitingOn === pending) return;
+      this.answeredLate = { look: late, at: this.now() };
+      this.d.onLateLook?.();
+    });
+  }
+
+  private takeLateLook(): LookResult | null {
+    const late = this.answeredLate;
+    this.answeredLate = null;
+    return late !== null && this.now() - late.at <= LATE_LOOK_MAX_AGE_MS ? late.look : null;
+  }
+
+  /**
+   * When the transcript of each conversation was last written, for the conversations that a row of another pid domain that says its
+   * terminal is idle (written within {@link FOREIGN_ROW_MAX_AGE_MS}) says a terminal has open: what {@link occupants} compares such a row with. Read off the event loop
+   * (the Claude config directory may be on a network disk), and only for these conversations. A conversation's look is shared by whoever
+   * asks for it while it is under way (`writesLooks`, one at a time for each, as `looking` is for all: a look stalled on the disk holds
+   * one thread of the pool, never one more per heartbeat), and each caller gets the conversations of the rows it passed. A transcript that
+   * is not found, or a look that does not answer in time, leaves the conversation out of the answer (its rows are then judged by their age alone).
+   */
+  private readonly writesLooks = new Map<string, Promise<number | null>>();
+
+  private async foreignWrites(live: LiveEntry[] | null): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (!live) return out;
+    const now = this.now();
+    const wanted = this.listed.slice(0, MAX_REPORTED).filter((l) =>
+      live.some((e) => e.foreign && e.at !== undefined && isIdleStatus(e.status) && now - e.at <= FOREIGN_ROW_MAX_AGE_MS && e.sessionId.toLowerCase() === l.ref));
+    await Promise.all(wanted.map(async (l) => {
+      let look = this.writesLooks.get(l.ref);
+      if (!look) {
+        const mine: Promise<number | null> = this.transcriptWrittenAt(l).finally(() => { if (this.writesLooks.get(l.ref) === mine) this.writesLooks.delete(l.ref); });
+        this.writesLooks.set(l.ref, mine);
+        look = mine;
+      }
+      const at = await within(look, TRANSCRIPT_STAT_MS, null);
+      if (at !== null) out.set(l.ref, at);
+    }));
+    return out;
+  }
+
+  /**
+   * {@link transcriptFile}'s search, off the event loop, for when the transcript was last written: where it was found before, where the
+   * conversation's folder says it is, else by name in the project folders (Claude Code names one after the working directory as it
+   * knew it, which need not be the folder the list gives). Null when it is nowhere.
+   */
+  private async transcriptWrittenAt(l: Listed): Promise<number | null> {
+    const projects = path.join(this.configDir, "projects");
+    const at = async (file: string): Promise<number | null> => {
+      try {
+        const mtime = (await fsp.stat(file)).mtimeMs;
+        this.transcripts.set(l.ref, file);
+        return mtime;
+      } catch {
+        return null;
+      }
+    };
+    const known = this.transcripts.get(l.ref);
+    if (known) {
+      const t = await at(known);
+      if (t !== null) return t;
+      this.transcripts.delete(l.ref);
+    }
+    const guessed = await at(path.join(projects, l.cwd.replace(/[^A-Za-z0-9]/g, "-"), `${l.ref}.jsonl`));
+    if (guessed !== null) return guessed;
+    let dirs: string[];
+    try { dirs = await fsp.readdir(projects); } catch { return null; }
+    for (const dir of dirs.slice(0, MAX_SCANNED_PROJECT_DIRS)) {
+      const t = await at(path.join(projects, dir, `${l.ref}.jsonl`));
+      if (t !== null) return t;
+    }
+    return null;
   }
 
   /**
@@ -502,7 +662,7 @@ export class AttachSupport {
    * time, which is no evidence either way: every idle conversation is then "unknown", as it is when the live list cannot be had).
    * The one place that says it, so that what a look compares (`summarize`) is what a heartbeat reports.
    */
-  private describe(live: LiveEntry[] | null, scanned: BlindHolder[] | null): Resumable[] {
+  private describe(live: LiveEntry[] | null, scanned: BlindHolder[] | null, writes: ReadonlyMap<string, number> = new Map()): Resumable[] {
     // Its own adapters' processes (the groups this connector leads) are no holder.
     const own = new Set(this.d.registry.list().map((r) => r.pgid));
     const blind = scanned === null ? null : scanned.filter((b) => b.pgid === null || !own.has(b.pgid));
@@ -528,16 +688,19 @@ export class AttachSupport {
           holders.push({ pid: b.pid, sessionId: b.sessionId, status: null, waitingFor: null, cwd: b.cwd, foreign: false, via: "blind" });
         }
       }
-      // Held by its own adapter and by nothing else: this connector's, as an attached one is.
-      const mine = holders.length === 0 && listedHolders.length > 0;
-      let state: ResumableState = attached.has(l.ref) || mine ? "attached" : live === null ? "unknown" : holders.length ? "live" : "idle";
+      // What says what it is doing, and whether it is open at all, is judged by {@link occupants}: the rows a deleted pod left in a shared
+      // config directory neither make an idle terminal of this machine busy nor hold a conversation open for ever.
+      const occupying = occupants(holders, this.now(), writes.get(l.ref) ?? null);
+      // Held by its own adapter and by nothing else (that counts): this connector's, as an attached one is.
+      const mine = occupying.length === 0 && listedHolders.some(ownHolder);
+      let state: ResumableState = attached.has(l.ref) || mine ? "attached" : live === null ? "unknown" : occupying.length ? "live" : "idle";
       // A Claude Code process here whose registry row cannot be read may be the one that has it open: not "idle" (which a
       // client offers to take over, starting a second writer), but "unknown".
       // One proven to have a conversation open holds that one (it is among `live`) and no other.
       if (state === "idle" && (blind === null || blind.some((b) => b.sessionId === null && mayHold(b, l.cwd)))) state = "unknown";
       const out: Resumable = { ref: l.ref, title: l.title, cwd: l.cwd, updated_at: Math.floor(l.updatedAt / 1000), state };
       if (state === "live") {
-        Object.assign(out, liveActivity(holders));
+        Object.assign(out, liveActivity(occupying));
         if (out.activity === "waiting") {
           const on = this.pendingCall(l.ref);
           if (on) out.waiting_on = on;
@@ -681,7 +844,7 @@ export class AttachSupport {
   }
 
   /** The summary taken just before the live list is read, so that it can be older than what the list says, never newer. */
-  private async lookAtLive(): Promise<{ live: LiveEntry[]; summary: string }> {
+  private async lookAtLive(): Promise<LookResult> {
     const summary = await this.summarize();
     return { live: await this.liveEntries(), summary };
   }
@@ -700,7 +863,8 @@ export class AttachSupport {
     }
     const hooks = await this.terminalRowsAsync();
     const scanned = await within(this.scanBlind().catch(() => null), this.blindCheckMs, null);
-    const items = this.describe(registry === null ? null : [...hooks, ...registry], scanned);
+    const all = registry === null ? null : [...hooks, ...registry];
+    const items = this.describe(all, scanned, await this.foreignWrites(all));
     return (registry === null ? "unreadable;" : "") + items.map((r) => [r.ref, r.state, r.activity ?? "", r.waiting_for ?? "", r.waiting_on ?? "", r.input ?? ""].join(":")).join(",");
   }
 
@@ -1550,7 +1714,9 @@ export function readRegistry(configDir: string, localDomain: string | null, now 
       if (age < UNREADABLE_GRACE_MS) throw new TwinCheckError(`${file} is unreadable (${errMessage(e).split("\n")[0]})`);
       continue;
     }
-    const entry = registryEntry(doc, localDomain);
+    let time: number | null = null;
+    if (needsFileTime(doc, localDomain)) { try { time = fs.statSync(file).mtimeMs; } catch { /* gone meanwhile */ } }
+    const entry = registryEntry(doc, localDomain, time);
     if (entry) out.push(entry);
   }
   return out;
@@ -1581,14 +1747,21 @@ export async function readRegistryAsync(configDir: string, localDomain: string |
       if (age < UNREADABLE_GRACE_MS) throw new TwinCheckError(`${file} is unreadable (${errMessage(e).split("\n")[0]})`);
       continue;
     }
-    const entry = registryEntry(doc, localDomain);
+    let time: number | null = null;
+    if (needsFileTime(doc, localDomain)) { try { time = (await fsp.stat(file)).mtimeMs; } catch { /* gone meanwhile */ } }
+    const entry = registryEntry(doc, localDomain, time);
     if (entry) out.push(entry);
   }
   return out;
 }
 
+/** Whether a registry row is of another pid domain and does not date itself (`updatedAt`): its age is then the file's. */
+function needsFileTime(doc: unknown, localDomain: string | null): boolean {
+  return isObject(doc) && typeof doc.updatedAt !== "number" && typeof doc.pidDomain === "string" && localDomain !== null && doc.pidDomain !== localDomain;
+}
+
 /** One registry row, if it names a process that still holds the session (see {@link readRegistry}). */
-function registryEntry(doc: unknown, localDomain: string | null): LiveEntry | null {
+function registryEntry(doc: unknown, localDomain: string | null, fileTime: number | null = null): LiveEntry | null {
   if (!isObject(doc) || typeof doc.pid !== "number" || !Number.isInteger(doc.pid) || typeof doc.sessionId !== "string") return null;
   const domain = typeof doc.pidDomain === "string" ? doc.pidDomain : null;
   const foreign = domain !== null && localDomain !== null && domain !== localDomain;
@@ -1596,8 +1769,11 @@ function registryEntry(doc: unknown, localDomain: string | null): LiveEntry | nu
     if (!isAlive(doc.pid)) return null;
     if (process.platform === "linux" && typeof doc.procStart === "string" && processStart(doc.pid) !== doc.procStart) return null;
   }
+  // Only a row of another domain is ever judged by its age (`occupants`): a row of this machine has its process to ask.
+  const at = foreign ? (typeof doc.updatedAt === "number" && Number.isFinite(doc.updatedAt) ? doc.updatedAt : fileTime ?? undefined) : undefined;
   return { pid: doc.pid, sessionId: doc.sessionId, status: typeof doc.status === "string" ? doc.status : null, foreign,
-    waitingFor: typeof doc.waitingFor === "string" ? doc.waitingFor : null, cwd: typeof doc.cwd === "string" ? doc.cwd : null };
+    waitingFor: typeof doc.waitingFor === "string" ? doc.waitingFor : null, cwd: typeof doc.cwd === "string" ? doc.cwd : null,
+    ...(at !== undefined ? { at } : {}) };
 }
 
 /** The process group of a process, or null when it cannot be read. */

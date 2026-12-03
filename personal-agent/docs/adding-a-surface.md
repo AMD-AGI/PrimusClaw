@@ -261,7 +261,16 @@ handler validates `data` with its own schema. Some views carry their button data
 success means the platform took that first request. `emit(text)` carries the whole text so far (it only grows; refuse a
 shrink), `inform(status)` a status line, `finish(message)` replaces it with the final message and closes it. Refuse
 what the platform refuses (`stream_refused` with its status); core then shows the same thing without the stream. Its
-`id` is the message an edit after the stream closed must target.
+`id` is the message an edit after the stream closed must target. Core gives an update up with `options.signal` (the worker
+stops: wherever the update is) or `options.beforeSend` (the words it carries were taken back: only while it has not been
+sent, and one already sent is carried on to the answer, so that core knows what the platform holds); refuse an update given
+up and take no more updates, though a final may still be tried. A surface that reads neither still works: the update is
+sent. A platform that refuses a final which does not contain the text streamed so far (Teams does, 403
+`ContentStreamNotAllowed`, and the Teams surface then takes the stream as over) is not sent one first by core when the stream
+has an `id` to edit it by and the surface edits messages (`caps.edit`): a reply that does not start with the streamed words
+closes the stream with those words first and then edits the stream's message (its `id`) into the reply, and is tried as the
+final only when closing with the words failed. A stream with no `id`, or on a surface that does not edit, cannot be edited,
+so its reply is sent as the final.
 
 **Envelopes.** `outgoing(message)` builds what `send` would publish without sending it, as JSON; `deliver(envelope)`
 publishes it, possibly from another worker process. Approval and question cards are stored this way before they go out,

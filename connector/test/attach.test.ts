@@ -47,7 +47,7 @@ function configDir(): string {
 const registryRow = (dir: string, pid: number, extra: Record<string, unknown>) =>
   fs.writeFileSync(path.join(dir, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: REF, status: "idle", kind: "interactive", ...extra }));
 
-function support(dir: string, o: { cli?: string; cliEnv?: Record<string, string>; recentWriteMs?: number; attached?: string[]; blindCheckMs?: number; screenName?: (pid: number) => Promise<string | null> } = {}): AttachSupport {
+function support(dir: string, o: { cli?: string; cliEnv?: Record<string, string>; recentWriteMs?: number; attached?: string[]; blindCheckMs?: number; screenName?: (pid: number) => Promise<string | null>; lookCapMs?: number; onLateLook?: () => void } = {}): AttachSupport {
   const cfg = parseConfig(`
 [[agents]]
 id = "a"
@@ -62,6 +62,7 @@ ${Object.entries(o.cliEnv ?? {}).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).
     registry: new ChildRegistry(path.join(tmpdir(), "children.json")), audit: memoryAudit(), log: silentLogger, logDir: tmpdir(), version: "test",
     env: process.env, catalogMs: 60_000, cliTimeoutMs: 1500, recentWriteMs: o.recentWriteMs ?? 10_000, attachedRefs: () => new Set(o.attached ?? []),
     ...(o.blindCheckMs !== undefined ? { blindCheckMs: o.blindCheckMs } : {}), ...(o.screenName ? { screenName: o.screenName } : {}),
+    ...(o.lookCapMs !== undefined ? { lookCapMs: o.lookCapMs } : {}), ...(o.onLateLook ? { onLateLook: o.onLateLook } : {}),
   });
 }
 
@@ -2089,5 +2090,326 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     await new Promise((r) => setTimeout(r, 1_800));   // (the transcript's quiet runs out in between)
     assert.equal(h.claw.heartbeats.length, before, "nothing the phone is shown changed");
     assert.equal(h.claw.heartbeats.at(-1)!.agents[0].capabilities.resumable[0].state, "idle");
+  });
+});
+
+// A Claude config directory on a shared disk (CephFS) is read by several pods, and a pod that is deleted leaves the rows of its Claude
+// Code processes behind: Claude Code never got to remove them. Measured on a dev machine (2026-12-03): 49 rows, 41 older than a day, 21
+// of them `busy`, in 11 pid domains. A conversation open in a terminal here, idle, was reported as `working` for two days because two
+// such rows (10-12, 10-14) said busy, and everything Claw hands to that terminal waited for a turn that was not running.
+describe("rows of other pid domains in a shared config directory (S25Y)", { skip: process.platform !== "linux" }, () => {
+  const HOUR = 3_600_000;
+  const work = fs.realpathSync(tmpdir("cc-work-"));
+
+  /** The row of a process of a pod that is gone (a pid domain this machine is not in), as Claude Code wrote it `ageMs` ago. */
+  function foreignRow(dir: string, pid: number, status: string, ageMs: number, extra: Record<string, unknown> = {}): void {
+    const at = Date.now() - ageMs;
+    const file = path.join(dir, "sessions", `${pid}.json`);
+    fs.writeFileSync(file, JSON.stringify({ pid, sessionId: REF, status, kind: "interactive", procStart: "1", pidDomain: `linux:old-pod-${pid}:pid:[4026531836]`, updatedAt: at, ...extra }));
+    fs.utimesSync(file, at / 1000, at / 1000);
+  }
+  /** The row of a terminal of this machine (a real process). */
+  function ownRow(dir: string, proc: ChildProcess, status: string, extra: Record<string, unknown> = {}): void {
+    const pid = proc.pid!;
+    fs.writeFileSync(path.join(dir, "sessions", `${pid}.json`), JSON.stringify({
+      pid, sessionId: REF, status, kind: "interactive", procStart: processStart(pid), pidDomain: localPidDomain(), updatedAt: Date.now(), ...extra,
+    }));
+  }
+  /** The conversation's transcript, last written `ageMs` ago. */
+  function transcript(dir: string, ageMs: number): string {
+    const file = path.join(dir, "projects", work.replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"type":"user"}\n');
+    const t = (Date.now() - ageMs) / 1000;
+    fs.utimesSync(file, t, t);
+    return file;
+  }
+  /** What the heartbeat says of the conversation. */
+  async function reported(s: AttachSupport): Promise<Resumable> {
+    const any = s as unknown as { listed: unknown[]; waitedOnce: boolean; listedAt: number };
+    any.listed = [{ ref: REF, title: "the terminal", cwd: work, updatedAt: Date.now() }];
+    any.waitedOnce = true;
+    any.listedAt = Date.now();
+    // (a generous cap: a slow runner's first look at the processes would otherwise answer "unknown" for everything)
+    return (await s.resumable(20_000))[0]!;
+  }
+
+  test("an idle terminal is idle whatever the rows left by other pods say (a task queued behind it for two days)", async () => {
+    const dir = configDir();
+    const term = sleeper();
+    ownRow(dir, term, "idle");
+    // What the shared directory held: busy rows of pods that are gone, from three weeks to two hours old, and one that waits.
+    foreignRow(dir, 2629190, "busy", 50 * 24 * HOUR);
+    foreignRow(dir, 3618647, "busy", 52 * 24 * HOUR);
+    foreignRow(dir, 3830609, "busy", 26 * 24 * HOUR);
+    foreignRow(dir, 3731985, "waiting", 20 * 24 * HOUR, { waitingFor: "permission prompt" });
+    foreignRow(dir, 657539, "busy", 2 * HOUR);
+    const r = await reported(support(dir));
+    assert.deepEqual([r.state, r.activity, r.waiting_for], ["live", "idle", undefined]);
+    await stop(term);
+  });
+
+  test("when a terminal of this machine has it open, only its row says what it is doing, in both directions", async () => {
+    const dir = configDir();
+    const term = sleeper();
+    foreignRow(dir, 2629190, "idle", 60_000);
+    foreignRow(dir, 3618647, "waiting", 60_000, { waitingFor: "input needed" });
+    const s = support(dir);
+    ownRow(dir, term, "busy");
+    assert.equal((await reported(s)).activity, "working", "not 'waiting' (another pod's row) and not idle");
+    ownRow(dir, term, "waiting", { waitingFor: "permission prompt" });
+    const waiting = await reported(s);
+    assert.deepEqual([waiting.activity, waiting.waiting_for], ["waiting", "permission prompt"], "its own words");
+    ownRow(dir, term, "idle");
+    foreignRow(dir, 3830609, "busy", 60_000);
+    assert.equal((await reported(s)).activity, "idle", "a fresh busy row of another domain does not make it busy either: this machine's row is the one it can check");
+    await stop(term);
+  });
+
+  test("with nobody of this machine, a row of another pid domain counts only while it can be a process still there", async () => {
+    const cases: Array<{ name: string; rows: Array<[string, number]>; transcriptAge: number | null; expect: [Resumable["state"], Resumable["activity"]] }> = [
+      { name: "written an hour ago, the transcript is older: a terminal of another pod, working", rows: [["busy", HOUR]], transcriptAge: 2 * HOUR, expect: ["live", "working"] },
+      { name: "written an hour ago, no transcript to compare with: counts", rows: [["busy", HOUR]], transcriptAge: null, expect: ["live", "working"] },
+      { name: "more than 6 h old: its pod is long gone", rows: [["busy", 6 * HOUR + 60_000]], transcriptAge: null, expect: ["idle", undefined] },
+      { name: "more than 6 h old, though the transcript is older still", rows: [["busy", 7 * HOUR]], transcriptAge: 30 * HOUR, expect: ["idle", undefined] },
+      { name: "an idle row older than the transcript's last write: someone else wrote to the conversation after that terminal was done", rows: [["idle", HOUR]], transcriptAge: 10 * 60_000, expect: ["idle", undefined] },
+      { name: "so is a row of a terminal that is idle with background shells running", rows: [["shell", HOUR]], transcriptAge: 10 * 60_000, expect: ["idle", undefined] },
+      { name: "a busy row is not: a terminal that works writes its transcript all through its turn, which started when the row was written", rows: [["busy", HOUR]], transcriptAge: 10 * 60_000, expect: ["live", "working"] },
+      { name: "a turn that has run for five minutes, its transcript written seconds ago: working", rows: [["busy", 5 * 60_000]], transcriptAge: 5_000, expect: ["live", "working"] },
+      { name: "nor is a row of a terminal that waits for its person", rows: [["waiting", HOUR]], transcriptAge: 10 * 60_000, expect: ["live", "waiting"] },
+      { name: "the transcript's last lines come right after the row (the end of a turn): still there", rows: [["idle", 20_000]], transcriptAge: 10_000, expect: ["live", "idle"] },
+      { name: "one stale busy row and one that counts: the one that counts says it", rows: [["busy", 7 * HOUR], ["idle", HOUR]], transcriptAge: 2 * HOUR, expect: ["live", "idle"] },
+    ];
+    for (const c of cases) {
+      const dir = configDir();
+      c.rows.forEach(([status, age], i) => foreignRow(dir, 900_000 + i, status, age));
+      if (c.transcriptAge !== null) transcript(dir, c.transcriptAge);
+      const r = await reported(support(dir));
+      assert.deepEqual([r.state, r.activity], c.expect, c.name);
+    }
+  });
+
+  test("the transcript is found where Claude Code put it, not only where the listed folder says (a folder reached by another path)", async () => {
+    const dir = configDir();
+    foreignRow(dir, 2629190, "idle", HOUR);
+    // The transcript is in a project folder that is not named after the listed folder (its working directory was reached through a link).
+    const other = path.join(dir, "projects", "-some-other-slug", `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    fs.writeFileSync(other, '{"type":"user"}\n');
+    const t = (Date.now() - 10 * 60_000) / 1000;
+    fs.utimesSync(other, t, t);
+    const s = support(dir);
+    assert.equal((await reported(s)).state, "idle", "written 10 minutes ago, after the row: the row is nobody's word");
+    transcript(dir, 3 * HOUR);   // (the same conversation, also under the folder the list names, older than the row)
+    fs.rmSync(other);
+    const older = await reported(s);
+    assert.deepEqual([older.state, older.activity], ["live", "idle"], "older than the row: it may be a terminal of another pod");
+  });
+
+  test("two looks at the transcripts at once, for different rows, each get the transcripts of their own conversations", async () => {
+    const dir = configDir();
+    const s = support(dir);
+    const any = s as unknown as { listed: unknown[]; foreignWrites(live: unknown[] | null): Promise<Map<string, number>> };
+    any.listed = [REF, REF2].map((ref) => ({ ref, title: ref, cwd: work, updatedAt: Date.now() }));
+    for (const ref of [REF, REF2]) {
+      const file = path.join(dir, "projects", work.replace(/[^A-Za-z0-9]/g, "-"), `${ref}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{"type":"user"}\n');
+    }
+    const row = (sessionId: string) => ({ pid: 7, sessionId, status: "idle", foreign: true, at: Date.now() - HOUR });
+    // (the poll of the registry and the heartbeat's report overlap, each with the rows it read)
+    const [a, b] = await Promise.all([any.foreignWrites([row(REF)]), any.foreignWrites([row(REF2)])]);
+    assert.deepEqual([...a.keys()], [REF]);
+    assert.deepEqual([...b.keys()], [REF2], "not the first look's answer, which has no word of this conversation");
+  });
+
+  test("a conversation held by this connector's own adapter stays attached when the only other row is one that has aged out", { skip: process.platform !== "linux" }, async () => {
+    const dir = configDir();
+    const mine = sleeper({ detached: true });   // (an adapter of another agent of this connector: it leads its own group)
+    await new Promise((r) => setTimeout(r, 100));
+    const registry = new ChildRegistry(path.join(tmpdir(), "children.json"));
+    registry.add({ pid: mine.pid!, pgid: mine.pid!, agent_id: "claude", session_id: "s-phone" });
+    ownRow(dir, mine, "waiting", { waitingFor: "permission prompt" });
+    foreignRow(dir, 2629190, "busy", 50 * 24 * HOUR);
+    const cfg = parseConfig(`
+[[agents]]
+id = "a"
+preset = "claude-attach"
+roots = [${JSON.stringify(os.tmpdir())}]
+attach_cli = "/nonexistent/claude-for-tests"
+[agents.env]
+CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
+`);
+    const s = new AttachSupport(cfg.agents[0]!, {
+      registry, audit: memoryAudit(), log: silentLogger, logDir: tmpdir(), version: "test", env: process.env, catalogMs: 60_000,
+      cliTimeoutMs: 1500, recentWriteMs: 10_000, attachedRefs: () => new Set(),
+    });
+    const r = await reported(s);
+    assert.deepEqual([r.state, r.activity], ["attached", undefined], "not 'idle' (which a phone offers to take over), and not a terminal that waits");
+    foreignRow(dir, 2629190, "busy", 60_000);
+    const live = await reported(s);
+    assert.deepEqual([live.state, live.activity], ["live", "working"], "a row that can still be a terminal of another pod is one, as before");
+    await stop(mine);
+  });
+
+  test("a row the terminal hooks keep for another pid domain says nothing of its age (it is written once, when the session starts): it counts until a terminal of this machine has the conversation", async () => {
+    const dir = configDir();
+    const row = (pid: number, ageMs: number) => hookRow(dir, pid, { procStart: null, pidDomain: `linux:old-pod-${pid}:pid:[4026531836]`, at: Date.now() - ageMs });
+    row(5001, 8 * HOUR);
+    transcript(dir, 60_000);   // (a terminal that was opened 8 hours ago and works now: its row is as old as its start, the transcript is not)
+    const s = support(dir);
+    const alone = await reported(s);
+    assert.deepEqual([alone.state, alone.activity], ["live", undefined], "not dropped for being old, or older than the transcript's last write");
+    const term = sleeper();
+    ownRow(dir, term, "idle");
+    const withTerminal = await reported(s);
+    assert.deepEqual([withTerminal.state, withTerminal.activity], ["live", "idle"], "with a terminal of this machine, only its row says what it is doing");
+    await stop(term);
+  });
+
+  test("a row is dated by what Claude Code wrote in it, else by when the file was written", () => {
+    const dir = configDir();
+    const at = Date.now() - 3 * HOUR;
+    fs.writeFileSync(path.join(dir, "sessions", "1.json"), JSON.stringify({ pid: 1, sessionId: REF, status: "busy", pidDomain: "linux:old-pod-1:pid:[1]", updatedAt: at }));
+    fs.writeFileSync(path.join(dir, "sessions", "2.json"), JSON.stringify({ pid: 2, sessionId: REF2, status: "busy", pidDomain: "linux:old-pod-2:pid:[1]" }));
+    const mtime = (Date.now() - 9 * HOUR) / 1000;
+    fs.utimesSync(path.join(dir, "sessions", "2.json"), mtime, mtime);
+    const rows = Object.fromEntries(readRegistry(dir, "linux:this-pod:pid:[2]").map((e) => [e.pid, e.at]));
+    assert.equal(rows[1], at);
+    assert.ok(Math.abs(rows[2]! - mtime * 1000) < 2_000, "an old Claude Code that writes no updatedAt: the file's modification time");
+  });
+
+  test("taking a conversation over is still refused by such a row, however old: only the report is relaxed", async () => {
+    const dir = configDir();
+    foreignRow(dir, 2629190, "busy", 50 * 24 * HOUR);
+    const v = await support(dir).check(REF, { ownPgid: null, transcript: false });
+    assert.equal(v.ok ? "ok" : v.reason, "session_live", "it may be a terminal of another machine that has been idle for weeks: no second writer");
+    assert.match(v.ok ? "" : v.detail, /cannot see/);
+  });
+
+  test("end to end: a terminal that ends its turn is typed into at once, and one that works is waited for, with rows of dead pods in the directory", async () => {
+    const work2 = tmpdir("cc-work-");
+    const real = fs.realpathSync(work2);
+    const h = await Harness.create({
+      work: work2, attach: { sessions: [{ sessionId: REF, cwd: work2, title: "dispatron", updatedAt: "2026-12-03T10:00:00.000Z" }] },
+      timing: { heartbeatMs: 60_000, sessionsWatchMs: 100, catalogMs: 600_000 },
+    });
+    hs.push(h);
+    // The shared config directory as it was found: rows of pods that are gone, busy, in several pid domains.
+    fs.mkdirSync(path.join(h.attachDir, "sessions"), { recursive: true });
+    foreignRow(h.attachDir, 2629190, "busy", 50 * 24 * HOUR);
+    foreignRow(h.attachDir, 3618647, "busy", 52 * 24 * HOUR);
+    foreignRow(h.attachDir, 3830609, "waiting", 26 * 24 * HOUR);
+    const term = sleeper();
+    const say = (status: string) => ownRow(h.attachDir, term, status, { cwd: real });
+    const stateNow = () => h.claw.heartbeats.at(-1)?.agents[0].capabilities.resumable?.find((r: any) => r.ref === REF);
+    const until = (what: string, want: string) => h.claw.until(`${what}: ${want}`, () => (stateNow()?.activity === want ? stateNow() : undefined), 15_000);
+    say("idle");
+    await h.online();
+    assert.equal((await until("the terminal is at its prompt", "idle")).state, "live", "free to type into at once, not 'working' for as long as those rows are there");
+    say("busy");
+    await until("a turn starts", "working");
+    await new Promise((r) => setTimeout(r, 600));   // (a turn lasts longer than the look that tells its start: seconds, not a moment)
+    say("idle");
+    await until("the turn ends", "idle");
+    await stop(term);
+  });
+});
+
+// A heartbeat waits only so long (`lookCapMs`) for the look at what holds the conversations (`claude agents --json`, the registry, the
+// scan for rows that cannot be read), and says `unknown` of them when the look is slower: on a machine that is loaded or whose disk
+// stalls, starting that command can take seconds. `poll` compares what the registry says with what the last heartbeat described, and
+// that heartbeat's description stands for the registry (a look that is slow every time must not make a heartbeat for every poll), so
+// the phone was left with `unknown` until the next heartbeat, however soon the look answered.
+describe("a look at what holds the conversations that is slower than a heartbeat waits for", { skip: process.platform !== "linux" }, () => {
+  /** A `claude` whose `agents --json` takes `ms` longer while the file `slow` exists, and that counts how often it was asked. */
+  function slowCli(ms: number): { cli: string; slow: string; calls(): number } {
+    const bin = tmpdir("cc-bin-");
+    const slow = path.join(bin, "slow");
+    const calls = path.join(bin, "calls");
+    const cli = path.join(bin, "claude");
+    fs.writeFileSync(cli, `#!/bin/sh\necho x >> ${JSON.stringify(calls)}\nif [ -e ${JSON.stringify(slow)} ]; then sleep ${ms / 1000}; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_CLAUDE)} "$@"\n`, { mode: 0o755 });
+    return { cli, slow, calls: () => (fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").split("\n").filter(Boolean).length : 0) };
+  }
+  const eventually = async (what: string, ok: () => boolean, ms = 10_000) => {
+    for (const end = Date.now() + ms; !ok(); await new Promise((r) => setTimeout(r, 20))) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+  };
+  /** The heartbeat's word on the conversation, the list being the one the adapter gave. */
+  function shown(s: AttachSupport, capMs?: number): Promise<Resumable | undefined> {
+    const any = s as unknown as { listed: unknown[]; waitedOnce: boolean; listedAt: number };
+    any.listed = [{ ref: REF, title: "the terminal", cwd: os.tmpdir(), updatedAt: Date.now() }];
+    any.waitedOnce = true;
+    any.listedAt = Date.now();
+    return s.resumable(capMs).then((list) => list[0]);
+  }
+  function idleTerminal(dir: string): ChildProcess {
+    const term = sleeper();
+    registryRow(dir, term.pid!, { status: "idle", cwd: os.tmpdir() });
+    return term;
+  }
+
+  test("a heartbeat that waits for the look it gave up on once is told what it found itself: nothing is asked for again", async () => {
+    const dir = configDir();
+    const term = idleTerminal(dir);
+    const k = slowCli(1_500);
+    fs.writeFileSync(k.slow, "");
+    let late = 0;
+    const s = support(dir, { cli: k.cli, lookCapMs: 200, onLateLook: () => { late++; } });
+    assert.equal((await shown(s))?.state, "unknown", "the look is slower than the heartbeat waits");
+    const second = await shown(s, 20_000);
+    assert.deepEqual([second?.state, second?.activity], ["live", "idle"], "this heartbeat waits for the same look, and has its answer");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(late, 0, "no heartbeat is asked for: the one that waited has told the phone");
+    assert.equal(k.calls(), 1, "one look, shared");
+    await stop(term);
+  });
+
+  test("a look that answers when no heartbeat waits for it is reported by one more heartbeat, with what it found", async () => {
+    const dir = configDir();
+    const term = idleTerminal(dir);
+    const k = slowCli(1_500);
+    fs.writeFileSync(k.slow, "");
+    let late = 0;
+    const s = support(dir, { cli: k.cli, lookCapMs: 200, onLateLook: () => { late++; } });
+    assert.equal((await shown(s))?.state, "unknown");
+    await eventually("the look to answer", () => late > 0);
+    assert.equal(late, 1);
+    const next = await shown(s);
+    assert.deepEqual([next?.state, next?.activity], ["live", "idle"], "what the look found, though this heartbeat would not have waited for one");
+    assert.equal(k.calls(), 1, "the answer was kept, not asked for again");
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(late, 1, "once");
+    // (what was kept is used once: the next heartbeat looks again, and gives up again, as the command is still slow)
+    assert.equal((await shown(s))?.state, "unknown");
+    await eventually("the look the heartbeat started", () => k.calls() === 2);
+    await stop(term);
+  });
+
+  test("end to end: a turn that starts while the look is slow is shown once the look has answered, not at the next heartbeat", async () => {
+    const work = tmpdir("cc-work-");
+    const k = slowCli(2_000);
+    const h = await Harness.create({
+      work, attach: { cli: k.cli, sessions: [{ sessionId: REF, cwd: work, title: "the terminal", updatedAt: "2026-12-03T10:00:00.000Z" }] },
+      // The heartbeat is a minute away, and one waits 300 ms for a look of 2 s: only what follows a look that answers late can tell the phone.
+      timing: { heartbeatMs: 60_000, watchdogMs: 60_000, sessionsWatchMs: 100, catalogMs: 600_000, lookCapMs: 300 },
+    });
+    hs.push(h);
+    const term = sleeper();
+    fs.mkdirSync(path.join(h.attachDir, "sessions"), { recursive: true });
+    const say = (status: string) => registryRow(h.attachDir, term.pid!, { status, cwd: fs.realpathSync(work) });
+    const word = (b: any) => b.agents[0].capabilities.resumable?.find((r: any) => r.ref === REF);
+    say("idle");
+    await h.online();
+    await eventually("the terminal to be idle", () => word(h.claw.heartbeats.at(-1))?.activity === "idle");
+    // (the heartbeats the stream's ready frame and the first look wake are in)
+    for (let n = -1; n !== h.claw.heartbeats.length; await new Promise((r) => setTimeout(r, 300))) n = h.claw.heartbeats.length;
+    fs.writeFileSync(k.slow, "");   // from now on every look takes seven times what a heartbeat waits
+    const before = h.claw.heartbeats.length;
+    say("busy");
+    await eventually("a heartbeat that could not tell", () => h.claw.heartbeats.slice(before).some((b) => word(b)?.state === "unknown"));
+    await eventually("the turn to be shown", () => word(h.claw.heartbeats.at(-1))?.activity === "working");
+    assert.equal(word(h.claw.heartbeats.at(-1)).state, "live");
+    assert.ok(h.claw.heartbeats.length - before <= 4, `a few heartbeats, not one for every poll: ${h.claw.heartbeats.length - before}`);
+    await stop(term);
   });
 });

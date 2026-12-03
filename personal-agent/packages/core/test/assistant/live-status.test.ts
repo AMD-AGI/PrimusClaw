@@ -102,15 +102,36 @@ it("without words from claw the steps show and the reply closes the receipt as b
 });
 
 it("a reply that is not what was streamed replaces those words", async () => {
+  // (the stream closes with the words it has, and that message is edited into the reply)
   const other = "抱歉，刚才说错了：有 12 个节点。";
   const l = await liveTurn((x) => turn(x), { reply: other });
-  const [final] = finals(l.w.surface.outbox);
-  assert.ok(wordsOf(final).includes(other));
-  assert.ok(!wordsOf(final).includes("节点：12 个就绪"));
-  assert.ok(
-    !sent(l.w.surface.outbox).some((m) => wordsOf(m).includes(other)),
-    "one message: the reply is not sent again",
+  const outbox = l.w.surface.outbox;
+  const opened = outbox.find((r) => r.op === "stream.open");
+  assert.ok(opened?.op === "stream.open");
+  assert.deepEqual(
+    finals(outbox).map(wordsOf),
+    ["节点：12 个就绪"],
+    "closed with what was streamed, which Teams accepts",
   );
+  const edits = outbox.flatMap((r) => (r.op === "update" ? [r] : []));
+  const [edit] = edits;
+  assert.ok(edit && edits.length === 1, "one edit");
+  assert.equal(edit.id, opened.id, "the stream's own message is edited");
+  assert.equal(wordsOf(edit.message), other);
+  assert.ok(!sent(outbox).some((m) => wordsOf(m).includes(other)), "one message: the reply is not sent again");
+});
+
+it("on a channel that cannot edit a reply that is not what was streamed is the stream's final, as before", async () => {
+  const other = "抱歉，刚才说错了：有 12 个节点。";
+  const l = await liveWorld({ caps: { edit: false } });
+  assert.equal(await l.w.say(ASKED), true);
+  await turn(l);
+  assert.equal(await l.push({ type: "assistant.say", event_id: "e-1", text: other }), "delivered");
+  await flushMicrotasks();
+  const outbox = l.w.surface.outbox;
+  assert.deepEqual(finals(outbox).map(wordsOf), [other], "the reply replaces the words in the stream's final");
+  assert.ok(!outbox.some((r) => r.op === "update"), "nothing is edited");
+  assert.ok(!sent(outbox).some((m) => wordsOf(m).includes(other)), "one message: the reply is not sent again");
 });
 
 it("the stream followed is closed once the reply has closed the receipt", async () => {
