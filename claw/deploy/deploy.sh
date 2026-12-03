@@ -537,6 +537,12 @@ values = {
         # operator can move the fleet to sealed checkpoints without editing
         # values by hand. See values.yaml for the three preconditions.
         "checkpointWriteVersion": int(env("CHECKPOINT_WRITE_VERSION", "3")),
+        "e2b": {
+            "handsTemplate": env("E2B_HANDS_TEMPLATE"),
+            "reviewTemplate": env("E2B_REVIEW_TEMPLATE"),
+            "multiNodeTemplates": env("E2B_MULTI_NODE_TEMPLATES"),
+            "handsEnvNames": env("E2B_HANDS_ENV_NAMES"),
+        },
     },
     "api": {
         # Browser origins allowed to call the API with credentials. Empty --

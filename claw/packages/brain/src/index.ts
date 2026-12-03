@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+import { retiredDeployModeProblem } from "@claw/utils";
 import Fastify from "fastify";
 import {
   StringCodec,
@@ -548,6 +549,12 @@ function validateStartupConfig(): void {
       "startup.delivery_heartbeat_too_slow (DELIVERY_HEARTBEAT_MS x 3 must fit "
       + "inside the consumer's ack_wait, or a healthy task is redelivered)",
     );
+  }
+
+  const deployModeProblem = retiredDeployModeProblem();
+  if (deployModeProblem !== null) {
+    logger.error({ CLAW_DEPLOY_MODE: process.env.CLAW_DEPLOY_MODE }, `startup.deploy_mode_refused: ${deployModeProblem}`);
+    process.exit(1);
   }
 
   // Same reasoning as the API's copy: a value that was set and then refused

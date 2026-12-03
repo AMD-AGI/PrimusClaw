@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+import { retiredDeployModeProblem } from "@claw/utils";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import cookie from "@fastify/cookie";
@@ -161,6 +162,14 @@ function assertNoSharedIdentityBypass(): void {
   );
 }
 
+/** Refuse a deployment mode this build does not support (CLAW_DEPLOY_MODE). */
+function assertDeployMode(): void {
+  const problem = retiredDeployModeProblem();
+  if (problem === null) return;
+  logger.error({ CLAW_DEPLOY_MODE: process.env.CLAW_DEPLOY_MODE }, "startup.deploy_mode_refused");
+  throw new Error(problem);
+}
+
 /**
  * Refuse identity auth without LLM_KEY_SOURCE=platformKey: IdentityVerifier leaves
  * virtualKey empty, so virtualKey mode would silently fall back to the deployment key.
@@ -239,6 +248,7 @@ function assertApiBackgroundSetting(): void {
 
 async function main() {
   validateStartupConfig();
+  assertDeployMode();
   assertApiBackgroundSetting();
   // HTTP only: no loop below starts, and a request asks this process to deliver nothing (startup/background.ts).
   const background = CLAW_API_BACKGROUND.on === true;

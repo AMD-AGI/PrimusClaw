@@ -11,7 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { readIntSetting, PG_INT4_MAX } from "../src/env-settings.js";
+import { readIntSetting, retiredDeployModeProblem, PG_INT4_MAX } from "../src/env-settings.js";
 
 test("an absent setting is not a problem", () => {
   // The distinction the callers depend on: nothing to report, use the default.
@@ -101,4 +101,12 @@ test("blankIsRefused tells a key that rendered empty from a key nobody set", () 
   assert.equal(readIntSetting(null, { blankIsRefused: true }), null);
   // Off by default, or every `.env.example` key left empty becomes a refusal.
   assert.equal(readIntSetting(""), null);
+});
+
+test("CLAW_DEPLOY_MODE: unset or safe passes, any other mode is refused", () => {
+  assert.equal(retiredDeployModeProblem({}), null);
+  assert.equal(retiredDeployModeProblem({ CLAW_DEPLOY_MODE: " " }), null);
+  assert.equal(retiredDeployModeProblem({ CLAW_DEPLOY_MODE: "safe" }), null);
+  assert.match(retiredDeployModeProblem({ CLAW_DEPLOY_MODE: "kubernetes" }) ?? "", /CLAW_DEPLOY_MODE="kubernetes" is not supported/);
+  assert.match(retiredDeployModeProblem({ CLAW_DEPLOY_MODE: "byok" }) ?? "", /not supported/);
 });
