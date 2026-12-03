@@ -1867,12 +1867,6 @@ function errandOwns(e: MovingEvent, seqs: ReadonlySet<number>, running: boolean)
 
 export interface NoteErrandPrompt {
   owner: string; itemId: string; sessionId: string; connectorId: string; agentId: string; machine: string; cmdSeq: number; since?: number;
-  /**
-   * A noting made after the command went (a repair, a duplicate of it): a task that is done and was not answered (stopped, dropped) is
-   * left as it is, and the call answers `true` so that the command can be cancelled (the stop found it unknown, and could not). Decided in
-   * the transaction that holds the task's row, so a stop that commits meanwhile is never undone.
-   */
-  late?: true;
 }
 
 /**
@@ -1880,18 +1874,13 @@ export interface NoteErrandPrompt {
  * just after its turn ended is a new turn of it: the end still to be reported is reported in the same transaction, and an item that end
  * closed is opened again (a new generation), so neither answer is lost.
  */
-export async function noteErrandPrompt(p: NoteErrandPrompt): Promise<boolean> {
+export async function noteErrandPrompt(p: NoteErrandPrompt): Promise<void> {
   const reports = await import("./reports.js");
-  let closed = false;
   const woke = await inTransaction(async (q) => {
     const row = (await q(
       "SELECT board_state, outcome, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2 AND kind = 'remote' FOR UPDATE", [p.itemId, p.owner],
     )).rows[0] as { board_state: string; outcome: string | null; params: ErrandParams } | undefined;
     if (!row) return null;
-    if (p.late && row.board_state === "done" && row.outcome !== "answered") {
-      closed = true;
-      return null;
-    }
     // An end recorded and not yet reported is reported here, in this transaction, before the item is opened again for this prompt: its
     // answer reaches the router, and the report made of it elsewhere afterwards finds the item moved on (a new generation) and does nothing.
     // As `ingestReport` does it: a long answer stored to be said whole, the router woken, and, when it cannot be, the system says it.
@@ -1957,14 +1946,13 @@ export async function noteErrandPrompt(p: NoteErrandPrompt): Promise<boolean> {
     );
     return { wake, whole, untold };
   });
-  if (!woke) return closed;
+  if (!woke) return;
   if (woke.whole) await woke.whole.announce().catch((err) => logger.warn({ err, itemId: p.itemId }, "assistant.errand_answer_not_announced"));
   if (woke.untold) await tellUntold(p.owner, p.itemId, woke.untold).catch((err) => logger.warn({ err, itemId: p.itemId }, "assistant.errand_end_not_told"));
   if (woke.wake) {
     const { drainSessionIfIdle } = await import("./messages.js");
     await drainSessionIfIdle(woke.wake.sessionId, woke.wake.userId).catch((err) => logger.warn({ err, itemId: p.itemId }, "assistant.errand_wake_failed"));
   }
-  return false;
 }
 
 /**

@@ -39,7 +39,7 @@ import { markUntrustedRead, turnMessage } from "./inbound.js";
 import { drainSessionIfIdle, queueServerMessage } from "./messages.js";
 import { recordSystemNotice } from "./outbound.js";
 import {
-  cancelRemoteItem, errandNotice, errandText, errandWorkerSessionId, langOf, noteErrandPrompt, noteRemoteEvents, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TURN_END, reportErrand,
+  errandNotice, errandText, errandWorkerSessionId, langOf, noteErrandPrompt, noteRemoteEvents, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TURN_END, reportErrand,
   SEAT_QUEUE_REASONS, type ErrandParams, type ErrandQueue, type RemoteLang,
 } from "./remote-items.js";
 import { SEAT_QUEUE_MAX, seatDispatchOn, seatDisplayName, seatsLive, syncSeats, terminalFactsOf, type SeatLive } from "./seats.js";
@@ -421,9 +421,20 @@ export async function dispatchErrand(
     }
     const lang: RemoteLang = item.params.lang === "zh" ? "zh" : "en";
     const caps = live!.agent?.capabilities as Row | undefined;
-    const sent = await executeSend(owner, planned.plan, errandText(Number(item.seq), String(item.params.brief ?? ""), lang),
-      `errand:${itemId}:${Number(item.generation)}`, lang, onlineWindowMs,
-      { errandItemId: itemId, parkPermissions: caps?.permission_park === true });
+    const cmdId = `errand:${itemId}:${Number(item.generation)}`;
+    let sent: Awaited<ReturnType<typeof executeSend>>;
+    try {
+      sent = await executeSend(owner, planned.plan, errandText(Number(item.seq), String(item.params.brief ?? ""), lang), cmdId, lang, onlineWindowMs,
+        { errandItemId: itemId, parkPermissions: caps?.permission_park === true });
+    } catch (err) {
+      // Still under the seat's lock, so no stop or other dispatch of this seat can come between: the command may have been queued before
+      // this failed (its noting is what failed), and is noted as the task's now, when it went or when that is not known, so the task is
+      // not left reading as queued while the connector runs it. A repair that fails too is left to the next look at the seat, which sends
+      // the same command id (the session it first went to) and notes that duplicate.
+      const issued = await commandWasIssued(owner, cmdId).catch(() => null);
+      if (issued !== false) await noteIssuedPrompt(owner, itemId, cmdId).catch((e) => logger.warn({ err: e, itemId }, "assistant.errand_repair_failed"));
+      throw err;
+    }
     if (!sent.ok) {
       if (sent.error === "busy" || sent.error === "session_closed" || sent.error === "session_read_only") return queue("seat_busy");
       if (sent.error === "connector_offline" || sent.error === "machine_reconnected") return queue("machine_offline");
@@ -431,7 +442,7 @@ export async function dispatchErrand(
     }
     // The same command sent again (a call that failed after it was queued, made again): its first sending was not noted, or is noted
     // already; the noting is idempotent, so the task's state follows the command that went.
-    if (sent.duplicate) await noteIssuedPrompt(owner, itemId, `errand:${itemId}:${Number(item.generation)}`).catch((err) => logger.warn({ err, itemId }, "assistant.errand_duplicate_note_failed"));
+    if (sent.duplicate) await noteIssuedPrompt(owner, itemId, cmdId).catch((err) => logger.warn({ err, itemId }, "assistant.errand_duplicate_note_failed"));
     // A session opened for it (its conversation taken over, or a new one in its folder) is the seat's own from now on: the next task
     // goes into it, not into one more.
     if (!planned.plan.session_id) {
@@ -875,18 +886,10 @@ export async function noteIssuedPrompt(owner: string, itemId: string, cmdId: str
     )).rows.length > 0;
     if (gone) return;
   }
-  // (`late`: a task the user stopped, or that was dropped, while its command was not yet noted is not opened again by this noting: the stop
-  // found nothing running to cancel, and that is the user's say. Decided in the noting's own transaction, so a stop meanwhile is kept.)
-  const stopped = await noteErrandPrompt({
+  await noteErrandPrompt({
     owner, itemId, sessionId: c.session_id, connectorId: c.connector_id, agentId: c.agent_id, machine: c.machine, cmdSeq,
-    since: Number(c.event_id) - 1, late: true,
+    since: Number(c.event_id) - 1,
   });
-  // Its stop could not cancel a command it did not know of: cancelled now, so the connector does not run what the user stopped.
-  if (stopped) {
-    await cancelRemoteItem(owner, { errand: true, session_id: c.session_id, open_cmd_seqs: [cmdSeq] })
-      .catch((err) => logger.warn({ err, itemId }, "assistant.errand_late_cancel_failed"));
-    return;
-  }
   // The events the session gained since that prompt (its turn may have ended before it was noted): read now, in order, as the next post
   // would read them, so a task noted late is not left waiting for an end that already went by.
   await noteRemoteEvents(owner, [c.session_id]).catch((err) => logger.warn({ err, itemId }, "assistant.errand_catch_up_failed"));

@@ -84,9 +84,9 @@
  *   D43c a send now that cannot start the task (the user has no free slot) types nothing and is never told as typed
  *   D43d a send now for a seat that is working on a task of Claw's is refused (seat_busy): nothing typed, the task stays queued
  *   D43e what a send now that typed nothing tells the router names the reason the task waits for now
- *   D43g a send now whose command went but whose noting failed: the call made again sends the same command, which is noted then
+ *   D43g a send now whose command went but whose noting failed once: noted under the seat's lock by the repair, and nothing is sent again
+ *   D43h the same when the repair fails too: the call made again sends the same command (into the session it first went to), which is noted then
  *   D43i the same, when the turn ended before the command was noted: the end is read when it is, and the task is answered
- *   D43j a task stopped before its command was noted is not opened again by the late noting, and that command is cancelled
  *   D47 a machine that went offline reports nothing now: its task's status in the router's list says the machine is offline (not what
  *       its terminal last said) and no terminal facts are attached
  *   D47b nothing is said of a stuck terminal by a sweep that reads its seat as offline
@@ -2235,53 +2235,67 @@ describe("seat dispatch", { skip }, () => {
     const watched = errandNotice("queue_suspect", { lang: "en", alias: "release" }, 7, "", { queuedMs: 40 * 60_000, terminal: { activity: "working", typed: false, last_write: null }, nowMs: Date.now() });
     assert.match(watched, /can only be watched, not typed into/);
   });
-  test("D43g a send now whose command went but whose noting failed: the call made again sends the same command, which is noted then", async () => {
-    const alice = await w.user("alice");
+  /** A trigger that fails the first `n` noting writes of a seat task (`progress` events of source `remote`), after the command's own commit. */
+  async function failNoting(name: string, n: number): Promise<() => Promise<void>> {
+    await w.q(`CREATE SEQUENCE IF NOT EXISTS ${name}_seq`);
+    await w.q(`CREATE OR REPLACE FUNCTION ${name}_fn() RETURNS trigger AS $$
+      BEGIN IF NEW.source = 'remote' AND NEW.kind = 'progress' AND nextval('${name}_seq') <= ${n} THEN RAISE EXCEPTION '${name} injected'; END IF; RETURN NEW; END
+      $$ LANGUAGE plpgsql`);
+    await w.q(`CREATE TRIGGER ${name}_trg BEFORE INSERT ON claw_work_item_events FOR EACH ROW EXECUTE FUNCTION ${name}_fn()`);
+    return async () => {
+      await w.q(`DROP TRIGGER IF EXISTS ${name}_trg ON claw_work_item_events`);
+      await w.q(`DROP FUNCTION IF EXISTS ${name}_fn()`);
+      await w.q(`DROP SEQUENCE IF EXISTS ${name}_seq`);
+    };
+  }
+
+  /** A seat of the terminal's conversation with a task waiting for its working terminal, and the user's message that says not to wait. */
+  async function waitingTask(alice: { routerSid: string; userId: string }): Promise<{ cid: string; out: Recorded; turn: Claims }> {
     const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
     const seatId = await terminalSeat(cid);
     const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1", "按发布流程发 1.2.1");
     assert.equal(out.queued_reason, "in_terminal");
-    // The task's noting fails once, after the command's own commit.
-    await w.q("CREATE SEQUENCE IF NOT EXISTS d43g_fail");
-    await w.q(`CREATE OR REPLACE FUNCTION d43g_fail_once() RETURNS trigger AS $$
-      BEGIN IF NEW.source = 'remote' AND NEW.kind = 'progress' AND nextval('d43g_fail') = 1 THEN RAISE EXCEPTION 'd43g injected'; END IF; RETURN NEW; END
-      $$ LANGUAGE plpgsql`);
-    await w.q("CREATE TRIGGER d43g_fail BEFORE INSERT ON claw_work_item_events FOR EACH ROW EXECUTE FUNCTION d43g_fail_once()");
+    return { cid, out, turn: await userTurn(alice, "不用等，现在发") };
+  }
+
+  test("D43g a send now whose command went but whose noting failed once: noted under the seat's lock by the repair, and nothing is sent again", async () => {
+    const alice = await w.user("alice");
+    const { cid, out, turn } = await waitingTask(alice);
+    const undo = await failNoting("d43g", 1);
     try {
-      const turn = await userTurn(alice, "不用等，现在发");
       await assert.rejects(tools.workSend(turn, { item_id: String(out.item_id), send_now: true }), /d43g injected/);
+      assert.equal((await prompted(cid)).length, 1, "its command went");
+      const it = await item(out.item_id);
+      assert.deepEqual([it.params.queued, it.params.open_cmd_seqs.length], [undefined, 1], `noted by the repair: ${JSON.stringify(it.params)}`);
+      // The call made again finds a task that is running, and sends nothing.
+      assert.equal((await refusal(tools.workSend(turn, { item_id: String(out.item_id), send_now: true }))).code, "not_waiting_for_terminal");
+      assert.deepEqual([(await prompted(cid)).length, (await typedInto(cid)).length], [1, 1]);
+    } finally { await undo(); }
+  });
+
+  test("D43h the same when the repair fails too: the call made again sends the same command into the session it first went to, which is noted then", async () => {
+    const alice = await w.user("alice");
+    const { cid, out, turn } = await waitingTask(alice);
+    const undo = await failNoting("d43h", 2);
+    try {
+      await assert.rejects(tools.workSend(turn, { item_id: String(out.item_id), send_now: true }), /d43h injected/);
       assert.equal((await prompted(cid)).length, 1, "its command went");
       const stale = await item(out.item_id);
       assert.deepEqual([stale.params.queued, stale.params.open_cmd_seqs.length], ["in_terminal", 0], "and is not noted: the task still reads as queued");
-      // The same call again: the same command (nothing reaches the machine twice), and now noted.
       const again = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
       assert.equal(again.dispatch, "sent", JSON.stringify(again));
-      assert.equal((await prompted(cid)).length, 1, "nothing more was sent");
-      assert.equal((await typedInto(cid)).length, 1, "and no second session was opened for the terminal's conversation");
+      assert.deepEqual([(await prompted(cid)).length, (await typedInto(cid)).length], [1, 1], "the same command, and no second session for the terminal's conversation");
       const it = await item(out.item_id);
-      assert.equal(it.params.queued, undefined);
-      assert.equal(it.params.open_cmd_seqs.length, 1, "its end will be read as the task's");
-    } finally {
-      await w.q("DROP TRIGGER IF EXISTS d43g_fail ON claw_work_item_events");
-      await w.q("DROP FUNCTION IF EXISTS d43g_fail_once()");
-      await w.q("DROP SEQUENCE IF EXISTS d43g_fail");
-    }
+      assert.deepEqual([it.params.queued, it.params.open_cmd_seqs.length], [undefined, 1]);
+    } finally { await undo(); }
   });
 
-  test("D43i a send now whose command went and is noted late, after its turn ended: the end is read when it is noted, and the task is answered", async () => {
+  test("D43i the same, when the turn ended before the command was noted: the end is read when it is noted, and the task is answered", async () => {
     const alice = await w.user("alice");
     await w.subscribe("alice");
-    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
-    const seatId = await terminalSeat(cid);
-    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1", "按发布流程发 1.2.1");
-    assert.equal(out.queued_reason, "in_terminal");
-    await w.q("CREATE SEQUENCE IF NOT EXISTS d43i_fail");
-    await w.q(`CREATE OR REPLACE FUNCTION d43i_fail_once() RETURNS trigger AS $$
-      BEGIN IF NEW.source = 'remote' AND NEW.kind = 'progress' AND nextval('d43i_fail') = 1 THEN RAISE EXCEPTION 'd43i injected'; END IF; RETURN NEW; END
-      $$ LANGUAGE plpgsql`);
-    await w.q("CREATE TRIGGER d43i_fail BEFORE INSERT ON claw_work_item_events FOR EACH ROW EXECUTE FUNCTION d43i_fail_once()");
+    const { cid, out, turn } = await waitingTask(alice);
+    const undo = await failNoting("d43i", 2);
     try {
-      const turn = await userTurn(alice, "不用等，现在发");
       await assert.rejects(tools.workSend(turn, { item_id: String(out.item_id), send_now: true }), /d43i injected/);
       const [went] = await prompted(cid);
       assert.ok(went, "its command went");
@@ -2289,47 +2303,11 @@ describe("seat dispatch", { skip }, () => {
       await collect(cid);
       await events("alice", cid, String(went!.session_id), [chunk("1.2.1 发好了"), ["turn_end", { stopReason: "end_turn", cmd_seq: Number(went!.cmd_seq) }]]);
       assert.equal((await item(out.item_id)).board_state, "in_progress", "the end went by unread");
-      // The call made again notes the command, and reads what the session gained since: its end.
       const again = await tools.workSend(turn, { item_id: String(out.item_id), send_now: true });
       assert.equal(again.dispatch, "sent", JSON.stringify(again));
       const done = await until("the task is answered", () => item(out.item_id), (r) => r.board_state === "done");
       assert.equal(done.outcome, "answered");
       assert.equal((await prompted(cid)).length, 0, "nothing more was sent (the first was collected)");
-    } finally {
-      await w.q("DROP TRIGGER IF EXISTS d43i_fail ON claw_work_item_events");
-      await w.q("DROP FUNCTION IF EXISTS d43i_fail_once()");
-      await w.q("DROP SEQUENCE IF EXISTS d43i_fail");
-    }
-  });
-  test("D43j a task stopped before its command was noted is not opened again by the late noting, and that command is cancelled", async () => {
-    const alice = await w.user("alice");
-    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
-    const seatId = await terminalSeat(cid);
-    const out = await create(await userTurn(alice, "发布"), `seat:${seatId}`, "发布 1.2.1", "按发布流程发 1.2.1");
-    assert.equal(out.queued_reason, "in_terminal");
-    await w.q("CREATE SEQUENCE IF NOT EXISTS d43j_fail");
-    await w.q(`CREATE OR REPLACE FUNCTION d43j_fail_once() RETURNS trigger AS $$
-      BEGIN IF NEW.source = 'remote' AND NEW.kind = 'progress' AND nextval('d43j_fail') = 1 THEN RAISE EXCEPTION 'd43j injected'; END IF; RETURN NEW; END
-      $$ LANGUAGE plpgsql`);
-    await w.q("CREATE TRIGGER d43j_fail BEFORE INSERT ON claw_work_item_events FOR EACH ROW EXECUTE FUNCTION d43j_fail_once()");
-    try {
-      await assert.rejects(tools.workSend(await userTurn(alice, "不用等，现在发"), { item_id: String(out.item_id), send_now: true }), /d43j injected/);
-      assert.equal((await prompted(cid)).length, 1, "its command went, unnoted");
-      const sentId = `errand:${String(out.item_id)}:${Number((await item(out.item_id)).generation)}`;
-      // The user stops the task: it waits in the queue as far as Claw knows, so there is nothing running to cancel.
-      await tools.workStop(await userTurn(alice, "不要了"), { item_id: String(out.item_id), reason: "not needed" });
-      assert.deepEqual([(await item(out.item_id)).board_state, (await item(out.item_id)).outcome], ["done", "stopped"]);
-      // A late noting of that command (a repair, or a duplicate of it sent again) finds the task closed and leaves it so.
-      const cancels = async () => (await w.q("SELECT 1 FROM claw_remote_commands WHERE connector_id = $1 AND type = 'cancel'", [cid])).length;
-      assert.equal(await cancels(), 0, "the stop had no session to cancel");
-      await dispatch.noteIssuedPrompt("alice", String(out.item_id), sentId);
-      const after = await item(out.item_id);
-      assert.deepEqual([after.board_state, after.outcome, after.params.open_cmd_seqs.length], ["done", "stopped", 0], JSON.stringify(after.params));
-      assert.equal(await cancels(), 1, "and the command the stop did not know of is cancelled, so the terminal does not run what the user stopped");
-    } finally {
-      await w.q("DROP TRIGGER IF EXISTS d43j_fail ON claw_work_item_events");
-      await w.q("DROP FUNCTION IF EXISTS d43j_fail_once()");
-      await w.q("DROP SEQUENCE IF EXISTS d43j_fail");
-    }
+    } finally { await undo(); }
   });
 });
