@@ -142,6 +142,59 @@ describe("a prompt Claude Code put back into the box and the person sent again",
     assert.deepEqual(told(tail.poll(), words), ["retracted: prompt two", "prompt: prompt two, edited", "agent: answer two", "turn_done"]);
   });
 
+  test("a prompt put back is still taken back when the attachment its replacement follows is too long to be read (over a megabyte)", () => {
+    const all = lines("esc-before-output-first-prompt-with-hooks.jsonl");
+    const resent = promptAt(all, "prompt one, edited");
+    const attachmentsOfFirst = all.slice(promptAt(all, "prompt one") + 1, resent).map((l) => JSON.parse(l) as { type?: string; uuid?: string; parentUuid?: string });
+    const lastAttachment = attachmentsOfFirst.filter((d) => d.type === "attachment").at(-1);
+    assert.ok(lastAttachment?.uuid);
+    // (written as Claude Code writes it: the id of the line and its type come after the payload; the line is longer than a read is held)
+    const huge = (uuid: string, parent: string | undefined) =>
+      `{"parentUuid":"${String(parent)}","isSidechain":false,"attachment":{"type":"prompt_snapshot","text":"${"x".repeat(1_500_000)}"},"type":"attachment","uuid":"${uuid}","timestamp":"2026-12-03T07:31:57.000Z","sessionId":"5e5510a0-0000-4000-8000-000000000001","version":"2.1.335"}`;
+    const hugeId = "c1a0ff03-0000-4000-8000-00000000ff03";
+    // the replacement hangs from the huge attachment, which hangs from the first prompt's last attachment
+    const resentDoc = JSON.parse(all[resent] as string) as Record<string, unknown>;
+    const replacement = JSON.stringify({ ...resentDoc, parentUuid: hugeId });
+    const before = all.slice(0, resent);
+    const withHuge = [...before, huge(hugeId, lastAttachment.uuid), replacement, ...all.slice(resent + 1)];
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    fs.writeFileSync(file, "");
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    const words = wordsById(all);
+    fs.appendFileSync(file, withHuge.map((l) => `${l}\n`).join(""));
+    const got = told(tail.poll(), words);
+    // (the huge line says nothing to show; the prompt it makes no difference to was never sent: one look, only the replacement)
+    assert.deepEqual(got.slice(0, 1), ["prompt: prompt one, edited"]);
+    // and read in two looks, the first prompt having been shown: it is taken back
+    const file2 = path.join(tmpdir("cc-rewind-"), "t2.jsonl");
+    fs.writeFileSync(file2, "");
+    const tail2 = new TranscriptTail(() => file2);
+    tail2.fromEnd();
+    fs.appendFileSync(file2, [...before, huge(hugeId, lastAttachment.uuid)].map((l) => `${l}\n`).join(""));
+    assert.deepEqual(told(tail2.poll(), words), ["prompt: prompt one"]);
+    fs.appendFileSync(file2, [replacement, ...all.slice(resent + 1)].map((l) => `${l}\n`).join(""));
+    assert.deepEqual(told(tail2.poll(), words).slice(0, 2), ["retracted: prompt one", "prompt: prompt one, edited"]);
+  });
+
+  test("a line too long to be read whose place cannot be told lets go of what waits: no prompt is taken back that may have been answered", () => {
+    const all = lines("esc-before-output-later-turn.jsonl");
+    const first = promptAt(all, "prompt two");
+    const resent = promptAt(all, "prompt two, edited");
+    const file = path.join(tmpdir("cc-rewind-"), "t.jsonl");
+    fs.writeFileSync(file, "");
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    const words = wordsById(all);
+    fs.appendFileSync(file, all.slice(0, first + 1).map((l) => `${l}\n`).join(""));
+    tail.poll();
+    // (a line of 1.5 MB that does not start as Claude Code's lines do: it may be an answer under the prompt)
+    fs.appendFileSync(file, `{"odd":"${"y".repeat(1_500_000)}"}\n`);
+    fs.appendFileSync(file, all.slice(resent - 1).map((l) => `${l}\n`).join(""));
+    const got = told(tail.poll(), words);
+    assert.ok(!got.some((w) => w.startsWith("retracted")), got.join(" | "));
+  });
+
   test("a restarted watch reaches back over the large attachments Claude Code writes under a prompt to find the prompt it had shown", () => {
     const all = lines("esc-before-output-later-turn.jsonl");
     const first = promptAt(all, "prompt two");

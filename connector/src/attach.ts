@@ -1784,6 +1784,21 @@ function rewindEntry(doc: Record<string, unknown>, updates: TranscriptUpdate[]):
   return { uuid: doc.uuid, parent, kind };
 }
 
+/**
+ * What a transcript line too long to be read (a `prompt_snapshot` attachment can pass a megabyte) is to the watch for prompts taken back,
+ * from its start (`{"parentUuid":…,"isSidechain":…,`) and its end (`…,"type":"attachment","uuid":"…","timestamp":…`), which is where
+ * Claude Code writes them: an attachment under a prompt keeps the prompt waiting, and the prompt that follows the attachment is still
+ * known to follow it. `null`: a sub-agent's line, or one whose place cannot be told (then what is waiting is let go, see the caller).
+ */
+function oversizedEntry(head: string, tail: string): RewindEntry | null | "unknown" {
+  if (/"isSidechain":true/.test(head)) return null;
+  const parent = /^\{"parentUuid":(?:null|"([^"]{1,64})")/.exec(head);
+  const own = /"type":"(attachment|user|assistant|system)","uuid":"([^"]{1,64})"/.exec(tail);
+  const uuid = own?.[2] ?? [...tail.matchAll(/"uuid":"([^"]{1,64})"/g)].at(-1)?.[1];
+  if (!parent || !uuid) return "unknown";
+  return { uuid, parent: parent[1] ?? null, kind: own?.[1] === "attachment" ? "attachment" : "other" };
+}
+
 /** Removes the updates of the prompt `id` from `updates` (all its blocks of text); whether there were any. */
 function dropPrompt(updates: TranscriptUpdate[], id: string): boolean {
   let kept = 0;
@@ -1878,6 +1893,9 @@ const TAIL_READ_BYTES = 256 * 1024;
 const TAIL_LOOK_BYTES = 32 * 1024 * 1024;
 /** A line longer than this (one huge tool result) is skipped rather than held. */
 const TAIL_MAX_LINE = 1024 * 1024;
+/** Of a line too long to hold, the start and the end are kept, to tell where it hangs in the conversation (see {@link oversizedEntry}). */
+const SKIP_HEAD = 512;
+const SKIP_TAIL = 1024;
 /** How many of the backlog's updates are passed on. */
 export const TAIL_BACKLOG_UPDATES = 20;
 /**
@@ -1897,6 +1915,9 @@ export class TranscriptTail {
   private offset: number | null = null;
   private partial = "";
   private skipping = false;
+  /** Of a line being skipped (too long to hold), its start and its end so far. */
+  private skipHead = "";
+  private skipTail = "";
   /** A read can end inside a character; the decoder keeps its first bytes for the next one. */
   private decoder = new StringDecoder("utf8");
   /** Which prompts Claude Code took back into the terminal's box, as the lines read so far say. */
@@ -1914,13 +1935,16 @@ export class TranscriptTail {
       const doc = line ? parseLine(line) : null;
       if (!doc) continue;
       const updates = docUpdates(doc);
-      const entry = rewindEntry(doc, updates);
-      for (const id of entry ? this.rewinds.see(entry) : []) {
-        if (dropPrompt(out, id)) continue;
-        const at = docTime(doc);
-        out.push({ type: "user_message_retracted", update: { messageId: id }, ...(at !== undefined ? { at } : {}) });
-      }
+      this.see(rewindEntry(doc, updates), out, docTime(doc));
       for (const u of updates) out.push(u);
+    }
+  }
+
+  /** The prompts `entry` takes back are dropped from `out` when their update is in it, else told as taken back. */
+  private see(entry: RewindEntry | null, out: TranscriptUpdate[], at: number | undefined): void {
+    for (const id of entry ? this.rewinds.see(entry) : []) {
+      if (dropPrompt(out, id)) continue;
+      out.push({ type: "user_message_retracted", update: { messageId: id }, ...(at !== undefined ? { at } : {}) });
     }
   }
 
@@ -1938,6 +1962,7 @@ export class TranscriptTail {
       this.offset = start + n;
       this.decoder = new StringDecoder("utf8");
       this.rewinds.reset();
+      this.skipping = false;
       // Through the decoder: a read that ends inside a character keeps its first bytes for the next poll.
       let text = this.decoder.write(buf.subarray(0, n));
       // The first line is cut in the middle unless the read began at the start.
@@ -1962,6 +1987,7 @@ export class TranscriptTail {
   fromEnd(): void {
     const file = this.locate();
     this.partial = "";
+    this.skipping = false;
     this.decoder = new StringDecoder("utf8");
     this.rewinds.reset();
     this.offset = null;
@@ -1998,7 +2024,7 @@ export class TranscriptTail {
       fd = fs.openSync(file, "r");
       const size = fs.fstatSync(fd).size;
       if (this.offset === null) this.offset = 0;   // it did not exist when the watch began: all of it is new
-      if (size < this.offset) { this.offset = size; this.partial = ""; this.decoder = new StringDecoder("utf8"); this.rewinds.reset(); return []; }
+      if (size < this.offset) { this.offset = size; this.partial = ""; this.skipping = false; this.decoder = new StringDecoder("utf8"); this.rewinds.reset(); return []; }
       if (size === this.offset) return [];
       const out: TranscriptUpdate[] = [];
       const until = Math.min(size, this.offset + TAIL_LOOK_BYTES);
@@ -2020,17 +2046,44 @@ export class TranscriptTail {
   }
 
   private take(chunk: string, out: TranscriptUpdate[]): void {
-    const text = this.partial + chunk;
+    let more = chunk;
+    if (this.skipping) {
+      // (the rest of a line too long to hold: only its end is kept)
+      const nl = more.indexOf("\n");
+      if (nl < 0) { this.skipTail = (this.skipTail + more).slice(-SKIP_TAIL); return; }
+      this.skipTail = (this.skipTail + more.slice(0, nl)).slice(-SKIP_TAIL);
+      this.skipping = false;
+      this.skipped(out);
+      more = more.slice(nl + 1);
+    }
+    const text = this.partial + more;
     const end = text.lastIndexOf("\n");
     if (end < 0) {
       this.partial = text;
-      if (this.partial.length > TAIL_MAX_LINE) { this.partial = ""; this.skipping = true; }
+      if (this.partial.length > TAIL_MAX_LINE) this.startSkipping();
       return;
     }
     this.partial = text.slice(end + 1);
     const lines = text.slice(0, end).split("\n");
-    if (this.skipping) { lines.shift(); this.skipping = false; }   // the rest of a line too long to hold
-    if (this.partial.length > TAIL_MAX_LINE) { this.partial = ""; this.skipping = true; }
+    if (this.partial.length > TAIL_MAX_LINE) this.startSkipping();
     this.fold(lines, out);
+  }
+
+  /** The line being held is too long: it is let go, but for its start and its end. */
+  private startSkipping(): void {
+    this.skipHead = this.partial.slice(0, SKIP_HEAD);
+    this.skipTail = this.partial.slice(-SKIP_TAIL);
+    this.partial = "";
+    this.skipping = true;
+  }
+
+  /** A line too long to hold ended: it says nothing to show, but where it hangs matters to the watch for prompts taken back. */
+  private skipped(out: TranscriptUpdate[]): void {
+    const entry = oversizedEntry(this.skipHead, this.skipTail);
+    // (a line whose place cannot be told may be anything under a prompt: what waits is let go rather than taken back wrongly)
+    if (entry === "unknown") this.rewinds.reset();
+    else this.see(entry, out, undefined);
+    this.skipHead = "";
+    this.skipTail = "";
   }
 }
