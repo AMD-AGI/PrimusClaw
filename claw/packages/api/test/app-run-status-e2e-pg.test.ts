@@ -14,12 +14,12 @@
  * Here the run is created through the API's task route, driven by Brain's real
  * AppRunner through the API's internal routes, against a real Postgres (skipped
  * without DATABASE_URL, and a skip is not a pass). The sandbox is made by Brain's
- * real `ensureAppSandbox` and SaFE provider against a stand-in SaFE over HTTP,
- * answering in the shapes the platform answers with; the application runs in a
+ * real `ensureAppSandbox` and sandbox provider against a stand-in E2B control plane
+ * over HTTP, answering in the shapes the platform answers with; the application runs in a
  * real `sh`, and writes its own `exit.json`.
  *
  * Coverage:
- *   L  pending (queued, workload id shown) -> running -> ended, `since` moving at
+ *   L  pending (queued, sandbox id shown) -> running -> ended, `since` moving at
  *      each step, on both routes; the outcome `exited` with the application's
  *      return code, `final`, and its `error` masked and cut to 300 characters
  *   one run per cause the runner can reach: restarts_exhausted, start_failed,
@@ -61,23 +61,24 @@ const OWNER_KEY = "pk-owner-app-status";
 /** A credential shaped like a GitHub token, made here so it is plainly not one. */
 const LEAKED = `ghp_${"Q7vR2mK9xT4wL8nB3cF6hJ1dS5gP0aZyE2uX".slice(0, 36)}`;
 
-/** What the stand-in SaFE does with the next run's sandbox. */
+/** What the stand-in control plane does with the next run's sandbox. */
 interface SafeScript {
   create: "ok" | "rejected" | "5xx" | "rejected_once";
-  /** What a read of a created workload answers until `release`. */
+  /** What a read of a created sandbox answers until `release`. */
   poll: "pending" | "running" | "unschedulable" | "admin_failed";
 }
 let script: SafeScript = { create: "ok", poll: "running" };
 let released = false;
 let creates = 0;
 /**
- * Live workloads: id -> the run it was created for, whether it was stopped, and whether
- * it is a reader (the small sandbox a run makes to look at its state directory after
+ * Created sandboxes: id -> its create metadata, whether it was killed, and whether it
+ * is a reader (the small sandbox a run makes to look at its state directory after
  * losing its own), which this stand-in always starts at once.
  */
-const workloads = new Map<string, { runId: string; stopped: boolean; reader: boolean }>();
+const workloads = new Map<string, { metadata: Record<string, string>; stopped: boolean; reader: boolean }>();
 
-const wid = () => `claw-${Date.now()}-sandbox-${Math.random().toString(36).slice(2, 7)}`;
+const wid = () => `sbx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+const SANDBOX_ID = /^sbx-\d+-[a-z0-9]+$/;
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
@@ -87,7 +88,28 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-/** SaFE's workload API as this test needs it, in the shapes the live platform answers with. */
+/** A sandbox detail (`GET /sandboxes/{id}`) as the control plane answers it for `w` now. */
+function detailOf(id: string, w: { stopped: boolean; reader: boolean }): Record<string, unknown> {
+  if (w.stopped) return { sandboxID: id, state: "ended", endReason: "killed" };
+  if (released || script.poll === "running" || w.reader) {
+    return { sandboxID: id, state: "running", pods: [{ name: `${id}-0`, phase: "Running", node: "node-a1" }] };
+  }
+  if (script.poll === "admin_failed") {
+    return {
+      sandboxID: id, state: "ended",
+      endReason: "sandbox_create_failed: FailedCreatePod: pods is forbidden: exceeded quota: sandbox-quota, requested: cpu=4, limited: cpu=2",
+    };
+  }
+  if (script.poll === "unschedulable") {
+    return {
+      sandboxID: id, state: "pending", workloadPhase: "NotReady",
+      pendingReason: "In queue - waiting for scale-up - 0/3 nodes are available: 3 node(s) were unschedulable.",
+    };
+  }
+  return { sandboxID: id, state: "pending", queuePosition: 2, pendingReason: "In queue - insufficient resources" };
+}
+
+/** The E2B API and SaFE workspace read as this test needs them, in the shapes the live platform answers with. */
 function startFakeSafe(): Promise<{ url: string; server: Server }> {
   const server = createServer(async (req, res) => {
     const raw = await readBody(req);
@@ -99,21 +121,22 @@ function startFakeSafe(): Promise<{ url: string; server: Server }> {
     if (req.method === "GET" && url.pathname === `/api/v1/workspaces/${WORKSPACE}`) {
       return send(200, { workspaceId: WORKSPACE });
     }
-    if (req.method === "GET" && url.pathname === "/api/v1/workloads") {
-      const runId = url.searchParams.get("envValue");
-      const items = [...workloads].filter(([, w]) => w.runId === runId && !w.stopped).map(([id]) => ({
-        workloadId: id, phase: released || script.poll === "running" ? "Running" : "Pending",
-        groupVersionKind: { kind: "Sandbox" },
-      }));
-      return send(200, { items, totalCount: items.length });
+    if (req.method === "GET" && url.pathname === "/sandboxes") {
+      const want = [...new URLSearchParams(url.searchParams.get("metadata") ?? "")];
+      const rows = [...workloads]
+        .filter(([, w]) => want.every(([k, v]) => w.metadata[k] === v))
+        .map(([id, w]) => ({ id, state: String(detailOf(id, w).state), metadata: w.metadata }))
+        .filter((r) => r.state === "running" || r.state === "pending")
+        .map((r) => ({ sandboxID: r.id, state: r.state, startedAt: new Date().toISOString(), metadata: r.metadata }));
+      return send(200, rows);
     }
-    if (req.method === "POST" && url.pathname === "/api/v1/workloads") {
+    if (req.method === "POST" && url.pathname === "/sandboxes") {
       creates += 1;
-      const body = JSON.parse(raw) as { env?: Record<string, string> };
+      const body = JSON.parse(raw) as { metadata?: Record<string, string> };
       if (script.create === "rejected" || (script.create === "rejected_once" && creates === 1)) {
         return send(400, {
-          errorCode: "Primus.00002",
-          errorMessage: "admission webhook \"vworkload.kb.io\" denied the request: Bad request. "
+          code: 400,
+          message: "admission webhook \"vworkload.kb.io\" denied the request: Bad request. "
             + `timeout 64800 exceeds the qos limit of 10800 seconds for scope Sandbox; token ${LEAKED}`,
         });
       }
@@ -122,32 +145,17 @@ function startFakeSafe(): Promise<{ url: string; server: Server }> {
         return res.end("upstream connect error or disconnect/reset before headers.\nreset reason: overflow");
       }
       const id = wid();
-      workloads.set(id, { runId: String(body.env?.CLAW_APP_RUN_ID ?? ""), stopped: false, reader: body.env?.CLAW_APP_RUN_ID === undefined });
-      return send(200, { workloadId: id });
+      const metadata = body.metadata ?? {};
+      workloads.set(id, { metadata, stopped: false, reader: metadata["agent-sandbox.io/label.primus-claw/component"] === "app-reader" });
+      return send(201, { sandboxID: id });
     }
-    const one = /^\/api\/v1\/workloads\/([^/]+)(\/stop)?$/.exec(url.pathname);
+    const one = /^\/sandboxes\/([^/]+)$/.exec(url.pathname);
     if (one) {
-      const w = workloads.get(decodeURIComponent(one[1]!));
-      if (!w) return send(404, { errorMessage: "not found" });
-      if (req.method !== "GET") { w.stopped = true; return send(200, {}); }
-      if (w.stopped) return send(200, { phase: "Stopped" });
-      if (released || script.poll === "running" || w.reader) return send(200, { phase: "Running", pods: [{ adminNodeName: "node-a1" }] });
-      if (script.poll === "admin_failed") {
-        return send(200, {
-          phase: "Failed",
-          conditions: [{
-            type: "AdminFailed", status: "True", reason: "FailedCreatePod",
-            message: "pods is forbidden: exceeded quota: sandbox-quota, requested: cpu=4, limited: cpu=2",
-          }],
-        });
-      }
-      if (script.poll === "unschedulable") {
-        return send(200, {
-          phase: "NotReady", queuePosition: null, pods: null,
-          message: "In queue - waiting for scale-up - 0/3 nodes are available: 3 node(s) were unschedulable.",
-        });
-      }
-      return send(200, { phase: "Pending", queuePosition: 2, pods: null, message: "In queue - insufficient resources" });
+      const id = decodeURIComponent(one[1]!);
+      const w = workloads.get(id);
+      if (!w) return send(404, { code: 404, message: "not found" });
+      if (req.method === "DELETE") { w.stopped = true; res.writeHead(204); return res.end(); }
+      return send(200, detailOf(id, w));
     }
     return send(200, {});
   });
@@ -351,7 +359,7 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     return { taskId, result, ...(await readBoth(taskId)) };
   }
 
-  test("L: pending while queued, running once SaFE says Running, ended after; the outcome as stable fields", async () => {
+  test("L: pending while queued, running once the control plane says running, ended after; the outcome as stable fields", async () => {
     script = { create: "ok", poll: "pending" };
     const error = `Traceback (most recent call last): RuntimeError: upstream said Authorization: Bearer ${LEAKED} `
       + `and GITHUB_TOKEN=${LEAKED}\n` + "x".repeat(400);
@@ -361,18 +369,19 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     const done = runner.run(AbortSignal.timeout(60_000));
 
     // Queued: the task reads running, its sandbox does not.
-    await until("a workload id while queued", async () => (await readRun(taskId)).app?.sandbox.workload_id !== "");
+    await until("a sandbox id while queued", async () => (await readRun(taskId)).app?.sandbox.workload_id !== "");
     const queued = await readBoth(taskId);
     assert.equal(queued.task.status, "running", "the task reads running as soon as it is accepted");
     assert.equal(queued.app.sandbox.state, "pending");
-    assert.match(queued.app.sandbox.workload_id, /^claw-\d+-sandbox-[a-z0-9]+$/);
+    assert.match(queued.app.sandbox.workload_id, SANDBOX_ID);
+    assert.equal(detailOf(queued.app.sandbox.workload_id, workloads.get(queued.app.sandbox.workload_id)!).state, "pending");
     assert.equal(queued.run.placement.workload_id, queued.app.sandbox.workload_id, "placement names the app sandbox");
     assert.equal(queued.app.outcome, null);
     const pendingSince = Date.parse(queued.app.sandbox.since);
     assert.ok(Number.isFinite(pendingSince));
     assert.equal(await rowState(taskId), "provisioning");
 
-    // Running: SaFE answers Running, the runner moves on, the application starts and waits.
+    // Running: the control plane answers running, the runner moves on, the application starts and waits.
     await new Promise((r) => setTimeout(r, 30));
     released = true;
     await until("the sandbox running", async () => (await readRun(taskId)).app.sandbox.state === "running");
@@ -504,7 +513,7 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     assert.ok(!a.outcome.error.includes(token));
   });
 
-  test("cause sandbox_rejected: SaFE refused the create; the platform's words, masked, are the error", async () => {
+  test("cause sandbox_rejected: the control plane refused the create; the platform's words, masked, are the error", async () => {
     script = { create: "rejected", poll: "running" };
     const r = await runToEnd(manifest());
     assert.equal(r.result.kind === "ended" && r.result.outcome.reason, "app run ended: restarts exhausted", "the prose is as it was");
@@ -678,7 +687,7 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
         outcome: { cause: "exited", returncode: 0, final: true, error: null },
       }, "read from the run's state");
       assert.ok(Number.isFinite(Date.parse(done.last_exit.at)));
-      assert.match(done.sandbox.workload_id, /^claw-\d+-sandbox-/);
+      assert.match(done.sandbox.workload_id, SANDBOX_ID);
       await q("ALTER TABLE claw_app_runs RENAME TO claw_app_runs_gone");
       assert.equal((await readRun(taskId)).app, null);
       assert.equal((await readTask(taskId)).app, null);

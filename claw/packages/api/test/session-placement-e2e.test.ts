@@ -59,6 +59,7 @@ await new Promise<void>((resolve) => safe.listen(0, "127.0.0.1", resolve));
 const SAFE = `http://127.0.0.1:${(safe.address() as AddressInfo).port}`;
 process.env.SAFE_API_URL = SAFE;
 process.env.E2B_API_URL = SAFE;
+process.env.SANDBOX_ROUTER_URL = SAFE;
 // Read when Brain's config loads: an InferaDeployment's SSH key is derived from it.
 process.env.AUTH_INTERNAL_TOKEN ??= "test-internal-token";
 
