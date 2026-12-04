@@ -452,11 +452,15 @@ test("control: the same sandbox registered under hands.* IS stopped by the sweep
 
 // --- node name ------------------------------------------------------------
 
-test("the node name comes from the workload detail, and is null when there is none", async () => {
+test("the node name comes from the sandbox detail, and is null when there is none", async () => {
   const detail = (body: unknown) => (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
   assert.equal(
-    await readSandboxNodeName("wl-1", "pk", detail({ pods: [{ phase: "Running", adminNodeName: "node-7" }] })),
+    await readSandboxNodeName("sbx-1", "pk", detail({ state: "running", pods: [{ phase: "Running", node: "node-7" }] })),
     "node-7",
+  );
+  assert.equal(
+    await readSandboxNodeName("sbx-1", "pk", detail({ state: "ended", endPod: { phase: "Failed", node: "node-8" } })),
+    "node-8",
   );
   assert.equal(await readSandboxNodeName("wl-1", "pk", detail({ pods: [] })), null);
   assert.equal(await readSandboxNodeName("wl-1", "pk", (async () => new Response("", { status: 500 })) as typeof fetch), null);

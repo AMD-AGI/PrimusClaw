@@ -104,3 +104,34 @@ export function platformFactsFromWorkloadDetail(
   if (!message && !node && !containerReason && exitCode === null) return null;
   return { message, node, exitCode, containerReason };
 }
+
+/**
+ * What the platform says about a sandbox's ending, from an E2B sandbox detail
+ * (`GET /sandboxes/{id}`): the `endPod` an ended sandbox recorded, else the
+ * decisive pod of its `pods`. Null when the detail carries neither.
+ */
+export function platformFactsFromSandboxDetail(
+  detail: Record<string, unknown> | null | undefined,
+): PlatformFacts | null {
+  if (!detail) return null;
+  const end = detail.endPod;
+  if (end && typeof end === "object") {
+    const e = end as Record<string, unknown>;
+    const pod: RawPod = {
+      phase: e.phase,
+      failedMessage: e.message,
+      adminNodeName: e.node,
+      containers: [{ exitCode: e.exitCode, reason: e.reason }],
+    };
+    return platformFactsFromWorkloadDetail({ pods: [pod] });
+  }
+  const raw = Array.isArray(detail.pods) ? (detail.pods as Array<Record<string, unknown> | null>) : [];
+  const pods: RawPod[] = raw.map((p) => ({
+    phase: p?.phase,
+    failedMessage: p?.message,
+    adminNodeName: p?.node,
+    containers: p?.containers,
+    endTime: p?.endTime,
+  }));
+  return platformFactsFromWorkloadDetail({ pods });
+}
