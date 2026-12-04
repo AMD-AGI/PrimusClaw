@@ -36,22 +36,23 @@ afterEach(() => {
   for (const r of restore.splice(0)) r();
 });
 
-/** An in-memory SaFE: the workload list and the provider that fills it. */
+/**
+ * An in-memory control plane: the E2B sandbox list and the provider that fills
+ * it. A workload pushed without labels takes the app labels of its run env.
+ */
 function fakeSafe() {
   const workloads: Array<{ id: string; env: Record<string, string>; phase: string; labels?: Record<string, string> }> = [];
   const created: SandboxCreateParams[] = [];
   const stopped: string[] = [];
   let listStatus = 200;
-  let extraItems: Array<Record<string, unknown>> = [];
   let listCalls = 0;
-  const listedWorkspaces: string[] = [];
   let createFailsAfterProvisioned: Error | null = null;
   const provider = {
     kind: "safe-workload",
     async create(p: SandboxCreateParams): Promise<SandboxInstance> {
       created.push(p);
       const id = `wl-${workloads.length + 1}`;
-      workloads.push({ id, env: p.env, phase: "Running" });
+      workloads.push({ id, env: p.env, phase: "Running", labels: p.labels });
       await p.onProvisioned?.(id);
       if (createFailsAfterProvisioned) throw createFailsAfterProvisioned;
       // Like the real provider, the handle it returns names a Hands URL.
@@ -61,30 +62,31 @@ function fakeSafe() {
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
   restore.push(bindSandboxProviders({ safeWorkload: provider }));
+  const labelsOf = (w: (typeof workloads)[number]): Record<string, string> => w.labels
+    ?? (w.env.CLAW_APP_RUN_ID ? { "primus-claw/component": "app", "primus-claw/app-run-id": w.env.CLAW_APP_RUN_ID } : {});
   const fetch = (async (input: unknown) => {
-    const url = new URL(String(input), "http://safe.test");
+    const url = new URL(String(input), "http://e2b.test");
     if (listStatus !== 200) return new Response("nope", { status: listStatus });
-    // Like SaFE for a user who is not a system-admin: a list that names no
-    // workspace is refused (an eval-identity run looped on 403).
-    const workspaceId = url.searchParams.get("workspaceId");
-    listedWorkspaces.push(workspaceId ?? "");
-    if (!workspaceId) return new Response(JSON.stringify({ errorMessage: "forbidden" }), { status: 403 });
-    const envValue = url.searchParams.get("envValue");
     listCalls++;
-    // Newest first, like the real list. The phase filter is deliberately NOT
-    // applied: a SaFE where it does not take effect returns every phase.
-    const items = [...workloads].reverse()
-      .filter((w) => w.env[url.searchParams.get("envKey") ?? ""] === envValue)
-      .map((w) => ({ workloadId: w.id, phase: w.phase, groupVersionKind: { kind: "Sandbox" }, ...(w.labels ? { labels: w.labels } : {}) }));
-    const all = [...items, ...extraItems];
-    const offset = Number(url.searchParams.get("offset") ?? 0), limit = Number(url.searchParams.get("limit") ?? 50);
-    return new Response(JSON.stringify({ totalCount: all.length, items: all.slice(offset, offset + limit) }), { status: 200 });
+    const want = [...new URLSearchParams(url.searchParams.get("metadata") ?? "").entries()]
+      .map(([k, v]) => [k.replace(/^agent-sandbox\.io\/label\./, ""), v] as const);
+    // Ended sandboxes are not listed; the start time orders them.
+    const items = workloads
+      .map((w, i) => ({ w, i }))
+      .filter(({ w }) => w.phase === "Running" || w.phase === "Pending")
+      .filter(({ w }) => want.every(([k, v]) => labelsOf(w)[k] === v))
+      .map(({ w, i }) => ({
+        sandboxID: w.id,
+        state: w.phase === "Running" ? "running" : "pending",
+        startedAt: `2026-01-01T00:00:${String(i).padStart(2, "0")}Z`,
+        metadata: Object.fromEntries(Object.entries(labelsOf(w)).map(([k, v]) => [`agent-sandbox.io/label.${k}`, v])),
+      }));
+    return new Response(JSON.stringify(items), { status: 200 });
   }) as typeof globalThis.fetch;
   return {
-    workloads, created, stopped, fetch, listedWorkspaces,
+    workloads, created, stopped, fetch,
     get listCalls() { return listCalls; },
     failList() { listStatus = 503; },
-    withExtraItems(x: Array<Record<string, unknown>>) { extraItems = x; },
     failCreateAfterProvisioned(e: Error) { createFailsAfterProvisioned = e; },
   };
 }
@@ -130,7 +132,7 @@ test("an app sandbox carries the session, component and run labels, via the shar
   assert.equal(p.platformKey, "pk");
   assert.equal(p.env.FROM_SPEC, "1", "the spec's plain settings are baked in at create time, as the spec contract says");
   assert.equal(p.env.CLAW_APP_RUN_ID, "run-1");
-  // Session teardown deletes what it finds by this env: an app sandbox must not carry it.
+  // The app sandbox is the run's alone: it does not carry the session env.
   assert.equal(p.env.CLAW_SESSION_ID, undefined);
   assert.deepEqual(recorded, [["run-1", "wl-1"]], "the id is recorded");
 });
@@ -146,7 +148,6 @@ test("the app runs in the run's workspace and is looked up there, whatever its r
   assert.equal(out.created, true);
   assert.equal(safe.created[0]!.namespace, "pool-gpu");
   assert.equal(out.instance.namespace, "pool-gpu");
-  assert.deepEqual(safe.listedWorkspaces, ["pool-gpu"], "the lookup names the workspace, or SaFE refuses a non-admin");
   // A GPU app keeps its named workspace too.
   const gpu = fakeSafe();
   const gpuRun = run({ workspaceId: "pool-gpu", sandboxSpec: { ...hosted.sandboxSpec, resources: { cpu: "32", gpu: "8" } } });
@@ -376,18 +377,6 @@ test("a spec with no timeout gets the platform default, not the provider's maxim
   // What SaFE is sent is what the provider makes of the argument (it adds its shutdown buffer).
   assert.equal(workloadTimeoutSeconds(safe.created[0]!.timeoutSec, null), SANDBOX_DEFAULT_TIMEOUT_SECONDS);
   assert.ok(Number(safe.created[0]!.timeoutSec) > 0);
-});
-
-test("the pagination stop compares items seen with the total: other kinds and id-less rows do not cause extra pages or a false overflow", async () => {
-  const safe = fakeSafe();
-  await ensureAppSandbox(run(), { fetch: safe.fetch, recordWorkloadId: async () => {} });
-  // 200 rows the lookup must ignore (wrong kind), more than LIST_MAX_PAGES * page size would allow if it counted kept rows.
-  safe.withExtraItems(Array.from({ length: 150 }, (_, i) => ({ workloadId: `job-${i}`, phase: "Running", groupVersionKind: { kind: "PyTorchJob" } })));
-  const before = safe.listCalls;
-  const out = await ensureAppSandbox(run({ sandboxWorkloadId: "wl-1" }), { fetch: safe.fetch, recordWorkloadId: async () => {} });
-  assert.equal(out.workloadId, "wl-1");
-  assert.equal(out.created, false);
-  assert.equal(safe.listCalls - before, 4, "151 rows at 50 a page: the pages that exist, no more");
 });
 
 test("an adopted instance names no Hands URL: there is no Hands in an app sandbox", async () => {

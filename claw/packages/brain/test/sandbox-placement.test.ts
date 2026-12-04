@@ -53,7 +53,7 @@ function capturingCreate() {
 }
 
 /** SaFE's list answers that the run has no live sandbox yet. */
-const emptyList = (async () => new Response(JSON.stringify({ totalCount: 0, items: [] }), { status: 200 })) as typeof fetch;
+const emptyList = (async () => new Response("[]", { status: 200 })) as typeof fetch;
 
 test("B1 an application's sandbox and reader carry the session's node labels", async () => {
   const c = capturingCreate();
@@ -164,22 +164,20 @@ test("B3 ensureHands refuses a placement that fails the check before a DAG handl
 // --- B4 adopting an application's live sandbox -----------------------------------
 
 /**
- * SaFE for the adopt path: the run's list names one live sandbox `wl-old`, whose detail
- * carries `customerLabels`. Records every path asked.
+ * The E2B list for the adopt path: the run's list names one live sandbox `sbx-old`, created
+ * with `nodeLabels` as its `node-labels` metadata (none when null). Records every path asked.
  */
-function adoptSafe(customerLabels: Record<string, string> | null) {
+function adoptE2b(nodeLabels: Record<string, string> | null) {
   const asked: string[] = [];
   const fetchImpl = (async (input: string | URL | Request) => {
-    const url = new URL(String(input), "http://safe.test");
+    const url = new URL(String(input), "http://e2b.test");
     asked.push(url.pathname);
-    if (url.pathname === "/api/v1/workloads") {
-      return new Response(JSON.stringify({
-        totalCount: 1,
-        items: [{ workloadId: "wl-old", phase: "Running", groupVersionKind: { kind: "Sandbox" } }],
-      }), { status: 200 });
-    }
-    if (url.pathname === "/api/v1/workloads/wl-old") {
-      return new Response(JSON.stringify({ workloadId: "wl-old", phase: "Running", customerLabels }), { status: 200 });
+    if (url.pathname.endsWith("/sandboxes")) {
+      const metadata: Record<string, string> = {};
+      if (nodeLabels) {
+        metadata["agent-sandbox.io/node-labels"] = Object.entries(nodeLabels).map(([k, v]) => `${k}=${v}`).join(",");
+      }
+      return new Response(JSON.stringify([{ sandboxID: "sbx-old", state: "running", metadata }]), { status: 200 });
     }
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
@@ -188,13 +186,13 @@ function adoptSafe(customerLabels: Record<string, string> | null) {
 
 test("B4 a live sandbox created without the session's labels is stopped, and one with them created", async () => {
   for (const left of [null, { "example.com/pool": "reserved" }, { ...LABELS, "example.com/extra": "x" }]) {
-    const safe = adoptSafe(left);
+    const e2b = adoptE2b(left);
     const c = capturingCreate();
     const stopped: string[] = [];
     const got = await ensureAppSandbox(appRun({ nodeLabels: LABELS }), {
-      fetch: safe.fetchImpl, recordWorkloadId: async () => {}, create: c.create, stop: async (id) => { stopped.push(id); },
+      fetch: e2b.fetchImpl, recordWorkloadId: async () => {}, create: c.create, stop: async (id) => { stopped.push(id); },
     });
-    assert.deepEqual(stopped, ["wl-old"], JSON.stringify(left));
+    assert.deepEqual(stopped, ["sbx-old"], JSON.stringify(left));
     assert.equal(got.created, true, JSON.stringify(left));
     assert.equal(c.created.length, 1);
     assert.deepEqual(c.created[0]!.nodeLabels, LABELS);
@@ -202,44 +200,36 @@ test("B4 a live sandbox created without the session's labels is stopped, and one
 });
 
 test("B4 a live sandbox created with the session's labels is adopted", async () => {
-  const safe = adoptSafe({ ...LABELS });
+  const e2b = adoptE2b({ ...LABELS });
   const c = capturingCreate();
   const stopped: string[] = [];
   const got = await ensureAppSandbox(appRun({ nodeLabels: LABELS }), {
-    fetch: safe.fetchImpl, recordWorkloadId: async () => {}, create: c.create, stop: async (id) => { stopped.push(id); },
+    fetch: e2b.fetchImpl, recordWorkloadId: async () => {}, create: c.create, stop: async (id) => { stopped.push(id); },
   });
   assert.equal(got.created, false);
-  assert.equal(got.workloadId, "wl-old");
+  assert.equal(got.workloadId, "sbx-old");
   assert.deepEqual(stopped, []);
   assert.equal(c.created.length, 0);
 });
 
-test("B4 without a placement a live sandbox is adopted as before, its detail never asked", async () => {
-  const safe = adoptSafe({ ...LABELS });
+test("B4 without a placement a live sandbox is adopted as before, with the list the only call", async () => {
+  const e2b = adoptE2b(null);
   const c = capturingCreate();
   const got = await ensureAppSandbox(appRun(), {
-    fetch: safe.fetchImpl, recordWorkloadId: async () => {}, create: c.create, stop: async () => { throw new Error("stopped"); },
+    fetch: e2b.fetchImpl, recordWorkloadId: async () => {}, create: c.create, stop: async () => { throw new Error("stopped"); },
   });
-  assert.equal(got.workloadId, "wl-old");
+  assert.equal(got.workloadId, "sbx-old");
   assert.equal(got.created, false);
-  assert.deepEqual(safe.asked, ["/api/v1/workloads"]);
+  assert.equal(e2b.asked.length, 1);
 });
 
-test("B4 a detail SaFE will not give is not read as either answer", async () => {
-  const fetchImpl = (async (input: string | URL | Request) => {
-    const url = new URL(String(input), "http://safe.test");
-    if (url.pathname === "/api/v1/workloads") {
-      return new Response(JSON.stringify({
-        totalCount: 1, items: [{ workloadId: "wl-old", phase: "Running", groupVersionKind: { kind: "Sandbox" } }],
-      }), { status: 200 });
-    }
-    return new Response("{}", { status: 503 });
-  }) as typeof fetch;
+test("B4 a list that cannot be read is not read as no sandbox", async () => {
+  const fetchImpl = (async () => new Response("{}", { status: 503 })) as typeof fetch;
   const c = capturingCreate();
   const stopped: string[] = [];
   await assert.rejects(ensureAppSandbox(appRun({ nodeLabels: LABELS }), {
     fetch: fetchImpl, recordWorkloadId: async () => {}, create: c.create, stop: async (id) => { stopped.push(id); },
-  }), /placement check failed: HTTP 503/);
+  }), /sandbox list failed: HTTP 503/);
   assert.deepEqual(stopped, []);
   assert.equal(c.created.length, 0);
 });

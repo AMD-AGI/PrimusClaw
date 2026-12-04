@@ -146,9 +146,11 @@ export function e2bLabelOf(metadata: Record<string, string>, key: string): strin
   return metadata[`${E2B_METADATA.labelPrefix}${key}`];
 }
 
-/** One listed sandbox: its id and caller metadata. */
+/** One listed sandbox: its id, state (`running` or `pending`), start time and caller metadata. */
 export interface E2bListedSandbox {
   sandboxId: string;
+  state: string;
+  startedAt: string;
   metadata: Record<string, string>;
 }
 
@@ -195,7 +197,12 @@ export async function e2bListByLabels(
     for (const row of rows) {
       const r = row && typeof row === "object" ? row as Record<string, unknown> : {};
       if (typeof r.sandboxID !== "string" || !r.sandboxID) continue;
-      items.push({ sandboxId: r.sandboxID, metadata: stringRecord(r.metadata) });
+      items.push({
+        sandboxId: r.sandboxID,
+        state: typeof r.state === "string" ? r.state : "",
+        startedAt: typeof r.startedAt === "string" ? r.startedAt : "",
+        metadata: stringRecord(r.metadata),
+      });
     }
     token = resp.headers?.get?.("x-next-token") ?? "";
     if (!token) return { items, complete: true };
@@ -217,6 +224,20 @@ function stringRecord(raw: unknown): Record<string, string> {
 export function e2bNodeLabels(nodeLabels: Record<string, string> | undefined): string | undefined {
   const entries = Object.entries(nodeLabels ?? {});
   return entries.length ? entries.map(([k, v]) => `${k}=${v}`).join(",") : undefined;
+}
+
+/**
+ * Whether a sandbox was created with exactly `nodeLabels` as its placement,
+ * read from its `node-labels` metadata.
+ */
+export function e2bPlacementMatches(metadata: Record<string, string>, nodeLabels: Record<string, string>): boolean {
+  const have = new Map<string, string>();
+  for (const pair of (metadata[E2B_METADATA.nodeLabels] ?? "").split(",")) {
+    const at = pair.indexOf("=");
+    if (at > 0) have.set(pair.slice(0, at).trim(), pair.slice(at + 1).trim());
+  }
+  const want = Object.entries(nodeLabels);
+  return have.size === want.length && want.every(([k, v]) => have.get(k) === v);
 }
 
 /** The control plane's ceiling on `agent-sandbox.io/pending-timeout`, in seconds. */
