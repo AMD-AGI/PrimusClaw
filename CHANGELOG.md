@@ -132,6 +132,18 @@ release version, and its `appVersion` stays `latest`.
   command cancels it as it cancels a command it knows of, and the sweep reads the end of a turn its task missed for over a minute. Needs no newer connector than the one that already types into terminals
   (0.1.9 or later, on a tmux pane, with `terminal_input` on); an older one reports no terminal that can be typed into, so the
   task waits as before.
+- Agent Sandbox: the E2B API covers what Claw needs to create every sandbox through it. A template may allow image and
+  resource overrides (`overrides.image`, `overrides.resources`) that a create sets through `image` and `resources`; metadata
+  `agent-sandbox.io/label.<key>`, `node-labels` and `priority` set Workload labels, required node labels and priority, with the
+  label keys a caller may set listed in `E2B_LABEL_KEY_PREFIXES` (`controlplane.config.e2bLabelKeyPrefixes`; a sealed template
+  refuses all three, and `primus-claw/session-id` is reserved for grant keys); metadata `async=true` returns `202` with a
+  pending sandbox whose `GET` reports `queuePosition`, `pendingReason`, `workloadPhase`, `pendingPods` and `endReason`. A cluster
+  template creates one multi-pod Workload from its roles, `topology` changes the roles within the template's bounds, role GPU
+  counts are bounded by `maxGpusPerSandbox`, and `GET` returns the role pods. `GET /sandboxes` takes `state=running,pending,paused`
+  (comma-separated or repeated). A running sandbox whose Workload finished is ended as `workload_finished` and its Workload
+  deleted; the grant records the pod it ended with (`endPod`), and `GET /sandboxes/{id}` reports the Workload `pods` of a pending
+  or running sandbox and the `endPod` of an ended one. Apply `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before
+  upgrading the control plane. Requests without the new fields behave as before. See `sandbox/docs/E2B.md`.
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
   run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
   with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and
