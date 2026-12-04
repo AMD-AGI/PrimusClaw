@@ -662,6 +662,32 @@ func TestReconcileDropsMissingSandbox(t *testing.T) {
 	}
 }
 
+// TestReapDeletesLeftoverWorkloadOfKilledSandbox checks the reaper deletes a
+// sandbox still present after it ended as killed, and only such sandboxes.
+func TestReapDeletesLeftoverWorkloadOfKilledSandbox(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, priv, _, reclaimer := testService(t, now)
+	svc.exists = memExists{gone: map[string]bool{"sbx-2": true}}
+	req := sampleRequest(now.Add(time.Hour))
+	req.Attestation = signGrant(t, priv, req)
+	if _, _, err := svc.Issue(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	ends := map[string]string{"sbx-1": "killed", "sbx-2": "killed", "sbx-3": "workload_finished"}
+	for _, id := range []string{"sbx-1", "sbx-2", "sbx-3"} {
+		if err := svc.Reserve(context.Background(), req.GrantID, "measurement", id, id, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.EndSandbox(context.Background(), req.GrantID, id, ends[id]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.ReapOnce(context.Background())
+	if len(reclaimer.ids) != 1 || reclaimer.ids[0] != "sbx-1" {
+		t.Fatalf("reclaimed=%v, want [sbx-1]", reclaimer.ids)
+	}
+}
+
 func TestReconcileKeepsMissingPendingSandboxWithinTemplateWindow(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	clock := now

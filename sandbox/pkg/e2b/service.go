@@ -70,7 +70,7 @@ type Service struct {
 	identity  Introspector
 	// labelKeyPrefixes are the Workload label keys a caller may set.
 	labelKeyPrefixes []string
-	// placements holds the cancel func of each async placement running in this process, by sandbox id.
+	// placements holds each async placement running in this process, by sandbox id.
 	placements sync.Map
 }
 
@@ -358,6 +358,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		return SandboxResponse{}, 0, err
 	}
 	tpl := plan.tpl
+	digest := requestDigest(body, plan.extras)
 	ref, err := s.grants.BeginSandbox(ctx, grant.BeginRequest{
 		GrantID:           grantID,
 		Role:              role,
@@ -369,6 +370,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		TimeoutSec:        plan.timeoutSec,
 		PendingTimeoutSec: int64(plan.pending / time.Second),
 		IdempotencyKey:    keys.metadata[idempotencyMetadataKey],
+		RequestDigest:     digest,
 		AccessTokenHash:   hash,
 		Metadata:          keys.metadata,
 		Sealed:            tpl.Sealed,
@@ -378,7 +380,8 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	})
 	var replay *grant.Replay
 	if errors.As(err, &replay) {
-		if ref.TemplateID != tpl.ID || (body.Timeout > 0 && ref.TimeoutSec != plan.timeoutSec) {
+		if ref.TemplateID != tpl.ID || (body.Timeout > 0 && ref.TimeoutSec != plan.timeoutSec) ||
+			(ref.RequestDigest != "" && ref.RequestDigest != digest) {
 			return SandboxResponse{}, 0, grant.Op(http.StatusConflict, "idempotency_request_mismatch", ref.ID)
 		}
 		return s.replay(ctx, grantID, ref)
@@ -612,12 +615,20 @@ func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending 
 	return result, nil
 }
 
+// placement is an async placement: cancel stops it and done is closed once it returned.
+type placement struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 // startAsync runs start in the background on a context detached from the
 // request. Kill cancels it through placements while it runs.
 func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest, avoidRaw string) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	s.placements.Store(sandboxID, cancel)
+	p := placement{cancel: cancel, done: make(chan struct{})}
+	s.placements.Store(sandboxID, p)
 	go func() {
+		defer close(p.done)
 		defer cancel()
 		defer s.placements.Delete(sandboxID)
 		_, _ = s.start(runCtx, grantID, sandboxID, pending, req, avoidRaw)
@@ -761,13 +772,14 @@ func (s *Service) FinishRunning(ctx context.Context, grantID string, ref runtime
 
 // finishRunning observes a running sandbox. It ends the sandbox when its
 // Workload has finished and reports true; otherwise it returns what it observed.
+// A Workload that is only being deleted is left to its deleter.
 func (s *Service) finishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) (CreateResult, bool, error) {
 	observer, ok := s.runner.(WorkloadObserver)
 	if !ok || ref.State != runtimev1alpha1.SandboxRunning {
 		return CreateResult{}, false, nil
 	}
 	result, phase, err := observer.Observe(ctx, ref.ID)
-	if err != nil || phase != WorkloadFinished {
+	if err != nil || phase != WorkloadFinished || result.Deleting {
 		return result, false, err
 	}
 	reason := workloadFinishedReason
@@ -1015,9 +1027,10 @@ func listStates(raw string) (map[string]bool, error) {
 	return out, nil
 }
 
-// Kill deletes a sandbox. A repeated delete of an ended sandbox is success.
-// A pending sandbox whose async placement runs in this process is ended as
-// killed first, then its placement is cancelled.
+// Kill ends a sandbox as killed, cancels and awaits its async placement in
+// this process, then deletes its Workload. A sandbox that ended for another
+// reason is success; one already ended as killed has its Workload deleted
+// again, so a retried delete removes a Workload a failed delete left.
 func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
@@ -1027,22 +1040,30 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	if err != nil {
 		return err
 	}
-	if ref.State == runtimev1alpha1.SandboxEnded {
+	if ref.State == runtimev1alpha1.SandboxEnded && ref.EndReason != "killed" {
 		return nil
-	}
-	if cancel, ok := s.placements.Load(sandboxID); ok && ref.State == runtimev1alpha1.SandboxPending {
-		if err := s.grants.EndSandbox(ctx, grantID, sandboxID, "killed"); err != nil {
-			return err
-		}
-		cancel.(context.CancelFunc)()
 	}
 	if s.runner == nil {
 		return grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", "runner is not configured")
 	}
+	if ref.State != runtimev1alpha1.SandboxEnded {
+		if err := s.grants.EndSandbox(ctx, grantID, sandboxID, "killed"); err != nil {
+			return err
+		}
+	}
+	if value, ok := s.placements.Load(sandboxID); ok {
+		p := value.(placement)
+		p.cancel()
+		select {
+		case <-p.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if err := s.runner.Delete(ctx, sandboxID); err != nil {
 		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
 	}
-	return s.grants.EndSandbox(ctx, grantID, sandboxID, "killed")
+	return nil
 }
 
 // Connect issues another access token without invalidating recent tokens.

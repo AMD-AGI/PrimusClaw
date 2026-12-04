@@ -184,14 +184,15 @@ func TestSealedTemplateRefusesWorkloadExtras(t *testing.T) {
 func TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed(t *testing.T) {
 	svc, runner, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, clusterSpec)
 	key := keys["measurement"]
-	resp, status, err := svc.Create(context.Background(), key, CreateBody{
+	body := CreateBody{
 		TemplateID: "ar-01ja-runner-g1",
 		Metadata:   map[string]string{"agent-sandbox.io/idempotency-key": "c1"},
 		Topology: &CreateTopology{
 			Roles: map[string]RoleRequest{"worker": {Replicas: int32p(3), GPUs: int32p(4), CPU: "24", Multinode: true, Env: map[string]string{"NCCL_DEBUG": "INFO"}}},
 			Env:   map[string]string{"MODEL": "m"},
 		},
-	})
+	}
+	resp, status, err := svc.Create(context.Background(), key, body)
 	if err != nil || status != http.StatusCreated {
 		t.Fatalf("status=%d err=%v", status, err)
 	}
@@ -221,10 +222,7 @@ func TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed(t *testing.T) {
 	if err != nil || detail.Metadata[sshKeyMetadata] != "" || detail.Metadata[clusterKindMetadata] != "RayJob" {
 		t.Fatalf("visible metadata=%v err=%v", detail.Metadata, err)
 	}
-	replayed, status, err := svc.Create(context.Background(), key, CreateBody{
-		TemplateID: "ar-01ja-runner-g1",
-		Metadata:   map[string]string{"agent-sandbox.io/idempotency-key": "c1"},
-	})
+	replayed, status, err := svc.Create(context.Background(), key, body)
 	if err != nil || status != http.StatusCreated || replayed.SSHPrivateKey != resp.SSHPrivateKey {
 		t.Fatalf("replay status=%d err=%v same key=%t", status, err, replayed.SSHPrivateKey == resp.SSHPrivateKey)
 	}
@@ -263,6 +261,58 @@ func TestClusterCreateRefusals(t *testing.T) {
 		if _, _, err := svc.Create(context.Background(), keys["measurement"], tc.body); !grant.IsReason(err, tc.reason) {
 			t.Errorf("%s: err=%v, want %s", tc.name, err, tc.reason)
 		}
+	}
+}
+
+// TestReplayWithOtherInputsIsAMismatch checks a create that reuses an
+// idempotency key with other image, resources or extras is 409, and the same
+// request replays the first sandbox.
+func TestReplayWithOtherInputsIsAMismatch(t *testing.T) {
+	svc, _, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, overrideSpec)
+	key := keys["measurement"]
+	first := CreateBody{
+		TemplateID: "ar-01ja-runner-g1",
+		Metadata:   map[string]string{"agent-sandbox.io/idempotency-key": "k1"},
+		Resources:  &CreateResources{GPU: "1"},
+	}
+	resp, _, err := svc.Create(context.Background(), key, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := svc.Create(context.Background(), key, first); err != nil || again.SandboxID != resp.SandboxID {
+		t.Fatalf("same request: id=%s err=%v", again.SandboxID, err)
+	}
+	changed := []CreateBody{
+		{Resources: &CreateResources{GPU: "4"}},
+		{Resources: &CreateResources{GPU: "1"}, Image: "harbor.example.com/team/img:2"},
+		{Resources: &CreateResources{GPU: "1"}, Metadata: map[string]string{"agent-sandbox.io/priority": "2"}},
+	}
+	for i, body := range changed {
+		body.TemplateID = first.TemplateID
+		md := map[string]string{"agent-sandbox.io/idempotency-key": "k1"}
+		for k, v := range body.Metadata {
+			md[k] = v
+		}
+		body.Metadata = md
+		if _, _, err := svc.Create(context.Background(), key, body); !grant.IsReason(err, "idempotency_request_mismatch") {
+			t.Errorf("case %d: err=%v, want idempotency_request_mismatch", i, err)
+		}
+	}
+}
+
+// TestClusterCreateRefusesMemoryBelowTemplateSharedMemory checks a topology
+// memory below the role's template sharedMemory is refused.
+func TestClusterCreateRefusesMemoryBelowTemplateSharedMemory(t *testing.T) {
+	spec := strings.Replace(clusterSpec, `"memory":"64Gi",
+		 "max"`, `"memory":"64Gi","sharedMemory":"48Gi",
+		 "max"`, 1)
+	if spec == clusterSpec {
+		t.Fatal("spec not edited")
+	}
+	svc, _, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, spec)
+	body := CreateBody{TemplateID: "ar-01ja-runner-g1", Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {Memory: "32Gi"}}}}
+	if _, _, err := svc.Create(context.Background(), keys["measurement"], body); !grant.IsReason(err, "override_not_allowed") {
+		t.Fatalf("err=%v, want override_not_allowed", err)
 	}
 }
 

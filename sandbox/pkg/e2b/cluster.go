@@ -256,11 +256,14 @@ func planRole(role grant.ClusterRole, req RoleRequest) (RolePlan, error) {
 		if err != nil || q.Sign() <= 0 {
 			return rp, grant.Op(http.StatusBadRequest, "invalid_sandbox", "topology role "+role.Name+" sharedMemory must be a positive quantity")
 		}
-		memory, err := resource.ParseQuantity(rp.Memory)
-		if err != nil || q.Cmp(memory) > 0 {
-			return rp, grant.Op(http.StatusForbidden, "override_not_allowed", "topology role "+role.Name+" sharedMemory "+q.String()+" exceeds memory "+rp.Memory)
-		}
 		rp.SharedMemory = q.String()
+	}
+	if rp.SharedMemory != "" {
+		shm, errShm := resource.ParseQuantity(rp.SharedMemory)
+		memory, errMem := resource.ParseQuantity(rp.Memory)
+		if errShm != nil || errMem != nil || shm.Cmp(memory) > 0 {
+			return rp, grant.Op(http.StatusForbidden, "override_not_allowed", "topology role "+role.Name+" sharedMemory "+rp.SharedMemory+" exceeds memory "+rp.Memory)
+		}
 	}
 	for key, value := range req.Env {
 		if !containsString(role.AcceptedEnvs, key) {

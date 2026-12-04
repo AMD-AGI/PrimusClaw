@@ -374,7 +374,8 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
 	if obj.GetDeletionTimestamp() != nil {
 		failure := pendingWorkloadError(fmt.Sprintf("workload %s is being deleted", sandboxID), phase, workloadFailureText(obj))
-		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished, nil
+		deleting := phase != "Failed" && phase != "Succeeded" && phase != "Stopped"
+		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj), Deleting: deleting}, e2b.WorkloadFinished, nil
 	}
 	switch phase {
 	case "Failed", "Succeeded", "Stopped":

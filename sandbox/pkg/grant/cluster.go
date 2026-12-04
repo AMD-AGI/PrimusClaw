@@ -30,6 +30,10 @@ const MaxClusterRoles = 8
 // slice of the 32-port window of one cluster.
 const MaxClusterSSHRoles = 3
 
+// MaxClusterSSHReplicas bounds the pods of an SSH role: one port of its
+// 10-port slice per pod.
+const MaxClusterSSHReplicas = 10
+
 // clusterOptionKeys are the option keys each kind reads.
 var clusterOptionKeys = map[string][]string{
 	ClusterKindInferaDeployment: {"backendFramework", "kvTransferBackend"},
@@ -217,6 +221,18 @@ func checkClusterRole(role ClusterRole) error {
 			return fmt.Errorf("%s must be a positive quantity, got %q", item.name, item.value)
 		}
 	}
+	if role.SharedMemory != "" {
+		shm, memory := resource.MustParse(role.SharedMemory), resource.MustParse(role.Memory)
+		if shm.Cmp(memory) > 0 {
+			return fmt.Errorf("sharedMemory %s exceeds memory %s", role.SharedMemory, role.Memory)
+		}
+	}
+	if role.SSH && role.ClusterMaxReplicas() > MaxClusterSSHReplicas {
+		return fmt.Errorf("an ssh role runs at most %d pods, got %d", MaxClusterSSHReplicas, role.ClusterMaxReplicas())
+	}
+	if strings.TrimSpace(role.EntryPoint) == "" && (role.SSH || len(role.AcceptedEnvs) > 0) {
+		return fmt.Errorf("ssh and acceptedEnvs need an entryPoint")
+	}
 	for name, q := range role.Max {
 		if !sized(name) {
 			return fmt.Errorf("max may set only cpu, memory and ephemeral-storage, not %s", name)
@@ -229,7 +245,7 @@ func checkClusterRole(role ClusterRole) error {
 		if errs := validation.IsEnvVarName(name); len(errs) > 0 {
 			return fmt.Errorf("acceptedEnvs %q: %s", name, strings.Join(errs, "; "))
 		}
-		if strings.HasPrefix(name, "MN_") && reservedRoleEnv(name) {
+		if ReservedClusterEnv(name) {
 			return fmt.Errorf("acceptedEnvs %q is set by the control plane", name)
 		}
 	}
@@ -258,15 +274,6 @@ func (s *Service) OpenSecret(sealed string) (string, error) {
 		return "", opWrap(http.StatusInternalServerError, "grant_unseal_failed", "sandbox secret cannot be opened", err)
 	}
 	return string(plain), nil
-}
-
-// reservedRoleEnv reports a role env name the control plane sets.
-func reservedRoleEnv(name string) bool {
-	switch name {
-	case "MN_ROLE", "MN_SSH_PORT", "MN_SERVICE_PORT", "MN_SSH_AUTHORIZED_KEY":
-		return true
-	}
-	return false
 }
 
 func containsString(list []string, value string) bool {

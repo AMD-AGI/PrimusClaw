@@ -58,6 +58,12 @@ type fakeRunner struct {
 	pods []WorkloadPod
 	// onCancel runs when a held create is cancelled, before it returns.
 	onCancel func()
+	// deleteFail is the number of Delete calls that fail before one succeeds.
+	deleteFail int
+	// onDelete runs at the start of every Delete.
+	onDelete func(sandboxID string)
+	// deleting makes Observe report a Workload that is only being deleted.
+	deleting bool
 }
 
 func (f *fakeRunner) Adopt(_ context.Context, _ string, _ CreateResult, timeout time.Duration) error {
@@ -94,11 +100,18 @@ func (f *fakeRunner) Observe(_ context.Context, sandboxID string) (CreateResult,
 	if node == "" {
 		node = "node-a"
 	}
-	return CreateResult{SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node, Failure: f.failure, PreferredNodes: f.preferred, Pods: f.pods}, f.observed, nil
+	return CreateResult{SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node, Failure: f.failure, PreferredNodes: f.preferred, Pods: f.pods, Deleting: f.deleting}, f.observed, nil
 }
 
 func (f *fakeRunner) Delete(_ context.Context, sandboxID string) error {
+	if f.onDelete != nil {
+		f.onDelete(sandboxID)
+	}
 	f.deleted = append(f.deleted, sandboxID)
+	if f.deleteFail > 0 {
+		f.deleteFail--
+		return errors.New("delete timed out")
+	}
 	return nil
 }
 
@@ -871,7 +884,7 @@ func TestCreateReplayKillAndQuota(t *testing.T) {
 	if err := svc.Kill(context.Background(), key, first.SandboxID); err != nil {
 		t.Fatal(err)
 	}
-	if len(runner.deleted) != 1 {
+	if len(runner.deleted) != 2 {
 		t.Fatalf("deleted=%v", runner.deleted)
 	}
 	got, err := svc.Get(context.Background(), key, first.SandboxID)

@@ -148,3 +148,16 @@ func TestTerminalWorkloadErrorCarriesPods(t *testing.T) {
 		t.Fatalf("containers=%+v", pod.Containers)
 	}
 }
+
+// TestClusterPodsSkipsPodWithoutResourceID checks a pod without a numeric
+// resourceId is not filed under the first role.
+func TestClusterPodsSkipsPodWithoutResourceID(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"pods": []any{
+		map[string]any{"podId": "w-0", "podIP": "10.0.0.2", "phase": "Running"},
+		map[string]any{"podId": "w-1", "podIP": "10.0.0.3", "phase": "Running", "resourceId": "1"},
+	}}}}
+	got := clusterPods(obj, []clusterRoleRecord{{Name: "head", Replicas: 1}, {Name: "worker", Replicas: 1}})
+	if len(got["head"]) != 0 || len(got["worker"]) != 0 {
+		t.Fatalf("pods=%+v", got)
+	}
+}

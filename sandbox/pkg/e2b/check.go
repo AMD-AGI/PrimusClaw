@@ -4,6 +4,8 @@
 package e2b
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -728,4 +730,21 @@ func metadataMatch(md, want map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// requestDigest is a digest of the create inputs a replay must repeat: the
+// image, resources and topology, and the workload labels, node labels,
+// priority and async mode.
+func requestDigest(body CreateBody, extras workloadExtras) string {
+	raw, _ := json.Marshal(struct {
+		Image      string            `json:"image,omitempty"`
+		Resources  *CreateResources  `json:"resources,omitempty"`
+		Topology   *CreateTopology   `json:"topology,omitempty"`
+		Labels     map[string]string `json:"labels,omitempty"`
+		NodeLabels map[string]string `json:"nodeLabels,omitempty"`
+		Priority   *int64            `json:"priority,omitempty"`
+		Async      bool              `json:"async,omitempty"`
+	}{body.Image, body.Resources, body.Topology, extras.labels, extras.nodeLabels, extras.priority, extras.async})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }

@@ -101,6 +101,8 @@ type CreateResult struct {
 	PendingPods []PendingPod
 	// Pods are the pods of the Workload as SaFE reports them.
 	Pods []WorkloadPod
+	// Deleting is true for a Workload with a deletionTimestamp whose phase is not terminal.
+	Deleting bool
 }
 
 // WorkloadPod is one pod of a sandbox Workload.

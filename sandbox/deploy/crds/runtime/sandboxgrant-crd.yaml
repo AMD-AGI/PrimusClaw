@@ -194,6 +194,8 @@ spec:
                         type: integer
                       idempotencyKey:
                         type: string
+                      requestDigest:
+                        type: string
                       accessTokenHash:
                         type: string
                       accessTokenHashes:

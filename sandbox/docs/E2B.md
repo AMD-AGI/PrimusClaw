@@ -197,9 +197,9 @@ Role fields:
 | `idle`             | The role starts idle (`InferaDeployment` only)                                                       |
 | `acceptedEnvs`     | Env names a create may set for this role through `topology.roles.<name>.env`                         |
 
-A role entry point runs with `MN_ROLE` (the role name), `MN_SERVICE_PORT` (the Service port), the role env from the create, and, on an SSH role, `MN_SSH_PORT` (the sshd port of the pod). Every pod gets the template env, the `topology.env` of the create, `E2B_SANDBOX_ID`, and on a cluster with an SSH role `MN_SSH_AUTHORIZED_KEY`. The cluster `acceptedEnvs` cannot list names starting with `MN_` or `E2B_SANDBOX_ID`, and a role `acceptedEnvs` cannot list the `MN_` names above; the control plane sets them.
+A role entry point runs with `MN_ROLE` (the role name), `MN_SERVICE_PORT` (the Service port), the role env from the create, and, on an SSH role, `MN_SSH_PORT` (the sshd port of the pod). Every pod gets the template env, the `topology.env` of the create, `E2B_SANDBOX_ID`, and on a cluster with an SSH role `MN_SSH_AUTHORIZED_KEY`. Neither the cluster nor a role `acceptedEnvs` can list names starting with `MN_` or `E2B_SANDBOX_ID`; the control plane sets them.
 
-The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `cluster` is set on a sealed template, `kind` is not listed above, a role name is not a DNS label or is repeated, `replicas` is below 1 or above `maxReplicas`, `cpu` or `memory` is missing or not a positive quantity, `max` names a resource other than `cpu`, `memory` and `ephemeral-storage`, more than 3 roles set `ssh`, `idle` is set on a kind other than `InferaDeployment`, an option is not read by the kind, or an accepted env name is invalid or set by the control plane. On a grant, every role `gpus` and `gpuCounts` value must also be within the attestation `maxGpusPerSandbox`.
+The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `cluster` is set on a sealed template, `kind` is not listed above, a role name is not a DNS label or is repeated, `replicas` is below 1 or above `maxReplicas`, `cpu` or `memory` is missing or not a positive quantity, `max` names a resource other than `cpu`, `memory` and `ephemeral-storage`, more than 3 roles set `ssh`, an SSH role allows more than 10 pods (`maxReplicas`, else `replicas`), a role sets `ssh` or `acceptedEnvs` without `entryPoint`, a role `sharedMemory` exceeds its `memory`, `idle` is set on a kind other than `InferaDeployment`, an option is not read by the kind, or an accepted env name is invalid or set by the control plane. On a grant, every role `gpus` and `gpuCounts` value must also be within the attestation `maxGpusPerSandbox`.
 
 Cluster pods run no envd: `commands` and `files` of the SDK do not reach them. Control them over SSH (see [Cluster create](#cluster-create)).
 
@@ -312,7 +312,8 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
-- An expired sandbox is reclaimed. Kill releases the quota at once.
+- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority and async mode of the first create, else it returns `409 idempotency_request_mismatch`.
+- An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`; a repeated `DELETE` deletes the Workload again, and the control plane deletes a Workload still present within an hour of the kill.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
 - A `system-admin` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
@@ -409,7 +410,7 @@ A create on a cluster template may change its roles with `topology`, within the 
 | `env`                         | Env for every pod; names must be in the cluster `acceptedEnvs`                            |
 
 - A role name not in the template, `topology` on a template without `cluster`, `resources` on a cluster template, a value that is not a positive quantity, or a value with a control character returns `400 invalid_sandbox`.
-- A value outside the template bounds or an option the template does not set returns `403 override_not_allowed`; an env name not accepted returns `403 env_not_allowed`.
+- A value outside the template bounds, an option the template does not set, or a `memory` below the role `sharedMemory` returns `403 override_not_allowed`; an env name not accepted returns `403 env_not_allowed`.
 - The GPU quota is charged for the sum of `replicas` x `gpus` over all roles.
 - The cluster is running once every role has as many live pods as `replicas`. The pending timeout and `async` apply as for one pod.
 
@@ -537,7 +538,9 @@ from e2b import Sandbox
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
 | 404    | `template_not_found`    | No template the caller may use has this id        |
 | 404    | `sandbox_not_found`     | Sandbox does not exist or belongs to another user |
+| 409    | `idempotency_request_mismatch` | A replay of the idempotency key differs from the first create |
 | 410    | `idempotency_key_spent` | Key already ended; the detail carries the reason  |
+| 500    | `sandbox_delete_failed` | The Workload delete failed; the sandbox is ended and a repeated `DELETE` deletes it again |
 | 422    | `sandbox_refused`       | The cluster refused the sandbox Pod (for example an admission webhook denied it); the detail carries the refusal. Retrying the same request fails the same way |
 | 500    | `owner_policy_invalid`  | Owner policy was rejected; the cause is in the control plane log |
 | 503    | `owner_policy_not_applied` | Owner policy is missing or not applied yet     |

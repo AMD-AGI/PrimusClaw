@@ -162,9 +162,11 @@ type GrantSandboxRef struct {
 	TimeoutSec        int64     `json:"timeoutSec,omitempty"`
 	PendingTimeoutSec int64     `json:"pendingTimeoutSec,omitempty"`
 	IdempotencyKey    string    `json:"idempotencyKey,omitempty"`
-	AccessTokenHash   string    `json:"accessTokenHash,omitempty"`
-	AccessTokenHashes []string  `json:"accessTokenHashes,omitempty"`
-	NodeName          string    `json:"nodeName,omitempty"`
+	// RequestDigest is a digest of the create inputs a replay of IdempotencyKey must repeat.
+	RequestDigest     string   `json:"requestDigest,omitempty"`
+	AccessTokenHash   string   `json:"accessTokenHash,omitempty"`
+	AccessTokenHashes []string `json:"accessTokenHashes,omitempty"`
+	NodeName          string   `json:"nodeName,omitempty"`
 	// Cluster is the SaFE cluster id copied from the Workload label.
 	// The data plane uses it to choose a Router entry. Empty means this cluster.
 	Cluster  string            `json:"cluster,omitempty"`

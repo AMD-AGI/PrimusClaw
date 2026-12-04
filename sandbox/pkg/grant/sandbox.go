@@ -30,11 +30,13 @@ type BeginRequest struct {
 	TimeoutSec        int64
 	PendingTimeoutSec int64
 	IdempotencyKey    string
-	AccessTokenHash   string
-	Metadata          map[string]string
-	Sealed            bool
-	Inputs            []string
-	Outputs           []string
+	// RequestDigest is recorded on the ref for replay comparison.
+	RequestDigest   string
+	AccessTokenHash string
+	Metadata        map[string]string
+	Sealed          bool
+	Inputs          []string
+	Outputs         []string
 	// UserTemplate marks a template the caller verified as a usable user
 	// template; the grant template list is not consulted for it.
 	UserTemplate bool
@@ -569,6 +571,7 @@ func beginOne(g *runtimev1alpha1.SandboxGrant, req BeginRequest, now time.Time) 
 		TimeoutSec:        req.TimeoutSec,
 		PendingTimeoutSec: req.PendingTimeoutSec,
 		IdempotencyKey:    req.IdempotencyKey,
+		RequestDigest:     req.RequestDigest,
 		AccessTokenHash:   req.AccessTokenHash,
 		Sealed:            req.Sealed,
 		Inputs:            append([]string(nil), req.Inputs...),

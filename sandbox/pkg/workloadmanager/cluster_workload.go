@@ -330,8 +330,8 @@ func clusterPods(obj *unstructured.Unstructured, roles []clusterRoleRecord) map[
 		if ip == "" || phase == "Failed" || phase == "Succeeded" {
 			continue
 		}
-		index, _ := jsonNumber(pod["resourceId"])
-		if index < 0 || int(index) >= len(roles) {
+		index, ok := jsonNumber(pod["resourceId"])
+		if !ok || index < 0 || int(index) >= len(roles) {
 			continue
 		}
 		role := roles[index]
