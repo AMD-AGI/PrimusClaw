@@ -158,9 +158,8 @@ export const TOOLS_API_URL = `${SAFE_API_URL}/claw-api/v1/tools`;
 
 // --- Sandbox ---
 /**
- * Optional agent-sandbox-router base (no path suffix). When set, SafeWorkloadProvider.exec
- * uses this + `/v1/namespaces/...`; when empty, uses `${SAFE_API_URL}/sandbox` + same path
- * (public ingress).
+ * Required agent-sandbox-router base (no path suffix). Sandbox exec, the jobs probe and
+ * the port proxy use this + `/v1/namespaces/...`.
  *
  * Names the managing (global) Router, which serves every workspace and forwards a
  * sandbox in another cluster to that cluster's Router.
