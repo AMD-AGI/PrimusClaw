@@ -548,11 +548,15 @@ export interface OpenChatRunInput {
    * it, or the lock holder's own row is invisible to the read that admitted it.
    */
   client?: PoolClient;
+  /** The run's own budget in place of the chat default (`declaredBudgetSec`), recorded as `metadata.derived.budget_sec`. */
+  budgetSec?: number;
 }
 
 /** What openChatRun hands back: the row's id, and how to keep it alive. */
 export interface OpenChatRunResult {
   taskId: string;
+  /** The deadline stamped on the row, when it opened at `preparing` with a budget. */
+  deadlineAt?: string;
   /** Absent when no reconciliation marker was armed. */
   reconcileToken?: string;
   /** The workspace this run's files belong to, when one could be recorded. */
@@ -654,6 +658,7 @@ export async function openChatRun(input: OpenChatRunInput): Promise<OpenChatRunR
       metadata: {
         message_id: input.messageId,
         user_id: input.userId,
+        ...(input.budgetSec ? { derived: { budget_sec: input.budgetSec } } : {}),
         ...(input.sandboxImage ? { sandbox_image: input.sandboxImage } : {}),
         dispatch: input.dispatch,
         ...(reconcileToken ? { dispatch_reconcile_token: reconcileToken } : {}),
@@ -692,6 +697,7 @@ export async function openChatRun(input: OpenChatRunInput): Promise<OpenChatRunR
       );
     return {
       taskId,
+      ...(row.deadline_at ? { deadlineAt: new Date(row.deadline_at).toISOString() } : {}),
       reconcileToken,
       workspaceId,
       ...(leaseToken ? {

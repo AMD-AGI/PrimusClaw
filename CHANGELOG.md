@@ -115,6 +115,24 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
+  (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
+  attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files
+  under `/workspace/.code-change/in/`, and when the run ends copies the patch against the commit, `result.json` and the
+  verification files to the session's prefix. The run's budget is the change's `limits.max_runtime_sec` instead of
+  `RUN_BUDGET_CHAT_SEC`, and a run delivered again keeps the work it set up. A start that ended part way is taken back
+  by the next create, retry or cancel ten minutes on; until then a start whose session could not be deleted keeps the
+  attempt (`503 attempt_start_unconfirmed`). The first read after the run ended, or else the expiry sweep, settles the attempt: one of 15 outcomes,
+  and a manifest of the artifacts with their sha256 and its own digest. Artifacts are read from
+  `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>` and held for `CODE_CHANGE_HOLD_DAYS` (default 7), or
+  until `POST .../attempts/:n/release` names the manifest digest, which deletes them (a read after that is
+  `410 artifacts_released`). A hold that runs out without a release is deleted by a sweep on one replica every
+  `CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN` (default 60) minutes, and a read after it runs out is `410 artifacts_expired`;
+  input files stay until the session is deleted. While held, the attempt's session cannot be deleted
+  (`409 code_change_artifacts_held`) and archived-session retention does not take it. `POST .../retry` (with the spec digest) starts the next attempt up to
+  `limits.max_attempts`, and `POST .../cancel` stops the running one. Schema: two new tables, `claw_code_changes` and
+  `claw_code_change_attempts`, created by `initDb`. `code_change` is now a reserved session config key. Needs a Brain of
+  this release: an older one ignores the change, and every attempt ends `agent_failed`.
 - Claw: a user can say not to wait for a task that is queued for its seat's terminal, and it is typed in at once. `work_send` takes
   `send_now: true` (with no `text`) for such a task: the task, as it was approved, is handed to the connector to type into the
   terminal its seat's conversation is open in, whatever the turn there is doing (Claude Code starts it at once when no turn runs there, else queues it behind that turn), as it

@@ -39,7 +39,7 @@ import {
   type GitLimits,
   type GitReport,
 } from "./git-dirs.js";
-import { DELIVERY_DIR } from "@claw/protocol";
+import { DELIVERY_DIR, isCodeChangeStorePath } from "@claw/protocol";
 import pino from "pino";
 
 const logger = pino({ name: "s3-uploader" });
@@ -532,6 +532,7 @@ export function isPruneExempt(rel: string): boolean {
     || rel.startsWith(".zip-cache/")
     || rel.startsWith(TRANSCRIPT_PREFIX)
     || rel.startsWith(`${DELIVERY_DIR}/`)
+    || isCodeChangeStorePath(rel)
     || isArchiveRelPath(rel);
 }
 
@@ -978,11 +979,13 @@ function isArchiveRelPath(rel: string): boolean {
  * named here, and the prune no longer spares them either: shape cannot tell one
  * from a `results.jsonl` a user's own run wrote, so neither filter guesses and
  * both leave them as the workspace files they became. `.deliveries/` is the
- * same as `.transcripts/`: written by Brain, never the sandbox's. `.skills/` is intentionally
+ * same as `.transcripts/`: written by Brain, never the sandbox's, and so is the code-change store
+ * (`.code-changes/`), which the API and Brain write. `.skills/` is intentionally
  * NOT in this list; per-session skill state is restored from S3.
  */
 function isInternalRelPath(rel: string): boolean {
-  return rel === ".hands-binary" || rel.startsWith(TRANSCRIPT_PREFIX) || rel.startsWith(`${DELIVERY_DIR}/`);
+  return rel === ".hands-binary" || rel.startsWith(TRANSCRIPT_PREFIX) || rel.startsWith(`${DELIVERY_DIR}/`)
+    || isCodeChangeStorePath(rel);
 }
 
 /**
@@ -1356,6 +1359,11 @@ export async function readObjectBounded(key: string, maxBytes: number): Promise<
     chunks.push(Buffer.from(chunk));
   }
   return Buffer.concat(chunks);
+}
+
+/** Write one object's bytes, by Brain itself (never by a sandbox). */
+export async function writeObject(key: string, body: string | Uint8Array, contentType: string): Promise<void> {
+  await getS3Client().send(new PutObjectCommand({ Bucket: S3_BUCKET, Key: key, Body: body, ContentType: contentType }));
 }
 
 // ===== Recovery: copy a checkpoint prefix back to the session prefix =====

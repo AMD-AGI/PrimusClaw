@@ -536,6 +536,16 @@ export const SESSION_RETENTION_LOCK_RETRY_MIN = envInt("SESSION_RETENTION_LOCK_R
 // Kept under the leader lock's ten-minute stall alarm.
 export const SESSION_RETENTION_HOLD_BUDGET_SEC = envInt("SESSION_RETENTION_HOLD_BUDGET_SEC", 300, { min: 1 });
 
+// --- Code-change artifacts ---
+// How many days an ended code-change attempt's patch, result and verification
+// files are held for a caller that has not confirmed it persisted them
+// (POST /v1/code-changes/:id/attempts/:n/release). A confirmation deletes them
+// at once; a hold that runs out is deleted by the expiry sweep
+// (code-changes/expiry.ts), every this many minutes. Inputs are left to the
+// session's own deletion.
+export const CODE_CHANGE_HOLD_DAYS = envInt("CODE_CHANGE_HOLD_DAYS", 7, { min: 1, max: 365 });
+export const CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN = envInt("CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN", 60, { min: 1, max: 1440 });
+
 // --- Memory / Skill LLM ---
 export const MEMORY_LLM_MODEL = env("MEMORY_LLM_MODEL", env("DEFAULT_MODEL", "claude-opus-4-6"));
 export const MEMORY_LLM_API_KEY = env("MEMORY_LLM_API_KEY", env("ANTHROPIC_AUTH_TOKEN", env("ANTHROPIC_API_KEY")));

@@ -49,6 +49,8 @@ export const API_BACKGROUND_LOOPS = [
   "upload_sweeper",
   // `marketplace/plugin-expiry.ts`.
   "plugin_expiry_sweeper",
+  // `code-changes/expiry.ts`: the artifacts of code-change holds that ran out.
+  "code_change_expiry_sweep",
   // `triggers/scheduler.ts` (CLAW_TRIGGERS_ENABLED).
   "trigger_scheduler",
   // `notifications/outbox.ts`: the outbox poll (CLAW_NOTIFICATIONS_ENABLED).
