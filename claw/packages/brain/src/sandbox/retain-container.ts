@@ -66,6 +66,8 @@ export interface RetentionStore {
   /** Overwrite, conditioned on the revision that value was read at. */
   replace(key: string, value: string, expectedRevision: number): Promise<boolean>;
   delete(key: string): Promise<unknown>;
+  /** Remove the key only while it is still at the revision it was read at. */
+  deleteAt(key: string, expectedRevision: number): Promise<boolean>;
 }
 
 export interface RetentionRecord {
@@ -178,6 +180,65 @@ export async function releaseRetention(
   logger.info({ key }, "sandbox.retention_released");
 }
 
+/** How often a release may find its key moved before it leaves the rest to the next sweep. */
+const RELEASE_ATTEMPTS = 4;
+
+export type EndedRetentionRelease =
+  /** This caller removed at least one half; the other was removed by it or by a peer. */
+  | "released"
+  /** Both halves were already gone: another replica released it first. */
+  | "already_released"
+  /** A half now holds something that does not name the ended workload; left alone. */
+  | "not_this_retention"
+  /** The key kept moving under every attempt; the next sweep decides again. */
+  | "contended";
+
+/**
+ * Release a retention whose workload no longer exists, as one of any number of
+ * replicas doing the same.
+ *
+ * The usual release waits for a live-work read that answers `clear`, and a
+ * workload that is gone cannot answer, so its retention was never released and
+ * every sweep pinged, stopped and re-asserted it again. What ends it is the
+ * control plane saying the workload does not exist, and then nothing is left to
+ * protect: this removes the two records and no more.
+ *
+ * Every delete is conditioned on the revision it was read at, so of all the
+ * replicas that reached the same verdict one delete lands. A delete that loses
+ * re-reads, and the read decides: a key that is gone is the outcome the loser
+ * wanted, a key that has only been refreshed is decided again on its new
+ * revision, and a key that now names some other workload is not this
+ * retention's to remove. The record goes first and the projection second, for
+ * the reason `releaseRetention` gives: the projection alone is restored from the
+ * record.
+ *
+ * @param namesEnded says whether a parsed value is a retention of the workload
+ * that was confirmed gone, which is what keeps a refreshed or replaced key from
+ * being removed on the strength of a verdict about another one.
+ */
+export async function releaseEndedRetention(
+  store: RetentionStore,
+  key: string,
+  ledgerKey: string,
+  namesEnded: (value: unknown) => boolean,
+): Promise<EndedRetentionRelease> {
+  let removed = false;
+  for (const half of [ledgerKey, key]) {
+    let settled = false;
+    for (let attempt = 0; attempt < RELEASE_ATTEMPTS && !settled; attempt++) {
+      const held = await store.read(half);
+      if (!held) { settled = true; break; }
+      let parsed: unknown;
+      try { parsed = JSON.parse(held.value); } catch { return "not_this_retention"; }
+      if (!namesEnded(parsed)) return "not_this_retention";
+      if (await store.deleteAt(half, held.revision)) { removed = true; settled = true; }
+    }
+    if (!settled) return "contended";
+  }
+  if (removed) logger.info({ key }, "sandbox.retention_released");
+  return removed ? "released" : "already_released";
+}
+
 /** Ours alone -- nothing else writes this prefix -- so it is written outright. */
 async function writeLedger(
   store: RetentionStore, key: string, value: string,
@@ -225,7 +286,20 @@ export async function reassertRetentions(
       result.blocked.push(key);
       continue;
     }
-    if (await store.create(key, held.value)) result.restored.push(key);
+    if (await store.create(key, held.value)) {
+      // The record was read before this create, and a release that landed in
+      // between removed it and the projection both -- and the create then put the
+      // projection back with nothing behind it, for a sweep to refresh for ever.
+      // Looked at again once the projection is down: the release removes the
+      // record before the projection, so a record that is gone now is a release
+      // that has begun, and what this just created is the one thing left of it.
+      if (!await store.read(ledgerKey)) {
+        const created = await store.read(key);
+        if (created && created.value === held.value) await store.deleteAt(key, created.revision);
+      } else {
+        result.restored.push(key);
+      }
+    }
   }
   if (result.restored.length || result.blocked.length) {
     logger.warn(result, "sandbox.retention_reasserted");

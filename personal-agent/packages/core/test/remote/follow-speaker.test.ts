@@ -8,6 +8,7 @@ import { test } from "node:test";
 
 import type { Conversation, OutMessage } from "../../src/ports/surface.js";
 import { silentLogger } from "../../src/ports/logger.js";
+import { TypedEchoes } from "../../src/remote/follow/echoes.js";
 import { BurstSpeaker } from "../../src/remote/follow/speaker.js";
 import { RemoteTurnState } from "../../src/remote/turn-state.js";
 import { FakeClock } from "../../../../test-support/clock.js";
@@ -18,7 +19,11 @@ import { BOT_NAME } from "../../src/branding.js";
 const CHAT = "aad-a";
 
 /** A speaker with text waiting, whose chat's sends never come back; and the sends it tried. */
-function speakerThatHangs(cutOff: AbortSignal, reachable = true) {
+function speakerThatHangs(
+  cutOff: AbortSignal,
+  reachable = true,
+  post: (message: OutMessage) => Promise<string | undefined> = () => new Promise<never>(() => undefined),
+) {
   const { store } = openTestStore();
   store.references.saveReference(CHAT, { conversation: { id: "conv-a" } });
   store.remoteState.attachRemote(CHAT, {
@@ -30,12 +35,20 @@ function speakerThatHangs(cutOff: AbortSignal, reachable = true) {
     cwd: "/repo",
   });
   const sends: OutMessage[] = [];
+  const deleted: string[] = [];
   const conversation = {
+    caps: { messageIds: true, delete: true, edit: true },
+    delete: (id: string) => {
+      deleted.push(id);
+      return Promise.resolve({ ok: true, value: undefined });
+    },
     send: (message: OutMessage) => {
       sends.push(message);
       return new Promise<never>(() => undefined); // (Teams never answers)
     },
+    post,
   } as unknown as Conversation;
+  const echoes = new TypedEchoes();
   const held: { text: string; eventId: string }[] = [];
   const turn = new RemoteTurnState(WORLD_ERRORS);
   const chunk = (id: string, text: string) => ({
@@ -60,6 +73,7 @@ function speakerThatHangs(cutOff: AbortSignal, reachable = true) {
       },
       remoteState: store.remoteState,
       references: store.references,
+      echoes,
       conversationFor: () => conversation,
       showPermission: () => new Promise<never>(() => undefined), // (the card's send never comes back either)
       lang: () => "en",
@@ -70,7 +84,7 @@ function speakerThatHangs(cutOff: AbortSignal, reachable = true) {
     cutOff,
   );
   speaker.feed(chunk("41", "Said on its own."));
-  return { speaker, sends, held, chunk };
+  return { speaker, sends, held, chunk, echoes, deleted };
 }
 
 /** Every continuation that is ready runs (no timer, no clock). */
@@ -142,4 +156,53 @@ test("the end of a session that is never told does not hold a cancelled reader",
   cancel.abort();
   await ready();
   assert.equal(done, true);
+});
+
+test("a prompt typed at the terminal whose post lands after the reader was cancelled is still kept under its id", async () => {
+  const cancel = new AbortController();
+  let land: (id: string) => void = () => undefined;
+  const { speaker, echoes } = speakerThatHangs(
+    cancel.signal,
+    true,
+    () =>
+      new Promise<string>((resolve) => {
+        land = resolve;
+      }),
+  );
+  let done = false;
+  void speaker.typed("run the linter", "u-1").then(() => {
+    done = true;
+  });
+  await ready();
+  assert.equal(done, false); // (the post is in flight)
+  cancel.abort();
+  await ready();
+  assert.equal(done, true); // (the reader is not held by it)
+  land("m-1"); // (Teams posts it late)
+  await ready();
+  assert.deepEqual(echoes.of("u-1"), ["m-1"]);
+});
+
+test("a retraction that comes before the post of a typed prompt lands takes its message away as soon as it is recorded", async () => {
+  const cancel = new AbortController();
+  let land: (id: string) => void = () => undefined;
+  const { speaker, echoes, deleted } = speakerThatHangs(
+    cancel.signal,
+    true,
+    () =>
+      new Promise<string>((resolve) => {
+        land = resolve;
+      }),
+  );
+  void speaker.typed("run the linter", "u-1");
+  await ready();
+  cancel.abort(); // (the reader was stopped to hand the session on; its post is still in flight)
+  await ready();
+  await speaker.retract("u-1"); // (the next reader hears the retraction first: nothing is recorded yet)
+  assert.deepEqual(deleted, []);
+  land("m-1"); // (Teams posts it late)
+  await ready();
+  assert.deepEqual(deleted, ["m-1"], "the message goes as soon as it is recorded");
+  assert.deepEqual(echoes.of("u-1"), [], "and is forgotten");
+  assert.deepEqual([...echoes.pending()], []);
 });

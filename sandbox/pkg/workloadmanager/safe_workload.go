@@ -51,6 +51,8 @@ const (
 	sandboxIDLabel                = "agent-sandbox.io/sandbox-id"
 	grantAttestationAnnotation    = "agent-sandbox.io/grant-attestation"
 	identityAttestationAnnotation = "agent-sandbox.io/identity-attestation"
+	// privilegedWorkloadAnnotation "true" asks SaFE for a privileged sandbox container.
+	privilegedWorkloadAnnotation = "primus-safe.workload.privileged"
 	// excludedNodesLabel and specifiedNodesLabel are the SaFE customer labels
 	// naming the nodes a Workload avoids and prefers, space-separated.
 	excludedNodesLabel  = "excluded-nodes"
@@ -194,7 +196,8 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	// SaFE copies the Workload name into the session-id annotation. EnvD accepts
 	// a token only when that annotation equals the E2B sandbox id.
 	name := req.SandboxID
-	if c.attestWorkloads || req.OwnerKey {
+	// SaFE admits a privileged Workload only on the claims of an identity assertion.
+	if c.attestWorkloads || req.OwnerKey || req.Privileged {
 		token, err := c.identityAttestation(ctx, req, name, gpuCount(ci))
 		if err != nil {
 			return nil, err
@@ -1035,6 +1038,9 @@ func workloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.Code
 	}
 	if req.IdentityAttestation != "" {
 		annotations[identityAttestationAnnotation] = req.IdentityAttestation
+	}
+	if req.Privileged {
+		annotations[privilegedWorkloadAnnotation] = "true"
 	}
 	// A preferred node list never leaves a sandbox pending when the nodes are
 	// full or not in the workspace.

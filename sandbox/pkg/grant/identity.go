@@ -25,6 +25,31 @@ type Authorizer interface {
 	ChooseWorkspace(ctx context.Context, tok identity.Token, requested string) (string, error)
 }
 
+// PrivilegedAuthorizer answers whether an identity subject may run privileged sandboxes in a workspace.
+type PrivilegedAuthorizer interface {
+	CanUsePrivileged(ctx context.Context, tok identity.Token, ws string) (bool, error)
+}
+
+// CheckPrivileged rejects a privileged sandbox in workspace ws that the subject may not run.
+// With workspace SAR off it accepts and leaves the decision to the SaFE Workload admission.
+func (s *Service) CheckPrivileged(ctx context.Context, tok identity.Token, ws string) error {
+	if !s.reviewOwner {
+		return nil
+	}
+	az, ok := s.authz.(PrivilegedAuthorizer)
+	if !ok {
+		return opErr(http.StatusServiceUnavailable, "membership_unavailable", "authorization client cannot review privileged sandboxes")
+	}
+	allowed, err := az.CanUsePrivileged(ctx, tok, ws)
+	if err != nil {
+		return membershipErr(err, ws)
+	}
+	if !allowed {
+		return opErr(http.StatusForbidden, "privileged_not_allowed", "user may not run privileged sandboxes in workspace "+ws)
+	}
+	return nil
+}
+
 // ownerToken introspects a delegated platform key and requires its subject to be userID.
 func (s *Service) ownerToken(ctx context.Context, platformKey, userID string) (identity.Token, error) {
 	if s.identity == nil {

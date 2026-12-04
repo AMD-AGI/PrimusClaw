@@ -153,6 +153,22 @@ type CreateBody struct {
 	Timeout    int64             `json:"timeout"`
 	Metadata   map[string]string `json:"metadata"`
 	EnvVars    map[string]string `json:"envVars"`
+	// Privileged requests a privileged sandbox, as metadata agent-sandbox.io/privileged "true" does.
+	Privileged bool `json:"privileged"`
+}
+
+// wantsPrivileged reports whether the create body requests a privileged sandbox.
+func (b CreateBody) wantsPrivileged() bool {
+	return b.Privileged || b.Metadata[privilegedMetadata] == "true"
+}
+
+// checkPrivileged rejects a privileged sandbox for a grant key, and for an
+// identity key whose subject may not run one in workspace.
+func (s *Service) checkPrivileged(ctx context.Context, who caller, workspace string) error {
+	if !who.owner {
+		return grant.Op(http.StatusForbidden, "privileged_not_allowed", "a grant key may not request a privileged sandbox; use a SaFE API key")
+	}
+	return s.grants.CheckPrivileged(ctx, who.token, workspace)
 }
 
 // SandboxResponse is the E2B sandbox body.
@@ -287,6 +303,13 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		s.grants.AuditDenied(ctx, grantID, "", err)
 		return SandboxResponse{}, 0, err
 	}
+	privileged := body.wantsPrivileged()
+	if privileged {
+		if err := s.checkPrivileged(ctx, who, workspace); err != nil {
+			s.grants.AuditDenied(ctx, grantID, "", err)
+			return SandboxResponse{}, 0, err
+		}
+	}
 	pending, err := pendingWait(tpl.Pending, body.Metadata[pendingTimeoutMetadata])
 	if err != nil {
 		s.grants.AuditDenied(ctx, grantID, "", err)
@@ -393,6 +416,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		Env:           body.EnvVars,
 		SigningKeyPEM: privateKey,
 		AvoidNodes:    excludedNodesLabel(metadata[avoidNodesMetadata]),
+		Privileged:    privileged,
 	})
 	if err != nil {
 		return SandboxResponse{}, 0, err

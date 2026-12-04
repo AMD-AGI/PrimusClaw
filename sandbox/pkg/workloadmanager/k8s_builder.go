@@ -1277,6 +1277,23 @@ func (c *K8sSandboxCreator) deleteWarmPoolSandbox(ctx context.Context, info *sto
 
 const systemAnnotationPrefix = "runtime.agent-sandbox.io/"
 
+// privilegedSandboxLabel marks a Pod SaFE rendered privileged. Only SaFE sets it.
+const privilegedSandboxLabel = "primus-safe.sandbox.privileged"
+
+// withoutPrivilegedLabel returns a copy of labels without privilegedSandboxLabel. Nil stays nil.
+func withoutPrivilegedLabel(labels map[string]string) map[string]string {
+	if labels == nil {
+		return nil
+	}
+	out := make(map[string]string, len(labels))
+	for k, v := range labels {
+		if k != privilegedSandboxLabel {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // Default sandbox lifetime applied when neither template nor override specifies one.
 // Users and templates can freely configure a longer (or shorter) MaxSessionDuration;
 // it is no longer capped.
@@ -1353,9 +1370,9 @@ func applyOverrides(
 		}
 	}
 
-	// 5. Labels: merge (reject system prefix)
+	// 5. Labels: merge (reject system prefix and the SaFE privileged label)
 	for k, v := range overrides.Labels {
-		if !strings.HasPrefix(k, systemAnnotationPrefix) {
+		if !strings.HasPrefix(k, systemAnnotationPrefix) && k != privilegedSandboxLabel {
 			sandboxLabels[k] = v
 		}
 	}

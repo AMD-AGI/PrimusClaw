@@ -20,6 +20,7 @@ on:
       - "**/requirements*.txt"
       - "**/Dockerfile*"
       - ".github/workflows/security.yml"
+      - ".trivyignore.yaml"
   pull_request:
     paths:
       - "**/package.json"
@@ -30,6 +31,7 @@ on:
       - "**/requirements*.txt"
       - "**/Dockerfile*"
       - ".github/workflows/security.yml"
+      - ".trivyignore.yaml"
   schedule:
     # Mondays 03:17 UTC. Off the hour on purpose: scheduled jobs at :00 queue
     # behind everyone else's cron and start late or get dropped outright.

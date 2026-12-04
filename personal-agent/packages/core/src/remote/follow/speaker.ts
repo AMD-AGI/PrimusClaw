@@ -29,7 +29,9 @@ import { answerParts, unsolicitedParts } from "../answer.js";
 import { type RemoteStep } from "../events.js";
 import { TERMINAL_CLOSED, recoveredLine, terminalClosedLine, typedLine } from "../lines.js";
 import { type RemoteTurnState } from "../turn-state.js";
+import type { TypedEchoes } from "./echoes.js";
 import { bareReason } from "../connector/reasons.js";
+import { RETRACT_TRIES, drainTakenBack, takeAwayAll, unlessCutOff, type RetractContext } from "./retract.js";
 import { RETRY_MS, type FollowTimings } from "./timings.js";
 
 /** Whether a person may be woken now, and where what they may not be told yet is held (`proactive`). */
@@ -52,6 +54,8 @@ export interface SpeakerDeps {
   readonly reach: FollowReach;
   readonly remoteState: RemoteStateRepository;
   readonly references: ConversationRefRepository;
+  /** The messages that show what was typed at the terminal (to take one away when the terminal takes its prompt back). */
+  readonly echoes: TypedEchoes;
   /** The conversation a stored reference posts to. */
   conversationFor(reference: JsonObject): Conversation;
   showPermission(
@@ -315,18 +319,56 @@ export class BurstSpeaker {
     }
   }
 
-  /** A prompt typed at the terminal the chat shares: one message, so the reply that follows reads as its answer. */
-  async typed(text: string): Promise<void> {
+  /**
+   * A prompt typed at the terminal the chat shares: one message, so the reply that follows reads as its answer. `id`: what the
+   * terminal's conversation calls the prompt; the message is kept under it so that `retract` can take it away.
+   */
+  async typed(text: string, id: string | null = null): Promise<void> {
     const to = this.reachable(true);
     if (to !== null) {
       // (the reply is held and says what it answers; a held echo of the question alone helps nobody)
-      await this.tell(
-        to,
-        richMessage(typedLine(text, this.langOr("en"))),
-        "a prompt typed at the terminal could not be shown",
-      );
+      const message = richMessage(typedLine(text, this.langOr("en")));
+      const failed = "a prompt typed at the terminal could not be shown";
+      // (the id is asked for only where the channel gives it at once and can delete the message: a channel that queues its sends gives
+      // it with an acknowledgement that may be a minute late, and no word typed at a terminal is worth the reader waiting for that)
+      if (id !== null && to.caps.messageIds && to.caps.delete) await this.tellAs(to, message, id, failed);
+      else await this.tell(to, message, failed);
     }
     this.typedTurn = true; // (what the agent says next answers it, until that is said)
+  }
+
+  /**
+   * The terminal took a prompt back (Claude Code put the text into its box again and the person sent another): the messages that
+   * showed it go, so the chat shows what the terminal shows. Each is deleted; when the chat cannot delete it, it is edited down to a
+   * line saying so; a refusal is tried again a few times at once. A message that stays (every try failed, the chat was out of reach)
+   * is tried again at each of the next events of the session, a few times (`drainRetractions`). Nothing when the prompt was not shown
+   * (the person could not be woken then, or the worker restarted since), and no one is woken by a message going.
+   */
+  async retract(id: string): Promise<void> {
+    if (!this.deps.echoes.takeBack(id)) return;
+    const state = this.deps.remoteState.attachedRemote(this.chatKey);
+    const reference = this.deps.references.getReference(this.chatKey);
+    if (state === null || reference === null) return;
+    this.typedTurn = false; // (what the agent says next no longer answers it; a prompt sent in its place says so again)
+    await takeAwayAll(this.deps.echoes, id, this.deps.conversationFor(reference), RETRACT_TRIES, this.retractContext());
+  }
+
+  /** The messages of the prompts that could not be taken away yet are tried again, once each, until a few events went by. */
+  async drainRetractions(): Promise<void> {
+    if (this.deps.echoes.pending().size === 0) return;
+    const reference = this.deps.references.getReference(this.chatKey);
+    if (reference === null || this.deps.remoteState.attachedRemote(this.chatKey) === null) return;
+    await drainTakenBack(this.deps.echoes, this.deps.conversationFor(reference), this.retractContext());
+  }
+
+  private retractContext(): RetractContext {
+    return {
+      clock: this.deps.clock,
+      logger: this.deps.logger,
+      ...(this.deps.timings.retractRetryMs === undefined ? {} : { retryMs: this.deps.timings.retractRetryMs }),
+      lang: () => this.langOr("en"),
+      ...(this.cutOff === undefined ? {} : { cutOff: this.cutOff }),
+    };
   }
 
   /** The connector restarted and this session is back: one line, never to wake anyone. */
@@ -380,23 +422,27 @@ export class BurstSpeaker {
       this.deps.logger.warn(failed, { error: errorName(error) });
     }
   }
-}
 
-/**
- * `work`, or a rejection as soon as `signal` aborts (the work itself is left to settle on its own). Every wait of the reader's on
- * the chat goes through it: a cancelled reader is never held by one that does not come back (Python's task cancel ends any await).
- * A message whose send was in flight may still arrive, and is also held: said at least once, never lost (Python's `_abandon`).
- */
-function unlessCutOff<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (signal === undefined) return work;
-  if (signal.aborted) return Promise.reject(new Error("cut off"));
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => {
-      reject(new Error("cut off"));
+  /** `tell`, keeping the message's id under `prompt` so that it can be taken away later. */
+  private async tellAs(to: Conversation, message: OutMessage, prompt: string, failed: string): Promise<void> {
+    const posting = to.post(message);
+    const remember = (posted: string | undefined): void => {
+      if (!posted) return;
+      this.deps.echoes.remember(prompt, posted);
+      // (the terminal took the prompt back before this message was recorded: it goes now, nothing else would take it away)
+      if (this.deps.echoes.pending().has(prompt)) {
+        // (not bound to the reader: it was cancelled)
+        const { clock, logger, retryMs, lang } = this.retractContext();
+        const unbound: RetractContext = { clock, logger, lang, ...(retryMs === undefined ? {} : { retryMs }) };
+        void takeAwayAll(this.deps.echoes, prompt, to, 1, unbound).catch(() => undefined);
+      }
     };
-    signal.addEventListener("abort", onAbort, { once: true });
-    work.then(resolve, reject).finally(() => {
-      signal.removeEventListener("abort", onAbort);
-    });
-  });
+    try {
+      remember(await unlessCutOff(posting, this.cutOff));
+    } catch (error) {
+      // (a post the reader gave up on may still land: its message is kept under the prompt's id all the same)
+      posting.then(remember, () => undefined);
+      this.deps.logger.warn(failed, { error: errorName(error) });
+    }
+  }
 }

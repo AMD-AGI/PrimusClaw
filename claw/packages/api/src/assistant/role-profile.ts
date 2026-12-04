@@ -52,7 +52,7 @@ import { renderRouterProactiveSection, ROUTER_PROACTIVE_PROMPT_VERSION } from ".
 import { noticesReadOn, renderRouterNoticesSection, ROUTER_NOTICES_PROMPT_VERSION } from "./notices-read.js";
 import { renderRouterWritingSection, ROUTER_WRITING_PROMPT_VERSION } from "./writing-prompt.js";
 import { devenvToolsOn } from "./devenv-tools.js";
-import { seatDispatchOn, seatsOn } from "./seats.js";
+import { addTerminalFacts, seatDispatchOn, seatsOn } from "./seats.js";
 import { remoteManifest } from "./remote-items.js";
 import { renderRouterSelfSection, ROUTER_SELF_PROMPT_VERSION, selfStatusOn } from "./self-status.js";
 import { chatSurface } from "./chat-surface.js";
@@ -143,6 +143,8 @@ export async function routerManifest(userId: string): Promise<ManifestItem[]> {
   )).rows as Array<Record<string, unknown>>;
   // Development environment items: where each runs, and whether that machine is online now (`remote-items.ts`).
   const remote = await remoteManifest(userId, rows as Array<{ item_id: string; kind: string; params: unknown }>, REMOTE_AGENT_TIMING.onlineWindowMs);
+  // What the terminal a seat's waiting task is queued for reports now: its status line says it. Never a reason to lose the list.
+  await addTerminalFacts(userId, remote).catch((err) => logger.warn({ err, userId }, "assistant.terminal_facts_failed"));
   // The pull requests each item watches, and whether the user turned on automatic replies there: the router must not promise an
   // approval card for an answer that goes out without one.
   const watches = githubEventsEnabled() ? await itemWatches(userId, rows.map((r) => String(r.item_id))) : new Map<string, NonNullable<ManifestItem["watches"]>>();

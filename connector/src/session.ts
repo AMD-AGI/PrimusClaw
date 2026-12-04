@@ -567,7 +567,8 @@ export class Session {
     const text = u.type === "agent_message_chunk" ? String((u.update.content as { text?: unknown } | undefined)?.text ?? "") : "";
     if (text && this.env.config.dropMessagePatterns.some((re) => re.test(text))) return;
     const data = limitStrings(redactDeep({ sessionId: this.acpId, update: u.update }) as Record<string, unknown>, MAX_TOOL_OUTPUT_BYTES);
-    this.emit(u.type, { ...data, ...(this.terminal ? {} : { read_only: true }), ...(replay ? { replay: true } : {}) }, undefined, entryTime(u.at));
+    // (what a retraction tells is not history, whenever it was written: a chat that showed the prompt earlier takes it away)
+    this.emit(u.type, { ...data, ...(this.terminal ? {} : { read_only: true }), ...(replay && u.type !== "user_message_retracted" ? { replay: true } : {}) }, undefined, entryTime(u.at));
   }
 
   // --- typing into the terminal ------------------------------------------------------------

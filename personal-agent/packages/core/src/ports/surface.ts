@@ -368,16 +368,32 @@ export interface LiveStream {
   readonly id: MessageId;
   /**
    * Informative status lines ("Thinking…", the step in progress). Once `options.signal` aborts, an update not yet sent
-   * or on its way is given up at once (refused); the stream takes no more.
+   * or on its way is given up at once (refused); the stream takes no more. Once `options.beforeSend` aborts, an update
+   * not yet sent is given up the same way; one already sent is carried on to the channel's answer.
    */
-  inform(text: string, options?: UpdateOptions): Promise<Result<void, StreamRefused>>;
+  inform(text: string, options?: StreamUpdateOptions): Promise<Result<void, StreamRefused>>;
   /** The answer text so far; each call carries the whole text, which must start with the previous one. As `inform`. */
-  emit(text: string, options?: UpdateOptions): Promise<Result<void, StreamRefused>>;
+  emit(text: string, options?: StreamUpdateOptions): Promise<Result<void, StreamRefused>>;
+  /**
+   * Replace the stream with the final message and close it. A channel may refuse a final that does not contain the text
+   * streamed so far (Teams does, 403 ContentStreamNotAllowed, which the Teams surface takes as the end of the stream), so a caller that streamed text and
+   * has other words to say finishes with that text first and edits the stream's message (`id`) into them.
+   */
   finish(message: OutMessage): Promise<Result<void, StreamRefused>>;
 }
 
 export interface UpdateOptions {
   readonly signal?: AbortSignal;
+}
+
+/** What a stream's update may carry beyond `UpdateOptions`. */
+export interface StreamUpdateOptions extends UpdateOptions {
+  /**
+   * Aborting it gives the update up only while it has not been sent (it waits for its turn in the channel's pacing): it is
+   * refused and never sent, and the stream takes no more updates. An update already sent is carried on, so the caller
+   * learns what the channel holds. A channel that does not read it sends the update.
+   */
+  readonly beforeSend?: AbortSignal;
 }
 
 /**
