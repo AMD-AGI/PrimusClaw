@@ -1078,7 +1078,9 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 		}
 	}
 	if ref.State == runtimev1alpha1.SandboxEnded {
-		_ = s.runner.Delete(ctx, sandboxID)
+		if err := s.runner.Delete(ctx, sandboxID); err != nil {
+			return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
+		}
 		return grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
 	}
 	if err := s.runner.Delete(ctx, sandboxID); err != nil {

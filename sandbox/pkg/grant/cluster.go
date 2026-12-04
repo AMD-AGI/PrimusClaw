@@ -30,6 +30,12 @@ const MaxClusterRoles = 8
 // slice of the 32-port window of one cluster.
 const MaxClusterSSHRoles = 3
 
+// MaxClusterReplicas bounds the pods of one role.
+const MaxClusterReplicas = 256
+
+// MaxClusterPodGPUs bounds the GPU count of one pod of a role.
+const MaxClusterPodGPUs = 64
+
 // MaxClusterSSHReplicas bounds the pods of an SSH role: one port of its
 // 10-port slice per pod.
 const MaxClusterSSHReplicas = 10
@@ -205,12 +211,15 @@ func checkClusterRole(role ClusterRole) error {
 	if role.MaxReplicas != 0 && role.MaxReplicas < role.Replicas {
 		return fmt.Errorf("maxReplicas %d is below replicas %d", role.MaxReplicas, role.Replicas)
 	}
-	if role.GPUs < 0 {
-		return fmt.Errorf("gpus must not be negative, got %d", role.GPUs)
+	if role.ClusterMaxReplicas() > MaxClusterReplicas {
+		return fmt.Errorf("a role runs at most %d pods, got %d", MaxClusterReplicas, role.ClusterMaxReplicas())
+	}
+	if role.GPUs < 0 || role.GPUs > MaxClusterPodGPUs {
+		return fmt.Errorf("gpus must be from 0 to %d, got %d", MaxClusterPodGPUs, role.GPUs)
 	}
 	for _, n := range role.GPUCounts {
-		if n < 0 {
-			return fmt.Errorf("gpuCounts must not be negative, got %d", n)
+		if n < 0 || n > MaxClusterPodGPUs {
+			return fmt.Errorf("gpuCounts must be from 0 to %d, got %d", MaxClusterPodGPUs, n)
 		}
 	}
 	quantities := []struct {

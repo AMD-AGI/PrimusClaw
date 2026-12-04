@@ -154,6 +154,7 @@ func TestWorkloadExtrasIgnoresInvalidValues(t *testing.T) {
 		{"safe node label prefix", map[string]string{nodeLabelsMetadata: "primus-safe.workspace=w"}, false, false},
 		{"repeated node label", map[string]string{nodeLabelsMetadata: "a=1,a=2"}, false, false},
 		{"node label", map[string]string{nodeLabelsMetadata: "amd.com/gpu.product=mi300x"}, false, true},
+		{"node label with empty entries", map[string]string{nodeLabelsMetadata: "amd.com/gpu.product=mi300x, ,"}, false, true},
 		{"priority", map[string]string{priorityMetadata: "2"}, false, true},
 		{"bad priority", map[string]string{priorityMetadata: "high"}, false, false},
 		{"async", map[string]string{asyncMetadata: "true"}, false, true},

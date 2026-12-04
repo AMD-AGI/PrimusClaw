@@ -33,20 +33,24 @@ func startPendingAsync(t *testing.T, svc *Service, runner *fakeRunner, key strin
 }
 
 // TestKillRetryDeletesWorkloadOfKilledSandbox checks a DELETE retried after a
-// failed Workload delete deletes the Workload again and is not found.
+// failed Workload delete deletes the Workload again: it fails while the delete
+// fails and is not found once the delete succeeds.
 func TestKillRetryDeletesWorkloadOfKilledSandbox(t *testing.T) {
 	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
 	key := keys["measurement"]
 	id := startPendingAsync(t, svc, runner, key)
-	runner.deleteFail = 1
+	runner.deleteFail = 2
 	if err := svc.Kill(context.Background(), key, id); !grant.IsReason(err, "sandbox_delete_failed") {
 		t.Fatalf("first kill err=%v", err)
+	}
+	if err := svc.Kill(context.Background(), key, id); !grant.IsReason(err, "sandbox_delete_failed") {
+		t.Fatalf("retried kill with a failing delete err=%v", err)
 	}
 	if err := svc.Kill(context.Background(), key, id); !grant.IsReason(err, "sandbox_not_found") {
 		t.Fatalf("retried kill err=%v", err)
 	}
-	if n := countOf(runner.deleted, id); n != 2 {
-		t.Fatalf("deletes=%d, want 2", n)
+	if n := countOf(runner.deleted, id); n != 3 {
+		t.Fatalf("deletes=%d, want 3", n)
 	}
 }
 
@@ -260,9 +264,9 @@ func TestStandardRoutesHidePendingAndEndedSandbox(t *testing.T) {
 	}
 }
 
-// TestKillOfEndedSandboxIgnoresDeleteFailure checks DELETE of a sandbox that
-// had already ended is not found, whether or not its Workload delete fails.
-func TestKillOfEndedSandboxIgnoresDeleteFailure(t *testing.T) {
+// TestKillOfEndedSandboxReportsDeleteFailure checks DELETE of a sandbox that
+// had already ended fails while its Workload delete fails, then is not found.
+func TestKillOfEndedSandboxReportsDeleteFailure(t *testing.T) {
 	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
 	key := keys["measurement"]
 	resp, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1"})
@@ -273,10 +277,13 @@ func TestKillOfEndedSandboxIgnoresDeleteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner.deleteFail = 1
+	if err := svc.Kill(context.Background(), key, resp.SandboxID); !grant.IsReason(err, "sandbox_delete_failed") {
+		t.Fatalf("repeated kill with a failing delete err=%v", err)
+	}
 	if err := svc.Kill(context.Background(), key, resp.SandboxID); !grant.IsReason(err, "sandbox_not_found") {
 		t.Fatalf("repeated kill err=%v", err)
 	}
-	if countOf(runner.deleted, resp.SandboxID) != 2 {
+	if countOf(runner.deleted, resp.SandboxID) != 3 {
 		t.Fatalf("deleted=%v", runner.deleted)
 	}
 }

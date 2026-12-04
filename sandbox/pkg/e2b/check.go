@@ -220,7 +220,7 @@ func labelPrefixAllowed(name string, prefixes []string) bool {
 	return false
 }
 
-// parseNodeLabels reads k=v pairs separated by commas. It returns an error
+// parseNodeLabels reads k=v pairs separated by commas, skipping empty entries. It returns an error
 // naming the first malformed pair, repeated key or key the platform writes;
 // parseWorkloadExtras then applies no node label.
 func parseNodeLabels(raw string) (map[string]string, error) {
@@ -230,21 +230,25 @@ func parseNodeLabels(raw string) (map[string]string, error) {
 	}
 	out := map[string]string{}
 	for _, pair := range strings.Split(raw, ",") {
-		key, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(pair, "=")
 		if !ok {
-			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", nodeLabelsMetadata+" entry "+strconv.Quote(pair)+" is not k=v")
+			return nil, fmt.Errorf("entry %q is not k=v", pair)
 		}
 		if errs := validation.IsQualifiedName(key); len(errs) > 0 {
-			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", nodeLabelsMetadata+" key "+strconv.Quote(key)+": "+strings.Join(errs, "; "))
+			return nil, fmt.Errorf("key %q: %s", key, strings.Join(errs, "; "))
 		}
 		if errs := validation.IsValidLabelValue(value); len(errs) > 0 {
-			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", nodeLabelsMetadata+" value "+strconv.Quote(value)+": "+strings.Join(errs, "; "))
+			return nil, fmt.Errorf("value %q: %s", value, strings.Join(errs, "; "))
 		}
 		if reservedNodeLabel(key) {
-			return nil, grant.Op(http.StatusForbidden, "metadata_reserved", nodeLabelsMetadata+" key "+key)
+			return nil, fmt.Errorf("key %s is reserved", key)
 		}
 		if _, dup := out[key]; dup {
-			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", nodeLabelsMetadata+" repeats key "+key)
+			return nil, fmt.Errorf("repeats key %s", key)
 		}
 		out[key] = value
 	}
@@ -274,8 +278,7 @@ func parsePriority(raw string) (*int64, error) {
 	}
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n < minWorkloadPriority || n > maxWorkloadPriority {
-		return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox",
-			fmt.Sprintf("%s must be an integer from %d to %d", priorityMetadata, minWorkloadPriority, maxWorkloadPriority))
+		return nil, fmt.Errorf("must be an integer from %d to %d", minWorkloadPriority, maxWorkloadPriority)
 	}
 	return &n, nil
 }

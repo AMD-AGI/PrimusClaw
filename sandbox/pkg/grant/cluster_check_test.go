@@ -27,6 +27,11 @@ func TestCheckClusterRoleRefusals(t *testing.T) {
 		{"role env sets the sandbox id", func(r *ClusterRole) { r.AcceptedEnvs = []string{"E2B_SANDBOX_ID"} }},
 		{"role env sets an MN_ name", func(r *ClusterRole) { r.AcceptedEnvs = []string{"MN_NODE_RANK"} }},
 		{"sharedMemory above memory", func(r *ClusterRole) { r.SharedMemory = "64Gi" }},
+		{"replicas above the cap", func(r *ClusterRole) { r.Replicas = MaxClusterReplicas + 1 }},
+		{"maxReplicas above the cap", func(r *ClusterRole) { r.MaxReplicas = MaxClusterReplicas + 1 }},
+		{"gpus above the cap", func(r *ClusterRole) { r.GPUs = MaxClusterPodGPUs + 1 }},
+		{"gpuCounts above the cap", func(r *ClusterRole) { r.GPUCounts = []int32{MaxClusterPodGPUs + 1} }},
+		{"wrapping counts", func(r *ClusterRole) { r.GPUs, r.MaxReplicas = 2147483647, 2147483647 }},
 	}
 	for _, tc := range cases {
 		role := base

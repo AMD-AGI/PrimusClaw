@@ -734,6 +734,9 @@ func validateTemplateOverrides(templates []runtimev1alpha1.GrantTemplate, reason
 			return opWrap(http.StatusBadRequest, reason, "template "+tpl.Name+": "+err.Error(), err)
 		}
 		if cluster != nil {
+			if overrides != nil && overrides.Resources != nil {
+				return opErr(http.StatusBadRequest, reason, "template "+tpl.Name+": a cluster template takes no overrides.resources; its roles carry the resources")
+			}
 			if err := checkClusterSteps(tpl.Spec); err != nil {
 				return opWrap(http.StatusBadRequest, reason, "template "+tpl.Name+": "+err.Error(), err)
 			}
@@ -742,18 +745,23 @@ func validateTemplateOverrides(templates []runtimev1alpha1.GrantTemplate, reason
 	return nil
 }
 
-// checkClusterSteps refuses run and workdir steps on a cluster template: its
-// pods run the role entry points, which carry such setup.
+// checkClusterSteps refuses run and workdir steps on a cluster template, in
+// either spec form: its pods run the role entry points, which carry such setup.
 func checkClusterSteps(spec string) error {
 	var doc struct {
+		Steps    []runtimev1alpha1.SandboxBuildStep `json:"steps"`
 		Template *struct {
 			Steps []runtimev1alpha1.SandboxBuildStep `json:"steps"`
 		} `json:"template"`
 	}
-	if err := json.Unmarshal([]byte(spec), &doc); err != nil || doc.Template == nil {
+	if err := json.Unmarshal([]byte(spec), &doc); err != nil {
 		return err
 	}
-	for _, step := range doc.Template.Steps {
+	steps := doc.Steps
+	if doc.Template != nil {
+		steps = append(steps, doc.Template.Steps...)
+	}
+	for _, step := range steps {
 		if step.Type == "run" || step.Type == "workdir" {
 			return fmt.Errorf("a cluster template takes no %s steps; put them in the role entryPoint", step.Type)
 		}

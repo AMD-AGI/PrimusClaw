@@ -137,20 +137,21 @@ release version, and its `appVersion` stays `latest`.
   `agent-sandbox.io/label.<key>`, `node-labels` and `priority` set Workload labels, required node labels and priority, with the
   label keys a caller may set listed in `E2B_LABEL_KEY_PREFIXES` (`controlplane.config.e2bLabelKeyPrefixes`; a sealed template
   ignores all three, `primus-claw/session-id` is reserved for grant keys, and a value that is invalid, reserved or not allowed
-  is not applied and stays plain metadata); metadata `async=true` returns `202` with a
+  is not applied and stays plain metadata; list the exact keys a deployment needs, since an allowed label carries the value
+  the caller states); metadata `async=true` returns `202` with a
   pending sandbox. New extension routes, outside the E2B API, report a sandbox in every state: `GET /ext/v1/sandboxes/{id}`
   (`queuePosition`, `pendingReason`, `workloadPhase`, `pendingPods`, `pods`, `endReason`, `endPod`) and `GET /ext/v1/sandboxes`,
   whose `state` also takes `pending`; the public Ingress paths (`router.publicIngress.paths`) gain `/ext/v1/sandboxes`. A cluster
   template creates one multi-pod Workload from its roles, `topology` changes the roles within the template's bounds (a role's
   `multinode` is set by the create and read only by `InferaDeployment`), the largest GPU total its roles allow is bounded by `maxGpusPerSandbox`, its pods get the
   template env steps and, per GPU role, `ROCR_VISIBLE_DEVICES`, a pod whose sshd does not start fails, and the sandbox detail returns
-  the role pods; a cluster template with `run` or `workdir` steps is refused. `GET /sandboxes` takes `state=running,paused`
+  the role pods; a cluster template with `run` or `workdir` steps (in either spec form) or with `overrides.resources` is refused, and a role allows at most 256 pods and 64 GPUs per pod. `GET /sandboxes` takes `state=running,paused`
   comma-separated or repeated, as the E2B SDK sends it. A running sandbox whose Workload finished is ended as `workload_finished`, then its Workload
   is deleted; the grant records the pod it ended with (`endPod`), and the extension detail reports the Workload `pods` of a
   pending or running sandbox and the `endPod` of an ended one. A create replayed with an `Idempotency-Key` must repeat the
   image, resources, topology, labels, node labels, priority, async mode, privileged and env names, else it is
-  `409 idempotency_request_mismatch` (the grant records the digest as `requestDigest`). The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets (`resources`), and the sandbox detail and list report `cpuCount`, `memoryMB` and `diskSizeMB` from them. `DELETE` of a sandbox ends it as killed
-  before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again, and the grant reaper
+  `409 idempotency_request_mismatch` (the grant records the digest as `requestDigest`; a sandbox created before the upgrade has none and its replay is not compared). The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets (`resources`), and the sandbox detail and list report `cpuCount`, `memoryMB` and `diskSizeMB` from them. `DELETE` of a sandbox ends it as killed
+  before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the grant reaper
   deletes a Workload still present within an hour of its sandbox's end. Apply
   `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See `sandbox/docs/E2B.md`.
   The E2B routes follow the E2B API: create metadata is free-form (a key outside `agent-sandbox.io/`, `claw.io/` and

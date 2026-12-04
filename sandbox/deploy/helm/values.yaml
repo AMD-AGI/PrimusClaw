@@ -45,8 +45,9 @@ controlplane:
     watchInterval: "30s"
     # Comma-separated Workload label key prefixes an E2B create may set through
     # agent-sandbox.io/label.<key> metadata (E2B_LABEL_KEY_PREFIXES), for
-    # example "primus-claw/,team". An entry ending in "/" admits every key
-    # under it; any other entry admits that key and the keys under entry + "/".
+    # example "primus-claw/session-id,team/". An entry ending in "/" admits
+    # every key under it; any other entry admits that key and the keys under
+    # entry + "/". List the exact keys a deployment needs.
     # Empty refuses every label.* key.
     e2bLabelKeyPrefixes: ""
     # Extra CA anchors for sandboxes whose egress sits behind a TLS-intercepting

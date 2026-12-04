@@ -1434,12 +1434,17 @@ func TestIssueRejectsClusterTemplateWithRunSteps(t *testing.T) {
 		"run":     `[{"type":"run","args":["pip install x"]}]`,
 		"workdir": `[{"type":"workdir","args":["/w"]}]`,
 	} {
-		req := sampleRequest(now.Add(time.Hour))
-		req.GrantID = "gr-cluster-steps-" + name
-		req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(`{"template":{"steps":` + steps + `},` + cluster + `}`)}}
-		req.Attestation = signGrant(t, priv, req)
-		if _, _, err := svc.Issue(context.Background(), req); !IsReason(err, "invalid_grant") {
-			t.Fatalf("%s: err=%v", name, err)
+		for form, spec := range map[string]string{
+			"nested": `{"template":{"steps":` + steps + `},` + cluster + `}`,
+			"flat":   `{"fromImage":"harbor.example.com/team/img:1","steps":` + steps + `,` + cluster + `}`,
+		} {
+			req := sampleRequest(now.Add(time.Hour))
+			req.GrantID = "gr-cluster-steps-" + name + "-" + form
+			req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(spec)}}
+			req.Attestation = signGrant(t, priv, req)
+			if _, _, err := svc.Issue(context.Background(), req); !IsReason(err, "invalid_grant") {
+				t.Fatalf("%s %s: err=%v", name, form, err)
+			}
 		}
 	}
 	req := sampleRequest(now.Add(time.Hour))
@@ -1448,5 +1453,20 @@ func TestIssueRejectsClusterTemplateWithRunSteps(t *testing.T) {
 	req.Attestation = signGrant(t, priv, req)
 	if _, _, err := svc.Issue(context.Background(), req); err != nil {
 		t.Fatalf("env steps: err=%v", err)
+	}
+}
+
+// TestIssueRejectsClusterTemplateWithResourceOverrides checks a cluster
+// template cannot allow resource overrides, which a cluster create refuses.
+func TestIssueRejectsClusterTemplateWithResourceOverrides(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, priv, _, _ := testService(t, now)
+	req := sampleRequest(now.Add(time.Hour))
+	req.GrantID = "gr-cluster-overrides"
+	req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(
+		`{"overrides":{"resources":{"max":{"cpu":"8"}}},"cluster":{"kind":"RayJob","roles":[{"name":"head","replicas":1,"cpu":"8","memory":"32Gi"}]}}`)}}
+	req.Attestation = signGrant(t, priv, req)
+	if _, _, err := svc.Issue(context.Background(), req); !IsReason(err, "invalid_grant") {
+		t.Fatalf("err=%v", err)
 	}
 }
