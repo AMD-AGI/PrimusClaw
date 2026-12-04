@@ -10,7 +10,7 @@ import { errorName } from "../errors.js";
 import type { JsonObject } from "../json.js";
 import { proactiveLines } from "../locales/proactive-lines.js";
 import type { Conversation } from "../ports/surface.js";
-import { ASSISTANT_SAID_TYPES } from "../subscriptions/event-types.js";
+import { ASSISTANT_SAID_TYPES, SERVICE_NOTICE } from "../subscriptions/event-types.js";
 import type { ProactiveDeps } from "./deps.js";
 import { EXPIRES_KEY, REMOTE_SAID } from "./events.js";
 import type { Proactive } from "./proactive.js";
@@ -26,6 +26,8 @@ interface Sorted {
   readonly live: JsonObject[];
   readonly expired: number;
   readonly notices: JsonObject[];
+  /** Notices of platform services: each sent as itself, and Claw told it was sent. */
+  readonly services: JsonObject[];
 }
 
 export class Release {
@@ -65,11 +67,13 @@ export class Release {
     const now = this.deps.store.now();
     const said = events.filter((e) => typeof e["type"] === "string" && ASSISTANT_SAID_TYPES.includes(e["type"]));
     const remote = events.filter((e) => e["type"] === REMOTE_SAID);
-    const others = events.filter((e) => !said.includes(e) && !remote.includes(e));
+    const services = events.filter((e) => e["type"] === SERVICE_NOTICE);
+    const others = events.filter((e) => !said.includes(e) && !remote.includes(e) && !services.includes(e));
     const approvals = others.filter((e) => e["type"] === "approval.requested");
     return {
       said,
       remote,
+      services,
       live: approvals.filter((e) => Number(e[EXPIRES_KEY]) > now),
       expired: approvals.filter((e) => Number(e[EXPIRES_KEY]) <= now).length,
       // (answered in the chat while it was held: not shown again)
@@ -90,6 +94,10 @@ export class Release {
       await this.digest(conversation, sorted);
     }
     for (const event of sorted.live) await deliveries.send(userId, reference, event);
+    for (const event of sorted.services) {
+      await deliveries.send(userId, reference, event);
+      await this.reportSent(userId, event);
+    }
     if (sorted.said.length > ASSISTANT_RELEASE_MAX) {
       await say(conversation, lines.olderSaid({ n: sorted.said.length - ASSISTANT_RELEASE_MAX }));
     }
@@ -98,6 +106,17 @@ export class Release {
       await say(conversation, lines.olderRemote({ n: sorted.remote.length - REMOTE_RELEASE_MAX }));
     }
     for (const event of sorted.remote.slice(-REMOTE_RELEASE_MAX)) await deliveries.send(userId, reference, event);
+  }
+
+  /** Claw keeps the person's state of a held notice as held until told; a failure to tell it is logged, never a failed release. */
+  private async reportSent(userId: string, event: JsonObject): Promise<void> {
+    const id = event["notification_id"];
+    if (typeof id !== "string" || !id || this.deps.reportNoticeState === undefined) return;
+    try {
+      await this.deps.reportNoticeState(userId, id, "delivered");
+    } catch (error) {
+      this.deps.logger.warn("Claw was not told that a held notice was sent", { error: errorName(error) });
+    }
   }
 
   private async digest(conversation: Conversation, sorted: Sorted): Promise<void> {

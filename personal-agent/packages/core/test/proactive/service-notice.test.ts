@@ -1,0 +1,108 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// A notice a platform service sent through Claw (`service.notice`): shown with every word of the service's as literal text, held
+// in quiet hours like any push, and, once a held one is sent, Claw is told with the person's own key so their state moves on.
+import assert from "node:assert/strict";
+import { it } from "node:test";
+
+import type { JsonObject } from "../../src/json.js";
+import { serviceNoticeMarkdown } from "../../src/proactive/service-notice.js";
+import { wantedTypes, SERVICE_NOTICE_TYPES_VERSION } from "../../src/subscriptions/event-types.js";
+import { sentTexts } from "../../../../test-support/assistant/proactive-chat.js";
+import { ALICE, at, world } from "../../../../test-support/assistant/proactive-world.js";
+
+function notice(over: JsonObject = {}): JsonObject {
+  return {
+    event_id: "ev-n1",
+    type: "service.notice",
+    occurred_at: "2026-12-01T08:00:00.000Z",
+    user_id: ALICE,
+    notification_id: "n-1",
+    source: "pulse",
+    event_type: "ci.failed",
+    title: "CI failed on #672",
+    body: "Two jobs failed.",
+    fields: [{ key: "repo", value: "o/r" }],
+    links: [{ label: "Open", url: "https://ci.example.com/run/1" }],
+    ...over,
+  };
+}
+
+it("a notice is shown with its title, source, body, fields and https links, every word literal", () => {
+  const md = serviceNoticeMarkdown(
+    notice({
+      title: "**urgent** [click](https://evil.example.com)",
+      body: "line one\n\n<b>two</b>",
+      links: [
+        { label: "Open", url: "https://ci.example.com/run/1" },
+        { label: "plain", url: "http://ci.example.com/x" },
+        { label: "creds", url: "https://u:p@ci.example.com/x" },
+      ],
+    }),
+  );
+  assert.equal(md.split("\n\n")[0], "**\\*\\*urgent\\*\\* \\[click\\]\\(https://evil\\.example\\.com\\)**");
+  assert.ok(md.includes("_pulse_"));
+  assert.ok(md.includes("\\<b\\>two\\</b\\>"));
+  assert.ok(md.includes("- repo: o/r"));
+  assert.ok(md.includes("[Open](https://ci.example.com/run/1)"));
+  assert.ok(
+    !md.includes("http://ci.example.com") && !md.includes("u:p@"),
+    "only https links without credentials are shown",
+  );
+});
+
+it("a notice reaches a person who may be reached at once", async () => {
+  const w = world({ now: at(12) });
+  const out = await w.proactive.handle(ALICE, w.reference, notice());
+  assert.equal(out, "delivered");
+  assert.ok(sentTexts(w.surface.outbox).some((t) => t.startsWith("**CI failed on \\#672**")));
+});
+
+it("in quiet hours it is held; when released it is sent and Claw is told, a failure to tell it failing nothing", async () => {
+  const told: Array<[string, string, string]> = [];
+  let fail = false;
+  const w = world({
+    now: at(23),
+    reportNoticeState: (userId, id, state) => {
+      if (fail) return Promise.reject(new Error("claw down"));
+      told.push([userId, id, state]);
+      return Promise.resolve();
+    },
+  });
+  w.store.prefs.setQuiet(ALICE, ["22:00", "08:00"]);
+  assert.equal(await w.proactive.handle(ALICE, w.reference, notice()), "held");
+  assert.equal(w.surface.outbox.length, 0);
+  w.clock.setEpochMs(at(8, 5, 28) * 1000);
+  await w.release.releaseDue();
+  assert.ok(sentTexts(w.surface.outbox).some((t) => t.startsWith("**CI failed on \\#672**")));
+  assert.deepEqual(told, [[ALICE, "n-1", "delivered"]]);
+  // A second one released while Claw cannot be reached is still sent.
+  fail = true;
+  w.clock.setEpochMs(at(23) * 1000);
+  assert.equal(
+    await w.proactive.handle(
+      ALICE,
+      w.reference,
+      notice({ event_id: "ev-n2", notification_id: "n-2", title: "second" }),
+    ),
+    "held",
+  );
+  w.clock.setEpochMs(at(8, 5, 28) * 1000 + 86_400_000);
+  await w.release.releaseDue();
+  assert.ok(sentTexts(w.surface.outbox).some((t) => t.startsWith("**second**")));
+});
+
+it("a subscription asks for the services' notices first, and falls back to the rungs before them", () => {
+  for (const understood of [true, false]) {
+    const [best] = wantedTypes(understood);
+    assert.ok(best);
+    assert.equal(best.version, SERVICE_NOTICE_TYPES_VERSION);
+    assert.ok(best.types.includes("service.notice"));
+    assert.ok(
+      wantedTypes(understood)
+        .slice(1)
+        .some((rung) => !rung.types.includes("service.notice")),
+    );
+  }
+});

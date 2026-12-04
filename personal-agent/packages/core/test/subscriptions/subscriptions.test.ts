@@ -302,6 +302,6 @@ it("off means no assistant types and a refusal other than 400 is not a ladder st
 });
 
 it("the ladder has no repeated rung", () => {
-  assert.equal(wantedTypes(false).length, 2);
-  assert.equal(wantedTypes(true).length, 4);
+  assert.equal(wantedTypes(false).length, 3);
+  assert.equal(wantedTypes(true).length, 6);
 });

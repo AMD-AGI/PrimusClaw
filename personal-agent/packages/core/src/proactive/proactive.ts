@@ -12,7 +12,7 @@
  */
 import type { JsonObject } from "../json.js";
 import { remoteNoticeOf } from "../assistant/events.js";
-import { ASSISTANT_SAID_TYPES, ITEM_SOURCE } from "../subscriptions/event-types.js";
+import { ASSISTANT_SAID_TYPES, ITEM_SOURCE, SERVICE_NOTICE } from "../subscriptions/event-types.js";
 import { redactText } from "../security/redact.js";
 import { Deliveries } from "./deliver.js";
 import type { ProactiveDeps } from "./deps.js";
@@ -79,6 +79,8 @@ export class Proactive {
       if (this.shownInChat(userId, event, now)) return "dropped";
       return this.answerOrHold(userId, reference, event);
     }
+    // (a platform service's notice is no run's: nothing in the chat answered it already)
+    if (type === SERVICE_NOTICE) return this.pushOrHold(userId, reference, event);
     if (type === "approval.requested") {
       const approval = this.approval(event, now);
       if (typeof approval === "string") return approval;

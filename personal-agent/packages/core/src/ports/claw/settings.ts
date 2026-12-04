@@ -4,7 +4,7 @@
 import type { JsonObject } from "../../json.js";
 import type { ClawCredential } from "../../claw/credential.js";
 import type { GithubConnection, MemoryState } from "../../claw/model.js";
-import type { NotificationSubscription } from "../../protocol.js";
+import type { NotificationSubscription, ServiceNoticeReleaseState } from "../../protocol.js";
 
 /** The person's own settings in Claw: memory, models, the assistant's model choice, GitHub. */
 export interface ClawSettingsPort {
@@ -49,6 +49,11 @@ export interface ClawNotificationsPort {
     options?: { enable?: boolean; sources?: readonly string[]; surface?: string },
   ): Promise<ClawSubscription>;
   delete(key: ClawCredential, subscriptionId: string): Promise<void>;
+  /**
+   * A notice a platform service sent (`service.notice`) that this chat held and has since sent, or that the person muted meanwhile:
+   * Claw moves the person's state on from `held`. Absent: a client that never reports it.
+   */
+  reportNoticeState?(key: ClawCredential, notificationId: string, state: ServiceNoticeReleaseState): Promise<void>;
 }
 
 /** What a scheduled trigger is made or changed with. `action` "brief": the assistant says the brief, no run. */
