@@ -21,7 +21,8 @@ import { approvalExpiry, muted, type Muted } from "./quiet.js";
 
 export { EXPIRES_KEY, REMOTE_SAID, finishedAt };
 
-export type Outcome = "delivered" | "held" | "dropped" | "retry";
+/** `muted`: a platform service's notice from a source the person muted (`/mute`), not shown. */
+export type Outcome = "delivered" | "held" | "muted" | "dropped" | "retry";
 
 /** The turn deadline plus slack: a turn older than this died with its worker. */
 export const TURN_RUNNING_MAX_SECONDS = 30 * 60 + 120;
@@ -43,6 +44,12 @@ export class Proactive {
 
   muted(userId: string): Muted | undefined {
     return muted(this.deps.store.prefs.getPrefs(userId), this.deps.store.now());
+  }
+
+  /** A platform service's notice from a source the person muted (`/mute`). */
+  sourceMuted(userId: string, event: JsonObject): boolean {
+    const source = event["source"];
+    return typeof source === "string" && this.deps.store.prefs.getPrefs(userId).mutedSources.includes(source);
   }
 
   /** The person wrote (or pressed a button) within the reply window: what the assistant says now is a reply. */
@@ -80,7 +87,9 @@ export class Proactive {
       return this.answerOrHold(userId, reference, event);
     }
     // (a platform service's notice is no run's: nothing in the chat answered it already)
-    if (type === SERVICE_NOTICE) return this.pushOrHold(userId, reference, event);
+    if (type === SERVICE_NOTICE) {
+      return this.sourceMuted(userId, event) ? "muted" : this.pushOrHold(userId, reference, event);
+    }
     if (type === "approval.requested") {
       const approval = this.approval(event, now);
       if (typeof approval === "string") return approval;

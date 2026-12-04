@@ -293,7 +293,7 @@
     "type": "table",
     "name": "user_prefs",
     "tbl_name": "user_prefs",
-    "sql": "CREATE TABLE user_prefs (\n  aad_id TEXT PRIMARY KEY, timezone TEXT NOT NULL, quiet_enabled INTEGER NOT NULL DEFAULT 1, quiet_start TEXT NOT NULL DEFAULT '22:00', quiet_end TEXT NOT NULL DEFAULT '08:00', paused_until REAL, brief_trigger_id TEXT, lang TEXT NOT NULL DEFAULT '', lang_set INTEGER NOT NULL DEFAULT 0, remote_window TEXT NOT NULL DEFAULT '')"
+    "sql": "CREATE TABLE user_prefs (\n  aad_id TEXT PRIMARY KEY, timezone TEXT NOT NULL, quiet_enabled INTEGER NOT NULL DEFAULT 1, quiet_start TEXT NOT NULL DEFAULT '22:00', quiet_end TEXT NOT NULL DEFAULT '08:00', paused_until REAL, brief_trigger_id TEXT, lang TEXT NOT NULL DEFAULT '', lang_set INTEGER NOT NULL DEFAULT 0, remote_window TEXT NOT NULL DEFAULT '', muted_sources TEXT NOT NULL DEFAULT '[]')"
    }
   ],
   "tables": {
@@ -3214,6 +3214,14 @@
       "type": "TEXT",
       "notnull": 1,
       "dflt_value": "''",
+      "pk": 0
+     },
+     {
+      "cid": 10,
+      "name": "muted_sources",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": "'[]'",
       "pk": 0
      }
     ],
@@ -3523,7 +3531,7 @@
     "type": "table",
     "name": "user_prefs",
     "tbl_name": "user_prefs",
-    "sql": "CREATE TABLE user_prefs (\n  aad_id TEXT PRIMARY KEY, timezone TEXT NOT NULL, quiet_enabled INTEGER NOT NULL DEFAULT 1, quiet_start TEXT NOT NULL DEFAULT '22:00', quiet_end TEXT NOT NULL DEFAULT '08:00', paused_until REAL, brief_trigger_id TEXT, lang TEXT NOT NULL DEFAULT '', lang_set INTEGER NOT NULL DEFAULT 0, remote_window TEXT NOT NULL DEFAULT '')"
+    "sql": "CREATE TABLE user_prefs (\n  aad_id TEXT PRIMARY KEY, timezone TEXT NOT NULL, quiet_enabled INTEGER NOT NULL DEFAULT 1, quiet_start TEXT NOT NULL DEFAULT '22:00', quiet_end TEXT NOT NULL DEFAULT '08:00', paused_until REAL, brief_trigger_id TEXT, lang TEXT NOT NULL DEFAULT '', lang_set INTEGER NOT NULL DEFAULT 0, remote_window TEXT NOT NULL DEFAULT '', muted_sources TEXT NOT NULL DEFAULT '[]')"
    }
   ],
   "tables": {
@@ -6444,6 +6452,14 @@
       "type": "TEXT",
       "notnull": 1,
       "dflt_value": "''",
+      "pk": 0
+     },
+     {
+      "cid": 10,
+      "name": "muted_sources",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": "'[]'",
       "pk": 0
      }
     ],

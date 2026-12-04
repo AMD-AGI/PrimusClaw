@@ -8,6 +8,7 @@
  */
 import { errorName } from "../errors.js";
 import type { JsonObject } from "../json.js";
+import type { ServiceNoticeReleaseState } from "../protocol.js";
 import { proactiveLines } from "../locales/proactive-lines.js";
 import type { Conversation } from "../ports/surface.js";
 import { ASSISTANT_SAID_TYPES, SERVICE_NOTICE } from "../subscriptions/event-types.js";
@@ -95,8 +96,13 @@ export class Release {
     }
     for (const event of sorted.live) await deliveries.send(userId, reference, event);
     for (const event of sorted.services) {
+      // (a source muted while its notice was held: not shown, and Claw is told so)
+      if (this.proactive.sourceMuted(userId, event)) {
+        await this.report(userId, event, "muted");
+        continue;
+      }
       await deliveries.send(userId, reference, event);
-      await this.reportSent(userId, event);
+      await this.report(userId, event, "delivered");
     }
     if (sorted.said.length > ASSISTANT_RELEASE_MAX) {
       await say(conversation, lines.olderSaid({ n: sorted.said.length - ASSISTANT_RELEASE_MAX }));
@@ -109,11 +115,11 @@ export class Release {
   }
 
   /** Claw keeps the person's state of a held notice as held until told; a failure to tell it is logged, never a failed release. */
-  private async reportSent(userId: string, event: JsonObject): Promise<void> {
+  private async report(userId: string, event: JsonObject, state: ServiceNoticeReleaseState): Promise<void> {
     const id = event["notification_id"];
     if (typeof id !== "string" || !id || this.deps.reportNoticeState === undefined) return;
     try {
-      await this.deps.reportNoticeState(userId, id, "delivered");
+      await this.deps.reportNoticeState(userId, id, state);
     } catch (error) {
       this.deps.logger.warn("Claw was not told that a held notice was sent", { error: errorName(error) });
     }

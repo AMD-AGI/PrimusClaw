@@ -106,3 +106,33 @@ it("a subscription asks for the services' notices first, and falls back to the r
     );
   }
 });
+
+it("a notice from a source the person muted is answered muted and not shown; another source still reaches them", async () => {
+  const w = world({ now: at(12) });
+  w.store.prefs.setMutedSources(ALICE, ["pulse"]);
+  assert.deepEqual(w.store.prefs.getPrefs(ALICE).mutedSources, ["pulse"]);
+  assert.equal(await w.proactive.handle(ALICE, w.reference, notice()), "muted");
+  assert.equal(w.surface.outbox.length, 0);
+  assert.equal(
+    await w.proactive.handle(ALICE, w.reference, notice({ event_id: "ev-n3", source: "dispatron", title: "other" })),
+    "delivered",
+  );
+});
+
+it("a source muted while its notice was held is not shown on release, and Claw is told it was muted", async () => {
+  const told: Array<[string, string, string]> = [];
+  const w = world({
+    now: at(23),
+    reportNoticeState: (userId, id, state) => {
+      told.push([userId, id, state]);
+      return Promise.resolve();
+    },
+  });
+  w.store.prefs.setQuiet(ALICE, ["22:00", "08:00"]);
+  assert.equal(await w.proactive.handle(ALICE, w.reference, notice()), "held");
+  w.store.prefs.setMutedSources(ALICE, ["pulse"]);
+  w.clock.setEpochMs(at(8, 5, 28) * 1000);
+  await w.release.releaseDue();
+  assert.equal(w.surface.outbox.length, 0);
+  assert.deepEqual(told, [[ALICE, "n-1", "muted"]]);
+});

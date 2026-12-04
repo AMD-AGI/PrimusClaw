@@ -30,6 +30,7 @@ export class FakeClawSubscriptions implements ClawSubscriptions {
     "assistant.say",
     "work_item.needs_you",
     "assistant.action",
+    "service.notice",
   ]);
   knownSources = new Set(["trigger", "long_run", "assistant_item"]);
   readonly rows = new Map<string, Row>();

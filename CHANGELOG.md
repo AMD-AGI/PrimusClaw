@@ -126,7 +126,12 @@ release version, and its `appVersion` stays `latest`.
   (`CLAW_NOTIFY_RECIPIENT_PER_SOURCE_PER_HOUR`, `CLAW_NOTIFY_RECIPIENT_PER_HOUR`); `dedupe_key` per caller and source, kept
   `CLAW_NOTIFY_RETENTION_DAYS` (7). New tables `claw_service_notices` and `claw_service_notice_recipients`, created only with
   the entry on, and the `service_notice_sweeper` background loop. The router gains `notifications_read`, which reads a
-  person's own notices back as quoted data and marks the turn (prompt section `router-notices-v1`).
+  person's own notices back as quoted data and marks the turn (prompt section `router-notices-v1`). A person's chat app that
+  held a notice reports it later with the person's own key (`POST /v1/notifications/{id}/recipients/me/state`, `delivered`
+  or `muted`, only from `held`). Personal-agent subscribes to `service.notice` (subscription types version 3; a Claw that
+  does not know it keeps version 2), shows a notice as a plain card with every character literal, holds it through quiet
+  hours and a pause and reports it when released, and answers `muted` for a source the person muted (new `user_prefs`
+  column `muted_sources`; the command to set it is not in this change).
 - Claw: a user can say not to wait for a task that is queued for its seat's terminal, and it is typed in at once. `work_send` takes
   `send_now: true` (with no `text`) for such a task: the task, as it was approved, is handed to the connector to type into the
   terminal its seat's conversation is open in, whatever the turn there is doing (Claude Code starts it at once when no turn runs there, else queues it behind that turn), as it
