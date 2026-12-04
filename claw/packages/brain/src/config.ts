@@ -189,13 +189,14 @@ export const E2B_HANDS_ENV_NAMES: ReadonlySet<string> = new Set(env(
     + "HANDS_CHILD_ISOLATION,HANDS_CHILD_UID_MIN,HANDS_CHILD_UID_MAX,CLAW_APP_RUN_ID,CLAW_APP_READER_OF",
 ).split(",").map((s) => s.trim()).filter(Boolean));
 /**
- * Multi-node backend to cluster template id, `backend=templateID` comma-separated.
+ * Backend to cluster template id, `backend=templateID` comma-separated.
  * `infera` is the disaggregated Infera cluster and `infera-aggregated` the aggregated one.
+ * `E2B_MULTI_NODE_TEMPLATES` is read when `E2B_CLUSTER_TEMPLATES` is unset.
  */
-export const E2B_MULTI_NODE_TEMPLATES: Readonly<Record<string, string>> = Object.fromEntries(env(
-  "E2B_MULTI_NODE_TEMPLATES",
+export const E2B_CLUSTER_TEMPLATES: Readonly<Record<string, string>> = Object.fromEntries((
+  env("E2B_CLUSTER_TEMPLATES") || env("E2B_MULTI_NODE_TEMPLATES",
   "rayjob=e2b-claw-rayjob,infera=e2b-claw-infera,infera-aggregated=e2b-claw-infera-agg,"
-    + "atomesh=e2b-claw-atom,sglangrouter=e2b-claw-sglangrouter",
+    + "atomesh=e2b-claw-atom,sglangrouter=e2b-claw-sglangrouter")
 ).split(",").map((pair) => pair.split("=").map((s) => s.trim())).filter((kv) => kv.length === 2 && kv[0] && kv[1]));
 /**
  * The workspace for a sandbox that asks for no GPU (`gpu` absent or 0), when a

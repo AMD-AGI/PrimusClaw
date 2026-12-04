@@ -109,7 +109,7 @@ Before upgrading Claw:
    `primus-claw/message-id`, `primus-claw/component` and
    `primus-claw/mn-backend` labels.
 3. Register the E2B templates Claw uses and set them in `values.<ns>.env`:
-   `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`, `E2B_MULTI_NODE_TEMPLATES`
+   `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`, `E2B_CLUSTER_TEMPLATES`
    and `E2B_HANDS_ENV_NAMES` (`brain.e2b.*`).
 
 Settings:

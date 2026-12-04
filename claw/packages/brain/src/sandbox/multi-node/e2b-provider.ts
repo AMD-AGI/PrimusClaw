@@ -16,7 +16,7 @@
 import pino from "pino";
 import type { ExecuteRequest } from "@claw/protocol";
 import {
-  E2B_MULTI_NODE_TEMPLATES,
+  E2B_CLUSTER_TEMPLATES,
   MULTI_NODE_DEFAULT_TIMEOUT_SECONDS,
   MULTI_NODE_START_TIMEOUT_MS,
   SANDBOX_PENDING_TIMEOUT_MS,
@@ -247,9 +247,9 @@ export class E2bMultiNodeProvider implements MultiNodeProvider {
     const image = spec.image || resolveSandboxImageFromRequest(request);
     if (!image) throw new Error("multi-node request requires image");
     const templateKey = clusterTemplateKey(spec);
-    const templateID = E2B_MULTI_NODE_TEMPLATES[templateKey];
+    const templateID = E2B_CLUSTER_TEMPLATES[templateKey];
     if (!templateID) {
-      throw new SandboxFailure("mn_config_invalid", `no cluster template is configured for ${templateKey} (E2B_MULTI_NODE_TEMPLATES)`);
+      throw new SandboxFailure("mn_config_invalid", `no cluster template is configured for ${templateKey} (E2B_CLUSTER_TEMPLATES)`);
     }
 
     let sandboxId: string | undefined;

@@ -52,7 +52,7 @@ export interface ClusterCreateParams {
   nodeLabels?: Record<string, string>;
 }
 
-/** The E2B_MULTI_NODE_TEMPLATES key of a prompt: the backend, with aggregated Infera apart. */
+/** The E2B_CLUSTER_TEMPLATES key of a prompt: the backend, with aggregated Infera apart. */
 export function clusterTemplateKey(spec: Pick<MultiNodePromptSpec, "backend" | "pdMode">): string {
   return spec.backend === "infera" && spec.pdMode !== "disaggregated" ? "infera-aggregated" : spec.backend;
 }

@@ -540,7 +540,7 @@ values = {
         "e2b": {
             "handsTemplate": env("E2B_HANDS_TEMPLATE"),
             "reviewTemplate": env("E2B_REVIEW_TEMPLATE"),
-            "multiNodeTemplates": env("E2B_MULTI_NODE_TEMPLATES"),
+            "clusterTemplates": env("E2B_CLUSTER_TEMPLATES") or env("E2B_MULTI_NODE_TEMPLATES"),
             "handsEnvNames": env("E2B_HANDS_ENV_NAMES"),
         },
     },
