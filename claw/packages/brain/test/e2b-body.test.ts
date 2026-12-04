@@ -37,3 +37,66 @@ test("the pending timeout is always sent: the wait in whole seconds, 86400 when 
     assert.equal(metadataOf(clusterBody(waitSec))[PENDING], want, `cluster ${waitSec}`);
   }
 });
+
+const { clusterTemplateKey } = await import("../src/sandbox/multi-node/e2b-body.js");
+
+/** The create body of a prompt, with the defaults the other tests share. */
+function bodyOf(prompt: string, nodeLabels?: Record<string, string>): Record<string, unknown> {
+  const spec = parseMultiNodePromptFlags(prompt);
+  assert.ok(spec, prompt);
+  return buildClusterCreateBody({
+    spec, templateID: "tpl", namespace: "ws", image: "img:1", sessionId: "s", messageId: "m",
+    idempotencyKey: "m.1", timeoutSec: 3600, ...(nodeLabels ? { nodeLabels } : {}),
+  }, 100);
+}
+
+const rolesOf = (body: Record<string, unknown>) =>
+  (body.topology as { roles: Record<string, Record<string, unknown>> }).roles;
+
+test("the template key is the backend, with aggregated Infera apart", () => {
+  assert.equal(clusterTemplateKey({ backend: "rayjob", pdMode: "aggregated" }), "rayjob");
+  assert.equal(clusterTemplateKey({ backend: "infera", pdMode: "aggregated" }), "infera-aggregated");
+  assert.equal(clusterTemplateKey({ backend: "infera", pdMode: "disaggregated" }), "infera");
+  assert.equal(clusterTemplateKey({ backend: "atomesh", pdMode: "disaggregated" }), "atomesh");
+});
+
+test("a RayJob cluster is one head and nodes-1 workers, each sized as a GPU node", () => {
+  const roles = rolesOf(bodyOf("train --nodes 3 --gpus-per-node 4 --mn-backend rayjob --mn-image img:1"));
+  assert.deepEqual(Object.keys(roles).sort(), ["head", "worker"]);
+  assert.equal(roles.head!.replicas, 1);
+  assert.equal(roles.worker!.replicas, 2);
+  assert.equal(roles.worker!.gpus, 4);
+  assert.equal(roles.worker!.ephemeralStorage, "100Gi");
+});
+
+test("an aggregated Infera cluster is a frontend and a multinode worker group", () => {
+  const roles = rolesOf(bodyOf("serve --nodes 2 --mn-backend infera --model org/m --mn-image img:1"));
+  assert.deepEqual(Object.keys(roles).sort(), ["frontend", "worker"]);
+  assert.deepEqual(roles.frontend!.env, { MN_MODEL: "org/m" });
+  assert.equal(roles.worker!.replicas, 2);
+  assert.equal(roles.worker!.multinode, true);
+});
+
+test("the body carries the correlation labels and env, the idempotency key and the placement", () => {
+  const body = bodyOf("train --nodes 2 --mn-backend rayjob --mn-image img:1", { "example.com/pool": "a" });
+  const md = metadataOf(body);
+  assert.equal(md["agent-sandbox.io/label.primus-claw/session-id"], "s");
+  assert.equal(md["agent-sandbox.io/label.primus-claw/message-id"], "m");
+  assert.equal(md["agent-sandbox.io/label.primus-claw/mn-backend"], "rayjob");
+  assert.equal(md["agent-sandbox.io/idempotency-key"], "m.1");
+  assert.equal(md["agent-sandbox.io/async"], "true");
+  assert.equal(md["agent-sandbox.io/workspace"], "ws");
+  assert.equal(md["agent-sandbox.io/node-labels"], "example.com/pool=a");
+  assert.deepEqual(body.envVars, { CLAW_SESSION_ID: "s", PRIMUS_CLAW_MESSAGE_ID: "m", PRIMUS_CLAW_MN_BACKEND: "rayjob" });
+  assert.equal(body.templateID, "tpl");
+  assert.equal(body.image, "img:1");
+  assert.equal(body.timeout, 3600);
+});
+
+test("--extra-env reaches the topology env without control-plane or correlation names", () => {
+  const body = bodyOf(
+    "train --nodes 2 --mn-backend rayjob --mn-image img:1 --extra-env NCCL_DEBUG=INFO "
+    + "--extra-env MN_TP=9 --extra-env CLAW_SESSION_ID=x --extra-env E2B_SANDBOX_ID=y",
+  );
+  assert.deepEqual((body.topology as { env?: Record<string, string> }).env, { NCCL_DEBUG: "INFO" });
+});
