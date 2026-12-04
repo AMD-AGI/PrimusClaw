@@ -864,7 +864,7 @@ async function poll(bodies: Body[], unschedulableTimeoutMs?: number) {
     await __test__.pollWorkloadUntilRunning("wl-1", "key", async (e) => { events.push(e); }, {
       fetchImpl: scriptedFetch(bodies), sleepImpl: clock.sleep, nowImpl: clock.now, pollMs: 5000,
       unreadableTimeoutMs: 0, pendingTimeoutMs: 0, startTimeoutMs: 0,
-    }, "hands", { unschedulableTimeoutMs });
+    }, "hands", { unschedulableTimeoutMs, readDetail: (b) => b as Record<string, unknown> });
   } catch (e) {
     ended = (e as InstanceType<typeof SandboxProvisionTerminalError>).reason;
   }
