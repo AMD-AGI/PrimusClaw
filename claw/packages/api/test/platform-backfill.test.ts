@@ -147,7 +147,7 @@ test("R1 a swept row with a workload gains the platform's account", async () => 
   ]);
   assert.equal(n, 1);
   assert.equal(h.fetched.length, 1);
-  assert.match(h.fetched[0], /\/sandboxes\/wl-1$/);
+  assert.match(h.fetched[0], /\/ext\/v1\/sandboxes\/wl-1$/);
   assert.deepEqual(h.updates[0], [
     "ktsk_1",
     "Preempted, the pod was preempted by a higher priority pod",
@@ -221,7 +221,7 @@ test("R5 a lost lease backfills the platform account of the dead worker", async 
   });
 
   assert.equal(await reapLostLeases(), 1);
-  assert.deepEqual(h.fetched, ["http://safe.test/sandboxes/wl-lost"]);
+  assert.deepEqual(h.fetched, ["http://safe.test/ext/v1/sandboxes/wl-lost"]);
   assert.equal(h.updates.length, 1, "the platform facts were not written to the reaped row");
 });
 
@@ -405,7 +405,7 @@ test("a pending legacy KV handle and its trusted key recover an unstamped chat r
   const h = harness({ claimed: [KV_RUN], hands: PENDING_HANDS, config: {} });
   assert.equal(await backfillPlatformFacts([KV_RUN]), 1);
   assert.deepEqual(h.kvReads, ["hands.s-kv"], "handle and key share one KV read");
-  assert.deepEqual(h.fetched, ["http://safe.test/sandboxes/wl-pending"]);
+  assert.deepEqual(h.fetched, ["http://safe.test/ext/v1/sandboxes/wl-pending"]);
   assert.deepEqual(h.authorization, ["pk-from-brain"]);
   // The fourth parameter is the attempt the KV entry named as holding it. A
   // legacy entry names none, so the handle is pinned unstamped and the row's
@@ -431,7 +431,7 @@ test("a normalized row handle wins over the legacy column and newer session KV",
   };
   const h = harness({ claimed: [row], hands: PENDING_HANDS });
   assert.equal(await backfillPlatformFacts([row]), 1);
-  assert.deepEqual(h.fetched, ["http://safe.test/sandboxes/wl-recorded"]);
+  assert.deepEqual(h.fetched, ["http://safe.test/ext/v1/sandboxes/wl-recorded"]);
   assert.deepEqual(h.kvReads, [], "an authoritative handle and key need no KV lookup");
   assert.deepEqual(h.handles, []);
 });
@@ -441,7 +441,7 @@ test("a sandbox handle remains one encoded URL path segment", async () => {
   const h = harness({ claimed: [row] });
   assert.equal(await backfillPlatformFacts([row]), 1);
   assert.deepEqual(h.fetched, [
-    "http://safe.test/sandboxes/workload%2Fpart%3Fadmin%3Dtrue%23fragment",
+    "http://safe.test/ext/v1/sandboxes/workload%2Fpart%3Fadmin%3Dtrue%23fragment",
   ]);
 });
 

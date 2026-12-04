@@ -107,7 +107,7 @@ export function platformFactsFromWorkloadDetail(
 
 /**
  * What the platform says about a sandbox's ending, from an E2B sandbox detail
- * (`GET /sandboxes/{id}`): the `endPod` an ended sandbox recorded, else the
+ * (`GET /ext/v1/sandboxes/{id}`): the `endPod` an ended sandbox recorded, else the
  * decisive pod of its `pods`. Null when the detail carries neither.
  */
 export function platformFactsFromSandboxDetail(

@@ -61,7 +61,7 @@ after(async () => {
 function platformAnswers(message: string, containerReason: string): () => number {
   let reads = 0;
   globalThis.fetch = (async (url, init) => {
-    assert.equal(String(url), "http://platform.test/sandboxes/workload-1");
+    assert.equal(String(url), "http://platform.test/ext/v1/sandboxes/workload-1");
     assert.equal(new Headers(init?.headers).get("X-API-Key"), PLATFORM_KEY);
     reads++;
     return Response.json({

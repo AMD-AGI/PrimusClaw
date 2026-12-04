@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // The status of a Hands sandbox, read from the sandbox control plane
-// (`GET /sandboxes/{id}`).
+// (`GET /ext/v1/sandboxes/{id}`).
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -34,7 +34,7 @@ for (const [name, status, body, want] of CASES) {
     }) as typeof fetch;
     try {
       assert.deepEqual(await new SafeWorkloadProvider().get(inst), want);
-      assert.deepEqual(urls, ["http://e2b.test/sandboxes/sbx-1"]);
+      assert.deepEqual(urls, ["http://e2b.test/ext/v1/sandboxes/sbx-1"]);
     } finally {
       globalThis.fetch = realFetch;
     }

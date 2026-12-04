@@ -88,7 +88,7 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-/** A sandbox detail (`GET /sandboxes/{id}`) as the control plane answers it for `w` now. */
+/** A sandbox detail (`GET /ext/v1/sandboxes/{id}`) as the control plane answers it for `w` now. */
 function detailOf(id: string, w: { stopped: boolean; reader: boolean }): Record<string, unknown> {
   if (w.stopped) return { sandboxID: id, state: "ended", endReason: "killed" };
   if (released || script.poll === "running" || w.reader) {
@@ -121,7 +121,7 @@ function startFakeSafe(): Promise<{ url: string; server: Server }> {
     if (req.method === "GET" && url.pathname === `/api/v1/workspaces/${WORKSPACE}`) {
       return send(200, { workspaceId: WORKSPACE });
     }
-    if (req.method === "GET" && url.pathname === "/sandboxes") {
+    if (req.method === "GET" && url.pathname === "/ext/v1/sandboxes") {
       const want = [...new URLSearchParams(url.searchParams.get("metadata") ?? "")];
       const rows = [...workloads]
         .filter(([, w]) => want.every(([k, v]) => w.metadata[k] === v))
@@ -149,7 +149,7 @@ function startFakeSafe(): Promise<{ url: string; server: Server }> {
       workloads.set(id, { metadata, stopped: false, reader: metadata["agent-sandbox.io/label.primus-claw/component"] === "app-reader" });
       return send(201, { sandboxID: id });
     }
-    const one = /^\/sandboxes\/([^/]+)$/.exec(url.pathname);
+    const one = /^\/(?:ext\/v1\/)?sandboxes\/([^/]+)$/.exec(url.pathname);
     if (one) {
       const id = decodeURIComponent(one[1]!);
       const w = workloads.get(id);

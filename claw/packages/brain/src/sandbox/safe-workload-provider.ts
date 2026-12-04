@@ -39,6 +39,7 @@ import {
   e2bPriority,
   e2bQuotaExceeded,
   e2bRequest,
+  E2B_EXT_SANDBOXES,
   e2bSandboxUrl,
   e2bTimeoutCap,
   e2bBaseUrl,
@@ -402,13 +403,13 @@ export class SafeWorkloadProvider implements SandboxProvider {
   }
 
   /**
-   * The sandbox status from the control plane (`GET /sandboxes/{id}`). An
+   * The sandbox status from the control plane (`GET /ext/v1/sandboxes/{id}`). An
    * unknown sandbox, and one killed, reclaimed or missing, is absent; another
    * ended one is terminal with its provisioning code.
    */
   async get(inst: SandboxInstance, signal?: AbortSignal): Promise<SandboxStatus> {
     try {
-      const resp = await e2bRequest(`/sandboxes/${encodeURIComponent(inst.id)}`, {
+      const resp = await e2bRequest(`${E2B_EXT_SANDBOXES}/${encodeURIComponent(inst.id)}`, {
         apiKey: inst.platformKey ?? "", timeoutMs: 15_000, ...(signal ? { signal } : {}),
       });
       if (resp.status === 404 || resp.status === 410) return { running: false, healthy: false, state: "absent" };

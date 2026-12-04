@@ -86,7 +86,7 @@ class FakeSafe {
     const answer = (status: number, body: unknown) => ({
       ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body),
     });
-    if (url.pathname === "/sandboxes" && method === "GET") {
+    if (url.pathname === "/ext/v1/sandboxes" && method === "GET") {
       this.onList?.();
       const want = [...new URLSearchParams(url.searchParams.get("metadata") ?? "").entries()]
         .map(([k, v]) => [k.replace(/^agent-sandbox\.io\/label\./, ""), v] as const);
@@ -132,8 +132,9 @@ class FakeSafe {
       this.stops.push({ id: w.id, at: Date.now() });
       return answer(204, {});
     }
-    if (sandbox && method === "GET") {
-      const w = this.workloads.find((x) => x.id === sandbox[1]);
+    const extDetail = /^\/ext\/v1\/sandboxes\/([^/]+)$/.exec(url.pathname);
+    if (extDetail && method === "GET") {
+      const w = this.workloads.find((x) => x.id === extDetail[1]);
       if (!w) return answer(404, {});
       const phase = this.phaseOf(w);
       const state = phase === "Running" ? "running" : phase === "Stopped" ? "ended" : "pending";

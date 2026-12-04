@@ -304,7 +304,7 @@ async function platformKeyForSandbox(row: SweptRow, { sandbox, hands }: Resolved
 
 type PlatformRead = { kind: "absent" } | { kind: "facts"; facts: PlatformFacts };
 
-/** Read the sandbox's E2B detail (`GET /sandboxes/{id}`) for the facts of its ending. */
+/** Read the sandbox detail (`GET /ext/v1/sandboxes/{id}`) for the facts of its ending. */
 async function readSandboxDetail(row: SweptRow, resolved: ResolvedSandbox): Promise<PlatformRead | null> {
   const { sandbox } = resolved;
   if (!E2B_API_URL) {
@@ -314,7 +314,7 @@ async function readSandboxDetail(row: SweptRow, resolved: ResolvedSandbox): Prom
   const apiKey = await platformKeyForSandbox(row, resolved);
   if (!apiKey) return null;
   try {
-    const resp = await fetch(`${E2B_API_URL}/sandboxes/${encodeURIComponent(sandbox.handle)}`, {
+    const resp = await fetch(`${E2B_API_URL}/ext/v1/sandboxes/${encodeURIComponent(sandbox.handle)}`, {
       headers: { "X-API-Key": apiKey },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });

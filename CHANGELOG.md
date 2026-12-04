@@ -423,8 +423,8 @@ release version, and its `appVersion` stays `latest`.
   site under `docs/` that documented them, its workflow, `make verify-docs` and the pip audit and Dependabot entries. Clients use
   the E2B SDK or the HTTP API.
 - Claw: every sandbox goes through the sandbox control plane's E2B API, with the requesting user's key. Brain creates Hands,
-  app, review and multi-node cluster sandboxes there, waits on `GET /sandboxes/{id}`, finds a session's, a message's or an app
-  run's sandboxes by their `primus-claw/*` labels (`GET /sandboxes?state=running,pending&metadata=...`) and kills them with
+  app, review and multi-node cluster sandboxes there, waits on `GET /ext/v1/sandboxes/{id}`, finds a session's, a message's or an app
+  run's sandboxes by their `primus-claw/*` labels (`GET /ext/v1/sandboxes?state=running,pending&metadata=...`) and kills them with
   `DELETE`; the API stops sandboxes and backfills platform facts (from `endPod` or `pods`) the same way. No sandbox call goes
   to the SaFE workload API, and `CLAW_DEPLOY_MODE=kubernetes` is refused at start-up. `E2B_API_URL` (`grantSigningKey.e2bApiUrl`,
   read by api and brain; empty uses `SAFE_API_URL`) names the control plane, and `SANDBOX_ROUTER_URL` is required: Brain

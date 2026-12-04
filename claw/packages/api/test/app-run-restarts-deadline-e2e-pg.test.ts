@@ -67,7 +67,7 @@ function startFakeSafe(): Promise<{ url: string; server: Server }> {
       res.end(JSON.stringify(body));
     };
     if (req.method === "GET" && url.pathname === `/api/v1/workspaces/${WORKSPACE}`) return send(200, { workspaceId: WORKSPACE });
-    if (req.method === "GET" && url.pathname === "/sandboxes") {
+    if (req.method === "GET" && url.pathname === "/ext/v1/sandboxes") {
       const want = [...new URLSearchParams(url.searchParams.get("metadata") ?? "")];
       const rows = [...sandboxes].filter(([, s]) => !s.stopped && want.every(([k, v]) => s.metadata[k] === v))
         .map(([id, s]) => ({ sandboxID: id, state: "running", startedAt: new Date().toISOString(), metadata: s.metadata }));
@@ -83,7 +83,7 @@ function startFakeSafe(): Promise<{ url: string; server: Server }> {
       sandboxes.set(id, { metadata: body.metadata ?? {}, stopped: false });
       return send(201, { sandboxID: id });
     }
-    const one = /^\/sandboxes\/([^/]+)$/.exec(url.pathname);
+    const one = /^\/(?:ext\/v1\/)?sandboxes\/([^/]+)$/.exec(url.pathname);
     if (one) {
       const s = sandboxes.get(decodeURIComponent(one[1]!));
       if (!s) return send(404, { message: "not found" });
