@@ -5,8 +5,8 @@
  * Calls to the sandbox E2B control plane (`/sandboxes`), shared by the Hands
  * sandbox and the multi-node cluster providers.
  *
- * A sandbox id (`sbx-...`) is also the name of the SaFE Workload behind it, so
- * the Router exec path and the SaFE workload reads address it unchanged.
+ * A sandbox id (`sbx-...`) is also the name of the Workload behind it, so the
+ * Router exec path addresses it unchanged.
  */
 
 import { E2B_API_URL, SAFE_API_URL } from "../config.js";
@@ -258,7 +258,6 @@ export function e2bPriority(priority: number): string {
   return String(Math.min(2, Math.max(0, Math.trunc(Number.isFinite(priority) ? priority : 0))));
 }
 
-/** The control plane's reason and message of a refused request, as one line. */
 /** The reason code of a control-plane refusal, or "" when it names none. */
 export function e2bReason(resp: E2bResponse): string {
   const reason = resp.body.reason ?? resp.body.error_code;
@@ -282,6 +281,7 @@ export function e2bQuotaExceeded(resp: E2bResponse): boolean {
   return resp.status === 429 && e2bReason(resp) === "grant_quota_exceeded";
 }
 
+/** The control plane's reason and message of a refused request, as one line. */
 export function e2bErrorText(resp: E2bResponse): string {
   const reason = typeof resp.body.reason === "string" ? resp.body.reason : "";
   const message = typeof resp.body.message === "string" ? resp.body.message : resp.text;

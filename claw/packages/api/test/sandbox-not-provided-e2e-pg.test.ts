@@ -4,9 +4,9 @@
 /**
  * A run whose sandbox the platform did not provide ends failed, with a stable
  * code and the platform's own words, everywhere a caller reads it -- end to end:
- * the API's real create route and claim, Brain's real run, sandbox open and SaFE
- * provider against a fake SaFE over HTTP, and the API's real completion consumer
- * on a real Postgres.
+ * the API's real create route and claim, Brain's real run, sandbox open and
+ * sandbox provider against a stand-in E2B control plane over HTTP, and the API's
+ * real completion consumer on a real Postgres.
  *
  * SaFE's admission webhook refused the sandbox workload ("timeout
  * 64800 exceeds the qos limit of 10800 seconds for scope Sandbox"); the run
@@ -16,19 +16,19 @@
  *
  * Coverage, each read from the run (`GET /v1/runs`), the run row, the session's
  * events and the run.failed notification (and, for E1 over A2A, `GetTask`):
- *   E1 SaFE's webhook denial (HTTP 400, its production body): sandbox_rejected,
- *      SaFE's text, and the timeout the run asked for beside the one Claw sent;
+ *   E1 the platform's webhook denial (HTTP 400): sandbox_rejected, the
+ *      platform's text, and the timeout the run asked for beside the one Claw sent;
  *      the same through the A2A route
  *   E1b the same denial quoting the env back, one credential across the cut of the
  *      platform's text and one on several lines (a PEM key): no part of either
  *      leaves the run
- *   E2 the workload failed before it was ready (AdminFailed): its code, and the
- *      condition's message
+ *   E2 the sandbox ended before it was ready (a failed create): its code, and the
+ *      end reason's text
  *   E3 the create answered 5xx every time, a proxy's multi-line text echoing the
  *      env back: sandbox_create_failed, on one line, every env value masked
  *   E4 admitted, and no node takes the pod: sandbox_unschedulable
  *   E5 queued past the capacity wait: sandbox_pending_timeout
- *   E6 the control: SaFE refusing the account the workspace (403), which a run
+ *   E6 the control: the platform refusing the account the workspace (403), which a run
  *      carries on without by design, is not a failed run
  */
 
@@ -71,16 +71,16 @@ const USER = "user-sandbox-not-provided";
 const PLATFORM_KEY = "pk-sandbox-e2e-3c8d1f9a02b7";
 /** What the run asks for: 17 hours. Claw adds 3600s, and SaFE's Sandbox ceiling is 3 hours. */
 const REQUESTED_TIMEOUT = 61_200;
-/** SaFE's answer to the create, byte for byte in shape (apiserver `PrimusApiError` around the webhook's status). */
+/** The control plane's answer to the create: its JSON error shape around the webhook's denial. */
 const WEBHOOK_DENIAL = JSON.stringify({
-  errorCode: "Primus.00002",
-  errorMessage: "admission webhook \"vworkload.kb.io\" denied the request: Bad request. "
+  code: 400,
+  message: "admission webhook \"vworkload.kb.io\" denied the request: Bad request. "
     + "timeout 64800 exceeds the qos limit of 10800 seconds for scope Sandbox",
 });
 
 /** A caller's credential in the sandbox's env, which the platform's denial echoes across the cut of its text. */
 const STRADDLING_CRED = "Zq9Xw2Lm7Pv4Rt8Ks1Hn6Bv3Cx5Dz0Qa";
-/** A multi-line one (a PEM key), echoed back in SaFE's JSON (its line breaks escaped in the body). */
+/** A multi-line one (a PEM key), echoed back in the platform's JSON (its line breaks escaped in the body). */
 /** 64 characters of a PEM body: a fixed, made-up sequence, different on each line. */
 function fakeKeyLine(line: number): string {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -97,9 +97,10 @@ type Mode = "rejected" | "rejected_echo" | "forbidden" | "admin_failed" | "creat
 let mode: Mode = "rejected";
 /** How many times Brain put the run back for a retry. */
 let naks = 0;
-/** Every request the fake SaFE received: method, path, and the create's body. */
+/** Every request the stand-in control plane received: method, path, and the create's body. */
 let safeCalls: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
 let safe: Server;
+const SANDBOX_ID = "sbx-e2e-sandbox-k7m2p";
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
@@ -109,7 +110,7 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-/** SaFE's workload API as this test needs it, in the shapes the live platform answers with. */
+/** The E2B API of the sandbox control plane as this test needs it. */
 async function startFakeSafe(): Promise<string> {
   safe = createServer(async (req, res) => {
     const raw = await readBody(req);
@@ -119,51 +120,58 @@ async function startFakeSafe(): Promise<string> {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(typeof body === "string" ? body : JSON.stringify(body));
     };
-    if (req.method === "POST" && path === "/api/v1/workloads") {
+    if (req.method === "POST" && path === "/sandboxes") {
       if (mode === "rejected") return send(400, WEBHOOK_DENIAL);
       if (mode === "rejected_echo") {
-        // The webhook's denial quoting the request's env back: the PEM key whole,
-        // then the other credential placed to run across the 600th character, where
-        // the platform's text is cut.
-        const env = (safeCalls.at(-1)?.body?.env ?? {}) as Record<string, string>;
-        const head = `admission webhook "vworkload.kb.io" denied the request: Bad request. env DEPLOY_PEM=${env.DEPLOY_PEM} is not allowed;`;
+        // The webhook's denial quoting the caller's credentials back: the PEM key
+        // whole, then the other credential placed to run across the 600th character,
+        // where the platform's text is cut.
+        const head = `admission webhook "vworkload.kb.io" denied the request: Bad request. env DEPLOY_PEM=${PEM_CRED} is not allowed;`;
         const lead = " env MY_CRED=";
-        const said = `${head}${" ".padEnd(581 - head.length - lead.length, "x")}${lead}${env.MY_CRED} is not allowed either`;
-        return send(400, { errorCode: "Primus.00002", errorMessage: said });
+        const said = `${head}${" ".padEnd(581 - head.length - lead.length, "x")}${lead}${STRADDLING_CRED} is not allowed either`;
+        return send(400, { code: 400, message: said });
       }
       if (mode === "forbidden") {
-        return send(403, { errorCode: "Primus.00003", errorMessage: `The user(${USER}) is not allowed to create workload, workspace: [default]` });
+        return send(403, {
+          code: 403, reason: "user_not_in_workspace",
+          message: `The user(${USER}) is not allowed to create workload, workspace: [default]`,
+        });
       }
       if (mode === "create_5xx") {
         // A proxy's plain-text 503, on several lines, echoing the request's env back:
         // what reaches the run must be one line with every credential in it masked.
-        const env = (safeCalls.at(-1)?.body?.env ?? {}) as Record<string, string>;
+        const env = (safeCalls.at(-1)?.body?.envVars ?? {}) as Record<string, string>;
         const echoed = Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n");
         res.writeHead(503, { "content-type": "text/plain" });
         return res.end(`upstream connect error or disconnect/reset before headers.\nreset reason: connection termination\n${echoed}`);
       }
-      return send(200, { workloadId: "claw-e2e-sandbox-k7m2p" });
+      return send(202, { sandboxID: SANDBOX_ID });
     }
-    if (req.method === "GET" && path.startsWith("/api/v1/workloads/")) {
+    if (req.method === "GET" && path === "/sandboxes") return send(200, []);
+    if (req.method === "GET" && path.startsWith("/sandboxes/")) {
       if (mode === "admin_failed") {
         return send(200, {
-          phase: "Failed",
-          conditions: [{
-            type: "AdminFailed", status: "True", reason: "FailedCreatePod",
-            message: "pods \"claw-e2e-sandbox-k7m2p\" is forbidden: exceeded quota: sandbox-quota, requested: cpu=4, limited: cpu=2",
-          }],
+          sandboxID: SANDBOX_ID, state: "ended",
+          endReason: `sandbox_create_failed: AdminFailed: FailedCreatePod: pods "${SANDBOX_ID}" is forbidden: `
+            + "exceeded quota: sandbox-quota, requested: cpu=4, limited: cpu=2",
         });
       }
       if (mode === "unschedulable") {
         return send(200, {
-          phase: "NotReady", queuePosition: null, pods: null,
-          message: "In queue - waiting for scale-up - 0/3 nodes are available: 3 node(s) were unschedulable. - "
+          sandboxID: SANDBOX_ID, state: "pending", workloadPhase: "NotReady", queuePosition: 0,
+          pendingReason: "In queue - waiting for scale-up - 0/3 nodes are available: 3 node(s) were unschedulable. - "
             + "NotTriggerScaleUp: pod didn't trigger scale-up: pool p1: NoHeadroom: the pods need 1 new node(s)",
         });
       }
-      return send(200, { phase: "Pending", queuePosition: 2, pods: null, message: "In queue - insufficient resources" });
+      return send(200, {
+        sandboxID: SANDBOX_ID, state: "pending", workloadPhase: "Pending", queuePosition: 2,
+        pendingReason: "In queue - insufficient resources",
+      });
     }
-    // A stop, and anything else: accepted.
+    if (req.method === "DELETE" && path.startsWith("/sandboxes/")) {
+      res.writeHead(204);
+      return res.end();
+    }
     return send(200, {});
   });
   await new Promise<void>((r) => safe.listen(0, "127.0.0.1", () => r()));
@@ -230,6 +238,7 @@ before(async () => {
   // Read once when Brain's config loads, so set before the first import of it.
   Object.assign(process.env, {
     SAFE_API_URL: safeUrl,
+    E2B_API_URL: safeUrl,
     SANDBOX_UNSCHEDULABLE_TIMEOUT_SECONDS: "1",
     SANDBOX_PENDING_TIMEOUT_SECONDS: "2",
   });
@@ -482,7 +491,7 @@ function assertFailedEverywhere(s: Seen, reason: string, said: RegExp, runClass 
   }
 }
 
-test("E1 SaFE's webhook denial: sandbox_rejected, SaFE's words, and the timeout asked for beside the one sent", { skip }, async () => {
+test("E1 the platform's webhook denial: sandbox_rejected, the platform's words, and the timeout asked for beside the one sent", { skip }, async () => {
   mode = "rejected";
   const { sessionId, runId, request } = await runOnce();
   assert.equal(request.timeout, REQUESTED_TIMEOUT, "the request carries the timeout the caller asked for");
@@ -494,7 +503,7 @@ test("E1 SaFE's webhook denial: sandbox_rejected, SaFE's words, and the timeout 
   const message = s.run.terminal.failure_message as string;
   assert.match(message, /^The platform refused to create the sandbox \(HTTP 400\): admission webhook "vworkload\.kb\.io" denied the request/);
   assert.match(message, /The run asked for timeout=61200s; Claw adds 3600s to stop the run cleanly and sent timeout=64800s, above the platform's limit of 10800s\./);
-  assert.ok(!message.includes("Primus.00002"), "the platform's error code is not the message");
+  assert.ok(!message.includes("\"code\""), "the platform's error envelope is not the message");
   // The conversation keeps the answer the model wrote from what the tool said.
   const { rows: turns } = await client.query(
     "SELECT role, content FROM claw_conversation_turns WHERE session_id = $1 ORDER BY turn_index", [sessionId],
@@ -502,7 +511,7 @@ test("E1 SaFE's webhook denial: sandbox_rejected, SaFE's words, and the timeout 
   assert.ok(turns.some((t) => t.role === "assistant" && /qos limit/.test(t.content)), JSON.stringify(turns));
 });
 
-test("E1 over A2A: GetTask says TASK_STATE_FAILED, with SaFE's words and the code", { skip }, async () => {
+test("E1 over A2A: GetTask says TASK_STATE_FAILED, with the platform's words and the code", { skip }, async () => {
   mode = "rejected";
   const { taskId, sessionId } = await runA2A();
   const got = await rpc("GetTask", { id: taskId });
@@ -517,11 +526,11 @@ test("E1 over A2A: GetTask says TASK_STATE_FAILED, with SaFE's words and the cod
   assertFailedEverywhere(s, "sandbox_rejected", /exceeds the qos limit of 10800 seconds/);
 });
 
-test("E2 a workload that failed before it was ready (AdminFailed): its code and the condition's message", { skip }, async () => {
+test("E2 a sandbox that ended before it was ready (a failed create): its code and the end reason's text", { skip }, async () => {
   mode = "admin_failed";
   const { sessionId, runId } = await runOnce();
   assertFailedEverywhere(await seen(sessionId, runId), "sandbox_workload_terminal",
-    /entered terminal phase=failed \(AdminFailed: FailedCreatePod: pods "claw-e2e-sandbox-k7m2p" is forbidden: exceeded quota/);
+    /entered terminal phase=failed \(sandbox_create_failed: AdminFailed: FailedCreatePod: pods "sbx-e2e-sandbox-k7m2p" is forbidden: exceeded quota/);
 });
 
 test("E3 a create answered 5xx: sandbox_create_failed, with the status", { skip }, async () => {
@@ -529,7 +538,7 @@ test("E3 a create answered 5xx: sandbox_create_failed, with the status", { skip 
   const { sessionId, runId } = await runOnce();
   const s = await seen(sessionId, runId);
   assertFailedEverywhere(s, "sandbox_create_failed", /Create Hands failed: HTTP 503 upstream connect error or disconnect\/reset before headers\. reset reason: connection termination /);
-  const env = safeCalls.find((c) => c.method === "POST")!.body!.env as Record<string, string>;
+  const env = safeCalls.find((c) => c.method === "POST")!.body!.envVars as Record<string, string>;
   // Any of them may be a credential under an innocent name (a sandbox spec's own
   // env is sent as written), so none long enough to be one may come back unmasked.
   const credentials = Object.values(env).filter((v) => typeof v === "string" && v.length >= 16);
@@ -590,7 +599,7 @@ test("E1b a denial that echoes the env back: no part of a cut or multi-line cred
     });
   });
   const create = safeCalls.find((c) => c.method === "POST")!.body!;
-  assert.equal((create.env as Record<string, string>).DEPLOY_PEM, PEM_CRED, "the create carried the key");
+  assert.equal((create.envVars as Record<string, string>).DEPLOY_PEM, undefined, "envVars carries only the names the template accepts");
   const s = await seen(sessionId, runId);
   assertFailedEverywhere(s, "sandbox_rejected", /env DEPLOY_PEM=<redacted> is not allowed/);
   const texts = [s.run.terminal.failure_message, s.row.error_message, s.notice!.summary, ...s.sandboxFailed.map((e) => e.message)];
@@ -616,7 +625,7 @@ test("E5 queued past the capacity wait: sandbox_pending_timeout", { skip, timeou
   assert.equal(s.run.terminal.kill_reason, "deadline");
 });
 
-test("E6 the control: an account SaFE refuses the workspace to (403) carries on, and the run is not failed for it", { skip }, async () => {
+test("E6 the control: an account the platform refuses the workspace to (403) carries on, and the run is not failed for it", { skip }, async () => {
   mode = "forbidden";
   const { sessionId, runId } = await runOnce();
   assert.equal(safeCalls.filter((c) => c.method === "POST").length, 1, "the create was asked, and refused");
