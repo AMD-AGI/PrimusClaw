@@ -45,7 +45,7 @@ boilerplate comes from the Kubernetes code generators, which emit that header.
 | `pkg/` | majority | substantial | Upstream primitives plus the AMD additions below |
 | `cmd/` | some | majority | `cmd/controlplane` is the AMD unified control plane |
 | `deploy/` | — | all | Entirely AMD: Helm chart, manifests, install/test scripts |
-| `sdk-python/`, `docker/` | — | all | Neither path exists upstream. Upstream's own Python client (`clients/python/`) and its Dockerfiles are separate code; these directories share no substantial content with them |
+| `docker/` | — | all | The path does not exist upstream. Upstream's Dockerfiles are separate code; this directory shares no substantial content with them |
 | `hack/` | mixed | mixed | |
 
 The significant AMD additions are:

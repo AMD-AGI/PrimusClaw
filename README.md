@@ -232,7 +232,6 @@ connector's and the personal agent's READMEs.
 - [`sandbox/README.md`](sandbox/README.md): the Agent Sandbox control plane and
   its security model.
 - [`deploy/README.md`](deploy/README.md): the whole-stack installer.
-- [`docs/`](docs/index.md): the Sphinx site for the Python packages.
 
 ## Contributing
 

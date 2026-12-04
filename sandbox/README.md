@@ -277,7 +277,7 @@ Instead of installing dependencies via `steps` on every start, a template can su
 To reach a user-started service (Jupyter, Streamlit, REST API, MCP server, etc.) inside a sandbox:
 
 - **Router reverse proxy** (recommended, for any HTTP service): `…/invocations/proxy/{port}/{path}` — reuses Router auth and rate limiting. Source: `pkg/router/port_proxy.go`. Note: path-based proxying can break deep-path frontend assets (configure `base_url`/`root_path`); a subdomain-based routing mode addresses this.
-- **SDK / CLI port forward** (for debugging or non-HTTP protocols): `sandbox.port_forward(remote, local)` / `sandbox-cli forward $SESSION_ID 8000:8000`, via a Router WebSocket tunnel.
+- **Port forward** (for debugging or non-HTTP protocols): a Router WebSocket tunnel.
 
 ## Quick Start
 

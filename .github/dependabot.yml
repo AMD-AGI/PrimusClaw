@@ -71,20 +71,6 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
-  # Python packages
-  - package-ecosystem: "pip"
-    directories:
-      - "/sandbox/sdk-python"
-    multi-ecosystem-group: "weekly-dependencies"
-    patterns: ["*"]
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-    groups:
-      pip-security:
-        applies-to: security-updates
-        patterns: ["*"]
-
   # Go module (Sandbox)
   - package-ecosystem: "gomod"
     directory: "/sandbox"

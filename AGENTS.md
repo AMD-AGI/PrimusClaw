@@ -3,8 +3,7 @@
 PrimusClaw is one repository with four product trees: `claw/` (the server: API, Brain and Hands over NATS and Postgres),
 `connector/` (puts a developer's own coding agents behind Claw), `personal-agent/` (the chat assistant that works through
 Claw; Microsoft Teams is the first surface) and `sandbox/` (a Go fork of kubernetes-sigs/agent-sandbox, Apache-2.0).
-`deploy/` (the whole-stack installer and the LiteLLM wrapper, in Python) and `docs/` (the Sphinx site for the Python
-packages) sit beside them. Read the README of the tree you change; this file holds only what the READMEs and the code do
+`deploy/` (the whole-stack installer and the LiteLLM wrapper, in Python) sits beside them. Read the README of the tree you change; this file holds only what the READMEs and the code do
 not say, and `CONTRIBUTING.md` has the DCO and the pull request workflow. Before you design or review a change, read
 `ENGINEERING.md`: architecture principles, design rules, the definition of done and the review bar, each with the file
 that enforces it.
@@ -45,8 +44,7 @@ CI tests on Node 26 (`claw/.nvmrc`). `connector/` declares Node >=22, so use no 
   npm run build && node scripts/check-pack.mjs
   ```
 - `sandbox/`, unit tests only (the e2e suites need a cluster): `cd sandbox && make all && make fmt-verify`.
-- `deploy/litellm` and `docs/`, from the root: `make verify-python` (needs `pip install pytest pytest-cov coverage`) and
-  `make verify-docs` (needs `pip install -r docs/requirements.txt`).
+- `deploy/litellm`, from the root: `make verify-python` (needs `pip install pytest pytest-cov coverage`).
 
 ## Boundaries
 
