@@ -29,7 +29,7 @@ export function realAppSandbox(store: AppRunStore): AppSandboxOps {
     status: (inst) => getSafeWorkloadProvider().get(inst),
     exec: (inst, command, timeout, opts) => getSafeWorkloadProvider().exec(inst, command, timeout, undefined, opts),
     stop: (inst) => getSafeWorkloadProvider().stop(inst),
-    liveIds: async (run, platformKey) => (await findLiveAppSandboxes(run.runId, platformKey, appSandboxNamespace(run))).map((w) => w.id),
+    liveIds: async (run, platformKey) => (await findLiveAppSandboxes(run.runId, platformKey)).map((w) => w.id),
     nodeName: (workloadId, platformKey) => readSandboxNodeName(workloadId, platformKey),
     userDataRoots: async (run, platformKey) => workspaceUserDataRoots(appSandboxNamespace(run), platformKey),
   };
