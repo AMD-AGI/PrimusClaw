@@ -41,11 +41,7 @@ const logger = pino({ name: "session-compute-teardown" });
 
 /** Where the teardown's key came from, or why there is none. */
 export type CleanupCredential =
-  | {
-    kind: "key"; platformKey: string; source: "notification" | "binding";
-    /** The workspace(s) the binding recorded, which a non-admin key must name to list anything. */
-    workspaces: string[];
-  }
+  | { kind: "key"; platformKey: string; source: "notification" | "binding" }
   /** No key offered and no binding: nothing Claw created is addressable. */
   | { kind: "no_handle" }
   /** A binding exists (or could not be read) and no key reaches it. */
@@ -62,18 +58,7 @@ export async function resolveCleanupCredential(
   offeredKey: string,
 ): Promise<CleanupCredential> {
   const offered = offeredKey.trim();
-  if (offered) {
-    // The caller's key decides who asks; the binding still says where to look. Read best-effort: a store
-    // that cannot be read leaves the lookup unscoped, which is what this did before workspaces were named.
-    let workspaces: string[] = [];
-    try {
-      const found = await readSessionBinding(getHandsKv(), sessionId);
-      if (found) workspaces = bindingWorkspaces(found.value);
-    } catch (err) {
-      logger.warn({ err: String(err), sessionId }, "session.cleanup_binding_unreadable");
-    }
-    return { kind: "key", platformKey: offered, source: "notification", workspaces };
-  }
+  if (offered) return { kind: "key", platformKey: offered, source: "notification" };
   let found: Awaited<ReturnType<typeof readSessionBinding>>;
   try {
     found = await readSessionBinding(getHandsKv(), sessionId);
@@ -89,23 +74,13 @@ export async function resolveCleanupCredential(
     // A binding that is not JSON is still a binding: something may be behind it.
   }
   return key
-    ? { kind: "key", platformKey: key, source: "binding", workspaces: bindingWorkspaces(found.value) }
+    ? { kind: "key", platformKey: key, source: "binding" }
     : { kind: "no_key", binding: "present" };
-}
-
-/** The workspace a binding recorded its sandbox in (`namespace`), as a list; empty when it names none. */
-function bindingWorkspaces(raw: string): string[] {
-  try {
-    const ns = (JSON.parse(raw) as { namespace?: unknown }).namespace;
-    return typeof ns === "string" && ns.trim() ? [ns.trim()] : [];
-  } catch {
-    return [];
-  }
 }
 
 export interface SessionComputeTeardownDeps {
   /** The provider's session-scoped destroy. */
-  destroyForSession: (sessionId: string, opts: { platformKey: string; workspaces: string[] }) => Promise<SessionDestroyResult>;
+  destroyForSession: (sessionId: string, opts: { platformKey: string }) => Promise<SessionDestroyResult>;
   /** Waits between lookup retries; injected by tests. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -134,7 +109,7 @@ export async function destroySessionCompute(
   const credential = await resolveCleanupCredential(sessionId, offeredKey);
   switch (credential.kind) {
     case "key": {
-      const opts = { platformKey: credential.platformKey, workspaces: credential.workspaces };
+      const opts = { platformKey: credential.platformKey };
       const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
       let result = await deps.destroyForSession(sessionId, opts);
       for (const delay of LOOKUP_RETRY_DELAYS_MS) {

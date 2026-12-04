@@ -667,7 +667,7 @@ test("the ceiling for a node being added counts from the scale-up, not from a qu
 });
 
 test("a multi-node cluster (no start ceiling, no scale-up ceiling) still waits indefinitely while a node is added", { timeout: 10_000 }, async () => {
-  // As multi-node/safe-provider.ts waits: startTimeoutMs 0 (MULTI_NODE_START_TIMEOUT_SECONDS
+  // As a multi-node cluster waits: startTimeoutMs 0 (MULTI_NODE_START_TIMEOUT_SECONDS
   // default), no scaleUpTimeoutMs. Five hours of TriggeredScaleUp, past every sandbox ceiling,
   // then the nodes come and it runs; nothing ends it on the way.
   const fiveHours = 5 * 60 * 60 * 1000 / 5000;

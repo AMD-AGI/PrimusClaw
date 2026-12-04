@@ -141,6 +141,78 @@ export function e2bLabelMetadata(labels: Record<string, string> | undefined): Re
   return out;
 }
 
+/** The value of label `key` in a sandbox's caller metadata, or undefined. */
+export function e2bLabelOf(metadata: Record<string, string>, key: string): string | undefined {
+  return metadata[`${E2B_METADATA.labelPrefix}${key}`];
+}
+
+/** One listed sandbox: its id and caller metadata. */
+export interface E2bListedSandbox {
+  sandboxId: string;
+  metadata: Record<string, string>;
+}
+
+/** The sandboxes a list walk read, and whether it read every page. */
+export interface E2bSandboxList {
+  items: E2bListedSandbox[];
+  complete: boolean;
+}
+
+/** Rows per list page. */
+const E2B_LIST_PAGE_SIZE = 100;
+/** Pages walked per list, so a next token that never ends cannot loop forever. */
+const E2B_LIST_MAX_PAGES = 20;
+
+/**
+ * The key's running and pending sandboxes whose labels match every entry of
+ * `labels`, walked page by page. Throws when a page is refused or is not a
+ * list; `complete` is false when the page cap ended the walk.
+ */
+export async function e2bListByLabels(
+  apiKey: string,
+  labels: Record<string, string>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<E2bSandboxList> {
+  const metadata = new URLSearchParams(e2bLabelMetadata(labels)).toString();
+  const items: E2bListedSandbox[] = [];
+  let token = "";
+  for (let page = 0; page < E2B_LIST_MAX_PAGES; page++) {
+    const query = new URLSearchParams({ metadata, state: "running,pending", limit: String(E2B_LIST_PAGE_SIZE) });
+    if (token) query.set("nextToken", token);
+    const resp = await fetchImpl(`${e2bBaseUrl()}/sandboxes?${query}`, {
+      headers: { "X-API-Key": apiKey },
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await resp.text().catch(() => "");
+    if (resp.status !== 200) throw new Error(`sandbox list failed: HTTP ${resp.status} ${text.slice(0, 300)}`);
+    let rows: unknown;
+    try {
+      rows = JSON.parse(text);
+    } catch {
+      rows = undefined;
+    }
+    if (!Array.isArray(rows)) throw new Error(`sandbox list is not a list: ${text.slice(0, 300)}`);
+    for (const row of rows) {
+      const r = row && typeof row === "object" ? row as Record<string, unknown> : {};
+      if (typeof r.sandboxID !== "string" || !r.sandboxID) continue;
+      items.push({ sandboxId: r.sandboxID, metadata: stringRecord(r.metadata) });
+    }
+    token = resp.headers?.get?.("x-next-token") ?? "";
+    if (!token) return { items, complete: true };
+  }
+  return { items, complete: false };
+}
+
+/** The string entries of an object, or an empty record. */
+function stringRecord(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
 /** The `node-labels` metadata value (`k=v,k=v`), or undefined for none. */
 export function e2bNodeLabels(nodeLabels: Record<string, string> | undefined): string | undefined {
   const entries = Object.entries(nodeLabels ?? {});
