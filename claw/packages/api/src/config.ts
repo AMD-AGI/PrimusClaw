@@ -131,6 +131,8 @@ export function resolveCorsOrigin(raw: string | undefined): string[] | false {
   return origins.length > 0 ? origins : false;
 }
 export const SAFE_API_URL = env("SAFE_API_URL");
+/** Sandbox E2B control plane base (`${E2B_API_URL}/sandboxes`); defaults to the SaFE host. */
+export const E2B_API_URL = env("E2B_API_URL", SAFE_API_URL).replace(/\/+$/, "");
 /**
  * The SaFE workspace a sandbox starts in when a request names none. Brain reads the
  * same variable for the same purpose; the API reads it to name that workspace in
