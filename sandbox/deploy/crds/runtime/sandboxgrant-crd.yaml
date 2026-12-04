@@ -150,6 +150,15 @@ spec:
                         type: string
                       gpus:
                         type: integer
+                      resources:
+                        type: object
+                        properties:
+                          cpu:
+                            type: string
+                          memory:
+                            type: string
+                          ephemeralStorage:
+                            type: string
                       sessionId:
                         type: string
                       startedAt:

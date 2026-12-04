@@ -144,19 +144,21 @@ type GrantRoleUsage struct {
 
 // GrantSandboxRef is one sandbox charged to the grant.
 type GrantSandboxRef struct {
-	ID          string      `json:"id"`
-	Role        string      `json:"role"`
-	GPUs        int32       `json:"gpus"`
-	SessionID   string      `json:"sessionId,omitempty"`
-	StartedAt   metav1.Time `json:"startedAt,omitempty"`
-	RunningAt   metav1.Time `json:"runningAt,omitempty"` // first running; GPU time is charged from here
-	EndedAt     metav1.Time `json:"endedAt,omitempty"`
-	Alias       string      `json:"alias,omitempty"`
-	TemplateID  string      `json:"templateID,omitempty"`
-	Namespace   string      `json:"namespace,omitempty"`
-	SandboxName string      `json:"sandboxName,omitempty"`
-	State       string      `json:"state,omitempty"`
-	EndReason   string      `json:"endReason,omitempty"`
+	ID   string `json:"id"`
+	Role string `json:"role"`
+	GPUs int32  `json:"gpus"`
+	// Resources is the size a create overrode; nil keeps the template size.
+	Resources   *SandboxResources `json:"resources,omitempty"`
+	SessionID   string            `json:"sessionId,omitempty"`
+	StartedAt   metav1.Time       `json:"startedAt,omitempty"`
+	RunningAt   metav1.Time       `json:"runningAt,omitempty"` // first running; GPU time is charged from here
+	EndedAt     metav1.Time       `json:"endedAt,omitempty"`
+	Alias       string            `json:"alias,omitempty"`
+	TemplateID  string            `json:"templateID,omitempty"`
+	Namespace   string            `json:"namespace,omitempty"`
+	SandboxName string            `json:"sandboxName,omitempty"`
+	State       string            `json:"state,omitempty"`
+	EndReason   string            `json:"endReason,omitempty"`
 	// EndPod is the pod the sandbox ended with, when its Workload reported one.
 	EndPod            *EndedPod `json:"endPod,omitempty"`
 	TimeoutSec        int64     `json:"timeoutSec,omitempty"`
@@ -174,6 +176,13 @@ type GrantSandboxRef struct {
 	Inputs   []string          `json:"inputs,omitempty"`
 	Outputs  []string          `json:"outputs,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// SandboxResources are the Kubernetes quantities a create set in place of the template.
+type SandboxResources struct {
+	CPU              string `json:"cpu,omitempty"`
+	Memory           string `json:"memory,omitempty"`
+	EphemeralStorage string `json:"ephemeralStorage,omitempty"`
 }
 
 // EndedPod is where the pod of an ended sandbox ran and how it stopped.

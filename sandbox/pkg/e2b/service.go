@@ -368,6 +368,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		TemplateID:        tpl.ID,
 		Namespace:         s.namespace,
 		GPUs:              plan.gpus,
+		Resources:         plan.overrides.resources(),
 		TimeoutSec:        plan.timeoutSec,
 		PendingTimeoutSec: int64(plan.pending / time.Second),
 		IdempotencyKey:    keys.metadata[idempotencyMetadataKey],
@@ -1220,7 +1221,7 @@ func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha
 			spec = tpl.Spec
 		}
 	}
-	cpu, mem, disk := sandboxSize(spec)
+	cpu, mem, disk := sandboxSize(spec, ref.Resources)
 	started := ref.RunningAt.Time
 	if started.IsZero() {
 		started = ref.StartedAt.Time
@@ -1254,17 +1255,27 @@ func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha
 	return out
 }
 
-// sandboxSize reads cpu cores, memory MiB, and disk MiB from a template spec.
-func sandboxSize(spec string) (int, int, int) {
+// sandboxSize reads cpu cores, memory MiB, and disk MiB from a template spec,
+// with each quantity over sets in place of the template's.
+func sandboxSize(spec string, over *runtimev1alpha1.SandboxResources) (int, int, int) {
 	cpu, mem, disk := 1, 128, sandboxDiskDefaultMB
-	if spec == "" {
-		return cpu, mem, disk
-	}
 	var body struct {
 		Resources corev1.ResourceRequirements `json:"resources"`
 	}
-	if err := json.Unmarshal([]byte(spec), &body); err != nil {
-		return cpu, mem, disk
+	if spec != "" {
+		_ = json.Unmarshal([]byte(spec), &body)
+	}
+	if over != nil {
+		if body.Resources.Limits == nil {
+			body.Resources.Limits = corev1.ResourceList{}
+		}
+		for name, raw := range map[corev1.ResourceName]string{
+			corev1.ResourceCPU: over.CPU, corev1.ResourceMemory: over.Memory, corev1.ResourceEphemeralStorage: over.EphemeralStorage,
+		} {
+			if q, err := resource.ParseQuantity(raw); err == nil {
+				body.Resources.Limits[name] = q
+			}
+		}
 	}
 	if q, ok := resourceQuantity(body.Resources, corev1.ResourceCPU); ok {
 		cores := int((q.MilliValue() + 999) / 1000)

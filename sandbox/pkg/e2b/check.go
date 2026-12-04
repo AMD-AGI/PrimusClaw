@@ -291,6 +291,15 @@ type overrideValues struct {
 	gpus                  *int
 }
 
+// resources returns the cpu, memory and ephemeral storage the create set, or
+// nil when it set none of them.
+func (o overrideValues) resources() *runtimev1alpha1.SandboxResources {
+	if o.cpu == "" && o.memory == "" && o.ephemeralStorage == "" {
+		return nil
+	}
+	return &runtimev1alpha1.SandboxResources{CPU: o.cpu, Memory: o.memory, EphemeralStorage: o.ephemeralStorage}
+}
+
 // checkOverrides validates the image and resources of a create against the
 // template overrides. A malformed value is 400 invalid_sandbox; an override
 // the template does not allow is 403 override_not_allowed.

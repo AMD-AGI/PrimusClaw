@@ -156,6 +156,10 @@ func (in *GrantSandboxRef) DeepCopyInto(out *GrantSandboxRef) {
 	in.RunningAt.DeepCopyInto(&out.RunningAt)
 	in.EndedAt.DeepCopyInto(&out.EndedAt)
 	out.EndPod = in.EndPod.DeepCopy()
+	if in.Resources != nil {
+		r := *in.Resources
+		out.Resources = &r
+	}
 	if in.AccessTokenHashes != nil {
 		out.AccessTokenHashes = append([]string(nil), in.AccessTokenHashes...)
 	}

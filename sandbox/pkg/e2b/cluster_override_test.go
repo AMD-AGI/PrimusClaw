@@ -534,3 +534,29 @@ func TestEndedPodOfPrefersTheFailedContainer(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// TestDetailReportsOverriddenResources checks the detail and the list report
+// the size a create overrode, and the grant records it.
+func TestDetailReportsOverriddenResources(t *testing.T) {
+	svc, _, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, overrideSpec)
+	key := keys["measurement"]
+	resp, _, err := svc.Create(context.Background(), key, CreateBody{
+		TemplateID: "ar-01ja-runner-g1",
+		Resources:  &CreateResources{CPU: "6", Memory: "16Gi", EphemeralStorage: "20Gi"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Get(context.Background(), key, resp.SandboxID)
+	if err != nil || got.CPUCount != 6 || got.MemoryMB != 16*1024 || got.DiskSizeMB != 20*1024 {
+		t.Fatalf("detail cpu=%d mem=%d disk=%d err=%v", got.CPUCount, got.MemoryMB, got.DiskSizeMB, err)
+	}
+	listed, err := svc.List(context.Background(), key, "", "", "", 0)
+	if err != nil || len(listed.Sandboxes) != 1 || listed.Sandboxes[0].CPUCount != 6 {
+		t.Fatalf("listed=%+v err=%v", listed, err)
+	}
+	ref, err := svc.grants.Sandbox(context.Background(), "gr-01jb7m9k2x", "measurement", resp.SandboxID)
+	if err != nil || ref.Resources == nil || ref.Resources.CPU != "6" || ref.Resources.Memory != "16Gi" || ref.Resources.EphemeralStorage != "20Gi" {
+		t.Fatalf("ref resources=%+v err=%v", ref.Resources, err)
+	}
+}

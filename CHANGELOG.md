@@ -149,7 +149,7 @@ release version, and its `appVersion` stays `latest`.
   is deleted; the grant records the pod it ended with (`endPod`), and the extension detail reports the Workload `pods` of a
   pending or running sandbox and the `endPod` of an ended one. A create replayed with an `Idempotency-Key` must repeat the
   image, resources, topology, labels, node labels, priority, async mode, privileged and env names, else it is
-  `409 idempotency_request_mismatch` (the grant records the digest as `requestDigest`). `DELETE` of a sandbox ends it as killed
+  `409 idempotency_request_mismatch` (the grant records the digest as `requestDigest`). The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets (`resources`), and the sandbox detail and list report `cpuCount`, `memoryMB` and `diskSizeMB` from them. `DELETE` of a sandbox ends it as killed
   before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again, and the grant reaper
   deletes a Workload still present within an hour of its sandbox's end. Apply
   `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See `sandbox/docs/E2B.md`.

@@ -20,13 +20,15 @@ import (
 
 // BeginRequest charges one sandbox and records its E2B control-plane fields.
 type BeginRequest struct {
-	GrantID           string
-	Role              string
-	SandboxID         string
-	Alias             string
-	TemplateID        string
-	Namespace         string
-	GPUs              int32
+	GrantID    string
+	Role       string
+	SandboxID  string
+	Alias      string
+	TemplateID string
+	Namespace  string
+	GPUs       int32
+	// Resources is the size a create overrode; nil keeps the template size.
+	Resources         *runtimev1alpha1.SandboxResources
 	TimeoutSec        int64
 	PendingTimeoutSec int64
 	IdempotencyKey    string
@@ -575,6 +577,7 @@ func beginOne(g *runtimev1alpha1.SandboxGrant, req BeginRequest, now time.Time) 
 		PendingTimeoutSec: req.PendingTimeoutSec,
 		IdempotencyKey:    req.IdempotencyKey,
 		RequestDigest:     req.RequestDigest,
+		Resources:         req.Resources,
 		AccessTokenHash:   req.AccessTokenHash,
 		Sealed:            req.Sealed,
 		Inputs:            append([]string(nil), req.Inputs...),

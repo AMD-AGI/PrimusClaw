@@ -337,6 +337,8 @@ A create that sets none of the fields and metadata keys below behaves as describ
 
 Each field replaces the template value; an empty field keeps it. `cpu`, `memory` and `ephemeralStorage` are Kubernetes quantities greater than zero and at most the template `max`; `gpu` is a whole number listed in `gpuCounts`. `ephemeralStorageLimit` sets an ephemeral-storage limit above the request: it requires `ephemeralStorage` in the same create, is at least that value, and is at most the template `max` of `ephemeral-storage`. The GPU quota is charged for the GPU count the sandbox runs with.
 
+The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets in `status.sandboxes[].resources`, and the sandbox detail and list report `cpuCount`, `memoryMB` and `diskSizeMB` from them in place of the template values.
+
 - A malformed value (not a quantity, zero or negative, a GPU count that is not a whole number) returns `400 invalid_sandbox`.
 - Any override on a template without `overrides`, on a sealed template, or outside what `overrides` allows returns `403 override_not_allowed`.
 
