@@ -65,6 +65,8 @@ async function runPoll(entries: Entry[], opts: { unreadableTimeoutMs?: number; p
       // Off by default so the existing cases exercise only the behaviour they name.
       pendingTimeoutMs: opts.pendingTimeoutMs ?? 0,
     },
+    "hands",
+    { readDetail: (b) => b as Record<string, unknown> },
   );
   return { p, events, clock };
 }

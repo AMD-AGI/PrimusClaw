@@ -373,8 +373,6 @@ export class SafeWorkloadProvider implements SandboxProvider {
       // sandbox at the queue and start ceilings combined.
       scaleUpTimeoutMs: capacityWaitMs,
       pendingTimeoutMs: capacityWaitMs,
-      detailUrl: e2bSandboxUrl(workloadId),
-      readDetail: e2bDetailAsWorkload,
       // For a cancelled run, which the failure path does not reap, and for an
       // unschedulable one, which has nothing to wait for or learn from: no pod
       // ever ran, so the platform has no account of it that the failure path
@@ -556,7 +554,7 @@ export async function pollWorkloadUntilRunning(
   /** Event-name prefix of the wait's logs (`<prefix>.poll_error`); `hands` unless another owner says so. */
   logPrefix = "hands",
   /** The run's cancel signal, and what to do with the workload when the wait is given up. */
-  wait?: Pick<WorkloadWaitOptions, "signal" | "onGiveUp" | "reclaimOnAbort" | "unschedulableTimeoutMs" | "scaleUpTimeoutMs" | "pendingTimeoutMs" | "detailUrl" | "readDetail">,
+  wait?: Pick<WorkloadWaitOptions, "signal" | "onGiveUp" | "reclaimOnAbort" | "unschedulableTimeoutMs" | "scaleUpTimeoutMs" | "pendingTimeoutMs" | "readDetail">,
 ): Promise<void> {
   await onEvent?.({ type: "sandboxStatus", event: "phase", phase: "Creating", status: "creating", log: "" });
 
@@ -595,8 +593,8 @@ export async function pollWorkloadUntilRunning(
     unschedulableTimeoutMs: wait?.unschedulableTimeoutMs,
     scaleUpTimeoutMs: wait?.scaleUpTimeoutMs,
     pendingTimeoutMs: wait?.pendingTimeoutMs,
-    detailUrl: wait?.detailUrl,
-    readDetail: wait?.readDetail,
+    detailUrl: e2bSandboxUrl(workloadId),
+    readDetail: wait?.readDetail ?? e2bDetailAsWorkload,
     deps,
   });
 }
