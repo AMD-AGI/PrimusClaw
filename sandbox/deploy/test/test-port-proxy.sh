@@ -353,24 +353,19 @@ else
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════
-step "17. SDK — Python SDK port proxy"
+step "17. In-sandbox HTTP — port proxy reached from inside the sandbox"
 # ═══════════════════════════════════════════════════════════════════════════════
-log "Installing agent-sandbox SDK in sandbox and testing..."
-RESULT=$(exec_in_sandbox "install sdk" \
-    '{"command":["pip","install","agent-sandbox","-q"],"timeout":"120s"}') || true
+IN_URL="${INVOKE_BASE}/proxy/9000/in-sandbox-test"
+IN_RESULT=$(exec_in_sandbox "in-sandbox proxy test" \
+    "{\"command\":[\"python3\",\"-c\",\"import urllib.request as u; r=u.urlopen(u.Request('${IN_URL}',headers={'Authorization':'Bearer ${SAFE_API_KEY}','x-session-id':'${SESSION_ID}'}),timeout=20); print('IN_STATUS:',r.status); print('IN_BODY:',r.read(200).decode(errors='replace'))\"],\"timeout\":\"30s\"}") || IN_RESULT="IN_FAILED"
 
-SDK_RESULT=$(exec_in_sandbox "sdk proxy test" \
-    "{\"command\":[\"python3\",\"-c\",\"from agent_sandbox.clients.data_plane import DataPlaneClient; dp=DataPlaneClient(router_url='${GATEWAY}',session_id='${SESSION_ID}',sandbox_name='${TEMPLATE}',namespace='${NAMESPACE}',api_key='${SAFE_API_KEY}'); url=dp.proxy_url(9000,'/test'); print('SDK_URL:',url); r=dp.proxy_request(9000,'/sdk-test'); print('SDK_STATUS:',r.status_code); print('SDK_BODY:',r.text[:200])\"],\"timeout\":\"30s\"}") || SDK_RESULT="SDK_FAILED"
-
-if echo "${SDK_RESULT}" | grep -q "SDK_STATUS: 200"; then
-    record_pass "Python SDK proxy_request success (HTTP 200)"
-elif echo "${SDK_RESULT}" | grep -qiE "No module|ModuleNotFoundError"; then
-    log "agent-sandbox SDK not installed in sandbox, skipping SDK test"
-elif [[ "${SDK_RESULT}" == "SDK_FAILED" ]]; then
-    record_fail "Python SDK proxy test execution failed"
+if echo "${IN_RESULT}" | grep -q "IN_STATUS: 200"; then
+    record_pass "In-sandbox proxy request success (HTTP 200)"
+elif [[ "${IN_RESULT}" == "IN_FAILED" ]]; then
+    record_fail "In-sandbox proxy test execution failed"
 else
-    record_fail "Python SDK proxy_request failed"
-    echo "  Response: ${SDK_RESULT}"
+    record_fail "In-sandbox proxy request failed"
+    echo "  Response: ${IN_RESULT}"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════

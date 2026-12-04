@@ -22,7 +22,6 @@ body:
         - claw / hands
         - claw / protocol or utils
         - sandbox (Go control plane)
-        - sandbox / sdk-python
         - deployment (Helm, installers, Docker)
         - docs
         - not sure

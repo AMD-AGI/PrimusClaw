@@ -371,6 +371,9 @@ release version, and its `appVersion` stays `latest`.
   (`helm upgrade` by hand, the top-level `deploy/upgrade.sh`) leaves the old file, and its sandboxes download from Brain until `upgrade.sh -n <ns> --only-hands` (TAG the one Brain runs)
   rewrites it. The in-place restart goes through the same sources, so one that reaches the shared source copies and hashes the file first (seconds for ~90MB, and the
   download after a mismatch), inside its existing `SANDBOX_HANDS_RESTART_EXEC_DEADLINE_MS`. A Hands that an earlier Brain started straight from the mount is still found and replaced by the in-place restart.
+- Agent Sandbox: the Python SDK and `sandbox-cli` (`sandbox/sdk-python`, package `agent_sandbox`) are removed, with the Sphinx
+  site under `docs/` that documented them, its workflow, `make verify-docs` and the pip audit and Dependabot entries. Clients use
+  the E2B SDK or the HTTP API.
 - Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no
   longer hears that it started and how it ended (the personal agent's two lines, and a "Run completed" card per review), and the
   one who asked no longer hears that it waits for a slot, started or approved but is not merged yet. Instead Claw sends the person

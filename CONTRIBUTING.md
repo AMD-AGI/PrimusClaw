@@ -83,7 +83,6 @@ Lint and image builds are optional from a merge-policy perspective; skipping the
   `.nvmrc` is the shortest path. Go reads its version from `sandbox/go.mod`.
 - Create and activate a virtual environment per Python component you are changing.
 - Install Python package dependencies:
-  - `pip install -e "sandbox/sdk-python/.[dev]"`
   - `pip install pytest pytest-cov coverage` for the Python unit suites
 - Set up the Claw TypeScript monorepo (npm workspaces):
   - `cd claw && npm install`
@@ -108,7 +107,6 @@ failure instead of stopping at the first.
 | `make verify-claw` | `claw/` build, unit tests, and the hands-mcp example |
 | `make verify-sandbox` | `sandbox/` `go build`, `go vet`, `go test` |
 | `make verify-python` | the Python unit suites (`deploy/litellm/tests`) |
-| `make verify-docs` | Sphinx build, warnings treated as errors |
 | `make verify-lint` | repo lint scripts, gofmt, public tree scan, REUSE |
 
 For a tighter loop, run the component directly:
