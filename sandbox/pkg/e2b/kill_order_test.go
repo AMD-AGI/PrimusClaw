@@ -239,3 +239,24 @@ func TestGetReportsPendingAndEndedSyncSandbox(t *testing.T) {
 		t.Fatalf("ended get=%+v err=%v", got, err)
 	}
 }
+
+// TestKillOfEndedSandboxIgnoresDeleteFailure checks DELETE of a sandbox that
+// had already ended succeeds when its Workload delete fails.
+func TestKillOfEndedSandboxIgnoresDeleteFailure(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	key := keys["measurement"]
+	resp, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Kill(context.Background(), key, resp.SandboxID); err != nil {
+		t.Fatal(err)
+	}
+	runner.deleteFail = 1
+	if err := svc.Kill(context.Background(), key, resp.SandboxID); err != nil {
+		t.Fatalf("repeated kill err=%v", err)
+	}
+	if countOf(runner.deleted, resp.SandboxID) != 2 {
+		t.Fatalf("deleted=%v", runner.deleted)
+	}
+}

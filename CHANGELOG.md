@@ -136,7 +136,8 @@ release version, and its `appVersion` stays `latest`.
   resource overrides (`overrides.image`, `overrides.resources`) that a create sets through `image` and `resources`; metadata
   `agent-sandbox.io/label.<key>`, `node-labels` and `priority` set Workload labels, required node labels and priority, with the
   label keys a caller may set listed in `E2B_LABEL_KEY_PREFIXES` (`controlplane.config.e2bLabelKeyPrefixes`; a sealed template
-  refuses all three, and `primus-claw/session-id` is reserved for grant keys); metadata `async=true` returns `202` with a
+  ignores all three, `primus-claw/session-id` is reserved for grant keys, and a value that is invalid, reserved or not allowed
+  is not applied and stays plain metadata); metadata `async=true` returns `202` with a
   pending sandbox whose `GET` reports `queuePosition`, `pendingReason`, `workloadPhase`, `pendingPods` and `endReason`. A cluster
   template creates one multi-pod Workload from its roles, `topology` changes the roles within the template's bounds (a role's
   `multinode` is set by the create), the largest GPU total its roles allow is bounded by `maxGpusPerSandbox`, its pods get the
@@ -147,14 +148,9 @@ release version, and its `appVersion` stays `latest`.
   pending or running sandbox and the `endPod` of an ended one. A create replayed with an `Idempotency-Key` must repeat the
   image, resources, topology, labels, node labels, priority, async mode, privileged and env names, else it is
   `409 idempotency_request_mismatch` (the grant records the digest as `requestDigest`). `DELETE` of a sandbox ends it as killed
-  before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again, and the grant reaper
+  before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again (a failure there is still `204`), and the grant reaper
   deletes a Workload still present within an hour of its sandbox's end. Apply
   `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See `sandbox/docs/E2B.md`.
-  **Incompatible:** metadata `priority`, `async` and `agent-sandbox.io/label.<key>` were stored as plain metadata and are now
-  checked: a `priority` that is not an integer in the SaFE range or an `async` other than `true`/`false` is
-  `400 invalid_sandbox`, a malformed label key or value is `400`, a label key outside `E2B_LABEL_KEY_PREFIXES` is
-  `403 metadata_not_allowed`, a platform label key is `403 metadata_reserved`, and any of them on a sealed template is
-  `403 override_not_allowed`. A client that sent these keys for its own use renames them before upgrading.
   **Incompatible:** `GET /sandboxes/{id}` of a sandbox created without `async` returned `404` unless it was running; it now
   returns `200` with `state` `pending` or `ended` (with `endReason`, `endPod` and `endAt`), as for an async sandbox. A client
   that took that `404` as the end of a sandbox reads `state` instead.

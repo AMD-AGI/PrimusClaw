@@ -449,17 +449,11 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 	if err := checkMetadata(body.Metadata); err != nil {
 		return deny(err)
 	}
-	extras, err := parseWorkloadExtras(body.Metadata, s.labelKeyPrefixes, who.owner)
-	if err != nil {
-		return deny(err)
-	}
-	plan.extras = extras
+	var err error
 	if plan.tpl, plan.workspace, err = s.createTarget(ctx, who, snap, body); err != nil {
 		return deny(err)
 	}
-	if err := checkSealedExtras(plan.tpl, extras); err != nil {
-		return deny(err)
-	}
+	plan.extras = sealedExtras(plan.tpl, parseWorkloadExtras(body.Metadata, s.labelKeyPrefixes, who.owner))
 	plan.privileged = body.wantsPrivileged()
 	if plan.privileged {
 		if err := s.checkPrivileged(ctx, who, plan.workspace); err != nil {
@@ -1026,8 +1020,8 @@ func listStates(raw string) (map[string]bool, error) {
 
 // Kill ends a sandbox as killed, cancels and awaits its async placement in
 // this process, then deletes its Workload. An ended sandbox keeps its end
-// reason and has its Workload deleted again, so a retried delete removes a
-// Workload a failed delete or a failed create left.
+// reason and has its Workload deleted again; a failure there is success, and
+// the grant reaper deletes what is left.
 func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
@@ -1054,7 +1048,7 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 			return ctx.Err()
 		}
 	}
-	if err := s.runner.Delete(ctx, sandboxID); err != nil {
+	if err := s.runner.Delete(ctx, sandboxID); err != nil && ref.State != runtimev1alpha1.SandboxEnded {
 		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
 	}
 	return nil

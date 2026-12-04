@@ -133,49 +133,53 @@ func TestLabelPrefixAllowed(t *testing.T) {
 	}
 }
 
-// TestWorkloadExtrasReservedKeys checks platform label and node label keys are refused.
-func TestWorkloadExtrasReservedKeys(t *testing.T) {
+// TestWorkloadExtrasIgnoresInvalidValues checks an invalid or reserved label,
+// node label, priority or async value is not applied and is not an error.
+func TestWorkloadExtrasIgnoresInvalidValues(t *testing.T) {
 	prefixes := []string{"primus-claw/", "team"}
 	cases := []struct {
-		name   string
-		md     map[string]string
-		owner  bool
-		reason string
+		name    string
+		md      map[string]string
+		owner   bool
+		applied bool
 	}{
-		{"session label from a grant key", map[string]string{labelMetadataPrefix + sessionSandboxLabel: "s1"}, false, "metadata_reserved"},
-		{"session label from an owner key", map[string]string{labelMetadataPrefix + sessionSandboxLabel: "s1"}, true, ""},
-		{"label outside prefixes", map[string]string{labelMetadataPrefix + "other": "x"}, false, "metadata_not_allowed"},
-		{"label under a prefix", map[string]string{labelMetadataPrefix + "team/a": "x"}, false, ""},
-		{"hostname node label", map[string]string{nodeLabelsMetadata: "kubernetes.io/hostname=n1"}, false, "metadata_reserved"},
-		{"excluded nodes node label", map[string]string{nodeLabelsMetadata: "excluded-nodes=n1"}, false, "metadata_reserved"},
-		{"safe node label prefix", map[string]string{nodeLabelsMetadata: "primus-safe.workspace=w"}, false, "metadata_reserved"},
-		{"node label", map[string]string{nodeLabelsMetadata: "amd.com/gpu.product=mi300x"}, false, ""},
-		{"repeated node label", map[string]string{nodeLabelsMetadata: "a=1,a=2"}, false, "invalid_sandbox"},
-		{"priority", map[string]string{priorityMetadata: "2"}, false, ""},
-		{"bad priority", map[string]string{priorityMetadata: "high"}, false, "invalid_sandbox"},
-		{"bad async", map[string]string{asyncMetadata: "yes"}, false, "invalid_sandbox"},
+		{"session label from a grant key", map[string]string{labelMetadataPrefix + sessionSandboxLabel: "s1"}, false, false},
+		{"session label from an owner key", map[string]string{labelMetadataPrefix + sessionSandboxLabel: "s1"}, true, true},
+		{"label outside prefixes", map[string]string{labelMetadataPrefix + "other": "x"}, false, false},
+		{"platform label", map[string]string{labelMetadataPrefix + "primus-safe.workspace": "w"}, false, false},
+		{"malformed label value", map[string]string{labelMetadataPrefix + "team": "a b"}, false, false},
+		{"label under a prefix", map[string]string{labelMetadataPrefix + "team/a": "x"}, false, true},
+		{"hostname node label", map[string]string{nodeLabelsMetadata: "kubernetes.io/hostname=n1"}, false, false},
+		{"excluded nodes node label", map[string]string{nodeLabelsMetadata: "excluded-nodes=n1"}, false, false},
+		{"safe node label prefix", map[string]string{nodeLabelsMetadata: "primus-safe.workspace=w"}, false, false},
+		{"repeated node label", map[string]string{nodeLabelsMetadata: "a=1,a=2"}, false, false},
+		{"node label", map[string]string{nodeLabelsMetadata: "amd.com/gpu.product=mi300x"}, false, true},
+		{"priority", map[string]string{priorityMetadata: "2"}, false, true},
+		{"bad priority", map[string]string{priorityMetadata: "high"}, false, false},
+		{"async", map[string]string{asyncMetadata: "true"}, false, true},
+		{"bad async", map[string]string{asyncMetadata: "yes"}, false, false},
 	}
 	for _, tc := range cases {
-		_, err := parseWorkloadExtras(tc.md, prefixes, tc.owner)
-		if tc.reason == "" && err != nil || tc.reason != "" && !grant.IsReason(err, tc.reason) {
-			t.Errorf("%s: err=%v, want %q", tc.name, err, tc.reason)
+		got := parseWorkloadExtras(tc.md, prefixes, tc.owner)
+		applied := len(got.labels) > 0 || len(got.nodeLabels) > 0 || got.priority != nil || got.async
+		if applied != tc.applied {
+			t.Errorf("%s: extras=%+v, applied=%v want %v", tc.name, got, applied, tc.applied)
 		}
 	}
 }
 
-// TestSealedTemplateRefusesWorkloadExtras checks a sealed template refuses labels, node labels and priority.
-func TestSealedTemplateRefusesWorkloadExtras(t *testing.T) {
-	svc, _, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, `{"sealed":true,"inputs":["/in"],"outputs":["/out"]}`)
+// TestSealedTemplateIgnoresWorkloadExtras checks a sealed template creates
+// without applying labels, node labels and priority.
+func TestSealedTemplateIgnoresWorkloadExtras(t *testing.T) {
+	svc, runner, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, `{"sealed":true,"inputs":["/in"],"outputs":["/out"]}`)
 	svc.labelKeyPrefixes = []string{"team"}
-	for _, md := range []map[string]string{
-		{labelMetadataPrefix + "team": "a"},
-		{nodeLabelsMetadata: "amd.com/gpu.product=mi300x"},
-		{priorityMetadata: "2"},
-	} {
-		_, _, err := svc.Create(context.Background(), keys["measurement"], CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: md})
-		if !grant.IsReason(err, "override_not_allowed") {
-			t.Fatalf("metadata=%v err=%v", md, err)
-		}
+	md := map[string]string{labelMetadataPrefix + "team": "a", nodeLabelsMetadata: "amd.com/gpu.product=mi300x", priorityMetadata: "2"}
+	if _, _, err := svc.Create(context.Background(), keys["measurement"], CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: md}); err != nil {
+		t.Fatal(err)
+	}
+	req := runner.created[len(runner.created)-1]
+	if len(req.Labels) > 0 || len(req.NodeLabels) > 0 || req.Priority != nil {
+		t.Fatalf("applied labels=%v nodeLabels=%v priority=%v", req.Labels, req.NodeLabels, req.Priority)
 	}
 }
 

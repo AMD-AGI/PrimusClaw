@@ -139,70 +139,50 @@ type workloadExtras struct {
 
 // parseWorkloadExtras reads the label.*, node-labels, priority and async
 // metadata keys. prefixes are the label keys a caller may set; owner is true
-// for an identity-key caller.
-func parseWorkloadExtras(md map[string]string, prefixes []string, owner bool) (workloadExtras, error) {
-	var out workloadExtras
-	labels, err := workloadLabels(md, prefixes, owner)
-	if err != nil {
-		return out, err
+// for an identity-key caller. A value that is invalid, reserved or not allowed
+// is not applied; the key stays plain metadata.
+func parseWorkloadExtras(md map[string]string, prefixes []string, owner bool) workloadExtras {
+	out := workloadExtras{labels: workloadLabels(md, prefixes, owner)}
+	if nodeLabels, err := parseNodeLabels(md[nodeLabelsMetadata]); err == nil {
+		out.nodeLabels = nodeLabels
 	}
-	out.labels = labels
-	if out.nodeLabels, err = parseNodeLabels(md[nodeLabelsMetadata]); err != nil {
-		return out, err
+	if priority, err := parsePriority(md[priorityMetadata]); err == nil {
+		out.priority = priority
 	}
-	if out.priority, err = parsePriority(md[priorityMetadata]); err != nil {
-		return out, err
-	}
-	switch md[asyncMetadata] {
-	case "", "false":
-	case "true":
-		out.async = true
-	default:
-		return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", asyncMetadata+" must be true or false")
-	}
-	return out, nil
+	out.async = md[asyncMetadata] == "true"
+	return out
 }
 
-// checkSealedExtras refuses labels, node labels and priority on a sealed template.
-func checkSealedExtras(tpl resolvedTemplate, extras workloadExtras) error {
-	if !tpl.Sealed {
-		return nil
+// sealedExtras drops labels, node labels and priority on a sealed template.
+func sealedExtras(tpl resolvedTemplate, extras workloadExtras) workloadExtras {
+	if tpl.Sealed {
+		extras.labels, extras.nodeLabels, extras.priority = nil, nil, nil
 	}
-	if len(extras.labels) > 0 || len(extras.nodeLabels) > 0 || extras.priority != nil {
-		return grant.Op(http.StatusForbidden, "override_not_allowed", "template "+tpl.ID+" is sealed: labels, node labels and priority are not allowed")
-	}
-	return nil
+	return extras
 }
 
-// workloadLabels maps each label.<key> metadata key to a Workload label.
-// A malformed key or value is 400, a platform label is 403 metadata_reserved,
-// and a key outside prefixes is 403 metadata_not_allowed. sessionSandboxLabel
-// is reserved unless owner is true.
-func workloadLabels(md map[string]string, prefixes []string, owner bool) (map[string]string, error) {
+// workloadLabels maps each label.<key> metadata key to a Workload label. It
+// skips a malformed key or value, a platform label, a key outside prefixes,
+// and sessionSandboxLabel unless owner is true.
+func workloadLabels(md map[string]string, prefixes []string, owner bool) map[string]string {
 	var out map[string]string
 	for key, value := range md {
 		name, ok := strings.CutPrefix(key, labelMetadataPrefix)
 		if !ok {
 			continue
 		}
-		if errs := validation.IsQualifiedName(name); len(errs) > 0 {
-			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", key+": "+strings.Join(errs, "; "))
+		if len(validation.IsQualifiedName(name)) > 0 || len(validation.IsValidLabelValue(value)) > 0 {
+			continue
 		}
-		if errs := validation.IsValidLabelValue(value); len(errs) > 0 {
-			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", key+": "+strings.Join(errs, "; "))
-		}
-		if reservedLabel(name) || (name == sessionSandboxLabel && !owner) {
-			return nil, grant.Op(http.StatusForbidden, "metadata_reserved", key)
-		}
-		if !labelPrefixAllowed(name, prefixes) {
-			return nil, grant.Op(http.StatusForbidden, "metadata_not_allowed", key)
+		if reservedLabel(name) || (name == sessionSandboxLabel && !owner) || !labelPrefixAllowed(name, prefixes) {
+			continue
 		}
 		if out == nil {
 			out = map[string]string{}
 		}
 		out[name] = value
 	}
-	return out, nil
+	return out
 }
 
 // reservedLabel reports whether a label key is one the platform writes.

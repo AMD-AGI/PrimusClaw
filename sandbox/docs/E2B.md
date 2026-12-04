@@ -313,7 +313,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
 - A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`.
-- An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox deletes its Workload again and keeps its end reason, and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
+- An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox deletes its Workload again, keeps its end reason and returns `204` when that delete fails, and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
 - A `system-admin` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
@@ -348,11 +348,13 @@ Each field replaces the template value; an empty field keeps it. `cpu`, `memory`
 | `agent-sandbox.io/priority`        | `0`, `1` or `2`        | Workload priority; default `2`                                         |
 | `agent-sandbox.io/async`           | `true` or `false`      | `true` returns `202` before the sandbox is running                     |
 
-- `label.<key>`: the key must be a Kubernetes qualified name and the value a label value (`400 invalid_sandbox`). The key must match an entry of `controlplane.config.e2bLabelKeyPrefixes` (`E2B_LABEL_KEY_PREFIXES`, comma-separated), else `403 metadata_not_allowed`: an entry ending in `/` (`primus-claw/`) matches every key under it; any other entry (`team`) matches that key and the keys under `team/`. With no entries configured every `label.*` key is refused. Labels the platform writes (`primus-safe.*`, `agent-sandbox.io/*`, `primus-claw/owner-session-id`) return `403 metadata_reserved`; `primus-claw/session-id` is reserved for grant keys and open to SaFE API keys.
-- `node-labels`: each key and value must be a Kubernetes label key and value, and a key appears once (`400 invalid_sandbox`). `excluded-nodes`, `specified-nodes`, `kubernetes.io/hostname`, `autopilot.amd.com/w`, `safe-exec.amd.com/w` and keys starting with `primus-safe.` return `403 metadata_reserved`.
-- `priority`: a value that is not an integer from 0 to 2 returns `400 invalid_sandbox`.
-- `async`: any value other than `true` or `false` returns `400 invalid_sandbox`.
-- A sealed template refuses `label.*`, `node-labels` and `priority` with `403 override_not_allowed`.
+A value below that is invalid, reserved or not allowed is not applied; the key is kept as plain metadata and the create goes on.
+
+- `label.<key>`: applied when the key is a Kubernetes qualified name, the value a label value, and the key matches an entry of `controlplane.config.e2bLabelKeyPrefixes` (`E2B_LABEL_KEY_PREFIXES`, comma-separated): an entry ending in `/` (`primus-claw/`) matches every key under it; any other entry (`team`) matches that key and the keys under `team/`. With no entries configured no `label.*` key is applied. Labels the platform writes (`primus-safe.*`, `agent-sandbox.io/*`, `primus-claw/owner-session-id`) are reserved; `primus-claw/session-id` is reserved for grant keys and open to SaFE API keys.
+- `node-labels`: applied when each key and value is a Kubernetes label key and value, a key appears once, and no key is reserved (`excluded-nodes`, `specified-nodes`, `kubernetes.io/hostname`, `autopilot.amd.com/w`, `safe-exec.amd.com/w`, keys starting with `primus-safe.`); else none is applied.
+- `priority`: applied when it is an integer from 0 to 2.
+- `async`: on when it is `true`.
+- A sealed template applies no `label.*`, `node-labels` or `priority`.
 - `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them returns `403 metadata_reserved`. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
 
 ### Async create
@@ -531,16 +533,16 @@ from e2b import Sandbox
 | 403    | `template_not_allowed`  | Template is not allowed for the caller            |
 | 403    | `env_not_allowed`       | Environment variable is not accepted              |
 | 400    | `invalid_sandbox`       | A create field or metadata value is malformed     |
-| 403    | `metadata_reserved`     | Metadata key, label or node label is reserved by the platform |
-| 403    | `metadata_not_allowed`  | Metadata key is outside `agent-sandbox.io/`, `claw.io/` and `hyperloom.`, or a label key is not allowed |
-| 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds, or a sealed template got labels, node labels or priority |
+| 403    | `metadata_reserved`     | Metadata key is reserved by the platform |
+| 403    | `metadata_not_allowed`  | Metadata key is outside `agent-sandbox.io/`, `claw.io/` and `hyperloom.` |
+| 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
 | 404    | `template_not_found`    | No template the caller may use has this id        |
 | 404    | `sandbox_not_found`     | Sandbox does not exist or belongs to another user |
 | 409    | `idempotency_request_mismatch` | A replay of the idempotency key differs from the first create |
 | 410    | `idempotency_key_spent` | Key already ended; the detail carries the reason  |
-| 500    | `sandbox_delete_failed` | The Workload delete failed; the sandbox is ended and a repeated `DELETE` deletes it again |
+| 500    | `sandbox_delete_failed` | The Workload delete of a running or pending sandbox failed; the sandbox is ended and a repeated `DELETE` deletes it again |
 | 422    | `sandbox_refused`       | The cluster refused the sandbox Pod (for example an admission webhook denied it); the detail carries the refusal. Retrying the same request fails the same way |
 | 500    | `owner_policy_invalid`  | Owner policy was rejected; the cause is in the control plane log |
 | 503    | `owner_policy_not_applied` | Owner policy is missing or not applied yet     |
