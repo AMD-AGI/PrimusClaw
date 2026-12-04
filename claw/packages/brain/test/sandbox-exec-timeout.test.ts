@@ -12,6 +12,7 @@
  * batches precisely when the control plane is least likely to answer: the whole
  * agent loop stopped behind a call nobody was going to finish.
  */
+import "./sandbox-router-env.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {

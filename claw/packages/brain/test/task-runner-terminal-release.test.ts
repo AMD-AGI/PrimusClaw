@@ -51,8 +51,10 @@ import type { TaskRunnerSideEffects } from "../src/tasks/runner.js";
 const SESSION = "sess-terminal-release";
 const MESSAGE = "msg-terminal-release";
 const NAMESPACE = "ws-terminal-release";
-/** The message id is the workload id, so this is the release the run owes. */
-const RELEASE_CALL = `DELETE /api/v1/workloads/${MESSAGE}`;
+/** The cluster sandbox the stub control plane creates for the message. */
+const SANDBOX = "sbx-terminal-release";
+/** The release the run owes: the message's cluster, killed through the control plane. */
+const RELEASE_CALL = `DELETE /sandboxes/${SANDBOX}`;
 
 /**
  * Every request the stub SaFE saw, as "METHOD /path", interleaved with the side
@@ -63,19 +65,44 @@ const RELEASE_CALL = `DELETE /api/v1/workloads/${MESSAGE}`;
 const safeCalls: string[] = [];
 
 /**
- * A SaFE holding exactly the one workload this message's id names.
+ * A sandbox control plane and SaFE holding exactly the one cluster this message
+ * created.
  *
- * A read or a create is answered as that workload, already Running, so a
- * multi-node run can reach a cluster context without a cluster. A DELETE answers
- * 404, one of the statuses the release accepts as "the workload is gone", which
- * is what a stub keeping no state can honestly say when asked to remove one.
+ * A create or a read is answered as that cluster, already running, so a
+ * multi-node run can reach a cluster context without a cluster, and the
+ * sandbox list names it under the session and the message. A DELETE
+ * answers 404, one of the statuses the release accepts as "the workload is
+ * gone", which is what a stub keeping no state can honestly say when asked to
+ * remove one.
  */
 const safe = createServer((req, res) => {
-  safeCalls.push(`${req.method} ${(req.url ?? "").split("?")[0]}`);
+  const path = (req.url ?? "").split("?")[0];
+  safeCalls.push(`${req.method} ${path}`);
   req.resume();
-  const deleted = req.method === "DELETE";
-  res.writeHead(deleted ? 404 : 200, { "Content-Type": "application/json" });
-  res.end(deleted ? "{}" : JSON.stringify({ workloadId: MESSAGE, phase: "Running" }));
+  const reply = (status: number, body: unknown) => {
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+  if (req.method === "DELETE") return reply(404, {});
+  if (req.method === "POST" && path === "/sandboxes") return reply(201, { sandboxID: SANDBOX, state: "running" });
+  if (path === `/ext/v1/sandboxes/${SANDBOX}`) {
+    return reply(200, {
+      sandboxID: SANDBOX, state: "running",
+      cluster: { kind: "RayJob", roles: { head: [{ name: "rc-head-abcde", ip: "10.0.0.1", index: 0 }] } },
+    });
+  }
+  if (req.method === "GET" && path === "/ext/v1/sandboxes") {
+    const label = "agent-sandbox.io/label.";
+    return reply(200, [{
+      sandboxID: SANDBOX,
+      metadata: {
+        [`${label}primus-claw/session-id`]: SESSION,
+        [`${label}primus-claw/message-id`]: MESSAGE,
+        [`${label}primus-claw/mn-backend`]: "rayjob",
+      },
+    }]);
+  }
+  return reply(200, { workloadId: MESSAGE, phase: "Running" });
 });
 await new Promise<void>((resolve) => { safe.listen(0, "127.0.0.1", resolve); });
 safe.unref();

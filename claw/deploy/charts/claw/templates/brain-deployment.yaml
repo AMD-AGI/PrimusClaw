@@ -167,11 +167,6 @@ spec:
       volumes:
       - name: tmp
         emptyDir: {}
-      {{- if and .Values.sandboxTemplate.enabled .Values.sandboxTemplate.codeInterpreterYaml }}
-      - name: sandbox-template
-        configMap:
-          name: {{ .Values.sandboxTemplate.name }}
-      {{- end }}
       {{- if .Values.tls.extraCACertsConfigMap }}
       - name: extra-ca
         configMap:
@@ -261,12 +256,6 @@ spec:
         - name: NODE_EXTRA_CA_CERTS
           value: {{ include "primus-claw.mountPath" (list . "brain" "extra-ca") }}/ca.crt
         {{- end }}
-        {{- if and .Values.sandboxTemplate.enabled .Values.sandboxTemplate.codeInterpreterYaml }}
-        - name: AGENT_SANDBOX_TEMPLATE_FILE
-          value: {{ include "primus-claw.mountPath" (list . "brain" "sandbox-template") }}/codeinterpreter-base.yaml
-        {{- end }}
-        - name: AGENT_SANDBOX_WARM_POOL_SIZE
-          value: {{ .Values.sandboxTemplate.warmPoolSize | default 0 | quote }}
         # Brain forwards this into each sandbox's Hands env, so this one value
         # decides both what the model is offered and what the sandbox will run.
         - name: BG_SHELL_ENABLED
@@ -316,8 +305,6 @@ spec:
         # another is worse than either number on its own.
         - name: BASH_MAX_TIMEOUT_SEC
           value: {{ .Values.brain.bashMaxTimeoutSec | quote }}
-        - name: AGENT_SANDBOX_SESSION_TIMEOUT
-          value: {{ .Values.brain.sessionTimeout | quote }}
         - name: AGENT_SANDBOX_MAX_SESSION_DURATION
           value: {{ .Values.brain.maxSessionDuration | quote }}
         - name: BASH_DEFAULT_TIMEOUT_SEC
@@ -334,6 +321,24 @@ spec:
         # of them and the sandbox never starts.
         - name: HANDS_ENV_FILE_WAIT_SEC
           value: {{ .Values.brain.handsEnvFileWaitSec | quote }}
+        {{- with .Values.brain.e2b }}
+        {{- if .handsTemplate }}
+        - name: E2B_HANDS_TEMPLATE
+          value: {{ .handsTemplate | quote }}
+        {{- end }}
+        {{- if .reviewTemplate }}
+        - name: E2B_REVIEW_TEMPLATE
+          value: {{ .reviewTemplate | quote }}
+        {{- end }}
+        {{- with (.clusterTemplates | default .multiNodeTemplates) }}
+        - name: E2B_CLUSTER_TEMPLATES
+          value: {{ . | quote }}
+        {{- end }}
+        {{- if .handsEnvNames }}
+        - name: E2B_HANDS_ENV_NAMES
+          value: {{ .handsEnvNames | quote }}
+        {{- end }}
+        {{- end }}
         {{- if .Values.grantSigningKey.enabled }}
         - name: AGENT_SANDBOX_GRANT_URL
           value: {{ .Values.grantSigningKey.url | quote }}
@@ -367,11 +372,6 @@ spec:
         volumeMounts:
         - name: tmp
           mountPath: {{ include "primus-claw.mountPath" (list . "brain" "tmp") }}
-        {{- if and .Values.sandboxTemplate.enabled .Values.sandboxTemplate.codeInterpreterYaml }}
-        - name: sandbox-template
-          mountPath: {{ include "primus-claw.mountPath" (list . "brain" "sandbox-template") }}
-          readOnly: true
-        {{- end }}
         {{- if .Values.tls.extraCACertsConfigMap }}
         - name: extra-ca
           mountPath: {{ include "primus-claw.mountPath" (list . "brain" "extra-ca") }}

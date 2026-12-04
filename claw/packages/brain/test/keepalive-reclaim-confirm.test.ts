@@ -14,6 +14,7 @@
 // drive the real jobs probe through a stubbed Router, so the EnvD identity the
 // roster answers from is part of what is under test.
 
+import "./sandbox-router-env.js";
 import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { StringCodec } from "nats";
@@ -144,7 +145,7 @@ function stubProvider(): void {
     async get() { return status; },
     async stop(inst: { id: string }) { stops.push(inst.id); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 type Roster =

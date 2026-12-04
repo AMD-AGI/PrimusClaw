@@ -74,7 +74,6 @@ function stubStop(stop: () => Promise<void>): { calls: () => number } {
   } as unknown as SandboxProvider;
   restoreProviders = bindSandboxProviders({
     safeWorkload: provider,
-    agentSandbox: provider,
   });
   return { calls: () => calls };
 }
@@ -141,18 +140,6 @@ test("the real safe-workload provider raises the unavailable error, not a generi
     }),
     (e: unknown) => e instanceof SandboxStopUnavailable,
     "a missing platform key is unavailable, not a failure to retry",
-  );
-});
-
-test("the real agent-sandbox provider raises the unavailable error for a missing id", async () => {
-  const { AgentSandboxProvider } = await import("../src/sandbox/agent-sandbox-provider.js");
-  const provider = new AgentSandboxProvider();
-  await assert.rejects(
-    () => provider.stop({
-      provider: "agent-sandbox", id: "", sandboxName: "box",
-      namespace: "ns", handsBaseUrl: "",
-    }),
-    (e: unknown) => e instanceof SandboxStopUnavailable,
   );
 });
 

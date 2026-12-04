@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A session's `placement.nodeLabels`, from `POST /v1/sessions` to the workload SaFE is sent.
+ * A session's `placement.nodeLabels`, from `POST /v1/sessions` to the sandbox create the
+ * control plane is sent.
  *
  * The real create route (PGlite), the execute request it publishes as Brain receives it
- * (a JSON round trip), Brain's real `ensureHands` and the real SaFE workload provider,
- * against a stand-in SaFE HTTP server that records every workload create body.
+ * (a JSON round trip), Brain's real `ensureHands`, the real Hands sandbox provider and the
+ * real multi-node provider, against a stand-in E2B control plane that records every
+ * `POST /sandboxes` body.
  *
- *   E1 no placement: no `placement` on the request and the create body has exactly the
- *      fields it always had, no `customerLabels`
- *   E2 a placement reaches SaFE as `customerLabels`, exactly
- *   E3 malformed and reserved placements are refused with 400 before any row, turn or workload
+ *   E1 no placement: no `placement` on the request and the create body carries no
+ *      `agent-sandbox.io/node-labels` metadata
+ *   E2 a placement reaches the control plane as `agent-sandbox.io/node-labels`, exactly
+ *   E3 malformed and reserved placements are refused with 400 before any row, turn or sandbox
  *   E4 a sandbox rebuilt later in the session (a new Brain state, a later turn) keeps it
  *   E5 a multi-node turn's GPU cluster, created before its Hands sandbox, carries it too
  */
@@ -20,33 +22,35 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
-// --- the stand-in SaFE --------------------------------------------------------------
+// --- the stand-in E2B control plane ---------------------------------------------------
 const creates: Array<Record<string, unknown>> = [];
 let nextId = 0;
+const NODE_LABELS = "agent-sandbox.io/node-labels";
 const safe = http.createServer((req, res) => {
   let raw = "";
   req.on("data", (c) => { raw += c; });
   req.on("end", () => {
     const url = req.url ?? "";
     res.setHeader("Content-Type", "application/json");
-    if (req.method === "POST" && url === "/api/v1/workloads") {
+    if (req.method === "POST" && url === "/sandboxes") {
       const body = JSON.parse(raw) as Record<string, unknown>;
       creates.push(body);
-      // A GPU cluster's create is accepted without an id: the multi-node ensure ends there,
-      // and what E5 reads is the body it sent.
-      if ((body.groupVersionKind as { kind?: string } | undefined)?.kind !== "Sandbox") { res.end("{}"); return; }
-      res.end(JSON.stringify({ workloadId: `wl-${++nextId}` }));
+      // A GPU cluster's create is refused: the multi-node ensure ends there, and what E5
+      // reads is the body it sent.
+      if (body.topology) { res.statusCode = 400; res.end(JSON.stringify({ code: 400, message: "stand-in" })); return; }
+      res.statusCode = 202;
+      res.end(JSON.stringify({ sandboxID: `sbx-${++nextId}`, state: "pending" }));
       return;
     }
-    if (req.method === "GET" && url.startsWith("/api/v1/workloads/wl-")) {
-      res.end(JSON.stringify({ phase: "Running" }));
+    if (req.method === "GET" && url.startsWith("/ext/v1/sandboxes/sbx-")) {
+      res.end(JSON.stringify({ sandboxID: url.slice("/ext/v1/sandboxes/".length), state: "running" }));
       return;
     }
-    if (req.method === "POST" && url.startsWith("/sandbox/")) {
+    if (req.method === "DELETE" && url.startsWith("/sandboxes/sbx-")) { res.statusCode = 204; res.end(); return; }
+    if (req.method === "POST" && url.endsWith("/invocations/api/execute")) {
       res.end(JSON.stringify({ exit_code: 0, stdout: "", stderr: "" }));
       return;
     }
-    if (req.method === "POST" && url.endsWith("/stop")) { res.end("{}"); return; }
     res.statusCode = 404;
     res.end("{}");
   });
@@ -54,7 +58,8 @@ const safe = http.createServer((req, res) => {
 await new Promise<void>((resolve) => safe.listen(0, "127.0.0.1", resolve));
 const SAFE = `http://127.0.0.1:${(safe.address() as AddressInfo).port}`;
 process.env.SAFE_API_URL = SAFE;
-process.env.CLAW_DEPLOY_MODE = "safe";
+process.env.E2B_API_URL = SAFE;
+process.env.SANDBOX_ROUTER_URL = SAFE;
 // Read when Brain's config loads: an InferaDeployment's SSH key is derived from it.
 process.env.AUTH_INTERNAL_TOKEN ??= "test-internal-token";
 
@@ -67,7 +72,7 @@ const { closedDoorbellBarrier } = await import("./doorbell-barrier-stub.js");
 const { ensureHands, bindSandboxReuseEffects } = await import("../../brain/src/sandbox/ensure-hands.js");
 const { bindHandsKv } = await import("../../brain/src/sandbox/registry.js");
 const { bindDagHandleKvForTest } = await import("../../brain/src/sandbox/handles.js");
-const { SafeMultiNodeProvider } = await import("../../brain/src/sandbox/multi-node/safe-provider.js");
+const { E2bMultiNodeProvider } = await import("../../brain/src/sandbox/multi-node/e2b-provider.js");
 import type { UserInfo } from "../src/auth/models.js";
 import type { Harness } from "./scenario-harness.js";
 import type { ExecuteRequest } from "@claw/protocol";
@@ -76,11 +81,14 @@ const OWNER: UserInfo = {
   userId: "u-1", userName: "u-1", roles: ["default"], platformKey: "pk", virtualKey: "vk-u-1",
 };
 const PLACEMENT = { nodeLabels: { "example.com/preemptible": "false" } };
-/** Every field the workload create body carried before `customerLabels` existed. */
-const BODY_FIELDS = [
-  "displayName", "env", "groupVersionKind", "images", "labels", "priority", "resources",
-  "timeout", "ttlSecondsAfterFinished", "workspace",
-];
+const PLACEMENT_LABELS = "example.com/preemptible=false";
+/** Every field of a Hands sandbox create body. */
+const BODY_FIELDS = ["envVars", "image", "metadata", "resources", "templateID", "timeout"];
+
+/** The metadata of one recorded create body. */
+function metadataOf(body: Record<string, unknown> | undefined): Record<string, string> {
+  return (body?.metadata ?? {}) as Record<string, string>;
+}
 
 let h: Harness;
 let pristinePorts: Record<string, unknown> | null = null;
@@ -123,7 +131,7 @@ before(async () => {
     query: (text: string, params?: unknown[]) => db.query(text, params),
     release: () => {},
   })) as unknown as typeof db.pool.connect;
-  // SaFE is the stand-in server; Hands' own health endpoint (cluster DNS) answers ok.
+  // The control plane is the stand-in server; Hands' own health endpoint (cluster DNS) answers ok.
   realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -184,14 +192,14 @@ async function createAndProvision(payload: Record<string, unknown>): Promise<{ s
   }
 }
 
-test("E1 no placement: no request field, and the workload body SaFE gets is unchanged", async () => {
+test("E1 no placement: no request field, and no node-labels metadata on the create", async () => {
   const { sessionId, request } = await createAndProvision({ name: "plain", message: MESSAGE });
   assert.equal("placement" in request, false, "a session with no placement put one on the request");
   const cfg = (await h.sql("SELECT config FROM claw_sessions WHERE session_id = $1", [sessionId]))[0].config;
   assert.equal("placement" in (cfg as object), false, "nothing is stored for a session with no placement");
   assert.equal(creates.length, 1, "the sandbox was not created");
   assert.deepEqual(Object.keys(creates[0]).sort(), BODY_FIELDS);
-  assert.equal("customerLabels" in creates[0], false);
+  assert.equal(NODE_LABELS in metadataOf(creates[0]), false);
 });
 
 test("E1 an empty placement is no placement", async () => {
@@ -200,19 +208,20 @@ test("E1 an empty placement is no placement", async () => {
     const { request } = await createAndProvision({ name: "empty", placement, message: MESSAGE });
     assert.equal("placement" in request, false, JSON.stringify(placement));
     assert.deepEqual(Object.keys(creates[0]).sort(), BODY_FIELDS, JSON.stringify(placement));
+    assert.equal(NODE_LABELS in metadataOf(creates[0]), false, JSON.stringify(placement));
   }
 });
 
-test("E2 a placement reaches SaFE as customerLabels, exactly", async () => {
+test("E2 a placement reaches the control plane as node-labels metadata, exactly", async () => {
   const placement = { nodeLabels: { "example.com/preemptible": "false", "example.com/pool": "reserved" } };
   const { sessionId, request } = await createAndProvision({ name: "placed", placement, message: MESSAGE });
   assert.deepEqual(request.placement, placement);
   const cfg = (await h.sql("SELECT config FROM claw_sessions WHERE session_id = $1", [sessionId]))[0].config;
   assert.deepEqual((cfg as Record<string, unknown>).placement, placement, "the placement is kept with the session");
   assert.equal(creates.length, 1);
-  assert.deepEqual(creates[0].customerLabels, placement.nodeLabels);
-  assert.deepEqual(Object.keys(creates[0]).filter((k) => k !== "customerLabels").sort(), BODY_FIELDS,
-    "nothing else in the body changed");
+  const sent = Object.fromEntries((metadataOf(creates[0])[NODE_LABELS] ?? "").split(",").map((pair) => pair.split("=")));
+  assert.deepEqual(sent, placement.nodeLabels);
+  assert.deepEqual(Object.keys(creates[0]).sort(), BODY_FIELDS, "nothing else in the body changed");
 });
 
 test("E2 a session created without a message keeps the placement for its first turn", async () => {
@@ -278,13 +287,13 @@ test("E3 config.placement is server-managed: the unchecked door is closed", asyn
 
 test("E4 a sandbox rebuilt later in the session keeps the placement", async () => {
   const { sessionId, request } = await createAndProvision({ name: "rebuild", placement: PLACEMENT, message: MESSAGE });
-  assert.deepEqual(creates.at(-1)?.customerLabels, PLACEMENT.nodeLabels);
+  assert.deepEqual(metadataOf(creates.at(-1))[NODE_LABELS], PLACEMENT_LABELS);
 
   // The same run loses its sandbox and Brain builds another from the same request.
   freshBrainState();
   await ensureHands(sessionId, request, "pk", async () => {});
   assert.equal(creates.length, 2, "the sandbox was not rebuilt");
-  assert.deepEqual(creates[1].customerLabels, PLACEMENT.nodeLabels, "the rebuild within the run dropped it");
+  assert.deepEqual(metadataOf(creates[1])[NODE_LABELS], PLACEMENT_LABELS, "the rebuild within the run dropped it");
 
   // A later turn, after the sandbox was reclaimed: the request is built again from the session.
   await h.sql("UPDATE claw_sessions SET agent_status = 'idle', agent_gate_message_id = NULL WHERE session_id = $1", [sessionId]);
@@ -304,7 +313,7 @@ test("E4 a sandbox rebuilt later in the session keeps the placement", async () =
   freshBrainState();
   await ensureHands(sessionId, later, "pk", async () => {});
   assert.equal(creates.length, 3);
-  assert.deepEqual(creates[2].customerLabels, PLACEMENT.nodeLabels, "the rebuilt sandbox lost the placement");
+  assert.deepEqual(metadataOf(creates[2])[NODE_LABELS], PLACEMENT_LABELS, "the rebuilt sandbox lost the placement");
 });
 
 /** POST /v1/sessions with a multi-node turn, then the cluster create Brain makes for it first. */
@@ -317,29 +326,29 @@ async function createAndOpenCluster(payload: Record<string, unknown>): Promise<E
     const request = JSON.parse(JSON.stringify(published[0])) as ExecuteRequest;
     const sessionId = (res.json() as { data: { session_id: string } }).data.session_id;
     // What the runner's openSandbox does for a multi-node request, before ensureHands.
-    await assert.rejects(new SafeMultiNodeProvider().ensure(sessionId, request, async () => {}), /no workloadId/);
+    await assert.rejects(new E2bMultiNodeProvider().ensure(sessionId, request, async () => {}), /HTTP 400/);
     return request;
   } finally {
     await a.close();
   }
 }
 
-const MULTI_NODE: Array<[string, string]> = [
-  ["RayJob", "train it --nodes 2 --mn-backend rayjob --mn-image registry.example/mn:1"],
-  ["InferaDeployment", "serve it --nodes 2 --mn-backend infera --model /models/m --mn-image registry.example/mn:1"],
+const MULTI_NODE: Array<[string, string, string]> = [
+  ["RayJob", "e2b-claw-rayjob", "train it --nodes 2 --mn-backend rayjob --mn-image registry.example/mn:1"],
+  ["InferaDeployment", "e2b-claw-infera-agg", "serve it --nodes 2 --mn-backend infera --model /models/m --mn-image registry.example/mn:1"],
 ];
 
-for (const [kind, content] of MULTI_NODE) {
-  test(`E5 a multi-node turn's ${kind} carries the placement as customerLabels`, async () => {
+for (const [kind, template, content] of MULTI_NODE) {
+  test(`E5 a multi-node turn's ${kind} carries the placement as node-labels metadata`, async () => {
     await createAndOpenCluster({ name: "mn", placement: PLACEMENT, message: { ...MESSAGE, content } });
     assert.equal(creates.length, 1, "the cluster was not created");
-    assert.equal((creates[0].groupVersionKind as { kind: string }).kind, kind);
-    assert.deepEqual(creates[0].customerLabels, PLACEMENT.nodeLabels, "the GPU cluster dropped the placement");
+    assert.equal(creates[0].templateID, template, "the cluster went to another template");
+    assert.equal(metadataOf(creates[0])[NODE_LABELS], PLACEMENT_LABELS, "the GPU cluster dropped the placement");
   });
 
-  test(`E5 without a placement a multi-node turn's ${kind} sends no customerLabels`, async () => {
+  test(`E5 without a placement a multi-node turn's ${kind} sends no node-labels metadata`, async () => {
     await createAndOpenCluster({ name: "mn-plain", message: { ...MESSAGE, content } });
     assert.equal(creates.length, 1);
-    assert.equal("customerLabels" in creates[0], false);
+    assert.equal(NODE_LABELS in metadataOf(creates[0]), false);
   });
 }

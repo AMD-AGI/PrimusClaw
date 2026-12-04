@@ -371,6 +371,17 @@ release version, and its `appVersion` stays `latest`.
   (`helm upgrade` by hand, the top-level `deploy/upgrade.sh`) leaves the old file, and its sandboxes download from Brain until `upgrade.sh -n <ns> --only-hands` (TAG the one Brain runs)
   rewrites it. The in-place restart goes through the same sources, so one that reaches the shared source copies and hashes the file first (seconds for ~90MB, and the
   download after a mismatch), inside its existing `SANDBOX_HANDS_RESTART_EXEC_DEADLINE_MS`. A Hands that an earlier Brain started straight from the mount is still found and replaced by the in-place restart.
+- Claw: every sandbox goes through the sandbox control plane's E2B API, with the requesting user's key. Brain creates Hands,
+  app, review and multi-node cluster sandboxes there, waits on `GET /ext/v1/sandboxes/{id}`, finds a session's, a message's or an app
+  run's sandboxes by their `primus-claw/*` labels (`GET /ext/v1/sandboxes?state=running,pending&metadata=...`) and kills them with
+  `DELETE`; the API stops sandboxes and backfills platform facts (from `endPod` or `pods`) the same way. No sandbox call goes
+  to the SaFE workload API, and `CLAW_DEPLOY_MODE=kubernetes` is refused at start-up. `E2B_API_URL` (`grantSigningKey.e2bApiUrl`,
+  read by api and brain; empty uses `SAFE_API_URL`) names the control plane, and `SANDBOX_ROUTER_URL` is required: Brain
+  refuses to start without it. Needs the sandbox control plane of this release, with its SandboxGrant CRD applied first and
+  `E2B_LABEL_KEY_PREFIXES` including `primus-claw/` and `team`; sandboxes created through the SaFE workload API before the
+  upgrade end at their own timeout. The browser terminal (`/v1/sessions/:id/terminal`, its ticket and WebSocket routes, the
+  `TERMINAL_*` settings and the `claw_terminal_tickets` schema) is removed: an E2B sandbox has no web terminal. See "Upgrade
+  Note: Sandboxes Through the E2B API" in `claw/deploy/README.md`.
 - Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no
   longer hears that it started and how it ended (the personal agent's two lines, and a "Run completed" card per review), and the
   one who asked no longer hears that it waits for a slot, started or approved but is not merged yet. Instead Claw sends the person

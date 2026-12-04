@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An app run's sandbox spec names its GPUs `amd.com/gpu`; SaFE's workload API
- * wants `gpu` (and fills `gpuName` itself). The count must survive into the body
- * POSTed to SaFE, and a run without GPUs must not grow one.
+ * An app run's sandbox spec names its GPUs `amd.com/gpu`; the sandbox create
+ * wants `gpu`. The count must survive into the body POSTed to the sandbox control
+ * plane, and a run without GPUs must not grow one.
  */
 import "./sweeper-evict-env.js";
 
@@ -17,7 +17,7 @@ import { SafeWorkloadProvider } from "../src/sandbox/safe-workload-provider.js";
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
-/** The `resources` the provider POSTs to SaFE for a given resource map. */
+/** The `resources` the provider POSTs to the control plane for a given resource map. */
 async function postedResources(resources: Record<string, string>): Promise<unknown> {
   let body: Record<string, unknown> | undefined;
   globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
@@ -30,16 +30,16 @@ async function postedResources(resources: Record<string, string>): Promise<unkno
   return body!.resources;
 }
 
-test("an app run with gpus=N sends gpu=N to SaFE, and no second GPU key", async () => {
+test("an app run with gpus=N sends gpu=N, and no second GPU key", async () => {
   for (const n of ["1", "8"]) {
     const sent = await postedResources({ cpu: "4", memory: "16Gi", "amd.com/gpu": n });
-    assert.deepEqual(sent, [{ cpu: "4", memory: "16Gi", gpu: n, replica: 1 }]);
+    assert.deepEqual(sent, { cpu: "4", memory: "16Gi", gpu: n });
   }
 });
 
 test("gpus=0 (no GPU key) sends no gpu", async () => {
   const sent = await postedResources({ cpu: "4", memory: "16Gi" });
-  assert.deepEqual(sent, [{ cpu: "4", memory: "16Gi", replica: 1 }]);
+  assert.deepEqual(sent, { cpu: "4", memory: "16Gi" });
 });
 
 test("Hands' own `gpu` form is unchanged, and wins over the alias", () => {

@@ -14,30 +14,27 @@
  * Everything comes from the run's `sandbox_spec`: image, resources, workspace,
  * timeout, env, labels. Nothing in this file knows what runs inside.
  *
- * Idempotent per run. The run's identity is stamped on the workload twice, as
- * the `primus-claw/app-run-id` label and as the `CLAW_APP_RUN_ID` env (SaFE's
- * workload list matches on env, not on labels -- see multi-node/safe-provider),
- * and a live workload carrying it is returned instead of created again. That
- * lookup, not the recorded id alone, is what makes a retry or a Brain takeover
- * safe: the window between "SaFE accepted the create" and "the id was recorded"
- * is exactly where the recorded id says nothing.
+ * Idempotent per run. The run's identity is stamped on the sandbox as the
+ * `primus-claw/app-run-id` label (and the `CLAW_APP_RUN_ID` env), and a live
+ * sandbox carrying it, listed through the E2B API, is returned instead of
+ * created again. That lookup, not the recorded id alone, is what makes a retry
+ * or a Brain takeover safe: the window between "the create was accepted" and
+ * "the id was recorded" is exactly where the recorded id says nothing.
  *
  * Concurrency between two Brains is the run lease's job, not this file's.
  */
 import pino from "pino";
 import type { SandboxSpecCreate } from "@claw/protocol";
-import { SAFE_API_URL, SANDBOX_DEFAULT_TIMEOUT_SECONDS, isKubernetesMode } from "../config.js";
+import { SAFE_API_URL, SANDBOX_DEFAULT_TIMEOUT_SECONDS } from "../config.js";
+import { e2bListByLabels, e2bPlacementMatches } from "../sandbox/e2b-client.js";
 import { sandboxNamespaceForResources } from "../sandbox/workspace-select.js";
 import {
   DEFAULT_SANDBOX_TTL_SEC, composeSandboxLabels, createSafeWorkloadSandbox, SESSION_ID_LABEL, COMPONENT_LABEL,
-  workloadPlacementMatches,
 } from "../sandbox/create-sandbox.js";
 import { fetchPlatformFacts } from "../sandbox/platform-facts-read.js";
-import { parseWorkloadListPage } from "../sandbox/multi-node/workload-parse.js";
 import { getSafeWorkloadProvider } from "../sandbox/factory.js";
-import { SESSION_ENV } from "../sandbox/multi-node/safe-body.js";
+import { SESSION_ENV } from "../sandbox/multi-node/cluster-common.js";
 import { usableUserDataRoot } from "./app-env.js";
-import { ACTIVE_PHASES, TERMINAL_PHASES } from "../sandbox/workload-wait.js";
 import { pollWorkloadUntilRunning, SHUTDOWN_BUFFER_SECONDS } from "../sandbox/safe-workload-provider.js";
 import type { SandboxInstance } from "../sandbox/provider.js";
 import { applyModelKeyEnv } from "../sandbox/params.js";
@@ -48,10 +45,8 @@ const logger = pino({ name: "app-sandbox" });
 
 export const APP_COMPONENT = "app";
 export const APP_RUN_ID_LABEL = "primus-claw/app-run-id";
-/** Env twin of the label: the one SaFE's workload list can match on. */
+/** Env twin of the label, for the application in the sandbox. */
 export const APP_RUN_ID_ENV = "CLAW_APP_RUN_ID";
-const LIST_PAGE_SIZE = 50;
-const LIST_MAX_PAGES = 4;
 const LIST_TIMEOUT_MS = 30_000;
 
 /** What ensureAppSandbox needs of a run: the task row plus its app-run row. */
@@ -81,7 +76,7 @@ export interface AppSandboxRun {
  * the deadline, a terminal row: the workload is stopped, since nothing else will
  * stop a sandbox that no run is going to use -- or hands it over -- a drain, a
  * lost lease: the workload is left as it is for the Brain that takes the run
- * over, which adopts it by `CLAW_APP_RUN_ID`. Absent means every stop ends the run.
+ * over, which adopts it by its run id label. Absent means every stop ends the run.
  */
 export interface AppSandboxEnsureOptions {
   signal?: AbortSignal;
@@ -124,58 +119,31 @@ export function appSandboxLabels(run: Pick<AppSandboxRun, "runId" | "sessionId" 
   };
 }
 
+/** A live sandbox of a run: its id, `running` or `pending`, and its create metadata. */
+export interface LiveAppSandbox {
+  id: string;
+  phase: string;
+  metadata: Record<string, string>;
+}
+
 /**
- * Live workloads of this run. Throws when the list cannot be read: "could not
- * look" must never be read as "there is none", or a SaFE blip creates a second
- * sandbox.
+ * Live sandboxes of this run, newest first, listed by the run's labels. Throws
+ * when the list cannot be read: "could not look" must never be read as "there
+ * is none", or a blip creates a second sandbox.
  */
 export async function findLiveAppSandboxes(
   runId: string,
   apiKey: string,
-  workspaceId: string,
   fetchImpl: typeof globalThis.fetch = globalThis.fetch,
-): Promise<Array<{ id: string; phase: string }>> {
-  const found: Array<{ id: string; phase: string }> = [];
-  let seen = 0;
-  for (let page = 0; page < LIST_MAX_PAGES; page++) {
-    const query = new URLSearchParams({
-      // SaFE authorizes a list against its workspace: without one only a
-      // system-admin may list, and every other user's run is refused with a 403.
-      workspaceId,
-      envKey: APP_RUN_ID_ENV,
-      envValue: runId,
-      phase: ACTIVE_PHASES,
-      sortBy: "creation_time",
-      order: "desc",
-      limit: String(LIST_PAGE_SIZE),
-      offset: String(page * LIST_PAGE_SIZE),
+): Promise<LiveAppSandbox[]> {
+  const listed = await e2bListByLabels(apiKey, { [COMPONENT_LABEL]: APP_COMPONENT, [APP_RUN_ID_LABEL]: runId }, fetchImpl)
+    .catch((err: unknown) => {
+      throw new Error(`app sandbox lookup failed: ${err instanceof Error ? err.message : String(err)}`);
     });
-    const resp = await fetchImpl(`${SAFE_API_URL}/api/v1/workloads?${query}`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
-    });
-    if (resp.status !== 200) {
-      throw new Error(`app sandbox lookup failed: HTTP ${resp.status}`);
-    }
-    const parsed = parseWorkloadListPage(await resp.json().catch(() => null));
-    if (!parsed) throw new Error("app sandbox lookup failed: unrecognised workload list");
-    seen += parsed.items.length;
-    // The server was asked for active phases only, but that filter is not
-    // guaranteed to apply (a SaFE version without it, or a phase it does not know):
-    // a terminal workload is skipped here as well, or the run would adopt a dead
-    // one for ever.
-    for (const w of parsed.items) {
-      if (!(w.kind === "Sandbox" || w.kind === "") || !w.id || TERMINAL_PHASES.has(w.phase)) continue;
-      // The env match alone would also take a Hands sandbox whose env happens to
-      // carry the same variable. When the entry reports its labels they must say
-      // this run's app sandbox; an entry that reports none is judged by the env.
-      if (w.labels && (w.labels[COMPONENT_LABEL] !== APP_COMPONENT || w.labels[APP_RUN_ID_LABEL] !== runId)) continue;
-      found.push({ id: w.id, phase: w.phase });
-    }
-    // Items seen, not workloads kept, against the unfiltered total: the same unit.
-    if (parsed.items.length === 0 || seen >= parsed.totalCount) return found;
-  }
-  throw new Error("app sandbox lookup failed: more workloads than one run can own");
+  if (!listed.complete) throw new Error("app sandbox lookup failed: more sandboxes than one run can own");
+  return listed.items
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+    .map((sb) => ({ id: sb.sandboxId, phase: sb.state === "running" ? "running" : "pending", metadata: sb.metadata }));
 }
 
 /**
@@ -243,8 +211,7 @@ function appSpecEnv(spec: Pick<SandboxSpecCreate, "env"> | null | undefined): Re
 
 /**
  * The env the sandbox is created with: the spec's boot-time settings and the
- * run's identity, which is how a run finds its sandbox again (SaFE's list
- * endpoint filters on `envKey`).
+ * run's identity.
  *
  * Everything here is stored by SaFE in the workload and returned to every
  * caller allowed to read it. So the model credential is not set here, a
@@ -275,7 +242,7 @@ export function appStartEnv(
  * The model credential Hands sandboxes get, `ANTHROPIC_API_KEY` /
  * `OPENAI_API_KEY` (applyModelKeyEnv), for the application's start command.
  *
- * In SaFE mode that key is the session owner's SaFE platform key. Code in the
+ * That key is the session owner's SaFE platform key. Code in the
  * sandbox can use it to call the SaFE API as the session owner, exactly as it can
  * in a Hands sandbox. The run's AppRunner scrubs it from forwarded output and it
  * is never stored in `claw_app_runs`. It travels in the execute request's env,
@@ -334,9 +301,6 @@ export async function ensureAppSandbox(
   deps: AppSandboxDeps,
   abort: AppSandboxEnsureOptions = {},
 ): Promise<AppSandbox> {
-  if (isKubernetesMode()) {
-    throw new Error("app sandboxes are created through SaFE; kubernetes mode is not supported");
-  }
   if (!run.platformKey) throw new Error("ensureAppSandbox: platformKey is required");
   if (!run.sandboxSpec?.image?.trim()) throw new Error("ensureAppSandbox: sandbox_spec has no image");
   const ns = appSandboxNamespace(run);
@@ -363,15 +327,15 @@ export async function ensureAppSandbox(
     }
   };
 
-  let live = await findLiveAppSandboxes(run.runId, run.platformKey, ns, deps.fetch);
+  let live = await findLiveAppSandboxes(run.runId, run.platformKey, deps.fetch);
   if (run.nodeLabels && live.length > 0) {
     // A run with a placement adopts only a sandbox created with it. One created without it
     // (by a Brain that did not read the placement) runs on nodes the session excluded, so it
     // is stopped rather than adopted, and the run gets a sandbox with the placement instead.
-    // Asked only when there is a placement: a run without one adopts exactly as it did.
+    // Checked only when there is a placement: a run without one adopts exactly as it did.
     const kept: typeof live = [];
     for (const w of live) {
-      if (await appSandboxHasPlacement(w.id, run.platformKey, run.nodeLabels, deps.fetch)) kept.push(w);
+      if (e2bPlacementMatches(w.metadata, run.nodeLabels)) kept.push(w);
       else await reclaim(w.id, "placement_mismatch");
     }
     live = kept;
@@ -434,10 +398,8 @@ export async function ensureAppSandbox(
       namespace: ns,
       image: spec.image,
       resources,
-      // No CLAW_SESSION_ID: SaFE's session lookup (multi-node/safe-provider
-      // findSessionWorkloads) matches on exactly that env, and session teardown
-      // deletes what it finds. This sandbox is the run's AppRunner's alone, so it
-      // must not be reachable that way (the session label still attributes it).
+      // No CLAW_SESSION_ID: this sandbox is the run's AppRunner's alone. Session
+      // teardown spares it by its `app` component label.
       env: appSandboxEnv(run),
       labels: appSandboxLabels(run),
       // A manifest that names no timeout still gets the platform's default, not the
@@ -478,33 +440,12 @@ export async function ensureAppSandbox(
   }
 }
 
-/**
- * Whether this workload was created with exactly the run's placement, as SaFE describes it.
- * Throws when the workload cannot be read: "could not look" must not be read as either
- * answer, or a SaFE blip stops a good sandbox or adopts one on the wrong nodes.
- */
-async function appSandboxHasPlacement(
-  workloadId: string,
-  apiKey: string,
-  nodeLabels: Record<string, string>,
-  fetchImpl: typeof globalThis.fetch = globalThis.fetch,
-): Promise<boolean> {
-  const resp = await fetchImpl(`${SAFE_API_URL}/api/v1/workloads/${encodeURIComponent(workloadId)}`, {
-    headers: { Authorization: `Bearer ${apiKey}` },
-    signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
-  });
-  // Gone since the list: not this run's to adopt, and stopping it again costs nothing.
-  if (resp.status === 404) return false;
-  if (resp.status !== 200) throw new Error(`app sandbox placement check failed: HTTP ${resp.status}`);
-  return workloadPlacementMatches(await resp.json().catch(() => null), nodeLabels);
-}
-
 /** Component label of a reader sandbox: made only to read a run's state directory, never to run it. */
 export const APP_READER_COMPONENT = "app-reader";
 /**
- * Env a reader sandbox carries its run's id under. Not {@link APP_RUN_ID_ENV}: the run's own
- * lookup (`findLiveAppSandboxes`) matches on that, and a reader it found would be adopted as the
- * run's sandbox and the application started in it.
+ * Env a reader sandbox carries its run's id under. Not {@link APP_RUN_ID_ENV}, so a reader is
+ * never mistaken for the run's sandbox; the run's own lookup (`findLiveAppSandboxes`) also skips
+ * it by its `app-reader` component label.
  */
 export const APP_READER_ENV = "CLAW_APP_READER_OF";
 /**
@@ -529,9 +470,6 @@ export async function createAppReaderSandbox(
   deps: Pick<AppSandboxDeps, "create" | "stop"> = {},
   abort: AppSandboxEnsureOptions = {},
 ): Promise<AppSandbox> {
-  if (isKubernetesMode()) {
-    throw new Error("app sandboxes are created through SaFE; kubernetes mode is not supported");
-  }
   if (!run.platformKey) throw new Error("createAppReaderSandbox: platformKey is required");
   if (!run.sandboxSpec?.image?.trim()) throw new Error("createAppReaderSandbox: sandbox_spec has no image");
   if (abort.signal?.aborted) {
@@ -581,8 +519,8 @@ export async function createAppReaderSandbox(
  * The node the sandbox runs on, for the app's `NODE_NAME`.
  *
  * The provider does not report it: `SandboxInstance` and the create response
- * carry no node. SaFE's workload detail does (the pod's admin node name), and
- * this reads it through the same GET the platform-facts reader already makes.
+ * carry no node. The E2B sandbox detail does (its pods' or its ended pod's
+ * node), and this reads it through the platform-facts reader's GET.
  * Null when the detail has no pod yet or no node name; the caller decides what
  * an absent node means.
  */

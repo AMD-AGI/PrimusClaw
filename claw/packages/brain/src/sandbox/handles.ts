@@ -201,22 +201,16 @@ const RELEASE_SCAN_TIMEOUT_MS = 10_000;
  * against the entry's original writer gets wrong.
  */
 /**
- * The key a handle is compared on.
- *
- * SaFE workloads are named by `workload_id`. An agent-sandbox is not -- it
- * records `workload_id: ""` and carries the Router session id instead -- so
- * comparing on the workload id alone silently matched nothing for those, and
- * an ownership question asked about a Router sandbox got the answer "nobody
- * else holds it" for free.
+ * The key a handle is compared on: the SaFE `workload_id` it names, or null
+ * when it names none.
  */
 export function handleIdentityKey(
-  info: { workload_id?: string; session_id?: string } | string | null | undefined,
+  info: { workload_id?: string } | string | null | undefined,
 ): string | null {
   if (!info) return null;
   // Non-empty by the guard above, so no `|| null` is needed here.
   if (typeof info === "string") return info;
-  if (info.workload_id) return info.workload_id;
-  return info.session_id ? `sandbox-session:${info.session_id}` : null;
+  return info.workload_id || null;
 }
 
 /**
@@ -263,15 +257,8 @@ export type DagHandleRows = Array<[string, Record<string, HandleInfo>]>;
  * perfectly live sibling and delete its handle, which is the defect rather than
  * the fix.
  *
- * Rows are matched the way the release matches them and then one way more.
- * `releaseHandlesForWorkload` frees rows whose `workload_id` equals the id, so
- * every row it could take is covered by the first test; an agent-sandbox row
- * carries `workload_id: ""` and its Router session instead, and the keepalive
- * target's `inst.id` for an agent-sandbox IS that session id, so the second
- * test covers a reference the release cannot currently free at all. Reporting a
- * holder the release could not have freed is the point: a handle nothing here
- * can free is still a handle naming the container, and letting the retention go
- * while it stands would leave the row with no ledger behind it.
+ * Rows are matched the way the release matches them:
+ * `releaseHandlesForWorkload` frees rows whose `workload_id` equals the id.
  *
  * `pending` rows count. A handle is registered the moment SaFE assigns an id,
  * before the workload can serve anything -- `collectDagTargets` skips those for
@@ -291,7 +278,7 @@ export function dagsNamingWorkload(rows: DagHandleRows, workloadId: string): str
   const held: string[] = [];
   for (const [dagRoot, handles] of rows) {
     for (const info of Object.values(handles)) {
-      if (info.workload_id === workloadId || info.session_id === workloadId) {
+      if (info.workload_id === workloadId) {
         held.push(dagRoot);
         break;
       }
@@ -408,9 +395,7 @@ export async function replaceDagHandle(
     const previous = typeof prevRaw === "string"
       ? prevRaw
       : (prevRaw as { workload_id?: string } | undefined)?.workload_id;
-    // What the INCOMING registration names, which is not always a workload id:
-    // an agent-sandbox records `workload_id: ""` and carries its Router session
-    // instead. `handleIdentityKey` is the one place that knows both shapes.
+    // What the INCOMING registration names (`handleIdentityKey`).
     const incoming = handleIdentityKey(info);
     // Refuse to take the name from a DIFFERENT workload that is still on
     // record. `create` refused this too, and replacing that refusal with an
@@ -421,25 +406,15 @@ export async function replaceDagHandle(
     // Compared against what this registration NAMES, not against its
     // `workload_id`. The guard used to read `previous && info.workload_id &&
     // previous !== info.workload_id`, so an empty `workload_id` short-circuited
-    // the whole refusal -- and an agent-sandbox registration, which always
-    // carries one, walked over a handle still naming a live SaFE workload and
-    // took its only reference with it. An absent workload id is NOT evidence
-    // that the handle on record is stale; it is evidence that the incoming
-    // sandbox is named some other way. A registration that names nothing at all
-    // -- neither id, so `incoming` is null -- is refused for the same reason,
-    // rather than being handed a name nothing could then find it by.
+    // the whole refusal. An absent workload id is NOT evidence that the handle
+    // on record is stale. A registration that names nothing at all -- so
+    // `incoming` is null -- is refused, rather than being handed a name nothing
+    // could then find it by.
     //
     // The comparison stays one-sided on purpose: `previous` is the previous
-    // WORKLOAD id and deliberately not its identity key, so a previous
-    // agent-sandbox entry is still overwritable. Making it symmetric would
-    // protect a name that nothing can free. `releaseHandlesForWorkload` matches
-    // rows on `info.workload_id`, which an agent-sandbox row leaves empty, and
-    // none of its three callers can therefore free one: the reaper's post-stop
-    // release and retention both pass a SaFE workload id, and keepalive's sweep
-    // passes `inst.id`, which for an agent-sandbox is its Router session id and
-    // so matches no row's `workload_id` either. Refusing on that side would
-    // wedge the handle for the life of the DAG. Keying the release by identity
-    // too is what would earn the other half of this guard.
+    // WORKLOAD id, and `releaseHandlesForWorkload` matches rows on
+    // `info.workload_id`, so a row without one is overwritable rather than
+    // wedged for the life of the DAG.
     //
     // A round of review was spent instead carrying the displaced id forward
     // and stopping it at teardown. That mechanism grew five ways to lose the

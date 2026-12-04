@@ -6,13 +6,12 @@
  * sandbox lifecycle (ensureHands / keepalive / destroy) is decoupled from a
  * single backend.
  *
- *   safe-workload : existing SaFE Workload API path (safe mode).
- *   agent-sandbox : PrimusClaw/Sandbox router API path (kubernetes mode).
+ *   safe-workload : SaFE Workload API path.
  */
 
-export type SandboxProviderKind = "safe-workload" | "agent-sandbox";
+export type SandboxProviderKind = "safe-workload";
 
-/** Inputs for provisioning a sandbox. `env` is already fully composed (incl. BYOK key). */
+/** Inputs for provisioning a sandbox. `env` is already fully composed. */
 export interface SandboxCreateParams {
   sessionId: string;
   namespace: string;
@@ -23,7 +22,7 @@ export interface SandboxCreateParams {
   env: Record<string, string>;
   labels?: Record<string, string>;
   timeoutSec?: number;
-  /** safe-workload: idle TTL (ttlSecondsAfterFinished). Ignored by agent-sandbox. */
+  /** safe-workload: idle TTL (ttlSecondsAfterFinished). */
   ttlSec?: number;
   /** safe-workload: platform key (bearer) for SaFE workload create/poll/stop. */
   platformKey?: string;
@@ -41,9 +40,6 @@ export interface SandboxCreateParams {
   /** safe-workload: pre-built SaFE workload resources array (overrides `resources`
    *  when set), preserving the legacy JSON fallback path. */
   resourcesArray?: Array<Record<string, string | number>>;
-  /** kubernetes/BYOK: stable user identity (byok-<fp>) forwarded to the Router
-   *  for ownership + audit. Unused by safe-workload. */
-  userId?: string;
   /** safe-workload: `false` creates the workload without the workspace's storage (SaFE's `useWorkspaceStorage`: no owner
    *  directory, no workspace volumes). Absent: SaFE's default, which mounts both. Sent only when false. */
   useWorkspaceStorage?: false;
@@ -56,16 +52,14 @@ export interface SandboxCreateParams {
 /** Handle to a provisioned sandbox, provider-agnostic. */
 export interface SandboxInstance {
   provider: SandboxProviderKind;
-  /** safe-workload: workloadId; agent-sandbox: sessionId. */
+  /** safe-workload: workloadId. */
   id: string;
   sandboxName: string;
   namespace: string;
-  /** Resolved Hands base URL: safe = svc DNS:port; agent-sandbox = http://<podIP>:9100. */
+  /** Resolved Hands base URL: svc DNS:port. */
   handsBaseUrl: string;
-  /** safe-workload: platform key used for stop; agent-sandbox: empty. */
+  /** safe-workload: platform key used for stop. */
   platformKey?: string;
-  /** kubernetes/BYOK: user identity forwarded to the Router on get/exec/stop. */
-  userId?: string;
 }
 
 export interface SandboxStatus {

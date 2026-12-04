@@ -9,9 +9,8 @@
  * pod was created. That is sound while every pod is created for the request it
  * serves, and it is precisely what a warm pool cannot do -- a pooled pod exists
  * before anyone knows whose request it will take, and a running pod's
- * environment cannot be changed afterwards. So `AGENT_SANDBOX_WARM_POOL_SIZE`
- * has been pinned to 0, not because the pool does not work but because pods
- * from it would have come up healthy and without the user's credentials.
+ * environment cannot be changed afterwards, so pods from it would come up
+ * healthy and without the user's credentials.
  *
  * Bootstrap reaches into the sandbox after the request is known. That is late
  * enough, so the environment goes with it, and this process applies it to

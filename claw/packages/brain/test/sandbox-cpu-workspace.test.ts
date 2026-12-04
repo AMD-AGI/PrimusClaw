@@ -19,7 +19,6 @@ process.env.SANDBOX_NAMESPACE = "gpu-ws";
 process.env.SANDBOX_CPU_NAMESPACE = "cpu-ws";
 process.env.SANDBOX_ROUTER_URL = "http://gpu-r1.test,http://gpu-r2.test";
 process.env.SANDBOX_HANDS_VIA_ROUTER = "true";
-delete process.env.CLAW_DEPLOY_MODE;
 
 const { pickSandboxNamespace, resourcesNeedGpu, sandboxNamespaceForResources } = await import("../src/sandbox/workspace-select.js");
 const { requestSpecFingerprint } = await import("../src/sandbox/ensure-hands.js");

@@ -8,7 +8,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-delete process.env.CLAW_DEPLOY_MODE;
 delete process.env.CLAW_AUTH_PROVIDER;
 delete process.env.LLM_KEY_SOURCE;
 process.env.APP_ENV = "production";

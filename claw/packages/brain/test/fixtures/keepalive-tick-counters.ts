@@ -31,7 +31,7 @@ const provider = {
   async get() { return { running: true, healthy: true }; },
   async stop() {},
 } as unknown as SandboxProvider;
-bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+bindSandboxProviders({ safeWorkload: provider });
 
 const deleted: string[] = [];
 let value = sc.encode(JSON.stringify({

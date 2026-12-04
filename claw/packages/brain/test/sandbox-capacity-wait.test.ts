@@ -273,20 +273,29 @@ test("the run's reserve reads in seconds and defaults to an hour", async () => {
 
 // ── through create, in real time ─────────────────────────────────────────────
 
+/** The sandbox control plane's detail of a workload in one of the states above. */
+function asSandboxDetail(w: Body): Body {
+  if (String(w.phase).toLowerCase() === "running") return { sandboxID: "sbx-capacity", state: "running" };
+  return { sandboxID: "sbx-capacity", state: "pending", queuePosition: w.queuePosition ?? 0, pendingReason: w.message };
+}
+
 function safeServing(workload: (reads: number) => Body) {
   const calls: string[] = [];
   const created: Body[] = [];
   let reads = 0;
   const fetchImpl = (async (url: string, init?: { method?: string; body?: string }) => {
     const path = new URL(url).pathname;
-    calls.push(`${init?.method ?? "GET"} ${path}`);
-    if (path === "/api/v1/workloads") {
+    const method = init?.method ?? "GET";
+    calls.push(`${method} ${path}`);
+    if (path === "/sandboxes" && method === "POST") {
       created.push(JSON.parse(String(init?.body ?? "{}")));
-      return { ok: true, status: 200, json: async () => ({ workloadId: "wl-capacity" }) };
+      const body = JSON.stringify({ sandboxID: "sbx-capacity", state: "pending" });
+      return { ok: true, status: 202, json: async () => JSON.parse(body), text: async () => body };
     }
-    if (path.endsWith("/stop")) return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
+    if (method === "DELETE") return { ok: true, status: 204, json: async () => ({}), text: async () => "" };
     reads++;
-    return { ok: true, status: 200, json: async () => workload(reads), text: async () => "" };
+    const detail = asSandboxDetail(workload(reads));
+    return { ok: true, status: 200, json: async () => detail, text: async () => JSON.stringify(detail) };
   }) as unknown as typeof fetch;
   return { calls, created, fetchImpl, reads: () => reads };
 }
@@ -303,9 +312,9 @@ test("create: a sandbox at the per-user limit outlasts the unschedulable limit a
     sessionId: "s1", namespace: "ns", image: "img:tag", resources: { cpu: "1" }, env: {}, platformKey: "key",
     timeoutSec: 25_200, onEvent: async (e) => { events.push(e); }, signal: AbortSignal.timeout(20_000),
   });
-  assert.equal(inst.id, "wl-capacity");
+  assert.equal(inst.id, "sbx-capacity");
   assert.ok(Date.now() - started >= 2000, "it waited past the 1s limit");
-  assert.ok(!safe.calls.some((c) => c.endsWith("/stop")), `nothing was stopped: ${safe.calls.join(", ")}`);
+  assert.ok(!safe.calls.some((c) => c.startsWith("DELETE")), `nothing was stopped: ${safe.calls.join(", ")}`);
   assert.ok(events.some((e) => e.waiting === "queued" && /per-user limit/.test(String(e.waitReason))), JSON.stringify(events));
   assert.equal(safe.created[0]!.timeout, 25_200 + 3600, "the workload's own timeout is unchanged");
 });
@@ -324,6 +333,6 @@ test("create: the wait for capacity ends at what the request's timeout leaves th
   const took = Date.now() - started;
   assert.ok(err instanceof SandboxProvisionTerminalError, String(err));
   assert.equal(err.reason, "sandbox_pending_timeout", err.message);
-  assert.match(err.message, /still waiting for capacity after/);
+  assert.match(err.message, /still queued \(Pending\) after .*per-user limit/);
   assert.ok(took >= 3000 && took < 10_000, `ended after ${took}ms`);
 });

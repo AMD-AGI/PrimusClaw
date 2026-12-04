@@ -16,7 +16,6 @@ import Fastify from "fastify";
 delete process.env.SAFE_API_URL;
 process.env.APP_ENV = "production";
 delete process.env.CLAW_INSECURE_DEV_AUTH;
-process.env.CLAW_DEPLOY_MODE = "safe";
 
 test("no SAFE_API_URL is a 503 safe_not_configured", async () => {
   const { registerMeRoutes } = await import("../src/routes/me.js");

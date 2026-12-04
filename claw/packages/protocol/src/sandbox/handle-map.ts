@@ -47,9 +47,8 @@ export interface HandleInfo {
   platform_key?: string;
   image?: string;
   created_at?: string;
-  // agent-sandbox (kubernetes) reuse: SaFE has no workload_id, so downstream
-  // `sandbox.use` needs the provider + agent-sandbox identity to re-attach and
-  // register keepalive against the correct provider.
+  // Provider identity of the sandbox. A SaFE row names its sandbox by
+  // `workload_id`; the remaining identity fields are read tolerantly.
   provider?: "safe-workload" | "agent-sandbox";
   sandbox_name?: string;
   namespace?: string;

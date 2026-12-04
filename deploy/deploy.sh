@@ -96,8 +96,7 @@ Claw env:
   ANTHROPIC_BASE_URL / OPENAI_BASE_URL # only with --skip-litellm; else Claw targets https://$DOMAIN/llm-gateway.
                                        # If unset with --skip-litellm on a TTY, you'll be prompted (BYOK: no server key stored).
 
-Multi-node GPU clusters are provisioned through the SaFE Workload API, so
-CLAW_DEPLOY_MODE must be `safe`; any other mode rejects multi-node requests.
+Multi-node GPU clusters are provisioned through the SaFE Workload API.
 They also need the SaFE Workspace to declare shared storage, mounted at the same
 absolute path in the sandbox and every GPU pod: a run writes its profiles and
 traces there and reads them back on the next round. SaFE mounts those volumes and

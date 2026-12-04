@@ -51,7 +51,7 @@ async function reap(entry: Record<string, unknown>, expected?: { taskId?: string
     kind: "safe-workload",
     async stop(t: { id?: string }) { stopped.push(String(t?.id)); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
   await reapPendingHands(SESSION, expected);
   return { stopped, deleted };
 }
@@ -133,7 +133,7 @@ test("a lease lost during the reaper's own read still stops the teardown", async
     kind: "safe-workload",
     async stop(t: { id?: string }) { stopped.push(String(t?.id)); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 
   await reapPendingHands(SESSION, { taskId: "t-same", stillOwned: () => owned });
 
@@ -165,7 +165,7 @@ test("a lease lost during destroyHands' own read still stops the teardown", asyn
     kind: "safe-workload",
     async stop(t: { id?: string }) { stopped.push(String(t?.id)); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 
   await reapPendingHands(SESSION, { taskId: "t-same", stillOwned: () => owned });
 
@@ -205,7 +205,7 @@ test("a lease lost between a refused stop and its retry abandons the retry", asy
         }
       },
     } as unknown as SandboxProvider;
-    restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+    restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 
     await reapPendingHands(SESSION, { taskId: "t-same", stillOwned: () => owned });
 

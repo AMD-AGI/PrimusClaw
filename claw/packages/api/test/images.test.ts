@@ -60,7 +60,6 @@ const USER = { userId: "u1", userName: "u1", roles: ["default"], platformKey: ""
 before(async () => {
   await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
   process.env.SAFE_API_URL = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
-  process.env.CLAW_DEPLOY_MODE = "safe";
   delete process.env.CLAW_INSECURE_DEV_AUTH;
   images = await import("../src/routes/images.js");
   app = Fastify();

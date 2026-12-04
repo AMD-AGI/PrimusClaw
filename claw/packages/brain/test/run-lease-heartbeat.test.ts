@@ -217,9 +217,8 @@ test("a run with a lease claims it before it starts working", async () => {
 
 for (const identity of [
   { workloadId: "workload-1", platformKey: "private-key" },
-  { provider: "agent-sandbox" as const, sessionId: "router-session-1", sandboxName: "pod-1" },
 ]) {
-  test(`a later heartbeat reports the lazily attached ${identity.provider ?? "safe-workload"} handle`, async (t) => {
+  test("a later heartbeat reports the lazily attached safe-workload handle", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
     const { renewals } = await runScenario({
       lease: { url: "http://api.test/v1/internal/tasks/t-1/lease", token: "tok" },
@@ -232,8 +231,8 @@ for (const identity of [
     });
     assert.equal(renewals[0].sandbox, undefined);
     assert.deepEqual(renewals.at(-1)?.sandbox, {
-      provider: identity.provider ?? "safe-workload",
-      handle: identity.provider === "agent-sandbox" ? identity.sessionId : identity.workloadId,
+      provider: "safe-workload",
+      handle: identity.workloadId,
     });
     assert.ok(renewals.length > 1);
   });

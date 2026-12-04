@@ -84,16 +84,6 @@ function envBool(key: string, fallback = false): boolean {
   return ["true", "1", "yes"].includes(v);
 }
 
-// --- Deploy mode ---
-// "safe": existing SaFE deployment (safe-workload provider + SaFE auth).
-// "kubernetes": standalone run (agent-sandbox provider + BYOK, ENABLE_AUTH off).
-export type DeployMode = "safe" | "kubernetes";
-export const CLAW_DEPLOY_MODE: DeployMode =
-  env("CLAW_DEPLOY_MODE", "safe") === "kubernetes" ? "kubernetes" : "safe";
-export function isKubernetesMode(): boolean {
-  return CLAW_DEPLOY_MODE === "kubernetes";
-}
-
 // --- Hands MCP ---
 export const HANDS_MCP_URL = env("HANDS_MCP_URL");
 // Shared secret used only for internal auth paths.
@@ -121,7 +111,7 @@ export const CLAIM_NEXT_IDLE_MS = envInt("CLAIM_NEXT_IDLE_MS", 2_000, { min: 250
 export const ANTHROPIC_BASE_URL = env("ANTHROPIC_BASE_URL");
 export const ANTHROPIC_API_KEY = env("ANTHROPIC_AUTH_TOKEN") || env("ANTHROPIC_API_KEY");
 // NOTE: OPENAI_BASE_URL/OPENAI_API_KEY below exist primarily to be forwarded
-// into the sandbox env (BYOK agent-sandbox path + SaFE apiKey passthrough,
+// into the sandbox env (SaFE apiKey passthrough,
 // see index.ts) so user code/CLIs running inside Hands can authenticate
 // against an OpenAI-compatible endpoint. OPENAI_BASE_URL's fallback to
 // ANTHROPIC_BASE_URL is intentional for THAT purpose. LLM_API_STYLE below
@@ -168,9 +158,8 @@ export const TOOLS_API_URL = `${SAFE_API_URL}/claw-api/v1/tools`;
 
 // --- Sandbox ---
 /**
- * Optional agent-sandbox-router base (no path suffix). When set, SafeWorkloadProvider.exec
- * uses this + `/v1/namespaces/...`; when empty, uses `${SAFE_API_URL}/sandbox` + same path
- * (public ingress).
+ * Required agent-sandbox-router base (no path suffix). Sandbox exec, the jobs probe and
+ * the port proxy use this + `/v1/namespaces/...`.
  *
  * Names the managing (global) Router, which serves every workspace and forwards a
  * sandbox in another cluster to that cluster's Router.
@@ -181,6 +170,34 @@ export const TOOLS_API_URL = `${SAFE_API_URL}/claw-api/v1/tools`;
  * Read it through `sandboxRouterBases()` -- the raw string is not a URL once it holds a list.
  */
 export const SANDBOX_ROUTER_URL = env("SANDBOX_ROUTER_URL", "");
+/** Sandbox E2B control plane base (`POST ${E2B_API_URL}/sandboxes`); defaults to the SaFE host. */
+export const E2B_API_URL = env("E2B_API_URL", SAFE_API_URL).replace(/\/+$/, "");
+/** Owner-policy template the Hands sandbox is created from. */
+export const E2B_HANDS_TEMPLATE = env("E2B_HANDS_TEMPLATE", "e2b-claw-hands");
+/** Owner-policy template of a requested review's sandbox: CPU only, workspace storage off. Empty refuses a review sandbox. */
+export const E2B_REVIEW_TEMPLATE = env("E2B_REVIEW_TEMPLATE", "");
+/**
+ * The env names the Hands template accepts (its `acceptedEnvs`). Only these are
+ * sent as `envVars`; the full environment reaches Hands through the bootstrap env file.
+ * The app run and app reader ids stay in the Workload env, where the app sandbox lookup finds them.
+ */
+export const E2B_HANDS_ENV_NAMES: ReadonlySet<string> = new Set(env(
+  "E2B_HANDS_ENV_NAMES",
+  "CLAW_SESSION_ID,MCP_PORT,WORKSPACE_PATH,SAFE_API_URL,BASH_MAX_TIMEOUT_SEC,BASH_DEFAULT_TIMEOUT_SEC,"
+    + "BASH_OUTPUT_BYTES,WAIT_MAX_SEC,WAIT_DEFAULT_SEC,BG_SHELL_ENABLED,BG_SHELL_MAX_CONCURRENT,"
+    + "BG_SHELL_BUFFER_BYTES,BG_SHELL_MAX_UNREAD_RETAINED,BG_SHELL_REAP_DELAY_MS,BG_SHELL_REAP_GRACE_MS,"
+    + "HANDS_CHILD_ISOLATION,HANDS_CHILD_UID_MIN,HANDS_CHILD_UID_MAX,CLAW_APP_RUN_ID,CLAW_APP_READER_OF",
+).split(",").map((s) => s.trim()).filter(Boolean));
+/**
+ * Backend to cluster template id, `backend=templateID` comma-separated.
+ * `infera` is the disaggregated Infera cluster and `infera-aggregated` the aggregated one.
+ * `E2B_MULTI_NODE_TEMPLATES` is read when `E2B_CLUSTER_TEMPLATES` is unset.
+ */
+export const E2B_CLUSTER_TEMPLATES: Readonly<Record<string, string>> = Object.fromEntries((
+  env("E2B_CLUSTER_TEMPLATES") || env("E2B_MULTI_NODE_TEMPLATES",
+  "rayjob=e2b-claw-rayjob,infera=e2b-claw-infera,infera-aggregated=e2b-claw-infera-agg,"
+    + "atomesh=e2b-claw-atom,sglangrouter=e2b-claw-sglangrouter")
+).split(",").map((pair) => pair.split("=").map((s) => s.trim())).filter((kv) => kv.length === 2 && kv[0] && kv[1]));
 /**
  * The workspace for a sandbox that asks for no GPU (`gpu` absent or 0), when a
  * deployment keeps CPU-only sandboxes apart from GPU ones. Empty by default: every
@@ -226,42 +243,6 @@ export function handsBehindRouterProxy(): boolean {
 export const SANDBOX_ROUTER_AUTH_ENABLED = envBool("SANDBOX_ROUTER_AUTH_ENABLED", false);
 export const SANDBOX_NAMESPACE = env("SANDBOX_NAMESPACE", "default");
 export const SANDBOX_CLUSTER_ID = env("SANDBOX_CLUSTER_ID");
-
-// --- agent-sandbox provider (kubernetes mode) ---
-// Router base URL of PrimusClaw/Sandbox, e.g.
-// http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080
-export const AGENT_SANDBOX_ROUTER_URL = env("AGENT_SANDBOX_ROUTER_URL", "");
-export const AGENT_SANDBOX_NAMESPACE = env("AGENT_SANDBOX_NAMESPACE", "default");
-export const AGENT_SANDBOX_TEMPLATE = env("AGENT_SANDBOX_TEMPLATE", "primus-claw-hands");
-// Base CodeInterpreter template file (ConfigMap-mounted YAML). renderTemplate
-// clones it and overrides only fromImage/resources/gpu/name. Empty or unreadable
-// → falls back to a minimal inline skeleton.
-export const AGENT_SANDBOX_TEMPLATE_FILE = env("AGENT_SANDBOX_TEMPLATE_FILE", "");
-/**
- * Pre-warmed sandbox pods the platform keeps ready. Applied by renderTemplate to
- * every rendered template, whichever base it was cloned from — the value used to
- * be a literal inside the inline fallback skeleton only, so a deployment that
- * mounted its own base ConfigMap had no way to reach it at all.
- *
- * Safe to raise now. It was pinned at 0 because the per-request environment
- * travelled only in the pod spec, and a pooled pod's spec is fixed before
- * anyone knows whose request it will take: the platform's claim path adopts a
- * running pod and can patch only labels, annotations and lifecycle onto it, so
- * `user_env`, `session_env`, the system env and the LLM keys were dropped.
- * Nothing failed visibly -- Hands came up, and the user's commands simply ran
- * without the environment they had configured. Bootstrap now hands that
- * environment over itself, after the request is known, and verifies the Hands
- * it started actually consumed it (see sandbox/bootstrap.ts), so a pooled pod
- * ends up with the same environment a purpose-built one would have.
- *
- * Raising it is still a cost decision rather than a free win: pooled pods are
- * real pods, idle, and the pool is per rendered template -- so a deployment
- * with many distinct images or resource shapes keeps a pool for each.
- */
-export const AGENT_SANDBOX_WARM_POOL_SIZE = Math.max(
-  0,
-  envInt("AGENT_SANDBOX_WARM_POOL_SIZE", 0),
-);
 
 const GO_DURATION_UNIT_NS: Record<string, bigint> = {
   ns: 1n,
@@ -427,76 +408,11 @@ export function goDurationSeconds(ns: bigint): number {
 }
 
 /**
- * Idle timeout recorded on sandboxes this Brain creates, as a Go duration.
+ * Absolute run ceiling for sandboxes this Brain creates, as a Go duration.
  *
- * Recorded, and nothing more. It reaches the create so the Sandbox carries the
- * value an operator asked for, and lands on
- * `runtime.agent-sandbox.io/idle-timeout` -- an annotation whose only reader
- * was the control plane's sandbox idle GC, which no longer exists. The idle
- * deadline it used to set is now Brain's own: SANDBOX_IDLE_REUSE_SECONDS,
- * measured from the first confirmed-empty EnvD jobs roster rather than from an
- * activity stamp that traffic through the Router pushed back.
- *
- * Kept rather than deleted because the value is still worth carrying on the
- * object -- an operator asking "what lifetime was this built with" has
- * somewhere to read it -- and because removing a setting silently is the
- * failure this file reports elsewhere. Startup says it does nothing.
- *
- * AGENT_SANDBOX_MAX_SESSION_DURATION is the lifetime that is still enforced.
- */
-function resolveAgentSandboxSessionTimeout(): string {
-  const configured = env("AGENT_SANDBOX_SESSION_TIMEOUT");
-  if (!configured) return "";
-  if (goDurationNs(configured) === null) {
-    settingProblems.push(
-      `AGENT_SANDBOX_SESSION_TIMEOUT=${configured} is not a positive Go duration `
-        + `(e.g. "90m", "2h30m"); leaving the template's own value`,
-    );
-    return "";
-  }
-  // Forwarded and inert. It still travels to the create so the value an
-  // operator asked for is recorded on the Sandbox, but nothing acts on it in
-  // either deploy mode: safe-workload never had an idle timeout to map it
-  // onto, and the controller that read the annotation in kubernetes mode --
-  // the sandbox idle GC -- is gone. Idle reclaim is Brain's now, on
-  // SANDBOX_IDLE_REUSE_SECONDS, driven by EnvD's jobs roster rather than by an
-  // activity stamp anything can refresh.
-  //
-  // Reported wherever it is set, rather than only where it never applied: a
-  // lifetime that silently does nothing is found from a sandbox that outlived
-  // what the operator thought they had configured.
-  settingProblems.push(
-    `AGENT_SANDBOX_SESSION_TIMEOUT=${configured} is recorded on the sandbox and `
-      + "enforced by nothing: idle reclaim is Brain's, on "
-      + "SANDBOX_IDLE_REUSE_SECONDS, read from EnvD's jobs roster. "
-      + "AGENT_SANDBOX_MAX_SESSION_DURATION is the lifetime that still applies",
-  );
-  return configured;
-}
-export const AGENT_SANDBOX_SESSION_TIMEOUT = resolveAgentSandboxSessionTimeout();
-
-/**
- * Absolute lifetime for sandboxes this Brain creates, as a Go duration.
- *
- * The other end of the same clamp as AGENT_SANDBOX_SESSION_TIMEOUT, and the one
- * nothing can talk its way out of: the idle timeout is a deadline the sandbox
- * pushes back every time something touches it, while this one is written onto
- * the CR as an absolute ShutdownTime and enforced by a controller that reads no
- * store and takes no heartbeat. Keeping a sandbox alive past it is not possible
- * from Brain's side at all -- not by pinging, not by holding work open.
- *
- * The platform puts no ceiling on it ("no hard cap -- longer values pass through
- * as-is") and takes it per template or per request, so the 24h every sandbox
- * gets here is not a platform limit. It is a literal in this file's inline
- * fallback skeleton, which is to say it was unreachable for a deployment that
- * mounted its own base ConfigMap and unreachable per request for anyone --
- * exactly the gap AGENT_SANDBOX_SESSION_TIMEOUT closed for the idle side, left
- * open on the line below it.
- *
- * Empty leaves whatever the base template says, so nothing changes until a
- * deployment opts in. Raise it only for work that genuinely runs that long: it
- * is a ceiling on leaked sandboxes too, and the thing that bounds what a lost
- * activity record can cost.
+ * Sent to SaFE as the workload `timeout` (see AGENT_SANDBOX_MAX_SESSION_SECONDS).
+ * Empty leaves the provider on its own default. It is also a ceiling on leaked
+ * sandboxes, and bounds what a lost activity record can cost.
  */
 function resolveAgentSandboxMaxSessionDuration(): string {
   const configured = env("AGENT_SANDBOX_MAX_SESSION_DURATION");
@@ -504,7 +420,7 @@ function resolveAgentSandboxMaxSessionDuration(): string {
   if (goDurationNs(configured) === null) {
     settingProblems.push(
       `AGENT_SANDBOX_MAX_SESSION_DURATION=${configured} is not a positive Go `
-        + `duration (e.g. "48h", "36h30m"); leaving the template's own value`,
+        + `duration (e.g. "48h", "36h30m"); leaving the provider's default`,
     );
     return "";
   }
@@ -513,20 +429,12 @@ function resolveAgentSandboxMaxSessionDuration(): string {
 export const AGENT_SANDBOX_MAX_SESSION_DURATION = resolveAgentSandboxMaxSessionDuration();
 
 /**
- * The same ceiling in whole seconds, for the backend that wants it that way.
+ * The same ceiling in whole seconds, as safe-workload's `timeout` expects.
  *
- * safe-workload's `timeout` is seconds, and it answers the same question
- * `maxSessionDuration` does -- do not let this run forever -- so the value has
- * to reach both providers, and converting it here rather than in each one is
- * what keeps them from drifting into two nearly-identical parsers.
+ * SaFE counts `timeout` from `Status.StartTime` and excludes queue time, so a
+ * workload that waited to be dispatched gets that wait on top.
  *
- * Near-equivalent, not identical: `maxSessionDuration` becomes an absolute
- * ShutdownTime from creation, while SaFE counts `timeout` from
- * `Status.StartTime` and explicitly excludes queue time, so a workload that
- * waited an hour to be dispatched gets that hour on top. Close enough to carry
- * one setting; not close enough to describe as one guarantee.
- *
- * Null when unset or refused, which leaves each provider on its own default.
+ * Null when unset or refused, which leaves the provider on its own default.
  */
 export const AGENT_SANDBOX_MAX_SESSION_SECONDS: number | null = (() => {
   const ns = AGENT_SANDBOX_MAX_SESSION_DURATION
@@ -535,12 +443,6 @@ export const AGENT_SANDBOX_MAX_SESSION_SECONDS: number | null = (() => {
   return ns === null ? null : goDurationSeconds(ns);
 })();
 
-// A setting that quietly does nothing is worse than one that is refused, and
-// this one does nothing on the default deployment mode: SaFE's Workload has no
-// idle timeout to map it onto -- `timeout` runs whether or not anyone is using
-// the sandbox, and `ttlSecondsAfterFinished` is cleanup after it ends. Said at
-// startup so it is read once by the person who set it, rather than discovered
-// from a sandbox that was reclaimed on a schedule they thought they had changed.
 export const MULTI_NODE_DEFAULT_TIMEOUT_SECONDS = envInt(
   "MULTI_NODE_DEFAULT_TIMEOUT_SECONDS",
   24 * 60 * 60,
@@ -1827,10 +1729,7 @@ export const TODO_WRITE_ENABLED = envBool("TODO_WRITE_ENABLED", true);
 // --- Deliver File ---
 // `deliver_file`: the agent hands a workspace file to the user as a download
 // (tools/deliver-file.ts). The cap is what Hands reads into memory to upload it.
-// Off by default in kubernetes mode: the download answers only an interactive sign-in
-// (a SaFE cookie or an identity-provider token), and a BYOK key is not one because the
-// sandbox holds the same key. Turn it on there when users sign in with identity tokens.
-export const DELIVER_FILE_ENABLED = envBool("DELIVER_FILE_ENABLED", !isKubernetesMode());
+export const DELIVER_FILE_ENABLED = envBool("DELIVER_FILE_ENABLED", true);
 export const DELIVER_FILE_MAX_BYTES = envInt("DELIVER_FILE_MAX_BYTES", 100 * 1024 * 1024, { min: 1 });
 
 // --- Plan Mode ---

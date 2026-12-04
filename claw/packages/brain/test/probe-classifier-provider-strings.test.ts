@@ -5,11 +5,10 @@
  * The destroy licence is a string match, and both ends of it are untested.
  *
  * `exec_sandbox_gone` is the only verdict that lets a caller stop a workload,
- * and container-probe decides it by regex-matching the message the provider
- * threw. Both producers are bare template literals inside the providers, and
- * every other test hands the classifier a copy of those literals written out
- * by hand -- so a reword on the provider side would go unnoticed, and it fails
- * in both directions:
+ * and container-probe decides it from what the provider threw. Every other
+ * test hands the classifier a copy of that error written out by hand -- so a
+ * change on the provider side would go unnoticed, and it fails in both
+ * directions:
  *
  *   - a 404 for a container that really is gone stops classifying as `dead`,
  *     no rebuild is ever licensed, and the run dies with every turn failing;
@@ -20,14 +19,10 @@
  * These take the string from the real provider and give it to the real
  * classifier, so the two cannot drift apart while the suite stays green.
  */
+import "./sandbox-router-env.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { SandboxInstance } from "../src/sandbox/provider.js";
-
-// Set before the first dynamic import below: the agent-sandbox provider
-// refuses to build a request at all without a router URL, and config reads the
-// environment once, at module load. Static imports would run before this line.
-process.env.AGENT_SANDBOX_ROUTER_URL ||= "http://router.test";
 
 const ENTRY = {
   provider: "safe-workload",
@@ -35,11 +30,6 @@ const ENTRY = {
   platformKey: "pk",
   namespace: "ns",
 };
-
-const AGENT_INST = {
-  provider: "agent-sandbox", id: "sess-1", sandboxName: "box",
-  namespace: "ns", handsBaseUrl: "", userId: "u",
-} as unknown as SandboxInstance;
 
 const SAFE_INST = {
   provider: "safe-workload", id: "wl-1", sandboxName: "wl-1",
@@ -68,21 +58,10 @@ async function execError(
 }
 
 /** That same error, put through the real classifier. */
-async function verdictFor(
-  err: Error,
-  provider: SandboxInstance["provider"] = "safe-workload",
-): Promise<unknown> {
+async function verdictFor(err: Error): Promise<unknown> {
   const cp = await import("../src/sandbox/container-probe.js");
   const restore = cp.bindContainerProbeEffects({
-    readHandsEntry: async () => provider === "agent-sandbox"
-      ? {
-          provider: "agent-sandbox",
-          sessionId: "sess-1",
-          sandboxName: "box",
-          namespace: "ns",
-          userId: "u",
-        }
-      : ENTRY,
+    readHandsEntry: async () => ENTRY,
     exec: async () => { throw err; },
   });
   try {
@@ -93,10 +72,8 @@ async function verdictFor(
 }
 
 async function providers(): Promise<Array<[string, { exec: never }, SandboxInstance]>> {
-  const { AgentSandboxProvider } = await import("../src/sandbox/agent-sandbox-provider.js");
   const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
   return [
-    ["agent-sandbox", new AgentSandboxProvider() as never, AGENT_INST],
     ["safe-workload", new SafeWorkloadProvider() as never, SAFE_INST],
   ];
 }
@@ -106,7 +83,7 @@ test("a real provider's 404 and 410 are what the classifier reads as a gone cont
     for (const status of [404, 410]) {
       const err = await execError(provider, inst, status);
       assert.deepEqual(
-        await verdictFor(err, inst.provider),
+        await verdictFor(err),
         { verdict: "dead", reason: "exec_sandbox_gone" },
         `${name} HTTP ${status} must license the rebuild; the provider said `
         + `"${err.message}", which the classifier did not recognise`,
@@ -122,7 +99,7 @@ test("a real provider's 502 stays unknown, so nothing licenses a destroy", async
   for (const [name, provider, inst] of await providers()) {
     const err = await execError(provider, inst, 502);
     assert.deepEqual(
-      await verdictFor(err, inst.provider),
+      await verdictFor(err),
       { verdict: "unknown", reason: "exec_unreachable" },
       `${name} HTTP 502 must never license a destroy; the provider said "${err.message}"`,
     );

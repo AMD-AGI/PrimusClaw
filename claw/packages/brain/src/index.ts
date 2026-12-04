@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+import { retiredDeployModeProblem } from "@claw/utils";
 import Fastify from "fastify";
 import {
   StringCodec,
@@ -20,6 +21,7 @@ import {
 import { keepalivePingsPerSweep, keepaliveSweepCeilingSec } from "./sandbox/keepalive.js";
 import { toolTimeoutCeilingSec } from "./tools/hands.js";
 import { rosterDeps } from "./sandbox/roster-store.js";
+import { sandboxRouterBases } from "./sandbox/sandbox-router.js";
 import { bindAdmission } from "./sandbox/admission.js";
 import { initA2ARegistry } from "./clients/a2a.js";
 import { initSystemEnvCache } from "./infra/system-env.js";
@@ -66,7 +68,7 @@ import { initBgHandleRows } from "./sandbox/bg-row-store.js";
 import {
   assertReservedKeysFree, bindHandsKv, isValidHandsToken,
 } from "./sandbox/registry.js";
-import { getMultiNodeProvider, multiNodeAvailable } from "./sandbox/multi-node/factory.js";
+import { getMultiNodeProvider } from "./sandbox/multi-node/factory.js";
 import type { SessionDestroyResult } from "./sandbox/multi-node/types.js";
 import { destroySessionCompute } from "./sandbox/session-compute-teardown.js";
 import { installSessionCleanupSubscribers } from "./sandbox/session-cleanup-subscriber.js";
@@ -550,6 +552,16 @@ function validateStartupConfig(): void {
     );
   }
 
+  const deployModeProblem = retiredDeployModeProblem();
+  if (deployModeProblem !== null) {
+    logger.error({ CLAW_DEPLOY_MODE: process.env.CLAW_DEPLOY_MODE }, `startup.deploy_mode_refused: ${deployModeProblem}`);
+    process.exit(1);
+  }
+  if (sandboxRouterBases().length === 0) {
+    logger.error("startup.sandbox_router_missing: SANDBOX_ROUTER_URL is required");
+    process.exit(1);
+  }
+
   // Same reasoning as the API's copy: a value that was set and then refused
   // means the process is running on a default nobody chose.
   const refused = envSettingProblems();
@@ -726,7 +738,6 @@ async function teardownDeletedSession(sid: string, payload: Uint8Array): Promise
   let failureReason: SessionCleanupIncompleteReason | undefined;
   try {
     const destroyed: SessionDestroyResult = await destroySessionCompute(sid, offeredKey, {
-      multiNodeAvailable,
       destroyForSession: (sessionId, opts) => getMultiNodeProvider().destroyForSession(sessionId, opts),
     });
     complete = destroyed.complete;

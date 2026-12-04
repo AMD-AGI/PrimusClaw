@@ -8,8 +8,7 @@
  * workloads, never all of them at once. A model asked "how is SaFE doing?" calls the list without a workspace, and the person was
  * told "403 无权限" for a question they are entitled to ask (a replayed case). An unscoped node list is the same rule with a
  * quieter answer: SaFE returns 200 with no nodes (`{"items": null, "totalCount": 0}`) to a member, so the person was told SaFE has
- * no nodes while the workspaces they use have six. So Brain answers such a call the way the brain's own teardown already reads a
- * session's workloads (`sandbox/multi-node/safe-provider.ts`, `findSessionWorkloads`):
+ * no nodes while the workspaces they use have six. So Brain answers such a call this way:
  *
  *  - the call as the model made it, first: an admin's key reads every workspace, exactly as before;
  *  - only its refusal (a 403, or for `node_list` an empty answer) moves it to the workspaces the caller may use (`user_self`, the

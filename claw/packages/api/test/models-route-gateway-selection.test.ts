@@ -4,8 +4,7 @@
 /**
  * Which gateway `GET /v1/models` asks, and how it authenticates to it.
  *
- * The resolution is the one BYOK verification already uses (auth/byok.ts), so a
- * deployment that configured verification has configured this. These pin the
+ * The resolution lives in auth/byok.ts (`gatewayModelsRequest`). These pin the
  * parts a page can see: an explicit models URL wins over the base URLs, the
  * Anthropic protocol sends `x-api-key` and not a Bearer, and a deployment with
  * no gateway at all is a 503 that says so rather than a 500 or an empty list.
@@ -33,7 +32,6 @@ before(async () => {
 
   process.env.APP_ENV = "production";
   delete process.env.CLAW_INSECURE_DEV_AUTH;
-  process.env.CLAW_DEPLOY_MODE = "safe";
   process.env.CLAW_AUTH_PROVIDER = "safe";
   delete process.env.LLM_KEY_SOURCE;
   process.env.BYOK_VERIFY_MODELS_URL = `${gateway.url}/v1/models`;

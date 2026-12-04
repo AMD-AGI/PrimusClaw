@@ -81,7 +81,7 @@ beforeEach(async () => {
     readSessionBackgroundWork({ async get() { return null; } }, sessionId, workloadIds);
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    stopped.push(/\/workloads\/([^/]+)\/stop$/.exec(url)?.[1] ?? url);
+    stopped.push(/\/sandboxes\/([^/]+)$/.exec(url)?.[1] ?? url);
     return new Response("", { status: 200 });
   }) as typeof globalThis.fetch;
 });

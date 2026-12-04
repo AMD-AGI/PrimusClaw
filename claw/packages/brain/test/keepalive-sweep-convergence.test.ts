@@ -102,7 +102,7 @@ test("a stop that cannot succeed is not retried on every sweep", async () => {
     async get() { return { running: true, state: "running" }; },
     async stop() { stops += 1; throw new Error("control plane unavailable"); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     for (let sweep = 0; sweep < 4; sweep++) {
@@ -153,7 +153,7 @@ test("a stop retried after its backoff still gets its next attempt", async () =>
       if (stops === 1) throw new Error("control plane unavailable");
     },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     let now = 1_000_000;
@@ -191,7 +191,7 @@ test("the jobs probe budget covers the status read, not only the roster fetch", 
     },
     async stop() {},
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   try {
     const started = Date.now();
     await assert.rejects(
@@ -255,7 +255,7 @@ test("the idle-expiry budget bars teardowns rather than merely being declared", 
     async get() { return { running: true, state: "running" }; },
     async stop() { stops += 1; },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({
@@ -357,7 +357,7 @@ test("the idle-expiry budget bars idle reclamations, not only closing teardowns"
     async get() { return { running: true, state: "running" }; },
     async stop() { stops += 1; },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({

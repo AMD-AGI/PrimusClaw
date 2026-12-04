@@ -3,11 +3,11 @@
 
 /** Best-effort platform attribution for terminal runs, including chat callbacks. */
 import pino from "pino";
-import { handsSessionKey, platformFactsFromWorkloadDetail, type PlatformFacts } from "@claw/protocol";
+import { handsSessionKey, platformFactsFromSandboxDetail, type PlatformFacts } from "@claw/protocol";
 import { readTrustedSessionCredentials } from "../auth/session-credentials.js";
 import { db } from "../infra/db.js";
 import { kv, sc } from "../infra/nats.js";
-import { SAFE_API_URL } from "../config.js";
+import { E2B_API_URL } from "../config.js";
 import { parseSandboxHandle, type SandboxHandle } from "./sandbox-handle.js";
 
 const logger = pino({ name: "platform-backfill" });
@@ -25,7 +25,7 @@ const FETCH_TIMEOUT_MS = 10_000;
  * the rows most likely to answer -- see the ordering in backfillPlatformFacts.
  */
 const MAX_PER_SWEEP = 50;
-/** Concurrent reads. Small: SaFE is shared, and nothing here is urgent. */
+/** Concurrent reads. Small: the control plane is shared, and nothing here is urgent. */
 const CONCURRENCY = 5;
 /** Back off transient reads so old failures cannot monopolise every batch. */
 // Claimed immediately before one bounded fetch, so this only has to outlive one
@@ -64,14 +64,14 @@ function cannotRead(row: SweptRow, reason: string, fields: Partial<SandboxHandle
 }
 
 async function claimRow(row: SweptRow): Promise<SweptRow | null> {
-  // A deployment with no SaFE has nothing to ask, and this module is meant to
-  // be inert there. Without this line it is not inert, it is merely useless:
+  // A deployment with no control plane has nothing to ask, and this module is
+  // meant to be inert there. Without this line it is not inert, it is merely useless:
   // every offered row still takes the claim below -- one UPDATE that raises the
   // attempt count and defers the next retry -- and the read then declines it
-  // with `missing_safe_api_url`, so the write buys nothing but a row that looks
+  // with `missing_e2b_api_url`, so the write buys nothing but a row that looks
   // like it was tried. In front of the claim rather than in either caller so
   // that the sweeper's offer and the drain are both covered by one statement.
-  if (!SAFE_API_URL) return null;
+  if (!E2B_API_URL) return null;
   const r = await db.query(
     `UPDATE claw_tasks
         SET platform_facts_attempts = platform_facts_attempts + 1,
@@ -204,7 +204,7 @@ interface ResolvedSandbox {
 async function resolveSandbox(row: SweptRow): Promise<ResolvedSandbox | null> {
   // Whose sandbox the recorded handle is. A row outlives its attempts -- a
   // redelivery takes the same row over -- and the handle the previous one
-  // recorded stays on it, so asking SaFE about that workload attributes its
+  // recorded stays on it, so asking about that sandbox attributes its
   // ending to the attempt that replaced it. Measured: attempt A's Preempted,
   // node and exit code 137 written onto B's `worker_lost` row. Brain refuses
   // the same adoption on the KV side by comparing the attempt the entry names.
@@ -263,7 +263,7 @@ async function resolveSandbox(row: SweptRow): Promise<ResolvedSandbox | null> {
     // row's own lifetime. So the adoption that writes the facts was the one
     // adoption with nothing checking it.
     //
-    // Pinning it is not the check. `readAndStore` runs `readSafeWorkload` and
+    // Pinning it is not the check. `readAndStore` runs `readSandboxDetail` and
     // `storePlatformRead` in the same pass, and that stamps
     // `platform_facts_resolved_at`, after which the drain never selects the row
     // again -- so a pin written here is read back only on the retry of a FAILED
@@ -304,17 +304,18 @@ async function platformKeyForSandbox(row: SweptRow, { sandbox, hands }: Resolved
 
 type PlatformRead = { kind: "absent" } | { kind: "facts"; facts: PlatformFacts };
 
-async function readSafeWorkload(row: SweptRow, resolved: ResolvedSandbox): Promise<PlatformRead | null> {
+/** Read the sandbox detail (`GET /ext/v1/sandboxes/{id}`) for the facts of its ending. */
+async function readSandboxDetail(row: SweptRow, resolved: ResolvedSandbox): Promise<PlatformRead | null> {
   const { sandbox } = resolved;
-  if (!SAFE_API_URL) {
-    cannotRead(row, "missing_safe_api_url", sandbox);
+  if (!E2B_API_URL) {
+    cannotRead(row, "missing_e2b_api_url", sandbox);
     return null;
   }
   const apiKey = await platformKeyForSandbox(row, resolved);
   if (!apiKey) return null;
   try {
-    const resp = await fetch(`${SAFE_API_URL}/api/v1/workloads/${encodeURIComponent(sandbox.handle)}`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+    const resp = await fetch(`${E2B_API_URL}/ext/v1/sandboxes/${encodeURIComponent(sandbox.handle)}`, {
+      headers: { "X-API-Key": apiKey },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (resp.status === 404 || resp.status === 410) {
@@ -324,8 +325,11 @@ async function readSafeWorkload(row: SweptRow, resolved: ResolvedSandbox): Promi
       cannotRead(row, "platform_http_error", { ...sandbox, status: resp.status });
       return null;
     }
-    const facts = platformFactsFromWorkloadDetail(await resp.json());
+    const detail = await resp.json();
+    const facts = platformFactsFromSandboxDetail(detail);
     if (!facts) {
+      // An ended sandbox keeps no more to report than what its detail carries now.
+      if (detail?.state === "ended") return { kind: "absent" };
       cannotRead(row, "platform_facts_unavailable", sandbox);
       return null;
     }
@@ -378,12 +382,12 @@ async function readAndStore(row: SweptRow): Promise<boolean> {
   const resolved = await resolveSandbox(row);
   if (!resolved) return false;
   if (resolved.sandbox.provider === "agent-sandbox") {
-    // The router's session/recovery/audit endpoints have no pod termination
+    // A legacy agent-sandbox record. The router's session/recovery/audit endpoints have no pod termination
     // facts. Keep this unresolved rather than recording a successful empty read.
     cannotRead(row, "termination_facts_unavailable", resolved.sandbox);
     return false;
   }
-  const read = await readSafeWorkload(row, resolved);
+  const read = await readSandboxDetail(row, resolved);
   return read ? storePlatformRead(row, resolved.sandbox, read) : false;
 }
 
@@ -396,8 +400,8 @@ function carriesSandboxIdentity(row: SweptRow): boolean {
  * Record what the platform says about each offered terminal run.
  *
  * Returns how many rows reached a conclusive answer. Never throws: a caller is a sweeper arm
- * that has already closed these rows, and the close must stand whatever SaFE
- * does.
+ * that has already closed these rows, and the close must stand whatever the control
+ * plane does.
  */
 export async function backfillPlatformFacts(rows: SweptRow[]): Promise<number> {
   // Rows that already carry a sandbox identity take the cap first.
