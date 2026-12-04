@@ -15,7 +15,6 @@
 import pino from "pino";
 import { redactSecrets } from "@claw/utils";
 import {
-  SAFE_API_URL,
   SANDBOX_DEFAULT_TIMEOUT_SECONDS,
   AGENT_SANDBOX_MAX_SESSION_SECONDS,
   SANDBOX_NAMESPACE,
@@ -441,6 +440,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
   ): Promise<SandboxExecResult> {
     const ns = inst.namespace?.trim() || SANDBOX_NAMESPACE;
     const routers = sandboxRouterBases();
+    if (routers.length === 0) throw new Error("sandboxExec: SANDBOX_ROUTER_URL is not configured");
     const path = `/v1/namespaces/${ns}/code-interpreters/${inst.id}/invocations/api/execute`;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -473,11 +473,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
         ])
         : AbortSignal.timeout(parseExecTimeoutMs(timeout) + EXEC_TRANSPORT_SLACK_MS),
     };
-    // With no Router configured this is the SaFE public ingress, one address,
-    // exactly as before.
-    const resp = routers.length > 0
-      ? await fetchThroughRouters(routers, path, init, fetch)
-      : await fetch(`${SAFE_API_URL}/sandbox${path}`, init);
+    const resp = await fetchThroughRouters(routers, path, init, fetch);
     if (!resp.ok) {
       const errBody = await resp.text();
       const msg = `sandboxExec failed: HTTP ${resp.status} ${errBody.slice(0, 300)}`;

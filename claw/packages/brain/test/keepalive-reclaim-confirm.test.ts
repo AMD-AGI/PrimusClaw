@@ -14,6 +14,7 @@
 // drive the real jobs probe through a stubbed Router, so the EnvD identity the
 // roster answers from is part of what is under test.
 
+import "./sandbox-router-env.js";
 import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { StringCodec } from "nats";

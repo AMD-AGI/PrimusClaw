@@ -427,6 +427,8 @@ secret:
   # to `default` so a fresh cluster installs without pre-creating a namespace;
   # point it at a dedicated namespace to keep agent workloads isolated.
   #
+  # sandboxRouterUrl is required: Brain refuses to start without it.
+  #
   # sandboxRouterUrl may list several comma-separated bases for the same Router, e.g.
   # one per gateway node of a remote cluster; Brain moves to the next only when a
   # connection cannot be opened.

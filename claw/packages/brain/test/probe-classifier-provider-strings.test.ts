@@ -19,6 +19,7 @@
  * These take the string from the real provider and give it to the real
  * classifier, so the two cannot drift apart while the suite stays green.
  */
+import "./sandbox-router-env.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { SandboxInstance } from "../src/sandbox/provider.js";

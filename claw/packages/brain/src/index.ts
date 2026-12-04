@@ -21,6 +21,7 @@ import {
 import { keepalivePingsPerSweep, keepaliveSweepCeilingSec } from "./sandbox/keepalive.js";
 import { toolTimeoutCeilingSec } from "./tools/hands.js";
 import { rosterDeps } from "./sandbox/roster-store.js";
+import { sandboxRouterBases } from "./sandbox/sandbox-router.js";
 import { bindAdmission } from "./sandbox/admission.js";
 import { initA2ARegistry } from "./clients/a2a.js";
 import { initSystemEnvCache } from "./infra/system-env.js";
@@ -554,6 +555,10 @@ function validateStartupConfig(): void {
   const deployModeProblem = retiredDeployModeProblem();
   if (deployModeProblem !== null) {
     logger.error({ CLAW_DEPLOY_MODE: process.env.CLAW_DEPLOY_MODE }, `startup.deploy_mode_refused: ${deployModeProblem}`);
+    process.exit(1);
+  }
+  if (sandboxRouterBases().length === 0) {
+    logger.error("startup.sandbox_router_missing: SANDBOX_ROUTER_URL is required");
     process.exit(1);
   }
 

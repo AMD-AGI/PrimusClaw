@@ -6,6 +6,7 @@
 // Two review findings on the brain side. Both are cases where a distinction
 // that existed in the data was thrown away before anyone could act on it.
 
+import "./sandbox-router-env.js";
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import {

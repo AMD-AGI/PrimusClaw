@@ -3,7 +3,6 @@
 
 import {
   AUTH_INTERNAL_TOKEN,
-  SAFE_API_URL,
   SANDBOX_NAMESPACE,
 } from "../config.js";
 import { getSafeWorkloadProvider } from "./factory.js";
@@ -214,11 +213,9 @@ export async function inspectSandboxJobs(
   const deadline = Date.now() + timeoutMs;
   await withinBudget(assertSandboxRunning(entry), deadline, "workload status read");
 
-  // Several Router bases may be listed (see sandbox-router.ts); the no-Router
-  // ingress has one.
+  // Several Router bases may be listed (see sandbox-router.ts).
   const routers = sandboxRouterBases();
-  const base = routers.length > 0 ? routers[0] : `${SAFE_API_URL}/sandbox`;
-  if (!base) throw new Error("sandbox jobs probe router URL is not configured");
+  if (routers.length === 0) throw new Error("sandbox jobs probe: SANDBOX_ROUTER_URL is not configured");
 
   const path = `/v1/namespaces/${inst.namespace}/code-interpreters/${inst.id}/invocations/api/jobs`;
   const headers: Record<string, string> = { "x-session-id": inst.id };
@@ -234,9 +231,7 @@ export async function inspectSandboxJobs(
     headers,
     signal: AbortSignal.timeout(remaining),
   };
-  const response = routers.length > 0
-    ? await fetchThroughRouters(routers, path, init, fetch)
-    : await fetch(`${base}${path}`, init);
+  const response = await fetchThroughRouters(routers, path, init, fetch);
   if (!response.ok) {
     if (response.status === 404 || response.status === 405 || response.status === 501) {
       throw new SandboxJobsUnavailableError(response.status);
