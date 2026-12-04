@@ -24,7 +24,7 @@ const clusterSpec = `{"cluster":{"kind":"RayJob","acceptedEnvs":["MODEL"],"optio
 	"service":{"port":8000},
 	"roles":[
 		{"name":"head","replicas":1,"gpus":8,"cpu":"16","memory":"64Gi","ssh":true,"entryPoint":"sleep infinity"},
-		{"name":"worker","replicas":1,"maxReplicas":32,"gpus":8,"gpuCounts":[4],"cpu":"16","memory":"64Gi",
+		{"name":"worker","replicas":1,"maxReplicas":16,"gpus":8,"gpuCounts":[4],"cpu":"16","memory":"64Gi",
 		 "max":{"cpu":"32","memory":"128Gi"},"acceptedEnvs":["NCCL_DEBUG"],"entryPoint":"sleep infinity"}]}}`
 
 func int32p(n int32) *int32 { return &n }
@@ -511,5 +511,18 @@ func TestEndedPodOf(t *testing.T) {
 	}
 	if EndedPodOf(nil) != nil {
 		t.Fatal("no pods must be nil")
+	}
+}
+
+// TestEndedPodOfPrefersTheFailedContainer checks a non-zero exit code wins
+// over a sidecar that exited 0.
+func TestEndedPodOfPrefersTheFailedContainer(t *testing.T) {
+	zero, killed := int32(0), int32(137)
+	got := EndedPodOf([]WorkloadPod{{Name: "p", Phase: "Failed", Containers: []PodContainer{
+		{Name: "side", ExitCode: &zero, Reason: "Completed"},
+		{Name: "main", ExitCode: &killed, Reason: "OOMKilled"},
+	}}})
+	if got == nil || got.ExitCode == nil || *got.ExitCode != 137 || got.Reason != "OOMKilled" {
+		t.Fatalf("got %+v", got)
 	}
 }

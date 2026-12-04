@@ -413,8 +413,8 @@ func TestSystemAdminReachesEverySandbox(t *testing.T) {
 	if err := plane.Kill(ctx, "ak-admin", alice.SandboxID); err != nil {
 		t.Fatalf("admin kill alice: %v", err)
 	}
-	if _, err := plane.Get(ctx, "ak-alice", alice.SandboxID); opReason(err) != "sandbox_not_found" {
-		t.Fatalf("killed sandbox get err = %v", err)
+	if got, err := plane.Get(ctx, "ak-alice", alice.SandboxID); err != nil || got.State != "ended" || got.EndReason != "killed" {
+		t.Fatalf("killed sandbox get = %+v err = %v", got, err)
 	}
 }
 

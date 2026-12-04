@@ -105,6 +105,20 @@ func (r ClusterRole) ClusterMaxReplicas() int32 {
 	return r.Replicas
 }
 
+// MaxTotalGPUs is the largest GPU total a create may ask for: per role, the
+// largest per-pod GPU count times the largest replica count.
+func (c ClusterSpec) MaxTotalGPUs() int64 {
+	var total int64
+	for _, role := range c.Roles {
+		perPod := role.GPUs
+		for _, n := range role.GPUCounts {
+			perPod = max(perPod, n)
+		}
+		total += int64(perPod) * int64(role.ClusterMaxReplicas())
+	}
+	return total
+}
+
 // specCluster reads the cluster object at the top of a template spec.
 func specCluster(spec string) (*ClusterSpec, error) {
 	if spec == "" {

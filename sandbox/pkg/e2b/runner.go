@@ -139,7 +139,7 @@ func (e *WorkloadFinishedError) Error() string { return e.Text }
 
 // EndedPodOf is the pod a finished Workload ended with: the failed pod that
 // ended last, else the pod that ended last, with the first container that
-// reports an exit code. Nil when there are no pods.
+// exited non-zero, else the first that reports an exit code. Nil when there are no pods.
 func EndedPodOf(pods []WorkloadPod) *runtimev1alpha1.EndedPod {
 	var pick *WorkloadPod
 	for i := range pods {
@@ -164,9 +164,12 @@ func EndedPodOf(pods []WorkloadPod) *runtimev1alpha1.EndedPod {
 	}
 	out := &runtimev1alpha1.EndedPod{Name: pick.Name, Node: pick.Node, Phase: pick.Phase, Message: pick.Message}
 	for _, c := range pick.Containers {
-		if c.ExitCode != nil {
-			code := *c.ExitCode
-			out.ExitCode, out.Reason = &code, c.Reason
+		if c.ExitCode == nil || (out.ExitCode != nil && *c.ExitCode == 0) {
+			continue
+		}
+		code := *c.ExitCode
+		out.ExitCode, out.Reason = &code, c.Reason
+		if code != 0 {
 			break
 		}
 	}

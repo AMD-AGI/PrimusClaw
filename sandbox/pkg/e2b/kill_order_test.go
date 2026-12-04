@@ -5,6 +5,7 @@ package e2b
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -125,4 +126,116 @@ func countOf(list []string, value string) int {
 		}
 	}
 	return n
+}
+
+// TestReplayDigestIgnoresEmptyFieldsAndCoversEnv checks a replay that omits an
+// empty resources object matches, and one that adds an env name does not.
+func TestReplayDigestIgnoresEmptyFieldsAndCoversEnv(t *testing.T) {
+	svc, _, keys := testPlane(t, 600, []int32{1}, 4)
+	key := keys["measurement"]
+	md := map[string]string{"agent-sandbox.io/idempotency-key": "d1"}
+	first, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: md, Resources: &CreateResources{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: md})
+	if err != nil || again.SandboxID != first.SandboxID {
+		t.Fatalf("replay without empty resources: id=%s err=%v", again.SandboxID, err)
+	}
+	_, _, err = svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: md, EnvVars: map[string]string{"FOO": "x"}})
+	if !grant.IsReason(err, "idempotency_request_mismatch") {
+		t.Fatalf("replay with another env: err=%v", err)
+	}
+}
+
+// TestFinishRunningEndsTheSandboxBeforeDeletingTheWorkload checks a finished
+// Workload is deleted only after the sandbox end is recorded.
+func TestFinishRunningEndsTheSandboxBeforeDeletingTheWorkload(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	resp, _, err := svc.Create(context.Background(), keys["measurement"], CreateBody{TemplateID: "ar-01ja-runner-g1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.observed = WorkloadFinished
+	var reasonAtDelete string
+	runner.onDelete = func(id string) {
+		ref, _ := svc.grants.Sandbox(context.Background(), killGrant, "measurement", id)
+		reasonAtDelete = ref.EndReason
+	}
+	ref, err := svc.grants.Sandbox(context.Background(), killGrant, "measurement", resp.SandboxID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.FinishRunning(context.Background(), killGrant, ref); err != nil {
+		t.Fatal(err)
+	}
+	if reasonAtDelete != workloadFinishedReason {
+		t.Fatalf("end reason at delete=%q", reasonAtDelete)
+	}
+}
+
+// TestKillDeletesWorkloadOfFailedCreate checks DELETE of a sandbox whose
+// create failed still deletes its Workload.
+func TestKillDeletesWorkloadOfFailedCreate(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	key := keys["measurement"]
+	runner.fail = errors.New("admission timed out")
+	resp, _, err := svc.Create(context.Background(), key, CreateBody{
+		TemplateID: "ar-01ja-runner-g1",
+		Metadata:   map[string]string{asyncMetadata: "true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ref, _ := svc.grants.Sandbox(context.Background(), killGrant, "measurement", resp.SandboxID)
+		if ref.State == runtimev1alpha1.SandboxEnded {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("create did not end")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	runner.deleted = nil
+	if err := svc.Kill(context.Background(), key, resp.SandboxID); err != nil {
+		t.Fatal(err)
+	}
+	if countOf(runner.deleted, resp.SandboxID) != 1 {
+		t.Fatalf("deleted=%v", runner.deleted)
+	}
+}
+
+// TestGetReportsPendingAndEndedSyncSandbox checks GET reports the state of a
+// sandbox created without async while it is pending and after it ended.
+func TestGetReportsPendingAndEndedSyncSandbox(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	key := keys["measurement"]
+	runner.started = make(chan struct{})
+	runner.hold = make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1"})
+		done <- err
+	}()
+	awaitStarted(t, runner.started, done)
+	listed, err := svc.List(context.Background(), key, "", "pending", "", 0)
+	if err != nil || len(listed.Sandboxes) != 1 {
+		t.Fatalf("listed=%+v err=%v", listed, err)
+	}
+	id := listed.Sandboxes[0].SandboxID
+	got, err := svc.Get(context.Background(), key, id)
+	if err != nil || got.State != runtimev1alpha1.SandboxPending {
+		t.Fatalf("pending get=%+v err=%v", got, err)
+	}
+	if err := svc.Kill(context.Background(), key, id); err != nil {
+		t.Fatal(err)
+	}
+	close(runner.hold)
+	<-done
+	got, err = svc.Get(context.Background(), key, id)
+	if err != nil || got.State != runtimev1alpha1.SandboxEnded || got.EndReason != "killed" {
+		t.Fatalf("ended get=%+v err=%v", got, err)
+	}
 }

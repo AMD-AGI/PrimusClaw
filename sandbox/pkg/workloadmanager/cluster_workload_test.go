@@ -4,6 +4,7 @@
 package workloadmanager
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 )
@@ -159,5 +161,32 @@ func TestClusterPodsSkipsPodWithoutResourceID(t *testing.T) {
 	got := clusterPods(obj, []clusterRoleRecord{{Name: "head", Replicas: 1}, {Name: "worker", Replicas: 1}})
 	if len(got["head"]) != 0 || len(got["worker"]) != 0 {
 		t.Fatalf("pods=%+v", got)
+	}
+}
+
+// TestClusterWorkloadObjectAppliesTemplateEnvAndRoleDevices checks cluster
+// pods get the template env steps, a GPU role exports its visible devices, and
+// a failed sshd start fails the pod.
+func TestClusterWorkloadObjectAppliesTemplateEnvAndRoleDevices(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	ci := testCodeInterpreter()
+	ci.Spec.Template.Steps = []runtimev1alpha1.SandboxBuildStep{{Type: "env", Args: []string{"HF_HOME=/cache"}}}
+	obj, err := workloadObject(sandboxID, testClusterRequest(sandboxID), ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, _, _ := unstructured.NestedMap(obj.Object, "spec", "env")
+	if env["HF_HOME"] != "/cache" {
+		t.Fatalf("env=%v", env)
+	}
+	entryPoints, _, _ := unstructured.NestedSlice(obj.Object, "spec", "entryPoints")
+	head, _ := base64.StdEncoding.DecodeString(entryPoints[0].(string))
+	worker, _ := base64.StdEncoding.DecodeString(entryPoints[1].(string))
+	if !strings.Contains(string(head), "export ROCR_VISIBLE_DEVICES='0,1,2,3,4,5,6,7'") ||
+		!strings.Contains(string(worker), "export ROCR_VISIBLE_DEVICES='0,1,2,3'") {
+		t.Fatalf("head=%s\nworker=%s", head, worker)
+	}
+	if !strings.Contains(string(head), "exit 1") {
+		t.Fatalf("a failed sshd start must fail the pod: %s", head)
 	}
 }

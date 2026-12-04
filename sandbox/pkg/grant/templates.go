@@ -319,7 +319,7 @@ func (s *Service) resolveTemplateGPUCounts(ctx context.Context, appRunID string,
 }
 
 // checkResolvedGPUs rejects a template whose card count, a GPU count its
-// overrides allow, or a per-pod GPU count of a cluster role exceeds the attestation.
+// overrides allow, or the largest GPU total of its cluster exceeds the attestation.
 func (s *Service) checkResolvedGPUs(token string, templates []runtimev1alpha1.GrantTemplate) error {
 	limit, err := s.attest.GPULimit(token)
 	if err != nil {
@@ -331,9 +331,8 @@ func (s *Service) checkResolvedGPUs(token string, templates []runtimev1alpha1.Gr
 			counts = append(counts, overrides.Resources.GPUCounts...)
 		}
 		if cluster, err := specCluster(tpl.Spec); err == nil && cluster != nil {
-			for _, role := range cluster.Roles {
-				counts = append(counts, role.GPUs)
-				counts = append(counts, role.GPUCounts...)
+			if cluster.MaxTotalGPUs() > int64(limit) {
+				return opErr(http.StatusBadRequest, "attestation_invalid", "maxGpusPerSandbox is below the largest cluster GPU total")
 			}
 		}
 		for _, n := range counts {
@@ -733,6 +732,30 @@ func validateTemplateOverrides(templates []runtimev1alpha1.GrantTemplate, reason
 		}
 		if err := checkCluster(sealed, cluster); err != nil {
 			return opWrap(http.StatusBadRequest, reason, "template "+tpl.Name+": "+err.Error(), err)
+		}
+		if cluster != nil {
+			if err := checkClusterSteps(tpl.Spec); err != nil {
+				return opWrap(http.StatusBadRequest, reason, "template "+tpl.Name+": "+err.Error(), err)
+			}
+		}
+	}
+	return nil
+}
+
+// checkClusterSteps refuses run and workdir steps on a cluster template: its
+// pods run the role entry points, which carry such setup.
+func checkClusterSteps(spec string) error {
+	var doc struct {
+		Template *struct {
+			Steps []runtimev1alpha1.SandboxBuildStep `json:"steps"`
+		} `json:"template"`
+	}
+	if err := json.Unmarshal([]byte(spec), &doc); err != nil || doc.Template == nil {
+		return err
+	}
+	for _, step := range doc.Template.Steps {
+		if step.Type == "run" || step.Type == "workdir" {
+			return fmt.Errorf("a cluster template takes no %s steps; put them in the role entryPoint", step.Type)
 		}
 	}
 	return nil

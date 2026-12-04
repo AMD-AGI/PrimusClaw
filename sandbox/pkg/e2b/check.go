@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -733,9 +734,22 @@ func metadataMatch(md, want map[string]string) bool {
 }
 
 // requestDigest is a digest of the create inputs a replay must repeat: the
-// image, resources and topology, and the workload labels, node labels,
-// priority and async mode.
+// image, resources and topology, the workload labels, node labels, priority
+// and async mode, privileged, and the env names. Empty resources and topology
+// count as absent.
 func requestDigest(body CreateBody, extras workloadExtras) string {
+	resources, topology := body.Resources, body.Topology
+	if resources != nil && *resources == (CreateResources{}) {
+		resources = nil
+	}
+	if topology != nil && len(topology.Roles) == 0 && len(topology.Options) == 0 && len(topology.Env) == 0 {
+		topology = nil
+	}
+	envNames := make([]string, 0, len(body.EnvVars))
+	for name := range body.EnvVars {
+		envNames = append(envNames, name)
+	}
+	sort.Strings(envNames)
 	raw, _ := json.Marshal(struct {
 		Image      string            `json:"image,omitempty"`
 		Resources  *CreateResources  `json:"resources,omitempty"`
@@ -744,7 +758,9 @@ func requestDigest(body CreateBody, extras workloadExtras) string {
 		NodeLabels map[string]string `json:"nodeLabels,omitempty"`
 		Priority   *int64            `json:"priority,omitempty"`
 		Async      bool              `json:"async,omitempty"`
-	}{body.Image, body.Resources, body.Topology, extras.labels, extras.nodeLabels, extras.priority, extras.async})
+		Privileged bool              `json:"privileged,omitempty"`
+		EnvNames   []string          `json:"envNames,omitempty"`
+	}{body.Image, resources, topology, extras.labels, extras.nodeLabels, extras.priority, extras.async, body.wantsPrivileged(), envNames})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }

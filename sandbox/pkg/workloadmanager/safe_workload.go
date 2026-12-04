@@ -1375,17 +1375,13 @@ func applyTemplateRuntime(tmpl *runtimev1alpha1.CodeInterpreterSandboxTemplate, 
 	if tmpl == nil {
 		return
 	}
+	applyTemplateEnvSteps(tmpl, env)
 	var steps []string
 	for _, step := range tmpl.Steps {
 		if len(step.Args) == 0 || step.Args[0] == "" {
 			continue
 		}
 		switch step.Type {
-		case "env":
-			key, value, ok := strings.Cut(step.Args[0], "=")
-			if ok && key != "" && key != platformInferenceKey && key != startupEnv {
-				env[key] = value
-			}
 		case "workdir":
 			steps = append(steps, "cd "+shellSingleQuote(step.Args[0]))
 		case "run":
@@ -1394,6 +1390,22 @@ func applyTemplateRuntime(tmpl *runtimev1alpha1.CodeInterpreterSandboxTemplate, 
 	}
 	if script := strings.Join(steps, " && "); script != "" {
 		env[startupEnv] = script
+	}
+}
+
+// applyTemplateEnvSteps copies the env steps of a template onto the Workload env.
+func applyTemplateEnvSteps(tmpl *runtimev1alpha1.CodeInterpreterSandboxTemplate, env map[string]any) {
+	if tmpl == nil {
+		return
+	}
+	for _, step := range tmpl.Steps {
+		if step.Type != "env" || len(step.Args) == 0 {
+			continue
+		}
+		key, value, ok := strings.Cut(step.Args[0], "=")
+		if ok && key != "" && key != platformInferenceKey && key != startupEnv {
+			env[key] = value
+		}
 	}
 }
 

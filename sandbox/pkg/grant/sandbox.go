@@ -204,13 +204,16 @@ func (s *Service) FailSandbox(ctx context.Context, grantID, sandboxID, reason st
 }
 
 // FailSandboxPod is FailSandbox that also records the pod the sandbox ended
-// with. A nil pod records none.
+// with. A nil pod records none, and a sandbox that keeps an earlier end keeps its pod.
 func (s *Service) FailSandboxPod(ctx context.Context, grantID, sandboxID, reason string, pod *runtimev1alpha1.EndedPod) error {
 	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+		before, _ := findSandbox(g, sandboxID)
 		if err := s.failRef(g, sandboxID, reason); err != nil {
 			return err
 		}
-		if ref, idx := findSandbox(g, sandboxID); idx >= 0 && pod != nil && ref.State == runtimev1alpha1.SandboxEnded {
+		ref, idx := findSandbox(g, sandboxID)
+		takesEnd := before.State != runtimev1alpha1.SandboxEnded || ref.EndReason != before.EndReason
+		if idx >= 0 && pod != nil && ref.State == runtimev1alpha1.SandboxEnded && takesEnd {
 			g.Status.Sandboxes[idx].EndPod = pod.DeepCopy()
 		}
 		return nil

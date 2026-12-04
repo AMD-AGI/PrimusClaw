@@ -51,14 +51,15 @@ const (
 )
 
 // clusterSSHDBootstrap installs MN_SSH_AUTHORIZED_KEY for root and starts sshd
-// on MN_SSH_PORT. A failure only warns: the role still runs without SSH control.
+// on MN_SSH_PORT. A failure, such as a port already bound, fails the pod.
 const clusterSSHDBootstrap = `if ! { mkdir -p /root/.ssh /run/sshd && chmod 700 /root/.ssh \
     && printf '%s\n' "${MN_SSH_AUTHORIZED_KEY}" > /root/.ssh/authorized_keys \
     && chmod 600 /root/.ssh/authorized_keys \
     && { [ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A; } \
     && /usr/sbin/sshd -p "${MN_SSH_PORT}" -o PasswordAuthentication=no \
       -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password; }; then
-  echo "WARN: sshd did not start on port ${MN_SSH_PORT}; this pod runs without SSH control" >&2
+  echo "ERROR: sshd did not start on port ${MN_SSH_PORT}" >&2
+  exit 1
 fi`
 
 // clusterRoleRecord is one role of clusterRolesAnnotation.
@@ -222,10 +223,11 @@ func clusterServiceSpec(plan *e2b.ClusterPlan, servicePort int) map[string]any {
 	return service
 }
 
-// clusterEnv is the env of every cluster pod: the template and create env, the
-// cluster env where neither sets the name, the sandbox id and the SSH key.
+// clusterEnv is the env of every cluster pod: the template env and env steps,
+// the create env, the cluster env where none sets the name, the sandbox id and the SSH key.
 func clusterEnv(ci *runtimev1alpha1.CodeInterpreter, req e2b.CreateRequest) map[string]any {
 	env := sandboxEnv(ci.Spec.Template.Environment, req.Env)
+	applyTemplateEnvSteps(ci.Spec.Template, env)
 	for key, value := range req.Cluster.Env {
 		if _, set := env[key]; !set && key != platformInferenceKey && key != startupEnv {
 			env[key] = value
@@ -268,7 +270,7 @@ func applyInferaAnnotations(annotations map[string]string, plan *e2b.ClusterPlan
 }
 
 // roleEntryPoint is the base64 entry point of one role: the role env, the
-// sshd bootstrap of an SSH role, then the template script. A role without a
+// visible devices of a GPU role, the sshd bootstrap of an SSH role, then the template script. A role without a
 // script keeps an empty entry point.
 func roleEntryPoint(role e2b.RolePlan, sshPort, servicePort int) string {
 	if strings.TrimSpace(role.EntryPoint) == "" {
@@ -288,6 +290,9 @@ func roleEntryPoint(role e2b.RolePlan, sshPort, servicePort int) string {
 	sort.Strings(keys)
 	for _, key := range keys {
 		lines = append(lines, "export "+key+"="+shellSingleQuote(role.Env[key]))
+	}
+	if devices := rocrVisibleDevices(int(role.GPUs)); devices != "" {
+		lines = append(lines, "export ROCR_VISIBLE_DEVICES="+shellSingleQuote(devices))
 	}
 	if sshPort > 0 {
 		lines = append(lines, clusterSSHDBootstrap)

@@ -763,8 +763,8 @@ func (s *Service) PromotePending(ctx context.Context, grantID string, ref runtim
 const workloadFinishedReason = "workload_finished"
 
 // FinishRunning ends a running sandbox whose Workload has finished: the
-// Workload is deleted and the sandbox ends as workload_finished with the
-// failure text and the pod it ended with.
+// sandbox ends as workload_finished with the failure text and the pod it
+// ended with, then the Workload is deleted.
 func (s *Service) FinishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error {
 	_, _, err := s.finishRunning(ctx, grantID, ref)
 	return err
@@ -786,11 +786,11 @@ func (s *Service) finishRunning(ctx context.Context, grantID string, ref runtime
 	if result.Failure != "" {
 		reason += ": " + result.Failure
 	}
-	if err := s.runner.Delete(context.WithoutCancel(ctx), ref.ID); err != nil {
-		return result, false, err
-	}
 	if err := s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, ref.ID, reason, EndedPodOf(result.Pods)); err != nil {
 		return result, false, err
+	}
+	if err := s.runner.Delete(context.WithoutCancel(ctx), ref.ID); err != nil {
+		return result, true, err
 	}
 	return result, true, nil
 }
@@ -890,8 +890,8 @@ func (s *Service) Get(ctx context.Context, apiKey, sandboxID string) (SandboxDet
 		return SandboxDetail{}, err
 	}
 	if ref.State == runtimev1alpha1.SandboxRunning {
-		result, ended, err := s.finishRunning(ctx, grantID, ref)
-		if err != nil || !ended {
+		result, ended, _ := s.finishRunning(ctx, grantID, ref)
+		if !ended {
 			out := s.detail(ctx, grantID, ref)
 			out.WorkloadPhase, out.Pods = result.WorkloadPhase, result.Pods
 			return out, nil
@@ -900,16 +900,13 @@ func (s *Service) Get(ctx context.Context, apiKey, sandboxID string) (SandboxDet
 			return SandboxDetail{}, err
 		}
 	}
-	if ref.Metadata[asyncMetadata] != "true" {
-		return SandboxDetail{}, grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
-	}
-	return s.asyncDetail(ctx, grantID, ref), nil
+	return s.stateDetail(ctx, grantID, ref), nil
 }
 
-// asyncDetail is the detail of an async sandbox that is not running: state
+// stateDetail is the detail of a sandbox that is not running: state
 // pending with the queue position and status text of its Workload when the
 // runner observes them, or state ended with the end reason and end time.
-func (s *Service) asyncDetail(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) SandboxDetail {
+func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) SandboxDetail {
 	out := s.detail(ctx, grantID, ref)
 	out.State = ref.State
 	if ref.State == runtimev1alpha1.SandboxEnded {
@@ -994,7 +991,7 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	for _, sb := range page {
 		resp := s.detail(ctx, sb.GrantID, sb.Ref)
 		if sb.Ref.State != runtimev1alpha1.SandboxRunning {
-			resp = s.asyncDetail(ctx, sb.GrantID, sb.Ref)
+			resp = s.stateDetail(ctx, sb.GrantID, sb.Ref)
 		}
 		if all {
 			resp.Metadata = withOwner(resp.Metadata, sb.UserID)
@@ -1028,9 +1025,9 @@ func listStates(raw string) (map[string]bool, error) {
 }
 
 // Kill ends a sandbox as killed, cancels and awaits its async placement in
-// this process, then deletes its Workload. A sandbox that ended for another
-// reason is success; one already ended as killed has its Workload deleted
-// again, so a retried delete removes a Workload a failed delete left.
+// this process, then deletes its Workload. An ended sandbox keeps its end
+// reason and has its Workload deleted again, so a retried delete removes a
+// Workload a failed delete or a failed create left.
 func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
@@ -1039,9 +1036,6 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	grantID, ref, err := s.target(ctx, who, sandboxID)
 	if err != nil {
 		return err
-	}
-	if ref.State == runtimev1alpha1.SandboxEnded && ref.EndReason != "killed" {
-		return nil
 	}
 	if s.runner == nil {
 		return grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", "runner is not configured")

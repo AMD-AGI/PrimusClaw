@@ -494,7 +494,7 @@ func (s *Service) ReapOnce(ctx context.Context) {
 			s.dropMissing(ctx, g)
 		}
 		if s.exists != nil && s.reclaimer != nil {
-			s.deleteKilledLeftovers(ctx, g)
+			s.deleteEndedLeftovers(ctx, g)
 		}
 		ended := g.Status.State == runtimev1alpha1.GrantStateRevoked || g.Status.State == runtimev1alpha1.GrantStateExpired
 		remaining := 0
@@ -641,15 +641,15 @@ func (s *Service) dropMissing(ctx context.Context, g *runtimev1alpha1.SandboxGra
 	}
 }
 
-// killedSweepWindow bounds how long after a kill the reaper checks for a leftover sandbox.
-const killedSweepWindow = time.Hour
+// endedSweepWindow bounds how long after a sandbox ended the reaper checks for a leftover sandbox.
+const endedSweepWindow = time.Hour
 
-// deleteKilledLeftovers reclaims sandboxes still present after their refs
-// ended as killed within killedSweepWindow.
-func (s *Service) deleteKilledLeftovers(ctx context.Context, g *runtimev1alpha1.SandboxGrant) {
-	cutoff := s.now().Add(-killedSweepWindow)
+// deleteEndedLeftovers reclaims sandboxes still present after their refs
+// ended within endedSweepWindow.
+func (s *Service) deleteEndedLeftovers(ctx context.Context, g *runtimev1alpha1.SandboxGrant) {
+	cutoff := s.now().Add(-endedSweepWindow)
 	for _, ref := range g.Status.Sandboxes {
-		if ref.State != runtimev1alpha1.SandboxEnded || ref.EndReason != "killed" || ref.EndedAt.IsZero() || ref.EndedAt.Time.Before(cutoff) {
+		if ref.State != runtimev1alpha1.SandboxEnded || ref.EndedAt.IsZero() || ref.EndedAt.Time.Before(cutoff) {
 			continue
 		}
 		sb := SandboxRef{ID: ref.ID, Role: ref.Role, GPUs: ref.GPUs, SessionID: ref.SessionID}
@@ -658,7 +658,7 @@ func (s *Service) deleteKilledLeftovers(ctx context.Context, g *runtimev1alpha1.
 			continue
 		}
 		if err := s.reclaimer.Reclaim(ctx, sb); err != nil {
-			log.Warn("killed sandbox delete failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
+			log.Warn("ended sandbox delete failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
 		}
 	}
 }

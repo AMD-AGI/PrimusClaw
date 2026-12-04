@@ -138,21 +138,28 @@ release version, and its `appVersion` stays `latest`.
   label keys a caller may set listed in `E2B_LABEL_KEY_PREFIXES` (`controlplane.config.e2bLabelKeyPrefixes`; a sealed template
   refuses all three, and `primus-claw/session-id` is reserved for grant keys); metadata `async=true` returns `202` with a
   pending sandbox whose `GET` reports `queuePosition`, `pendingReason`, `workloadPhase`, `pendingPods` and `endReason`. A cluster
-  template creates one multi-pod Workload from its roles, `topology` changes the roles within the template's bounds, role GPU
-  counts are bounded by `maxGpusPerSandbox`, and `GET` returns the role pods. `GET /sandboxes` takes `state=running,pending,paused`
-  (comma-separated or repeated). A running sandbox whose Workload finished is ended as `workload_finished` and its Workload
-  deleted; the grant records the pod it ended with (`endPod`), and `GET /sandboxes/{id}` reports the Workload `pods` of a pending
-  or running sandbox and the `endPod` of an ended one. A create replayed with an `Idempotency-Key` must repeat the image,
-  resources, topology, labels, node labels, priority and async mode, else it is `409 idempotency_request_mismatch` (the grant
-  records the digest as `requestDigest`). `DELETE` of a sandbox ends it as killed before its Workload is deleted, a repeated
-  `DELETE` of a killed sandbox deletes its Workload again, and the grant reaper deletes a Workload still present within an
-  hour of its kill. Apply `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See
-  `sandbox/docs/E2B.md`.
+  template creates one multi-pod Workload from its roles, `topology` changes the roles within the template's bounds (a role's
+  `multinode` is set by the create), the largest GPU total its roles allow is bounded by `maxGpusPerSandbox`, its pods get the
+  template env steps and, per GPU role, `ROCR_VISIBLE_DEVICES`, a pod whose sshd does not start fails, and `GET` returns the
+  role pods; a cluster template with `run` or `workdir` steps is refused. `GET /sandboxes` takes `state=running,pending,paused`
+  (comma-separated or repeated). A running sandbox whose Workload finished is ended as `workload_finished`, then its Workload
+  is deleted; the grant records the pod it ended with (`endPod`), and `GET /sandboxes/{id}` reports the Workload `pods` of a
+  pending or running sandbox and the `endPod` of an ended one. A create replayed with an `Idempotency-Key` must repeat the
+  image, resources, topology, labels, node labels, priority, async mode, privileged and env names, else it is
+  `409 idempotency_request_mismatch` (the grant records the digest as `requestDigest`). `DELETE` of a sandbox ends it as killed
+  before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again, and the grant reaper
+  deletes a Workload still present within an hour of its sandbox's end. Apply
+  `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See `sandbox/docs/E2B.md`.
   **Incompatible:** metadata `priority`, `async` and `agent-sandbox.io/label.<key>` were stored as plain metadata and are now
   checked: a `priority` that is not an integer in the SaFE range or an `async` other than `true`/`false` is
   `400 invalid_sandbox`, a malformed label key or value is `400`, a label key outside `E2B_LABEL_KEY_PREFIXES` is
   `403 metadata_not_allowed`, a platform label key is `403 metadata_reserved`, and any of them on a sealed template is
   `403 override_not_allowed`. A client that sent these keys for its own use renames them before upgrading.
+  **Incompatible:** `GET /sandboxes/{id}` of a sandbox created without `async` returned `404` unless it was running; it now
+  returns `200` with `state` `pending` or `ended` (with `endReason`, `endPod` and `endAt`), as for an async sandbox. A client
+  that took that `404` as the end of a sandbox reads `state` instead.
+  **Incompatible:** a grant whose cluster template allows a larger GPU total than the attestation's `maxGpusPerSandbox` is
+  refused with `400 attestation_invalid`; the issuer raises the attestation value or lowers the template bounds.
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
   run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
   with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and

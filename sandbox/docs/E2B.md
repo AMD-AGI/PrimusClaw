@@ -197,9 +197,9 @@ Role fields:
 | `idle`             | The role starts idle (`InferaDeployment` only)                                                       |
 | `acceptedEnvs`     | Env names a create may set for this role through `topology.roles.<name>.env`                         |
 
-A role entry point runs with `MN_ROLE` (the role name), `MN_SERVICE_PORT` (the Service port), the role env from the create, and, on an SSH role, `MN_SSH_PORT` (the sshd port of the pod). Every pod gets the template env, the `topology.env` of the create, `E2B_SANDBOX_ID`, and on a cluster with an SSH role `MN_SSH_AUTHORIZED_KEY`. Neither the cluster nor a role `acceptedEnvs` can list names starting with `MN_` or `E2B_SANDBOX_ID`; the control plane sets them.
+A role entry point runs with `MN_ROLE` (the role name), `MN_SERVICE_PORT` (the Service port), the role env from the create, on a role with GPUs `ROCR_VISIBLE_DEVICES` (`0` to the role GPU count minus one), and, on an SSH role, `MN_SSH_PORT` (the sshd port of the pod); a pod whose sshd does not start exits with status 1. Every pod gets the template env and its `env` steps, the `topology.env` of the create, `E2B_SANDBOX_ID`, and on a cluster with an SSH role `MN_SSH_AUTHORIZED_KEY`. Neither the cluster nor a role `acceptedEnvs` can list names starting with `MN_` or `E2B_SANDBOX_ID`; the control plane sets them.
 
-The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `cluster` is set on a sealed template, `kind` is not listed above, a role name is not a DNS label or is repeated, `replicas` is below 1 or above `maxReplicas`, `cpu` or `memory` is missing or not a positive quantity, `max` names a resource other than `cpu`, `memory` and `ephemeral-storage`, more than 3 roles set `ssh`, an SSH role allows more than 10 pods (`maxReplicas`, else `replicas`), a role sets `ssh` or `acceptedEnvs` without `entryPoint`, a role `sharedMemory` exceeds its `memory`, `idle` is set on a kind other than `InferaDeployment`, an option is not read by the kind, or an accepted env name is invalid or set by the control plane. On a grant, every role `gpus` and `gpuCounts` value must also be within the attestation `maxGpusPerSandbox`.
+The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `cluster` is set on a sealed template, `kind` is not listed above, a role name is not a DNS label or is repeated, `replicas` is below 1 or above `maxReplicas`, `cpu` or `memory` is missing or not a positive quantity, `max` names a resource other than `cpu`, `memory` and `ephemeral-storage`, more than 3 roles set `ssh`, an SSH role allows more than 10 pods (`maxReplicas`, else `replicas`), a role sets `ssh` or `acceptedEnvs` without `entryPoint`, a role `sharedMemory` exceeds its `memory`, `idle` is set on a kind other than `InferaDeployment`, an option is not read by the kind, or an accepted env name is invalid or set by the control plane, or the template sets `run` or `workdir` steps (cluster pods run the role entry points; put such setup there). On a grant, the largest GPU total a create may ask for, the sum over roles of the largest of `gpus` and `gpuCounts` times `maxReplicas` (else `replicas`), must be within the attestation `maxGpusPerSandbox`.
 
 Cluster pods run no envd: `commands` and `files` of the SDK do not reach them. Control them over SSH (see [Cluster create](#cluster-create)).
 
@@ -312,8 +312,8 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
-- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority and async mode of the first create, else it returns `409 idempotency_request_mismatch`.
-- An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`; a repeated `DELETE` deletes the Workload again, and the control plane deletes a Workload still present within an hour of the kill.
+- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`.
+- An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox deletes its Workload again and keeps its end reason, and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
 - A `system-admin` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
@@ -361,7 +361,7 @@ With `agent-sandbox.io/async: "true"` the create returns `202 Accepted` once the
 
 - A replay of the idempotency key returns `202` with `state: "pending"` while the sandbox is pending, `201` once it runs, and `410 idempotency_key_spent` after it ended.
 - `DELETE /sandboxes/{id}` of a pending sandbox ends it as `killed` and removes its Workload.
-- `GET /sandboxes/{id}` returns `200` for an async sandbox in every state:
+- `GET /sandboxes/{id}` returns `200` for a sandbox in every state, created with or without `async`:
 
 | `state`   | Extra fields                                                                                                 |
 | --------- | ------------------------------------------------------------------------------------------------------------ |
@@ -373,11 +373,11 @@ Each `pendingPods` entry carries `name`, `phase`, `node`, `hostIP`, `podIP`, `st
 
 Each `pods` entry carries `name`, `phase`, `node`, `hostIP`, `podIP`, `startTime`, `endTime`, `message` (the pod failure message) and `containers`, each when SaFE reports it; a container carries `name` and, once terminated, `exitCode`, `reason` (such as `OOMKilled`) and `message`.
 
-`endPod` is the failed pod that ended last, else the pod that ended last: `name`, `node`, `phase`, `message`, and the `exitCode` and `reason` of its first container that reports an exit code. It is recorded for a create that failed and for a sandbox ended as `workload_finished`.
+`endPod` is the failed pod that ended last, else the pod that ended last: `name`, `node`, `phase`, `message`, and the `exitCode` and `reason` of its first container that exited non-zero, else of its first container that reports an exit code. It is recorded for a create that failed and for a sandbox ended as `workload_finished`.
 
-A running sandbox whose Workload reaches `Failed`, `Succeeded` or `Stopped` is ended by the control plane, on the next read of the sandbox or the next grant reconcile: its Workload is deleted, its quota is released, and it ends as `workload_finished: <failure text>`. The failure text names the Workload phase and the failure SaFE reports, such as a container exit or a lost node.
+A running sandbox whose Workload reaches `Failed`, `Succeeded` or `Stopped` is ended by the control plane, on the next read of the sandbox or the next grant reconcile: it ends as `workload_finished: <failure text>`, its quota is released, and its Workload is deleted. The failure text names the Workload phase and the failure SaFE reports, such as a container exit or a lost node.
 
-A sandbox created without `async` returns `404` from `GET` unless it is running. Metrics and logs show only running sandboxes.
+Metrics and logs show only running sandboxes.
 
 `GET /sandboxes` lists running sandboxes. The `state` query takes `running`, `pending` and `paused`, comma-separated or repeated; a pending sandbox is listed with the fields above, and no sandbox is paused. Ended sandboxes are not listed. The `metadata` query matches caller metadata, including `agent-sandbox.io/label.<key>`, for example `metadata=agent-sandbox.io%2Flabel.primus-claw%2Fsession%3Ds1&state=running,pending`.
 
@@ -404,7 +404,7 @@ A create on a cluster template may change its roles with `topology`, within the 
 | `roles.<name>.gpus`           | GPUs per pod: the role `gpus` or a value in its `gpuCounts`                                |
 | `roles.<name>.cpu`, `memory`, `ephemeralStorage` | Size per pod, at most the role `max`                                   |
 | `roles.<name>.sharedMemory`   | `/dev/shm` per pod, at most the role memory                                               |
-| `roles.<name>.multinode`      | The role pods form one group spanning `replicas` nodes                                    |
+| `roles.<name>.multinode`      | The role pods form one group spanning `replicas` nodes; the create decides, the template does not bound it |
 | `roles.<name>.env`            | Env exported in the role entry point; names must be in the role `acceptedEnvs`            |
 | `options`                     | Replaces template options of the same key; a key the template does not set is refused     |
 | `env`                         | Env for every pod; names must be in the cluster `acceptedEnvs`                            |

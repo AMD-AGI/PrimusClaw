@@ -272,7 +272,7 @@ func sign(t *testing.T, priv *ecdsa.PrivateKey, req grant.IssueRequest) string {
 			Subject: req.Owner.UserID, ID: req.GrantID,
 			ExpiresAt: jwt.NewNumericDate(req.ExpiresAt), IssuedAt: jwt.NewNumericDate(req.ExpiresAt.Add(-time.Hour)),
 		},
-		Workspaces: req.Owner.Workspaces, Kinds: []string{"Sandbox"}, MaxGPUsPerSandbox: 8,
+		Workspaces: req.Owner.Workspaces, Kinds: []string{"Sandbox"}, MaxGPUsPerSandbox: 136,
 	})
 	token.Header["kid"] = "test"
 	signed, err := token.SignedString(priv)
@@ -839,6 +839,7 @@ func TestCreateReplayKillAndQuota(t *testing.T) {
 	}
 	second, status, err := svc.Create(context.Background(), key, CreateBody{
 		TemplateID: "runner", Metadata: map[string]string{"agent-sandbox.io/idempotency-key": "once"},
+		EnvVars: map[string]string{"FOO": "1"},
 	})
 	if err != nil || status != http.StatusCreated || second.SandboxID != first.SandboxID || second.EnvdAccessToken == "" {
 		t.Fatalf("status=%d err=%v second=%+v", status, err, second)
@@ -888,7 +889,7 @@ func TestCreateReplayKillAndQuota(t *testing.T) {
 		t.Fatalf("deleted=%v", runner.deleted)
 	}
 	got, err := svc.Get(context.Background(), key, first.SandboxID)
-	if got.SandboxID != "" || !grant.IsReason(err, "sandbox_not_found") {
+	if err != nil || got.State != runtimev1alpha1.SandboxEnded || got.EndReason != "killed" {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
 	_, err = svc.grants.LookupAccess(context.Background(), first.SandboxID, first.EnvdAccessToken)
@@ -902,6 +903,7 @@ func TestCreateReplayKillAndQuota(t *testing.T) {
 	}
 	_, _, err = svc.Create(context.Background(), key, CreateBody{
 		TemplateID: "ar-01ja-runner-g1", Metadata: map[string]string{"agent-sandbox.io/idempotency-key": "once"},
+		EnvVars: map[string]string{"FOO": "1"},
 	})
 	var spent *grant.OpError
 	if !errors.As(err, &spent) || spent.Status != http.StatusGone || spent.Reason != "idempotency_key_spent" || spent.Detail != first.SandboxID+": killed" {
