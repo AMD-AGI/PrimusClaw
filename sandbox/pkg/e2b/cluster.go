@@ -50,7 +50,8 @@ type RoleRequest struct {
 	EphemeralStorage string `json:"ephemeralStorage,omitempty"`
 	// SharedMemory is at most the role memory.
 	SharedMemory string `json:"sharedMemory,omitempty"`
-	// Multinode makes the role one group spanning Replicas nodes.
+	// Multinode makes the role one group spanning Replicas nodes. Only an
+	// InferaDeployment reads it.
 	Multinode bool `json:"multinode,omitempty"`
 	// Env is exported in the role entry point; names must be in the role acceptedEnvs.
 	Env map[string]string `json:"env,omitempty"`
@@ -187,7 +188,11 @@ func planCluster(tpl resolvedTemplate, body CreateBody) (*ClusterPlan, error) {
 		plan.Env[key] = value
 	}
 	for _, role := range c.Roles {
-		rp, err := planRole(role, topo.Roles[role.Name])
+		req := topo.Roles[role.Name]
+		if req.Multinode && c.Kind != grant.ClusterKindInferaDeployment {
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "topology role "+role.Name+": multinode is read only by "+grant.ClusterKindInferaDeployment)
+		}
+		rp, err := planRole(role, req)
 		if err != nil {
 			return nil, err
 		}

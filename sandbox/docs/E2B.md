@@ -351,7 +351,7 @@ Each field replaces the template value; an empty field keeps it. `cpu`, `memory`
 
 A value below that is invalid, reserved or not allowed is not applied; the key is kept as plain metadata and the create goes on.
 
-- `label.<key>`: applied when the key is a Kubernetes qualified name, the value a label value, and the key matches an entry of `controlplane.config.e2bLabelKeyPrefixes` (`E2B_LABEL_KEY_PREFIXES`, comma-separated): an entry ending in `/` (`primus-claw/`) matches every key under it; any other entry (`team`) matches that key and the keys under `team/`. With no entries configured no `label.*` key is applied. Labels the platform writes (`primus-safe.*`, `agent-sandbox.io/*`, `primus-claw/owner-session-id`) are reserved; `primus-claw/session-id` is reserved for grant keys and open to SaFE API keys.
+- `label.<key>`: applied when the key is a Kubernetes qualified name, the value a label value, and the key matches an entry of `controlplane.config.e2bLabelKeyPrefixes` (`E2B_LABEL_KEY_PREFIXES`, comma-separated): an entry ending in `/` (`primus-claw/`) matches every key under it; any other entry (`team`) matches that key and the keys under `team/`. With no entries configured no `label.*` key is applied. Labels the platform writes (`primus-safe.*`, `agent-sandbox.io/*`, `primus-claw/owner-session-id`) are reserved; `primus-claw/session-id` is reserved for grant keys and open to SaFE API keys; its value is what the caller states, and the control plane does not check that the caller owns that Claw session.
 - `node-labels`: applied when each key and value is a Kubernetes label key and value, a key appears once, and no key is reserved (`excluded-nodes`, `specified-nodes`, `kubernetes.io/hostname`, `autopilot.amd.com/w`, `safe-exec.amd.com/w`, keys starting with `primus-safe.`); else none is applied.
 - `priority`: applied when it is an integer from 0 to 2.
 - `async`: on when it is `true`.
@@ -379,7 +379,7 @@ The detail is the `GET /sandboxes/{id}` body with these fields:
 
 | `state`   | Extra fields                                                                                                 |
 | --------- | ------------------------------------------------------------------------------------------------------------ |
-| `pending` | `queuePosition`: the Workload queue position, when known; `pendingReason`: the Workload status text, up to 4096 bytes; `workloadPhase`: the Workload phase, when known; `pendingPods` and `pods`: the Workload pods |
+| `pending` | no `endAt`, since the timeout counts from running; `startedAt` is the create time; `queuePosition`: the Workload queue position, when known; `pendingReason`: the Workload status text, up to 4096 bytes; `workloadPhase`: the Workload phase, when known; `pendingPods` and `pods`: the Workload pods |
 | `running` | `workloadPhase` and `pods`, when the Workload is read                                                        |
 | `ended`   | `endReason`: the end reason, such as `killed`, `pending_timeout: ...`, `sandbox_create_failed: ...` or `workload_finished: ...`; `endPod`: the pod the sandbox ended with, when known; `endAt` is the end time |
 
@@ -404,7 +404,7 @@ A create on a cluster template may change its roles with `topology`, within the 
   "templateID": "<cluster-template-id>",
   "topology": {
     "roles": {
-      "worker": { "replicas": 4, "gpus": 4, "cpu": "96", "multinode": true, "env": { "NCCL_DEBUG": "INFO" } }
+      "worker": { "replicas": 4, "gpus": 4, "cpu": "96", "env": { "NCCL_DEBUG": "INFO" } }
     },
     "options": {},
     "env": { "MODEL": "<model>" }
@@ -418,15 +418,17 @@ A create on a cluster template may change its roles with `topology`, within the 
 | `roles.<name>.gpus`           | GPUs per pod: the role `gpus` or a value in its `gpuCounts`                                |
 | `roles.<name>.cpu`, `memory`, `ephemeralStorage` | Size per pod, at most the role `max`                                   |
 | `roles.<name>.sharedMemory`   | `/dev/shm` per pod, at most the role memory                                               |
-| `roles.<name>.multinode`      | The role pods form one group spanning `replicas` nodes; the create decides, the template does not bound it |
+| `roles.<name>.multinode`      | The role pods form one group spanning `replicas` nodes; the create decides, the template does not bound it. Read only by `InferaDeployment` |
 | `roles.<name>.env`            | Env exported in the role entry point; names must be in the role `acceptedEnvs`            |
 | `options`                     | Replaces template options of the same key; a key the template does not set is refused     |
 | `env`                         | Env for every pod; names must be in the cluster `acceptedEnvs`                            |
 
-- A role name not in the template, `topology` on a template without `cluster`, `resources` on a cluster template, a value that is not a positive quantity, or a value with a control character returns `400 invalid_sandbox`.
+- A role name not in the template, `topology` on a template without `cluster`, `resources` on a cluster template, `multinode` on a kind other than `InferaDeployment`, a value that is not a positive quantity, or a value with a control character returns `400 invalid_sandbox`.
 - A value outside the template bounds, an option the template does not set, or a `memory` below the role `sharedMemory` returns `403 override_not_allowed`; an env name not accepted returns `403 env_not_allowed`.
 - The GPU quota is charged for the sum of `replicas` x `gpus` over all roles.
 - The cluster is running once every role has as many live pods as `replicas`. The pending timeout and `async` apply as for one pod.
+
+Every pod of an SSH role that is not `multinode` runs sshd on the same port. A role with `rdmaResource` runs on the host network, so two of its pods on one node collide on that port and the second pod fails; such a role with more than one replica sizes each pod to take a whole node.
 
 When a role sets `ssh`, the control plane generates an SSH key pair per sandbox. The private key is returned as `sshPrivateKey` (PEM) by the create, by a replay of its idempotency key and by `POST /sandboxes/{id}/connect`; it is stored sealed and never appears in `metadata`. It ends with the sandbox.
 

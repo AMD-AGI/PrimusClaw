@@ -231,8 +231,11 @@ func TestStandardRoutesHidePendingAndEndedSandbox(t *testing.T) {
 	if _, err := svc.Get(context.Background(), key, id); !grant.IsReason(err, "sandbox_not_found") {
 		t.Fatalf("pending get err=%v", err)
 	}
-	if got, err := svc.Detail(context.Background(), key, id); err != nil || got.State != runtimev1alpha1.SandboxPending {
+	if got, err := svc.Detail(context.Background(), key, id); err != nil || got.State != runtimev1alpha1.SandboxPending || got.EndAt != "" || got.StartedAt == "" {
 		t.Fatalf("pending detail=%+v err=%v", got, err)
+	}
+	if listed.Sandboxes[0].EndAt != "" {
+		t.Fatalf("pending list endAt=%q", listed.Sandboxes[0].EndAt)
 	}
 	if _, err := svc.Connect(context.Background(), key, id); !grant.IsReason(err, "sandbox_not_found") {
 		t.Fatalf("pending connect err=%v", err)

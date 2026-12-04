@@ -142,7 +142,7 @@ release version, and its `appVersion` stays `latest`.
   (`queuePosition`, `pendingReason`, `workloadPhase`, `pendingPods`, `pods`, `endReason`, `endPod`) and `GET /ext/v1/sandboxes`,
   whose `state` also takes `pending`; the public Ingress paths (`router.publicIngress.paths`) gain `/ext/v1/sandboxes`. A cluster
   template creates one multi-pod Workload from its roles, `topology` changes the roles within the template's bounds (a role's
-  `multinode` is set by the create), the largest GPU total its roles allow is bounded by `maxGpusPerSandbox`, its pods get the
+  `multinode` is set by the create and read only by `InferaDeployment`), the largest GPU total its roles allow is bounded by `maxGpusPerSandbox`, its pods get the
   template env steps and, per GPU role, `ROCR_VISIBLE_DEVICES`, a pod whose sshd does not start fails, and the sandbox detail returns
   the role pods; a cluster template with `run` or `workdir` steps is refused. `GET /sandboxes` takes `state=running,paused`
   comma-separated or repeated, as the E2B SDK sends it. A running sandbox whose Workload finished is ended as `workload_finished`, then its Workload

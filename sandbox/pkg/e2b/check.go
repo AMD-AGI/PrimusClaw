@@ -220,8 +220,9 @@ func labelPrefixAllowed(name string, prefixes []string) bool {
 	return false
 }
 
-// parseNodeLabels reads k=v pairs separated by commas. A malformed pair or a
-// repeated key is 400; a key the platform writes is 403 metadata_reserved.
+// parseNodeLabels reads k=v pairs separated by commas. It returns an error
+// naming the first malformed pair, repeated key or key the platform writes;
+// parseWorkloadExtras then applies no node label.
 func parseNodeLabels(raw string) (map[string]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -264,7 +265,8 @@ func reservedNodeLabel(key string) bool {
 }
 
 // parsePriority reads the Workload priority. Empty is nil; a value that is not
-// an integer within the SaFE range is 400.
+// an integer within the SaFE range is an error, and parseWorkloadExtras then
+// applies no priority.
 func parsePriority(raw string) (*int64, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

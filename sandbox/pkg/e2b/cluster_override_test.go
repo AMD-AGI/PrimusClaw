@@ -192,7 +192,7 @@ func TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed(t *testing.T) {
 		TemplateID: "ar-01ja-runner-g1",
 		Metadata:   map[string]string{"agent-sandbox.io/idempotency-key": "c1"},
 		Topology: &CreateTopology{
-			Roles: map[string]RoleRequest{"worker": {Replicas: int32p(3), GPUs: int32p(4), CPU: "24", Multinode: true, Env: map[string]string{"NCCL_DEBUG": "INFO"}}},
+			Roles: map[string]RoleRequest{"worker": {Replicas: int32p(3), GPUs: int32p(4), CPU: "24", Env: map[string]string{"NCCL_DEBUG": "INFO"}}},
 			Env:   map[string]string{"MODEL": "m"},
 		},
 	}
@@ -205,7 +205,7 @@ func TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed(t *testing.T) {
 		t.Fatalf("plan=%+v", plan)
 	}
 	worker := plan.Roles[1]
-	if worker.Replicas != 3 || worker.GPUs != 4 || worker.CPU != "24" || !worker.Multinode || worker.Env["NCCL_DEBUG"] != "INFO" || worker.Memory != "64Gi" {
+	if worker.Replicas != 3 || worker.GPUs != 4 || worker.CPU != "24" || worker.Multinode || worker.Env["NCCL_DEBUG"] != "INFO" || worker.Memory != "64Gi" {
 		t.Fatalf("worker=%+v", worker)
 	}
 	if plan.TotalGPUs() != 8+3*4 {
@@ -257,6 +257,7 @@ func TestClusterCreateRefusals(t *testing.T) {
 		{"role env not accepted", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {Env: map[string]string{"FOO": "1"}}}}}, "env_not_allowed"},
 		{"cluster env not accepted", CreateBody{Topology: &CreateTopology{Env: map[string]string{"FOO": "1"}}}, "env_not_allowed"},
 		{"option not in template", CreateBody{Topology: &CreateTopology{Options: map[string]string{"x": "1"}}}, "override_not_allowed"},
+		{"multinode outside InferaDeployment", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {Multinode: true}}}}, "invalid_sandbox"},
 		{"resources on a cluster", CreateBody{Resources: &CreateResources{CPU: "2"}}, "invalid_sandbox"},
 		{"gpu quota on the total", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {Replicas: int32p(16)}}}}, "grant_quota_exceeded"},
 	}

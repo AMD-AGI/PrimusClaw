@@ -908,8 +908,9 @@ func (s *Service) Detail(ctx context.Context, apiKey, sandboxID string) (Sandbox
 }
 
 // stateDetail is the detail of a sandbox that is not running: state
-// pending with the queue position and status text of its Workload when the
-// runner observes them, or state ended with the end reason and end time.
+// pending with no endAt and the queue position and status text of its
+// Workload when the runner observes them, or state ended with the end reason
+// and end time.
 func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) SandboxDetail {
 	out := s.detail(ctx, grantID, ref)
 	out.State = ref.State
@@ -920,6 +921,9 @@ func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1
 			out.EndAt = ref.EndedAt.UTC().Format(time.RFC3339)
 		}
 		return out
+	}
+	if ref.State == runtimev1alpha1.SandboxPending {
+		out.EndAt = ""
 	}
 	if observer, ok := s.runner.(WorkloadObserver); ok {
 		if result, phase, err := observer.Observe(ctx, ref.ID); err == nil && phase == WorkloadPending {
@@ -1003,8 +1007,10 @@ func (s *Service) list(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	page := filtered[offset:end]
 	out := ListResponse{Sandboxes: make([]SandboxDetail, 0, len(page))}
 	for _, sb := range page {
-		resp := s.detail(ctx, sb.GrantID, sb.Ref)
-		if sb.Ref.State != runtimev1alpha1.SandboxRunning {
+		var resp SandboxDetail
+		if sb.Ref.State == runtimev1alpha1.SandboxRunning {
+			resp = s.detail(ctx, sb.GrantID, sb.Ref)
+		} else {
 			resp = s.stateDetail(ctx, sb.GrantID, sb.Ref)
 		}
 		if all {
