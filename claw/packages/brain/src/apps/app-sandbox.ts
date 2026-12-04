@@ -519,8 +519,8 @@ export async function createAppReaderSandbox(
  * The node the sandbox runs on, for the app's `NODE_NAME`.
  *
  * The provider does not report it: `SandboxInstance` and the create response
- * carry no node. SaFE's workload detail does (the pod's admin node name), and
- * this reads it through the same GET the platform-facts reader already makes.
+ * carry no node. The E2B sandbox detail does (its pods' or its ended pod's
+ * node), and this reads it through the platform-facts reader's GET.
  * Null when the detail has no pod yet or no node name; the caller decides what
  * an absent node means.
  */
