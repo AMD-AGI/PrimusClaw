@@ -11,7 +11,7 @@ import type {
   ConversationRef,
   LiveStream,
   Logger,
-  UpdateOptions,
+  StreamUpdateOptions,
   OutMessage,
   Result,
   StreamRefused,
@@ -79,13 +79,13 @@ class TeamsLiveStream implements LiveStream {
     return this.stream.streamId;
   }
 
-  inform(text: string, options?: UpdateOptions): Promise<Result<void, StreamRefused>> {
-    return attempt(() => this.stream.inform(informativeText([text]), options?.signal));
+  inform(text: string, options?: StreamUpdateOptions): Promise<Result<void, StreamRefused>> {
+    return attempt(() => this.stream.inform(informativeText([text]), options?.signal, options?.beforeSend));
   }
 
-  emit(text: string, options?: UpdateOptions): Promise<Result<void, StreamRefused>> {
+  emit(text: string, options?: StreamUpdateOptions): Promise<Result<void, StreamRefused>> {
     // (with the line breaks its final message gets, so the final still contains what was streamed)
-    return attempt(() => this.stream.emit(streamedLineBreaks(text), options?.signal));
+    return attempt(() => this.stream.emit(streamedLineBreaks(text), options?.signal, options?.beforeSend));
   }
 
   finish(message: OutMessage): Promise<Result<void, StreamRefused>> {

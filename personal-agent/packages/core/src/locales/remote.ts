@@ -143,6 +143,8 @@ export const remoteText = defineCatalog({
     typedInTerminal: (p: { quoted: string }) => `🖥 **Typed in the terminal:**
 
 ${p.quoted}`,
+    /** What a message that showed a prompt typed in the terminal is changed to when the terminal took the prompt back and the chat cannot delete it. */
+    typedTakenBack: "🖥 _Taken back in the terminal._",
     shareConnect: "Connect (the terminal keeps working)",
     shareWatch: "Watch only (the terminal keeps working)",
     shareNoteTyped:
@@ -351,6 +353,7 @@ It installs the connector, pairs the machine with you and keeps it running. I wi
     typedInTerminal: (p) => `🖥 **终端里输入：**
 
 ${p.quoted}`,
+    typedTakenBack: "🖥 _终端里已撤回。_",
     shareConnect: "连上（终端照常用）",
     shareWatch: "只看（终端照常用）",
     shareNoteTyped:

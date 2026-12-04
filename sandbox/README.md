@@ -20,6 +20,7 @@ A **fork** of the open-source project [kubernetes-sigs/agent-sandbox](https://gi
 - **envd** (`pkg/envd`, `cmd/envd`) — the in-Pod runtime agent (port `8080`). Beyond executing code/commands and handling files, persistent shell sessions, interactive terminals and GPU queries, it also governs the sandbox's outbound network behavior. Injected into any base image via an `initContainer`, so no custom image build is required.
 
 See [docs/architecture.md](./docs/architecture.md) for the full architecture diagram.
+See [docs/multi-cluster.md](./docs/multi-cluster.md) to add a remote cluster to a managing control plane.
 
 ### Security model and defaults
 
@@ -295,7 +296,7 @@ IDENTITY_INTROSPECT_URL=https://<identity>/oauth/introspect deploy/scripts/insta
 ALLOW_INSECURE_NO_AUTH=true deploy/scripts/install.sh
 ```
 
-`ENABLE_WORKSPACE_SAR` defaults to false: workspace use is read from the SaFE User.
+`ENABLE_WORKSPACE_SAR` defaults to false: workspace use is read from the SaFE User listed workspaces, and from the Workspaces that bind a team of the caller token (`teams`).
 A found User is reused for 30s and a missing User for 5s, so a removed member or
 administrator keeps access, and a new member waits, for up to 30s. A User read that
 cannot reach the API server is not reused and answers 503 `membership_unavailable`.

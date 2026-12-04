@@ -73,7 +73,7 @@ it("the question asked again is a message of its own on the assistant path", asy
     ...deps.assistant,
     on: () => true,
     understands: () => true,
-    reachable: () => false,
+    reachable: () => true,
     understand: (request: { credential: string; prompt: string; context: JsonObject }) => {
       const id = request.context["channel_message_id"];
       heard.push([request.credential, request.prompt, typeof id === "string" ? id : ""]);

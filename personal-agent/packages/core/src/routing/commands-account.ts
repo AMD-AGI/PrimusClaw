@@ -46,7 +46,7 @@ export class AccountCommands {
         lead: lead.join("\n\n"),
         bot: config.botName,
         channel: chat.conversation.caps.name,
-        understanding: assistant.understands(chat.sender.id),
+        understanding: assistant.understands(chat.sender.id) && assistant.reachable(chat.sender.id),
         ...(groupContext === undefined ? {} : { groupContext }),
       }),
     );

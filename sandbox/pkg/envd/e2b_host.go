@@ -32,7 +32,7 @@ func (s *Server) startE2BCommand(argv []string, dir string, env map[string]strin
 	}
 	stdoutR, stdoutW := io.Pipe()
 	stderrR, stderrW := io.Pipe()
-	pid, exitCh, drained, stop, err := s.startTrackedCommand(
+	pid, sup, exitCh, drained, stop, err := s.startSupervised(
 		argv, cleaned, s.childEnv(env), stdoutW, stderrW, stdin, jobTracking{track: true},
 	)
 	if err != nil {
@@ -57,11 +57,14 @@ func (s *Server) startE2BCommand(argv []string, dir string, env map[string]strin
 		}
 	}()
 	cmd := e2brpc.Command{
-		PID:    pid,
-		Stdout: stdoutR,
-		Stderr: stderrR,
-		Exit:   exitCh,
-		Stop:   stop,
+		PID:          pid,
+		Stdout:       stdoutR,
+		Stderr:       stderrR,
+		Exit:         exitCh,
+		Stop:         stop,
+		LeaderFD:     sup.leaderFD,
+		Supervisor:   sup.pid,
+		SupervisorFD: sup.pidFD,
 	}
 	// A nil *io.PipeWriter stored in the interface is not a nil Stdin, and Write panics.
 	if withStdin {

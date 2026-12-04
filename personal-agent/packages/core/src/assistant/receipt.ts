@@ -8,8 +8,10 @@
  * not come before the channel would close the stream (`closeSeconds`) closes it with "running in the background", and the reply comes as a message of its own.
  *
  * While the turn runs, the step it is on (`showStep`) and the words of its reply as the model writes them (`showText`) may be
- * shown: only the newest of either is sent. Words streamed in are only a preview: words known not to be said (`voidText`) never stay
- * as the message. A receipt kept for the answer of a handed-back review (`reserve`) is closed by that answer only.
+ * shown: only the newest of either is sent. Words streamed in are only a preview: words known not to be said (`voidText`) are not
+ * sent any more (one waiting for its turn in the channel's pacing is given up), and what was sent of them is replaced by the reply
+ * that follows (the stream is closed with them and they are edited into it, `closeReplacing`). A receipt kept for the answer of a
+ * handed-back review (`reserve`) is closed by that answer only.
  *
  * The stream itself (pacing, one per conversation, Teams' refusals) is the channel's (`ReceiptStream`, Teams: W3's TeamsStream).
  */
@@ -18,7 +20,7 @@ import type { Lang } from "../locales/lang.js";
 import { receiptText } from "../locales/assistant.js";
 import type { Clock } from "../ports/clock.js";
 import type { Logger } from "../ports/logger.js";
-import type { MessageId, OutMessage, StreamRefused, UpdateOptions } from "../ports/surface.js";
+import type { MessageId, OutMessage, StreamRefused, StreamUpdateOptions } from "../ports/surface.js";
 import type { Result } from "../result.js";
 import { cpLength, pyRstrip, pyStrip } from "../text/py-text.js";
 import { informativeText } from "./informative.js";
@@ -42,14 +44,17 @@ export interface ReceiptStream {
   readonly replyTo: MessageId;
   /** Seconds after its first request that the channel closes the stream (absent: 10 minutes). */
   readonly lifetimeSeconds?: number;
-  /** A final may still be refused and then edited into place: the stream has an id and was not closed. */
+  /** The stream can be closed with the words streamed into it and its message edited by id afterwards: it has an id, its channel edits messages, and it was not closed. */
   readonly closable: boolean;
   /** Seconds since the stream's first request. */
   ageSeconds(): number;
-  /** A status update; once `options.signal` aborts it is given up at once (refused). */
-  inform(text: string, options?: UpdateOptions): Promise<Result<void, StreamRefused>>;
+  /**
+   * A status update; once `options.signal` aborts it is given up at once (refused), once `options.beforeSend` aborts it is given
+   * up if it was not sent yet.
+   */
+  inform(text: string, options?: StreamUpdateOptions): Promise<Result<void, StreamRefused>>;
   /** The reply's words so far; as `inform`. */
-  emit(text: string, options?: UpdateOptions): Promise<Result<void, StreamRefused>>;
+  emit(text: string, options?: StreamUpdateOptions): Promise<Result<void, StreamRefused>>;
   final(message: OutMessage): Promise<Result<void, StreamRefused>>;
   /** Replace the posted message `id` (the stream's, once it was closed). */
   update(id: MessageId, message: OutMessage): Promise<void>;
@@ -98,6 +103,8 @@ export class Receipt {
   private readonly closer = new AbortController();
   /** Aborted when the receipt is dropped: an update on its way is given up. */
   private readonly updates = new AbortController();
+  /** Aborted to give up the words' update that has not been sent yet (it waits for its turn in the channel's pacing). */
+  private unsentWords: AbortController | undefined;
 
   constructor(
     readonly stream: ReceiptStream,
@@ -162,10 +169,16 @@ export class Receipt {
     }
   }
 
-  /** The words shown are not going to be said: nothing more is streamed, and the receipt is not closed with them. */
+  /**
+   * The words shown are not going to be said: nothing more is streamed, and the receipt is not closed with them. An update of
+   * them that was taken already and waits for its turn in the channel's pacing (Teams: a request a second) is given up with it,
+   * not sent after the say was refused. One that is already sent is carried on to its answer, so that what the channel holds is
+   * known when the reply that follows closes the stream.
+   */
   voidText(): void {
     this.voided = true;
     if (this.want?.kind === "streaming") this.want = undefined;
+    this.unsentWords?.abort();
   }
 
   private show(wanted: Wanted): void {
@@ -181,14 +194,24 @@ export class Receipt {
     while (this.want !== undefined && !this.done && this.stream.open) {
       const { kind, text } = this.want;
       this.want = undefined;
-      const options = { signal: this.updates.signal };
-      const sent =
-        kind === "informative"
-          ? await this.stream.inform(informativeText([text]), options)
-          : text.startsWith(this.stream.streamed)
-            ? await this.stream.emit(text, options)
-            : undefined;
+      const sent = kind === "informative" ? await this.sendInformative(text) : await this.sendWords(text);
       if (sent !== undefined && !sent.ok) return;
+    }
+  }
+
+  private sendInformative(text: string): Promise<Result<void, StreamRefused>> {
+    return this.stream.inform(informativeText([text]), { signal: this.updates.signal });
+  }
+
+  /** The reply's words so far, unless they were voided or no longer grow from what is shown; `voidText` gives it up while unsent. */
+  private async sendWords(text: string): Promise<Result<void, StreamRefused> | undefined> {
+    if (this.voided || !text.startsWith(this.stream.streamed)) return undefined;
+    const unsent = new AbortController();
+    this.unsentWords = unsent;
+    try {
+      return await this.stream.emit(text, { signal: this.updates.signal, beforeSend: unsent.signal });
+    } finally {
+      this.unsentWords = undefined;
     }
   }
 
@@ -257,7 +280,7 @@ export class Receipt {
    * Send `message` (the assistant's reply; `words` its words as written) as the receipt's final message. False: it was not sent
    * (the caller sends it as a message of its own). Words already streamed are kept (the reply is sent as them, now whole); a view
    * that starts with them closes the stream with the words and is a message of its own; a reply that does not start with them
-   * replaces them.
+   * replaces them: the stream is closed with them and that message is edited into the reply (`closeReplacing`).
    */
   async deliver(message: OutMessage, words?: string): Promise<boolean> {
     this.closer.abort();
@@ -279,23 +302,30 @@ export class Receipt {
     return false;
   }
 
+  /** Close the stream with `words`, those streamed into it. A final that fails is tried once more: it may be a moment's failure. */
+  private async finalWithWords(words: string): Promise<boolean> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if ((await this.stream.final(plainMessage(words))).ok) return true;
+    }
+    return false;
+  }
+
   /**
-   * Close the stream with `message` in place of the words streamed into it. Should Teams refuse a final that does not contain
-   * what was streamed, the stream is closed with those words and that message is edited into `message` (deleted when it cannot be).
+   * Close the stream with `message` in place of the words streamed into it. Teams refuses a final that does not contain what was
+   * streamed (403 ContentStreamNotAllowed), after which the stream is over for the worker, so such a final is the last thing
+   * tried, not the first: the stream is closed with the words streamed into it (`finalWithWords`), and that message is edited
+   * into `message` (deleted when it can be, and `message` is then said on its own). A stream that cannot be edited by id (it has
+   * none, or its channel does not edit) has only the final to try. A request whose answer was lost leaves it unknown whether the
+   * channel took it (`StreamRefused` does not tell a refusal from that): it is read as a refusal, and the reply is then said on
+   * its own, beside what the channel may hold.
    */
   private async closeReplacing(message: OutMessage): Promise<boolean> {
     const shown = this.stream.streamed;
-    const first = await this.stream.final(message);
-    if (first.ok) return true;
-    if (!shown || !this.stream.closable) return false;
-    this.log.warn("the receipt's final in place of its streamed words was refused; editing it instead", {
-      status: first.error.status,
-      code: first.error.code,
-    });
+    if (!shown || !this.stream.closable) return (await this.stream.final(message)).ok;
     const id = this.stream.streamId;
-    if (!(await this.stream.final(plainMessage(shown))).ok) {
-      this.log.warn("the receipt could not be closed; the channel closes its stream itself");
-      return false;
+    if (!(await this.finalWithWords(shown))) {
+      this.log.warn("the receipt could not be closed with its streamed words; trying its final as the reply");
+      return (await this.stream.final(message)).ok;
     }
     try {
       await this.stream.update(id, message);

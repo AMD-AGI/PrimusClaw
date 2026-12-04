@@ -47,7 +47,9 @@ teams/tests/test_user_limits.py::test_a_limit_that_is_not_a_positive_number_stop
 teams/tests/test_link_code_hardening.py::test_link_limits_default_and_come_from_the_environment -> packages/runtime/test/config/settings.test.ts::the per-person limits > link limits default and come from the environment
 teams/tests/test_link_code_hardening.py::test_a_bad_link_limit_refuses_to_start -> packages/runtime/test/config/settings.test.ts::the per-person limits > a bad link limit refuses to start: ten
 teams/tests/test_understanding.py::test_off_by_default_and_on_only_for_the_people_listed -> packages/runtime/test/config/exchange-settings.test.ts::the assistant's settings > off by default and on only for the people listed
-teams/tests/test_understanding.py::test_a_setting_that_cannot_be_meant_stops_the_start -> packages/runtime/test/config/exchange-settings.test.ts::the assistant's settings > a setting that cannot be meant stops the start: names nobody
+teams/tests/test_understanding.py::test_a_setting_that_cannot_be_meant_stops_the_start -> packages/runtime/test/config/exchange-settings.test.ts::the assistant's settings > a setting that cannot be meant stops the start: needs ASSISTANT_ENABLED
+# (the Python test's "names nobody" case is gone on purpose: PA_ASSISTANT_UNDERSTANDING with no names and no ASSISTANT_USERS now means everybody,
+# which the TS tests of the same describe pin; the other cases of that Python test are still refused there)
 teams/tests/test_exchange.py::test_the_exchange_defaults_are_what_identity_registered_for_the_worker -> packages/runtime/test/config/exchange-settings.test.ts::the token exchange settings > the exchange defaults are what identity registered for the worker
 teams/tests/test_exchange.py::test_flag_off_by_default_in_settings -> packages/runtime/test/config/exchange-settings.test.ts::the token exchange settings > flag off by default in settings
 teams/tests/test_exchange.py::test_the_exchange_for_chat_flag_is_off_by_default_and_needs_the_exchange -> packages/runtime/test/config/exchange-settings.test.ts::the token exchange settings > the exchange for chat flag is off by default and needs the exchange

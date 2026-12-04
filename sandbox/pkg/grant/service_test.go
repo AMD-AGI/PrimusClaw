@@ -230,6 +230,15 @@ func TestExpandTemplatesUsesDNSName(t *testing.T) {
 	}
 }
 
+// assertTemplatesByRole checks that sampleRequest's names are listed under its role, not its template.
+func assertTemplatesByRole(t *testing.T, got map[string][]string) {
+	t.Helper()
+	names := got["measurement"]
+	if len(got) != 1 || len(names) != 2 || names[0] != "ar-01ja-runner-g1" || names[1] != "ar-01ja-runner-g8" {
+		t.Fatalf("templates=%v", got)
+	}
+}
+
 func TestIssueReturnsKeysOnce(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	svc, priv, rec, _ := testService(t, now)
@@ -244,9 +253,7 @@ func TestIssueReturnsKeysOnce(t *testing.T) {
 	if status != 201 || first.Keys["measurement"] == "" {
 		t.Fatalf("status=%d keys=%v", status, first.Keys)
 	}
-	if got := first.Templates["runner"]; len(got) != 2 || got[0] != "ar-01ja-runner-g1" || got[1] != "ar-01ja-runner-g8" {
-		t.Fatalf("templates=%v", first.Templates)
-	}
+	assertTemplatesByRole(t, first.Templates)
 
 	again, status, err := svc.Issue(ctx, req)
 	if err != nil {
@@ -255,6 +262,7 @@ func TestIssueReturnsKeysOnce(t *testing.T) {
 	if status != 200 || again.Keys != nil {
 		t.Fatalf("replay status=%d keys=%v", status, again.Keys)
 	}
+	assertTemplatesByRole(t, again.Templates)
 	if len(rec.events) != 1 || rec.events[0] != audit.EventGrantCreated {
 		t.Fatalf("events=%v", rec.events)
 	}

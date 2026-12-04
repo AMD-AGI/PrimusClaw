@@ -31,6 +31,17 @@
 #   IDENTITY_INTROSPECT_URL=                  # set to enable /v1 authentication (recommended)
 #   IDENTITY_TOKEN_URL=                       # token endpoint; the process exits only when ENABLE_WORKLOAD_ASSERTION=true and this is unset
 #   RBAC_SUBJECT_PREFIX=primus:               # prefix of identity users and groups in SubjectAccessReview
+#   IDENTITY_CLIENT_SECRET_NAME=              # client Secret of the identity provider; unset keeps the chart default
+#   SANDBOX_CLUSTER_ID=                       # multi-cluster: this control plane's SaFE cluster id (see sandbox/docs/multi-cluster.md)
+#   SANDBOX_CLUSTER_ROUTES=                   # managing cluster: comma-separated id=baseURL pairs of the remote clusters
+#   SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG=      # remote cluster: kubeconfig of the managing cluster; its Router public key is
+#                                             # copied into Secret envd-router-upstream (public.pem only)
+#   SANDBOX_UPSTREAM_KEY_SRC_NAMESPACE=agent-sandbox-system
+#   SANDBOX_UPSTREAM_KEY_SECRET=              # remote cluster: Secret holding public.pem; defaults to envd-router-upstream
+#                                             # when SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG is set
+#   SANDBOX_UPSTREAM_ONLY=                    # remote cluster: true limits /v1 to invocations forwarded by the managing Router
+#   UPSTREAM_INGRESS_HOST=                    # remote cluster: managing host the upstream Ingress serves (class INGRESS_CLASS)
+#   UPSTREAM_INGRESS_INVOCATIONS=false        # true also routes /v1/namespaces/; requires SANDBOX_UPSTREAM_ONLY=true
 #   ALLOW_INSECURE_NO_AUTH=false              # true = install WITHOUT auth (dev clusters only)
 #   EGRESS_ENABLED=true                       # enable EnvD egress enforcement
 #   EGRESS_EXTRA_BLOCKED_CIDRS=               # comma-separated additional CIDRs
@@ -41,6 +52,12 @@
 #   SANDBOX_EXTRA_CA_CONFIGMAP=               # ConfigMap of PEM CA certs mounted into every sandbox
 #   SANDBOX_EXTRA_CA_NAMESPACES=default       # comma-separated sandbox namespaces the ConfigMap must exist in
 #   SANDBOX_EXTRA_CA_REQUIRED=false           # true = the envd-injector image carries the CA (EXTRA_CA_CERT_URLS)
+#   INSTALL_SANDBOX_GUARDRAILS=true           # apply the sandbox-pod-guardrails admission policy (deploy/k8s/admission)
+#   SANDBOX_GUARDRAILS_ACTIONS=Audit,Warn     # validationActions of a new binding; Deny,Audit refuses violating Pods
+#   SANDBOX_GUARDRAILS_HOSTPATHS=             # new ConfigMap: ns=/root[,/root...][;ns=...], host path roots per namespace
+#   SANDBOX_GUARDRAILS_VK_NAMESPACES=         # new ConfigMap: comma-separated namespaces on virtual-kubelet nodes
+#   SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES= # new ConfigMap: comma-separated namespaces that may run privileged sandboxes
+#                                             # The ConfigMap and the binding are created only when missing; existing ones are kept.
 #   AUTO_INSTALL_HELM=true                    # auto-download helm to HELM_INSTALL_DIR if missing
 #   HELM_VERSION=v3.14.0
 #   HELM_INSTALL_DIR=$HOME/.local/bin
@@ -88,6 +105,30 @@ CONTROLPLANE_INGRESS_CIDRS="${CONTROLPLANE_INGRESS_CIDRS:-}"
 SANDBOX_EXTRA_CA_CONFIGMAP="${SANDBOX_EXTRA_CA_CONFIGMAP:-}"
 SANDBOX_EXTRA_CA_NAMESPACES="${SANDBOX_EXTRA_CA_NAMESPACES:-default}"
 SANDBOX_EXTRA_CA_REQUIRED="${SANDBOX_EXTRA_CA_REQUIRED:-false}"
+IDENTITY_CLIENT_SECRET_NAME="${IDENTITY_CLIENT_SECRET_NAME:-}"
+SANDBOX_CLUSTER_ID="${SANDBOX_CLUSTER_ID:-}"
+SANDBOX_CLUSTER_ROUTES="${SANDBOX_CLUSTER_ROUTES:-}"
+SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG="${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG:-}"
+SANDBOX_UPSTREAM_KEY_SRC_NAMESPACE="${SANDBOX_UPSTREAM_KEY_SRC_NAMESPACE:-agent-sandbox-system}"
+SANDBOX_UPSTREAM_KEY_SECRET="${SANDBOX_UPSTREAM_KEY_SECRET:-}"
+if [[ -n "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" && -z "${SANDBOX_UPSTREAM_KEY_SECRET}" ]]; then
+    SANDBOX_UPSTREAM_KEY_SECRET="envd-router-upstream"
+fi
+SANDBOX_UPSTREAM_ONLY="${SANDBOX_UPSTREAM_ONLY:-}"
+# The control plane reads this with strconv.ParseBool; keep one spelling for the checks below.
+case "${SANDBOX_UPSTREAM_ONLY}" in
+    "") ;;
+    1|t|T|true|TRUE|True) SANDBOX_UPSTREAM_ONLY=true ;;
+    0|f|F|false|FALSE|False) SANDBOX_UPSTREAM_ONLY=false ;;
+    *) SANDBOX_UPSTREAM_ONLY_INVALID=true ;;
+esac
+UPSTREAM_INGRESS_HOST="${UPSTREAM_INGRESS_HOST:-}"
+UPSTREAM_INGRESS_INVOCATIONS="${UPSTREAM_INGRESS_INVOCATIONS:-false}"
+INSTALL_SANDBOX_GUARDRAILS="${INSTALL_SANDBOX_GUARDRAILS:-true}"
+SANDBOX_GUARDRAILS_ACTIONS="${SANDBOX_GUARDRAILS_ACTIONS:-Audit,Warn}"
+SANDBOX_GUARDRAILS_HOSTPATHS="${SANDBOX_GUARDRAILS_HOSTPATHS:-}"
+SANDBOX_GUARDRAILS_VK_NAMESPACES="${SANDBOX_GUARDRAILS_VK_NAMESPACES:-}"
+SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES="${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(dirname "${SCRIPT_DIR}")"
@@ -96,6 +137,7 @@ CHART_DIR="${DEPLOY_DIR}/helm"
 CORE_CRD_DIR="${REPO_ROOT}/k8s/crds"
 RUNTIME_CRD_DIR="${DEPLOY_DIR}/crds/runtime"
 NAMESPACE_YAML="${DEPLOY_DIR}/k8s/namespace.yaml"
+GUARDRAILS_YAML="${DEPLOY_DIR}/k8s/admission/sandbox-pod-guardrails.yaml"
 
 GREEN='\033[0;32m'; CYAN='\033[0;36m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 log()  { echo -e "${CYAN}[INFO]${NC} $*"; }
@@ -103,6 +145,25 @@ ok()   { echo -e "${GREEN}[OK]${NC}   $*"; }
 warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
 err()  { echo -e "${RED}[ERR]${NC}  $*"; exit 1; }
 section() { echo -e "\n${YELLOW}════════ $* ════════${NC}"; }
+
+# The upstream Ingress serves hops signed for this cluster, so it needs the
+# cluster id and the managing Router key. Its invocations path needs
+# upstream-only because this installer sets no namespace selector.
+if [[ -n "${UPSTREAM_INGRESS_HOST}" ]] && [[ -z "${SANDBOX_CLUSTER_ID}" || -z "${SANDBOX_UPSTREAM_KEY_SECRET}" ]]; then
+    err "UPSTREAM_INGRESS_HOST requires SANDBOX_CLUSTER_ID and the managing Router key (SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG or SANDBOX_UPSTREAM_KEY_SECRET)"
+fi
+if [[ "${SANDBOX_UPSTREAM_ONLY_INVALID:-}" == "true" ]]; then
+    err "SANDBOX_UPSTREAM_ONLY must be true or false, got ${SANDBOX_UPSTREAM_ONLY}"
+fi
+if [[ "${SANDBOX_UPSTREAM_ONLY}" == "true" ]] && [[ -z "${SANDBOX_CLUSTER_ID}" || -z "${SANDBOX_UPSTREAM_KEY_SECRET}" ]]; then
+    err "SANDBOX_UPSTREAM_ONLY=true requires SANDBOX_CLUSTER_ID and the managing Router key (SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG or SANDBOX_UPSTREAM_KEY_SECRET): the control plane does not start without the hop receiver"
+fi
+if [[ "${UPSTREAM_INGRESS_INVOCATIONS}" == "true" && "${SANDBOX_UPSTREAM_ONLY}" != "true" ]]; then
+    err "UPSTREAM_INGRESS_INVOCATIONS=true requires SANDBOX_UPSTREAM_ONLY=true: /v1/namespaces/ would otherwise expose every namespace"
+fi
+if [[ -n "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" && ! -r "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" ]]; then
+    err "SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG=${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG} not readable"
+fi
 
 # Run cmd or print under DRY_RUN
 run() {
@@ -182,6 +243,147 @@ dns_name_ok() {
         domain) [[ "${value}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] ;;
         *) return 1 ;;
     esac
+}
+
+# validate_namespace_list checks a comma-separated list of distinct namespaces named by var.
+validate_namespace_list() {
+    local var="$1" value="$2" ns seen=","
+    local -a list
+    IFS=',' read -r -a list <<<"${value}"
+    for ns in "${list[@]}"; do
+        ns="${ns// /}"
+        [[ -n "${ns}" ]] || continue
+        dns_name_ok "${ns}" label || err "${var} must list namespaces (DNS labels), got ${ns}"
+        [[ "${seen}" != *",${ns},"* ]] || err "${var} lists ${ns} more than once"
+        seen+="${ns},"
+    done
+}
+
+# validate_sandbox_guardrails checks the guardrails variables before the cluster is changed.
+validate_sandbox_guardrails() {
+    [[ "${INSTALL_SANDBOX_GUARDRAILS}" == "true" ]] || return 0
+    local action entry ns roots root seen_actions="," seen_ns=","
+    local -a actions entries root_list
+    IFS=',' read -r -a actions <<<"${SANDBOX_GUARDRAILS_ACTIONS// /}"
+    [[ ${#actions[@]} -gt 0 ]] || err "SANDBOX_GUARDRAILS_ACTIONS is empty"
+    for action in "${actions[@]}"; do
+        case "${action}" in
+            Deny|Warn|Audit) ;;
+            *) err "SANDBOX_GUARDRAILS_ACTIONS takes Deny, Warn and Audit, got ${action}" ;;
+        esac
+        [[ "${seen_actions}" != *",${action},"* ]] || err "SANDBOX_GUARDRAILS_ACTIONS lists ${action} more than once"
+        seen_actions+="${action},"
+    done
+    if [[ ",${SANDBOX_GUARDRAILS_ACTIONS// /}," == *",Deny,"* && ",${SANDBOX_GUARDRAILS_ACTIONS// /}," == *",Warn,"* ]]; then
+        err "SANDBOX_GUARDRAILS_ACTIONS cannot hold both Deny and Warn"
+    fi
+    IFS=';' read -r -a entries <<<"${SANDBOX_GUARDRAILS_HOSTPATHS}"
+    for entry in "${entries[@]}"; do
+        entry="${entry// /}"
+        [[ -n "${entry}" ]] || continue
+        [[ "${entry}" == *=* ]] || err "SANDBOX_GUARDRAILS_HOSTPATHS entries are ns=/root[,/root...], got ${entry}"
+        ns="${entry%%=*}"
+        roots="${entry#*=}"
+        dns_name_ok "${ns}" label || err "SANDBOX_GUARDRAILS_HOSTPATHS: ${ns} is not a namespace"
+        [[ "${seen_ns}" != *",${ns},"* ]] || err "SANDBOX_GUARDRAILS_HOSTPATHS lists ${ns} more than once"
+        seen_ns+="${ns},"
+        IFS=',' read -r -a root_list <<<"${roots}"
+        [[ ${#root_list[@]} -gt 0 ]] || err "SANDBOX_GUARDRAILS_HOSTPATHS: ${ns} lists no root"
+        for root in "${root_list[@]}"; do
+            [[ "${root}" =~ ^/[A-Za-z0-9._/-]*$ ]] \
+                || err "SANDBOX_GUARDRAILS_HOSTPATHS: ${root} is not an absolute path"
+        done
+    done
+    validate_namespace_list SANDBOX_GUARDRAILS_VK_NAMESPACES "${SANDBOX_GUARDRAILS_VK_NAMESPACES}"
+    validate_namespace_list SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES "${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES}"
+}
+
+# guardrails_params_manifest prints the parameter ConfigMap of sandbox-pod-guardrails from the variables.
+guardrails_params_manifest() {
+    local entry
+    local -a entries
+    cat <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sandbox-pod-guardrails
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: agent-sandbox
+data:
+EOF
+    IFS=';' read -r -a entries <<<"${SANDBOX_GUARDRAILS_HOSTPATHS}"
+    for entry in "${entries[@]}"; do
+        entry="${entry// /}"
+        [[ -n "${entry}" ]] || continue
+        echo "  ${entry%%=*}: \"${entry#*=}\""
+    done
+    [[ -z "${SANDBOX_GUARDRAILS_VK_NAMESPACES// /}" ]] \
+        || echo "  virtual-kubelet.namespaces: \"${SANDBOX_GUARDRAILS_VK_NAMESPACES// /}\""
+    [[ -z "${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES// /}" ]] \
+        || echo "  privileged.namespaces: \"${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES// /}\""
+}
+
+# guardrails_binding_manifest prints the binding of sandbox-pod-guardrails with SANDBOX_GUARDRAILS_ACTIONS.
+guardrails_binding_manifest() {
+    local actions="${SANDBOX_GUARDRAILS_ACTIONS// /}"
+    cat <<EOF
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: sandbox-pod-guardrails
+  labels:
+    app.kubernetes.io/part-of: agent-sandbox
+spec:
+  policyName: sandbox-pod-guardrails
+  paramRef:
+    name: sandbox-pod-guardrails
+    namespace: kube-system
+    parameterNotFoundAction: Deny
+  validationActions: [${actions//,/, }]
+EOF
+}
+
+# create_if_missing creates the object that manifest_fn prints unless kind/name (in namespace ns) exists.
+create_if_missing() {
+    local kind="$1" name="$2" ns="$3" manifest_fn="$4" manifest
+    local -a ns_args=()
+    [[ -z "${ns}" ]] || ns_args=(-n "${ns}")
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "  [dry-run] create ${kind} ${name} when missing:"
+        "${manifest_fn}" | sed 's/^/    /'
+        return 0
+    fi
+    if kubectl "${ns_args[@]}" get "${kind}" "${name}" >/dev/null 2>&1; then
+        log "${kind} ${name} exists; kept as is"
+        return 0
+    fi
+    manifest="$(mktemp /tmp/sandbox-guardrails.XXXXXX.yaml)"
+    "${manifest_fn}" >"${manifest}"
+    kubectl create -f "${manifest}" >/dev/null || { rm -f "${manifest}"; err "failed to create ${kind} ${name}"; }
+    rm -f "${manifest}"
+    ok "${kind} ${name} created"
+}
+
+# ensure_sandbox_guardrails applies the sandbox-pod-guardrails policy and creates its parameter
+# ConfigMap and binding when they are missing. The ConfigMap goes first: the binding refuses every
+# sandbox Pod while its parameters are missing.
+ensure_sandbox_guardrails() {
+    if [[ "${INSTALL_SANDBOX_GUARDRAILS}" != "true" ]]; then
+        log "sandbox-pod-guardrails skipped (INSTALL_SANDBOX_GUARDRAILS=${INSTALL_SANDBOX_GUARDRAILS})"
+        return 0
+    fi
+    [[ -f "${GUARDRAILS_YAML}" ]] || err "missing ${GUARDRAILS_YAML}"
+    if [[ "${DRY_RUN}" != "true" ]] \
+       && ! kubectl get --raw /apis/admissionregistration.k8s.io/v1 2>/dev/null \
+            | grep -q '"name":"validatingadmissionpolicies"'; then
+        warn "the cluster serves no admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy; sandbox-pod-guardrails skipped"
+        return 0
+    fi
+    create_if_missing configmap sandbox-pod-guardrails kube-system guardrails_params_manifest
+    run "kubectl apply -f \"${GUARDRAILS_YAML}\""
+    create_if_missing validatingadmissionpolicybinding sandbox-pod-guardrails "" guardrails_binding_manifest
+    ok "sandbox-pod-guardrails policy applied"
 }
 
 # prompt_ingress_host asks for the public host on an interactive terminal.
@@ -302,7 +504,12 @@ EOF
 # CRDs are still applied: they are outside the Helm release, and a new CRD
 # (SandboxPolicy) has to land on an already-Ready cluster.
 # The public Ingress stays with the Helm release. This path does not rewrite it.
+# A multi-cluster variable is a change to the release, so it also overrides.
+validate_sandbox_guardrails
 FORCE_SANDBOX="${FORCE_SANDBOX:-false}"
+if [[ -n "${SANDBOX_CLUSTER_ID}${SANDBOX_CLUSTER_ROUTES}${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}${SANDBOX_UPSTREAM_KEY_SECRET}${SANDBOX_UPSTREAM_ONLY}${UPSTREAM_INGRESS_HOST}" ]]; then
+    FORCE_SANDBOX=true
+fi
 if command -v kubectl >/dev/null 2>&1 \
    && [[ "${FORCE_SANDBOX}" != "1" && "${FORCE_SANDBOX}" != "true" && "${DRY_RUN}" != "true" ]]; then
     DEPLOY_STATE="$(kubectl -n "${NAMESPACE}" get deploy agent-sandbox-controlplane \
@@ -316,6 +523,8 @@ if command -v kubectl >/dev/null 2>&1 \
         ok "Sandbox Helm release ${RELEASE} is fully ready in ${NAMESPACE} — applying CRDs, then skipping the rest (set FORCE_SANDBOX=1 to reinstall)"
         section "CRDs"
         ensure_crds
+        section "Sandbox Pod guardrails"
+        ensure_sandbox_guardrails
         section "Router Ingress"
         apply_router_ingress
         exit 0
@@ -383,6 +592,8 @@ log "Dry-run:         ${DRY_RUN}"
 # ── Step 1: CRDs ──────────────────────────────────────────────────────────────
 section "Step 1: Apply CRDs"
 ensure_crds
+section "Step 1b: Sandbox Pod guardrails"
+ensure_sandbox_guardrails
 
 # ── Step 2: Namespace ─────────────────────────────────────────────────────────
 section "Step 2: Namespace"
@@ -456,6 +667,29 @@ print(yaml.safe_dump(d))
         ;;
 esac
 
+# Remote cluster: only the public half of the managing Router's key pair is copied.
+if [[ -n "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" ]]; then
+    UPSTREAM_PUB_B64="$(kubectl --kubeconfig="${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" \
+        -n "${SANDBOX_UPSTREAM_KEY_SRC_NAMESPACE}" \
+        get secret envd-router-identity -o jsonpath='{.data.public\.pem}')" \
+        || err "cannot read envd-router-identity from ${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}"
+    TMP_UPSTREAM_PUB="$(mktemp /tmp/envd-upstream-pub.XXXXXX.pem)"
+    printf '%s' "${UPSTREAM_PUB_B64}" | base64 -d > "${TMP_UPSTREAM_PUB}" 2>/dev/null || true
+    grep -q 'BEGIN PUBLIC KEY' "${TMP_UPSTREAM_PUB}" \
+        || { rm -f "${TMP_UPSTREAM_PUB}"; err "envd-router-identity in ${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG} holds no public.pem"; }
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "  [dry-run] create secret ${SANDBOX_UPSTREAM_KEY_SECRET} (public.pem of the managing Router)"
+    else
+        kubectl -n "${NAMESPACE}" create secret generic "${SANDBOX_UPSTREAM_KEY_SECRET}" \
+            --from-file=public.pem="${TMP_UPSTREAM_PUB}" \
+            --dry-run=client -o yaml \
+            | kubectl label --local -f - app=agent-sandbox component=router --dry-run=client -o yaml \
+            | kubectl apply -f -
+    fi
+    rm -f "${TMP_UPSTREAM_PUB}"
+    ok "${SANDBOX_UPSTREAM_KEY_SECRET} holds the managing Router public key"
+fi
+
 # ── Step 4: Helm install ──────────────────────────────────────────────────────
 section "Step 4: Helm install/upgrade"
 VALUES_FILE="$(mktemp /tmp/agent-sandbox-values.XXXXXX.json)"
@@ -463,6 +697,7 @@ chmod 600 "${VALUES_FILE}"
 EGRESS_ENABLED_FOR_VALUES="${EGRESS_ENABLED}" \
 EGRESS_CIDRS_FOR_VALUES="${EGRESS_EXTRA_BLOCKED_CIDRS}" \
 INGRESS_CIDRS_FOR_VALUES="${CONTROLPLANE_INGRESS_CIDRS}" \
+CLUSTER_ROUTES_FOR_VALUES="${SANDBOX_CLUSTER_ROUTES}" \
 python3 - "${VALUES_FILE}" <<'PY'
 import ipaddress
 import json
@@ -482,6 +717,10 @@ for item in ingress:
 # release's values, so a re-run must name them again.
 if ingress:
     values["controlplane"] = {"networkPolicy": {"extraIngressCIDRs": ingress}}
+# The routes go through the values file because --set splits on commas.
+routes = os.environ["CLUSTER_ROUTES_FOR_VALUES"].strip()
+if routes:
+    values["router"] = {"config": {"clusterRoutes": routes}}
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(values, f)
 PY
@@ -536,6 +775,18 @@ if [[ -n "${RBAC_SUBJECT_PREFIX:-}" ]]; then
 fi
 [[ "${ENABLE_WORKSPACE_SAR:-false}" == "true" ]] && HELM_ARGS+=( --set "controlplane.config.rbac.workspaceSAR=true" )
 [[ "${ENABLE_WORKLOAD_ASSERTION:-false}" == "true" ]] && HELM_ARGS+=( --set "controlplane.config.identity.attestWorkloads=true" )
+[[ -n "${IDENTITY_CLIENT_SECRET_NAME}" ]] && HELM_ARGS+=( --set-string "controlplane.config.identity.clientSecret=${IDENTITY_CLIENT_SECRET_NAME}" )
+[[ -n "${SANDBOX_CLUSTER_ID}" ]] && HELM_ARGS+=( --set-string "router.config.clusterId=${SANDBOX_CLUSTER_ID}" )
+[[ -n "${SANDBOX_UPSTREAM_KEY_SECRET}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamPublicKeySecret=${SANDBOX_UPSTREAM_KEY_SECRET}" )
+[[ -n "${SANDBOX_UPSTREAM_ONLY}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamOnly=${SANDBOX_UPSTREAM_ONLY}" )
+if [[ -n "${UPSTREAM_INGRESS_HOST}" ]]; then
+    HELM_ARGS+=(
+        --set "router.upstreamIngress.enabled=true"
+        --set-string "router.upstreamIngress.host=${UPSTREAM_INGRESS_HOST}"
+        --set-string "router.upstreamIngress.className=${INGRESS_CLASS}"
+    )
+    [[ "${UPSTREAM_INGRESS_INVOCATIONS}" == "true" ]] && HELM_ARGS+=( --set "router.upstreamIngress.invocations=true" )
+fi
 if [[ -n "${IDENTITY_INTROSPECT_URL:-}" ]]; then
     HELM_ARGS+=(
         --set "router.config.enableAuth=true"
@@ -717,6 +968,7 @@ cat <<EOF
   Resources installed:
     - 7 CRDs (sandboxes / sandboxclaims / sandboxtemplates / sandboxwarmpools / codeinterpreters / clustersandboxpolicies / sandboxpolicies)
     - Namespace ${NAMESPACE}
+    - ValidatingAdmissionPolicy sandbox-pod-guardrails (INSTALL_SANDBOX_GUARDRAILS=${INSTALL_SANDBOX_GUARDRAILS}; ConfigMap and binding kept when present)
     - Secret envd-router-identity (mode=${ENVD_KEY_SOURCE})
     - Helm release ${RELEASE}:
         Deployment   agent-sandbox-controlplane

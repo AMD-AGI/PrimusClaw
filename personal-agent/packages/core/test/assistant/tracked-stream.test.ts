@@ -23,9 +23,12 @@ function live(refuse = false, id = "stream-1"): LiveStream & { calls: string[] }
   };
 }
 
+/** A conversation of a channel that edits messages (or not): all the tracked stream asks of it for `closable`. */
+const editing = (edit = true) => ({ caps: { edit } }) as unknown as Conversation;
+
 it("the tracked stream keeps what was streamed its age and whether it is open", async () => {
   const clock = new FakeClock();
-  const stream = new TrackedStream(live(), {} as Conversation, "act-1", clock);
+  const stream = new TrackedStream(live(), editing(), "act-1", clock);
   await clock.advance(3000);
   assert.equal(stream.ageSeconds(), 3);
   await stream.inform("step");
@@ -39,14 +42,21 @@ it("the tracked stream keeps what was streamed its age and whether it is open", 
 });
 
 it("a stream the channel gave no id is never closable", () => {
-  const stream = new TrackedStream(live(false, ""), {} as Conversation, "act-1", new FakeClock());
+  const stream = new TrackedStream(live(false, ""), editing(), "act-1", new FakeClock());
   assert.equal(stream.open, true);
   assert.equal(stream.streamId, "");
   assert.equal(stream.closable, false);
 });
 
+it("a stream of a channel that cannot edit its messages is never closable: its reply is its only final", () => {
+  const stream = new TrackedStream(live(), editing(false), "act-1", new FakeClock());
+  assert.equal(stream.open, true);
+  assert.equal(stream.streamId, "stream-1");
+  assert.equal(stream.closable, false);
+});
+
 it("a refused update changes nothing it tracks", async () => {
-  const stream = new TrackedStream(live(true), {} as Conversation, "act-1", new FakeClock());
+  const stream = new TrackedStream(live(true), editing(), "act-1", new FakeClock());
   assert.equal((await stream.emit("words")).ok, false);
   assert.equal(stream.streamed, "");
   assert.equal((await stream.final({ body: { type: "text", text: "x" } })).ok, false);

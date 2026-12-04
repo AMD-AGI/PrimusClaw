@@ -11,7 +11,12 @@ mkdir -p "$tmp/bin"
 
 cat >"$tmp/bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
+[[ -n "${MOCK_KUBECTL_LOG:-}" ]] && printf '%s\n' "$*" >>"$MOCK_KUBECTL_LOG"
 case "$*" in
+  *"--kubeconfig="*"get secret envd-router-identity"*"public"*)
+    printf '%s' "${MOCK_UPSTREAM_PUBLIC_B64:-}"
+    exit 0
+    ;;
   *"config current-context"*) echo release-test ;;
   *"get deploy agent-sandbox-controlplane"*)
     ready="${MOCK_READY:-false}"
@@ -288,5 +293,145 @@ if ! env PATH="$tmp/bin:$PATH" \
   exit 1
 fi
 grep -q 'public Ingress is rendered by Helm at https://sandbox.example.com' "$output"
+
+# Remote cluster: the managing Router's public key is copied, its private key
+# is not, and the multi-cluster settings reach the chart, also on a control
+# plane that is already Ready.
+rm -f "$capture" "$tmp/kubectl.log"
+touch "$tmp/managing.kubeconfig"
+if ! env PATH="$tmp/bin:$PATH" \
+  HELM_CAPTURE="$capture" \
+  HELM_VALUES_CAPTURE="$values_capture" \
+  MOCK_HELM_APPLIED="$tmp/helm.applied" \
+  MOCK_KUBECTL_LOG="$tmp/kubectl.log" \
+  MOCK_UPSTREAM_PUBLIC_B64="$(printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'mock' '-----END PUBLIC KEY-----' | base64 -w0)" \
+  IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+  IDENTITY_CLIENT_SECRET_NAME=agent-sandbox-identity-client-managing \
+  SANDBOX_CLUSTER_ID=test-cluster \
+  SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG="$tmp/managing.kubeconfig" \
+  SANDBOX_UPSTREAM_ONLY=true \
+  UPSTREAM_INGRESS_HOST=sandbox.example.com \
+  UPSTREAM_INGRESS_INVOCATIONS=true \
+  MOCK_READY=true \
+  AUTO_INSTALL_HELM=false \
+  NAMESPACE=release-test \
+  bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+  command cat "$output" >&2
+  exit 1
+fi
+grep -qF -- '--set-string router.config.clusterId=test-cluster' "$capture"
+grep -qF -- '--set-string router.config.upstreamPublicKeySecret=envd-router-upstream' "$capture"
+grep -qF -- '--set-string router.config.upstreamOnly=true' "$capture"
+grep -qF -- '--set router.upstreamIngress.enabled=true' "$capture"
+grep -qF -- '--set-string router.upstreamIngress.host=sandbox.example.com' "$capture"
+grep -qF -- '--set-string router.upstreamIngress.className=higress' "$capture"
+grep -qF -- '--set router.upstreamIngress.invocations=true' "$capture"
+grep -qF -- '--set-string controlplane.config.identity.clientSecret=agent-sandbox-identity-client-managing' "$capture"
+grep -q 'create secret generic envd-router-upstream --from-file=public.pem=' "$tmp/kubectl.log"
+grep -- '--kubeconfig=' "$tmp/kubectl.log" | grep -qE 'private|-o (yaml|json)( |$)' && {
+  echo "installer read or wrote the managing Router's private key" >&2
+  exit 1
+}
+
+# Managing control plane: the routes reach the values file with their commas.
+rm -f "$capture"
+if ! env PATH="$tmp/bin:$PATH" \
+  HELM_CAPTURE="$capture" \
+  HELM_VALUES_CAPTURE="$values_capture" \
+  MOCK_HELM_APPLIED="$tmp/helm.applied" \
+  IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+  SANDBOX_CLUSTER_ID=managing \
+  SANDBOX_CLUSTER_ROUTES="cluster-a=https://sandbox.example.com/cluster-a,cluster-b=https://sandbox.example.com/cluster-b" \
+  MOCK_READY=true \
+  AUTO_INSTALL_HELM=false \
+  NAMESPACE=release-test \
+  bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+  command cat "$output" >&2
+  exit 1
+fi
+grep -qF -- '--set-string router.config.clusterId=managing' "$capture"
+grep -q -- 'upstreamPublicKeySecret\|upstreamIngress' "$capture" && {
+  echo "managing install set a remote-cluster value" >&2
+  exit 1
+}
+python3 - "$values_capture" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    values = json.load(f)
+want = "cluster-a=https://sandbox.example.com/cluster-a,cluster-b=https://sandbox.example.com/cluster-b"
+assert values["router"]["config"]["clusterRoutes"] == want, values
+PY
+
+# Invocations on the upstream Ingress need upstream-only; the installer sets no selector.
+rm -f "$capture"
+if env PATH="$tmp/bin:$PATH" \
+  HELM_CAPTURE="$capture" \
+  HELM_VALUES_CAPTURE="$values_capture" \
+  MOCK_HELM_APPLIED="$tmp/helm.applied" \
+  IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+  SANDBOX_CLUSTER_ID=test-cluster \
+  SANDBOX_UPSTREAM_KEY_SECRET=envd-router-upstream \
+  UPSTREAM_INGRESS_HOST=sandbox.example.com \
+  UPSTREAM_INGRESS_INVOCATIONS=true \
+  FORCE_SANDBOX=true \
+  AUTO_INSTALL_HELM=false \
+  NAMESPACE=release-test \
+  bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+  echo "installer accepted upstream invocations without SANDBOX_UPSTREAM_ONLY=true" >&2
+  exit 1
+fi
+grep -q 'UPSTREAM_INGRESS_INVOCATIONS=true requires SANDBOX_UPSTREAM_ONLY=true' "$output"
+[[ ! -e "$capture" ]] || { echo "refused upstream invocations still reached Helm" >&2; exit 1; }
+
+# The upstream Ingress serves hops for this cluster only.
+if env PATH="$tmp/bin:$PATH" \
+  HELM_CAPTURE="$capture" \
+  MOCK_HELM_APPLIED="$tmp/helm.applied" \
+  IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+  UPSTREAM_INGRESS_HOST=sandbox.example.com \
+  FORCE_SANDBOX=true \
+  AUTO_INSTALL_HELM=false \
+  NAMESPACE=release-test \
+  bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+  echo "installer accepted an upstream Ingress without a cluster id and key" >&2
+  exit 1
+fi
+grep -q 'UPSTREAM_INGRESS_HOST requires SANDBOX_CLUSTER_ID and the managing Router key' "$output"
+
+# Upstream-only refuses every direct call, so the control plane needs the hop receiver to start.
+# The control plane reads the value with strconv.ParseBool, so every spelling of true counts.
+for value in true 1 TRUE; do
+  if env PATH="$tmp/bin:$PATH" \
+    HELM_CAPTURE="$capture" \
+    MOCK_HELM_APPLIED="$tmp/helm.applied" \
+    IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+    SANDBOX_UPSTREAM_ONLY="$value" \
+    FORCE_SANDBOX=true \
+    AUTO_INSTALL_HELM=false \
+    NAMESPACE=release-test \
+    bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+    echo "installer accepted SANDBOX_UPSTREAM_ONLY=$value without a cluster id and key" >&2
+    exit 1
+  fi
+  grep -q 'SANDBOX_UPSTREAM_ONLY=true requires SANDBOX_CLUSTER_ID and the managing Router key' "$output"
+done
+
+# A value the control plane cannot parse stops it at startup.
+if env PATH="$tmp/bin:$PATH" \
+  HELM_CAPTURE="$capture" \
+  MOCK_HELM_APPLIED="$tmp/helm.applied" \
+  IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+  SANDBOX_UPSTREAM_ONLY=yes \
+  FORCE_SANDBOX=true \
+  AUTO_INSTALL_HELM=false \
+  NAMESPACE=release-test \
+  bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+  echo "installer accepted SANDBOX_UPSTREAM_ONLY=yes" >&2
+  exit 1
+fi
+grep -q 'SANDBOX_UPSTREAM_ONLY must be true or false' "$output"
+[[ ! -e "$capture" ]] || { echo "refused upstream-only values still reached Helm" >&2; exit 1; }
 
 echo "installer behavior: ok"

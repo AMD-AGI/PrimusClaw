@@ -22,7 +22,8 @@
  *   T11 the agent a claude agent derives for the conversations already on the machine ("<name> (existing sessions)") is said by
  *       the tool's own name
  *   T12 the tool call the connector says a terminal waits on (`waiting_on`) is in the notice, read through the sweep's SQL; one that
- *       says none (a connector older than 0.3.8) is told by its reason alone
+ *       says none (a connector older than 0.3.8, or no unanswered call found) is told by its reason alone, with the terminal to open and
+ *       the command that attaches the chat to it, not by the conversation's name alone
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -104,7 +105,7 @@ describe("conversations open in a terminal that wait for their person", { skip }
     await waitedFor(cid, "s-1", 2 * MINUTE);
     out = await sweep();
     assert.equal(out.notices.length, 1);
-    assert.deepEqual(await says("alice"), ["dev-pod 上终端里的 Claude Code 在等你（需要你输入）：fix the flaky test。已经等了一分多钟，回到那个终端处理。"]);
+    assert.deepEqual(await says("alice"), ["dev-pod 上终端里的 Claude Code 在等你（需要你输入）：fix the flaky test。已经等了一分多钟。这里看不到它具体在等什么，请打开那个终端查看。"]);
     assert.deepEqual(await says("bob"), []);
     for (let i = 0; i < 3; i++) await sweep();
     assert.equal((await says("alice")).length, 1, "said once");
@@ -114,7 +115,7 @@ describe("conversations open in a terminal that wait for their person", { skip }
     await sweep();
     await waitedFor(bobs, "b-1", 2 * MINUTE);
     await sweep();
-    assert.deepEqual(await says("bob"), ["Claude Code in a terminal on laptop is waiting for you (input needed): /home/u/repo. It has waited over a minute; answer it in that terminal."]);
+    assert.deepEqual(await says("bob"), ["Claude Code in a terminal on laptop is waiting for you (input needed): /home/u/repo. It has waited over a minute. The request itself is not visible from here: open the terminal to see it."]);
     assert.equal((await says("alice")).length, 1);
   });
 
@@ -318,7 +319,7 @@ describe("conversations open in a terminal that wait for their person", { skip }
     await waitedFor(cid, "s-1", 2 * MINUTE);
     await waitedFor(cid, "s-2", 2 * MINUTE);
     await sweep();
-    assert.deepEqual(await says("alice"), ["dev-pod 上终端里的 Claude Code 在等你（需要你输入）：second。已经等了一分多钟，回到那个终端处理。"]);
+    assert.deepEqual(await says("alice"), ["dev-pod 上终端里的 Claude Code 在等你（需要你输入）：second。已经等了一分多钟。这里看不到它具体在等什么，请打开那个终端查看。"]);
     await sweep();
     assert.equal((await says("alice")).length, 1, "the carded one is not told later either");
   });
@@ -328,28 +329,28 @@ describe("conversations open in a terminal that wait for their person", { skip }
       owner: "alice", connectorId: "c0ffee00-0000-0000-0000-000000000000", agentId: "claude-sessions", ref: "s-1", machine: "dev-pod",
       agent: "Claude Code (existing sessions)", title: "fix the flaky test", cwd: "/home/u/repo", waitingFor: "input needed", waitingOn: "", since: new Date(),
     };
-    assert.equal(waits.terminalWaitText(n, "zh"), "dev-pod 上终端里的 Claude Code 在等你（需要你输入）：fix the flaky test。已经等了一分多钟，回到那个终端处理。");
-    assert.equal(waits.terminalWaitText(n, "en"), "Claude Code in a terminal on dev-pod is waiting for you (input needed): fix the flaky test. It has waited over a minute; answer it in that terminal.");
+    assert.equal(waits.terminalWaitText(n, "zh"), "dev-pod 上终端里的 Claude Code 在等你（需要你输入）：fix the flaky test。已经等了一分多钟。这里看不到它具体在等什么，请打开那个终端查看。");
+    assert.equal(waits.terminalWaitText(n, "en"), "Claude Code in a terminal on dev-pod is waiting for you (input needed): fix the flaky test. It has waited over a minute. The request itself is not visible from here: open the terminal to see it.");
     // An owner's own name for their agent is theirs, and kept.
     assert.match(waits.terminalWaitText({ ...n, agent: "work claude (existing sessions)" }, "en"), /^work claude in a terminal/);
     assert.match(waits.terminalWaitText({ ...n, agent: "My Claude" }, "en"), /^My Claude in a terminal/);
     // Another agent whose own name ends so is not the derived one: its name is said as it is.
-    assert.match(waits.terminalWaitText({ ...n, agentId: "mine", agent: "Mine (existing sessions)" }, "en"), /^Mine \\\(existing sessions\\\) in a terminal/);
+    assert.match(waits.terminalWaitText({ ...n, agentId: "mine", agent: "Mine (existing sessions)" }, "en"), /^Mine \(existing sessions\) in a terminal/);
   });
 
   test("T12 a permission prompt is told with the tool call it waits on; an older connector's, by its reason alone", async () => {
     const cid = await machine("alice", "dev-pod");
     await terminal(cid, "alice", [
       conv("s-1", "waiting", { waiting_for: "permission prompt", waiting_on: "Run: rm -rf $VICTIM/*" }),
-      conv("s-2", "waiting", { waiting_for: "permission prompt", title: "second" }),
+      conv("conv-0002", "waiting", { waiting_for: "permission prompt", title: "second" }),
     ]);
     await sweep();
     await waitedFor(cid, "s-1", 2 * MINUTE);
-    await waitedFor(cid, "s-2", 2 * MINUTE);
+    await waitedFor(cid, "conv-0002", 2 * MINUTE);
     const out = await sweep();
     assert.equal(out.notices.length, 2);
     assert.deepEqual((await says("alice")).sort(), [
-      "dev-pod 上终端里的 Claude Code 在等你（权限确认）：second。已经等了一分多钟，回到那个终端处理。",
+      "dev-pod 上终端里的 Claude Code 在等你（权限确认）：second。已经等了一分多钟。这里看不到它具体在等什么，请打开那个终端查看，或发 /agent attach conv-000 接入。",
       "dev-pod 上终端里的 Claude Code 在等你（权限确认：Run: rm -rf $VICTIM/\\*）：fix the flaky test。已经等了一分多钟，回到那个终端处理。",
     ].sort());
     // In English, to someone who writes English.

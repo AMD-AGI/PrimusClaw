@@ -21,6 +21,7 @@ import type { StatusBoard } from "../board.js";
 import { type RemoteTurn, newTurn } from "../chats.js";
 import type { RemoteContext } from "../context.js";
 import { type EndedWords, type Provider, credentialOf } from "../ended.js";
+import { type RetractContext, drainTakenBack, takeAwayAll } from "../follow/retract.js";
 import { saysModes } from "../follow/follower.js";
 import type { FollowControl } from "../follow/control.js";
 import { failureText, saidIn } from "../refusals.js";
@@ -265,7 +266,7 @@ export class TurnRunner {
     for await (const event of this.ctx.claw.stream(credential, sid, reading.cursor || undefined, signal)) {
       reading.came = true;
       if (event.id) reading.cursor = event.id;
-      await this.apply(request, fold.feed(event), display);
+      await this.apply(request, fold.feed(event), display, signal);
       reading.handled += 1;
       if (event.id && reading.handled % CURSOR_EVERY === 0)
         this.ctx.remoteState.setRemoteCursor(request.chatKey, sid, event.id);
@@ -273,7 +274,12 @@ export class TurnRunner {
     }
   }
 
-  private async apply(request: TurnRequest, step: RemoteStep, display: TurnDisplay): Promise<void> {
+  private async apply(
+    request: TurnRequest,
+    step: RemoteStep,
+    display: TurnDisplay,
+    signal: AbortSignal,
+  ): Promise<void> {
     if (step.replay) return;
     const { chatKey, to } = request;
     const sid = request.state.sessionId ?? "";
@@ -283,7 +289,7 @@ export class TurnRunner {
     }
     if (step.queued !== null) await this.showWait(request, step, display);
     else display.progress(step);
-    if (step.rowUnreadable) await this.sayRowUnreadable(chatKey, sid, to, display);
+    await this.terminalNotes(chatKey, sid, to, step, display, signal);
     if (saysModes(step)) this.ctx.remoteState.setRemoteModes(chatKey, sid, step);
     if (step.permission !== null) {
       display.movedOn?.(); // (its card goes below the turn's stream: the answer must come below it too)
@@ -295,6 +301,42 @@ export class TurnRunner {
       // (a turn the restart ended says so as its own end, which comes next)
       await this.sayRecovered(chatKey, to, step.recovered.interrupted, step.recovered.continuing, display);
     }
+  }
+
+  /** What the terminal's own doing says to the chat while this turn reads the session: a prompt it took back, a registry row it cannot read. */
+  private async terminalNotes(
+    chatKey: string,
+    sid: string,
+    to: Conversation,
+    step: RemoteStep,
+    display: TurnDisplay,
+    signal: AbortSignal,
+  ): Promise<void> {
+    await this.takeBackAgain(chatKey, to, signal); // (earlier ones that stay, first: a retraction of this event is not tried twice at once)
+    if (step.retracted !== null) await this.takeBack(chatKey, to, step.retracted, signal);
+    if (step.rowUnreadable) await this.sayRowUnreadable(chatKey, sid, to, display);
+  }
+
+  /**
+   * The terminal took back a prompt the chat showed (said while this turn reads the session, so the follower does not hear it): the
+   * message that shows it goes now, in one try; what stays is tried again by the follower, at its next events.
+   */
+  private async takeBack(chatKey: string, to: Conversation, prompt: string, signal: AbortSignal): Promise<void> {
+    const echoes = this.state.chats.echoesOf(chatKey);
+    if (!echoes.takeBack(prompt)) return;
+    await takeAwayAll(echoes, prompt, to, 1, this.retractContext(chatKey, signal));
+  }
+
+  /** One more try, at an event of the turn, at the messages of prompts the terminal took back that could not be taken away yet. */
+  private async takeBackAgain(chatKey: string, to: Conversation, signal: AbortSignal): Promise<void> {
+    const echoes = this.state.chats.echoesOf(chatKey);
+    if (echoes.pending().size === 0) return;
+    await drainTakenBack(echoes, to, this.retractContext(chatKey, signal));
+  }
+
+  /** What taking a message away needs here: the turn being cancelled gives up what waits (the message stays kept for the follower). */
+  private retractContext(chatKey: string, cutOff: AbortSignal): RetractContext {
+    return { clock: this.ctx.clock, logger: this.ctx.logger, lang: () => this.state.lang(chatKey), cutOff };
   }
 
   /**

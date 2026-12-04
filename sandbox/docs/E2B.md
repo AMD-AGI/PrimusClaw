@@ -199,6 +199,24 @@ curl -s -X PUT -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: applicati
 
 A write on any replica validates, applies and registers the new policy, then stores it in the ConfigMap, so a rejected policy is not stored and returns the error. An invalid stored document is not rewritten by the API; fix the ConfigMap first. The last template cannot be removed. Every replica watches the named ConfigMap (with a 15s backup resync) and applies it in memory; the leader re-registers the stored templates on every Sync so drifted CodeInterpreters converge. The list response reports `inSync: false` and the last `error` while the answering replica has not applied the stored policy, or while the leader has not registered its templates; a rejected policy is tried again every 5 minutes.
 
+## Privileged sandboxes
+
+A create requests a privileged sandbox with metadata `agent-sandbox.io/privileged: "true"`, or with `"privileged": true` in the REST body. Both have the same effect.
+
+```python
+sbx = Sandbox.create(
+    "<template-id>",
+    metadata={"agent-sandbox.io/workspace": "<workspace-id>", "agent-sandbox.io/privileged": "true"},
+    request_timeout=900,
+)
+```
+
+- Only a SaFE API key may request it. A grant key gets `403 privileged_not_allowed`.
+- The caller needs the `privileged` verb on the workspace: the important users of the workspace, its administrators and system administrators hold it. The control plane checks it with a SubjectAccessReview and returns `403 privileged_not_allowed` (`user may not run privileged sandboxes in workspace <ws>`) to others. With the review turned off, SaFE decides at Workload admission.
+- The control plane passes the request to SaFE as the Workload annotation `primus-safe.workload.privileged`. SaFE renders the sandbox containers privileged, with privilege escalation, no capability restriction and no seccomp profile. The sandbox keeps its own PID namespace and hostname.
+- SaFE labels the Pod `primus-safe.sandbox.privileged`. A create cannot set that label; it is dropped from user labels.
+- On a cluster with the `sandbox-pod-guardrails` policy, the sandbox namespace must be listed in the `privileged.namespaces` parameter, otherwise the Pod is refused. See [multi-cluster.md](./multi-cluster.md).
+
 ## Quotas
 
 Quotas apply per person, across all templates. The built-in defaults are below; the owner policy can override the user quota, the `system-admin` quota, or the quota of one user. A field the policy leaves out keeps the built-in value; a field left out of one user's quota comes from the user or `system-admin` quota of that user.

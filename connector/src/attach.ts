@@ -31,6 +31,7 @@ import type { Audit } from "./audit.js";
 import { isAlive, processStart, type ChildRegistry } from "./children.js";
 import type { AgentConfig } from "./config.js";
 import { hooksStatus } from "./hooks.js";
+import { PromptRewinds, type RewindEntry } from "./prompt-rewind.js";
 import { REMOTE_AGENT_LIMITS } from "./protocol.js";
 import { redactText } from "./redact.js";
 import { checkCwd, resolveCwd } from "./roots.js";
@@ -94,10 +95,54 @@ export interface LiveEntry {
   /** Registered by a process this machine cannot see (another host or container sharing the directory): not provably gone. */
   foreign: boolean;
   /**
+   * When a foreign row of Claude Code's registry was last written, in milliseconds since the epoch: what Claude Code wrote in it
+   * (`updatedAt`) or, when it says none, the file's modification time. Claude Code rewrites its row whenever a turn starts or ends,
+   * which is what lets {@link occupants} tell a row of a pod that is gone from one that may still be there. Absent for every other
+   * row, a terminal hook's included: that one is written once, when the session starts, and says nothing of what the terminal did since.
+   */
+  at?: number;
+  /**
    * `hook`: read from the rows the terminal hooks keep, not from Claude Code's own registry. `blind`: a process whose registry row
    * cannot be read, proven to hold it by what it has open ({@link provenBlindHold}); Claude Code says nothing of what it is doing.
    */
   via?: "hook" | "blind";
+}
+
+/**
+ * A row of Claude Code's registry of another pid domain that has not been written for this long no longer says that a process holds the session. The rows of a
+ * Claude config directory on a shared disk outlive their pod (Claude Code never got to remove them), and nothing here can tell such
+ * a row from the row of a terminal on another machine, which Claude Code rewrites whenever a turn starts or ends: a terminal that
+ * says nothing for this long is not one that a task is waiting on.
+ */
+export const FOREIGN_ROW_MAX_AGE_MS = 6 * 3_600_000;
+/**
+ * How much later than an idle foreign row its conversation's transcript may have been written and the row still be the last word of the
+ * process (a turn that ends writes its row and the last lines of its transcript within a second or two of each other).
+ */
+const FOREIGN_ROW_SLACK_MS = 30_000;
+
+/**
+ * Which of the processes that hold a conversation open say what it is doing: the ones of this machine, when there is one (a row it
+ * can check, its process there), and then only they. Without one, the rows of other pid domains, each unless it cannot be the word of a
+ * process that is still at the conversation. That is a row of Claude Code's registry (one that has an age: {@link LiveEntry.at}; one that
+ * has none, a terminal hook's, always counts) that is older than {@link FOREIGN_ROW_MAX_AGE_MS}, or that says its terminal is idle
+ * (`idle`, `shell`) and is older than the last write of the conversation's transcript (`writtenAt`) by more than
+ * {@link FOREIGN_ROW_SLACK_MS}: whoever wrote that row was done when it did, and is not the one that has written to the conversation
+ * since. A row that says `busy` or `waiting` is not judged by the transcript: a terminal that works writes its transcript all through
+ * its turn, which began when the row was written, so a row that is still true is older than the last write. When the transcript's last write
+ * is not known (null: it cannot be found, or the disk did not answer in time) a row is judged by its age alone.
+ * A terminal here that is at its prompt is idle, whatever a row left by a pod that was deleted says: such a row said `busy` for two days,
+ * and everything handed to the terminal waited for a turn that was not running.
+ * Only what the heartbeat reports is judged so: a takeover still refuses on any row of another domain, however old ({@link AttachSupport.check}).
+ */
+export function occupants(holders: LiveEntry[], now: number, writtenAt: number | null): LiveEntry[] {
+  const here = holders.filter((e) => !e.foreign);
+  if (here.length > 0) return here;
+  return holders.filter((e) => {
+    if (e.at === undefined) return true;
+    if (now - e.at > FOREIGN_ROW_MAX_AGE_MS) return false;
+    return writtenAt === null || !isIdleStatus(e.status) || e.at + FOREIGN_ROW_SLACK_MS >= writtenAt;
+  });
 }
 
 export type Verdict =
@@ -261,6 +306,24 @@ const UNREADABLE_GRACE_MS = 60_000;
 /** How long a check or a poll waits for the unreadable-row scan (`blindHolders`) before it counts as no answer. */
 const BLIND_CHECK_MS = 5_000;
 /**
+ * What a look at the conversations' holders found: the processes (and rows) that hold them, the summary taken just before, and whether that
+ * summary stands for the report: no row of the registry was written while the look was made (`clean`).
+ */
+type LookResult = { live: LiveEntry[]; summary: string; clean: boolean };
+/** How long a heartbeat waits for the look at what holds the conversations before it says them `unknown` (see {@link AttachSupport.resumable}). */
+const LOOK_CAP_MS = 3_000;
+/**
+ * What `reported` says when it stands for nothing the phone was told (a look that failed, or during which a row of the registry was written): no
+ * summary of the registry equals it, so the next `poll` asks for another heartbeat, which makes the look again. Only the first look of a run
+ * of such looks is made again that way ({@link AttachSupport.noteFailure}, {@link AttachSupport.noteAnswer}): one that keeps failing, on a
+ * machine too loaded to make it, is not a heartbeat for every poll.
+ */
+const UNSETTLED = "\0unsettled";
+/** A look that answered after the heartbeat gave up on it is still what the next heartbeat reports for this long. */
+const LATE_LOOK_MAX_AGE_MS = 10_000;
+/** How long the look at a transcript's last write ({@link AttachSupport.foreignWrites}) waits for the disk. */
+const TRANSCRIPT_STAT_MS = 2_000;
+/**
  * A check that waits for a transcript's quiet ({@link AttachSupport.check} with `waitQuiet`) gives up this long after the quiet it
  * was waiting for would have been over: a writer that is still at it by then is a refusal, not a longer wait.
  */
@@ -290,6 +353,10 @@ export interface AttachDeps {
   screenName?: (pid: number) => Promise<string | null>;
   /** Called when a file of the session registry changes (see {@link AttachSupport.close}); it must not throw. */
   onRegistryChange?: () => void;
+  /** How long a heartbeat waits for the look at what holds the conversations (default LOOK_CAP_MS; tests). */
+  lookCapMs?: number;
+  /** Called when a look the last heartbeat gave up on has answered, so that the next heartbeat tells the phone what it found; it must not throw. */
+  onLateLook?: () => void;
 }
 
 const NO_HOOKS: AdapterHooks = {
@@ -436,7 +503,7 @@ export class AttachSupport {
    * refresh (a new one starts in the background when it is old); the state is read fresh, but never holds the
    * heartbeat for more than `capMs`.
    */
-  private looking: Promise<{ live: LiveEntry[]; summary: string } | null> | null = null;
+  private looking: Promise<LookResult | null> | null = null;
   /**
    * The scan for Claude Code processes with an unreadable registry row (`blindHolders`), shared as `looking` is: one at a time, so
    * a scan stalled on a network disk holds one thread of the pool, never one more per heartbeat or per check (service.ts: once the
@@ -478,21 +545,184 @@ export class AttachSupport {
     return fresh;
   }
 
-  async resumable(capMs = 3_000): Promise<Resumable[]> {
+  async resumable(capMs = this.d.lookCapMs ?? LOOK_CAP_MS): Promise<Resumable[]> {
     if (!this.waitedOnce) {
       // Only the very first report waits (briefly) for a list; a list that cannot be had must not slow every heartbeat.
       this.waitedOnce = true;
       await within(this.refreshCatalog().then(() => true), 5_000, false);
     } else if (this.now() - this.listedAt > this.d.catalogMs) void this.refreshCatalog();
-    // One look at a time: a look still waiting on a stalled disk is shared, not started again by every heartbeat (each
-    // would hold a thread of the pool until the disk answers).
-    this.looking ??= this.lookAtLive().catch(() => null).finally(() => { this.looking = null; });
-    const look = await within(this.looking, capMs, null);
+    // A look the last heartbeat gave up on has answered since: that is what this one reports (see `answeredLate`).
+    let look = this.takeLateLook();
+    let failed = false;
+    let gaveUpOn: Promise<LookResult | null> | null = null;
+    if (look === null) {
+      // One look at a time: a look still waiting on a stalled disk is shared, not started again by every heartbeat (each
+      // would hold a thread of the pool until the disk answers).
+      this.looking ??= this.lookAtLive().catch(() => null).finally(() => { this.looking = null; });
+      const pending = this.looking;
+      this.waitingOn = pending;
+      let got: LookResult | null | undefined;
+      try { got = await within<LookResult | null | undefined>(pending, capMs, undefined); } finally { this.waitingOn = null; }
+      if (got === undefined) { this.watchLate(pending); gaveUpOn = pending; }
+      look = got ?? null;
+      failed = got === null;
+    }
     const live = look?.live ?? null;
-    // What this report describes, for `poll` to compare with. A look that did not answer in time says
-    // `unknown` of every conversation whatever their state, so what the registry says now stands for it.
-    this.reported = look?.summary ?? (await within(this.summarize(), capMs, null)) ?? this.reported;
-    return this.describe(live, await within(this.scanBlind().catch(() => null), capMs, null));
+    // What this report describes, for `poll` to compare with. A look that did not answer in time says `unknown` of every conversation
+    // whatever their state, so what the registry says now stands for it. A look that could not be made at all, or during which a row of the
+    // registry was written, stands for nothing: the next `poll` finds a difference and asks for another heartbeat, rather than leaving the
+    // phone with `unknown` (or with a turn that has ended as `working`) until the periodic one. That is done once for a run of such looks.
+    if (look !== null) this.reported = this.noteAnswer(look.clean) ? UNSETTLED : look.summary;
+    else if (failed) this.reported = this.noteFailure() ? UNSETTLED : await this.registrySummary(capMs);
+    else {
+      const registry = await this.registrySummary(capMs);
+      // (the look it gave up on may have failed while that summary was taken: what that left in `reported` stands)
+      if (this.lateUnsettled !== gaveUpOn) this.reported = registry;
+    }
+    const [scanned, writes] = await Promise.all([
+      within(this.scanBlind().catch(() => null), capMs, null),
+      within(this.foreignWrites(live), capMs, new Map<string, number>()),
+    ]);
+    return this.describe(live, scanned, writes);
+  }
+
+  /**
+   * A look that a heartbeat gave up waiting for (`capMs`), once it has answered. That heartbeat told the phone `unknown` of every
+   * conversation, and `reported` stands for what the registry says (so that a look that is slow every time is not a heartbeat for every
+   * poll), so `poll` finds nothing to report and the phone would be left with `unknown` until the next heartbeat, a minute away or more,
+   * however soon the look answered. Instead the answer is kept, and one more heartbeat is asked for the moment it comes (`onLateLook`)
+   * and reports it: at most one for each look that was too slow, whatever its length, and a change since is what `poll` sees as usual.
+   * A look that fails after the heartbeat gave up on it has nothing to report: `reported` is marked as standing for nothing ({@link UNSETTLED}),
+   * so that the next `poll` asks for another heartbeat, which makes the look again (once for a run of failed looks, {@link noteFailure}).
+   */
+  private answeredLate: { look: LookResult; at: number } | null = null;
+  /** The look the heartbeat that is building its report waits for: it gets the answer itself, and nothing is kept for the next one. */
+  private waitingOn: Promise<unknown> | null = null;
+  /** The look that is watched for an answer after a heartbeat gave up on it: one watch for each look, however many heartbeats give up on it. */
+  private lateWatched: Promise<unknown> | null = null;
+
+  /** Whether the last look that stood for a report failed ({@link noteFailure}), and whether the last one that answered was written to ({@link noteAnswer}). */
+  private lookFailed = false;
+  private lookWrittenTo = false;
+  /** The look whose failure, after the heartbeat gave up on it, marked `reported` as standing for nothing: that heartbeat must not overwrite it. */
+  private lateUnsettled: Promise<unknown> | null = null;
+
+  /**
+   * A look that failed is made again at once, unless the look before it failed too: one more look is a reason for one more heartbeat, but a
+   * look that keeps failing, on a machine too loaded to make it, must not be a heartbeat for every poll (every `sessionsWatchMs`), which is
+   * the load it fails on. A look that answers ends the run.
+   */
+  private noteFailure(): boolean {
+    const again = !this.lookFailed;
+    this.lookFailed = true;
+    return again;
+  }
+
+  /**
+   * A look that answered while a row of the registry was written (`clean` false) is made again at once, unless the look before it was written
+   * to as well: a turn that began and ended during one look is made up for by one more, and when that one is written to too (rows written all
+   * the time, by the terminals of a shared directory), the phone has what the heartbeat said until the next periodic one, as it did before
+   * these looks were made again at all, rather than a look and a heartbeat for every poll. A look that answers ends a run of failures.
+   */
+  private noteAnswer(clean: boolean): boolean {
+    this.lookFailed = false;
+    const again = !clean && !this.lookWrittenTo;
+    this.lookWrittenTo = !clean;
+    return again;
+  }
+
+  /**
+   * What `reported` becomes for a report that is not made again: what the registry says, or, when it cannot be read within `capMs` (the scan for
+   * the unreadable rows may be stalled), what it was before. A report that stood for nothing ({@link UNSETTLED}) is not kept that way: that
+   * look was made again once, and the next `poll` would find a difference for as long as the disk stalls. Nothing is then known of what the
+   * phone was told (`null`), and `poll` reports a change since its last look, as it does before the first heartbeat.
+   */
+  private async registrySummary(capMs: number): Promise<string | null> {
+    return (await within(this.summarize(), capMs, null)) ?? (this.reported === UNSETTLED ? null : this.reported);
+  }
+
+  private watchLate(pending: Promise<LookResult | null>): void {
+    if (this.lateWatched === pending) return;
+    this.lateWatched = pending;
+    void pending.then((late) => {
+      if (this.lateWatched === pending) this.lateWatched = null;
+      // (a heartbeat that is waiting for it as it answers gets the answer itself)
+      if (this.closed || this.waitingOn === pending) return;
+      if (!late) {
+        if (this.noteFailure()) { this.reported = UNSETTLED; this.lateUnsettled = pending; }
+        return;
+      }
+      this.answeredLate = { look: late, at: this.now() };
+      this.d.onLateLook?.();
+    });
+  }
+
+  private takeLateLook(): LookResult | null {
+    const late = this.answeredLate;
+    this.answeredLate = null;
+    return late !== null && this.now() - late.at <= LATE_LOOK_MAX_AGE_MS ? late.look : null;
+  }
+
+  /**
+   * When the transcript of each conversation was last written, for the conversations that a row of another pid domain that says its
+   * terminal is idle (written within {@link FOREIGN_ROW_MAX_AGE_MS}) says a terminal has open: what {@link occupants} compares such a row with. Read off the event loop
+   * (the Claude config directory may be on a network disk), and only for these conversations. A conversation's look is shared by whoever
+   * asks for it while it is under way (`writesLooks`, one at a time for each, as `looking` is for all: a look stalled on the disk holds
+   * one thread of the pool, never one more per heartbeat), and each caller gets the conversations of the rows it passed. A transcript that
+   * is not found, or a look that does not answer in time, leaves the conversation out of the answer (its rows are then judged by their age alone).
+   */
+  private readonly writesLooks = new Map<string, Promise<number | null>>();
+
+  private async foreignWrites(live: LiveEntry[] | null): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (!live) return out;
+    const now = this.now();
+    const wanted = this.listed.slice(0, MAX_REPORTED).filter((l) =>
+      live.some((e) => e.foreign && e.at !== undefined && isIdleStatus(e.status) && now - e.at <= FOREIGN_ROW_MAX_AGE_MS && e.sessionId.toLowerCase() === l.ref));
+    await Promise.all(wanted.map(async (l) => {
+      let look = this.writesLooks.get(l.ref);
+      if (!look) {
+        const mine: Promise<number | null> = this.transcriptWrittenAt(l).finally(() => { if (this.writesLooks.get(l.ref) === mine) this.writesLooks.delete(l.ref); });
+        this.writesLooks.set(l.ref, mine);
+        look = mine;
+      }
+      const at = await within(look, TRANSCRIPT_STAT_MS, null);
+      if (at !== null) out.set(l.ref, at);
+    }));
+    return out;
+  }
+
+  /**
+   * {@link transcriptFile}'s search, off the event loop, for when the transcript was last written: where it was found before, where the
+   * conversation's folder says it is, else by name in the project folders (Claude Code names one after the working directory as it
+   * knew it, which need not be the folder the list gives). Null when it is nowhere.
+   */
+  private async transcriptWrittenAt(l: Listed): Promise<number | null> {
+    const projects = path.join(this.configDir, "projects");
+    const at = async (file: string): Promise<number | null> => {
+      try {
+        const mtime = (await fsp.stat(file)).mtimeMs;
+        this.transcripts.set(l.ref, file);
+        return mtime;
+      } catch {
+        return null;
+      }
+    };
+    const known = this.transcripts.get(l.ref);
+    if (known) {
+      const t = await at(known);
+      if (t !== null) return t;
+      this.transcripts.delete(l.ref);
+    }
+    const guessed = await at(path.join(projects, l.cwd.replace(/[^A-Za-z0-9]/g, "-"), `${l.ref}.jsonl`));
+    if (guessed !== null) return guessed;
+    let dirs: string[];
+    try { dirs = await fsp.readdir(projects); } catch { return null; }
+    for (const dir of dirs.slice(0, MAX_SCANNED_PROJECT_DIRS)) {
+      const t = await at(path.join(projects, dir, `${l.ref}.jsonl`));
+      if (t !== null) return t;
+    }
+    return null;
   }
 
   /**
@@ -501,7 +731,7 @@ export class AttachSupport {
    * time, which is no evidence either way: every idle conversation is then "unknown", as it is when the live list cannot be had).
    * The one place that says it, so that what a look compares (`summarize`) is what a heartbeat reports.
    */
-  private describe(live: LiveEntry[] | null, scanned: BlindHolder[] | null): Resumable[] {
+  private describe(live: LiveEntry[] | null, scanned: BlindHolder[] | null, writes: ReadonlyMap<string, number> = new Map()): Resumable[] {
     // Its own adapters' processes (the groups this connector leads) are no holder.
     const own = new Set(this.d.registry.list().map((r) => r.pgid));
     const blind = scanned === null ? null : scanned.filter((b) => b.pgid === null || !own.has(b.pgid));
@@ -527,16 +757,19 @@ export class AttachSupport {
           holders.push({ pid: b.pid, sessionId: b.sessionId, status: null, waitingFor: null, cwd: b.cwd, foreign: false, via: "blind" });
         }
       }
-      // Held by its own adapter and by nothing else: this connector's, as an attached one is.
-      const mine = holders.length === 0 && listedHolders.length > 0;
-      let state: ResumableState = attached.has(l.ref) || mine ? "attached" : live === null ? "unknown" : holders.length ? "live" : "idle";
+      // What says what it is doing, and whether it is open at all, is judged by {@link occupants}: the rows a deleted pod left in a shared
+      // config directory neither make an idle terminal of this machine busy nor hold a conversation open for ever.
+      const occupying = occupants(holders, this.now(), writes.get(l.ref) ?? null);
+      // Held by its own adapter and by nothing else (that counts): this connector's, as an attached one is.
+      const mine = occupying.length === 0 && listedHolders.some(ownHolder);
+      let state: ResumableState = attached.has(l.ref) || mine ? "attached" : live === null ? "unknown" : occupying.length ? "live" : "idle";
       // A Claude Code process here whose registry row cannot be read may be the one that has it open: not "idle" (which a
       // client offers to take over, starting a second writer), but "unknown".
       // One proven to have a conversation open holds that one (it is among `live`) and no other.
       if (state === "idle" && (blind === null || blind.some((b) => b.sessionId === null && mayHold(b, l.cwd)))) state = "unknown";
       const out: Resumable = { ref: l.ref, title: l.title, cwd: l.cwd, updated_at: Math.floor(l.updatedAt / 1000), state };
       if (state === "live") {
-        Object.assign(out, liveActivity(holders));
+        Object.assign(out, liveActivity(occupying));
         if (out.activity === "waiting") {
           const on = this.pendingCall(l.ref);
           if (on) out.waiting_on = on;
@@ -679,10 +912,16 @@ export class AttachSupport {
     this.watchedDir = null;
   }
 
-  /** The summary taken just before the live list is read, so that it can be older than what the list says, never newer. */
-  private async lookAtLive(): Promise<{ live: LiveEntry[]; summary: string }> {
+  /**
+   * The summary taken just before the live list is read, so that it can be older than what the list says, never newer. It stands for the
+   * heartbeat only if no row of the registry was written meanwhile (`clean`): a turn that began and ended while the processes were being listed
+   * leaves a summary that is the registry's state again and a list that says `busy`, and `poll` would find nothing to report once the turn is over.
+   */
+  private async lookAtLive(): Promise<LookResult> {
+    const rowsBefore = await this.fingerprint();
     const summary = await this.summarize();
-    return { live: await this.liveEntries(), summary };
+    const live = await this.liveEntries();
+    return { live, summary, clean: (await this.fingerprint()) === rowsBefore };
   }
 
   /**
@@ -699,7 +938,8 @@ export class AttachSupport {
     }
     const hooks = await this.terminalRowsAsync();
     const scanned = await within(this.scanBlind().catch(() => null), this.blindCheckMs, null);
-    const items = this.describe(registry === null ? null : [...hooks, ...registry], scanned);
+    const all = registry === null ? null : [...hooks, ...registry];
+    const items = this.describe(all, scanned, await this.foreignWrites(all));
     return (registry === null ? "unreadable;" : "") + items.map((r) => [r.ref, r.state, r.activity ?? "", r.waiting_for ?? "", r.waiting_on ?? "", r.input ?? ""].join(":")).join(",");
   }
 
@@ -1549,7 +1789,9 @@ export function readRegistry(configDir: string, localDomain: string | null, now 
       if (age < UNREADABLE_GRACE_MS) throw new TwinCheckError(`${file} is unreadable (${errMessage(e).split("\n")[0]})`);
       continue;
     }
-    const entry = registryEntry(doc, localDomain);
+    let time: number | null = null;
+    if (needsFileTime(doc, localDomain)) { try { time = fs.statSync(file).mtimeMs; } catch { /* gone meanwhile */ } }
+    const entry = registryEntry(doc, localDomain, time);
     if (entry) out.push(entry);
   }
   return out;
@@ -1580,14 +1822,21 @@ export async function readRegistryAsync(configDir: string, localDomain: string |
       if (age < UNREADABLE_GRACE_MS) throw new TwinCheckError(`${file} is unreadable (${errMessage(e).split("\n")[0]})`);
       continue;
     }
-    const entry = registryEntry(doc, localDomain);
+    let time: number | null = null;
+    if (needsFileTime(doc, localDomain)) { try { time = (await fsp.stat(file)).mtimeMs; } catch { /* gone meanwhile */ } }
+    const entry = registryEntry(doc, localDomain, time);
     if (entry) out.push(entry);
   }
   return out;
 }
 
+/** Whether a registry row is of another pid domain and does not date itself (`updatedAt`): its age is then the file's. */
+function needsFileTime(doc: unknown, localDomain: string | null): boolean {
+  return isObject(doc) && typeof doc.updatedAt !== "number" && typeof doc.pidDomain === "string" && localDomain !== null && doc.pidDomain !== localDomain;
+}
+
 /** One registry row, if it names a process that still holds the session (see {@link readRegistry}). */
-function registryEntry(doc: unknown, localDomain: string | null): LiveEntry | null {
+function registryEntry(doc: unknown, localDomain: string | null, fileTime: number | null = null): LiveEntry | null {
   if (!isObject(doc) || typeof doc.pid !== "number" || !Number.isInteger(doc.pid) || typeof doc.sessionId !== "string") return null;
   const domain = typeof doc.pidDomain === "string" ? doc.pidDomain : null;
   const foreign = domain !== null && localDomain !== null && domain !== localDomain;
@@ -1595,8 +1844,11 @@ function registryEntry(doc: unknown, localDomain: string | null): LiveEntry | nu
     if (!isAlive(doc.pid)) return null;
     if (process.platform === "linux" && typeof doc.procStart === "string" && processStart(doc.pid) !== doc.procStart) return null;
   }
+  // Only a row of another domain is ever judged by its age (`occupants`): a row of this machine has its process to ask.
+  const at = foreign ? (typeof doc.updatedAt === "number" && Number.isFinite(doc.updatedAt) ? doc.updatedAt : fileTime ?? undefined) : undefined;
   return { pid: doc.pid, sessionId: doc.sessionId, status: typeof doc.status === "string" ? doc.status : null, foreign,
-    waitingFor: typeof doc.waitingFor === "string" ? doc.waitingFor : null, cwd: typeof doc.cwd === "string" ? doc.cwd : null };
+    waitingFor: typeof doc.waitingFor === "string" ? doc.waitingFor : null, cwd: typeof doc.cwd === "string" ? doc.cwd : null,
+    ...(at !== undefined ? { at } : {}) };
 }
 
 /** The process group of a process, or null when it cannot be read. */
@@ -1672,8 +1924,12 @@ export interface TranscriptUpdate {
    * `queued` (`queue-operation` enqueue, `update.text` the prompt: it was taken, and waits), `queued_taken` (a `queued_command`
    * attachment, `update.text` the prompt: the running turn took it in), `queue_withdrawn` (`popAll`: the queue went back into the
    * terminal's box, to be edited there).
+   * `user_message_retracted`: a prompt that was shown (`update.messageId`, the id its `user_message_chunk` carried) was taken back:
+   * Claude Code put it back into the terminal's box (Esc before anything came back) and the person sent another prompt in its
+   * place, so the conversation the terminal shows no longer has it ({@link PromptRewinds}). Sent on, so that a chat that showed it can
+   * take it away. Never for a prompt Claude Code went on with.
    */
-  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn";
+  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn" | "user_message_retracted";
   update: Record<string, unknown>;
   /**
    * When Claude Code wrote the entry (its `timestamp`, ms since the epoch), absent when the entry does not say. The event goes out
@@ -1743,13 +1999,64 @@ export function unwrapPasted(text: string): string {
  * the line is never written back, and nothing here runs.
  */
 export function transcriptUpdates(line: string): TranscriptUpdate[] {
+  const doc = parseLine(line);
+  return doc ? docUpdates(doc) : [];
+}
+
+function parseLine(line: string): Record<string, unknown> | null {
   let doc: unknown;
-  try { doc = JSON.parse(line); } catch { return []; }
-  if (!isObject(doc)) return [];
-  const out = updatesOf(doc);
+  try { doc = JSON.parse(line); } catch { return null; }
+  return isObject(doc) ? doc : null;
+}
+
+/** When Claude Code wrote the entry (ms since the epoch), undefined when it does not say. */
+function docTime(doc: Record<string, unknown>): number | undefined {
   const at = typeof doc.timestamp === "string" ? Date.parse(doc.timestamp) : NaN;
-  if (Number.isFinite(at) && at > 0) for (const u of out) u.at = at;
+  return Number.isFinite(at) && at > 0 ? at : undefined;
+}
+
+function docUpdates(doc: Record<string, unknown>): TranscriptUpdate[] {
+  const out = updatesOf(doc);
+  const at = docTime(doc);
+  if (at !== undefined) for (const u of out) u.at = at;
   return out;
+}
+
+/**
+ * What an entry is to the watch for prompts that were taken back ({@link PromptRewinds}), null when it says nothing of where it
+ * hangs: a line with no id, a sub-agent's, a kind of line that is no part of the conversation, or one with no `parentUuid` field.
+ */
+function rewindEntry(doc: Record<string, unknown>, updates: TranscriptUpdate[]): RewindEntry | null {
+  if (doc.isSidechain === true || typeof doc.uuid !== "string" || !doc.uuid) return null;
+  if (doc.type !== "user" && doc.type !== "assistant" && doc.type !== "attachment" && doc.type !== "system") return null;
+  const parent = doc.parentUuid;
+  if (parent !== null && typeof parent !== "string") return null;
+  const kind = updates.some((u) => u.type === "user_message_chunk") ? "prompt" : doc.type === "attachment" ? "attachment" : "other";
+  return { uuid: doc.uuid, parent, kind };
+}
+
+/**
+ * What a transcript line too long to be read (a `prompt_snapshot` attachment can pass a megabyte) is to the watch for prompts taken back,
+ * from its start (`{"parentUuid":…,"isSidechain":…,`) and its end (`…,"type":"attachment","uuid":"…","timestamp":…`), which is where
+ * Claude Code writes them: an attachment under a prompt keeps the prompt waiting, and the prompt that follows the attachment is still
+ * known to follow it. `null`: a sub-agent's line, or one whose place cannot be told (then what is waiting is let go, see the caller).
+ */
+function oversizedEntry(head: string, tail: string): RewindEntry | null | "unknown" {
+  if (/"isSidechain":true/.test(head)) return null;
+  const parent = /^\{"parentUuid":(?:null|"([^"]{1,64})")/.exec(head);
+  const own = /"type":"(attachment|user|assistant|system)","uuid":"([^"]{1,64})"/.exec(tail);
+  const uuid = own?.[2] ?? [...tail.matchAll(/"uuid":"([^"]{1,64})"/g)].at(-1)?.[1];
+  if (!parent || !uuid) return "unknown";
+  return { uuid, parent: parent[1] ?? null, kind: own?.[1] === "attachment" ? "attachment" : "other" };
+}
+
+/** Removes the updates of the prompt `id` from `updates` (all its blocks of text); whether there were any. */
+function dropPrompt(updates: TranscriptUpdate[], id: string): boolean {
+  let kept = 0;
+  for (const u of updates) if (!(u.type === "user_message_chunk" && u.update.messageId === id)) updates[kept++] = u;
+  const dropped = updates.length - kept;
+  updates.length = kept;
+  return dropped > 0;
 }
 
 function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
@@ -1775,7 +2082,9 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
       if (!isPersonPrompt(user, t)) return t.trimStart().startsWith(INTERRUPTED) ? [{ type: "turn_interrupted", update: {} }] : [];
       t = unwrapPasted(t);
     }
-    return [{ type, update: { sessionUpdate: type, content: { type: "text", text: t } } }];
+    // (a person's prompt carries its entry's id, so that a later `user_message_retracted` can name it)
+    const messageId = type === "user_message_chunk" && typeof user.uuid === "string" && user.uuid ? { messageId: user.uuid } : {};
+    return [{ type, update: { sessionUpdate: type, content: { type: "text", text: t }, ...messageId } }];
   };
   if (typeof msg.content === "string") return text(doc.type === "user" ? "user_message_chunk" : "agent_message_chunk", msg.content);
   if (!Array.isArray(msg.content)) return [];
@@ -1835,8 +2144,17 @@ const TAIL_READ_BYTES = 256 * 1024;
 const TAIL_LOOK_BYTES = 32 * 1024 * 1024;
 /** A line longer than this (one huge tool result) is skipped rather than held. */
 const TAIL_MAX_LINE = 1024 * 1024;
+/** Of a line too long to hold, the start and the end are kept, to tell where it hangs in the conversation (see {@link oversizedEntry}). */
+const SKIP_HEAD = 512;
+const SKIP_TAIL = 1024;
 /** How many of the backlog's updates are passed on. */
 export const TAIL_BACKLOG_UPDATES = 20;
+/**
+ * How much of the end of a transcript a watch that starts again from its end reads, to know which prompts nothing has come of yet: the
+ * attachments Claude Code writes under a prompt are large (a `prompt_snapshot` is 0.2 MB and more, and the first prompt of a
+ * conversation has several), so the prompt can lie that far from the end by the time the prompt that replaces it is written.
+ */
+const TAIL_SEED_BYTES = 4 * 1024 * 1024;
 
 /**
  * Follows a transcript another process is writing, from its end, by reading it: the file is opened read-only and nothing
@@ -1848,10 +2166,44 @@ export class TranscriptTail {
   private offset: number | null = null;
   private partial = "";
   private skipping = false;
+  /** Of a line being skipped (too long to hold), its start and its end so far. */
+  private skipHead = "";
+  private skipTail = "";
   /** A read can end inside a character; the decoder keeps its first bytes for the next one. */
   private decoder = new StringDecoder("utf8");
+  /** Which prompts Claude Code took back into the terminal's box, as the lines read so far say. */
+  private readonly rewinds = new PromptRewinds();
+  /** The prompts taken back in what a watch that starts again read of the end (see {@link fromEnd}), told with the next look. */
+  private carried: TranscriptUpdate[] = [];
 
   constructor(private readonly locate: () => string | null) {}
+
+  /**
+   * Appends to `out` the updates of whole transcript lines, in order. A prompt that a later line takes back ({@link PromptRewinds}) is
+   * not sent when its update is already in `out` (the look's own, whichever read of it it came in: the chat is shown only the prompt that
+   * stayed); one that went out in an earlier look is told as `user_message_retracted`, right before the line that took it back.
+   */
+  private fold(lines: readonly string[], out: TranscriptUpdate[], told = false): void {
+    for (const line of lines) {
+      const doc = line ? parseLine(line) : null;
+      if (!doc) continue;
+      const updates = docUpdates(doc);
+      this.see(rewindEntry(doc, updates), out, docTime(doc), told);
+      for (const u of updates) out.push(u);
+    }
+  }
+
+  /**
+   * The prompts `entry` takes back are dropped from `out` when their update is in it, and told as taken back unless they were dropped;
+   * `told`: told all the same.
+   */
+  private see(entry: RewindEntry | null, out: TranscriptUpdate[], at: number | undefined, told = false): void {
+    for (const id of entry ? this.rewinds.see(entry) : []) {
+      // (dropped from `out` when it is there; `told`: told all the same, for a chat that may have shown the prompt in an earlier watch)
+      if (dropPrompt(out, id) && !told) continue;
+      out.push({ type: "user_message_retracted", update: { messageId: id }, ...(at !== undefined ? { at } : {}) });
+    }
+  }
 
   /** The last updates already in the transcript (at most {@link TAIL_BACKLOG_UPDATES}); from here on `poll()` reads what is new. */
   backlog(): TranscriptUpdate[] {
@@ -1866,14 +2218,20 @@ export class TranscriptTail {
       const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, start) : 0;
       this.offset = start + n;
       this.decoder = new StringDecoder("utf8");
+      this.rewinds.reset();
+      this.skipping = false;
       // Through the decoder: a read that ends inside a character keeps its first bytes for the next poll.
       let text = this.decoder.write(buf.subarray(0, n));
       // The first line is cut in the middle unless the read began at the start.
       if (start > 0) text = text.slice(text.indexOf("\n") + 1);
       const end = text.lastIndexOf("\n");
       this.partial = end === text.length - 1 ? "" : text.slice(end + 1);
-      const updates = text.slice(0, end + 1).split("\n").flatMap((l) => (l ? transcriptUpdates(l) : []));
-      return updates.slice(-TAIL_BACKLOG_UPDATES);
+      const updates: TranscriptUpdate[] = [];
+      // (a prompt put back in what is read is told as taken back all the same: a chat that showed it in an earlier watch of this
+      // conversation must take it away)
+      this.fold(text.slice(0, end + 1).split("\n"), updates, true);
+      const from = updates.length - TAIL_BACKLOG_UPDATES;
+      return updates.filter((u, i) => i >= from || u.type === "user_message_retracted");
     } catch {
       return [];
     } finally {
@@ -1881,16 +2239,63 @@ export class TranscriptTail {
     }
   }
 
-  /** Start from the end without reading what is there (a watcher that was already following, after a restart). */
+  /**
+   * Start from the end (the end of the last whole line: one still being written is read whole by the next look) without telling what is
+   * there (a watcher that was already following, after a restart: what was written while
+   * the connector was down is not sent, as for every event). What is there is read all the same, up to the very point the watch starts
+   * from, to know which prompts nothing has come of yet, and the prompts taken back in it are told with the next look: a prompt shown
+   * before the restart that a prompt written while the connector was down took back goes from the chat all the same (told twice for
+   * one that was told before, which a chat takes no notice of), and one a prompt written after it takes back is still known.
+   */
   fromEnd(): void {
     const file = this.locate();
-    try { this.offset = file ? fs.statSync(file).size : null; } catch { this.offset = null; }
     this.partial = "";
+    this.skipping = false;
     this.decoder = new StringDecoder("utf8");
+    this.rewinds.reset();
+    this.carried = [];
+    this.offset = null;
+    if (!file) return;
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(file, "r");
+      const size = fs.fstatSync(fd).size;
+      this.offset = size;
+      this.offset = this.seed(fd, size);
+    } catch {
+      /* not there (or unread): from its start when it comes; a prompt shown before is then not taken back, as before */
+    } finally {
+      if (fd !== null) try { fs.closeSync(fd); } catch { /* closed */ }
+    }
   }
 
-  /** What was appended since the last look. */
+  /**
+   * Reads the last {@link TAIL_SEED_BYTES} of the first `size` bytes, whole lines only, for the watch of prompts taken back, and tells
+   * where the whole lines end: a line still being written is left to the next look, which reads it from its start.
+   */
+  private seed(fd: number, size: number): number {
+    const start = Math.max(0, size - TAIL_SEED_BYTES);
+    const buf = Buffer.alloc(size - start);
+    const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, start) : 0;
+    const last = buf.subarray(0, n).lastIndexOf(0x0a);
+    let text = new StringDecoder("utf8").write(buf.subarray(0, last + 1));
+    if (start > 0) text = text.slice(text.indexOf("\n") + 1);   // (the first line is cut in the middle unless the read began at the start)
+    const seen: TranscriptUpdate[] = [];
+    this.fold(text.split("\n"), seen, true);
+    this.carried = seen.filter((u) => u.type === "user_message_retracted");
+    // (no line end in what was read: nothing to go back to)
+    return last >= 0 ? start + last + 1 : size;
+  }
+
+  /** What was appended since the last look, after the prompts a restarted watch found taken back (see {@link fromEnd}). */
   poll(): TranscriptUpdate[] {
+    const carried = this.carried;
+    this.carried = [];
+    const got = this.look();
+    return carried.length > 0 ? [...carried, ...got] : got;
+  }
+
+  private look(): TranscriptUpdate[] {
     const file = this.locate();
     if (!file) return [];
     let fd: number | null = null;
@@ -1898,7 +2303,7 @@ export class TranscriptTail {
       fd = fs.openSync(file, "r");
       const size = fs.fstatSync(fd).size;
       if (this.offset === null) this.offset = 0;   // it did not exist when the watch began: all of it is new
-      if (size < this.offset) { this.offset = size; this.partial = ""; this.decoder = new StringDecoder("utf8"); return []; }
+      if (size < this.offset) { this.offset = size; this.partial = ""; this.skipping = false; this.decoder = new StringDecoder("utf8"); this.rewinds.reset(); return []; }
       if (size === this.offset) return [];
       const out: TranscriptUpdate[] = [];
       const until = Math.min(size, this.offset + TAIL_LOOK_BYTES);
@@ -1909,7 +2314,7 @@ export class TranscriptTail {
         try { n = fs.readSync(fd, buf, 0, Math.min(buf.length, until - this.offset), this.offset); } catch { break; }
         if (n <= 0) break;
         this.offset += n;
-        out.push(...this.take(this.decoder.write(buf.subarray(0, n))));
+        this.take(this.decoder.write(buf.subarray(0, n)), out);
       }
       return out;
     } catch {
@@ -1919,18 +2324,45 @@ export class TranscriptTail {
     }
   }
 
-  private take(chunk: string): TranscriptUpdate[] {
-    const text = this.partial + chunk;
+  private take(chunk: string, out: TranscriptUpdate[]): void {
+    let more = chunk;
+    if (this.skipping) {
+      // (the rest of a line too long to hold: only its end is kept)
+      const nl = more.indexOf("\n");
+      if (nl < 0) { this.skipTail = (this.skipTail + more).slice(-SKIP_TAIL); return; }
+      this.skipTail = (this.skipTail + more.slice(0, nl)).slice(-SKIP_TAIL);
+      this.skipping = false;
+      this.skipped(out);
+      more = more.slice(nl + 1);
+    }
+    const text = this.partial + more;
     const end = text.lastIndexOf("\n");
     if (end < 0) {
       this.partial = text;
-      if (this.partial.length > TAIL_MAX_LINE) { this.partial = ""; this.skipping = true; }
-      return [];
+      if (this.partial.length > TAIL_MAX_LINE) this.startSkipping();
+      return;
     }
     this.partial = text.slice(end + 1);
     const lines = text.slice(0, end).split("\n");
-    if (this.skipping) { lines.shift(); this.skipping = false; }   // the rest of a line too long to hold
-    if (this.partial.length > TAIL_MAX_LINE) { this.partial = ""; this.skipping = true; }
-    return lines.flatMap((l) => (l ? transcriptUpdates(l) : []));
+    if (this.partial.length > TAIL_MAX_LINE) this.startSkipping();
+    this.fold(lines, out);
+  }
+
+  /** The line being held is too long: it is let go, but for its start and its end. */
+  private startSkipping(): void {
+    this.skipHead = this.partial.slice(0, SKIP_HEAD);
+    this.skipTail = this.partial.slice(-SKIP_TAIL);
+    this.partial = "";
+    this.skipping = true;
+  }
+
+  /** A line too long to hold ended: it says nothing to show, but where it hangs matters to the watch for prompts taken back. */
+  private skipped(out: TranscriptUpdate[]): void {
+    const entry = oversizedEntry(this.skipHead, this.skipTail);
+    // (a line whose place cannot be told may be anything under a prompt: what waits is let go rather than taken back wrongly)
+    if (entry === "unknown") this.rewinds.reset();
+    else this.see(entry, out, undefined);
+    this.skipHead = "";
+    this.skipTail = "";
   }
 }

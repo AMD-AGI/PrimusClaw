@@ -6,6 +6,7 @@ import { isKnownCommand } from "../commands/names.js";
 import { exactCommand } from "../understanding/commands.js";
 import { commandArgs, menuCommand, parseLinkCode } from "../commands/parse.js";
 import type { JsonObject } from "../json.js";
+import { errorName } from "../errors.js";
 import { routingText } from "../locales/routing.js";
 import type { ClickHandler, MessageRoute } from "../ports/routing.js";
 import type { InboundAction, InboundMessage } from "../ports/surface.js";
@@ -106,21 +107,50 @@ export class PersonalRouter {
   }
 
   private async message(message: InboundMessage, chat: Chat): Promise<void> {
-    const { assistant, remote } = this.ctx.deps;
+    const { remote } = this.ctx.deps;
     const userId = chat.sender.id;
     // The assistant understands this person's messages: only an exact command is read here
-    const understood = assistant.understands(userId);
+    const { understood, unreached } = this.reading(userId);
     const choice = message.choice === true; // (a pick on the assistant's choice card: an answer, never a command)
     const switching = understood && !choice && remote.enabled && switchCommand(message.text) !== null;
     const forAssistant =
       understood && (choice || !exactCommand(message.text, { menuCommand, isKnownCommand })) && !switching;
     const text = understood && !choice ? menuCommand(message.text) : this.text.textOf(message);
     learnLang(this.ctx.deps.store, userId, message.text);
+    // (before the rule layer, which may take the message: the person is told on the first message of theirs that goes the ordinary way)
+    if (unreached) await this.toldOnFallback(chat);
     if (!choice && (await this.beforeCredential(message, chat, text, forAssistant))) return;
     const key = await this.ctx.credentials.credential(chat, true);
     if (key === undefined) return;
     if (forAssistant && !this.text.talksToAgent(message)) await this.text.understand(message, chat, key);
     else await this.text.onText(message, chat, key);
+  }
+
+  /**
+   * Whether the assistant reads this person's messages first now (`understood`), and whether it is set to but cannot be reached
+   * (`unreached`). A person it cannot reach is read the ordinary way, as one who is not listed is (the rule layer, then the
+   * assistant or a turn of Claw's), not told "cannot reach" and left with no turn.
+   */
+  private reading(userId: string): { readonly understood: boolean; readonly unreached: boolean } {
+    const { assistant } = this.ctx.deps;
+    const listed = assistant.understands(userId);
+    const understood = listed && assistant.reachable(userId);
+    return { understood, unreached: listed && !understood };
+  }
+
+  /**
+   * A person the assistant is set to read first but cannot reach now, whose message goes the ordinary way: told once, where
+   * confirming their identity would help, with the card that does it. A card that cannot be sent is logged and does not fail
+   * their message.
+   */
+  private async toldOnFallback(chat: Chat): Promise<void> {
+    const { logger } = this.ctx.deps;
+    logger.info("the assistant cannot be reached for a person it reads first; the message goes the ordinary way");
+    try {
+      await this.ctx.credentials.identityAfterFallback(chat);
+    } catch (error) {
+      logger.warn("the card that confirms a person's identity could not be sent", { error: errorName(error) });
+    }
   }
 
   /** What a 1:1 message can do with no account: true when it was taken. */

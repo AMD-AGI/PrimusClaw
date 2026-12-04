@@ -159,6 +159,7 @@ export class TurnEngine implements TurnRunner {
     const review = run.review?.turn;
     return {
       key: run.credential,
+      ...(run.modelKey ? { modelKey: run.modelKey } : {}),
       text: run.text,
       idempotencyKey: run.messageId,
       publicBaseUrl: this.deps.publicBaseUrl,

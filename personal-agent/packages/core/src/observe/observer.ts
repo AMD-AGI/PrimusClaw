@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+import { isApiKey } from "../claw/credential.js";
 import { ClawAnswerInvalid, ClawError, ClawUnreachable, errorKind } from "../claw/errors.js";
 import type { JsonObject } from "../json.js";
 import { OBSERVE_TEXT as T } from "../locales/observe.js";
@@ -211,7 +212,12 @@ export class Observer implements Observing {
       return reopen();
     }
     try {
-      await this.deps.assistant.send(key, sessionId, request, plugin(this.deps.pluginId));
+      // (a person's token carries no key where the identity service verifies callers: their linked key goes beside it, as for a turn)
+      const linked = isApiKey(key) ? null : this.deps.links.getKey(card.userId);
+      await this.deps.assistant.send(key, sessionId, request, {
+        ...plugin(this.deps.pluginId),
+        ...(linked === null || linked === "" ? {} : { modelKey: linked }),
+      });
     } catch (err) {
       if (!isClawFailure(err)) throw err;
       this.deps.log.warn("observe: an accepted suggestion was not taken", { why: errorKind(err) });

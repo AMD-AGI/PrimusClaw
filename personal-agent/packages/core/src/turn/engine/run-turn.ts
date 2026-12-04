@@ -9,7 +9,10 @@
 
 import { errorName } from "../../errors.js";
 import type { SuggestedReply } from "../../ports/surface.js";
+import { keyNeededText } from "../../locales/key-needed.js";
+import { linkPage } from "../../locales/link.js";
 import { SUGGESTED_REPLIES, turnEnglish, turnText } from "../../locales/turn.js";
+import { PLATFORM_KEY_REQUIRED } from "../../protocol.js";
 import { pyStrip } from "../../text/py-text.js";
 import { deepLink } from "../answer-parts.js";
 import { sleepSeconds } from "../ports.js";
@@ -262,6 +265,13 @@ class TurnRun {
     }
     this.tell("failed");
     const review = Boolean(ctx.request.actingAs);
+    if (!review && err.status === 403 && err.code === PLATFORM_KEY_REQUIRED) {
+      // Claw holds no key of this person's to run the turn on: only they can link one, and nothing is wrong with the work.
+      const { channel, name } = ctx.deps.surface.caps;
+      const page = linkPage(ctx.request.publicBaseUrl, channel);
+      await this.status.finish([keyNeededText.in(langOf(ctx)).keyNeeded({ page, channel: name })]);
+      return;
+    }
     ctx.record.refusal = review && err.status === 401 ? err : undefined;
     await this.status.finish([resultLead(ctx, this.state) + clawFailure(ctx.deps.errors, err, review)]);
     await offerReport(ctx);

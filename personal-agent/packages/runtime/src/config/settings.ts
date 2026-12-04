@@ -176,16 +176,9 @@ function assistantSettings(read: EnvReader): AssistantSettings {
     throw new ConfigError(`ASSISTANT_REPLY_WINDOW_SECONDS must be a positive number of seconds, not ${pyRepr(window)}`);
   }
   const enabled = read.isOn("ASSISTANT_ENABLED");
-  const understanding = read.switch("PA_ASSISTANT_UNDERSTANDING", false);
   const users = new Set(read.list("ASSISTANT_USERS", true));
-  const listed = new Set(read.list("PA_ASSISTANT_UNDERSTANDING_USERS", true));
-  const understandingUsers = understanding ? (listed.size > 0 ? listed : users) : new Set<string>();
-  if (understanding && understandingUsers.size === 0) {
-    throw new ConfigError(
-      `${read.source("PA_ASSISTANT_UNDERSTANDING")} is on but ${read.source("PA_ASSISTANT_UNDERSTANDING_USERS")} names nobody (and ASSISTANT_USERS is empty)`,
-    );
-  }
-  if (understandingUsers.size > 0 && !enabled) {
+  const { everybody, understandingUsers } = understandingOf(read, users);
+  if ((everybody || understandingUsers.size > 0) && !enabled) {
     throw new ConfigError(`${read.source("PA_ASSISTANT_UNDERSTANDING")} needs ASSISTANT_ENABLED`);
   }
   if (users.size > 0 && [...understandingUsers].some((u) => !users.has(u))) {
@@ -197,8 +190,25 @@ function assistantSettings(read: EnvReader): AssistantSettings {
     enabled,
     users,
     replyWindowSeconds: seconds === undefined ? ASSISTANT_REPLY_WINDOW_SECONDS : Number(seconds),
+    understandingAll: everybody,
     understandingUsers,
   };
+}
+
+/**
+ * Whom the assistant reads first (PA_ASSISTANT_UNDERSTANDING): with the switch on, nobody named and the assistant on for everybody
+ * (no ASSISTANT_USERS), or "*" in the list, everybody the assistant is on for (`everybody`: a flag, so no list of every id is
+ * needed). Otherwise the people named, else ASSISTANT_USERS; nobody with the switch off.
+ */
+function understandingOf(
+  read: EnvReader,
+  users: ReadonlySet<string>,
+): { readonly everybody: boolean; readonly understandingUsers: ReadonlySet<string> } {
+  if (!read.switch("PA_ASSISTANT_UNDERSTANDING", false)) return { everybody: false, understandingUsers: new Set() };
+  const listed = new Set(read.list("PA_ASSISTANT_UNDERSTANDING_USERS", true));
+  if (listed.has("*") || (listed.size === 0 && users.size === 0))
+    return { everybody: true, understandingUsers: new Set() };
+  return { everybody: false, understandingUsers: listed.size > 0 ? listed : users };
 }
 
 function directChat(read: EnvReader): Settings["directChat"] {

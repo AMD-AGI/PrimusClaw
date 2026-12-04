@@ -36,6 +36,7 @@ import {
   MAX_CONCURRENT, MAX_RESIDENT, TASK_POISON_DELIVERY_COUNT, AUTH_INTERNAL_TOKEN,
   SAFE_API_URL,
   BRAIN_BUNDLED_HANDS_BINARY,
+  CLAW_DEPLOY_ROOT,
   BRAIN_VERSION,
   BRAIN_REGISTRY_BUCKET, BRAIN_REGISTRY_TTL_MS, BRAIN_TOMBSTONES_BUCKET,
   LOCK_REFRESH_INTERVAL_MS, TASK_LOCK_DEAD_HOLDER_MS,
@@ -60,6 +61,7 @@ import {
 } from "./config.js";
 import { existsSync, createReadStream } from "fs";
 import { initDagHandles } from "./sandbox/handles.js";
+import { primeBundledHandsSha256 } from "./sandbox/hands-digest.js";
 import { initBgHandleRows } from "./sandbox/bg-row-store.js";
 import {
   assertReservedKeysFree, bindHandsKv, isValidHandsToken,
@@ -907,6 +909,14 @@ async function main(): Promise<void> {
   // refuses its own configuration must refuse it while it is still holding
   // nothing.
   const capacity = proveKeepaliveCapacity();
+  // The Hands binary on shared storage is run only as a copy that hashes to this Brain's own
+  // (sandbox/hands-digest.ts), so the digest is taken before anything can start a sandbox. Not
+  // taken where there is no shared storage: nothing would use it.
+  if (CLAW_DEPLOY_ROOT) {
+    const handsSha256 = await primeBundledHandsSha256();
+    if (handsSha256) logger.info({ sha256: handsSha256 }, "brain.hands_digest.ready");
+    else logger.warn({ path: BRAIN_BUNDLED_HANDS_BINARY }, "brain.hands_digest.unavailable: the shared-storage Hands source is off");
+  }
   // Off unless IDENTITY_CLIENT_ENABLED is set; nothing in Brain uses it yet.
   startIdentityClient(logger);
   const jsm = await initializeInfrastructure();

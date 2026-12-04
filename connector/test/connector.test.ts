@@ -23,6 +23,13 @@ const make = async (o: Parameters<typeof Harness.create>[0] = {}) => { const h =
 after(async () => { for (const h of hs) await h.close(); });
 
 const alive = (pid: number) => processStart(pid) !== null;
+/** The pid of each adapter the connector starts, noted as it is recorded: with a short `idleMs` an adapter is recycled (and gone from `registry.list()`) before a slow runner asks. */
+const recordedAdapters = (h: Harness): number[] => {
+  const pids: number[] = [];
+  const add = h.connector.registry.add.bind(h.connector.registry);
+  h.connector.registry.add = (rec) => { pids.push(rec.pid); return add(rec); };
+  return pids;
+};
 const fileExists = (p: string) => fs.existsSync(p);
 
 describe("identity, heartbeat and presence", () => {
@@ -1418,8 +1425,9 @@ describe("kill switch", () => {
 describe("sessions over time", () => {
   test("an idle session loses its process and comes back on the next prompt, locked into the ask mode again even though the adapter resets it", async () => {
     const h = await make({ env: { FAKE_RESUME_RESETS: "bypassPermissions" }, timing: { idleMs: 800 } });
+    const adapters = recordedAdapters(h);
     const sid = await h.newSession();
-    const pid = h.connector.registry.list()[0]!.pid;
+    const pid = adapters[0]!;
     await h.claw.until("recycled", () => !alive(pid));
     assert.ok(h.audit().some((a) => a.kind === "adapter_recycled"));
     h.prompt(sid, "write back.txt");
@@ -1461,8 +1469,9 @@ describe("sessions over time", () => {
   });
   test("an adapter that cannot resume falls back to load, and the replayed history is marked as a replay", async () => {
     const h = await make({ env: { FAKE_NO_RESUME: "1" }, timing: { idleMs: 800 } });
+    const adapters = recordedAdapters(h);
     const sid = await h.newSession();
-    const pid = h.connector.registry.list()[0]!.pid;
+    const pid = adapters[0]!;
     await h.claw.until("recycled", () => !alive(pid));
     h.prompt(sid, "say fresh");
     await h.turnEnd(sid);

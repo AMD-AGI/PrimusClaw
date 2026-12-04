@@ -71,29 +71,88 @@ it("without words the reply closes the receipt as it is", async () => {
 });
 
 it("a reply that is not what was streamed replaces those words", async () => {
+  // (the stream is closed with the words it has, which Teams takes, and that message is edited into the reply)
   const { stream, receipt } = await opened();
   receipt.showText("已把 Primus");
   await flushMicrotasks();
   assert.ok(await receipt.deliver(text("这个 review 交给了 Robin。"), "这个 review 交给了 Robin。"));
-  assert.deepEqual(stream.finals(), ["这个 review 交给了 Robin。"]);
+  assert.deepEqual(stream.finals(), ["已把 Primus"]);
+  assert.deepEqual(stream.ops.at(-1), { op: "update", id: "stream-1", message: text("这个 review 交给了 Robin。") });
 });
 
 it("a refused replacing final is edited into place and deleted when it cannot be", async () => {
+  // (Teams refuses a final that does not contain what was streamed, and the stream is then over for the worker: such a final is never sent first)
   const { stream, receipt } = await opened();
   stream.refuseShrinkingFinal = true;
+  stream.endsOnRefusedFinal = true;
   receipt.showText("words");
   await flushMicrotasks();
   assert.ok(await receipt.deliver(text("other"), "other"));
+  assert.deepEqual(stream.refusedFinals, [], "no final was sent that Teams refuses");
   assert.deepEqual(stream.finals(), ["words"]);
   assert.deepEqual(stream.ops.at(-1), { op: "update", id: "stream-1", message: text("other") });
 
   const second = await opened();
   second.stream.refuseShrinkingFinal = true;
+  second.stream.endsOnRefusedFinal = true;
   second.stream.refuseUpdates = true;
   second.receipt.showText("words");
   await flushMicrotasks();
   assert.equal(await second.receipt.deliver(text("other"), "other"), false);
+  assert.deepEqual(second.stream.finals(), ["words"]);
   assert.deepEqual(second.stream.ops.at(-1), { op: "delete", id: "stream-1" });
+});
+
+it("a final with the streamed words that fails is tried once more, then the reply itself is the last final to try", async () => {
+  const { stream, receipt } = await opened();
+  stream.failFinals = 1; // (a moment's failure of the channel: the stream is still open)
+  receipt.showText("words");
+  await flushMicrotasks();
+  assert.ok(await receipt.deliver(text("other"), "other"));
+  assert.deepEqual(stream.refusedFinals, ["words"]);
+  assert.deepEqual(stream.finals(), ["words"], "the second try closed the stream with the words");
+  assert.deepEqual(stream.ops.at(-1), { op: "update", id: "stream-1", message: text("other") });
+
+  const twice = await opened();
+  twice.stream.failFinals = 2;
+  twice.receipt.showText("words");
+  await flushMicrotasks();
+  assert.ok(await twice.receipt.deliver(text("other"), "other"));
+  assert.deepEqual(twice.stream.refusedFinals, ["words", "words"]);
+  assert.deepEqual(twice.stream.finals(), ["other"], "the reply itself was the last final to try");
+
+  const lost = await opened();
+  lost.stream.failFinals = 3;
+  lost.receipt.showText("words");
+  await flushMicrotasks();
+  assert.equal(await lost.receipt.deliver(text("other"), "other"), false);
+  assert.deepEqual(lost.stream.refusedFinals, ["words", "words", "other"]);
+  assert.deepEqual(
+    lost.stream.ops.map((o) => o.op),
+    ["emit"],
+    "nothing was closed, edited or deleted",
+  );
+});
+
+it("a stream with no id to edit its message by is closed with the reply itself, and the reply is said on its own when that is refused", async () => {
+  const { stream, receipt } = await opened();
+  stream.closable = false;
+  receipt.showText("words");
+  await flushMicrotasks();
+  assert.ok(await receipt.deliver(text("other"), "other"));
+  assert.deepEqual(stream.finals(), ["other"]);
+
+  const refused = await opened();
+  refused.stream.closable = false;
+  refused.stream.refuseShrinkingFinal = true;
+  refused.receipt.showText("words");
+  await flushMicrotasks();
+  assert.equal(await refused.receipt.deliver(text("other"), "other"), false);
+  assert.deepEqual(
+    refused.stream.ops.map((o) => o.op),
+    ["emit"],
+    "nothing to edit or delete: no message id",
+  );
 });
 
 it("a long reply streamed whole with a trailing blank is not said again", async () => {
@@ -117,12 +176,99 @@ it("a view after streamed words closes the stream with the words and is a messag
 
 it("words known not to be said are not streamed and not closed in", async () => {
   const { stream, receipt, clock } = await opened("en");
+  const background = "This is running in the background; I will message you here when it is done.";
   receipt.showText("half a refused say");
   await flushMicrotasks();
   receipt.voidText();
   receipt.showText("half a refused say and more");
   await clock.advance(RECEIPT_CLOSE_SECONDS * 1000);
+  // (the words already streamed cannot be taken back: the stream closes with them and they are edited into the notice)
+  assert.deepEqual(
+    stream.ops.map((o) => (o.op === "emit" ? o.text : o.op)),
+    ["half a refused say", "final", "update"],
+  );
+  assert.deepEqual(stream.finals(), ["half a refused say"]);
+  assert.deepEqual(stream.ops.at(-1), { op: "update", id: "stream-1", message: text(background) });
+});
+
+it("a receipt whose words were voided closes with its notice as the final when its stream cannot be edited", async () => {
+  const { stream, receipt, clock } = await opened("en");
+  stream.closable = false; // (a channel that cannot edit its messages, or a stream with no id)
+  receipt.showText("half a refused say");
+  await flushMicrotasks();
+  receipt.voidText();
+  await clock.advance(RECEIPT_CLOSE_SECONDS * 1000);
   assert.deepEqual(stream.finals(), ["This is running in the background; I will message you here when it is done."]);
+});
+
+it("words voided while their update waits for its turn in the throttle are never sent", async () => {
+  const { stream, receipt } = await opened("en");
+  stream.holdUpdates = true;
+  receipt.showText("first words");
+  await flushMicrotasks();
+  stream.releaseUpdate(); // (the first update goes at once)
+  await flushMicrotasks();
+  receipt.showText("first words and more");
+  await flushMicrotasks();
+  assert.equal(stream.waitingUpdates, 1, "the second update waits for its turn");
+  receipt.voidText(); // (the say was refused)
+  await flushMicrotasks();
+  assert.equal(stream.waitingUpdates, 0, "the update that waited was given up");
+  stream.releaseUpdate(); // (its turn comes)
+  await flushMicrotasks();
+  assert.deepEqual(
+    stream.ops.map((o) => (o.op === "emit" ? o.text : o.op)),
+    ["first words"],
+  );
+  assert.equal(stream.streamed, "first words");
+});
+
+it("words voided once their update is sent are carried on, and the reply that follows closes the stream over them", async () => {
+  const { stream, receipt } = await opened("en");
+  stream.holdUpdates = true;
+  stream.holdAnswers = true;
+  receipt.showText("words of a say that was refused");
+  await flushMicrotasks();
+  stream.releaseUpdate(); // (the update is sent; the channel has not answered yet)
+  await flushMicrotasks();
+  receipt.voidText(); // (the say was refused)
+  const delivered = receipt.deliver(text("the rewritten reply"), "the rewritten reply");
+  await flushMicrotasks();
+  assert.equal(stream.unansweredUpdates, 1, "the update that was sent is not given up");
+  stream.answerUpdate();
+  assert.ok(await delivered);
+  // (the channel holds those words: the stream is closed with them, whatever the reply is, and they are edited into it)
+  assert.deepEqual(stream.finals(), ["words of a say that was refused"]);
+  assert.deepEqual(stream.ops.at(-1), { op: "update", id: "stream-1", message: text("the rewritten reply") });
+});
+
+it("a status update that waits for its turn is not given up by words being voided", async () => {
+  const { stream, receipt } = await opened("en");
+  stream.holdUpdates = true;
+  receipt.showStep("Looking up");
+  await flushMicrotasks();
+  receipt.voidText();
+  await flushMicrotasks();
+  stream.releaseUpdate();
+  await flushMicrotasks();
+  assert.deepEqual(
+    stream.ops.map((o) => (o.op === "inform" ? o.text : o.op)),
+    ["Looking up"],
+  );
+});
+
+it("the reply that follows words voided in the throttle is closed in without the voided words", async () => {
+  const { stream, receipt } = await opened("en");
+  stream.holdUpdates = true;
+  receipt.showText("words of a say that was refused");
+  await flushMicrotasks();
+  receipt.voidText();
+  await flushMicrotasks();
+  stream.releaseUpdate();
+  stream.holdUpdates = false;
+  assert.ok(await receipt.deliver(text("the rewritten reply"), "the rewritten reply"));
+  assert.deepEqual(stream.finals(), ["the rewritten reply"]);
+  assert.equal(stream.ops.filter((o) => o.op === "emit").length, 0);
 });
 
 it("a receipt that hears nothing closes itself in time keeping what it showed", async () => {

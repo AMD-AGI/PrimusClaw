@@ -18,6 +18,11 @@
  *   P6  what workers and models wrote reaches the router only as quoted data inside the untrusted block, under its preamble
  *   P7  each item says what it needs from the user in plain words, and when it was created and closed; a closed item needs nothing
  *   P8  the router is told the list wins over the conversation, and how to describe items: title and number, created, no internal words
+ *   P9  a task waiting for a seat's terminal says how long it has been queued, what the terminal reports (its activity and its last
+ *       transcript write) and whether text can be typed into it now; it is never told to end or close a terminal; the router is told it may
+ *       type the task in now when the user says not to wait, and says so by itself when the status looks wrong
+ *   P10 a "report progress" ask to a seat that runs on its own is answered from its latest conclusions, and an item queued for hours is never
+ *       taken for a new ask
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -272,17 +277,117 @@ test("P8 the router is told the list wins over the conversation, and how to desc
   assert.match(system, /Work items \(open ones, and ones closed in the last day; now is 2026-11-05 12:28 UTC; any other item is closed and needs nothing\):/);
 });
 
-test("P9 a task waiting for a seat's terminal is said to wait for the turn there to end, never for a quiet time", () => {
-  const waiting = (w: string) => itemStatus({
-    boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null, remote: { errand: { seat_id: "seat_1", alias: null, waiting: w } },
-  } as Parameters<typeof itemStatus>[0]);
-  const inTerminal = waiting("in_terminal");
-  assert.match(inTerminal, /^queued: .*a turn is running.*it is sent when that turn ends/, inTerminal);
-  assert.doesNotMatch(inTerminal, /minute|quiet/i, inTerminal);
-  // The section the router decides by says the same, and gives no waiting time either.
+test("P9 a task waiting for a seat's terminal says how long it has queued, what the terminal reports and whether it can be typed into", () => {
+  const NOW = new Date("2026-12-03T12:46:00Z");
+  const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+  const MIN = 60_000;
+  const H = 60 * MIN;
+  const waiting = (w: string, extra: Record<string, unknown> = {}) => itemStatus({
+    boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null,
+    remote: { machine: "m", agent: "a", session: "s", online: true, errand: { seat_id: "seat_1", alias: null, waiting: w, ...extra } },
+  } as Parameters<typeof itemStatus>[0], NOW);
+  // The case of 2026-12-03: queued for two days behind a terminal that reports it is working, whose transcript was last written long ago.
+  const stuck = waiting("in_terminal", { queued_at: ago(49 * H), waiting_since: ago(49 * H), terminal: { activity: "working", typed: true, last_write: ago(52 * H) } });
+  assert.match(stuck, /^queued 49 h: /, stuck);
+  assert.match(stuck, /open in a terminal/, stuck);
+  assert.match(stuck, /terminal reports it is working on a turn/, stuck);
+  assert.match(stuck, /transcript was last written 52 h ago/, stuck);
+  assert.match(stuck, /can be typed into it now/, stuck);
+  assert.match(stuck, /send_now/, stuck);
+  assert.match(stuck, /Claude Code starts it at once when no turn runs there, else queues it behind the turn there; with no free slot of the user's for another unfinished item it stays queued, and the answer says so/, stuck);
+  assert.match(stuck, /otherwise it is sent when the seat is next free: the turn there ends or, for a terminal at its prompt, the user has a free slot/, stuck);
+  assert.match(stuck, /status looks wrong/i, stuck);
+  assert.match(stuck, /tell the user/i, stuck);
+  // Never an instruction to end or close the terminal, and no promise of when it will go.
+  assert.doesNotMatch(stuck, /\b(end|close|exit|quit)\b[^.;]*\b(terminal|session)\b|when it is closed|quiet/i, stuck);
+  // A fresh queue behind a terminal that is writing: honest, and nothing looks wrong.
+  const fresh = waiting("in_terminal", { queued_at: ago(5 * MIN), terminal: { activity: "working", typed: true, last_write: ago(20_000) } });
+  assert.match(fresh, /^queued 5 min: /, fresh);
+  assert.match(fresh, /transcript was last written under 1 min ago/, fresh);
+  assert.doesNotMatch(fresh, /looks wrong/i, fresh);
+  // Over half an hour, but the transcript is being written: not suspect. Waiting for the person at the terminal: not suspect either.
+  assert.doesNotMatch(waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(3 * H), terminal: { activity: "working", typed: true, last_write: ago(2 * MIN) } }), /looks wrong/i);
+  const asking = waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(3 * H), terminal: { activity: "waiting_for_you", typed: true, last_write: ago(3 * H) } });
+  assert.match(asking, /waits for the person at the terminal/, asking);
+  assert.match(asking, /nothing is typed into a screen that asks the person a question, so it goes after they have answered and the turn there has ended, and send_now is refused while the question is on the screen/, asking);
+  assert.doesNotMatch(asking, /can be typed into it now/, asking);
+  assert.doesNotMatch(asking, /looks wrong/i, asking);
+  // At its prompt and still queued, or no write time known, over half an hour: wrong too.
+  const idle = waiting("in_terminal", { queued_at: ago(40 * MIN), terminal: { activity: "idle", typed: true, last_write: ago(39 * MIN) } });
+  assert.match(idle, /terminal reports it is at its prompt/, idle);
+  assert.match(idle, /status looks wrong/i, idle);
+  const unwritten = waiting("in_terminal", { queued_at: ago(40 * MIN), terminal: { activity: "working", typed: true, last_write: null } });
+  assert.match(unwritten, /no transcript write time is reported/, unwritten);
+  assert.match(unwritten, /status looks wrong/i, unwritten);
+  // Queued for hours behind another task of Claw's, and only now waiting for this terminal: it has not waited for the terminal long enough.
+  const lately = waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(5 * MIN), terminal: { activity: "working", typed: true, last_write: ago(2 * H) } });
+  assert.match(lately, /^queued 3 h: /, lately);
+  assert.doesNotMatch(lately, /looks wrong/i, lately);
+  // A task of Claw's runs in the seat now (this one kept the reason it queued for): it goes after that one, and nothing is offered meanwhile.
+  const busy = waiting("in_terminal", { queued_at: ago(10 * MIN), seat_busy: true, terminal: { activity: "idle", typed: true, last_write: ago(MIN) } });
+  assert.match(busy, /^queued 10 min: its seat is busy; it goes when the seat is free/, busy);
+  assert.doesNotMatch(busy, /send_now|typed into/, busy);
+  // Behind other tasks of the seat: only the head goes, and a send now never overtakes the ones ahead: nothing is offered.
+  const behind = waiting("in_terminal", { queued_at: ago(3 * H), waiting_since: ago(3 * H), ahead: [12, 14], terminal: { activity: "working", typed: true, last_write: ago(3 * H) } });
+  assert.match(behind, /^queued 3 h: it waits behind #12, #14 of that seat, which go first; it goes after them, and send_now is refused for it meanwhile/, behind);
+  assert.doesNotMatch(behind, /looks wrong|can be typed into/, behind);
+  // A machine the user no longer has: nothing goes to it, and that is not said as an offline machine that comes back.
+  const gone = itemStatus({
+    boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null,
+    remote: { machine: "", agent: "a", session: "s", online: false, removed: true, errand: { seat_id: "seat_1", alias: null, waiting: "in_terminal", queued_at: ago(3 * H) } },
+  } as Parameters<typeof itemStatus>[0], NOW);
+  assert.match(gone, /^queued 3 h: its seat's machine is no longer connected to the user, so it will not go/, gone);
+  assert.doesNotMatch(gone, /goes when the machine is back/, gone);
+  // A terminal that can only be watched cannot be typed into: said so, and no send_now offered.
+  const watched = waiting("in_terminal", { queued_at: ago(10 * MIN), terminal: { activity: "working", typed: false, last_write: ago(MIN) } });
+  assert.match(watched, /cannot be typed into/, watched);
+  assert.match(watched, /stays queued for as long as that conversation is open in that terminal, whatever its turn is doing/, watched);
+  assert.doesNotMatch(watched, /send_now|when that turn ends|for the turn there to end/, watched);
+  // Nothing known of the terminal now.
+  const unknown = waiting("in_terminal", { queued_at: ago(10 * MIN) });
+  assert.match(unknown, /^queued 10 min: .*no report from that terminal/, unknown);
+  // A machine that is offline reports nothing now: whatever its terminal last said is not said as if it were current.
+  const offline = itemStatus({
+    boardState: "in_progress", lastReportKind: null, outcome: null, pendingQuestion: null,
+    remote: { machine: "m", agent: "a", session: "s", online: false, errand: { seat_id: "seat_1", alias: null, waiting: "in_terminal", queued_at: ago(3 * H), terminal: { activity: "working", typed: true, last_write: ago(3 * H) } } },
+  } as Parameters<typeof itemStatus>[0], NOW);
+  assert.match(offline, /^queued 3 h: its seat's machine is offline; it goes when the machine is back/, offline);
+  assert.doesNotMatch(offline, /working|typed into|looks wrong|transcript/i, offline);
+  // The other reasons say how long they have waited too.
+  assert.match(waiting("seat_busy", { queued_at: ago(3 * H) }), /^queued 3 h: its seat is busy/);
+  assert.match(waiting("machine_offline", { queued_at: ago(30 * H) }), /^queued 30 h: its seat's machine is offline/);
+  assert.match(waiting("in_terminal", { queued_at: ago(80 * H) }), /^queued 3 days: /);
+  // The same line is in the item's list entry.
+  const line = formatManifestLine({
+    itemId: "kwi_1", seq: 302, title: "t", boardState: "in_progress", summary: "", lastReportKind: null, resultVersion: 0, pendingQuestion: null,
+    remote: { machine: "m", agent: "a", session: "s", online: true, errand: { seat_id: "seat_1", alias: "coord", waiting: "in_terminal", queued_at: ago(49 * H), terminal: { activity: "working", typed: true, last_write: ago(52 * H) } } },
+  } as Parameters<typeof formatManifestLine>[0], NOW);
+  assert.match(line, /status: queued 49 h: /, line);
+  // The section the router decides by: says the same, forbids ending a terminal, gives the send-now path, and no promise of when.
   const section = renderRouterDispatchSection();
-  assert.match(section, /in_terminal: that session is open in a terminal where a turn is running[^.]*the task is sent when that turn ends, and at once if the terminal is at its prompt/);
-  assert.match(section, /never give a number of minutes/);
-  assert.doesNotMatch(section, /once the terminal is quiet|quiet for ten minutes/);
-  assert.equal(ROUTER_DISPATCH_PROMPT_VERSION, "router-dispatch-v3");
+  assert.match(section, /in_terminal: that session is open in a terminal on its machine/);
+  assert.match(section, /send_now/);
+  assert.match(section, /at once if the terminal is at its prompt and the user has a free slot for another unfinished item/);
+  assert.match(section, /typed into that terminal now: Claude Code starts it at once when no turn runs there, else queues it behind the turn running there, as in an attached chat/);
+  assert.match(section, /handed to the connector to type in now and, as its note says, starts at once when no turn runs there, else after the turn running there, and that the user is told if it cannot be typed in/);
+  assert.match(section, /terminal_waiting_for_person[^;]*the task goes after they have answered and the turn there has ended/);
+  assert.match(section, /never tell the user to end, close or exit a terminal/i);
+  assert.match(section, /for one that can only be watched it stays queued while that conversation is open there/);
+  assert.match(section, /terminal_waiting_for_person/);
+  assert.match(section, /never promise when/i);
+  assert.match(section, /status looks wrong/i);
+  assert.match(section, /and, where the status says text can be typed into it now, offer to send it now/);
+  assert.doesNotMatch(section, /never give a number of minutes|when it is closed|once the terminal is quiet|quiet for ten minutes/);
+});
+
+test("P10 a progress ask to a seat that runs on its own is answered from its latest conclusions; a task queued for hours is not a new ask", () => {
+  const section = renderRouterDispatchSection();
+  assert.match(section, /汇报进度|report progress/);
+  assert.match(section, /coordinator|automation/);
+  assert.match(section, /devenv_list with detail "activity"/);
+  assert.match(section, /never reuse a task that has waited/i);
+  assert.match(section, /a turn that read the seat's words puts a task for a seat to the user as a card to press: say so/);
+  // send_now that typed nothing (the result says queued) is never told as typed in.
+  assert.match(section, /when it says "queued", nothing was typed, and its note says why[^.]*never that it was typed in/);
+  assert.equal(ROUTER_DISPATCH_PROMPT_VERSION, "router-dispatch-v4");
 });

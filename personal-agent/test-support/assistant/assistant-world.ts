@@ -53,6 +53,8 @@ export interface AssistantWorldOptions {
   readonly users?: readonly string[];
   /** PA_ASSISTANT_UNDERSTANDING_USERS, lower case. */
   readonly understanding?: readonly string[];
+  /** PA_ASSISTANT_UNDERSTANDING on with no names: everybody the assistant is on for. */
+  readonly understandingAll?: boolean;
   readonly pluginId?: number;
   /** Alice is linked (with her Claw user id) before the test starts (default yes). */
   readonly link?: boolean;
@@ -127,6 +129,7 @@ export class AssistantWorld {
     const users = new Set(this.options.users ?? []);
     const forUser = (aadId: string) => users.size === 0 || users.has(aadId.toLowerCase());
     const understanding = new Set(this.options.understanding ?? []);
+    const all = this.options.understandingAll ?? false;
     const subs =
       this.options.notifications === false
         ? undefined
@@ -137,7 +140,7 @@ export class AssistantWorld {
             logger: silentLogger,
             baseUrl: BASE,
             assistant: this.assistant,
-            understood: (aadId) => understanding.has(aadId.toLowerCase()) && forUser(aadId),
+            understood: (aadId) => (all || understanding.has(aadId.toLowerCase())) && forUser(aadId),
             assistantFor: forUser,
             userIdOf: (key) => Promise.resolve(this.clawIds.get(key)),
           });
@@ -168,7 +171,9 @@ export class AssistantWorld {
       }),
       enabled: this.assistant,
       users,
+      understandingAll: all,
       understanding,
+      publicBaseUrl: "https://claw.example.com",
       pluginId: this.options.pluginId,
       assistantName: "",
       legacyTurn: (aadId) => this.legacy.has(aadId),

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { naturalCommand } from "../capabilities/natural.js";
+import { isApiKey } from "../claw/credential.js";
 import { sessionControl } from "../capabilities/sessions-words.js";
 import { menuCommand, parseCommand } from "../commands/parse.js";
 import { hasCjk } from "../language/detect.js";
@@ -211,9 +212,12 @@ export class PersonalText {
     const { assistant } = this.ctx.deps;
     const userId = chat.sender.id;
     if (assistant.on(userId) && (await this.ctx.admission.assistantOverLimit(chat, message.id, key))) return;
+    // (a person's token carries no key where the identity service verifies callers: their linked key goes beside it, as for a turn)
+    const linked = isApiKey(key) ? null : this.ctx.deps.store.links.getKey(userId);
     const routed = await assistant.route({
       userId,
       credential: key,
+      ...(linked === null || linked === "" ? {} : { modelKey: linked }),
       prompt: said.prompt || assistant.filesOnly(chat.lang()),
       conversation: chat.conversation,
       files: said.files,
