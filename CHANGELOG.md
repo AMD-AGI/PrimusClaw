@@ -138,22 +138,27 @@ release version, and its `appVersion` stays `latest`.
   label keys a caller may set listed in `E2B_LABEL_KEY_PREFIXES` (`controlplane.config.e2bLabelKeyPrefixes`; a sealed template
   ignores all three, `primus-claw/session-id` is reserved for grant keys, and a value that is invalid, reserved or not allowed
   is not applied and stays plain metadata); metadata `async=true` returns `202` with a
-  pending sandbox whose `GET` reports `queuePosition`, `pendingReason`, `workloadPhase`, `pendingPods` and `endReason`. A cluster
+  pending sandbox. New extension routes, outside the E2B API, report a sandbox in every state: `GET /ext/v1/sandboxes/{id}`
+  (`queuePosition`, `pendingReason`, `workloadPhase`, `pendingPods`, `pods`, `endReason`, `endPod`) and `GET /ext/v1/sandboxes`,
+  whose `state` also takes `pending`; the public Ingress paths (`router.publicIngress.paths`) gain `/ext/v1/sandboxes`. A cluster
   template creates one multi-pod Workload from its roles, `topology` changes the roles within the template's bounds (a role's
   `multinode` is set by the create), the largest GPU total its roles allow is bounded by `maxGpusPerSandbox`, its pods get the
-  template env steps and, per GPU role, `ROCR_VISIBLE_DEVICES`, a pod whose sshd does not start fails, and `GET` returns the
-  role pods; a cluster template with `run` or `workdir` steps is refused. `GET /sandboxes` takes `state=running,pending,paused`
-  (comma-separated or repeated). A running sandbox whose Workload finished is ended as `workload_finished`, then its Workload
-  is deleted; the grant records the pod it ended with (`endPod`), and `GET /sandboxes/{id}` reports the Workload `pods` of a
+  template env steps and, per GPU role, `ROCR_VISIBLE_DEVICES`, a pod whose sshd does not start fails, and the sandbox detail returns
+  the role pods; a cluster template with `run` or `workdir` steps is refused. `GET /sandboxes` takes `state=running,paused`
+  comma-separated or repeated, as the E2B SDK sends it. A running sandbox whose Workload finished is ended as `workload_finished`, then its Workload
+  is deleted; the grant records the pod it ended with (`endPod`), and the extension detail reports the Workload `pods` of a
   pending or running sandbox and the `endPod` of an ended one. A create replayed with an `Idempotency-Key` must repeat the
   image, resources, topology, labels, node labels, priority, async mode, privileged and env names, else it is
   `409 idempotency_request_mismatch` (the grant records the digest as `requestDigest`). `DELETE` of a sandbox ends it as killed
-  before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again (a failure there is still `204`), and the grant reaper
+  before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again, and the grant reaper
   deletes a Workload still present within an hour of its sandbox's end. Apply
   `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See `sandbox/docs/E2B.md`.
-  **Incompatible:** `GET /sandboxes/{id}` of a sandbox created without `async` returned `404` unless it was running; it now
-  returns `200` with `state` `pending` or `ended` (with `endReason`, `endPod` and `endAt`), as for an async sandbox. A client
-  that took that `404` as the end of a sandbox reads `state` instead.
+  The E2B routes follow the E2B API: create metadata is free-form (a key outside `agent-sandbox.io/`, `claw.io/` and
+  `hyperloom.` was `403 metadata_not_allowed`, and an unprefixed platform name was `403 metadata_reserved`; a prefixed
+  platform key is now dropped), `GET /sandboxes/{id}/metrics` returns `200` with an empty array instead of `501`, the Router
+  serves the metrics and logs routes, and connect and timeout of a pending sandbox return `404`.
+  **Incompatible:** `DELETE /sandboxes/{id}` of an ended sandbox returned `204`; it now returns `404 sandbox_not_found`, as
+  the E2B API does for a sandbox that is gone.
   **Incompatible:** a grant whose cluster template allows a larger GPU total than the attestation's `maxGpusPerSandbox` is
   refused with `400 attestation_invalid`; the issuer raises the attestation value or lowers the template bounds.
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app

@@ -413,14 +413,14 @@ func TestSystemAdminReachesEverySandbox(t *testing.T) {
 	if err := plane.Kill(ctx, "ak-admin", alice.SandboxID); err != nil {
 		t.Fatalf("admin kill alice: %v", err)
 	}
-	if got, err := plane.Get(ctx, "ak-alice", alice.SandboxID); err != nil || got.State != "ended" || got.EndReason != "killed" {
+	if got, err := plane.Detail(ctx, "ak-alice", alice.SandboxID); err != nil || got.State != "ended" || got.EndReason != "killed" {
 		t.Fatalf("killed sandbox get = %+v err = %v", got, err)
 	}
 }
 
 func TestCallerCannotSetOwnerMetadata(t *testing.T) {
-	if err := checkMetadata(map[string]string{ownerUserMetadata: "u-1"}); opReason(err) != "metadata_reserved" {
-		t.Fatalf("err = %v", err)
+	if md := callerMetadata(map[string]string{ownerUserMetadata: "u-1", "team": "a"}); len(md) != 1 || md["team"] != "a" {
+		t.Fatalf("metadata = %v", md)
 	}
 }
 

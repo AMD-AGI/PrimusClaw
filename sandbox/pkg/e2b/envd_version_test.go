@@ -60,9 +60,9 @@ func TestCreateAndConnectReportTheEnvdVersion(t *testing.T) {
 	}
 }
 
-// From envd 0.1.5 the SDK asks the control plane for metrics. None are
-// collected, so the route must fail rather than answer an empty series.
-func TestMetricsAreRefusedNotEmpty(t *testing.T) {
+// TestMetricsAnswerAnEmptySeries checks the metrics route answers 200 with no
+// samples, and the extension routes report the sandbox.
+func TestMetricsAnswerAnEmptySeries(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc, _, keys := testPlane(t, 600, []int32{1}, 2)
 	r := gin.New()
@@ -85,8 +85,17 @@ func TestMetricsAreRefusedNotEmpty(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, prefix+created.SandboxID+"/metrics", nil)
 		req.Header.Set("X-API-KEY", key)
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusNotImplemented || !strings.Contains(w.Body.String(), `"reason":"unimplemented"`) {
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
 			t.Fatalf("%s metrics=%d %s", prefix, w.Code, w.Body.String())
+		}
+	}
+	for _, path := range []string{"/ext/v1/sandboxes/" + created.SandboxID, "/ext/v1/sandboxes?state=running,pending"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-API-KEY", key)
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), created.SandboxID) {
+			t.Fatalf("%s=%d %s", path, w.Code, w.Body.String())
 		}
 	}
 }

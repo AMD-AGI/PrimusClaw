@@ -341,6 +341,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err != nil {
 		return SandboxResponse{}, 0, err
 	}
+	body.Metadata = callerMetadata(body.Metadata)
 	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)
 	if err != nil {
 		return SandboxResponse{}, 0, err
@@ -446,9 +447,6 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		return createPlan{}, err
 	}
 	var plan createPlan
-	if err := checkMetadata(body.Metadata); err != nil {
-		return deny(err)
-	}
 	var err error
 	if plan.tpl, plan.workspace, err = s.createTarget(ctx, who, snap, body); err != nil {
 		return deny(err)
@@ -873,8 +871,20 @@ func (s *Service) target(ctx context.Context, who caller, sandboxID string) (str
 	return who.grantID, ref, err
 }
 
-// Get returns one sandbox for this key's role. Other roles are not found.
+// Get returns one running sandbox for this key's role. A pending or ended
+// sandbox and other roles are not found.
 func (s *Service) Get(ctx context.Context, apiKey, sandboxID string) (SandboxDetail, error) {
+	out, err := s.Detail(ctx, apiKey, sandboxID)
+	if err == nil && out.State != runtimev1alpha1.SandboxRunning {
+		return SandboxDetail{}, grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
+	}
+	return out, err
+}
+
+// Detail returns a sandbox in any state: a pending one with its pending
+// detail, a running one with its Workload pods, and an ended one with its end
+// reason and end pod. A running sandbox whose Workload finished is ended first.
+func (s *Service) Detail(ctx context.Context, apiKey, sandboxID string) (SandboxDetail, error) {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
 		return SandboxDetail{}, err
@@ -923,12 +933,22 @@ func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1
 	return out
 }
 
-// List returns the sandboxes of this key's role in the states of the filter
-// (see listStates); a pending sandbox carries its pending detail. Ended
-// sandboxes are not listed.
+// List returns the sandboxes of this key's role in the states of the filter:
+// running or paused (see listStates). Ended sandboxes are not listed.
 // A system-admin identity key lists every sandbox only with metadata scope=all;
 // other keys ignore that filter.
 func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int) (ListResponse, error) {
+	return s.list(ctx, apiKey, metadataQuery, state, nextToken, limit, false)
+}
+
+// ListExtended is List that also accepts state pending; a pending sandbox
+// carries its pending detail.
+func (s *Service) ListExtended(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int) (ListResponse, error) {
+	return s.list(ctx, apiKey, metadataQuery, state, nextToken, limit, true)
+}
+
+// list serves List and ListExtended; pending is true when state may name pending.
+func (s *Service) list(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int, pending bool) (ListResponse, error) {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
 		return ListResponse{}, err
@@ -947,7 +967,7 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	if limit <= 0 {
 		limit = defaultListLimit
 	}
-	states, err := listStates(state)
+	states, err := listStates(state, pending)
 	if err != nil {
 		return ListResponse{}, err
 	}
@@ -998,30 +1018,32 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	return out, nil
 }
 
-// listStates reads a comma-separated state filter: running, paused or
-// pending. Empty is running. No sandbox is ever paused.
-func listStates(raw string) (map[string]bool, error) {
+// listStates reads a comma-separated state filter: running or paused, and
+// pending when pending is true. Empty is running. No sandbox is ever paused.
+func listStates(raw string, pending bool) (map[string]bool, error) {
 	out := map[string]bool{}
 	if strings.TrimSpace(raw) == "" {
 		out[runtimev1alpha1.SandboxRunning] = true
 		return out, nil
 	}
 	for _, part := range strings.Split(raw, ",") {
-		switch part = strings.TrimSpace(part); part {
-		case runtimev1alpha1.SandboxRunning, runtimev1alpha1.SandboxPending:
+		switch part = strings.TrimSpace(part); {
+		case part == runtimev1alpha1.SandboxRunning, pending && part == runtimev1alpha1.SandboxPending:
 			out[part] = true
-		case "paused":
-		default:
+		case part == "paused":
+		case pending:
 			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "state must be running, paused or pending")
+		default:
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "state must be running or paused")
 		}
 	}
 	return out, nil
 }
 
 // Kill ends a sandbox as killed, cancels and awaits its async placement in
-// this process, then deletes its Workload. An ended sandbox keeps its end
-// reason and has its Workload deleted again; a failure there is success, and
-// the grant reaper deletes what is left.
+// this process, then deletes its Workload. An ended sandbox is not found; it
+// keeps its end reason and its Workload is deleted again, and the grant reaper
+// deletes what a failed delete left.
 func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
@@ -1048,7 +1070,11 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 			return ctx.Err()
 		}
 	}
-	if err := s.runner.Delete(ctx, sandboxID); err != nil && ref.State != runtimev1alpha1.SandboxEnded {
+	if ref.State == runtimev1alpha1.SandboxEnded {
+		_ = s.runner.Delete(ctx, sandboxID)
+		return grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
+	}
+	if err := s.runner.Delete(ctx, sandboxID); err != nil {
 		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
 	}
 	return nil
@@ -1064,7 +1090,7 @@ func (s *Service) Connect(ctx context.Context, apiKey, sandboxID string) (Sandbo
 	if err != nil {
 		return SandboxResponse{}, err
 	}
-	if ref.State == runtimev1alpha1.SandboxEnded {
+	if ref.State != runtimev1alpha1.SandboxRunning {
 		return SandboxResponse{}, grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
 	}
 	token, err := s.addAccessToken(ctx, grantID, sandboxID)

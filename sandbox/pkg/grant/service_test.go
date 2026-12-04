@@ -1019,6 +1019,12 @@ func TestTimeoutCannotOutliveGrant(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 100); !IsReason(err, "sandbox_not_found") {
+		t.Fatalf("pending sandbox timeout err=%v", err)
+	}
+	if err := svc.MarkRunning(context.Background(), req.GrantID, "sbx-1", RunningUpdate{SandboxName: "sbx-1"}); err != nil {
+		t.Fatal(err)
+	}
 	clock = now.Add(500 * time.Second)
 	err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 101)
 	if !IsReason(err, "timeout_not_allowed") {

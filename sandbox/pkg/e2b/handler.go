@@ -4,6 +4,7 @@
 package e2b
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
 )
@@ -26,7 +26,7 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
-// Mount registers the E2B routes on the engine root.
+// Mount registers the E2B routes and the /ext/v1 extension routes on the engine root.
 // Both prefixes serve the same operations. SDK 2.51+ creates and connects on /v2.
 // PATCH sets the timeout, the same operation as POST .../timeout.
 func (h *Handler) Mount(r gin.IRoutes) {
@@ -41,6 +41,8 @@ func (h *Handler) Mount(r gin.IRoutes) {
 		r.POST(prefix+"/:sandboxID/connect", h.connect)
 		r.POST(prefix+"/:sandboxID/timeout", h.timeout)
 	}
+	r.GET("/ext/v1/sandboxes", h.listExtended)
+	r.GET("/ext/v1/sandboxes/:sandboxID", h.detail)
 }
 
 func (h *Handler) create(c *gin.Context) {
@@ -78,7 +80,32 @@ func (h *Handler) get(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+// detail serves the extension sandbox detail in any state.
+func (h *Handler) detail(c *gin.Context) {
+	key, ok := apiKey(c)
+	if !ok {
+		return
+	}
+	resp, err := h.svc.Detail(c.Request.Context(), key, c.Param("sandboxID"))
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// list serves the E2B list.
 func (h *Handler) list(c *gin.Context) {
+	h.serveList(c, h.svc.List)
+}
+
+// listExtended serves the extension list, which also takes state pending.
+func (h *Handler) listExtended(c *gin.Context) {
+	h.serveList(c, h.svc.ListExtended)
+}
+
+// serveList parses the list query and answers the page of list as an array.
+func (h *Handler) serveList(c *gin.Context, list func(context.Context, string, string, string, string, int) (ListResponse, error)) {
 	key, ok := apiKey(c)
 	if !ok {
 		return
@@ -92,7 +119,7 @@ func (h *Handler) list(c *gin.Context) {
 		}
 		limit = n
 	}
-	resp, err := h.svc.List(c.Request.Context(), key, c.Query("metadata"), strings.Join(c.QueryArray("state"), ","), c.Query("nextToken"), limit)
+	resp, err := list(c.Request.Context(), key, c.Query("metadata"), strings.Join(c.QueryArray("state"), ","), c.Query("nextToken"), limit)
 	if err != nil {
 		writeErr(c, err)
 		return
@@ -148,14 +175,12 @@ func (h *Handler) timeout(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// metrics refuses: no sandbox metrics are collected. The reported envd version
-// lets the SDK call this route, so an empty series would read as an idle
-// sandbox rather than as no data.
+// metrics answers an empty series: no sandbox metrics are collected.
 func (h *Handler) metrics(c *gin.Context) {
 	if _, ok := h.ready(c); !ok {
 		return
 	}
-	writeErr(c, grant.Op(http.StatusNotImplemented, "unimplemented", "sandbox metrics are not collected"))
+	c.JSON(http.StatusOK, []any{})
 }
 
 func (h *Handler) logs(c *gin.Context) {
@@ -165,18 +190,13 @@ func (h *Handler) logs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"logs": []any{}, "logEntries": []any{}})
 }
 
-// ready authenticates the caller and requires a running sandbox. A pending or
-// ended async sandbox is not found.
+// ready authenticates the caller and requires a running sandbox.
 func (h *Handler) ready(c *gin.Context) (string, bool) {
 	key, ok := apiKey(c)
 	if !ok {
 		return "", false
 	}
-	resp, err := h.svc.Get(c.Request.Context(), key, c.Param("sandboxID"))
-	if err == nil && resp.State != runtimev1alpha1.SandboxRunning {
-		err = grant.Op(http.StatusNotFound, "sandbox_not_found", c.Param("sandboxID"))
-	}
-	if err != nil {
+	if _, err := h.svc.Get(c.Request.Context(), key, c.Param("sandboxID")); err != nil {
 		writeErr(c, err)
 		return "", false
 	}

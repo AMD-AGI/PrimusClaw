@@ -308,7 +308,7 @@ func (s *Service) SetSandboxTimeoutAs(ctx context.Context, grantID, sandboxID st
 	}, func(*runtimev1alpha1.SandboxGrant) int64 { return maxSec })
 }
 
-// setSandboxTimeout updates the first live sandbox that match accepts.
+// setSandboxTimeout updates the first running sandbox that match accepts.
 func (s *Service) setSandboxTimeout(ctx context.Context, grantID, sandboxID string, timeoutSec int64,
 	match func(runtimev1alpha1.GrantSandboxRef) bool, capOf func(*runtimev1alpha1.SandboxGrant) int64) error {
 	if timeoutSec <= 0 {
@@ -323,7 +323,7 @@ func (s *Service) setSandboxTimeout(ctx context.Context, grantID, sandboxID stri
 			if ref.ID != sandboxID || !match(ref) {
 				continue
 			}
-			if ref.State == runtimev1alpha1.SandboxEnded {
+			if ref.State != runtimev1alpha1.SandboxRunning {
 				return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 			}
 			if maxSec > 0 && !timeoutWithinLifetime(lifetimeStart(ref), s.now(), timeoutSec, maxSec) {

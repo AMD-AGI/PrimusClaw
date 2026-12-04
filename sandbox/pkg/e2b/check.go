@@ -424,7 +424,7 @@ var callerMetadataKeys = map[string]struct{}{
 	"privileged":      {},
 }
 
-// reservedMetadataKeys are assigned by the platform and rejected from callers.
+// reservedMetadataKeys are assigned by the platform under agent-sandbox.io/.
 var reservedMetadataKeys = map[string]struct{}{
 	"node-name":          {},
 	"signing-public-key": {},
@@ -436,26 +436,22 @@ var reservedMetadataKeys = map[string]struct{}{
 	"ssh-key-sealed":     {},
 }
 
-// checkMetadata accepts agent-sandbox.io/ keys, including the caller keys above.
-// The same names without that prefix are rejected. Reserved names are rejected
-// with or without the prefix.
-func checkMetadata(md map[string]string) error {
-	for key := range md {
-		name := key
-		prefixed := false
-		if rest, ok := strings.CutPrefix(key, metadataPrefix); ok {
-			prefixed = true
-			name = rest
+// callerMetadata returns md without the reserved agent-sandbox.io/ keys, which
+// only the platform writes. Every other key is kept as given.
+func callerMetadata(md map[string]string) map[string]string {
+	var out map[string]string
+	for key, value := range md {
+		if name, ok := strings.CutPrefix(key, metadataPrefix); ok {
+			if _, reserved := reservedMetadataKeys[name]; reserved {
+				continue
+			}
 		}
-		if _, ok := reservedMetadataKeys[name]; ok {
-			return grant.Op(http.StatusForbidden, "metadata_reserved", key)
+		if out == nil {
+			out = make(map[string]string, len(md))
 		}
-		if prefixed || strings.HasPrefix(key, "claw.io/") || strings.HasPrefix(key, "hyperloom.") {
-			continue
-		}
-		return grant.Op(http.StatusForbidden, "metadata_not_allowed", key)
+		out[key] = value
 	}
-	return nil
+	return out
 }
 
 type resolvedTemplate struct {

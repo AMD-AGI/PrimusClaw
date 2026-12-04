@@ -271,7 +271,7 @@ func (s *Server) setupRoutes() {
 	// An upstream-only Router refuses these routes.
 	// /sandboxes and /v2/sandboxes are the same control plane. SDK 2.51+
 	// uses POST /v2/sandboxes and POST /v2/sandboxes/{id}/connect.
-	// PATCH sets the timeout.
+	// PATCH sets the timeout. /ext/v1/sandboxes holds the extension routes.
 	for _, prefix := range []string{"/sandboxes", "/v2/sandboxes"} {
 		s.engine.POST(prefix, s.proxyE2B)
 		s.engine.GET(prefix, s.proxyE2B)
@@ -280,7 +280,11 @@ func (s *Server) setupRoutes() {
 		s.engine.PATCH(prefix+"/:sandboxID", s.proxyE2B)
 		s.engine.POST(prefix+"/:sandboxID/connect", s.proxyE2B)
 		s.engine.POST(prefix+"/:sandboxID/timeout", s.proxyE2B)
+		s.engine.GET(prefix+"/:sandboxID/metrics", s.proxyE2B)
+		s.engine.GET(prefix+"/:sandboxID/logs", s.proxyE2B)
 	}
+	s.engine.GET("/ext/v1/sandboxes", s.proxyE2B)
+	s.engine.GET("/ext/v1/sandboxes/:sandboxID", s.proxyE2B)
 }
 
 // namespaceAdmissionMiddleware rejects a request without a session ID whose

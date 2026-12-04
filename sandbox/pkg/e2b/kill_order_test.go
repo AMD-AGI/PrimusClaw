@@ -33,7 +33,7 @@ func startPendingAsync(t *testing.T, svc *Service, runner *fakeRunner, key strin
 }
 
 // TestKillRetryDeletesWorkloadOfKilledSandbox checks a DELETE retried after a
-// failed Workload delete deletes the Workload again.
+// failed Workload delete deletes the Workload again and is not found.
 func TestKillRetryDeletesWorkloadOfKilledSandbox(t *testing.T) {
 	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
 	key := keys["measurement"]
@@ -42,7 +42,7 @@ func TestKillRetryDeletesWorkloadOfKilledSandbox(t *testing.T) {
 	if err := svc.Kill(context.Background(), key, id); !grant.IsReason(err, "sandbox_delete_failed") {
 		t.Fatalf("first kill err=%v", err)
 	}
-	if err := svc.Kill(context.Background(), key, id); err != nil {
+	if err := svc.Kill(context.Background(), key, id); !grant.IsReason(err, "sandbox_not_found") {
 		t.Fatalf("retried kill err=%v", err)
 	}
 	if n := countOf(runner.deleted, id); n != 2 {
@@ -175,7 +175,7 @@ func TestFinishRunningEndsTheSandboxBeforeDeletingTheWorkload(t *testing.T) {
 }
 
 // TestKillDeletesWorkloadOfFailedCreate checks DELETE of a sandbox whose
-// create failed still deletes its Workload.
+// create failed still deletes its Workload and is not found.
 func TestKillDeletesWorkloadOfFailedCreate(t *testing.T) {
 	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
 	key := keys["measurement"]
@@ -199,17 +199,17 @@ func TestKillDeletesWorkloadOfFailedCreate(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	runner.deleted = nil
-	if err := svc.Kill(context.Background(), key, resp.SandboxID); err != nil {
-		t.Fatal(err)
+	if err := svc.Kill(context.Background(), key, resp.SandboxID); !grant.IsReason(err, "sandbox_not_found") {
+		t.Fatalf("kill err=%v", err)
 	}
 	if countOf(runner.deleted, resp.SandboxID) != 1 {
 		t.Fatalf("deleted=%v", runner.deleted)
 	}
 }
 
-// TestGetReportsPendingAndEndedSyncSandbox checks GET reports the state of a
-// sandbox created without async while it is pending and after it ended.
-func TestGetReportsPendingAndEndedSyncSandbox(t *testing.T) {
+// TestStandardRoutesHidePendingAndEndedSandbox checks the E2B routes do not
+// find a pending or ended sandbox, and the extension detail and list report it.
+func TestStandardRoutesHidePendingAndEndedSandbox(t *testing.T) {
 	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
 	key := keys["measurement"]
 	runner.started = make(chan struct{})
@@ -220,28 +220,45 @@ func TestGetReportsPendingAndEndedSyncSandbox(t *testing.T) {
 		done <- err
 	}()
 	awaitStarted(t, runner.started, done)
-	listed, err := svc.List(context.Background(), key, "", "pending", "", 0)
+	if _, err := svc.List(context.Background(), key, "", "pending", "", 0); !grant.IsReason(err, "invalid_sandbox") {
+		t.Fatalf("standard list pending err=%v", err)
+	}
+	listed, err := svc.ListExtended(context.Background(), key, "", "pending", "", 0)
 	if err != nil || len(listed.Sandboxes) != 1 {
 		t.Fatalf("listed=%+v err=%v", listed, err)
 	}
 	id := listed.Sandboxes[0].SandboxID
-	got, err := svc.Get(context.Background(), key, id)
-	if err != nil || got.State != runtimev1alpha1.SandboxPending {
-		t.Fatalf("pending get=%+v err=%v", got, err)
+	if _, err := svc.Get(context.Background(), key, id); !grant.IsReason(err, "sandbox_not_found") {
+		t.Fatalf("pending get err=%v", err)
+	}
+	if got, err := svc.Detail(context.Background(), key, id); err != nil || got.State != runtimev1alpha1.SandboxPending {
+		t.Fatalf("pending detail=%+v err=%v", got, err)
+	}
+	if _, err := svc.Connect(context.Background(), key, id); !grant.IsReason(err, "sandbox_not_found") {
+		t.Fatalf("pending connect err=%v", err)
+	}
+	if err := svc.Timeout(context.Background(), key, id, 60); !grant.IsReason(err, "sandbox_not_found") {
+		t.Fatalf("pending timeout err=%v", err)
 	}
 	if err := svc.Kill(context.Background(), key, id); err != nil {
 		t.Fatal(err)
 	}
 	close(runner.hold)
 	<-done
-	got, err = svc.Get(context.Background(), key, id)
+	if _, err := svc.Get(context.Background(), key, id); !grant.IsReason(err, "sandbox_not_found") {
+		t.Fatalf("ended get err=%v", err)
+	}
+	got, err := svc.Detail(context.Background(), key, id)
 	if err != nil || got.State != runtimev1alpha1.SandboxEnded || got.EndReason != "killed" {
-		t.Fatalf("ended get=%+v err=%v", got, err)
+		t.Fatalf("ended detail=%+v err=%v", got, err)
+	}
+	if err := svc.Kill(context.Background(), key, id); !grant.IsReason(err, "sandbox_not_found") {
+		t.Fatalf("repeated kill err=%v", err)
 	}
 }
 
 // TestKillOfEndedSandboxIgnoresDeleteFailure checks DELETE of a sandbox that
-// had already ended succeeds when its Workload delete fails.
+// had already ended is not found, whether or not its Workload delete fails.
 func TestKillOfEndedSandboxIgnoresDeleteFailure(t *testing.T) {
 	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
 	key := keys["measurement"]
@@ -253,7 +270,7 @@ func TestKillOfEndedSandboxIgnoresDeleteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner.deleteFail = 1
-	if err := svc.Kill(context.Background(), key, resp.SandboxID); err != nil {
+	if err := svc.Kill(context.Background(), key, resp.SandboxID); !grant.IsReason(err, "sandbox_not_found") {
 		t.Fatalf("repeated kill err=%v", err)
 	}
 	if countOf(runner.deleted, resp.SandboxID) != 2 {

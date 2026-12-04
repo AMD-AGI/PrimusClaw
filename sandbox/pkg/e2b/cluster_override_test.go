@@ -343,7 +343,7 @@ func TestAsyncCreateReportsPendingDetailAndKill(t *testing.T) {
 		t.Fatalf("status=%d state=%s err=%v", status, resp.State, err)
 	}
 	awaitStarted(t, runner.started, make(chan error))
-	detail, err := svc.Get(context.Background(), key, resp.SandboxID)
+	detail, err := svc.Detail(context.Background(), key, resp.SandboxID)
 	if err != nil || detail.State != runtimev1alpha1.SandboxPending || detail.QueuePosition != 3 ||
 		detail.WorkloadPhase != "Pending" || len(detail.PendingPods) != 1 || !strings.HasSuffix(detail.PendingReason, "scale-up") {
 		t.Fatalf("detail=%+v err=%v", detail, err)
@@ -365,7 +365,7 @@ func TestAsyncCreateReportsPendingDetailAndKill(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	ended, err := svc.Get(context.Background(), key, resp.SandboxID)
+	ended, err := svc.Detail(context.Background(), key, resp.SandboxID)
 	if err != nil || ended.State != runtimev1alpha1.SandboxEnded || ended.EndReason != "killed" {
 		t.Fatalf("ended=%+v err=%v", ended, err)
 	}
@@ -407,7 +407,7 @@ func TestListPendingByMetadata(t *testing.T) {
 		{"pending", other, 0},
 	}
 	for _, tc := range cases {
-		list, err := svc.List(context.Background(), key, tc.metadata, tc.state, "", 0)
+		list, err := svc.ListExtended(context.Background(), key, tc.metadata, tc.state, "", 0)
 		if err != nil || len(list.Sandboxes) != tc.want {
 			t.Fatalf("state=%q metadata=%q: got %d err=%v, want %d", tc.state, tc.metadata, len(list.Sandboxes), err, tc.want)
 		}
@@ -457,7 +457,10 @@ func TestRunningSandboxEndsWhenWorkloadFinishes(t *testing.T) {
 		{Name: "p-1", Phase: "Failed", Node: "n1", EndTime: "2026-01-01T00:00:05Z", Message: "OOM",
 			Containers: []PodContainer{{Name: "main", ExitCode: &exit, Reason: "OOMKilled"}}},
 	}
-	ended, err := svc.Get(context.Background(), key, resp.SandboxID)
+	if _, err := svc.Get(context.Background(), key, resp.SandboxID); !grant.IsReason(err, "sandbox_not_found") {
+		t.Fatalf("ended get err=%v", err)
+	}
+	ended, err := svc.Detail(context.Background(), key, resp.SandboxID)
 	if err != nil || ended.State != runtimev1alpha1.SandboxEnded || !strings.HasPrefix(ended.EndReason, "workload_finished: workload ") {
 		t.Fatalf("ended=%+v err=%v", ended, err)
 	}
@@ -487,7 +490,7 @@ func TestFailedCreateRecordsEndPod(t *testing.T) {
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		d, err := svc.Get(context.Background(), key, resp.SandboxID)
+		d, err := svc.Detail(context.Background(), key, resp.SandboxID)
 		if err == nil && d.State == runtimev1alpha1.SandboxEnded {
 			if !strings.HasPrefix(d.EndReason, "sandbox_create_failed: ") || d.EndPod == nil || d.EndPod.Node != "n2" || d.EndPod.Reason != "Error" {
 				t.Fatalf("ended=%+v endPod=%+v", d, d.EndPod)

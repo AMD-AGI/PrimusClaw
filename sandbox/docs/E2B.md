@@ -27,6 +27,7 @@ The public Ingress forwards these path prefixes to the Router as they are, with 
 | ------------------------ | ----------------------------------------- | ------------------------------------------------ |
 | `/sandboxes`             | E2B control plane                         | `https://<safe-host>/sandboxes`                  |
 | `/v2/sandboxes`          | E2B control plane (SDK 2.51+ create and connect) | `https://<safe-host>/v2/sandboxes`        |
+| `/ext/v1/sandboxes`      | Sandbox extension routes (see [Extension routes](#extension-routes)) | `https://<safe-host>/ext/v1/sandboxes` |
 | `/files`, `/api/files`   | Data plane file read and write            | `https://<safe-host>/files?path=/etc/os-release` |
 | `/process.Process`       | Data plane process RPC                    | `https://<safe-host>/process.Process/Start`      |
 | `/filesystem.Filesystem` | Data plane filesystem RPC                 | `https://<safe-host>/filesystem.Filesystem/ListDir` |
@@ -55,7 +56,7 @@ A sandbox runs in a SaFE workspace the caller belongs to.
 - A workspace the caller does not belong to returns `403 user_not_in_workspace`.
 - The workspace allows the `Sandbox` workload scope; otherwise SaFE refuses the sandbox Workload.
 
-Create metadata keys start with `agent-sandbox.io/`, `claw.io/` or `hyperloom.`. Any other key returns `403 metadata_not_allowed`. Platform keys (`agent-sandbox.io/node-name`, `owner-user-id`, `same-node`, `preferred-node`, `nodes`, `signing-public-key`) return `403 metadata_reserved`.
+Create metadata is free-form: every key is stored and returned as given. The platform keys (`agent-sandbox.io/node-name`, `owner-user-id`, `same-node`, `preferred-node`, `nodes`, `signing-public-key`, `cluster-kind`, `ssh-key-sealed`) are written by the control plane only; a create that sets one has it dropped. The same names without the `agent-sandbox.io/` prefix are ordinary keys.
 
 ## Templates
 
@@ -313,7 +314,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
 - A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`.
-- An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox deletes its Workload again, keeps its end reason and returns `204` when that delete fails, and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
+- An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again, and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
 - A `system-admin` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
@@ -355,7 +356,7 @@ A value below that is invalid, reserved or not allowed is not applied; the key i
 - `priority`: applied when it is an integer from 0 to 2.
 - `async`: on when it is `true`.
 - A sealed template applies no `label.*`, `node-labels` or `priority`.
-- `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them returns `403 metadata_reserved`. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
+- `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them has them dropped. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
 
 ### Async create
 
@@ -363,7 +364,18 @@ With `agent-sandbox.io/async: "true"` the create returns `202 Accepted` once the
 
 - A replay of the idempotency key returns `202` with `state: "pending"` while the sandbox is pending, `201` once it runs, and `410 idempotency_key_spent` after it ended.
 - `DELETE /sandboxes/{id}` of a pending sandbox ends it as `killed` and removes its Workload.
-- `GET /sandboxes/{id}` returns `200` for a sandbox in every state, created with or without `async`:
+- The E2B routes find only a running sandbox: `GET /sandboxes/{id}`, `POST /sandboxes/{id}/connect`, `POST /sandboxes/{id}/timeout`, metrics and logs return `404 sandbox_not_found` for a pending or ended sandbox, and `GET /sandboxes` does not list it. Its state is read on the [extension routes](#extension-routes).
+
+### Extension routes
+
+These routes are not part of the E2B API. They take the same keys as the E2B routes and report a sandbox in every state, created with or without `async`.
+
+| Method | Path                           | Response                                                                 |
+| ------ | ------------------------------ | ------------------------------------------------------------------------ |
+| GET    | `/ext/v1/sandboxes/{id}`       | `200` with the sandbox detail in any state; `404 sandbox_not_found` for a sandbox of another role or user |
+| GET    | `/ext/v1/sandboxes`            | `200` with a JSON array, as `GET /sandboxes`; `state` also takes `pending` |
+
+The detail is the `GET /sandboxes/{id}` body with these fields:
 
 | `state`   | Extra fields                                                                                                 |
 | --------- | ------------------------------------------------------------------------------------------------------------ |
@@ -379,9 +391,9 @@ Each `pods` entry carries `name`, `phase`, `node`, `hostIP`, `podIP`, `startTime
 
 A running sandbox whose Workload reaches `Failed`, `Succeeded` or `Stopped` is ended by the control plane, on the next read of the sandbox or the next grant reconcile: it ends as `workload_finished: <failure text>`, its quota is released, and its Workload is deleted. The failure text names the Workload phase and the failure SaFE reports, such as a container exit or a lost node.
 
-Metrics and logs show only running sandboxes.
+`GET /sandboxes` lists running sandboxes. The `state` query takes `running` and `paused`, comma-separated or repeated; no sandbox is paused. `GET /ext/v1/sandboxes` also takes `pending` and lists a pending sandbox with the fields above. Ended sandboxes are not listed. The `metadata` query matches caller metadata, including `agent-sandbox.io/label.<key>`, for example `GET /ext/v1/sandboxes?metadata=agent-sandbox.io%2Flabel.primus-claw%2Fsession%3Ds1&state=running,pending`.
 
-`GET /sandboxes` lists running sandboxes. The `state` query takes `running`, `pending` and `paused`, comma-separated or repeated; a pending sandbox is listed with the fields above, and no sandbox is paused. Ended sandboxes are not listed. The `metadata` query matches caller metadata, including `agent-sandbox.io/label.<key>`, for example `metadata=agent-sandbox.io%2Flabel.primus-claw%2Fsession%3Ds1&state=running,pending`.
+`GET /sandboxes/{id}/metrics` returns `200` with an empty array: no sandbox metrics are collected. `GET /sandboxes/{id}/logs` returns `200` with empty `logs` and `logEntries`.
 
 ### Cluster create
 
@@ -533,13 +545,11 @@ from e2b import Sandbox
 | 403    | `template_not_allowed`  | Template is not allowed for the caller            |
 | 403    | `env_not_allowed`       | Environment variable is not accepted              |
 | 400    | `invalid_sandbox`       | A create field or metadata value is malformed     |
-| 403    | `metadata_reserved`     | Metadata key is reserved by the platform |
-| 403    | `metadata_not_allowed`  | Metadata key is outside `agent-sandbox.io/`, `claw.io/` and `hyperloom.` |
 | 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
 | 404    | `template_not_found`    | No template the caller may use has this id        |
-| 404    | `sandbox_not_found`     | Sandbox does not exist or belongs to another user |
+| 404    | `sandbox_not_found`     | Sandbox does not exist, belongs to another user, or is not running (E2B routes) |
 | 409    | `idempotency_request_mismatch` | A replay of the idempotency key differs from the first create |
 | 410    | `idempotency_key_spent` | Key already ended; the detail carries the reason  |
 | 500    | `sandbox_delete_failed` | The Workload delete of a running or pending sandbox failed; the sandbox is ended and a repeated `DELETE` deletes it again |
