@@ -330,9 +330,9 @@ spec:
         - name: E2B_REVIEW_TEMPLATE
           value: {{ .reviewTemplate | quote }}
         {{- end }}
-        {{- if .multiNodeTemplates }}
-        - name: E2B_MULTI_NODE_TEMPLATES
-          value: {{ .multiNodeTemplates | quote }}
+        {{- with (.clusterTemplates | default .multiNodeTemplates) }}
+        - name: E2B_CLUSTER_TEMPLATES
+          value: {{ . | quote }}
         {{- end }}
         {{- if .handsEnvNames }}
         - name: E2B_HANDS_ENV_NAMES
