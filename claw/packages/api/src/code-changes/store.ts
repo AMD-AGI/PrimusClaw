@@ -187,6 +187,17 @@ export async function sessionHoldsArtifacts(sessionId: string): Promise<boolean>
   return r.rows.length > 0;
 }
 
+/** Attempts whose run is recorded and that are not settled, oldest first: what the expiry sweep settles if no caller does. */
+export async function listUnsettledAttempts(limit: number): Promise<AttemptRow[]> {
+  const r = await db.query(
+    `SELECT * FROM claw_code_change_attempts
+      WHERE outcome IS NULL AND run_id IS NOT NULL
+      ORDER BY created_at LIMIT $1`,
+    [limit],
+  );
+  return r.rows.map(attemptOf);
+}
+
 /** The held attempts whose hold ran out, oldest first: what the expiry sweep deletes the artifacts of. */
 export async function listExpiredHolds(limit: number): Promise<AttemptRow[]> {
   const r = await db.query(

@@ -121,7 +121,8 @@ release version, and its `appVersion` stays `latest`.
   under `/workspace/.code-change/in/`, and when the run ends copies the patch against the commit, `result.json` and the
   verification files to the session's prefix. The run's budget is the change's `limits.max_runtime_sec` instead of
   `RUN_BUDGET_CHAT_SEC`, and a run delivered again keeps the work it set up. A start that ended part way is taken back
-  by the next create, retry or cancel ten minutes on. The first read after the run ended settles the attempt: one of 15 outcomes,
+  by the next create, retry or cancel ten minutes on; until then a start whose session could not be deleted keeps the
+  attempt (`503 attempt_start_unconfirmed`). The first read after the run ended, or else the expiry sweep, settles the attempt: one of 15 outcomes,
   and a manifest of the artifacts with their sha256 and its own digest. Artifacts are read from
   `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>` and held for `CODE_CHANGE_HOLD_DAYS` (default 7), or
   until `POST .../attempts/:n/release` names the manifest digest, which deletes them (a read after that is

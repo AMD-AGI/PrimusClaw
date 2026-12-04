@@ -8,7 +8,8 @@
  * files and copies the patch, the result and the verification files to the
  * session's prefix in the object store (brain workspace/code-change.ts).
  *
- * An attempt is settled the first time it is read after its run ended: the
+ * An attempt is settled the first time it is read after its run ended, or by
+ * the expiry sweep when no caller reads it: the
  * stored artifacts are hashed into a manifest and held until the caller
  * confirms, by the manifest's digest, that it persisted them, which deletes
  * them, or the hold (CODE_CHANGE_HOLD_DAYS) runs out. While held, the
@@ -206,7 +207,15 @@ export async function settleIfEnded(
   if (row.outcome !== null || !row.run_id) return row;
   const res = await call("GET", `/v1/runs/${encodeURIComponent(row.run_id)}`);
   if (res.status !== 200) return row;
-  const run = attemptRunOf(res.body);
+  return await settleFromRun(change, row, res.body, deps);
+}
+
+/** Settle an attempt from its run as `GET /v1/runs/:runId` renders it; the row as it stands while the run has not ended. */
+export async function settleFromRun(
+  change: CodeChangeRow, row: AttemptRow, view: unknown, deps: Pick<CodeChangeDeps, "store">,
+): Promise<AttemptRow> {
+  if (row.outcome !== null || !row.run_id) return row;
+  const run = attemptRunOf(view);
   if (!run) return row;
   const assessed = await assessAttempt({
     spec: change.spec, specDigest: change.spec_digest, attempt: row.attempt, runId: row.run_id, run,
@@ -253,14 +262,26 @@ async function reclaimAbandonedStart(row: AttemptRow, call: RouteCaller, deps: C
   const first = (res.body.runs as Array<{ run_id?: unknown }> | undefined)?.[0]?.run_id;
   if (typeof first === "string" && first !== "") {
     await setAttemptRun(row.owner_user_id, row.change_id, row.attempt, row.session_id, first);
-  } else {
+  } else if (await deleteSession(row.session_id, row.change_id, call)) {
     await deleteUnstartedAttempt(row.owner_user_id, row.change_id, row.attempt, row.session_id);
-    const deleted = await call("DELETE", `/v1/sessions/${encodeURIComponent(row.session_id)}`).catch(() => null);
-    if (!deleted || deleted.status !== 200) logger.warn({ sessionId: row.session_id, changeId: row.change_id }, "code_change.session_not_deleted");
+  } else {
+    return row;
   }
   logger.warn({ changeId: row.change_id, attempt: row.attempt, runId: first ?? null }, "code_change.abandoned_start_reclaimed");
   const current = (await listAttempts(row.owner_user_id, row.change_id)).find((a) => a.attempt === row.attempt);
   return current && current.session_id === row.session_id ? current : null;
+}
+
+/**
+ * Delete an attempt's session, which ends any run it opened. False when that
+ * is not known to have happened: the attempt then keeps the session, so the
+ * run it may hold is not lost to a later reclaim.
+ */
+async function deleteSession(sessionId: string, changeId: string, call: RouteCaller): Promise<boolean> {
+  const deleted = await call("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}`).catch(() => null);
+  if (deleted && (deleted.status === 200 || deleted.status === 404)) return true;
+  logger.warn({ sessionId, changeId, status: deleted?.status ?? null }, "code_change.session_not_deleted");
+  return false;
 }
 
 /** The attempts, each settled if its run has ended; with `reclaim`, abandoned starts taken back first. */
@@ -295,15 +316,17 @@ export async function startAttempt(
   if (created.status !== 200 || typeof sessionId !== "string") {
     return { ok: false, status: created.status >= 400 ? created.status : 502, body: { ok: false, error: "session_not_created", detail: created.body.error ?? null } };
   }
+  // The attempt is given back only once its session, and any run in it, is gone. Otherwise it stays `starting` on that
+  // session, for the next create, retry or cancel to give it the run or take it back (`reclaimAbandonedStart`).
   const undo = async (status: number, body: Record<string, unknown>): Promise<StartResult> => {
+    if (!(await deleteSession(sessionId, change.change_id, call))) {
+      return { ok: false, status: 503, body: { ok: false, error: "attempt_start_unconfirmed", detail: body.error ?? null } };
+    }
     await deleteUnstartedAttempt(change.owner_user_id, change.change_id, n, sessionId);
-    const deleted = await call("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}`).catch(() => null);
-    if (!deleted || deleted.status !== 200) logger.warn({ sessionId, changeId: change.change_id }, "code_change.session_not_deleted");
     return { ok: false, status, body };
   };
   if (!(await insertAttempt(change.owner_user_id, change.change_id, n, sessionId))) {
-    const deleted = await call("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}`).catch(() => null);
-    if (!deleted || deleted.status !== 200) logger.warn({ sessionId, changeId: change.change_id }, "code_change.session_not_deleted");
+    await deleteSession(sessionId, change.change_id, call);
     return { ok: false, status: 409, body: { ok: false, error: "attempt_running" } };
   }
   try {

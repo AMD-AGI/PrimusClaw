@@ -23,11 +23,13 @@
  *   E2 a hold released before it ran out is not the sweep's
  *   E3 a deletion that fails leaves the hold for the next pass
  *   E4 two passes at once expire each hold once
+ *   E5 the sweep settles an ended attempt nobody read, so its hold starts; a running one is left
  *   R4 retry: the same spec only, one at a time, with the inputs carried over, up to max_attempts
  *   R5 cancel stops the running attempt's run, and is a no-op with none running
  *   R6 a run that could not start is taken back, attempt and session, and can be asked for again
  *   R7 another user's change is not found
  *   R8 a start left part way is taken back: given the run its session opened, or deleted with its session
+ *   R9 a start whose run was not recorded and whose session could not be deleted keeps the attempt, and its run is found
  *   D1 the DDL runs twice
  */
 import test, { after, afterEach, before, beforeEach } from "node:test";
@@ -44,7 +46,7 @@ import { registerCodeChangeRoutes, type CodeChangeDeps } from "../src/code-chang
 import { assessAttempt, attemptRunOf, type ArtifactStore } from "../src/code-changes/settle.js";
 import { sessionHoldsArtifacts } from "../src/code-changes/store.js";
 import { retentionPredicate } from "../src/sessions/retention.js";
-import { sweepExpiredHolds } from "../src/code-changes/expiry.js";
+import { settleUnreadAttempts, sweepExpiredHolds } from "../src/code-changes/expiry.js";
 
 const OWNER: UserInfo = { userId: "u-owner", userName: "u-owner", roles: ["default"], platformKey: "pk", virtualKey: "vk" };
 const OTHER: UserInfo = { ...OWNER, userId: "u-other", userName: "u-other" };
@@ -66,6 +68,7 @@ let cancels: string[];
 let runs: Map<string, unknown>;
 let messageAnswer: { status: number; body: Record<string, unknown> } | null;
 let deleteFails: boolean;
+let sessionDeleteStatus: number;
 
 const memoryStore: ArtifactStore = {
   async get(key, maxBytes) {
@@ -113,6 +116,7 @@ beforeEach(async () => {
   runs = new Map();
   messageAnswer = null;
   deleteFails = false;
+  sessionDeleteStatus = 200;
   db.query = (async (sql: string, params: unknown[] = []) => {
     const r = await pg.query(sql, params);
     return { rows: r.rows, rowCount: r.rows.length || r.affectedRows || 0 };
@@ -135,8 +139,9 @@ async function app(): Promise<FastifyInstance> {
     if (messageAnswer) return reply.status(messageAnswer.status).send(messageAnswer.body);
     return { ok: true, session_id: req.params.id, accepted: true, run_id: `run-${req.params.id}` };
   });
-  instance.delete<{ Params: { id: string } }>("/v1/sessions/:id", async (req) => {
+  instance.delete<{ Params: { id: string } }>("/v1/sessions/:id", async (req, reply) => {
     deletes.push(req.params.id);
+    if (sessionDeleteStatus !== 200) return reply.status(sessionDeleteStatus).send({ ok: false, error: "teardown_unavailable" });
     await pg.query("DELETE FROM claw_sessions WHERE session_id = $1", [req.params.id]);
     return { ok: true, session_id: req.params.id };
   });
@@ -587,6 +592,52 @@ test("R8 a start left part way is taken back: given the run its session opened, 
   assert.equal(again.status, 200);
   assert.equal(again.body.data.attempts[0].session_id, "s-2");
   assert.equal(again.body.data.attempts[0].run_id, "run-s-2");
+  await a.close();
+});
+
+test("E5 the sweep settles an ended attempt nobody read, so its hold starts; a running one is left", async () => {
+  const a = await app();
+  await create(a);
+  await create(a, { change_id: "change-2" });
+  collected("s-1");
+  const views = new Map<string, unknown>([["run-s-1", { run_id: "run-s-1", ...ended() }], ["run-s-2", { run_id: "run-s-2", ...running }]]);
+  const readRuns = async (ids: string[]) => ids.filter((id) => views.has(id)).map((id) => views.get(id) as { run_id: string });
+  assert.equal(await settleUnreadAttempts(deps, undefined, readRuns), 1);
+  const rows = (await pg.query<{ change_id: string; outcome: string | null; retention_state: string | null }>(
+    "SELECT change_id, outcome, retention_state FROM claw_code_change_attempts ORDER BY change_id")).rows;
+  assert.deepEqual(rows, [
+    { change_id: "change-1", outcome: "changed", retention_state: "held" },
+    { change_id: "change-2", outcome: null, retention_state: null },
+  ]);
+  assert.equal(await settleUnreadAttempts(deps, undefined, readRuns), 0, "a settled attempt is not settled again");
+  await a.close();
+});
+
+test("R9 a start whose run was not recorded and whose session could not be deleted keeps the attempt, and its run is found", async () => {
+  const a = await app();
+  const query = db.query;
+  db.query = (async (sql: string, params: unknown[] = []) => {
+    if (/UPDATE claw_code_change_attempts SET run_id/.test(sql)) throw new Error("connection lost");
+    return query(sql, params);
+  }) as typeof db.query;
+  sessionDeleteStatus = 503;
+  const lost = await create(a);
+  db.query = query;
+  sessionDeleteStatus = 200;
+  assert.equal(lost.status, 503);
+  assert.equal(lost.body.error, "attempt_start_unconfirmed");
+  assert.deepEqual((await pg.query("SELECT attempt, session_id, run_id FROM claw_code_change_attempts")).rows,
+    [{ attempt: 1, session_id: "s-1", run_id: null }], "the attempt keeps the session its run may be in");
+  const replay = await create(a);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.data.attempts[0].state, "starting", "a replay starts nothing while the start may still hold a run");
+  assert.equal(sessions, 1);
+
+  await pg.query("UPDATE claw_code_change_attempts SET created_at = NOW() - INTERVAL '20 minutes'");
+  runs.set("run-s-1", running);
+  const found = await create(a);
+  assert.equal(found.body.data.attempts[0].run_id, "run-s-1");
+  assert.equal(sessions, 1);
   await a.close();
 });
 
