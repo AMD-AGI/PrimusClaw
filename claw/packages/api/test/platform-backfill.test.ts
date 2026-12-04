@@ -357,6 +357,23 @@ test("R12 a definitive missing workload resolves without retrying forever", asyn
   );
 });
 
+test("R12b an ended sandbox with no recorded pod resolves as absent", async () => {
+  const h = harness({
+    claimed: [{ task_id: "t-ended", session_id: "s-1", sandbox_workload_id: "wl-ended" }],
+    detail: { state: "ended", endReason: "killed" },
+  });
+
+  assert.equal(await backfillPlatformFacts([
+    { task_id: "t-ended", session_id: "s-1", sandbox_workload_id: "wl-ended" },
+  ]), 1);
+  assert.ok(
+    h.queries.some((query) =>
+      /platform_facts_resolved_at = NOW\(\)[\s\S]*platform_facts_next_retry_at = NULL/.test(query)
+    ),
+  );
+  assert.ok(!h.diagnostics.some((d) => d.reason === "platform_facts_unavailable"));
+});
+
 test("R13 the retry claim prevents another replica from fetching the same row", async () => {
   const h = harness({ claimed: [] });
 

@@ -325,8 +325,11 @@ async function readSandboxDetail(row: SweptRow, resolved: ResolvedSandbox): Prom
       cannotRead(row, "platform_http_error", { ...sandbox, status: resp.status });
       return null;
     }
-    const facts = platformFactsFromSandboxDetail(await resp.json());
+    const detail = await resp.json();
+    const facts = platformFactsFromSandboxDetail(detail);
     if (!facts) {
+      // An ended sandbox keeps no more to report than what its detail carries now.
+      if (detail?.state === "ended") return { kind: "absent" };
       cannotRead(row, "platform_facts_unavailable", sandbox);
       return null;
     }
