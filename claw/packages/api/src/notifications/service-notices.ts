@@ -32,7 +32,7 @@ import pino from "pino";
 import {
   SERVICE_NOTICE_EVENT_TYPE, SERVICE_NOTICE_LIMITS as LIMITS, SERVICE_NOTICE_NAME_PATTERN,
   type ServiceNoticeField, type ServiceNoticeLink, type ServiceNoticePayload, type ServiceNoticeRecipient,
-  type ServiceNoticeRecipientState, type ServiceNoticeView,
+  type ServiceNoticeRecipientState, type ServiceNoticeReleaseState, type ServiceNoticeView,
 } from "@claw/protocol";
 import { storableJson } from "@claw/utils";
 import { serviceNoticeSettings } from "../config.js";
@@ -470,6 +470,32 @@ export function registerServiceNoticeDeliveryHook(): void {
       [payload.notification_id, payload.user_id, to.state, to.reason, to.over],
     );
   });
+}
+
+/**
+ * The person's chat app sent a notice it held (quiet hours, a pause) from its own store, or muted it then: the person's state
+ * moves on from `held`. Only `held` moves; the same report again is answered as done, so the app may repeat it. `not_found` for a
+ * notice that is not the person's or no longer kept.
+ */
+export async function releaseHeldNotice(
+  userId: string, noticeId: string, to: ServiceNoticeReleaseState,
+): Promise<{ outcome: "moved" | "already"; state: ServiceNoticeReleaseState } | { outcome: "not_found" } | { outcome: "not_held"; state: ServiceNoticeRecipientState }> {
+  const row = (await db.query(
+    `UPDATE claw_service_notice_recipients r SET state = $3, reason = NULL, updated_at = NOW()
+       FROM claw_service_notices n
+      WHERE r.notice_id = $1 AND r.user_id = $2 AND n.notice_id = r.notice_id AND n.expires_at > NOW() AND r.state = 'held'
+      RETURNING r.state`,
+    [noticeId, userId, to],
+  )).rows[0];
+  if (row) return { outcome: "moved", state: to };
+  const now = (await db.query(
+    `SELECT r.state FROM claw_service_notice_recipients r JOIN claw_service_notices n ON n.notice_id = r.notice_id
+      WHERE r.notice_id = $1 AND r.user_id = $2 AND n.expires_at > NOW()`,
+    [noticeId, userId],
+  )).rows[0] as { state: ServiceNoticeRecipientState } | undefined;
+  if (!now) return { outcome: "not_found" };
+  if (now.state === to) return { outcome: "already", state: to };
+  return { outcome: "not_held", state: now.state };
 }
 
 const SWEEP_MS = 10 * 60_000;

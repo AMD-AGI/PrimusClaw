@@ -41,6 +41,6 @@ test("the entry's paths are exactly the create and the read of one notice", () =
   assert.equal(isNotifyEntryRoute("HEAD", "/v1/notifications/abc"), true);
   for (const [method, path] of [
     ["GET", "/v1/notifications"], ["DELETE", "/v1/notifications/abc"], ["POST", "/v1/notifications/abc"],
-    ["GET", "/v1/notifications/abc/recipients"], ["GET", "/v1/notification-subscriptions"], ["POST", "/v1/notifications/"],
+    ["GET", "/v1/notifications/abc/recipients"], ["POST", "/v1/notifications/abc/recipients/me/state"], ["GET", "/v1/notification-subscriptions"], ["POST", "/v1/notifications/"],
   ] as const) assert.equal(isNotifyEntryRoute(method, path), false, `${method} ${path}`);
 });

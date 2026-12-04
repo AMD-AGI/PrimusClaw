@@ -116,3 +116,11 @@ export interface ServiceNoticePayload {
  * what an earlier copy recorded. Anything else, or no body, is `delivered`.
  */
 export const SERVICE_NOTICE_RECEIVER_STATUSES = ["delivered", "held", "muted", "dropped", "duplicate"] as const;
+
+/** What a person's chat app may report about a notice it held, once it has sent it from its own store or muted it. */
+export const SERVICE_NOTICE_RELEASE_STATES = ["delivered", "muted"] as const;
+export type ServiceNoticeReleaseState = (typeof SERVICE_NOTICE_RELEASE_STATES)[number];
+
+/** Where the person's chat app reports it, with the person's own Claw credential: `POST` with `{"state": ...}`. */
+export const serviceNoticeStatePath = (notificationId: string): string =>
+  `/v1/notifications/${encodeURIComponent(notificationId)}/recipients/me/state`;

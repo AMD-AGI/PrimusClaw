@@ -154,6 +154,9 @@ describe("the notification entry", { skip }, () => {
       const res = await call("GET", "/v1/notification-subscriptions", as(mint()));
       assert.notEqual(res.status, 200);
       assert.notEqual(res.body?.ok, true);
+      const release = await call("POST", "/v1/notifications/x/recipients/me/state", as(mint()), { state: "delivered" });
+      assert.notEqual(release.status, 200, "a service cannot report for a person");
+      assert.notEqual(release.body?.ok, true);
     });
 
     test("a source the caller is not listed for is refused, and writes nothing", async () => {
@@ -333,6 +336,57 @@ describe("the notification entry", { skip }, () => {
       assert.equal(Number((await q("SELECT COUNT(*) AS n FROM claw_service_notice_recipients WHERE notice_id = $1", [first])).rows[0].n), 0);
       const reused = await post(notice({ dedupe_key: "k1", title: "another notice" }));
       assert.equal(reused.status, 201);
+    });
+  });
+
+  describe("a held notice the chat app sent later", () => {
+    let person: FastifyInstance;
+    let personBase = "";
+    before(async () => {
+      // The person's own credential is the global hook's to check (a user's API key); here it is given, as that hook sets it.
+      person = Fastify();
+      person.addHook("preHandler", async (req) => {
+        const who = req.headers["x-test-user"];
+        if (typeof who === "string") (req as unknown as { user: unknown }).user = { userId: who };
+      });
+      await (await import("../src/routes/notifications.js")).registerNotificationEntryRoutes(person);
+      await person.listen({ port: 0, host: "127.0.0.1" });
+      personBase = `http://127.0.0.1:${(person.server.address() as AddressInfo).port}`;
+    });
+    after(async () => { await person?.close(); });
+    const report = async (id: string, who: string | null, body: unknown) => {
+      const r = await fetch(`${personBase}/v1/notifications/${id}/recipients/me/state`, {
+        method: "POST", headers: { "content-type": "application/json", ...(who ? { "x-test-user": who } : {}) }, body: JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json().catch(() => null) as any };
+    };
+
+    test("the person's app moves held on to delivered or muted, a repeat is done, and nothing else moves", async () => {
+      for (const u of ["u1", "u2"]) await subscribe(u);
+      const id = (await post(notice({ recipients: ["u1", "u2"] }))).body.data.id;
+      answer = { code: 200, status: "held" };
+      await deliver();
+      assert.deepEqual(stateOf(await read(id)), { u1: "held", u2: "held" });
+      assert.deepEqual(await report(id, "u1", { state: "delivered" }), { status: 200, body: { ok: true, data: { state: "delivered" } } });
+      assert.equal((await report(id, "u1", { state: "delivered" })).status, 200, "a repeat of the same report is done");
+      assert.equal((await report(id, "u2", { state: "muted" })).status, 200);
+      assert.deepEqual(stateOf(await read(id)), { u1: "delivered", u2: "muted" });
+      const moved = await report(id, "u1", { state: "muted" });
+      assert.deepEqual([moved.status, moved.body.error], [409, "not_held"], "only held moves on");
+      assert.equal((await report(id, "u3", { state: "delivered" })).status, 404, "not a recipient");
+      assert.equal((await report("nope", "u1", { state: "delivered" })).status, 404);
+      for (const bad of [{ state: "held" }, { state: "failed" }, { state: "delivered", extra: 1 }, []]) {
+        assert.equal((await report(id, "u1", bad)).status, 400, JSON.stringify(bad));
+      }
+      assert.equal((await report(id, null, { state: "delivered" })).status, 403, "the person's own credential only");
+    });
+
+    test("a notice still pending for the person is not held, and is left alone", async () => {
+      await subscribe("u1");
+      const id = (await post(notice())).body.data.id;
+      const res = await report(id, "u1", { state: "delivered" });
+      assert.deepEqual([res.status, res.body.error], [409, "not_held"]);
+      assert.deepEqual(stateOf(await read(id)), { u1: "pending" });
     });
   });
 
