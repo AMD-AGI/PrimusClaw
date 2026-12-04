@@ -61,13 +61,13 @@ after(async () => {
 function platformAnswers(message: string, containerReason: string): () => number {
   let reads = 0;
   globalThis.fetch = (async (url, init) => {
-    assert.equal(String(url), "http://platform.test/api/v1/workloads/workload-1");
-    assert.equal(new Headers(init?.headers).get("Authorization"), `Bearer ${PLATFORM_KEY}`);
+    assert.equal(String(url), "http://platform.test/sandboxes/workload-1");
+    assert.equal(new Headers(init?.headers).get("X-API-Key"), PLATFORM_KEY);
     reads++;
     return Response.json({
       phase: "Failed",
       pods: [{
-        phase: "Failed", failedMessage: message, adminNodeName: "node-1",
+        phase: "Failed", message: message, node: "node-1",
         containers: [{ exitCode: 137, reason: containerReason }],
       }],
     });

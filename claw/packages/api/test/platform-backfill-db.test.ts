@@ -73,7 +73,7 @@ beforeEach(async () => {
     return Response.json({
       phase: "Failed",
       pods: [{
-        phase: "Failed", failedMessage: "Evicted, resource pressure", adminNodeName: "node-7",
+        phase: "Failed", message: "Evicted, resource pressure", node: "node-7",
         containers: [{ exitCode: 137, reason: "Error" }],
       }],
     });
@@ -215,7 +215,7 @@ test("a retry keeps the pinned handle when the session KV moves to a replacement
   hands.set(handsSessionKey("pinned"), { workloadId: "wl-replacement", platformKey: "replacement-key", createdAt: new Date().toISOString() });
   await pg.exec("UPDATE claw_tasks SET platform_facts_next_retry_at = NOW() - INTERVAL '1 second'");
   assert.equal(await drainPendingPlatformFacts(), 0);
-  assert.deepEqual(fetched, ["http://safe.test/api/v1/workloads/wl-original"]);
+  assert.deepEqual(fetched, ["http://safe.test/sandboxes/wl-original"]);
   assert.ok(diagnostics.some((d) => d.reason === "kv_handle_mismatch"));
   assert.equal((await row("pinned")).platform_facts_resolved_at, null);
 });

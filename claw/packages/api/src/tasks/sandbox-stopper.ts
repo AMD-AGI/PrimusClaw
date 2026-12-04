@@ -18,7 +18,7 @@
  *      sweeper's.
  *   3. Sweeper: orphan handles whose DAG row no longer exists.
  *
- * Both KV destroy and SaFE workload stop are idempotent.
+ * Both KV destroy and the sandbox kill are idempotent.
  */
 import {
   DagHandleMap, HANDLE_MAP_PREFIX, setHandleEntry, type HandleInfo,
@@ -37,14 +37,14 @@ import type { KVStore } from "@claw/utils";
 import { createHash } from "node:crypto";
 import pino from "pino";
 import { readTrustedSessionCredentials } from "../auth/session-credentials.js";
-import { SANDBOX_IDLE_REUSE_MS, SAFE_API_URL } from "../config.js";
+import { E2B_API_URL, SANDBOX_IDLE_REUSE_MS } from "../config.js";
 import { DAG_HANDLES_BUCKET, jsm, kv, kvDagHandles, nc } from "../infra/nats.js";
 import { db } from "../infra/db.js";
 
 const logger = pino({ name: "sandbox-stopper" });
 
 /** Unchanged from before this file reported outcomes. */
-const SAFE_STOP_TIMEOUT_MS = 15_000;
+const SANDBOX_STOP_TIMEOUT_MS = 15_000;
 
 /**
  * Ceiling on establishing sole ownership before a stop.
@@ -228,7 +228,7 @@ export function makeKvStore(kv: KvLike): KVStore {
       // phase begins, and a budget spent here expires the whole check. What
       // that looks like from outside is the failure the fan-out was bounded to
       // remove, unchanged: `sandbox.shared_check_failed`, `unconfirmed`, no
-      // stop issued, and a SaFE workload nobody held still holding its GPU.
+      // stop issued, and a sandbox nobody held still holding its GPU.
       // Measured at 1400 rows and 8ms a read: 11.2s of reads against a
       // ten-second ceiling.
       //
@@ -728,7 +728,7 @@ export const handleRegistry = {
     // read after another, over a bucket holding a key per live session. Its
     // cost was the fleet's size, its ceiling was the same ten seconds the
     // shared-holder check gets, and when it expired the catch above turned the
-    // teardown into a no-op -- a real SaFE workload left running on the
+    // teardown into a no-op -- a real sandbox left running on the
     // strength of a scan that was merely slow. The answer is unchanged: every
     // key either scan would have read is still read, and an unreadable record
     // still rejects.
@@ -1044,14 +1044,13 @@ export const unreleasedRecord = {
  * a workload may well still be running -- and a caller that cannot tell them
  * apart is back where it started.
  *
- *   - `confirmed`   SaFE accepted the stop for every handle held (2xx, or a
- *                   404 saying it does not know the workload). Read
- *                   `safeStopWorkload` before leaning on this: SaFE's teardown
- *                   is asynchronous, so accepted is the strongest thing its API
- *                   can be asked, and it is weaker than "the GPU is free".
+ *   - `confirmed`   the control plane accepted the kill for every handle held
+ *                   (2xx, or a 404 saying it does not know the sandbox). A
+ *                   kill ends the sandbox and deletes its Workload; the pods
+ *                   may still be terminating when it answers.
  *   - `unconfirmed` at least one handle's release was not established: a
- *                   non-2xx, a timeout, an unset `SAFE_API_URL`, credentials
- *                   the stop cannot be authenticated with, a registry that
+ *                   non-2xx, a timeout, an unset `E2B_API_URL`, credentials
+ *                   the kill cannot be authenticated with, a registry that
  *                   could not be read, or a handle this path cannot stop at
  *                   all.
  *   - `nothing_held` this DAG holds no handle and none is on record as having
@@ -1071,130 +1070,71 @@ export type ReleaseOutcome = "confirmed" | "unconfirmed" | "nothing_held";
 /**
  * Why a stop cannot succeed yet, or `null` when it is a request worth making.
  *
- * Asked SEPARATELY from `safeStopWorkload`, and that is the whole point: the
- * answer is needed BEFORE the mapping is dropped, and `safeStopWorkload` can
- * only answer after the request has been made, by which time the destroy has
+ * Asked SEPARATELY from `stopSandbox`, and that is the whole point: the
+ * answer is needed BEFORE the mapping is dropped, and `stopSandbox` can only
+ * answer after the request has been made, by which time the destroy has
  * already happened. Both halves are read from the same two places the request
  * itself reads them from, so this cannot drift from what the fetch does.
  *
  *   - `no_workload_id`   nothing to address the request to. Every caller that
  *                        can tell an unstoppable handle from an absent one
  *                        answers this earlier; kept so the set is complete.
- *   - `no_safe_url`      no SaFE to send it to. The request is never made.
- *   - `no_platform_key`  the request IS made -- with no `Authorization` header,
- *                        because that is what `safeStopWorkload` does with an
- *                        empty key -- and SaFE answers 401.
- *
- * `no_platform_key` is the one worth justifying, and it is not a guess about
- * the provider. Three places in this repo already treat a missing platform key
- * as "the SaFE call cannot be made", and `safeStopWorkload`'s conditional
- * header is the only place that does not:
- *
- *   - `assertSessionCredentialsForDispatch` refuses to dispatch a run at all,
- *     and the reason it gives is that the cluster's shared identity would
- *     leave "its own submitter unable to stop it";
- *   - brain's own `SafeWorkloadProvider.stop` -- the normal stopper of these
- *     very workloads -- checks `inst.platformKey` up front, logs
- *     `safe-workload.stop_skipped_no_key`, and raises `SandboxStopUnavailable`
- *     rather than sending anything;
- *   - `platform-backfill` reads the same key the same way and returns without
- *     issuing its request when it comes back empty.
- *
- * And there is no fallback identity to fill in for it: the cancel route says
- * so in as many words ("requires the calling user's platformKey -- there is no
- * admin fallback"). A workload that exists was started under somebody's key,
- * and that key is what can stop it.
+ *   - `no_e2b_url`       no control plane to send it to. The request is never made.
+ *   - `no_platform_key`  the request IS made -- with no `X-API-Key` header,
+ *                        because that is what `stopSandbox` does with an empty
+ *                        key -- and the control plane answers 401. A sandbox
+ *                        was created under somebody's key, and that key is
+ *                        what can stop it; there is no admin fallback.
  *
  * A blocker means "the stop cannot be attempted", which is a different state
  * from "it was attempted and failed". `stopSandboxByHandle` is where the
  * difference earns its keep: it decides whether the last reference to a
- * running workload may be destroyed.
+ * running sandbox may be destroyed.
  */
-type StopBlocker = "no_workload_id" | "no_safe_url" | "no_platform_key";
+type StopBlocker = "no_workload_id" | "no_e2b_url" | "no_platform_key";
 
 /** Why a stop cannot be attempted, or null when it can. */
 function stopBlocker(workloadId: string, platformKey: string): StopBlocker | null {
   if (!workloadId) return "no_workload_id";
-  if (!SAFE_API_URL) return "no_safe_url";
+  if (!E2B_API_URL) return "no_e2b_url";
   if (!platformKey) return "no_platform_key";
   return null;
 }
 
 /**
- * Stop one SaFE workload and say whether SaFE accepted the stop.
- *
- * Every branch that used to `return` after a `logger.warn` now answers
- * `unconfirmed` instead, which is the point: the logging was already correct,
- * it just went somewhere no caller could read. Failure is still not thrown --
- * cleanup must not fail the cancellation that triggered it.
- *
- * A 404 counts as `confirmed`. SaFE does not know the workload, which is the
- * state the stop was reaching for.
- *
- * ## What `confirmed` does and does not establish
- *
- * It establishes that SaFE accepted the stop, which is the strongest thing this
- * API can be asked. It does NOT establish that the GPU is free at that instant,
- * and the difference is real rather than pedantic: `stopWorkload` sets the
- * Workload's phase and issues a Kubernetes delete, then returns, while the
- * job-manager tears the data-plane objects down afterwards -- requeuing every
- * 10s for as long as any remain and only then dropping `WorkloadFinalizer`. So
- * a 200 and a Pod still holding a GPU coexist on any normal controller latency.
- *
- * A round of review tried to close that gap here, by following an accepted stop
- * with a `GET /api/v1/workloads/<id>` and confirming only on a 404. That does
- * not work, and the reason is recorded so it is not tried again: the
- * apiserver's read is **database-backed**, not etcd-backed. `GetWorkload`
- * filters on `is_deleted = false`, and the stop path writes
- * `SetWorkloadStopped` -- phase, end_time, deletion_time -- and never
- * `is_deleted`. The read therefore answers 200 for a workload that stopped
- * perfectly normally, so wiring it in would have reported `unconfirmed` for
- * every successful cancellation in the fleet. A field that cries wolf
- * constantly is worse than the silence it replaces: the one real failure
- * becomes indistinguishable from the noise.
- *
- * The finalizer state that would actually answer the question lives on the CR
- * in etcd and no endpoint Claw can reach exposes it. Closing this properly
- * needs a data-plane-completion signal from SaFE. Until there is one,
- * `confirmed` means accepted, says so wherever it is documented, and the
- * failures it now surfaces -- a refused stop, a timeout, an unreachable SaFE,
- * an unconfigured one -- are exactly the ones that were silently dropped
- * before, which is what this change was asked for.
+ * Kill one sandbox through the E2B API (`DELETE /sandboxes/{id}`) and say
+ * whether the control plane accepted it. A 404 counts as `confirmed`: the
+ * control plane does not know the sandbox, which is the state the kill was
+ * reaching for. Failure is not thrown -- cleanup must not fail the
+ * cancellation that triggered it.
  */
-async function safeStopWorkload(
+async function stopSandbox(
   workloadId: string,
   platformKey: string,
 ): Promise<ReleaseOutcome> {
-  // Defensive, and no longer the only guard: stopSandboxByHandle answers the
-  // empty-workload-id case before reaching here, because it is the one caller
-  // that can tell an unstoppable handle from an absent one. Kept so a future
-  // caller cannot turn "no id to call with" into a silent success.
+  // Defensive: stopSandboxByHandle answers the empty-id case before reaching
+  // here. Kept so a future caller cannot turn "no id" into a silent success.
   if (!workloadId) return "unconfirmed";
-  // Deliberately NOT a third guard on `platformKey`, which is what `stopBlocker`
-  // would say about this request. The header goes out empty, SaFE refuses it,
-  // and `safe.stop_failed` names the workload and the 401 -- which is worth
-  // more to whoever is looking for it than a silent decline, now that the
-  // caller no longer destroys the last reference on the strength of it. Every
-  // other SaFE caller in the repo declines instead; this one is the outlier on
-  // purpose, and the outcome it reports (`unconfirmed`) is the same either way.
-  if (!SAFE_API_URL) {
-    logger.warn({ workloadId }, "safe.stop_skipped_no_url");
+  // No guard on `platformKey`: the header goes out empty, the control plane
+  // refuses it, and `sandbox.stop_failed` names the sandbox and the 401.
+  if (!E2B_API_URL) {
+    logger.warn({ workloadId }, "sandbox.stop_skipped_no_url");
     return "unconfirmed";
   }
   try {
-    const resp = await fetch(`${SAFE_API_URL}/api/v1/workloads/${workloadId}/stop`, {
-      method: "POST",
-      headers: platformKey ? { Authorization: `Bearer ${platformKey}` } : {},
-      signal: AbortSignal.timeout(SAFE_STOP_TIMEOUT_MS),
+    const resp = await fetch(`${E2B_API_URL}/sandboxes/${encodeURIComponent(workloadId)}`, {
+      method: "DELETE",
+      headers: platformKey ? { "X-API-Key": platformKey } : {},
+      signal: AbortSignal.timeout(SANDBOX_STOP_TIMEOUT_MS),
     });
     if (!resp.ok && resp.status !== 404) {
       const body = await resp.text();
-      logger.warn({ workloadId, status: resp.status, body: body.slice(0, 200) }, "safe.stop_failed");
+      logger.warn({ workloadId, status: resp.status, body: body.slice(0, 200) }, "sandbox.stop_failed");
       return "unconfirmed";
     }
     return "confirmed";
   } catch (e) {
-    logger.warn({ workloadId, err: errText(e) }, "safe.stop_exception");
+    logger.warn({ workloadId, err: errText(e) }, "sandbox.stop_exception");
     return "unconfirmed";
   }
 }
@@ -1241,7 +1181,7 @@ async function loadPlatformKeyForSession(sessionId: string): Promise<string> {
  *                the DAG-level aggregate does that, and folds a per-handle
  *                `nothing_held` into `unconfirmed` for a DAG that held
  *                anything.
- *   - `""`    -- a handle was registered with no SaFE workload id behind it.
+ *   - `""`    -- a handle was registered with no sandbox id behind it.
  *                agent-sandbox handles are written this way (see Brain's
  *                ensureHands), and this path has never had a way to stop one.
  *                Something is held and this code did not release it, so the
@@ -1272,7 +1212,7 @@ export async function stopSandboxByHandle(
   // A process dying in that window left the same state permanently.
   //
   // The cost is one extra KV read per handle, on a path that is already making
-  // an HTTP call to SaFE. The lookup failing is itself an unknown: it may mean
+  // an HTTP call to the control plane. The lookup failing is itself an unknown: it may mean
   // no such handle, and it may mean an unreachable bucket, so it does not get
   // to be `nothing_held`.
   let known: HandleInfo | null;
@@ -1463,7 +1403,7 @@ export async function stopSandboxByHandle(
     // a key the other side never touches. The branch's own justification
     // ("somebody else is holding it") is true at t1 and false at t4, and
     // before this re-check nothing re-established it in between. What came out
-    // was a live SaFE workload with every reference to it deleted: both rows
+    // was a live sandbox with every reference to it deleted: both rows
     // gone, no record on either DAG, `stopAllHandlesForDag` answering
     // `nothing_held`, and `reapOrphanHandles` -- which starts from
     // `listAll()`, the mappings -- with no entry point left to find it from.
@@ -1483,7 +1423,7 @@ export async function stopSandboxByHandle(
     //
     // A raced release therefore issues the stop from BOTH sides. That is
     // deliberate: the module's own contract is that the KV destroy and the
-    // SaFE stop are idempotent (a 404 counts as confirmed), and two idempotent
+    // sandbox kill are idempotent (a 404 counts as confirmed), and two idempotent
     // stops are strictly better than none.
     //
     // Leader-only -- see `OwnershipQuestion` for why a direct read must not
@@ -1738,7 +1678,7 @@ export async function stopSandboxByHandle(
   // handle naming no workload at all: a row that outlives its DAG, counted in
   // `sweeper.orphan_handles_unreleased` every tick, is a cost an operator can
   // see and act on. A silent abandonment is not. And unlike that branch this
-  // loop can actually end: `no_safe_url` ends when the deployment is
+  // loop can actually end: `no_e2b_url` ends when the deployment is
   // configured, and `no_platform_key` ends the moment the session is submitted
   // to again -- `stampSessionCredentials` rewrites `platform_key` onto the
   // session row on EVERY submission, precisely so a session that predates a
@@ -1811,17 +1751,17 @@ export async function stopSandboxByHandle(
   // the destroy below has happened.
   // No try around this one any more: the only part of issuing a stop that could
   // throw was reaching the credentials, and that moved above the destroy where
-  // a failure still has a mapping to fall back on. `safeStopWorkload` answers
+  // a failure still has a mapping to fall back on. `stopSandbox` answers
   // `unconfirmed` for every failure it meets and throws none of them, which is
   // the contract cleanup depends on -- it must not fail the cancellation that
   // triggered it.
   //
   // Still issued when `blocked` is set and this call got past the gate above:
   // either the DAG row is there to record the failure on, or the mapping was
-  // already gone. An unauthenticated stop that SaFE refuses costs one 401 and
-  // tells the operator, through `safe.stop_failed`, which workload is stranded
+  // already gone. An unauthenticated stop that the control plane refuses costs one 401 and
+  // tells the operator, through `sandbox.stop_failed`, which workload is stranded
   // and why -- better than declining silently once the reference is safe.
-  const released = await safeStopWorkload(wid, platformKey);
+  const released = await stopSandbox(wid, platformKey);
 
   logger.info({ dagRootTaskId, handleName, workloadId: wid, released }, "sandbox.destroyed");
   await rememberOutcome(dagRootTaskId, handleName, wid, released);

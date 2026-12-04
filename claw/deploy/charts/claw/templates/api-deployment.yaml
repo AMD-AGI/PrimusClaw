@@ -196,6 +196,10 @@ spec:
         - name: AGENT_SANDBOX_GRANT_URL
           value: {{ .Values.grantSigningKey.url | quote }}
         {{- end }}
+        {{- if .Values.grantSigningKey.e2bApiUrl }}
+        - name: E2B_API_URL
+          value: {{ .Values.grantSigningKey.e2bApiUrl | quote }}
+        {{- end }}
         {{- if .Values.tls.extraCACertsConfigMap }}
         - name: NODE_EXTRA_CA_CERTS
           value: {{ include "primus-claw.mountPath" (list . "api" "extra-ca") }}/ca.crt

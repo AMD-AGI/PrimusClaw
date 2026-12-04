@@ -115,7 +115,7 @@ beforeEach(async () => {
   bucketHolding({});
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    const id = /\/workloads\/([^/]+)\/stop$/.exec(url)?.[1];
+    const id = /\/sandboxes\/([^/]+)$/.exec(url)?.[1];
     if (!id) return new Response("", { status: 404 });
     gpu.stops.push(id);
     if (gpu.state.get(id) === "running") {

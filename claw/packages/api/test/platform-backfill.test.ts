@@ -31,8 +31,8 @@ const DETAIL = {
   phase: "Failed",
   pods: [{
     phase: "Failed",
-    failedMessage: "Preempted, the pod was preempted by a higher priority pod",
-    adminNodeName: "gpu-node-7",
+    message: "Preempted, the pod was preempted by a higher priority pod",
+    node: "gpu-node-7",
     endTime: "2026-09-01T10:00:00Z",
     containers: [{ exitCode: 137, reason: "OOMKilled" }],
   }],
@@ -126,7 +126,7 @@ function harness(opts: HarnessOptions = {}): Harness {
   }) as typeof db.query;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     h.fetched.push(String(url));
-    h.authorization.push(new Headers(init?.headers).get("Authorization") ?? "");
+    h.authorization.push(new Headers(init?.headers).get("X-API-Key") ?? "");
     if (opts.throws) throw new Error("connection refused");
     const status = opts.status ?? 200;
     return {
@@ -147,7 +147,7 @@ test("R1 a swept row with a workload gains the platform's account", async () => 
   ]);
   assert.equal(n, 1);
   assert.equal(h.fetched.length, 1);
-  assert.match(h.fetched[0], /\/api\/v1\/workloads\/wl-1$/);
+  assert.match(h.fetched[0], /\/sandboxes\/wl-1$/);
   assert.deepEqual(h.updates[0], [
     "ktsk_1",
     "Preempted, the pod was preempted by a higher priority pod",
@@ -221,7 +221,7 @@ test("R5 a lost lease backfills the platform account of the dead worker", async 
   });
 
   assert.equal(await reapLostLeases(), 1);
-  assert.deepEqual(h.fetched, ["http://safe.test/api/v1/workloads/wl-lost"]);
+  assert.deepEqual(h.fetched, ["http://safe.test/sandboxes/wl-lost"]);
   assert.equal(h.updates.length, 1, "the platform facts were not written to the reaped row");
 });
 
@@ -312,8 +312,8 @@ test("R10 an empty platform message is still recorded as a resolved read", async
       phase: "Succeeded",
       pods: [{
         phase: "Succeeded",
-        failedMessage: "",
-        adminNodeName: "node-1",
+        message: "",
+        node: "node-1",
         containers: [{ exitCode: 0 }],
       }],
     },
@@ -388,8 +388,8 @@ test("a pending legacy KV handle and its trusted key recover an unstamped chat r
   const h = harness({ claimed: [KV_RUN], hands: PENDING_HANDS, config: {} });
   assert.equal(await backfillPlatformFacts([KV_RUN]), 1);
   assert.deepEqual(h.kvReads, ["hands.s-kv"], "handle and key share one KV read");
-  assert.deepEqual(h.fetched, ["http://safe.test/api/v1/workloads/wl-pending"]);
-  assert.deepEqual(h.authorization, ["Bearer pk-from-brain"]);
+  assert.deepEqual(h.fetched, ["http://safe.test/sandboxes/wl-pending"]);
+  assert.deepEqual(h.authorization, ["pk-from-brain"]);
   // The fourth parameter is the attempt the KV entry named as holding it. A
   // legacy entry names none, so the handle is pinned unstamped and the row's
   // cross-attempt guard stays permissive for it -- which is the pre-rollout
@@ -402,7 +402,7 @@ test("a pending legacy KV handle and its trusted key recover an unstamped chat r
 test("the stamped session key takes precedence over the matching KV key", async () => {
   const h = harness({ claimed: [KV_RUN], hands: { ...PENDING_HANDS, provider: "safe-workload" } });
   assert.equal(await backfillPlatformFacts([KV_RUN]), 1);
-  assert.deepEqual(h.authorization, ["Bearer pk-1"]);
+  assert.deepEqual(h.authorization, ["pk-1"]);
   assert.equal(h.kvReads.length, 1);
 });
 
@@ -414,7 +414,7 @@ test("a normalized row handle wins over the legacy column and newer session KV",
   };
   const h = harness({ claimed: [row], hands: PENDING_HANDS });
   assert.equal(await backfillPlatformFacts([row]), 1);
-  assert.deepEqual(h.fetched, ["http://safe.test/api/v1/workloads/wl-recorded"]);
+  assert.deepEqual(h.fetched, ["http://safe.test/sandboxes/wl-recorded"]);
   assert.deepEqual(h.kvReads, [], "an authoritative handle and key need no KV lookup");
   assert.deepEqual(h.handles, []);
 });
@@ -424,7 +424,7 @@ test("a sandbox handle remains one encoded URL path segment", async () => {
   const h = harness({ claimed: [row] });
   assert.equal(await backfillPlatformFacts([row]), 1);
   assert.deepEqual(h.fetched, [
-    "http://safe.test/api/v1/workloads/workload%2Fpart%3Fadmin%3Dtrue%23fragment",
+    "http://safe.test/sandboxes/workload%2Fpart%3Fadmin%3Dtrue%23fragment",
   ]);
 });
 
@@ -435,7 +435,7 @@ test("a recorded legacy handle can recover only its own KV credentials", async (
     config: { platform_key: "caller-controlled" },
   });
   assert.equal(await backfillPlatformFacts([row]), 1);
-  assert.deepEqual(h.authorization, ["Bearer pk-from-brain"]);
+  assert.deepEqual(h.authorization, ["pk-from-brain"]);
   assert.equal(h.kvReads.length, 1);
   assert.deepEqual(h.handles, [], "already-recorded ownership remains unchanged");
 });
