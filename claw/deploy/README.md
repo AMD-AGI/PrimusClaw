@@ -20,7 +20,7 @@ Browser / MCP Client
 │                                                       │
 │  primus-claw-brain (Deployment)                       │
 │    ├── NATS JetStream consumer                        │
-│    ├── SaFE Sandbox (Hands per-session)               │
+│    ├── Sandbox control plane (E2B API)                │
 │    └── LiteLLM Gateway (LLM proxy)                    │
 └───────────────────────────────────────────────────────┘
 ```
@@ -89,6 +89,45 @@ configurable through `MULTI_NODE_DEFAULT_TIMEOUT_SECONDS` and defaults to
 the total lifetime, so any graceful-shutdown allowance has to be part of it. To
 keep the old behaviour on an existing deployment, set
 `MULTI_NODE_DEFAULT_TIMEOUT_SECONDS=90000`.
+
+### Upgrade Note: Sandboxes Through the E2B API
+
+Claw creates, finds, waits on, stops and reads every sandbox through the
+sandbox control plane's E2B API, with the requesting user's key. Hands, app,
+review and multi-node cluster sandboxes are E2B sandboxes; no sandbox call
+goes to the SaFE workload API. `CLAW_DEPLOY_MODE=kubernetes` is refused at
+start-up.
+
+Before upgrading Claw:
+
+1. Upgrade the sandbox control plane to the release that lists pending
+   sandboxes and records `endPod`, and apply its SandboxGrant CRD first
+   (`sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml`).
+2. Set the control plane's `E2B_LABEL_KEY_PREFIXES`
+   (`controlplane.config.e2bLabelKeyPrefixes`) to include `primus-claw/` and
+   `team`. Teardown lists a session's sandboxes by the `primus-claw/session-id`,
+   `primus-claw/message-id`, `primus-claw/component` and
+   `primus-claw/mn-backend` labels.
+3. Register the E2B templates Claw uses and set them in `values.<ns>.env`:
+   `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`, `E2B_MULTI_NODE_TEMPLATES`
+   and `E2B_HANDS_ENV_NAMES` (`brain.e2b.*`).
+
+Settings:
+
+| Setting | Read by | Meaning |
+|---|---|---|
+| `E2B_API_URL` (`grantSigningKey.e2bApiUrl`) | api, brain | Control plane base URL; empty uses `SAFE_API_URL`. |
+| `SANDBOX_ROUTER_URL` (`secret.sandboxRouterUrl`) | brain | Required. Exec, the jobs probe and the port proxy go through the Router only; Brain refuses to start without it. |
+| `SAFE_API_URL` | api, brain | Still read for sign-in, `/v1/me`, images, MCP models and the workspace detail of an app run. |
+
+Sandboxes created before the upgrade through the SaFE workload API are not
+listed by the E2B API, so Claw does not tear them down; they end at their own
+timeout.
+
+The browser terminal (`/v1/sessions/:id/terminal`, its ticket and WebSocket
+routes and the `TERMINAL_*` settings) is removed: an E2B sandbox has no web
+terminal. The API no longer creates `claw_terminal_tickets`; an existing table
+is left as it is.
 
 The script performs these steps in order:
 
