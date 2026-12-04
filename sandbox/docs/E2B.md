@@ -69,7 +69,7 @@ A template fixes:
 - the startup steps and environment;
 - `acceptedEnvs`: the only environment variables a caller may pass; others return `403 env_not_allowed`;
 - `sealed`, `inputs`, `outputs`: the sealed mode and its directories;
-- `cluster`: a multi-pod sandbox (see [Cluster templates](#cluster-templates)).
+- `cluster`: a sandbox of one or more pods grouped in roles (see [Cluster templates](#cluster-templates)).
 
 Sealed rules:
 
@@ -149,7 +149,7 @@ The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or
 
 ### Cluster templates
 
-A template with the top-level spec field `cluster` creates one SaFE Workload of several pods, grouped in roles, instead of one sandbox pod:
+A template with the top-level spec field `cluster` creates one SaFE Workload of the given kind, whose pods are grouped in roles, instead of one sandbox pod. A cluster may be a single pod (one role with `replicas: 1`):
 
 ```json
 {
