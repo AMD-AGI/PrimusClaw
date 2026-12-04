@@ -147,8 +147,8 @@ async function startFakeSafe(): Promise<string> {
       }
       return send(202, { sandboxID: SANDBOX_ID });
     }
-    if (req.method === "GET" && path === "/sandboxes") return send(200, []);
-    if (req.method === "GET" && path.startsWith("/sandboxes/")) {
+    if (req.method === "GET" && path === "/ext/v1/sandboxes") return send(200, []);
+    if (req.method === "GET" && path.startsWith("/ext/v1/sandboxes/")) {
       if (mode === "admin_failed") {
         return send(200, {
           sandboxID: SANDBOX_ID, state: "ended",

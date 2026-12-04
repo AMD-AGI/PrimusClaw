@@ -372,8 +372,8 @@ release version, and its `appVersion` stays `latest`.
   rewrites it. The in-place restart goes through the same sources, so one that reaches the shared source copies and hashes the file first (seconds for ~90MB, and the
   download after a mismatch), inside its existing `SANDBOX_HANDS_RESTART_EXEC_DEADLINE_MS`. A Hands that an earlier Brain started straight from the mount is still found and replaced by the in-place restart.
 - Claw: every sandbox goes through the sandbox control plane's E2B API, with the requesting user's key. Brain creates Hands,
-  app, review and multi-node cluster sandboxes there, waits on `GET /sandboxes/{id}`, finds a session's, a message's or an app
-  run's sandboxes by their `primus-claw/*` labels (`GET /sandboxes?state=running,pending&metadata=...`) and kills them with
+  app, review and multi-node cluster sandboxes there, waits on `GET /ext/v1/sandboxes/{id}`, finds a session's, a message's or an app
+  run's sandboxes by their `primus-claw/*` labels (`GET /ext/v1/sandboxes?state=running,pending&metadata=...`) and kills them with
   `DELETE`; the API stops sandboxes and backfills platform facts (from `endPod` or `pods`) the same way. No sandbox call goes
   to the SaFE workload API, and `CLAW_DEPLOY_MODE=kubernetes` is refused at start-up. `E2B_API_URL` (`grantSigningKey.e2bApiUrl`,
   read by api and brain; empty uses `SAFE_API_URL`) names the control plane, and `SANDBOX_ROUTER_URL` is required: Brain

@@ -42,8 +42,8 @@ const safe = http.createServer((req, res) => {
       res.end(JSON.stringify({ sandboxID: `sbx-${++nextId}`, state: "pending" }));
       return;
     }
-    if (req.method === "GET" && url.startsWith("/sandboxes/sbx-")) {
-      res.end(JSON.stringify({ sandboxID: url.slice("/sandboxes/".length), state: "running" }));
+    if (req.method === "GET" && url.startsWith("/ext/v1/sandboxes/sbx-")) {
+      res.end(JSON.stringify({ sandboxID: url.slice("/ext/v1/sandboxes/".length), state: "running" }));
       return;
     }
     if (req.method === "DELETE" && url.startsWith("/sandboxes/sbx-")) { res.statusCode = 204; res.end(); return; }

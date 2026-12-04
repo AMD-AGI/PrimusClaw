@@ -85,13 +85,13 @@ const safe = createServer((req, res) => {
   };
   if (req.method === "DELETE") return reply(404, {});
   if (req.method === "POST" && path === "/sandboxes") return reply(201, { sandboxID: SANDBOX, state: "running" });
-  if (path === `/sandboxes/${SANDBOX}`) {
+  if (path === `/ext/v1/sandboxes/${SANDBOX}`) {
     return reply(200, {
       sandboxID: SANDBOX, state: "running",
       cluster: { kind: "RayJob", roles: { head: [{ name: "rc-head-abcde", ip: "10.0.0.1", index: 0 }] } },
     });
   }
-  if (req.method === "GET" && path === "/sandboxes") {
+  if (req.method === "GET" && path === "/ext/v1/sandboxes") {
     const label = "agent-sandbox.io/label.";
     return reply(200, [{
       sandboxID: SANDBOX,

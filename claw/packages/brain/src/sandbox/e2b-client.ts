@@ -52,9 +52,12 @@ export function e2bBaseUrl(): string {
   return (E2B_API_URL || SAFE_API_URL).trim().replace(/\/+$/, "");
 }
 
-/** URL of one sandbox detail. */
+/** Path of the sandbox extension routes, which report a sandbox in every state. */
+export const E2B_EXT_SANDBOXES = "/ext/v1/sandboxes";
+
+/** URL of one sandbox detail in any state (`GET /ext/v1/sandboxes/{id}`). */
 export function e2bSandboxUrl(sandboxId: string): string {
-  return `${e2bBaseUrl()}/sandboxes/${encodeURIComponent(sandboxId)}`;
+  return `${e2bBaseUrl()}${E2B_EXT_SANDBOXES}/${encodeURIComponent(sandboxId)}`;
 }
 
 /** Send one request to the control plane with the caller's key. */
@@ -89,7 +92,7 @@ export async function e2bKill(sandboxId: string, apiKey: string, timeoutMs = 30_
 }
 
 /**
- * A sandbox detail (`GET /sandboxes/{id}`) in the shape the workload wait
+ * A sandbox detail (`GET /ext/v1/sandboxes/{id}`) in the shape the workload wait
  * reads: `phase`, `queuePosition`, `message` and `pods`. `pending` reads as the
  * workload phase (Pending when absent, NotReady once the workload left Pending),
  * `running` as Running, and `ended` as Stopped for a kill and Failed otherwise,
@@ -181,7 +184,7 @@ export async function e2bListByLabels(
   for (let page = 0; page < E2B_LIST_MAX_PAGES; page++) {
     const query = new URLSearchParams({ metadata, state: "running,pending", limit: String(E2B_LIST_PAGE_SIZE) });
     if (token) query.set("nextToken", token);
-    const resp = await fetchImpl(`${e2bBaseUrl()}/sandboxes?${query}`, {
+    const resp = await fetchImpl(`${e2bBaseUrl()}${E2B_EXT_SANDBOXES}?${query}`, {
       headers: { "X-API-Key": apiKey },
       signal: AbortSignal.timeout(30_000),
     });
