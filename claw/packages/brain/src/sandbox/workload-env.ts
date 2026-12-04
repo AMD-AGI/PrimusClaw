@@ -37,10 +37,8 @@ export const PLATFORM_CREDENTIAL_ENV: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The only variables a Hands sandbox's workload carries. `CLAW_SESSION_ID` is
- * the discovery index (SaFE's list endpoint filters on `envKey`, see
- * multi-node/safe-provider.ts findSessionWorkloads); the rest are plain
- * settings Brain sets for Hands.
+ * The only variables a Hands sandbox's workload carries: the session id and
+ * plain settings Brain sets for Hands.
  */
 export const HANDS_WORKLOAD_ENV_NAMES: ReadonlySet<string> = new Set([
   "CLAW_SESSION_ID",

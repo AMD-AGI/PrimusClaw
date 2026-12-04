@@ -70,7 +70,7 @@ const safeCalls: string[] = [];
  *
  * A create or a read is answered as that cluster, already running, so a
  * multi-node run can reach a cluster context without a cluster, and the
- * session's workload list names it under the session and the message. A DELETE
+ * sandbox list names it under the session and the message. A DELETE
  * answers 404, one of the statuses the release accepts as "the workload is
  * gone", which is what a stub keeping no state can honestly say when asked to
  * remove one.
@@ -91,8 +91,16 @@ const safe = createServer((req, res) => {
       cluster: { kind: "RayJob", roles: { head: [{ name: "rc-head-abcde", ip: "10.0.0.1", index: 0 }] } },
     });
   }
-  if (path === "/api/v1/workloads") {
-    return reply(200, { totalCount: 1, items: [{ workloadId: SANDBOX, phase: "Running", groupVersionKind: { kind: "RayJob" } }] });
+  if (req.method === "GET" && path === "/sandboxes") {
+    const label = "agent-sandbox.io/label.";
+    return reply(200, [{
+      sandboxID: SANDBOX,
+      metadata: {
+        [`${label}primus-claw/session-id`]: SESSION,
+        [`${label}primus-claw/message-id`]: MESSAGE,
+        [`${label}primus-claw/mn-backend`]: "rayjob",
+      },
+    }]);
   }
   return reply(200, { workloadId: MESSAGE, phase: "Running" });
 });

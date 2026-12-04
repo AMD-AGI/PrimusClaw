@@ -17,7 +17,9 @@
 import { E2B_METADATA, e2bLabelMetadata, e2bNodeLabels, e2bPendingTimeout, e2bPriority } from "../e2b-client.js";
 import { resolvePdClusterReplicas, type MultiNodePromptSpec } from "./prompt-flags.js";
 import { shq } from "../../workspace/sync-delta.js";
-import { BACKEND_ENV, MESSAGE_ENV, SESSION_ENV, shellWords } from "./cluster-common.js";
+import {
+  BACKEND_ENV, BACKEND_LABEL, MESSAGE_ENV, MESSAGE_ID_LABEL, SESSION_ENV, SESSION_LABEL, shellWords,
+} from "./cluster-common.js";
 
 /** Priority every multi-node cluster is created with, as the SaFE path did. */
 const CLUSTER_PRIORITY = 0;
@@ -146,9 +148,9 @@ export function buildClusterCreateBody(p: ClusterCreateParams, ephemeralGi: numb
   if (Object.keys(env).length) topology.env = env;
   const metadata: Record<string, string> = {
     ...e2bLabelMetadata({
-      "primus-claw/session-id": p.sessionId,
-      "primus-claw/message-id": p.messageId,
-      "primus-claw/mn-backend": spec.backend,
+      [SESSION_LABEL]: p.sessionId,
+      [MESSAGE_ID_LABEL]: p.messageId,
+      [BACKEND_LABEL]: spec.backend,
     }),
     [E2B_METADATA.async]: "true",
     [E2B_METADATA.idempotencyKey]: p.idempotencyKey,

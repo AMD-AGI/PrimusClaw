@@ -235,14 +235,14 @@ async function releaseOf(t: TestContext, workspaceId: string): Promise<{ namespa
 
 test("the run's release: a request that names no workspace still releases its cluster, in the GPU workspace", async (t) => {
   const { namespaces, calls } = await releaseOf(t, "");
-  assert.ok(calls.includes("GET /api/v1/workloads"),
+  assert.ok(calls.includes("GET /sandboxes"),
     "with no workspace on the request the fallback used to find no namespace and return without releasing");
   assert.deepEqual(namespaces, ["gpu-ws"]);
 });
 
 test("the run's release: a request that names the CPU workspace releases in the GPU workspace", async (t) => {
   const { namespaces, calls } = await releaseOf(t, "cpu-ws");
-  assert.ok(calls.includes("GET /api/v1/workloads"));
+  assert.ok(calls.includes("GET /sandboxes"));
   assert.deepEqual(namespaces, ["gpu-ws"],
     "the cluster was never in the CPU workspace, so the release is not aimed there");
 });

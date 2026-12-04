@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
  * backend plus a neutral workload name.
  */
 const SRC = readFileSync(
-  new URL("../src/sandbox/multi-node/safe-provider.ts", import.meta.url),
+  new URL("../src/sandbox/multi-node/cluster-common.ts", import.meta.url),
   "utf-8",
 );
 const PROVIDER_SRC = readFileSync(

@@ -8,8 +8,8 @@
  * GPU pods trust, and reports each role's pods once every role is up.
  *
  * The message id is the create's idempotency key, so a redelivery replays the
- * same cluster instead of creating a second one. The cluster's Workload carries
- * the session and message ids as env, which is how teardown finds it; deletes
+ * same cluster instead of creating a second one. The cluster sandbox carries
+ * the session and message ids as labels, which is how teardown lists it; deletes
  * go through the control plane so the quota is given back.
  */
 
@@ -25,28 +25,25 @@ import { normalizeWorkloadTimeout, resolveSandboxImageFromRequest } from "../ens
 import {
   SANDBOX_QUOTA_EXCEEDED, SandboxFailure, SandboxProvisionTerminalError, assertSandboxWorkspaceAllowed, sandboxQuotaText,
 } from "../errors.js";
-import { placementNodeLabels } from "../create-sandbox.js";
+import { COMPONENT_LABEL, placementNodeLabels } from "../create-sandbox.js";
 import { gpuWorkspaceFor } from "../workspace-select.js";
-import { TERMINAL_PHASES, waitForWorkloadReady, type WorkloadWaitDeps } from "../workload-wait.js";
+import { waitForWorkloadReady, type WorkloadWaitDeps } from "../workload-wait.js";
 import {
-  e2bBaseUrl, e2bDetailAsWorkload, e2bErrorText, e2bKill, e2bQuotaExceeded, e2bRequest, e2bSandboxUrl, e2bTimeoutCap,
+  e2bBaseUrl, e2bDetailAsWorkload, e2bErrorText, e2bKill, e2bLabelOf, e2bListByLabels, e2bQuotaExceeded, e2bRequest,
+  e2bSandboxUrl, e2bTimeoutCap, type E2bListedSandbox,
 } from "../e2b-client.js";
 import { assertMultiNodeModel, ephemeralGiPerNode, resolveTopology, type MultiNodePromptSpec } from "./prompt-flags.js";
-import { PD_ENGINE_DECODE_PORT, PD_ENGINE_PREFILL_PORT, MESSAGE_ENV } from "./cluster-common.js";
-import { buildClusterCreateBody, clusterTemplateKey } from "./e2b-body.js";
 import {
-  CLUSTER_KINDS,
-  SANDBOX_SSH_KEY_PATH,
-  SafeMultiNodeProvider,
-  findSessionWorkloads,
-  mnStatus,
-  multiNodeFailurePhase,
-} from "./safe-provider.js";
+  BACKEND_LABEL, MESSAGE_ID_LABEL, PD_ENGINE_DECODE_PORT, PD_ENGINE_PREFILL_PORT, SANDBOX_SSH_KEY_PATH, SESSION_LABEL,
+  mnStatus, multiNodeFailurePhase,
+} from "./cluster-common.js";
+import { buildClusterCreateBody, clusterTemplateKey } from "./e2b-body.js";
 import type {
   MultiNodeContext,
   MultiNodeEnsureOptions,
   MultiNodeEventSink,
   MultiNodeProvider,
+  SessionDestroyResult,
 } from "./types.js";
 
 const logger = pino({ name: "multi-node-e2b" });
@@ -171,8 +168,65 @@ export function contextFromCluster(
   };
 }
 
-export class E2bMultiNodeProvider extends SafeMultiNodeProvider implements MultiNodeProvider {
-  override async ensure(
+/** Delete answers that mean the sandbox is gone or going: 404 is already gone. */
+const DELETED_STATUSES = [200, 202, 204, 404];
+
+/** Whether a listed sandbox is a cluster: only clusters carry the backend label. */
+function isCluster(sb: E2bListedSandbox): boolean {
+  return e2bLabelOf(sb.metadata, BACKEND_LABEL) !== undefined;
+}
+
+/** Kill one sandbox; returns whether the control plane took the removal on. */
+async function deleteSandbox(sessionId: string, sandboxId: string, apiKey: string, logEvent: string): Promise<boolean> {
+  const status = await e2bKill(sandboxId, apiKey).catch(() => 0);
+  if (DELETED_STATUSES.includes(status)) {
+    logger.info({ sessionId, sandboxId, status }, `${logEvent}.deleted`);
+    return true;
+  }
+  logger.warn({ sessionId, sandboxId, status }, `${logEvent}.delete_failed`);
+  return false;
+}
+
+/**
+ * The running and pending clusters of a session, or of one of its messages
+ * when `messageId` is set, listed by their labels.
+ */
+async function listClusters(sessionId: string, apiKey: string, messageId?: string): Promise<E2bListedSandbox[]> {
+  const labels: Record<string, string> = { [SESSION_LABEL]: sessionId };
+  if (messageId) labels[MESSAGE_ID_LABEL] = messageId;
+  const { items } = await e2bListByLabels(apiKey, labels);
+  return items.filter(isCluster);
+}
+
+/**
+ * Reclaim GPU cluster(s) for a session whose sandbox has gone idle.
+ *
+ * When `messageId` is set, only the clusters labelled with this session and
+ * this message are deleted, so a successor's cluster under the same session is
+ * not swept with the prior sandbox. Without it every running or pending
+ * cluster of the session is deleted. The Hands and app sandboxes are spared.
+ *
+ * @param sessionId Session whose clusters should be reclaimed.
+ * @param apiKey Key of the session's owner.
+ * @param messageId When set, delete only the clusters created for this message.
+ * @returns How many clusters were deleted.
+ */
+export async function reclaimIdleSessionClusters(
+  sessionId: string,
+  apiKey: string,
+  messageId?: string,
+): Promise<number> {
+  let deleted = 0;
+  for (const sb of await listClusters(sessionId, apiKey, (messageId ?? "").trim() || undefined)) {
+    if (await deleteSandbox(sessionId, sb.sandboxId, apiKey, "mn.e2b_idle_reclaim")) deleted += 1;
+  }
+  return deleted;
+}
+
+export class E2bMultiNodeProvider implements MultiNodeProvider {
+  readonly kind = "safe" as const;
+
+  async ensure(
     sessionId: string,
     request: ExecuteRequest,
     onEvent: MultiNodeEventSink,
@@ -259,11 +313,11 @@ export class E2bMultiNodeProvider extends SafeMultiNodeProvider implements Multi
   }
 
   /**
-   * Release this message's cluster: the session's clusters whose Workload
-   * carries the message id are killed. A lookup that fails leaves the cluster
-   * to its own timeout.
+   * Release this message's cluster: the session's clusters labelled with the
+   * message id are killed. A lookup that fails leaves the cluster to its own
+   * timeout.
    */
-  override async releaseForMessage(
+  async releaseForMessage(
     sessionId: string,
     _namespace: string,
     messageId: string,
@@ -275,18 +329,50 @@ export class E2bMultiNodeProvider extends SafeMultiNodeProvider implements Multi
       return;
     }
     try {
-      const [session, message] = await Promise.all([
-        findSessionWorkloads(sessionId, key, opts?.workspaces),
-        findSessionWorkloads(sessionId, key, opts?.workspaces, MESSAGE_ENV, messageId),
-      ]);
-      const owned = new Set(session.items.map((ref) => ref.id));
-      for (const ref of message.items) {
-        if (!owned.has(ref.id) || !CLUSTER_KINDS.has(ref.kind) || TERMINAL_PHASES.has(ref.phase)) continue;
-        await this.deleteWorkload(sessionId, ref.id, key, "mn.e2b_release");
+      for (const sb of await listClusters(sessionId, key, messageId)) {
+        await deleteSandbox(sessionId, sb.sandboxId, key, "mn.e2b_release");
       }
     } catch (e) {
       logger.warn({ err: String(e), sessionId, messageId }, "mn.e2b_release_lookup_failed");
     }
+  }
+
+  /**
+   * Tear down everything of the session that compute runs on: its GPU
+   * clusters and its Hands sandbox, found by the session label. Session-scoped
+   * rather than message-scoped, so it also reclaims a sandbox that
+   * destroyHands failed to stop and any cluster whose task died before it
+   * could release itself. App sandboxes belong to their AppRunner and are
+   * spared.
+   */
+  async destroyForSession(
+    sessionId: string,
+    opts?: MultiNodeEnsureOptions,
+  ): Promise<SessionDestroyResult> {
+    const key = (opts?.platformKey ?? "").trim();
+    if (!key) {
+      // Without a key the session's sandboxes cannot be listed: unknown, not none.
+      logger.warn({ sessionId }, "mn.e2b_session_destroy_skipped_no_key");
+      return { complete: false, reason: "no_platform_key", found: 0, deleted: 0 };
+    }
+    let listed: { items: E2bListedSandbox[]; complete: boolean };
+    try {
+      listed = await e2bListByLabels(key, { [SESSION_LABEL]: sessionId });
+    } catch (e) {
+      logger.warn({ err: String(e), sessionId }, "mn.e2b_session_lookup_failed");
+      return { complete: false, reason: "lookup_failed", found: 0, deleted: 0 };
+    }
+    const targets = listed.items.filter((sb) => isCluster(sb) || e2bLabelOf(sb.metadata, COMPONENT_LABEL) === "hands");
+    let deleted = 0;
+    for (const sb of targets) {
+      if (await deleteSandbox(sessionId, sb.sandboxId, key, "mn.e2b_session_destroy")) deleted += 1;
+    }
+    const found = targets.length;
+    const complete = deleted === found && listed.complete;
+    logger.info({ sessionId, found, deleted, complete, truncated: !listed.complete }, "mn.e2b_session_destroy.done");
+    if (complete) return { complete, found, deleted };
+    // A refused delete is the more actionable of the two, so it wins the label.
+    return { complete, reason: deleted < found ? "delete_failed" : "list_truncated", found, deleted };
   }
 
   /**
