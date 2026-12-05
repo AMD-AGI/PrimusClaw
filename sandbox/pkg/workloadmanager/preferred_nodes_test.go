@@ -172,3 +172,28 @@ func TestObserveReportsPreferredNodes(t *testing.T) {
 		t.Fatalf("result=%+v phase=%q err=%v", result, phase, err)
 	}
 }
+
+// Observe marks a Workload with a deletionTimestamp as only being deleted
+// while its phase is not terminal.
+func TestObserveMarksAWorkloadBeingDeleted(t *testing.T) {
+	for phase, deleting := range map[string]bool{"Running": true, "Failed": false} {
+		dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
+			workloadGVR: "WorkloadList",
+		})
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "amd.com/v1",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "sbx-gone"},
+			"status":     map[string]any{"phase": phase},
+		}}
+		now := metav1.Now()
+		obj.SetDeletionTimestamp(&now)
+		if _, err := dc.Resource(workloadGVR).Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		result, observed, err := NewSafeWorkloadCreator(dc, nil).Observe(context.Background(), "sbx-gone")
+		if err != nil || observed != e2b.WorkloadFinished || result.Deleting != deleting {
+			t.Fatalf("phase=%s result=%+v observed=%q err=%v", phase, result, observed, err)
+		}
+	}
+}

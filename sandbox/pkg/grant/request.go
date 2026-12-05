@@ -304,7 +304,8 @@ func viewOf(g *runtimev1alpha1.SandboxGrant) GrantView {
 	}
 }
 
-// sandboxViews copies sandbox refs for the admin API and omits access-token hashes.
+// sandboxViews copies sandbox refs for the admin API and omits access-token
+// hashes and the sealed SSH key.
 func sandboxViews(in []runtimev1alpha1.GrantSandboxRef) []runtimev1alpha1.GrantSandboxRef {
 	if len(in) == 0 {
 		return nil
@@ -314,6 +315,7 @@ func sandboxViews(in []runtimev1alpha1.GrantSandboxRef) []runtimev1alpha1.GrantS
 		in[i].DeepCopyInto(&out[i])
 		out[i].AccessTokenHash = ""
 		out[i].AccessTokenHashes = nil
+		delete(out[i].Metadata, SSHKeyMetadata)
 	}
 	return out
 }

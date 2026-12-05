@@ -505,3 +505,22 @@ func TestSetUpstreamOnlyRequiresUpstreamKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestE2BMetricsLogsAndExtensionRoutesReachTheGate checks the Router serves the
+// E2B metrics and logs routes and the /ext/v1 sandbox routes through the E2B
+// key gate.
+func TestE2BMetricsLogsAndExtensionRoutesReachTheGate(t *testing.T) {
+	s := &Server{store: store.NewMemoryStore()}
+	s.setupRoutes()
+	for _, path := range []string{
+		"/sandboxes/sbx-1/metrics", "/v2/sandboxes/sbx-1/metrics",
+		"/sandboxes/sbx-1/logs", "/v2/sandboxes/sbx-1/logs",
+		"/ext/v1/sandboxes", "/ext/v1/sandboxes/sbx-1",
+	} {
+		rec := httptest.NewRecorder()
+		s.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "invalid_key") {
+			t.Fatalf("%s=%d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}

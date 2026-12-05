@@ -20,21 +20,25 @@ import (
 
 // BeginRequest charges one sandbox and records its E2B control-plane fields.
 type BeginRequest struct {
-	GrantID           string
-	Role              string
-	SandboxID         string
-	Alias             string
-	TemplateID        string
-	Namespace         string
-	GPUs              int32
+	GrantID    string
+	Role       string
+	SandboxID  string
+	Alias      string
+	TemplateID string
+	Namespace  string
+	GPUs       int32
+	// Resources is the size a create overrode; nil keeps the template size.
+	Resources         *runtimev1alpha1.SandboxResources
 	TimeoutSec        int64
 	PendingTimeoutSec int64
 	IdempotencyKey    string
-	AccessTokenHash   string
-	Metadata          map[string]string
-	Sealed            bool
-	Inputs            []string
-	Outputs           []string
+	// RequestDigest is recorded on the ref for replay comparison.
+	RequestDigest   string
+	AccessTokenHash string
+	Metadata        map[string]string
+	Sealed          bool
+	Inputs          []string
+	Outputs         []string
 	// UserTemplate marks a template the caller verified as a usable user
 	// template; the grant template list is not consulted for it.
 	UserTemplate bool
@@ -201,6 +205,23 @@ func (s *Service) FailSandbox(ctx context.Context, grantID, sandboxID, reason st
 	})
 }
 
+// FailSandboxPod is FailSandbox that also records the pod the sandbox ended
+// with. A nil pod records none, and a sandbox that keeps an earlier end keeps its pod.
+func (s *Service) FailSandboxPod(ctx context.Context, grantID, sandboxID, reason string, pod *runtimev1alpha1.EndedPod) error {
+	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+		before, _ := findSandbox(g, sandboxID)
+		if err := s.failRef(g, sandboxID, reason); err != nil {
+			return err
+		}
+		ref, idx := findSandbox(g, sandboxID)
+		takesEnd := before.State != runtimev1alpha1.SandboxEnded || ref.EndReason != before.EndReason
+		if idx >= 0 && pod != nil && ref.State == runtimev1alpha1.SandboxEnded && takesEnd {
+			g.Status.Sandboxes[idx].EndPod = pod.DeepCopy()
+		}
+		return nil
+	})
+}
+
 // ExpirePending ends a sandbox that is not running yet, as FailSandbox does.
 // It reports false and leaves the ref unchanged when the sandbox is already running.
 func (s *Service) ExpirePending(ctx context.Context, grantID, sandboxID, reason string) (bool, error) {
@@ -289,7 +310,7 @@ func (s *Service) SetSandboxTimeoutAs(ctx context.Context, grantID, sandboxID st
 	}, func(*runtimev1alpha1.SandboxGrant) int64 { return maxSec })
 }
 
-// setSandboxTimeout updates the first live sandbox that match accepts.
+// setSandboxTimeout updates the first running sandbox that match accepts.
 func (s *Service) setSandboxTimeout(ctx context.Context, grantID, sandboxID string, timeoutSec int64,
 	match func(runtimev1alpha1.GrantSandboxRef) bool, capOf func(*runtimev1alpha1.SandboxGrant) int64) error {
 	if timeoutSec <= 0 {
@@ -304,7 +325,7 @@ func (s *Service) setSandboxTimeout(ctx context.Context, grantID, sandboxID stri
 			if ref.ID != sandboxID || !match(ref) {
 				continue
 			}
-			if ref.State == runtimev1alpha1.SandboxEnded {
+			if ref.State != runtimev1alpha1.SandboxRunning {
 				return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 			}
 			if maxSec > 0 && !timeoutWithinLifetime(lifetimeStart(ref), s.now(), timeoutSec, maxSec) {
@@ -555,6 +576,8 @@ func beginOne(g *runtimev1alpha1.SandboxGrant, req BeginRequest, now time.Time) 
 		TimeoutSec:        req.TimeoutSec,
 		PendingTimeoutSec: req.PendingTimeoutSec,
 		IdempotencyKey:    req.IdempotencyKey,
+		RequestDigest:     req.RequestDigest,
+		Resources:         req.Resources,
 		AccessTokenHash:   req.AccessTokenHash,
 		Sealed:            req.Sealed,
 		Inputs:            append([]string(nil), req.Inputs...),
@@ -581,7 +604,7 @@ func endOne(g *runtimev1alpha1.SandboxGrant, sandboxID, reason string, now time.
 	ref.SandboxName = ""
 	ref.Namespace = ""
 	ref.NodeName = ""
-	ref.Metadata = nil
+	ref.Metadata = endedMetadata(ref.Metadata)
 	ref.Inputs = nil
 	ref.Outputs = nil
 	g.Status.Sandboxes[idx] = ref
@@ -601,6 +624,19 @@ func endOne(g *runtimev1alpha1.SandboxGrant, sandboxID, reason string, now time.
 		g.Status.GPUSeconds += seconds
 	}
 	return nil
+}
+
+// AsyncMetadataKey is the sandbox metadata key whose value "true" marks a
+// create that returned before the sandbox was running.
+const AsyncMetadataKey = "agent-sandbox.io/async"
+
+// endedMetadata is the metadata an ended ref keeps: only AsyncMetadataKey
+// when it is "true", else nil.
+func endedMetadata(md map[string]string) map[string]string {
+	if md[AsyncMetadataKey] != "true" {
+		return nil
+	}
+	return map[string]string{AsyncMetadataKey: "true"}
 }
 
 // chargedGPUSeconds is the GPU time a sandbox ending at now spends from the grant budget.

@@ -100,6 +100,12 @@ type PendingPromoter interface {
 	PromotePending(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error
 }
 
+// RunningFinisher ends a running sandbox whose Workload has finished.
+// A PendingPromoter that implements it is asked about every running sandbox.
+type RunningFinisher interface {
+	FinishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error
+}
+
 // SetPromoter adopts pending sandboxes that are already running after a control-plane restart.
 func (s *Service) SetPromoter(p PendingPromoter) {
 	if s != nil {
@@ -207,6 +213,9 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 		return IssueResponse{}, 0, err
 	}
 	if err := validateTemplatePreferredNodes(stored, "invalid_grant"); err != nil {
+		return IssueResponse{}, 0, err
+	}
+	if err := validateTemplateOverrides(stored, "invalid_grant"); err != nil {
 		return IssueResponse{}, 0, err
 	}
 	if err := s.resolveTemplateGPUCounts(ctx, req.Issuer.AppRunID, stored); err != nil {
@@ -478,10 +487,14 @@ func (s *Service) ReapOnce(ctx context.Context) {
 		}
 		if g.Status.State == runtimev1alpha1.GrantStateActive {
 			s.promotePending(ctx, g)
+			s.finishRunning(ctx, g)
 			s.expireOverduePending(ctx, g)
 		}
 		if s.exists != nil && g.Status.State == runtimev1alpha1.GrantStateActive {
 			s.dropMissing(ctx, g)
+		}
+		if s.exists != nil && s.reclaimer != nil {
+			s.deleteEndedLeftovers(ctx, g)
 		}
 		ended := g.Status.State == runtimev1alpha1.GrantStateRevoked || g.Status.State == runtimev1alpha1.GrantStateExpired
 		remaining := 0
@@ -594,6 +607,25 @@ func (s *Service) promotePending(ctx context.Context, g *runtimev1alpha1.Sandbox
 	}
 }
 
+// finishRunning asks the promoter to end running sandboxes whose Workload finished.
+func (s *Service) finishRunning(ctx context.Context, g *runtimev1alpha1.SandboxGrant) {
+	if s == nil {
+		return
+	}
+	finisher, ok := s.promoter.(RunningFinisher)
+	if !ok {
+		return
+	}
+	for _, ref := range g.Status.Sandboxes {
+		if ref.State != runtimev1alpha1.SandboxRunning {
+			continue
+		}
+		if err := finisher.FinishRunning(ctx, g.Name, ref); err != nil {
+			log.Warn("finished sandbox end failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
+		}
+	}
+}
+
 func (s *Service) dropMissing(ctx context.Context, g *runtimev1alpha1.SandboxGrant) {
 	for _, ref := range g.Status.Sandboxes {
 		if pendingWithinDeadline(ref, s.now()) {
@@ -605,6 +637,28 @@ func (s *Service) dropMissing(ctx context.Context, g *runtimev1alpha1.SandboxGra
 		}
 		if err := s.EndSandbox(ctx, g.Name, ref.ID, "missing"); err != nil && !IsReason(err, "sandbox_not_found") {
 			log.Warn("grant reconcile end failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
+		}
+	}
+}
+
+// endedSweepWindow bounds how long after a sandbox ended the reaper checks for a leftover sandbox.
+const endedSweepWindow = time.Hour
+
+// deleteEndedLeftovers reclaims sandboxes still present after their refs
+// ended within endedSweepWindow.
+func (s *Service) deleteEndedLeftovers(ctx context.Context, g *runtimev1alpha1.SandboxGrant) {
+	cutoff := s.now().Add(-endedSweepWindow)
+	for _, ref := range g.Status.Sandboxes {
+		if ref.State != runtimev1alpha1.SandboxEnded || ref.EndedAt.IsZero() || ref.EndedAt.Time.Before(cutoff) {
+			continue
+		}
+		sb := SandboxRef{ID: ref.ID, Role: ref.Role, GPUs: ref.GPUs, SessionID: ref.SessionID}
+		ok, err := s.exists.Exists(ctx, sb)
+		if err != nil || !ok {
+			continue
+		}
+		if err := s.reclaimer.Reclaim(ctx, sb); err != nil {
+			log.Warn("ended sandbox delete failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
 		}
 	}
 }
