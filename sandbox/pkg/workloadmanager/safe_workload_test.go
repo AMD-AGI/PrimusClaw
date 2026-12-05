@@ -406,19 +406,48 @@ type staticAttester struct {
 
 // attestCall records the arguments of the last Attest call.
 type attestCall struct {
-	called           bool
-	key, ws, sandbox string
-	gpus             int
+	called                 bool
+	key, ws, kind, sandbox string
+	gpus                   int
 }
 
-func (a staticAttester) Attest(_ context.Context, subjectKey, workspace, sandbox string, maxGPUs int) (string, error) {
+func (a staticAttester) Attest(_ context.Context, subjectKey, workspace, kind, sandbox string, maxGPUs int) (string, error) {
 	if a.call != nil {
-		*a.call = attestCall{called: true, key: subjectKey, ws: workspace, sandbox: sandbox, gpus: maxGPUs}
+		*a.call = attestCall{called: true, key: subjectKey, ws: workspace, kind: kind, sandbox: sandbox, gpus: maxGPUs}
 	}
 	if a.err != nil {
 		return "", a.err
 	}
 	return a.token, nil
+}
+
+// TestIdentityAttestationNamesTheWorkloadKind checks that the assertion names the kind of the Workload it is copied onto.
+func TestIdentityAttestationNamesTheWorkloadKind(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	cluster := testClusterRequest(sandboxID)
+	single := cluster
+	single.Cluster = nil
+	for _, tc := range []struct {
+		name string
+		req  e2b.CreateRequest
+		kind string
+	}{
+		{"single pod", single, "Sandbox"},
+		{"cluster", cluster, grant.ClusterKindRayJob},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var call attestCall
+			creator := NewSafeWorkloadCreator(nil, nil)
+			creator.SetIdentityAttester(staticAttester{token: "eyJ.identity", call: &call})
+			tc.req.SubjectKey = "ak-caller-key"
+			if _, err := creator.identityAttestation(context.Background(), tc.req, sandboxID, 20); err != nil {
+				t.Fatal(err)
+			}
+			if call.kind != tc.kind || call.sandbox != sandboxID || call.gpus != 20 {
+				t.Fatalf("call=%+v", call)
+			}
+		})
+	}
 }
 
 // ownerCreateRequest is an identity-key create: no Claw attestation, and the caller's key.

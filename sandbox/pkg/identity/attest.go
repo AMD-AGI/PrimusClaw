@@ -26,8 +26,6 @@ const (
 	DefaultAssertionAudience = "agent-sandbox-admission"
 	// DefaultAssertionDetailType is the authorization_details type that binds the assertion to a Workload.
 	DefaultAssertionDetailType = "agent-sandbox-workload"
-	// workloadKind is the Workload kind the control plane creates.
-	workloadKind = "Sandbox"
 )
 
 // Attester exchanges the caller's identity key for a short identity provider assertion
@@ -77,14 +75,14 @@ func AttesterFromEnv() (*Attester, error) {
 	return NewAttester(endpoint, id, secret, audience, detailType), nil
 }
 
-// Attest returns the assertion for the owner of subjectKey, bound to workspace, the Workload name
-// sandbox, and the Workload GPU total gpus.
-func (a *Attester) Attest(ctx context.Context, subjectKey, workspace, sandbox string, gpus int) (string, error) {
+// Attest returns the assertion for the owner of subjectKey, bound to workspace, the Workload kind,
+// the Workload name sandbox, and the Workload GPU total gpus.
+func (a *Attester) Attest(ctx context.Context, subjectKey, workspace, kind, sandbox string, gpus int) (string, error) {
 	if a == nil || a.endpoint == "" {
 		return "", fmt.Errorf("identity attester is not configured")
 	}
 	details, err := json.Marshal([]map[string]any{{
-		"type": a.detailType, "workspace": workspace, "kind": workloadKind, "name": sandbox, "gpus": gpus,
+		"type": a.detailType, "workspace": workspace, "kind": kind, "name": sandbox, "gpus": gpus,
 	}})
 	if err != nil {
 		return "", err
