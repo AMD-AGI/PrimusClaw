@@ -25,7 +25,7 @@ const (
 	clusterKindMetadata = metadataPrefix + "cluster-kind"
 	// sshKeyMetadata holds the sealed SSH private key of a cluster sandbox.
 	// It is never returned in metadata.
-	sshKeyMetadata = metadataPrefix + "ssh-key-sealed"
+	sshKeyMetadata = grant.SSHKeyMetadata
 	// ClusterSSHUser is the user the cluster pods accept the SSH key for.
 	ClusterSSHUser = "root"
 )

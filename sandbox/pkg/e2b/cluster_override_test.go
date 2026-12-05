@@ -227,6 +227,13 @@ func TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed(t *testing.T) {
 	if err != nil || detail.Metadata[sshKeyMetadata] != "" || detail.Metadata[clusterKindMetadata] != "RayJob" {
 		t.Fatalf("visible metadata=%v err=%v", detail.Metadata, err)
 	}
+	view, err := svc.grants.Get(context.Background(), "gr-01jb7m9k2x")
+	if err != nil || len(view.Sandboxes) != 1 || view.Sandboxes[0].Metadata[sshKeyMetadata] != "" {
+		t.Fatalf("grant view metadata=%v err=%v", view.Sandboxes, err)
+	}
+	if listed, err := svc.List(context.Background(), key, url.Values{sshKeyMetadata: {sealed}}.Encode(), "", "", 0); err != nil || len(listed.Sandboxes) != 0 {
+		t.Fatalf("list by sealed key=%d err=%v", len(listed.Sandboxes), err)
+	}
 	replayed, status, err := svc.Create(context.Background(), key, body)
 	if err != nil || status != http.StatusCreated || replayed.SSHPrivateKey != resp.SSHPrivateKey {
 		t.Fatalf("replay status=%d err=%v same key=%t", status, err, replayed.SSHPrivateKey == resp.SSHPrivateKey)

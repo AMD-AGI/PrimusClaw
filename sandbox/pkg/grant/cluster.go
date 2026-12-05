@@ -23,6 +23,10 @@ const (
 	ClusterKindAtom             = "Atom"
 )
 
+// SSHKeyMetadata is the sandbox metadata key that holds the sealed SSH private
+// key of a cluster sandbox. No API returns it.
+const SSHKeyMetadata = "agent-sandbox.io/ssh-key-sealed"
+
 // MaxClusterRoles bounds the roles of a cluster template.
 const MaxClusterRoles = 8
 

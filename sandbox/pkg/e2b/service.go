@@ -994,7 +994,7 @@ func (s *Service) list(ctx context.Context, apiKey, metadataQuery, state, nextTo
 		if !states[sb.Ref.State] {
 			continue
 		}
-		md := sb.Ref.Metadata
+		md := visibleMetadata(sb.Ref.Metadata)
 		if all {
 			md = withOwner(md, sb.UserID)
 		}
