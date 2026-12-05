@@ -51,6 +51,8 @@ const (
 	sandboxIDLabel                = "agent-sandbox.io/sandbox-id"
 	grantAttestationAnnotation    = "agent-sandbox.io/grant-attestation"
 	identityAttestationAnnotation = "agent-sandbox.io/identity-attestation"
+	// sandboxWorkloadKind is the SaFE Workload kind of a one-pod sandbox.
+	sandboxWorkloadKind = "Sandbox"
 	// privilegedWorkloadAnnotation "true" asks SaFE for a privileged sandbox container.
 	privilegedWorkloadAnnotation = "primus-safe.workload.privileged"
 	// excludedNodesLabel and specifiedNodesLabel are the SaFE customer labels
@@ -129,9 +131,9 @@ type SafeWorkloadCreator struct {
 
 // IdentityAttester asks the identity provider for a short assertion.
 // subjectKey is the owner's identity key; the assertion names its owner and
-// binds workspace, the Workload name sandbox, and the Workload GPU total gpus.
+// binds workspace, the Workload kind, the Workload name sandbox, and the Workload GPU total gpus.
 type IdentityAttester interface {
-	Attest(ctx context.Context, subjectKey, workspace, sandbox string, gpus int) (string, error)
+	Attest(ctx context.Context, subjectKey, workspace, kind, sandbox string, gpus int) (string, error)
 }
 
 // SetAttestWorkloads turns on an identity assertion for every Workload.
@@ -1011,7 +1013,7 @@ func (c *SafeWorkloadCreator) identityAttestation(ctx context.Context, req e2b.C
 	if req.SubjectKey == "" {
 		return "", fmt.Errorf("identity attestation needs the owner's identity key")
 	}
-	token, err := c.identity.Attest(ctx, req.SubjectKey, req.Workspace, name, gpus)
+	token, err := c.identity.Attest(ctx, req.SubjectKey, req.Workspace, specKind(req), name, gpus)
 	if err != nil {
 		return "", fmt.Errorf("identity attestation: %w", err)
 	}
@@ -1019,6 +1021,14 @@ func (c *SafeWorkloadCreator) identityAttestation(ctx context.Context, req e2b.C
 		return "", fmt.Errorf("identity attestation is empty")
 	}
 	return token, nil
+}
+
+// specKind returns the SaFE Workload spec kind of a create: the cluster kind of a cluster template, else Sandbox.
+func specKind(req e2b.CreateRequest) string {
+	if req.Cluster != nil {
+		return req.Cluster.Kind
+	}
+	return sandboxWorkloadKind
 }
 
 func validateWorkloadRequest(req e2b.CreateRequest) error {
@@ -1105,7 +1115,7 @@ func workloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.Code
 		"ttlSecondsAfterFinished": workloadTTLSeconds,
 		"maxRetry":                int64(0),
 		"groupVersionKind": map[string]any{
-			"kind":    "Sandbox",
+			"kind":    sandboxWorkloadKind,
 			"version": "v1",
 		},
 		"resources": []any{resource},
