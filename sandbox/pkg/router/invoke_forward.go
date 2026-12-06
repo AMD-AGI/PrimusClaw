@@ -42,6 +42,14 @@ type invokeHop struct {
 	UserID    string
 	UserName  string
 	Role      string
+	// Policy is the grant policy the managing Router read, nil when its token
+	// carries none.
+	Policy *invokePolicy
+}
+
+// invokePolicy is the grant policy that governs an invocation session.
+type invokePolicy struct {
+	Sealed bool
 }
 
 // WithWorkloadLocator lets the Router forward invocations of Workloads in other clusters.
@@ -165,12 +173,16 @@ func (s *Server) forwardRemoteInvocation(c *gin.Context, sessionID string) (hand
 	if s.cfg.EnableAuth && !s.authorizeSessionOwner(c, ownerID) {
 		return true, nil
 	}
+	policy, ok := s.checkInvokePolicy(c, sessionID)
+	if !ok {
+		return true, nil
+	}
 	if s.jwt == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sandbox authentication unavailable"})
 		return true, nil
 	}
 	token, err := s.jwt.generateInvokeToken(sessionID, cluster, namespace,
-		c.GetString("userId"), c.GetString("userName"), c.GetString("userRole"))
+		c.GetString("userId"), c.GetString("userName"), c.GetString("userRole"), policy)
 	if err != nil {
 		log.Error("invoke: failed to sign forward token", "error", err, "sessionId", sessionID, "cluster", cluster)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sandbox authentication unavailable"})
@@ -233,11 +245,16 @@ func verifyInvokeToken(pub *rsa.PublicKey, raw, cluster string) (invokeHop, erro
 	if str("session_id") == "" || str("cluster") != cluster {
 		return invokeHop{}, errors.New("invoke token does not match this cluster")
 	}
-	return invokeHop{
+	hop := invokeHop{
 		SessionID: str("session_id"),
 		Namespace: str("namespace"),
 		UserID:    str("sub"),
 		UserName:  str("user_name"),
 		Role:      str("role"),
-	}, nil
+	}
+	if checked, _ := claims["grant_checked"].(bool); checked {
+		sealed, _ := claims["sealed"].(bool)
+		hop.Policy = &invokePolicy{Sealed: sealed}
+	}
+	return hop, nil
 }

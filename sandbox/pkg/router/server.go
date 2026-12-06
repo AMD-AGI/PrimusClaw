@@ -532,6 +532,31 @@ func (s *Server) handleCodeInterpreterInvoke(c *gin.Context) {
 	s.handleInvoke(c, store.CodeInterpreterKind)
 }
 
+// checkInvokePolicy reads the grant policy of an invocation session and answers
+// a refused request. A sealed grant sandbox is
+// served only by the E2B data plane, which applies the sealed allow-list. Exec,
+// terminal, files, port proxy and tunnel on this route do not. ok is false when
+// the request has been answered.
+func (s *Server) checkInvokePolicy(c *gin.Context, sessionID string) (invokePolicy, bool) {
+	var policy invokePolicy
+	read, err := s.requestPolicy(c, sessionID)
+	if errors.Is(err, errGrantRecordMissing) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "sandbox grant record is missing", "code": "sandbox_grant_missing"})
+		return policy, false
+	}
+	if err != nil {
+		log.Error("invoke: failed to read sealed policy", "error", err, "session_id", sessionID)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sandbox authentication unavailable"})
+		return policy, false
+	}
+	policy.Sealed = read.Sealed
+	if policy.Sealed {
+		c.JSON(http.StatusForbidden, gin.H{"error": "sealed sandbox is served only by the E2B data plane", "code": "sealed_denied"})
+		return policy, false
+	}
+	return policy, true
+}
+
 // handleInvoke is the shared invocation handler.
 func (s *Server) handleInvoke(c *gin.Context, kind string) {
 	namespace := c.Param("namespace")
@@ -558,21 +583,7 @@ func (s *Server) handleInvoke(c *gin.Context, kind string) {
 	}
 	sessionID = info.SessionID
 
-	// A sealed grant sandbox is served only by the E2B data plane, which
-	// applies the sealed allow-list. Exec, terminal, files, port proxy and
-	// tunnel on this route do not.
-	policy, err := s.sessionPolicy(c, sessionID)
-	if errors.Is(err, errGrantRecordMissing) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "sandbox grant record is missing", "code": "sandbox_grant_missing"})
-		return
-	}
-	if err != nil {
-		log.Error("invoke: failed to read sealed policy", "error", err, "session_id", sessionID)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sandbox authentication unavailable"})
-		return
-	}
-	if policy.Sealed {
-		c.JSON(http.StatusForbidden, gin.H{"error": "sealed sandbox is served only by the E2B data plane", "code": "sealed_denied"})
+	if _, ok := s.checkInvokePolicy(c, sessionID); !ok {
 		return
 	}
 
