@@ -386,6 +386,9 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 		workspace, _, _ := unstructured.NestedString(obj.Object, "spec", "workspace")
 		cluster := obj.GetLabels()[safeClusterIDLabel]
 		if _, remote := c.remoteClusters[cluster]; remote && cluster != "" {
+			if !clusterPodsReady(obj) {
+				return pendingResult(obj, phase), e2b.WorkloadPending, nil
+			}
 			return e2b.CreateResult{
 				SandboxName:    sandboxID,
 				Namespace:      workspace,
@@ -708,6 +711,9 @@ func (c *SafeWorkloadCreator) waitRunning(ctx context.Context, name, workspace s
 			return false, terminalWorkloadError(name, phase, obj)
 		case "Running":
 			if _, remote := c.remoteClusters[cluster]; remote && cluster != "" {
+				if !clusterPodsReady(obj) {
+					return false, nil
+				}
 				podIP = ""
 				nodeName = nodeFromUsage(obj)
 				return true, nil

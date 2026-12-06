@@ -135,8 +135,6 @@ func main() {
 	var deprecatedSessionTimeout time.Duration
 	var namespaceSelector string
 	var deprecatedEnableIdleGC bool
-	// Accepted and ignored: caller and grant identity use identity introspection.
-	var deprecatedSafeAPIURL string
 
 	routerPort = 8080
 	wmPort = 8081
@@ -146,8 +144,6 @@ func main() {
 	flag.IntVar(&routerCfg.MaxConcurrentRequests, "max-concurrent-requests", routerCfg.MaxConcurrentRequests, "Max concurrent Router requests")
 	flag.BoolVar(&routerCfg.EnableAuth, "enable-auth", routerCfg.EnableAuth,
 		"Require an identity provider credential on /v1 (default true; IDENTITY_INTROSPECT_URL and client credentials)")
-	flag.StringVar(&deprecatedSafeAPIURL, "safe-api-url", "",
-		"Deprecated and ignored: credentials are checked by identity introspection")
 	flag.StringVar(&namespaceSelector, "namespace-selector", "",
 		"Label selector (kubectl -l syntax) of the namespaces the Router and Workload Manager serve; "+
 			"empty serves every namespace. Overridden by "+nsadmission.EnvVar)
@@ -212,11 +208,6 @@ func main() {
 		routerCfg.EnableAuth = true
 	case "false":
 		routerCfg.EnableAuth = false
-	}
-	if deprecatedSafeAPIURL != "" {
-		fmt.Fprintln(os.Stderr,
-			"WARNING: --safe-api-url is ignored. Credentials are checked by identity introspection "+
-				"(IDENTITY_INTROSPECT_URL).")
 	}
 	callerIdentity, err := identity.FromEnv()
 	if err != nil {
