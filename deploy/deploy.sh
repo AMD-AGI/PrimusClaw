@@ -64,6 +64,7 @@ Common env:
   NAMESPACE=primus-claw  # unified namespace for Claw + LiteLLM (Sandbox uses SANDBOX_NAMESPACE)
   STORAGE_CLASS          # if unset, prompted interactively from `kubectl get sc`
   DOMAIN
+  AUTH_INTERNAL_TOKEN    # required by Claw, also with --insecure-sandbox; or set in claw/deploy/values.<ns>.env
 
 Sandbox env:
   SANDBOX_NAMESPACE=agent-sandbox-system

@@ -99,7 +99,7 @@ You do not need SaFE to evaluate the project:
 | Run the personal agent | Node 26 (or Docker), a Claw API and its SaFE endpoint; to answer real people, also a Teams bot registration and an Azure Service Bus namespace (see [its README](personal-agent/README.md#running-the-worker)) |
 | Connect a developer machine | Node.js 22 or newer, a working Claude Code, Codex or Cursor CLI, and the two addresses of your Claw deployment: its API URL and its identity service URL |
 | Install the full stack on a cluster | Kubernetes, `kubectl`, `helm`, a storage class, and a SaFE endpoint |
-| Install on an **isolated** cluster with no SaFE | `deploy/deploy.sh --insecure-sandbox`, which turns sandbox authentication **off entirely**: never on a shared or reachable cluster |
+| Install on an **isolated** cluster with no SaFE | `deploy/deploy.sh --insecure-sandbox`, which turns sandbox authentication **off entirely**: never on a shared or reachable cluster. Claw still requires `AUTH_INTERNAL_TOKEN` |
 
 Claw and the personal agent require **Node 26** (pinned in
 [`claw/.nvmrc`](claw/.nvmrc)); the connector runs on Node.js 22 or newer.
@@ -191,9 +191,10 @@ IDENTITY_INTROSPECT_URL=https://identity.example.com/oauth/introspect bash deplo
 Read [`deploy/README.md`](deploy/README.md) for profiles, credentials and the
 LiteLLM wrapper, [`claw/deploy/README.md`](claw/deploy/README.md) to install or
 upgrade Claw alone, and the production posture in [`SECURITY.md`](SECURITY.md)
-before exposing a deployment. `--insecure-sandbox` exists for isolated
-development clusters only: it deploys the sandbox control plane with no
-authentication at all.
+before exposing a deployment. Claw requires `AUTH_INTERNAL_TOKEN`, from
+`claw/deploy/values.<ns>.env` or the environment; install stops without it.
+`--insecure-sandbox` exists for isolated development clusters only: it deploys
+the sandbox control plane with no authentication at all.
 
 ## Releases and versioning
 

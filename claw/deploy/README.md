@@ -120,6 +120,14 @@ Settings:
 | `SANDBOX_ROUTER_URL` (`secret.sandboxRouterUrl`) | brain | Required. Exec, the jobs probe and the port proxy go through the Router only; Brain refuses to start without it. |
 | `SAFE_API_URL` | api, brain | Still read for sign-in, `/v1/me`, images, MCP models and the workspace detail of an app run. |
 
+`AUTH_INTERNAL_TOKEN` is required: `deploy.sh` no longer generates it and
+stops when neither `values.<ns>.env` nor the environment sets it.
+
+An app run's sandbox is created from the Hands template, so the env it boots
+with is cut to `E2B_HANDS_ENV_NAMES`; the app's start command still receives
+the whole `sandbox_spec.env`. An image entrypoint that reads another variable
+at boot does not see it.
+
 Sandboxes created before the upgrade through the SaFE workload API are not
 listed by the E2B API, so Claw does not tear them down; they end at their own
 timeout.
@@ -180,7 +188,7 @@ exist before the first session runs, or workspace sync has nowhere to write.
 
 | Key                    | Description                                          |
 |------------------------|------------------------------------------------------|
-| `AUTH_INTERNAL_TOKEN`  | Shared secret used only for Brain↔Hands / Brain↔API auth and SaFE auth headers |
+| `AUTH_INTERNAL_TOKEN`  | Required. Shared secret used only for Brain↔Hands / Brain↔API auth and SaFE auth headers; must match the SaFE apiserver token |
 | `ANTHROPIC_AUTH_TOKEN` | LLM gateway auth token                               |
 | `OPENAI_API_KEY`       | OpenAI API key (for LiteLLM routing)                 |
 | `S3_ACCESS_KEY`        | MinIO access key                                     |

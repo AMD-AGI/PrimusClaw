@@ -5,7 +5,7 @@
 # Deployment script for Claw into primus-claw namespace (Helm-based).
 # Image building was removed: deploy a release (docker.io/rocm/primusclaw:claw-<version>) or build & push $REGISTRY/claw:<tag>
 # out-of-band (e.g. deploy/build.sh) first, then pass TAG=<tag>.
-# Usage:
+# Usage (AUTH_INTERNAL_TOKEN is required, from the values file or the environment):
 #   TAG=v1.0.0 bash deploy/deploy.sh
 #   TAG=v1.0.0 bash deploy/deploy.sh --dry-run
 #   TAG=v1.0.0 bash deploy/deploy.sh --skip-pgo --skip-nats --skip-pg
@@ -33,7 +33,7 @@ for arg in "$@"; do
     --skip-lifecycle)      SKIP_LIFECYCLE=true ;;
     --skip-shared-assets)  SKIP_SHARED_ASSETS=true ;;
     --help|-h)
-      echo "Usage: [REGISTRY=<reg> [REPOSITORY=<repo>]] [TAG=<tag>] DOMAIN=<host> [STORAGE_CLASS=<sc>] $0 [--dry-run] [--skip-pgo] [--skip-nats] [--skip-pg] [--skip-lifecycle] [--skip-shared-assets]"
+      echo "Usage: [REGISTRY=<reg> [REPOSITORY=<repo>]] [TAG=<tag>] DOMAIN=<host> AUTH_INTERNAL_TOKEN=<token> [STORAGE_CLASS=<sc>] $0 [--dry-run] [--skip-pgo] [--skip-nats] [--skip-pg] [--skip-lifecycle] [--skip-shared-assets]"
       echo "  Without REGISTRY the image is the release docker.io/rocm/primusclaw:<TAG>, TAG defaulting to claw-latest;"
       echo "  with one it is \$REGISTRY/claw:<TAG> (REPOSITORY overrides claw), TAG defaulting to latest."
       echo "  DOMAIN is required (cluster ingress host); pass DOMAIN=<host> or set in values.<ns>.env."
