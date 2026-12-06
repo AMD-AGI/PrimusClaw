@@ -16,6 +16,7 @@ import (
 	dynfake "k8s.io/client-go/dynamic/fake"
 
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -47,6 +48,51 @@ func TestWaitRunningRemoteClusterSkipsPodIP(t *testing.T) {
 	ip, node, cluster, err := creator.waitRunning(ctx, name, "ws-a")
 	if err != nil || ip != "" || node != "node-a" || cluster != "cluster-a" {
 		t.Fatalf("ip=%q node=%q cluster=%q err=%v", ip, node, cluster, err)
+	}
+}
+
+// TestObserveRemoteClusterWaitsForRolePods checks a cluster Workload on a remote cluster runs
+// only once every role has as many live pods as replicas.
+func TestObserveRemoteClusterWaitsForRolePods(t *testing.T) {
+	const name = "sbx-remote-cluster"
+	dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
+		workloadGVR: "WorkloadList",
+	})
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "amd.com/v1",
+		"kind":       "Workload",
+		"metadata": map[string]any{
+			"name":        name,
+			"labels":      map[string]any{safeClusterIDLabel: "cluster-a"},
+			"annotations": map[string]any{clusterRolesAnnotation: `[{"name":"router","replicas":1},{"name":"prefill","replicas":1}]`},
+		},
+		"spec": map[string]any{"workspace": "ws-a"},
+		"status": map[string]any{
+			"phase": "Running",
+			"pods":  []any{map[string]any{"podId": "r-0", "podIP": "10.0.0.2", "phase": "Running"}},
+		},
+	}}
+	created, err := dc.Resource(workloadGVR).Create(context.Background(), obj, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator := NewSafeWorkloadCreator(dc, nil)
+	creator.SetRemoteClusters([]string{"cluster-a"})
+	if _, state, err := creator.Observe(context.Background(), name); err != nil || state != e2b.WorkloadPending {
+		t.Fatalf("one of two roles: state=%q err=%v", state, err)
+	}
+	pods := []any{
+		map[string]any{"podId": "r-0", "podIP": "10.0.0.2", "phase": "Running"},
+		map[string]any{"podId": "p-0", "podIP": "10.0.0.3", "phase": "Running", "resourceId": float64(1)},
+	}
+	if err := unstructured.SetNestedSlice(created.Object, pods, "status", "pods"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dc.Resource(workloadGVR).Update(context.Background(), created, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, state, err := creator.Observe(context.Background(), name); err != nil || state != e2b.WorkloadRunning {
+		t.Fatalf("every role: state=%q err=%v", state, err)
 	}
 }
 

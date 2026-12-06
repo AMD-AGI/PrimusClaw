@@ -318,7 +318,8 @@ func clusterRoles(obj *unstructured.Unstructured) ([]clusterRoleRecord, bool) {
 var lwsOrdinal = regexp.MustCompile(`-(\d+)$`)
 
 // clusterPods groups the live pods of a cluster Workload by role, from
-// status.pods resourceId. A pod without an IP or in a finished phase is left out.
+// status.pods resourceId. SaFE omits a zero resourceId, so a pod without one
+// belongs to the first role. A pod without an IP or in a finished phase is left out.
 func clusterPods(obj *unstructured.Unstructured, roles []clusterRoleRecord) map[string][]e2b.ClusterPod {
 	out := make(map[string][]e2b.ClusterPod, len(roles))
 	for _, role := range roles {
@@ -335,8 +336,13 @@ func clusterPods(obj *unstructured.Unstructured, roles []clusterRoleRecord) map[
 		if ip == "" || phase == "Failed" || phase == "Succeeded" {
 			continue
 		}
-		index, ok := jsonNumber(pod["resourceId"])
-		if !ok || index < 0 || int(index) >= len(roles) {
+		index := int64(0)
+		if raw, present := pod["resourceId"]; present {
+			if index, ok = jsonNumber(raw); !ok {
+				continue
+			}
+		}
+		if index < 0 || int(index) >= len(roles) {
 			continue
 		}
 		role := roles[index]
@@ -364,6 +370,17 @@ func clusterPods(obj *unstructured.Unstructured, roles []clusterRoleRecord) map[
 		out[name] = list
 	}
 	return out
+}
+
+// clusterPodsReady reports whether every role of a cluster Workload has as many live pods
+// as replicas. A Workload without cluster roles is ready.
+func clusterPodsReady(obj *unstructured.Unstructured) bool {
+	roles, ok := clusterRoles(obj)
+	if !ok {
+		return true
+	}
+	_, _, ready := clusterAddress(obj, roles)
+	return ready
 }
 
 // clusterAddress reports the first pod of a cluster Workload once every role

@@ -25,7 +25,7 @@ This policy covers code and configuration in this repository. If the issue is in
 PrimusClaw assumes authenticated callers can submit prompts and code, and that
 code running inside a sandbox is hostile. A production deployment must:
 
-- enable SaFE authentication with `SAFE_API_URL`; `--insecure-sandbox` and
+- enable Sandbox authentication with `IDENTITY_INTROSPECT_URL`; `--insecure-sandbox` and
   `ALLOW_INSECURE_NO_AUTH=true` are only for isolated development clusters;
 - expose the Sandbox Router, not the Workload Manager or envd ports, to users;
 - enable the Sandbox egress proxy, use an allowlist policy, and block cloud
