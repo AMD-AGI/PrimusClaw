@@ -173,7 +173,7 @@ jobs:
 
       # No cache: a release job installs exactly what the lockfile names and nothing a previous run left behind.
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: claw/.nvmrc
 
@@ -446,7 +446,7 @@ jobs:
       # npm's own Node-bundled version is what publishes; this job has no checkout. An npm older than 11.5.1 does not
       # fail on the missing capability, it looks for a token that does not exist.
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           registry-url: https://registry.npmjs.org
