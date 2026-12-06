@@ -87,7 +87,7 @@ jobs:
       # each package's dist, so this guard needs the workspaces installed and
       # built rather than the bare tree the other lint jobs scan.
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: claw/.nvmrc
           cache: npm
@@ -214,7 +214,7 @@ jobs:
       # gives them (assistant/read-tools.ts, which resolves @claw/protocol
       # through its dist), so the two packages it imports are built first.
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: claw/.nvmrc
           cache: npm
