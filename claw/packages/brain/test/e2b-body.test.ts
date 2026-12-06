@@ -72,7 +72,7 @@ test("a RayJob cluster is one head and nodes-1 workers, each sized as a GPU node
 test("an aggregated Infera cluster is a frontend and a multinode worker group", () => {
   const roles = rolesOf(bodyOf("serve --nodes 2 --mn-backend infera --model org/m --mn-image img:1"));
   assert.deepEqual(Object.keys(roles).sort(), ["frontend", "worker"]);
-  assert.deepEqual(roles.frontend!.env, { MN_MODEL: "org/m" });
+  assert.deepEqual(roles.frontend!.env, { SGL_MODEL: "org/m" });
   assert.equal(roles.worker!.replicas, 2);
   assert.equal(roles.worker!.multinode, true);
 });
@@ -96,7 +96,32 @@ test("the body carries the correlation labels and env, the idempotency key and t
 test("--extra-env reaches the topology env without control-plane or correlation names", () => {
   const body = bodyOf(
     "train --nodes 2 --mn-backend rayjob --mn-image img:1 --extra-env NCCL_DEBUG=INFO "
-    + "--extra-env MN_TP=9 --extra-env CLAW_SESSION_ID=x --extra-env E2B_SANDBOX_ID=y",
+    + "--extra-env MN_TP=9 --extra-env SGL_TP=9 --extra-env CLAW_SESSION_ID=x --extra-env E2B_SANDBOX_ID=y",
   );
   assert.deepEqual((body.topology as { env?: Record<string, string> }).env, { NCCL_DEBUG: "INFO" });
+});
+
+test("no role or cluster env name is one the control plane reserves", () => {
+  const reserved = (name: string) => name.startsWith("MN_") || name === "E2B_SANDBOX_ID";
+  for (const prompt of [
+    "train --nodes 2 --mn-backend rayjob --mn-image img:1",
+    "serve --nodes 2 --mn-backend infera --model org/m --mn-image img:1",
+    "serve --nodes 2 --mn-backend infera --model org/m --pd-mode disaggregated --mn-image img:1",
+    "serve --nodes 2 --mn-backend atomesh --model /models/m --mn-image img:1",
+    "serve --nodes 2 --mn-backend sglangrouter --model /models/m --pd-mode disaggregated --mn-image img:1",
+  ]) {
+    const body = bodyOf(prompt);
+    const names = [
+      ...Object.keys((body.topology as { env?: Record<string, string> }).env ?? {}),
+      ...Object.values(rolesOf(body)).flatMap((role) => Object.keys((role.env as Record<string, string> | undefined) ?? {})),
+    ];
+    assert.deepEqual(names.filter(reserved), [], prompt);
+  }
+});
+
+test("a PD engine role carries its launch settings as SGL_ env", () => {
+  const roles = rolesOf(bodyOf("serve --nodes 2 --mn-backend sglangrouter --model /models/m --pd-mode disaggregated --mn-image img:1"));
+  const env = roles.prefill!.env as Record<string, string>;
+  assert.equal(env.SGL_MODEL, "/models/m");
+  assert.ok(env.SGL_TP && env.SGL_KV_BACKEND !== undefined && "SGL_SERVER_ARGS" in env && "SGL_IB_DEVICE" in env, JSON.stringify(env));
 });

@@ -6,7 +6,8 @@
  *
  * The template holds the roles, their entry points and the Service; this
  * builder sizes the roles from the prompt and passes the prompt's launch
- * settings as role env (`MN_MODEL`, `MN_TP`, ...). Role names per template:
+ * settings as role env (`SGL_MODEL`, `SGL_TP`, ...), names the template lists
+ * in the role's acceptedEnvs. Role names per template:
  *   - rayjob:            head, worker
  *   - infera:            frontend, prefill, decode
  *   - infera-aggregated: frontend, worker
@@ -57,16 +58,16 @@ export function clusterTemplateKey(spec: Pick<MultiNodePromptSpec, "backend" | "
   return spec.backend === "infera" && spec.pdMode !== "disaggregated" ? "infera-aggregated" : spec.backend;
 }
 
-/** The engine args of a role as shell words, each quoted, for `eval set -- $MN_SERVER_ARGS`. */
+/** The engine args of a role as shell words, each quoted, for `eval set -- $SGL_SERVER_ARGS`. */
 function quotedArgs(serverArgs: string, roleArgs: string): string {
   return [...shellWords(serverArgs), ...shellWords(roleArgs)].map(shq).join(" ");
 }
 
-/** The `--extra-env` entries a create may send: no control-plane or correlation name. */
+/** The `--extra-env` entries a create may send: no control-plane, role launch or correlation name. */
 function clusterEnv(extraEnv: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [name, value] of Object.entries(extraEnv)) {
-    if (name.startsWith("MN_") || name === "E2B_SANDBOX_ID") continue;
+    if (name.startsWith("MN_") || name.startsWith("SGL_") || name === "E2B_SANDBOX_ID") continue;
     if (name === SESSION_ENV || name === MESSAGE_ENV || name === BACKEND_ENV || name === "RAY_JOB_ENTRYPOINT") continue;
     out[name] = value;
   }
@@ -93,7 +94,7 @@ export function clusterRoles(spec: MultiNodePromptSpec, ephemeralGi: number): Re
     };
   }
   if (spec.backend === "infera") {
-    const frontend: ClusterRoleRequest = { env: { MN_MODEL: spec.model.trim() } };
+    const frontend: ClusterRoleRequest = { env: { SGL_MODEL: spec.model.trim() } };
     if (spec.pdMode !== "disaggregated") {
       return {
         frontend,
@@ -123,15 +124,15 @@ export function clusterRoles(spec: MultiNodePromptSpec, ephemeralGi: number): Re
     ...gpuRole(spec, ephemeralGi, replicas),
     sharedMemory,
     env: {
-      MN_MODEL: spec.model.trim(),
-      MN_TP: String(tp > 0 ? tp : spec.gpusPerNode),
-      MN_KV_BACKEND: spec.kvTransferBackend,
-      MN_IB_DEVICE: spec.pdIbDevice.trim(),
-      MN_SERVER_ARGS: quotedArgs(spec.serverArgs, roleArgs),
+      SGL_MODEL: spec.model.trim(),
+      SGL_TP: String(tp > 0 ? tp : spec.gpusPerNode),
+      SGL_KV_BACKEND: spec.kvTransferBackend,
+      SGL_IB_DEVICE: spec.pdIbDevice.trim(),
+      SGL_SERVER_ARGS: quotedArgs(spec.serverArgs, roleArgs),
     },
   });
   return {
-    router: spec.backend === "atomesh" ? { env: { MN_FRAMEWORK: spec.framework } } : {},
+    router: spec.backend === "atomesh" ? { env: { SGL_FRAMEWORK: spec.framework } } : {},
     prefill: engine(prefill, spec.pdPrefillTp, spec.pdPrefillExtraArgs),
     decode: engine(decode, spec.pdDecodeTp, spec.pdDecodeExtraArgs),
   };
