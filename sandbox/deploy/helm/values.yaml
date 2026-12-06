@@ -150,6 +150,11 @@ controlplane:
   nodeSelector: {}
   tolerations: []
   extraEnv: []
+  # ConfigMap of the PEM CA bundle the control plane trusts for its outbound
+  # TLS (identity provider, managing host). Mounted at /etc/sbx-auth-ca;
+  # SSL_CERT_FILE points at caBundleKey. Empty keeps the image trust store.
+  caBundleConfigMap: ""
+  caBundleKey: ca-certificates.crt
 
 # ── Security posture ─────────────────────────────────────────────────────────
 # READ THIS BEFORE DEPLOYING. The values shipped below are DEVELOPMENT defaults:

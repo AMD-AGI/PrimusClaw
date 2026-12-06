@@ -32,6 +32,11 @@
 #   NAMESPACE_SELECTOR=                       # label selector of the namespaces the Router serves; with IDENTITY_INTROSPECT_URL
 #                                             # and INGRESS_HOST the host also serves /v1/templates and /v1/namespaces/
 #   E2B_LABEL_KEY_PREFIXES=                   # comma-separated Workload label keys an E2B create may set, e.g. primus-claw/,team
+#   E2B_OWNER_POLICY_CONFIGMAP=               # ConfigMap (key policy.json) of the E2B owner policy; requires IDENTITY_INTROSPECT_URL
+#   CONTROLPLANE_REPLICAS=                    # control plane replicas; unset keeps the chart default
+#   CONTROLPLANE_CA_CONFIGMAP=                # ConfigMap of the PEM CA bundle (key ca-certificates.crt) for the control plane's outbound TLS
+#   SANDBOX_GRANT_SECRET=                     # Secret with data-key and jwks keys, exposed as GRANT_DATA_KEY and GRANT_JWKS
+#   GRANT_ALLOWED_SERVICEACCOUNTS=            # comma-separated service accounts that may request grants
 #   IDENTITY_TOKEN_URL=                       # token endpoint; the process exits only when ENABLE_WORKLOAD_ASSERTION=true and this is unset
 #   RBAC_SUBJECT_PREFIX=primus:               # prefix of identity users and groups in SubjectAccessReview
 #   IDENTITY_CLIENT_SECRET_NAME=              # client Secret of the identity provider; unset keeps the chart default
@@ -99,6 +104,11 @@ INSTALL_DEFAULT_TEMPLATES="${INSTALL_DEFAULT_TEMPLATES:-false}"
 TEMPLATES_VARIANT="${TEMPLATES_VARIANT:-default}"
 NAMESPACE_SELECTOR="${NAMESPACE_SELECTOR:-}"
 E2B_LABEL_KEY_PREFIXES="${E2B_LABEL_KEY_PREFIXES:-}"
+E2B_OWNER_POLICY_CONFIGMAP="${E2B_OWNER_POLICY_CONFIGMAP:-}"
+CONTROLPLANE_REPLICAS="${CONTROLPLANE_REPLICAS:-}"
+CONTROLPLANE_CA_CONFIGMAP="${CONTROLPLANE_CA_CONFIGMAP:-}"
+SANDBOX_GRANT_SECRET="${SANDBOX_GRANT_SECRET:-}"
+GRANT_ALLOWED_SERVICEACCOUNTS="${GRANT_ALLOWED_SERVICEACCOUNTS:-}"
 ROUTER_INGRESS_ANNOTATIONS=(
     'higress\.io/route-priority=100'
     'higress\.io/ignore-path-case=false'
@@ -728,6 +738,8 @@ EGRESS_ENABLED_FOR_VALUES="${EGRESS_ENABLED}" \
 EGRESS_CIDRS_FOR_VALUES="${EGRESS_EXTRA_BLOCKED_CIDRS}" \
 INGRESS_CIDRS_FOR_VALUES="${CONTROLPLANE_INGRESS_CIDRS}" \
 CLUSTER_ROUTES_FOR_VALUES="${SANDBOX_CLUSTER_ROUTES}" \
+GRANT_SECRET_FOR_VALUES="${SANDBOX_GRANT_SECRET}" \
+GRANT_ACCOUNTS_FOR_VALUES="${GRANT_ALLOWED_SERVICEACCOUNTS}" \
 python3 - "${VALUES_FILE}" <<'PY'
 import ipaddress
 import json
@@ -751,6 +763,17 @@ if ingress:
 routes = os.environ["CLUSTER_ROUTES_FOR_VALUES"].strip()
 if routes:
     values["router"] = {"config": {"clusterRoutes": routes}}
+# The chart has no grant fields; the grant env goes through controlplane.extraEnv.
+grant_env = []
+grant_secret = os.environ["GRANT_SECRET_FOR_VALUES"].strip()
+if grant_secret:
+    for name, key in (("GRANT_DATA_KEY", "data-key"), ("GRANT_JWKS", "jwks")):
+        grant_env.append({"name": name, "valueFrom": {"secretKeyRef": {"name": grant_secret, "key": key}}})
+grant_accounts = os.environ["GRANT_ACCOUNTS_FOR_VALUES"].strip()
+if grant_accounts:
+    grant_env.append({"name": "GRANT_ALLOWED_SERVICEACCOUNTS", "value": grant_accounts})
+if grant_env:
+    values.setdefault("controlplane", {})["extraEnv"] = grant_env
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(values, f)
 PY
@@ -809,6 +832,13 @@ fi
 [[ -n "${SANDBOX_CLUSTER_ID}" ]] && HELM_ARGS+=( --set-string "router.config.clusterId=${SANDBOX_CLUSTER_ID}" )
 [[ -n "${NAMESPACE_SELECTOR}" ]] && HELM_ARGS+=( --set-string "router.config.namespaceSelector=${NAMESPACE_SELECTOR//,/\\,}" )
 [[ -n "${E2B_LABEL_KEY_PREFIXES}" ]] && HELM_ARGS+=( --set-string "controlplane.config.e2bLabelKeyPrefixes=${E2B_LABEL_KEY_PREFIXES//,/\\,}" )
+[[ -n "${E2B_OWNER_POLICY_CONFIGMAP}" ]] && HELM_ARGS+=( --set-string "controlplane.config.identity.ownerPolicyConfigMap=${E2B_OWNER_POLICY_CONFIGMAP}" )
+if [[ -n "${CONTROLPLANE_REPLICAS}" ]]; then
+    [[ "${CONTROLPLANE_REPLICAS}" =~ ^[1-9][0-9]*$ ]] \
+        || err "CONTROLPLANE_REPLICAS must be a positive integer, got ${CONTROLPLANE_REPLICAS}"
+    HELM_ARGS+=( --set "controlplane.replicas=${CONTROLPLANE_REPLICAS}" )
+fi
+[[ -n "${CONTROLPLANE_CA_CONFIGMAP}" ]] && HELM_ARGS+=( --set-string "controlplane.caBundleConfigMap=${CONTROLPLANE_CA_CONFIGMAP}" )
 [[ -n "${SANDBOX_UPSTREAM_KEY_SECRET}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamPublicKeySecret=${SANDBOX_UPSTREAM_KEY_SECRET}" )
 [[ -n "${SANDBOX_UPSTREAM_ONLY}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamOnly=${SANDBOX_UPSTREAM_ONLY}" )
 if [[ -n "${UPSTREAM_INGRESS_HOST}" ]]; then

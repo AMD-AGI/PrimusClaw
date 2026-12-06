@@ -258,6 +258,11 @@ if ! env PATH="$tmp/bin:$PATH" \
   IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
   NAMESPACE_SELECTOR="kubernetes.io/metadata.name in (release-test,sandboxes)" \
   E2B_LABEL_KEY_PREFIXES="primus-claw/,team" \
+  E2B_OWNER_POLICY_CONFIGMAP=e2b-owner-policy \
+  CONTROLPLANE_REPLICAS=2 \
+  CONTROLPLANE_CA_CONFIGMAP=auth-ca-bundle \
+  SANDBOX_GRANT_SECRET=sandbox-grant \
+  GRANT_ALLOWED_SERVICEACCOUNTS="system:serviceaccount:claw:default" \
   FORCE_SANDBOX=true \
   AUTO_INSTALL_HELM=false \
   NAMESPACE=release-test \
@@ -271,6 +276,20 @@ grep -qF -- '--set router.publicIngress.paths={/sandboxes,/v2/sandboxes,/ext/v1/
 grep -qF -- '--set router.ingress.enabled=true' "$capture"
 grep -qF -- '--set-string router.ingress.host=sandbox.example.com' "$capture"
 grep -qF -- '--set-string router.ingress.annotations.higress\.io/route-priority=100' "$capture"
+grep -qF -- '--set-string controlplane.config.identity.ownerPolicyConfigMap=e2b-owner-policy' "$capture"
+grep -qF -- '--set controlplane.replicas=2' "$capture"
+grep -qF -- '--set-string controlplane.caBundleConfigMap=auth-ca-bundle' "$capture"
+python3 - "$values_capture" <<'PY'
+import json
+import sys
+
+env = json.load(open(sys.argv[1]))["controlplane"]["extraEnv"]
+assert env == [
+    {"name": "GRANT_DATA_KEY", "valueFrom": {"secretKeyRef": {"name": "sandbox-grant", "key": "data-key"}}},
+    {"name": "GRANT_JWKS", "valueFrom": {"secretKeyRef": {"name": "sandbox-grant", "key": "jwks"}}},
+    {"name": "GRANT_ALLOWED_SERVICEACCOUNTS", "value": "system:serviceaccount:claw:default"},
+], env
+PY
 
 # Without caller auth the public Ingress also serves the E2B routes only.
 rm -f "$capture"

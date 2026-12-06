@@ -456,9 +456,19 @@ spec:
             - name: SANDBOX_WATCH_INTERVAL
               value: {{ .Values.controlplane.config.watchInterval | quote }}
             {{- end }}
+            {{- if .Values.controlplane.caBundleConfigMap }}
+            - name: SSL_CERT_FILE
+              value: "/etc/sbx-auth-ca/{{ .Values.controlplane.caBundleKey }}"
+            {{- end }}
             {{- with .Values.controlplane.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- if .Values.controlplane.caBundleConfigMap }}
+          volumeMounts:
+            - name: sbx-auth-ca
+              mountPath: /etc/sbx-auth-ca
+              readOnly: true
+          {{- end }}
           ports:
             - containerPort: {{ .Values.controlplane.ports.router }}
               name: router
@@ -509,6 +519,12 @@ spec:
             capabilities:
               drop: ["ALL"]
           resources: {{ toYaml .Values.controlplane.resources | nindent 12 }}
+      {{- with .Values.controlplane.caBundleConfigMap }}
+      volumes:
+        - name: sbx-auth-ca
+          configMap:
+            name: {{ . | quote }}
+      {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
