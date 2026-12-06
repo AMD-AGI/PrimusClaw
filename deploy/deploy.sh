@@ -71,6 +71,7 @@ Sandbox env:
   SANDBOX_IMAGE_REGISTRY=<prefix>     # optional; images of your own, <prefix>agent-sandbox-controlplane:<tag> and so on
   IDENTITY_INTROSPECT_URL=https://<identity>/oauth/introspect  # required unless --insecure-sandbox
   IDENTITY_TOKEN_URL=https://<identity>/oauth/token  # optional; token endpoint for workload assertions
+  SANDBOX_E2B_LABEL_KEY_PREFIXES=primus-claw/,team  # Workload label keys an E2B create may set; Brain finds its sandboxes by them
   SANDBOX_EGRESS_ENABLED=true
   SANDBOX_EGRESS_EXTRA_BLOCKED_CIDRS=10.0.0.0/8,192.168.0.0/16
   SANDBOX_EXTRA_CA_CONFIGMAP=<your-ca-configmap>  # optional; PEM CA certs trusted in every sandbox
@@ -333,6 +334,7 @@ if [ "$DEPLOY_SANDBOX" = "true" ]; then
     sandbox_env+=("IDENTITY_INTROSPECT_URL=$IDENTITY_INTROSPECT_URL")
     [ -n "${IDENTITY_TOKEN_URL:-}" ] && sandbox_env+=("IDENTITY_TOKEN_URL=$IDENTITY_TOKEN_URL")
   fi
+  sandbox_env+=("E2B_LABEL_KEY_PREFIXES=${SANDBOX_E2B_LABEL_KEY_PREFIXES:-primus-claw/,team}")
   [ -n "${SANDBOX_EGRESS_ENABLED:-}" ] && sandbox_env+=("EGRESS_ENABLED=$SANDBOX_EGRESS_ENABLED")
   [ -n "${SANDBOX_EGRESS_EXTRA_BLOCKED_CIDRS:-}" ] && sandbox_env+=("EGRESS_EXTRA_BLOCKED_CIDRS=$SANDBOX_EGRESS_EXTRA_BLOCKED_CIDRS")
   if [ -n "${SANDBOX_EXTRA_CA_CONFIGMAP:-}" ]; then
