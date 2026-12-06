@@ -247,6 +247,29 @@ grep -qF -- '--set-string router.publicIngress.hosts[0]=sandbox.example.com' "$c
 grep -q 'public Ingress is rendered by Helm at https://sandbox.example.com' "$output"
 grep -qF -- '--set router.publicIngress.paths={/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem}' "$capture"
 
+# With caller auth and a namespace selector the host also serves /v1/templates and, through router.ingress, /v1/namespaces/.
+rm -f "$capture"
+if ! env PATH="$tmp/bin:$PATH" \
+  HELM_CAPTURE="$capture" \
+  HELM_VALUES_CAPTURE="$values_capture" \
+  MOCK_HELM_APPLIED="$tmp/helm.applied" \
+  MOCK_INGRESS_HOST=sandbox.example.com \
+  INGRESS_HOST=sandbox.example.com \
+  IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+  NAMESPACE_SELECTOR="kubernetes.io/metadata.name in (release-test,sandboxes)" \
+  FORCE_SANDBOX=true \
+  AUTO_INSTALL_HELM=false \
+  NAMESPACE=release-test \
+  bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+  command cat "$output" >&2
+  exit 1
+fi
+grep -qF -- '--set-string router.config.namespaceSelector=kubernetes.io/metadata.name in (release-test\,sandboxes)' "$capture"
+grep -qF -- '--set router.publicIngress.paths={/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem,/v1/templates}' "$capture"
+grep -qF -- '--set router.ingress.enabled=true' "$capture"
+grep -qF -- '--set-string router.ingress.host=sandbox.example.com' "$capture"
+grep -qF -- '--set-string router.ingress.annotations.higress\.io/route-priority=100' "$capture"
+
 # Without caller auth the public Ingress also serves the E2B routes only.
 rm -f "$capture"
 if ! env PATH="$tmp/bin:$PATH" \

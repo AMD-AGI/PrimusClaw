@@ -29,6 +29,8 @@
 #   INSTALL_DEFAULT_TEMPLATES=false           # apply CodeInterpreter examples
 #   TEMPLATES_VARIANT=default                 # default | kata (both use default-templates.yaml)
 #   IDENTITY_INTROSPECT_URL=                  # set to enable /v1 authentication (recommended)
+#   NAMESPACE_SELECTOR=                       # label selector of the namespaces the Router serves; with IDENTITY_INTROSPECT_URL
+#                                             # and INGRESS_HOST the host also serves /v1/templates and /v1/namespaces/
 #   IDENTITY_TOKEN_URL=                       # token endpoint; the process exits only when ENABLE_WORKLOAD_ASSERTION=true and this is unset
 #   RBAC_SUBJECT_PREFIX=primus:               # prefix of identity users and groups in SubjectAccessReview
 #   IDENTITY_CLIENT_SECRET_NAME=              # client Secret of the identity provider; unset keeps the chart default
@@ -94,6 +96,20 @@ INGRESS_CLASS="${INGRESS_CLASS:-higress}"
 HIGRESS_NAMESPACE="${HIGRESS_NAMESPACE:-higress-system}"
 INSTALL_DEFAULT_TEMPLATES="${INSTALL_DEFAULT_TEMPLATES:-false}"
 TEMPLATES_VARIANT="${TEMPLATES_VARIANT:-default}"
+NAMESPACE_SELECTOR="${NAMESPACE_SELECTOR:-}"
+ROUTER_INGRESS_ANNOTATIONS=(
+    'higress\.io/route-priority=100'
+    'higress\.io/ignore-path-case=false'
+    'higress\.io/proxy-body-size=0'
+    'higress\.io/proxy-buffering=off'
+    'higress\.io/proxy-read-timeout=3600'
+    'higress\.io/proxy-send-timeout=3600'
+    'higress\.io/timeout=3600'
+    'nginx\.ingress\.kubernetes\.io/proxy-body-size=0'
+    'nginx\.ingress\.kubernetes\.io/proxy-buffering=off'
+    'nginx\.ingress\.kubernetes\.io/proxy-read-timeout=3600'
+    'nginx\.ingress\.kubernetes\.io/proxy-send-timeout=3600'
+)
 AUTO_INSTALL_HELM="${AUTO_INSTALL_HELM:-true}"
 HELM_VERSION="${HELM_VERSION:-v3.14.0}"
 HELM_SHA256="${HELM_SHA256:-}"
@@ -416,6 +432,12 @@ helm_ingress_field() {
     kubectl -n "${NAMESPACE}" get ingress agent-sandbox-public -o jsonpath="$1" 2>/dev/null || true
 }
 
+# router_ingress_enabled reports whether the public host also serves
+# /v1/namespaces/ through router.ingress, which needs caller auth and a selector.
+router_ingress_enabled() {
+    [[ -n "${INGRESS_HOST}" && -n "${IDENTITY_INTROSPECT_URL:-}" && -n "${NAMESPACE_SELECTOR}" ]]
+}
+
 # apply_router_ingress applies the Higress idle timeout for a public host.
 # The Ingress object itself is rendered by the Helm release from
 # router.publicIngress. It reports success only when that Ingress serves the host.
@@ -475,19 +497,25 @@ spec:
       app: higress-gateway
       higress: ${HIGRESS_NAMESPACE}-higress-gateway
   configPatches:
+EOF
+    local routes=( agent-sandbox-public ) route
+    router_ingress_enabled && routes+=( agent-sandbox-router )
+    for route in "${routes[@]}"; do
+        cat >>"${manifest}" <<EOF
   - applyTo: HTTP_ROUTE
     match:
       context: GATEWAY
       routeConfiguration:
         vhost:
           route:
-            name: ${NAMESPACE}/agent-sandbox-public
+            name: ${NAMESPACE}/${route}
     patch:
       operation: MERGE
       value:
         route:
           idle_timeout: 1800s
 EOF
+    done
     if [[ "${DRY_RUN}" == "true" ]]; then
         echo "  [dry-run] kubectl apply -f ${manifest}"
         cat "${manifest}"
@@ -777,6 +805,7 @@ fi
 [[ "${ENABLE_WORKLOAD_ASSERTION:-false}" == "true" ]] && HELM_ARGS+=( --set "controlplane.config.identity.attestWorkloads=true" )
 [[ -n "${IDENTITY_CLIENT_SECRET_NAME}" ]] && HELM_ARGS+=( --set-string "controlplane.config.identity.clientSecret=${IDENTITY_CLIENT_SECRET_NAME}" )
 [[ -n "${SANDBOX_CLUSTER_ID}" ]] && HELM_ARGS+=( --set-string "router.config.clusterId=${SANDBOX_CLUSTER_ID}" )
+[[ -n "${NAMESPACE_SELECTOR}" ]] && HELM_ARGS+=( --set-string "router.config.namespaceSelector=${NAMESPACE_SELECTOR//,/\\,}" )
 [[ -n "${SANDBOX_UPSTREAM_KEY_SECRET}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamPublicKeySecret=${SANDBOX_UPSTREAM_KEY_SECRET}" )
 [[ -n "${SANDBOX_UPSTREAM_ONLY}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamOnly=${SANDBOX_UPSTREAM_ONLY}" )
 if [[ -n "${UPSTREAM_INGRESS_HOST}" ]]; then
@@ -817,12 +846,23 @@ if [[ -n "${INGRESS_HOST}" ]]; then
         --set-string "router.publicIngress.className=${INGRESS_CLASS}"
         --set-string "router.publicIngress.hosts[0]=${INGRESS_HOST}"
     )
-    # The chart refuses public /v1 paths without caller auth and a namespace
-    # selector, and this installer sets no selector.
-    HELM_ARGS+=(
-        --set "router.publicIngress.paths={/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem}"
-    )
-    warn "the public Ingress serves the E2B routes only; /v1/templates needs router.config.enableAuth and router.config.namespaceSelector"
+    # The chart refuses public /v1 paths without caller auth and a namespace selector.
+    # /v1/namespaces/ is served by router.ingress on the same host.
+    public_paths="/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem"
+    if router_ingress_enabled; then
+        public_paths+=",/v1/templates"
+        HELM_ARGS+=(
+            --set "router.ingress.enabled=true"
+            --set-string "router.ingress.className=${INGRESS_CLASS}"
+            --set-string "router.ingress.host=${INGRESS_HOST}"
+        )
+        for annotation in "${ROUTER_INGRESS_ANNOTATIONS[@]}"; do
+            HELM_ARGS+=( --set-string "router.ingress.annotations.${annotation%%=*}=${annotation#*=}" )
+        done
+    else
+        warn "the public Ingress serves the E2B routes only; /v1/templates and /v1/namespaces/ need IDENTITY_INTROSPECT_URL and NAMESPACE_SELECTOR"
+    fi
+    HELM_ARGS+=( --set "router.publicIngress.paths={${public_paths}}" )
     # An Ingress created by an older installer has no Helm ownership. Adopt it
     # before upgrade, or Helm refuses to take an object it did not create.
     if [[ "${DRY_RUN}" != "true" ]] && kubectl -n "${NAMESPACE}" get ingress agent-sandbox-public >/dev/null 2>&1; then
