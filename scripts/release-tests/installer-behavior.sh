@@ -257,6 +257,7 @@ if ! env PATH="$tmp/bin:$PATH" \
   INGRESS_HOST=sandbox.example.com \
   IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
   NAMESPACE_SELECTOR="kubernetes.io/metadata.name in (release-test,sandboxes)" \
+  E2B_LABEL_KEY_PREFIXES="primus-claw/,team" \
   FORCE_SANDBOX=true \
   AUTO_INSTALL_HELM=false \
   NAMESPACE=release-test \
@@ -265,6 +266,7 @@ if ! env PATH="$tmp/bin:$PATH" \
   exit 1
 fi
 grep -qF -- '--set-string router.config.namespaceSelector=kubernetes.io/metadata.name in (release-test\,sandboxes)' "$capture"
+grep -qF -- '--set-string controlplane.config.e2bLabelKeyPrefixes=primus-claw/\,team' "$capture"
 grep -qF -- '--set router.publicIngress.paths={/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem,/v1/templates}' "$capture"
 grep -qF -- '--set router.ingress.enabled=true' "$capture"
 grep -qF -- '--set-string router.ingress.host=sandbox.example.com' "$capture"

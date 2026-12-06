@@ -31,6 +31,7 @@
 #   IDENTITY_INTROSPECT_URL=                  # set to enable /v1 authentication (recommended)
 #   NAMESPACE_SELECTOR=                       # label selector of the namespaces the Router serves; with IDENTITY_INTROSPECT_URL
 #                                             # and INGRESS_HOST the host also serves /v1/templates and /v1/namespaces/
+#   E2B_LABEL_KEY_PREFIXES=                   # comma-separated Workload label keys an E2B create may set, e.g. primus-claw/,team
 #   IDENTITY_TOKEN_URL=                       # token endpoint; the process exits only when ENABLE_WORKLOAD_ASSERTION=true and this is unset
 #   RBAC_SUBJECT_PREFIX=primus:               # prefix of identity users and groups in SubjectAccessReview
 #   IDENTITY_CLIENT_SECRET_NAME=              # client Secret of the identity provider; unset keeps the chart default
@@ -97,6 +98,7 @@ HIGRESS_NAMESPACE="${HIGRESS_NAMESPACE:-higress-system}"
 INSTALL_DEFAULT_TEMPLATES="${INSTALL_DEFAULT_TEMPLATES:-false}"
 TEMPLATES_VARIANT="${TEMPLATES_VARIANT:-default}"
 NAMESPACE_SELECTOR="${NAMESPACE_SELECTOR:-}"
+E2B_LABEL_KEY_PREFIXES="${E2B_LABEL_KEY_PREFIXES:-}"
 ROUTER_INGRESS_ANNOTATIONS=(
     'higress\.io/route-priority=100'
     'higress\.io/ignore-path-case=false'
@@ -806,6 +808,7 @@ fi
 [[ -n "${IDENTITY_CLIENT_SECRET_NAME}" ]] && HELM_ARGS+=( --set-string "controlplane.config.identity.clientSecret=${IDENTITY_CLIENT_SECRET_NAME}" )
 [[ -n "${SANDBOX_CLUSTER_ID}" ]] && HELM_ARGS+=( --set-string "router.config.clusterId=${SANDBOX_CLUSTER_ID}" )
 [[ -n "${NAMESPACE_SELECTOR}" ]] && HELM_ARGS+=( --set-string "router.config.namespaceSelector=${NAMESPACE_SELECTOR//,/\\,}" )
+[[ -n "${E2B_LABEL_KEY_PREFIXES}" ]] && HELM_ARGS+=( --set-string "controlplane.config.e2bLabelKeyPrefixes=${E2B_LABEL_KEY_PREFIXES//,/\\,}" )
 [[ -n "${SANDBOX_UPSTREAM_KEY_SECRET}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamPublicKeySecret=${SANDBOX_UPSTREAM_KEY_SECRET}" )
 [[ -n "${SANDBOX_UPSTREAM_ONLY}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamOnly=${SANDBOX_UPSTREAM_ONLY}" )
 if [[ -n "${UPSTREAM_INGRESS_HOST}" ]]; then
