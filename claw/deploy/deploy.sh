@@ -568,6 +568,8 @@ values = {
     },
     "grantSigningKey": {
         "enabled": env("GRANT_SIGNING_KEY_ENABLED", "false").lower() == "true",
+        "e2bApiUrl": env("E2B_API_URL"),
+        "e2bSandboxUrl": env("E2B_SANDBOX_URL"),
     },
     "ingress": {
         "enabled": True,

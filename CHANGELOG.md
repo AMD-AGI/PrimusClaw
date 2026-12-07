@@ -425,11 +425,15 @@ release version, and its `appVersion` stays `latest`.
 - Claw: every sandbox goes through the sandbox control plane's E2B API, with the requesting user's key. Brain creates Hands,
   app, review and multi-node cluster sandboxes there, waits on `GET /ext/v1/sandboxes/{id}`, finds a session's, a message's or an app
   run's sandboxes by their `primus-claw/*` labels (`GET /ext/v1/sandboxes?state=running,pending&metadata=...`) and kills them with
-  `DELETE`; the API stops sandboxes and backfills platform facts (from `endPod` or `pods`) the same way. No sandbox call goes
-  to the SaFE workload API, and `CLAW_DEPLOY_MODE=kubernetes` is refused at start-up. `E2B_API_URL` (`grantSigningKey.e2bApiUrl`,
+  `DELETE`; the API stops sandboxes and backfills platform facts (from `endPod` or `pods`) the same way.
+  `CLAW_DEPLOY_MODE=kubernetes` is refused at start-up, and `deploy.sh` and `upgrade.sh` refuse a namespace whose
+  `primus-claw-secrets` records it before rendering anything. A release that left `CLAW_DEPLOY_MODE` unset installed the
+  kubernetes (BYOK) mode; its BYOK users and their sessions do not carry over. `E2B_API_URL` (`grantSigningKey.e2bApiUrl`,
   read by api and brain; empty uses `SAFE_API_URL`) names the control plane, and `SANDBOX_ROUTER_URL` is required: Brain
   refuses to start without it. Needs the sandbox control plane of this release, with its SandboxGrant CRD applied first and
-  `E2B_LABEL_KEY_PREFIXES` including `primus-claw/` and `team`; sandboxes created through the SaFE workload API before the
+  `E2B_LABEL_KEY_PREFIXES` including `primus-claw/` and `team`. `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`,
+  `E2B_CLUSTER_TEMPLATES`, `E2B_HANDS_ENV_NAMES`, `E2B_API_URL` and `E2B_SANDBOX_URL` are recorded in `values.<ns>.env` and
+  re-rendered by `upgrade.sh`. Sandboxes created through the SaFE workload API before the
   upgrade end at their own timeout. The browser terminal (`/v1/sessions/:id/terminal`, its ticket and WebSocket routes, the
   `TERMINAL_*` settings and the `claw_terminal_tickets` schema) is removed: an E2B sandbox has no web terminal. See "Upgrade
   Note: Sandboxes Through the E2B API" in `claw/deploy/README.md`.

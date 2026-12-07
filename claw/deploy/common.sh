@@ -243,7 +243,7 @@ _SHELL_S3_SECRET_KEY="${S3_SECRET_KEY:-}"
 # that answers one records for every run after it: the Doorbell switches and
 # admission ceilings, the background-shell runtime's enablement, bash ceiling,
 # keepalive bounds and child-UID range, the API's PG certificate policy, and
-# the grant signing key.
+# the grant signing key, and the sandbox E2B templates and endpoints.
 # Adding a key here is all it takes to give it the whole
 # capture -> file-wins -> write-back cycle below.
 CLAW_RECORDED_KEYS="AGENT_SANDBOX_MAX_SESSION_DURATION
@@ -256,7 +256,9 @@ SANDBOX_KEEPALIVE_IDLE_DEADLINE_SEC
 HANDS_CHILD_UID_MIN HANDS_CHILD_UID_MAX HANDS_CHILD_ISOLATION
 PG_SSL_NO_VERIFY
 EXTRA_CA_CERTS_CONFIGMAP EXTRA_CA_CERTS_KEY
-GRANT_SIGNING_KEY_ENABLED"
+GRANT_SIGNING_KEY_ENABLED
+E2B_HANDS_TEMPLATE E2B_REVIEW_TEMPLATE E2B_CLUSTER_TEMPLATES E2B_HANDS_ENV_NAMES
+E2B_API_URL E2B_SANDBOX_URL"
 for _recorded_key in $CLAW_RECORDED_KEYS; do
   eval "_SHELL_${_recorded_key}=\${${_recorded_key}:-}"
 done
@@ -277,8 +279,17 @@ set +a
 
 case "${CLAW_DEPLOY_MODE:-safe}" in
   safe) ;;
-  *) fail "CLAW_DEPLOY_MODE=${CLAW_DEPLOY_MODE} is not supported: Claw creates every sandbox through the sandbox control plane (E2B_API_URL). Remove CLAW_DEPLOY_MODE from ${_VALUES_FILE}." ;;
+  *) fail "CLAW_DEPLOY_MODE=${CLAW_DEPLOY_MODE} is not supported: Claw creates every sandbox through the sandbox control plane (E2B_API_URL). Remove CLAW_DEPLOY_MODE from ${_VALUES_FILE} and from the environment or deployment profile (a profile copied from deploy/profile.example.env exports CLAW_DEPLOY_MODE=\"kubernetes\")." ;;
 esac
+# The deployed Secret records the mode the namespace was installed in. A release
+# that left CLAW_DEPLOY_MODE unset installed the kubernetes (BYOK) mode.
+_deployed_mode="$(kubectl get secret primus-claw-secrets -n "$NAMESPACE" --ignore-not-found \
+  -o jsonpath='{.data.CLAW_DEPLOY_MODE}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+case "${_deployed_mode:-safe}" in
+  safe) ;;
+  *) fail "primus-claw-secrets in $NAMESPACE records CLAW_DEPLOY_MODE=${_deployed_mode}: this namespace was installed in the kubernetes (BYOK) mode, which this release does not run. Its BYOK users and their sessions do not carry over. Install into a new namespace with the sandbox control plane and SaFE or the identity provider, or, to move this namespace, delete the CLAW_DEPLOY_MODE key from primus-claw-secrets and re-run deploy.sh." ;;
+esac
+unset _deployed_mode
 
 # Backfill BRAIN_CHECKPOINT_KEY.
 #
@@ -885,9 +896,32 @@ render_chart() {
     rm -f "$extra_values"
     fail "EXTRA_ENV_* / EXTRA_SECRET_ENV_* / EXTRA_CONFIGMAP_MOUNTS_* / EXTRA_SECRET_MOUNTS_* in $_VALUES_FILE are malformed or collide (see above)."
   fi
+  # The E2B templates and endpoints, as a values file: E2B_CLUSTER_TEMPLATES and
+  # E2B_HANDS_ENV_NAMES are comma-separated, and --set splits on commas.
+  local e2b_values
+  e2b_values="$(mktemp)"
+  python3 - "$e2b_values" <<'PY'
+import json, os, sys
+def pick(pairs):
+    return {k: os.environ[v] for k, v in pairs if os.environ.get(v)}
+values = {}
+e2b = pick([("handsTemplate", "E2B_HANDS_TEMPLATE"), ("reviewTemplate", "E2B_REVIEW_TEMPLATE"),
+            ("handsEnvNames", "E2B_HANDS_ENV_NAMES")])
+cluster = os.environ.get("E2B_CLUSTER_TEMPLATES") or os.environ.get("E2B_MULTI_NODE_TEMPLATES")
+if cluster:
+    e2b["clusterTemplates"] = cluster
+if e2b:
+    values["brain"] = {"e2b": e2b}
+grant = pick([("e2bApiUrl", "E2B_API_URL"), ("e2bSandboxUrl", "E2B_SANDBOX_URL")])
+if grant:
+    values["grantSigningKey"] = grant
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(values, f)
+PY
   helm template primus-claw "$CLAW_CHART_DIR" \
     -n "$NAMESPACE" \
     -f "$extra_values" \
+    -f "$e2b_values" \
     --set secret.create=false \
     --set ingress.enabled=false \
     --set postgres.enabled=false \
@@ -920,8 +954,8 @@ render_chart() {
     ${GRANT_SIGNING_KEY_ENABLED:+--set grantSigningKey.enabled="$([ "${GRANT_SIGNING_KEY_ENABLED,,}" = true ] && echo true || echo false)"} \
     ${preserved[@]+"${preserved[@]}"} \
     "$@" \
-    --show-only "templates/$template" > "$dst" || { rm -f "$extra_values"; return 1; }
-  rm -f "$extra_values"
+    --show-only "templates/$template" > "$dst" || { rm -f "$extra_values" "$e2b_values"; return 1; }
+  rm -f "$extra_values" "$e2b_values"
   # An EXTRA_SECRET_ENV_* name the chart renders into this container as well is
   # only visible in what helm just rendered: the chart's own env depends on this
   # render (NATS credentials read back from the cluster, a CA ConfigMap).

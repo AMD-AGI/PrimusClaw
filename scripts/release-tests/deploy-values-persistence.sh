@@ -45,6 +45,7 @@ for ((i=1; i<=\$#; i++)); do
   if [[ "\${!i}" == "-f" || "\${!i}" == "--values" ]]; then
     j=\$((i+1))
     cp "\${!j}" "\${HELM_VALUES_CAPTURE:-/dev/null}"
+    break
   fi
 done
 exit 0
@@ -62,6 +63,9 @@ if [[ "${1:-}" == "apply" && -n "${KUBECTL_APPLY_BODY:-}" ]]; then
 fi
 case "$*" in
   *"config current-context"*) echo release-test ;;
+  *"get secret primus-claw-secrets"*"CLAW_DEPLOY_MODE"*)
+    [ -n "${MOCK_DEPLOY_MODE:-}" ] && printf '%s' "$MOCK_DEPLOY_MODE" | base64
+    exit 0 ;;
   *"get sc"*) printf 'fast (default)\n' ;;
   # wait_pods_ready counts lines that carry both the tag and a ready flag.
   *"get pods"*) printf '%s true\n' "${MOCK_TAG:-none}" ;;
@@ -181,6 +185,9 @@ env HOME="$tmp/home" PATH="$tmp/bin:$PATH" HELM_CAPTURE="$capture" \
   BG_SHELL_ENABLED="true" \
   BASH_MAX_TIMEOUT_SEC="240" \
   PG_SSL_NO_VERIFY="true" \
+  E2B_HANDS_TEMPLATE="tpl-hands" E2B_REVIEW_TEMPLATE="tpl-review" \
+  E2B_CLUSTER_TEMPLATES="sglangrouter=tpl-sgl,atom=tpl-atom" E2B_HANDS_ENV_NAMES="A_ENV,B_ENV" \
+  E2B_API_URL="https://e2b.example" E2B_SANDBOX_URL="https://sbx.example" \
   bash "$repo_root/claw/deploy/deploy.sh" \
     --skip-pgo --skip-nats --skip-pg --skip-lifecycle --skip-shared-assets \
     >"$tmp/deploy.log" 2>&1 || { command cat "$tmp/deploy.log" >&2; exit 1; }
@@ -219,6 +226,23 @@ env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" HELM_CAPTURE="$capture" \
     >"$tmp/upgrade.log" 2>&1 || { command cat "$tmp/upgrade.log" >&2; exit 1; }
 
 assert_rendered_with "upgrade with no env" "48h"
+
+# The E2B settings reach the rendered Deployments on an upgrade that re-passes none of them.
+python3 - "$upgrade_apply" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+want = {
+    "E2B_HANDS_TEMPLATE": "tpl-hands",
+    "E2B_REVIEW_TEMPLATE": "tpl-review",
+    "E2B_CLUSTER_TEMPLATES": "sglangrouter=tpl-sgl,atom=tpl-atom",
+    "E2B_HANDS_ENV_NAMES": "A_ENV,B_ENV",
+    "E2B_API_URL": "https://e2b.example",
+    "E2B_SANDBOX_URL": "https://sbx.example",
+}
+for name, value in want.items():
+    needle = f'- name: {name}\n          value: "{value}"'
+    assert needle in text, f"upgrade with no env lost {name}={value}"
+PY
 
 # Asserted on the rendered API rather than on the helm arguments: a knob
 # forwarded under a key the chart does not read passes an argument check and
@@ -501,5 +525,23 @@ checksum_default="$(grep -o 'checksum/rollout-config: [^ ]*' "$apply_body" | hea
   echo "clearing the ceilings did not change checksum/rollout-config, so the pods would not restart" >&2
   exit 1
 }
+
+# ── A namespace installed in the removed kubernetes mode ──
+# Its Secret records CLAW_DEPLOY_MODE=kubernetes; the upgrade is refused before anything is rendered.
+: >"$capture"
+if env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" HELM_CAPTURE="$capture" \
+  MOCK_HELM_STATUS=0 MOCK_DEPLOY_MODE="kubernetes" TAG="release-test-mode" \
+  bash "$repo_root/claw/deploy/upgrade.sh" -n "$namespace" --dry-run \
+    >"$tmp/upgrade-mode.log" 2>&1; then
+  echo "an upgrade of a kubernetes-mode namespace was not refused" >&2
+  command cat "$tmp/upgrade-mode.log" >&2
+  exit 1
+fi
+grep -q 'primus-claw-secrets.*CLAW_DEPLOY_MODE=kubernetes' "$tmp/upgrade-mode.log" || {
+  echo "the refusal does not name the deployed CLAW_DEPLOY_MODE" >&2
+  command cat "$tmp/upgrade-mode.log" >&2
+  exit 1
+}
+grep -q -- '--show-only' "$capture" && { echo "a kubernetes-mode namespace was rendered before the refusal" >&2; exit 1; }
 
 echo "deploy values persistence: ok"
