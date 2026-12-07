@@ -49,8 +49,14 @@ case "$*" in
     ;;
   *"get secret envd-router-identity"*) exit 1 ;;
   *"get secret agent-sandbox-identity-client"*)
-    [[ -n "${MOCK_IDENTITY_SECRET:-}" ]] || exit 1
-    [[ "$*" == *client_id* && "$MOCK_IDENTITY_SECRET" != "empty" ]] && printf 'c3ZjLWV4aXN0aW5n'
+    case "${MOCK_IDENTITY_SECRET:-}" in
+      "") echo 'Error from server (NotFound): secrets "agent-sandbox-identity-client" not found' >&2; exit 1 ;;
+      forbidden) echo 'Error from server (Forbidden): secrets "agent-sandbox-identity-client" is forbidden' >&2; exit 1 ;;
+      empty) [[ "$*" == *client_id* ]] || printf 'secret/agent-sandbox-identity-client' ;;
+      *)
+        [[ "$*" == *client_id* ]] && printf 'c3ZjLWV4aXN0aW5n' || printf 'secret/agent-sandbox-identity-client'
+        ;;
+    esac
     ;;
   *"create -f -"*) command cat >"${MOCK_CREATED_SECRET:-/dev/null}" ;;
   *"get ns "*) exit 1 ;;
@@ -509,11 +515,21 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Authorization") == "Bearer admin-token"
 
     def do_GET(self):
+        if self.path.startswith("/redirect/"):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:9" + self.path[len("/redirect"):])
+            self.end_headers()
+            return
         if not self.record():
             return self.reply(401, {"code": "unauthorized"})
         self.reply(200, json.load(open(clients_path)))
 
     def do_POST(self):
+        if self.path.startswith("/redirect/"):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:9" + self.path[len("/redirect"):])
+            self.end_headers()
+            return
         if not self.record():
             return self.reply(401, {"code": "unauthorized"})
         if self.path.endswith("/rotate-secret"):
@@ -607,6 +623,17 @@ if run_identity_install MOCK_IDENTITY_SECRET=empty IDENTITY_ADMIN_URL="$identity
   exit 1
 fi
 grep -q 'holds no client_id' "$output"
+# A refused Secret read stops before the identity provider is asked.
+if run_identity_install MOCK_IDENTITY_SECRET=forbidden IDENTITY_ADMIN_URL="$identity_url" IDENTITY_ADMIN_TOKEN=admin-token \
+  SANDBOX_CLUSTER_ID=test-cluster; then
+  echo "installer went on after a refused Secret read" >&2
+  exit 1
+fi
+grep -q 'cannot read Secret release-test/agent-sandbox-identity-client' "$output"
+[[ ! -e "$tmp/identity-admin.log" && ! -e "$created" && ! -e "$capture" ]] || {
+  echo "a refused Secret read still reached the identity provider, created the Secret, or reached Helm" >&2
+  exit 1
+}
 
 # Without a token the installer only says how to provide the Secret.
 run_identity_install || { command cat "$output" >&2; exit 1; }
@@ -625,5 +652,15 @@ run_identity_install IDENTITY_ADMIN_URL="$identity_url" IDENTITY_ADMIN_TOKEN=wro
 grep -q 'HTTP 401' "$output"
 grep -q 'cannot register service client agent-sandbox-controlplane-test-cluster' "$output"
 [[ ! -e "$capture" && ! -e "$created" ]] || { echo "a refused registration still reached Helm or created the Secret" >&2; exit 1; }
+
+# A redirect from the identity provider is refused so the system-admin token is never sent to another host.
+redirect_url="http://127.0.0.1:$(command cat "$tmp/identity-admin.port")/redirect/identity"
+if run_identity_install IDENTITY_ADMIN_URL="$redirect_url" IDENTITY_ADMIN_TOKEN=admin-token SANDBOX_CLUSTER_ID=test-cluster; then
+  echo "installer followed a redirect from the identity provider" >&2
+  exit 1
+fi
+grep -q 'HTTP 302' "$output"
+grep -q 'cannot register service client agent-sandbox-controlplane-test-cluster' "$output"
+[[ ! -e "$created" && ! -e "$capture" ]] || { echo "a redirected registration still created the Secret or reached Helm" >&2; exit 1; }
 
 echo "installer behavior: ok"

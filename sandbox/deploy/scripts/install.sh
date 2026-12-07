@@ -553,11 +553,15 @@ EOF
 ensure_identity_client() {
     local secret="${IDENTITY_CLIENT_SECRET_NAME:-agent-sandbox-identity-client}" name="${IDENTITY_CLIENT_NAME}" manifest
     [[ -n "${IDENTITY_INTROSPECT_URL:-}" ]] || { ok "authentication off, no identity client"; return 0; }
-    if [[ "${DRY_RUN}" != "true" ]] && kubectl -n "${NAMESPACE}" get secret "${secret}" >/dev/null 2>&1; then
-        [[ -n "$(kubectl -n "${NAMESPACE}" get secret "${secret}" -o jsonpath='{.data.client_id}')" ]] \
-            || err "Secret ${NAMESPACE}/${secret} holds no client_id; fill it or delete it to register the control plane again"
-        ok "identity client Secret ${secret} exists, skip"
-        return 0
+    if [[ "${DRY_RUN}" != "true" ]]; then
+        if secret_out="$(kubectl -n "${NAMESPACE}" get secret "${secret}" -o name 2>&1)"; then
+            [[ -n "$(kubectl -n "${NAMESPACE}" get secret "${secret}" -o jsonpath='{.data.client_id}')" ]] \
+                || err "Secret ${NAMESPACE}/${secret} holds no client_id; fill it or delete it to register the control plane again"
+            ok "identity client Secret ${secret} exists, skip"
+            return 0
+        elif [[ "$secret_out" != *"(NotFound)"* ]]; then
+            err "cannot read Secret ${NAMESPACE}/${secret}: ${secret_out}"
+        fi
     fi
     if [[ -z "${IDENTITY_ADMIN_TOKEN}" ]]; then
         warn "identity client Secret ${NAMESPACE}/${secret} is missing; the control plane starts once it exists"
@@ -583,12 +587,20 @@ headers = {"Authorization": "Bearer " + os.environ["IDENTITY_ADMIN_TOKEN"], "Acc
            "Content-Type": "application/json"}
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect to {newurl} refused", headers, fp)
+
+
+opener = urllib.request.build_opener(NoRedirect)
+
+
 def call(method, url, body=None):
     """Sends one admin API request and returns its JSON answer; any failure stops the script."""
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with opener.open(req, timeout=30) as resp:
             return json.load(resp)
     except urllib.error.HTTPError as e:
         sys.exit(f"{method} {url}: HTTP {e.code} {e.read(512).decode(errors='replace')}")
