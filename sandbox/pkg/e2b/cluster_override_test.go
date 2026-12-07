@@ -184,6 +184,48 @@ func TestSealedTemplateIgnoresWorkloadExtras(t *testing.T) {
 	}
 }
 
+// TestTemplatePriority checks the Workload priority: the create metadata on a
+// template that is not sealed, else the template priority, else the default.
+func TestTemplatePriority(t *testing.T) {
+	cases := []struct {
+		name     string
+		spec     string
+		metadata string
+		want     int64 // -1 is no priority, so the Workload default applies
+	}{
+		{"template", `{"priority":2}`, "", 2},
+		{"metadata over template", `{"priority":2}`, "0", 0},
+		{"sealed template", `{"sealed":true,"inputs":["/in"],"outputs":["/out"],"priority":2}`, "0", 2},
+		{"default", `{}`, "", -1},
+	}
+	for _, tc := range cases {
+		svc, runner, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, tc.spec)
+		md := map[string]string{}
+		if tc.metadata != "" {
+			md[priorityMetadata] = tc.metadata
+		}
+		if _, _, err := svc.Create(context.Background(), keys["measurement"], CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: md}); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := int64(-1)
+		if p := runner.created[len(runner.created)-1].Priority; p != nil {
+			got = *p
+		}
+		if got != tc.want {
+			t.Errorf("%s: priority=%d want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestTemplatePriorityOutOfRange checks a template priority outside 0 to 2 refuses the create.
+func TestTemplatePriorityOutOfRange(t *testing.T) {
+	svc, _, keys := testPlaneWithSpec(t, 600, []int32{1}, 4, `{"priority":3}`)
+	_, _, err := svc.Create(context.Background(), keys["measurement"], CreateBody{TemplateID: "ar-01ja-runner-g1"})
+	if err == nil || !strings.Contains(err.Error(), "priority") {
+		t.Fatalf("err=%v, want a template priority error", err)
+	}
+}
+
 // TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed checks a cluster create
 // plans its roles, charges the cluster GPU total and never stores the SSH key in clear.
 func TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed(t *testing.T) {

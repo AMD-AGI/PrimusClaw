@@ -618,9 +618,12 @@ release version, and its `appVersion` stays `latest`.
   `sandbox/deploy/k8s/alerts/sandbox-cleanup-alerts.yaml` and `personal-agent/deploy/teams-ingress-alerts.yaml`, name
   their contact point as `${ALERT_RECEIVER}` instead of one fixed receiver, and their headers show how to apply them with
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
-- Sandbox: a SaFE sandbox Workload whose create names no priority now runs at medium priority (1) instead of high (2).
-  A create that asks for priority 2 still gets it; a SaFE that checks high priority on sandbox Workloads admits it only
-  for an owner who may set high priority in the workspace. No peer version is needed.
+- Sandbox: a template spec may set `priority` (0, 1 or 2), the SaFE Workload priority of its sandboxes. The Workload
+  priority is the create metadata `agent-sandbox.io/priority` on a template that is not sealed, else the template
+  `priority`, else medium (1) instead of high (2). A sealed template ignores the create metadata and applies only its own
+  `priority`. A template `priority` outside 0 to 2 refuses the create with `500 template_spec_invalid`. A SaFE that
+  checks high priority on sandbox Workloads admits priority 2 only for an owner who may set high priority in the
+  workspace. No peer version is needed.
 ### Fixed
 
 - Connector: a terminal that began a turn and ended it while a heartbeat was looking at what holds the conversations stayed `working` on the

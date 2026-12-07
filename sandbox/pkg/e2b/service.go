@@ -430,6 +430,15 @@ type createPlan struct {
 	timeoutSec int64
 }
 
+// workloadPriority is the create metadata priority when applied, else the
+// template priority; nil keeps the Workload default.
+func (p createPlan) workloadPriority() *int64 {
+	if p.extras.priority != nil {
+		return p.extras.priority
+	}
+	return p.tpl.Priority
+}
+
 // createKeys are the metadata a sandbox is recorded with and the keys made for it.
 type createKeys struct {
 	metadata      map[string]string
@@ -569,7 +578,7 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		GPUs:                  p.overrides.gpus,
 		Labels:                p.extras.labels,
 		NodeLabels:            p.extras.nodeLabels,
-		Priority:              p.extras.priority,
+		Priority:              p.workloadPriority(),
 		Cluster:               p.cluster,
 		SSHAuthorizedKey:      keys.sshAuthorized,
 		Privileged:            p.privileged,

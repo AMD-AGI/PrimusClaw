@@ -154,6 +154,7 @@ func parseWorkloadExtras(md map[string]string, prefixes []string, owner bool) wo
 }
 
 // sealedExtras drops labels, node labels and priority on a sealed template.
+// The template priority still applies; see workloadPriority.
 func sealedExtras(tpl resolvedTemplate, extras workloadExtras) workloadExtras {
 	if tpl.Sealed {
 		extras.labels, extras.nodeLabels, extras.priority = nil, nil, nil
@@ -477,6 +478,8 @@ type resolvedTemplate struct {
 	Outputs      []string
 	AcceptedEnvs []string
 	Pending      time.Duration
+	// Priority is the template Workload priority, nil when it sets none.
+	Priority *int64
 	// Workspace is the SaFE workspace the template names, empty when it names none.
 	Workspace string
 	// User marks a user template from the template API rather than the grant list.
@@ -561,6 +564,7 @@ func resolvedFrom(id, alias string, gpus int32, body specBody) resolvedTemplate 
 		Outputs:      body.Outputs,
 		AcceptedEnvs: body.AcceptedEnvs,
 		Pending:      pending,
+		Priority:     body.Priority,
 		Workspace:    strings.TrimSpace(body.Workspace),
 		Overrides:    body.Overrides,
 		Cluster:      body.Cluster,
@@ -598,6 +602,7 @@ type specBody struct {
 	Inputs            []string                 `json:"inputs"`
 	Outputs           []string                 `json:"outputs"`
 	PendingTimeoutSec int64                    `json:"pendingTimeoutSec"`
+	Priority          *int64                   `json:"priority"`
 	Workspace         string                   `json:"workspace"`
 	Overrides         *grant.TemplateOverrides `json:"overrides"`
 	Cluster           *grant.ClusterSpec       `json:"cluster"`
@@ -615,6 +620,10 @@ func parseSpec(spec string) (specBody, error) {
 	var body specBody
 	if err := json.Unmarshal([]byte(spec), &body); err != nil {
 		return specBody{}, grant.Op(http.StatusInternalServerError, "template_spec_invalid", "template spec is not JSON")
+	}
+	if p := body.Priority; p != nil && (*p < minWorkloadPriority || *p > maxWorkloadPriority) {
+		return specBody{}, grant.Op(http.StatusInternalServerError, "template_spec_invalid",
+			fmt.Sprintf("template priority must be an integer from %d to %d", minWorkloadPriority, maxWorkloadPriority))
 	}
 	return body, nil
 }
