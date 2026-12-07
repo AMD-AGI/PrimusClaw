@@ -100,7 +100,8 @@ func (s *Server) egressMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.egress != nil {
 			if p, ok := e2b.PolicyFrom(r.Context()); ok {
-				if err := s.egress.apply(p.Egress); err != nil {
+				token, _ := bearerToken(r)
+				if err := s.egress.applyToken(p.Egress, token); err != nil {
 					log.Warn("egress: policy not applied", "mode", p.Egress.Mode, "version", p.Egress.Version, "error", err)
 					http.Error(w, `{"error":"egress policy could not be applied"}`, http.StatusServiceUnavailable)
 					return
@@ -119,7 +120,12 @@ func (s *Server) handleEgress(w http.ResponseWriter, r *http.Request) {
 	}
 	st := egressStatus{Mode: e2b.EgressDefault}
 	if s.egress != nil {
-		st = s.egress.status()
+		var err error
+		if st, err = s.egress.report(); err != nil {
+			log.Warn("egress: state unavailable", "error", err)
+			http.Error(w, `{"error":"egress state unavailable"}`, http.StatusServiceUnavailable)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(st)

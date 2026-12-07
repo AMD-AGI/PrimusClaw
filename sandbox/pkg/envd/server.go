@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -57,7 +56,7 @@ type Server struct {
 	egressEnabled bool
 	policyEngine  *policy.Engine // §4.1: egress policy engine (nil when egress disabled)
 	auditReporter *egressAuditReporter
-	egress        *egressSwitch // egress policy set by Router tokens (nil when EgressEnabled)
+	egress        egressControl // egress policy set by Router tokens (nil when EgressEnabled)
 	drainTimeout  time.Duration
 	jobs          *jobRegistry
 	podUID        string
@@ -136,6 +135,8 @@ func New(cfg Config) (*Server, error) {
 		reporter := newEgressAuditReporter(s.session)
 		s.auditReporter = reporter
 		s.egressProxy = proxy.WithEventReporter(reporter)
+	} else if addr := os.Getenv(EgressSidecarEnvVar); addr != "" {
+		s.egress = newEgressSidecarClient(addr)
 	} else {
 		s.egress = newEgressSwitch(nil)
 	}
@@ -285,8 +286,6 @@ func (s *Server) Run(ctx context.Context) error {
 		}()
 
 		s.startWMSync(ctx)
-	} else {
-		s.startOnDemandEgress()
 	}
 
 	srv := &http.Server{
@@ -351,28 +350,6 @@ func (s *Server) Run(ctx context.Context) error {
 	case err := <-errCh:
 		return err
 	}
-}
-
-// startOnDemandEgress connects to the egress helper started by the launcher,
-// which accepts only the launcher process; the launcher program must exec
-// envd. Without the helper the sandbox runs with open egress and reports it
-// unsupported.
-func (s *Server) startOnDemandEgress() {
-	pid, err := strconv.Atoi(os.Getenv(egressHelperPIDEnv))
-	if err != nil {
-		log.Info("egress: on-demand control unavailable: envd was not started by the egress launcher")
-		return
-	}
-	if ppid, err := parentPIDOf(pid); err != nil || ppid != os.Getpid() {
-		log.Warn("egress: on-demand control unavailable: envd is not the egress launcher process", "helperPid", pid)
-		return
-	}
-	helper, err := dialEgressHelper(os.Getpid(), pid)
-	if err != nil {
-		log.Warn("egress: on-demand control unavailable", "error", err)
-		return
-	}
-	s.egress = newEgressSwitch(helper)
 }
 
 // startWMSync starts the egress audit uploader and the policy syncer, which

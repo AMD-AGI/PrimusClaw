@@ -80,6 +80,15 @@ func OpenEgress() error {
 	return nil
 }
 
+// EgressRestricted reports whether the rules RestrictEgress installs are present.
+func EgressRestricted() (bool, error) {
+	ipt, err := newIPTables(iptables.ProtocolIPv4)
+	if err != nil {
+		return false, fmt.Errorf("init iptables: %w", err)
+	}
+	return ipt.ChainExists(filterTable, restrictChain)
+}
+
 // ProbeEgressControl reports whether this process can manage iptables rules.
 func ProbeEgressControl() error {
 	ipt, err := newIPTables(iptables.ProtocolIPv4)

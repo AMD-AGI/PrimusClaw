@@ -75,6 +75,67 @@ func (am *authManager) loadFromEnv() error {
 // Router token jwtMiddleware verified for it.
 type verifiedSessionIDKey struct{}
 
+// tokenError is a failed Router token check and the HTTP status it answers.
+type tokenError struct {
+	status int
+	body   string
+}
+
+// verifyToken checks a Router token: RS256 with the Router key, issuer,
+// audience and expiry, and a session_id equal to this Pod's downward-API
+// session identity. It returns the token claims.
+func (am *authManager) verifyToken(tokenStr string) (jwt.MapClaims, *tokenError) {
+	token, err := jwt.Parse(tokenStr, func(_ *jwt.Token) (interface{}, error) {
+		am.mu.RLock()
+		defer am.mu.RUnlock()
+		return am.publicKey, nil
+	},
+		jwt.WithValidMethods([]string{"RS256"}),
+		jwt.WithIssuer(jwtIssuer),
+		jwt.WithAudience(jwtAudience),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+		jwt.WithLeeway(time.Minute),
+	)
+	if err != nil || !token.Valid {
+		log.Warn("JWT validation failed", "error", err)
+		return nil, &tokenError{http.StatusUnauthorized, `{"error":"invalid or expired token"}`}
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		return nil, &tokenError{http.StatusUnauthorized, `{"error":"invalid token claims"}`}
+	}
+	tokenSessionID, _ := claims["session_id"].(string)
+	sessionIDFile := os.Getenv(SessionIDFileEnvVar)
+	if sessionIDFile == "" {
+		sessionIDFile = defaultSessionIDFile
+	}
+	localSessionIDBytes, readErr := os.ReadFile(sessionIDFile)
+	localSessionID := strings.TrimSpace(string(localSessionIDBytes))
+	if readErr != nil || localSessionID == "" {
+		log.Warn("Pod session identity unavailable", "error", readErr)
+		return nil, &tokenError{http.StatusServiceUnavailable, `{"error":"sandbox identity unavailable"}`}
+	}
+	if tokenSessionID == "" || tokenSessionID != localSessionID {
+		log.Warn("JWT session binding failed")
+		return nil, &tokenError{http.StatusForbidden, `{"error":"token is not valid for this sandbox"}`}
+	}
+	return claims, nil
+}
+
+// bearerToken returns the token of an "Authorization: Bearer" header.
+func bearerToken(r *http.Request) (string, *tokenError) {
+	authHeader := r.Header.Get("Authorization")
+	if authHeader == "" {
+		return "", &tokenError{http.StatusUnauthorized, `{"error":"missing Authorization header"}`}
+	}
+	parts := strings.SplitN(authHeader, " ", 2)
+	if len(parts) != 2 || parts[0] != "Bearer" {
+		return "", &tokenError{http.StatusUnauthorized, `{"error":"invalid Authorization format, expected Bearer <token>"}`}
+	}
+	return parts[1], nil
+}
+
 // jwtMiddleware validates the JWT token signed by the Router.
 // If publicKey is nil (ENVD_AUTH_PUBLIC_KEY not set → authMode=none), auth is skipped.
 func (s *Server) jwtMiddleware(next http.Handler) http.Handler {
@@ -89,64 +150,16 @@ func (s *Server) jwtMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		authHeader := r.Header.Get("Authorization")
-		if authHeader == "" {
-			http.Error(w, `{"error":"missing Authorization header"}`, http.StatusUnauthorized)
-			return
+		tokenStr, terr := bearerToken(r)
+		var claims jwt.MapClaims
+		if terr == nil {
+			claims, terr = s.auth.verifyToken(tokenStr)
 		}
-
-		parts := strings.SplitN(authHeader, " ", 2)
-		if len(parts) != 2 || parts[0] != "Bearer" {
-			http.Error(w, `{"error":"invalid Authorization format, expected Bearer <token>"}`, http.StatusUnauthorized)
-			return
-		}
-
-		tokenStr := parts[1]
-
-		// Verify RS256 JWT, issuer and audience before binding it to the
-		// Kubernetes downward-API session identity of this specific Pod.
-		token, err := jwt.Parse(tokenStr, func(_ *jwt.Token) (interface{}, error) {
-			s.auth.mu.RLock()
-			defer s.auth.mu.RUnlock()
-			return s.auth.publicKey, nil
-		},
-			jwt.WithValidMethods([]string{"RS256"}),
-			jwt.WithIssuer(jwtIssuer),
-			jwt.WithAudience(jwtAudience),
-			jwt.WithExpirationRequired(),
-			jwt.WithIssuedAt(),
-			jwt.WithLeeway(time.Minute),
-		)
-
-		if err != nil || !token.Valid {
-			log.Warn("JWT validation failed", "error", err)
-			http.Error(w, `{"error":"invalid or expired token"}`, http.StatusUnauthorized)
-			return
-		}
-
-		claims, ok := token.Claims.(jwt.MapClaims)
-		if !ok {
-			http.Error(w, `{"error":"invalid token claims"}`, http.StatusUnauthorized)
+		if terr != nil {
+			http.Error(w, terr.body, terr.status)
 			return
 		}
 		tokenSessionID, _ := claims["session_id"].(string)
-		sessionIDFile := os.Getenv(SessionIDFileEnvVar)
-		if sessionIDFile == "" {
-			sessionIDFile = defaultSessionIDFile
-		}
-		localSessionIDBytes, readErr := os.ReadFile(sessionIDFile)
-		localSessionID := strings.TrimSpace(string(localSessionIDBytes))
-		if readErr != nil || localSessionID == "" {
-			log.Warn("Pod session identity unavailable", "error", readErr)
-			http.Error(w, `{"error":"sandbox identity unavailable"}`, http.StatusServiceUnavailable)
-			return
-		}
-		if tokenSessionID == "" || tokenSessionID != localSessionID {
-			log.Warn("JWT session binding failed")
-			http.Error(w, `{"error":"token is not valid for this sandbox"}`, http.StatusForbidden)
-			return
-		}
-
 		ctx := context.WithValue(r.Context(), verifiedSessionIDKey{}, tokenSessionID)
 		ctx = e2b.WithRequestPolicy(ctx, policyFromClaims(claims))
 		next.ServeHTTP(w, r.WithContext(ctx))

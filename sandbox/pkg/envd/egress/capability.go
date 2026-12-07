@@ -6,11 +6,8 @@
 package egress
 
 import (
-	"errors"
 	"fmt"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 
 	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 )
@@ -40,41 +37,6 @@ func DropNetCapabilities() error {
 			return fmt.Errorf("drop %s: %w", cap.name, err)
 		}
 		log.Info("egress: dropped capability", "cap", cap.name)
-	}
-	return nil
-}
-
-// DropNetCapabilitiesForExec removes CAP_NET_ADMIN and CAP_NET_RAW from the
-// effective, permitted, inheritable and ambient sets of the calling thread and
-// sets no_new_privs, so no program it executes, nor any descendant, can regain
-// them. It needs no privilege. The caller must lock its OS thread and exec from
-// it.
-func DropNetCapabilitiesForExec() error {
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		return fmt.Errorf("set no_new_privs: %w", err)
-	}
-	for _, c := range []uintptr{capNetAdmin, capNetRaw} {
-		if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_LOWER, c, 0, 0); err != nil && !errors.Is(err, unix.EINVAL) {
-			return fmt.Errorf("lower ambient capability %d: %w", c, err)
-		}
-	}
-	const mask = uint32(1<<capNetAdmin | 1<<capNetRaw)
-	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
-	var data [2]unix.CapUserData
-	if err := unix.Capget(&hdr, &data[0]); err != nil {
-		return fmt.Errorf("capget: %w", err)
-	}
-	data[0].Effective &^= mask
-	data[0].Permitted &^= mask
-	data[0].Inheritable &^= mask
-	if err := unix.Capset(&hdr, &data[0]); err != nil {
-		return fmt.Errorf("capset: %w", err)
-	}
-	if err := unix.Capget(&hdr, &data[0]); err != nil {
-		return fmt.Errorf("capget: %w", err)
-	}
-	if (data[0].Effective|data[0].Permitted|data[0].Inheritable)&mask != 0 {
-		return errors.New("network capabilities are still held")
 	}
 	return nil
 }
