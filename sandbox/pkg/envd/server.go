@@ -46,20 +46,22 @@ var shutdownHardExitGrace = 2 * time.Second
 
 // Server is the EnvD HTTP server.
 type Server struct {
-	workspace     string
-	port          int
-	auth          *authManager    // Phase 3: JWT auth manager (nil publicKey = auth disabled)
-	session       *sessionContext // sandbox id + Router JWT captured from the first request
-	tmuxWidth     int
-	tmuxHeight    int
-	egressProxy   *egress.TransparentProxy // §4.1: transparent proxy for outbound traffic control
-	egressEnabled bool
-	policyEngine  *policy.Engine // §4.1: egress policy engine (nil when egress disabled)
-	auditReporter *egressAuditReporter
-	drainTimeout  time.Duration
-	jobs          *jobRegistry
-	podUID        string
-	instanceID    string
+	workspace      string
+	port           int
+	auth           *authManager    // Phase 3: JWT auth manager (nil publicKey = auth disabled)
+	session        *sessionContext // sandbox id + Router JWT captured from the first request
+	tmuxWidth      int
+	tmuxHeight     int
+	egressProxy    *egress.TransparentProxy // §4.1: transparent proxy for outbound traffic control
+	egressEnabled  bool
+	policyEngine   *policy.Engine // §4.1: egress policy engine (nil when egress disabled)
+	auditReporter  *egressAuditReporter
+	egressOnDemand bool
+	egress         *egressSwitch // egress policy set by Router tokens (nil unless on demand)
+	drainTimeout   time.Duration
+	jobs           *jobRegistry
+	podUID         string
+	instanceID     string
 }
 
 // Config holds EnvD configuration.
@@ -70,6 +72,9 @@ type Config struct {
 	TMuxHeight      int
 	EgressEnabled   bool     // §4.1: enable transparent proxy + SSRF protection
 	ExtraBlockCIDRs []string // §4.1: additional CIDRs to block, beyond the built-in lists in egress/ssrf.go
+	// EgressOnDemand starts with open egress and lets Router tokens restrict
+	// it; ignored when EgressEnabled is set.
+	EgressOnDemand bool
 	// Shutdown drain budget; zero takes defaultShutdownDrainTimeout. Must stay
 	// under the pod's termination grace, or the drain ends in a SIGKILL.
 	ShutdownDrainTimeout time.Duration
@@ -134,6 +139,18 @@ func New(cfg Config) (*Server, error) {
 		reporter := newEgressAuditReporter(s.session)
 		s.auditReporter = reporter
 		s.egressProxy = proxy.WithEventReporter(reporter)
+	} else if cfg.EgressOnDemand {
+		policyEngine := policy.New(defaultEgressConfig())
+		proxyCfg := egress.DefaultProxyConfig()
+		proxyCfg.ExtraBlockCIDRs = cfg.ExtraBlockCIDRs
+		proxy, err := egress.NewTransparentProxy(proxyCfg, egress.NewPolicyEngineAdapter(policyEngine))
+		if err != nil {
+			return nil, fmt.Errorf("init egress proxy: %w", err)
+		}
+		s.egressOnDemand = true
+		s.policyEngine = policyEngine
+		s.egressProxy = proxy
+		s.egress = newEgressSwitch(policyEngine, nil)
 	}
 
 	return s, nil
@@ -205,12 +222,14 @@ func (s *Server) Handler() http.Handler {
 	// GPU
 	mux.HandleFunc("/api/gpu/status", s.handleGPUStatus)
 
-	// Middleware chain (outer runs first): JWT auth → session capture → handler.
+	mux.HandleFunc("/egress", s.handleEgress)
+
+	// Middleware chain (outer runs first): JWT auth → egress policy → session capture → handler.
 	// The health check is public, so it stays outside: a bearer it carries was
 	// never verified, and must not become the token envd sends to WM.
 	root := http.NewServeMux()
 	root.HandleFunc("/health", s.handleHealth)
-	root.Handle("/", s.jwtMiddleware(s.sealedLegacyMiddleware(s.sessionCaptureMiddleware(mux))))
+	root.Handle("/", s.jwtMiddleware(s.egressMiddleware(s.sealedLegacyMiddleware(s.sessionCaptureMiddleware(mux)))))
 	return root
 }
 
@@ -279,6 +298,8 @@ func (s *Server) Run(ctx context.Context) error {
 		}()
 
 		s.startWMSync(ctx)
+	} else if s.egressOnDemand {
+		s.startOnDemandEgress(ctx)
 	}
 
 	srv := &http.Server{
@@ -343,6 +364,33 @@ func (s *Server) Run(ctx context.Context) error {
 	case err := <-errCh:
 		return err
 	}
+}
+
+// startOnDemandEgress starts the rule helper and the transparent proxy with no
+// rules installed, then drops the network capabilities. Without a working
+// helper the sandbox runs with open egress and reports it unsupported.
+func (s *Server) startOnDemandEgress(ctx context.Context) {
+	if err := egress.AddEnvDProxyGroup(); err != nil {
+		log.Warn("egress: on-demand control unavailable", "error", err)
+		return
+	}
+	helper, err := startEgressHelper()
+	if err == nil {
+		if err = helper.Do(egressOpProbe); err == nil {
+			s.egress = newEgressSwitch(s.policyEngine, helper)
+		}
+	}
+	if err != nil {
+		log.Warn("egress: on-demand control unavailable", "error", err)
+	}
+	if err := egress.DropNetCapabilities(); err != nil {
+		log.Warn("egress: capability drop failed (non-fatal in dev)", "error", err)
+	}
+	go func() {
+		if err := s.egressProxy.Run(ctx); err != nil {
+			log.Error("egress: proxy exited with error", "error", err)
+		}
+	}()
 }
 
 // startWMSync starts the egress audit uploader and the policy syncer, which

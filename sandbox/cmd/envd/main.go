@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	if envd.MaybeRunJobShim() {
+	if envd.MaybeRunJobShim() || envd.MaybeRunEgressHelper() {
 		return
 	}
 
@@ -43,6 +43,9 @@ func main() {
 			cfg.ExtraBlockCIDRs = strings.Split(extra, ",")
 		}
 	}
+	if v := os.Getenv("EGRESS_ON_DEMAND"); strings.EqualFold(v, "true") || v == "1" {
+		cfg.EgressOnDemand = true
+	}
 
 	// Ensure workspace exists
 	if err := os.MkdirAll(cfg.Workspace, 0755); err != nil {
@@ -62,7 +65,8 @@ func main() {
 	log.Info("envd starting",
 		"port", cfg.Port,
 		"workspace", cfg.Workspace,
-		"egressEnabled", cfg.EgressEnabled)
+		"egressEnabled", cfg.EgressEnabled,
+		"egressOnDemand", cfg.EgressOnDemand)
 
 	if err := srv.Run(ctx); err != nil {
 		if err.Error() != "http: Server closed" {

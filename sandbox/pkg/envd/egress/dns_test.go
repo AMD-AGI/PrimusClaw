@@ -29,12 +29,9 @@ func TestSafeResolver_LoopbackDomain(t *testing.T) {
 	ssrf, _ := NewSSRFChecker(nil)
 	r := &SafeResolver{
 		ssrf: ssrf,
-		resolver: &net.Resolver{
-			PreferGo: true,
-			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-				// This won't be called; we test via direct IP below.
-				return nil, nil
-			},
+		lookup: func(context.Context, string) ([]net.IPAddr, error) {
+			// This won't be called; we test via direct IP below.
+			return nil, nil
 		},
 		timeout: defaultDNSTimeout,
 	}

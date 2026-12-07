@@ -153,18 +153,20 @@ func (s *Server) jwtMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// policyFromClaims reads the sealed allow-list from a verified Router token.
-// Request headers are not a source for this policy.
+// policyFromClaims reads the sealed allow-list and the egress policy from a
+// verified Router token. Request headers are not a source for this policy.
 func policyFromClaims(claims jwt.MapClaims) e2b.RequestPolicy {
-	sealed, _ := claims["sealed"].(bool)
-	if !sealed {
-		return e2b.RequestPolicy{}
+	var policy e2b.RequestPolicy
+	if version, _ := claims["egress_version"].(float64); version > 0 {
+		mode, _ := claims["egress"].(string)
+		policy.Egress = e2b.EgressPolicy{Mode: mode, Hosts: claimStrings(claims["egress_hosts"]), Version: int64(version)}
 	}
-	return e2b.RequestPolicy{
-		Sealed:  true,
-		Inputs:  claimStrings(claims["inputs"]),
-		Outputs: claimStrings(claims["outputs"]),
+	if sealed, _ := claims["sealed"].(bool); sealed {
+		policy.Sealed = true
+		policy.Inputs = claimStrings(claims["inputs"])
+		policy.Outputs = claimStrings(claims["outputs"])
 	}
+	return policy
 }
 
 func claimStrings(value any) []string {

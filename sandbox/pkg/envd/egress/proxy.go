@@ -22,6 +22,12 @@ type PolicyEvaluator interface {
 	Evaluate(ctx context.Context, req EgressRequest) Decision
 }
 
+// DomainTruster is an optional PolicyEvaluator method: a trusted domain may be
+// reached on a private address, at the address the proxy resolved for it.
+type DomainTruster interface {
+	TrustsDomain(domain string) bool
+}
+
 // EgressRequest describes an outbound connection for policy evaluation.
 type EgressRequest struct {
 	OriginalIP   net.IP
@@ -71,6 +77,8 @@ type TransparentProxy struct {
 	policy   PolicyEvaluator
 	reporter EventReporter
 	listener net.Listener
+	origDst  func(net.Conn) (net.IP, int, error)
+	dial     func(network, addr string, timeout time.Duration) (net.Conn, error)
 
 	mu      sync.Mutex
 	stopped bool
@@ -93,7 +101,15 @@ func NewTransparentProxy(cfg ProxyConfig, policy PolicyEvaluator) (*TransparentP
 		ssrf:     ssrf,
 		resolver: NewSafeResolver(ssrf),
 		policy:   policy,
+		origDst:  GetOriginalDst,
+		dial:     net.DialTimeout,
 	}, nil
+}
+
+// trustsDomain reports whether the policy lets domain reach a private address.
+func (p *TransparentProxy) trustsDomain(domain string) bool {
+	truster, ok := p.policy.(DomainTruster)
+	return ok && domain != "" && truster.TrustsDomain(domain)
 }
 
 // SSRFChecker returns the underlying SSRF checker for allow-list updates.
@@ -138,27 +154,19 @@ func (p *TransparentProxy) handleConn(ctx context.Context, clientConn net.Conn) 
 	defer clientConn.Close()
 
 	// Step 1: Get the original destination via SO_ORIGINAL_DST.
-	origIP, origPort, err := GetOriginalDst(clientConn)
+	origIP, origPort, err := p.origDst(clientConn)
 	if err != nil {
 		log.Warn("egress: SO_ORIGINAL_DST failed, dropping connection",
 			"error", err, "remote", clientConn.RemoteAddr())
 		return
 	}
 
-	// Step 2: SSRF check on the original destination IP.
+	// Step 2: SSRF check on the original destination IP. A private address
+	// is decided after the peek when the policy trusts some domains.
 	chk := p.ssrf.Check(origIP)
-	if chk.Blocked {
-		log.Warn("egress: blocked by SSRF check",
-			"ip", origIP, "port", origPort,
-			"reason", chk.Reason, "cidr", chk.CIDR)
-		p.reportDecision(DecisionEvent{
-			Action:     "deny",
-			Reason:     chk.Reason,
-			Stage:      "ssrf",
-			OriginalIP: origIP.String(),
-			ResolvedIP: origIP.String(),
-			Port:       origPort,
-		})
+	_, mayTrust := p.policy.(DomainTruster)
+	if chk.Blocked && (chk.Reason == "always-blocked" || !mayTrust) {
+		p.denySSRF(origIP, origPort, chk)
 		return
 	}
 
@@ -170,12 +178,22 @@ func (p *TransparentProxy) handleConn(ctx context.Context, clientConn net.Conn) 
 	clientConn.SetReadDeadline(time.Time{}) // clear deadline for subsequent forwarding
 	domain := peek.Domain
 	dialAddr := net.JoinHostPort(origIP.String(), fmt.Sprintf("%d", origPort))
+	trusted := p.trustsDomain(domain)
+	if chk.Blocked && !trusted {
+		p.denySSRF(origIP, origPort, chk)
+		return
+	}
 
 	// Step 4: If we have a domain, resolve it and validate the resolved IP
-	// to prevent DNS rebinding. Then use the verified IP for dialing.
+	// to prevent DNS rebinding. Then use the verified IP for dialing. A
+	// trusted domain may resolve to a private address.
 	var resolvedIP net.IP
 	if domain != "" {
-		addr, err := p.resolver.ResolveAndDial(ctx, domain, origPort)
+		resolve := p.resolver.ResolveAndDial
+		if trusted {
+			resolve = p.resolver.ResolveTrustedAndDial
+		}
+		addr, err := resolve(ctx, domain, origPort)
 		if err != nil {
 			log.Warn("egress: DNS resolve/validate failed",
 				"domain", domain, "error", err)
@@ -241,7 +259,7 @@ func (p *TransparentProxy) handleConn(ctx context.Context, clientConn net.Conn) 
 	}
 
 	// Step 6: Dial the upstream using the verified IP.
-	upstream, err := net.DialTimeout("tcp", dialAddr, p.cfg.DialTimeout)
+	upstream, err := p.dial("tcp", dialAddr, p.cfg.DialTimeout)
 	if err != nil {
 		log.Warn("egress: dial upstream failed",
 			"addr", dialAddr, "error", err)
@@ -254,6 +272,21 @@ func (p *TransparentProxy) handleConn(ctx context.Context, clientConn net.Conn) 
 
 	// Step 7: Bidirectional copy with idle timeout.
 	biCopy(peek.Reader, upstream, clientConn, p.cfg.IdleTimeout)
+}
+
+// denySSRF logs and reports a connection refused by the SSRF check.
+func (p *TransparentProxy) denySSRF(origIP net.IP, origPort int, chk CheckResult) {
+	log.Warn("egress: blocked by SSRF check",
+		"ip", origIP, "port", origPort,
+		"reason", chk.Reason, "cidr", chk.CIDR)
+	p.reportDecision(DecisionEvent{
+		Action:     "deny",
+		Reason:     chk.Reason,
+		Stage:      "ssrf",
+		OriginalIP: origIP.String(),
+		ResolvedIP: origIP.String(),
+		Port:       origPort,
+	})
 }
 
 // biCopy performs bidirectional data transfer between client and upstream.
