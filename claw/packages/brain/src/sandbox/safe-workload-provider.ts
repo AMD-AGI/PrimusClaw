@@ -347,7 +347,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
       throw new Error(`Create Hands failed: HTTP ${resp.status} ${errBody}`);
     }
     const workloadId = typeof resp.body.sandboxID === "string" ? resp.body.sandboxID : "";
-    if (!workloadId) throw new Error(`Create Hands failed: no sandboxID returned: ${resp.text.slice(0, 300)}`);
+    if (!workloadId) throw new Error(`Create Hands failed: no sandboxID returned (HTTP ${resp.status})`);
     logger.info({ workloadId, templateID, capacityWaitSec: Math.round(capacityWaitMs / 1000) }, "safe-workload.created");
 
     // Two-phase pending hook: caller records a pending KV entry (+ rollback on

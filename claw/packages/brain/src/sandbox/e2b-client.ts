@@ -11,9 +11,6 @@
 
 import { E2B_API_URL, SAFE_API_URL } from "../config.js";
 
-/** Prefix of every E2B sandbox id. */
-export const E2B_SANDBOX_PREFIX = "sbx-";
-
 /** Metadata keys the control plane reads on a create. */
 export const E2B_METADATA = {
   async: "agent-sandbox.io/async",
@@ -24,11 +21,6 @@ export const E2B_METADATA = {
   pendingTimeout: "agent-sandbox.io/pending-timeout",
   labelPrefix: "agent-sandbox.io/label.",
 } as const;
-
-/** Whether `id` names an E2B sandbox. */
-export function isE2bSandboxId(id: string | undefined | null): boolean {
-  return typeof id === "string" && id.startsWith(E2B_SANDBOX_PREFIX);
-}
 
 /** One control-plane answer: status, parsed JSON body (empty object when none) and raw text. */
 export interface E2bResponse {

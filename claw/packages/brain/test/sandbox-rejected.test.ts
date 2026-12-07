@@ -315,3 +315,11 @@ test("which open failures fail the run: provisioning endings and a failed create
   assert.equal(sandboxOpenFailureOf(wrapped, classifySandboxFailure)?.reason, "sandbox_create_failed");
   assert.equal(sandboxOpenFailureOf(new Error("model provider timed out"), classifySandboxFailure), null);
 });
+
+test("a create answered without a sandboxID quotes none of its body", async () => {
+  answer(202, JSON.stringify({ envdAccessToken: "envd-token-secret" }));
+  const err = await new SafeWorkloadProvider().create(params()).then(() => null, (e: unknown) => e);
+  assert.ok(err instanceof Error);
+  assert.match(err.message, /no sandboxID/);
+  assert.doesNotMatch(err.message, /envd-token-secret/);
+});

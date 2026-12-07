@@ -403,7 +403,7 @@ export class E2bMultiNodeProvider implements MultiNodeProvider {
       }
       if (resp.status === 201 || resp.status === 202) {
         const sandboxId = typeof resp.body.sandboxID === "string" ? resp.body.sandboxID : "";
-        if (!sandboxId) throw new Error(`multi-node workload create failed: no sandboxID in ${resp.text.slice(0, 200)}`);
+        if (!sandboxId) throw new Error(`multi-node workload create failed: no sandboxID returned (HTTP ${resp.status})`);
         const sshPrivateKey = typeof resp.body.sshPrivateKey === "string" ? resp.body.sshPrivateKey : undefined;
         logger.info({ sessionId, messageId, sandboxId, idempotencyKey, status: resp.status }, "mn.e2b_created");
         return { sandboxId, ...(sshPrivateKey ? { sshPrivateKey } : {}) };

@@ -130,3 +130,10 @@ test("a key held by another request fails when the message's clusters cannot be 
   });
   assert.equal(posts, 1, "no second cluster is created beside one that may still run");
 });
+
+test("a cluster create answered without a sandboxID quotes none of its body", async (t) => {
+  await failureEvent(t, /^(?![\s\S]*ssh-key-secret)[\s\S]*no sandboxID/, (method) => {
+    if (method === "POST") return json({ sshPrivateKey: "ssh-key-secret" }, 202);
+    return json({ message: "not found" }, 404);
+  });
+});
