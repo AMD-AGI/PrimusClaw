@@ -94,3 +94,39 @@ test("a create that landed without answering names the cluster by message id", a
   assert.deepEqual([event.ray_job_name, event.workload_name], ["msg-mn", "msg-mn"],
     "which is the idempotency key and the message env the cluster is found by");
 });
+
+test("a key held by another request kills the message's cluster before the next key", async (t) => {
+  const calls: string[] = [];
+  const event = await failureEvent(t, /terminal phase/, (method, url) => {
+    calls.push(`${method} ${new URL(url).pathname}`);
+    if (method === "POST") {
+      return calls.filter((c) => c.startsWith("POST")).length === 1
+        ? json({ code: "idempotency_request_mismatch" }, 409)
+        : json({ sandboxID: "sbx-new" }, 202);
+    }
+    if (method === "GET" && url.includes("?")) {
+      assert.match(decodeURIComponent(decodeURIComponent(url)), /primus-claw\/message-id=msg-mn/);
+      return json([{ sandboxID: "sbx-old", state: "running", metadata: { "agent-sandbox.io/label.primus-claw/mn-backend": "rayjob" } }]);
+    }
+    if (method === "DELETE") return new Response(null, { status: 204 });
+    return json({ sandboxID: "sbx-new", state: "ended", endReason: "error" });
+  });
+
+  assert.equal(event.workload_name, "sbx-new");
+  const kill = calls.indexOf("DELETE /sandboxes/sbx-old");
+  const posts = calls.flatMap((c, i) => (c.startsWith("POST") ? [i] : []));
+  assert.ok(kill > posts[0]! && kill < posts[1]!, `the old cluster is killed between the two creates: ${calls.join(", ")}`);
+});
+
+test("a key held by another request fails when the message's clusters cannot be listed", async (t) => {
+  let posts = 0;
+  await failureEvent(t, /idempotency key msg-mn/, (method, url) => {
+    if (method === "POST") {
+      posts += 1;
+      return json({ code: "idempotency_request_mismatch" }, 409);
+    }
+    if (method === "GET" && url.includes("?")) return json({ message: "down" }, 503);
+    return json({ message: "not found" }, 404);
+  });
+  assert.equal(posts, 1, "no second cluster is created beside one that may still run");
+});

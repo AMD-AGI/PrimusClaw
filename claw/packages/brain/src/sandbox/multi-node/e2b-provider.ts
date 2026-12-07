@@ -376,9 +376,10 @@ export class E2bMultiNodeProvider implements MultiNodeProvider {
   }
 
   /**
-   * Create the cluster, replaying the message's idempotency key. A key whose
-   * cluster has ended (410) or that was used for another request (409) moves
-   * to the next key, so each redelivery reaches the same live cluster.
+   * Create the cluster, replaying the message's idempotency key, so each
+   * redelivery reaches the same live cluster. A key whose cluster has ended
+   * (410) moves to the next key. A key held by a different request (409) still
+   * has its cluster: the message's clusters are killed before the next key.
    */
   private async createCluster(
     sessionId: string,
@@ -407,8 +408,12 @@ export class E2bMultiNodeProvider implements MultiNodeProvider {
         logger.info({ sessionId, messageId, sandboxId, idempotencyKey, status: resp.status }, "mn.e2b_created");
         return { sandboxId, ...(sshPrivateKey ? { sshPrivateKey } : {}) };
       }
-      if (resp.status === 410 || resp.status === 409) {
+      if (resp.status === 410) {
         logger.info({ sessionId, messageId, idempotencyKey, status: resp.status }, "mn.e2b_idempotency_key_spent");
+        continue;
+      }
+      if (resp.status === 409) {
+        await this.killMessageClusters(sessionId, messageId, apiKey, idempotencyKey);
         continue;
       }
       if (e2bQuotaExceeded(resp)) {
@@ -417,6 +422,26 @@ export class E2bMultiNodeProvider implements MultiNodeProvider {
       throw new Error(`multi-node workload create failed: HTTP ${resp.status} ${e2bErrorText(resp)}`);
     }
     throw new Error(`multi-node workload create failed: ${MAX_IDEMPOTENCY_ATTEMPTS} idempotency keys of message ${messageId} are spent`);
+  }
+
+  /**
+   * Kill the clusters of a message whose idempotency key a different request
+   * holds; throws unless every one was listed and taken down.
+   */
+  private async killMessageClusters(sessionId: string, messageId: string, apiKey: string, idempotencyKey: string): Promise<void> {
+    const mismatch = `multi-node workload create failed: idempotency key ${idempotencyKey} is held by a different request`;
+    let clusters: E2bListedSandbox[];
+    try {
+      clusters = await listClusters(sessionId, apiKey, messageId);
+    } catch (e) {
+      throw new Error(`${mismatch}, and the message's clusters could not be listed: ${String(e)}`);
+    }
+    let deleted = 0;
+    for (const sb of clusters) {
+      if (await deleteSandbox(sessionId, sb.sandboxId, apiKey, "mn.e2b_idempotency_mismatch")) deleted += 1;
+    }
+    logger.info({ sessionId, messageId, idempotencyKey, found: clusters.length, deleted }, "mn.e2b_idempotency_mismatch");
+    if (deleted < clusters.length) throw new Error(`${mismatch}, and ${clusters.length - deleted} of its clusters could not be killed`);
   }
 
   /**
