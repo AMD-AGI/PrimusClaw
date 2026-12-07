@@ -747,7 +747,10 @@ release version, and its `appVersion` stays `latest`.
   seconds (the maximum less 60 seconds): it is now refused at once with `400 invalid_sandbox`, which names the largest value that
   fits, where before it was accepted and cut at 10 minutes. Lower the pending timeout, or create with
   `agent-sandbox.io/async: "true"`. A template whose `pendingTimeoutSec` is above the maximum still ends at the maximum with `504`.
-  Needs nothing of Claw or the personal agent. See `sandbox/docs/E2B.md`, "Synchronous create".
+  The Router now reads the body of an E2B create to find its metadata, so a body larger than 1 MiB is refused with
+  `413 invalid_sandbox`, and one that takes longer than 15 seconds to arrive with `408 request_timeout` (the Workload Manager
+  read a request for 15 seconds at most before). Needs nothing of Claw or the personal agent. See `sandbox/docs/E2B.md`,
+  "Synchronous create".
 
 - Connector: a terminal that began a turn and ended it while a heartbeat was looking at what holds the conversations stayed `working` on the
   phone (and what Claw sent to it waited for a turn that was not running) until the next heartbeat. The heartbeat described the conversation

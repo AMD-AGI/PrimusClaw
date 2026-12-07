@@ -437,8 +437,9 @@ A create without `agent-sandbox.io/async: "true"` returns `201` once the sandbox
 The maximum is the Router flag `--max-create-wait`, in the chart `router.config.maxCreateWaitSeconds`: 3600 seconds by default, the timeout of the chart's ingress annotations. Keep it within the timeout of the ingress in front of the Router, which cuts a longer call first. `POST /v1/code-interpreter` and `POST /v1/code-interpreter/stream` wait for their Pod in the same way, up to the maximum. Every other call to the control plane is cut after 10 minutes with `504 upstream_timeout`.
 
 - A create whose `pending-timeout` plus 60 seconds is above the maximum is refused at once with `400 invalid_sandbox`, before a sandbox is created. The message names the largest value that fits: 3540 seconds by default. Lower it, or create with `agent-sandbox.io/async: "true"` and read the sandbox on the [extension routes](#extension-routes).
+- The Router reads the body of an E2B create to find its metadata: a body larger than 1 MiB is refused with `413 invalid_sandbox`, and one that takes longer than 15 seconds to arrive with `408 request_timeout`. The code-interpreter creates are not read.
 - A template whose `pendingTimeoutSec` is above the maximum is not refused: the Router does not read the template, so the call ends at the maximum with `504 upstream_timeout` while the sandbox is still being placed. Set `pending-timeout` to a value that fits, which also replaces the template wait.
-- A `504 upstream_timeout` on a create, or a client that gave up (for instance the SDK's own `request_timeout`), does not stop the placement. Repeat the same create with the same idempotency key (the `Idempotency-Key` header, or the metadata key `agent-sandbox.io/idempotency-key`): the replay waits, held open by the rules above, for the sandbox being placed and returns it with `201`, or `410 idempotency_key_spent` with the end reason if it ended. Do not create another. A pending sandbox is not in `GET /sandboxes`; `GET /ext/v1/sandboxes/{id}` reports it.
+- A `504 upstream_timeout` on a create, or a client that gave up (for instance the SDK's own `request_timeout`), does not stop the placement. Repeat the same create with the same idempotency key (the `Idempotency-Key` header, or the metadata key `agent-sandbox.io/idempotency-key`): the replay waits, held open by the rules above, for the sandbox being placed and returns it with `201`, or `410 idempotency_key_spent` with the end reason if it ended; for a template wait above the maximum it can end with `504` again, and is repeated again. Do not create another. A pending sandbox is not in `GET /sandboxes`; `GET /ext/v1/sandboxes/{id}` reports it.
 
 The E2B Python SDK (2.67.1) cannot read the `202` reply of an async create, so a caller that uses the SDK creates synchronously. It sets `pending-timeout` and an SDK `request_timeout` of at least that plus 60 seconds (the SDK's default is 60 seconds), and an idempotency key it can repeat:
 
@@ -654,6 +655,8 @@ from e2b import Sandbox
 | 400    | `safe_backend_required` | The create needs the SaFE backend and the direct backend serves it |
 | 403    | `env_not_allowed`       | Environment variable is not accepted              |
 | 400    | `invalid_sandbox`       | A create field or metadata value is malformed, or the pending timeout is longer than one synchronous create can wait |
+| 408    | `request_timeout`       | The body of a create took longer than 15 seconds to arrive |
+| 413    | `invalid_sandbox`       | The body of a create is larger than 1 MiB         |
 | 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |

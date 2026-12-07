@@ -6,11 +6,16 @@ package router
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -32,10 +37,18 @@ const (
 	// Router gives up.
 	createWaitMargin = time.Minute
 
-	// createBodyLimit is how much of a create body the Router reads ahead to
-	// find its metadata. A larger body is forwarded whole and read no further.
+	// createBodyLimit is the largest E2B create body the Router accepts: it
+	// reads the body ahead to find the create's metadata, and a body it cannot
+	// read whole it cannot size the wait of. The same bound the Router puts on
+	// a sealed filesystem call.
 	createBodyLimit = 1 << 20
 )
+
+// createBodyReadTimeout is how long the body of an E2B create may take to
+// arrive. The Workload Manager reads a request for 15 seconds at most, so a
+// body slower than this was refused there before the Router read ahead. A var
+// so that a test can shorten it.
+var createBodyReadTimeout = 15 * time.Second
 
 // maxCreateWait is the longest one synchronous create is held open.
 func (s *Server) maxCreateWait() time.Duration {
@@ -72,9 +85,15 @@ func isE2BCreate(r *http.Request) bool {
 	return false
 }
 
-// wmWait is how long proxyToWM waits for the Workload Manager to answer r, or,
-// when the request asks for a wait one synchronous create cannot have, why it is
-// refused.
+// refusal is a request the Router answers itself instead of forwarding.
+type refusal struct {
+	status  int
+	reason  string
+	message string
+}
+
+// wmWait is how long proxyToWM waits for the Workload Manager to answer c's
+// request, or why the Router refuses the request instead of forwarding it.
 //
 // A call is bounded by wmCallTimeout, except a create that waits for its
 // sandbox to run. That wait is set by the sandbox's pending timeout, which a
@@ -87,56 +106,78 @@ func isE2BCreate(r *http.Request) bool {
 // it is held open up to MaxCreateWait; the Workload Manager ends the wait itself
 // at the template's pending timeout. A create with agent-sandbox.io/async=true
 // answers before the sandbox runs and is bounded like any other call.
-func (s *Server) wmWait(r *http.Request) (wait time.Duration, refusal string) {
+func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
+	r := c.Request
 	if !waitsForPlacement(r) {
-		return wmCallTimeout, ""
+		return wmCallTimeout, nil
 	}
 	ceiling := s.maxCreateWait()
 	if !isE2BCreate(r) {
-		return ceiling, ""
+		return ceiling, nil
 	}
-	metadata := peekCreateMetadata(r)
+	metadata, refused := peekCreateMetadata(c)
+	if refused != nil {
+		return 0, refused
+	}
 	if metadata[grant.AsyncMetadataKey] == "true" {
-		return wmCallTimeout, ""
+		return wmCallTimeout, nil
 	}
 	pending, ok := e2b.RequestedPendingWait(metadata)
 	if !ok {
-		return ceiling, ""
+		return ceiling, nil
 	}
 	if pending+createWaitMargin > ceiling {
-		return 0, fmt.Sprintf("agent-sandbox.io/pending-timeout is %d seconds, longer than one synchronous create can wait: "+
-			"this Router holds a create open for at most %d seconds, of which %d are kept for the answer, "+
-			"so the pending timeout can be at most %d seconds. Lower it, or create with agent-sandbox.io/async=true "+
-			"and read the sandbox on /ext/v1/sandboxes/{id}",
+		return 0, &refusal{http.StatusBadRequest, "invalid_sandbox", fmt.Sprintf(
+			"agent-sandbox.io/pending-timeout is %d seconds, longer than one synchronous create can wait: "+
+				"this Router holds a create open for at most %d seconds, of which %d are kept for the answer, "+
+				"so the pending timeout can be at most %d seconds. Lower it, or create with agent-sandbox.io/async=true "+
+				"and read the sandbox on /ext/v1/sandboxes/{id}",
 			int64(pending/time.Second), int64(ceiling/time.Second), int64(createWaitMargin/time.Second),
-			int64(max(ceiling-createWaitMargin, 0)/time.Second))
+			int64(max(ceiling-createWaitMargin, 0)/time.Second))}
 	}
-	return min(max(wmCallTimeout, pending+createWaitMargin), ceiling), ""
+	return min(max(wmCallTimeout, pending+createWaitMargin), ceiling), nil
 }
 
-// peekCreateMetadata returns the metadata of the create body of r, nil when the
-// body has none, is not a JSON object of the create shape or is larger than
-// createBodyLimit. r.Body still reads the whole body afterwards. What the body
-// means is for the Workload Manager to judge: a body this cannot read is
-// forwarded as it is.
-func peekCreateMetadata(r *http.Request) map[string]string {
+// peekCreateMetadata returns the metadata of the E2B create body of c, nil when
+// the body has none or is not a JSON object of the create shape: what a body
+// means is for the Workload Manager to judge, and one that is not understood
+// here is forwarded as it is. c.Request.Body still reads the whole body afterwards.
+//
+// The body is read here, before a deadline bounds the call, so the read has its
+// own: createBodyReadTimeout, set on the connection and lifted again once the
+// body is in. A body that does not arrive in time is answered 408, and one larger
+// than createBodyLimit 413, since the Router cannot size the wait of a create it
+// cannot read whole; the connection is then closed.
+func peekCreateMetadata(c *gin.Context) (map[string]string, *refusal) {
+	r := c.Request
 	if r.Body == nil || r.Body == http.NoBody {
-		return nil
+		return nil, nil
 	}
-	// A read error is not handled here: the forwarded body hits it again.
-	head, _ := io.ReadAll(io.LimitReader(r.Body, createBodyLimit+1))
-	r.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), r.Body), r.Body}
+	// A writer without read deadlines (a test's) keeps the read as it was.
+	rc := http.NewResponseController(c.Writer)
+	_ = rc.SetReadDeadline(time.Now().Add(createBodyReadTimeout))
+	head, err := io.ReadAll(io.LimitReader(r.Body, createBodyLimit+1))
+	// The deadline stays on a refusal: the server reads what is left of the
+	// body, up to a limit, before it sends the answer, and must not wait on a
+	// client that has stopped.
+	if err != nil {
+		var netErr net.Error
+		if errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return nil, &refusal{http.StatusRequestTimeout, "request_timeout", "the create body did not arrive in time"}
+		}
+		return nil, &refusal{http.StatusBadRequest, "invalid_sandbox", "the create body could not be read"}
+	}
 	if len(head) > createBodyLimit {
-		return nil
+		return nil, &refusal{http.StatusRequestEntityTooLarge, "invalid_sandbox",
+			fmt.Sprintf("the create body is larger than %d bytes", createBodyLimit)}
 	}
+	_ = rc.SetReadDeadline(time.Time{})
+	r.Body = io.NopCloser(bytes.NewReader(head))
 	var body struct {
 		Metadata map[string]string `json:"metadata"`
 	}
 	if json.Unmarshal(head, &body) != nil {
-		return nil
+		return nil, nil
 	}
-	return body.Metadata
+	return body.Metadata, nil
 }

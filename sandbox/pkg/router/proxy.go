@@ -59,9 +59,9 @@ func (s *Server) proxyToWM(c *gin.Context) {
 	}
 
 	r := c.Request
-	wait, refusal := s.wmWait(r)
-	if refusal != "" {
-		writeGate(c, http.StatusBadRequest, "invalid_sandbox", refusal)
+	wait, refused := s.wmWait(c)
+	if refused != nil {
+		writeGate(c, refused.status, refused.reason, refused.message)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -94,9 +95,34 @@ type wmCall struct {
 }
 
 type wmOutcome struct {
-	rec    *httptest.ResponseRecorder
+	rec    *deadlineRecorder
 	waited time.Duration
 	calls  []stubCall
+}
+
+// deadlineRecorder is a ResponseWriter that takes a read deadline for the
+// request body, as the server's does, and keeps every deadline it was given.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	mu        sync.Mutex
+	deadlines []time.Time
+}
+
+func (d *deadlineRecorder) SetReadDeadline(t time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.deadlines = append(d.deadlines, t)
+	return nil
+}
+
+// readDeadline is the deadline now in force, zero when there is none.
+func (d *deadlineRecorder) readDeadline() time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.deadlines) == 0 {
+		return time.Time{}
+	}
+	return d.deadlines[len(d.deadlines)-1]
 }
 
 // callWM sends call through proxyToWM to a Workload Manager that answers status
@@ -104,14 +130,25 @@ type wmOutcome struct {
 // and how long, on the fake clock, the Router held the call.
 func callWM(t *testing.T, cfg Config, call wmCall, status int, after time.Duration) wmOutcome {
 	t.Helper()
+	return callWMBody(t, cfg, call.method, call.path, func(*deadlineRecorder) io.ReadCloser {
+		return io.NopCloser(strings.NewReader(call.body))
+	}, status, after)
+}
+
+// callWMBody is callWM with a request body made from the response writer, which
+// holds the read deadline the body is read under.
+func callWMBody(t *testing.T, cfg Config, method, path string, body func(*deadlineRecorder) io.ReadCloser,
+	status int, after time.Duration) wmOutcome {
+	t.Helper()
 	var out wmOutcome
 	synctest.Test(t, func(t *testing.T) {
 		stubWM.script(status, after)
 		cfg.WorkloadManagerURL = stubScheme + "://wm"
 		s := &Server{cfg: cfg}
-		rec := httptest.NewRecorder()
+		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(call.method, call.path, strings.NewReader(call.body))
+		c.Request = httptest.NewRequest(method, path, nil)
+		c.Request.Body = body(rec)
 		start := time.Now()
 		s.proxyToWM(c)
 		out = wmOutcome{rec: rec, waited: time.Since(start), calls: stubWM.seen()}
@@ -287,22 +324,83 @@ func TestOrdinaryCallsKeepTheirBound(t *testing.T) {
 }
 
 // What the Workload Manager is sent is what the caller sent, whether the Router
-// read ahead in the body or not.
+// read ahead in the body or not, and the read deadline the Router puts on the
+// body is lifted again once the body is in.
 func TestCreateBodyIsForwardedWhole(t *testing.T) {
 	small := createBody(pendingTimeout("1500"))
-	// Larger than the part the Router reads ahead: its metadata is not read and
-	// the Workload Manager judges the pending timeout.
-	large := `{"templateID":"tpl","metadata":{"agent-sandbox.io/pending-timeout":"7200"},"envVars":{"PAD":"` +
-		strings.Repeat("x", createBodyLimit+10) + `"}}`
-	for name, body := range map[string]string{"small": small, "larger than the read-ahead": large} {
+	// The largest body the Router takes, with the pending timeout in it.
+	pad := createBodyLimit - len(`{"templateID":"tpl","metadata":{"agent-sandbox.io/pending-timeout":"7200"},"envVars":{"PAD":""}}`)
+	largest := `{"templateID":"tpl","metadata":{"agent-sandbox.io/pending-timeout":"1500"},"envVars":{"PAD":"` +
+		strings.Repeat("x", pad) + `"}}`
+	if len(largest) != createBodyLimit {
+		t.Fatalf("test body is %d bytes", len(largest))
+	}
+	for name, body := range map[string]string{"small": small, "the largest the Router takes": largest} {
 		t.Run(name, func(t *testing.T) {
 			out := callWM(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", body}, http.StatusCreated, time.Second)
 			if out.rec.Code != http.StatusCreated || len(out.calls) != 1 || !bytes.Equal(out.calls[0].Body, []byte(body)) {
 				t.Fatalf("status=%d calls=%d body=%s", out.rec.Code, len(out.calls), out.rec.Body.String())
 			}
+			if n := len(out.rec.deadlines); n != 2 || out.rec.deadlines[0].IsZero() || !out.rec.deadlines[1].IsZero() {
+				t.Fatalf("read deadlines set: %v; want one for the body, then none", out.rec.deadlines)
+			}
 		})
 	}
 }
+
+// The Router cannot size the wait of a create it cannot read whole, and a
+// create body is a few lines of JSON: a larger one is refused, not forwarded
+// with a wait the Router guessed.
+func TestCreateBodyOverTheLimitIsRefused(t *testing.T) {
+	body := `{"templateID":"tpl","metadata":{"agent-sandbox.io/pending-timeout":"86400"},"envVars":{"PAD":"` +
+		strings.Repeat("x", createBodyLimit) + `"}}`
+	out := callWM(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", body}, http.StatusCreated, time.Second)
+	if out.rec.Code != http.StatusRequestEntityTooLarge || len(out.calls) != 0 ||
+		!strings.Contains(out.rec.Body.String(), `"reason":"invalid_sandbox"`) {
+		t.Fatalf("status=%d calls=%d body=%s", out.rec.Code, len(out.calls), out.rec.Body.String())
+	}
+}
+
+// A client that sends part of a create and stops must not hold the Router: the
+// body has its own deadline, since no deadline bounds the call yet.
+func TestCreateBodyThatDoesNotArriveIsRefused(t *testing.T) {
+	var started time.Time
+	out := callWMBody(t, Config{}, http.MethodPost, "/v2/sandboxes", func(rec *deadlineRecorder) io.ReadCloser {
+		started = time.Now()
+		return &stalledBody{rec: rec, head: []byte(`{"templateID":"tpl",`)}
+	}, http.StatusCreated, time.Second)
+	if out.rec.Code != http.StatusRequestTimeout || len(out.calls) != 0 || out.waited != createBodyReadTimeout ||
+		!strings.Contains(out.rec.Body.String(), `"reason":"request_timeout"`) {
+		t.Fatalf("status=%d calls=%d waited=%s body=%s", out.rec.Code, len(out.calls), out.waited, out.rec.Body.String())
+	}
+	if first := out.rec.deadlines[0]; first.Sub(started) != createBodyReadTimeout {
+		t.Fatalf("body deadline %s after the request started, want %s", first.Sub(started), createBodyReadTimeout)
+	}
+}
+
+// stalledBody delivers head and then nothing, until the read deadline the
+// writer holds passes: what a connection does when the client stops sending.
+type stalledBody struct {
+	rec  *deadlineRecorder
+	head []byte
+	sent bool
+}
+
+func (b *stalledBody) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		return copy(p, b.head), nil
+	}
+	deadline := b.rec.readDeadline()
+	if deadline.IsZero() {
+		time.Sleep(time.Hour) // no deadline: the client is waited on for good
+		return 0, io.ErrUnexpectedEOF
+	}
+	time.Sleep(time.Until(deadline))
+	return 0, os.ErrDeadlineExceeded
+}
+
+func (b *stalledBody) Close() error { return nil }
 
 // A pending timeout the Workload Manager refuses is the Workload Manager's to
 // refuse, with its own message; the Router does not stand in for it.
