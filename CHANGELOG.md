@@ -398,7 +398,7 @@ release version, and its `appVersion` stays `latest`.
   which now carry `item` too. The personal agent needs the Claw release with this entry: with an older Claw, `/approvals` says
   the setting cannot be reached now.
 - Sandbox: `install.sh` registers the control plane as a service client of the identity provider when
-  `IDENTITY_ADMIN_TOKEN` (a `system-admin` bearer token) and `IDENTITY_ADMIN_URL` are set and the identity client Secret
+  `IDENTITY_ADMIN_TOKEN` (a `system-admin` bearer token, such as a system administrator's API key `ak-...`) and `IDENTITY_ADMIN_URL` are set and the identity client Secret
   is absent, and creates that Secret from the returned `client_id` and `client_secret`. The client is named
   `IDENTITY_CLIENT_NAME`, else `agent-sandbox-controlplane-<SANDBOX_CLUSTER_ID>`, and may introspect for `agent-sandbox`
   and ask assertions for `agent-sandbox-admission` with detail type `agent-sandbox-workload`. A client of that name

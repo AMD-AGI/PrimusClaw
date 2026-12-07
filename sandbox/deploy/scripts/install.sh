@@ -41,7 +41,7 @@
 #   RBAC_SUBJECT_PREFIX=primus:               # prefix of identity users and groups in SubjectAccessReview
 #   IDENTITY_CLIENT_SECRET_NAME=              # client Secret of the identity provider; unset keeps the chart default
 #   IDENTITY_ADMIN_URL=                       # base URL of the identity provider's admin API (<url>/api/v1/service-clients)
-#   IDENTITY_ADMIN_TOKEN=                     # system-admin bearer token; with IDENTITY_INTROSPECT_URL and no client Secret,
+#   IDENTITY_ADMIN_TOKEN=                     # system-admin bearer token, e.g. an API key (ak-...); with IDENTITY_INTROSPECT_URL and no client Secret,
 #                                             # the control plane is registered as a service client and the Secret created
 #   IDENTITY_CLIENT_NAME=                     # name of that service client; defaults to agent-sandbox-controlplane-<SANDBOX_CLUSTER_ID>
 #   SANDBOX_CLUSTER_ID=                       # multi-cluster: this control plane's SaFE cluster id (see sandbox/docs/multi-cluster.md)
