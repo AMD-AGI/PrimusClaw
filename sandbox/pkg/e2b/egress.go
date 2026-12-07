@@ -3,6 +3,11 @@
 
 package e2b
 
+import (
+	"context"
+	"errors"
+)
+
 // Egress modes a Router token can carry.
 const (
 	// EgressDefault leaves outbound traffic as the sandbox started.
@@ -17,4 +22,30 @@ type EgressPolicy struct {
 	Mode    string
 	Hosts   []string
 	Version int64
+}
+
+var (
+	// ErrEgressUnsupported reports a sandbox whose envd cannot restrict egress.
+	ErrEgressUnsupported = errors.New("egress control is not available for this sandbox")
+	// ErrEgressUnavailable reports a sandbox whose egress state could not be read or confirmed.
+	ErrEgressUnavailable = errors.New("sandbox egress state could not be confirmed")
+)
+
+// EgressState is the egress policy a sandbox's envd reports as applied.
+type EgressState struct {
+	Policy    string `json:"policy"`
+	Version   int64  `json:"version"`
+	Supported bool   `json:"supported"`
+}
+
+// EgressSwitcher reads and changes the egress policy of a running sandbox.
+// A sandbox that is not a live Workload is store.ErrNotFound.
+type EgressSwitcher interface {
+	QueryEgress(ctx context.Context, sandboxID string) (EgressState, error)
+	SetEgress(ctx context.Context, sandboxID, mode string) (EgressState, error)
+}
+
+// ValidEgressMode reports whether mode is a mode a caller may set.
+func ValidEgressMode(mode string) bool {
+	return mode == EgressDefault || mode == EgressLLMOnly
 }

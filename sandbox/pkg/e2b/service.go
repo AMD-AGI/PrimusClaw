@@ -72,6 +72,8 @@ type Service struct {
 	labelKeyPrefixes []string
 	// placements holds each async placement running in this process, by sandbox id.
 	placements sync.Map
+	// egress switches the egress policy of a running sandbox; nil disables it.
+	egress EgressSwitcher
 }
 
 // Options configures a Service.
@@ -86,12 +88,15 @@ type Options struct {
 	// other entry admits that key and the keys under entry + "/". Empty refuses
 	// every label.* key.
 	LabelKeyPrefixes []string
+	// Egress switches the egress policy of a running sandbox. Nil answers the
+	// network routes with 501.
+	Egress EgressSwitcher
 }
 
 // New returns an E2B control plane.
 func New(opt Options) *Service {
 	return &Service{grants: opt.Grants, runner: opt.Runner, namespace: opt.Namespace, identity: opt.Identity,
-		labelKeyPrefixes: append([]string(nil), opt.LabelKeyPrefixes...)}
+		labelKeyPrefixes: append([]string(nil), opt.LabelKeyPrefixes...), egress: opt.Egress}
 }
 
 // grantKeyPrefix marks a key issued by the grant API.

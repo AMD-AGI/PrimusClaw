@@ -117,6 +117,7 @@ func (s *Server) proxyEnvD(c *gin.Context, info *store.SandboxInfo, ref runtimev
 			Sealed:  ref.Sealed,
 			Inputs:  ref.Inputs,
 			Outputs: ref.Outputs,
+			Egress:  s.dataPlaneEgress(c, sandboxID),
 		})
 		if err != nil {
 			log.Error("JWT: failed to sign token; refusing to proxy", "error", err, "session_id", sandboxID)

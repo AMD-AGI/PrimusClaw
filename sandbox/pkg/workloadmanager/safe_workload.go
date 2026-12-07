@@ -51,6 +51,10 @@ const (
 	sandboxIDLabel                = "agent-sandbox.io/sandbox-id"
 	grantAttestationAnnotation    = "agent-sandbox.io/grant-attestation"
 	identityAttestationAnnotation = "agent-sandbox.io/identity-attestation"
+	// egressModeAnnotation and egressVersionAnnotation record the egress
+	// policy set on a running sandbox; the version only rises.
+	egressModeAnnotation    = "agent-sandbox.io/egress-mode"
+	egressVersionAnnotation = "agent-sandbox.io/egress-version"
 	// sandboxWorkloadKind is the SaFE Workload kind of a one-pod sandbox.
 	sandboxWorkloadKind = "Sandbox"
 	// privilegedWorkloadAnnotation "true" asks SaFE for a privileged sandbox container.
@@ -585,27 +589,82 @@ func (c *SafeWorkloadCreator) Session(ctx context.Context, name string) (*store.
 // Locate reports the cluster, workspace, and owner of any live SaFE Workload named name.
 // A missing, deleting, or finished Workload, or a name that is not a DNS label, is store.ErrNotFound.
 func (c *SafeWorkloadCreator) Locate(ctx context.Context, name string) (cluster, namespace, ownerID string, err error) {
-	if c == nil || c.dynamic == nil || !dnsLabel(name, 63) {
-		return "", "", "", store.ErrNotFound
-	}
-	obj, err := c.dynamic.Resource(workloadGVR).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return "", "", "", store.ErrNotFound
-	}
+	obj, err := c.liveWorkload(ctx, name)
 	if err != nil {
 		return "", "", "", err
-	}
-	if obj.GetDeletionTimestamp() != nil {
-		return "", "", "", store.ErrNotFound
-	}
-	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
-	switch phase {
-	case "Failed", "Succeeded", "Stopped":
-		return "", "", "", store.ErrNotFound
 	}
 	workspace, _, _ := unstructured.NestedString(obj.Object, "spec", "workspace")
 	labels := obj.GetLabels()
 	return labels[safeClusterIDLabel], workspace, labels[safeUserIDLabel], nil
+}
+
+// liveWorkload reads the SaFE Workload named name. A missing, deleting, or
+// finished Workload, or a name that is not a DNS label, is store.ErrNotFound.
+func (c *SafeWorkloadCreator) liveWorkload(ctx context.Context, name string) (*unstructured.Unstructured, error) {
+	if c == nil || c.dynamic == nil || !dnsLabel(name, 63) {
+		return nil, store.ErrNotFound
+	}
+	obj, err := c.dynamic.Resource(workloadGVR).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if obj.GetDeletionTimestamp() != nil {
+		return nil, store.ErrNotFound
+	}
+	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+	switch phase {
+	case "Failed", "Succeeded", "Stopped":
+		return nil, store.ErrNotFound
+	}
+	return obj, nil
+}
+
+// EgressPolicy returns the egress mode and version recorded on the live
+// Workload named name; a Workload that records none is ("", 0).
+func (c *SafeWorkloadCreator) EgressPolicy(ctx context.Context, name string) (string, int64, error) {
+	obj, err := c.liveWorkload(ctx, name)
+	if err != nil {
+		return "", 0, err
+	}
+	mode, version := egressAnnotations(obj)
+	return mode, version, nil
+}
+
+// SetEgressMode records mode on the live Workload named name with the next
+// version and returns that version.
+func (c *SafeWorkloadCreator) SetEgressMode(ctx context.Context, name, mode string) (int64, error) {
+	var version int64
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj, err := c.liveWorkload(ctx, name)
+		if err != nil {
+			return err
+		}
+		_, current := egressAnnotations(obj)
+		version = current + 1
+		annotations := obj.GetAnnotations()
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[egressModeAnnotation] = mode
+		annotations[egressVersionAnnotation] = strconv.FormatInt(version, 10)
+		obj.SetAnnotations(annotations)
+		_, err = c.dynamic.Resource(workloadGVR).Update(ctx, obj, metav1.UpdateOptions{})
+		return err
+	})
+	return version, err
+}
+
+// egressAnnotations reads the egress mode and version recorded on a Workload.
+func egressAnnotations(obj *unstructured.Unstructured) (string, int64) {
+	annotations := obj.GetAnnotations()
+	version, err := strconv.ParseInt(annotations[egressVersionAnnotation], 10, 64)
+	if err != nil || version < 0 {
+		return "", 0
+	}
+	return annotations[egressModeAnnotation], version
 }
 
 // signingSecretName is one Secret per sandbox. SaFE copies this name into the workspace.
