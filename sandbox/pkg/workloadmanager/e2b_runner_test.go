@@ -336,3 +336,54 @@ func TestNativeDeleteRemovesSafeWorkload(t *testing.T) {
 		t.Fatal("session still present")
 	}
 }
+
+// TestDeleteSandboxAndSessionMarksStopReason checks a Workload deleted by its
+// user or by the session TTL carries that stop reason when it is deleted, a
+// Workload with a reason keeps it, and another delete reason records none.
+func TestDeleteSandboxAndSessionMarksStopReason(t *testing.T) {
+	for _, tc := range []struct {
+		reason, existing, want string
+	}{
+		{audit.ReasonUserDelete, "", "manual"},
+		{audit.ReasonGCTTL, "", "timeout"},
+		{audit.ReasonUserDelete, "low_utilization", "low_utilization"},
+		{audit.ReasonGrantReclaim, "", ""},
+	} {
+		st := store.NewMemoryStore()
+		info := &store.SandboxInfo{
+			Kind: store.WorkloadKind, SessionID: "sbx-1", SandboxName: "measurement-1",
+			Namespace: "project1-dev", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+		}
+		if err := st.StoreSandbox(context.Background(), info); err != nil {
+			t.Fatal(err)
+		}
+		dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
+			workloadGVR: "WorkloadList",
+		})
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "amd.com/v1", "kind": "Workload",
+			"metadata": map[string]any{"name": "measurement-1"},
+		}}
+		if tc.existing != "" {
+			obj.SetAnnotations(map[string]string{safeStopReasonAnnotation: tc.existing})
+		}
+		if _, err := dc.Resource(workloadGVR).Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		var atDelete string
+		dc.PrependReactor("delete", "workloads", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			got, err := dc.Tracker().Get(workloadGVR, "", "measurement-1")
+			if err == nil {
+				atDelete = got.(*unstructured.Unstructured).GetAnnotations()[safeStopReasonAnnotation]
+			}
+			return false, nil, nil
+		})
+		srv := New(Config{Namespace: "ns"}, st).WithSafeWorkloads(NewSafeWorkloadCreator(dc, nil))
+		if err := srv.deleteSandboxAndSession(context.Background(), info, tc.reason); err != nil {
+			t.Fatal(err)
+		}
+		if atDelete != tc.want {
+			t.Fatalf("%s: stop reason at delete=%q, want %q", tc.reason, atDelete, tc.want)
+		}
+	}
+}
