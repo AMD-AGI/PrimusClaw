@@ -67,10 +67,11 @@ const (
 	// Workload, space-separated, before avoid-nodes are removed from them.
 	preferredNodesAnnotation = "agent-sandbox.io/preferred-nodes"
 	workloadEphemeralStorage = "50Gi"
-	workloadPriority         = int64(2)
-	workloadTTLSeconds       = int64(10)
-	envdPort                 = 8080
-	e2bSandboxPrefix         = "sbx-"
+	// workloadPriority is medium. SaFE admits high priority only for an owner holding high-priority in the workspace.
+	workloadPriority   = int64(1)
+	workloadTTLSeconds = int64(10)
+	envdPort           = 8080
+	e2bSandboxPrefix   = "sbx-"
 	// platformInferenceKey is not copied onto a grant sandbox.
 	platformInferenceKey = "OPENAI_API_KEY"
 	// startupEnv is a shell snippet the Sandbox template evals before exec envd.
