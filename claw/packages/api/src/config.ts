@@ -148,6 +148,8 @@ export const SANDBOX_NAMESPACE = env("SANDBOX_NAMESPACE");
  * Empty when not configured.
  */
 export const SANDBOX_CPU_NAMESPACE = env("SANDBOX_CPU_NAMESPACE");
+/** Brain's template for a requested review's sandbox (E2B_REVIEW_TEMPLATE); empty means Brain refuses that sandbox. */
+export const E2B_REVIEW_TEMPLATE = env("E2B_REVIEW_TEMPLATE");
 /**
  * Management API of the Agent Sandbox control plane that `GET /v1/admin/sandbox/*`
  * lists for the console. Not SANDBOX_ROUTER_URL: that names the Router Brain

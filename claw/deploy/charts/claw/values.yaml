@@ -314,7 +314,8 @@ brain:
   handsEnvFileWaitSec: ""
   # Sandbox E2B templates, rendered as E2B_HANDS_TEMPLATE, E2B_REVIEW_TEMPLATE,
   # E2B_CLUSTER_TEMPLATES and E2B_HANDS_ENV_NAMES. Empty means the code's own
-  # default; an empty reviewTemplate refuses a review sandbox.
+  # default; an empty reviewTemplate refuses a review sandbox. reviewTemplate is
+  # also rendered into the API, which offers a review sandbox only when it is set.
   e2b:
     handsTemplate: ""
     reviewTemplate: ""
