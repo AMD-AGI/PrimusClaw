@@ -293,7 +293,7 @@ brain:
   # -- see the note there before pinning it.
   bashMaxTimeoutSec: ""
   # Absolute run ceiling for the sandboxes Brain creates, as a Go duration
-  # ("48h"). Sent as the SaFE workload timeout, and the ceiling a per-request
+  # ("48h"). Sent as the sandbox timeout, and the ceiling a per-request
   # deadline is clamped to. Empty leaves the provider's default. A value that is
   # not a positive Go duration is refused at startup.
   maxSessionDuration: ""

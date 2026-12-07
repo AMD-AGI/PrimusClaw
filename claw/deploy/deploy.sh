@@ -41,7 +41,7 @@ for arg in "$@"; do
       echo "  PG_SSL_NO_VERIFY=true: keep api's PG connection encrypted but skip server-cert validation (needed for PGO's own CA)."
       echo "  SANDBOX_NAMESPACE: where the agent-sandbox control plane runs (router URL is derived from it)."
       echo "  SANDBOX_WORKLOAD_NAMESPACE: where sandboxes land; empty keeps the chart default."
-      echo "  Multi-node GPU clusters are provisioned through the SaFE Workload API."
+      echo "  Multi-node GPU clusters are E2B cluster sandboxes created from E2B_CLUSTER_TEMPLATES."
       echo "  Multi-node clusters need the workspace's shared storage mounted; SaFE supplies the paths."
       exit 0 ;;
     *) echo "Unknown flag: $arg"; exit 1 ;;
