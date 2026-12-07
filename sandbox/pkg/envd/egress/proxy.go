@@ -57,6 +57,7 @@ type ProxyConfig struct {
 	DialTimeout     time.Duration // TCP connect timeout to upstream
 	IdleTimeout     time.Duration // close connection after no data in either direction
 	ExtraBlockCIDRs []string      // extra CIDRs to block (from Helm values)
+	Mark            int           // SO_MARK set on upstream sockets; 0 sets none
 }
 
 // DefaultProxyConfig returns sensible defaults.
@@ -96,13 +97,17 @@ func NewTransparentProxy(cfg ProxyConfig, policy PolicyEvaluator) (*TransparentP
 		policy = &DefaultPolicyEvaluator{}
 	}
 
+	dial := net.DialTimeout
+	if cfg.Mark != 0 {
+		dial = markedDial(cfg.Mark)
+	}
 	return &TransparentProxy{
 		cfg:      cfg,
 		ssrf:     ssrf,
 		resolver: NewSafeResolver(ssrf),
 		policy:   policy,
 		origDst:  GetOriginalDst,
-		dial:     net.DialTimeout,
+		dial:     dial,
 	}, nil
 }
 

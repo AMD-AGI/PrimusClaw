@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	if envd.MaybeRunJobShim() || envd.MaybeRunEgressHelper() {
+	if envd.MaybeRunJobShim() || envd.MaybeRunEgressHelper() || envd.MaybeRunEgressLauncher() {
 		return
 	}
 

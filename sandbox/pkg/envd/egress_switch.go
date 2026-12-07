@@ -18,14 +18,14 @@ import (
 const (
 	egressOpRestrict = "restrict"
 	egressOpOpen     = "open"
-	egressOpProbe    = "probe"
 )
 
 var errEgressUnsupported = errors.New("egress control is not available in this sandbox")
 
-// egressCommander runs a rule operation with the privilege to change iptables.
+// egressCommander changes the sandbox egress rules.
 type egressCommander interface {
-	Do(op string) error
+	Restrict(hosts []string) error
+	Open() error
 }
 
 // egressStatus is the egress state GET /egress reports.
@@ -38,7 +38,6 @@ type egressStatus struct {
 // egressSwitch applies the egress policy carried by verified Router tokens.
 type egressSwitch struct {
 	mu      sync.Mutex
-	engine  *policy.Engine
 	rules   egressCommander
 	mode    string
 	version int64
@@ -46,8 +45,8 @@ type egressSwitch struct {
 
 // newEgressSwitch returns a switch in the default mode. A nil rules commander
 // means the sandbox cannot restrict egress.
-func newEgressSwitch(engine *policy.Engine, rules egressCommander) *egressSwitch {
-	return &egressSwitch{engine: engine, rules: rules, mode: e2b.EgressDefault}
+func newEgressSwitch(rules egressCommander) *egressSwitch {
+	return &egressSwitch{rules: rules, mode: e2b.EgressDefault}
 }
 
 // apply moves to p when its version is newer than the applied one. On error
@@ -66,20 +65,15 @@ func (w *egressSwitch) apply(p e2b.EgressPolicy) error {
 		if w.rules == nil {
 			return errEgressUnsupported
 		}
-		w.engine.UpdateConfig(&policy.PolicyConfig{
-			RuntimePolicy: policy.PresetLLMOnly, Mode: "enforce",
-			AllowedEgressHosts: p.Hosts, Version: p.Version,
-		})
-		if err := w.rules.Do(egressOpRestrict); err != nil {
+		if err := w.rules.Restrict(p.Hosts); err != nil {
 			return err
 		}
 	case e2b.EgressDefault:
 		if w.rules != nil {
-			if err := w.rules.Do(egressOpOpen); err != nil {
+			if err := w.rules.Open(); err != nil {
 				return err
 			}
 		}
-		w.engine.UpdateConfig(defaultEgressConfig())
 	default:
 		return fmt.Errorf("unknown egress mode %q", p.Mode)
 	}

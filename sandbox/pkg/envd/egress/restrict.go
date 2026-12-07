@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/coreos/go-iptables/iptables"
@@ -16,29 +17,34 @@ import (
 )
 
 const (
-	restrictChain = "AGENT_SANDBOX_RESTRICT"
-	resolvConf    = "/etc/resolv.conf"
+	// ProxyMark is the SO_MARK the on-demand proxy sets on its upstream
+	// sockets. Setting a mark needs CAP_NET_ADMIN, so only the proxy carries it.
+	ProxyMark = 0x5eb0
+
+	restrictNatChain = "AGENT_SANDBOX_RESTRICT_NAT"
+	restrictChain    = "AGENT_SANDBOX_RESTRICT"
+	resolvConf       = "/etc/resolv.conf"
 )
 
-// RestrictEgress sends user TCP to the transparent proxy and rejects every
-// other packet a user process originates, except DNS to the nameservers and
-// replies on inbound connections. Connections already open are cut.
+// RestrictEgress sends TCP without ProxyMark to the transparent proxy and
+// rejects every other outbound packet without it, except DNS to the
+// nameservers and replies on inbound connections. Connections already open
+// are cut.
 func RestrictEgress() error {
-	if err := SetupIPTables(); err != nil {
-		return err
-	}
-	gid := fmt.Sprintf("%d", EnvDProxyGID)
 	v4, v6 := readNameservers(resolvConf)
 	ipt, err := newIPTables(iptables.ProtocolIPv4)
 	if err != nil {
 		return fmt.Errorf("init iptables: %w", err)
 	}
-	if err := installRestrictChain(ipt, restrictRules("127.0.0.0/8", gid, v4)); err != nil {
+	if err := installChain(ipt, natTable, restrictNatChain, restrictNatRules(), "-p", "tcp", "-j", restrictNatChain); err != nil {
+		return err
+	}
+	if err := installChain(ipt, filterTable, restrictChain, restrictRules("127.0.0.0/8", v4), "-j", restrictChain); err != nil {
 		return err
 	}
 	ipt6, err := newIPTables(iptables.ProtocolIPv6)
 	if err == nil {
-		err = installRestrictChain(ipt6, restrictRules("::1/128", gid, v6))
+		err = installChain(ipt6, filterTable, restrictChain, restrictRules("::1/128", v6), "-j", restrictChain)
 	}
 	if err != nil {
 		log.Warn("egress: ip6tables restrict failed (non-fatal, IPv6 may not be available)", "error", err)
@@ -56,14 +62,19 @@ func OpenEgress() error {
 		}
 		_ = ipt.Delete(filterTable, outputChain, "-j", restrictChain)
 		_ = ipt.ClearAndDeleteChain(filterTable, restrictChain)
+		if proto == iptables.ProtocolIPv4 {
+			_ = ipt.Delete(natTable, outputChain, "-p", "tcp", "-j", restrictNatChain)
+			_ = ipt.ClearAndDeleteChain(natTable, restrictNatChain)
+		}
 	}
-	CleanupIPTables()
 	ipt, err := newIPTables(iptables.ProtocolIPv4)
 	if err != nil {
 		return fmt.Errorf("init iptables: %w", err)
 	}
-	if exists, err := ipt.ChainExists(filterTable, restrictChain); err != nil || exists {
-		return fmt.Errorf("remove chain %s: exists=%v err=%v", restrictChain, exists, err)
+	for _, c := range []struct{ table, chain string }{{filterTable, restrictChain}, {natTable, restrictNatChain}} {
+		if exists, err := ipt.ChainExists(c.table, c.chain); err != nil || exists {
+			return fmt.Errorf("remove chain %s: exists=%v err=%v", c.chain, exists, err)
+		}
 	}
 	log.Info("egress: outbound traffic opened")
 	return nil
@@ -81,37 +92,52 @@ func ProbeEgressControl() error {
 	return nil
 }
 
-// installRestrictChain fills the restrict chain with rules and jumps to it
-// first from OUTPUT.
-func installRestrictChain(ipt *iptables.IPTables, rules [][]string) error {
-	if err := ensureChain(ipt, filterTable, restrictChain); err != nil {
+// installChain fills chain in table with rules and jumps to it first from
+// OUTPUT with jump.
+func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string, jump ...string) error {
+	if err := ensureChain(ipt, table, chain); err != nil {
 		return err
 	}
-	if err := ipt.ClearChain(filterTable, restrictChain); err != nil {
-		return fmt.Errorf("clear chain %s: %w", restrictChain, err)
+	if err := ipt.ClearChain(table, chain); err != nil {
+		return fmt.Errorf("clear chain %s: %w", chain, err)
 	}
 	for _, rule := range rules {
-		if err := ipt.Append(filterTable, restrictChain, rule...); err != nil {
-			return fmt.Errorf("restrict rule %v: %w", rule, err)
+		if err := ipt.Append(table, chain, rule...); err != nil {
+			return fmt.Errorf("%s rule %v: %w", chain, rule, err)
 		}
 	}
-	exists, err := ipt.Exists(filterTable, outputChain, "-j", restrictChain)
+	exists, err := ipt.Exists(table, outputChain, jump...)
 	if err != nil {
 		return fmt.Errorf("check output jump: %w", err)
 	}
 	if !exists {
-		if err := ipt.Insert(filterTable, outputChain, 1, "-j", restrictChain); err != nil {
+		if err := ipt.Insert(table, outputChain, 1, jump...); err != nil {
 			return fmt.Errorf("output jump: %w", err)
 		}
 	}
 	return nil
 }
 
-// restrictRules returns the restrict chain rules for one address family.
-func restrictRules(loopback, gid string, nameservers []string) [][]string {
+// markRule matches packets of sockets that carry ProxyMark.
+func markRule() []string {
+	return []string{"-m", "mark", "--mark", fmt.Sprintf("0x%x", ProxyMark)}
+}
+
+// restrictNatRules returns the nat rules that redirect unmarked TCP to the proxy.
+func restrictNatRules() [][]string {
+	return [][]string{
+		{"-d", "127.0.0.0/8", "-j", "RETURN"},
+		append(markRule(), "-j", "RETURN"),
+		{"-p", "tcp", "--dport", "53", "-j", "RETURN"},
+		{"-p", "tcp", "-j", "REDIRECT", "--to-ports", strconv.Itoa(proxyPort)},
+	}
+}
+
+// restrictRules returns the filter rules for one address family.
+func restrictRules(loopback string, nameservers []string) [][]string {
 	rules := [][]string{
 		{"-d", loopback, "-j", "RETURN"},
-		{"-m", "owner", "--gid-owner", gid, "--suppl-groups", "-j", "RETURN"},
+		append(markRule(), "-j", "RETURN"),
 		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
 	}
 	for _, ns := range nameservers {

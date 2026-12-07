@@ -14,17 +14,23 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
-	"sigs.k8s.io/agent-sandbox/pkg/policy"
 )
 
 // fakeCommander records the rule operations it is asked for.
 type fakeCommander struct {
-	ops  []string
-	fail error
+	ops   []string
+	hosts []string
+	fail  error
 }
 
-func (f *fakeCommander) Do(op string) error {
-	f.ops = append(f.ops, op)
+func (f *fakeCommander) Restrict(hosts []string) error {
+	f.ops = append(f.ops, egressOpRestrict)
+	f.hosts = hosts
+	return f.fail
+}
+
+func (f *fakeCommander) Open() error {
+	f.ops = append(f.ops, egressOpOpen)
 	return f.fail
 }
 
@@ -32,19 +38,18 @@ var llmOnly = func(version int64) e2b.EgressPolicy {
 	return e2b.EgressPolicy{Mode: e2b.EgressLLMOnly, Hosts: []string{"llm.example.com"}, Version: version}
 }
 
-// TestEgressSwitchAppliesOnlyNewerVersions checks llm-only installs the rules
-// and sets the engine, default removes them, and a policy whose version is not
-// newer than the applied one changes nothing.
+// TestEgressSwitchAppliesOnlyNewerVersions checks llm-only restricts to its
+// hosts, default opens, and a policy whose version is not newer than the
+// applied one changes nothing.
 func TestEgressSwitchAppliesOnlyNewerVersions(t *testing.T) {
-	engine := policy.New(nil)
 	rules := &fakeCommander{}
-	sw := newEgressSwitch(engine, rules)
+	sw := newEgressSwitch(rules)
 
 	if err := sw.apply(llmOnly(2)); err != nil {
 		t.Fatal(err)
 	}
-	if cfg := engine.GetConfig(); cfg.RuntimePolicy != policy.PresetLLMOnly || !reflect.DeepEqual(cfg.AllowedEgressHosts, []string{"llm.example.com"}) {
-		t.Fatalf("engine=%+v", cfg)
+	if !reflect.DeepEqual(rules.hosts, []string{"llm.example.com"}) {
+		t.Fatalf("hosts=%v", rules.hosts)
 	}
 	if err := sw.apply(e2b.EgressPolicy{Mode: e2b.EgressDefault, Version: 1}); err != nil {
 		t.Fatal(err)
@@ -61,16 +66,13 @@ func TestEgressSwitchAppliesOnlyNewerVersions(t *testing.T) {
 	if got := sw.status(); got != (egressStatus{Supported: true, Mode: e2b.EgressDefault, Version: 3}) {
 		t.Fatalf("status=%+v", got)
 	}
-	if engine.GetConfig().RuntimePolicy == policy.PresetLLMOnly {
-		t.Fatal("engine still llm-only after default")
-	}
 }
 
 // TestEgressSwitchFailsClosed checks a rule failure leaves the applied version
 // unchanged, and llm-only without rule control is an error.
 func TestEgressSwitchFailsClosed(t *testing.T) {
 	rules := &fakeCommander{fail: errors.New("xtables lock")}
-	sw := newEgressSwitch(policy.New(nil), rules)
+	sw := newEgressSwitch(rules)
 	if err := sw.apply(llmOnly(1)); err == nil {
 		t.Fatal("apply succeeded with failing rules")
 	}
@@ -78,7 +80,7 @@ func TestEgressSwitchFailsClosed(t *testing.T) {
 		t.Fatalf("status=%+v", got)
 	}
 
-	unsupported := newEgressSwitch(policy.New(nil), nil)
+	unsupported := newEgressSwitch(nil)
 	if err := unsupported.apply(llmOnly(1)); !errors.Is(err, errEgressUnsupported) {
 		t.Fatalf("err=%v", err)
 	}
@@ -110,7 +112,7 @@ func TestPolicyFromClaimsReadsEgress(t *testing.T) {
 // TestEgressMiddlewareRefusesUnappliedPolicy checks a request whose token
 // carries a policy envd cannot apply is refused, and /egress reports state.
 func TestEgressMiddlewareRefusesUnappliedPolicy(t *testing.T) {
-	s := &Server{egress: newEgressSwitch(policy.New(nil), nil)}
+	s := &Server{egress: newEgressSwitch(nil)}
 	handler := s.egressMiddleware(http.HandlerFunc(s.handleEgress))
 
 	serve := func(p e2b.EgressPolicy) *httptest.ResponseRecorder {

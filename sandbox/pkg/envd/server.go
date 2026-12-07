@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,17 +141,8 @@ func New(cfg Config) (*Server, error) {
 		s.auditReporter = reporter
 		s.egressProxy = proxy.WithEventReporter(reporter)
 	} else if cfg.EgressOnDemand {
-		policyEngine := policy.New(defaultEgressConfig())
-		proxyCfg := egress.DefaultProxyConfig()
-		proxyCfg.ExtraBlockCIDRs = cfg.ExtraBlockCIDRs
-		proxy, err := egress.NewTransparentProxy(proxyCfg, egress.NewPolicyEngineAdapter(policyEngine))
-		if err != nil {
-			return nil, fmt.Errorf("init egress proxy: %w", err)
-		}
 		s.egressOnDemand = true
-		s.policyEngine = policyEngine
-		s.egressProxy = proxy
-		s.egress = newEgressSwitch(policyEngine, nil)
+		s.egress = newEgressSwitch(nil)
 	}
 
 	return s, nil
@@ -299,7 +291,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 		s.startWMSync(ctx)
 	} else if s.egressOnDemand {
-		s.startOnDemandEgress(ctx)
+		s.startOnDemandEgress()
 	}
 
 	srv := &http.Server{
@@ -366,31 +358,26 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
-// startOnDemandEgress starts the rule helper and the transparent proxy with no
-// rules installed, then drops the network capabilities. Without a working
-// helper the sandbox runs with open egress and reports it unsupported.
-func (s *Server) startOnDemandEgress(ctx context.Context) {
-	if err := egress.AddEnvDProxyGroup(); err != nil {
+// startOnDemandEgress connects to the egress helper started by the launcher,
+// which accepts only the launcher process; the launcher program must exec
+// envd. Without the helper the sandbox runs with open egress and reports it
+// unsupported.
+func (s *Server) startOnDemandEgress() {
+	pid, err := strconv.Atoi(os.Getenv(egressHelperPIDEnv))
+	if err != nil {
+		log.Warn("egress: on-demand control unavailable: envd was not started by the egress launcher")
+		return
+	}
+	if ppid, err := parentPIDOf(pid); err != nil || ppid != os.Getpid() {
+		log.Warn("egress: on-demand control unavailable: envd is not the egress launcher process", "helperPid", pid)
+		return
+	}
+	helper, err := dialEgressHelper(os.Getpid(), pid)
+	if err != nil {
 		log.Warn("egress: on-demand control unavailable", "error", err)
 		return
 	}
-	helper, err := startEgressHelper()
-	if err == nil {
-		if err = helper.Do(egressOpProbe); err == nil {
-			s.egress = newEgressSwitch(s.policyEngine, helper)
-		}
-	}
-	if err != nil {
-		log.Warn("egress: on-demand control unavailable", "error", err)
-	}
-	if err := egress.DropNetCapabilities(); err != nil {
-		log.Warn("egress: capability drop failed (non-fatal in dev)", "error", err)
-	}
-	go func() {
-		if err := s.egressProxy.Run(ctx); err != nil {
-			log.Error("egress: proxy exited with error", "error", err)
-		}
-	}()
+	s.egress = newEgressSwitch(helper)
 }
 
 // startWMSync starts the egress audit uploader and the policy syncer, which

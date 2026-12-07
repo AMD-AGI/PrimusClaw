@@ -11,14 +11,28 @@ import (
 	"testing"
 )
 
-// TestRestrictRulesKeepRepliesAndDNSAndRejectTheRest checks the filter chain
-// lets through loopback, EnvD, replies to inbound connections and DNS to the
-// nameservers, and rejects every other packet a user process originates.
-func TestRestrictRulesKeepRepliesAndDNSAndRejectTheRest(t *testing.T) {
-	got := restrictRules("127.0.0.0/8", "15534", []string{"10.96.0.10"})
+// TestRestrictNatRulesRedirectUnmarkedTCP checks only TCP without the proxy
+// mark, off loopback and not DNS, is redirected to the proxy.
+func TestRestrictNatRulesRedirectUnmarkedTCP(t *testing.T) {
 	want := [][]string{
 		{"-d", "127.0.0.0/8", "-j", "RETURN"},
-		{"-m", "owner", "--gid-owner", "15534", "--suppl-groups", "-j", "RETURN"},
+		{"-m", "mark", "--mark", "0x5eb0", "-j", "RETURN"},
+		{"-p", "tcp", "--dport", "53", "-j", "RETURN"},
+		{"-p", "tcp", "-j", "REDIRECT", "--to-ports", "18080"},
+	}
+	if got := restrictNatRules(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("rules:\n%v\nwant:\n%v", got, want)
+	}
+}
+
+// TestRestrictRulesKeepRepliesAndDNSAndRejectTheRest checks the filter chain
+// lets through loopback, the marked proxy, replies to inbound connections and
+// DNS to the nameservers, and rejects every other outbound packet.
+func TestRestrictRulesKeepRepliesAndDNSAndRejectTheRest(t *testing.T) {
+	got := restrictRules("127.0.0.0/8", []string{"10.96.0.10"})
+	want := [][]string{
+		{"-d", "127.0.0.0/8", "-j", "RETURN"},
+		{"-m", "mark", "--mark", "0x5eb0", "-j", "RETURN"},
 		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
 		{"-d", "10.96.0.10", "-p", "udp", "--dport", "53", "-j", "RETURN"},
 		{"-d", "10.96.0.10", "-p", "tcp", "--dport", "53", "-j", "RETURN"},
