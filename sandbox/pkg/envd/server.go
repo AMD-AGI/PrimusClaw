@@ -47,22 +47,21 @@ var shutdownHardExitGrace = 2 * time.Second
 
 // Server is the EnvD HTTP server.
 type Server struct {
-	workspace      string
-	port           int
-	auth           *authManager    // Phase 3: JWT auth manager (nil publicKey = auth disabled)
-	session        *sessionContext // sandbox id + Router JWT captured from the first request
-	tmuxWidth      int
-	tmuxHeight     int
-	egressProxy    *egress.TransparentProxy // §4.1: transparent proxy for outbound traffic control
-	egressEnabled  bool
-	policyEngine   *policy.Engine // §4.1: egress policy engine (nil when egress disabled)
-	auditReporter  *egressAuditReporter
-	egressOnDemand bool
-	egress         *egressSwitch // egress policy set by Router tokens (nil unless on demand)
-	drainTimeout   time.Duration
-	jobs           *jobRegistry
-	podUID         string
-	instanceID     string
+	workspace     string
+	port          int
+	auth          *authManager    // Phase 3: JWT auth manager (nil publicKey = auth disabled)
+	session       *sessionContext // sandbox id + Router JWT captured from the first request
+	tmuxWidth     int
+	tmuxHeight    int
+	egressProxy   *egress.TransparentProxy // §4.1: transparent proxy for outbound traffic control
+	egressEnabled bool
+	policyEngine  *policy.Engine // §4.1: egress policy engine (nil when egress disabled)
+	auditReporter *egressAuditReporter
+	egress        *egressSwitch // egress policy set by Router tokens (nil when EgressEnabled)
+	drainTimeout  time.Duration
+	jobs          *jobRegistry
+	podUID        string
+	instanceID    string
 }
 
 // Config holds EnvD configuration.
@@ -73,9 +72,6 @@ type Config struct {
 	TMuxHeight      int
 	EgressEnabled   bool     // §4.1: enable transparent proxy + SSRF protection
 	ExtraBlockCIDRs []string // §4.1: additional CIDRs to block, beyond the built-in lists in egress/ssrf.go
-	// EgressOnDemand starts with open egress and lets Router tokens restrict
-	// it; ignored when EgressEnabled is set.
-	EgressOnDemand bool
 	// Shutdown drain budget; zero takes defaultShutdownDrainTimeout. Must stay
 	// under the pod's termination grace, or the drain ends in a SIGKILL.
 	ShutdownDrainTimeout time.Duration
@@ -140,8 +136,7 @@ func New(cfg Config) (*Server, error) {
 		reporter := newEgressAuditReporter(s.session)
 		s.auditReporter = reporter
 		s.egressProxy = proxy.WithEventReporter(reporter)
-	} else if cfg.EgressOnDemand {
-		s.egressOnDemand = true
+	} else {
 		s.egress = newEgressSwitch(nil)
 	}
 
@@ -290,7 +285,7 @@ func (s *Server) Run(ctx context.Context) error {
 		}()
 
 		s.startWMSync(ctx)
-	} else if s.egressOnDemand {
+	} else {
 		s.startOnDemandEgress()
 	}
 
@@ -365,7 +360,7 @@ func (s *Server) Run(ctx context.Context) error {
 func (s *Server) startOnDemandEgress() {
 	pid, err := strconv.Atoi(os.Getenv(egressHelperPIDEnv))
 	if err != nil {
-		log.Warn("egress: on-demand control unavailable: envd was not started by the egress launcher")
+		log.Info("egress: on-demand control unavailable: envd was not started by the egress launcher")
 		return
 	}
 	if ppid, err := parentPIDOf(pid); err != nil || ppid != os.Getpid() {
