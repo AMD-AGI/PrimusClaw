@@ -100,6 +100,7 @@ export const LEADER_LOCK_IDS = {
   sessionCleanup: 8_264_179_233_103,
   sessionRetention: 8_264_179_233_104,
   legacyEventIds: 8_264_179_233_105,
+  codeChangeExpiry: 8_264_179_233_106,
 } as const;
 
 /**

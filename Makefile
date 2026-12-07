@@ -10,7 +10,6 @@
 #   verify-claw       -> .github/workflows/tests.yml, job "claw"
 #   verify-sandbox    -> .github/workflows/tests.yml, job "sandbox"
 #   verify-python     -> .github/workflows/tests-coverage.yml
-#   verify-docs       -> .github/workflows/docs.yml
 #   verify-lint       -> .github/workflows/lint.yaml + public-tree-scan.yaml
 #
 # CodeQL is the one required check with no local equivalent. The image builds
@@ -50,7 +49,6 @@ help:
 	@echo "  make verify-claw        Claw workspaces: build + test + hands-mcp example"
 	@echo "  make verify-sandbox     Sandbox: go build + vet + test"
 	@echo "  make verify-python      Python unit suites (deploy/litellm)"
-	@echo "  make verify-docs        Sphinx build with warnings as errors"
 	@echo "  make verify-lint        repo lint scripts, gofmt, public tree scan, REUSE"
 	@echo
 	@echo "  make demo               run Hands over MCP end to end (no cluster/GPU/LLM key)"
@@ -59,7 +57,7 @@ help:
 	@echo "The Node version is pinned in claw/.nvmrc; Go reads sandbox/go.mod."
 
 .PHONY: verify
-verify: verify-lint verify-claw verify-sandbox verify-python verify-docs
+verify: verify-lint verify-claw verify-sandbox verify-python
 	@echo
 	@echo "verify: all targets passed"
 
@@ -122,24 +120,6 @@ verify-python:
 	fi
 	@python3 -m pytest deploy/litellm/tests
 
-# --- Docs --------------------------------------------------------------------
-
-.PHONY: verify-docs
-verify-docs:
-	$(call require,PY,python3)
-	@echo "==> docs: sphinx -W"
-	@if ! python3 -c "import sphinx" >/dev/null 2>&1; then \
-		echo "error: sphinx not installed. Run: pip install -r docs/requirements.txt" >&2; \
-		exit 1; \
-	fi
-	@python3 -m sphinx -b html -W --keep-going docs docs/_build/html
-	@modules=$$(grep -ro 'id="module-' docs/_build/html/api | wc -l); \
-	echo "    documented modules: $$modules"; \
-	if [ "$$modules" -lt 10 ]; then \
-		echo "error: API reference collapsed to $$modules modules (expected >= 10)" >&2; \
-		exit 1; \
-	fi
-
 # --- Lint --------------------------------------------------------------------
 
 .PHONY: verify-lint
@@ -199,7 +179,6 @@ demo:
 
 .PHONY: clean
 clean:
-	@rm -rf docs/_build
 	@cd claw && npm run clean 2>/dev/null || rm -rf packages/*/dist
 	@if [ -n "$(GO)" ]; then $(MAKE) -C sandbox clean; fi
 	@echo "clean: done"

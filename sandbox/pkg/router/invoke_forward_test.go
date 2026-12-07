@@ -12,9 +12,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
@@ -31,14 +37,21 @@ type forwardPair struct {
 	envdPath   *atomic.Value
 	envdAPIKey *atomic.Value
 	execIDHit  *atomic.Int32
+	clusterHit *atomic.Int32
 }
 
 // newForwardPair builds a global Router that locates forwardSession on cluster cluster-a
 // and a cluster-a Router in upstream-only mode that serves it.
 func newForwardPair(t *testing.T, caller string) *forwardPair {
 	t.Helper()
+	return newForwardPairFor(t, caller, forwardSession)
+}
+
+// newForwardPairFor is newForwardPair for the sandbox session.
+func newForwardPairFor(t *testing.T, caller, session string) *forwardPair {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
-	p := &forwardPair{envdHits: &atomic.Int32{}, envdPath: &atomic.Value{}, envdAPIKey: &atomic.Value{}, execIDHit: &atomic.Int32{}}
+	p := &forwardPair{envdHits: &atomic.Int32{}, envdPath: &atomic.Value{}, envdAPIKey: &atomic.Value{}, execIDHit: &atomic.Int32{}, clusterHit: &atomic.Int32{}}
 
 	envd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.envdHits.Add(1)
@@ -56,7 +69,7 @@ func newForwardPair(t *testing.T, caller string) *forwardPair {
 	t.Cleanup(execID.Close)
 	execStore := store.NewMemoryStore()
 	if err := execStore.StoreSandbox(context.Background(), &store.SandboxInfo{
-		SessionID: forwardSession, Namespace: "ws-a", UserID: "u1",
+		SessionID: session, Namespace: "ws-a", UserID: "u1",
 		PodIP: envdHost(t, envd), PodPort: envdPort(t, envd),
 	}); err != nil {
 		t.Fatal(err)
@@ -78,7 +91,10 @@ func newForwardPair(t *testing.T, caller string) *forwardPair {
 	if err := p.exec.SetUpstreamOnly(true); err != nil {
 		t.Fatal(err)
 	}
-	p.cluster = httptest.NewServer(p.exec.engine)
+	p.cluster = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.clusterHit.Add(1)
+		p.exec.engine.ServeHTTP(w, r)
+	}))
 	t.Cleanup(p.cluster.Close)
 
 	globalID := httptest.NewServer(introspectAnswer(caller, caller+"@example.com"))
@@ -93,7 +109,7 @@ func newForwardPair(t *testing.T, caller string) *forwardPair {
 		t.Fatal(err)
 	}
 	p.global.WithWorkloadLocator(func(_ context.Context, name string) (string, string, string, error) {
-		if name != forwardSession {
+		if name != session {
 			return "", "", "", store.ErrNotFound
 		}
 		return "cluster-a", "ws-a", "u1", nil
@@ -101,6 +117,25 @@ func newForwardPair(t *testing.T, caller string) *forwardPair {
 	p.front = httptest.NewServer(p.global.engine)
 	t.Cleanup(p.front.Close)
 	return p
+}
+
+// grantsWith returns a grant service whose one grant records refs.
+func grantsWith(t *testing.T, refs ...runtimev1alpha1.GrantSandboxRef) *grant.Service {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&runtimev1alpha1.SandboxGrant{}).Build()
+	g := &runtimev1alpha1.SandboxGrant{ObjectMeta: metav1.ObjectMeta{Name: "gr-owner", Namespace: "ns"}}
+	if err := cl.Create(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+	g.Status.Sandboxes = refs
+	if err := cl.Status().Update(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+	return grant.New(grant.Options{Client: cl, Namespace: "ns", Now: time.Now})
 }
 
 // invoke posts an execute call for session to base with the given bearer credential.
@@ -255,7 +290,7 @@ func TestUpstreamOnlyRejectsDirectCaller(t *testing.T) {
 
 func TestInvokeTokenIsBoundToItsSession(t *testing.T) {
 	p := newForwardPair(t, "u1")
-	token, err := p.global.jwt.generateInvokeToken("claw-other", "cluster-a", "ws-a", "u1", "", "default")
+	token, err := p.global.jwt.generateInvokeToken("claw-other", "cluster-a", "ws-a", "u1", "", "default", invokePolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +302,7 @@ func TestInvokeTokenIsBoundToItsSession(t *testing.T) {
 
 func TestInvokeTokenForAnotherClusterIsRejected(t *testing.T) {
 	p := newForwardPair(t, "u1")
-	token, err := p.global.jwt.generateInvokeToken(forwardSession, "other", "ws-a", "u1", "", "default")
+	token, err := p.global.jwt.generateInvokeToken(forwardSession, "other", "ws-a", "u1", "", "default", invokePolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,5 +538,78 @@ func TestSetUpstreamOnlyRequiresUpstreamKey(t *testing.T) {
 	}
 	if err := s.SetUpstreamOnly(false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestE2BMetricsLogsAndExtensionRoutesReachTheGate checks the Router serves the
+// E2B metrics and logs routes and the /ext/v1 sandbox routes through the E2B
+// key gate.
+func TestE2BMetricsLogsAndExtensionRoutesReachTheGate(t *testing.T) {
+	s := &Server{store: store.NewMemoryStore()}
+	s.setupRoutes()
+	for _, path := range []string{
+		"/sandboxes/sbx-1/metrics", "/v2/sandboxes/sbx-1/metrics",
+		"/sandboxes/sbx-1/logs", "/v2/sandboxes/sbx-1/logs",
+		"/ext/v1/sandboxes", "/ext/v1/sandboxes/sbx-1",
+	} {
+		rec := httptest.NewRecorder()
+		s.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "invalid_key") {
+			t.Fatalf("%s=%d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+const grantSession = "sbx-remote"
+
+// newGrantForwardPair is a forward pair for grantSession whose managing Router
+// records refs and whose cluster Router records no grant sandbox.
+func newGrantForwardPair(t *testing.T, refs ...runtimev1alpha1.GrantSandboxRef) *forwardPair {
+	t.Helper()
+	p := newForwardPairFor(t, "u1", grantSession)
+	p.global.grants = grantsWith(t, refs...)
+	p.exec.grants = grantsWith(t)
+	return p
+}
+
+func TestForwardedGrantSandboxNeedsNoClusterGrantRecord(t *testing.T) {
+	p := newGrantForwardPair(t, runtimev1alpha1.GrantSandboxRef{ID: grantSession, State: runtimev1alpha1.SandboxRunning})
+	status, body := invoke(t, p.front.URL, grantSession, "ak-owner")
+	if status != http.StatusOK || body != "from-envd" {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+}
+
+func TestForwardRefusesSealedGrantSandboxAtManagingRouter(t *testing.T) {
+	p := newGrantForwardPair(t, runtimev1alpha1.GrantSandboxRef{ID: grantSession, State: runtimev1alpha1.SandboxRunning, Sealed: true})
+	status, body := invoke(t, p.front.URL, grantSession, "ak-owner")
+	if status != http.StatusForbidden || errorCode(body) != "sealed_denied" {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+	if p.clusterHit.Load() != 0 || p.envdHits.Load() != 0 {
+		t.Fatalf("sealed sandbox forwarded: cluster=%d envd=%d", p.clusterHit.Load(), p.envdHits.Load())
+	}
+}
+
+func TestForwardRefusesGrantSandboxWithoutRecordAtManagingRouter(t *testing.T) {
+	p := newGrantForwardPair(t)
+	status, body := invoke(t, p.front.URL, grantSession, "ak-owner")
+	if status != http.StatusForbidden || errorCode(body) != "sandbox_grant_missing" {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+	if p.clusterHit.Load() != 0 {
+		t.Fatalf("sandbox without a grant record forwarded %d times", p.clusterHit.Load())
+	}
+}
+
+func TestClusterRouterRefusesSealedInvokeToken(t *testing.T) {
+	p := newGrantForwardPair(t)
+	token, err := p.global.jwt.generateInvokeToken(grantSession, "cluster-a", "ws-a", "u1", "", "default", invokePolicy{Sealed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body := invoke(t, p.cluster.URL, grantSession, token)
+	if status != http.StatusForbidden || errorCode(body) != "sealed_denied" || p.envdHits.Load() != 0 {
+		t.Fatalf("status=%d body=%s envd=%d", status, body, p.envdHits.Load())
 	}
 }

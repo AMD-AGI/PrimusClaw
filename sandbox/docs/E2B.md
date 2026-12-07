@@ -27,6 +27,7 @@ The public Ingress forwards these path prefixes to the Router as they are, with 
 | ------------------------ | ----------------------------------------- | ------------------------------------------------ |
 | `/sandboxes`             | E2B control plane                         | `https://<safe-host>/sandboxes`                  |
 | `/v2/sandboxes`          | E2B control plane (SDK 2.51+ create and connect) | `https://<safe-host>/v2/sandboxes`        |
+| `/ext/v1/sandboxes`      | Sandbox extension routes (see [Extension routes](#extension-routes)) | `https://<safe-host>/ext/v1/sandboxes` |
 | `/files`, `/api/files`   | Data plane file read and write            | `https://<safe-host>/files?path=/etc/os-release` |
 | `/process.Process`       | Data plane process RPC                    | `https://<safe-host>/process.Process/Start`      |
 | `/filesystem.Filesystem` | Data plane filesystem RPC                 | `https://<safe-host>/filesystem.Filesystem/ListDir` |
@@ -55,7 +56,7 @@ A sandbox runs in a SaFE workspace the caller belongs to.
 - A workspace the caller does not belong to returns `403 user_not_in_workspace`.
 - The workspace allows the `Sandbox` workload scope; otherwise SaFE refuses the sandbox Workload.
 
-Create metadata keys start with `agent-sandbox.io/`, `claw.io/` or `hyperloom.`. Any other key returns `403 metadata_not_allowed`. Platform keys (`agent-sandbox.io/node-name`, `owner-user-id`, `same-node`, `preferred-node`, `nodes`, `signing-public-key`) return `403 metadata_reserved`.
+Create metadata is free-form: every key is stored and returned as given. The platform keys (`agent-sandbox.io/node-name`, `owner-user-id`, `same-node`, `preferred-node`, `nodes`, `signing-public-key`, `cluster-kind`, `ssh-key-sealed`) are written by the control plane only; a create that sets one has it dropped. The same names without the `agent-sandbox.io/` prefix are ordinary keys.
 
 ## Templates
 
@@ -65,10 +66,11 @@ A template id has the form `e2b-<name>-g<gpus>`, one per GPU count listed for th
 
 A template fixes:
 
-- the image, pinned by digest; the caller cannot change it;
+- the image, pinned by digest; the caller cannot change it unless the template sets `overrides`;
 - the startup steps and environment;
 - `acceptedEnvs`: the only environment variables a caller may pass; others return `403 env_not_allowed`;
-- `sealed`, `inputs`, `outputs`: the sealed mode and its directories.
+- `sealed`, `inputs`, `outputs`: the sealed mode and its directories;
+- `cluster`: a sandbox of one or more pods grouped in roles (see [Cluster templates](#cluster-templates)).
 
 Sealed rules:
 
@@ -119,6 +121,88 @@ A SaFE Workload takes one CPU and one memory value per sandbox: it is sent the l
 The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) and nothing is registered when a value is zero, negative or not a quantity, a request exceeds its limit, `gpu.sharedMemory` exceeds the memory limit, `resources` on a GPU template names anything other than `cpu`, `memory` and `ephemeral-storage` (the GPU count is not set there), `gpu` sets a key other than `sharedMemory`, `count`, `product` and `resourceName`, or a template without GPU counts sets `gpu.sharedMemory`. A template without GPU counts keeps its `resources` as written; its `cpu`, `memory` and `ephemeral-storage` are checked the same way.
 
 `gpu.count`, `gpu.product` and `gpu.resourceName` (the CodeInterpreter `gpu` fields) are accepted and ignored, as before: the card count is `perGpuCount` and the resource is `amd.com/gpu`. A policy stored with them keeps applying.
+
+### Overrides
+
+A template may let a create replace its image and resources with the top-level spec field `overrides`:
+
+```json
+{
+  "fromImage": "<image>@sha256:<digest>",
+  "overrides": {
+    "image": { "allowed": true, "registries": ["docker.io/rocm/primusclaw", "harbor.x/primus-claw"] },
+    "resources": {
+      "max": { "cpu": "96", "memory": "1024Gi", "ephemeral-storage": "400Gi" },
+      "gpuCounts": [0, 1, 2, 4, 8]
+    }
+  }
+}
+```
+
+| Field                        | Meaning                                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------------------- |
+| `image.allowed`              | `true` lets a create set `image`                                                              |
+| `image.registries`           | An entry with a path (`host/project`) admits that image and images under it followed by `/`, `:` or `@`; a bare host entry admits images under it followed by `/`. An empty list admits no image |
+| `resources.max`              | Upper bound of `cpu`, `memory` and `ephemeral-storage`; a resource not listed cannot be set    |
+| `resources.gpuCounts`        | The GPU counts a create may choose                                                            |
+
+The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `overrides` is set on a sealed template, a registry entry is empty, a `max` value is not a positive quantity or names a resource other than `cpu`, `memory` and `ephemeral-storage`, or a GPU count is negative. On a grant, every GPU count in `gpuCounts` must also be within the attestation `maxGpusPerSandbox`.
+
+### Cluster templates
+
+A template with the top-level spec field `cluster` creates one SaFE Workload of the given kind, whose pods are grouped in roles, instead of one sandbox pod. A cluster may be a single pod (one role with `replicas: 1`):
+
+```json
+{
+  "fromImage": "<image>@sha256:<digest>",
+  "cluster": {
+    "kind": "RayJob",
+    "acceptedEnvs": ["MODEL"],
+    "service": { "port": 8000 },
+    "roles": [
+      { "name": "head", "replicas": 1, "gpus": 8, "cpu": "64", "memory": "512Gi", "ssh": true,
+        "entryPoint": "ray start --head --block" },
+      { "name": "worker", "replicas": 1, "maxReplicas": 16, "gpus": 8, "gpuCounts": [4],
+        "cpu": "64", "memory": "512Gi", "max": { "cpu": "96", "memory": "1024Gi" },
+        "ssh": true, "acceptedEnvs": ["NCCL_DEBUG"], "entryPoint": "ray start --address=$HEAD --block" }
+    ]
+  }
+}
+```
+
+| Field                   | Meaning                                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `kind`                  | Workload kind: `RayJob`, `InferaDeployment`, `SGLangRouter` or `Atom`                                     |
+| `roles`                 | 1 to 8 roles; each role is one Workload resource with its own replicas, size and entry point             |
+| `service.port`          | Port of the ClusterIP Service in front of the cluster; `0` or unset picks a port from 20000 to 24999      |
+| `service.extraSelectors`| Extra pod labels the Service selects                                                                      |
+| `options`               | Kind options a create may replace; `InferaDeployment` reads `backendFramework` and `kvTransferBackend`, other kinds read none |
+| `acceptedEnvs`          | Env names a create may set for every pod through `topology.env`; `*` accepts any name the control plane does not set |
+
+Role fields:
+
+| Field              | Meaning                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `name`             | DNS label, unique in the template                                                                    |
+| `replicas`         | Default pod count, at least 1                                                                        |
+| `maxReplicas`      | Largest pod count a create may ask for; unset keeps `replicas` fixed                                 |
+| `gpus`             | GPUs per pod                                                                                         |
+| `gpuCounts`        | Other GPU counts per pod a create may choose                                                         |
+| `cpu`, `memory`    | Size per pod (required)                                                                              |
+| `ephemeralStorage` | Pod storage per pod                                                                                  |
+| `sharedMemory`     | `/dev/shm` per pod                                                                                   |
+| `max`              | Upper bound of `cpu`, `memory` and `ephemeral-storage` a create may ask for; a resource not listed cannot be changed |
+| `rdmaResource`     | RDMA resource of the Workload resource                                                               |
+| `entryPoint`       | Shell script the pod runs; empty keeps the image entry point                                        |
+| `ssh`              | The pod runs sshd for the sandbox SSH key; at most 3 roles                                           |
+| `idle`             | The role starts idle (`InferaDeployment` only)                                                       |
+| `acceptedEnvs`     | Env names a create may set for this role through `topology.roles.<name>.env`                         |
+
+A role entry point runs with `MN_ROLE` (the role name), `MN_SERVICE_PORT` (the Service port), the role env from the create, on a role with GPUs `ROCR_VISIBLE_DEVICES` (`0` to the role GPU count minus one), and, on an SSH role, `MN_SSH_PORT` (the sshd port of the pod); a pod whose sshd does not start exits with status 1. Every pod gets the template env and its `env` steps, the `topology.env` of the create, `E2B_SANDBOX_ID`, and on a cluster with an SSH role `MN_SSH_AUTHORIZED_KEY`. Neither the cluster nor a role `acceptedEnvs` can list names starting with `MN_` or `E2B_SANDBOX_ID`; the control plane sets them.
+
+The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `cluster` is set on a sealed template, `kind` is not listed above, a role name is not a DNS label or is repeated, `replicas` is below 1 or above `maxReplicas`, a role allows more than 256 pods, `gpus` or a `gpuCounts` entry is negative or above 64, `cpu` or `memory` is missing or not a positive quantity, `max` names a resource other than `cpu`, `memory` and `ephemeral-storage`, more than 3 roles set `ssh`, an SSH role allows more than 10 pods (`maxReplicas`, else `replicas`), a role sets `ssh` or `acceptedEnvs` without `entryPoint`, a role `sharedMemory` exceeds its `memory`, `idle` is set on a kind other than `InferaDeployment`, an option is not read by the kind, or an accepted env name is invalid or set by the control plane, the template sets `run` or `workdir` steps in either spec form (cluster pods run the role entry points; put such setup there), or the template sets `overrides.resources` (role resources are set by `topology`). On a grant, the largest GPU total a create may ask for, the sum over roles of the largest of `gpus` and `gpuCounts` times `maxReplicas` (else `replicas`), must be within the attestation `maxGpusPerSandbox`.
+
+Cluster pods run no envd: `commands` and `files` of the SDK do not reach them. Control them over SSH (see [Cluster create](#cluster-create)).
 
 ### User templates
 
@@ -229,10 +313,154 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
-- An expired sandbox is reclaimed. Kill releases the quota at once.
+- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
+- An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
 - A `system-admin` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
+
+## Create options
+
+A create that sets none of the fields and metadata keys below behaves as described above.
+
+### Image and resources
+
+`POST /sandboxes` accepts two optional fields, applied when the template `overrides` allow them:
+
+```json
+{
+  "templateID": "<template-id>",
+  "image": "docker.io/rocm/primusclaw:<tag>",
+  "resources": { "cpu": "32", "memory": "256Gi", "gpu": "2", "ephemeralStorage": "200Gi", "ephemeralStorageLimit": "400Gi" }
+}
+```
+
+Each field replaces the template value; an empty field keeps it. `cpu`, `memory` and `ephemeralStorage` are Kubernetes quantities greater than zero and at most the template `max`; `gpu` is a whole number listed in `gpuCounts`. `ephemeralStorageLimit` sets an ephemeral-storage limit above the request: it requires `ephemeralStorage` in the same create, is at least that value, and is at most the template `max` of `ephemeral-storage`. The GPU quota is charged for the GPU count the sandbox runs with.
+
+The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets in `status.sandboxes[].resources`, and the sandbox detail and list report `cpuCount`, `memoryMB` and `diskSizeMB` from them in place of the template values.
+
+- A malformed value (not a quantity, zero or negative, a GPU count that is not a whole number) returns `400 invalid_sandbox`.
+- Any override on a template without `overrides`, on a sealed template, or outside what `overrides` allows returns `403 override_not_allowed`.
+
+### Metadata keys
+
+| Key                                | Value                  | Effect                                                                 |
+| ---------------------------------- | ---------------------- | ---------------------------------------------------------------------- |
+| `agent-sandbox.io/label.<key>`     | label value            | Workload label `<key>=<value>`                                         |
+| `agent-sandbox.io/node-labels`     | `k=v,k=v`              | Required node labels, merged into the Workload `customerLabels`        |
+| `agent-sandbox.io/priority`        | `0`, `1` or `2`        | Workload priority; default `2`                                         |
+| `agent-sandbox.io/async`           | `true` or `false`      | `true` returns `202` before the sandbox is running                     |
+
+A value below that is invalid, reserved or not allowed is not applied; the key is kept as plain metadata and the create goes on.
+
+- `label.<key>`: applied when the key is a Kubernetes qualified name, the value a label value, and the key matches an entry of `controlplane.config.e2bLabelKeyPrefixes` (`E2B_LABEL_KEY_PREFIXES`, comma-separated): an entry ending in `/` (`team/`) matches every key under it; any other entry (`primus-claw/session-id`) matches that key and the keys under it. List the exact keys a deployment needs. With no entries configured no `label.*` key is applied. Labels the platform writes (`primus-safe.*`, `agent-sandbox.io/*`, `primus-claw/owner-session-id`) are reserved, and `primus-claw/session-id` is reserved for grant keys. Any other allowed label carries the value the caller states: a reader that takes a label as identity checks the owner label `primus-safe.user.id`. The E2B list returns only the caller's own sandboxes.
+- `node-labels`: applied when each key and value is a Kubernetes label key and value, a key appears once, and no key is reserved (`excluded-nodes`, `specified-nodes`, `kubernetes.io/hostname`, `autopilot.amd.com/w`, `safe-exec.amd.com/w`, keys starting with `primus-safe.`); else none is applied.
+- `priority`: applied when it is an integer from 0 to 2.
+- `async`: on when it is `true`.
+- A sealed template applies no `label.*`, `node-labels` or `priority`.
+- `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them has them dropped. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
+
+### Async create
+
+With `agent-sandbox.io/async: "true"` the create returns `202 Accepted` once the quota is charged. The body carries `sandboxID`, `templateID`, `envdAccessToken`, `metadata` and `state: "pending"`. The control plane keeps placing the sandbox with the same pending timeout; a sandbox that fails or is not running in time is ended.
+
+- A replay of the idempotency key returns `202` with `state: "pending"` while the sandbox is pending, `201` once it runs, and `410 idempotency_key_spent` after it ended.
+- `DELETE /sandboxes/{id}` of a pending sandbox ends it as `killed` and removes its Workload.
+- The placement is cancelled on the control-plane replica that runs it. With several replicas, a `DELETE` served by another replica ends the sandbox; a Workload the placement submits afterwards is deleted when the placement finds the sandbox ended, or by the leftover sweep.
+- The E2B routes find only a running sandbox: `GET /sandboxes/{id}`, `POST /sandboxes/{id}/connect`, `POST /sandboxes/{id}/timeout`, metrics and logs return `404 sandbox_not_found` for a pending or ended sandbox, and `GET /sandboxes` does not list it. Its state is read on the [extension routes](#extension-routes).
+
+### Extension routes
+
+These routes are not part of the E2B API. They take the same keys as the E2B routes and report a sandbox in every state, created with or without `async`.
+
+| Method | Path                           | Response                                                                 |
+| ------ | ------------------------------ | ------------------------------------------------------------------------ |
+| GET    | `/ext/v1/sandboxes/{id}`       | `200` with the sandbox detail in any state; `404 sandbox_not_found` for a sandbox of another role or user |
+| GET    | `/ext/v1/sandboxes`            | `200` with a JSON array, as `GET /sandboxes`; `state` also takes `pending` |
+
+The detail is the `GET /sandboxes/{id}` body with these fields:
+
+| `state`   | Extra fields                                                                                                 |
+| --------- | ------------------------------------------------------------------------------------------------------------ |
+| `pending` | no `endAt`, since the timeout counts from running; `startedAt` is the create time; `queuePosition`: the Workload queue position, when known; `pendingReason`: the Workload status text, up to 4096 bytes; `workloadPhase`: the Workload phase, when known; `pendingPods` and `pods`: the Workload pods |
+| `running` | `workloadPhase` and `pods`, when the Workload is read                                                        |
+| `ended`   | `endReason`: the end reason, such as `killed`, `pending_timeout: ...`, `sandbox_create_failed: ...` or `workload_finished: ...`; `endPod`: the pod the sandbox ended with, when known; `endAt` is the end time |
+
+Each `pendingPods` entry carries `name`, `phase`, `node`, `hostIP`, `podIP`, `startTime` and `containerCount`, each when SaFE reports it. A pod with a node, an IP, a start time or containers has been scheduled.
+
+Each `pods` entry carries `name`, `phase`, `node`, `hostIP`, `podIP`, `startTime`, `endTime`, `message` (the pod failure message) and `containers`, each when SaFE reports it; a container carries `name` and, once terminated, `exitCode`, `reason` (such as `OOMKilled`) and `message`.
+
+`endPod` is the failed pod that ended last, else the pod that ended last: `name`, `node`, `phase`, `message`, and the `exitCode` and `reason` of its first container that exited non-zero, else of its first container that reports an exit code. It is recorded for a create that failed and for a sandbox ended as `workload_finished`.
+
+A running sandbox whose Workload reaches `Failed`, `Succeeded` or `Stopped` is ended by the control plane, on the next read of the sandbox or the next grant reconcile: it ends as `workload_finished: <failure text>`, its quota is released, and its Workload is deleted. The failure text names the Workload phase and the failure SaFE reports, such as a container exit or a lost node.
+
+`GET /sandboxes` lists running sandboxes. The `state` query takes `running` and `paused`, comma-separated or repeated; no sandbox is paused. `GET /ext/v1/sandboxes` also takes `pending` and lists a pending sandbox with the fields above. Ended sandboxes are not listed. The `metadata` query matches caller metadata, including `agent-sandbox.io/label.<key>`, for example `GET /ext/v1/sandboxes?metadata=agent-sandbox.io%2Flabel.primus-claw%2Fsession%3Ds1&state=running,pending`.
+
+`GET /sandboxes/{id}/metrics` returns `200` with an empty array: no sandbox metrics are collected. `GET /sandboxes/{id}/logs` returns `200` with empty `logs` and `logEntries`.
+
+### Cluster create
+
+A create on a cluster template may change its roles with `topology`, within the template bounds. A create without `topology` runs the template defaults.
+
+```json
+{
+  "templateID": "<cluster-template-id>",
+  "topology": {
+    "roles": {
+      "worker": { "replicas": 4, "gpus": 4, "cpu": "96", "env": { "NCCL_DEBUG": "INFO" } }
+    },
+    "options": {},
+    "env": { "MODEL": "<model>" }
+  }
+}
+```
+
+| Field                         | Meaning                                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------------------- |
+| `roles.<name>.replicas`       | Pod count, from 1 to the role `maxReplicas`                                               |
+| `roles.<name>.gpus`           | GPUs per pod: the role `gpus` or a value in its `gpuCounts`                                |
+| `roles.<name>.cpu`, `memory`, `ephemeralStorage` | Size per pod, at most the role `max`                                   |
+| `roles.<name>.sharedMemory`   | `/dev/shm` per pod, at most the role memory                                               |
+| `roles.<name>.multinode`      | The role pods form one group spanning `replicas` nodes; the create decides, the template does not bound it. Read only by `InferaDeployment` |
+| `roles.<name>.env`            | Env exported in the role entry point; names must be in the role `acceptedEnvs`            |
+| `options`                     | Replaces template options of the same key; a key the template does not set is refused     |
+| `env`                         | Env for every pod; names must be in the cluster `acceptedEnvs`                            |
+
+- A role name not in the template, `topology` on a template without `cluster`, `resources` on a cluster template, `multinode` on a kind other than `InferaDeployment`, a value that is not a positive quantity, or a value with a control character returns `400 invalid_sandbox`.
+- A value outside the template bounds, an option the template does not set, or a `memory` below the role `sharedMemory` returns `403 override_not_allowed`; an env name not accepted returns `403 env_not_allowed`.
+- The GPU quota is charged for the sum of `replicas` x `gpus` over all roles.
+- The cluster is running once every role has as many live pods as `replicas`. The pending timeout and `async` apply as for one pod.
+
+Every pod of an SSH role that is not `multinode` runs sshd on the same port. A role with `rdmaResource` runs on the host network, so two of its pods on one node collide on that port and the second pod fails; such a role with more than one replica sizes each pod to take a whole node.
+
+When a role sets `ssh`, the control plane generates an SSH key pair per sandbox. The private key is returned as `sshPrivateKey` (PEM) by the create, by a replay of its idempotency key and by `POST /sandboxes/{id}/connect`; it is stored sealed and never appears in `metadata`. It ends with the sandbox.
+
+`GET /sandboxes/{id}` of a running cluster sandbox carries `cluster`:
+
+```json
+{
+  "cluster": {
+    "kind": "RayJob",
+    "serviceURL": "http://<sandbox-id>.<workspace>.svc.cluster.local:8000",
+    "sshUser": "root",
+    "roles": {
+      "head":   [{ "name": "<pod>", "ip": "10.0.0.8", "node": "<node>", "index": 0, "sshPort": 25010 }],
+      "worker": [{ "name": "<pod>", "ip": "10.0.0.9", "node": "<node>", "index": 0, "sshPort": 25020 }]
+    }
+  }
+}
+```
+
+| Field            | Meaning                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------ |
+| `kind`           | Workload kind                                                                        |
+| `serviceURL`     | In-cluster URL of the cluster Service                                                |
+| `sshUser`        | SSH user of the pods; set when a role runs sshd                                      |
+| `roles.<name>`   | Live pods of the role, ordered by `index`                                            |
+| `index`          | Ordinal of the pod in a `multinode` role; `0` otherwise                              |
+| `sshPort`        | sshd port of the pod; set on an SSH role                                             |
+
+Connect with `ssh -i <key> -p <sshPort> <sshUser>@<ip>` from a host that reaches the pod network.
 
 ## Example
 
@@ -321,13 +549,15 @@ from e2b import Sandbox
 | 400    | `template_field_not_allowed` | A non-admin caller set a restricted template field |
 | 403    | `template_not_allowed`  | Template is not allowed for the caller            |
 | 403    | `env_not_allowed`       | Environment variable is not accepted              |
-| 403    | `metadata_reserved`     | Metadata key is reserved by the platform          |
-| 403    | `metadata_not_allowed`  | Metadata key is outside `agent-sandbox.io/`, `claw.io/` and `hyperloom.` |
+| 400    | `invalid_sandbox`       | A create field or metadata value is malformed     |
+| 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
 | 404    | `template_not_found`    | No template the caller may use has this id        |
-| 404    | `sandbox_not_found`     | Sandbox does not exist or belongs to another user |
+| 404    | `sandbox_not_found`     | Sandbox does not exist, belongs to another user, or is not running (E2B routes) |
+| 409    | `idempotency_request_mismatch` | A replay of the idempotency key differs from the first create |
 | 410    | `idempotency_key_spent` | Key already ended; the detail carries the reason  |
+| 500    | `sandbox_delete_failed` | The Workload delete failed; the sandbox is ended and a repeated `DELETE` deletes it again |
 | 422    | `sandbox_refused`       | The cluster refused the sandbox Pod (for example an admission webhook denied it); the detail carries the refusal. Retrying the same request fails the same way |
 | 500    | `owner_policy_invalid`  | Owner policy was rejected; the cause is in the control plane log |
 | 503    | `owner_policy_not_applied` | Owner policy is missing or not applied yet     |

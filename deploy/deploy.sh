@@ -69,7 +69,9 @@ Sandbox env:
   SANDBOX_NAMESPACE=agent-sandbox-system
   SANDBOX_IMAGE_TAG=latest            # the release docker.io/rocm/primusclaw:agent-sandbox-{controlplane,envd-injector}-<tag>
   SANDBOX_IMAGE_REGISTRY=<prefix>     # optional; images of your own, <prefix>agent-sandbox-controlplane:<tag> and so on
-  SAFE_API_URL=https://<safe-api>       # required unless --insecure-sandbox
+  IDENTITY_INTROSPECT_URL=https://<identity>/oauth/introspect  # required unless --insecure-sandbox
+  IDENTITY_TOKEN_URL=https://<identity>/oauth/token  # optional; token endpoint for workload assertions
+  SANDBOX_E2B_LABEL_KEY_PREFIXES=primus-claw/,team  # Workload label keys an E2B create may set; Brain finds its sandboxes by them
   SANDBOX_EGRESS_ENABLED=true
   SANDBOX_EGRESS_EXTRA_BLOCKED_CIDRS=10.0.0.0/8,192.168.0.0/16
   SANDBOX_EXTRA_CA_CONFIGMAP=<your-ca-configmap>  # optional; PEM CA certs trusted in every sandbox
@@ -149,15 +151,15 @@ SKIP_LITELLM_HEALTH="$CLI_SKIP_LITELLM_HEALTH"
 INSECURE_SANDBOX="$CLI_INSECURE_SANDBOX"
 readonly SCRIPT_DIR REPO_ROOT
 
-if [ "$INSECURE_SANDBOX" = "true" ] && [ -n "${SAFE_API_URL:-}" ]; then
-  echo "ERROR: --insecure-sandbox cannot be combined with SAFE_API_URL" >&2
+if [ "$INSECURE_SANDBOX" = "true" ] && [ -n "${IDENTITY_INTROSPECT_URL:-}" ]; then
+  echo "ERROR: --insecure-sandbox cannot be combined with IDENTITY_INTROSPECT_URL" >&2
   exit 2
 fi
 if [ "$DEPLOY_SANDBOX" = "true" ] \
    && [ "$INSECURE_SANDBOX" != "true" ] \
-   && [ -z "${SAFE_API_URL:-}" ]; then
+   && [ -z "${IDENTITY_INTROSPECT_URL:-}" ]; then
   echo "ERROR: Sandbox authentication must be explicit." >&2
-  echo "Set SAFE_API_URL=https://<safe-api>, or use --insecure-sandbox for an isolated development cluster." >&2
+  echo "Set IDENTITY_INTROSPECT_URL=https://<identity>/oauth/introspect, or use --insecure-sandbox for an isolated development cluster." >&2
   exit 2
 fi
 
@@ -329,8 +331,10 @@ if [ "$DEPLOY_SANDBOX" = "true" ]; then
   if [ "$INSECURE_SANDBOX" = "true" ]; then
     sandbox_env+=("ALLOW_INSECURE_NO_AUTH=true")
   else
-    sandbox_env+=("SAFE_API_URL=$SAFE_API_URL")
+    sandbox_env+=("IDENTITY_INTROSPECT_URL=$IDENTITY_INTROSPECT_URL")
+    [ -n "${IDENTITY_TOKEN_URL:-}" ] && sandbox_env+=("IDENTITY_TOKEN_URL=$IDENTITY_TOKEN_URL")
   fi
+  sandbox_env+=("E2B_LABEL_KEY_PREFIXES=${SANDBOX_E2B_LABEL_KEY_PREFIXES:-primus-claw/,team}")
   [ -n "${SANDBOX_EGRESS_ENABLED:-}" ] && sandbox_env+=("EGRESS_ENABLED=$SANDBOX_EGRESS_ENABLED")
   [ -n "${SANDBOX_EGRESS_EXTRA_BLOCKED_CIDRS:-}" ] && sandbox_env+=("EGRESS_EXTRA_BLOCKED_CIDRS=$SANDBOX_EGRESS_EXTRA_BLOCKED_CIDRS")
   if [ -n "${SANDBOX_EXTRA_CA_CONFIGMAP:-}" ]; then

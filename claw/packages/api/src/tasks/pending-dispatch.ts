@@ -55,6 +55,7 @@ import { withOwnedAdmissionLock } from "./admission.js";
 import { newTaskId } from "./ids.js";
 import { admissionAskFor, handOffAssembledRun, publishRunMessage } from "./run-dispatch.js";
 import { stripRunSecrets } from "./run-spec.js";
+import { declaredBudgetSec } from "./run-budget.js";
 import { injectLiveUserEnv } from "./run-claim.js";
 import { ensureSessionWorkspace, requireWorkspaceBinding } from "../workspace/store.js";
 
@@ -713,6 +714,7 @@ export async function dispatchPendingMessage(
         // with no spec a fat GPU run counts zero nodes against every later
         // decision for its whole life.
         spec: { ...stripRunSecrets(task), dispatch: "fat" },
+        budgetSec: declaredBudgetSec(task),
         client,
       }),
     } as const;
@@ -748,6 +750,7 @@ export async function dispatchPendingMessage(
   }
   task.task_id = run.taskId;
   task.run_lease = run.lease;
+  if (task.code_change && run.deadlineAt) task.deadline_at = run.deadlineAt;
   task.files_workspace_id = filesWorkspaceId;
   task.files_workspace_required = true;
   // Here and not beside `applyAppMcpToTask` above: the turn's token names the run, which is opened only now.

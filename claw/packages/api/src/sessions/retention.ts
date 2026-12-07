@@ -33,7 +33,9 @@
  *     open or done: the item's board links to it. This is also every session a
  *     trigger reuses -- a trigger made from an item wakes that item's worker,
  *     and every other trigger starts a new session per firing and never comes
- *     back to an old one.
+ *     back to an old one;
+ *   - a code-change attempt's session whose attempt has not ended or whose
+ *     artifacts are still held (code-changes/routes.ts).
  *
  * The same predicate selects the batch and is asked again under the row locks
  * of the session and its team members inside the deletion's own transaction, so a session that became
@@ -232,8 +234,9 @@ function afterDaySpent(day: Allowance, progress: RetentionProgress, limits: Hold
  * The retention predicate over `claw_sessions s`, with the age in days as
  * `$<daysParam>`. `workItems` says whether `claw_work_items` exists: it is
  * created only on a deployment that has turned the assistant on.
+ * `codeChanges` says whether `claw_code_change_attempts` exists.
  */
-export function retentionPredicate(daysParam: number, workItems: boolean): string {
+export function retentionPredicate(daysParam: number, workItems: boolean, codeChanges = false): string {
   return `
         s.deleted_at IS NULL
         AND s.status = 'archived'
@@ -252,7 +255,11 @@ export function retentionPredicate(daysParam: number, workItems: boolean): strin
         AND NOT EXISTS (
           SELECT 1 FROM claw_pending_messages p WHERE p.session_id = s.session_id)${workItems ? `
         AND NOT EXISTS (
-          SELECT 1 FROM claw_work_items w WHERE w.worker_session_id = s.session_id)` : ""}`;
+          SELECT 1 FROM claw_work_items w WHERE w.worker_session_id = s.session_id)` : ""}${codeChanges ? `
+        AND NOT (COALESCE(s.config ? 'code_change', false) AND EXISTS (
+          SELECT 1 FROM claw_code_change_attempts a
+           WHERE a.session_id = s.session_id
+             AND ((a.outcome IS NULL AND a.run_id IS NOT NULL) OR (a.retention_state = 'held' AND a.hold_until > NOW()))))` : ""}`;
 }
 
 async function tableExists(q: Queryable, name: string): Promise<boolean> {
@@ -272,8 +279,9 @@ async function deleteExpiredSessions(
   const { progress } = limits;
   progress.deleteResumeAt = undefined;
   const workItems = await tableExists(db, "claw_work_items");
+  const codeChanges = await tableExists(db, "claw_code_change_attempts");
   const counted = await db.query(
-    `SELECT COUNT(*)::int AS n FROM claw_sessions s WHERE ${retentionPredicate(1, workItems)}`,
+    `SELECT COUNT(*)::int AS n FROM claw_sessions s WHERE ${retentionPredicate(1, workItems, codeChanges)}`,
     [s.retentionDays],
   );
   report.eligible = (counted.rows[0] as { n: number }).n;
@@ -297,7 +305,7 @@ async function deleteExpiredSessions(
   }
   const picked = (await db.query(
     `SELECT s.session_id FROM claw_sessions s
-      WHERE ${retentionPredicate(1, workItems)}
+      WHERE ${retentionPredicate(1, workItems, codeChanges)}
       ORDER BY COALESCE(s.archived_at, s.updated_at)
       LIMIT $2`,
     [s.retentionDays, room],
@@ -338,7 +346,7 @@ async function deleteExpiredSessions(
           [sessionId],
         );
         if ((await query(
-          `SELECT 1 FROM claw_sessions s WHERE s.session_id = $2 AND ${retentionPredicate(1, workItems)}`,
+          `SELECT 1 FROM claw_sessions s WHERE s.session_id = $2 AND ${retentionPredicate(1, workItems, codeChanges)}`,
           [s.retentionDays, sessionId],
         )).rows.length === 0) return false;
         // The day's count, asked again where it cannot move: under `ARCHIVED_DELETION_LOCK_ID`, which this

@@ -142,6 +142,14 @@ func (s *Server) Observe(ctx context.Context, sandboxID string) (e2b.CreateResul
 	return s.workloads.Observe(ctx, sandboxID)
 }
 
+// Cluster reads the role pods of a running cluster sandbox.
+func (s *Server) Cluster(ctx context.Context, sandboxID string) (*e2b.ClusterInfo, error) {
+	if s == nil || s.workloads == nil {
+		return nil, fmt.Errorf("safe workload client is not configured")
+	}
+	return s.workloads.Cluster(ctx, sandboxID)
+}
+
 // Adopt finishes a running sandbox whose create call no longer runs, such as
 // after a control-plane restart. It stores the timeout on the Workload,
 // measured from now, and writes the running session record.

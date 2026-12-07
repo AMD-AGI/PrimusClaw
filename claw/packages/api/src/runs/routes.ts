@@ -457,6 +457,13 @@ async function listTerminalRuns(q: RunsQuery, s: Scope, reply: FastifyReply): Pr
   };
 }
 
+/** The runs with these ids as `GET /v1/runs/:runId` renders them, for a caller of the API's own with no user to scope to. */
+export async function readRunViews(ids: string[]): Promise<RunView[]> {
+  if (ids.length === 0) return [];
+  const r = await db.query(`SELECT ${SELECT_COLUMNS} FROM claw_tasks WHERE task_id = ANY($1::text[])`, [ids]);
+  return await toRunViews(r.rows as RunRow[]);
+}
+
 export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   // No auth hook here on purpose: index.ts registers authMiddleware once for the
   // whole app, and this instance is not encapsulated, so adding one here runs

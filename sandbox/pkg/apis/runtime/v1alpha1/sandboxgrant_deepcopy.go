@@ -155,6 +155,11 @@ func (in *GrantSandboxRef) DeepCopyInto(out *GrantSandboxRef) {
 	in.StartedAt.DeepCopyInto(&out.StartedAt)
 	in.RunningAt.DeepCopyInto(&out.RunningAt)
 	in.EndedAt.DeepCopyInto(&out.EndedAt)
+	out.EndPod = in.EndPod.DeepCopy()
+	if in.Resources != nil {
+		r := *in.Resources
+		out.Resources = &r
+	}
 	if in.AccessTokenHashes != nil {
 		out.AccessTokenHashes = append([]string(nil), in.AccessTokenHashes...)
 	}
@@ -201,4 +206,17 @@ func (in *SandboxGrantList) DeepCopyObject() runtime.Object {
 		return c
 	}
 	return nil
+}
+
+// DeepCopy returns a copy of the pod.
+func (in *EndedPod) DeepCopy() *EndedPod {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	if in.ExitCode != nil {
+		code := *in.ExitCode
+		out.ExitCode = &code
+	}
+	return &out
 }

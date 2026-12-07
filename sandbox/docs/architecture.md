@@ -5,10 +5,8 @@ End-to-end view of how clients reach a sandbox and what runs inside the Pod.
 ```mermaid
 flowchart TB
     subgraph Clients["Client access layer"]
-        SDK["Python SDK"]
-        CLI["sandbox-cli"]
+        SDK["E2B SDK"]
         HTTP["HTTP API"]
-        PF["Port Forward CLI"]
     end
 
     subgraph Platform["Platform services"]
@@ -17,9 +15,8 @@ flowchart TB
         Store["Sandbox CR store<br/>+ process-log audit"]
     end
 
-    SDK & CLI & HTTP -->|control plane| WM
-    SDK & CLI & HTTP -->|data plane| Router
-    PF -->|port forward| Router
+    SDK & HTTP -->|control plane| WM
+    SDK & HTTP -->|data plane| Router
 
     WM -->|K8s API| Pod
     Router -->|HTTP| Pod
@@ -43,8 +40,7 @@ flowchart TB
 
 | Component | Role |
 | --- | --- |
-| **Python SDK / sandbox-cli / HTTP API** | Client entry points for the management and sandbox APIs. |
-| **Port Forward CLI** | Forwards a local port to a sandbox port through the Router's port proxy. |
+| **E2B SDK / HTTP API** | Client entry points for the management and sandbox APIs. |
 | **Workload Manager** | Control plane: template/sandbox lifecycle on the K8s API, plus on-demand image building. |
 | **Router** | Unified API gateway: routes data-plane invocations to the target Pod, with SSRF protection and port proxying. |
 | **Sandbox CR / process-log audit** | Session and lifecycle state live on Sandbox custom resources (CRStore). Audit events are written to process logs. A background GC deletes sandboxes past their `maxSessionDuration`; nothing reclaims a sandbox for being idle. |

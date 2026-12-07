@@ -5,6 +5,7 @@
 // destination applies it). Here because Hands' recursive grep skips the same trees:
 // they are large, not work, and one list cannot drift from the other.
 
+import { CODE_CHANGE_STORE_DIR } from "./code-change.js";
 import { DELIVERY_DIR } from "./deliveries.js";
 
 /**
@@ -66,6 +67,10 @@ export const WORKSPACE_EXCLUDES = [
   TOOL_RESULTS_DIR,
   // The same as `.transcripts`, for the copies `deliver_file` makes (./deliveries.ts).
   DELIVERY_DIR,
+  // The same again, for what the API stores for a code-change attempt and what
+  // Brain copies out at its end (./code-change.ts): a sandbox file of this name
+  // would otherwise be uploaded over the patch the API reads.
+  CODE_CHANGE_STORE_DIR,
   // Historical bootstrap artefact (~100MB) from Brain releases that wrote the
   // Hands binary into /workspace. Current Brain puts it under /tmp; kept
   // because old workspaces still have one.

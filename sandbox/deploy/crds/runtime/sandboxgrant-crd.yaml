@@ -150,6 +150,15 @@ spec:
                         type: string
                       gpus:
                         type: integer
+                      resources:
+                        type: object
+                        properties:
+                          cpu:
+                            type: string
+                          memory:
+                            type: string
+                          ephemeralStorage:
+                            type: string
                       sessionId:
                         type: string
                       startedAt:
@@ -173,11 +182,28 @@ spec:
                         type: string
                       endReason:
                         type: string
+                      endPod:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                          node:
+                            type: string
+                          phase:
+                            type: string
+                          message:
+                            type: string
+                          exitCode:
+                            type: integer
+                          reason:
+                            type: string
                       timeoutSec:
                         type: integer
                       pendingTimeoutSec:
                         type: integer
                       idempotencyKey:
+                        type: string
+                      requestDigest:
                         type: string
                       accessTokenHash:
                         type: string

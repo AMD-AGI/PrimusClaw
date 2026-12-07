@@ -132,6 +132,24 @@ release version, and its `appVersion` stays `latest`.
   does not know it keeps version 2), shows a notice as a plain card with every character literal, holds it through quiet
   hours and a pause and reports it when released, and answers `muted` for a source the person muted (new `user_prefs`
   column `muted_sources`; the command to set it is not in this change).
+- Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
+  (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
+  attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files
+  under `/workspace/.code-change/in/`, and when the run ends copies the patch against the commit, `result.json` and the
+  verification files to the session's prefix. The run's budget is the change's `limits.max_runtime_sec` instead of
+  `RUN_BUDGET_CHAT_SEC`, and a run delivered again keeps the work it set up. A start that ended part way is taken back
+  by the next create, retry or cancel ten minutes on; until then a start whose session could not be deleted keeps the
+  attempt (`503 attempt_start_unconfirmed`). The first read after the run ended, or else the expiry sweep, settles the attempt: one of 15 outcomes,
+  and a manifest of the artifacts with their sha256 and its own digest. Artifacts are read from
+  `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>` and held for `CODE_CHANGE_HOLD_DAYS` (default 7), or
+  until `POST .../attempts/:n/release` names the manifest digest, which deletes them (a read after that is
+  `410 artifacts_released`). A hold that runs out without a release is deleted by a sweep on one replica every
+  `CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN` (default 60) minutes, and a read after it runs out is `410 artifacts_expired`;
+  input files stay until the session is deleted. While held, the attempt's session cannot be deleted
+  (`409 code_change_artifacts_held`) and archived-session retention does not take it. `POST .../retry` (with the spec digest) starts the next attempt up to
+  `limits.max_attempts`, and `POST .../cancel` stops the running one. Schema: two new tables, `claw_code_changes` and
+  `claw_code_change_attempts`, created by `initDb`. `code_change` is now a reserved session config key. Needs a Brain of
+  this release: an older one ignores the change, and every attempt ends `agent_failed`.
 - Claw: a user can say not to wait for a task that is queued for its seat's terminal, and it is typed in at once. `work_send` takes
   `send_now: true` (with no `text`) for such a task: the task, as it was approved, is handed to the connector to type into the
   terminal its seat's conversation is open in, whatever the turn there is doing (Claude Code starts it at once when no turn runs there, else queues it behind that turn), as it
@@ -149,6 +167,36 @@ release version, and its `appVersion` stays `latest`.
   command cancels it as it cancels a command it knows of, and the sweep reads the end of a turn its task missed for over a minute. Needs no newer connector than the one that already types into terminals
   (0.1.9 or later, on a tmux pane, with `terminal_input` on); an older one reports no terminal that can be typed into, so the
   task waits as before.
+- Agent Sandbox: the E2B API covers what Claw needs to create every sandbox through it. A template may allow image and
+  resource overrides (`overrides.image`, `overrides.resources`) that a create sets through `image` and `resources`; metadata
+  `agent-sandbox.io/label.<key>`, `node-labels` and `priority` set Workload labels, required node labels and priority, with the
+  label keys a caller may set listed in `E2B_LABEL_KEY_PREFIXES` (`controlplane.config.e2bLabelKeyPrefixes`; a sealed template
+  ignores all three, `primus-claw/session-id` is reserved for grant keys, and a value that is invalid, reserved or not allowed
+  is not applied and stays plain metadata; list the exact keys a deployment needs, since an allowed label carries the value
+  the caller states); metadata `async=true` returns `202` with a
+  pending sandbox. New extension routes, outside the E2B API, report a sandbox in every state: `GET /ext/v1/sandboxes/{id}`
+  (`queuePosition`, `pendingReason`, `workloadPhase`, `pendingPods`, `pods`, `endReason`, `endPod`) and `GET /ext/v1/sandboxes`,
+  whose `state` also takes `pending`; the public Ingress paths (`router.publicIngress.paths`) gain `/ext/v1/sandboxes`. A cluster
+  template creates one multi-pod Workload from its roles, `topology` changes the roles within the template's bounds (a role's
+  `multinode` is set by the create and read only by `InferaDeployment`), the largest GPU total its roles allow is bounded by `maxGpusPerSandbox`, its pods get the
+  template env steps and, per GPU role, `ROCR_VISIBLE_DEVICES`, a pod whose sshd does not start fails, and the sandbox detail returns
+  the role pods; a cluster template with `run` or `workdir` steps (in either spec form) or with `overrides.resources` is refused, and a role allows at most 256 pods and 64 GPUs per pod. `GET /sandboxes` takes `state=running,paused`
+  comma-separated or repeated, as the E2B SDK sends it. A running sandbox whose Workload finished is ended as `workload_finished`, then its Workload
+  is deleted; the grant records the pod it ended with (`endPod`), and the extension detail reports the Workload `pods` of a
+  pending or running sandbox and the `endPod` of an ended one. A create replayed with an `Idempotency-Key` must repeat the
+  image, resources, topology, labels, node labels, priority, async mode, privileged and env names, else it is
+  `409 idempotency_request_mismatch` (the grant records the digest as `requestDigest`; a sandbox created before the upgrade has none and its replay is not compared). The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets (`resources`), and the sandbox detail and list report `cpuCount`, `memoryMB` and `diskSizeMB` from them. `DELETE` of a sandbox ends it as killed
+  before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the grant reaper
+  deletes a Workload still present within an hour of its sandbox's end. Apply
+  `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See `sandbox/docs/E2B.md`.
+  The E2B routes follow the E2B API: create metadata is free-form (a key outside `agent-sandbox.io/`, `claw.io/` and
+  `hyperloom.` was `403 metadata_not_allowed`, and an unprefixed platform name was `403 metadata_reserved`; a prefixed
+  platform key is now dropped), `GET /sandboxes/{id}/metrics` returns `200` with an empty array instead of `501`, the Router
+  serves the metrics and logs routes, and connect and timeout of a pending sandbox return `404`.
+  **Incompatible:** `DELETE /sandboxes/{id}` of an ended sandbox returned `204`; it now returns `404 sandbox_not_found`, as
+  the E2B API does for a sandbox that is gone.
+  **Incompatible:** a grant whose cluster template allows a larger GPU total than the attestation's `maxGpusPerSandbox` is
+  refused with `400 attestation_invalid`; the issuer raises the attestation value or lowers the template bounds.
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
   run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
   with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and
@@ -388,6 +436,9 @@ release version, and its `appVersion` stays `latest`.
   (`helm upgrade` by hand, the top-level `deploy/upgrade.sh`) leaves the old file, and its sandboxes download from Brain until `upgrade.sh -n <ns> --only-hands` (TAG the one Brain runs)
   rewrites it. The in-place restart goes through the same sources, so one that reaches the shared source copies and hashes the file first (seconds for ~90MB, and the
   download after a mismatch), inside its existing `SANDBOX_HANDS_RESTART_EXEC_DEADLINE_MS`. A Hands that an earlier Brain started straight from the mount is still found and replaced by the in-place restart.
+- Agent Sandbox: the Python SDK and `sandbox-cli` (`sandbox/sdk-python`, package `agent_sandbox`) are removed, with the Sphinx
+  site under `docs/` that documented them, its workflow, `make verify-docs` and the pip audit and Dependabot entries. Clients use
+  the E2B SDK or the HTTP API.
 - Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no
   longer hears that it started and how it ended (the personal agent's two lines, and a "Run completed" card per review), and the
   one who asked no longer hears that it waits for a slot, started or approved but is not merged yet. Instead Claw sends the person

@@ -164,8 +164,8 @@ export const DISPATCH_RECONCILE_LEASE_SEC = envSec("DISPATCH_RECONCILE_LEASE_SEC
  * any deployment that tunes the two further apart widens the gap. Recorded
  * origin fixes it going forward without rewriting old rows.
  *
- * `budget_sec` is where a per-node declaration will arrive; nothing writes it
- * yet, so today every run takes a scope default.
+ * `budget_sec` is a run's own declaration ({@link declaredBudgetSec}); a run
+ * that declares none takes its scope default.
  *
  * The outer `NULLIF(..., 0)` is the off switch, and it is outside rather than
  * inside on purpose: zero means the same thing wherever it is written, so a
@@ -294,4 +294,15 @@ export function deadlineAtInsertSql(args: {
     args.dagParam,
   );
   return `NOW() + (${seconds} * INTERVAL '1 second')`;
+}
+
+/**
+ * The budget a run declares for itself, in place of its scope's default: a
+ * code-change attempt's time limit (`code_change.spec.limits.max_runtime_sec`,
+ * code-changes/routes.ts). Recorded on the row as `metadata.derived.budget_sec`.
+ */
+export function declaredBudgetSec(task: Record<string, unknown>): number | undefined {
+  const change = task.code_change as { spec?: { limits?: { max_runtime_sec?: unknown } } } | undefined;
+  const sec = change?.spec?.limits?.max_runtime_sec;
+  return typeof sec === "number" && Number.isInteger(sec) && sec > 0 ? sec : undefined;
 }

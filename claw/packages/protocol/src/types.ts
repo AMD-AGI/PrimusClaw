@@ -5,6 +5,7 @@ import type { RunTimeReport } from "./run-time.js";
 
 import type { EnvironmentTopology } from "./topology.js";
 import type { SessionRepo } from "./session-repo.js";
+import type { CodeChangeTurn } from "./code-change.js";
 import type { SandboxPlacement } from "./sandbox-placement.js";
 
 /** The reasoning efforts every provider Brain speaks to accepts under the same name. */
@@ -363,6 +364,13 @@ export interface ExecuteRequest {
    * API that binds workspaces; absent means the old, tolerated case.
    */
   files_workspace_required?: boolean;
+
+  /**
+   * The code change this turn is an attempt of (`code-change.ts`), from the session's `config.code_change`. Brain puts the
+   * bound repository at its commit and places its input files before the model is asked anything, and copies the patch,
+   * result and verification files to the store when the loop ends. Absent for every other session.
+   */
+  code_change?: CodeChangeTurn;
 
   // ── Execution mode ────────────────────────────────────────────────────
   /** Defaults to "llm" when omitted (legacy chat path). */

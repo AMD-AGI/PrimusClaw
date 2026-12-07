@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -377,6 +378,55 @@ func TestIssueRejectsExistingTemplateAboveGPUCap(t *testing.T) {
 	}
 }
 
+func TestIssueRejectsClusterRoleAboveGPUCap(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, priv, _, _ := testService(t, now)
+	for name, role := range map[string]string{
+		"gpus":      `{"name":"worker","replicas":2,"gpus":16,"cpu":"8","memory":"32Gi"}`,
+		"gpuCounts": `{"name":"worker","replicas":2,"gpus":8,"gpuCounts":[16],"cpu":"8","memory":"32Gi"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := sampleRequest(now.Add(time.Hour))
+			req.GrantID = "gr-cluster-cap-" + strings.ToLower(name)
+			req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(`{"cluster":{"kind":"RayJob","roles":[` + role + `]}}`)}}
+			req.Attestation = signGrant(t, priv, req)
+			if _, _, err := svc.Issue(context.Background(), req); !IsReason(err, "attestation_invalid") {
+				t.Fatalf("err=%v", err)
+			}
+		})
+	}
+	req := sampleRequest(now.Add(time.Hour))
+	req.GrantID = "gr-cluster-cap-ok"
+	req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(`{"cluster":{"kind":"RayJob","roles":[{"name":"head","replicas":1,"cpu":"8","memory":"32Gi"},{"name":"worker","replicas":2,"gpus":2,"gpuCounts":[4],"cpu":"8","memory":"32Gi"}]}}`)}}
+	req.Attestation = signGrant(t, priv, req)
+	if _, _, err := svc.Issue(context.Background(), req); err != nil {
+		t.Fatalf("largest total within the cap: err=%v", err)
+	}
+}
+
+// TestIssueRejectsClusterTotalAboveGPUCap checks the largest GPU total a
+// cluster create may ask for is bounded by maxGpusPerSandbox.
+func TestIssueRejectsClusterTotalAboveGPUCap(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, priv, _, _ := testService(t, now)
+	for name, roles := range map[string]string{
+		"replicas":    `{"name":"worker","replicas":2,"gpus":8,"cpu":"8","memory":"32Gi"}`,
+		"maxReplicas": `{"name":"worker","replicas":1,"maxReplicas":4,"gpus":4,"cpu":"8","memory":"32Gi"}`,
+		"gpuCounts":   `{"name":"worker","replicas":2,"gpus":2,"gpuCounts":[8],"cpu":"8","memory":"32Gi"}`,
+		"roles":       `{"name":"a","replicas":1,"gpus":8,"cpu":"8","memory":"32Gi"},{"name":"b","replicas":1,"gpus":1,"cpu":"8","memory":"32Gi"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := sampleRequest(now.Add(time.Hour))
+			req.GrantID = "gr-cluster-total-" + strings.ToLower(name)
+			req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(`{"cluster":{"kind":"RayJob","roles":[` + roles + `]}}`)}}
+			req.Attestation = signGrant(t, priv, req)
+			if _, _, err := svc.Issue(context.Background(), req); !IsReason(err, "attestation_invalid") {
+				t.Fatalf("err=%v", err)
+			}
+		})
+	}
+}
+
 func TestIssueRejectsLongGrantID(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	svc, priv, _, _ := testService(t, now)
@@ -633,6 +683,33 @@ func TestReconcileDropsMissingSandbox(t *testing.T) {
 	}
 	if view.Usage["measurement"].GPUs != 0 || view.Usage["measurement"].Sandboxes != 0 {
 		t.Fatalf("usage=%+v", view.Usage)
+	}
+}
+
+// TestReapDeletesLeftoverWorkloadOfEndedSandbox checks the reaper deletes a
+// sandbox still present after it ended, and leaves one already gone.
+func TestReapDeletesLeftoverWorkloadOfEndedSandbox(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, priv, _, reclaimer := testService(t, now)
+	svc.exists = memExists{gone: map[string]bool{"sbx-2": true}}
+	req := sampleRequest(now.Add(time.Hour))
+	req.Attestation = signGrant(t, priv, req)
+	if _, _, err := svc.Issue(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	ends := map[string]string{"sbx-1": "killed", "sbx-2": "killed", "sbx-3": "pending_timeout"}
+	for _, id := range []string{"sbx-1", "sbx-2", "sbx-3"} {
+		if err := svc.Reserve(context.Background(), req.GrantID, "measurement", id, id, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.EndSandbox(context.Background(), req.GrantID, id, ends[id]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.ReapOnce(context.Background())
+	sort.Strings(reclaimer.ids)
+	if strings.Join(reclaimer.ids, ",") != "sbx-1,sbx-3" {
+		t.Fatalf("reclaimed=%v, want [sbx-1 sbx-3]", reclaimer.ids)
 	}
 }
 
@@ -940,6 +1017,12 @@ func TestTimeoutCannotOutliveGrant(t *testing.T) {
 		GrantID: req.GrantID, Role: "measurement", SandboxID: "sbx-1",
 		TemplateID: "ar-01ja-runner-g1", GPUs: 1, TimeoutSec: 600,
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 100); !IsReason(err, "sandbox_not_found") {
+		t.Fatalf("pending sandbox timeout err=%v", err)
+	}
+	if err := svc.MarkRunning(context.Background(), req.GrantID, "sbx-1", RunningUpdate{SandboxName: "sbx-1"}); err != nil {
 		t.Fatal(err)
 	}
 	clock = now.Add(500 * time.Second)
@@ -1313,5 +1396,77 @@ func TestFailSandboxKeepsTheCreateReason(t *testing.T) {
 	}
 	if reasons["sbx-2"] != "killed" {
 		t.Fatalf("sbx-2 reason=%q", reasons["sbx-2"])
+	}
+}
+
+// TestFailSandboxPodKeepsTheEndOfAKilledSandbox checks a later Workload end
+// does not overwrite the end of a sandbox already killed.
+func TestFailSandboxPodKeepsTheEndOfAKilledSandbox(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, priv, _, _ := testService(t, now)
+	req := sampleRequest(now.Add(time.Hour))
+	req.Attestation = signGrant(t, priv, req)
+	if _, _, err := svc.Issue(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Reserve(context.Background(), req.GrantID, "measurement", "sbx-1", "sbx-1", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.EndSandbox(context.Background(), req.GrantID, "sbx-1", "killed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.FailSandboxPod(context.Background(), req.GrantID, "sbx-1", "workload_finished", &runtimev1alpha1.EndedPod{Name: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := svc.Sandbox(context.Background(), req.GrantID, "measurement", "sbx-1")
+	if err != nil || ref.EndReason != "killed" || ref.EndPod != nil {
+		t.Fatalf("ref=%+v err=%v", ref, err)
+	}
+}
+
+// TestIssueRejectsClusterTemplateWithRunSteps checks a cluster template that
+// sets run or workdir steps is refused, and env steps are kept.
+func TestIssueRejectsClusterTemplateWithRunSteps(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, priv, _, _ := testService(t, now)
+	cluster := `"cluster":{"kind":"RayJob","roles":[{"name":"head","replicas":1,"cpu":"8","memory":"32Gi"}]}`
+	for name, steps := range map[string]string{
+		"run":     `[{"type":"run","args":["pip install x"]}]`,
+		"workdir": `[{"type":"workdir","args":["/w"]}]`,
+	} {
+		for form, spec := range map[string]string{
+			"nested": `{"template":{"steps":` + steps + `},` + cluster + `}`,
+			"flat":   `{"fromImage":"harbor.example.com/team/img:1","steps":` + steps + `,` + cluster + `}`,
+		} {
+			req := sampleRequest(now.Add(time.Hour))
+			req.GrantID = "gr-cluster-steps-" + name + "-" + form
+			req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(spec)}}
+			req.Attestation = signGrant(t, priv, req)
+			if _, _, err := svc.Issue(context.Background(), req); !IsReason(err, "invalid_grant") {
+				t.Fatalf("%s %s: err=%v", name, form, err)
+			}
+		}
+	}
+	req := sampleRequest(now.Add(time.Hour))
+	req.GrantID = "gr-cluster-steps-env"
+	req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(`{"template":{"steps":[{"type":"env","args":["A=b"]}]},` + cluster + `}`)}}
+	req.Attestation = signGrant(t, priv, req)
+	if _, _, err := svc.Issue(context.Background(), req); err != nil {
+		t.Fatalf("env steps: err=%v", err)
+	}
+}
+
+// TestIssueRejectsClusterTemplateWithResourceOverrides checks a cluster
+// template cannot allow resource overrides, which a cluster create refuses.
+func TestIssueRejectsClusterTemplateWithResourceOverrides(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, priv, _, _ := testService(t, now)
+	req := sampleRequest(now.Add(time.Hour))
+	req.GrantID = "gr-cluster-overrides"
+	req.Templates = []TemplateRequest{{Name: "runner", PerGPUCount: []int32{1}, Spec: json.RawMessage(
+		`{"overrides":{"resources":{"max":{"cpu":"8"}}},"cluster":{"kind":"RayJob","roles":[{"name":"head","replicas":1,"cpu":"8","memory":"32Gi"}]}}`)}}
+	req.Attestation = signGrant(t, priv, req)
+	if _, _, err := svc.Issue(context.Background(), req); !IsReason(err, "invalid_grant") {
+		t.Fatalf("err=%v", err)
 	}
 }

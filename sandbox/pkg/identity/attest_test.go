@@ -26,7 +26,7 @@ func TestAttestExchangesTheKeyForAnAssertion(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "eyJ.signed", "issued_token_type": tokenTypeJWT, "token_type": "N_A", "expires_in": 300})
 	}))
 	defer srv.Close()
-	token, err := NewAttester(srv.URL+"/oauth/token", "svc-1", "secret", "aud-1", "detail-1").Attest(context.Background(), "ak-caller", "lab", "sbx-1", 2)
+	token, err := NewAttester(srv.URL+"/oauth/token", "svc-1", "secret", "aud-1", "detail-1").Attest(context.Background(), "ak-caller", "lab", "SGLangRouter", "sbx-1", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestAttestExchangesTheKeyForAnAssertion(t *testing.T) {
 		t.Fatalf("authorization_details=%q %v", form["authorization_details"], err)
 	}
 	d := details[0]
-	if d["type"] != "detail-1" || d["workspace"] != "lab" || d["kind"] != "Sandbox" || d["name"] != "sbx-1" || d["gpus"] != float64(2) {
+	if d["type"] != "detail-1" || d["workspace"] != "lab" || d["kind"] != "SGLangRouter" || d["name"] != "sbx-1" || d["gpus"] != float64(2) {
 		t.Fatalf("detail=%v", d)
 	}
 }
@@ -49,7 +49,7 @@ func TestAttestRejectsNonOK(t *testing.T) {
 		http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 	}))
 	defer srv.Close()
-	if _, err := NewAttester(srv.URL, "svc-1", "secret", "a", "d").Attest(context.Background(), "ak-caller", "lab", "sbx-1", 0); err == nil {
+	if _, err := NewAttester(srv.URL, "svc-1", "secret", "a", "d").Attest(context.Background(), "ak-caller", "lab", "Sandbox", "sbx-1", 0); err == nil {
 		t.Fatal("an error response was accepted")
 	}
 }
@@ -59,7 +59,7 @@ func TestAttestRejectsAnAccessToken(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "eyJ.at", "issued_token_type": tokenTypeAccessToken})
 	}))
 	defer srv.Close()
-	if _, err := NewAttester(srv.URL, "svc-1", "secret", "a", "d").Attest(context.Background(), "ak-caller", "lab", "sbx-1", 0); err == nil {
+	if _, err := NewAttester(srv.URL, "svc-1", "secret", "a", "d").Attest(context.Background(), "ak-caller", "lab", "Sandbox", "sbx-1", 0); err == nil {
 		t.Fatal("an access token was accepted as the assertion")
 	}
 }

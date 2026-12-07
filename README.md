@@ -182,10 +182,10 @@ service. See the [connector quick start](connector/README.md#quick-start-about-5
 
 ```bash
 # Preview: prints the plan; child installers preview where they support it.
-SAFE_API_URL=https://safe.example.com bash deploy/deploy.sh --dry-run
+IDENTITY_INTROSPECT_URL=https://identity.example.com/oauth/introspect bash deploy/deploy.sh --dry-run
 
 # Install Agent Sandbox, Claw and LiteLLM (--skip-litellm to omit the gateway).
-SAFE_API_URL=https://safe.example.com bash deploy/deploy.sh --yes
+IDENTITY_INTROSPECT_URL=https://identity.example.com/oauth/introspect bash deploy/deploy.sh --yes
 ```
 
 Read [`deploy/README.md`](deploy/README.md) for profiles, credentials and the
@@ -232,7 +232,6 @@ connector's and the personal agent's READMEs.
 - [`sandbox/README.md`](sandbox/README.md): the Agent Sandbox control plane and
   its security model.
 - [`deploy/README.md`](deploy/README.md): the whole-stack installer.
-- [`docs/`](docs/index.md): the Sphinx site for the Python packages.
 
 ## Contributing
 

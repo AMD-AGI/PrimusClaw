@@ -71,3 +71,4 @@ export * from "./images.js";
 export * from "./sandbox-workspaces.js";
 export * from "./workspace-save.js";
 export * from "./run-failure.js";
+export * from "./code-change.js";

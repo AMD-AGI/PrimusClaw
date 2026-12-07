@@ -43,6 +43,13 @@ controlplane:
     sandboxNodeSelector: ""
     registrySecret: ""
     watchInterval: "30s"
+    # Comma-separated Workload label key prefixes an E2B create may set through
+    # agent-sandbox.io/label.<key> metadata (E2B_LABEL_KEY_PREFIXES), for
+    # example "primus-claw/session-id,team/". An entry ending in "/" admits
+    # every key under it; any other entry admits that key and the keys under
+    # entry + "/". List the exact keys a deployment needs.
+    # Empty refuses every label.* key.
+    e2bLabelKeyPrefixes: ""
     # Extra CA anchors for sandboxes whose egress sits behind a TLS-intercepting
     # proxy, supplied per environment instead of baked into an image.
     # sandboxExtraCAConfigMap names a ConfigMap whose keys are PEM certificates;
@@ -143,6 +150,11 @@ controlplane:
   nodeSelector: {}
   tolerations: []
   extraEnv: []
+  # ConfigMap of the PEM CA bundle the control plane trusts for its outbound
+  # TLS (identity provider, managing host). Mounted at /etc/sbx-auth-ca;
+  # SSL_CERT_FILE points at caBundleKey. Empty keeps the image trust store.
+  caBundleConfigMap: ""
+  caBundleKey: ca-certificates.crt
 
 # ── Security posture ─────────────────────────────────────────────────────────
 # READ THIS BEFORE DEPLOYING. The values shipped below are DEVELOPMENT defaults:
@@ -233,6 +245,7 @@ router:
     paths:
       - /sandboxes
       - /v2/sandboxes
+      - /ext/v1/sandboxes
       - /files
       - /api/files
       - /process.Process

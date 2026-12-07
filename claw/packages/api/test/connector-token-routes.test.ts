@@ -64,6 +64,7 @@ const REGISTRARS: Record<string, string> = {
   registerInternalSkillRoutes: "routes/internal-skills.js",
   registerTaskDagRoutes: "routes/task-dags.js",
   registerTaskRoutes: "routes/tasks.js",
+  registerCodeChangeRoutes: "code-changes/routes.js",
   registerRunRoutes: "runs/routes.js",
   registerWorkbenchRoutes: "workbenches/routes.js",
   registerModelsRoutes: "routes/models.js",

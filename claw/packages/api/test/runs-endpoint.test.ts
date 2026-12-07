@@ -27,6 +27,7 @@
  *   S8 a parameter given twice is refused, not stringified into nonsense
  *   S9 the cap counts ids after de-duplication
  *   S10 a session query wider than a page is refused whole
+ *   V1 the API's own read renders runs as the route does, with no user scope
  */
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -37,7 +38,7 @@ import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 
 import { db } from "../src/infra/db.js";
-import { registerRunRoutes } from "../src/runs/routes.js";
+import { readRunViews, registerRunRoutes } from "../src/runs/routes.js";
 
 const originalQuery = db.query;
 let app: FastifyInstance;
@@ -104,6 +105,20 @@ function serveOwned(rows: Array<Record<string, unknown>>, owners: Record<string,
     return { rows: visible, rowCount: visible.length };
   }) as typeof db.query;
 }
+
+test("V1 the API's own read renders runs as the route does, with no user scope", async () => {
+  serve([row("ktsk_a")]);
+  const routed = (await app.inject({ method: "GET", url: "/v1/runs/ktsk_a" })).json();
+  queryCalls = 0;
+  const [view] = await readRunViews(["ktsk_a", "ktsk_b"]);
+  assert.deepEqual(view, routed);
+  assert.equal(queryCalls, 1);
+  assert.deepEqual(lastParams, [["ktsk_a", "ktsk_b"]]);
+  assert.doesNotMatch(lastSql, /claw_sessions/, "no ownership scope: the caller is the API itself");
+  queryCalls = 0;
+  assert.deepEqual(await readRunViews([]), []);
+  assert.equal(queryCalls, 0, "no ids, no query");
+});
 
 test("R1 a full batch of runs comes back in a single call", async () => {
   const ids = Array.from({ length: 200 }, (_, i) => `ktsk_${String(i).padStart(4, "0")}`);

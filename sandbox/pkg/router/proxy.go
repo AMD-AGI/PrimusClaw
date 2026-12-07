@@ -207,7 +207,7 @@ func (s *Server) proxyRequest(c *gin.Context, targetURL string, sessionID string
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sandbox authentication unavailable"})
 		return
 	}
-	policy, err := s.sessionPolicy(c, sessionID)
+	policy, err := s.requestPolicy(c, sessionID)
 	if err != nil {
 		log.Error("proxy: failed to read sealed policy", "error", err, "session_id", sessionID)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sandbox authentication unavailable"})
@@ -299,6 +299,16 @@ const grantPolicyCacheLimit = 4096
 type cachedPolicy struct {
 	policy  e2b.RequestPolicy
 	expires time.Time
+}
+
+// requestPolicy returns the grant policy of sessionID for this request. A
+// forwarded invocation uses the policy the managing Router read, since grant
+// records live on the managing Router.
+func (s *Server) requestPolicy(c *gin.Context, sessionID string) (e2b.RequestPolicy, error) {
+	if hop, forwarded := invokeHopFrom(c); forwarded && hop.Policy != nil {
+		return e2b.RequestPolicy{Sealed: hop.Policy.Sealed}, nil
+	}
+	return s.sessionPolicy(c, sessionID)
 }
 
 // sessionPolicy returns the sealed allow-list recorded for a grant sandbox.
