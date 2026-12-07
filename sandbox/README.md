@@ -292,6 +292,12 @@ not silently install an unauthenticated control plane.
 # IDENTITY_TOKEN_URL is required only when ENABLE_WORKLOAD_ASSERTION=true.
 IDENTITY_INTROSPECT_URL=https://<identity>/oauth/introspect deploy/scripts/install.sh
 
+# Same, and register the control plane at the identity provider when the client Secret is absent:
+# the installer creates the Secret from the registered client_id and client_secret.
+IDENTITY_INTROSPECT_URL=https://<identity>/oauth/introspect \
+IDENTITY_ADMIN_URL=https://<identity> IDENTITY_ADMIN_TOKEN=<system-admin API key, ak-...> \
+IDENTITY_CLIENT_NAME=agent-sandbox-controlplane-<cluster> deploy/scripts/install.sh
+
 # Development clusters only: install without authentication.
 ALLOW_INSECURE_NO_AUTH=true deploy/scripts/install.sh
 ```
