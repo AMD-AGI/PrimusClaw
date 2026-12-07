@@ -24,10 +24,9 @@
 #     AUDIT_WRITE, CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, NET_BIND_SERVICE,
 #     SETGID, SETUID (sandboxes run as root: apt, chown, su to a service user,
 #     signal its processes; MKNOD, SYS_CHROOT, SETPCAP, SETFCAP are dropped);
-#     a regular container may also add NET_ADMIN and NET_RAW, which the envd
-#     egress helper keeps to change outbound traffic rules while the egress
-#     launcher drops them before starting the sandbox program;
-#     init and ephemeral containers may not;
+#     the init container named egress-sidecar may also add NET_ADMIN and
+#     NET_RAW, with which the envd egress sidecar changes outbound traffic
+#     rules (not in a virtual-kubelet namespace);
 #   - a seccomp profile other than RuntimeDefault or Localhost.
 # Except in the namespaces the parameter key virtual-kubelet.namespaces lists:
 # their sandboxes run on Autopilot virtual-kubelet nodes, whose backend refuses
@@ -117,7 +116,7 @@ spec:
     expression: >-
       ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL',
        'NET_BIND_SERVICE', 'SETGID', 'SETUID']
-  - name: containerCapabilities
+  - name: egressSidecarCapabilities
     expression: variables.allowedCapabilities + ['NET_ADMIN', 'NET_RAW']
   - name: virtualKubeletNamespace
     expression: >-
@@ -144,8 +143,8 @@ spec:
       object.spec.?ephemeralContainers.orValue([]).filter(c, c.?securityContext.?allowPrivilegeEscalation.orValue(true)).map(c, c.name)
   - name: bad_capabilities
     expression: >-
-      object.spec.containers.filter(c, (!variables.virtualKubeletNamespace && !c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL')) || !c.?securityContext.?capabilities.?add.orValue([]).all(a, a in (variables.virtualKubeletNamespace ? variables.allowedCapabilities : variables.containerCapabilities))).map(c, c.name) +
-      object.spec.?initContainers.orValue([]).filter(c, (!variables.virtualKubeletNamespace && !c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL')) || !c.?securityContext.?capabilities.?add.orValue([]).all(a, a in variables.allowedCapabilities)).map(c, c.name) +
+      object.spec.containers.filter(c, (!variables.virtualKubeletNamespace && !c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL')) || !c.?securityContext.?capabilities.?add.orValue([]).all(a, a in variables.allowedCapabilities)).map(c, c.name) +
+      object.spec.?initContainers.orValue([]).filter(c, (!variables.virtualKubeletNamespace && !c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL')) || !c.?securityContext.?capabilities.?add.orValue([]).all(a, a in (!variables.virtualKubeletNamespace && c.name == 'egress-sidecar' ? variables.egressSidecarCapabilities : variables.allowedCapabilities))).map(c, c.name) +
       object.spec.?ephemeralContainers.orValue([]).filter(c, (!variables.virtualKubeletNamespace && !c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL')) || !c.?securityContext.?capabilities.?add.orValue([]).all(a, a in variables.allowedCapabilities)).map(c, c.name)
   - name: bad_seccomp
     expression: >-
@@ -208,7 +207,7 @@ spec:
       'sandbox pod: ' + variables.bad_capabilities.join(',') +
       (variables.virtualKubeletNamespace ? ': capabilities may add only ' : ': capabilities must drop ALL and add only ') +
       variables.allowedCapabilities.join(',') +
-      (variables.virtualKubeletNamespace ? '' : ' (regular containers also NET_ADMIN,NET_RAW)')
+      (variables.virtualKubeletNamespace ? '' : ' (init container egress-sidecar also NET_ADMIN,NET_RAW)')
   - expression: size(variables.bad_seccomp) == 0
     reason: Forbidden
     messageExpression: >-

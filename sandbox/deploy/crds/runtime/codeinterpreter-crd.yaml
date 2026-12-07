@@ -176,6 +176,13 @@ spec:
                         the per-user directory.
                       type: string
                       enum: ["on", "off", "readOnly"]
+                    egressControl:
+                      description: >-
+                        Gives each sandbox of this template an egress sidecar, so its outbound
+                        traffic can be restricted to the LLM hosts and opened again at run time.
+                        Without it the sandbox has open egress and refuses egress changes. A
+                        change applies to sandboxes created afterwards.
+                      type: boolean
                 gpu:
                   type: object
                   properties:

@@ -55,6 +55,8 @@ const (
 	// policy set on a running sandbox; the version only rises.
 	egressModeAnnotation    = "agent-sandbox.io/egress-mode"
 	egressVersionAnnotation = "agent-sandbox.io/egress-version"
+	// egressControlAnnotation "true" asks SaFE for the egress sidecar.
+	egressControlAnnotation = "agent-sandbox.io/egress-control"
 	// sandboxWorkloadKind is the SaFE Workload kind of a one-pod sandbox.
 	sandboxWorkloadKind = "Sandbox"
 	// privilegedWorkloadAnnotation "true" asks SaFE for a privileged sandbox container.
@@ -1302,6 +1304,9 @@ func workloadObjectAnnotations(req e2b.CreateRequest, ci *runtimev1alpha1.CodeIn
 	}
 	if len(ci.Spec.Template.PreferredNodes) > 0 {
 		annotations[preferredNodesAnnotation] = strings.Join(ci.Spec.Template.PreferredNodes, " ")
+	}
+	if ci.Spec.Template.EgressControl {
+		annotations[egressControlAnnotation] = "true"
 	}
 	return annotations
 }
