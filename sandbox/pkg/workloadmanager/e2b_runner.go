@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
+	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
 
@@ -202,6 +204,18 @@ func (s *Server) Adopt(ctx context.Context, sandboxID string, result e2b.CreateR
 // Delete removes the sandbox session charged to a grant.
 func (s *Server) Delete(ctx context.Context, sandboxID string) error {
 	return s.ReclaimSession(ctx, sandboxID)
+}
+
+// MarkStopped records the stop reason on the Workload of an E2B sandbox.
+func (s *Server) MarkStopped(ctx context.Context, sandboxID, reason string) error {
+	if s.workloads == nil || !strings.HasPrefix(sandboxID, e2bSandboxPrefix) {
+		return nil
+	}
+	if err := s.workloads.MarkStopReason(ctx, sandboxID, reason); err != nil {
+		log.Warn("failed to record the workload stop reason", "workload", sandboxID, "error", err)
+		return err
+	}
+	return nil
 }
 
 // SetTimeout moves the session expiry to now plus timeout.

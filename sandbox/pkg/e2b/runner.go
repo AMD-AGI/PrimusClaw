@@ -193,6 +193,15 @@ type Runner interface {
 	Delete(ctx context.Context, sandboxID string) error
 }
 
+// StopReasonManual is the stop reason of a sandbox its caller killed.
+const StopReasonManual = "manual"
+
+// StopMarker is implemented by a Runner that records on a sandbox's Workload
+// why it is stopped, so the platform states that reason when it removes the pods.
+type StopMarker interface {
+	MarkStopped(ctx context.Context, sandboxID, reason string) error
+}
+
 // Workload phases returned by WorkloadObserver.
 const (
 	WorkloadRunning  = "running"
