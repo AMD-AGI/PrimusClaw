@@ -169,7 +169,7 @@ export interface StreamTurnOptions {
 /** How many tokens one turn may write, a tool call's input included. */
 export const TURN_MAX_OUTPUT_TOKENS = 16384;
 
-/** What a turn whose tool call was cut off at the limit above is asked again with: twice the budget, which every Claude model takes. */
+/** What a turn whose tool call was cut off at the limit above is asked again with: twice that, which a Claude model that takes the default takes too. */
 export const RAISED_TURN_MAX_OUTPUT_TOKENS = 32768;
 
 /**

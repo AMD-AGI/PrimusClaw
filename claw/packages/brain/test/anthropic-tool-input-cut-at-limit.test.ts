@@ -166,3 +166,15 @@ test("openai wire: the budget of the turn is the one asked for, and a model that
   );
   assert.equal(bodies[0].max_tokens, 20000);
 });
+
+test("openai wire: arguments that parse but lack a required one are cut too, and a whole call at the limit is delivered", async () => {
+  // A gateway that closes what it cut leaves an object: the schema says what is missing.
+  await assert.rejects(
+    buildOpenAiSession(openAiCutClient("gh_review_submit", '{"pr": "x/y#1"}'), "claude-opus-5.5").streamTurn(MSGS, [SUBMIT] as any, undefined),
+    (e: any) => e.code === "TOOL_INPUT_MAX_TOKENS" && e.tool === "gh_review_submit",
+  );
+  const res = await buildOpenAiSession(openAiCutClient("gh_review_submit", '{"pr": "x/y#1", "body": "done"}'), "claude-opus-5.5")
+    .streamTurn(MSGS, [SUBMIT] as any, undefined);
+  const call = res.content.find((b: any) => b.type === "tool_use") as any;
+  assert.deepEqual(call.input, { pr: "x/y#1", body: "done" });
+});

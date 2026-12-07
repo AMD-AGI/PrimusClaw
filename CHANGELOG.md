@@ -631,7 +631,8 @@ release version, and its `appVersion` stays `latest`.
   the turn ended at `max_tokens` with the call still being written, the call was never closed, and Brain read it as an empty input
   (`TOOL_INPUT_EMPTY`), took that for a cut stream and sent the same request again, 5, 15 and 30 s apart, each cut at the same place after about
   107 s. A turn that ends at its output limit with a tool call half written is now `TOOL_INPUT_MAX_TOKENS`, on the Anthropic and the OpenAI
-  wire alike (a cut call of a tool that requires no argument is no longer run with none), and the loop asks that turn again at once with
+  wire alike (on the OpenAI wire, which has no event that closes a call, a call whose arguments are not JSON or lack one its schema requires;
+  a cut call of a tool that requires no argument is no longer run with none), and the loop asks that turn again at once with
   32768 tokens. Only a Claude model is asked with more, since another model may refuse a budget it does not take; a call cut at 32768, or at
   a model with no larger budget, ends the turn with that error instead of being repeated. The idle watchdog also stopped counting the silence
   of a tool call being written as an idle stream: without eager input streaming the API sends a call's input whole, and through the gateway a

@@ -73,16 +73,6 @@ test("a call cut at the larger budget too ends the turn: it is not asked a third
   assert.equal(calls, 2);
 });
 
-test("a cut with no larger budget to offer is not asked again", FAST, async () => {
-  let calls = 0;
-  const session: LlmSession = {
-    async streamTurn() { calls++; throw cut(16384); },
-    async complete() { return "summary"; },
-  };
-  await assert.rejects(run(session), (e: any) => e.code === "TOOL_INPUT_MAX_TOKENS");
-  assert.equal(calls, 1);
-});
-
 test("the larger budget is for the turn that was cut: the next turn starts at the default again", FAST, async () => {
   const budgets: Array<number | undefined> = [];
   const session: LlmSession = {
@@ -118,11 +108,12 @@ function gatewayStream(maxTokens: number) {
   };
 }
 
+const SUBMIT_TOOL: ToolSchema = {
+  name: "gh_review_submit", description: "post a review",
+  input_schema: { type: "object", properties: { pr: { type: "string" }, body: { type: "string" } }, required: ["pr", "body"] },
+} as ToolSchema;
+
 test("the provider's cut stream, through the loop: the call is delivered on the second request", async (t) => {
-  const SUBMIT: ToolSchema = {
-    name: "gh_review_submit", description: "post a review",
-    input_schema: { type: "object", properties: { pr: { type: "string" }, body: { type: "string" } }, required: ["pr", "body"] },
-  } as ToolSchema;
   const sent: number[] = [];
   const client = {
     messages: {
@@ -139,7 +130,7 @@ test("the provider's cut stream, through the loop: the call is delivered on the 
   // The backoff the loop waited out before this change is advanced instead of slept, so the old behaviour fails fast, not slowly.
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let settled = false;
-  const finished = agentLoop([{ role: "user", content: "review it" } as Message], [SUBMIT], opts).finally(() => { settled = true; });
+  const finished = agentLoop([{ role: "user", content: "review it" } as Message], [SUBMIT_TOOL], opts).finally(() => { settled = true; });
   for (let i = 0; i < 200 && !settled; i++) {
     await new Promise((r) => setImmediate(r));
     t.mock.timers.tick(10_000);
@@ -162,3 +153,22 @@ function answerStream() {
     },
   };
 }
+
+test("a model that is not offered a larger budget fails on the first cut instead of repeating it", async (t) => {
+  const sent: number[] = [];
+  const client = { messages: { create: async (body: { max_tokens: number }) => { sent.push(body.max_tokens); return gatewayStream(body.max_tokens); } } };
+  const opts = loopOptions(buildAnthropicSession(client as any, "glm-5-3", {} as any));
+  // Advance the clock so that a loop which does wait out its backoff and repeat the request fails here, quickly.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let settled = false;
+  const finished = agentLoop([{ role: "user", content: "review it" } as Message], [SUBMIT_TOOL], opts)
+    .finally(() => { settled = true; });
+  const outcome = finished.then(() => null, (e) => e);
+  for (let i = 0; i < 200 && !settled; i++) {
+    await new Promise((r) => setImmediate(r));
+    t.mock.timers.tick(10_000);
+  }
+  const err: any = await outcome;
+  assert.equal(err?.code, "TOOL_INPUT_MAX_TOKENS");
+  assert.deepEqual(sent, [16384], "the same request was not sent again");
+});

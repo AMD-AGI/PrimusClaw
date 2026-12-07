@@ -15,7 +15,7 @@ import { LLM_CACHE_STYLE, LLM_CACHE_TTL, OPENAI_CACHE_MARKERS, STREAM_FIRST_BYTE
 
 import { metrics } from "../infra/metrics.js";
 import { looksLikeCacheRejection } from "./cache-rejection.js";
-import { requiredArgToolNames } from "./tool-schema.js";
+import { requiredArgToolNames, requiredArgsByTool } from "./tool-schema.js";
 import { parseToolArguments, sanitizeToolUseInputs } from "./tool-input.js";
 import { PROMPT_CACHE_OPTIONS, renderOpenAiCacheMarkers } from "./openai-cache.js";
 import { toolResultText } from "./tool-images.js";
@@ -435,12 +435,14 @@ async function streamingTurn(
   // there. The guard belongs on tools that cannot work without arguments, not
   // on every empty input.
   const requiresArgs = requiredArgToolNames(tools);
+  const requiredArgs = requiredArgsByTool(tools);
   for (const b of toolUseBlocks) {
     const empty = !b.input || (typeof b.input === "object" && Object.keys(b.input).length === 0);
     // A turn that ended at its output limit with the call half written: not a cut stream, and asking again as it was is cut
-    // at the same place (see `toolInputCutAtLimit`).
+    // at the same place (see `toolInputCutAtLimit`). This wire has no event that closes a call, so half written is what the
+    // arguments show: not JSON, or an object (a gateway may close what it cut) without an argument its schema requires.
     const cutAtLimit = stopReason === "max_tokens"
-      && ((empty && requiresArgs.has(String(b.name))) || ("_raw" in b.input && Object.keys(b.input).length === 1));
+      && (("_raw" in b.input && Object.keys(b.input).length === 1) || (requiredArgs.get(String(b.name)) ?? []).some((k) => !(k in b.input)));
     if (cutAtLimit) throw toolInputCutAtLimit(String(b.name), maxTokens, model);
     if (empty && requiresArgs.has(String(b.name))) {
       const err: any = new Error(`tool_use[${b.name}] has empty input but its schema requires arguments`);
