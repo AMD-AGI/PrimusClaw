@@ -116,6 +116,23 @@ func TestKillMarksTheWorkloadStoppedByItsCaller(t *testing.T) {
 	}
 }
 
+// TestKillMarksAPendingWorkloadBeforeCancellingItsPlacement checks a sandbox
+// killed during async placement carries the manual stop reason before the
+// cancelled placement deletes its Workload.
+func TestKillMarksAPendingWorkloadBeforeCancellingItsPlacement(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	key := keys["measurement"]
+	var reasonAtCancel string
+	id := startPendingAsync(t, svc, runner, key)
+	runner.onCancel = func() { reasonAtCancel = runner.stopped[id] }
+	if err := svc.Kill(context.Background(), key, id); err != nil {
+		t.Fatal(err)
+	}
+	if reasonAtCancel != StopReasonManual {
+		t.Fatalf("stop reason at cancel=%q, want %q", reasonAtCancel, StopReasonManual)
+	}
+}
+
 // TestFinishRunningSkipsWorkloadBeingDeleted checks a running sandbox whose
 // Workload is only being deleted is not ended as workload_finished.
 func TestFinishRunningSkipsWorkloadBeingDeleted(t *testing.T) {

@@ -1068,6 +1068,11 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 		if err := s.grants.EndSandbox(ctx, grantID, sandboxID, "killed"); err != nil {
 			return err
 		}
+		// Best effort, before a cancelled placement deletes the Workload: a
+		// Workload without the reason is still deleted.
+		if marker, ok := s.runner.(StopMarker); ok {
+			_ = marker.MarkStopped(ctx, sandboxID, StopReasonManual)
+		}
 	}
 	if value, ok := s.placements.Load(sandboxID); ok {
 		p := value.(placement)
@@ -1083,10 +1088,6 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 			return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
 		}
 		return grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
-	}
-	// Best effort: a Workload without the reason is still deleted.
-	if marker, ok := s.runner.(StopMarker); ok {
-		_ = marker.MarkStopped(ctx, sandboxID, StopReasonManual)
 	}
 	if err := s.runner.Delete(ctx, sandboxID); err != nil {
 		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())

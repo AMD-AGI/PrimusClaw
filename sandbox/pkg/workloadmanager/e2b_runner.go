@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
+	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
 
@@ -210,7 +211,11 @@ func (s *Server) MarkStopped(ctx context.Context, sandboxID, reason string) erro
 	if s.workloads == nil || !strings.HasPrefix(sandboxID, e2bSandboxPrefix) {
 		return nil
 	}
-	return s.workloads.MarkStopReason(ctx, sandboxID, reason)
+	if err := s.workloads.MarkStopReason(ctx, sandboxID, reason); err != nil {
+		log.Warn("failed to record the workload stop reason", "workload", sandboxID, "error", err)
+		return err
+	}
+	return nil
 }
 
 // SetTimeout moves the session expiry to now plus timeout.
