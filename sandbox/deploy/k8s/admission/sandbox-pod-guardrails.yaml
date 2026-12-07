@@ -24,8 +24,9 @@
 #     AUDIT_WRITE, CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, NET_BIND_SERVICE,
 #     SETGID, SETUID (sandboxes run as root: apt, chown, su to a service user,
 #     signal its processes; MKNOD, SYS_CHROOT, SETPCAP, SETFCAP are dropped);
-#     a regular container may also add NET_ADMIN and NET_RAW, which envd uses
-#     to install outbound traffic rules and drops from every process it starts;
+#     a regular container may also add NET_ADMIN and NET_RAW, which the envd
+#     egress helper keeps to change outbound traffic rules while the egress
+#     launcher drops them before starting the sandbox program;
 #     init and ephemeral containers may not;
 #   - a seccomp profile other than RuntimeDefault or Localhost.
 # Except in the namespaces the parameter key virtual-kubelet.namespaces lists:
