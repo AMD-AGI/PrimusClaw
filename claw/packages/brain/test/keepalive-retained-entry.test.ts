@@ -33,7 +33,7 @@ const KEY = retentionKey(GENERATION);
 
 const RETAINED = {
   status: "ready",
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "wl-retained",
   platformKey: "pk",
   namespace: "ns",
@@ -61,7 +61,7 @@ afterEach(() => {
 function stubProvider(): { execs: string[] } {
   const execs: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec(_inst: unknown, command: string) {
       execs.push(command);
       return { exitCode: 0, stdout: "", stderr: "" };

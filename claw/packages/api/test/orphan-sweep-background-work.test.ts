@@ -148,7 +148,7 @@ const IDLE_SINCE = Date.now() - 60_000;
 function parkedEntry(workloadId: string, extra: Record<string, unknown> = {}) {
   return {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId,
     platformKey: "pk-1",
     handsUrl: "http://hands.test",

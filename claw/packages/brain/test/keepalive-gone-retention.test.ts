@@ -51,7 +51,7 @@ const KEY = retentionKey(GENERATION);
 const LEDGER = ledgerKeyForRetention(KEY);
 
 const retention = (workloadId: string) => JSON.stringify({
-  status: "ready", provider: "safe-workload", workloadId, platformKey: "pk", namespace: "ns",
+  status: "ready", provider: "e2b", workloadId, platformKey: "pk", namespace: "ns",
   handsUrl: `http://${workloadId}:9100/mcp`, token: "tok", sandboxName: GENERATION,
   protected: true, reason: "unknown", detail: "exec_unanswered: no such host",
   keepalive: false, idleSince: 0,
@@ -145,7 +145,7 @@ let pingThrows: Error | null;
 /** One provider for every sandbox in a test; `state` is what the control plane says. */
 function bindProvider(): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async get() {
       if (pingThrows) throw pingThrows;
       return { running: state === "running", healthy: state === "running", state };
@@ -317,7 +317,7 @@ test("a retained workload that this replica also has registered is not stopped o
   // the retention. Failures on that target used to take the ordinary eviction.
   const bucket = casKv(false);
   seedRetention(bucket, "wl-live");
-  registerSandbox("sess-local", { provider: "safe-workload", workloadId: "wl-live", platformKey: "pk", namespace: "ns" });
+  registerSandbox("sess-local", { provider: "e2b", workloadId: "wl-live", platformKey: "pk", namespace: "ns" });
   pingThrows = new Error("router unreachable");
 
   for (let i = 0; i < 35; i++) await runKeepaliveTickForTest(replica(bucket.kv));
@@ -330,7 +330,7 @@ test("a retained workload that this replica also has registered is not stopped o
 test("when that workload is gone the retention goes first and the registration is evicted on the next sweep", async () => {
   const bucket = casKv(false);
   seedRetention(bucket, "wl-live");
-  registerSandbox("sess-local", { provider: "safe-workload", workloadId: "wl-live", platformKey: "pk", namespace: "ns" });
+  registerSandbox("sess-local", { provider: "e2b", workloadId: "wl-live", platformKey: "pk", namespace: "ns" });
   state = "absent";
 
   await runKeepaliveTickForTest(replica(bucket.kv));
@@ -356,7 +356,7 @@ test("a lost revision on a key that an older replica has since written a binding
       if (key === KEY && !replaced) {
         replaced = true;
         bucket.seed(KEY, JSON.stringify({
-          status: "ready", provider: "safe-workload", workloadId: "wl-other", platformKey: "pk",
+          status: "ready", provider: "e2b", workloadId: "wl-other", platformKey: "pk",
           namespace: "ns", handsUrl: "http://wl-other:9100/mcp", token: "tok",
         }));
       }

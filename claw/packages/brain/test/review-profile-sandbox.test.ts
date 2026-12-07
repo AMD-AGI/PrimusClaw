@@ -30,7 +30,7 @@ const { ensureHands, bindSandboxReuseEffects, requestSpecFingerprint, reviewSand
 const { resolveSandboxAction } = await import("../src/sandbox/params.js");
 const { bindHandsKv } = await import("../src/sandbox/registry.js");
 const { bindSandboxProviders } = await import("../src/sandbox/factory.js");
-const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
 const { applyReviewProfileBackstop, reviewProfileAllowlist, REVIEW_PROFILE_TOOLS } = await import("../src/agent/review-profile.js");
 const { parseToolAllowlist } = await import("../src/tools/allowlist.js");
 const { isMultiNodeRequest, resolveTopology } = await import("../src/sandbox/multi-node/prompt-flags.js");
@@ -70,10 +70,10 @@ async function created(extra: Partial<ExecuteRequest>): Promise<SandboxCreatePar
   bindHandsKv(echoKv());
   let seen: SandboxCreateParams | undefined;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       seen = params;
-      return { provider: "safe-workload", id: "wl-1", sandboxName: "wl-1", namespace: params.namespace, handsBaseUrl: "", platformKey: PLATFORM_KEY };
+      return { provider: "e2b", id: "wl-1", sandboxName: "wl-1", namespace: params.namespace, handsBaseUrl: "", platformKey: PLATFORM_KEY };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
@@ -111,7 +111,7 @@ test("S2 a sandbox without workspace storage is created from the review template
   }) as unknown as typeof fetch;
   const base = { sessionId: "s", namespace: "pool-cpu", image: "img:1", resources: { cpu: "1" }, env: {}, platformKey: PLATFORM_KEY };
   for (const params of [{ ...base, useWorkspaceStorage: false as const }, base]) {
-    await assert.rejects(new SafeWorkloadProvider().create(params), /Create Hands failed: HTTP 500/);
+    await assert.rejects(new E2bSandboxProvider().create(params), /Create Hands failed: HTTP 500/);
   }
   assert.equal(bodies[0]!.templateID, "e2b-claw-review");
   assert.equal((bodies[0]!.metadata as Record<string, string>)["agent-sandbox.io/workspace"], "pool-cpu");

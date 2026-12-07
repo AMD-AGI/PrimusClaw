@@ -226,7 +226,7 @@ test("both writers of an idle period leave the handle in one shape", async () =>
   // them, the fleet acts on a verdict from a period that has already ended.
   const HELD = {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "w1",
     handsUrl: "http://sandbox:9100/mcp",
     token: "tok",

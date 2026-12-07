@@ -92,7 +92,7 @@ async function runTurn(o: {
   const opens = o.opens ?? (o.open ? [o.open] : []);
   let opened = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop() {},
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;

@@ -22,7 +22,7 @@ import {
   type AppSandboxRun,
 } from "../src/apps/app-sandbox.js";
 import { SANDBOX_DEFAULT_TIMEOUT_SECONDS } from "../src/config.js";
-import { workloadTimeoutSeconds } from "../src/sandbox/safe-workload-provider.js";
+import { workloadTimeoutSeconds } from "../src/sandbox/e2b-sandbox-provider.js";
 import { bindHandsKv } from "../src/sandbox/registry.js";
 import { bindSandboxProviders } from "../src/sandbox/factory.js";
 import { bindClusterReclaimForTest, sweepStaleHandsForTest } from "../src/sandbox/reaper.js";
@@ -48,7 +48,7 @@ function fakeSafe() {
   let listCalls = 0;
   let createFailsAfterProvisioned: Error | null = null;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(p: SandboxCreateParams): Promise<SandboxInstance> {
       created.push(p);
       const id = `wl-${workloads.length + 1}`;
@@ -56,7 +56,7 @@ function fakeSafe() {
       await p.onProvisioned?.(id);
       if (createFailsAfterProvisioned) throw createFailsAfterProvisioned;
       // Like the real provider, the handle it returns names a Hands URL.
-      return { provider: "safe-workload", id, sandboxName: id, namespace: p.namespace, handsBaseUrl: `http://router/${id}:9100/mcp`, platformKey: p.platformKey };
+      return { provider: "e2b", id, sandboxName: id, namespace: p.namespace, handsBaseUrl: `http://router/${id}:9100/mcp`, platformKey: p.platformKey };
     },
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
@@ -414,7 +414,7 @@ function handsBucket(entries: Array<[string, unknown]>) {
 
 function handsEntry(workloadId: string) {
   return {
-    status: "ready", provider: "safe-workload", workloadId, platformKey: "pk", namespace: "ns",
+    status: "ready", provider: "e2b", workloadId, platformKey: "pk", namespace: "ns",
     handsUrl: `http://${workloadId}:9100/mcp`, token: "t",
   };
 }

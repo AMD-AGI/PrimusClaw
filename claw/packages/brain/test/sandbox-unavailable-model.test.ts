@@ -173,7 +173,7 @@ function fakeKv() {
 /** What the provision's own `onProvisioned` writes: the entry names the task and the attempt that minted it. */
 function pendingValue(attemptId: string | undefined): string {
   return JSON.stringify({
-    status: "pending", taskId: TASK, attemptId, provider: "safe-workload", workloadId: OWN, platformKey: "pk",
+    status: "pending", taskId: TASK, attemptId, provider: "e2b", workloadId: OWN, platformKey: "pk",
     namespace: "ns", token: "hands-token", runScope: SESSION, createdAt: new Date().toISOString(),
   });
 }
@@ -195,7 +195,7 @@ async function runTurn(fail: () => unknown): Promise<Snapshot> {
   const stopped: string[] = [];
   const order: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop(inst: { id: string }) { stopped.push(inst.id); order.push("stop"); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;

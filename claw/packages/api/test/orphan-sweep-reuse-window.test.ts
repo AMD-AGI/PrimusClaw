@@ -120,7 +120,7 @@ function parked(
   const idleSince = Date.now() - idledFor;
   return {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId,
     platformKey: "pk-1",
     handsUrl: "http://hands.test",

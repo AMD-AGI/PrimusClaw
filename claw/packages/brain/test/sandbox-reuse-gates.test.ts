@@ -221,7 +221,7 @@ test("a sandbox built for this request, and answering, is handed straight back",
     // reach this sandbox later without going through `hands.<sessionId>`, which
     // a DAG's nodes share.
     identity: {
-      provider: "safe-workload",
+      provider: "e2b",
       workloadId: "wl-1",
       platformKey: "",
       namespace: undefined,
@@ -254,7 +254,7 @@ test("keepalive is re-registered against the sandbox that is actually there", as
   assert.ok(await tryReuseSessionSandbox(a));
   assert.equal(registered.length, 1);
   assert.deepEqual(registered[0]!.target, {
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-1",
     platformKey: "",
     namespace: "team-a",
@@ -313,7 +313,7 @@ test("Hands MCP down restarts in a live container and never destroys it", async 
       // Hands is down is the one that most needs to name it, since restarting
       // Hands in place has to reach this container and not a DAG sibling's.
       identity: {
-        provider: "safe-workload",
+        provider: "e2b",
         workloadId: "wl-1",
         platformKey: "",
         namespace: undefined,

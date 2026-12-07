@@ -94,7 +94,7 @@ test("the keepalive census renews every ready sandbox, not only the first", asyn
   const { runKeepaliveTickForTest } = await import("../src/sandbox/keepalive.js");
   const { bindSandboxProviders } = await import("../src/sandbox/factory.js");
   const ready = (sid: string) => ({
-    status: "ready", provider: "safe-workload", workloadId: `wl-${sid}`,
+    status: "ready", provider: "e2b", workloadId: `wl-${sid}`,
     platformKey: "pk", namespace: "ns",
   });
   const { kv, updated } = handsBucket([
@@ -103,7 +103,7 @@ test("the keepalive census renews every ready sandbox, not only the first", asyn
     ["hands.ka-3", ready("ka-3")],
   ]);
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async get() { return { running: true, healthy: true, state: "running" }; },
     async exec() { return { stdout: "", stderr: "", exitCode: 0 }; },
     async stop() {},

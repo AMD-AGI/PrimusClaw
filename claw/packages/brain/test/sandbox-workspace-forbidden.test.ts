@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import type { JsMsg, KV } from "nats";
 import type { ExecuteRequest, ExecuteResult } from "@claw/protocol";
 
-const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
 const { SandboxProvisionTerminalError, SANDBOX_WORKSPACE_FORBIDDEN, sandboxWorkspaceForbiddenText } =
   await import("../src/sandbox/errors.js");
 const { SandboxAttachError } = await import("../src/agent/attach-error.js");
@@ -74,7 +74,7 @@ const params = (namespace: string) => ({
 
 test("a 403 from SaFE in the CPU workspace is a terminal refusal that names the workspace and the next step", async () => {
   answer(403, SAFE_403);
-  const err = await new SafeWorkloadProvider().create(params("pool-cpu")).then(() => null, (e: unknown) => e);
+  const err = await new E2bSandboxProvider().create(params("pool-cpu")).then(() => null, (e: unknown) => e);
   assert.ok(err instanceof SandboxProvisionTerminalError, String(err));
   assert.equal(err.reason, SANDBOX_WORKSPACE_FORBIDDEN);
   assert.match(err.message, /You do not have a CPU sandbox workspace yet/);
@@ -86,7 +86,7 @@ test("a 403 from SaFE in the CPU workspace is a terminal refusal that names the 
 
 test("a 403 in another workspace says sandbox workspace, not CPU", async () => {
   answer(403, SAFE_403.replace("pool-cpu", "pool-gpu"));
-  const err = await new SafeWorkloadProvider().create(params("pool-gpu")).then(() => null, (e: unknown) => e);
+  const err = await new E2bSandboxProvider().create(params("pool-gpu")).then(() => null, (e: unknown) => e);
   assert.ok(err instanceof SandboxProvisionTerminalError);
   assert.equal(err.message, sandboxWorkspaceForbiddenText("pool-gpu", false));
   assert.ok(!/CPU/.test(err.message), err.message);
@@ -97,7 +97,7 @@ test("a 403 in another workspace says sandbox workspace, not CPU", async () => {
 test("any other 4xx is the platform refusing the request: terminal, sandbox_rejected, with what it said", async () => {
   for (const status of [400, 401, 404, 409, 422]) {
     answer(status, "body");
-    const err = await new SafeWorkloadProvider().create(params("pool-cpu")).then(() => null, (e: unknown) => e);
+    const err = await new E2bSandboxProvider().create(params("pool-cpu")).then(() => null, (e: unknown) => e);
     assert.ok(err instanceof SandboxProvisionTerminalError, `HTTP ${status}`);
     assert.equal(err.reason, "sandbox_rejected", `HTTP ${status}`);
     assert.equal(err.message, `The platform refused to create the sandbox (HTTP ${status}): body`);
@@ -108,7 +108,7 @@ test("any other 4xx is the platform refusing the request: terminal, sandbox_reje
 test("a 5xx, or a 4xx that means later, keeps the retryable error it had", async () => {
   for (const status of [408, 425, 429, 500, 503]) {
     answer(status, "body");
-    const err = await new SafeWorkloadProvider().create(params("pool-cpu")).then(() => null, (e: unknown) => e);
+    const err = await new E2bSandboxProvider().create(params("pool-cpu")).then(() => null, (e: unknown) => e);
     assert.ok(!(err instanceof SandboxProvisionTerminalError), `HTTP ${status}`);
     assert.equal((err as Error).message, `Create Hands failed: HTTP ${status} body`);
     globalThis.fetch = realFetch!;
@@ -160,7 +160,7 @@ function fakeKv(): KV {
  */
 async function refusedRun(): Promise<{ calls: number; second: unknown; events: Record<string, unknown>[] }> {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop() {},
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
@@ -177,7 +177,7 @@ async function refusedRun(): Promise<{ calls: number; second: unknown; events: R
     // The real provider behind the open, so the error is the one SaFE's 403 produces.
     ensureHands: (async () => {
       calls++;
-      await new SafeWorkloadProvider().create(params("pool-cpu"));
+      await new E2bSandboxProvider().create(params("pool-cpu"));
       throw new Error("unreachable");
     }) as never,
     destroyHands: noop(undefined),

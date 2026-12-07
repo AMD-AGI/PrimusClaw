@@ -218,7 +218,7 @@ test("a run with a lease claims it before it starts working", async () => {
 for (const identity of [
   { workloadId: "workload-1", platformKey: "private-key" },
 ]) {
-  test("a later heartbeat reports the lazily attached safe-workload handle", async (t) => {
+  test("a later heartbeat reports the lazily attached e2b handle", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
     const { renewals } = await runScenario({
       lease: { url: "http://api.test/v1/internal/tasks/t-1/lease", token: "tok" },
@@ -231,7 +231,7 @@ for (const identity of [
     });
     assert.equal(renewals[0].sandbox, undefined);
     assert.deepEqual(renewals.at(-1)?.sandbox, {
-      provider: "safe-workload",
+      provider: "e2b",
       handle: identity.workloadId,
     });
     assert.ok(renewals.length > 1);
@@ -261,7 +261,7 @@ test("a renewal sent while the sandbox is still provisioning names the pending w
       await settle();
       // What onProvisioned writes, field for field, while the provision is
       // still waiting on the pod -- no `provider`, which is why sandboxForLease
-      // has to fall back to safe-workload for it.
+      // has to fall back to e2b for it.
       await ctl.kv.put(handsSessionKey(SESSION), JSON.stringify({
         status: "pending",
         // Recorded by `makeOnProvisioned` alongside everything else, and what
@@ -289,9 +289,9 @@ test("a renewal sent while the sandbox is still provisioning names the pending w
 
   assert.equal(renewals[0].sandbox, undefined,
     "nothing was provisioned when the lease was taken, so there is nothing to name");
-  assert.deepEqual(renewals[1]?.sandbox, { provider: "safe-workload", handle: "workload-pending-1" },
+  assert.deepEqual(renewals[1]?.sandbox, { provider: "e2b", handle: "workload-pending-1" },
     "a run the cluster kills here must still leave the workload id on its row");
-  assert.deepEqual(renewals.at(-1)?.sandbox, { provider: "safe-workload", handle: "workload-ready" },
+  assert.deepEqual(renewals.at(-1)?.sandbox, { provider: "e2b", handle: "workload-ready" },
     "and the attached sandbox still wins once ensureHands has returned");
 });
 
@@ -614,7 +614,7 @@ test("a run that stands down during its save does not park the sandbox it no lon
   const { completions } = await runScenario({
     lease: { url: "http://api.test/v1/internal/tasks/t-1/lease", token: "tok" },
     // A sandbox the run opened and so has a handle to park.
-    identity: { provider: "safe-workload", workloadId: "wl-lease", platformKey: "pk" } as SandboxEntry,
+    identity: { provider: "e2b", workloadId: "wl-lease", platformKey: "pk" } as SandboxEntry,
     async engineBehavior(extras) {
       await extras?.attachHands?.();
       return result();
@@ -643,7 +643,7 @@ test("the park before the save's finish asks the run's own lock again once its r
   const asked: boolean[] = [];
   await runScenario({
     lease: { url: "http://api.test/v1/internal/tasks/t-1/lease", token: "tok" },
-    identity: { provider: "safe-workload", workloadId: "wl-lease", platformKey: "pk" } as SandboxEntry,
+    identity: { provider: "e2b", workloadId: "wl-lease", platformKey: "pk" } as SandboxEntry,
     async engineBehavior(extras) {
       await extras?.attachHands?.();
       return result();

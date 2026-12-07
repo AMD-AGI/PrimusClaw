@@ -29,13 +29,13 @@ import { SAFE_API_URL, SANDBOX_DEFAULT_TIMEOUT_SECONDS } from "../config.js";
 import { e2bListByLabels, e2bPlacementMatches } from "../sandbox/e2b-client.js";
 import { sandboxNamespaceForResources } from "../sandbox/workspace-select.js";
 import {
-  DEFAULT_SANDBOX_TTL_SEC, composeSandboxLabels, createSafeWorkloadSandbox, SESSION_ID_LABEL, COMPONENT_LABEL,
+  DEFAULT_SANDBOX_TTL_SEC, composeSandboxLabels, createE2bSandbox, SESSION_ID_LABEL, COMPONENT_LABEL,
 } from "../sandbox/create-sandbox.js";
 import { fetchPlatformFacts } from "../sandbox/platform-facts-read.js";
-import { getSafeWorkloadProvider } from "../sandbox/factory.js";
+import { getE2bSandboxProvider } from "../sandbox/factory.js";
 import { SESSION_ENV } from "../sandbox/multi-node/cluster-common.js";
 import { usableUserDataRoot } from "./app-env.js";
-import { pollWorkloadUntilRunning, SHUTDOWN_BUFFER_SECONDS } from "../sandbox/safe-workload-provider.js";
+import { pollWorkloadUntilRunning, SHUTDOWN_BUFFER_SECONDS } from "../sandbox/e2b-sandbox-provider.js";
 import type { SandboxInstance } from "../sandbox/provider.js";
 import { applyModelKeyEnv } from "../sandbox/params.js";
 import { PLATFORM_CREDENTIAL_ENV, workloadSpecEnv } from "../sandbox/workload-env.js";
@@ -90,7 +90,7 @@ export interface AppSandboxDeps {
   /** Wait for a workload to be Running; defaults to the shared poll. */
   waitRunning?: (workloadId: string, apiKey: string, abort?: AppSandboxEnsureOptions) => Promise<void>;
   /** Create through the shared path; defaults to the real provider. */
-  create?: typeof createSafeWorkloadSandbox;
+  create?: typeof createE2bSandbox;
   /** Stop a workload this call created or found surplus; defaults to the SaFE provider. */
   stop?: (workloadId: string) => Promise<void>;
 }
@@ -275,7 +275,7 @@ export function appSandboxInstance(
 ): SandboxInstance {
   const ns = appSandboxNamespace(run);
   return {
-    provider: "safe-workload",
+    provider: "e2b",
     id: workloadId,
     sandboxName: workloadId,
     namespace: ns,
@@ -316,7 +316,7 @@ export async function ensureAppSandbox(
     && abort.reclaimOnAbort !== undefined && !abort.reclaimOnAbort();
   // An app sandbox has no Hands in it, so there is no Hands URL to give.
   const instanceFor = (id: string): SandboxInstance => appSandboxInstance(run, id);
-  const stop = deps.stop ?? ((id: string) => getSafeWorkloadProvider().stop(instanceFor(id)));
+  const stop = deps.stop ?? ((id: string) => getE2bSandboxProvider().stop(instanceFor(id)));
   /** Stop a workload nothing else will; a failed stop is logged with the id, never hidden. */
   const reclaim = async (workloadId: string, why: string): Promise<void> => {
     try {
@@ -390,7 +390,7 @@ export async function ensureAppSandbox(
       "sandbox_wait_interrupted", `app run ${run.runId} was stopped before its sandbox was created`,
     );
   }
-  const create = deps.create ?? createSafeWorkloadSandbox;
+  const create = deps.create ?? createE2bSandbox;
   let createdId: string | undefined;
   try {
     const inst = await create({
@@ -477,8 +477,8 @@ export async function createAppReaderSandbox(
       "sandbox_wait_interrupted", `app run ${run.runId} was stopped before its reader was created`,
     );
   }
-  const create = deps.create ?? createSafeWorkloadSandbox;
-  const stop = deps.stop ?? ((id: string) => getSafeWorkloadProvider().stop(appSandboxInstance(run, id)));
+  const create = deps.create ?? createE2bSandbox;
+  const stop = deps.stop ?? ((id: string) => getE2bSandboxProvider().stop(appSandboxInstance(run, id)));
   let createdId: string | undefined;
   try {
     const inst = await create({

@@ -81,7 +81,7 @@ function pendingValue(
   return JSON.stringify({
     status: "pending",
     taskId,
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId,
     platformKey: "pk",
     namespace: "ns",
@@ -94,7 +94,7 @@ function pendingValue(
 async function runTurn(provisions: "none" | "own") {
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;

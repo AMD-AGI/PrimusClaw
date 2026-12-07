@@ -55,7 +55,7 @@ test("destroyHandsForReuse forwards activeMessageId so MN cascade skips", async 
 
   const makeKv = (workloadId: string) => {
     const ENTRY = {
-      provider: "safe-workload" as const,
+      provider: "e2b" as const,
       workloadId,
       platformKey: "pk",
       namespace: "ns",
@@ -76,7 +76,7 @@ test("destroyHandsForReuse forwards activeMessageId so MN cascade skips", async 
   };
 
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop() {},
   } as unknown as SandboxProvider;
   const restoreProviders = bindSandboxProviders({
@@ -107,7 +107,7 @@ function failEvictKv(opts: {
   const leaseKey = `lock.${opts.runScope ?? opts.sessionId}`;
   const ENTRY = {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: `wl-${opts.sessionId}`,
     platformKey: "pk",
     namespace: "ns",
@@ -164,7 +164,7 @@ test("keepalive failure eviction skips MN cascade only while a run lease is held
 
   let stops = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async get() { return { running: false, healthy: false, state: "absent" }; },
     async stop() { stops += 1; },
   } as unknown as SandboxProvider;
@@ -212,7 +212,7 @@ test("failure eviction is not vetoed by a live sibling sandbox of the same sessi
 
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async get(inst: { id: string }) {
       return inst.id === DEAD
         ? { running: false, healthy: false, state: "absent" }
@@ -232,7 +232,7 @@ test("failure eviction is not vetoed by a live sibling sandbox of the same sessi
     unregisterSandbox(SESSION);
   });
 
-  const base = { provider: "safe-workload" as const, platformKey: "pk", namespace: "ns" };
+  const base = { provider: "e2b" as const, platformKey: "pk", namespace: "ns" };
   registerSandbox(SESSION, { ...base, workloadId: DEAD });
   registerSandbox(SESSION, { ...base, workloadId: SIBLING });
 
@@ -251,7 +251,7 @@ test("tick renews within-window idle holds after the ping phase", async (t) => {
   const idleSince = now - 60_000;
   const BINDING = {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-hold",
     platformKey: "pk",
     namespace: "ns",
@@ -282,7 +282,7 @@ test("tick renews within-window idle holds after the ping phase", async (t) => {
   store.set(PING_KEY, {
     value: sc.encode(JSON.stringify({
       status: "ready",
-      provider: "safe-workload",
+      provider: "e2b",
       workloadId: "wl-ping",
       platformKey: "pk",
       namespace: "ns",
@@ -323,7 +323,7 @@ test("tick renews within-window idle holds after the ping phase", async (t) => {
   bindHandsKv(kv);
 
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async get() { return { running: true, healthy: true, state: "running" }; },
     async stop() {},
   } as unknown as SandboxProvider;

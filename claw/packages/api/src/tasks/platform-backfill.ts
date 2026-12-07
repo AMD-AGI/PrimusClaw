@@ -135,8 +135,8 @@ async function readHandsEntry(row: SweptRow): Promise<HandsEntry | null> {
     }
     const data = value as Record<string, unknown>;
     // Pending entries predate provider tagging. Only the legacy workload field
-    // identifies them as SaFE; an unknown explicit provider is never guessed.
-    const provider = data.provider === undefined ? "safe-workload" : data.provider;
+    // identifies them as E2B; an unknown explicit provider is never guessed.
+    const provider = data.provider === undefined ? "e2b" : data.provider;
     const sandbox = parseSandboxHandle({
       provider,
       handle: provider === "agent-sandbox" ? data.sessionId : data.workloadId,
@@ -190,7 +190,7 @@ async function rememberFallback(
         AND platform_facts_resolved_at IS NULL
       RETURNING task_id`,
     [row.task_id, JSON.stringify(sandbox),
-     sandbox.provider === "safe-workload" ? sandbox.handle : null, heldBy],
+     sandbox.provider === "e2b" ? sandbox.handle : null, heldBy],
   );
   if (!r.rowCount) cannotRead(row, "sandbox_ownership_changed");
   return Boolean(r.rowCount);
@@ -222,7 +222,7 @@ async function resolveSandbox(row: SweptRow): Promise<ResolvedSandbox | null> {
   }
   const recorded = row.metadata?.sandbox;
   let sandbox = recorded == null
-    ? parseSandboxHandle({ provider: "safe-workload", handle: row.sandbox_workload_id })
+    ? parseSandboxHandle({ provider: "e2b", handle: row.sandbox_workload_id })
     : parseSandboxHandle(recorded);
   if (recorded != null && !sandbox) {
     cannotRead(row, "invalid_recorded_handle");

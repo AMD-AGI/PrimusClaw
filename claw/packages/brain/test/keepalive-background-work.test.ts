@@ -33,7 +33,7 @@ const sc = StringCodec();
 const SESSION = "sess-bg";
 const ENTRY = {
   status: "ready",
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "wl-1",
   platformKey: "pk",
   namespace: "ns",
@@ -69,7 +69,7 @@ afterEach(() => {
  *  fail limit from a branch these tests are not about. */
 function stubPingableProvider(): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, healthy: true }; },
     async stop() {},
@@ -387,7 +387,7 @@ test("a task taking the sandbox back throws away the last verdict", async () => 
   await sweepUntilProbed(deps);
   const afterFirst = probes;
 
-  registerSandbox(SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  registerSandbox(SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
   await runKeepaliveTickForTest(deps);
   await new Promise((r) => setImmediate(r));
 
@@ -435,7 +435,7 @@ test("the ping fan-out is bounded too, not just the probes", async () => {
   let peak = 0;
   let live = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     // The ping is a control-plane status read, so that is where the fan-out is.
     async get() {
       live += 1;
@@ -482,7 +482,7 @@ test("a probe still in the air when a task takes the sandbox back is discarded",
   };
 
   await runKeepaliveTickForTest(deps);        // starts the probe
-  registerSandbox(SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  registerSandbox(SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
   release!();                                  // now it lands
   await new Promise((r) => setImmediate(r));
 
@@ -506,7 +506,7 @@ test("a target's record is renewed before it waits its turn to be pinged", async
   const before = revision();
   let revisionAtPing: number | null = null;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async get() {
       revisionAtPing = revision();
       return { running: true, healthy: true };
@@ -575,13 +575,13 @@ test("a task ending re-opens the question the probe answered mid-task", async ()
   const deps = { kv, countActiveShells: async () => running };
 
   // The turn: registered, probed, nothing running yet.
-  registerSandbox(SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  registerSandbox(SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
   await sweepUntilProbed(deps);
 
   // The turn leaves a shell behind and the handle goes idle.
   running = 1;
   unregisterSandbox(SESSION);
-  markHandsIdle(kv, SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  markHandsIdle(kv, SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
   await new Promise((r) => setImmediate(r));
 
   const pings: string[] = [];
@@ -603,7 +603,7 @@ test("a probe in the air when a task takes the sandbox cannot report it idle", a
   };
 
   await runKeepaliveTickForTest(deps);          // probe dispatched, unresolved
-  registerSandbox(SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  registerSandbox(SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
   release(0);                                   // "no shells" -- but a task holds it
   await new Promise((r) => setImmediate(r));
 
@@ -654,7 +654,7 @@ test("a task taking the sandbox while the lease query is in flight discards the 
   );
 
   // The pod is handed to a new task with the answer still mid-flight.
-  registerSandbox(SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  registerSandbox(SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
   releaseLease!();
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
@@ -731,7 +731,7 @@ test("a sweep too large to finish defers the tail instead of letting it expire",
   // ping phase begins, so counting KV gets would count the scan.
   const asked = new Set<string>();
   const slow = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec(h: { id: string }) {
       asked.add(h.id);
       await new Promise((r) => setTimeout(r, 25));
@@ -797,7 +797,7 @@ test("a verdict formed while a task held the sandbox is not cached", async () =>
 
   // Registered first, so the candidate the scan forms already carries the
   // current generation and the probe is dispatched about a held sandbox.
-  registerSandbox(SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  registerSandbox(SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
   await runKeepaliveTickForTest(deps);
   release(0);
   await new Promise((r) => setImmediate(r));
@@ -826,7 +826,7 @@ test("handing a handle back to the idle pool re-opens the question", async () =>
   await runKeepaliveTickForTest(deps);
   assert.equal(asked, 0, "sanity: a fresh verdict is believed, not re-asked every sweep");
 
-  markHandsIdle(kv, SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  markHandsIdle(kv, SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
   await new Promise((r) => setImmediate(r));
   await runKeepaliveTickForTest(deps);
   assert.ok(asked > 0, "the handle going back into the pool must discard the old answer");

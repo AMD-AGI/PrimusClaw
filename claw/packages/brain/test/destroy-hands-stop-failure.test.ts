@@ -33,7 +33,7 @@ const sc = StringCodec();
 const OWN_TASK = "task-destroy-hands";
 const SESSION = "sess-stop";
 const ENTRY = {
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "wl-1",
   platformKey: "pk",
   namespace: "ns",
@@ -69,7 +69,7 @@ function fakeKv(): { kv: KV; deleted: string[] } {
 function stubStop(stop: () => Promise<void>): { calls: () => number } {
   let calls = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop() { calls++; return stop(); },
   } as unknown as SandboxProvider;
   restoreProviders = bindSandboxProviders({
@@ -84,7 +84,7 @@ test("a stop that fails once is retried rather than failing the request", async 
   restoreRetry = bindSandboxStopRetry({ delayMs: 1 });
   let n = 0;
   const stub = stubStop(async () => {
-    if (++n === 1) throw new Error("safe-workload stop failed: HTTP 503");
+    if (++n === 1) throw new Error("Sandbox stop failed: HTTP 503");
   });
 
   await destroyHands(SESSION, ENTRY);
@@ -97,7 +97,7 @@ test("a stop that never lands refuses the replacement, and says why", async () =
   const { kv, deleted } = fakeKv();
   bindHandsKv(kv);
   restoreRetry = bindSandboxStopRetry({ attempts: 3, delayMs: 1 });
-  const stub = stubStop(async () => { throw new Error("safe-workload stop failed: HTTP 500"); });
+  const stub = stubStop(async () => { throw new Error("Sandbox stop failed: HTTP 500"); });
 
   await assert.rejects(
     () => destroyHands(SESSION, ENTRY),
@@ -116,7 +116,7 @@ test("a stop this deployment cannot issue lets teardown finish", async () => {
   bindHandsKv(kv);
   restoreRetry = bindSandboxStopRetry({ delayMs: 1 });
   const stub = stubStop(async () => {
-    throw new SandboxStopUnavailable("safe-workload stop requires workload id, platform key, and API URL");
+    throw new SandboxStopUnavailable("Sandbox stop requires workload id, platform key, and API URL");
   });
 
   await destroyHands(SESSION, ENTRY);
@@ -126,16 +126,16 @@ test("a stop this deployment cannot issue lets teardown finish", async () => {
     "the entry has to go, or every later request fails the same way");
 });
 
-test("the real safe-workload provider raises the unavailable error, not a generic one", async () => {
+test("the real e2b provider raises the unavailable error, not a generic one", async () => {
   // The distinction teardown relies on is produced here, in the provider. Only
   // the test's own stub had ever thrown SandboxStopUnavailable, so nothing
   // pinned that the provider actually maps "no key / no URL" to it -- change
   // that mapping and destroyHands would start refusing forever again.
-  const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
-  const provider = new SafeWorkloadProvider();
+  const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
+  const provider = new E2bSandboxProvider();
   await assert.rejects(
     () => provider.stop({
-      provider: "safe-workload", id: "wl-1", sandboxName: "wl-1",
+      provider: "e2b", id: "wl-1", sandboxName: "wl-1",
       namespace: "ns", handsBaseUrl: "", platformKey: "",
     }),
     (e: unknown) => e instanceof SandboxStopUnavailable,
@@ -151,7 +151,7 @@ test("stopping one sandbox does not delete a sibling's session entry", async () 
   // stop. Nothing pinned it: replacing the comparison with `true` left the
   // suite green.
   const deleted: string[] = [];
-  const sibling = { provider: "safe-workload", workloadId: "wl-SIBLING", platformKey: "pk", namespace: "ns" };
+  const sibling = { provider: "e2b", workloadId: "wl-SIBLING", platformKey: "pk", namespace: "ns" };
   const kv = {
     async get(key: string) {
       if (deleted.includes(key)) return null;
@@ -167,7 +167,7 @@ test("stopping one sandbox does not delete a sibling's session entry", async () 
   const stub = stubStop(async () => {});
 
   // Stop MY sandbox, named explicitly, while the session key names the sibling.
-  await destroyHands(SESSION, { provider: "safe-workload", workloadId: "wl-MINE", platformKey: "pk" });
+  await destroyHands(SESSION, { provider: "e2b", workloadId: "wl-MINE", platformKey: "pk" });
 
   assert.equal(stub.calls(), 1, "my own sandbox is still stopped");
   assert.deepEqual(deleted, [],

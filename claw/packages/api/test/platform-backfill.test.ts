@@ -412,12 +412,12 @@ test("a pending legacy KV handle and its trusted key recover an unstamped chat r
   // cross-attempt guard stays permissive for it -- which is the pre-rollout
   // shape, not a gap.
   assert.deepEqual(h.handles, [[
-    "t-kv", JSON.stringify({ provider: "safe-workload", handle: "wl-pending" }), "wl-pending", null,
+    "t-kv", JSON.stringify({ provider: "e2b", handle: "wl-pending" }), "wl-pending", null,
   ]]);
 });
 
 test("the stamped session key takes precedence over the matching KV key", async () => {
-  const h = harness({ claimed: [KV_RUN], hands: { ...PENDING_HANDS, provider: "safe-workload" } });
+  const h = harness({ claimed: [KV_RUN], hands: { ...PENDING_HANDS, provider: "e2b" } });
   assert.equal(await backfillPlatformFacts([KV_RUN]), 1);
   assert.deepEqual(h.authorization, ["pk-1"]);
   assert.equal(h.kvReads.length, 1);
@@ -427,7 +427,7 @@ test("a normalized row handle wins over the legacy column and newer session KV",
   const row = {
     ...KV_RUN,
     sandbox_workload_id: "wl-legacy",
-    metadata: { sandbox: { provider: "safe-workload", handle: "wl-recorded" } },
+    metadata: { sandbox: { provider: "e2b", handle: "wl-recorded" } },
   };
   const h = harness({ claimed: [row], hands: PENDING_HANDS });
   assert.equal(await backfillPlatformFacts([row]), 1);

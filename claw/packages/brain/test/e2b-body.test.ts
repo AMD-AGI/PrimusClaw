@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 process.env.AUTH_INTERNAL_TOKEN ??= "test-internal-token";
 process.env.SANDBOX_START_TIMEOUT_SECONDS = "900";
 
-const { e2bCreateBody } = await import("../src/sandbox/safe-workload-provider.js");
+const { e2bCreateBody } = await import("../src/sandbox/e2b-sandbox-provider.js");
 const { buildClusterCreateBody } = await import("../src/sandbox/multi-node/e2b-body.js");
 const { parseMultiNodePromptFlags } = await import("../src/sandbox/multi-node/prompt-flags.js");
 

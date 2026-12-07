@@ -101,10 +101,10 @@ async function place(
   } as unknown as KV);
   let created: SandboxCreateParams | undefined;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       created = params;
-      return { provider: "safe-workload", id: "wl-created", sandboxName: "wl-created", namespace: params.namespace, handsBaseUrl: "", platformKey: "pk" };
+      return { provider: "e2b", id: "wl-created", sandboxName: "wl-created", namespace: params.namespace, handsBaseUrl: "", platformKey: "pk" };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},

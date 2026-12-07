@@ -5,13 +5,13 @@ import {
   AUTH_INTERNAL_TOKEN,
   SANDBOX_NAMESPACE,
 } from "../config.js";
-import { getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import type { SandboxInstance, SandboxStatus } from "./provider.js";
 import { SandboxRuntimeTerminalError } from "./errors.js";
 import { fetchThroughRouters, sandboxRouterBases } from "./sandbox-router.js";
 
 export interface JobProbeEntry {
-  provider?: "safe-workload";
+  provider?: "e2b";
   workloadId?: string;
   platformKey?: string;
   sandboxName?: string;
@@ -60,7 +60,7 @@ function instanceFromEntry(entry: JobProbeEntry): SandboxInstance {
   const id = entry.workloadId;
   if (!id) throw new Error("sandbox jobs probe is missing its workload identity");
   return {
-    provider: "safe-workload",
+    provider: "e2b",
     id,
     sandboxName: entry.sandboxName || entry.workloadId || "",
     namespace: entry.namespace || SANDBOX_NAMESPACE,
@@ -161,7 +161,7 @@ export async function countSandboxUserProcesses(
  */
 export async function assertSandboxRunning(entry: JobProbeEntry): Promise<void> {
   const inst = instanceFromEntry(entry);
-  requireRunning(await getSafeWorkloadProvider().get(inst));
+  requireRunning(await getE2bSandboxProvider().get(inst));
 }
 
 /**

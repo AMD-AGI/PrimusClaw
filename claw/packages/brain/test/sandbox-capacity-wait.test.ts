@@ -28,7 +28,7 @@ process.env.SANDBOX_MIN_RUN_SECONDS = "2";
 const { waitForWorkloadReady } = await import("../src/sandbox/workload-wait.js");
 const { readWaitingState, capacityCanCome, CAPACITY_WAIT_PHRASES } = await import("../src/sandbox/workload-stall.js");
 const { SandboxProvisionTerminalError } = await import("../src/sandbox/errors.js");
-const { SafeWorkloadProvider, capacityWaitTimeoutMs } = await import("../src/sandbox/safe-workload-provider.js");
+const { E2bSandboxProvider, capacityWaitTimeoutMs } = await import("../src/sandbox/e2b-sandbox-provider.js");
 const { SANDBOX_MIN_RUN_SECONDS } = await import("../src/config.js");
 
 type Body = Record<string, unknown>;
@@ -308,7 +308,7 @@ test("create: a sandbox at the per-user limit outlasts the unschedulable limit a
   globalThis.fetch = safe.fetchImpl;
   const events: Array<Record<string, unknown>> = [];
   const started = Date.now();
-  const inst = await new SafeWorkloadProvider().create({
+  const inst = await new E2bSandboxProvider().create({
     sessionId: "s1", namespace: "ns", image: "img:tag", resources: { cpu: "1" }, env: {}, platformKey: "key",
     timeoutSec: 25_200, onEvent: async (e) => { events.push(e); }, signal: AbortSignal.timeout(20_000),
   });
@@ -326,7 +326,7 @@ test("create: the wait for capacity ends at what the request's timeout leaves th
   globalThis.fetch = safe.fetchImpl;
   const started = Date.now();
   // timeout 5s, 2s kept for the run: a 3s ceiling, against the 3h of the setting.
-  const err = await new SafeWorkloadProvider().create({
+  const err = await new E2bSandboxProvider().create({
     sessionId: "s1", namespace: "ns", image: "img:tag", resources: { cpu: "1" }, env: {}, platformKey: "key",
     timeoutSec: 5, signal: AbortSignal.timeout(20_000),
   }).then(() => null, (e: unknown) => e);

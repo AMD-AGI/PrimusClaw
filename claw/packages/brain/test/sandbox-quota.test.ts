@@ -17,7 +17,7 @@ import type { ExecuteRequest } from "@claw/protocol";
 process.env.SAFE_API_URL ??= "http://control-plane.test";
 process.env.AUTH_INTERNAL_TOKEN ??= "test-internal-token";
 
-const { SafeWorkloadProvider, SHUTDOWN_BUFFER_SECONDS } = await import("../src/sandbox/safe-workload-provider.js");
+const { E2bSandboxProvider, SHUTDOWN_BUFFER_SECONDS } = await import("../src/sandbox/e2b-sandbox-provider.js");
 const { E2bMultiNodeProvider } = await import("../src/sandbox/multi-node/e2b-provider.js");
 const { SandboxProvisionTerminalError, SANDBOX_QUOTA_EXCEEDED, sandboxUnavailableOf } = await import("../src/sandbox/errors.js");
 
@@ -55,7 +55,7 @@ const params = (timeoutSec: number) => ({
 test("Q1 Hands: a timeout above the cap is sent once more at the cap the refusal names", async () => {
   const wanted = 86_400;
   answers(refusal(403, "timeout_not_allowed", `timeout ${wanted + SHUTDOWN_BUFFER_SECONDS} exceeds the grant cap 43200`), REFUSED);
-  await new SafeWorkloadProvider().create(params(wanted)).then(() => null, (e: unknown) => e);
+  await new E2bSandboxProvider().create(params(wanted)).then(() => null, (e: unknown) => e);
   assert.deepEqual(sent.map((b) => b.timeout), [wanted + SHUTDOWN_BUFFER_SECONDS, 43_200]);
 });
 
@@ -63,7 +63,7 @@ test("Q2 Hands: a refusal that names no lower cap is not retried and ends as san
   for (const detail of ["timeout 3600 exceeds the grant cap 7200", "no number here"]) {
     sent = [];
     answers(refusal(403, "timeout_not_allowed", detail));
-    const err = await new SafeWorkloadProvider().create(params(0)).then(() => null, (e: unknown) => e);
+    const err = await new E2bSandboxProvider().create(params(0)).then(() => null, (e: unknown) => e);
     assert.equal(sent.length, 1, detail);
     assert.ok(err instanceof SandboxProvisionTerminalError, detail);
     assert.equal(err.reason, "sandbox_rejected");
@@ -73,7 +73,7 @@ test("Q2 Hands: a refusal that names no lower cap is not retried and ends as san
 test("Q3 Hands: a used-up quota ends the run as sandbox_quota_exceeded with the platform's words", async () => {
   answers(refusal(429, "grant_quota_exceeded", "user gpus: requested 8, in use 8, limit 8"));
   const events: Array<Record<string, unknown>> = [];
-  const err = await new SafeWorkloadProvider()
+  const err = await new E2bSandboxProvider()
     .create({ ...params(600), onEvent: async (e) => { events.push(e); } })
     .then(() => null, (e: unknown) => e);
   assert.equal(sent.length, 1);
@@ -86,7 +86,7 @@ test("Q3 Hands: a used-up quota ends the run as sandbox_quota_exceeded with the 
 
 test("Q4 Hands: another 429 stays retryable", async () => {
   answers([429, { message: "slow down" }]);
-  const err = await new SafeWorkloadProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
+  const err = await new E2bSandboxProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
   assert.ok(!(err instanceof SandboxProvisionTerminalError));
   assert.ok(err.message.startsWith("Create Hands failed: HTTP 429"), err.message);
 });

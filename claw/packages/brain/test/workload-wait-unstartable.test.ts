@@ -16,7 +16,7 @@ process.env.SAFE_API_URL = "http://safe.test";
 process.env.SANDBOX_START_TIMEOUT_SECONDS = "1";
 const { waitForWorkloadReady } = await import("../src/sandbox/workload-wait.js");
 const { SandboxProvisionTerminalError } = await import("../src/sandbox/errors.js");
-const { __test__ } = await import("../src/sandbox/safe-workload-provider.js");
+const { __test__ } = await import("../src/sandbox/e2b-sandbox-provider.js");
 
 type Body = Record<string, unknown>;
 
@@ -211,7 +211,7 @@ test("the sandbox poll passes the run's signal and give-up hook through", { time
 });
 
 test("a cancelled create stops the workload it created, naming that workload", { timeout: 5000 }, async (t) => {
-  const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+  const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
   const calls: string[] = [];
   const realFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = realFetch; });
@@ -219,7 +219,7 @@ test("a cancelled create stops the workload it created, naming that workload", {
 
   const ctl = new AbortController();
   // Aborted once the workload exists, which is the first thing the caller hears of it.
-  const created = new SafeWorkloadProvider().create({
+  const created = new E2bSandboxProvider().create({
     sessionId: "s1", namespace: "ns", image: "img:tag", resources: { cpu: "1" }, env: {},
     platformKey: "key", signal: ctl.signal,
     onProvisioned: async () => { ctl.abort(); },
@@ -244,7 +244,7 @@ function controlPlane(calls: string[]): typeof fetch {
 }
 
 test("an abort that is not a cancel leaves the workload alone, in the wait and through create", { timeout: 5000 }, async (t) => {
-  const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+  const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
   // The wait: reclaimOnAbort false means onGiveUp is not run, but the abort still ends the wait.
   const gaveUp: string[] = [];
   const ctl2 = new AbortController();
@@ -268,7 +268,7 @@ test("an abort that is not a cancel leaves the workload alone, in the wait and t
   t.after(() => { globalThis.fetch = realFetch; });
   globalThis.fetch = controlPlane(calls);
   const ctl3 = new AbortController();
-  const created = new SafeWorkloadProvider().create({
+  const created = new E2bSandboxProvider().create({
     sessionId: "s1", namespace: "ns", image: "img:tag", resources: { cpu: "1" }, env: {},
     platformKey: "key", signal: ctl3.signal, reclaimOnAbort: () => false,
     onProvisioned: async () => { ctl3.abort(); },

@@ -11,7 +11,7 @@
  * provision nothing -- so the entry is held open by exactly the runs that do not
  * own it. And that the workload behind it is then the platform's idle-killer
  * problem: SaFE's Workload has no idle timeout, as this repo says in config.ts
- * and in safe-workload-provider.ts, so what is actually behind it is the 24-hour
+ * and in e2b-sandbox-provider.ts, so what is actually behind it is the 24-hour
  * absolute `timeout`.
  *
  * Expiry would be the wrong outcome regardless -- the entry is the only record
@@ -60,7 +60,7 @@ afterEach(() => {
 function pending(workloadId: string, ageMs: number, extra: Record<string, unknown> = {}) {
   return {
     status: "pending",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId,
     platformKey: "pk",
     namespace: "ns",
@@ -115,7 +115,7 @@ function bindKv(
 function recordStops(): string[] {
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
@@ -243,7 +243,7 @@ test("the delete lands on the key that was walked, not one rebuilt from a sessio
   assert.notEqual(canonicalKey, walkedKey);
   const sibling = {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-live-sibling",
     platformKey: "pk",
     namespace: "ns",
@@ -304,7 +304,7 @@ test("a stop this deployment cannot issue keeps the entry it would have deleted"
   const { values, deleted } = bindKv({ [KEY]: pending(ABANDONED, HORIZON + 60_000) });
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop() { throw new SandboxStopUnavailable("no platform key for this deployment"); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
@@ -381,7 +381,7 @@ test("a stop that never happened is not reported as a collection", async () => {
   const UNSTOPPABLE = "wl-unstoppable";
   const { values } = bindKv({ [KEY]: pending(UNSTOPPABLE, HORIZON + 60_000) });
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop() { throw new SandboxStopUnavailable("no platform key for this deployment"); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;

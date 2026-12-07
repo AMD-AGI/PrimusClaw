@@ -163,7 +163,7 @@ test("the drain selects actual sandbox failures, including KV-only rows, and exc
   }
   const pending = await row("pending-kv");
   assert.equal(pending.sandbox_workload_id, "wl-pending");
-  assert.deepEqual(pending.metadata, { sandbox: { provider: "safe-workload", handle: "wl-pending" } });
+  assert.deepEqual(pending.metadata, { sandbox: { provider: "e2b", handle: "wl-pending" } });
   for (const id of ["agent_error", "dispatch_failed", "session_deleted", "running", "cancelled", "old", "resolved"]) {
     assert.equal((await row(id)).platform_facts_attempts, 0, id);
   }
@@ -210,7 +210,7 @@ test("a retry keeps the pinned handle when the session KV moves to a replacement
   }) as typeof fetch;
   assert.equal(await drainPendingPlatformFacts(), 0);
   assert.deepEqual((await row("pinned")).metadata, {
-    other: "kept", sandbox: { provider: "safe-workload", handle: "wl-original" },
+    other: "kept", sandbox: { provider: "e2b", handle: "wl-original" },
   });
   hands.set(handsSessionKey("pinned"), { workloadId: "wl-replacement", platformKey: "replacement-key", createdAt: new Date().toISOString() });
   await pg.exec("UPDATE claw_tasks SET platform_facts_next_retry_at = NOW() - INTERVAL '1 second'");
@@ -225,7 +225,7 @@ test("the fallback cannot overwrite ownership that arrives after its KV read", a
   platformBackfillPorts.readHandsKey = (async () => {
     await pg.query(
       "UPDATE claw_tasks SET metadata = $1::jsonb, sandbox_workload_id = $2 WHERE task_id = 'race'",
-      [JSON.stringify({ sandbox: { provider: "safe-workload", handle: "wl-authoritative" } }), "wl-authoritative"],
+      [JSON.stringify({ sandbox: { provider: "e2b", handle: "wl-authoritative" } }), "wl-authoritative"],
     );
     return { operation: "PUT", value: sc.encode(JSON.stringify({
       workloadId: "wl-stale", createdAt: new Date(Date.now() - 120_000).toISOString(),
@@ -332,7 +332,7 @@ test("a handle another attempt recorded is not read for the attempt that replace
     handle: null,
     attemptId: "attempt-B",
     metadata: {
-      sandbox: { provider: "safe-workload", handle: "workload-of-attempt-A" },
+      sandbox: { provider: "e2b", handle: "workload-of-attempt-A" },
       sandbox_attempt: "attempt-A",
     },
   });
@@ -351,7 +351,7 @@ test("but its own attempt's handle is read as before", async () => {
     handle: null,
     attemptId: "attempt-B",
     metadata: {
-      sandbox: { provider: "safe-workload", handle: "workload-of-attempt-B" },
+      sandbox: { provider: "e2b", handle: "workload-of-attempt-B" },
       sandbox_attempt: "attempt-B",
     },
   });
@@ -377,7 +377,7 @@ test("the guard fires on a settled row, which is the only kind this drain sees",
     attemptId: null,
     settledAttemptId: "attempt-B",
     metadata: {
-      sandbox: { provider: "safe-workload", handle: "workload-of-attempt-A" },
+      sandbox: { provider: "e2b", handle: "workload-of-attempt-A" },
       sandbox_attempt: "attempt-A",
     },
   });
@@ -396,7 +396,7 @@ test("and still reads a settled row's own handle", async () => {
     attemptId: null,
     settledAttemptId: "attempt-B",
     metadata: {
-      sandbox: { provider: "safe-workload", handle: "workload-of-attempt-B" },
+      sandbox: { provider: "e2b", handle: "workload-of-attempt-B" },
       sandbox_attempt: "attempt-B",
     },
   });

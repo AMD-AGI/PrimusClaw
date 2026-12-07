@@ -47,9 +47,10 @@ export interface HandleInfo {
   platform_key?: string;
   image?: string;
   created_at?: string;
-  // Provider identity of the sandbox. A SaFE row names its sandbox by
-  // `workload_id`; the remaining identity fields are read tolerantly.
-  provider?: "safe-workload" | "agent-sandbox";
+  // Provider identity of the sandbox. An E2B row names its sandbox by
+  // `workload_id`; the remaining identity fields are read tolerantly. An entry
+  // recorded as `safe-workload` names the same provider as `e2b`.
+  provider?: "e2b" | "safe-workload" | "agent-sandbox";
   sandbox_name?: string;
   namespace?: string;
   user_id?: string;

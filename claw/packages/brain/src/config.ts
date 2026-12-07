@@ -429,7 +429,7 @@ function resolveAgentSandboxMaxSessionDuration(): string {
 export const AGENT_SANDBOX_MAX_SESSION_DURATION = resolveAgentSandboxMaxSessionDuration();
 
 /**
- * The same ceiling in whole seconds, as safe-workload's `timeout` expects.
+ * The same ceiling in whole seconds, as the sandbox's `timeout` expects.
  *
  * SaFE counts `timeout` from `Status.StartTime` and excludes queue time, so a
  * workload that waited to be dispatched gets that wait on top.
@@ -1015,17 +1015,17 @@ export const SANDBOX_POLL_TIMEOUT_MS = envInt("SANDBOX_POLL_TIMEOUT_MS", 60 * 60
 // timeout governs the rest of provisioning (image pull, container start) and the
 // run, so a sandbox that is already scheduled and pulling a large image is never
 // killed as "pending". Governs BOTH
-// single-node (SafeWorkloadProvider) and multi-node clusters. Independent of the
+// single-node (E2bSandboxProvider) and multi-node clusters. Independent of the
 // unreadable backstop above (which only fires when SaFE stops answering). Set to
 // 0 to queue forever. Stored in ms; configured in seconds like the sibling above.
-// The sandbox a run opens (SafeWorkloadProvider, not hosted applications or
+// The sandbox a run opens (E2bSandboxProvider, not hosted applications or
 // multi-node clusters) also uses it, on a clock of its own, for a dispatched
 // workload while the platform reports a node being added for it
 // (`TriggeredScaleUp`), or says capacity can come (an account at the scheduler's
 // per-user limit, a node being given back); see WorkloadWaitOptions.scaleUpTimeoutMs.
 // For that sandbox the ceiling is also bounded by the run: a request that names its
 // own timeout waits at most that timeout less SANDBOX_MIN_RUN_SECONDS (see
-// `capacityWaitTimeoutMs` in sandbox/safe-workload-provider.ts).
+// `capacityWaitTimeoutMs` in sandbox/e2b-sandbox-provider.ts).
 //
 // Task and DAG runs carry a renewable API-side lease, so this Pending ceiling
 // does not have to fit under BRAIN_TASK_TIMEOUT_SEC. That timeout now covers

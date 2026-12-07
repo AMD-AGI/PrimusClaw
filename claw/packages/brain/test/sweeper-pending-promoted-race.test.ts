@@ -52,7 +52,7 @@ afterEach(() => {
 function pendingPayload(ageMs: number) {
   return {
     status: "pending",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: WORKLOAD,
     platformKey: "pk",
     namespace: "ns",
@@ -125,7 +125,7 @@ interface Store {
 function recordStops(): string[] {
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;

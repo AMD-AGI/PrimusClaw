@@ -25,14 +25,14 @@ import assert from "node:assert/strict";
 import type { SandboxInstance } from "../src/sandbox/provider.js";
 
 const ENTRY = {
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "claw-sandbox-1",
   platformKey: "pk",
   namespace: "ns",
 };
 
 const SAFE_INST = {
-  provider: "safe-workload", id: "wl-1", sandboxName: "wl-1",
+  provider: "e2b", id: "wl-1", sandboxName: "wl-1",
   namespace: "ns", handsBaseUrl: "", platformKey: "pk",
 } as unknown as SandboxInstance;
 
@@ -72,9 +72,9 @@ async function verdictFor(err: Error): Promise<unknown> {
 }
 
 async function providers(): Promise<Array<[string, { exec: never }, SandboxInstance]>> {
-  const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+  const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
   return [
-    ["safe-workload", new SafeWorkloadProvider() as never, SAFE_INST],
+    ["e2b", new E2bSandboxProvider() as never, SAFE_INST],
   ];
 }
 

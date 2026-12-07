@@ -96,7 +96,7 @@ beforeEach(async () => {
   }) as typeof globalThis.fetch;
   // Brain's entry while the run holds the sandbox: ready, never parked.
   bucket[handsSessionKey("s-1")] = {
-    status: "ready", provider: "safe-workload", workloadId: "w-1", platformKey: "pk-1",
+    status: "ready", provider: "e2b", workloadId: "w-1", platformKey: "pk-1",
     handsUrl: "http://hands.test", token: "tok-1", keepalive: true,
   };
 });

@@ -76,7 +76,7 @@ const stub = <T>(value: T) => (() => Promise.resolve(value)) as never;
 const sideEffects = {
   ensureHands: stub({
     handsUrl: "http://hands.test", created: true, token: "t",
-    identity: { provider: "safe-workload", workloadId: "wl", platformKey: "pk" },
+    identity: { provider: "e2b", workloadId: "wl", platformKey: "pk" },
   }),
   destroyHands: stub(undefined),
   reapPendingHands: stub(undefined),

@@ -6,10 +6,11 @@
  * sandbox lifecycle (ensureHands / keepalive / destroy) is decoupled from a
  * single backend.
  *
- *   safe-workload : SaFE Workload API path.
+ *   e2b : the sandbox control plane's E2B API. Handles recorded as
+ *         `safe-workload` name the same provider.
  */
 
-export type SandboxProviderKind = "safe-workload";
+export type SandboxProviderKind = "e2b";
 
 /** Inputs for provisioning a sandbox. `env` is already fully composed. */
 export interface SandboxCreateParams {
@@ -22,29 +23,29 @@ export interface SandboxCreateParams {
   env: Record<string, string>;
   labels?: Record<string, string>;
   timeoutSec?: number;
-  /** safe-workload: idle TTL (ttlSecondsAfterFinished). */
+  /** Idle TTL (ttlSecondsAfterFinished). */
   ttlSec?: number;
-  /** safe-workload: platform key (bearer) for SaFE workload create/poll/stop. */
+  /** Platform key (X-API-Key) for sandbox create/poll/stop. */
   platformKey?: string;
   /** Called once the backend assigns an id, before it becomes ready. Used by the
-   *  caller for safe-workload two-phase KV bookkeeping (pending write + rollback). */
+   *  caller for two-phase KV bookkeeping (pending write + rollback). */
   onProvisioned?: (id: string) => Promise<void>;
-  /** Provisioning-phase events (safe-workload poll emits Creating/Running/queue). */
+  /** Provisioning-phase events (the poll emits Creating/Running/queue). */
   onEvent?: (evt: Record<string, unknown>) => Promise<void>;
-  /** The run's cancel signal. safe-workload: aborting ends the wait for the
+  /** The run's cancel signal: aborting ends the wait for the
    *  sandbox to start and stops the workload this call created. */
   signal?: AbortSignal;
   /** False when that signal's abort is not a cancel (restart, successor, deadline):
    *  the workload is then left for the run's own handling. Absent: reclaim. */
   reclaimOnAbort?: () => boolean;
-  /** safe-workload: pre-built SaFE workload resources array (overrides `resources`
+  /** Pre-built workload resources array (overrides `resources`
    *  when set), preserving the legacy JSON fallback path. */
   resourcesArray?: Array<Record<string, string | number>>;
-  /** safe-workload: `false` creates the workload without the workspace's storage (SaFE's `useWorkspaceStorage`: no owner
-   *  directory, no workspace volumes). Absent: SaFE's default, which mounts both. Sent only when false. */
+  /** `false` creates the sandbox from the review template (E2B_REVIEW_TEMPLATE), without the workspace's storage: no owner
+   *  directory, no workspace volumes. Absent: the Hands template, which mounts both. */
   useWorkspaceStorage?: false;
-  /** safe-workload: node labels the workload requires (SaFE's `customerLabels`, a required node affinity), from the
-   *  session's `placement`. Absent or empty sends no `customerLabels` at all. Checked by the caller
+  /** Node labels the workload requires (the create's `agent-sandbox.io/node-labels`, a required node affinity), from the
+   *  session's `placement`. Absent or empty sends none. Checked by the caller
    *  (`placementNodeLabels`). */
   nodeLabels?: Record<string, string>;
 }
@@ -52,13 +53,13 @@ export interface SandboxCreateParams {
 /** Handle to a provisioned sandbox, provider-agnostic. */
 export interface SandboxInstance {
   provider: SandboxProviderKind;
-  /** safe-workload: workloadId. */
+  /** Sandbox id. */
   id: string;
   sandboxName: string;
   namespace: string;
   /** Resolved Hands base URL: svc DNS:port. */
   handsBaseUrl: string;
-  /** safe-workload: platform key used for stop. */
+  /** Platform key used for stop. */
   platformKey?: string;
 }
 

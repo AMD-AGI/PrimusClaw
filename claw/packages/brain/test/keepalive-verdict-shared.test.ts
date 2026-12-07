@@ -36,7 +36,7 @@ const SESSION = "sess-verdict";
 const KEY = `hands.${SESSION}`;
 const ENTRY = {
   status: "ready",
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "wl-v",
   platformKey: "pk",
   namespace: "ns",
@@ -59,7 +59,7 @@ afterEach(() => {
 
 function stubPingableProvider(overrides: Partial<SandboxProvider> = {}): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, healthy: true }; },
     async stop() {},
@@ -1670,7 +1670,7 @@ test("evidence arriving after local reuse cannot publish idle or gone", async ()
   try {
     await sweep(deps);
     assert.ok(reading);
-    registerSandbox(SESSION, { provider: "safe-workload", workloadId: ENTRY.workloadId });
+    registerSandbox(SESSION, { provider: "e2b", workloadId: ENTRY.workloadId });
     pending.resolve();
     await new Promise((r) => setImmediate(r));
     assert.equal(backgroundWorkStateSizesForTest().cache, 0);

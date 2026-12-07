@@ -13,13 +13,13 @@ import {
   SandboxExecRouteUnavailableError,
   SandboxGoneError,
 } from "../src/sandbox/errors.js";
-import { SafeWorkloadProvider } from "../src/sandbox/safe-workload-provider.js";
+import { E2bSandboxProvider } from "../src/sandbox/e2b-sandbox-provider.js";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
 const INSTANCE = {
-  provider: "safe-workload" as const,
+  provider: "e2b" as const,
   id: "wl-1",
   sandboxName: "wl-1",
   namespace: "ns",
@@ -44,7 +44,7 @@ test("a Router 404 cannot call a running workload gone", async () => {
   }) as typeof globalThis.fetch;
 
   await assert.rejects(
-    () => new SafeWorkloadProvider().exec(INSTANCE, "true", "1s"),
+    () => new E2bSandboxProvider().exec(INSTANCE, "true", "1s"),
     SandboxExecRouteUnavailableError,
   );
 });
@@ -55,7 +55,7 @@ test("the exec path raises the typed gone error only after independent confirmat
   ) as typeof globalThis.fetch;
 
   await assert.rejects(
-    () => new SafeWorkloadProvider().exec(INSTANCE, "true", "1s"),
+    () => new E2bSandboxProvider().exec(INSTANCE, "true", "1s"),
     SandboxGoneError,
   );
 });
@@ -72,7 +72,7 @@ test("a transient exec 5xx does not look up the Workload API", async () => {
   }) as typeof globalThis.fetch;
 
   await assert.rejects(
-    () => new SafeWorkloadProvider().exec(INSTANCE, "true", "1s"),
+    () => new E2bSandboxProvider().exec(INSTANCE, "true", "1s"),
     /HTTP 502/,
   );
   assert.equal(calls, 1);
@@ -101,7 +101,7 @@ test("keepalive-style untracked exec is sent on the execute body", async () => {
     } as Response;
   }) as typeof globalThis.fetch;
 
-  await new SafeWorkloadProvider().exec(INSTANCE, "true", "1s", undefined, { untracked: true });
+  await new E2bSandboxProvider().exec(INSTANCE, "true", "1s", undefined, { untracked: true });
   assert.match(body, /"untracked":true/);
 });
 

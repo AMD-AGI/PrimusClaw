@@ -12,7 +12,7 @@
  */
 import { parseSandboxPlacement, type ExecuteRequest } from "@claw/protocol";
 import type { SandboxCreateParams, SandboxInstance } from "./provider.js";
-import { getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import { SandboxProvisionTerminalError } from "./errors.js";
 
 /** Idle TTL (ttlSecondsAfterFinished) create falls back to when the spec names none. */
@@ -51,8 +51,8 @@ export function composeSandboxLabels(args: {
 }
 
 /** Create a SaFE workload sandbox through the shared provider. */
-export function createSafeWorkloadSandbox(params: SandboxCreateParams): Promise<SandboxInstance> {
-  return getSafeWorkloadProvider().create(params);
+export function createE2bSandbox(params: SandboxCreateParams): Promise<SandboxInstance> {
+  return getE2bSandboxProvider().create(params);
 }
 
 /** Failure reason of a sandbox whose request carries a placement that does not pass the check. */

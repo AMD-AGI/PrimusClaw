@@ -12,7 +12,7 @@ import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 
 import { resourcesMapToWorkloadArray } from "../src/sandbox/params.js";
-import { SafeWorkloadProvider } from "../src/sandbox/safe-workload-provider.js";
+import { E2bSandboxProvider } from "../src/sandbox/e2b-sandbox-provider.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -24,7 +24,7 @@ async function postedResources(resources: Record<string, string>): Promise<unkno
     body = JSON.parse(String(init?.body));
     return new Response("stop", { status: 400 });
   }) as typeof fetch;
-  await assert.rejects(new SafeWorkloadProvider().create({
+  await assert.rejects(new E2bSandboxProvider().create({
     sessionId: "s", namespace: "ws", image: "img:1", resources, env: {}, platformKey: "pk",
   } as never), /HTTP 400/);
   return body!.resources;

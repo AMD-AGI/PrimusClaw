@@ -80,10 +80,10 @@ async function sandboxEnvOf(request: Partial<ExecuteRequest>): Promise<{ created
   bindHandsKv(echoKv());
   const seen: { created?: SandboxCreateParams; handsEnvFile?: Record<string, string> } = {};
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       seen.created = params;
-      return { provider: "safe-workload", id: "wl-created", sandboxName: "wl-created", namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
+      return { provider: "e2b", id: "wl-created", sandboxName: "wl-created", namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
     },
     async exec(_inst: unknown, _cmd: string, _timeout: unknown, _signal: unknown, opts?: { env?: Record<string, string> }) {
       const payload = opts?.env?.[HANDS_ENV_PAYLOAD_ENV];
@@ -181,10 +181,10 @@ test("a sandbox that was made with the keys is not reused for a turn that is not
   bindHandsKv(kv);
   const created: SandboxCreateParams[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       created.push(params);
-      return { provider: "safe-workload", id: `wl-${created.length}`, sandboxName: `wl-${created.length}`, namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
+      return { provider: "e2b", id: `wl-${created.length}`, sandboxName: `wl-${created.length}`, namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
@@ -316,10 +316,10 @@ async function reuseWorld(effects: Record<string, unknown> = {}) {
   bindHandsKv(kv);
   const created: SandboxCreateParams[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       created.push(params);
-      return { provider: "safe-workload", id: `wl-${created.length}`, sandboxName: `wl-${created.length}`, namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
+      return { provider: "e2b", id: `wl-${created.length}`, sandboxName: `wl-${created.length}`, namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},

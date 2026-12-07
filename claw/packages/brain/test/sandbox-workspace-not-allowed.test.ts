@@ -12,7 +12,7 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 
-const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
 const { SandboxProvisionTerminalError, SANDBOX_UNAVAILABLE_REASONS, SANDBOX_WORKSPACE_NOT_ALLOWED, assertSandboxWorkspaceAllowed } =
   await import("../src/sandbox/errors.js");
 
@@ -48,7 +48,7 @@ const params = (namespace: string) => ({
 });
 
 const providers = [
-  ["safe-workload", () => new SafeWorkloadProvider()],
+  ["e2b", () => new E2bSandboxProvider()],
 ] as const;
 
 for (const [name, make] of providers) {
@@ -79,7 +79,7 @@ test("the deployment's own default workspace is always allowed, so a request nam
   setList("ws-isolated");
   process.env.SANDBOX_CPU_NAMESPACE = "ws-cpu";
   recordFetch();
-  const err = await new SafeWorkloadProvider().create(params("ws-cpu") as never).then(() => null, (e: unknown) => e);
+  const err = await new E2bSandboxProvider().create(params("ws-cpu") as never).then(() => null, (e: unknown) => e);
   assert.ok(!(err instanceof SandboxProvisionTerminalError && err.reason === SANDBOX_WORKSPACE_NOT_ALLOWED), String(err));
   assert.ok(calls.length > 0);
 });

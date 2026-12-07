@@ -47,7 +47,7 @@ function capturingCreate() {
   const create = async (p: SandboxCreateParams): Promise<SandboxInstance> => {
     created.push(p);
     await p.onProvisioned?.(`wl-${created.length}`);
-    return { provider: "safe-workload", id: `wl-${created.length}`, sandboxName: "x", namespace: p.namespace, handsBaseUrl: "", platformKey: p.platformKey };
+    return { provider: "e2b", id: `wl-${created.length}`, sandboxName: "x", namespace: p.namespace, handsBaseUrl: "", platformKey: p.platformKey };
   };
   return { created, create };
 }
@@ -129,7 +129,7 @@ test("B3 placementNodeLabels: none, the labels, or a refusal with its own reason
 test("B3 ensureHands creates no workload for a placement that fails the check", async () => {
   let creates = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create() { creates++; throw new Error("must not be reached"); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
@@ -264,7 +264,7 @@ test("B5 the fingerprint carries the placement, and without one is what it alway
 function sessionKv(builtFor: ExecuteRequest) {
   const enc = new TextEncoder();
   const entry = {
-    status: "ready", provider: "safe-workload", workloadId: "wl-hands", platformKey: "pk", sessionId: "s-place",
+    status: "ready", provider: "e2b", workloadId: "wl-hands", platformKey: "pk", sessionId: "s-place",
     sandboxName: "sb", namespace: "ns", handsUrl: "http://hands:9100/mcp", token: "tok",
     specFingerprint: fingerprintOf(builtFor), keepalive: false, idleSince: "2020-01-01T00:00:00.000Z",
   };

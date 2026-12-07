@@ -21,7 +21,7 @@ const {
   AGENT_SANDBOX_MAX_SESSION_SECONDS,
   envSettingProblems,
 } = await import("../src/config.js");
-const { workloadTimeoutSeconds } = await import("../src/sandbox/safe-workload-provider.js");
+const { workloadTimeoutSeconds } = await import("../src/sandbox/e2b-sandbox-provider.js");
 
 test("the ceiling is not reported, because it applies", () => {
   const problems = envSettingProblems().filter((p) => p.includes("AGENT_SANDBOX"));

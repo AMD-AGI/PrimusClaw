@@ -214,7 +214,7 @@ export interface RunAttemptToken {
 /** What a lease renewal tells the row, beyond "the worker is still here". */
 export interface LeaseRenewal {
   brainId: string;
-  sandbox?: { provider: "safe-workload"; handle: string };
+  sandbox?: { provider: "e2b"; handle: string };
   /** How long the row should consider the lease valid from now. */
   leaseSeconds: number;
   phase: RunPhase;
@@ -250,7 +250,7 @@ export interface LeaseRenewal {
 export function sandboxForLease(entry: SandboxEntry | null): LeaseRenewal["sandbox"] {
   if (!entry) return undefined;
   const handle = entry.workloadId;
-  return handle ? { provider: "safe-workload", handle } : undefined;
+  return handle ? { provider: "e2b", handle } : undefined;
 }
 
 /**

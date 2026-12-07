@@ -51,7 +51,7 @@ import {
 } from "./registry.js";
 import { isTombstone } from "../tasks/lock.js";
 import { SandboxStopUnavailable } from "./errors.js";
-import { getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import { pingTargetIdentity, unregisterSandbox } from "./keepalive.js";
 import { deleteReclaimHold } from "./reclaim-hold.js";
 import { releaseAdmission } from "./admission.js";
@@ -259,7 +259,7 @@ async function stopNamedSandbox(
   // No instance to address: nothing was stopped, and nothing may be released
   // on the strength of it.
   if (!inst) return "unavailable";
-  const provider = getSafeWorkloadProvider();
+  const provider = getE2bSandboxProvider();
   for (let attempt = 1; ; attempt++) {
     // Before EVERY attempt, not once before the loop. A stop that comes back
     // 503 is retried after a wait, and that wait is long enough to stop being
@@ -1031,7 +1031,7 @@ async function sweepStaleHandsPass(): Promise<void> {
       //    only once that heartbeat stopped. So the entry is pinned alive by
       //    precisely the tasks that do not own it.
       //  - SaFE's Workload has no idle timeout (see `workloadTimeoutSeconds` in
-      //    safe-workload-provider.ts). `timeout` runs whether
+      //    e2b-sandbox-provider.ts). `timeout` runs whether
       //    or not anyone is using the sandbox and
       //    `ttlSecondsAfterFinished` is cleanup after it ends. The only thing
       //    actually behind an abandoned workload is that absolute timeout,

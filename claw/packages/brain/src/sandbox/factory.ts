@@ -2,18 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Sandbox provider factory: SafeWorkloadProvider (SaFE Workload API), held as
+ * Sandbox provider factory: E2bSandboxProvider (SaFE Workload API), held as
  * a singleton.
  */
 
 import type { SandboxProvider } from "./provider.js";
-import { SafeWorkloadProvider } from "./safe-workload-provider.js";
+import { E2bSandboxProvider } from "./e2b-sandbox-provider.js";
 
 let safeWorkload: SandboxProvider | null = null;
 
 /** Returns the SaFE workload provider singleton. */
-export function getSafeWorkloadProvider(): SandboxProvider {
-  if (!safeWorkload) safeWorkload = new SafeWorkloadProvider();
+export function getE2bSandboxProvider(): SandboxProvider {
+  if (!safeWorkload) safeWorkload = new E2bSandboxProvider();
   return safeWorkload;
 }
 

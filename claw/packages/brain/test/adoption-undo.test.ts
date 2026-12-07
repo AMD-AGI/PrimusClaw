@@ -88,7 +88,7 @@ async function adopt(parkOutcome: "parked" | "superseded" | "failed") {
     {
       handsUrl: "http://hands", created: false, token: "tok",
       identity: {
-        provider: "safe-workload", workloadId: "wl-1",
+        provider: "e2b", workloadId: "wl-1",
         platformKey: "pk", namespace: "ns",
       },
     } as never,

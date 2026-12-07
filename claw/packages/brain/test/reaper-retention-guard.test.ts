@@ -55,7 +55,7 @@ const IDLE_SINCE = Date.now() - (MULTI_NODE_IDLE_RECLAIM_MS + 60_000);
 
 const LIVE_BINDING = {
   status: "ready",
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "wl-live",
   platformKey: "pk",
   namespace: "ns",
@@ -129,7 +129,7 @@ function recordHealthChecks(): string[] {
 function recordStops(): string[] {
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;

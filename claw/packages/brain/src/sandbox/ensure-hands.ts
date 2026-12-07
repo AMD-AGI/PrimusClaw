@@ -49,9 +49,9 @@ import { resourcesJsonToWorkloadArray } from "./workload-resources.js";
 import { sandboxNamespaceForResources } from "./workspace-select.js";
 import type { MultiNodeContext } from "./multi-node/types.js";
 import { writeSandboxSshKey } from "./multi-node/sandbox-key.js";
-import { getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import {
-  DEFAULT_SANDBOX_TTL_SEC, composeSandboxLabels, createSafeWorkloadSandbox, placementNodeLabels,
+  DEFAULT_SANDBOX_TTL_SEC, composeSandboxLabels, createE2bSandbox, placementNodeLabels,
 } from "./create-sandbox.js";
 import { dagHoldsWorkload, handleIdentityKey, lookupDagHandle, releaseHandlesForWorkload, replaceDagHandle, workloadHeldByOtherDag } from "./handles.js";
 import { getHandsKv, registerHandsToken } from "./registry.js";
@@ -530,7 +530,7 @@ export interface ReuseAttempt {
 /** The keepalive / teardown identity a `hands.<session>` entry describes. */
 function reuseIdentity(info: any): SandboxEntry {
   return {
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: info.workloadId,
     platformKey: info.platformKey || "",
     namespace: info.namespace,
@@ -600,7 +600,7 @@ async function recoverOrRetainUnusableSandbox(
     //
     // Unless the probe above already established that there is no container. A
     // retention protects work from a stop, and there is neither: `dead` over a
-    // named identity is `exec_sandbox_gone`, which for a safe-workload sandbox
+    // named identity is `exec_sandbox_gone`, which for an E2B sandbox
     // the provider only reports after independently confirming the workload is
     // absent. Retaining anyway is not the safe direction here, it is a record
     // nothing can ever release -- `countLiveWork` has to reach the container to answer, so the
@@ -1110,9 +1110,9 @@ async function retainInsteadOfDestroying(
  * What `dead` rests on, since this turns on it: `probeSandboxContainer` was
  * called with an explicit identity, so the `no_kv_entry` path that also answers
  * `dead` is unreachable -- `classify` uses the identity it was handed and never
- * reads KV. That leaves `exec_sandbox_gone`, and for a safe-workload sandbox
+ * reads KV. That leaves `exec_sandbox_gone`, and for an E2B sandbox
  * `execFailureMeansGone` requires the provider's own `SandboxGoneError` tag,
- * which `safe-workload-provider` raises only after independently confirming a
+ * which `e2b-sandbox-provider` raises only after independently confirming a
  * Router 404/410 against the control plane. A merely unreachable backend is a
  * 502 -> `exec_unreachable` -> `unknown`, which never reaches this branch.
  *
@@ -1590,7 +1590,7 @@ async function restoreSessionBinding(
     attemptId: a.attemptId ?? null,
     dagRootTaskId: dagRoot,
     runScope: pickLockKey(a.request),
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: own.workload_id ?? "",
     handsUrl: own.hands_url,
     sandboxImage: own.image ?? null,
@@ -2565,7 +2565,7 @@ async function provisionHands(
       options.signal,
     );
     logger.info(
-      { sessionId, dagRoot, handle: action.handle, provider: info.provider ?? "safe-workload", workloadId: info.workload_id, handsUrl: info.hands_url },
+      { sessionId, dagRoot, handle: action.handle, provider: info.provider ?? "e2b", workloadId: info.workload_id, handsUrl: info.hands_url },
       "ensureHands.reusing_dag_handle",
     );
     reuseEffects.registerSandbox(sessionId, identity);
@@ -2711,7 +2711,7 @@ async function provisionHands(
   // forwarded to SaFE, whose timeout is counted from Status.StartTime (written
   // when the workload leaves Pending and starts running, not at dispatch), so it
   // does NOT include the Pending/queue wait — that is bounded separately by
-  // SANDBOX_PENDING_TIMEOUT_SECONDS in the poll loop. SafeWorkloadProvider adds
+  // SANDBOX_PENDING_TIMEOUT_SECONDS in the poll loop. E2bSandboxProvider adds
   // the +3600s graceful-shutdown buffer on top. When undefined, the configured
   // default is the total lifetime and already includes any shutdown allowance.
   const timeoutSec = action.params.timeout ?? normalizeWorkloadTimeout(request.timeout);
@@ -2720,7 +2720,7 @@ async function provisionHands(
   // Two-phase KV bookkeeping (A): record a "pending" entry the moment SaFE
   // assigns a workloadId (provider onProvisioned hook), before poll / bootstrap
   // / health. Rollback (stop) if the KV write fails so we never leak a workload.
-  // Owned here so SafeWorkloadProvider stays KV-free.
+  // Owned here so E2bSandboxProvider stays KV-free.
   // Before the provider is called at all: a ceiling checked once the sandbox
   // exists is not a ceiling, because two provisions racing the last slot both
   // start and both are then live work nothing may evict.
@@ -2749,7 +2749,7 @@ async function provisionHands(
 
   let inst;
   try {
-    inst = await createSafeWorkloadSandbox({
+    inst = await createE2bSandbox({
       sessionId,
       namespace: nsForSandbox,
       image: workloadImage,
@@ -2794,7 +2794,7 @@ async function provisionHands(
 
   logger.info({ sessionId, workloadId, handsBaseUrl }, "ensureHands.bootstrap_start");
   await bootstrapHandsInSandbox(
-    (cmd, t, opts) => getSafeWorkloadProvider().exec(inst, cmd, t, undefined, opts),
+    (cmd, t, opts) => getE2bSandboxProvider().exec(inst, cmd, t, undefined, opts),
     sessionId, mcpPort, handsToken, env,
   );
   logger.info({ sessionId, workloadId }, "ensureHands.bootstrap_done");
@@ -2816,7 +2816,7 @@ async function provisionHands(
     // Pull hands.log tail to surface the real startup error.
     let logTail = "<unavailable>";
     try {
-      const tail = await getSafeWorkloadProvider().exec(inst, `tail -c 2000 ${HANDS_LOG_PATH} 2>&1 || true`, "15s");
+      const tail = await getE2bSandboxProvider().exec(inst, `tail -c 2000 ${HANDS_LOG_PATH} 2>&1 || true`, "15s");
       logTail = (tail.stdout || tail.stderr || "<empty>").slice(-1800);
     } catch { /* ignore */ }
     logger.error({ sessionId, workloadId, handsLog: logTail }, "hands.health_failed");
@@ -2832,7 +2832,7 @@ async function provisionHands(
   // cluster has to exist as a file here before the optimizer runs.
   if (multiNodeContext && hasSshKeyFile(multiNodeContext)) {
     await writeSandboxSshKey(
-      (cmd, t) => getSafeWorkloadProvider().exec(inst, cmd, t, undefined, { untracked: true }),
+      (cmd, t) => getE2bSandboxProvider().exec(inst, cmd, t, undefined, { untracked: true }),
       multiNodeContext.sshKeyPath!,
       multiNodeContext.sshPrivateKey!,
     );
@@ -2845,7 +2845,7 @@ async function provisionHands(
   // atomesh and sglangrouter hand off through the node list env instead.
   if (multiNodeContext && usesTopologyHandoff(multiNodeContext)) {
     const r = await writeTopologyHandoff(
-      (cmd, t) => getSafeWorkloadProvider().exec(inst, cmd, t, undefined, { untracked: true }),
+      (cmd, t) => getE2bSandboxProvider().exec(inst, cmd, t, undefined, { untracked: true }),
       multiNodeContext,
       env,
     );
@@ -3045,8 +3045,8 @@ export function makeOnProvisioned(deps: {
   handleName?: string | null;
 }): (workloadId: string) => Promise<void> {
   const stopWorkload = deps.stop ?? (async (workloadId: string) => {
-    await getSafeWorkloadProvider().stop({
-      provider: "safe-workload", id: workloadId, sandboxName: workloadId,
+    await getE2bSandboxProvider().stop({
+      provider: "e2b", id: workloadId, sandboxName: workloadId,
       namespace: deps.namespace, handsBaseUrl: "", platformKey: deps.apiKey,
     });
   });
@@ -3080,7 +3080,7 @@ export function makeOnProvisioned(deps: {
     // ahead of the durable record below, of bootstrap, and of registration.
     try {
       await deps.hold.bind(pingTargetIdentity({
-        provider: "safe-workload", workloadId,
+        provider: "e2b", workloadId,
       }));
     } catch (bindErr) {
       logger.error({ sessionId: deps.sessionId, workloadId }, "hands.admission.bind_failed_rollback");
@@ -3298,8 +3298,8 @@ export async function rollbackUnregisterableWorkload(args: {
 }): Promise<"stopped" | "recorded" | "orphaned"> {
   const { sessionId, workloadId, namespace, platformKey, pendingPayload, kv } = args;
   const stop = args.deps?.stop ?? ((id: string, ns: string, key: string) =>
-    getSafeWorkloadProvider().stop({
-      provider: "safe-workload", id, sandboxName: id,
+    getE2bSandboxProvider().stop({
+      provider: "e2b", id, sandboxName: id,
       namespace: ns, handsBaseUrl: "", platformKey: key,
     }));
   const release = args.deps?.release ?? releaseHandlesForWorkload;

@@ -36,7 +36,7 @@ const LONG_AGO_MS = 60 * 60_000;
 function entry(now: number, patch: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-confirm",
     platformKey: "pk",
     namespace: "ns",
@@ -140,7 +140,7 @@ let restoreProviders: (() => void) | null = null;
 
 function stubProvider(): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return status; },
     async stop(inst: { id: string }) { stops.push(inst.id); },

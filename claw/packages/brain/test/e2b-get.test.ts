@@ -8,9 +8,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.E2B_API_URL = "http://e2b.test";
-const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
 
-const inst = { provider: "safe-workload", id: "sbx-1", sandboxName: "sbx-1", namespace: "ws", handsBaseUrl: "", platformKey: "pk" } as const;
+const inst = { provider: "e2b", id: "sbx-1", sandboxName: "sbx-1", namespace: "ws", handsBaseUrl: "", platformKey: "pk" } as const;
 
 const CASES: Array<[string, number, Record<string, unknown>, Record<string, unknown>]> = [
   ["running", 200, { state: "running" }, { running: true, healthy: true, state: "running" }],
@@ -33,7 +33,7 @@ for (const [name, status, body, want] of CASES) {
       return new Response(JSON.stringify({ sandboxID: "sbx-1", ...body }), { status });
     }) as typeof fetch;
     try {
-      assert.deepEqual(await new SafeWorkloadProvider().get(inst), want);
+      assert.deepEqual(await new E2bSandboxProvider().get(inst), want);
       assert.deepEqual(urls, ["http://e2b.test/ext/v1/sandboxes/sbx-1"]);
     } finally {
       globalThis.fetch = realFetch;

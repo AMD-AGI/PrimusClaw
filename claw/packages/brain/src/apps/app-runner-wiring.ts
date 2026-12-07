@@ -6,7 +6,7 @@
  * store, and the grant hooks, which are no-ops until a grant implementation
  * binds itself.
  */
-import { getSafeWorkloadProvider } from "../sandbox/factory.js";
+import { getE2bSandboxProvider } from "../sandbox/factory.js";
 import {
   AppRunner, noopAppGrant, type AppGrantRunHooks, type AppRunnerSeams, type AppSandboxOps,
 } from "./app-runner.js";
@@ -26,9 +26,9 @@ export function realAppSandbox(store: AppRunStore): AppSandboxOps {
     }, opts),
     reader: (run, opts) => createAppReaderSandbox(run, {}, opts),
     instance: appSandboxInstance,
-    status: (inst) => getSafeWorkloadProvider().get(inst),
-    exec: (inst, command, timeout, opts) => getSafeWorkloadProvider().exec(inst, command, timeout, undefined, opts),
-    stop: (inst) => getSafeWorkloadProvider().stop(inst),
+    status: (inst) => getE2bSandboxProvider().get(inst),
+    exec: (inst, command, timeout, opts) => getE2bSandboxProvider().exec(inst, command, timeout, undefined, opts),
+    stop: (inst) => getE2bSandboxProvider().stop(inst),
     liveIds: async (run, platformKey) => (await findLiveAppSandboxes(run.runId, platformKey)).map((w) => w.id),
     nodeName: (workloadId, platformKey) => readSandboxNodeName(workloadId, platformKey),
     userDataRoots: async (run, platformKey) => workspaceUserDataRoots(appSandboxNamespace(run), platformKey),

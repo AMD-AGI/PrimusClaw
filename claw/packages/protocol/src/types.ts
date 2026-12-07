@@ -208,7 +208,7 @@ export interface RunLeaseRequest {
    * with no sandbox attached, and a Brain predating the field, both send none
    * -- the endpoint refuses a malformed value rather than inferring one.
    */
-  sandbox?: { provider: "safe-workload" | "agent-sandbox"; handle: string };
+  sandbox?: { provider: "e2b" | "agent-sandbox"; handle: string };
   lease_seconds?: number;
   phase?: RunPhase;
   wait_reason?: RunWaitReason;

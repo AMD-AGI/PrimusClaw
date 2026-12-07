@@ -132,7 +132,7 @@ beforeEach(() => {
 function unparked(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "w-1",
     platformKey: "pk-1",
     handsUrl: "http://hands.test",

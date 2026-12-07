@@ -18,7 +18,7 @@ import { countLiveWork } from "../src/sandbox/live-work-gate.js";
 import type { SandboxInstance } from "../src/sandbox/provider.js";
 
 const INST: SandboxInstance = {
-  provider: "safe-workload",
+  provider: "e2b",
   id: "s-1",
   sandboxName: "sb-1",
   namespace: "ns",

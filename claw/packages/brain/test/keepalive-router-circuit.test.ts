@@ -30,7 +30,7 @@ function emptyKv(): KV {
 test("simultaneous gone responses open the circuit instead of stopping every sandbox", async () => {
   let stops = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     // The ping asks the control plane, and a workload it cannot find is gone.
     async get() { return { running: false, healthy: false, state: "absent" }; },
     async exec() { throw new SandboxGoneError("router and workload lookup returned 404"); },
@@ -41,7 +41,7 @@ test("simultaneous gone responses open the circuit instead of stopping every san
   try {
     for (const [index, sessionId] of sessions.entries()) {
       registerSandbox(sessionId, {
-        provider: "safe-workload",
+        provider: "e2b",
         workloadId: `wl-${index + 1}`,
         platformKey: "pk",
       });
@@ -75,13 +75,13 @@ test("a single gone response reaches the verdict and jumps the counter", async (
   const { lastVerdictForTest } = await import("../src/sandbox/keepalive.js") as any;
   let asked = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async get() { asked++; return { running: false, healthy: false, state: "absent" }; },
     async exec() { throw new SandboxGoneError("workload absent (HTTP 404)"); },
     async stop() {},
   } as unknown as SandboxProvider;
   const restore = bindSandboxProviders({ safeWorkload: provider });
-  registerSandbox("s-solo", { provider: "safe-workload", workloadId: "wl-solo", platformKey: "pk" });
+  registerSandbox("s-solo", { provider: "e2b", workloadId: "wl-solo", platformKey: "pk" });
   try {
     await runKeepaliveTickForTest({ kv: emptyKv() });
     assert.ok(asked > 0, `precondition: the sandbox was pinged (asked=${asked})`);
@@ -100,14 +100,14 @@ test("an unknown control-plane state does not count as a keepalive failure", asy
     lastVerdictForTest: (part: string) => { fails: number; gone: boolean } | null;
   };
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async get() { return { running: false, healthy: false, state: "unknown" }; },
     async exec() { throw new Error("exec must not run for a keepalive ping"); },
     async stop() {},
   } as unknown as SandboxProvider;
   const restore = bindSandboxProviders({ safeWorkload: provider });
   registerSandbox("s-unknown", {
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-unknown",
     platformKey: "pk",
     namespace: "ns",

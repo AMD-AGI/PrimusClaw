@@ -110,7 +110,7 @@ test("preempted before ready: the platform is asked about the minted workload, b
         // where `makeOnProvisioned` gets it: the report identifies the attempt
         // that minted the entry, not merely the task.
         attemptId: opts?.attemptId ?? null,
-        provider: "safe-workload",
+        provider: "e2b",
         workloadId: WORKLOAD,
         platformKey: PLATFORM_KEY,
         token: "hands-token",

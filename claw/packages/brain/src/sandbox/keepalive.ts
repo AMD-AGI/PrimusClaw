@@ -33,7 +33,7 @@ import {
   bindHandsKv, handsEntryKeys, readHandsEntry, reconcileReservedKeys, retentionStore,
   readRunLeaseState, sessionHasActiveRunLease,
 } from "./registry.js";
-import { getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import { dagsNamingWorkload, listAllDagHandles, releaseHandlesForWorkload } from "./handles.js";
 import type { HandleInfo } from "@claw/protocol";
 import { reconcileTargets, renewAndReap, type RosterConfig, type RosterStore } from "./admission-roster.js";
@@ -72,7 +72,7 @@ const sc = StringCodec();
 
 /** Minimal info needed by keepalive to ping a sandbox. */
 export interface SandboxEntry {
-  provider?: "safe-workload";
+  provider?: "e2b";
   workloadId?: string;
   platformKey?: string;
   namespace?: string;
@@ -90,7 +90,7 @@ export interface SandboxEntry {
  */
 interface HandsKvEntry extends SharedVerdictFields, ReclaimEvidenceFields {
   status?: "pending" | "ready" | "reclaiming" | "closing";
-  provider?: "safe-workload";
+  provider?: "e2b";
   workloadId?: string;
   sandboxName?: string;
   handsUrl: string;
@@ -1273,7 +1273,7 @@ async function refreshRetentionLedger(
 function sandboxEntryFrom(info: HandsKvEntry): SandboxEntry | null {
   if (!(info.workloadId && info.platformKey)) return null;
   return {
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: info.workloadId,
     platformKey: info.platformKey,
     namespace: info.namespace,
@@ -1371,7 +1371,7 @@ async function deleteExpiredRetryRecord(
  */
 function entryIdentity(info: HandsKvEntry): string {
   return sandboxRegistryKey({
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: info.workloadId,
     namespace: info.namespace,
   });
@@ -1604,7 +1604,7 @@ async function confirmExpiredRetryStop(
     if (!fresh || isTombstone(fresh)) return false;
     const parsed = JSON.parse(sc.decode(fresh.value)) as HandsKvEntry;
     if (!sameRegisteredSandbox(expected, {
-      provider: "safe-workload",
+      provider: "e2b",
       workloadId: parsed.workloadId,
       platformKey: parsed.platformKey,
       namespace: parsed.namespace,
@@ -1680,7 +1680,7 @@ async function confirmExpiredRetryStop(
     if (!latest || isTombstone(latest)) return false;
     const parsed = JSON.parse(sc.decode(latest.value)) as HandsKvEntry;
     if (!sameRegisteredSandbox(expected, {
-      provider: "safe-workload",
+      provider: "e2b",
       workloadId: parsed.workloadId,
       platformKey: parsed.platformKey,
       namespace: parsed.namespace,
@@ -1856,7 +1856,7 @@ export function markHandsIdle(
 
       // Verdicts measured while the task held the sandbox cannot cross re-idling.
       forgetBackgroundWork(sandboxRegistryKey({
-        provider: "safe-workload",
+        provider: "e2b",
         workloadId: info.workloadId,
         namespace: info.namespace,
       }));
@@ -3730,7 +3730,7 @@ async function collectDagTargets(deps: KeepaliveDeps, census: TargetCensus): Pro
     for (const [dagRoot, handles] of await (deps.listDagHandles ?? listAllDagHandles)()) {
       for (const info of Object.values(handles)) {
         const entry: SandboxEntry = {
-          provider: "safe-workload",
+          provider: "e2b",
           workloadId: info.workload_id,
           platformKey: info.platform_key,
           namespace: info.namespace,
@@ -4159,8 +4159,8 @@ async function pingSandbox(
     // A control-plane status read, and no command in the container. Live
     // targets still need a Running check; idle reclaim reads the EnvD jobs
     // roster separately and does not refresh LastActivity.
-    const status = await getSafeWorkloadProvider().get({
-      provider: "safe-workload",
+    const status = await getE2bSandboxProvider().get({
+      provider: "e2b",
       id: entry.workloadId,
       sandboxName: entry.workloadId,
       namespace: entry.namespace ?? "",
@@ -4181,7 +4181,7 @@ async function pingSandbox(
       // them would let a brief SaFE blip burn FAIL_LIMIT and destroyHands every
       // target, including sandboxes with live background shells.
       logger.info(
-        { sessionId, provider: entry.provider ?? "safe-workload", state: status.state ?? "unknown" },
+        { sessionId, provider: entry.provider ?? "e2b", state: status.state ?? "unknown" },
         "keepalive.sandbox_state_unknown",
       );
       return null;
@@ -4199,7 +4199,7 @@ async function pingSandbox(
       }
     }
     logger.info(
-      { sessionId, provider: entry.provider ?? "safe-workload", workloadId: entry.workloadId },
+      { sessionId, provider: entry.provider ?? "e2b", workloadId: entry.workloadId },
       "keepalive.ping",
     );
     return null;

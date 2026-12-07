@@ -209,13 +209,13 @@ test("L5 SaFE's detail: a disrupted or node-lost pod is disrupted; a container t
   assert.equal(workloadDisrupted(e2bDetailAsWorkload({ state: "ended", endReason: "sandbox_create_failed: NodeLost" })), false);
 
   // And the provider says so on the status it answers.
-  const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+  const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
   const realFetch = globalThis.fetch;
   try {
     let body: Record<string, unknown> = {};
     globalThis.fetch = (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
-    const provider = new SafeWorkloadProvider();
-    const inst = { provider: "safe-workload", id: "sbx-x", sandboxName: "sbx-x", namespace: "ws", handsBaseUrl: "", platformKey: "pk" } as const;
+    const provider = new E2bSandboxProvider();
+    const inst = { provider: "e2b", id: "sbx-x", sandboxName: "sbx-x", namespace: "ws", handsBaseUrl: "", platformKey: "pk" } as const;
     body = finished(disrupted[0]!);
     assert.deepEqual(await provider.get(inst), { running: false, healthy: false, state: "terminal", reason: "sandbox_container_failed", disrupted: true });
     body = finished(own[0]!);

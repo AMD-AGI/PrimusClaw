@@ -168,7 +168,7 @@ describe("a secret env override through the API and Brain's runner", { skip }, (
     const udp = mkdtempSync(join(tmpdir(), "claw-secret-e2e-"));
     dirs.push(udp);
     writeFileSync(join(udp, "placeholder"), "");
-    const inst = { provider: "safe-workload", id: "wl-e2e", sandboxName: "wl-e2e", namespace: WORKSPACE, handsBaseUrl: "", platformKey: OWNER_KEY } as never;
+    const inst = { provider: "e2b", id: "wl-e2e", sandboxName: "wl-e2e", namespace: WORKSPACE, handsBaseUrl: "", platformKey: OWNER_KEY } as never;
     const sandbox = {
       ensure: async (run: { runId: string }) => {
         await store.patch(run.runId, { sandbox_workload_id: "wl-e2e" });

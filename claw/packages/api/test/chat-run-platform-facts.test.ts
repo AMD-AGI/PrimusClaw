@@ -103,7 +103,7 @@ for (const [message, containerReason, expected] of [
       payload: {
         brain_id: "worker-1", lease_seconds: 45,
         attempt_id: "attempt-1", claim_count: 0, delivery_seq: 0, delivery_count: 0,
-        sandbox: { provider: "safe-workload", handle: "workload-1" },
+        sandbox: { provider: "e2b", handle: "workload-1" },
       },
     });
     assert.equal(response.statusCode, 200);
@@ -171,7 +171,7 @@ for (const [message, containerReason, expected] of [
       payload: {
         brain_id: "worker-1", lease_seconds: 45,
         attempt_id: "attempt-1", claim_count: 0, delivery_seq: 0, delivery_count: 0,
-        sandbox: { provider: "safe-workload", handle: "workload-1" },
+        sandbox: { provider: "e2b", handle: "workload-1" },
       },
     });
     assert.equal(leased.statusCode, 200);

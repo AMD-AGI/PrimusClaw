@@ -34,7 +34,7 @@ function bind(over: Parameters<typeof bindContainerProbeEffects>[0]): void {
 }
 
 const SAFE_ENTRY = {
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "claw-sandbox-1",
   platformKey: "pk",
   namespace: "ns",
@@ -58,7 +58,7 @@ test("exec exit 0 means the container is alive", async () => {
     { verdict: "alive", reason: "exec_ok" },
   );
   assert.equal(seen[0]?.id, "claw-sandbox-1");
-  assert.equal(seen[0]?.provider, "safe-workload");
+  assert.equal(seen[0]?.provider, "e2b");
 });
 
 test("a missing KV entry is dead: KV answered, and named nothing to protect", async () => {
@@ -83,7 +83,7 @@ test("bytes that are not JSON are unknown, not an empty key", async () => {
 });
 
 test("an entry with no workload to address is unknown, not probed", async () => {
-  bind({ readHandsEntry: async () => ({ provider: "safe-workload" }), exec: neverExec });
+  bind({ readHandsEntry: async () => ({ provider: "e2b" }), exec: neverExec });
   assert.deepEqual(
     await probeSandboxContainer("sess-1"),
     { verdict: "unknown", reason: "entry_unusable" },
@@ -220,7 +220,7 @@ test("an explicit identity is probed instead of the session's key", async () => 
     },
   });
   const outcome = await probeSandboxContainer("sess-shared", {
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "inherited-workload",
     namespace: "ns",
   });
@@ -282,8 +282,8 @@ test("an exec that never answers is abandoned at the deadline", async (t) => {
 });
 
 test("sameHandsSandbox compares the workload, not the session", () => {
-  const a = { provider: "safe-workload", workloadId: "wl-a" };
-  const b = { provider: "safe-workload", workloadId: "wl-b" };
+  const a = { provider: "e2b", workloadId: "wl-a" };
+  const b = { provider: "e2b", workloadId: "wl-b" };
   assert.equal(sameHandsSandbox(a, a), true);
   assert.equal(sameHandsSandbox(a, { ...a, namespace: "other" }), true);
   assert.equal(sameHandsSandbox(a, b), false);

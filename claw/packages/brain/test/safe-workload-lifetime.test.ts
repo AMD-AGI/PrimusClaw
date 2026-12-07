@@ -12,7 +12,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { workloadTimeoutSeconds } from "../src/sandbox/safe-workload-provider.js";
+import { workloadTimeoutSeconds } from "../src/sandbox/e2b-sandbox-provider.js";
 import { goDurationNs, goDurationSeconds } from "../src/config.js";
 import {
   SANDBOX_DEFAULT_TIMEOUT_SECONDS,

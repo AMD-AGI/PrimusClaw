@@ -11,7 +11,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { __test__ } from "../src/sandbox/safe-workload-provider.js";
+import { __test__ } from "../src/sandbox/e2b-sandbox-provider.js";
 import { classifyWorkloadTerminalReason } from "../src/sandbox/errors.js";
 
 const { pollWorkloadUntilRunning } = __test__;

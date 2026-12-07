@@ -20,7 +20,7 @@
  *       the mapping is the ONLY thing left naming a running workload.
  *
  * (c) is reachable on the live deployment, not in theory: the provider is
- * safe-workload with real workload ids, and `loadPlatformKeyForSession` answers "" for a session
+ * e2b with real sandbox ids, and `loadPlatformKeyForSession` answers "" for a session
  * whose config was never stamped, was cleared, or whose row is gone. SaFE
  * refuses an unauthenticated stop, the DAG row is absent so nothing can be
  * written down, and the mapping goes anyway -- leaving a GPU held by a

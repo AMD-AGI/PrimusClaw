@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * SafeWorkloadProvider — sandbox backend over the SaFE Workload API.
+ * E2bSandboxProvider — sandbox backend over the SaFE Workload API.
  * Encapsulates workload create + two-phase-pending hook + poll-until-Running +
  * data-plane exec + stop.
  *
@@ -77,7 +77,7 @@ import type {
   SandboxExecOptions,
 } from "./provider.js";
 
-const logger = pino({ name: "safe-workload-provider" });
+const logger = pino({ name: "e2b-sandbox-provider" });
 const HANDS_MCP_PORT = "9100";
 
 /** The run deadline gets an hour of room to be stopped in; a ceiling does not. */
@@ -249,8 +249,8 @@ export function e2bCreateBody(
   };
 }
 
-export class SafeWorkloadProvider implements SandboxProvider {
-  readonly kind = "safe-workload" as const;
+export class E2bSandboxProvider implements SandboxProvider {
+  readonly kind = "e2b" as const;
 
   async create(params: SandboxCreateParams): Promise<SandboxInstance> {
     const ns = params.namespace || SANDBOX_NAMESPACE;
@@ -277,7 +277,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
       // since nothing the caller reads shows the number that was sent.
       logger.warn(
         { requestedSec: params.timeoutSec, sentSec: timeout, ceilingSec: AGENT_SANDBOX_MAX_SESSION_SECONDS },
-        "safe-workload.timeout_capped",
+        "e2b-sandbox.timeout_capped",
       );
     }
 
@@ -290,7 +290,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
     const cap = e2bTimeoutCap(resp);
     if (cap !== undefined && cap < timeout) {
       // The caller's lifetime cap is below the timeout: the sandbox runs at the cap.
-      logger.warn({ requestedSec: params.timeoutSec, sentSec: timeout, capSec: cap }, "safe-workload.timeout_clamped_to_quota");
+      logger.warn({ requestedSec: params.timeoutSec, sentSec: timeout, capSec: cap }, "e2b-sandbox.timeout_clamped_to_quota");
       timeout = cap;
       workloadBody.timeout = cap;
       resp = await send();
@@ -313,7 +313,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
         // The account may not create workloads here. Retrying cannot change
         // that, and the body names the user id and an internal error code,
         // so the body stays in this log and the user is told what to do.
-        logger.warn({ status: resp.status, workspace: ns, body: errBody }, "safe-workload.create_forbidden");
+        logger.warn({ status: resp.status, workspace: ns, body: errBody }, "e2b-sandbox.create_forbidden");
         throw new SandboxProvisionTerminalError(
           SANDBOX_WORKSPACE_FORBIDDEN,
           sandboxWorkspaceForbiddenText(ns, !!SANDBOX_CPU_NAMESPACE && ns === SANDBOX_CPU_NAMESPACE.trim()),
@@ -323,7 +323,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
         // The caller's quota is used up until one of their sandboxes ends: a
         // redelivery is refused the same way.
         const message = sandboxQuotaText(platformErrorText(rawBody, mask));
-        logger.warn({ status: resp.status, workspace: ns, body: errBody }, "safe-workload.quota_exceeded");
+        logger.warn({ status: resp.status, workspace: ns, body: errBody }, "e2b-sandbox.quota_exceeded");
         await params.onEvent?.({
           type: "sandboxStatus", event: "phase", phase: "Rejected", status: "failed", reason: SANDBOX_QUOTA_EXCEEDED, message,
         }).catch(() => {});
@@ -338,7 +338,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
         const message = sandboxRejectedText(resp.status, platformText, {
           requestedSec: params.timeoutSec, sentSec: timeout, bufferSec: SHUTDOWN_BUFFER_SECONDS,
         });
-        logger.warn({ status: resp.status, workspace: ns, body: errBody, timeout }, "safe-workload.create_rejected");
+        logger.warn({ status: resp.status, workspace: ns, body: errBody, timeout }, "e2b-sandbox.create_rejected");
         await params.onEvent?.({
           type: "sandboxStatus", event: "phase", phase: "Rejected", status: "failed", reason: SANDBOX_REJECTED, message,
         }).catch(() => {});
@@ -348,7 +348,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
     }
     const workloadId = typeof resp.body.sandboxID === "string" ? resp.body.sandboxID : "";
     if (!workloadId) throw new Error(`Create Hands failed: no sandboxID returned (HTTP ${resp.status})`);
-    logger.info({ workloadId, templateID, capacityWaitSec: Math.round(capacityWaitMs / 1000) }, "safe-workload.created");
+    logger.info({ workloadId, templateID, capacityWaitSec: Math.round(capacityWaitMs / 1000) }, "e2b-sandbox.created");
 
     // Two-phase pending hook: caller records a pending KV entry (+ rollback on
     // failure) before we start polling. If it throws, the workload create is
@@ -384,7 +384,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
       onGiveUp: async ({ reason }) => {
         if (reason !== "sandbox_wait_interrupted" && reason !== "sandbox_unschedulable") return;
         await this.stop({
-          provider: "safe-workload", id: workloadId, sandboxName: workloadId,
+          provider: "e2b", id: workloadId, sandboxName: workloadId,
           namespace: ns, handsBaseUrl: "", platformKey: apiKey,
         });
       },
@@ -393,7 +393,7 @@ export class SafeWorkloadProvider implements SandboxProvider {
     const handsBaseUrl = safeHandsBaseUrl(ns, workloadId, HANDS_MCP_PORT);
     rememberRouterCredential(handsBaseUrl, apiKey);
     return {
-      provider: "safe-workload",
+      provider: "e2b",
       id: workloadId,
       sandboxName: workloadId,
       namespace: ns,
@@ -506,23 +506,23 @@ export class SafeWorkloadProvider implements SandboxProvider {
   /** Kill the sandbox through the control plane, which also gives back its quota. */
   async stop(inst: SandboxInstance): Promise<void> {
     if (!inst.id || !inst.platformKey || !e2bBaseUrl()) {
-      if (inst.id) logger.warn({ workloadId: inst.id }, "safe-workload.stop_skipped_no_key");
+      if (inst.id) logger.warn({ workloadId: inst.id }, "e2b-sandbox.stop_skipped_no_key");
       // Unavailable, not failed: nothing here becomes true on a retry. See
       // SandboxStopUnavailable for why teardown must not refuse forever on it.
       throw new SandboxStopUnavailable(
-        "safe-workload stop requires sandbox id, platform key, and API URL",
+        "Sandbox stop requires sandbox id, platform key, and API URL",
       );
     }
     const status = await e2bKill(inst.id, inst.platformKey).catch((e: unknown) => {
-      logger.warn({ err: String(e), workloadId: inst.id }, "safe-workload.stop_failed");
+      logger.warn({ err: String(e), workloadId: inst.id }, "e2b-sandbox.stop_failed");
       throw e;
     });
     if ([200, 202, 204, 404].includes(status)) {
-      logger.info({ workloadId: inst.id, status }, "safe-workload.stopped");
+      logger.info({ workloadId: inst.id, status }, "e2b-sandbox.stopped");
       return;
     }
-    logger.warn({ workloadId: inst.id, status }, "safe-workload.stop_unexpected");
-    throw new Error(`safe-workload stop failed: HTTP ${status}`);
+    logger.warn({ workloadId: inst.id, status }, "e2b-sandbox.stop_unexpected");
+    throw new Error(`Sandbox stop failed: HTTP ${status}`);
   }
 
 }

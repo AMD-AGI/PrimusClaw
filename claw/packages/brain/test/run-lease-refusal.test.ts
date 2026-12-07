@@ -110,7 +110,7 @@ test("a chat lease sends a provider handle without sandbox credentials", async (
     assert.equal(await postRunLease(request, { ...renewal, sandbox: sandboxForLease(entry) }), "running");
   }
   assert.deepEqual(bodies.map((body) => body.sandbox), [
-    { provider: "safe-workload", handle: "workload-1" },
+    { provider: "e2b", handle: "workload-1" },
     undefined,
     undefined,
   ]);

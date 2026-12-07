@@ -26,7 +26,7 @@ const { readWaitingState, cleanPlatformText, describeWaiting, summarizeSchedulin
 const {
   SandboxProvisionTerminalError, SANDBOX_UNAVAILABLE_REASONS, sandboxUnavailableOf,
 } = await import("../src/sandbox/errors.js");
-const { __test__ } = await import("../src/sandbox/safe-workload-provider.js");
+const { __test__ } = await import("../src/sandbox/e2b-sandbox-provider.js");
 
 type Body = Record<string, unknown>;
 
@@ -630,7 +630,7 @@ const gated = (decision = ""): Body => ({
 });
 const GATED_SCALING = `TriggeredScaleUp: pod triggered scale-up: job 100001 queued in pool ${POOL}`;
 const GATED_REFUSED = `NotTriggerScaleUp: pod didn't trigger scale-up: pool ${POOL}: NoHeadroom: the pods need 1 new node(s)`;
-/** The run's sandbox, as SafeWorkloadProvider waits for it. */
+/** The run's sandbox, as E2bSandboxProvider waits for it. */
 const REAL_CEILINGS = {
   unschedulableTimeoutMs: 300_000, startTimeoutMs: 900_000, pendingTimeoutMs: 10_800_000, scaleUpTimeoutMs: 10_800_000,
 };

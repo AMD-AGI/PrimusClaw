@@ -26,7 +26,7 @@ import pino from "pino";
 import { SANDBOX_NAMESPACE } from "../config.js";
 import { metrics } from "../infra/metrics.js";
 import { getHandsKv, readHandsEntry } from "./registry.js";
-import { getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import type { SandboxExecOptions, SandboxExecResult, SandboxInstance } from "./provider.js";
 
 const logger = pino({ name: "sandbox-container-probe" });
@@ -84,7 +84,7 @@ export interface ContainerProbeOutcome {
 }
 
 export interface HandsProbeEntry {
-  provider?: "safe-workload";
+  provider?: "e2b";
   workloadId?: string;
   platformKey?: string;
   token?: string;
@@ -154,7 +154,7 @@ async function defaultExec(
   signal?: AbortSignal,
   opts?: SandboxExecOptions,
 ): Promise<SandboxExecResult> {
-  return getSafeWorkloadProvider().exec(inst, command, timeout, signal, opts);
+  return getE2bSandboxProvider().exec(inst, command, timeout, signal, opts);
 }
 
 const realEffects: ContainerProbeEffects = {
@@ -187,7 +187,7 @@ export function instanceFromEntry(
 ): SandboxInstance | null {
   if (!entry.workloadId) return null;
   return {
-    provider: "safe-workload",
+    provider: "e2b",
     id: entry.workloadId,
     sandboxName: entry.workloadId,
     namespace: entry.namespace || SANDBOX_NAMESPACE,
@@ -233,7 +233,7 @@ export function readHandsProbeEntry(sessionId: string): Promise<HandsProbeEntry 
 /**
  * Whether an exec failure says the sandbox is gone rather than unreachable.
  *
- * Only the provider's own tag counts, because SafeWorkloadProvider appends
+ * Only the provider's own tag counts, because E2bSandboxProvider appends
  * up to 300 characters of response body to its message — a 500 whose body happens to mention
  * a 404 must not be read as proof the sandbox is gone, since that is what
  * licenses the destroy this path exists to withhold.
@@ -261,7 +261,7 @@ function execFailureMeansGone(err: unknown): boolean {
   if ((err as { sandboxConfirmedRunning?: boolean })?.sandboxConfirmedRunning === true) {
     return false;
   }
-  // SafeWorkloadProvider independently confirms Router 404/410 responses and
+  // E2bSandboxProvider independently confirms Router 404/410 responses and
   // tags only conclusive absence. Its untagged 404 text means confirmation was
   // unavailable and must stay unknown.
   return (err as { sandboxGone?: boolean })?.sandboxGone === true;
