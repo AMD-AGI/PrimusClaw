@@ -27,6 +27,7 @@ import type {
   LlmToolUseBlock,
   LlmTurnResult,
 } from "./provider.js";
+import { TURN_MAX_OUTPUT_TOKENS, toolInputCutAtLimit } from "./provider.js";
 import {
   headerModelFromStream,
   resolveRoutedModel,
@@ -173,6 +174,7 @@ async function streamingTurn(
   cacheState: OpenAiCacheState,
   effort?: ReasoningEffort,
   rollingCacheTtl?: "5m",
+  maxTokens: number = TURN_MAX_OUTPUT_TOKENS,
 ): Promise<LlmTurnResult> {
   const ctrl = new AbortController();
   const onParentAbort = () => ctrl.abort(signal?.reason);
@@ -215,7 +217,7 @@ async function streamingTurn(
         tools: tools.length ? toOpenAiTools(tools) : undefined,
         stream: true,
         stream_options: { include_usage: true },
-        max_tokens: 16384,
+        max_tokens: maxTokens,
         ...(effort ? { reasoning_effort: effort } : {}),
         // The native dialect needs this or the breakpoints are accepted and
         // ignored -- caching that looks configured and bills as if it is not.
@@ -258,7 +260,7 @@ async function streamingTurn(
           tools: tools.length ? toOpenAiTools(tools) : undefined,
           stream: true,
           stream_options: { include_usage: true },
-          max_tokens: 16384,
+          max_tokens: maxTokens,
           ...(effort ? { reasoning_effort: effort } : {}),
         },
         { signal: ctrl.signal },
@@ -435,6 +437,11 @@ async function streamingTurn(
   const requiresArgs = requiredArgToolNames(tools);
   for (const b of toolUseBlocks) {
     const empty = !b.input || (typeof b.input === "object" && Object.keys(b.input).length === 0);
+    // A turn that ended at its output limit with the call half written: not a cut stream, and asking again as it was is cut
+    // at the same place (see `toolInputCutAtLimit`).
+    const cutAtLimit = stopReason === "max_tokens"
+      && ((empty && requiresArgs.has(String(b.name))) || ("_raw" in b.input && Object.keys(b.input).length === 1));
+    if (cutAtLimit) throw toolInputCutAtLimit(String(b.name), maxTokens, model);
     if (empty && requiresArgs.has(String(b.name))) {
       const err: any = new Error(`tool_use[${b.name}] has empty input but its schema requires arguments`);
       err.code = "TOOL_INPUT_EMPTY";
@@ -545,8 +552,8 @@ export function buildOpenAiSession(
 ): LlmSession {
   const cacheState: OpenAiCacheState = { markersDisabled: false, decoratedFailures: 0, probedWithoutRelief: false };
   return {
-    streamTurn: (messages, tools, signal) =>
-      streamingTurn(client, model, messages, tools, signal, capture, cacheState, effort, rollingCacheTtl),
+    streamTurn: (messages, tools, signal, options) =>
+      streamingTurn(client, model, messages, tools, signal, capture, cacheState, effort, rollingCacheTtl, options?.maxTokens),
       async complete(systemPrompt, userText, maxTokens, signal, options) {
         const resp = await client.chat.completions.create({
           model,

@@ -162,6 +162,35 @@ export interface StreamTurnOptions {
     onText: (block: { index: number; text: string }) => void;
     onToolCall: () => void;
   };
+  /** How many tokens this turn may write. Absent: `TURN_MAX_OUTPUT_TOKENS`. */
+  maxTokens?: number;
+}
+
+/** How many tokens one turn may write, a tool call's input included. */
+export const TURN_MAX_OUTPUT_TOKENS = 16384;
+
+/** What a turn whose tool call was cut off at the limit above is asked again with: twice the budget, which every Claude model takes. */
+export const RAISED_TURN_MAX_OUTPUT_TOKENS = 32768;
+
+/**
+ * The error of a turn that ended at its output limit with a tool call still being written (`code` `TOOL_INPUT_MAX_TOKENS`).
+ *
+ * Not a cut stream: the response is whole and says it ran out of tokens, so asking again with the same budget is cut at the same
+ * place (a review whose `coverage` lists 380 files is ~18,500 tokens, and at 16384 it failed four times in a row, eight minutes
+ * in all). `retryMaxTokens` is the larger budget to ask with, when there is one: only a Claude model is known to take it, and
+ * none once the turn was already given it.
+ */
+export function toolInputCutAtLimit(tool: string, maxTokens: number, model: string): Error & {
+  code: "TOOL_INPUT_MAX_TOKENS"; tool: string; maxTokens: number; retryMaxTokens?: number;
+} {
+  const err = new Error(`tool_use[${tool}] was cut off at the output limit (max_tokens=${maxTokens}) before its input was complete`) as Error & {
+    code: "TOOL_INPUT_MAX_TOKENS"; tool: string; maxTokens: number; retryMaxTokens?: number;
+  };
+  err.code = "TOOL_INPUT_MAX_TOKENS";
+  err.tool = tool;
+  err.maxTokens = maxTokens;
+  if (/claude/i.test(model) && maxTokens < RAISED_TURN_MAX_OUTPUT_TOKENS) err.retryMaxTokens = RAISED_TURN_MAX_OUTPUT_TOKENS;
+  return err;
 }
 
 export interface LlmSession {
