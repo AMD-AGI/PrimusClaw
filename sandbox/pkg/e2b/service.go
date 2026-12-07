@@ -430,13 +430,19 @@ type createPlan struct {
 	timeoutSec int64
 }
 
-// workloadPriority is the create metadata priority when applied, else the
-// template priority; nil keeps the Workload default.
+// workloadPriority is the create metadata priority when applied, lowered to the
+// template priority (else defaultWorkloadPriority), or else the template
+// priority; nil keeps the Workload default.
 func (p createPlan) workloadPriority() *int64 {
-	if p.extras.priority != nil {
-		return p.extras.priority
+	if p.extras.priority == nil {
+		return p.tpl.Priority
 	}
-	return p.tpl.Priority
+	limit := defaultWorkloadPriority
+	if p.tpl.Priority != nil {
+		limit = *p.tpl.Priority
+	}
+	priority := min(*p.extras.priority, limit)
+	return &priority
 }
 
 // createKeys are the metadata a sandbox is recorded with and the keys made for it.

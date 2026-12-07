@@ -185,7 +185,8 @@ func TestSealedTemplateIgnoresWorkloadExtras(t *testing.T) {
 }
 
 // TestTemplatePriority checks the Workload priority: the create metadata on a
-// template that is not sealed, else the template priority, else the default.
+// template that is not sealed, at most the template priority (else 1), else
+// the template priority, else the default.
 func TestTemplatePriority(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -195,6 +196,9 @@ func TestTemplatePriority(t *testing.T) {
 	}{
 		{"template", `{"priority":2}`, "", 2},
 		{"metadata over template", `{"priority":2}`, "0", 0},
+		{"metadata capped by template", `{"priority":1}`, "2", 1},
+		{"metadata capped by default", `{}`, "2", 1},
+		{"metadata below default", `{}`, "0", 0},
 		{"sealed template", `{"sealed":true,"inputs":["/in"],"outputs":["/out"],"priority":2}`, "0", 2},
 		{"default", `{}`, "", -1},
 	}

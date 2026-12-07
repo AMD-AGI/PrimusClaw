@@ -91,10 +91,11 @@ const priorityMetadata = metadataPrefix + "priority"
 // asyncMetadata "true" makes a create return before the sandbox is running.
 const asyncMetadata = grant.AsyncMetadataKey
 
-// Workload priority range SaFE admits.
+// Workload priority range SaFE admits, and the priority of a template that sets none.
 const (
-	minWorkloadPriority int64 = 0
-	maxWorkloadPriority int64 = 2
+	minWorkloadPriority     int64 = 0
+	maxWorkloadPriority     int64 = 2
+	defaultWorkloadPriority int64 = 1
 )
 
 // reservedLabelKeys are Workload labels the platform writes.
