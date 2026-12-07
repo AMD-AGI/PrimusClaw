@@ -734,6 +734,21 @@ release version, and its `appVersion` stays `latest`.
   `STREAM_IDLE_TIMEOUT_MS`. A call that needs more than 32768 tokens still ends the turn: this does not shorten what a review has to say
   about a pull request with more than about 600 changed files. Needs no setting, no Helm value and no newer API.
 
+- Agent Sandbox: a synchronous create (`POST /sandboxes`, `POST /v2/sandboxes`) that waits for a sandbox on a cold node is no
+  longer cut by the Router after 10 minutes with `504 upstream_timeout`. The Router held every call to the Workload Manager for
+  at most 10 minutes, but a sandbox may stay pending for its pending timeout (the template's `pendingTimeoutSec`, or
+  `agent-sandbox.io/pending-timeout`, up to a day): the sandbox was still being placed when the caller was told the create
+  timed out, and repeating the create with the same idempotency key was cut at 10 minutes again. The Router now holds a
+  synchronous create open for its `agent-sandbox.io/pending-timeout` plus 60 seconds (never less than 10 minutes), and one that
+  sets none, whose template wait the Router does not see, up to the new `--max-create-wait` (chart value
+  `router.config.maxCreateWaitSeconds`, default 3600 seconds, the timeout of the chart's ingress); `POST /v1/code-interpreter`
+  and `/v1/code-interpreter/stream` wait up to that maximum as well. Every other call keeps its 10 minutes, an async create
+  (`agent-sandbox.io/async: "true"`) included. Incompatible for a synchronous create that sets a pending timeout above 3540
+  seconds (the maximum less 60 seconds): it is now refused at once with `400 invalid_sandbox`, which names the largest value that
+  fits, where before it was accepted and cut at 10 minutes. Lower the pending timeout, or create with
+  `agent-sandbox.io/async: "true"`. A template whose `pendingTimeoutSec` is above the maximum still ends at the maximum with `504`.
+  Needs nothing of Claw or the personal agent. See `sandbox/docs/E2B.md`, "Synchronous create".
+
 - Connector: a terminal that began a turn and ended it while a heartbeat was looking at what holds the conversations stayed `working` on the
   phone (and what Claw sent to it waited for a turn that was not running) until the next heartbeat. The heartbeat described the conversation
   from the list of processes, made after the turn began, but what it took as told to the phone was the summary of the registry taken before

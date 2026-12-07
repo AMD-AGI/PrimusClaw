@@ -166,10 +166,19 @@ func main() {
 			"so endpoints and the gateway drop the replica before the listener closes")
 	flag.DurationVar(&routerCfg.ShutdownTimeout, "shutdown-timeout", router.DefaultShutdownTimeout,
 		"After the shutdown delay, how long in-flight Router requests may run before they are closed")
+	flag.DurationVar(&routerCfg.MaxCreateWait, "max-create-wait", router.DefaultMaxCreateWait,
+		"The longest the Router holds one synchronous sandbox create open while the sandbox is placed; "+
+			"a create whose agent-sandbox.io/pending-timeout needs longer is refused. "+
+			"Keep it within the timeout of the ingress in front of the Router")
 	flag.DurationVar(&stopGrace, "shutdown-stop-grace", defaultStopGrace,
 		"After the Router has drained, how long the Workload Manager and controllers may take to stop. "+
 			"terminationGracePeriodSeconds must cover preStop + shutdown-delay + shutdown-timeout + this")
 	flag.Parse()
+
+	if routerCfg.MaxCreateWait < 0 {
+		log.Error("--max-create-wait must not be negative", "value", routerCfg.MaxCreateWait.String())
+		os.Exit(1)
+	}
 
 	// Said out loud, because the environment variable never failed at all: a
 	// deployment that set it has been reading a lifetime nothing enforces.

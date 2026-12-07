@@ -60,6 +60,12 @@ type Config struct {
 	// the remaining connections are closed. Zero means DefaultShutdownTimeout.
 	// terminationGracePeriodSeconds must cover preStop + ShutdownDelay + this.
 	ShutdownTimeout time.Duration
+	// MaxCreateWait is the longest the Router holds one synchronous sandbox
+	// create open while the Workload Manager places the sandbox. A create that
+	// asks for a longer pending timeout is refused with 400 invalid_sandbox.
+	// Zero means DefaultMaxCreateWait. Keep it within the timeout of the
+	// ingress in front of the Router, which cuts the call first when it is shorter.
+	MaxCreateWait time.Duration
 }
 
 // DefaultShutdownTimeout is used when Config.ShutdownTimeout is zero.

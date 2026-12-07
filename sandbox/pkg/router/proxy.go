@@ -20,8 +20,21 @@ import (
 	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 )
 
+// httpClient carries a request to a sandbox, which may run for long (a command,
+// a stream) but not without end.
 var httpClient = &http.Client{
 	Timeout: 10 * time.Minute, // Allow long-running commands
+	Transport: &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 10,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
+
+// wmClient carries a request to the Workload Manager. It has no Timeout of its
+// own: how long a call may take depends on the call, so proxyToWM puts the
+// deadline wmWait gives it on the request's context.
+var wmClient = &http.Client{
 	Transport: &http.Transport{
 		MaxIdleConns:        100,
 		MaxIdleConnsPerHost: 10,
@@ -46,7 +59,14 @@ func (s *Server) proxyToWM(c *gin.Context) {
 	}
 
 	r := c.Request
-	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, r.Body)
+	wait, refusal := s.wmWait(r)
+	if refusal != "" {
+		writeGate(c, http.StatusBadRequest, "invalid_sandbox", refusal)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	outReq, err := http.NewRequestWithContext(ctx, r.Method, targetURL, r.Body)
 	if err != nil {
 		log.Error("proxyToWM: failed to build request", "target", targetURL, "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to build proxy request"})
@@ -65,17 +85,18 @@ func (s *Server) proxyToWM(c *gin.Context) {
 		}
 	}
 
-	resp, err := httpClient.Do(outReq)
+	resp, err := wmClient.Do(outReq)
 	if err != nil {
-		log.Error("proxyToWM: upstream error", "target", targetURL, "error", err)
+		log.Error("proxyToWM: upstream error", "target", targetURL, "waited", wait.String(), "error", err)
 		if isTimeout(err) {
 			// Workload Manager took the request and has not answered yet: it
 			// is not unreachable, and what it is doing -- placing a sandbox
 			// that has not started, most often -- goes on without this call.
 			message := "workload manager did not answer in time; the request may still be in progress there"
-			if r.Method == http.MethodPost && strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/sandboxes") {
+			if isE2BCreate(r) {
 				message = "the sandbox is still pending: workload manager did not answer before the gateway timeout " +
-					"and the create goes on there; list the sandboxes before creating another"
+					"and the create goes on there; do not create another: repeat the create with its idempotency key " +
+					"to wait for the sandbox, or read it on /ext/v1/sandboxes"
 			}
 			c.JSON(http.StatusGatewayTimeout, gin.H{
 				"error":   message,
