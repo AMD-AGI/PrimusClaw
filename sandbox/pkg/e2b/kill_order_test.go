@@ -97,6 +97,25 @@ func TestKillEndsTheSandboxBeforeDeletingTheWorkload(t *testing.T) {
 	}
 }
 
+// TestKillMarksTheWorkloadStoppedByItsCaller checks a killed sandbox's Workload
+// carries the manual stop reason before it is deleted.
+func TestKillMarksTheWorkloadStoppedByItsCaller(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	key := keys["measurement"]
+	resp, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasonAtDelete string
+	runner.onDelete = func(id string) { reasonAtDelete = runner.stopped[id] }
+	if err := svc.Kill(context.Background(), key, resp.SandboxID); err != nil {
+		t.Fatal(err)
+	}
+	if reasonAtDelete != StopReasonManual {
+		t.Fatalf("stop reason at delete=%q, want %q", reasonAtDelete, StopReasonManual)
+	}
+}
+
 // TestFinishRunningSkipsWorkloadBeingDeleted checks a running sandbox whose
 // Workload is only being deleted is not ended as workload_finished.
 func TestFinishRunningSkipsWorkloadBeingDeleted(t *testing.T) {

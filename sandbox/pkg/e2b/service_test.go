@@ -64,6 +64,16 @@ type fakeRunner struct {
 	onDelete func(sandboxID string)
 	// deleting makes Observe report a Workload that is only being deleted.
 	deleting bool
+	// stopped holds the stop reason MarkStopped recorded per sandbox id.
+	stopped map[string]string
+}
+
+func (f *fakeRunner) MarkStopped(_ context.Context, sandboxID, reason string) error {
+	if f.stopped == nil {
+		f.stopped = map[string]string{}
+	}
+	f.stopped[sandboxID] = reason
+	return nil
 }
 
 func (f *fakeRunner) Adopt(_ context.Context, _ string, _ CreateResult, timeout time.Duration) error {

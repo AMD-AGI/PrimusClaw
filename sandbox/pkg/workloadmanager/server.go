@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/agent-sandbox/pkg/authz"
 	"sigs.k8s.io/agent-sandbox/pkg/builder"
 	"sigs.k8s.io/agent-sandbox/pkg/cmdlog"
+	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
 	log "sigs.k8s.io/agent-sandbox/pkg/logx"
@@ -1194,6 +1195,18 @@ func (s *Server) gcOnce(ctx context.Context) {
 	}
 }
 
+// workloadStopReason returns the Workload stop reason of a delete reason, or
+// "" for a delete that states none.
+func workloadStopReason(deleteReason string) string {
+	switch deleteReason {
+	case audit.ReasonUserDelete:
+		return e2b.StopReasonManual
+	case audit.ReasonGCTTL:
+		return "timeout"
+	}
+	return ""
+}
+
 // deleteSandboxAndSession deletes the workload and then the session record.
 // A failed workload delete keeps the session so the caller can retry.
 func (s *Server) deleteSandboxAndSession(ctx context.Context, info *store.SandboxInfo, reason string) error {
@@ -1201,6 +1214,11 @@ func (s *Server) deleteSandboxAndSession(ctx context.Context, info *store.Sandbo
 	case info.Kind == store.WorkloadKind:
 		if s.workloads == nil {
 			return fmt.Errorf("safe workload client is not configured")
+		}
+		if stopReason := workloadStopReason(reason); stopReason != "" {
+			if err := s.workloads.MarkStopReason(ctx, info.SandboxName, stopReason); err != nil {
+				log.Warn("failed to record the workload stop reason", "workload", info.SandboxName, "error", err)
+			}
 		}
 		if err := s.workloads.Delete(ctx, info.SandboxName); err != nil {
 			log.Warn("failed to delete workload", "workload", info.SandboxName, "error", err)

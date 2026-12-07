@@ -94,6 +94,11 @@ const (
 	signingSecretFinalizer = "primus-safe/secret.finalizer"
 )
 
+// safeStopReasonAnnotation records why a Workload is stopped. SaFE names it in
+// the stop event it writes on each pod when it removes them, and keeps the
+// first reason recorded.
+const safeStopReasonAnnotation = "primus-safe.workload.stop-reason"
+
 const (
 	// useWorkspaceStorageAnnotation "false" makes SaFE mount none of the
 	// workspace's volumes into the Workload's pods; SaFE sets it to "true"
@@ -685,6 +690,34 @@ func (c *SafeWorkloadCreator) Delete(ctx context.Context, name string) error {
 		return nil
 	}
 	return err
+}
+
+// MarkStopReason records the stop reason on a Workload. A missing or deleting
+// Workload, or one that has a reason already, is left unchanged.
+func (c *SafeWorkloadCreator) MarkStopReason(ctx context.Context, name, reason string) error {
+	if c == nil || c.dynamic == nil || name == "" || reason == "" {
+		return nil
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj, err := c.dynamic.Resource(workloadGVR).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		annotations := obj.GetAnnotations()
+		if obj.GetDeletionTimestamp() != nil || annotations[safeStopReasonAnnotation] != "" {
+			return nil
+		}
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[safeStopReasonAnnotation] = reason
+		obj.SetAnnotations(annotations)
+		_, err = c.dynamic.Resource(workloadGVR).Update(ctx, obj, metav1.UpdateOptions{})
+		return err
+	})
 }
 
 // A timeout or a Workload removed while pending names the last phase and status SaFE reported.

@@ -1048,7 +1048,8 @@ func listStates(raw string, pending bool) (map[string]bool, error) {
 }
 
 // Kill ends a sandbox as killed, cancels and awaits its async placement in
-// this process, then deletes its Workload. An ended sandbox is not found; it
+// this process, records the manual stop reason on its Workload, then deletes
+// the Workload. An ended sandbox is not found; it
 // keeps its end reason and its Workload is deleted again, and the grant reaper
 // deletes what a failed delete left.
 func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
@@ -1082,6 +1083,10 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 			return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
 		}
 		return grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
+	}
+	// Best effort: a Workload without the reason is still deleted.
+	if marker, ok := s.runner.(StopMarker); ok {
+		_ = marker.MarkStopped(ctx, sandboxID, StopReasonManual)
 	}
 	if err := s.runner.Delete(ctx, sandboxID); err != nil {
 		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
