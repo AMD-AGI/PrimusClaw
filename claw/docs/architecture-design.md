@@ -121,7 +121,7 @@ The distinctions do specific work:
 Three deployable components, all TypeScript, plus four external dependencies:
 PostgreSQL for durable state, NATS for both streaming (JetStream) and coordination (KV),
 S3 for workspace and asset storage, and a sandbox provider that creates containers on
-demand — SaFE's workload API.
+demand — the sandbox control plane's E2B API.
 
 A request never travels directly from the API to a named Brain. The API publishes an
 execution request onto `tasks.execute`; a Brain replica pulls it from the shared durable
@@ -569,7 +569,7 @@ awaited with `wait`. This is what lets a run park (§8) without losing the work 
 Two different clocks bound a sandbox, and they must not be confused:
 
 - **`timeout` (request body / `sandbox_spec.timeout`, seconds)** — the sandbox's maximum
-  **running** lifetime, forwarded to SaFE. SaFE counts it from `Status.StartTime`, which it
+  **running** lifetime, forwarded to the sandbox control plane. The platform counts it from `Status.StartTime`, which it
   writes when the workload **leaves the Pending queue and starts running** (not at dispatch —
   a workload is still Pending when marked dispatched). So it does **not** include time the
   workload spends **Pending** waiting for resources.
@@ -580,13 +580,13 @@ Two different clocks bound a sandbox, and they must not be confused:
   `timeout` less `SANDBOX_MIN_RUN_SECONDS` (default 1h), so a run that had to queue keeps at
   least that much of its own time.
 - **`SANDBOX_PENDING_TIMEOUT_SECONDS` (Brain config, default 3h)** — the ceiling on the
-  **Pending/queue wait**, and on a wait for capacity after admission. A readable Pending status (SaFE answering HTTP 2xx with a phase)
+  **Pending/queue wait**, and on a wait for capacity after admission. A readable Pending status (the control plane answering HTTP 2xx with a phase)
   is polled and waited on; if the workload has not reached Running within this window the
   whole message fails terminally with reason `sandbox_pending_timeout` (never retried).
   Set to `0` to wait forever.
 
 A third, shorter net — `SANDBOX_POLL_TIMEOUT_MS` (default 1h) — is unrelated to healthy
-queuing: it only fires when SaFE stops returning a **readable** status (persistent non-2xx,
+queuing: it only fires when the control plane stops returning a **readable** status (persistent non-2xx,
 fetch failures, or an unparseable/phase-less 2xx body), failing the message with reason
 `sandbox_status_unreadable`. Every readable poll resets it, so a long but healthy queue wait
 never trips it.

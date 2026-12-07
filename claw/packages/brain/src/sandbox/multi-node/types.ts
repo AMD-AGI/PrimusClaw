@@ -5,8 +5,8 @@
  * Deploy-mode-agnostic contract for provisioning the multi-node inference
  * cluster a task runs against.
  *
- * Clusters are created as SaFE workloads (RayJob, Infera, Atom, or SGLangRouter); see factory.ts,
- * which rejects a deployment without SaFE. The result is a `MultiNodeContext`,
+ * Clusters are E2B cluster sandboxes created from the backend's template
+ * (`E2B_CLUSTER_TEMPLATES`); see factory.ts. The result is a `MultiNodeContext`,
  * all the sandbox needs to drive the cluster via Hyperloom's "external mode"
  * (see sandbox/params.ts applyMultiNodeExternalEnv).
  */

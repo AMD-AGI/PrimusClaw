@@ -94,9 +94,11 @@ keep the old behaviour on an existing deployment, set
 
 Claw creates, finds, waits on, stops and reads every sandbox through the
 sandbox control plane's E2B API, with the requesting user's key. Hands, app,
-review and multi-node cluster sandboxes are E2B sandboxes; no sandbox call
-goes to the SaFE workload API. `CLAW_DEPLOY_MODE=kubernetes` is refused at
-start-up.
+review and multi-node cluster sandboxes are E2B sandboxes.
+`CLAW_DEPLOY_MODE=kubernetes` is refused at start-up, and `deploy.sh` and
+`upgrade.sh` refuse a namespace whose `primus-claw-secrets` records it. A
+release that left `CLAW_DEPLOY_MODE` unset installed the kubernetes (BYOK)
+mode; its BYOK users and their sessions do not carry over.
 
 Before upgrading Claw:
 
@@ -110,7 +112,9 @@ Before upgrading Claw:
    `primus-claw/mn-backend` labels.
 3. Register the E2B templates Claw uses and set them in `values.<ns>.env`:
    `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`, `E2B_CLUSTER_TEMPLATES`
-   and `E2B_HANDS_ENV_NAMES` (`brain.e2b.*`).
+   and `E2B_HANDS_ENV_NAMES` (`brain.e2b.*`). These, `E2B_API_URL` and
+   `E2B_SANDBOX_URL` are recorded in `values.<ns>.env` and re-rendered by
+   `upgrade.sh`.
 
 Settings:
 
@@ -118,19 +122,15 @@ Settings:
 |---|---|---|
 | `E2B_API_URL` (`grantSigningKey.e2bApiUrl`) | api, brain | Control plane base URL; empty uses `SAFE_API_URL`. |
 | `SANDBOX_ROUTER_URL` (`secret.sandboxRouterUrl`) | brain | Required. Exec, the jobs probe and the port proxy go through the Router only; Brain refuses to start without it. |
-| `SAFE_API_URL` | api, brain | Still read for sign-in, `/v1/me`, images, MCP models and the workspace detail of an app run. |
+| `SAFE_API_URL` | api, brain | Sign-in under `CLAW_AUTH_PROVIDER=safe`, `/v1/me`, images, MCP models and the workspace detail of an app run. |
 
-`AUTH_INTERNAL_TOKEN` is required: `deploy.sh` no longer generates it and
-stops when neither `values.<ns>.env` nor the environment sets it.
+`AUTH_INTERNAL_TOKEN` is required: `deploy.sh` stops when neither
+`values.<ns>.env` nor the environment sets it.
 
 An app run's sandbox is created from the Hands template, so the env it boots
 with is cut to `E2B_HANDS_ENV_NAMES`; the app's start command still receives
 the whole `sandbox_spec.env`. An image entrypoint that reads another variable
 at boot does not see it.
-
-Sandboxes created before the upgrade through the SaFE workload API are not
-listed by the E2B API, so Claw does not tear them down; they end at their own
-timeout.
 
 The browser terminal (`/v1/sessions/:id/terminal`, its ticket and WebSocket
 routes and the `TERMINAL_*` settings) is removed: an E2B sandbox has no web

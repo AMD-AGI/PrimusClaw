@@ -3779,10 +3779,8 @@ class TaskRunner {
     // The same rule the sandbox teardown follows, and it has to be here too:
     // the cluster is addressed by messageId, and a successor that took this
     // run over ADOPTS it under that same id. So a terminal handler that has
-    // already been told its sandbox is not its to stop would go on to delete
-    // the GPU cluster the successor is now running on -- which is what
-    // happened: `hands.destroy_skipped_not_owned` followed by
-    // `DELETE /api/v1/workloads/M` against a Running, adopted cluster.
+    // already been told its sandbox is not its to stop must not delete the
+    // GPU cluster the successor is now running on.
     if (!this.stillOwnsLock()) {
       logger.warn(
         { sessionId: this.sessionId, messageId: this.messageId, taskId: this.request.task_id },

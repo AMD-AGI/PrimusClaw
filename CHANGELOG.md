@@ -433,8 +433,7 @@ release version, and its `appVersion` stays `latest`.
   refuses to start without it. Needs the sandbox control plane of this release, with its SandboxGrant CRD applied first and
   `E2B_LABEL_KEY_PREFIXES` including `primus-claw/` and `team`. `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`,
   `E2B_CLUSTER_TEMPLATES`, `E2B_HANDS_ENV_NAMES`, `E2B_API_URL` and `E2B_SANDBOX_URL` are recorded in `values.<ns>.env` and
-  re-rendered by `upgrade.sh`. Sandboxes created through the SaFE workload API before the
-  upgrade end at their own timeout. The browser terminal (`/v1/sessions/:id/terminal`, its ticket and WebSocket routes, the
+  re-rendered by `upgrade.sh`. The browser terminal (`/v1/sessions/:id/terminal`, its ticket and WebSocket routes, the
   `TERMINAL_*` settings and the `claw_terminal_tickets` schema) is removed: an E2B sandbox has no web terminal. See "Upgrade
   Note: Sandboxes Through the E2B API" in `claw/deploy/README.md`.
 - Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no

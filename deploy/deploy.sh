@@ -92,6 +92,7 @@ Claw env:
   CLAW_NAMESPACE=<NAMESPACE>          # defaults to $NAMESPACE
   CLAW_TAG=<tag>                      # optional; default the release docker.io/rocm/primusclaw:claw-latest (claw-<version> pins one)
   CLAW_REGISTRY=<registry>            # optional; an image of your own, <registry>/claw:<tag> (CLAW_TAG then defaults to latest)
+  E2B_API_URL=<url>                   # optional; the sandbox control plane's E2B API, default the Router installed here
   LLM_API_STYLE=anthropic|openai      # explicit Brain wire protocol
   PG_SSL_NO_VERIFY=true               # keep api's PG connection encrypted but skip
                                       # server-cert validation; required against a
@@ -386,6 +387,13 @@ if [ "$DEPLOY_CLAW" = "true" ]; then
     else
       claw_env+=("SANDBOX_ROUTER_AUTH_ENABLED=true")
     fi
+  fi
+  # Claw creates every sandbox through the E2B API (E2B_API_URL). It follows the
+  # Router installed here; an explicit value wins.
+  if [ -n "${E2B_API_URL:-}" ]; then
+    claw_env+=("E2B_API_URL=$E2B_API_URL")
+  elif [ "$DEPLOY_SANDBOX" = "true" ]; then
+    claw_env+=("E2B_API_URL=http://agent-sandbox-router.${SANDBOX_NAMESPACE}.svc.cluster.local:8080")
   fi
 
   log "+ env ${claw_env[*]} bash $REPO_ROOT/claw/deploy/deploy.sh ${claw_flags[*]}"
