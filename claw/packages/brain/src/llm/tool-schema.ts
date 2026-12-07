@@ -16,7 +16,12 @@
  * takes no required arguments.
  */
 export function requiredArgToolNames(tools: readonly unknown[] | undefined): ReadonlySet<string> {
-  const out = new Set<string>();
+  return new Set(requiredArgsByTool(tools).keys());
+}
+
+/** The argument names each tool's schema marks required; a tool that requires none is absent. Read as defensively as above. */
+export function requiredArgsByTool(tools: readonly unknown[] | undefined): ReadonlyMap<string, readonly string[]> {
+  const out = new Map<string, readonly string[]>();
   for (const tool of tools ?? []) {
     const t = tool as Record<string, unknown> | null;
     if (!t || typeof t !== "object") continue;
@@ -27,7 +32,7 @@ export function requiredArgToolNames(tools: readonly unknown[] | undefined): Rea
     const fn = t.function as Record<string, unknown> | undefined;
     const schema = (t.input_schema ?? fn?.parameters) as Record<string, unknown> | undefined;
     const required = schema?.required;
-    if (Array.isArray(required) && required.length > 0) out.add(name);
+    if (Array.isArray(required) && required.length > 0) out.set(name, required.filter((k): k is string => typeof k === "string"));
   }
   return out;
 }

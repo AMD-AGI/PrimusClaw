@@ -626,6 +626,21 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw: a tool call longer than the turn's output budget failed the run after four identical attempts and eight minutes. Brain asks the
+  model for at most 16384 tokens a turn, and the input of a `gh_review_submit` whose `coverage` names 380 changed files is about 18,500:
+  the turn ended at `max_tokens` with the call still being written, the call was never closed, and Brain read it as an empty input
+  (`TOOL_INPUT_EMPTY`), took that for a cut stream and sent the same request again, 5, 15 and 30 s apart, each cut at the same place after about
+  107 s. A turn that ends at its output limit with a tool call half written is now `TOOL_INPUT_MAX_TOKENS`, on the Anthropic and the OpenAI
+  wire alike (on the OpenAI wire, which has no event that closes a call, a call whose arguments are not JSON or lack one its schema requires;
+  a cut call of a tool that requires no argument is no longer run with none), and the loop asks that turn again at once with
+  32768 tokens. Only a Claude model is asked with more, since another model may refuse a budget it does not take; a call cut at 32768, or at
+  a model with no larger budget, ends the turn with that error instead of being repeated. The idle watchdog also stopped counting the silence
+  of a tool call being written as an idle stream: without eager input streaming the API sends a call's input whole, and through the gateway a
+  43 KB call arrived after 113 s of nothing, against a `STREAM_IDLE_TIMEOUT_MS` of 120 s in a deployment. While a tool block is open the
+  limit is now the larger of `STREAM_IDLE_TIMEOUT_MS` and `STREAM_FIRST_BYTE_TIMEOUT_MS` (600 s unless set); every other block keeps
+  `STREAM_IDLE_TIMEOUT_MS`. A call that needs more than 32768 tokens still ends the turn: this does not shorten what a review has to say
+  about a pull request with more than about 600 changed files. Needs no setting, no Helm value and no newer API.
+
 - Connector: a terminal that began a turn and ended it while a heartbeat was looking at what holds the conversations stayed `working` on the
   phone (and what Claw sent to it waited for a turn that was not running) until the next heartbeat. The heartbeat described the conversation
   from the list of processes, made after the turn began, but what it took as told to the phone was the summary of the registry taken before

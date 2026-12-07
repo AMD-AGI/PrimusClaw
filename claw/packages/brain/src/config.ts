@@ -1753,7 +1753,9 @@ export const MCP_REQUIRED_CONNECT_BUDGET_MS = envInt("MCP_REQUIRED_CONNECT_BUDGE
 // prematurely and surfaced as STREAM_TRUNCATED stop_reason=null.
 export const STREAM_FIRST_BYTE_TIMEOUT_MS = envInt("STREAM_FIRST_BYTE_TIMEOUT_MS", 600_000);
 // Max idle gap between two consecutive stream chunks after the first byte.
-// Reset on every chunk received.
+// Reset on every chunk received. While a tool call's input is being written the
+// API sends nothing until the call is whole (llm/anthropic-provider.ts), so a
+// tool block gets the larger of this and STREAM_FIRST_BYTE_TIMEOUT_MS.
 export const STREAM_IDLE_TIMEOUT_MS = envInt("STREAM_IDLE_TIMEOUT_MS", 600_000);
 
 // --- fetch retry timeouts (three-layer guard used by infra/retry.ts) ---
