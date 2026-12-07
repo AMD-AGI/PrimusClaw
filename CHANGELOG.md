@@ -397,6 +397,13 @@ release version, and its `appVersion` stays `latest`.
   is the latest work item of the conversation, null when none is left), named as `devenv_list`'s `muted_conversations` names them,
   which now carry `item` too. The personal agent needs the Claw release with this entry: with an older Claw, `/approvals` says
   the setting cannot be reached now.
+- Sandbox: `install.sh` registers the control plane as a service client of the identity provider when
+  `IDENTITY_ADMIN_TOKEN` (a `system-admin` bearer token) and `IDENTITY_ADMIN_URL` are set and the identity client Secret
+  is absent, and creates that Secret from the returned `client_id` and `client_secret`. The client is named
+  `IDENTITY_CLIENT_NAME`, else `agent-sandbox-controlplane-<SANDBOX_CLUSTER_ID>`, and may introspect for `agent-sandbox`
+  and ask assertions for `agent-sandbox-admission` with detail type `agent-sandbox-workload`. A client of that name
+  already registered has its secret rotated. An existing Secret with a `client_id` is kept. The identity provider may
+  run in another cluster. No peer version is needed.
 
 ### Changed
 
