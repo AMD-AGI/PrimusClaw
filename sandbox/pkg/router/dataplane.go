@@ -129,7 +129,8 @@ func (s *Server) forwardDataPlane(c *gin.Context, sandboxID, base string, ref ru
 		return
 	}
 	cluster := ref.Cluster
-	token, err := s.jwt.generateHopToken(sandboxID, cluster, ref.Namespace, ref.Sealed, ref.Inputs, ref.Outputs)
+	egress := s.egressPolicy(c.Request.Context(), sandboxID)
+	token, err := s.jwt.generateHopToken(sandboxID, cluster, ref.Namespace, ref.Sealed, ref.Inputs, ref.Outputs, egress)
 	if err != nil {
 		log.Error("dataplane: failed to sign hop token", "error", err, "sandbox", sandboxID, "cluster", cluster)
 		writeGate(c, http.StatusServiceUnavailable, "sandbox_unavailable", "sandbox authentication unavailable")
@@ -186,11 +187,12 @@ func (s *Server) handleDataPlaneHop(c *gin.Context) {
 		return
 	}
 	raw := bearerCredential(c)
-	ref, err := verifyHopToken(s.dp.upstream, raw, sandboxID, s.dp.clusterID)
+	ref, egress, err := verifyHopToken(s.dp.upstream, raw, sandboxID, s.dp.clusterID)
 	if err != nil {
 		writeGate(c, http.StatusUnauthorized, "invalid_token", "hop token is not valid for this cluster")
 		return
 	}
+	c.Set(ctxHopEgress, egress)
 	suffix := c.Param("proxyPath")
 	if suffix == "" {
 		suffix = "/"
@@ -221,11 +223,12 @@ func (s *Server) handleLocalEnvD(c *gin.Context) {
 		return
 	}
 	raw := bearerCredential(c)
-	ref, err := verifyHopToken(s.dp.upstream, raw, "", s.dp.clusterID)
+	ref, egress, err := verifyHopToken(s.dp.upstream, raw, "", s.dp.clusterID)
 	if err != nil || ref.ID == "" {
 		writeGate(c, http.StatusUnauthorized, "invalid_token", "hop token is not valid for this cluster")
 		return
 	}
+	c.Set(ctxHopEgress, egress)
 	if !hopSealedAllows(c, c.Request.URL.Path, ref) {
 		return
 	}
@@ -239,8 +242,12 @@ func (s *Server) handleLocalEnvD(c *gin.Context) {
 }
 
 // hopSealedAllows applies the sealed allow-list carried by a verified hop token
-// to the envd path. A denied request is answered with 403.
+// to the envd path; the egress status read is always allowed. A denied request
+// is answered with 403.
 func hopSealedAllows(c *gin.Context, path string, ref runtimev1alpha1.GrantSandboxRef) bool {
+	if c.Request.Method == http.MethodGet && path == envdEgressPath {
+		return true
+	}
 	rawPath := path
 	if c.Request.URL.RawQuery != "" {
 		rawPath += "?" + c.Request.URL.RawQuery
@@ -277,22 +284,23 @@ func (s *Server) localSandbox(ctx context.Context, namespace, sandboxID string) 
 	return &store.SandboxInfo{SessionID: sandboxID, PodIP: ip, PodPort: port}, nil
 }
 
-// verifyHopToken checks the managing Router's signature, audience, sandbox id, and cluster.
+// verifyHopToken checks the managing Router's signature, audience, sandbox id, and cluster,
+// and returns the sandbox and the egress policy the token carries.
 // An empty sandboxID accepts the id carried in the token, which is how an envd
 // path with no id in the URL is routed.
-func verifyHopToken(pub *rsa.PublicKey, raw, sandboxID, cluster string) (runtimev1alpha1.GrantSandboxRef, error) {
+func verifyHopToken(pub *rsa.PublicKey, raw, sandboxID, cluster string) (runtimev1alpha1.GrantSandboxRef, e2b.EgressPolicy, error) {
 	if pub == nil || raw == "" {
-		return runtimev1alpha1.GrantSandboxRef{}, errors.New("missing hop token")
+		return runtimev1alpha1.GrantSandboxRef{}, e2b.EgressPolicy{}, errors.New("missing hop token")
 	}
 	claims, err := parseRouterToken(pub, raw, hopAudience)
 	if err != nil {
-		return runtimev1alpha1.GrantSandboxRef{}, errors.New("invalid hop token")
+		return runtimev1alpha1.GrantSandboxRef{}, e2b.EgressPolicy{}, errors.New("invalid hop token")
 	}
 	gotSandbox, _ := claims["sandbox_id"].(string)
 	gotCluster, _ := claims["cluster"].(string)
 	gotNamespace, _ := claims["namespace"].(string)
 	if gotSandbox == "" || gotCluster != cluster || (sandboxID != "" && gotSandbox != sandboxID) {
-		return runtimev1alpha1.GrantSandboxRef{}, errors.New("hop token does not match this sandbox")
+		return runtimev1alpha1.GrantSandboxRef{}, e2b.EgressPolicy{}, errors.New("hop token does not match this sandbox")
 	}
 	ref := runtimev1alpha1.GrantSandboxRef{ID: gotSandbox, Namespace: gotNamespace}
 	if sealed, _ := claims["sealed"].(bool); sealed {
@@ -300,7 +308,7 @@ func verifyHopToken(pub *rsa.PublicKey, raw, sandboxID, cluster string) (runtime
 		ref.Inputs = splitClaim(claims["inputs"])
 		ref.Outputs = splitClaim(claims["outputs"])
 	}
-	return ref, nil
+	return ref, egressFromClaims(claims), nil
 }
 
 func splitClaim(v any) []string {

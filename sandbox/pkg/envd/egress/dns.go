@@ -16,17 +16,17 @@ const defaultDNSTimeout = 5 * time.Second
 // the SSRF checker. The verified IP is returned for direct use in TCP Dial,
 // preventing DNS rebinding (TOCTOU) attacks.
 type SafeResolver struct {
-	ssrf     *SSRFChecker
-	resolver *net.Resolver
-	timeout  time.Duration
+	ssrf    *SSRFChecker
+	lookup  func(ctx context.Context, host string) ([]net.IPAddr, error)
+	timeout time.Duration
 }
 
 // NewSafeResolver creates a resolver backed by the given SSRF checker.
 func NewSafeResolver(ssrf *SSRFChecker) *SafeResolver {
 	return &SafeResolver{
-		ssrf:     ssrf,
-		resolver: net.DefaultResolver,
-		timeout:  defaultDNSTimeout,
+		ssrf:    ssrf,
+		lookup:  net.DefaultResolver.LookupIPAddr,
+		timeout: defaultDNSTimeout,
 	}
 }
 
@@ -45,7 +45,7 @@ func (r *SafeResolver) Resolve(ctx context.Context, domain string) (ResolveResul
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 
-	ips, err := r.resolver.LookupIPAddr(ctx, domain)
+	ips, err := r.lookup(ctx, domain)
 	if err != nil {
 		return ResolveResult{Domain: domain}, fmt.Errorf("dns lookup %s: %w", domain, err)
 	}
@@ -82,4 +82,22 @@ func (r *SafeResolver) ResolveAndDial(ctx context.Context, domain string, port i
 			domain, res.Check.Reason, res.Check.CIDR)
 	}
 	return net.JoinHostPort(res.IP.String(), fmt.Sprintf("%d", port)), nil
+}
+
+// ResolveTrustedAndDial resolves a domain the policy trusts and returns the
+// first "ip:port" outside the always-blocked ranges; a private address is
+// accepted.
+func (r *SafeResolver) ResolveTrustedAndDial(ctx context.Context, domain string, port int) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	ips, err := r.lookup(ctx, domain)
+	if err != nil {
+		return "", fmt.Errorf("dns lookup %s: %w", domain, err)
+	}
+	for _, addr := range ips {
+		if !r.ssrf.AlwaysBlocked(addr.IP) {
+			return net.JoinHostPort(addr.IP.String(), fmt.Sprintf("%d", port)), nil
+		}
+	}
+	return "", fmt.Errorf("dns resolved %s to no allowed address", domain)
 }

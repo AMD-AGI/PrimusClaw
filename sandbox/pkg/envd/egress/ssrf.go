@@ -131,6 +131,13 @@ func (c *SSRFChecker) Check(ip net.IP) CheckResult {
 	return CheckResult{Blocked: false}
 }
 
+// AlwaysBlocked reports whether ip is nil or in a range no allow list can open,
+// such as loopback and link-local.
+func (c *SSRFChecker) AlwaysBlocked(ip net.IP) bool {
+	chk := c.Check(ip)
+	return chk.Blocked && (chk.Reason == "always-blocked" || chk.Reason == "nil-ip")
+}
+
 func isAllowed(ip net.IP, nets []*net.IPNet) bool {
 	for _, n := range nets {
 		if n.Contains(ip) {

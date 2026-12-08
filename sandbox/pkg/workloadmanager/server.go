@@ -125,7 +125,11 @@ type Server struct {
 	router     *gin.Engine
 	wg         sync.WaitGroup
 	auditStore audit.AuditStore // nil when audit disabled
-	builder    *builder.Builder // nil when image building not configured
+	// egress and locateWorkload serve the egress policy of Workload sessions;
+	// nil when not attached.
+	egress         e2b.EgressSwitcher
+	locateWorkload func(ctx context.Context, name string) (string, string, string, error)
+	builder        *builder.Builder // nil when image building not configured
 	// templateMembership lists the workspaces a caller may write templates in.
 	templateMembership TemplateMembership
 	// ownerPolicy is nil until the owner policy store is attached.
@@ -1853,6 +1857,9 @@ func (s *Server) handleInternalPolicy(c *gin.Context) {
 // handleGetPolicy handles GET /v1/sandbox/sessions/:namespace/policy and
 // /sessions/:namespace/:name/policy.
 func (s *Server) handleGetPolicy(c *gin.Context) {
+	if s.serveEgressPolicy(c) {
+		return
+	}
 	namespace, name, sessionID, ok := s.resolvePathSandbox(c)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox not found"})
@@ -1924,20 +1931,26 @@ type UpdatePolicyRequest struct {
 	AllowedEgressHosts   *[]string `json:"allowedEgressHosts,omitempty"`
 	AllowedInternalHosts *[]string `json:"allowedInternalHosts,omitempty"`
 	PolicyMode           *string   `json:"policyMode,omitempty"`
+	// RuntimePolicy switches the egress policy of a Workload session:
+	// "llm-only" or "default". It must be the only field.
+	RuntimePolicy *string `json:"runtimePolicy,omitempty"`
 }
 
 // handleUpdatePolicy handles PATCH /v1/sandbox/sessions/:namespace/policy and
 // /sessions/:namespace/:name/policy.
 func (s *Server) handleUpdatePolicy(c *gin.Context) {
-	namespace, name, sessionID, ok := s.resolvePathSandbox(c)
-	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox not found"})
-		return
-	}
-
 	var req UpdatePolicyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request: " + err.Error()})
+		return
+	}
+	if req.RuntimePolicy != nil {
+		s.updateEgressPolicy(c, req)
+		return
+	}
+	namespace, name, sessionID, ok := s.resolvePathSandbox(c)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox not found"})
 		return
 	}
 	if req.AllowedInternalHosts != nil {

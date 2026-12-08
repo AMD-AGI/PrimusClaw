@@ -23,7 +23,11 @@
 #   - capabilities that do not drop ALL, or add anything outside
 #     AUDIT_WRITE, CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, NET_BIND_SERVICE,
 #     SETGID, SETUID (sandboxes run as root: apt, chown, su to a service user,
-#     signal its processes; NET_RAW, MKNOD, SYS_CHROOT, SETPCAP, SETFCAP are dropped);
+#     signal its processes; MKNOD, SYS_CHROOT, SETPCAP, SETFCAP are dropped);
+#     the init container named egress-sidecar may also add NET_ADMIN and
+#     NET_RAW when its image is listed under egress-sidecar.images and its
+#     namespace under egress-sidecar.namespaces (not in a virtual-kubelet
+#     namespace); a container name alone does not unlock them;
 #   - a seccomp profile other than RuntimeDefault or Localhost.
 # Except in the namespaces the parameter key virtual-kubelet.namespaces lists:
 # their sandboxes run on Autopilot virtual-kubelet nodes, whose backend refuses
@@ -38,10 +42,13 @@
 #
 # Parameters: ConfigMap kube-system/sandbox-pod-guardrails, one key per namespace
 # whose sandboxes may mount host paths, value = comma-separated allowed roots
-# (a path equal to a root or below it), and the keys virtual-kubelet.namespaces and
-# privileged.namespaces, each a comma-separated list of namespaces (a namespace name
-# cannot contain a dot, so the keys never collide with one). A missing ConfigMap refuses every sandbox Pod
-# (parameterNotFoundAction: Deny).
+# (a path equal to a root or below it); virtual-kubelet.namespaces and
+# privileged.namespaces, each a comma-separated list of namespaces; and
+# egress-sidecar.namespaces (namespaces) and egress-sidecar.images (exact container
+# image references), which together allow the egress-sidecar init container to add
+# NET_ADMIN and NET_RAW. A namespace name cannot contain a dot, so the keys never
+# collide with one. Leave egress-sidecar.* out to allow that exemption nowhere. A
+# missing ConfigMap refuses every sandbox Pod (parameterNotFoundAction: Deny).
 #
 # The parameters name a deployment's own namespaces, so they live in that
 # deployment's own configuration, not in this repository; params-example.yaml
@@ -113,6 +120,14 @@ spec:
     expression: >-
       ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL',
        'NET_BIND_SERVICE', 'SETGID', 'SETUID']
+  - name: egressSidecarCapabilities
+    expression: variables.allowedCapabilities + ['NET_ADMIN', 'NET_RAW']
+  - name: egressSidecarNamespaces
+    expression: >-
+      params.?data.orValue({})[?'egress-sidecar.namespaces'].orValue('').split(',').map(n, n.trim()).filter(n, n != '')
+  - name: egressSidecarImages
+    expression: >-
+      params.?data.orValue({})[?'egress-sidecar.images'].orValue('').split(',').map(i, i.trim()).filter(i, i != '')
   - name: virtualKubeletNamespace
     expression: >-
       params.?data.orValue({})[?'virtual-kubelet.namespaces'].orValue('').split(',').map(n, n.trim()).exists(n, n == request.namespace)
@@ -139,7 +154,7 @@ spec:
   - name: bad_capabilities
     expression: >-
       object.spec.containers.filter(c, (!variables.virtualKubeletNamespace && !c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL')) || !c.?securityContext.?capabilities.?add.orValue([]).all(a, a in variables.allowedCapabilities)).map(c, c.name) +
-      object.spec.?initContainers.orValue([]).filter(c, (!variables.virtualKubeletNamespace && !c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL')) || !c.?securityContext.?capabilities.?add.orValue([]).all(a, a in variables.allowedCapabilities)).map(c, c.name) +
+      object.spec.?initContainers.orValue([]).filter(c, (!variables.virtualKubeletNamespace && !c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL')) || !c.?securityContext.?capabilities.?add.orValue([]).all(a, a in (!variables.virtualKubeletNamespace && c.name == 'egress-sidecar' && variables.egressSidecarNamespaces.exists(n, n == request.namespace) && variables.egressSidecarImages.exists(i, i == c.image) ? variables.egressSidecarCapabilities : variables.allowedCapabilities))).map(c, c.name) +
       object.spec.?ephemeralContainers.orValue([]).filter(c, (!variables.virtualKubeletNamespace && !c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL')) || !c.?securityContext.?capabilities.?add.orValue([]).all(a, a in variables.allowedCapabilities)).map(c, c.name)
   - name: bad_seccomp
     expression: >-
@@ -201,7 +216,8 @@ spec:
     messageExpression: >-
       'sandbox pod: ' + variables.bad_capabilities.join(',') +
       (variables.virtualKubeletNamespace ? ': capabilities may add only ' : ': capabilities must drop ALL and add only ') +
-      variables.allowedCapabilities.join(',')
+      variables.allowedCapabilities.join(',') +
+      (variables.virtualKubeletNamespace ? '' : ' (init container egress-sidecar also NET_ADMIN,NET_RAW when its image and namespace are listed)')
   - expression: size(variables.bad_seccomp) == 0
     reason: Forbidden
     messageExpression: >-

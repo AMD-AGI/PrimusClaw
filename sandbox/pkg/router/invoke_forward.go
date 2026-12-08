@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
 	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
@@ -50,6 +51,7 @@ type invokeHop struct {
 // invokePolicy is the grant policy that governs an invocation session.
 type invokePolicy struct {
 	Sealed bool
+	Egress e2b.EgressPolicy
 }
 
 // WithWorkloadLocator lets the Router forward invocations of Workloads in other clusters.
@@ -254,7 +256,7 @@ func verifyInvokeToken(pub *rsa.PublicKey, raw, cluster string) (invokeHop, erro
 	}
 	if checked, _ := claims["grant_checked"].(bool); checked {
 		sealed, _ := claims["sealed"].(bool)
-		hop.Policy = &invokePolicy{Sealed: sealed}
+		hop.Policy = &invokePolicy{Sealed: sealed, Egress: egressFromClaims(claims)}
 	}
 	return hop, nil
 }

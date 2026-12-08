@@ -141,19 +141,49 @@ func (jm *JWTManager) GenerateScopedToken(sessionID string, policy e2b.RequestPo
 		claims["inputs"] = policy.Inputs
 		claims["outputs"] = policy.Outputs
 	}
+	setEgressClaims(claims, policy.Egress)
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	return token.SignedString(jm.privateKey)
+}
+
+// setEgressClaims adds an egress policy to token claims. A policy with
+// version 0 adds nothing.
+func setEgressClaims(claims jwt.MapClaims, p e2b.EgressPolicy) {
+	if p.Version <= 0 {
+		return
+	}
+	claims["egress"] = p.Mode
+	claims["egress_hosts"] = p.Hosts
+	claims["egress_version"] = p.Version
+}
+
+// egressFromClaims reads the egress policy setEgressClaims added.
+func egressFromClaims(claims jwt.MapClaims) e2b.EgressPolicy {
+	version, _ := claims["egress_version"].(float64)
+	if version <= 0 {
+		return e2b.EgressPolicy{}
+	}
+	mode, _ := claims["egress"].(string)
+	var hosts []string
+	items, _ := claims["egress_hosts"].([]any)
+	for _, item := range items {
+		if host, ok := item.(string); ok && host != "" {
+			hosts = append(hosts, host)
+		}
+	}
+	return e2b.EgressPolicy{Mode: mode, Hosts: hosts, Version: int64(version)}
 }
 
 // GenerateHopToken signs a short-lived token for one sandbox on one cluster.
 // The receiving Router checks the cluster claim and then signs its own EnvD token.
 func (jm *JWTManager) GenerateHopToken(sandboxID, cluster string) (string, error) {
-	return jm.generateHopToken(sandboxID, cluster, "", false, nil, nil)
+	return jm.generateHopToken(sandboxID, cluster, "", false, nil, nil, e2b.EgressPolicy{})
 }
 
-// generateHopToken signs a hop token. The namespace and sealed file roots travel
-// in the token so the cluster Router can use them. A client header cannot.
-func (jm *JWTManager) generateHopToken(sandboxID, cluster, namespace string, sealed bool, inputs, outputs []string) (string, error) {
+// generateHopToken signs a hop token. The namespace, sealed file roots and
+// egress policy travel in the token so the cluster Router can use them. A
+// client header cannot.
+func (jm *JWTManager) generateHopToken(sandboxID, cluster, namespace string, sealed bool, inputs, outputs []string, egress e2b.EgressPolicy) (string, error) {
 	if sandboxID == "" || cluster == "" {
 		return "", fmt.Errorf("sandbox id and cluster are required")
 	}
@@ -167,6 +197,7 @@ func (jm *JWTManager) generateHopToken(sandboxID, cluster, namespace string, sea
 		claims["inputs"] = strings.Join(inputs, "\n")
 		claims["outputs"] = strings.Join(outputs, "\n")
 	}
+	setEgressClaims(claims, egress)
 	return jm.signRouterToken(hopAudience, hopExpiration, claims)
 }
 
@@ -177,7 +208,7 @@ func (jm *JWTManager) generateInvokeToken(sessionID, cluster, namespace, userID,
 	if sessionID == "" || cluster == "" {
 		return "", fmt.Errorf("session id and cluster are required")
 	}
-	return jm.signRouterToken(invokeAudience, hopExpiration, jwt.MapClaims{
+	claims := jwt.MapClaims{
 		"session_id":    sessionID,
 		"cluster":       cluster,
 		"namespace":     namespace,
@@ -186,7 +217,9 @@ func (jm *JWTManager) generateInvokeToken(sessionID, cluster, namespace, userID,
 		"role":          role,
 		"grant_checked": true,
 		"sealed":        policy.Sealed,
-	})
+	}
+	setEgressClaims(claims, policy.Egress)
+	return jm.signRouterToken(invokeAudience, hopExpiration, claims)
 }
 
 // signRouterToken signs a token from this Router to a cluster Router. It sets

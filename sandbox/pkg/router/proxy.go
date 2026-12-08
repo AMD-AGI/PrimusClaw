@@ -301,14 +301,19 @@ type cachedPolicy struct {
 	expires time.Time
 }
 
-// requestPolicy returns the grant policy of sessionID for this request. A
-// forwarded invocation uses the policy the managing Router read, since grant
-// records live on the managing Router.
+// requestPolicy returns the grant and egress policy of sessionID for this
+// request. A forwarded invocation uses the policy the managing Router read,
+// since grant records and Workloads live on the managing Router.
 func (s *Server) requestPolicy(c *gin.Context, sessionID string) (e2b.RequestPolicy, error) {
 	if hop, forwarded := invokeHopFrom(c); forwarded && hop.Policy != nil {
-		return e2b.RequestPolicy{Sealed: hop.Policy.Sealed}, nil
+		return e2b.RequestPolicy{Sealed: hop.Policy.Sealed, Egress: hop.Policy.Egress}, nil
 	}
-	return s.sessionPolicy(c, sessionID)
+	policy, err := s.sessionPolicy(c, sessionID)
+	if err != nil {
+		return policy, err
+	}
+	policy.Egress = s.egressPolicy(c.Request.Context(), sessionID)
+	return policy, nil
 }
 
 // sessionPolicy returns the sealed allow-list recorded for a grant sandbox.

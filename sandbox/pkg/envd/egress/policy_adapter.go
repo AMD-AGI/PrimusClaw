@@ -38,3 +38,8 @@ func (a *PolicyEngineAdapter) Evaluate(ctx context.Context, req EgressRequest) D
 		Reason: d.Reason,
 	}
 }
+
+// TrustsDomain reports whether the engine lets domain reach a private address.
+func (a *PolicyEngineAdapter) TrustsDomain(domain string) bool {
+	return a.engine.TrustsDomain(domain)
+}

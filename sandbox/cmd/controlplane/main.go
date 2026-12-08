@@ -438,6 +438,8 @@ func main() {
 	}
 	workloads.SetRemoteClusters(routerServer.RemoteClusterIDs())
 	routerServer.WithWorkloadLocator(workloads.Locate)
+	routerServer.WithEgress(workloads, router.ParseEgressHosts(os.Getenv(router.EnvEgressLLMHosts)))
+	apiServer.WithEgress(routerServer, workloads.Locate)
 	if err := routerServer.ConfigureUpstreamOnly(os.Getenv(router.EnvUpstreamOnly)); err != nil {
 		log.Error("dataplane upstream-only config failed", "error", err)
 		os.Exit(1)
@@ -458,6 +460,7 @@ func main() {
 			Runner:           apiServer,
 			Namespace:        grant.Namespace(wmCfg.Namespace),
 			LabelKeyPrefixes: labelKeyPrefixes(os.Getenv("E2B_LABEL_KEY_PREFIXES")),
+			Egress:           routerServer,
 		}
 		if idClient != nil {
 			opts.Identity = idClient

@@ -21,6 +21,11 @@
 # may be privileged, allow privilege escalation and keep any capabilities. A namespace that is also in
 # virtual-kubelet.namespaces gets no such exemption. Here that is sandbox-ns-a. Leave the key out to
 # allow no privileged sandbox.
+#
+# egress-sidecar.namespaces and egress-sidecar.images together allow the init container named
+# egress-sidecar to add NET_ADMIN and NET_RAW: the Pod's namespace must be listed and its image must
+# match an entry exactly. Leave either key out to allow that exemption nowhere. Here sandbox-ns-a may
+# run the listed sidecar image.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -33,6 +38,8 @@ data:
   sandbox-ns-b: /data/shared
   virtual-kubelet.namespaces: sandbox-ns-b
   privileged.namespaces: sandbox-ns-a
+  egress-sidecar.namespaces: sandbox-ns-a
+  egress-sidecar.images: registry.example.com/agent-sandbox/envd:latest
 ---
 # The binding of sandbox-pod-guardrails on this cluster. With [Audit, Warn] a violating Pod is let through
 # and the violation comes back as a warning; [Deny, Audit] refuses a violating Pod and writes the API audit

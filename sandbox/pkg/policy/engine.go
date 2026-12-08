@@ -14,6 +14,10 @@ import (
 	"sync"
 )
 
+// PresetLLMOnly allows only the hosts in AllowedEgressHosts, which name the
+// LLM endpoints, on a public or a private address, and denies everything else.
+const PresetLLMOnly = "llm-only"
+
 // Decision represents the result of a policy evaluation.
 type Decision struct {
 	Action string // "allow", "deny", "audit"
@@ -31,7 +35,7 @@ type EgressRequest struct {
 
 // PolicyConfig holds the effective policy for a sandbox session.
 type PolicyConfig struct {
-	RuntimePolicy        string   // "agent-default" or "agent-restricted"
+	RuntimePolicy        string   // "agent-default", "agent-restricted" or "llm-only"
 	Mode                 string   // "enforce" or "audit"
 	AllowedEgressHosts   []string // external domain whitelist (agent-restricted only)
 	AllowedInternalHosts []string // internal IP/CIDR whitelist
@@ -98,6 +102,8 @@ func (e *Engine) Evaluate(_ context.Context, req EgressRequest) Decision {
 	}
 
 	switch cfg.RuntimePolicy {
+	case PresetLLMOnly:
+		return e.evaluateLLMOnly(req, cfg, egressSet)
 	case "agent-restricted":
 		return e.evaluateRestricted(req, cfg, egressSet, internalNets)
 	default: // "agent-default"
@@ -147,25 +153,55 @@ func (e *Engine) evaluateRestricted(req EgressRequest, cfg *PolicyConfig, egress
 
 	// External traffic: must be in domain whitelist
 	domain := strings.ToLower(req.Domain)
-	if domain != "" && egressSet[domain] {
-		return Decision{Action: "allow", Reason: fmt.Sprintf("domain %s in allowedEgressHosts", domain)}
-	}
-
-	// Check wildcard: *.example.com matches sub.example.com
-	if domain != "" {
-		parts := strings.SplitN(domain, ".", 2)
-		if len(parts) == 2 {
-			wildcard := "*." + parts[1]
-			if egressSet[wildcard] {
-				return Decision{Action: "allow", Reason: fmt.Sprintf("domain %s matches wildcard %s", domain, wildcard)}
-			}
-		}
+	if reason, ok := matchEgressHost(domain, egressSet); ok {
+		return Decision{Action: "allow", Reason: reason}
 	}
 
 	return e.applyMode(cfg.Mode, Decision{
 		Action: "deny",
 		Reason: fmt.Sprintf("domain %q not in allowedEgressHosts (agent-restricted)", domain),
 	})
+}
+
+// evaluateLLMOnly implements the "llm-only" policy: a connection to one of the
+// listed hosts is allowed whatever its address, and every other one is denied.
+func (e *Engine) evaluateLLMOnly(req EgressRequest, cfg *PolicyConfig, egressSet map[string]bool) Decision {
+	domain := strings.ToLower(req.Domain)
+	if reason, ok := matchEgressHost(domain, egressSet); ok {
+		return Decision{Action: "allow", Reason: reason}
+	}
+	return e.applyMode(cfg.Mode, Decision{
+		Action: "deny",
+		Reason: fmt.Sprintf("domain %q not in allowedEgressHosts (llm-only)", domain),
+	})
+}
+
+// matchEgressHost reports whether a lowercase domain is listed, exactly or by a
+// one-level wildcard such as *.example.com, and the reason of the match.
+func matchEgressHost(domain string, egressSet map[string]bool) (string, bool) {
+	if domain == "" {
+		return "", false
+	}
+	if egressSet[domain] {
+		return fmt.Sprintf("domain %s in allowedEgressHosts", domain), true
+	}
+	if _, parent, ok := strings.Cut(domain, "."); ok && egressSet["*."+parent] {
+		return fmt.Sprintf("domain %s matches wildcard *.%s", domain, parent), true
+	}
+	return "", false
+}
+
+// TrustsDomain reports whether a connection to domain may go to a private
+// address: true only under llm-only for a listed host.
+func (e *Engine) TrustsDomain(domain string) bool {
+	e.mu.RLock()
+	cfg, egressSet := e.config, e.egressSet
+	e.mu.RUnlock()
+	if cfg == nil || cfg.RuntimePolicy != PresetLLMOnly {
+		return false
+	}
+	_, ok := matchEgressHost(strings.ToLower(domain), egressSet)
+	return ok
 }
 
 // applyMode converts a "deny" into "audit" when mode is "audit".
