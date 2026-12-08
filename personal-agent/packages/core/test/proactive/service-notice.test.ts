@@ -45,9 +45,9 @@ it("a notice is shown with its title, source, body, fields and https links, ever
   assert.ok(md.includes("_pulse_"));
   assert.ok(md.includes("\\<b\\>two\\</b\\>"));
   assert.ok(md.includes("- repo: o/r"));
-  assert.ok(md.includes("[Open](https://ci.example.com/run/1)"));
-  assert.ok(
-    !md.includes("http://ci.example.com") && !md.includes("u:p@"),
+  assert.deepEqual(
+    [...md.matchAll(/\[([^\]]*)\]\(([^)\s]*)\)/gu)].map((m) => [m[1], m[2]]),
+    [["Open", "https://ci.example.com/run/1"]],
     "only https links without credentials are shown",
   );
 });
