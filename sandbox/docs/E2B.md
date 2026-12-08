@@ -301,7 +301,6 @@ sbx = Sandbox.create(
 - The control plane passes the request to SaFE as the Workload annotation `primus-safe.workload.privileged`. SaFE renders the sandbox containers privileged, with privilege escalation, no capability restriction and no seccomp profile. The sandbox keeps its own PID namespace and hostname.
 - SaFE labels the Pod `primus-safe.sandbox.privileged`. A create cannot set that label; it is dropped from user labels.
 - On a cluster with the `sandbox-pod-guardrails` policy, the sandbox namespace must be listed in the `privileged.namespaces` parameter, otherwise the Pod is refused. See [multi-cluster.md](./multi-cluster.md).
-- A template with `egressControl` refuses a privileged create with `422 sandbox_refused`. See [Egress control](#egress-control).
 
 ## Egress control
 
@@ -309,8 +308,7 @@ A template with `egressControl: true` creates sandboxes whose outbound traffic c
 
 - The control plane passes it to SaFE as the Workload annotation `agent-sandbox.io/egress-control: "true"`. SaFE adds the init container `egress-sidecar` (`restartPolicy: Always`) to the sandbox Pod. It holds `NET_ADMIN` and `NET_RAW`, installs the outbound traffic rules and runs the transparent proxy. The sandbox containers keep their capabilities without these two.
 - The sidecar applies a policy only from a Router token it verifies: signed by the Router, for this sandbox, and with a version above the applied one.
-- A sandbox starts with open egress. A sandbox without the sidecar and a sandbox on a virtual-kubelet node have no egress control.
-- A privileged create from a template with `egressControl` returns `422 sandbox_refused`: a privileged sandbox holds `NET_ADMIN` itself, so the sidecar cannot enforce its policy.
+- A sandbox starts with open egress. A sandbox without the sidecar, a privileged sandbox, and a sandbox on a virtual-kubelet node have no egress control.
 - On a cluster with the `sandbox-pod-guardrails` policy, only the init container `egress-sidecar` may add `NET_ADMIN` and `NET_RAW`.
 
 | Method | Path                                 | Body                                    | Response |

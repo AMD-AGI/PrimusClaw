@@ -29,6 +29,7 @@ import (
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
+	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 	"sigs.k8s.io/agent-sandbox/pkg/sandboxlayer"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
@@ -206,10 +207,9 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
 	}
-	// A privileged sandbox holds NET_ADMIN itself, so the egress sidecar could not enforce its policy.
 	if req.Privileged && ci.Spec.Template.EgressControl {
-		return nil, fmt.Errorf("%w: template %q has egressControl, which a privileged sandbox cannot enforce",
-			e2b.ErrCreateRefused, req.TemplateID)
+		log.Warn("privileged sandbox gets no egress control from its template",
+			"sandbox", req.SandboxID, "template", req.TemplateID)
 	}
 	// SaFE copies the Workload name into the session-id annotation. EnvD accepts
 	// a token only when that annotation equals the E2B sandbox id.
