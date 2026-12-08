@@ -308,7 +308,8 @@ A template with `egressControl: true` creates sandboxes whose outbound traffic c
 
 - The control plane passes it to SaFE as the Workload annotation `agent-sandbox.io/egress-control: "true"`. SaFE adds the init container `egress-sidecar` (`restartPolicy: Always`) to the sandbox Pod. It holds `NET_ADMIN` and `NET_RAW`, installs the outbound traffic rules and runs the transparent proxy. The sandbox containers keep their capabilities without these two.
 - The sidecar applies a policy only from a Router token it verifies: signed by the Router, for this sandbox, and with a version above the applied one.
-- A sandbox starts with open egress. A sandbox without the sidecar, a privileged sandbox, and a sandbox on a virtual-kubelet node have no egress control.
+- A sandbox starts with open egress. A sandbox without the sidecar and a sandbox on a virtual-kubelet node have no egress control.
+- A privileged sandbox gets the sidecar too. Its containers hold `NET_ADMIN` themselves, so they can change the egress rules.
 - On a cluster with the `sandbox-pod-guardrails` policy, only the init container `egress-sidecar` may add `NET_ADMIN` and `NET_RAW`.
 
 | Method | Path                                 | Body                                    | Response |

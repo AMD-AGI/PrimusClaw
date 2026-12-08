@@ -29,7 +29,6 @@ import (
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
-	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 	"sigs.k8s.io/agent-sandbox/pkg/sandboxlayer"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
@@ -206,10 +205,6 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 			return nil, fmt.Errorf("%w: CodeInterpreter %q not found in namespace %q", ErrTemplateNotFound, req.TemplateID, req.Namespace)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
-	}
-	if req.Privileged && ci.Spec.Template.EgressControl {
-		log.Warn("privileged sandbox gets no egress control from its template",
-			"sandbox", req.SandboxID, "template", req.TemplateID)
 	}
 	// SaFE copies the Workload name into the session-id annotation. EnvD accepts
 	// a token only when that annotation equals the E2B sandbox id.
