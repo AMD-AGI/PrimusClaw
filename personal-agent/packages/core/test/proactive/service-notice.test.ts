@@ -46,8 +46,12 @@ it("a notice is shown with its title, source, body, fields and https links, ever
   assert.ok(md.includes("\\<b\\>two\\</b\\>"));
   assert.ok(md.includes("- repo: o/r"));
   assert.ok(md.includes("[Open](https://ci.example.com/run/1)"));
-  assert.doesNotMatch(md, /http:\/\/ci\.example\.com/, "only https links without credentials are shown");
-  assert.doesNotMatch(md, /u:p@/, "only https links without credentials are shown");
+  const shown = [...md.matchAll(/\]\(([^)\s]+)\)/gu)].map((m) => new URL(m[1] ?? ""));
+  assert.deepEqual(
+    shown.map((u) => [u.protocol, u.username, u.password]),
+    [["https:", "", ""]],
+    "only https links without credentials are shown",
+  );
 });
 
 it("a notice reaches a person who may be reached at once", async () => {
