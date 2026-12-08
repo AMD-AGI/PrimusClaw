@@ -21,12 +21,14 @@
  *     "crash_restarts": int,
  *     "platform_losses": int,
  *     "last_exit": null | { "returncode": int | null, "at": ISO time, "cause": AppRunExitCause },
- *     "outcome": null | { "cause": AppRunCause, "returncode": int | null, "final": bool, "error": string | null }
+ *     "outcome": null | { "cause": AppRunCause, "returncode": int | null, "final": bool, "error": string | null },
+ *     "manifest_digest": "sha256:<hex>" | null
  *   }
  *
  * `restarts` and `last_exit` are there while the run is alive: an application that
  * keeps crashing is restarted by the Brain, and its task reads `running` throughout.
  */
+import { digestOf } from "@claw/protocol";
 import { redactSecrets } from "@claw/utils";
 import { db } from "../infra/db.js";
 
@@ -133,6 +135,12 @@ export interface AppRunStatus {
   last_exit: AppRunLastExitView | null;
   /** How the run ended; null until it has. */
   outcome: AppRunOutcomeView | null;
+  /**
+   * `digestOf` the manifest the run was admitted with, as stored: the plugin's, with the launch's overrides applied and a
+   * secret override's value replaced by the run's placeholder. Stored at admission; for a run admitted before that, the
+   * digest of its stored manifest. Null only when no manifest can be read.
+   */
+  manifest_digest: string | null;
 }
 
 /**
@@ -270,6 +278,15 @@ interface StatusRow {
   sandbox_workload_id: string | null;
   sandbox_state: string | null;
   sandbox_since: Date | string | null;
+  manifest_digest?: string | null;
+  /** The stored manifest, read only for a row with no `manifest_digest`. */
+  manifest_undigested?: unknown;
+}
+
+function manifestDigestOf(row: StatusRow): string | null {
+  if (typeof row.manifest_digest === "string" && row.manifest_digest !== "") return row.manifest_digest;
+  if (row.manifest_undigested === null || typeof row.manifest_undigested !== "object") return null;
+  return digestOf(row.manifest_undigested);
 }
 
 /** A count as stored (an int column, or a number in `last_exit`); 0 for anything that is not a positive whole number. */
@@ -295,6 +312,7 @@ export function appRunStatusOf(row: StatusRow): AppRunStatus {
     platform_losses: losses,
     last_exit: appRunLastExitOf(row.last_exit, counted),
     outcome: appRunOutcomeOf(row.state, row.last_exit),
+    manifest_digest: manifestDigestOf(row),
   };
 }
 
@@ -310,24 +328,29 @@ export async function readAppRunStatuses(taskIds: readonly string[]): Promise<Ma
   return out;
 }
 
-const STATUS_SQL = (sandboxColumns: string) =>
-  `SELECT task_id, state, restarts, last_exit, sandbox_workload_id, ${sandboxColumns}
+const STATUS_SQL = (laterColumns: string) =>
+  `SELECT task_id, state, restarts, last_exit, sandbox_workload_id, ${laterColumns}
      FROM claw_app_runs WHERE task_id = ANY($1::text[])`;
 
 /**
  * The rows, on any database the API starts on. With APP_RUNS_ENABLED off the schema
  * guard only warns about a missing app-run column or table, and a read of a task or
  * a run must not fail on it: without the sandbox columns the state is read from the
- * run's (as for a row written before them), and without the table there is no status.
+ * run's (as for a row written before them), without the digest column the manifest
+ * is digested, and without the table there is no status.
  */
 async function statusRows(taskIds: readonly string[]): Promise<StatusRow[]> {
   const params = [[...taskIds]];
   try {
-    return (await db.query(STATUS_SQL("sandbox_state, sandbox_since"), params)).rows as StatusRow[];
+    return (await db.query(STATUS_SQL(
+      "sandbox_state, sandbox_since, manifest_digest, CASE WHEN manifest_digest IS NULL THEN manifest END AS manifest_undigested",
+    ), params)).rows as StatusRow[];
   } catch (err) {
     const code = (err as { code?: unknown }).code;
     if (code === "42P01") return [];
     if (code !== "42703") throw err;
-    return (await db.query(STATUS_SQL("NULL::text AS sandbox_state, NULL::timestamptz AS sandbox_since"), params)).rows as StatusRow[];
+    return (await db.query(STATUS_SQL(
+      "NULL::text AS sandbox_state, NULL::timestamptz AS sandbox_since, NULL::text AS manifest_digest, manifest AS manifest_undigested",
+    ), params)).rows as StatusRow[];
   }
 }

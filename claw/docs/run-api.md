@@ -182,7 +182,8 @@ read it from the same place and answer the same block.
       "returncode": 3,
       "final": true,
       "error": "Traceback (most recent call last): ... RuntimeError: dataset not found"
-    }
+    },
+    "manifest_digest": "sha256:9f2c4e0b7a1d3c5e8f6a2b4d0c9e7f1a3b5d7c9e1f3a5b7d9c1e3f5a7b9d1c3e"
   }
 }
 ```
@@ -270,6 +271,17 @@ A `sandbox_*` cause is reported when the run ended because it never got a sandbo
 its restart budget, or (for `sandbox_create_failed`) at its deadline. A run cancelled
 or past its deadline while merely queued reads `cancelled` or `deadline`, with
 `sandbox.state` saying where the sandbox was.
+
+`manifest_digest` identifies the manifest the run was admitted with: the plugin's
+manifest with the launch's `overrides` applied, and the value of a secret override
+replaced by the run's placeholder (`[sealed override secret of <task id>]`), as the
+run stores it. It is `sha256:` and the hex SHA-256 of that manifest as canonical JSON
+(object keys sorted, no whitespace), the same digest code changes use. Two runs of the
+same plugin with the same overrides have the same digest; any override that differs
+changes it, and a run with a secret override has a digest of its own, since its
+placeholder names the run. It is set at admission and never changes. For a run
+admitted before this field existed it is computed from the stored manifest when read;
+it is `null` only when no manifest can be read.
 
 An app run's time limit is the smaller of the manifest's `limits.max_runtime_sec` and
 the request's `resources.grant.max_runtime_sec`, counted from the run's creation (queue

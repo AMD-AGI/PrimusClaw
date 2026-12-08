@@ -119,6 +119,10 @@ release version, and its `appVersion` stays `latest`.
   streams them for the run; before, that stream dropped them. Additive: the event's identity stays
   `(app_task_id, epoch, event.id)`, and a Brain older than this release sends events without it. See
   `claw/docs/run-api.md`, "Events of an app run".
+- Claw: `app.manifest_digest` on `GET /v1/tasks/{id}` and `GET /v1/runs`, the `sha256:` digest of the manifest an app run
+  was admitted with (overrides applied, secrets as the run's placeholder), canonicalized as code changes are. Stored at
+  admission in a new column, `claw_app_runs.manifest_digest`, which the API adds at start (`ADD COLUMN IF NOT EXISTS`, no
+  backfill); a run admitted before it has the digest computed from its stored manifest when read. See `claw/docs/run-api.md`.
 - Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
   (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
   attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files

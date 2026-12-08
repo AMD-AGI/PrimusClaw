@@ -41,6 +41,7 @@ import {
   isGpuResourceKey,
   resolveAppResources,
   validateAppManifest,
+  digestOf,
   type AppContainerCaps,
   type AppGrantLimits,
   type AppManifestIssue,
@@ -828,8 +829,8 @@ export async function admitAppRun(
         `INSERT INTO claw_app_runs (
            task_id, session_id, plugin_id, manifest, idempotency_key, state, mcp_token_enc,
            grant_id, grant_keys_enc, grant_limits, grant_expires_at, created_by, request_hash, grant_templates,
-           sandbox_state, sandbox_since, override_secrets_enc
-         ) VALUES ($1, $2, $3, $4::jsonb, $5, 'provisioning', $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb, 'pending', NOW(), $14)`,
+           sandbox_state, sandbox_since, override_secrets_enc, manifest_digest
+         ) VALUES ($1, $2, $3, $4::jsonb, $5, 'provisioning', $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb, 'pending', NOW(), $14, $15)`,
         [
           taskId, req.sessionId, pluginId, JSON.stringify(storedManifest), req.idemKey,
           sealAppRunSecret(newMcpToken(), taskId, "mcp_token"),
@@ -844,6 +845,7 @@ export async function admitAppRun(
           overrides && Object.keys(overrides.secrets).length > 0
             ? sealAppRunSecret(JSON.stringify(overrides.secrets), taskId, "override_secrets")
             : null,
+          digestOf(storedManifest),
         ],
       );
       // The task's deadline is the run's own: its time limit counted from the run's

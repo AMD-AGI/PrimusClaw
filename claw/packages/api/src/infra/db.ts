@@ -2602,6 +2602,11 @@ export async function initDb(): Promise<void> {
     await client.query("ALTER TABLE claw_app_runs ADD COLUMN IF NOT EXISTS override_secrets_enc TEXT").catch((err: unknown) => {
       logger.warn({ column: "override_secrets_enc", err: err instanceof Error ? err.message : String(err) }, "db.app_runs_alter_failed");
     });
+    // `digestOf` the run's `manifest` as admitted (protocol/src/code-change.ts). Null for a run admitted before it, which is read
+    // as the digest of its stored manifest (tasks/app-run-status.ts).
+    await client.query("ALTER TABLE claw_app_runs ADD COLUMN IF NOT EXISTS manifest_digest TEXT").catch((err: unknown) => {
+      logger.warn({ column: "manifest_digest", err: err instanceof Error ? err.message : String(err) }, "db.app_runs_alter_failed");
+    });
     // The run's sandbox as callers read it (`pending` / `running` / `ended`) and when it
     // entered that state; maintained by every write that moves the run's state
     // (tasks/app-run-status.ts). A row written before these is read from its state.
