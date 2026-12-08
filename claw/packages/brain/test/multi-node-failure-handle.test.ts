@@ -43,10 +43,10 @@ function json(body: unknown, status = 200): Response {
 }
 
 /** Answer the control plane from the method and path, so a create can land without answering. */
-function stubSafe(t: TestContext, reply: (method: string, url: string) => Response): void {
+function stubSafe(t: TestContext, reply: (method: string, url: string, init?: RequestInit) => Response): void {
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
-    reply(String(init?.method ?? "GET"), String(input))) as typeof globalThis.fetch;
+    reply(String(init?.method ?? "GET"), String(input), init)) as typeof globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
 }
 
@@ -106,7 +106,10 @@ test("a key held by another request kills the message's cluster before the next 
     }
     if (method === "GET" && url.includes("?")) {
       assert.match(decodeURIComponent(decodeURIComponent(url)), /primus-claw\/message-id=msg-mn/);
-      return json([{ sandboxID: "sbx-old", state: "running", metadata: { "agent-sandbox.io/label.primus-claw/mn-backend": "rayjob" } }]);
+      return json([{ sandboxID: "sbx-old", state: "running", metadata: {
+        "agent-sandbox.io/label.primus-claw/mn-backend": "rayjob",
+        "agent-sandbox.io/idempotency-key": "msg-mn",
+      } }]);
     }
     if (method === "DELETE") return new Response(null, { status: 204 });
     return json({ sandboxID: "sbx-new", state: "ended", endReason: "error" });
@@ -136,4 +139,56 @@ test("a cluster create answered without a sandboxID quotes none of its body", as
     if (method === "POST") return json({ sshPrivateKey: "ssh-key-secret" }, 202);
     return json({ message: "not found" }, 404);
   });
+});
+
+
+test("a later redelivery that hits 409 again does not kill a cluster under a later key", async (t) => {
+  // A 409 key stays 409 forever (service.go returns mismatch before replay). After
+  // the first redelivery creates under <msg>.1, a second one hits 409 on <msg>
+  // again and must kill only clusters of that key -- not the healthy <msg>.1 one.
+  const deletes: string[] = [];
+  const posts: string[] = [];
+  let delivery = 0;
+  stubSafe(t, (method, url, init) => {
+    if (method === "POST" && url.endsWith("/sandboxes")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { metadata?: Record<string, string> };
+      const key = body.metadata?.["agent-sandbox.io/idempotency-key"] ?? "";
+      posts.push(key);
+      if (key === "msg-mn") return json({ code: "idempotency_request_mismatch" }, 409);
+      if (key === "msg-mn.1") return json({ sandboxID: "sbx-1" }, 202);
+      return json({ message: `unexpected key ${key}` }, 500);
+    }
+    if (method === "GET" && url.includes("?")) {
+      return json(delivery === 0
+        ? [{ sandboxID: "sbx-old", state: "running", metadata: {
+            "agent-sandbox.io/label.primus-claw/mn-backend": "rayjob",
+            "agent-sandbox.io/idempotency-key": "msg-mn",
+          } }]
+        : [{ sandboxID: "sbx-1", state: "running", metadata: {
+            "agent-sandbox.io/label.primus-claw/mn-backend": "rayjob",
+            "agent-sandbox.io/idempotency-key": "msg-mn.1",
+          } }]);
+    }
+    if (method === "DELETE") {
+      deletes.push(url.split("/").pop()!);
+      return new Response(null, { status: 204 });
+    }
+    // Detail for waitForCluster: a running cluster with one role.
+    return json({
+      sandboxID: "sbx-1", state: "running",
+      cluster: { kind: "rayjob", serviceURL: "http://svc", roles: { head: [{ ip: "10.0.0.1", sshPort: 22 }] } },
+    });
+  });
+
+  const provider = new E2bMultiNodeProvider();
+  const onEvent = async () => {};
+  delivery = 0;
+  await provider.ensure("sess-mn", REQUEST, onEvent);
+  assert.deepEqual(deletes, ["sbx-old"], "first redelivery kills only the mismatched key's cluster");
+
+  delivery = 1;
+  await provider.ensure("sess-mn", REQUEST, onEvent);
+  assert.deepEqual(deletes, ["sbx-old"], "second redelivery must not kill the cluster under msg-mn.1");
+  assert.ok(posts.filter((k) => k === "msg-mn").length >= 2, "both deliveries hit the spent key");
+  assert.ok(posts.filter((k) => k === "msg-mn.1").length >= 2, "both deliveries create or replay under the next key");
 });

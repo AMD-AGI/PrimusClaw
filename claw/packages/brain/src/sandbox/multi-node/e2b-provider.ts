@@ -29,8 +29,8 @@ import { COMPONENT_LABEL, placementNodeLabels } from "../create-sandbox.js";
 import { gpuWorkspaceFor } from "../workspace-select.js";
 import { waitForWorkloadReady, type WorkloadWaitDeps } from "../workload-wait.js";
 import {
-  e2bBaseUrl, e2bDetailAsWorkload, e2bErrorText, e2bKill, e2bLabelOf, e2bListByLabels, e2bQuotaExceeded, e2bRequest,
-  e2bSandboxUrl, e2bTimeoutCap, type E2bListedSandbox,
+  E2B_METADATA, e2bBaseUrl, e2bDetailAsWorkload, e2bErrorText, e2bKill, e2bLabelOf, e2bListByLabels, e2bQuotaExceeded,
+  e2bRequest, e2bSandboxUrl, e2bTimeoutCap, type E2bListedSandbox,
 } from "../e2b-client.js";
 import { assertMultiNodeModel, ephemeralGiPerNode, resolveTopology, type MultiNodePromptSpec } from "./prompt-flags.js";
 import {
@@ -425,8 +425,10 @@ export class E2bMultiNodeProvider implements MultiNodeProvider {
   }
 
   /**
-   * Kill the clusters of a message whose idempotency key a different request
-   * holds; throws unless every one was listed and taken down.
+   * Kill the clusters created under a mismatched idempotency key; throws unless
+   * every one of that key was listed and taken down. Clusters of later keys of
+   * the same message are left alone: a 409 key stays 409 forever, so a later
+   * redelivery must not tear down the healthy cluster under the next key.
    */
   private async killMessageClusters(sessionId: string, messageId: string, apiKey: string, idempotencyKey: string): Promise<void> {
     const mismatch = `multi-node workload create failed: idempotency key ${idempotencyKey} is held by a different request`;
@@ -436,12 +438,16 @@ export class E2bMultiNodeProvider implements MultiNodeProvider {
     } catch (e) {
       throw new Error(`${mismatch}, and the message's clusters could not be listed: ${String(e)}`);
     }
+    const targets = clusters.filter((sb) => sb.metadata[E2B_METADATA.idempotencyKey] === idempotencyKey);
     let deleted = 0;
-    for (const sb of clusters) {
+    for (const sb of targets) {
       if (await deleteSandbox(sessionId, sb.sandboxId, apiKey, "mn.e2b_idempotency_mismatch")) deleted += 1;
     }
-    logger.info({ sessionId, messageId, idempotencyKey, found: clusters.length, deleted }, "mn.e2b_idempotency_mismatch");
-    if (deleted < clusters.length) throw new Error(`${mismatch}, and ${clusters.length - deleted} of its clusters could not be killed`);
+    logger.info(
+      { sessionId, messageId, idempotencyKey, listed: clusters.length, found: targets.length, deleted },
+      "mn.e2b_idempotency_mismatch",
+    );
+    if (deleted < targets.length) throw new Error(`${mismatch}, and ${targets.length - deleted} of its clusters could not be killed`);
   }
 
   /**
