@@ -577,7 +577,9 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     const row = (await q("SELECT state, restarts, last_exit FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as Json;
     assert.deepEqual({ state: row.state, restarts: row.restarts, last_exit: row.last_exit }, { state: "provisioning", restarts: 0, last_exit: null });
     const after = (await readBoth(taskId)).app;
-    assert.deepEqual(after, { sandbox: queued, restarts: 0, crash_restarts: 0, platform_losses: 0, last_exit: null, outcome: null }, "the stop alone changes nothing a caller sees");
+    assert.match(after.manifest_digest, /^sha256:[0-9a-f]{64}$/);
+    assert.deepEqual(after, { sandbox: queued, restarts: 0, crash_restarts: 0, platform_losses: 0, last_exit: null, outcome: null, manifest_digest: after.manifest_digest },
+      "the stop alone changes nothing a caller sees");
     const outcome = await runner.finishNow(cause);
     assert.equal(outcome.success, false);
     assert.ok(seen.includes("finishing:pending"), `the finish passed through finishing with the sandbox still pending: ${seen}`);

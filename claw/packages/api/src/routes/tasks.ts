@@ -616,7 +616,8 @@ export async function registerTaskReadRoutes(app: FastifyInstance): Promise<void
       // (tasks/app-run-status.ts); masked like the rest of the row.
       if (task.mode === "app") {
         const status = (await readAppRunStatuses([task.task_id])).get(task.task_id) ?? null;
-        item.app = redactPublicJson(status);
+        // Except the manifest's digest, which the API computed and holds no caller text: the masking reads its hex as a key.
+        item.app = status ? { ...(redactPublicJson(status) as Record<string, unknown>), manifest_digest: status.manifest_digest } : null;
       }
       return { ok: true, item };
     },
