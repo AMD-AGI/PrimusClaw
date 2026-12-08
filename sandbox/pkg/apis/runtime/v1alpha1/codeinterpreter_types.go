@@ -197,6 +197,13 @@ type CodeInterpreterSandboxTemplate struct {
 	// +kubebuilder:validation:items:MaxLength=253
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$`
 	PreferredNodes []string `json:"preferredNodes,omitempty"`
+
+	// EgressControl gives each sandbox of this template an egress sidecar, so
+	// its outbound traffic can be restricted to the LLM hosts and opened again
+	// at run time. Without it the sandbox has open egress and refuses egress
+	// changes. A change applies to sandboxes created afterwards.
+	// +optional
+	EgressControl bool `json:"egressControl,omitempty"`
 }
 
 // WorkspaceStorageMode is how a sandbox mounts its workspace's storage.

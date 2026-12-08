@@ -4,6 +4,7 @@
 package egress
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -65,5 +66,15 @@ func TestReadNameserversSplitsFamilies(t *testing.T) {
 	}
 	if v4, v6 := readNameservers(filepath.Join(t.TempDir(), "missing")); v4 != nil || v6 != nil {
 		t.Fatalf("missing file: v4=%v v6=%v", v4, v6)
+	}
+}
+
+// TestHasGlobalIPv6Among checks only global unicast IPv6 counts.
+func TestHasGlobalIPv6Among(t *testing.T) {
+	if hasGlobalIPv6Among(nil) || hasGlobalIPv6Among([]net.IP{net.ParseIP("10.0.0.1"), net.ParseIP("fe80::1"), net.ParseIP("::1")}) {
+		t.Fatal("loopback, link-local and IPv4 must not count")
+	}
+	if !hasGlobalIPv6Among([]net.IP{net.ParseIP("2001:db8::1")}) {
+		t.Fatal("global unicast IPv6 must count")
 	}
 }

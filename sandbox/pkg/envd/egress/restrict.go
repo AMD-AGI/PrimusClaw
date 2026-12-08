@@ -42,15 +42,62 @@ func RestrictEgress() error {
 	if err := installChain(ipt, filterTable, restrictChain, restrictRules("127.0.0.0/8", v4), "-j", restrictChain); err != nil {
 		return err
 	}
-	ipt6, err := newIPTables(iptables.ProtocolIPv6)
-	if err == nil {
-		err = installChain(ipt6, filterTable, restrictChain, restrictRules("::1/128", v6), "-j", restrictChain)
-	}
-	if err != nil {
-		log.Warn("egress: ip6tables restrict failed (non-fatal, IPv6 may not be available)", "error", err)
+	if err := restrictIPv6(v6); err != nil {
+		return err
 	}
 	log.Info("egress: outbound traffic restricted")
 	return nil
+}
+
+// restrictIPv6 installs the IPv6 filter chain. A Pod with a global IPv6 address
+// fails when ip6tables cannot be initialised or the chain cannot be installed;
+// otherwise the error is logged and the IPv4 restriction stands alone.
+func restrictIPv6(nameservers []string) error {
+	ipt6, err := newIPTables(iptables.ProtocolIPv6)
+	if err == nil {
+		err = installChain(ipt6, filterTable, restrictChain, restrictRules("::1/128", nameservers), "-j", restrictChain)
+	}
+	if err == nil {
+		return nil
+	}
+	if hasGlobalIPv6() {
+		return fmt.Errorf("restrict IPv6 egress: %w", err)
+	}
+	log.Warn("egress: ip6tables restrict failed (non-fatal, IPv6 may not be available)", "error", err)
+	return nil
+}
+
+// hasGlobalIPv6 reports whether this network namespace has a global unicast IPv6 address.
+func hasGlobalIPv6() bool {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	var ips []net.IP
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ips = append(ips, ipNet.IP)
+		}
+	}
+	return hasGlobalIPv6Among(ips)
+}
+
+// hasGlobalIPv6Among reports whether any of ips is a global unicast IPv6 address.
+func hasGlobalIPv6Among(ips []net.IP) bool {
+	for _, ip := range ips {
+		if ip != nil && ip.To4() == nil && ip.IsGlobalUnicast() {
+			return true
+		}
+	}
+	return false
 }
 
 // OpenEgress removes the rules RestrictEgress installed.

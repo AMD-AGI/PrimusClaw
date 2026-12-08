@@ -72,6 +72,7 @@ A template fixes:
 - `sealed`, `inputs`, `outputs`: the sealed mode and its directories;
 - `priority`: the SaFE Workload priority of its sandboxes and the highest one a create may ask for, `0`, `1` or `2` (see [Metadata keys](#metadata-keys));
 - `cluster`: a sandbox of one or more pods grouped in roles (see [Cluster templates](#cluster-templates)).
+- `egressControl`: whether the outbound traffic of its sandboxes can be switched at run time (see [Egress control](#egress-control)).
 
 Sealed rules:
 
@@ -301,6 +302,27 @@ sbx = Sandbox.create(
 - The control plane passes the request to SaFE as the Workload annotation `primus-safe.workload.privileged`. SaFE renders the sandbox containers privileged, with privilege escalation, no capability restriction and no seccomp profile. The sandbox keeps its own PID namespace and hostname.
 - SaFE labels the Pod `primus-safe.sandbox.privileged`. A create cannot set that label; it is dropped from user labels.
 - On a cluster with the `sandbox-pod-guardrails` policy, the sandbox namespace must be listed in the `privileged.namespaces` parameter, otherwise the Pod is refused. See [multi-cluster.md](./multi-cluster.md).
+
+## Egress control
+
+A template with `egressControl: true` creates sandboxes whose outbound traffic can be restricted to the LLM hosts and opened again while they run. It is off by default. It is set in the template spec, in the `{"template": {...}}` form inside `template`: in the owner policy, in a grant, or on a user template with `POST /v1/templates` and `PUT /v1/templates/{namespace}/{name}`. A change applies to sandboxes created afterwards.
+
+- The control plane passes it to SaFE as the Workload annotation `agent-sandbox.io/egress-control: "true"`. SaFE adds the init container `egress-sidecar` (`restartPolicy: Always`) to the sandbox Pod. It holds `NET_ADMIN` and `NET_RAW`, installs the outbound traffic rules and runs the transparent proxy. The sandbox containers keep their capabilities without these two.
+- The sidecar applies a policy only from a Router token it verifies: signed by the Router, for this sandbox, and with a version above the applied one.
+- A sandbox starts with open egress. A sandbox without the sidecar and a sandbox on a virtual-kubelet node have no egress control.
+- A recreated Pod (eviction, reschedule) starts with open egress and version 0. The recorded mode on the Workload is applied again only when the next Router request or `GET /ext/v1/sandboxes/{id}/network` carries a token to the sidecar. Until then the template start command and background processes have open egress. A sidecar process restart keeps the netns rules of the previous run.
+- A privileged sandbox gets the sidecar too. Its containers hold `NET_ADMIN` themselves, so they can change the egress rules.
+- On a cluster with the `sandbox-pod-guardrails` policy, the init container `egress-sidecar` may add `NET_ADMIN` and `NET_RAW` only when its image is listed under `egress-sidecar.images` and its namespace under `egress-sidecar.namespaces`.
+
+| Method | Path                                 | Body                                    | Response |
+| ------ | ------------------------------------ | --------------------------------------- | -------- |
+| GET    | `/ext/v1/sandboxes/{id}/network`     |                                         | `200` `{"policy", "version", "supported"}` |
+| PUT    | `/ext/v1/sandboxes/{id}/network`     | `{"policy": "llm-only"}` or `{"policy": "default"}` | `200` with the applied state |
+
+- The role that owns the sandbox and a `system-admin` identity key may call them; another key gets `404 sandbox_not_found`.
+- `llm-only` allows TCP only to the hosts `SANDBOX_EGRESS_LLM_HOSTS` lists on the control plane, through the transparent proxy, and DNS to the sandbox nameservers. Other outbound traffic is rejected, and open connections are cut. `default` removes the restriction.
+- `400 invalid_policy`: a policy other than the two. `409 egress_unsupported`: the sandbox has no egress control. `503 sandbox_unavailable`: the sandbox did not confirm the change; the policy is kept and applied with the next request to the sandbox. `501 egress_unavailable`: the control plane has no egress control configured.
+- Workload sessions take the same switch with `PATCH /v1/sandbox/sessions/{id}/policy` and `{"runtimePolicy": "llm-only"}` (see [API.md](API.md#egress-control)).
 
 ## Quotas
 

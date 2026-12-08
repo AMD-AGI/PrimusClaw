@@ -91,6 +91,12 @@ type Server struct {
 	// policies caches the sealed allow-list of grant sandboxes by sandbox id.
 	policyMu sync.Mutex
 	policies map[string]cachedPolicy
+	// egressStore records the egress policy of Workload sessions; nil when
+	// envd tokens carry none. egressCache holds it briefly by session id.
+	egressStore EgressStore
+	egressHosts []string
+	egressMu    sync.Mutex
+	egressCache map[string]cachedEgress
 
 	// Readiness edge tracking, so the log records transitions rather than every
 	// probe. Guarded because readiness is served concurrently.
@@ -285,6 +291,8 @@ func (s *Server) setupRoutes() {
 	}
 	s.engine.GET("/ext/v1/sandboxes", s.proxyE2B)
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID", s.proxyE2B)
+	s.engine.GET("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
+	s.engine.PUT("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
 }
 
 // namespaceAdmissionMiddleware rejects a request without a session ID whose
@@ -550,6 +558,7 @@ func (s *Server) checkInvokePolicy(c *gin.Context, sessionID string) (invokePoli
 		return policy, false
 	}
 	policy.Sealed = read.Sealed
+	policy.Egress = read.Egress
 	if policy.Sealed {
 		c.JSON(http.StatusForbidden, gin.H{"error": "sealed sandbox is served only by the E2B data plane", "code": "sealed_denied"})
 		return policy, false
