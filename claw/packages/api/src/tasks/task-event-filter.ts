@@ -2,6 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
+ * The task ids a stream for `rootId` belongs to: the root and the tasks of its
+ * DAG. A task outside any DAG (a single task, an app run) has no DAG rows, so
+ * the root itself must be in the set or none of its events is forwarded.
+ */
+export function taskStreamIds(rootId: string, items: ReadonlyArray<{ task_id: string }>): Set<string> {
+  return new Set([rootId, ...items.map((it) => it.task_id)]);
+}
+
+/**
  * Which events of a session's stream `GET /v1/tasks/:taskId/events` forwards for
  * one task tree: an event that names a task, a message or a DAG root of the tree,
  * and nothing that names another tree or none at all.

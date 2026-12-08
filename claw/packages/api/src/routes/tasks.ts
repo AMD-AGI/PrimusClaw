@@ -37,7 +37,7 @@ import {
 } from "../tasks/dag-expander.js";
 import { getTask, listTasksByDag } from "../tasks/db.js";
 import { readAppRunStatuses } from "../tasks/app-run-status.js";
-import { taskStreamForwards } from "../tasks/task-event-filter.js";
+import { taskStreamForwards, taskStreamIds } from "../tasks/task-event-filter.js";
 import { cancelTask, retryTask } from "../tasks/lifecycle.js";
 import { newBatchId } from "../tasks/ids.js";
 import { canViewPlugin, enrichPluginToolsInline, pluginSandboxImage } from "../marketplace/plugins.js";
@@ -662,7 +662,7 @@ async function streamTaskEvents(
   reply.raw.setHeader("X-Accel-Buffering", "no");
   reply.raw.write(`: connected ${new Date().toISOString()}\n\n`);
   const items = await listTasksByDag(rootId);
-  const taskIds = new Set(items.map((it) => it.task_id));
+  const taskIds = taskStreamIds(rootId, items);
   reply.raw.write(
     `data: ${JSON.stringify({ type: "snapshot", root: publicTaskRow(root), items: items.map(publicTaskRow) })}\n\n`,
   );

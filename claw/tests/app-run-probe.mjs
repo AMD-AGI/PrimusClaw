@@ -11,7 +11,9 @@
 //   3. waits for the task to end and reads `item.app` from `GET /v1/tasks/{id}`;
 //   4. reads the program's report back: the CloudEvent it wrote to its events
 //      directory, as stored in the session's history
-//      (`GET /v1/chat/sessions/{id}/messages?mode=replay`).
+//      (`GET /v1/chat/sessions/{id}/messages?mode=replay`), and says whether it
+//      also arrived on `GET /v1/tasks/{id}/events` (a warning when not: a
+//      deployment without `task_id` on app events does not forward it there).
 //
 // It passes only when the run ended with `outcome.cause` `exited`, `final` and
 // return code 0, the report names this run, the input the program read equals the
@@ -161,6 +163,47 @@ function sameJson(a, b) {
   return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 }
 
+/**
+ * Listen on `GET /v1/tasks/{id}/events` and resolve `seen()` true once the report
+ * event arrives there. A deployment older than `task_id` on app events never
+ * forwards it, which the caller reports as a warning.
+ */
+function watchTaskStream(taskId) {
+  const ctl = new AbortController();
+  let found = false;
+  const done = (async () => {
+    try {
+      const res = await fetch(`${BASE}/v1/tasks/${encodeURIComponent(taskId)}/events`, {
+        headers: { authorization: `Bearer ${KEY}`, accept: "text/event-stream" },
+        signal: ctl.signal,
+      });
+      if (!res.ok || !res.body) return;
+      const decoder = new TextDecoder();
+      let buf = "";
+      for await (const chunk of res.body) {
+        buf += decoder.decode(chunk, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line.startsWith("data:")) continue;
+          try {
+            const d = JSON.parse(line.slice(5));
+            if (d?.type === "appEvent" && d.app_task_id === taskId && d.event?.type === REPORT_TYPE) { found = true; return; }
+          } catch { /* not JSON */ }
+        }
+      }
+    } catch { /* aborted or the stream broke */ }
+  })();
+  return {
+    async seen(waitMs) {
+      await Promise.race([done, sleep(waitMs)]);
+      ctl.abort();
+      return found;
+    },
+  };
+}
+
 async function readReport(sessionId, taskId) {
   const r = await call("GET", `/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages?mode=replay`);
   const rows = must("read session history", r)?.data ?? [];
@@ -207,6 +250,7 @@ async function main() {
     const taskId = created?.task_id;
     if (!taskId) throw new Error("start app run: no task_id in the answer");
     console.log(`app run ${taskId} started with ${JSON.stringify(resources)}`);
+    const stream = watchTaskStream(taskId);
 
     const deadline = Date.now() + WAIT_SEC * 1000;
     let item = null;
@@ -236,6 +280,10 @@ async function main() {
     const reportDeadline = Date.now() + 60_000;
     while (!(report = await readReport(sessionId, taskId)) && Date.now() < reportDeadline) await sleep(2_000);
     check("report read back from the session history", report !== null);
+    const streamed = await stream.seen(report ? 10_000 : 0);
+    console.log(streamed
+      ? "[PASS] report streamed on GET /v1/tasks/{id}/events"
+      : "[WARN] report not seen on GET /v1/tasks/{id}/events (a deployment without task_id on app events does not forward it)");
     if (report) {
       const data = report.data ?? {};
       check("report names this run", data.run_id === taskId, data.run_id);
@@ -268,6 +316,7 @@ async function main() {
       status: item?.status,
       app: item?.app ?? null,
       report: report?.data ?? null,
+      report_on_task_stream: streamed,
     }, null, 2));
   } finally {
     if (!KEEP) {
