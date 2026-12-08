@@ -680,6 +680,8 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
       const r = await driveToEnd(taskId);
       assert.equal(r.result.kind, "ended");
       done = r.app;
+      const stored = (await q("SELECT manifest_digest FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as { manifest_digest: string };
+      assert.match(stored.manifest_digest, /^sha256:[0-9a-f]{64}$/);
       assert.deepEqual(done, {
         sandbox: { state: "ended", workload_id: done.sandbox.workload_id, since: null },
         restarts: 0,
@@ -687,6 +689,8 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
         platform_losses: 0,
         last_exit: { returncode: 0, at: done.last_exit?.at, cause: "exited" },
         outcome: { cause: "exited", returncode: 0, final: true, error: null },
+        // Without the sandbox columns the digest is computed from the stored manifest, and is the one admission stored.
+        manifest_digest: stored.manifest_digest,
       }, "read from the run's state");
       assert.ok(Number.isFinite(Date.parse(done.last_exit.at)));
       assert.match(done.sandbox.workload_id, SANDBOX_ID);
