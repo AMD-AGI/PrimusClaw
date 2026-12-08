@@ -79,7 +79,7 @@ function sideEffects(opts: {
   } as TaskRunnerSideEffects;
 }
 
-const WORKLOAD = { provider: "safe-workload", workloadId: "wl", platformKey: "pk" };
+const WORKLOAD = { provider: "e2b", workloadId: "wl", platformKey: "pk" };
 
 const SCENARIOS = [
   { session: "sess-parked", identity: WORKLOAD, park: { outcome: "parked" } },

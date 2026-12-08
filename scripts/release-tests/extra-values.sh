@@ -201,7 +201,7 @@ echo "==> every directory the chart mounts is refused, in the container it mount
 # every directory the chart can mount (the release values leave the optional ones off).
 helm template extra-test "$chart_dir" -f "$release_values" \
   --set-string tls.extraCACertsConfigMap=ca-cm --set-string tls.extraCACertsKey=ca.crt \
-  --set grantSigningKey.enabled=true --set-string sandboxTemplate.codeInterpreterYaml=x \
+  --set grantSigningKey.enabled=true \
   >"$tmp/render-all.yaml" 2>"$err" || bad "the chart did not render with every mount switch on: $(cat "$err")"
 document_of "$tmp/render-all.yaml" primus-claw/templates/api-deployment.yaml   >"$tmp/api-all.yaml"
 document_of "$tmp/render-all.yaml" primus-claw/templates/brain-deployment.yaml >"$tmp/brain-all.yaml"
@@ -239,8 +239,8 @@ for tag in API BRAIN; do
 done
 
 # The other container's table is not this one's: the chart mounts /var/run/claw/grant
-# into api only and /etc/claw into brain only.
-extra EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/var/run/claw/grant EXTRA_SECRET_MOUNTS_API=sec-two:/etc/claw \
+# into api only.
+extra EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/var/run/claw/grant \
   >/dev/null 2>"$err" || bad "refused a path the chart mounts into the other container only: $(cat "$err")"
 ok "a path the chart mounts into one container stays free in the other"
 
@@ -511,7 +511,7 @@ upgrade_env=() # VAR=value settings the next upgrade() has in its shell, as an o
 upgrade() { # exit status of an upgrade.sh run (extra flags as arguments) against the values file written for it
   : >"$tmp/kubectl.log"
   rm -rf "$tmp/applied"; mkdir -p "$tmp/applied"
-  env -i HOME="$tmp/home" PATH="$tmp/bin:$PATH" KUBECTL_LOG="$tmp/kubectl.log" KUBECTL_APPLIED="$tmp/applied" MOCK_TAG=release-test TAG=release-test \
+  env -i HOME="$tmp/home" PATH="$tmp/bin:$PATH" KUBECTL_LOG="$tmp/kubectl.log" KUBECTL_APPLIED="$tmp/applied" MOCK_TAG=release-test TAG=release-test AUTH_INTERNAL_TOKEN=release-test-token \
     ${upgrade_env[@]+"${upgrade_env[@]}"} \
     bash "$repo_root/claw/deploy/upgrade.sh" -n "$namespace" --skip-health --skip-shared-assets "$@" >"$tmp/upgrade.log" 2>&1
 }
@@ -522,7 +522,7 @@ upgrade || bad "upgrade.sh did not complete with valid mounts: $(tail -5 "$tmp/u
 grep -q 'apply .*brain-deployment.yaml' "$tmp/kubectl.log" || bad "the stub cluster saw no apply for brain on a valid file, so it cannot show one is absent"
 ok "a valid file runs through to the brain apply"
 
-for collision in "EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/etc/x" "EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/etc/claw"; do
+for collision in "EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/etc/x" "EXTRA_SECRET_MOUNTS_BRAIN=sec-one:/etc/claw-ca"; do
   printf 'REGISTRY="docker.io/primussafe"\nEXTRA_CONFIGMAP_MOUNTS_BRAIN="cm-one:/etc/x"\n%s\n' "$(echo "$collision" | sed 's/=\(.*\)/="\1"/')" >"$values_file"
   if upgrade; then bad "upgrade.sh went ahead with $collision"; fi
   grep -qF EXTRA_SECRET_MOUNTS_BRAIN "$tmp/upgrade.log" || bad "upgrade.sh did not name EXTRA_SECRET_MOUNTS_BRAIN for $collision: $(tail -5 "$tmp/upgrade.log")"
@@ -634,7 +634,7 @@ deploy() { # VAR=value settings as arguments; exit status of a deploy.sh run fro
   : >"$tmp/helm.args"; rm -f "$tmp/dvalues"/* "$deploy_values_file"
   env -i HOME="$tmp/dhome" PATH="$tmp/dbin:$PATH" HELM_CAPTURE="$tmp/helm.args" HELM_VALUES_DIR="$tmp/dvalues" \
     NAMESPACE="$deploy_namespace" DOMAIN="extra.example" STORAGE_CLASS="release-test-sc" MOCK_TAG=release-test TAG=release-test \
-    S3_ACCESS_KEY=ak S3_SECRET_KEY=sk "$@" \
+    S3_ACCESS_KEY=ak S3_SECRET_KEY=sk AUTH_INTERNAL_TOKEN=release-test-token "$@" \
     bash "$repo_root/claw/deploy/deploy.sh" --skip-pgo --skip-nats --skip-pg --skip-lifecycle --skip-shared-assets >"$tmp/deploy.log" 2>&1
 }
 deploy EXTRA_SECRET_ENV_API_IDENTITY_CLIENT_SECRET=claw-api-identity-v2:client_secret EXTRA_SECRET_ENV_BRAIN_A2A_PEER_TOKEN_CI=a2a-peer-ci:token \

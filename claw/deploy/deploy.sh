@@ -5,7 +5,7 @@
 # Deployment script for Claw into primus-claw namespace (Helm-based).
 # Image building was removed: deploy a release (docker.io/rocm/primusclaw:claw-<version>) or build & push $REGISTRY/claw:<tag>
 # out-of-band (e.g. deploy/build.sh) first, then pass TAG=<tag>.
-# Usage:
+# Usage (AUTH_INTERNAL_TOKEN is required, from the values file or the environment):
 #   TAG=v1.0.0 bash deploy/deploy.sh
 #   TAG=v1.0.0 bash deploy/deploy.sh --dry-run
 #   TAG=v1.0.0 bash deploy/deploy.sh --skip-pgo --skip-nats --skip-pg
@@ -33,7 +33,7 @@ for arg in "$@"; do
     --skip-lifecycle)      SKIP_LIFECYCLE=true ;;
     --skip-shared-assets)  SKIP_SHARED_ASSETS=true ;;
     --help|-h)
-      echo "Usage: [REGISTRY=<reg> [REPOSITORY=<repo>]] [TAG=<tag>] DOMAIN=<host> [STORAGE_CLASS=<sc>] $0 [--dry-run] [--skip-pgo] [--skip-nats] [--skip-pg] [--skip-lifecycle] [--skip-shared-assets]"
+      echo "Usage: [REGISTRY=<reg> [REPOSITORY=<repo>]] [TAG=<tag>] DOMAIN=<host> AUTH_INTERNAL_TOKEN=<token> [STORAGE_CLASS=<sc>] $0 [--dry-run] [--skip-pgo] [--skip-nats] [--skip-pg] [--skip-lifecycle] [--skip-shared-assets]"
       echo "  Without REGISTRY the image is the release docker.io/rocm/primusclaw:<TAG>, TAG defaulting to claw-latest;"
       echo "  with one it is \$REGISTRY/claw:<TAG> (REPOSITORY overrides claw), TAG defaulting to latest."
       echo "  DOMAIN is required (cluster ingress host); pass DOMAIN=<host> or set in values.<ns>.env."
@@ -41,7 +41,7 @@ for arg in "$@"; do
       echo "  PG_SSL_NO_VERIFY=true: keep api's PG connection encrypted but skip server-cert validation (needed for PGO's own CA)."
       echo "  SANDBOX_NAMESPACE: where the agent-sandbox control plane runs (router URL is derived from it)."
       echo "  SANDBOX_WORKLOAD_NAMESPACE: where sandboxes land; empty keeps the chart default."
-      echo "  Multi-node GPU clusters require CLAW_DEPLOY_MODE=safe (SaFE Workload API)."
+      echo "  Multi-node GPU clusters are E2B cluster sandboxes created from E2B_CLUSTER_TEMPLATES."
       echo "  Multi-node clusters need the workspace's shared storage mounted; SaFE supplies the paths."
       exit 0 ;;
     *) echo "Unknown flag: $arg"; exit 1 ;;
@@ -468,7 +468,7 @@ export USER_ENV_ENCRYPTION_KEY BRAIN_CHECKPOINT_KEY NATS_PASSWORD_EFFECTIVE CLAW
 export NATS_PASSWORD_API NATS_PASSWORD_BRAIN NATS_PASSWORD_REAPER NATS_PASSWORD_OPS
 export CHECKPOINT_WRITE_VERSION
 export S3_ENDPOINT S3_API_ENDPOINT S3_ACCESS_KEY S3_SECRET_KEY
-export CLAW_DEPLOY_MODE PG_CLUSTER PG_APP_USER PG_APP_DB PG_USER_SECRET PG_SSL_NO_VERIFY
+export PG_CLUSTER PG_APP_USER PG_APP_DB PG_USER_SECRET PG_SSL_NO_VERIFY
 export EXTRA_CA_CERTS_CONFIGMAP EXTRA_CA_CERTS_KEY GRANT_SIGNING_KEY_ENABLED
 export SANDBOX_NAMESPACE SANDBOX_WORKLOAD_NAMESPACE SANDBOX_ROUTER_URL SANDBOX_HANDS_VIA_ROUTER SANDBOX_ROUTER_AUTH_ENABLED
 export WORKSPACE_PERSIST_BASE LITELLM_API_BASE
@@ -537,6 +537,12 @@ values = {
         # operator can move the fleet to sealed checkpoints without editing
         # values by hand. See values.yaml for the three preconditions.
         "checkpointWriteVersion": int(env("CHECKPOINT_WRITE_VERSION", "3")),
+        "e2b": {
+            "handsTemplate": env("E2B_HANDS_TEMPLATE"),
+            "reviewTemplate": env("E2B_REVIEW_TEMPLATE"),
+            "clusterTemplates": env("E2B_CLUSTER_TEMPLATES") or env("E2B_MULTI_NODE_TEMPLATES"),
+            "handsEnvNames": env("E2B_HANDS_ENV_NAMES"),
+        },
     },
     "api": {
         # Browser origins allowed to call the API with credentials. Empty --
@@ -562,6 +568,8 @@ values = {
     },
     "grantSigningKey": {
         "enabled": env("GRANT_SIGNING_KEY_ENABLED", "false").lower() == "true",
+        "e2bApiUrl": env("E2B_API_URL"),
+        "e2bSandboxUrl": env("E2B_SANDBOX_URL"),
     },
     "ingress": {
         "enabled": True,
@@ -600,7 +608,6 @@ values = {
             for c in ("api", "brain", "reaper", "ops")
         },
         "natsPassword": env("NATS_PASSWORD_EFFECTIVE"),
-        "clawDeployMode": env("CLAW_DEPLOY_MODE", "kubernetes"),
         "sandboxRouterUrl": env(
             "SANDBOX_ROUTER_URL",
             f"http://agent-sandbox-router.{sandbox_namespace}.svc.cluster.local:8080",
@@ -655,14 +662,13 @@ if default_sandbox_image:
 
 # Sandbox lifetime. Only sent when the operator set one, so a deployment that
 # configures nothing renders exactly what the chart already rendered -- and
-# so a base sandbox template that carries its own value keeps it.
+# so the chart default stands.
 #
 # These have to be here and not only in render_chart: this script installs the
 # whole release with `helm upgrade --install -f`, so a knob wired only into
 # render_chart reaches upgrade.sh's re-rendered Deployment and never reaches a
 # fresh deploy at all.
 for _key, _var in (
-    ("sessionTimeout", "AGENT_SANDBOX_SESSION_TIMEOUT"),
     ("maxSessionDuration", "AGENT_SANDBOX_MAX_SESSION_DURATION"),
     ("bashMaxTimeoutSec", "BASH_MAX_TIMEOUT_SEC"),
 ):

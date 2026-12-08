@@ -12,7 +12,6 @@ const BASE_URL = process.env.ANTHROPIC_BASE_URL;   // /anthropic/v1/* compat lay
 const API_KEY = process.env.API_KEY;               // ak-... API key with access to the target deployment
 const SKILL_PLUGIN_ID = Number(process.env.SKILL_PLUGIN_ID); // plugin id wrapping a SKILL.md that injects a detectable marker string
 const MCP_PLUGIN_ID = Number(process.env.MCP_PLUGIN_ID);     // plugin id wrapping an MCP server exposing echo/add tools
-const CLAW_DEPLOY_MODE = process.env.CLAW_DEPLOY_MODE || "safe";
 
 if (!BASE_URL || !API_KEY || !Number.isFinite(SKILL_PLUGIN_ID) || !Number.isFinite(MCP_PLUGIN_ID)) {
   console.error("Missing required env vars. Run via run-anthropic-sdk-tests.sh, or set:");
@@ -261,7 +260,7 @@ async function validationScenarios() {
   await run("V19", "malformed-but-ak-shaped x-api-key is rejected", async () => {
     const fakeClient = new Anthropic({ apiKey: "ak-fake-invalid-test-key-000000000000", baseURL: BASE_URL });
     const r = await expectError(() => fakeClient.beta.agents.create({ name: "fake-key", model: "claude-opus-4-6" }), 401);
-    return `${CLAW_DEPLOY_MODE} mode rejected invalid key with HTTP 401 error.type=${r.type}`;
+    return `rejected invalid key with HTTP 401 error.type=${r.type}`;
   });
 }
 

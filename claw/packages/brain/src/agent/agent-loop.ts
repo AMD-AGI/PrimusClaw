@@ -2404,6 +2404,8 @@ class AgentLoopRunner {
     // can fix.
     let sanitizedRetryUsed = false;
     let imagesDropped = false;
+    // The output budget this turn is asked with once a tool call of it was cut off at the default one; unset until then.
+    let maxTokens: number | undefined;
     let toolText: ToolTextThrottle | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -2413,7 +2415,8 @@ class AgentLoopRunner {
         // does NOT mutate workingMessages — KV stays a full audit trail.
         const llmMessages = filterResumeNotices(this.workingMessages);
         toolText = this.toolTextOptions();
-        const result = await this.session.streamTurn(llmMessages, this.effectiveTools, this.signal, toolText?.options);
+        const streamOptions: StreamTurnOptions | undefined = maxTokens === undefined ? toolText?.options : { ...toolText?.options, maxTokens };
+        const result = await this.session.streamTurn(llmMessages, this.effectiveTools, this.signal, streamOptions);
         const textAs = this.opts.streamTextAs;
         if (toolText && textAs && this.textPreviewOpen && this.depth === 0) {
           const calls = result.content.filter((b) => b.type === "tool_use");
@@ -2462,6 +2465,20 @@ class AgentLoopRunner {
             attempt--;
             continue;
           }
+        }
+        // A tool call written past the turn's output budget (`TOOL_INPUT_MAX_TOKENS`) is cut at the same place every time, so it is
+        // not a transient fault to wait out and repeat. When the provider names a larger budget, the turn is asked again at once
+        // with it, and that does not use up a retry; a cut at the larger budget, or at a model with none to offer, is thrown
+        // below like any failure that is not retried.
+        if (code === "TOOL_INPUT_MAX_TOKENS" && !this.signal?.aborted
+            && typeof err?.retryMaxTokens === "number" && err.retryMaxTokens > (maxTokens ?? 0)) {
+          maxTokens = err.retryMaxTokens;
+          logger.warn(
+            { turn, sessionId: this.sessionId, tool: err.tool, was: err.maxTokens, now: maxTokens },
+            "agent-loop.output_budget_raised",
+          );
+          attempt--;
+          continue;
         }
         const isTruncated = code === "STREAM_TRUNCATED"
           || code === "TOOL_INPUT_EMPTY"

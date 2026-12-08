@@ -225,7 +225,7 @@ run_script() {
   env HOME="$tmp/home" PATH="$tmp/bin:$PATH" MOCK_STATE="$tmp/state" KUBECTL_CAPTURE="$capture" \
     MOCK_HELM_STATUS=0 NAMESPACE="$namespace" CLAW_DEPLOY_ROOT="$tmp/mount" \
     DOMAIN="shared-hands.example" STORAGE_CLASS="release-test-sc" \
-    S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" "${envs[@]}" \
+    S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" AUTH_INTERNAL_TOKEN="release-test-token" "${envs[@]}" \
     bash "$repo_root/claw/deploy/$script.sh" "$@" >"$tmp/$name.log" 2>&1 || rc=$?
   if [ "$want" = 0 ] && [ "$rc" -ne 0 ]; then
     echo "$name: expected success, exit $rc" >&2; command cat "$tmp/$name.log" >&2; exit 1

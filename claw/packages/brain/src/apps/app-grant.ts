@@ -6,6 +6,7 @@
  * and ask the API to extend or re-sign it. The signing key stays on the API.
  * Bound at startup when the sandbox grant URL is configured.
  */
+import { e2bBaseUrl } from "../sandbox/e2b-client.js";
 import {
   GRANT_CALL_TIMEOUT_MS, GRANT_REVOKE_TIMEOUT_MS, SandboxGrantClient, appGrantTemplates,
   clusterServiceAccountToken, grantWorkspaces,
@@ -35,7 +36,7 @@ export function bindBrainAppGrant(): void {
 export function brainGrantHooks(client: SandboxGrantClient): AppGrantRunHooks {
   return {
     async env() {
-      return { e2bApiUrl: envText("E2B_API_URL"), e2bSandboxUrl: envText("E2B_SANDBOX_URL") };
+      return { e2bApiUrl: e2bBaseUrl() || undefined, e2bSandboxUrl: envText("E2B_SANDBOX_URL") };
     },
     async revoke(run) {
       if (!run.grantId) return;

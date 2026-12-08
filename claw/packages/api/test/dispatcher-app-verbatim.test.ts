@@ -15,7 +15,6 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 
 process.env.TASK_DISPATCH_STAGE_TIMEOUT_MS = "200";
-process.env.CLAW_DEPLOY_MODE = "kubernetes";
 process.env.LLM_KEY_SOURCE = "virtualKey";
 const { db } = await import("../src/infra/db.js");
 const { dispatchTask, taskPublisher } = await import("../src/tasks/dispatcher.js");

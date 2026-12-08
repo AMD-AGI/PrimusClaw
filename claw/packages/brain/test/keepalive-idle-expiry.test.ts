@@ -31,7 +31,7 @@ const sc = StringCodec();
 const SESSION = "sess-idle";
 const ENTRY = {
   status: "ready",
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "wl-1",
   platformKey: "pk",
   namespace: "ns",
@@ -85,14 +85,14 @@ afterEach(() => {
  */
 function stubPingableProvider(): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     // Reclaim confirms Running through the control plane before it reads the
     // job roster, so a stub that only answers exec leaves it undecided.
     async get() { return { running: true, healthy: true, state: "running" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 function fakeKv(opts: { runLease?: boolean } = {}): { kv: KV; deleted: string[]; updated: number[] } {
@@ -146,7 +146,7 @@ test("an idle handle past its window is expired when nothing is running on it", 
 test("the same handle is kept while this replica is running the session", async () => {
   const { kv, deleted } = fakeKv();
   stubPingableProvider();
-  registerSandbox(SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  registerSandbox(SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
 
   await sweepTwice(kv);
 
@@ -164,7 +164,7 @@ test("a handle kept because the session is live also gets its TTL refreshed", as
   // this pins that the two together actually keep the entry alive.
   const { kv, deleted, updated } = fakeKv();
   stubPingableProvider();
-  registerSandbox(SESSION, { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" });
+  registerSandbox(SESSION, { provider: "e2b", workloadId: "wl-1", platformKey: "pk" });
 
   await sweepTwice(kv);
 

@@ -7,7 +7,7 @@ import {
   sandboxWorkspaceAllowed,
   sandboxWorkspaceNotAllowedText,
 } from "@claw/protocol";
-import { AGENT_SANDBOX_NAMESPACE, SANDBOX_CPU_NAMESPACE, SANDBOX_NAMESPACE, isKubernetesMode } from "../config.js";
+import { SANDBOX_CPU_NAMESPACE, SANDBOX_NAMESPACE } from "../config.js";
 
 /**
  * A sandbox this deployment has no way to stop, ever.
@@ -64,6 +64,37 @@ export class SandboxProvisionTerminalError extends Error {
  * terminal give-up as an ordinary failure: it is recorded as `agent_error`,
  * and one whose message names a retryable status is naked back into the queue.
  */
+/**
+ * A sandbox or multi-node refusal whose banner code is fixed at the throw.
+ *
+ * The message stays human-readable. Classification reads `code`, so a wording
+ * change does not move the failure into another bucket.
+ */
+export class SandboxFailure extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "SandboxFailure";
+    this.code = code;
+  }
+}
+
+/**
+ * The coded sandbox failure behind `err`, wherever it sits in the cause chain.
+ *
+ * A lazy sandbox open wraps the original error. Matching the thrown class
+ * alone would miss it and fall through to message text.
+ */
+export function sandboxFailureOf(err: unknown): SandboxFailure | null {
+  let current: unknown = err;
+  for (let depth = 0; current && depth < 4; depth++) {
+    if (current instanceof SandboxFailure) return current;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
 export function provisionTerminalOf(err: unknown): SandboxProvisionTerminalError | null {
   let current: unknown = err;
   for (let depth = 0; current && depth < 4; depth++) {
@@ -102,6 +133,9 @@ export const SANDBOX_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
   // Nor this: the platform refused the create request itself (an admission
   // webhook, a validation error), and a second try sends the same request.
   "sandbox_rejected",
+  // Nor this: the caller's sandbox or GPU quota is used up until one of their
+  // own sandboxes ends.
+  "sandbox_quota_exceeded",
 ]);
 
 /**
@@ -112,6 +146,18 @@ export const SANDBOX_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
  * platform's own words (see `sandboxRejectedText`).
  */
 export const SANDBOX_REJECTED = "sandbox_rejected";
+
+/**
+ * The control plane refused the create because the caller's per-person quota
+ * (concurrent sandboxes or GPUs) is used up (`429 grant_quota_exceeded`).
+ */
+export const SANDBOX_QUOTA_EXCEEDED = "sandbox_quota_exceeded";
+
+/** What the user is told when their sandbox quota is used up, with the platform's words. */
+export function sandboxQuotaText(platformText: string): string {
+  return `Your sandbox quota is used up: ${platformText || "no detail given"}.`
+    + " Stop one of your running sandboxes or ask an administrator to raise the quota, then try again.";
+}
 
 /**
  * Provisioning endings that do NOT fail a run that goes on without a sandbox:
@@ -222,6 +268,8 @@ export function sandboxOpenFailureOf(
   err: unknown,
   classify: (message: string) => string | null,
 ): { reason: string; message: string } | null {
+  const coded = sandboxFailureOf(err);
+  if (coded) return { reason: coded.code, message: coded.message };
   const terminal = provisionTerminalOf(err);
   if (terminal) {
     if (NOT_A_RUN_FAILURE.has(terminal.reason)) return null;
@@ -291,6 +339,7 @@ export function sandboxUnavailableOf(err: unknown): SandboxProvisionTerminalErro
  * "the workload has timed out"); everything else is a generic terminal failure.
  */
 export function classifyWorkloadTerminalReason(info: Record<string, unknown>): string {
+  if (typeof info.endReason === "string" && info.endReason) return e2bEndReasonCode(info.endReason);
   const conds = Array.isArray(info.conditions)
     ? (info.conditions as Record<string, unknown>[])
     : [];
@@ -311,6 +360,44 @@ export function classifyWorkloadTerminalReason(info: Record<string, unknown>): s
   if (/pod phase is succeeded|envd exited 0/.test(text)) {
     return "sandbox_envd_exited";
   }
+  return "sandbox_workload_terminal";
+}
+
+/** End reason of a running sandbox whose Workload finished. */
+export const E2B_WORKLOAD_FINISHED = "workload_finished";
+
+/**
+ * The provisioning code of an ended async sandbox, from the end reason the
+ * sandbox control plane wrote (`<reason>` or `<reason>: <detail>`):
+ *
+ *   - `pending_timeout`                       -> sandbox_pending_timeout
+ *   - `sandbox_refused`                       -> sandbox_rejected
+ *   - `killed`, `reclaimed`, `missing`        -> sandbox_gone
+ *   - `sandbox_create_failed`, `create_failed` -> sandbox_container_failed or
+ *     sandbox_envd_exited when the detail names the pod's exit, else
+ *     sandbox_workload_terminal
+ *   - `workload_finished` (a running sandbox whose Workload finished) ->
+ *     sandbox_timed_out when the detail says the Workload timed out, else as
+ *     a failed create
+ *
+ * Any other reason is sandbox_workload_terminal.
+ */
+export function e2bEndReasonCode(endReason: string): string {
+  const reason = endReason.split(":", 1)[0]!.trim();
+  switch (reason) {
+    case "pending_timeout":
+      return "sandbox_pending_timeout";
+    case "sandbox_refused":
+      return "sandbox_rejected";
+    case "killed":
+    case "reclaimed":
+    case "missing":
+      return "sandbox_gone";
+  }
+  const text = endReason.toLowerCase();
+  if (reason === E2B_WORKLOAD_FINISHED && /timed out|timeout/.test(text)) return "sandbox_timed_out";
+  if (/oomkilled|container .*terminated|pod phase is failed|exitcode=/.test(text)) return "sandbox_container_failed";
+  if (/pod phase is succeeded|envd exited 0/.test(text)) return "sandbox_envd_exited";
   return "sandbox_workload_terminal";
 }
 
@@ -367,7 +454,9 @@ const RESOURCE_EVICTION = /exceeds? (?:the |its )?(?:total )?limit|exceeded its 
  * {@link classifyWorkloadTerminalReason} reads (it carries the failed pods'
  * details): never the top-level message, which the scheduler writes and never
  * clears, so an old "Preempted" there would make a later failure of the
- * container look like a disruption. No terminal condition is false.
+ * container look like a disruption. A sandbox the control plane ended as
+ * `workload_finished` is read from its end reason, which carries the same
+ * text. Neither is false.
  */
 export function workloadDisrupted(info: Record<string, unknown>): boolean {
   const conds = Array.isArray(info.conditions) ? (info.conditions as Array<Record<string, unknown> | null>) : [];
@@ -375,7 +464,10 @@ export function workloadDisrupted(info: Record<string, unknown>): boolean {
     const t = String(c?.type ?? "").toLowerCase();
     return t === "adminfailed" || t === "adminstopped";
   });
-  const text = String(terminal?.message ?? "");
+  const endReason = typeof info.endReason === "string" ? info.endReason : "";
+  const text = terminal
+    ? String(terminal.message ?? "")
+    : endReason.startsWith(`${E2B_WORKLOAD_FINISHED}:`) ? endReason : "";
   return WORKLOAD_DISRUPTION.test(text) && !RESOURCE_EVICTION.test(text);
 }
 
@@ -519,8 +611,7 @@ export function assertSandboxWorkspaceAllowed(
 ): void {
   const listed = allowedSandboxWorkspaces(env);
   // The workspaces this Brain itself falls back to are on the list whatever
-  // the environment spells: SANDBOX_NAMESPACE and AGENT_SANDBOX_NAMESPACE
-  // default to "default" when unset, and a request that names nothing lands
+  // the environment spells: SANDBOX_NAMESPACE defaults to "default" when unset, and a request that names nothing lands
   // there; refusing it would refuse every unpinned sandbox.
   const allowed = listed === null ? null : new Set([...listed, ...deploymentDefaults.map((d) => d.trim()).filter((d) => d !== "")]);
   if (sandboxWorkspaceAllowed(workspace, allowed)) return;
@@ -530,7 +621,7 @@ export function assertSandboxWorkspaceAllowed(
   );
 }
 
-/** Where this Brain puts a sandbox that names no workspace, in the deploy mode it runs in. */
+/** Where this Brain puts a sandbox that names no workspace. */
 function brainDefaultSandboxWorkspaces(): string[] {
-  return isKubernetesMode() ? [AGENT_SANDBOX_NAMESPACE] : [SANDBOX_NAMESPACE, SANDBOX_CPU_NAMESPACE];
+  return [SANDBOX_NAMESPACE, SANDBOX_CPU_NAMESPACE];
 }

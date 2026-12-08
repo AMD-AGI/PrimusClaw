@@ -70,6 +70,7 @@ A template fixes:
 - the startup steps and environment;
 - `acceptedEnvs`: the only environment variables a caller may pass; others return `403 env_not_allowed`;
 - `sealed`, `inputs`, `outputs`: the sealed mode and its directories;
+- `priority`: the SaFE Workload priority of its sandboxes and the highest one a create may ask for, `0`, `1` or `2` (see [Metadata keys](#metadata-keys));
 - `cluster`: a sandbox of one or more pods grouped in roles (see [Cluster templates](#cluster-templates)).
 - `egressControl`: whether the outbound traffic of its sandboxes can be switched at run time (see [Egress control](#egress-control)).
 
@@ -369,16 +370,16 @@ The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets in `s
 | ---------------------------------- | ---------------------- | ---------------------------------------------------------------------- |
 | `agent-sandbox.io/label.<key>`     | label value            | Workload label `<key>=<value>`                                         |
 | `agent-sandbox.io/node-labels`     | `k=v,k=v`              | Required node labels, merged into the Workload `customerLabels`        |
-| `agent-sandbox.io/priority`        | `0`, `1` or `2`        | Workload priority; default `2`                                         |
+| `agent-sandbox.io/priority`        | `0`, `1` or `2`        | Workload priority; default the template `priority`, else `1`           |
 | `agent-sandbox.io/async`           | `true` or `false`      | `true` returns `202` before the sandbox is running                     |
 
 A value below that is invalid, reserved or not allowed is not applied; the key is kept as plain metadata and the create goes on.
 
 - `label.<key>`: applied when the key is a Kubernetes qualified name, the value a label value, and the key matches an entry of `controlplane.config.e2bLabelKeyPrefixes` (`E2B_LABEL_KEY_PREFIXES`, comma-separated): an entry ending in `/` (`team/`) matches every key under it; any other entry (`primus-claw/session-id`) matches that key and the keys under it. List the exact keys a deployment needs. With no entries configured no `label.*` key is applied. Labels the platform writes (`primus-safe.*`, `agent-sandbox.io/*`, `primus-claw/owner-session-id`) are reserved, and `primus-claw/session-id` is reserved for grant keys. Any other allowed label carries the value the caller states: a reader that takes a label as identity checks the owner label `primus-safe.user.id`. The E2B list returns only the caller's own sandboxes.
 - `node-labels`: applied when each key and value is a Kubernetes label key and value, a key appears once, and no key is reserved (`excluded-nodes`, `specified-nodes`, `kubernetes.io/hostname`, `autopilot.amd.com/w`, `safe-exec.amd.com/w`, keys starting with `primus-safe.`); else none is applied.
-- `priority`: applied when it is an integer from 0 to 2.
+- `priority`: applied when it is an integer from 0 to 2. It sets the SaFE Workload priority, at most the template `priority` (else `1`): a higher value is lowered to it. Without it the Workload takes the template `priority`, else `1`. A template `priority` outside 0 to 2 refuses the create with `500 template_spec_invalid`. SaFE admits priority `2` only for an owner who may set high priority in the workspace.
 - `async`: on when it is `true`.
-- A sealed template applies no `label.*`, `node-labels` or `priority`.
+- A sealed template applies no `label.*`, `node-labels` or `priority` metadata; its sandboxes take the template `priority`, else `1`.
 - `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them has them dropped. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
 
 ### Async create

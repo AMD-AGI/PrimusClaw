@@ -208,7 +208,7 @@ export interface RunLeaseRequest {
    * with no sandbox attached, and a Brain predating the field, both send none
    * -- the endpoint refuses a malformed value rather than inferring one.
    */
-  sandbox?: { provider: "safe-workload" | "agent-sandbox"; handle: string };
+  sandbox?: { provider: "e2b" | "agent-sandbox"; handle: string };
   lease_seconds?: number;
   phase?: RunPhase;
   wait_reason?: RunWaitReason;
@@ -417,7 +417,7 @@ export interface ExecuteRequest {
    * `"review"`: a review one person asked another to make, run as the reviewer (the API's `review-profile.ts`). The run gets a fixed
    * profile whatever else the request carries: the review tools and the sandbox's file and shell tools only (Brain applies the same
    * allow-list again), no skills, memory, plugins, stored variables or extra MCP servers, and it is marked `withhold_sandbox_keys`. Its
-   * sandbox is built in the deployment's CPU sandbox workspace (SANDBOX_CPU_NAMESPACE; AGENT_SANDBOX_NAMESPACE in Kubernetes mode), never
+   * sandbox is built in the deployment's CPU sandbox workspace (SANDBOX_CPU_NAMESPACE), never
    * a workspace the request names, a multi-node cluster's or a GPU workspace, and is created with `useWorkspaceStorage: false`, so SaFE
    * mounts neither the owner's directory nor the workspace's volumes. Absent: a session like any other.
    */

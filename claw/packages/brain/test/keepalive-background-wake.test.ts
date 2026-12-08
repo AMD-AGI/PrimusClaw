@@ -26,7 +26,7 @@ const KEY = `hands.${SESSION}`;
 // same millisecond as the park is not believed), and well inside the reuse window.
 const IDLE_SINCE = Date.now() - 1_000;
 const ENTRY = {
-  status: "ready", provider: "safe-workload", workloadId: "wl-wake", platformKey: "pk", namespace: "ns",
+  status: "ready", provider: "e2b", workloadId: "wl-wake", platformKey: "pk", namespace: "ns",
   handsUrl: "http://sandbox:9100/mcp", token: "tok", keepalive: false, idleSince: IDLE_SINCE,
 };
 
@@ -40,12 +40,12 @@ afterEach(() => {
 
 function stubPingableProvider(): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, healthy: true }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 /** A KV that remembers what was written to it, and lets the test move the entry the way a turn would. */

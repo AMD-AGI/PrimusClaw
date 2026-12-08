@@ -13,7 +13,7 @@ import { assertLiveRun, ToolRefused } from "../assistant/tools.js";
 import { sessionRole } from "../assistant/role-profile.js";
 import { readTrustedSessionCredentials } from "../auth/session-credentials.js";
 import { sessionWithholdsSandboxKeys } from "../github-review/session-tools.js";
-import { CLAW_ASSISTANT_ENABLED, CLAW_DEPLOY_MODE, TRIGGER_MIN_INTERVAL_MINUTES } from "../config.js";
+import { CLAW_ASSISTANT_ENABLED, TRIGGER_MIN_INTERVAL_MINUTES } from "../config.js";
 import { db } from "../infra/db.js";
 import { deleteTrigger, insertTrigger, listTriggers, parseTriggerInput, sealTriggerCredentials, triggerView } from "./store.js";
 import type { TriggerTokenClaims } from "./token.js";
@@ -39,8 +39,8 @@ export async function triggerCreate(claims: TriggerTokenClaims, args: Record<str
   const session = (await db.query("SELECT config FROM claw_sessions WHERE session_id = $1", [claims.sid])).rows[0] as
     { config: unknown } | undefined;
   const creds = readTrustedSessionCredentials(session?.config);
-  // The same rule a trigger made through the API is held to: on SaFE it runs on its owner's key or not at all.
-  if (CLAW_DEPLOY_MODE !== "kubernetes" && !creds.platformKey) {
+  // The same rule a trigger made through the API is held to: it runs on its owner's key or not at all.
+  if (!creds.platformKey) {
     throw new ToolRefused("no_credentials", "this conversation holds no key of its owner, so nothing can run on their behalf later");
   }
   const role = CLAW_ASSISTANT_ENABLED ? await sessionRole(claims.sid) : null;

@@ -102,3 +102,15 @@ export function readIntSetting(
   }
   return { value };
 }
+
+/**
+ * Why `CLAW_DEPLOY_MODE` stops a process, or null when it does not. Claw
+ * creates every sandbox through the sandbox control plane; `kubernetes` (the
+ * agent-sandbox mode) is not supported, and `safe` or unset is the only mode.
+ */
+export function retiredDeployModeProblem(env: NodeJS.ProcessEnv = process.env): string | null {
+  const mode = (env.CLAW_DEPLOY_MODE ?? "").trim();
+  if (!mode || mode === "safe") return null;
+  return `CLAW_DEPLOY_MODE=${JSON.stringify(mode)} is not supported: Claw creates every sandbox through the `
+    + "sandbox control plane (E2B_API_URL). Unset CLAW_DEPLOY_MODE.";
+}

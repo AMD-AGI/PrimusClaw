@@ -73,7 +73,7 @@ async function runFailing(facts: unknown): Promise<Seen> {
   const sideEffects: Partial<TaskRunnerSideEffects> = {
     ensureHands: note("ensureHands", {
       handsUrl: "http://hands.test", created: true, token: "t",
-      identity: { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" },
+      identity: { provider: "e2b", workloadId: "wl-1", platformKey: "pk" },
     }),
     destroyHands: note("destroyHands", undefined),
     reapPendingHands: note("reapPendingHands", undefined),
@@ -229,7 +229,7 @@ async function runRecovering(after: "succeeds" | "fails" | "rebuild_fails"): Pro
       }
       return Promise.resolve({
         handsUrl: "http://hands.test", created: true, token: "t",
-        identity: { provider: "safe-workload", workloadId: `wl-${nth}`, platformKey: "pk" },
+        identity: { provider: "e2b", workloadId: `wl-${nth}`, platformKey: "pk" },
       });
     }) as never,
     // Dead: the one verdict that reaches the platform read and the rebuild.

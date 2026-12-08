@@ -22,7 +22,7 @@ import {
   MissingPlatformKeyError,
   readTrustedSessionCredentials,
 } from "../auth/session-credentials.js";
-import { CLAW_AGENT_GUIDELINE_ENABLED, CLAW_DEPLOY_MODE, CLAW_SKILL_AUTO_EVOLUTION_ENABLED } from "../config.js";
+import { CLAW_AGENT_GUIDELINE_ENABLED, CLAW_SKILL_AUTO_EVOLUTION_ENABLED } from "../config.js";
 import { withAgentGuideline } from "../sessions/agent-guideline.js";
 import { sessionEffortFromRow } from "../sessions/session-model.js";
 import { sessionPlacementFromRow } from "../sessions/session-placement.js";
@@ -172,9 +172,8 @@ async function loadSessionCredentials(sessionId: string): Promise<{
   // owner, so the submitter of a run could not stop or delete it -- and nothing
   // anywhere said why.
   //
-  // Failing here in SaFE mode is the point. Every entry point stamps the
-  // caller's credentials before queueing; Kubernetes mode legitimately has no
-  // platform key and uses the stamped LLM key instead.
+  // Failing here is the point. Every entry point stamps the caller's
+  // credentials before queueing.
   const r = await db.query(
     `SELECT user_id, config FROM claw_sessions WHERE session_id = $1`,
     [sessionId],
@@ -184,10 +183,8 @@ async function loadSessionCredentials(sessionId: string): Promise<{
   const cfg = (row.config ?? {}) as Record<string, unknown>;
   const credentials = readTrustedSessionCredentials(cfg);
   const sessionWorkspaceId = typeof cfg.workspace_id === "string" ? cfg.workspace_id : "";
-  // Only SaFE creates a workload with this credential. Kubernetes/BYOK uses the
-  // caller's LLM key and the agent-sandbox provider, so requiring platformKey
-  // here made every task-system dispatch fail on the shipped default mode.
-  if (CLAW_DEPLOY_MODE !== "kubernetes" && !credentials.platformKey) {
+  // SaFE creates the workload with this credential.
+  if (!credentials.platformKey) {
     throw new MissingPlatformKeyError(`session ${sessionId}`);
   }
   // Read now, as a chat turn reads it (sessions/dispatch.ts): a run of the session asks for the effort the session has.
@@ -197,7 +194,7 @@ async function loadSessionCredentials(sessionId: string): Promise<{
     platform_key: credentials.platformKey,
     // The namespace is not a credential: it names where the work runs, not who
     // it runs as, and a deployment-wide default for it grants nothing.
-    workspace_id: sessionWorkspaceId || defaultTaskWorkspaceId(process.env, CLAW_DEPLOY_MODE === "kubernetes"),
+    workspace_id: sessionWorkspaceId || defaultTaskWorkspaceId(process.env),
     llm_api_key: credentials.llmApiKey,
     withhold_sandbox_keys: withholdsSandboxKeys(cfg),
     review_turns_left: usesReviewProfile(cfg) ? (await reviewTurnsLeft(sessionId, row.user_id ?? "")).left : null,

@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What of a sandbox's composed environment may be written into the SaFE
- * workload that creates it.
+ * What of a sandbox's composed environment may be sent in its create request
+ * (`envVars`), which the sandbox control plane writes into the sandbox's
+ * workload.
  *
- * Everything in a workload's `env` is stored by SaFE and returned by
- * `GET /api/v1/workloads/{id}` to every caller allowed to read that workload,
- * not only its owner, and it is kept for finished workloads too. A sandbox's
+ * Everything in a workload's `env` is stored by the platform and returned to
+ * every caller allowed to read that workload, not only its owner, and it is
+ * kept for finished workloads too. A sandbox's
  * composed environment holds the owner's platform key (as ANTHROPIC_API_KEY,
  * OPENAI_API_KEY and SAFE_API_KEY), the per-sandbox Hands token, the
  * deployment's system env, the sandbox spec's env and the owner's stored
@@ -17,7 +18,7 @@
  * So the workload carries an allow list, not a filtered copy: a deny list only
  * knows the credentials someone thought to name, and any layer can hold one
  * under a name nobody would guess. What is allowed is what Brain itself sets
- * and needs to be readable from outside the sandbox: the session id SaFE
+ * and needs to be readable from outside the sandbox: the session id
  * lookups match on, and the plain plumbing Hands is started with.
  *
  * The full environment still reaches Hands, and through it every command the
@@ -37,10 +38,8 @@ export const PLATFORM_CREDENTIAL_ENV: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The only variables a Hands sandbox's workload carries. `CLAW_SESSION_ID` is
- * the discovery index (SaFE's list endpoint filters on `envKey`, see
- * multi-node/safe-provider.ts findSessionWorkloads); the rest are plain
- * settings Brain sets for Hands.
+ * The only variables a Hands sandbox's workload carries: the session id and
+ * plain settings Brain sets for Hands.
  */
 export const HANDS_WORKLOAD_ENV_NAMES: ReadonlySet<string> = new Set([
   "CLAW_SESSION_ID",

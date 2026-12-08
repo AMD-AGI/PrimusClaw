@@ -235,7 +235,7 @@ export class World {
   liveReaders(): string[] { return this.readers.map((r) => r.id).filter((id) => this.workloads.get(id) === "running"); }
 
   private inst(id: string): SandboxInstance {
-    return { provider: "safe-workload", id, sandboxName: id, namespace: "ws-1", handsBaseUrl: "", platformKey: "pk" };
+    return { provider: "e2b", id, sandboxName: id, namespace: "ws-1", handsBaseUrl: "", platformKey: "pk" };
   }
 
   private async exec(wl: string, command: string, opts?: SandboxExecOptions) {

@@ -162,16 +162,14 @@ spec:
 {{- if not (or $si.fromPods $si.fromCIDRs) }}
 {{- fail "networkPolicy.sandboxIngress needs fromPods or fromCIDRs: an empty list would refuse the agent-sandbox control plane" }}
 {{- end }}
-{{- /* Brain and the API reach Hands directly (pod IP:9100 in kubernetes mode,
-     the sandbox's cluster DNS name in safe mode without the Router's port
-     proxy); only safe mode with sandboxHandsViaRouter goes through the
-     control plane alone. */}}
-{{- $k8sMode := eq (.Values.secret.clawDeployMode | default "") "kubernetes" }}
+{{- /* Brain and the API reach Hands directly (the sandbox's cluster DNS name)
+     without the Router's port proxy; only sandboxHandsViaRouter goes through
+     the control plane alone. */}}
 {{- /* As Brain decides it: envBool (true, 1, yes) and at least one Router
      base in sandboxRouterUrl (handsViaRouter in sandbox-router.ts). */}}
 {{- $viaFlag := has (lower (trim (toString .Values.secret.sandboxHandsViaRouter))) (list "true" "1" "yes") }}
 {{- $hasRouter := regexMatch "[^\\s,/]" (toString (.Values.secret.sandboxRouterUrl | default "")) }}
-{{- $viaRouter := and (not $k8sMode) $viaFlag $hasRouter }}
+{{- $viaRouter := and $viaFlag $hasRouter }}
 {{- $admitMode := "auto" }}
 {{- if not (kindIs "invalid" $si.admitClaw) }}{{ $admitMode = toString $si.admitClaw }}{{ end }}
 {{- if not (has $admitMode (list "auto" "true" "false")) }}

@@ -46,13 +46,13 @@ const safe = createServer((req, res) => {
       res.end(JSON.stringify(body));
     };
     if (req.method === "POST") {
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { workspaceId?: string };
-      createdIn.push(String(body.workspaceId));
-      // Accepted without an id: ensure ends there ("no workloadId"), which is all these
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { metadata?: Record<string, string> };
+      createdIn.push(String(body.metadata?.["agent-sandbox.io/workspace"]));
+      // Accepted without an id: ensure ends there ("no sandboxID"), which is all these
       // tests need of it. What they read is the workspace the create asked for.
-      return reply(200, {});
+      return reply(202, {});
     }
-    // Nothing to adopt, and the release's DELETE finds the workload already gone.
+    // The release's lookup finds nothing.
     return reply(404, { message: "not found" });
   });
 });
@@ -64,9 +64,8 @@ process.env.SAFE_API_URL = `http://127.0.0.1:${(safe.address() as AddressInfo).p
 process.env.SANDBOX_NAMESPACE = "gpu-ws";
 process.env.SANDBOX_CPU_NAMESPACE = "cpu-ws";
 process.env.LOCK_REFRESH_INTERVAL_MS = "1000";
-delete process.env.CLAW_DEPLOY_MODE;
 
-const { SafeMultiNodeProvider } = await import("../src/sandbox/multi-node/safe-provider.js");
+const { E2bMultiNodeProvider } = await import("../src/sandbox/multi-node/e2b-provider.js");
 const { gpuWorkspaceFor } = await import("../src/sandbox/workspace-select.js");
 const { bindTaskRunnerDeps, runHandleTask } = await import("../src/tasks/runner.js");
 const { activeAbort, RUN_ROW_TERMINAL_ABORT_REASON } = await import("../src/tasks/abort-registry.js");
@@ -87,12 +86,12 @@ async function workspaceOfCreate(workspaceId: string | undefined): Promise<strin
   safeCalls.length = 0;
   createdIn.length = 0;
   await assert.rejects(
-    () => new SafeMultiNodeProvider().ensure(
+    () => new E2bMultiNodeProvider().ensure(
       SESSION,
       request(workspaceId, "optimize --nodes 2 --mn-backend rayjob --mn-image img:1"),
       async () => {},
     ),
-    /no workloadId/,
+    /no sandboxID/,
   );
   assert.equal(createdIn.length, 1, "exactly one create went out");
   return createdIn[0]!;
@@ -133,7 +132,7 @@ test("multi-node ensure: SANDBOX_ALLOWED_NAMESPACES refuses a cluster in a works
     safeCalls.length = 0;
     createdIn.length = 0;
     await assert.rejects(
-      () => new SafeMultiNodeProvider().ensure(
+      () => new E2bMultiNodeProvider().ensure(
         SESSION,
         request("other-ws", "optimize --nodes 2 --mn-backend rayjob --mn-image img:1"),
         async () => {},
@@ -180,7 +179,7 @@ function stubSideEffects(): Partial<TaskRunnerSideEffects> {
       handsUrl: "http://hands.test",
       created: true,
       token: "t",
-      identity: { provider: "safe-workload", workloadId: "wl-test", platformKey: "pk" },
+      identity: { provider: "e2b", workloadId: "wl-test", platformKey: "pk" },
     }),
     destroyHands: resolved(undefined),
     reapPendingHands: resolved(undefined),
@@ -207,12 +206,12 @@ function stubSideEffects(): Partial<TaskRunnerSideEffects> {
 async function releaseOf(t: TestContext, workspaceId: string): Promise<{ namespaces: string[]; calls: string[] }> {
   safeCalls.length = 0;
   const namespaces: string[] = [];
-  const original = SafeMultiNodeProvider.prototype.releaseForMessage;
-  SafeMultiNodeProvider.prototype.releaseForMessage = function (this: unknown, ...args: Parameters<typeof original>) {
+  const original = E2bMultiNodeProvider.prototype.releaseForMessage;
+  E2bMultiNodeProvider.prototype.releaseForMessage = function (this: unknown, ...args: Parameters<typeof original>) {
     namespaces.push(args[1]);
-    return original.apply(this as InstanceType<typeof SafeMultiNodeProvider>, args);
+    return original.apply(this as InstanceType<typeof E2bMultiNodeProvider>, args);
   };
-  t.after(() => { SafeMultiNodeProvider.prototype.releaseForMessage = original; });
+  t.after(() => { E2bMultiNodeProvider.prototype.releaseForMessage = original; });
 
   const { msg } = fakeMsg();
   const kv = fakeKv();
@@ -236,14 +235,14 @@ async function releaseOf(t: TestContext, workspaceId: string): Promise<{ namespa
 
 test("the run's release: a request that names no workspace still releases its cluster, in the GPU workspace", async (t) => {
   const { namespaces, calls } = await releaseOf(t, "");
-  assert.ok(calls.includes(`DELETE /api/v1/workloads/${MESSAGE}`),
+  assert.ok(calls.includes("GET /ext/v1/sandboxes"),
     "with no workspace on the request the fallback used to find no namespace and return without releasing");
   assert.deepEqual(namespaces, ["gpu-ws"]);
 });
 
 test("the run's release: a request that names the CPU workspace releases in the GPU workspace", async (t) => {
   const { namespaces, calls } = await releaseOf(t, "cpu-ws");
-  assert.ok(calls.includes(`DELETE /api/v1/workloads/${MESSAGE}`));
+  assert.ok(calls.includes("GET /ext/v1/sandboxes"));
   assert.deepEqual(namespaces, ["gpu-ws"],
     "the cluster was never in the CPU workspace, so the release is not aimed there");
 });

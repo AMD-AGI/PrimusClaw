@@ -20,8 +20,8 @@
  * list, and a request naming any other is refused with
  * `sandbox_workspace_not_allowed` before anything is created.
  *
- * The deployment's own sandbox workspaces (SANDBOX_NAMESPACE,
- * SANDBOX_CPU_NAMESPACE and AGENT_SANDBOX_NAMESPACE, when set) are always on
+ * The deployment's own sandbox workspaces (SANDBOX_NAMESPACE and
+ * SANDBOX_CPU_NAMESPACE, when set) are always on
  * the list: they are where a request that names nothing goes, so leaving one
  * off would refuse every such request rather than narrow anything.
  *
@@ -36,7 +36,7 @@ export const SANDBOX_ALLOWED_NAMESPACES_ENV = "SANDBOX_ALLOWED_NAMESPACES";
 export const SANDBOX_WORKSPACE_NOT_ALLOWED = "sandbox_workspace_not_allowed";
 
 /** The deployment settings that name a sandbox workspace of its own. */
-const DEPLOYMENT_SANDBOX_WORKSPACE_ENVS = ["SANDBOX_NAMESPACE", "SANDBOX_CPU_NAMESPACE", "AGENT_SANDBOX_NAMESPACE"] as const;
+const DEPLOYMENT_SANDBOX_WORKSPACE_ENVS = ["SANDBOX_NAMESPACE", "SANDBOX_CPU_NAMESPACE"] as const;
 
 type Env = Record<string, string | undefined>;
 

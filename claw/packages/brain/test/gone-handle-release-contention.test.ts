@@ -115,7 +115,7 @@ function goneBinding(): Record<string, unknown> {
     taskId: "t-1",
     dagRootTaskId: "dag-t1",
     runScope: `lock.session.${SESSION}`,
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: GONE,
     handsUrl: W1_URL,
     sandboxImage: "example.io/torch:2.4",
@@ -304,7 +304,7 @@ function ensureHandsThroughReuse(kv: KV, fleet: Fleet) {
       handsUrl: "http://hands-2.test:9100/mcp",
       created: true,
       token: "tok-new",
-      identity: { provider: "safe-workload", workloadId: REPLACEMENT, platformKey: "pk-1" },
+      identity: { provider: "e2b", workloadId: REPLACEMENT, platformKey: "pk-1" },
     };
   };
 }

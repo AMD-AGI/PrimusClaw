@@ -17,6 +17,7 @@ import type { Message, ReasoningEffort } from "@claw/protocol";
 import type {
   LlmCacheReport, LlmContentBlock, LlmProvider, LlmSession, LlmSessionOptions, LlmTurnResult, StreamTurnOptions,
 } from "./provider.js";
+import { TURN_MAX_OUTPUT_TOKENS, toolInputCutAtLimit } from "./provider.js";
 import { partialStringField } from "./partial-json.js";
 import {
   headerModelFromStream,
@@ -171,6 +172,7 @@ async function streamingTurn(
   // call's arguments back and sends them in one piece when the call is whole, so there would be nothing to read before the end. Claude
   // models only: another model behind an Anthropic-style gateway is not asked to take a field it may not know.
   const textTools = options?.toolText && /claude/i.test(model) ? options.toolText.tools : new Set<string>();
+  const maxTokens = options?.maxTokens ?? TURN_MAX_OUTPUT_TOKENS;
   const openStream = async (body: PreparedAnthropicRequest) => {
     const ctrl = new AbortController();
     activeCtrl = ctrl;
@@ -185,7 +187,7 @@ async function streamingTurn(
           ...(body.system ? { system: body.system as any } : {}),
           messages: body.messages as unknown as MessageParam[],
           tools: textTools.size ? withEagerInput(tools, textTools) : tools,
-          max_tokens: 16384,
+          max_tokens: maxTokens,
           // Only the effort: the models think adaptively by default, and a run without one sends exactly what it always did.
           ...(effort ? { output_config: { effort } } : {}),
           stream: true,
@@ -247,23 +249,32 @@ async function streamingTurn(
 
   const firstByteMs = Date.now() - t0;
 
-  // Idle watchdog: abort if no event arrives within STREAM_IDLE_TIMEOUT_MS.
-  // Reset on every chunk; cleared in the finally block.
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  const armIdleTimer = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      activeCtrl?.abort(new Error(`stream idle timeout after ${STREAM_IDLE_TIMEOUT_MS}ms`));
-    }, STREAM_IDLE_TIMEOUT_MS);
-  };
-  armIdleTimer();
-
   // Per-block accumulators. tool_use blocks need their input JSON to be
   // assembled from a stream of input_json_delta strings then JSON.parse'd at
   // content_block_stop. text blocks just append text_delta. thinking blocks
-  // append thinking_delta + signature_delta.
+  // append thinking_delta + signature_delta. A tool block still in
+  // `toolJsonBuf` when the stream ends was never closed.
   const blocks: ContentBlock[] = [];
   const toolJsonBuf: Map<number, string> = new Map();
+
+  // Idle watchdog: abort if no event arrives within STREAM_IDLE_TIMEOUT_MS.
+  // Re-armed after every event, so the limit it uses is the one for the state that
+  // event left; cleared in the finally block.
+  //
+  // While a tool call's input is open the API sends nothing: without eager input streaming it holds the input back and
+  // sends it whole. Measured through the gateway, 113 s of silence between the first bytes and the rest of a 43 KB call,
+  // and 100 s before a call that ran to max_tokens, against the deployment's STREAM_IDLE_TIMEOUT_MS of 120 s. That
+  // silence is the model writing, not a hang, so a tool block gets the wait the gateway gets for a first byte.
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    const limitMs = toolJsonBuf.size > 0 ? Math.max(STREAM_IDLE_TIMEOUT_MS, STREAM_FIRST_BYTE_TIMEOUT_MS) : STREAM_IDLE_TIMEOUT_MS;
+    idleTimer = setTimeout(() => {
+      activeCtrl?.abort(new Error(`stream idle timeout after ${limitMs}ms`));
+    }, limitMs);
+  };
+  armIdleTimer();
+
   // Per tool call, the `text` last handed to `toolText.onText`: a fragment that adds nothing to it is not reported again.
   const toolTextSent: Map<string, string> = new Map();
   let stopReason: string | null = null;
@@ -279,7 +290,6 @@ async function streamingTurn(
 
   try {
     for await (const evt of streamEvents(stream as AsyncIterable<RawMessageStreamEvent>)) {
-      armIdleTimer();
       if (signal?.aborted) break;
 
       switch (evt.type) {
@@ -360,6 +370,7 @@ async function streamingTurn(
         case "message_stop":
           break;
       }
+      armIdleTimer();
     }
   } finally {
     if (idleTimer) clearTimeout(idleTimer);
@@ -379,6 +390,13 @@ async function streamingTurn(
     const err: any = new Error(`stream truncated: stop_reason=null after ${Date.now() - t0}ms (output_tokens=${usage.output_tokens})`);
     err.code = "STREAM_TRUNCATED";
     throw err;
+  }
+  // The turn ran out of tokens while a tool call was still being written: the API ends the stream with stop_reason
+  // "max_tokens" and no content_block_stop for that block, so its input is still the `{}` it opened with. That is not
+  // an empty call and not a cut stream either; the same request is cut at the same place (see `toolInputCutAtLimit`).
+  if (stopReason === "max_tokens" && toolJsonBuf.size > 0) {
+    const open = blocks[toolJsonBuf.keys().next().value as number] as { name?: string } | undefined;
+    throw toolInputCutAtLimit(String(open?.name ?? "unknown"), maxTokens, model);
   }
   // A tool_use that arrived with zero JSON fragments is not evidence of a
   // truncated stream. Truncation leaves stop_reason null and is rejected

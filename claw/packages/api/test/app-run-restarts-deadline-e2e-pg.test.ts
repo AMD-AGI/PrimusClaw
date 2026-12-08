@@ -16,7 +16,7 @@
  * The run is created through the API's task route and driven by Brain's real
  * AppRunner through the API's internal routes, against a real Postgres (skipped
  * without DATABASE_URL, and a skip is not a pass). The sandbox is made by Brain's
- * real `ensureAppSandbox` and SaFE provider against a stand-in SaFE over HTTP; the
+ * real `ensureAppSandbox` and sandbox provider against a stand-in E2B control plane over HTTP; the
  * application runs in a real `sh` and writes its own `exit.json`.
  *
  * Every application here exits on its own (or once told to); `after` checks that
@@ -44,10 +44,10 @@ const OWNER_KEY = "pk-owner-app-restarts";
 /** Marks every application shell this file starts, so `after` can look for any left. */
 const MARK = `claw-restarts-e2e-${process.pid}`;
 
-/** What the stand-in SaFE does with a create. */
+/** What the stand-in control plane does with a create. */
 let createMode: "ok" | "5xx" = "ok";
-const workloads = new Map<string, { runId: string; stopped: boolean }>();
-const wid = () => `claw-${Date.now()}-sandbox-${Math.random().toString(36).slice(2, 7)}`;
+const sandboxes = new Map<string, { metadata: Record<string, string>; stopped: boolean }>();
+const wid = () => `sbx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
@@ -57,7 +57,7 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-/** SaFE's workload API as these runs need it: every create is Running at once (or every create fails). */
+/** The E2B API and SaFE workspace read as these runs need them: every create is running at once (or every create fails). */
 function startFakeSafe(): Promise<{ url: string; server: Server }> {
   const server = createServer(async (req, res) => {
     const raw = await readBody(req);
@@ -67,28 +67,30 @@ function startFakeSafe(): Promise<{ url: string; server: Server }> {
       res.end(JSON.stringify(body));
     };
     if (req.method === "GET" && url.pathname === `/api/v1/workspaces/${WORKSPACE}`) return send(200, { workspaceId: WORKSPACE });
-    if (req.method === "GET" && url.pathname === "/api/v1/workloads") {
-      const runId = url.searchParams.get("envValue");
-      const items = [...workloads].filter(([, w]) => w.runId === runId && !w.stopped)
-        .map(([id]) => ({ workloadId: id, phase: "Running", groupVersionKind: { kind: "Sandbox" } }));
-      return send(200, { items, totalCount: items.length });
+    if (req.method === "GET" && url.pathname === "/ext/v1/sandboxes") {
+      const want = [...new URLSearchParams(url.searchParams.get("metadata") ?? "")];
+      const rows = [...sandboxes].filter(([, s]) => !s.stopped && want.every(([k, v]) => s.metadata[k] === v))
+        .map(([id, s]) => ({ sandboxID: id, state: "running", startedAt: new Date().toISOString(), metadata: s.metadata }));
+      return send(200, rows);
     }
-    if (req.method === "POST" && url.pathname === "/api/v1/workloads") {
+    if (req.method === "POST" && url.pathname === "/sandboxes") {
       if (createMode === "5xx") {
         res.writeHead(503, { "content-type": "text/plain" });
         return res.end("upstream connect error or disconnect/reset before headers. reset reason: overflow");
       }
-      const body = JSON.parse(raw) as { env?: Record<string, string> };
+      const body = JSON.parse(raw) as { metadata?: Record<string, string> };
       const id = wid();
-      workloads.set(id, { runId: String(body.env?.CLAW_APP_RUN_ID ?? ""), stopped: false });
-      return send(200, { workloadId: id });
+      sandboxes.set(id, { metadata: body.metadata ?? {}, stopped: false });
+      return send(201, { sandboxID: id });
     }
-    const one = /^\/api\/v1\/workloads\/([^/]+)(\/stop)?$/.exec(url.pathname);
+    const one = /^\/(?:ext\/v1\/)?sandboxes\/([^/]+)$/.exec(url.pathname);
     if (one) {
-      const w = workloads.get(decodeURIComponent(one[1]!));
-      if (!w) return send(404, { errorMessage: "not found" });
-      if (req.method !== "GET") { w.stopped = true; return send(200, {}); }
-      return send(200, w.stopped ? { phase: "Stopped" } : { phase: "Running", pods: [{ adminNodeName: "node-a1" }] });
+      const s = sandboxes.get(decodeURIComponent(one[1]!));
+      if (!s) return send(404, { message: "not found" });
+      if (req.method === "DELETE") { s.stopped = true; res.writeHead(204); return res.end(); }
+      return send(200, s.stopped
+        ? { sandboxID: one[1], state: "ended", endReason: "killed" }
+        : { sandboxID: one[1], state: "running", pods: [{ name: `${one[1]}-0`, phase: "Running", node: "node-a1" }] });
     }
     return send(200, {});
   });
@@ -157,7 +159,6 @@ describe("an app run's restarts and last exit while it is alive, and its task's 
   };
 
   before(async () => {
-    process.env.CLAW_DEPLOY_MODE = "safe";
     process.env.AUTH_INTERNAL_TOKEN = INTERNAL;
     const fake = await startFakeSafe();
     safe = fake.server;

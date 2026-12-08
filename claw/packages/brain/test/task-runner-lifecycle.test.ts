@@ -116,7 +116,7 @@ function stubSideEffects(over: Partial<TaskRunnerSideEffects> = {}, calls: strin
       handsUrl: "http://hands.test",
       created: true,
       token: "t",
-      identity: { provider: "safe-workload", workloadId: "wl-test", platformKey: "pk" },
+      identity: { provider: "e2b", workloadId: "wl-test", platformKey: "pk" },
     }),
     destroyHands: record("destroyHands", undefined),
     reapPendingHands: record("reapPendingHands", undefined),
@@ -1609,7 +1609,7 @@ async function recoveryScenario(opts: {
                 handsUrl: "http://hands.test",
                 created: true,
                 token: "t",
-                identity: { provider: "safe-workload", workloadId: "wl-test", platformKey: "pk" },
+                identity: { provider: "e2b", workloadId: "wl-test", platformKey: "pk" },
               };
             }) as never,
           }
@@ -1789,7 +1789,7 @@ test("a DAG node refuses to rebuild a sandbox it inherited", async () => {
 });
 
 test("a DAG create node stops its own sandbox, not whichever sibling wrote the session key", async () => {
-  const identity = { provider: "safe-workload", workloadId: "node-a", namespace: "ns" };
+  const identity = { provider: "e2b", workloadId: "node-a", namespace: "ns" };
   const destroyArgs: unknown[][] = [];
   const ensureArgs: unknown[][] = [];
   const restoreFetch = stubHandsHealth(false);
@@ -1913,7 +1913,7 @@ test("the initial sandbox attach is cancellable too, not just the rebuild", asyn
           handsUrl: "http://hands.test",
           created: true,
           token: "t",
-          identity: { provider: "safe-workload", workloadId: "wl-test", platformKey: "pk" },
+          identity: { provider: "e2b", workloadId: "wl-test", platformKey: "pk" },
         };
       }) as never,
     },

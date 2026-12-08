@@ -48,6 +48,28 @@ function client(handler: (req: { method: string; url: string; body: unknown }) =
   return new SandboxGrantClient({ signer, token: () => "tok", fetch: fetchImpl, now: () => NOW, baseUrl: "http://grant.local/internal/v1/grants" });
 }
 
+test("maxGpusPerSandbox covers override GPU counts and the largest cluster GPU total", () => {
+  const m = material();
+  m.templates = [
+    { name: "runner", per_gpu_count: [1, 8], image: "img:1" },
+    { name: "tuned", per_gpu_count: [1], image: "img:1", overrides: { resources: { gpuCounts: [0, 4, 12] } } },
+    { name: "ray", per_gpu_count: [1], image: "img:1", cluster: { kind: "RayJob", roles: [
+      { name: "head", replicas: 1, gpus: 8, cpu: "8", memory: "32Gi" },
+      { name: "worker", replicas: 16, gpus: 8, gpuCounts: [4, 16], cpu: "8", memory: "32Gi" },
+    ] } },
+  ];
+  m.roles = { measurement: ["runner", "tuned", "ray"] };
+  assert.equal(buildSandboxGrant(m, NOW).claims.maxGpusPerSandbox, 8 * 1 + 16 * 16);
+  m.templates = [m.templates[0], { name: "small", per_gpu_count: [1], image: "img:1", cluster: { kind: "RayJob", roles: [
+    { name: "worker", replicas: 1, maxReplicas: 6, gpus: 2, cpu: "8", memory: "32Gi" },
+  ] } }];
+  m.roles = { measurement: ["runner", "small"] };
+  assert.equal(buildSandboxGrant(m, NOW).claims.maxGpusPerSandbox, 12);
+  m.templates = m.templates.slice(0, 1).concat([{ name: "tuned", per_gpu_count: [1], image: "img:1", overrides: { resources: { gpuCounts: [0, 4, 12] } } }]);
+  m.roles = { measurement: ["runner", "tuned"] };
+  assert.equal(buildSandboxGrant(m, NOW).claims.maxGpusPerSandbox, 12);
+});
+
 test("the attestation is ES256 and matches the issue body", () => {
   const built = buildSandboxGrant(material(), NOW);
   const token = signer.sign(built.claims, NOW);

@@ -4,7 +4,7 @@
 /**
  * A sandbox is scheduled on its ephemeral-storage request and may grow to a
  * larger limit when the resource row names `ephemeralStorageLimit`. SaFE only
- * sees the limit if it survives into the body POSTed to it.
+ * sees the limit if it survives into the sandbox create.
  */
 import "./sweeper-evict-env.js";
 
@@ -13,19 +13,19 @@ import assert from "node:assert/strict";
 
 import { resourcesMapToWorkloadArray } from "../src/sandbox/params.js";
 import { resourcesJsonToWorkloadArray } from "../src/sandbox/workload-resources.js";
-import { SafeWorkloadProvider } from "../src/sandbox/safe-workload-provider.js";
+import { E2bSandboxProvider } from "../src/sandbox/e2b-sandbox-provider.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
-/** The `resources` the provider POSTs to SaFE for a given resource map. */
+/** The `resources` the provider POSTs to the control plane for a given resource map. */
 async function postedResources(resources: Record<string, string>): Promise<unknown> {
   let body: Record<string, unknown> | undefined;
   globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
     body = JSON.parse(String(init?.body));
     return new Response("stop", { status: 400 });
   }) as typeof fetch;
-  await assert.rejects(new SafeWorkloadProvider().create({
+  await assert.rejects(new E2bSandboxProvider().create({
     sessionId: "s", namespace: "ws", image: "img:1", resources, env: {}, platformKey: "pk",
   } as never), /HTTP 400/);
   return body!.resources;
@@ -40,9 +40,9 @@ test("a resource row's ephemeralStorageLimit reaches SaFE next to the request", 
   });
   const map = Object.fromEntries(Object.entries(entry).filter(([k]) => k !== "replica").map(([k, v]) => [k, String(v)]));
   const sent = await postedResources(map);
-  assert.deepEqual(sent, [{
-    cpu: "4", gpu: "0", memory: "16Gi", ephemeralStorage: "20Gi", ephemeralStorageLimit: "100Gi", replica: 1,
-  }]);
+  assert.deepEqual(sent, {
+    cpu: "4", gpu: "0", memory: "16Gi", ephemeralStorage: "20Gi", ephemeralStorageLimit: "100Gi",
+  });
 });
 
 test("the kubernetes spelling of the request keeps its limit", () => {

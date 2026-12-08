@@ -26,7 +26,7 @@ const { readWaitingState, cleanPlatformText, describeWaiting, summarizeSchedulin
 const {
   SandboxProvisionTerminalError, SANDBOX_UNAVAILABLE_REASONS, sandboxUnavailableOf,
 } = await import("../src/sandbox/errors.js");
-const { __test__, SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+const { __test__ } = await import("../src/sandbox/e2b-sandbox-provider.js");
 
 type Body = Record<string, unknown>;
 
@@ -630,7 +630,7 @@ const gated = (decision = ""): Body => ({
 });
 const GATED_SCALING = `TriggeredScaleUp: pod triggered scale-up: job 100001 queued in pool ${POOL}`;
 const GATED_REFUSED = `NotTriggerScaleUp: pod didn't trigger scale-up: pool ${POOL}: NoHeadroom: the pods need 1 new node(s)`;
-/** The run's sandbox, as SafeWorkloadProvider waits for it. */
+/** The run's sandbox, as E2bSandboxProvider waits for it. */
 const REAL_CEILINGS = {
   unschedulableTimeoutMs: 300_000, startTimeoutMs: 900_000, pendingTimeoutMs: 10_800_000, scaleUpTimeoutMs: 10_800_000,
 };
@@ -667,7 +667,7 @@ test("the ceiling for a node being added counts from the scale-up, not from a qu
 });
 
 test("a multi-node cluster (no start ceiling, no scale-up ceiling) still waits indefinitely while a node is added", { timeout: 10_000 }, async () => {
-  // As multi-node/safe-provider.ts waits: startTimeoutMs 0 (MULTI_NODE_START_TIMEOUT_SECONDS
+  // As a multi-node cluster waits: startTimeoutMs 0 (MULTI_NODE_START_TIMEOUT_SECONDS
   // default), no scaleUpTimeoutMs. Five hours of TriggeredScaleUp, past every sandbox ceiling,
   // then the nodes come and it runs; nothing ends it on the way.
   const fiveHours = 5 * 60 * 60 * 1000 / 5000;
@@ -864,7 +864,7 @@ async function poll(bodies: Body[], unschedulableTimeoutMs?: number) {
     await __test__.pollWorkloadUntilRunning("wl-1", "key", async (e) => { events.push(e); }, {
       fetchImpl: scriptedFetch(bodies), sleepImpl: clock.sleep, nowImpl: clock.now, pollMs: 5000,
       unreadableTimeoutMs: 0, pendingTimeoutMs: 0, startTimeoutMs: 0,
-    }, "hands", { unschedulableTimeoutMs });
+    }, "hands", { unschedulableTimeoutMs, readDetail: (b) => b as Record<string, unknown> });
   } catch (e) {
     ended = (e as InstanceType<typeof SandboxProvisionTerminalError>).reason;
   }
@@ -950,41 +950,6 @@ test("a node being added is announced once, and the scheduler's account after it
   assert.deepEqual(lines, ["Sandbox is waiting on the platform: the platform is adding a node for the sandbox"]);
 });
 
-// ── what the failure does to the workload, through create ────────────────────
-
-test("create ends an unschedulable sandbox with the reason and stops the workload it made", { timeout: 40_000 }, async (t) => {
-  const calls: string[] = [];
-  const events: Array<Record<string, unknown>> = [];
-  const realFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = realFetch; });
-  globalThis.fetch = (async (url: string, init?: { method?: string }) => {
-    calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
-    if (String(url).endsWith("/api/v1/workloads")) {
-      return { ok: true, status: 200, json: async () => ({ workloadId: "wl-created" }) };
-    }
-    return { ok: true, status: 200, json: async () => incident(), text: async () => "" };
-  }) as unknown as typeof fetch;
-
-  // SANDBOX_UNSCHEDULABLE_TIMEOUT_SECONDS=1 (above) and the real 5s poll: the
-  // first read starts the clock, the second trips it.
-  const err = await new SafeWorkloadProvider().create({
-    sessionId: "s1", namespace: "ns", image: "img:tag", resources: { cpu: "1" }, env: {}, platformKey: "key",
-    onEvent: async (e) => { events.push(e); },
-    // A backstop only: if the limit never fires this ends the wait (as a cancel)
-    // so the test fails on the reason below rather than hanging the process.
-    signal: AbortSignal.timeout(25_000),
-  }).then(() => null, (e: unknown) => e);
-
-  assert.ok(err instanceof SandboxProvisionTerminalError, String(err));
-  assert.equal(err.reason, "sandbox_unschedulable");
-  assert.ok(err.message.includes(INCIDENT_SUMMARY), err.message);
-  assert.doesNotMatch(err.message, IDENTIFIERS);
-  assert.doesNotMatch(JSON.stringify(events), IDENTIFIERS);
-  assert.ok(calls.includes("POST /api/v1/workloads/wl-created/stop"), `the workload is stopped: ${calls.join(", ")}`);
-  assert.ok(events.some((e) => e.waiting === "unscheduled"), "the user was told it was waiting");
-  assert.ok(events.some((e) => e.status === "failed" && e.reason === "sandbox_unschedulable"));
-});
-
 test("the setting reads in seconds, defaults to five minutes, and 0 turns it off", async () => {
   const load = async (value: string | undefined) => {
     const prior = process.env.SANDBOX_UNSCHEDULABLE_TIMEOUT_SECONDS;
@@ -1009,7 +974,7 @@ test("the endings that mean the platform has no sandbox are a closed, named set"
   assert.deepEqual(
     [...SANDBOX_UNAVAILABLE_REASONS].sort(),
     [
-      "sandbox_pending_timeout", "sandbox_rejected", "sandbox_start_timeout", "sandbox_unschedulable",
+      "sandbox_pending_timeout", "sandbox_quota_exceeded", "sandbox_rejected", "sandbox_start_timeout", "sandbox_unschedulable",
       "sandbox_workspace_forbidden", "sandbox_workspace_not_allowed",
     ],
   );

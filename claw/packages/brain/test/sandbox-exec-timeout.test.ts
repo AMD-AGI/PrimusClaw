@@ -12,6 +12,7 @@
  * batches precisely when the control plane is least likely to answer: the whole
  * agent loop stopped behind a call nobody was going to finish.
  */
+import "./sandbox-router-env.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -50,7 +51,7 @@ test("the transport is given more time than the command it carries", () => {
 });
 
 test("the SaFE exec call gives up on its own, rather than waiting on undici", async () => {
-  const { getSafeWorkloadProvider } = await import("../src/sandbox/factory.js");
+  const { getE2bSandboxProvider } = await import("../src/sandbox/factory.js");
   const realFetch = globalThis.fetch;
   let signal: AbortSignal | undefined;
   let body: Record<string, unknown> = {};
@@ -65,9 +66,9 @@ test("the SaFE exec call gives up on its own, rather than waiting on undici", as
   }) as typeof fetch;
 
   try {
-    await getSafeWorkloadProvider().exec(
+    await getE2bSandboxProvider().exec(
       {
-        provider: "safe-workload",
+        provider: "e2b",
         id: "wl-1",
         sandboxName: "wl-1",
         namespace: "ns",

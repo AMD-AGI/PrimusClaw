@@ -14,7 +14,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.SAFE_API_URL = "http://safe.test";
-const { multiNodeFailurePhase } = await import("../src/sandbox/multi-node/safe-provider.js");
+const { multiNodeFailurePhase } = await import("../src/sandbox/multi-node/cluster-common.js");
 const { SandboxProvisionTerminalError } = await import("../src/sandbox/errors.js");
 
 test("a terminal SaFE phase is reported as terminal", () => {

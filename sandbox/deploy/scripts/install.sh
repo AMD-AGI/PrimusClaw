@@ -40,6 +40,10 @@
 #   IDENTITY_TOKEN_URL=                       # token endpoint; the process exits only when ENABLE_WORKLOAD_ASSERTION=true and this is unset
 #   RBAC_SUBJECT_PREFIX=primus:               # prefix of identity users and groups in SubjectAccessReview
 #   IDENTITY_CLIENT_SECRET_NAME=              # client Secret of the identity provider; unset keeps the chart default
+#   IDENTITY_ADMIN_URL=                       # base URL of the identity provider's admin API (<url>/api/v1/service-clients)
+#   IDENTITY_ADMIN_TOKEN=                     # system-admin bearer token, e.g. an API key (ak-...); with IDENTITY_INTROSPECT_URL and no client Secret,
+#                                             # the control plane is registered as a service client and the Secret created
+#   IDENTITY_CLIENT_NAME=                     # name of that service client; defaults to agent-sandbox-controlplane-<SANDBOX_CLUSTER_ID>
 #   SANDBOX_CLUSTER_ID=                       # multi-cluster: this control plane's SaFE cluster id (see sandbox/docs/multi-cluster.md)
 #   SANDBOX_CLUSTER_ROUTES=                   # managing cluster: comma-separated id=baseURL pairs of the remote clusters
 #   SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG=      # remote cluster: kubeconfig of the managing cluster; its Router public key is
@@ -136,6 +140,9 @@ SANDBOX_EXTRA_CA_CONFIGMAP="${SANDBOX_EXTRA_CA_CONFIGMAP:-}"
 SANDBOX_EXTRA_CA_NAMESPACES="${SANDBOX_EXTRA_CA_NAMESPACES:-default}"
 SANDBOX_EXTRA_CA_REQUIRED="${SANDBOX_EXTRA_CA_REQUIRED:-false}"
 IDENTITY_CLIENT_SECRET_NAME="${IDENTITY_CLIENT_SECRET_NAME:-}"
+IDENTITY_ADMIN_URL="${IDENTITY_ADMIN_URL:-}"
+IDENTITY_ADMIN_TOKEN="${IDENTITY_ADMIN_TOKEN:-}"
+IDENTITY_CLIENT_NAME="${IDENTITY_CLIENT_NAME:-}"
 SANDBOX_CLUSTER_ID="${SANDBOX_CLUSTER_ID:-}"
 SANDBOX_CLUSTER_ROUTES="${SANDBOX_CLUSTER_ROUTES:-}"
 SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG="${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG:-}"
@@ -562,6 +569,92 @@ EOF
     ok "router idle timeout 1800s (${HIGRESS_NAMESPACE}/agent-sandbox-public-idle-timeout)"
 }
 
+# ensure_identity_client registers the control plane as a service client of the identity provider through its admin
+# API and stores the returned client_id and client_secret in the identity client Secret. It runs with
+# IDENTITY_INTROSPECT_URL and IDENTITY_ADMIN_TOKEN when that Secret is absent. A client of the same name has its secret
+# rotated. The registration grants the introspection audience agent-sandbox, the assertion audience
+# agent-sandbox-admission and the authorization detail type agent-sandbox-workload (the chart defaults).
+ensure_identity_client() {
+    local secret="${IDENTITY_CLIENT_SECRET_NAME:-agent-sandbox-identity-client}" name="${IDENTITY_CLIENT_NAME}" manifest
+    [[ -n "${IDENTITY_INTROSPECT_URL:-}" ]] || { ok "authentication off, no identity client"; return 0; }
+    if [[ "${DRY_RUN}" != "true" ]]; then
+        if secret_out="$(kubectl -n "${NAMESPACE}" get secret "${secret}" -o name 2>&1)"; then
+            [[ -n "$(kubectl -n "${NAMESPACE}" get secret "${secret}" -o jsonpath='{.data.client_id}')" ]] \
+                || err "Secret ${NAMESPACE}/${secret} holds no client_id; fill it or delete it to register the control plane again"
+            ok "identity client Secret ${secret} exists, skip"
+            return 0
+        elif [[ "$secret_out" != *"(NotFound)"* ]]; then
+            err "cannot read Secret ${NAMESPACE}/${secret}: ${secret_out}"
+        fi
+    fi
+    if [[ -z "${IDENTITY_ADMIN_TOKEN}" ]]; then
+        warn "identity client Secret ${NAMESPACE}/${secret} is missing; the control plane starts once it exists"
+        warn "set IDENTITY_ADMIN_URL and IDENTITY_ADMIN_TOKEN to register the control plane, or create the Secret (client_id, client_secret)"
+        return 0
+    fi
+    [[ -n "${IDENTITY_ADMIN_URL}" ]] || err "IDENTITY_ADMIN_TOKEN needs IDENTITY_ADMIN_URL"
+    if [[ -z "${name}" ]]; then
+        [[ -n "${SANDBOX_CLUSTER_ID}" ]] || err "IDENTITY_ADMIN_TOKEN needs IDENTITY_CLIENT_NAME or SANDBOX_CLUSTER_ID"
+        name="agent-sandbox-controlplane-${SANDBOX_CLUSTER_ID}"
+    fi
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "  [dry-run] register service client ${name} at ${IDENTITY_ADMIN_URL} and create Secret ${secret}"
+        return 0
+    fi
+    manifest="$(IDENTITY_ADMIN_URL="${IDENTITY_ADMIN_URL}" IDENTITY_ADMIN_TOKEN="${IDENTITY_ADMIN_TOKEN}" \
+        python3 - "${name}" "${NAMESPACE}" "${secret}" <<'PY'
+import json, os, sys, urllib.error, urllib.request
+
+name, namespace, secret = sys.argv[1:4]
+base = os.environ["IDENTITY_ADMIN_URL"].rstrip("/") + "/api/v1/service-clients"
+headers = {"Authorization": "Bearer " + os.environ["IDENTITY_ADMIN_TOKEN"], "Accept": "application/json",
+           "Content-Type": "application/json"}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect to {newurl} refused", headers, fp)
+
+
+opener = urllib.request.build_opener(NoRedirect)
+
+
+def call(method, url, body=None):
+    """Sends one admin API request and returns its JSON answer; any failure stops the script."""
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with opener.open(req, timeout=30) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"{method} {url}: HTTP {e.code} {e.read(512).decode(errors='replace')}")
+    except (urllib.error.URLError, ValueError) as e:
+        sys.exit(f"{method} {url}: {e}")
+
+
+named = [c for c in call("GET", base) if c.get("name") == name]
+if len(named) > 1:
+    sys.exit(f"{len(named)} service clients are named {name}; remove the extra ones")
+if named:
+    client = call("POST", f"{base}/{named[0]['clientId']}/rotate-secret")
+else:
+    client = call("POST", base, {"name": name, "allowedAudiences": ["agent-sandbox", "agent-sandbox-admission"],
+                                 "allowedScopes": ["identity.introspect"], "credentialSubjects": True,
+                                 "authorizationDetailTypes": ["agent-sandbox-workload"]})
+if not client.get("clientId") or not client.get("secret"):
+    sys.exit("the identity provider returned no client credential")
+print(json.dumps({"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+                  "metadata": {"name": secret, "namespace": namespace,
+                               "labels": {"app": "agent-sandbox", "component": "identity-client"}},
+                  "stringData": {"client_id": client["clientId"], "client_secret": client["secret"]}}))
+print(("rotated" if named else "registered") + " " + client["clientId"], file=sys.stderr)
+PY
+    )" || err "cannot register service client ${name} at ${IDENTITY_ADMIN_URL}"
+    kubectl create -f - <<<"${manifest}" >/dev/null \
+        || err "cannot create Secret ${NAMESPACE}/${secret}; run the installer again to register the control plane again"
+    ok "identity client Secret ${secret} holds service client ${name}"
+}
+
 # ── Idempotency guard: skip when Sandbox is already installed ─────────────────
 # Treat Sandbox as installed only when its controlplane Deployment is Ready, so
 # a half-broken install is still repaired. FORCE_SANDBOX=1 overrides.
@@ -753,6 +846,10 @@ if [[ -n "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" ]]; then
     rm -f "${TMP_UPSTREAM_PUB}"
     ok "${SANDBOX_UPSTREAM_KEY_SECRET} holds the managing Router public key"
 fi
+
+# ── Step 3c: identity client Secret ───────────────────────────────────────────
+section "Step 3c: identity client Secret"
+ensure_identity_client
 
 # ── Step 4: Helm install ──────────────────────────────────────────────────────
 section "Step 4: Helm install/upgrade"

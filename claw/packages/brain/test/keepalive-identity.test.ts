@@ -11,8 +11,8 @@ import {
 
 test("DAG siblings have independent local keepalive registrations", () => {
   const sessionId = "shared-session";
-  const a = { provider: "safe-workload" as const, workloadId: "wl-a" };
-  const b = { provider: "safe-workload" as const, workloadId: "wl-b" };
+  const a = { provider: "e2b" as const, workloadId: "wl-a" };
+  const b = { provider: "e2b" as const, workloadId: "wl-b" };
 
   registerSandbox(sessionId, a);
   registerSandbox(sessionId, b);

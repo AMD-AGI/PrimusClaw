@@ -23,10 +23,10 @@
  */
 import { isTombstone } from "../tasks/lock.js";
 import pino from "pino";
-import { AGENT_SANDBOX_NAMESPACE, SANDBOX_NAMESPACE } from "../config.js";
+import { SANDBOX_NAMESPACE } from "../config.js";
 import { metrics } from "../infra/metrics.js";
 import { getHandsKv, readHandsEntry } from "./registry.js";
-import { getAgentSandboxProvider, getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import type { SandboxExecOptions, SandboxExecResult, SandboxInstance } from "./provider.js";
 
 const logger = pino({ name: "sandbox-container-probe" });
@@ -84,14 +84,11 @@ export interface ContainerProbeOutcome {
 }
 
 export interface HandsProbeEntry {
-  provider?: "safe-workload" | "agent-sandbox";
+  provider?: "e2b";
   workloadId?: string;
   platformKey?: string;
   token?: string;
-  sessionId?: string;
-  sandboxName?: string;
   namespace?: string;
-  userId?: string;
   terminalReason?: string;
   /** Multi-node cluster workload id (= message id) for scoped cascade reclaim. */
   messageId?: string;
@@ -157,10 +154,7 @@ async function defaultExec(
   signal?: AbortSignal,
   opts?: SandboxExecOptions,
 ): Promise<SandboxExecResult> {
-  const provider = inst.provider === "agent-sandbox"
-    ? getAgentSandboxProvider()
-    : getSafeWorkloadProvider();
-  return provider.exec(inst, command, timeout, signal, opts);
+  return getE2bSandboxProvider().exec(inst, command, timeout, signal, opts);
 }
 
 const realEffects: ContainerProbeEffects = {
@@ -191,29 +185,9 @@ export function instanceFromEntry(
   sessionId: string,
   entry: HandsProbeEntry,
 ): SandboxInstance | null {
-  if (entry.provider === "agent-sandbox") {
-    const id = entry.sessionId || sessionId;
-    // The namespace is part of the address, not a decoration: exec builds
-    // `/v1/namespaces/<ns>/code-interpreters/<name>/...`, so an empty one asks
-    // the Router about a path that cannot resolve, and the 404 that comes back
-    // is read as `exec_sandbox_gone` -- a `dead` verdict, which is the one that
-    // licenses a destroy. An entry we cannot address is `entry_unusable`, not
-    // evidence about the container. The safe-workload branch below has always
-    // had a fallback; this one silently used "".
-    const namespace = entry.namespace || AGENT_SANDBOX_NAMESPACE;
-    if (!id || !entry.sandboxName || !namespace) return null;
-    return {
-      provider: "agent-sandbox",
-      id,
-      sandboxName: entry.sandboxName,
-      namespace,
-      handsBaseUrl: "",
-      userId: entry.userId,
-    };
-  }
   if (!entry.workloadId) return null;
   return {
-    provider: "safe-workload",
+    provider: "e2b",
     id: entry.workloadId,
     sandboxName: entry.workloadId,
     namespace: entry.namespace || SANDBOX_NAMESPACE,
@@ -226,25 +200,13 @@ export function instanceFromEntry(
  * Whether two identities name the same sandbox.
  *
  * DAG nodes share a session, so comparing session ids is not enough: the
- * workload (or agent-sandbox name) is what distinguishes siblings.
+ * workload is what distinguishes siblings.
  */
 export function sameHandsSandbox(
   a?: HandsProbeEntry | null,
   b?: HandsProbeEntry | null,
 ): boolean {
   if (!a || !b) return false;
-  const aAgent = a.provider === "agent-sandbox";
-  const bAgent = b.provider === "agent-sandbox";
-  if (aAgent !== bAgent) return false;
-  if (aAgent) {
-    return !!(
-      a.sessionId
-      && a.sessionId === b.sessionId
-      && a.sandboxName
-      && a.sandboxName === b.sandboxName
-      && (a.namespace || "") === (b.namespace || "")
-    );
-  }
   return !!(a.workloadId && a.workloadId === b.workloadId);
 }
 
@@ -269,12 +231,10 @@ export function readHandsProbeEntry(sessionId: string): Promise<HandsProbeEntry 
 }
 
 /**
- * Statuses that say the sandbox is gone rather than unreachable:
- * `sandboxExec failed: HTTP 404 …` (safe-workload) and
- * `agent-sandbox exec failed: 404 …`.
+ * Whether an exec failure says the sandbox is gone rather than unreachable.
  *
- * Anchored on where the provider puts the status, because both of them append
- * up to 300 characters of response body — a 500 whose body happens to mention
+ * Only the provider's own tag counts, because E2bSandboxProvider appends
+ * up to 300 characters of response body to its message — a 500 whose body happens to mention
  * a 404 must not be read as proof the sandbox is gone, since that is what
  * licenses the destroy this path exists to withhold.
  *
@@ -297,18 +257,14 @@ export function readHandsProbeEntry(sessionId: string): Promise<HandsProbeEntry 
  * mapping changes: a 404 for an unreachable backend would turn this function
  * into a rubber stamp for the destroy the module exists to prevent.
  */
-function execFailureMeansGone(err: unknown, provider: SandboxInstance["provider"]): boolean {
+function execFailureMeansGone(err: unknown): boolean {
   if ((err as { sandboxConfirmedRunning?: boolean })?.sandboxConfirmedRunning === true) {
     return false;
   }
-  if ((err as { sandboxGone?: boolean })?.sandboxGone === true) return true;
-  // SafeWorkloadProvider independently confirms Router 404/410 responses and
+  // E2bSandboxProvider independently confirms Router 404/410 responses and
   // tags only conclusive absence. Its untagged 404 text means confirmation was
-  // unavailable and must stay unknown. The agent-sandbox provider has no
-  // independent control plane, so its established status string remains the
-  // fallback contract.
-  if (provider === "safe-workload") return false;
-  return /exec failed: (?:HTTP )?(?:404|410)\b/i.test(String((err as Error)?.message ?? err));
+  // unavailable and must stay unknown.
+  return (err as { sandboxGone?: boolean })?.sandboxGone === true;
 }
 
 // Sentinels rather than message matching: these two are the only failures the
@@ -418,7 +374,7 @@ async function classify(
         failureReason: (err as { reason?: string }).reason ?? "sandbox_workload_terminal",
       };
     }
-    if (execFailureMeansGone(err, inst.provider)) {
+    if (execFailureMeansGone(err)) {
       return { verdict: "dead", reason: "exec_sandbox_gone" };
     }
     return { verdict: "unknown", reason: "exec_unreachable" };
@@ -427,7 +383,7 @@ async function classify(
 
 /**
  * Ask the sandbox container to run a command through the provider exec path
- * (SaFE data-plane / agent-sandbox execute), never through Hands MCP.
+ * (SaFE data-plane execute), never through Hands MCP.
  *
  * `known` names the sandbox explicitly, for callers that already hold its
  * identity. Without it the identity comes from `hands.<sessionId>`, which every

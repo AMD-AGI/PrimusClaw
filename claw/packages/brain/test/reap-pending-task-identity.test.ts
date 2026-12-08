@@ -48,16 +48,16 @@ async function reap(entry: Record<string, unknown>, expected?: { taskId?: string
   } as unknown as KV;
   bindHandsKv(kv);
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop(t: { id?: string }) { stopped.push(String(t?.id)); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
   await reapPendingHands(SESSION, expected);
   return { stopped, deleted };
 }
 
 const pending = (workloadId: string, taskId?: string) => ({
-  status: "pending", provider: "safe-workload", workloadId,
+  status: "pending", provider: "e2b", workloadId,
   platformKey: "pk", namespace: "ns", token: "tok",
   ...(taskId === undefined ? {} : { taskId }),
 });
@@ -130,10 +130,10 @@ test("a lease lost during the reaper's own read still stops the teardown", async
   } as unknown as KV;
   bindHandsKv(kv);
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop(t: { id?: string }) { stopped.push(String(t?.id)); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 
   await reapPendingHands(SESSION, { taskId: "t-same", stillOwned: () => owned });
 
@@ -162,10 +162,10 @@ test("a lease lost during destroyHands' own read still stops the teardown", asyn
   } as unknown as KV;
   bindHandsKv(kv);
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop(t: { id?: string }) { stopped.push(String(t?.id)); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 
   await reapPendingHands(SESSION, { taskId: "t-same", stillOwned: () => owned });
 
@@ -196,16 +196,16 @@ test("a lease lost between a refused stop and its retry abandons the retry", asy
     } as unknown as KV;
     bindHandsKv(kv);
     const provider = {
-      kind: "safe-workload",
+      kind: "e2b",
       async stop() {
         attempts.push(owned);
         if (attempts.length === 1) {
           owned = false;  // the successor takes the lock while we back off
-          throw new Error("safe-workload stop failed: HTTP 503");
+          throw new Error("Sandbox stop failed: HTTP 503");
         }
       },
     } as unknown as SandboxProvider;
-    restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+    restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 
     await reapPendingHands(SESSION, { taskId: "t-same", stillOwned: () => owned });
 

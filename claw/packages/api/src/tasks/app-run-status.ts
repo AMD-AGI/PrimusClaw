@@ -175,6 +175,7 @@ const SANDBOX_CAUSE_OF: Readonly<Record<string, AppRunCause>> = {
   sandbox_workspace_forbidden: "sandbox_rejected",
   sandbox_workspace_not_allowed: "sandbox_rejected",
   sandbox_placement_invalid: "sandbox_rejected",
+  sandbox_quota_exceeded: "sandbox_rejected",
   sandbox_create_failed: "sandbox_create_failed",
   sandbox_unschedulable: "sandbox_unschedulable",
   sandbox_pending_timeout: "sandbox_unschedulable",

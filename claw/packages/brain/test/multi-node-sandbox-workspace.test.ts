@@ -24,7 +24,6 @@ process.env.SANDBOX_NAMESPACE = "gpu-ws";
 process.env.SANDBOX_CPU_NAMESPACE = "cpu-ws";
 process.env.SANDBOX_ROUTER_URL = "http://gpu-r1.test";
 process.env.SANDBOX_HANDS_VIA_ROUTER = "true";
-delete process.env.CLAW_DEPLOY_MODE;
 
 const { ensureHands, bindSandboxReuseEffects, requestSpecFingerprint } = await import("../src/sandbox/ensure-hands.js");
 const { resolveSandboxAction } = await import("../src/sandbox/params.js");
@@ -102,15 +101,15 @@ async function place(
   } as unknown as KV);
   let created: SandboxCreateParams | undefined;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       created = params;
-      return { provider: "safe-workload", id: "wl-created", sandboxName: "wl-created", namespace: params.namespace, handsBaseUrl: "", platformKey: "pk" };
+      return { provider: "e2b", id: "wl-created", sandboxName: "wl-created", namespace: params.namespace, handsBaseUrl: "", platformKey: "pk" };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
   let registeredIn = "";
   restores.push(bindSandboxReuseEffects({
     registerSandbox: (_sid: string, identity: { namespace?: string }) => { registeredIn = identity.namespace ?? ""; },

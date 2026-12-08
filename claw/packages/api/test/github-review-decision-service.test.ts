@@ -74,7 +74,6 @@ describe("a service an operator allowed answers a held merge for the user its to
       IDENTITY_CLIENT_ENABLED: "true", IDENTITY_ISSUER_URL: fake.issuer, IDENTITY_CLIENT_ID: "svc-claw", IDENTITY_CLIENT_SECRET: "s3cret",
       CLAW_IDENTITY_TOKEN_AUTH_ENABLED: "true",
     });
-    delete process.env.CLAW_DEPLOY_MODE;
     delete process.env.CLAW_INSECURE_DEV_AUTH;
     delete process.env.CLAW_IDENTITY_TOKEN_INTROSPECT;
     const { startIdentityClient } = await import("../src/auth/identity.js");

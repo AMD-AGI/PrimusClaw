@@ -6,19 +6,20 @@
 // Two review findings on the brain side. Both are cases where a distinction
 // that existed in the data was thrown away before anyone could act on it.
 
+import "./sandbox-router-env.js";
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import {
   SandboxExecRouteUnavailableError,
   SandboxGoneError,
 } from "../src/sandbox/errors.js";
-import { SafeWorkloadProvider } from "../src/sandbox/safe-workload-provider.js";
+import { E2bSandboxProvider } from "../src/sandbox/e2b-sandbox-provider.js";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
 const INSTANCE = {
-  provider: "safe-workload" as const,
+  provider: "e2b" as const,
   id: "wl-1",
   sandboxName: "wl-1",
   namespace: "ns",
@@ -39,11 +40,11 @@ test("a Router 404 cannot call a running workload gone", async () => {
     if (call === 1) {
       return { ok: false, status: 404, text: async () => "route not found" } as Response;
     }
-    return { ok: true, status: 200, json: async () => ({ phase: "Running" }) } as Response;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ state: "running" }) } as Response;
   }) as typeof globalThis.fetch;
 
   await assert.rejects(
-    () => new SafeWorkloadProvider().exec(INSTANCE, "true", "1s"),
+    () => new E2bSandboxProvider().exec(INSTANCE, "true", "1s"),
     SandboxExecRouteUnavailableError,
   );
 });
@@ -54,24 +55,8 @@ test("the exec path raises the typed gone error only after independent confirmat
   ) as typeof globalThis.fetch;
 
   await assert.rejects(
-    () => new SafeWorkloadProvider().exec(INSTANCE, "true", "1s"),
+    () => new E2bSandboxProvider().exec(INSTANCE, "true", "1s"),
     SandboxGoneError,
-  );
-});
-
-test("terminated is a conclusive workload phase", async () => {
-  globalThis.fetch = (async () =>
-    ({ ok: true, status: 200, json: async () => ({ phase: "Terminated" }) }) as Response
-  ) as typeof globalThis.fetch;
-
-  assert.deepEqual(
-    await new SafeWorkloadProvider().get(INSTANCE),
-    {
-      running: false,
-      healthy: false,
-      state: "terminal",
-      reason: "sandbox_workload_terminal",
-    },
   );
 });
 
@@ -87,7 +72,7 @@ test("a transient exec 5xx does not look up the Workload API", async () => {
   }) as typeof globalThis.fetch;
 
   await assert.rejects(
-    () => new SafeWorkloadProvider().exec(INSTANCE, "true", "1s"),
+    () => new E2bSandboxProvider().exec(INSTANCE, "true", "1s"),
     /HTTP 502/,
   );
   assert.equal(calls, 1);
@@ -116,7 +101,7 @@ test("keepalive-style untracked exec is sent on the execute body", async () => {
     } as Response;
   }) as typeof globalThis.fetch;
 
-  await new SafeWorkloadProvider().exec(INSTANCE, "true", "1s", undefined, { untracked: true });
+  await new E2bSandboxProvider().exec(INSTANCE, "true", "1s", undefined, { untracked: true });
   assert.match(body, /"untracked":true/);
 });
 

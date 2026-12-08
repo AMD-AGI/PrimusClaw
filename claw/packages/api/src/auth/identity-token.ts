@@ -20,14 +20,14 @@
  *     owners the API itself uses for a caller it did not authenticate is refused,
  *     not repaired: it becomes the owner of every row, so two distinct subjects
  *     must never name one owner.
- *   - The user model is the one the connector token and Kubernetes mode produce:
+ *   - The user model is the one the connector token produces:
  *     `sub` is the user id and the roles are `default` only (but for the opt-in below). Whatever the token says
  *     in `roles` or `groups` is not copied: a provider shared with other applications
  *     can define a role named `system-admin` (or `system-admin-readonly`) that means
  *     something else there, and copying it would make that caller a platform
  *     operator of every tenant's sessions. Enabling this path alone never grants admin.
  *     There is no session key behind a token, so the keys come from SaFE (next item).
- *   - In the SaFE deployment mode the caller's keys come from SaFE: `POST /api/v1/auth/verify`, asked
+ *   - The caller's keys come from SaFE: `POST /api/v1/auth/verify`, asked
  *     for the platform key and the virtual key. Every per-user call the API makes (the LLM key a turn runs
  *     with, the key a sandbox is created with, what `GET /v1/me` reads) is built on those two, so one answer
  *     here serves all of them. SaFE is not shown the person's token: the API exchanges it at the identity
@@ -195,7 +195,7 @@ function claimedTrustedRoles(trusted: readonly string[], claim: unknown): string
 
 /**
  * What the token path asks of SaFE: the access-token verification, and the verification of an `ak-` key (only for a service that
- * may bring its subject's own). `null` where there is no SaFE (Kubernetes mode).
+ * may bring its subject's own). `null` where there is no SaFE.
  */
 export type TokenKeyVerifier = Partial<Pick<SafeClient, "verifyAccessToken" | "verifyApiKey">> | null;
 
@@ -381,7 +381,7 @@ export async function verifyIdentityAccessToken(
       userName: (text(claims.name) || text(claims.preferred_username) || text(claims.email) || sub).slice(0, MAX_SUBJECT_CHARS),
       // The token's `roles` claim is not copied: see the header. What is added is `adopted`, which the operator
       // named, the token claimed and the provider confirmed just now. Otherwise `default` only, as the
-      // connector-token path and Kubernetes mode.
+      // connector-token path.
       roles: ["default", ...adopted],
       platformKey: keys.status === "keys" ? keys.platformKey : "",
       virtualKey: keys.status === "keys" ? keys.virtualKey : "",

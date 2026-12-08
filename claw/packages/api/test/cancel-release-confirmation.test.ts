@@ -193,7 +193,7 @@ function stubSafe(
   const read: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    const stopId = /\/workloads\/([^/]+)\/stop$/.exec(url)?.[1];
+    const stopId = /\/sandboxes\/([^/]+)$/.exec(url)?.[1];
     if (stopId !== undefined) {
       stopped.push(stopId);
       return await answer(stopId);
