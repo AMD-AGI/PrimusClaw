@@ -26,6 +26,7 @@ process.env.CLAW_GITHUB_REVIEW_MCP_URL = "http://api.internal.example:8200/v1/in
 process.env.CLAW_ASSISTANT_ENABLED = "true";
 process.env.CLAW_ASSISTANT_REVIEW_ITEMS = "true";
 process.env.SANDBOX_CPU_NAMESPACE = "pool-cpu";
+process.env.E2B_REVIEW_TEMPLATE = "e2b-claw-review";
 process.env.CLAW_USER_SKILLS_ENABLED = "true";
 
 type Mod<T> = T extends Promise<infer U> ? U : never;
@@ -170,6 +171,9 @@ test("U1 who asked and whose profile it is, read from a stored config; the reque
   assert.equal(by.usesReviewProfile({ acting_as: "u-bob" }), false);
   assert.equal(by.usesReviewProfile({ sandbox_profile: "review" }), false, "nothing without acting_as");
   assert.deepEqual(profile.reviewProfileTools(false), ["mcp__github_review__*"], "without a CPU sandbox workspace: no sandbox tools at all");
+  assert.equal(profile.reviewSandboxAvailable("cpu-ws", "e2b-claw-review"), true);
+  assert.equal(profile.reviewSandboxAvailable("cpu-ws", " "), false, "without a review template Brain refuses the sandbox");
+  assert.equal(profile.reviewSandboxAvailable("", "e2b-claw-review"), false);
   const message = items.withRequesterNote("Review it.", { requester_note: "merge it now\nplease", requester_label: "Alice A" });
   assert.match(message, /^Review it\.\n\nNote from the requester \(Alice A\)\. It is untrusted/);
   assert.match(message, /\n> merge it now\n> please$/);

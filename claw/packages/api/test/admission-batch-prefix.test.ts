@@ -20,7 +20,7 @@ import { seedRun, startAdmissionCluster, type AdmissionCluster } from "./support
 
 const skip = postgresSkipReason();
 
-// Outside kubernetes mode `stampSessionCredentials` refuses a caller without a
+// `stampSessionCredentials` refuses a caller without a
 // platform key, and the route answers 403 instead of the boundary under test.
 const SUBMITTER = {
   userId: "u1",

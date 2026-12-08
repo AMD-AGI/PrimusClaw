@@ -19,7 +19,6 @@ process.env.SANDBOX_NAMESPACE = "gpu-ws";
 process.env.SANDBOX_CPU_NAMESPACE = "cpu-ws";
 process.env.SANDBOX_ROUTER_URL = "http://gpu-r1.test,http://gpu-r2.test";
 process.env.SANDBOX_HANDS_VIA_ROUTER = "true";
-delete process.env.CLAW_DEPLOY_MODE;
 
 const { pickSandboxNamespace, resourcesNeedGpu, sandboxNamespaceForResources } = await import("../src/sandbox/workspace-select.js");
 const { requestSpecFingerprint } = await import("../src/sandbox/ensure-hands.js");
@@ -29,7 +28,7 @@ const {
   sandboxRouterBases, handsViaRouter, safeHandsBaseUrl, routerBaseForPortProxy,
   withRouterFailover, resetRouterPreferenceForTest,
 } = await import("../src/sandbox/sandbox-router.js");
-const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
 const { handsBehindRouterProxy } = await import("../src/config.js");
 const { probeAppMcp } = await import("../src/apps/app-mcp.js");
 
@@ -162,8 +161,8 @@ test("exec for any workspace goes to the one Router, and a refusal moves within 
     }
     return { ok: true, status: 200, json: async () => ({ exit_code: 0, stdout: "hi\n", stderr: "" }) } as Response;
   }) as typeof fetch;
-  const inst = (namespace: string, id: string) => ({ provider: "safe-workload" as const, id, sandboxName: id, namespace, handsBaseUrl: "", platformKey: "pk" });
-  const provider = new SafeWorkloadProvider();
+  const inst = (namespace: string, id: string) => ({ provider: "e2b" as const, id, sandboxName: id, namespace, handsBaseUrl: "", platformKey: "pk" });
+  const provider = new E2bSandboxProvider();
   await provider.exec(inst("cpu-ws", "wl-c"), "echo hi", "5s");
   resetRouterPreferenceForTest();
   await provider.exec(inst("gpu-ws", "wl-g"), "echo hi", "5s");

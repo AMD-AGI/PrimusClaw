@@ -15,7 +15,6 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 
 process.env.TASK_DISPATCH_STAGE_TIMEOUT_MS = "200";
-process.env.CLAW_DEPLOY_MODE = "safe";
 process.env.USER_ENV_ENCRYPTION_KEY ??= Buffer.alloc(32, 7).toString("base64");
 (await import("../src/crypto/user-env.js")).initUserEnvCrypto();
 

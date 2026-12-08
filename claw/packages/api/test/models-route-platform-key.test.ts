@@ -22,7 +22,6 @@ test("in proxy mode the gateway is shown the platform key, not the virtual key",
       : sendJson(res, 401, { error: "wrong key" }));
   process.env.APP_ENV = "production";
   delete process.env.CLAW_INSECURE_DEV_AUTH;
-  process.env.CLAW_DEPLOY_MODE = "safe";
   process.env.LLM_KEY_SOURCE = "platformKey";
   process.env.OPENAI_BASE_URL = gateway.url;
   process.env.BYOK_VERIFY_API_STYLE = "openai";

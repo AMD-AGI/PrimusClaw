@@ -6,9 +6,8 @@
  *
  * Its model reads what strangers wrote and can print whatever the sandbox's environment holds, so a request marked
  * `withhold_sandbox_keys` is given a sandbox with none of the caller's keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
- * `SAFE_API_KEY`), while the workload is still created and owned with the caller's key. This is the SaFE half; the
- * kubernetes half is ensure-hands-acting-session-keys-k8s.test.ts. Both drive the real `ensureHands` and read what the
- * provider was handed, which is what a sandbox is built from: an ordinary request is run beside each, so that a test
+ * `SAFE_API_KEY`), while the workload is still created and owned with the caller's key. It drives the real `ensureHands`
+ * and reads what the provider was handed, which is what a sandbox is built from: an ordinary request is run beside each, so that a test
  * that cannot see a key at all (a renamed variable) fails here instead of passing for want of one.
  *
  * The keys are not the only thing of its owner's that a sandbox's environment holds: the owner's stored variables (the env vault, where
@@ -81,10 +80,10 @@ async function sandboxEnvOf(request: Partial<ExecuteRequest>): Promise<{ created
   bindHandsKv(echoKv());
   const seen: { created?: SandboxCreateParams; handsEnvFile?: Record<string, string> } = {};
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       seen.created = params;
-      return { provider: "safe-workload", id: "wl-created", sandboxName: "wl-created", namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
+      return { provider: "e2b", id: "wl-created", sandboxName: "wl-created", namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
     },
     async exec(_inst: unknown, _cmd: string, _timeout: unknown, _signal: unknown, opts?: { env?: Record<string, string> }) {
       const payload = opts?.env?.[HANDS_ENV_PAYLOAD_ENV];
@@ -93,7 +92,7 @@ async function sandboxEnvOf(request: Partial<ExecuteRequest>): Promise<{ created
     },
     async stop() {},
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
   restores.push(bindSandboxReuseEffects({ registerSandbox: () => {} }));
   realFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response("ok", { status: 200 })) as unknown as typeof fetch;
@@ -182,15 +181,15 @@ test("a sandbox that was made with the keys is not reused for a turn that is not
   bindHandsKv(kv);
   const created: SandboxCreateParams[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       created.push(params);
-      return { provider: "safe-workload", id: `wl-${created.length}`, sandboxName: `wl-${created.length}`, namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
+      return { provider: "e2b", id: `wl-${created.length}`, sandboxName: `wl-${created.length}`, namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
   restores.push(bindSandboxReuseEffects({ registerSandbox: () => {}, probeSandboxContainer: async () => ({ verdict: "gone", reason: "test" }) } as never));
   realFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response("ok", { status: 200 })) as unknown as typeof fetch;
@@ -317,15 +316,15 @@ async function reuseWorld(effects: Record<string, unknown> = {}) {
   bindHandsKv(kv);
   const created: SandboxCreateParams[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       created.push(params);
-      return { provider: "safe-workload", id: `wl-${created.length}`, sandboxName: `wl-${created.length}`, namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
+      return { provider: "e2b", id: `wl-${created.length}`, sandboxName: `wl-${created.length}`, namespace: "ns-test", handsBaseUrl: "", platformKey: PLATFORM_KEY };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
   restores.push(bindSandboxReuseEffects({
     registerSandbox: () => {},
     probeSandboxContainer: async () => ({ verdict: "gone", reason: "test" }),

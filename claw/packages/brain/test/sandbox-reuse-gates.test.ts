@@ -221,13 +221,10 @@ test("a sandbox built for this request, and answering, is handed straight back",
     // reach this sandbox later without going through `hands.<sessionId>`, which
     // a DAG's nodes share.
     identity: {
-      provider: "safe-workload",
+      provider: "e2b",
       workloadId: "wl-1",
       platformKey: "",
-      sessionId: undefined,
-      sandboxName: undefined,
       namespace: undefined,
-      userId: undefined,
     },
   }, "the caller reuses the token it was given, and skips the S3 rehydrate");
   assert.deepEqual(destroyed, [], "nothing was wrong with it");
@@ -251,23 +248,16 @@ test("keepalive is re-registered against the sandbox that is actually there", as
   const { a } = attempt({
     ...LIVE,
     specFingerprint: specOf(),
-    provider: "agent-sandbox",
-    sessionId: "sbx-77",
-    sandboxName: "hands-s-1",
     namespace: "team-a",
-    userId: "u-9",
   });
 
   assert.ok(await tryReuseSessionSandbox(a));
   assert.equal(registered.length, 1);
   assert.deepEqual(registered[0]!.target, {
-    provider: "agent-sandbox",
+    provider: "e2b",
     workloadId: "wl-1",
     platformKey: "",
-    sessionId: "sbx-77",
-    sandboxName: "hands-s-1",
     namespace: "team-a",
-    userId: "u-9",
   }, "every field keepalive needs comes from the entry, not from a default");
 });
 
@@ -323,13 +313,10 @@ test("Hands MCP down restarts in a live container and never destroys it", async 
       // Hands is down is the one that most needs to name it, since restarting
       // Hands in place has to reach this container and not a DAG sibling's.
       identity: {
-        provider: "safe-workload",
+        provider: "e2b",
         workloadId: "wl-1",
         platformKey: "",
-        sessionId: undefined,
-        sandboxName: undefined,
         namespace: undefined,
-        userId: undefined,
       },
     }, "an alive probe must keep the pod and repair its Hands");
   assert.deepEqual(destroyed, []);
@@ -643,24 +630,21 @@ test("an inherited live sandbox restarts Hands in place", async () => {
 test("the SaFE handle records the namespace keepalive will poll", () => {
   // The use-path falls back to the deployment default when the field is
   // missing, so a handle written without it polls a workload that is not
-  // there and lets the live one expire. agent-sandbox already writes the
-  // field; this is the SaFE register, which is the path `sandbox.use` takes.
+  // there and lets the live one expire. This is the SaFE register, which is
+  // the path `sandbox.use` takes.
   const src = readFileSync(
     fileURLToPath(new URL("../src/sandbox/ensure-hands.ts", import.meta.url)),
     "utf-8",
   );
   // Selected by what the call IS, not by where it sits. Several registrations
-  // match this shape -- the early provisioning write, SaFE create,
-  // agent-sandbox create, the reuse adoption -- and this test wants the SaFE
-  // create; picking "the first
+  // match this shape -- the early provisioning write, SaFE create, the reuse
+  // adoption -- and this test wants the SaFE create; picking "the first
   // occurrence" silently retargeted it at the reuse call when that was added.
   const calls = [...src.matchAll(/await replaceDagHandle\(dagRoot, action\.handle, \{/g)]
     .map((m) => src.slice(m.index!, src.indexOf("});", m.index!) + 3));
   const call = calls.find((c) => /workload_id:\s*workloadId\b/.test(c));
 
   assert.ok(call, "no SaFE registration found -- has it been renamed or reshaped?");
-  assert.doesNotMatch(call!, /provider:\s*"agent-sandbox"/,
-    "this is the SaFE path, not the kubernetes one");
   assert.match(call!, /namespace:\s*nsForSandbox/,
     "keepalive has to poll the namespace the request named");
 });
@@ -1135,26 +1119,6 @@ test("the creator may still rebuild when nobody else holds it", async () => {
 
   assert.equal(await tryReuseSessionSandbox(a), null);
   assert.deepEqual(destroyed, ["s-1"], "its own sandbox, held by nobody else");
-});
-
-test("an agent-sandbox entry is identified by its Router session, not a blank workload id", async () => {
-  // Round 38. An agent-sandbox entry records `workloadId: ""` and names its
-  // Router session instead. Keying ownership on the workload id meant the
-  // question short-circuited before either query ran -- `holderQueries=0` --
-  // so a Router sandbox another DAG was using was deleted on the strength of
-  // an answer nobody had asked for.
-  const queries: string[] = [];
-  const { destroyed } = stubEffects("dead", true, undefined, "clear", false,
-    async () => { queries.push("other"); return true; });
-  stubHealth("ok");
-  const { a } = attempt({
-    ...LIVE, specFingerprint: STALE_SPEC(), dagRootTaskId: "dag-a",
-    provider: "agent-sandbox", workloadId: "", sessionId: "router-R",
-  } as never, { request: { ...MINE, task_id: "a2", dag_root_task_id: "dag-a" } });
-
-  assert.equal(await tryReuseSessionSandbox(a), null);
-  assert.deepEqual(queries, ["other"], "the holder question has to actually be asked");
-  assert.deepEqual(destroyed, [], "another DAG is using that Router sandbox");
 });
 
 test("a retention lands its reference before it gives up the handle", async () => {

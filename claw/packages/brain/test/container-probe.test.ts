@@ -34,17 +34,10 @@ function bind(over: Parameters<typeof bindContainerProbeEffects>[0]): void {
 }
 
 const SAFE_ENTRY = {
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "claw-sandbox-1",
   platformKey: "pk",
   namespace: "ns",
-};
-const AGENT_ENTRY = {
-  provider: "agent-sandbox",
-  sessionId: "sess-1",
-  sandboxName: "box",
-  namespace: "ns",
-  userId: "u-1",
 };
 
 const neverExec = async (): Promise<never> => {
@@ -65,7 +58,7 @@ test("exec exit 0 means the container is alive", async () => {
     { verdict: "alive", reason: "exec_ok" },
   );
   assert.equal(seen[0]?.id, "claw-sandbox-1");
-  assert.equal(seen[0]?.provider, "safe-workload");
+  assert.equal(seen[0]?.provider, "e2b");
 });
 
 test("a missing KV entry is dead: KV answered, and named nothing to protect", async () => {
@@ -90,7 +83,7 @@ test("bytes that are not JSON are unknown, not an empty key", async () => {
 });
 
 test("an entry with no workload to address is unknown, not probed", async () => {
-  bind({ readHandsEntry: async () => ({ provider: "safe-workload" }), exec: neverExec });
+  bind({ readHandsEntry: async () => ({ provider: "e2b" }), exec: neverExec });
   assert.deepEqual(
     await probeSandboxContainer("sess-1"),
     { verdict: "unknown", reason: "entry_unusable" },
@@ -188,23 +181,6 @@ test("the incident's own failure shape does not license a destroy", async () => 
   );
 });
 
-test("a session the Router has no record of is dead, in its real wording", async () => {
-  bind({
-    readHandsEntry: async () => AGENT_ENTRY,
-    exec: async () => {
-      throw new Error(
-        'agent-sandbox exec failed: 404 {"error":"session \\"sess_c54e877\\" not found '
-        + '(may have expired or been deleted). Create a new sandbox via POST '
-        + '/v1/code-interpreter to get a fresh sessionId."}',
-      );
-    },
-  });
-  assert.deepEqual(
-    await probeSandboxContainer("sess-1"),
-    { verdict: "dead", reason: "exec_sandbox_gone" },
-  );
-});
-
 test("a nonzero exit proves exec answered but does not authorize destroy", async () => {
   bind({
     readHandsEntry: async () => SAFE_ENTRY,
@@ -230,28 +206,6 @@ test("a response carrying no exit code at all is unknown", async () => {
   );
 });
 
-test("agent-sandbox probes via exec, not Hands MCP", async () => {
-  let command = "";
-  bind({
-    readHandsEntry: async () => ({
-      provider: "agent-sandbox",
-      sessionId: "as-1",
-      sandboxName: "pod-1",
-      namespace: "ns",
-      userId: "u1",
-    }),
-    exec: async (_inst, cmd) => {
-      command = cmd;
-      return { exitCode: 0, stdout: "", stderr: "" };
-    },
-  });
-  assert.deepEqual(
-    await probeSandboxContainer("sess-1"),
-    { verdict: "alive", reason: "exec_ok" },
-  );
-  assert.equal(command, "true");
-});
-
 test("an explicit identity is probed instead of the session's key", async () => {
   // What keeps a DAG node from acting on a sibling's sandbox: every node shares
   // the session, so `hands.<sessionId>` names whichever one wrote it last.
@@ -266,7 +220,7 @@ test("an explicit identity is probed instead of the session's key", async () => 
     },
   });
   const outcome = await probeSandboxContainer("sess-shared", {
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "inherited-workload",
     namespace: "ns",
   });
@@ -328,33 +282,12 @@ test("an exec that never answers is abandoned at the deadline", async (t) => {
 });
 
 test("sameHandsSandbox compares the workload, not the session", () => {
-  const a = { provider: "safe-workload", workloadId: "wl-a" };
-  const b = { provider: "safe-workload", workloadId: "wl-b" };
+  const a = { provider: "e2b", workloadId: "wl-a" };
+  const b = { provider: "e2b", workloadId: "wl-b" };
   assert.equal(sameHandsSandbox(a, a), true);
   assert.equal(sameHandsSandbox(a, { ...a, namespace: "other" }), true);
   assert.equal(sameHandsSandbox(a, b), false);
   assert.equal(sameHandsSandbox(a, null), false);
-  assert.equal(
-    sameHandsSandbox(
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns" },
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns" },
-    ),
-    true,
-  );
-  assert.equal(
-    sameHandsSandbox(
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns" },
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-2", namespace: "ns" },
-    ),
-    false,
-  );
-  assert.equal(
-    sameHandsSandbox(
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns-a" },
-      { provider: "agent-sandbox", sessionId: "x", sandboxName: "pod-1", namespace: "ns-b" },
-    ),
-    false,
-  );
 });
 
 test("an entry that was deleted is read as absent, not as corrupt", async () => {

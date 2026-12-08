@@ -29,7 +29,7 @@ const REVISION = 7;
 
 const READY = {
   status: "ready",
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "wl-1",
   handsUrl: "http://sandbox:9100/mcp",
   token: "tok",

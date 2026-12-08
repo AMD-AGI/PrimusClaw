@@ -35,6 +35,7 @@ chmod +x "$tmp/repo/sandbox/deploy/scripts/install.sh"
 cat >"$tmp/repo/claw/deploy/deploy.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'SANDBOX_ROUTER_AUTH_ENABLED=%s\n' "${SANDBOX_ROUTER_AUTH_ENABLED:-}" >"$CAPTURE.claw"
+printf 'E2B_API_URL=%s\n' "${E2B_API_URL:-}" >>"$CAPTURE.claw"
 exit 0
 EOF
 chmod +x "$tmp/repo/claw/deploy/deploy.sh"
@@ -60,6 +61,8 @@ grep -qx 'EGRESS_EXTRA_BLOCKED_CIDRS=10.0.0.0/8,192.168.0.0/16' "$capture"
 grep -qx 'SANDBOX_EXTRA_CA_CONFIGMAP=' "$capture"
 # A Router installed with auth tells Claw so.
 grep -qx 'SANDBOX_ROUTER_AUTH_ENABLED=true' "$capture.claw"
+# Claw reaches the E2B API of the Router installed here.
+grep -qx 'E2B_API_URL=http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080' "$capture.claw"
 
 capture="$tmp/extra-ca.env"
 env "${common_env[@]}" CAPTURE="$capture" IDENTITY_INTROSPECT_URL="https://auth.example/oauth/introspect" IDENTITY_TOKEN_URL="https://auth.example/oauth/token" \
@@ -117,8 +120,16 @@ grep -qx 'SANDBOX_ROUTER_AUTH_ENABLED=false' "$capture.claw"
 
 capture="$tmp/explicit-router-auth.env"
 env "${common_env[@]}" CAPTURE="$capture" IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" SANDBOX_ROUTER_AUTH_ENABLED=false \
+  SANDBOX_NAMESPACE=sbx-system \
   bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null
 grep -qx 'SANDBOX_ROUTER_AUTH_ENABLED=false' "$capture.claw"
+grep -qx 'E2B_API_URL=http://agent-sandbox-router.sbx-system.svc.cluster.local:8080' "$capture.claw"
+
+capture="$tmp/explicit-e2b.env"
+env "${common_env[@]}" CAPTURE="$capture" IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+  E2B_API_URL=https://e2b.example \
+  bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null
+grep -qx 'E2B_API_URL=https://e2b.example' "$capture.claw"
 
 if env "${common_env[@]}" CAPTURE="$tmp/missing.env" \
   bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null 2>&1; then

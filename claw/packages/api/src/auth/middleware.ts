@@ -6,16 +6,14 @@ import {
   SafeClient,
   isApiKey,
   AuthUpstreamUnreachableError,
-  AuthServiceMisconfiguredError,
   SafeUpstreamHttpError,
 } from "./safe-client.js";
 import type { UserInfo } from "./models.js";
-import { SAFE_API_URL, APP_ENV, MEMORY_LLM_BASE_URL, isKubernetesMode, isIdentityAuthProvider } from "../config.js";
+import { SAFE_API_URL, APP_ENV, MEMORY_LLM_BASE_URL, isIdentityAuthProvider } from "../config.js";
 import { identityClient } from "./identity.js";
 import { IdentityAccountRefusedError, IdentityVerifier, PlatformKeyMissingError, identityApiBase } from "./identity-verifier.js";
 import { cacheUserLlmKey } from "../llm/client.js";
-import { resolveUserLlmKey, usePlatformKeyForLlm } from "../llm/key-source.js";
-import { ByokInvalidKeyError, ByokRateLimitError, ByokUpstreamUnavailableError, verifyByokKey } from "./byok.js";
+import { resolveUserLlmKey } from "../llm/key-source.js";
 import { constantTimeEquals, readIdentityConfig } from "@claw/utils";
 import { verifyConnectorToken } from "./connector-token.js";
 import { verifyConnectorGrant } from "./connector-grant.js";
@@ -658,66 +656,6 @@ export async function authMiddleware(req: FastifyRequest, reply: FastifyReply): 
     return;
   }
 
-  // kubernetes/BYOK mode: no SaFE auth. Verify the caller's own API key
-  // against the LLM gateway before allowing metadata writes or sandbox create.
-  // The same key flows on as the selected LLM source (virtualKey by default,
-  // platformKey in proxy mode) and is injected into the sandbox.
-  if (isKubernetesMode()) {
-    // An identity provider's access token (auth/identity-token.ts) is judged first
-    // here too, and abstains unless CLAW_IDENTITY_TOKEN_AUTH_ENABLED is on; in the
-    // SaFE mode below it is one of CREDENTIAL_PATHS.
-    const identityToken = await verifyIdentityAccessToken(req, null, pathname);
-    if (identityToken.status === "verified") {
-      const refused = refuseWithoutPlatformAccess(identityToken.user, identityToken.method);
-      if (refused) return refused as any;
-      grantVerifiedUser(req, identityToken.user, identityToken.method);
-      return;
-    }
-    if (identityToken.status === "rejected") {
-      const { status, legacyError, anthropicType, message } = identityToken.error;
-      return sendAuthError(req, reply, status, legacyError, anthropicType, message) as any;
-    }
-    const key = extractApiKey(req);
-    if (!key) {
-      return sendAuthError(req, reply, 401, "authentication_required", "authentication_error",
-        "provide Bearer <api-key> or x-api-key header") as any;
-    }
-    let userId: string;
-    try {
-      userId = await verifyByokKey(key, req.ip);
-    } catch (e: unknown) {
-      if (e instanceof ByokInvalidKeyError) {
-        return sendAuthError(req, reply, 401, "invalid_api_key", "authentication_error", "invalid BYOK API key") as any;
-      }
-      if (e instanceof ByokRateLimitError) {
-        return sendAuthError(req, reply, 429, "rate_limited", "rate_limit_error", "too many BYOK verification attempts") as any;
-      }
-      if (e instanceof ByokUpstreamUnavailableError) {
-        logger.warn({ errMessage: e.message }, "auth.byok_gateway_unavailable");
-        return sendAuthError(req, reply, 503, "authentication_service_unavailable", "api_error",
-          "cannot reach LLM gateway to verify the BYOK API key") as any;
-      }
-      if (e instanceof AuthServiceMisconfiguredError) {
-        return sendAuthError(req, reply, 500, "authentication_misconfigured", "api_error", e.message) as any;
-      }
-      throw e;
-    }
-    const user = {
-      userId,
-      userName: userId,
-      roles: ["default"],
-      platformKey: usePlatformKeyForLlm() ? key : "",
-      virtualKey: key,
-    } satisfies UserInfo;
-    // A BYOK key is verified by the LLM gateway, not by SaFE: no platform roles.
-    const refused = refuseWithoutPlatformAccess(user, "byok");
-    if (refused) return refused as any;
-    (req as any).user = user;
-    // Cache for background tasks; base url is the platform LLM gateway (DK2-A).
-    cacheUserLlmKey(userId, resolveUserLlmKey(user), MEMORY_LLM_BASE_URL);
-    return;
-  }
-
   const client = getClient();
   if (!client) {
     return sendAuthError(req, reply, 500, "authentication_misconfigured", "api_error",
@@ -759,13 +697,4 @@ export async function authMiddleware(req: FastifyRequest, reply: FastifyReply): 
 /** Get user from request (set by authMiddleware). */
 export function getUser(req: FastifyRequest): UserInfo | null {
   return (req as any).user ?? null;
-}
-
-/** Extract the caller's API key from Authorization: Bearer or x-api-key (BYOK mode). */
-function extractApiKey(req: FastifyRequest): string {
-  const auth = req.headers.authorization;
-  if (auth?.startsWith("Bearer ")) return auth.slice(7).trim();
-  const x = req.headers["x-api-key"];
-  const v = Array.isArray(x) ? x[0] : x;
-  return (v ?? "").trim();
 }

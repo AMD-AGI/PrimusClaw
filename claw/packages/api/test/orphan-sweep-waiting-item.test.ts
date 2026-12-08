@@ -78,7 +78,7 @@ beforeEach(async () => {
   unreleasedRecord.any = async () => false;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    stopped.push(/\/workloads\/([^/]+)\/stop$/.exec(url)?.[1] ?? url);
+    stopped.push(/\/sandboxes\/([^/]+)$/.exec(url)?.[1] ?? url);
     return new Response("", { status: 200 });
   }) as typeof globalThis.fetch;
   // The DAG row is terminal and nothing in the session is live (as G1-G12); the
@@ -112,7 +112,7 @@ beforeEach(async () => {
   // A parked sandbox with six processes measured running in this idle period.
   const idleSince = Date.now() - 2 * 3_600_000;
   const entry = {
-    status: "ready", provider: "safe-workload", workloadId: "w-1", platformKey: "pk-1",
+    status: "ready", provider: "e2b", workloadId: "w-1", platformKey: "pk-1",
     handsUrl: "http://hands.test", token: "tok-1", keepalive: false,
     idleSince, idleEpoch: idleSince, idleRev: 7,
     bgCheckedAt: Date.now() - 1_000, bgRunning: 6, bgEpoch: idleSince, bgIdleSince: idleSince, bgIdleRev: 7, bgRev: 6,

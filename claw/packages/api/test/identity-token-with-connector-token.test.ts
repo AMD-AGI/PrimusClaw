@@ -58,7 +58,6 @@ describe("a user's access token and a connector's, both switched on", () => {
       IDENTITY_CLIENT_ENABLED: "true", IDENTITY_ISSUER_URL: fake.issuer, IDENTITY_CLIENT_ID: "svc-claw", IDENTITY_CLIENT_SECRET: "s3cret",
       CLAW_IDENTITY_TOKEN_AUTH_ENABLED: "true",
     });
-    delete process.env.CLAW_DEPLOY_MODE;
     delete process.env.CLAW_IDENTITY_TOKEN_INTROSPECT;
     delete process.env.CLAW_CONNECTOR_TOKEN_INTROSPECT;
     const { CLAW_REMOTE_AGENTS_ENABLED } = await import("../src/config.js");

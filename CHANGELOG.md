@@ -414,6 +414,13 @@ release version, and its `appVersion` stays `latest`.
   is the latest work item of the conversation, null when none is left), named as `devenv_list`'s `muted_conversations` names them,
   which now carry `item` too. The personal agent needs the Claw release with this entry: with an older Claw, `/approvals` says
   the setting cannot be reached now.
+- Sandbox: `install.sh` registers the control plane as a service client of the identity provider when
+  `IDENTITY_ADMIN_TOKEN` (a `system-admin` bearer token, such as a system administrator's API key `ak-...`) and `IDENTITY_ADMIN_URL` are set and the identity client Secret
+  is absent, and creates that Secret from the returned `client_id` and `client_secret`. The client is named
+  `IDENTITY_CLIENT_NAME`, else `agent-sandbox-controlplane-<SANDBOX_CLUSTER_ID>`, and may introspect for `agent-sandbox`
+  and ask assertions for `agent-sandbox-admission` with detail type `agent-sandbox-workload`. A client of that name
+  already registered has its secret rotated. An existing Secret with a `client_id` is kept. The identity provider may
+  run in another cluster. No peer version is needed.
 
 ### Changed
 
@@ -439,6 +446,21 @@ release version, and its `appVersion` stays `latest`.
 - Agent Sandbox: the Python SDK and `sandbox-cli` (`sandbox/sdk-python`, package `agent_sandbox`) are removed, with the Sphinx
   site under `docs/` that documented them, its workflow, `make verify-docs` and the pip audit and Dependabot entries. Clients use
   the E2B SDK or the HTTP API.
+- Claw: every sandbox goes through the sandbox control plane's E2B API, with the requesting user's key. Brain creates Hands,
+  app, review and multi-node cluster sandboxes there, waits on `GET /ext/v1/sandboxes/{id}`, finds a session's, a message's or an app
+  run's sandboxes by their `primus-claw/*` labels (`GET /ext/v1/sandboxes?state=running,pending&metadata=...`) and kills them with
+  `DELETE`; the API stops sandboxes and backfills platform facts (from `endPod` or `pods`) the same way.
+  `CLAW_DEPLOY_MODE=kubernetes` is refused at start-up, and `deploy.sh` and `upgrade.sh` refuse a namespace whose
+  `primus-claw-secrets` records it before rendering anything. A release that left `CLAW_DEPLOY_MODE` unset installed the
+  kubernetes (BYOK) mode; its BYOK users and their sessions do not carry over. `E2B_API_URL` (`grantSigningKey.e2bApiUrl`,
+  read by api and brain; empty uses `SAFE_API_URL`) names the control plane, and `SANDBOX_ROUTER_URL` is required: Brain
+  refuses to start without it. Needs the sandbox control plane of this release, with its SandboxGrant CRD applied first and
+  `E2B_LABEL_KEY_PREFIXES` including `primus-claw/` and `team`. `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`,
+  `E2B_CLUSTER_TEMPLATES`, `E2B_HANDS_ENV_NAMES`, `E2B_API_URL` and `E2B_SANDBOX_URL` are recorded in `values.<ns>.env` and
+  re-rendered by `upgrade.sh`. Sandbox handles carry the provider `e2b`; one recorded as `safe-workload` is read as
+  `e2b`. The API offers a requested review a sandbox only when `E2B_REVIEW_TEMPLATE` is set. The browser terminal (`/v1/sessions/:id/terminal`, its ticket and WebSocket routes, the
+  `TERMINAL_*` settings and the `claw_terminal_tickets` schema) is removed: an E2B sandbox has no web terminal. See "Upgrade
+  Note: Sandboxes Through the E2B API" in `claw/deploy/README.md`.
 - Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no
   longer hears that it started and how it ended (the personal agent's two lines, and a "Run completed" card per review), and the
   one who asked no longer hears that it waits for a slot, started or approved but is not merged yet. Instead Claw sends the person
@@ -642,6 +664,21 @@ release version, and its `appVersion` stays `latest`.
   checks high priority on sandbox Workloads admits priority 2 only for an owner who may set high priority in the
   workspace. No peer version is needed.
 ### Fixed
+
+- Claw: a tool call longer than the turn's output budget failed the run after four identical attempts and eight minutes. Brain asks the
+  model for at most 16384 tokens a turn, and the input of a `gh_review_submit` whose `coverage` names 380 changed files is about 18,500:
+  the turn ended at `max_tokens` with the call still being written, the call was never closed, and Brain read it as an empty input
+  (`TOOL_INPUT_EMPTY`), took that for a cut stream and sent the same request again, 5, 15 and 30 s apart, each cut at the same place after about
+  107 s. A turn that ends at its output limit with a tool call half written is now `TOOL_INPUT_MAX_TOKENS`, on the Anthropic and the OpenAI
+  wire alike (on the OpenAI wire, which has no event that closes a call, a call whose arguments are not JSON or lack one its schema requires;
+  a cut call of a tool that requires no argument is no longer run with none), and the loop asks that turn again at once with
+  32768 tokens. Only a Claude model is asked with more, since another model may refuse a budget it does not take; a call cut at 32768, or at
+  a model with no larger budget, ends the turn with that error instead of being repeated. The idle watchdog also stopped counting the silence
+  of a tool call being written as an idle stream: without eager input streaming the API sends a call's input whole, and through the gateway a
+  43 KB call arrived after 113 s of nothing, against a `STREAM_IDLE_TIMEOUT_MS` of 120 s in a deployment. While a tool block is open the
+  limit is now the larger of `STREAM_IDLE_TIMEOUT_MS` and `STREAM_FIRST_BYTE_TIMEOUT_MS` (600 s unless set); every other block keeps
+  `STREAM_IDLE_TIMEOUT_MS`. A call that needs more than 32768 tokens still ends the turn: this does not shorten what a review has to say
+  about a pull request with more than about 600 changed files. Needs no setting, no Helm value and no newer API.
 
 - Connector: a terminal that began a turn and ended it while a heartbeat was looking at what holds the conversations stayed `working` on the
   phone (and what Claw sent to it waited for a turn that was not running) until the next heartbeat. The heartbeat described the conversation

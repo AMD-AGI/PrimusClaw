@@ -71,6 +71,7 @@ async function boot(env: Record<string, string>): Promise<string> {
         DOTENV_CONFIG_PATH: join(PKG, "no-such.env"),
         DOTENV_CONFIG_QUIET: "true",
         NATS_URL: `nats://127.0.0.1:${natsPort}`,
+        SANDBOX_ROUTER_URL: "http://127.0.0.1:1",
         ...env,
       },
     });

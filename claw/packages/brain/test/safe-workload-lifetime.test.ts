@@ -1,29 +1,18 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// The lifetime knob has to reach whichever backend is actually in use.
-//
-// CLAW_DEPLOY_MODE picks the provider -- "kubernetes" gets agent-sandbox, every
-// other value including unset falls to safe-workload -- and the knob was wired
-// to agent-sandbox only. On a `safe` deployment, setting
-// AGENT_SANDBOX_MAX_SESSION_DURATION=48h left every Sandbox on the 24h that
-// SANDBOX_DEFAULT_TIMEOUT_SECONDS put there: no error, no warning, the setting
-// simply did not exist on that path.
-//
-// SaFE's `timeout` answers the same question agent-sandbox's maxSessionDuration
-// does, so that is where it goes -- while measuring it differently: from
-// `Status.StartTime`, with queue time excluded, against an absolute
-// ShutdownTime from creation. Its idle counterpart has nowhere to go and
-// deliberately stays unwired -- see the note on workloadTimeoutSeconds.
+// The run ceiling, AGENT_SANDBOX_MAX_SESSION_DURATION, reaches the SaFE
+// workload as its `timeout`, measured from `Status.StartTime` with queue time
+// excluded.
 //
 // This file imports config under the runner's own (empty) environment, so
 // every assertion here about a *configured* value is necessarily conditional.
-// The set-value behaviour is tested where it can be: config-sandbox-lifetime,
-// -refused, and -safe each own an environment.
+// The set-value behaviour is tested where it can be:
+// config-sandbox-lifetime-refused and -safe each own an environment.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { workloadTimeoutSeconds } from "../src/sandbox/safe-workload-provider.js";
+import { workloadTimeoutSeconds } from "../src/sandbox/e2b-sandbox-provider.js";
 import { goDurationNs, goDurationSeconds } from "../src/config.js";
 import {
   SANDBOX_DEFAULT_TIMEOUT_SECONDS,

@@ -19,7 +19,7 @@ import {
   SANDBOX_SWEEPER_EVICT_AFTER_FAILURES,
 } from "../config.js";
 import { reclaimIdleSessionClusters as realReclaimIdleSessionClusters }
-  from "./multi-node/safe-provider.js";
+  from "./multi-node/e2b-provider.js";
 
 /**
  * Indirection so a test can watch what the sweeper decides to reclaim.
@@ -31,7 +31,7 @@ import { reclaimIdleSessionClusters as realReclaimIdleSessionClusters }
 let reclaimClusters = realReclaimIdleSessionClusters;
 
 export function bindClusterReclaimForTest(
-  fn: (sessionId: string, apiKey: string, messageId?: string, workspaces?: readonly (string | null | undefined)[]) => Promise<number>,
+  fn: (sessionId: string, apiKey: string, messageId?: string) => Promise<number>,
 ): () => void {
   const prev = reclaimClusters;
   reclaimClusters = fn;
@@ -51,7 +51,7 @@ import {
 } from "./registry.js";
 import { isTombstone } from "../tasks/lock.js";
 import { SandboxStopUnavailable } from "./errors.js";
-import { getAgentSandboxProvider, getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import { pingTargetIdentity, unregisterSandbox } from "./keepalive.js";
 import { deleteReclaimHold } from "./reclaim-hold.js";
 import { releaseAdmission } from "./admission.js";
@@ -259,9 +259,7 @@ async function stopNamedSandbox(
   // No instance to address: nothing was stopped, and nothing may be released
   // on the strength of it.
   if (!inst) return "unavailable";
-  const provider = inst.provider === "agent-sandbox"
-    ? getAgentSandboxProvider()
-    : getSafeWorkloadProvider();
+  const provider = getE2bSandboxProvider();
   for (let attempt = 1; ; attempt++) {
     // Before EVERY attempt, not once before the loop. A stop that comes back
     // 503 is retried after a wait, and that wait is long enough to stop being
@@ -457,9 +455,7 @@ export async function destroyHands(
         );
       } else if (platformKey && messageId) {
         await withCeiling(
-          reclaimClusters(sessionId, platformKey, messageId, [
-            String((target as { namespace?: string }).namespace ?? (ownsRecorded ? recorded.identity?.namespace : "") ?? ""),
-          ]),
+          reclaimClusters(sessionId, platformKey, messageId),
           CLUSTER_CASCADE_CEILING_MS,
           "mn cluster cascade",
         ).catch((e: unknown) => {
@@ -514,8 +510,8 @@ export async function destroyHands(
     logger.warn(
       {
         sessionId,
-        stoppedWorkload: target.workloadId || target.sandboxName,
-        recordedWorkload: recorded.identity?.workloadId || recorded.identity?.sandboxName,
+        stoppedWorkload: target.workloadId,
+        recordedWorkload: recorded.identity?.workloadId,
         recordedState: recorded.state,
       },
       "sandbox.destroy.left_session_entry",
@@ -555,7 +551,7 @@ export async function destroyHands(
     // a stale record the bucket TTL removes on its own, so the entry is left
     // behind and said out loud instead.
     logger.warn(
-      { sessionId, workloadId: target.workloadId || target.sandboxName },
+      { sessionId, workloadId: target.workloadId },
       "sandbox.destroy.entry_left_after_stop",
     );
     // The slot stays out: a binding still in the bucket under this identity is
@@ -1034,10 +1030,8 @@ async function sweepStaleHandsPass(): Promise<void> {
       //    a non-owner's heartbeat across twice the 5-minute TTL and expired
       //    only once that heartbeat stopped. So the entry is pinned alive by
       //    precisely the tasks that do not own it.
-      //  - SaFE's Workload has no idle timeout. This repo states that twice
-      //    already -- config.ts, where AGENT_SANDBOX_SESSION_TIMEOUT is refused
-      //    outside kubernetes mode, and safe-workload-provider.ts, where
-      //    `workloadTimeoutSeconds` says the same thing. `timeout` runs whether
+      //  - SaFE's Workload has no idle timeout (see `workloadTimeoutSeconds` in
+      //    e2b-sandbox-provider.ts). `timeout` runs whether
       //    or not anyone is using the sandbox and
       //    `ttlSecondsAfterFinished` is cleanup after it ends. The only thing
       //    actually behind an abandoned workload is that absolute timeout,
@@ -1264,7 +1258,7 @@ async function sweepIdleMultiNodeClustersPass(): Promise<void> {
 
       scanned += 1;
       try {
-        reclaimed += await reclaimClusters(sessionId, platformKey, undefined, [String(info.namespace ?? "")]);
+        reclaimed += await reclaimClusters(sessionId, platformKey);
       } catch (err) {
         logger.warn({ err, sessionId }, "mn_sweeper.session_failed");
       }
@@ -1365,8 +1359,7 @@ export function classifySandboxFailure(msg: string): string | null {
   if (/multi-node workload .* not ready within/i.test(msg)) return "mn_cluster_timeout";
   if (/RayJob create failed/i.test(msg)) return "rayjob_create_failed";
   if (/multi-node (request )?requires/i.test(msg)) return "rayjob_config_invalid";
-  if (/model is required/i.test(msg) || /multi-node infera request requires/i.test(msg)) {
-    return "infera_model_missing";
-  }
+  // mn_model_missing, mn_config_invalid and infera_model_missing are
+  // SandboxFailure codes. The runner reads those off the error.
   return null;
 }

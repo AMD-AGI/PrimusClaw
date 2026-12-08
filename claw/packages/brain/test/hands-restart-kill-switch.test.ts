@@ -24,7 +24,7 @@ const { bindContainerProbeEffects } = await import("../src/sandbox/container-pro
 test("the kill switch stops a restart before it reaches the container", async () => {
   let execCalls = 0;
   const restore = bindContainerProbeEffects({
-    readHandsEntry: async () => ({ provider: "safe-workload", workloadId: "wl-1" }),
+    readHandsEntry: async () => ({ provider: "e2b", workloadId: "wl-1" }),
     exec: async () => { execCalls++; return { exitCode: 0, stdout: "", stderr: "" }; },
   });
   try {
@@ -32,7 +32,7 @@ test("the kill switch stops a restart before it reaches the container", async ()
       sessionId: "s-1",
       handsUrl: "http://sandbox:9100",
       token: "tok",
-      entry: { provider: "safe-workload", workloadId: "wl-1" },
+      entry: { provider: "e2b", workloadId: "wl-1" },
     });
 
     assert.equal(result.ok, false);
@@ -54,7 +54,7 @@ test("the kill-switch refusal is marked `refused`, which is what makes the calle
     sessionId: "s-1",
     handsUrl: "http://sandbox:9100/mcp",
     token: "tok",
-    entry: { provider: "safe-workload", workloadId: "wl-1" },
+    entry: { provider: "e2b", workloadId: "wl-1" },
   });
   assert.equal(r.ok, false);
   assert.equal(r.detail, "restart_disabled");

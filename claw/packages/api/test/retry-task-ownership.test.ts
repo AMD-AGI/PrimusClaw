@@ -36,7 +36,7 @@ async function seedOriginal(sandbox: SandboxHandle | null) {
 }
 
 for (const sandbox of [
-  { provider: "safe-workload", handle: "workload-a" },
+  { provider: "e2b", handle: "workload-a" },
   { provider: "agent-sandbox", handle: "agent-a" },
   null,
 ] satisfies Array<SandboxHandle | null>) {

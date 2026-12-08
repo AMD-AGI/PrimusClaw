@@ -220,7 +220,7 @@ test("but the turn that does provision still reports the workload it minted", as
   assert.deepEqual(factsAsked.map((a) => a[0]), [OWN_WORKLOAD]);
   assert.deepEqual(
     renewals.at(-1)?.sandbox,
-    { provider: "safe-workload", handle: OWN_WORKLOAD },
+    { provider: "e2b", handle: OWN_WORKLOAD },
     `the run's own workload still reaches the row: ${
       JSON.stringify(renewals.map((r) => r.sandbox))}`,
   );

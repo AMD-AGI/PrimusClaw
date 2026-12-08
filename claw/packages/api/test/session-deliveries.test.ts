@@ -20,7 +20,6 @@ import { Readable } from "node:stream";
 import Fastify, { type FastifyInstance } from "fastify";
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 
-process.env.CLAW_DEPLOY_MODE = "kubernetes";
 
 const { registerSessionDeliveryRoutes, SIGNED_IN_METHODS } = await import("../src/routes/session-deliveries.js");
 const { registerSessionRoutes } = await import("../src/routes/sessions.js");

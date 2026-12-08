@@ -122,7 +122,7 @@ describe("B4 index.ts starts nothing around the switch", () => {
 
   test("off: the refusal comes first, then request delivery stops and the line is logged", () => {
     const main = index.slice(index.indexOf("async function main()"));
-    assert.match(main, /^async function main\(\) \{\n {2}validateStartupConfig\(\);\n {2}assertApiBackgroundSetting\(\);\n/);
+    assert.match(main, /^async function main\(\) \{\n {2}validateStartupConfig\(\);\n {2}assertDeployMode\(\);\n {2}assertApiBackgroundSetting\(\);\n/);
     assert.match(main, /if \(!background\) \{\n {4}deliverNotificationsOnRequest\(false\);\n {4}logBackgroundOff\(logger\);\n {2}\}/);
   });
 

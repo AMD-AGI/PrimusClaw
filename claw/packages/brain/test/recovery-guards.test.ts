@@ -1,20 +1,17 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Four guards that were written but did not guard anything.
+// Guards that were written but did not guard anything.
 //
 // Each is small on its own, and each fails silently, which is why none of them
 // showed up in a suite that otherwise covers this area well: a kill switch that
-// disables a third of a feature, a token check that can only answer no, a
-// throttle keyed on a counter that changes every time, and an address assembled
-// with an empty namespace that turns into a `dead` verdict.
+// disables a third of a feature, a token check that can only answer no, and a
+// throttle keyed on a counter that changes every time.
 
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { StringCodec } from "nats";
-import { instanceFromEntry } from "../src/sandbox/container-probe.js";
 import { bindDagHandleKvForTest, isValidDagHandleToken } from "../src/sandbox/handles.js";
-import { AGENT_SANDBOX_NAMESPACE } from "../src/config.js";
 
 const sc = StringCodec();
 let restore: (() => void) | null = null;
@@ -22,35 +19,6 @@ let restore: (() => void) | null = null;
 afterEach(() => {
   restore?.();
   restore = null;
-});
-
-test("an agent-sandbox entry with no namespace is unusable, not dead", () => {
-  // `namespace: entry.namespace || ""` built `/v1/namespaces//code-interpreters/
-  // ...`, which the Router cannot resolve. The 404 read as exec_sandbox_gone,
-  // and that is the one verdict allowed to destroy a live container.
-  const inst = instanceFromEntry("s-1", {
-    provider: "agent-sandbox",
-    sessionId: "s-1",
-    sandboxName: "box-1",
-  });
-
-  if (AGENT_SANDBOX_NAMESPACE) {
-    assert.equal(inst?.namespace, AGENT_SANDBOX_NAMESPACE,
-      "a missing namespace falls back the way the safe-workload branch always has");
-  } else {
-    assert.equal(inst, null,
-      "an entry that cannot be addressed must not be turned into an exec that 404s");
-  }
-});
-
-test("an agent-sandbox entry that names its namespace keeps it", () => {
-  const inst = instanceFromEntry("s-1", {
-    provider: "agent-sandbox",
-    sessionId: "s-1",
-    sandboxName: "box-1",
-    namespace: "team-a",
-  });
-  assert.equal(inst?.namespace, "team-a");
 });
 
 /** The shape DagHandleMap.create writes: one row per DAG, keyed by handle. */

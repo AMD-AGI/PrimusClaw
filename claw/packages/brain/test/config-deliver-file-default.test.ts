@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Whether `deliver_file` is on when the deployment does not say. Its download
- * answers only an interactive sign-in, which kubernetes/BYOK mode has only with
- * identity tokens, so there it is off unless the operator turns it on. Config
- * reads the environment once at import, so each row is its own process.
+ * Whether `deliver_file` is on when the deployment does not say. Config reads
+ * the environment once at import, so each row is its own process.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -19,7 +17,6 @@ const CONFIG = fileURLToPath(new URL("../src/config.ts", import.meta.url));
 
 async function enabledUnder(env: Record<string, string>): Promise<string> {
   const base = { ...process.env };
-  delete base.CLAW_DEPLOY_MODE;
   delete base.DELIVER_FILE_ENABLED;
   const { stdout } = await run(process.execPath, [
     TSX, "--eval", `import(${JSON.stringify(CONFIG)}).then((c) => console.log("DELIVER_FILE_ENABLED=" + c.DELIVER_FILE_ENABLED))`,
@@ -27,12 +24,10 @@ async function enabledUnder(env: Record<string, string>): Promise<string> {
   return stdout.match(/DELIVER_FILE_ENABLED=(\w+)/)?.[1] ?? `no answer in: ${stdout}`;
 }
 
-test("deliver_file defaults to on in SaFE mode and off in kubernetes mode; an explicit setting wins in either", async () => {
+test("deliver_file defaults to on; an explicit setting wins", async () => {
   const rows: Array<[string, Record<string, string>, string]> = [
-    ["safe, unset", {}, "true"],
-    ["safe, explicit off", { DELIVER_FILE_ENABLED: "false" }, "false"],
-    ["kubernetes, unset", { CLAW_DEPLOY_MODE: "kubernetes" }, "false"],
-    ["kubernetes, explicit on", { CLAW_DEPLOY_MODE: "kubernetes", DELIVER_FILE_ENABLED: "true" }, "true"],
+    ["unset", {}, "true"],
+    ["explicit off", { DELIVER_FILE_ENABLED: "false" }, "false"],
   ];
   for (const [name, env, want] of rows) assert.equal(await enabledUnder(env), want, name);
 });

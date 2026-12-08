@@ -36,7 +36,6 @@ import type { FastifyInstance } from "fastify";
 process.env.CLAW_GITHUB_REVIEW_ENABLED = "true";
 process.env.CLAW_GITHUB_REVIEW_MCP_SECRET = "t".repeat(40);
 process.env.CLAW_GITHUB_REVIEW_MCP_URL = "http://api.internal.example:8200/v1/internal/github-review/mcp";
-process.env.CLAW_DEPLOY_MODE = "safe";
 process.env.TASK_DISPATCH_STAGE_TIMEOUT_MS = "200";
 
 type Mod<T> = T extends Promise<infer U> ? U : never;

@@ -95,17 +95,17 @@ function echoKv(): { kv: KV; last: () => Record<string, unknown> | null } {
 /** A provider whose sandbox comes up cleanly on the first try. */
 function stubProvider(): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create() {
       return {
-        provider: "safe-workload", id: "wl-created", sandboxName: "wl-created",
+        provider: "e2b", id: "wl-created", sandboxName: "wl-created",
         namespace: "ns-test", handsBaseUrl: "", platformKey: "pk",
       };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
 }
 
 const REQUEST = {

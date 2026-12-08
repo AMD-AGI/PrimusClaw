@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+import { retiredDeployModeProblem } from "@claw/utils";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import cookie from "@fastify/cookie";
@@ -58,7 +59,6 @@ import { a2aPushEnabled } from "./routes/a2a-flags.js";
 import { startA2aPushWorker } from "./routes/a2a-push.js";
 import { registerSystemEnvVarRoutes, publishSystemEnvToKv } from "./routes/system-env-vars.js";
 import { registerSandboxAdminRoutes } from "./routes/sandbox-admin.js";
-import { registerTerminalRoutes } from "./routes/terminal.js";
 import { registerMcpRoutes } from "./routes/mcp.js";
 import { registerGithubReviewRoutes } from "./github-review/mcp.js";
 import { registerGithubMcpRoutes } from "./github-mcp/mcp.js";
@@ -166,6 +166,14 @@ function assertNoSharedIdentityBypass(): void {
   );
 }
 
+/** Refuse a deployment mode this build does not support (CLAW_DEPLOY_MODE). */
+function assertDeployMode(): void {
+  const problem = retiredDeployModeProblem();
+  if (problem === null) return;
+  logger.error({ CLAW_DEPLOY_MODE: process.env.CLAW_DEPLOY_MODE }, "startup.deploy_mode_refused");
+  throw new Error(problem);
+}
+
 /**
  * Refuse identity auth without LLM_KEY_SOURCE=platformKey: IdentityVerifier leaves
  * virtualKey empty, so virtualKey mode would silently fall back to the deployment key.
@@ -244,6 +252,7 @@ function assertApiBackgroundSetting(): void {
 
 async function main() {
   validateStartupConfig();
+  assertDeployMode();
   assertApiBackgroundSetting();
   // HTTP only: no loop below starts, and a request asks this process to deliver nothing (startup/background.ts).
   const background = CLAW_API_BACKGROUND.on === true;
@@ -437,7 +446,6 @@ async function main() {
   await registerGithubMcpRoutes(app);
   await registerSystemEnvVarRoutes(app);
   await registerSandboxAdminRoutes(app);
-  await registerTerminalRoutes(app);
   await registerMcpRoutes(app);
   await registerInternalTaskRoutes(app);
   await registerInternalRunRoutes(app);

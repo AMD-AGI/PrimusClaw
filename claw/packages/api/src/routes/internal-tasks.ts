@@ -202,7 +202,7 @@ async function writeRunOwnership(taskId: string, body: TaskEventBody): Promise<b
         taskId, brainId || null, workloadId || null, RENEWABLE_STATUSES,
         attemptId ?? null, body.delivery_seq ?? 0, body.delivery_count ?? 0,
         body.claim_count ?? 0,
-        workloadId ? JSON.stringify({ provider: "safe-workload", handle: workloadId }) : null,
+        workloadId ? JSON.stringify({ provider: "e2b", handle: workloadId }) : null,
       ],
     );
     return (r.rowCount ?? 0) > 0;
@@ -356,7 +356,7 @@ async function recordLeaseSandbox(
               EXISTS (SELECT 1 FROM written) AS written`,
       [
         taskId, brainId,
-        sandbox.provider === "safe-workload" ? sandbox.handle : null,
+        sandbox.provider === "e2b" ? sandbox.handle : null,
         JSON.stringify(sandbox), RENEWABLE_STATUSES,
         fence ? fence.attemptId : null,
         generation,

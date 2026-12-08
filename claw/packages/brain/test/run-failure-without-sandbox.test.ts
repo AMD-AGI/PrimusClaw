@@ -92,11 +92,11 @@ async function runTurn(o: {
   const opens = o.opens ?? (o.open ? [o.open] : []);
   let opened = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop() {},
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
   const naks: number[] = [];
   const msg = {
     seq: 1, info: { deliveryCount: o.deliveryCount ?? 1 }, ack() {}, nak(ms: number) { naks.push(ms); }, working() {}, term() {},

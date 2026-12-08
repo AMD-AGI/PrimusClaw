@@ -25,7 +25,7 @@ import { createHash, randomUUID } from "node:crypto";
 import pino from "pino";
 import { readTrustedSessionCredentials } from "../auth/sealed-session-credentials.js";
 import {
-  CLAW_ASSISTANT_ENABLED, CLAW_DEPLOY_MODE, CLAW_TRIGGER_TOOLS_ENABLED, CLAW_TRIGGERS_ENABLED, CLAW_USER_SKILLS_ENABLED, TRIGGER_MAX_PER_USER,
+  CLAW_ASSISTANT_ENABLED, CLAW_TRIGGER_TOOLS_ENABLED, CLAW_TRIGGERS_ENABLED, CLAW_USER_SKILLS_ENABLED, TRIGGER_MAX_PER_USER,
   TRIGGER_MIN_INTERVAL_MINUTES,
 } from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
@@ -306,7 +306,7 @@ export async function triggerCreateTool(claims: AssistantTokenClaims, args: Reco
     // The lock the user's other assistant writes take: two proposals meet the limits one after the other.
     await q("SELECT 1 FROM claw_assistants WHERE user_id = $1 FOR UPDATE", [userId]);
     const router = (await q("SELECT config FROM claw_sessions WHERE session_id = $1", [claims.sid])).rows[0] as { config: unknown } | undefined;
-    if (CLAW_DEPLOY_MODE !== "kubernetes" && !readTrustedSessionCredentials(router?.config).platformKey) {
+    if (!readTrustedSessionCredentials(router?.config).platformKey) {
       throw new ToolRefused("no_credentials", "the user's key has not reached the assistant yet, so nothing could run on their behalf later: ask them to send a message first");
     }
     const count = Number((await q("SELECT COUNT(*)::int AS n FROM claw_triggers WHERE owner_user_id = $1", [userId])).rows[0].n);
@@ -533,7 +533,7 @@ export async function decideConfirmation(input: {
       const stamped = readTrustedSessionCredentials(router?.config);
       creds = { platformKey: stamped.platformKey, virtualKey: stamped.llmApiKey, userName: input.creds?.userName || input.userId };
     }
-    if (CLAW_DEPLOY_MODE !== "kubernetes" && !creds.platformKey) {
+    if (!creds.platformKey) {
       return outcome(await close("failed", { error: "no_credentials", message: "no key of yours reached Claw, so nothing could run on your behalf later" }), true);
     }
     const created = await insertTrigger(input.userId, parsed.input, sealTriggerCredentials(creds), null, q);

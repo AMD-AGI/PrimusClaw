@@ -10,7 +10,6 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 
-process.env.CLAW_DEPLOY_MODE = "safe";
 process.env.SAFE_API_URL = "http://safe.example.invalid";
 
 const { db } = await import("../src/infra/db.js");

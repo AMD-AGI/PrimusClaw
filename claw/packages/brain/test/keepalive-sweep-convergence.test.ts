@@ -77,7 +77,7 @@ function storeKv(initial: Record<string, unknown>): {
 
 const CLOSING_HANDLE = {
   status: "closing",
-  provider: "safe-workload" as const,
+  provider: "e2b" as const,
   workloadId: "wl-stuck",
   platformKey: "pk",
   namespace: "ns",
@@ -97,12 +97,12 @@ test("a stop that cannot succeed is not retried on every sweep", async () => {
   bindHandsKv(kv);
   let stops = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop() { stops += 1; throw new Error("control plane unavailable"); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     for (let sweep = 0; sweep < 4; sweep++) {
@@ -145,7 +145,7 @@ test("a stop retried after its backoff still gets its next attempt", async () =>
   bindHandsKv(kv);
   let stops = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop() {
@@ -153,7 +153,7 @@ test("a stop retried after its backoff still gets its next attempt", async () =>
       if (stops === 1) throw new Error("control plane unavailable");
     },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     let now = 1_000_000;
@@ -183,7 +183,7 @@ test("the jobs probe budget covers the status read, not only the roster fetch", 
   // answers slowly spends its own timeout on top of the budget, and the idle
   // expiry phase that awaits this probe is bounded by neither number.
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() {
       await new Promise((r) => setTimeout(r, 5_000));
@@ -191,13 +191,13 @@ test("the jobs probe budget covers the status read, not only the roster fetch", 
     },
     async stop() {},
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   try {
     const started = Date.now();
     await assert.rejects(
       inspectSandboxJobs(
         {
-          provider: "safe-workload",
+          provider: "e2b",
           workloadId: "wl-slow",
           platformKey: "pk",
           namespace: "ns",
@@ -250,12 +250,12 @@ test("the idle-expiry budget bars teardowns rather than merely being declared", 
   bindHandsKv(kv);
   let stops = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop() { stops += 1; },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({
@@ -312,7 +312,7 @@ test("the idle-expiry budget bars idle reclamations, not only closing teardowns"
     store.set(`hands.sess-idle-${i}`, {
       value: sc.encode(JSON.stringify({
         status: "ready",
-        provider: "safe-workload",
+        provider: "e2b",
         workloadId: `wl-idle-${i}`,
         platformKey: "pk",
         namespace: "ns",
@@ -352,12 +352,12 @@ test("the idle-expiry budget bars idle reclamations, not only closing teardowns"
   bindHandsKv(kv);
   let stops = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop() { stops += 1; },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({

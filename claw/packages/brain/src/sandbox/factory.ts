@@ -2,36 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Sandbox provider factory. safe mode → SafeWorkloadProvider (SaFE Workload
- * API); kubernetes mode → AgentSandboxProvider (PrimusClaw/Sandbox router).
- * Providers are singletons.
+ * Sandbox provider factory: E2bSandboxProvider (SaFE Workload API), held as
+ * a singleton.
  */
 
-import { CLAW_DEPLOY_MODE } from "../config.js";
 import type { SandboxProvider } from "./provider.js";
-import { AgentSandboxProvider } from "./agent-sandbox-provider.js";
-import { SafeWorkloadProvider } from "./safe-workload-provider.js";
+import { E2bSandboxProvider } from "./e2b-sandbox-provider.js";
 
-let agentSandbox: SandboxProvider | null = null;
 let safeWorkload: SandboxProvider | null = null;
 
-export function getAgentSandboxProvider(): SandboxProvider {
-  if (!agentSandbox) agentSandbox = new AgentSandboxProvider();
-  return agentSandbox;
-}
-
-export function getSafeWorkloadProvider(): SandboxProvider {
-  if (!safeWorkload) safeWorkload = new SafeWorkloadProvider();
+/** Returns the SaFE workload provider singleton. */
+export function getE2bSandboxProvider(): SandboxProvider {
+  if (!safeWorkload) safeWorkload = new E2bSandboxProvider();
   return safeWorkload;
 }
 
-/** Returns the sandbox provider for the active deploy mode. */
-export function getSandboxProvider(): SandboxProvider {
-  return CLAW_DEPLOY_MODE === "kubernetes" ? getAgentSandboxProvider() : getSafeWorkloadProvider();
-}
-
 /**
- * Override the provider singletons; returns the call that puts them back.
+ * Override the provider singleton; returns the call that puts it back.
  *
  * The same seam bindContainerProbeEffects and bindHandsKv offer, for the reason
  * they exist: teardown's behaviour is decided entirely by what `stop` does, and
@@ -40,12 +27,9 @@ export function getSandboxProvider(): SandboxProvider {
  * this deployment cannot issue at all -- were untestable.
  */
 export function bindSandboxProviders(over: {
-  agentSandbox?: SandboxProvider;
   safeWorkload?: SandboxProvider;
 }): () => void {
-  const prevAgent = agentSandbox;
   const prevSafe = safeWorkload;
-  if (over.agentSandbox) agentSandbox = over.agentSandbox;
   if (over.safeWorkload) safeWorkload = over.safeWorkload;
-  return () => { agentSandbox = prevAgent; safeWorkload = prevSafe; };
+  return () => { safeWorkload = prevSafe; };
 }

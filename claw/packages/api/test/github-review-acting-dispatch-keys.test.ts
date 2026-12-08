@@ -25,9 +25,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 process.env.CLAW_GITHUB_REVIEW_ENABLED = "true";
 process.env.CLAW_GITHUB_REVIEW_MCP_SECRET = "t".repeat(40);
 process.env.TASK_DISPATCH_STAGE_TIMEOUT_MS = "200";
-process.env.CLAW_DEPLOY_MODE = "safe";
 // The deployment's CPU sandbox workspace, where a requested review's sandbox goes (D5, D6); without one such a review has no sandbox tools.
 process.env.SANDBOX_CPU_NAMESPACE = "pool-cpu";
+process.env.E2B_REVIEW_TEMPLATE = "e2b-claw-review";
 process.env.CLAW_GITHUB_REVIEW_EFFORT = "high"; // left over from a deployment that set it: no longer read, a turn carries only its session's own effort
 
 const { db } = await import("../src/infra/db.js");

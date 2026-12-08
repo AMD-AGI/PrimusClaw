@@ -181,29 +181,6 @@ test("a handle for a different workload is left untouched", async () => {
   assert.deepEqual(calls.deleted, []);
 });
 
-test("agent-sandbox idle marking compares its full identity", async () => {
-  const { kv, calls } = stubKv({
-    entry: {
-      status: "ready",
-      provider: "agent-sandbox",
-      sessionId: "agent-session",
-      sandboxName: "sandbox-b",
-      namespace: "ns",
-    },
-  });
-
-  const result = await markHandsIdle(kv, SID, {
-    provider: "agent-sandbox",
-    sessionId: "agent-session",
-    sandboxName: "sandbox-a",
-    namespace: "ns",
-  });
-
-  assert.deepEqual(result, { outcome: "skipped", reason: "other_sandbox" });
-  assert.deepEqual(calls.updated, []);
-  assert.deepEqual(calls.deleted, []);
-});
-
 test("a lost write race is recognised as one, not as a KV error", () => {
   // Two callers depend on this distinction, and both do something harmful if it
   // regresses: markHandsIdle above would delete an entry the winner just wrote,
@@ -249,7 +226,7 @@ test("both writers of an idle period leave the handle in one shape", async () =>
   // them, the fleet acts on a verdict from a period that has already ended.
   const HELD = {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "w1",
     handsUrl: "http://sandbox:9100/mcp",
     token: "tok",

@@ -32,6 +32,10 @@ cluster by passing `--insecure-sandbox`, which deploys the sandbox control plane
 with **no authentication at all**. Do not do this on any cluster that is shared
 or reachable from a network you do not control.
 
+Claw requires `AUTH_INTERNAL_TOKEN` in every mode, `--insecure-sandbox`
+included: set it in `claw/deploy/values.<ns>.env` or the environment. Install
+stops without it.
+
 ## Usage
 
 ```bash

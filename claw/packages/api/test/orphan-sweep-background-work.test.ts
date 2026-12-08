@@ -77,7 +77,7 @@ beforeEach(() => {
   unreleasedRecord.any = async () => false;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    stopped.push(/\/workloads\/([^/]+)\/stop$/.exec(url)?.[1] ?? url);
+    stopped.push(/\/sandboxes\/([^/]+)$/.exec(url)?.[1] ?? url);
     return new Response("", { status: 200 });
   }) as typeof globalThis.fetch;
 });
@@ -148,7 +148,7 @@ const IDLE_SINCE = Date.now() - 60_000;
 function parkedEntry(workloadId: string, extra: Record<string, unknown> = {}) {
   return {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId,
     platformKey: "pk-1",
     handsUrl: "http://hands.test",

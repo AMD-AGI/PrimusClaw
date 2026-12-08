@@ -23,20 +23,20 @@ The agent (prompt) runs in **brain**, not in the container. Brain reaches the Po
 
 EnvD is a long-lived HTTP server. User commands exiting does not stop EnvD. The `codeinterpreter` container stopping means EnvD itself exited (crash, OOM, node loss), not that user work finished.
 
-Multi-node GPU work is a **separate** SaFE Workload (InferaDeployment or RayJob), created only when the prompt has `--nodes >= 2` and an explicit `--mn-backend`. `ray.init()` inside the container is not a platform RayJob. Idle detection does not use that Workload's phase.
+Multi-node GPU work is a **separate** E2B cluster sandbox, created from the cluster template of its backend (`E2B_CLUSTER_TEMPLATES`) only when the prompt has `--nodes >= 2` and an explicit `--mn-backend`. `ray.init()` inside the container is not a platform RayJob. Idle detection does not use that Workload's phase.
 
 ## Current management flow
 
 ```mermaid
 sequenceDiagram
     participant Brain
-    participant SaFE as SaFE Workload API
+    participant CP as Sandbox control plane (E2B API)
     participant Router
     participant EnvD
     participant Hands
 
-    Brain->>SaFE: create sandbox Workload
-    SaFE->>SaFE: Pod Running, phase Running
+    Brain->>CP: POST /sandboxes
+    Brain->>CP: GET /ext/v1/sandboxes/{id} until phase Running
     Brain->>Router: POST /api/execute start Hands
     Router->>EnvD: execute
     EnvD->>Hands: /tmp/.hands-binary
@@ -51,8 +51,8 @@ sequenceDiagram
 ### Create
 
 1. Brain parses the task (workspace, image, timeout, optional multi-node flags).
-2. Brain creates a SaFE sandbox Workload. SaFE creates the Sandbox CR and Pod.
-3. Brain waits until Workload phase is `Running`.
+2. Brain creates the sandbox through the control plane's E2B API (`POST /sandboxes`, the Hands template). The control plane creates the Workload and its Pod.
+3. Brain waits on `GET /ext/v1/sandboxes/{id}` until the phase is `Running`.
 4. Brain starts Hands through Router → EnvD execute and writes `hands.<sid>` in KV.
 
 ### While the session uses the sandbox
@@ -63,7 +63,7 @@ sequenceDiagram
 
 ### Keepalive and reclaim (current)
 
-Brain owns sandbox lifetime. There is **no** sandbox controlplane idle-GC switch: the controller is not wired, and `--enable-idle-gc` / `ENABLE_SANDBOX_IDLE_GC` are not accepted. An idle Sandbox is held until Brain reclaim or its own `ShutdownTime` / SaFE `timeout`.
+Brain owns sandbox lifetime. There is **no** sandbox controlplane idle-GC switch: the controller is not wired, and `--enable-idle-gc` / `ENABLE_SANDBOX_IDLE_GC` are not accepted. An idle Sandbox is held until Brain reclaim or its own `ShutdownTime` / sandbox `timeout`.
 
 Brain keepalive (default interval 60s) pings sandboxes with `keepalive: true` via a control-plane status read (no container exec). Soft / unknown control-plane states are not treated as keepalive failures.
 
@@ -71,7 +71,7 @@ After a task parks, `keepalive` is set false. Keepalive then probes EnvD `GET /a
 
 ### Stop
 
-Brain `destroyHands` stops the SaFE sandbox Workload and clears KV. The same message-terminal path tears down that message's multi-node Infera/RayJob. Teardown follows message terminal, not whether the remote Workload is still Running.
+Brain `destroyHands` kills the sandbox (`DELETE /sandboxes/{id}`) and clears KV. The same message-terminal path kills that message's multi-node cluster sandboxes, found by their `primus-claw/message-id` label. Teardown follows message terminal, not whether the remote Workload is still Running.
 
 ## What "no user task process" means
 
@@ -131,9 +131,9 @@ HTTP 404 / 405 / 501 on `GET /api/jobs` means this EnvD has no jobs roster (typi
 
 Brain owns sandbox lifetime. Sandbox controlplane idle-GC is not available (not wired; no enable flag). Redis `LastActivity` is list/sort metadata only and is not refreshed for lifetime policy.
 
-### SaFE failure is sandbox failure, returned to the frontend
+### Sandbox failure, returned to the frontend
 
-When the SaFE **sandbox** Workload reaches a terminal phase (Failed / Stopped / Succeeded / Terminated / Cancelled, including OOM, non-zero container exit, platform `timeout`), the **sandbox is failed**, not idle-reclaimed:
+When the **sandbox** Workload reaches a terminal phase (Failed / Stopped / Succeeded / Terminated / Cancelled, including OOM, non-zero container exit, platform `timeout`), the **sandbox is failed**, not idle-reclaimed:
 
 - Brain raises `SandboxProvisionTerminalError` (or the keepalive probe takes the same failure path after `terminal`).
 - It emits `sandboxStatus` (`status: failed` plus a stable `reason`).
@@ -147,7 +147,7 @@ That terminal phase is the sandbox Pod / codeinterpreter, not InferaDeployment o
 
 - **Pending** (queued, unschedulable): no idle release.
 - A sandbox that is not yet Running does not enter DRAINING / QUIESCED.
-- Pending ends only by becoming Running, a SaFE sandbox terminal failure, or the Pending timeout below.
+- Pending ends only by becoming Running, a sandbox terminal failure, or the Pending timeout below.
 
 When there is no in-flight message or tool call and `GET /api/jobs` shows no user tasks, Brain parks with `keepalive:false` and `idleSince`, and records `quiescedAt` on the first confirmed empty roster. After `SANDBOX_IDLE_REUSE_SECONDS` (default 15 minutes) from that quiesce stamp, a destroy pass **must** sync-probe `count == 0` again before CAS `ready` → `closing`. A new message clears idle markers. `unavailable` and `tracking_lost` do not trigger reclaim (workload hard timeout is the backstop). Multi-node GPU clusters are torn down after the sandbox stops (or immediately on `sessionDeleted` parks).
 
@@ -174,7 +174,7 @@ QUIESCED     the idle window, from quiescedAt
 CLOSING      not reusable; retry stop until the workload is gone
 ```
 
-That window means the **sandbox is Running, every user-task PID registered through `/api/execute` has exited, and there is no new message**. A still-running remote cluster does not extend this clock. `ttlSecondsAfterFinished` does not implement it. SaFE `timeout` is a hard cap on a Running Workload.
+That window means the **sandbox is Running, every user-task PID registered through `/api/execute` has exited, and there is no new message**. A still-running remote cluster does not extend this clock. `ttlSecondsAfterFinished` does not implement it. The sandbox `timeout` is a hard cap on a Running Workload.
 
 ### Pending timeout (existing; not the idle window)
 
@@ -184,12 +184,12 @@ Claw has a separate queue cap, unrelated to the idle window:
 |--------|---------|------|
 | `SANDBOX_IDLE_REUSE_SECONDS` | **15 minutes** (`900`) | Running sandbox, empty `GET /api/jobs`, no in-flight message. Clock starts at `quiescedAt`. Then CAS `ready`→`closing` and `destroyHands`. The API's orphan sweep reads the same setting and does not stop a parked sandbox inside the window (a finished turn's DAG row being terminal is the normal state of a sandbox waiting for the next message); after the window either side may reclaim it. Each parked sandbox holds its workload for up to this long after the session's last turn, so this is also the capacity knob: lower it to return workloads sooner at the cost of more cold starts. |
 | `WAITING_ITEM_SANDBOX_RELEASE_SECONDS` (API) | **15 minutes** (`900`, at least `60`) | Background shells keep a parked sandbox for as long as they run, except the sandbox of a work item's worker whose item waits for a person (`needs_you`) or is `done`: once nothing is queued for its session and its last run and the item's last change are this long ago, the API's orphan sweep stops it like any other orphan. The item and the session stay; the next turn (the person's answer) starts a fresh sandbox. |
-| `SANDBOX_PENDING_TIMEOUT_SECONDS` | **3 hours** | Sandbox Workload **phase=Pending** queued longer than this → terminal failure `sandbox_pending_timeout` to the frontend. For the sandbox a run opens, the same ceiling bounds a wait for capacity after admission: a node being added (`TriggeredScaleUp`), or an autoscaler that says capacity can come (an account at the scheduler's per-user limit, a node being given back, a pool at its limit that releases an idle node; the list is `CAPACITY_WAIT_PHRASES` in `sandbox/workload-stall.ts`). A request that names its own `timeout` waits at most that timeout less `SANDBOX_MIN_RUN_SECONDS`. The clock stops after leaving Pending (scheduled). Image pull is not Pending. `0` waits on the queue indefinitely. |
-| `SANDBOX_MIN_RUN_SECONDS` | **1 hour** (`3600`) | How much of a request's own `timeout` is kept for the run when its sandbox waits for capacity: it waits at most `timeout` less this (half of a `timeout` shorter than twice this), and never past `SANDBOX_PENDING_TIMEOUT_SECONDS`. SaFE starts a sandbox's lifetime when it admits the workload, so a wait after admission is spent out of the run's own time; this keeps some of it. |
-| `SANDBOX_START_TIMEOUT_SECONDS` | **15 minutes** (`900`) | Workload has left Pending (scheduled) but is still not ready for longer than this → terminal failure `sandbox_start_timeout`, workload stopped. Catches a container that can never start (for example an image that cannot be pulled), which SaFE does not report as a distinct state. The clock restarts if the workload falls back to Pending. `0` disables it. |
+| `SANDBOX_PENDING_TIMEOUT_SECONDS` | **3 hours** | Sandbox Workload **phase=Pending** queued longer than this → terminal failure `sandbox_pending_timeout` to the frontend. For the sandbox a run opens, the same ceiling bounds a wait for capacity after admission: a node being added (`TriggeredScaleUp`), or an autoscaler that says capacity can come (an account at the scheduler's per-user limit, a node being given back, a pool at its limit that releases an idle node; the list is `CAPACITY_WAIT_PHRASES` in `sandbox/workload-stall.ts`). A request that names its own `timeout` waits at most that timeout less `SANDBOX_MIN_RUN_SECONDS`. The clock stops after leaving Pending (scheduled). Image pull is not Pending. `0` sets no Claw ceiling; the sandbox control plane still ends a sandbox pending for 24 hours (`agent-sandbox.io/pending-timeout` is sent as 86400). |
+| `SANDBOX_MIN_RUN_SECONDS` | **1 hour** (`3600`) | How much of a request's own `timeout` is kept for the run when its sandbox waits for capacity: it waits at most `timeout` less this (half of a `timeout` shorter than twice this), and never past `SANDBOX_PENDING_TIMEOUT_SECONDS`. The platform starts a sandbox's lifetime when it admits the workload, so a wait after admission is spent out of the run's own time; this keeps some of it. |
+| `SANDBOX_START_TIMEOUT_SECONDS` | **15 minutes** (`900`) | Workload has left Pending (scheduled) but is still not ready for longer than this → terminal failure `sandbox_start_timeout`, workload stopped. Catches a container that can never start (for example an image that cannot be pulled), which the platform does not report as a distinct state. The clock restarts if the workload falls back to Pending. `0` disables it. |
 | `SANDBOX_UNSCHEDULABLE_TIMEOUT_SECONDS` | **5 minutes** (`300`) | The platform has **admitted** the sandbox (queue position 0) but nothing has taken its pod -- no address, start time or container, which is what a pod no node will accept looks like -- and no node is being added for it, for longer than this → terminal failure `sandbox_unschedulable` with a one-line reason in the message (how many nodes cannot take it and why; the platform's own text, with its pool ids, namespaces, pod names and taint keys, goes to the Brain log, not to the user), workload stopped, and the model told the sandbox is unavailable for the rest of the turn (it is not opened again). The platform's message on an unplaced pod (`0/N nodes are available ...`, `pod didn't trigger scale-up ...`) says why it is stuck and does **not** exempt it; progress is a scale-up the platform reports as triggered (`TriggeredScaleUp`) or a message it has not said earlier in the stall, and either restarts the clock. The platform keeps only its newest scheduling event on the workload, and the scheduler goes on repeating its own after the autoscaler's single `TriggeredScaleUp`, so a scale-up that has been seen stays in force through the scheduler's account that follows it; it ends when the autoscaler says `NotTriggerScaleUp`, when the platform withdraws its message, or when a pod is taken. Measures an unbroken absence of progress: the clock starts at the first such read and clears the moment a pod is taken. Does **not** cover a sandbox still in the platform's queue, an admitted one with a scale-up under way (which can take longer), or an admitted one the autoscaler says capacity can come for (`NotTriggerScaleUp` for a reason that ends on its own, such as every account at the scheduler's per-user limit or a node still being given back; a `SchedulingGated` pod too): those are waits for capacity, on `SANDBOX_PENDING_TIMEOUT_SECONDS` bounded by the request's own `timeout` (see `SANDBOX_MIN_RUN_SECONDS`). A refusal no wait settles (no pool serves the workspace, the pod fits no node of a pool, more nodes at once than a pool may hold) still ends at this limit. Nor one that is starting (`SANDBOX_START_TIMEOUT_SECONDS`), nor hosted applications or multi-node clusters. A cluster whose nodes scale up without the platform saying so should raise it or set `0`. While either kind is waiting the user gets a `sandboxStatus` progress event naming the reason (a wait the platform has said nothing about -- no message, which is also how a workload looks before it has been synced -- is announced once it has lasted 30 seconds) (`log`, plus `waiting` = `queued` \| `unscheduled` and `waitReason`). `0` disables it. |
-| `SANDBOX_POLL_TIMEOUT_MS` | 1 hour | Ends only when SaFE **status is unreadable** (sustained 5xx, network failure, no phase), reason `sandbox_status_unreadable`. Readable Pending does not trigger it. |
-| SaFE Workload `timeout` | value on the task request (e.g. 46800s) | Hard cap from **StartTime / Running**, excluding queue time. |
+| `SANDBOX_POLL_TIMEOUT_MS` | 1 hour | Ends only when the sandbox **status is unreadable** (sustained 5xx, network failure, no phase), reason `sandbox_status_unreadable`. Readable Pending does not trigger it. |
+| Sandbox `timeout` | value on the task request (e.g. 46800s) | Hard cap from **StartTime / Running**, excluding queue time. |
 | `RUN_QUEUE_MAX_SEC` (API) | 2 hours | Task row never claimed by a worker; not sandbox Workload Pending. |
 
 ### Container exit is failure
@@ -198,14 +198,14 @@ EnvD exiting stops `codeinterpreter`. That is an abnormal sandbox death and fail
 
 | Observation | Session result |
 |-------------|----------------|
-| Pending | no idle release; wait until Pending timeout or SaFE sandbox failure |
+| Pending | no idle release; wait until Pending timeout or sandbox failure |
 | jobs empty, sandbox Workload Running | idle path, the idle window from `quiescedAt`, not failure |
 | new message or new execute inside the window | clock reset |
 | jobs non-empty, Running | keep the sandbox |
 | launch script exited, Infera/RayJob still running | same as jobs empty; not kept alive |
 | work only on `/api/session` or other non-execute APIs | same as jobs empty; not kept alive |
 | Pod/container Failed, OOMKilled, non-zero exit | **failure to the frontend** (`sandbox_container_failed`) |
-| SaFE timeout stops a still-running sandbox Workload | **failure to the frontend** (`sandbox_timed_out`) |
+| The sandbox `timeout` stops a still-running sandbox Workload | **failure to the frontend** (`sandbox_timed_out`) |
 | EnvD jobs API unreachable | unknown, wait (and only if already Running) |
 | `GET /api/jobs` is 404 / 405 / 501 | no Brain idle reclaim; workload timeout stops the sandbox |
 | jobs `tracking_lost` | unknown, wait; not idle |
@@ -217,7 +217,7 @@ EnvD exiting stops `codeinterpreter`. That is an abnormal sandbox death and fail
 
 On failure: session terminal ack, a stable `failure_reason`, stop the sandbox Workload, clear `hands.<sid>`. Do not enter QUIESCED.
 
-## SaFE mapping (container terminal)
+## Platform mapping (container terminal)
 
 The Sandbox ResourceTemplate must list Sandbox `Succeeded` / `Failed` conditions **before** `Ready=False`, so a dead Pod becomes Workload `K8sSucceeded` / `K8sFailed` rather than staying `NotReady`. Brain `get()` treats failed/stopped/succeeded/completed/cancelled/terminated as `terminal`.
 
@@ -234,7 +234,7 @@ OOM and crash reasons belong on the Workload so brain can distinguish `sandbox_c
 | detached command still running via execute | non-empty | Running | keep |
 | launch-script PID exited | empty | Running | start the idle window; do not query Infera/RayJob |
 | work only on the tmux session API | empty | Running | idle reclaim |
-| SaFE reports sandbox Failed / OOM / container exit | — | Failed | failure to the frontend |
+| The control plane reports sandbox Failed / OOM / container exit | — | Failed | failure to the frontend |
 | platform timeout | — | Stopped (timeout) | failure to the frontend |
 | Router briefly unreachable | unknown | Running | wait, do not reclaim |
 | jobs API 404 / 405 / 501 | absent | Running | no Brain reclaim; workload timeout |
@@ -347,7 +347,7 @@ a long run off nodes the platform may reclaim at short notice: in a workspace wh
 `example.com/preemptible=true` or `=false`, the session's sandboxes are scheduled only on the `false`
 nodes, and wait in Pending when those are full rather than run on a `true` node.
 
-Each entry is sent to SaFE as the workload's `customerLabels`, which SaFE turns into a required node affinity
+Each entry is sent in the create's `agent-sandbox.io/node-labels` metadata, which the control plane sets as the workload's required node affinity
 (`<key> In [<value>]`). The placement is kept with the session (`config.placement`) and applied to every
 sandbox the session creates: the first turn's, a sandbox rebuilt after an idle reclaim or a lost container,
 a queued message's, a run reclaimed by another Brain, and the sandboxes of the session's tasks, DAG nodes and
@@ -359,14 +359,13 @@ changed after the session is created.
 |---|---|
 | `placement` is an object whose only field is `nodeLabels`, an object of label key to label value | any other shape or field |
 | a key is a Kubernetes label key: an optional DNS-subdomain prefix and `/`, then a name of 1-63 characters, alphanumeric at both ends with `-`, `_` or `.` inside | anything else |
-| a value is one label value: a string of 1-63 characters, alphanumeric at both ends with `-`, `_` or `.` inside, no whitespace (SaFE would read `"a b"` as "a or b") | a number or boolean (send `"false"`, not `false`), an empty string, whitespace |
+| a value is one label value: a string of 1-63 characters, alphanumeric at both ends with `-`, `_` or `.` inside, no whitespace (the platform would read `"a b"` as "a or b") | a number or boolean (send `"false"`, not `false`), an empty string, whitespace |
 | at most 8 entries | a ninth |
 | not a key the platform reads itself: `kubernetes.io/hostname`, `specified-nodes`, `excluded-nodes`, `autopilot.amd.com/w`, `safe-exec.amd.com/w`, or any key starting with `primus-safe.` (the workspace id label among them) | any of those |
 
 `placement` absent, `null`, `{}` or `{"nodeLabels": {}}` means no placement: nothing is stored and the workload
 request is exactly what it was before the field existed. `config.placement` is server-managed and refused
-when a client sends it. A deployment that creates sandboxes through the Kubernetes agent-sandbox backend
-(`CLAW_DEPLOY_MODE=kubernetes`) refuses a placement rather than ignore it. Brain checks the placement again
+when a client sends it. Brain checks the placement again
 before it creates a sandbox or a multi-node cluster, and fails the run with `sandbox_placement_invalid`
 instead of creating either without it.
 

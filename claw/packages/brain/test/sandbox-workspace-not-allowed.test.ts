@@ -9,17 +9,14 @@
 // reads as a sentence for the person. Each refusal is paired with the same
 // create in a listed workspace reaching the platform, and with no list at all.
 
-process.env.AGENT_SANDBOX_ROUTER_URL = "http://router.test";
-
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 
-const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
-const { AgentSandboxProvider } = await import("../src/sandbox/agent-sandbox-provider.js");
+const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
 const { SandboxProvisionTerminalError, SANDBOX_UNAVAILABLE_REASONS, SANDBOX_WORKSPACE_NOT_ALLOWED, assertSandboxWorkspaceAllowed } =
   await import("../src/sandbox/errors.js");
 
-const KEYS = ["SANDBOX_ALLOWED_NAMESPACES", "SANDBOX_NAMESPACE", "SANDBOX_CPU_NAMESPACE", "AGENT_SANDBOX_NAMESPACE"];
+const KEYS = ["SANDBOX_ALLOWED_NAMESPACES", "SANDBOX_NAMESPACE", "SANDBOX_CPU_NAMESPACE"];
 const savedEnv = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 const realFetch = globalThis.fetch;
 let calls: string[] = [];
@@ -47,12 +44,11 @@ function setList(value: string | undefined): void {
 }
 
 const params = (namespace: string) => ({
-  sessionId: "s", namespace, image: "img:1", resources: { cpu: "1" }, env: {}, platformKey: "pk", userId: "u",
+  sessionId: "s", namespace, image: "img:1", resources: { cpu: "1" }, env: {}, platformKey: "pk",
 });
 
 const providers = [
-  ["safe-workload", () => new SafeWorkloadProvider()],
-  ["agent-sandbox", () => new AgentSandboxProvider()],
+  ["e2b", () => new E2bSandboxProvider()],
 ] as const;
 
 for (const [name, make] of providers) {
@@ -83,13 +79,13 @@ test("the deployment's own default workspace is always allowed, so a request nam
   setList("ws-isolated");
   process.env.SANDBOX_CPU_NAMESPACE = "ws-cpu";
   recordFetch();
-  const err = await new SafeWorkloadProvider().create(params("ws-cpu") as never).then(() => null, (e: unknown) => e);
+  const err = await new E2bSandboxProvider().create(params("ws-cpu") as never).then(() => null, (e: unknown) => e);
   assert.ok(!(err instanceof SandboxProvisionTerminalError && err.reason === SANDBOX_WORKSPACE_NOT_ALLOWED), String(err));
   assert.ok(calls.length > 0);
 });
 
-test("with SANDBOX_NAMESPACE / AGENT_SANDBOX_NAMESPACE unset, the \"default\" a request naming nothing lands in is allowed", async () => {
-  // config.ts read neither at import (this file sets neither), so both are "default".
+test("with SANDBOX_NAMESPACE unset, the \"default\" a request naming nothing lands in is allowed", async () => {
+  // config.ts did not read it at import (this file does not set it), so it is "default".
   for (const [name, make] of providers) {
     for (const ns of ["", "default"]) {
       setList("ws-isolated");
@@ -101,9 +97,8 @@ test("with SANDBOX_NAMESPACE / AGENT_SANDBOX_NAMESPACE unset, the \"default\" a 
   }
 });
 
-test("the defaults are the deploy mode's: kubernetes mode's AGENT_SANDBOX_NAMESPACE, safe mode's SANDBOX_NAMESPACE and CPU workspace", () => {
+test("the defaults are SANDBOX_NAMESPACE and the CPU workspace", () => {
   const env = { SANDBOX_ALLOWED_NAMESPACES: "ws-isolated" };
-  assert.doesNotThrow(() => assertSandboxWorkspaceAllowed("agent-ns", env, ["agent-ns"]));
   assert.doesNotThrow(() => assertSandboxWorkspaceAllowed("gpu-ws", env, ["gpu-ws", "cpu-ws"]));
   assert.doesNotThrow(() => assertSandboxWorkspaceAllowed("cpu-ws", env, ["gpu-ws", "cpu-ws"]));
   assert.throws(() => assertSandboxWorkspaceAllowed("other", env, ["gpu-ws", "cpu-ws"]), SandboxProvisionTerminalError);

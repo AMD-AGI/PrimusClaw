@@ -33,7 +33,7 @@ const KEY = `hands.${SESSION}`;
 /** Idle, so the sweep probes it -- and long past the reuse window, so a verdict
  *  of `idle` would expire the handle outright. */
 const IDLE_ENTRY = JSON.stringify({
-  status: "ready", provider: "safe-workload", workloadId: "wl-1",
+  status: "ready", provider: "e2b", workloadId: "wl-1",
   platformKey: "pk", namespace: "ns", handsUrl: "http://sandbox:9100/mcp",
   token: "tok", keepalive: false, idleSince: 0,
 });

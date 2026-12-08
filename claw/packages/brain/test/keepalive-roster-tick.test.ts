@@ -36,7 +36,7 @@ const CONFIG: RosterConfig = {
 };
 
 const entry = (workloadId: string, over: Record<string, unknown> = {}) => JSON.stringify({
-  status: "ready", provider: "safe-workload", workloadId,
+  status: "ready", provider: "e2b", workloadId,
   platformKey: "pk", namespace: "ns",
   handsUrl: `http://${workloadId}:9100/mcp`, token: "tok",
   ...over,
@@ -149,7 +149,7 @@ const roster = (): Roster | null => {
 test("a handle record another replica wrote is admitted and pinged in the same tick", async () => {
   // This replica knows about one sandbox; the other appears only as a record in
   // the bucket, and it is the one holding the active background shell.
-  registerSandbox("sess-local", { provider: "safe-workload", workloadId: "wl-local", platformKey: "pk", namespace: "ns" });
+  registerSandbox("sess-local", { provider: "e2b", workloadId: "wl-local", platformKey: "pk", namespace: "ns" });
   kv.seed("hands.sess-remote", entry("wl-remote"));
 
   await runKeepaliveTickForTest({
@@ -230,7 +230,7 @@ test("a registration arriving mid-sweep is admitted and served by the next one",
     arrived = true;
     kv.seed("hands.sess-latecomer", entry("wl-latecomer"));
     registerSandbox("sess-local", {
-      provider: "safe-workload", workloadId: "wl-local", platformKey: "pk", namespace: "ns",
+      provider: "e2b", workloadId: "wl-local", platformKey: "pk", namespace: "ns",
     });
   };
 
@@ -278,7 +278,7 @@ test("a sandbox that is unregistered gives its slot straight back", async () => 
 
   const hold = await admitSandbox("sess-local");
   await hold.bind(identity);
-  registerSandbox("sess-local", { provider: "safe-workload", workloadId: "wl-local", platformKey: "pk", namespace: "ns" });
+  registerSandbox("sess-local", { provider: "e2b", workloadId: "wl-local", platformKey: "pk", namespace: "ns" });
   assert.ok(roster()!.entries.some((e) => e.identity === identity));
 
   unregisterSandbox("sess-local");
@@ -305,7 +305,7 @@ test("a sandbox parked for idle reuse keeps its slot", async () => {
   const hold = await admitSandbox("sess-local");
   await hold.bind(identity);
   registerSandbox("sess-local", {
-    provider: "safe-workload", workloadId: "wl-local", platformKey: "pk", namespace: "ns",
+    provider: "e2b", workloadId: "wl-local", platformKey: "pk", namespace: "ns",
   });
 
   unregisterSandbox("sess-local", undefined, { releaseSlot: false });
@@ -664,7 +664,7 @@ test("a DAG sandbox surviving a restart is admitted and pinged", async () => {
     countActiveShells: async () => 1,
     listDagHandles: async () => [["dag-root-1", {
       primary: {
-        workload_id: "wl-dag", platform_key: "pk", provider: "safe-workload",
+        workload_id: "wl-dag", platform_key: "pk", provider: "e2b",
         hands_url: "http://wl-dag:9100/mcp", namespace: "ns",
       },
     }]],
@@ -1048,7 +1048,7 @@ test("a slow preliminary walk cannot spend the retention-read budget", async () 
   try {
     for (const sessionId of sessions) {
       registerSandbox(sessionId, {
-        provider: "safe-workload", workloadId: `wl-${sessionId}`,
+        provider: "e2b", workloadId: `wl-${sessionId}`,
         platformKey: "pk", namespace: "ns",
       });
     }

@@ -290,7 +290,7 @@ function w1Binding(): Record<string, unknown> {
     taskId: "t-1",
     dagRootTaskId: "dag-t1",
     runScope: "lock.session.s-race",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "w-1",
     handsUrl: W1_URL,
     sandboxImage: "example.io/torch:2.4",
@@ -312,7 +312,7 @@ function w2Binding(now: number): Record<string, unknown> {
     status: "ready",
     taskId: "t-3",
     dagRootTaskId: "dag-t3",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "w-2",
     handsUrl: "http://hands-2.test:9100/mcp",
     platformKey: "pk-1",
@@ -452,7 +452,7 @@ test("X2 CONTROL: with nobody else on the slot the hand-over still clears it", a
 });
 
 test("X3 a container the provider has lost is not retained, and not asked about for ever", async () => {
-  // Hands is not answering, the probe comes back `dead` -- for a safe-workload
+  // Hands is not answering, the probe comes back `dead` -- for an e2b
   // sandbox that is the provider's own confirmation that the workload is gone,
   // never a failed request -- and W1 is somebody else's DAG's. There is no
   // container left to protect: a stop cannot reach it and no shell can be
