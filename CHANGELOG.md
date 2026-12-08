@@ -424,6 +424,12 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Sandbox: the `sandbox-pod-guardrails` exemption for `NET_ADMIN` and `NET_RAW` on the init container
+  `egress-sidecar` requires `egress-sidecar.namespaces` and `egress-sidecar.images` in the parameter
+  ConfigMap; a container name alone does not unlock them. `install.sh` takes
+  `SANDBOX_GUARDRAILS_EGRESS_SIDECAR_NAMESPACES` and `SANDBOX_GUARDRAILS_EGRESS_SIDECAR_IMAGES`.
+- Sandbox: `RestrictEgress` fails when the Pod has a global IPv6 address and ip6tables cannot
+  install the restriction, instead of reporting llm-only as applied with IPv6 still open.
 - Claw: the Hands binary on shared storage (`CLAW_DEPLOY_ROOT`) is no longer run from the mount. A sandbox copies it to `/tmp/.claw-hands/hands-binary`
   (in Hands' own 0700 state directory, so nothing but root can change it between the check and the start),
   checks that the copy's sha256 is the one of the binary the starting Brain carries (`BRAIN_BUNDLED_HANDS_BINARY`, hashed once when Brain

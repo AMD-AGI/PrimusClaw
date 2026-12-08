@@ -100,11 +100,25 @@ Key `spec` fields: `template.fromImage` (required), `template.runtimeClassName`
 (`""`=runc, `kata-qemu`=VM isolation), `template.resources`, `template.steps`
 (`run`/`env`/`workdir`), `template.sidecars`, `gpu` (`count`, `product`,
 `resourceName`, `sharedMemory`), `warmPoolSize` (default `0`),
-`maxSessionDuration` (default `24h`), `authMode` (`envd`|`none`).
+`maxSessionDuration` (default `24h`), `authMode` (`envd`|`none`),
+`template.egressControl` (default `false`, see [Egress control](#egress-control)).
 
 `sessionTimeout` is still accepted and recorded on the Sandbox, and nothing
 acts on it: a sandbox is not reclaimed for being idle. `maxSessionDuration` is
 what ends one.
+
+### Egress control
+
+`template.egressControl: true` gives each sandbox created from the template afterwards an egress sidecar, so its outbound traffic can be switched while it runs; any caller may set it on create and update. Without it a sandbox has open egress and refuses a switch with 409. See [E2B.md](E2B.md#egress-control).
+
+```http
+PATCH /v1/sandbox/sessions/{id}/policy
+Content-Type: application/json
+
+{ "runtimePolicy": "llm-only" }
+```
+
+`runtimePolicy` is `llm-only` or `default` and must be the only field for a sandbox Workload session. The owner or a `system-admin` may switch it; `GET` returns `sessionId`, `runtimePolicy`, `policyVersion` and `egressSupported`. A sandbox without egress control answers 409; a switch the sandbox did not confirm answers 503.
 
 ### Template examples
 

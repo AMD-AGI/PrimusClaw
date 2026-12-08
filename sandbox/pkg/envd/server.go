@@ -56,6 +56,7 @@ type Server struct {
 	egressEnabled bool
 	policyEngine  *policy.Engine // §4.1: egress policy engine (nil when egress disabled)
 	auditReporter *egressAuditReporter
+	egress        egressControl // egress policy set by Router tokens (nil when EgressEnabled)
 	drainTimeout  time.Duration
 	jobs          *jobRegistry
 	podUID        string
@@ -134,6 +135,10 @@ func New(cfg Config) (*Server, error) {
 		reporter := newEgressAuditReporter(s.session)
 		s.auditReporter = reporter
 		s.egressProxy = proxy.WithEventReporter(reporter)
+	} else if addr := os.Getenv(EgressSidecarEnvVar); addr != "" {
+		s.egress = newEgressSidecarClient(addr)
+	} else {
+		s.egress = newEgressSwitch(nil)
 	}
 
 	return s, nil
@@ -205,12 +210,14 @@ func (s *Server) Handler() http.Handler {
 	// GPU
 	mux.HandleFunc("/api/gpu/status", s.handleGPUStatus)
 
-	// Middleware chain (outer runs first): JWT auth → session capture → handler.
+	mux.HandleFunc("/egress", s.handleEgress)
+
+	// Middleware chain (outer runs first): JWT auth → egress policy → session capture → handler.
 	// The health check is public, so it stays outside: a bearer it carries was
 	// never verified, and must not become the token envd sends to WM.
 	root := http.NewServeMux()
 	root.HandleFunc("/health", s.handleHealth)
-	root.Handle("/", s.jwtMiddleware(s.sealedLegacyMiddleware(s.sessionCaptureMiddleware(mux))))
+	root.Handle("/", s.jwtMiddleware(s.egressMiddleware(s.sealedLegacyMiddleware(s.sessionCaptureMiddleware(mux)))))
 	return root
 }
 

@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
+	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
@@ -182,7 +183,7 @@ func TestDataPlaneHopRejectsStoreSandboxInOtherNamespace(t *testing.T) {
 	if err := remote.ConfigureDataPlane("cluster-b", "", string(mustPEM(t, globalJWT)), nil); err != nil {
 		t.Fatal(err)
 	}
-	token, err := globalJWT.generateHopToken("sbx-1", "cluster-b", "pool-gpu-2", false, nil, nil)
+	token, err := globalJWT.generateHopToken("sbx-1", "cluster-b", "pool-gpu-2", false, nil, nil, e2b.EgressPolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,11 +275,11 @@ func TestDataPlaneEnvDPathReachesEnvD(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sealedToken, err := globalJWT.generateHopToken("sbx-1", "cluster-b", "pool-gpu-2", true, []string{"/in"}, []string{"/out"})
+	sealedToken, err := globalJWT.generateHopToken("sbx-1", "cluster-b", "pool-gpu-2", true, []string{"/in"}, []string{"/out"}, e2b.EgressPolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	openToken, err := globalJWT.generateHopToken("sbx-1", "cluster-b", "pool-gpu-2", false, nil, nil)
+	openToken, err := globalJWT.generateHopToken("sbx-1", "cluster-b", "pool-gpu-2", false, nil, nil, e2b.EgressPolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -108,8 +108,9 @@ Run these steps against the remote cluster.
    - The installer applies the sandbox Pod admission policy
      `sandbox-pod-guardrails` (`deploy/k8s/admission/`). On a cluster without
      them it creates the parameter ConfigMap `kube-system/sandbox-pod-guardrails`
-     from `SANDBOX_GUARDRAILS_HOSTPATHS`, `SANDBOX_GUARDRAILS_VK_NAMESPACES` and
-     `SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES`, and the binding with
+     from `SANDBOX_GUARDRAILS_HOSTPATHS`, `SANDBOX_GUARDRAILS_VK_NAMESPACES`,
+     `SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES`, `SANDBOX_GUARDRAILS_EGRESS_SIDECAR_NAMESPACES`
+     and `SANDBOX_GUARDRAILS_EGRESS_SIDECAR_IMAGES`, and the binding with
      `SANDBOX_GUARDRAILS_ACTIONS` (default `Audit,Warn`). An existing ConfigMap
      or binding is kept; edit it in place. `INSTALL_SANDBOX_GUARDRAILS=false`
      skips the policy. After removing the policy (see the header of

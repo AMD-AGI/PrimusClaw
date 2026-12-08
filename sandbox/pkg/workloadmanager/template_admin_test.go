@@ -70,6 +70,40 @@ func TestTemplateWritesByOwner(t *testing.T) {
 	}
 }
 
+// TestTemplateEgressControlByOwner checks a default-role owner turns egress
+// control on when creating a template and off and on again when updating it.
+func TestTemplateEgressControlByOwner(t *testing.T) {
+	rig := newWMRig(t, wmAdmitter(t, true), true)
+	stored := func() bool {
+		t.Helper()
+		var ci runtimev1alpha1.CodeInterpreter
+		if err := rig.k8s.Get(context.Background(), ctrlclient.ObjectKey{Namespace: "admitted", Name: "egress"}, &ci); err != nil {
+			t.Fatal(err)
+		}
+		return ci.Spec.Template.EgressControl
+	}
+	body := `{"name":"egress","namespace":"admitted",` + fieldSpec("", `,"egressControl":true`) + `}`
+	if w := rig.serveAs("user-1", RoleDefault, http.MethodPost, "/v1/templates", body); w.Code != http.StatusCreated {
+		t.Fatalf("create = %d: %s", w.Code, w.Body.String())
+	}
+	if !stored() {
+		t.Fatal("create did not store egressControl")
+	}
+	path := "/v1/templates/admitted/egress"
+	for _, on := range []bool{false, true} {
+		extra := ""
+		if on {
+			extra = `,"egressControl":true`
+		}
+		if w := rig.serveAs("user-1", RoleDefault, http.MethodPut, path, `{`+fieldSpec("", extra)+`}`); w.Code != http.StatusOK {
+			t.Fatalf("update egressControl=%v = %d: %s", on, w.Code, w.Body.String())
+		}
+		if got := stored(); got != on {
+			t.Fatalf("update egressControl=%v stored %v", on, got)
+		}
+	}
+}
+
 // workspaceMembership admits each user to the listed workspaces. Like the
 // SaFE User authorizer, an empty request picks the only listed workspace.
 type workspaceMembership map[string][]string

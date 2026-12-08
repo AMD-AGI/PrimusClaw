@@ -26,11 +26,13 @@ const (
 	HeaderOutputs = "X-Sandbox-Outputs"
 )
 
-// RequestPolicy is the sealed allow-list carried in a Router-signed token.
+// RequestPolicy is the sealed allow-list and egress policy carried in a
+// Router-signed token.
 type RequestPolicy struct {
 	Sealed  bool
 	Inputs  []string
 	Outputs []string
+	Egress  EgressPolicy
 }
 
 type requestPolicyKey struct{}

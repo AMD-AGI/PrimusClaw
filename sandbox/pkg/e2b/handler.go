@@ -43,6 +43,8 @@ func (h *Handler) Mount(r gin.IRoutes) {
 	}
 	r.GET("/ext/v1/sandboxes", h.listExtended)
 	r.GET("/ext/v1/sandboxes/:sandboxID", h.detail)
+	r.GET("/ext/v1/sandboxes/:sandboxID/network", h.network)
+	r.PUT("/ext/v1/sandboxes/:sandboxID/network", h.setNetwork)
 }
 
 func (h *Handler) create(c *gin.Context) {

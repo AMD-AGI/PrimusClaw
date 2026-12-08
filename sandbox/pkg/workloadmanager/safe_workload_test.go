@@ -687,6 +687,26 @@ func TestWorkloadObjectCarriesTheWorkspaceStorageMode(t *testing.T) {
 	}
 }
 
+// A template with egressControl asks SaFE for the egress sidecar through the
+// Workload annotation; without it the Workload has no such annotation.
+func TestWorkloadObjectCarriesEgressControl(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-measurement-g1", Role: "measurement", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "gr-1", Attestation: "eyJ.test"}
+	for _, on := range []bool{true, false} {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.EgressControl = on
+		obj, err := workloadObject(sandboxID, req, ci)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, found := obj.GetAnnotations()[egressControlAnnotation]
+		if found != on || (on && got != "true") {
+			t.Fatalf("egressControl=%v: annotation %q found=%v", on, got, found)
+		}
+	}
+}
+
 // A grant template's host directories are read-only only with the workspace's
 // storage off or read-only. One that reaches the Workload with them and the
 // storage on (a CodeInterpreter schema without workspaceStorage drops the
