@@ -5,6 +5,7 @@ package workloadmanager
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -704,6 +706,53 @@ func TestWorkloadObjectCarriesEgressControl(t *testing.T) {
 		if found != on || (on && got != "true") {
 			t.Fatalf("egressControl=%v: annotation %q found=%v", on, got, found)
 		}
+	}
+}
+
+// A privileged create from a template with egressControl is refused before the
+// Workload or its signing Secret exists; either one alone is created.
+func TestPrivilegedCreateRefusesEgressControl(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	for _, tc := range []struct {
+		name               string
+		privileged, egress bool
+	}{
+		{"privileged with egress control", true, true},
+		{"privileged", true, false},
+		{"egress control", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			creator, dc := signingWorkloadCreator(t, sandboxID, "Running")
+			creator.SetIdentityAttester(staticAttester{token: "eyJ.identity", call: &attestCall{}})
+			ci := testCodeInterpreter()
+			if err := creator.client.Get(ctx, types.NamespacedName{Name: ci.Name, Namespace: ci.Namespace}, ci); err != nil {
+				t.Fatal(err)
+			}
+			ci.Spec.Template.EgressControl = tc.egress
+			if err := creator.client.Update(ctx, ci); err != nil {
+				t.Fatal(err)
+			}
+			req := signingCreateRequest(sandboxID)
+			req.Privileged = tc.privileged
+			_, err := creator.Create(ctx, req)
+			_, getErr := dc.Tracker().Get(workloadGVR, "", sandboxID)
+			if !tc.privileged || !tc.egress {
+				if err != nil || getErr != nil {
+					t.Fatalf("create err=%v workload err=%v", err, getErr)
+				}
+				return
+			}
+			if !errors.Is(err, e2b.ErrCreateRefused) || !strings.Contains(err.Error(), "egressControl") {
+				t.Fatalf("err=%v", err)
+			}
+			if getErr == nil {
+				t.Fatal("workload was created")
+			}
+			if secrets, _ := dc.Tracker().List(secretGVR, schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, ""); len(secrets.(*unstructured.UnstructuredList).Items) != 0 {
+				t.Fatal("signing secret was created")
+			}
+		})
 	}
 }
 
