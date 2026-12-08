@@ -84,13 +84,15 @@ flowchart LR
 
 ## Prerequisites
 
-Claw delegates authentication and sandbox workload placement to **SaFE**
-(AMD's Secure Agent Fabric/Environment platform, published separately as
-[AMD-AGI/Primus-SaFE](https://github.com/AMD-AGI/Primus-SaFE)). `SAFE_API_URL`
-is **required for any production deployment**, and the API fails closed
-without it.
+Claw signs callers in through **SaFE** (AMD's Secure Agent Fabric/Environment
+platform, published separately as
+[AMD-AGI/Primus-SaFE](https://github.com/AMD-AGI/Primus-SaFE); `SAFE_API_URL`)
+or through the identity service (`CLAW_AUTH_PROVIDER=identity`), and creates
+every sandbox through the sandbox control plane's E2B API (`E2B_API_URL`,
+`SAFE_API_URL` when empty). `SAFE_API_URL` also serves `/v1/me`, the image and
+model lists, and the assistant's job features.
 
-You do not need SaFE to evaluate the project:
+What each use needs:
 
 | What you want to do | What you need |
 |---|---|
@@ -98,8 +100,8 @@ You do not need SaFE to evaluate the project:
 | Run api / brain / hands locally | Node 26, PostgreSQL, NATS, S3-compatible storage, an LLM gateway |
 | Run the personal agent | Node 26 (or Docker), a Claw API and its SaFE endpoint; to answer real people, also a Teams bot registration and an Azure Service Bus namespace (see [its README](personal-agent/README.md#running-the-worker)) |
 | Connect a developer machine | Node.js 22 or newer, a working Claude Code, Codex or Cursor CLI, and the two addresses of your Claw deployment: its API URL and its identity service URL |
-| Install the full stack on a cluster | Kubernetes, `kubectl`, `helm`, a storage class, and a SaFE endpoint |
-| Install on an **isolated** cluster with no SaFE | `deploy/deploy.sh --insecure-sandbox`, which turns sandbox authentication **off entirely**: never on a shared or reachable cluster |
+| Install the full stack on a cluster | Kubernetes, `kubectl`, `helm`, a storage class, and SaFE or the identity service for sign-in. `deploy/deploy.sh` installs the sandbox control plane and points Claw's `E2B_API_URL` at its Router |
+| Install on an **isolated** cluster | `deploy/deploy.sh --insecure-sandbox`, which installs the sandbox control plane with authentication **off entirely**: never on a shared or reachable cluster. Claw still requires `AUTH_INTERNAL_TOKEN` and SaFE or the identity service for sign-in |
 
 Claw and the personal agent require **Node 26** (pinned in
 [`claw/.nvmrc`](claw/.nvmrc)); the connector runs on Node.js 22 or newer.
@@ -136,13 +138,13 @@ describes each one. Keep the filled-in file outside any repository.
 To put the personal agent on another chat app than Teams, see
 [`personal-agent/docs/adding-a-surface.md`](personal-agent/docs/adding-a-surface.md).
 
-From the published image, here release 0.15.3 (it runs as uid 65534; the state
+From the published image, here release 0.15.6 (it runs as uid 65534; the state
 volume must be writable by it):
 
 ```bash
 docker run --env-file /path/outside/the/repo/worker.env \
   -v personal-agent-data:/data \
-  docker.io/rocm/primusclaw:personal-agent-teams-0.15.3
+  docker.io/rocm/primusclaw:personal-agent-teams-0.15.6
 ```
 
 To build the same image from a checkout instead, run
@@ -182,18 +184,19 @@ service. See the [connector quick start](connector/README.md#quick-start-about-5
 
 ```bash
 # Preview: prints the plan; child installers preview where they support it.
-SAFE_API_URL=https://safe.example.com bash deploy/deploy.sh --dry-run
+IDENTITY_INTROSPECT_URL=https://identity.example.com/oauth/introspect bash deploy/deploy.sh --dry-run
 
 # Install Agent Sandbox, Claw and LiteLLM (--skip-litellm to omit the gateway).
-SAFE_API_URL=https://safe.example.com bash deploy/deploy.sh --yes
+IDENTITY_INTROSPECT_URL=https://identity.example.com/oauth/introspect bash deploy/deploy.sh --yes
 ```
 
 Read [`deploy/README.md`](deploy/README.md) for profiles, credentials and the
 LiteLLM wrapper, [`claw/deploy/README.md`](claw/deploy/README.md) to install or
 upgrade Claw alone, and the production posture in [`SECURITY.md`](SECURITY.md)
-before exposing a deployment. `--insecure-sandbox` exists for isolated
-development clusters only: it deploys the sandbox control plane with no
-authentication at all.
+before exposing a deployment. Claw requires `AUTH_INTERNAL_TOKEN`, from
+`claw/deploy/values.<ns>.env` or the environment; install stops without it.
+`--insecure-sandbox` exists for isolated development clusters only: it deploys
+the sandbox control plane with no authentication at all.
 
 ## Releases and versioning
 
@@ -232,7 +235,6 @@ connector's and the personal agent's READMEs.
 - [`sandbox/README.md`](sandbox/README.md): the Agent Sandbox control plane and
   its security model.
 - [`deploy/README.md`](deploy/README.md): the whole-stack installer.
-- [`docs/`](docs/index.md): the Sphinx site for the Python packages.
 
 ## Contributing
 

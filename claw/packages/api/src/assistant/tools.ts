@@ -15,7 +15,7 @@
 import { randomUUID } from "node:crypto";
 import { CITE_DROPPED_META, CITE_GITHUB_LATEST_RELEASE, CITE_SOURCES_META, parseSessionRepo } from "@claw/protocol";
 import { readTrustedSessionCredentials, sealedCredentialFields } from "../auth/sealed-session-credentials.js";
-import { CLAW_ASSISTANT_WORKER_MODEL, CLAW_DEPLOY_MODE, CLAW_REMOTE_AGENTS_ENABLED } from "../config.js";
+import { CLAW_ASSISTANT_WORKER_MODEL, CLAW_REMOTE_AGENTS_ENABLED } from "../config.js";
 import pino from "pino";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { insertSessionRow } from "../routes/sessions.js";
@@ -205,9 +205,10 @@ async function turnLanguage(sessionId: string, messageId: string, prompt: string
 }
 
 /**
- * What `say` refuses besides internal text, so the router writes it again: an item named by its number alone (`#6、#8`), and a message
- * plainly in another language than the one the turn answers in. Both are what the user cannot use, and both were common (a baseline
- * run: 55 and 18 cases), and the router rewrites them in one more step when told exactly what to write.
+ * What `say` refuses besides internal text, so the router writes it again: an item named by its number alone (`#6、#8`; not the number the
+ * user wrote themselves in the message the turn answers, `#6取消`), and a message plainly in another language than the one the turn
+ * answers in. Both are what the user cannot use, and both were common (a baseline run: 55 and 18 cases), and the router rewrites them in
+ * one more step when told exactly what to write.
  */
 async function assertSayReadable(
   claims: AssistantTokenClaims, userId: string, prompt: string, text: string, itemRef: string | undefined,
@@ -217,7 +218,7 @@ async function assertSayReadable(
   )).rows as Array<{ item_id: string; seq: number; title: string }>;
   const ref = itemRef ? parseItemRef(itemRef) : null;
   const sentWith = ref?.ok ? (ref.ref.by === "seq" ? ref.ref.seq : items.find((i) => i.item_id === (ref.ref as { itemId: string }).itemId)?.seq) : undefined;
-  const bare = bareItemNumbers(text, items, sentWith ?? null);
+  const bare = bareItemNumbers(text, items, sentWith ?? null, userWordsOf([prompt]));
   if (bare.length) {
     const named = bare.slice(0, 5).map((i) => `#${i.seq} ${i.title}`).join(", ");
     throw new ToolRefused(
@@ -498,7 +499,7 @@ export async function workCreate(
     const router = (await query("SELECT config FROM claw_sessions WHERE session_id = $1", [claims.sid])).rows[0] as
       { config: unknown } | undefined;
     const creds = readTrustedSessionCredentials(router?.config);
-    if (CLAW_DEPLOY_MODE !== "kubernetes" && !creds.platformKey) {
+    if (!creds.platformKey) {
       throw new ToolRefused("no_credentials", "the assistant cannot start work until the user has sent it a message");
     }
     const workerSessionId = randomUUID();
@@ -558,14 +559,16 @@ export async function workCreate(
 }
 
 export async function workSend(
-  claims: AssistantTokenClaims, args: { item_id: string; text: string; model?: string; new_session?: boolean },
+  claims: AssistantTokenClaims, args: { item_id: string; text?: string; model?: string; new_session?: boolean; send_now?: boolean },
 ): Promise<{
   ok: true; item_id: string; seq: number; status: "in_progress"; model?: string | null; fell_back_from?: string;
   files_attached?: number; files_not_attached?: string[];
 } | Record<string, unknown>> {
   requireRole(claims, "router");
-  const text = args.text.trim();
-  if (!text) throw new ToolRefused("invalid_arguments", "work_send needs text");
+  const text = (args.text ?? "").trim();
+  // send_now: a task of a seat that waits for its terminal, typed into it now because the user said not to wait; no text of its own.
+  const sendNow = args.send_now === true;
+  if (!text && !sendNow) throw new ToolRefused("invalid_arguments", "work_send needs text");
   // A task handed to one of the user's seats: sent to it under the same say as handing it over (`seat-dispatch.ts`).
   {
     const owner = await assistantUser(claims.sid);
@@ -576,8 +579,12 @@ export async function workSend(
       )).rowCount;
       if (errand) {
         const { errandWorkSend } = await import("./seat-dispatch.js");
-        return errandWorkSend(claims, owner, looked.item.item_id, text, args.new_session === true);
+        return errandWorkSend(claims, owner, looked.item.item_id, text, args.new_session === true, sendNow);
       }
+    }
+    if (sendNow) {
+      if (!looked.ok) throw new ToolRefused(looked.error, looked.message);
+      throw new ToolRefused("send_now_unavailable", "send_now is only for a task handed to a seat that waits for its terminal: this item is not one");
     }
   }
   // A model named with the instruction is the item's from this turn on; none named keeps the one it has.

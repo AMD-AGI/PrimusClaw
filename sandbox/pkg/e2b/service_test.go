@@ -52,8 +52,28 @@ type fakeRunner struct {
 	node      string
 	preferred string
 	adopted   []time.Duration
+	// pending is what Observe reports for a pending Workload.
+	pending CreateResult
+	// pods are the Workload pods Observe reports once the Workload left Pending.
+	pods []WorkloadPod
 	// onCancel runs when a held create is cancelled, before it returns.
 	onCancel func()
+	// deleteFail is the number of Delete calls that fail before one succeeds.
+	deleteFail int
+	// onDelete runs at the start of every Delete.
+	onDelete func(sandboxID string)
+	// deleting makes Observe report a Workload that is only being deleted.
+	deleting bool
+	// stopped holds the stop reason MarkStopped recorded per sandbox id.
+	stopped map[string]string
+}
+
+func (f *fakeRunner) MarkStopped(_ context.Context, sandboxID, reason string) error {
+	if f.stopped == nil {
+		f.stopped = map[string]string{}
+	}
+	f.stopped[sandboxID] = reason
+	return nil
 }
 
 func (f *fakeRunner) Adopt(_ context.Context, _ string, _ CreateResult, timeout time.Duration) error {
@@ -84,17 +104,24 @@ func (f *fakeRunner) Create(ctx context.Context, req CreateRequest) (CreateResul
 
 func (f *fakeRunner) Observe(_ context.Context, sandboxID string) (CreateResult, string, error) {
 	if f.observed == "" || f.observed == WorkloadPending {
-		return CreateResult{}, WorkloadPending, nil
+		return f.pending, WorkloadPending, nil
 	}
 	node := f.node
 	if node == "" {
 		node = "node-a"
 	}
-	return CreateResult{SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node, Failure: f.failure, PreferredNodes: f.preferred}, f.observed, nil
+	return CreateResult{SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node, Failure: f.failure, PreferredNodes: f.preferred, Pods: f.pods, Deleting: f.deleting}, f.observed, nil
 }
 
 func (f *fakeRunner) Delete(_ context.Context, sandboxID string) error {
+	if f.onDelete != nil {
+		f.onDelete(sandboxID)
+	}
 	f.deleted = append(f.deleted, sandboxID)
+	if f.deleteFail > 0 {
+		f.deleteFail--
+		return errors.New("delete timed out")
+	}
 	return nil
 }
 
@@ -255,7 +282,7 @@ func sign(t *testing.T, priv *ecdsa.PrivateKey, req grant.IssueRequest) string {
 			Subject: req.Owner.UserID, ID: req.GrantID,
 			ExpiresAt: jwt.NewNumericDate(req.ExpiresAt), IssuedAt: jwt.NewNumericDate(req.ExpiresAt.Add(-time.Hour)),
 		},
-		Workspaces: req.Owner.Workspaces, Kinds: []string{"Sandbox"}, MaxGPUsPerSandbox: 8,
+		Workspaces: req.Owner.Workspaces, Kinds: []string{"Sandbox"}, MaxGPUsPerSandbox: 136,
 	})
 	token.Header["kid"] = "test"
 	signed, err := token.SignedString(priv)
@@ -781,12 +808,11 @@ func TestReplayMarksAPreferredNode(t *testing.T) {
 	}
 }
 
-// A caller may not set preferred-node itself.
+// A caller may not set agent-sandbox.io/preferred-node; preferred-node is its own key.
 func TestPreferredNodeMetadataIsReserved(t *testing.T) {
-	for _, key := range []string{preferredNodeMetadata, "preferred-node"} {
-		if err := checkMetadata(map[string]string{key: "true"}); err == nil {
-			t.Fatalf("%s accepted", key)
-		}
+	md := callerMetadata(map[string]string{preferredNodeMetadata: "true", "preferred-node": "true"})
+	if _, ok := md[preferredNodeMetadata]; ok || md["preferred-node"] != "true" {
+		t.Fatalf("metadata=%v", md)
 	}
 }
 
@@ -822,6 +848,7 @@ func TestCreateReplayKillAndQuota(t *testing.T) {
 	}
 	second, status, err := svc.Create(context.Background(), key, CreateBody{
 		TemplateID: "runner", Metadata: map[string]string{"agent-sandbox.io/idempotency-key": "once"},
+		EnvVars: map[string]string{"FOO": "1"},
 	})
 	if err != nil || status != http.StatusCreated || second.SandboxID != first.SandboxID || second.EnvdAccessToken == "" {
 		t.Fatalf("status=%d err=%v second=%+v", status, err, second)
@@ -864,14 +891,14 @@ func TestCreateReplayKillAndQuota(t *testing.T) {
 	if err := svc.Kill(context.Background(), key, first.SandboxID); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Kill(context.Background(), key, first.SandboxID); err != nil {
-		t.Fatal(err)
+	if err := svc.Kill(context.Background(), key, first.SandboxID); !grant.IsReason(err, "sandbox_not_found") {
+		t.Fatalf("repeated kill err=%v", err)
 	}
-	if len(runner.deleted) != 1 {
+	if len(runner.deleted) != 2 {
 		t.Fatalf("deleted=%v", runner.deleted)
 	}
-	got, err := svc.Get(context.Background(), key, first.SandboxID)
-	if got.SandboxID != "" || !grant.IsReason(err, "sandbox_not_found") {
+	got, err := svc.Detail(context.Background(), key, first.SandboxID)
+	if err != nil || got.State != runtimev1alpha1.SandboxEnded || got.EndReason != "killed" {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
 	_, err = svc.grants.LookupAccess(context.Background(), first.SandboxID, first.EnvdAccessToken)
@@ -885,6 +912,7 @@ func TestCreateReplayKillAndQuota(t *testing.T) {
 	}
 	_, _, err = svc.Create(context.Background(), key, CreateBody{
 		TemplateID: "ar-01ja-runner-g1", Metadata: map[string]string{"agent-sandbox.io/idempotency-key": "once"},
+		EnvVars: map[string]string{"FOO": "1"},
 	})
 	var spent *grant.OpError
 	if !errors.As(err, &spent) || spent.Status != http.StatusGone || spent.Reason != "idempotency_key_spent" || spent.Detail != first.SandboxID+": killed" {
@@ -917,28 +945,28 @@ func TestListFiltersHyperloomMetadata(t *testing.T) {
 	}
 }
 
-func TestCreateRefusesMetadataEnvAndTimeout(t *testing.T) {
+func TestCreateKeepsFreeFormMetadataAndRefusesEnvAndTimeout(t *testing.T) {
 	svc, _, keys := testPlane(t, 600, []int32{1, 8}, 4)
 	key := keys["measurement"]
-	_, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "runner", Metadata: map[string]string{"node-name": "n1"}})
-	if !grant.IsReason(err, "metadata_reserved") {
-		t.Fatalf("err=%v", err)
+	md := map[string]string{"node-name": "n1", "idempotency-key": "once", "other": "x",
+		nodeNameMetadata: "n1", signingPublicKeyMetadata: "pem", ownerUserMetadata: "u-1"}
+	created, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: md})
+	if err != nil {
+		t.Fatalf("free-form metadata err=%v", err)
 	}
-	_, _, err = svc.Create(context.Background(), key, CreateBody{TemplateID: "runner", Metadata: map[string]string{"agent-sandbox.io/node-name": "n1"}})
-	if !grant.IsReason(err, "metadata_reserved") {
-		t.Fatalf("prefixed node-name err=%v", err)
+	got, err := svc.Detail(context.Background(), key, created.SandboxID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, _, err = svc.Create(context.Background(), key, CreateBody{TemplateID: "runner", Metadata: map[string]string{"agent-sandbox.io/signing-public-key": "pem"}})
-	if !grant.IsReason(err, "metadata_reserved") {
-		t.Fatalf("signing public key err=%v", err)
+	for _, k := range []string{"node-name", "idempotency-key", "other"} {
+		if got.Metadata[k] != md[k] {
+			t.Fatalf("metadata %s=%q", k, got.Metadata[k])
+		}
 	}
-	_, _, err = svc.Create(context.Background(), key, CreateBody{TemplateID: "runner", Metadata: map[string]string{"idempotency-key": "once"}})
-	if !grant.IsReason(err, "metadata_not_allowed") {
-		t.Fatalf("unprefixed idempotency err=%v", err)
-	}
-	_, _, err = svc.Create(context.Background(), key, CreateBody{TemplateID: "runner", Metadata: map[string]string{"other": "x"}})
-	if !grant.IsReason(err, "metadata_not_allowed") {
-		t.Fatalf("err=%v", err)
+	for _, k := range []string{nodeNameMetadata, signingPublicKeyMetadata, ownerUserMetadata} {
+		if got.Metadata[k] == md[k] {
+			t.Fatalf("platform metadata %s kept the caller value", k)
+		}
 	}
 	_, _, err = svc.Create(context.Background(), key, CreateBody{TemplateID: "runner"})
 	if !grant.IsReason(err, "template_not_allowed") {

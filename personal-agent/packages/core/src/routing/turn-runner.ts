@@ -22,6 +22,12 @@ export interface TurnRun {
   readonly userId: string;
   /** The person this turn acts for: their key, or an exchanged token. */
   readonly credential: string;
+  /**
+   * The person's own linked key, sent beside `credential` when that is an exchanged token (a chat turn only: a review's is
+   * `review.turn.modelKey`). Claw runs the turn on it: a service's identity token alone carries no key where the identity service
+   * verifies callers. Absent when the person has linked none, or `credential` is that key itself.
+   */
+  readonly modelKey?: string;
   readonly provider: CredentialProvider;
   /** The session to continue; null: Claw creates one with this message. */
   readonly sessionId: string | null;

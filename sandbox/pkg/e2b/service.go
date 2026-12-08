@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -67,6 +68,10 @@ type Service struct {
 	runner    Runner
 	namespace string
 	identity  Introspector
+	// labelKeyPrefixes are the Workload label keys a caller may set.
+	labelKeyPrefixes []string
+	// placements holds each async placement running in this process, by sandbox id.
+	placements sync.Map
 }
 
 // Options configures a Service.
@@ -76,11 +81,17 @@ type Options struct {
 	Namespace string
 	// Identity enables identity provider keys. Nil accepts grant keys only.
 	Identity Introspector
+	// LabelKeyPrefixes are the Workload label keys a caller may set through
+	// label.* metadata: an entry ending in "/" admits every key under it; any
+	// other entry admits that key and the keys under entry + "/". Empty refuses
+	// every label.* key.
+	LabelKeyPrefixes []string
 }
 
 // New returns an E2B control plane.
 func New(opt Options) *Service {
-	return &Service{grants: opt.Grants, runner: opt.Runner, namespace: opt.Namespace, identity: opt.Identity}
+	return &Service{grants: opt.Grants, runner: opt.Runner, namespace: opt.Namespace, identity: opt.Identity,
+		labelKeyPrefixes: append([]string(nil), opt.LabelKeyPrefixes...)}
 }
 
 // grantKeyPrefix marks a key issued by the grant API.
@@ -153,6 +164,40 @@ type CreateBody struct {
 	Timeout    int64             `json:"timeout"`
 	Metadata   map[string]string `json:"metadata"`
 	EnvVars    map[string]string `json:"envVars"`
+	// Image replaces the template image when the template overrides allow it.
+	Image string `json:"image,omitempty"`
+	// Resources replace the template resources when the template overrides allow them.
+	Resources *CreateResources `json:"resources,omitempty"`
+	// Topology changes the roles of a cluster template within its bounds.
+	Topology *CreateTopology `json:"topology,omitempty"`
+	// Privileged requests a privileged sandbox, as metadata agent-sandbox.io/privileged "true" does.
+	Privileged bool `json:"privileged"`
+}
+
+// wantsPrivileged reports whether the create body requests a privileged sandbox.
+func (b CreateBody) wantsPrivileged() bool {
+	return b.Privileged || b.Metadata[privilegedMetadata] == "true"
+}
+
+// checkPrivileged rejects a privileged sandbox for a grant key, and for an
+// identity key whose subject may not run one in workspace.
+func (s *Service) checkPrivileged(ctx context.Context, who caller, workspace string) error {
+	if !who.owner {
+		return grant.Op(http.StatusForbidden, "privileged_not_allowed", "a grant key may not request a privileged sandbox; use a SaFE API key")
+	}
+	return s.grants.CheckPrivileged(ctx, who.token, workspace)
+}
+
+// CreateResources are the resources a create asks for instead of the template's.
+// Empty fields keep the template value.
+type CreateResources struct {
+	CPU              string `json:"cpu,omitempty"`
+	Memory           string `json:"memory,omitempty"`
+	GPU              string `json:"gpu,omitempty"`
+	EphemeralStorage string `json:"ephemeralStorage,omitempty"`
+	// EphemeralStorageLimit is an ephemeral-storage limit above EphemeralStorage;
+	// it requires EphemeralStorage in the same create.
+	EphemeralStorageLimit string `json:"ephemeralStorageLimit,omitempty"`
 }
 
 // SandboxResponse is the E2B sandbox body.
@@ -171,6 +216,24 @@ type SandboxResponse struct {
 	DiskSizeMB      int               `json:"diskSizeMB"`
 	State           string            `json:"state,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
+	// QueuePosition is the queue position of a pending async sandbox, when known.
+	QueuePosition int `json:"queuePosition,omitempty"`
+	// PendingReason is the last status text of a pending async sandbox, when known.
+	PendingReason string `json:"pendingReason,omitempty"`
+	// WorkloadPhase is the SaFE Workload phase of a pending or running sandbox, when known.
+	WorkloadPhase string `json:"workloadPhase,omitempty"`
+	// PendingPods are the Workload pods of a pending async sandbox.
+	PendingPods []PendingPod `json:"pendingPods,omitempty"`
+	// Pods are the Workload pods of a pending or running sandbox.
+	Pods []WorkloadPod `json:"pods,omitempty"`
+	// EndReason is the end reason of an ended async sandbox.
+	EndReason string `json:"endReason,omitempty"`
+	// EndPod is the pod an ended async sandbox ended with, when known.
+	EndPod *runtimev1alpha1.EndedPod `json:"endPod,omitempty"`
+	// SSHPrivateKey is the OpenSSH key of a cluster sandbox, returned by create and connect only.
+	SSHPrivateKey string `json:"sshPrivateKey,omitempty"`
+	// Cluster lists the pods of a running cluster sandbox.
+	Cluster *ClusterInfo `json:"cluster,omitempty"`
 }
 
 // SandboxDetail is the body of GET /sandboxes/{id} (SandboxDetail) and of each
@@ -278,50 +341,9 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err != nil {
 		return SandboxResponse{}, 0, err
 	}
-	if err := checkMetadata(body.Metadata); err != nil {
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	tpl, workspace, err := s.createTarget(ctx, who, snap, body)
+	body.Metadata = callerMetadata(body.Metadata)
+	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)
 	if err != nil {
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	pending, err := pendingWait(tpl.Pending, body.Metadata[pendingTimeoutMetadata])
-	if err != nil {
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	// A grant key is not an identity subject. It is replaced only when the owner is rechecked.
-	subjectKey := ""
-	if who.owner {
-		subjectKey = apiKey
-	} else if s.grants.ChecksGrantOwner() {
-		subjectKey, err = s.grants.CheckGrantOwner(ctx, grantID, workspace)
-		if err != nil {
-			s.grants.AuditDenied(ctx, grantID, "", err)
-			return SandboxResponse{}, 0, err
-		}
-	}
-	if snap.SessionID == "" {
-		err := grant.Op(http.StatusBadRequest, "invalid_grant", "session is required")
-		s.grants.AuditDenied(ctx, grantID, "", err)
-		return SandboxResponse{}, 0, err
-	}
-	timeoutSec := body.Timeout
-	if timeoutSec == 0 {
-		timeoutSec = defaultTimeoutSec
-		if snap.MaxSandboxSeconds > 0 && timeoutSec > snap.MaxSandboxSeconds {
-			timeoutSec = snap.MaxSandboxSeconds
-		}
-	}
-	if timeoutSec < 0 {
-		return SandboxResponse{}, 0, grant.Op(http.StatusBadRequest, "invalid_sandbox", "timeout must be >= 0")
-	}
-	if snap.MaxSandboxSeconds > 0 && timeoutSec > snap.MaxSandboxSeconds {
-		err := grant.Op(http.StatusForbidden, "timeout_not_allowed",
-			"timeout "+strconv.FormatInt(timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(snap.MaxSandboxSeconds, 10))
-		s.grants.AuditDenied(ctx, grantID, "", err)
 		return SandboxResponse{}, 0, err
 	}
 	sandboxID, err := newSandboxID()
@@ -332,19 +354,12 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err != nil {
 		return SandboxResponse{}, 0, grant.Op(http.StatusInternalServerError, "sandbox_create_failed", "token")
 	}
-	metadata := make(map[string]string, len(body.Metadata)+1)
-	for key, value := range body.Metadata {
-		metadata[key] = value
+	keys, err := s.createKeys(sandboxID, plan, body.Metadata)
+	if err != nil {
+		return SandboxResponse{}, 0, err
 	}
-	var privateKey string
-	if tpl.Sealed {
-		publicKey, key, keyErr := newSigningIdentity()
-		if keyErr != nil {
-			return SandboxResponse{}, 0, grant.Op(http.StatusInternalServerError, "sandbox_create_failed", "signing key")
-		}
-		metadata[signingPublicKeyMetadata] = publicKey
-		privateKey = key
-	}
+	tpl := plan.tpl
+	digest := requestDigest(body, plan.extras)
 	ref, err := s.grants.BeginSandbox(ctx, grant.BeginRequest{
 		GrantID:           grantID,
 		Role:              role,
@@ -352,12 +367,14 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		Alias:             tpl.Alias,
 		TemplateID:        tpl.ID,
 		Namespace:         s.namespace,
-		GPUs:              tpl.GPUs,
-		TimeoutSec:        timeoutSec,
-		PendingTimeoutSec: int64(pending / time.Second),
-		IdempotencyKey:    metadata[idempotencyMetadataKey],
+		GPUs:              plan.gpus,
+		Resources:         plan.overrides.resources(),
+		TimeoutSec:        plan.timeoutSec,
+		PendingTimeoutSec: int64(plan.pending / time.Second),
+		IdempotencyKey:    keys.metadata[idempotencyMetadataKey],
+		RequestDigest:     digest,
 		AccessTokenHash:   hash,
-		Metadata:          metadata,
+		Metadata:          keys.metadata,
 		Sealed:            tpl.Sealed,
 		Inputs:            tpl.Inputs,
 		Outputs:           tpl.Outputs,
@@ -365,7 +382,8 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	})
 	var replay *grant.Replay
 	if errors.As(err, &replay) {
-		if ref.TemplateID != tpl.ID || (body.Timeout > 0 && ref.TimeoutSec != timeoutSec) {
+		if ref.TemplateID != tpl.ID || (body.Timeout > 0 && ref.TimeoutSec != plan.timeoutSec) ||
+			(ref.RequestDigest != "" && ref.RequestDigest != digest) {
 			return SandboxResponse{}, 0, grant.Op(http.StatusConflict, "idempotency_request_mismatch", ref.ID)
 		}
 		return s.replay(ctx, grantID, ref)
@@ -376,26 +394,219 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		}
 		return SandboxResponse{}, 0, err
 	}
-	result, err := s.place(ctx, grantID, sandboxID, pending, CreateRequest{
-		SandboxID:     sandboxID,
-		TemplateID:    tpl.ID,
-		Namespace:     s.namespace,
-		Timeout:       time.Duration(timeoutSec) * time.Second,
-		UserID:        snap.UserID,
-		UserName:      snap.UserName,
-		Role:          role,
-		SessionID:     snap.SessionID,
-		Workspace:     workspace,
-		GrantID:       snap.GrantID,
-		Attestation:   snap.Attestation,
-		OwnerKey:      who.owner,
-		SubjectKey:    subjectKey,
-		Env:           body.EnvVars,
-		SigningKeyPEM: privateKey,
-		AvoidNodes:    excludedNodesLabel(metadata[avoidNodesMetadata]),
-	})
+	req := plan.request(s.namespace, sandboxID, role, who, snap, body.EnvVars, keys)
+	avoidRaw := keys.metadata[avoidNodesMetadata]
+	if plan.extras.async {
+		s.startAsync(ctx, grantID, sandboxID, plan.pending, req, avoidRaw)
+		resp := createdResponse(ref, token)
+		resp.State = runtimev1alpha1.SandboxPending
+		resp.Metadata = visibleMetadata(ref.Metadata)
+		resp.SSHPrivateKey = keys.sshPrivateKey
+		return resp, http.StatusAccepted, nil
+	}
+	result, err := s.start(context.WithoutCancel(ctx), grantID, sandboxID, plan.pending, req, avoidRaw)
 	if err != nil {
 		return SandboxResponse{}, 0, err
+	}
+	ref.State = runtimev1alpha1.SandboxRunning
+	ref.SandboxName = result.SandboxName
+	resp := createdResponse(ref, token)
+	resp.SSHPrivateKey = keys.sshPrivateKey
+	return resp, http.StatusCreated, nil
+}
+
+// createPlan is an admitted create: the template, workspace and every value
+// the Workload and the grant charge are built from.
+type createPlan struct {
+	tpl        resolvedTemplate
+	workspace  string
+	privileged bool
+	cluster    *ClusterPlan
+	overrides  overrideValues
+	extras     workloadExtras
+	gpus       int32
+	pending    time.Duration
+	subjectKey string
+	timeoutSec int64
+}
+
+// workloadPriority is the create metadata priority when applied, lowered to the
+// template priority (else defaultWorkloadPriority), or else the template
+// priority; nil keeps the Workload default.
+func (p createPlan) workloadPriority() *int64 {
+	if p.extras.priority == nil {
+		return p.tpl.Priority
+	}
+	limit := defaultWorkloadPriority
+	if p.tpl.Priority != nil {
+		limit = *p.tpl.Priority
+	}
+	priority := min(*p.extras.priority, limit)
+	return &priority
+}
+
+// createKeys are the metadata a sandbox is recorded with and the keys made for it.
+type createKeys struct {
+	metadata      map[string]string
+	signingKeyPEM string
+	sshPrivateKey string
+	sshAuthorized string
+}
+
+// admitCreate validates a create body against the grant snapshot and the
+// template, in the order the checks are reported. A refusal is audited, except
+// a negative timeout, which is a malformed body.
+func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapshot, apiKey string, body CreateBody) (createPlan, error) {
+	grantID := who.grantID
+	deny := func(err error) (createPlan, error) {
+		s.grants.AuditDenied(ctx, grantID, "", err)
+		return createPlan{}, err
+	}
+	var plan createPlan
+	var err error
+	if plan.tpl, plan.workspace, err = s.createTarget(ctx, who, snap, body); err != nil {
+		return deny(err)
+	}
+	plan.extras = sealedExtras(plan.tpl, parseWorkloadExtras(body.Metadata, s.labelKeyPrefixes, who.owner))
+	plan.privileged = body.wantsPrivileged()
+	if plan.privileged {
+		if err := s.checkPrivileged(ctx, who, plan.workspace); err != nil {
+			return deny(err)
+		}
+	}
+	if plan.cluster, err = planCluster(plan.tpl, body); err != nil {
+		return deny(err)
+	}
+	checked := body
+	if plan.cluster != nil {
+		checked.Resources = nil
+	}
+	if plan.overrides, err = checkOverrides(plan.tpl, checked); err != nil {
+		return deny(err)
+	}
+	plan.gpus = plan.tpl.GPUs
+	if plan.overrides.gpus != nil {
+		plan.gpus = int32(*plan.overrides.gpus)
+	}
+	if plan.cluster != nil {
+		plan.gpus = plan.cluster.TotalGPUs()
+	}
+	if plan.pending, err = pendingWait(plan.tpl.Pending, body.Metadata[pendingTimeoutMetadata]); err != nil {
+		return deny(err)
+	}
+	// A grant key is not an identity subject. It is replaced only when the owner is rechecked.
+	if who.owner {
+		plan.subjectKey = apiKey
+	} else if s.grants.ChecksGrantOwner() {
+		if plan.subjectKey, err = s.grants.CheckGrantOwner(ctx, grantID, plan.workspace); err != nil {
+			return deny(err)
+		}
+	}
+	if snap.SessionID == "" {
+		return deny(grant.Op(http.StatusBadRequest, "invalid_grant", "session is required"))
+	}
+	plan.timeoutSec = body.Timeout
+	if plan.timeoutSec == 0 {
+		plan.timeoutSec = defaultTimeoutSec
+		if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
+			plan.timeoutSec = snap.MaxSandboxSeconds
+		}
+	}
+	if plan.timeoutSec < 0 {
+		return createPlan{}, grant.Op(http.StatusBadRequest, "invalid_sandbox", "timeout must be >= 0")
+	}
+	if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
+		return deny(grant.Op(http.StatusForbidden, "timeout_not_allowed",
+			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(snap.MaxSandboxSeconds, 10)))
+	}
+	return plan, nil
+}
+
+// createKeys copies the caller metadata and adds the signing key of a sealed
+// template and the cluster kind and sealed SSH key of a cluster.
+func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata map[string]string) (createKeys, error) {
+	out := createKeys{metadata: make(map[string]string, len(callerMetadata)+1)}
+	for key, value := range callerMetadata {
+		out.metadata[key] = value
+	}
+	if plan.tpl.Sealed {
+		publicKey, key, err := newSigningIdentity()
+		if err != nil {
+			return createKeys{}, grant.Op(http.StatusInternalServerError, "sandbox_create_failed", "signing key")
+		}
+		out.metadata[signingPublicKeyMetadata] = publicKey
+		out.signingKeyPEM = key
+	}
+	if plan.cluster == nil {
+		return out, nil
+	}
+	out.metadata[clusterKindMetadata] = plan.cluster.Kind
+	if !plan.cluster.UsesSSH() {
+		return out, nil
+	}
+	key, line, err := newSSHKeypair(sandboxID)
+	if err != nil {
+		return createKeys{}, grant.Op(http.StatusInternalServerError, "sandbox_create_failed", "ssh key")
+	}
+	sealed, err := s.grants.SealSecret(key)
+	if err != nil {
+		return createKeys{}, err
+	}
+	out.metadata[sshKeyMetadata] = sealed
+	out.sshPrivateKey, out.sshAuthorized = key, line
+	return out, nil
+}
+
+// request is the runner request of an admitted create.
+func (p createPlan) request(namespace, sandboxID, role string, who caller, snap grant.Snapshot, env map[string]string, keys createKeys) CreateRequest {
+	return CreateRequest{
+		SandboxID:             sandboxID,
+		TemplateID:            p.tpl.ID,
+		Namespace:             namespace,
+		Timeout:               time.Duration(p.timeoutSec) * time.Second,
+		UserID:                snap.UserID,
+		UserName:              snap.UserName,
+		Role:                  role,
+		SessionID:             snap.SessionID,
+		Workspace:             p.workspace,
+		GrantID:               snap.GrantID,
+		Attestation:           snap.Attestation,
+		OwnerKey:              who.owner,
+		SubjectKey:            p.subjectKey,
+		Env:                   env,
+		SigningKeyPEM:         keys.signingKeyPEM,
+		AvoidNodes:            excludedNodesLabel(keys.metadata[avoidNodesMetadata]),
+		Image:                 p.overrides.image,
+		CPU:                   p.overrides.cpu,
+		Memory:                p.overrides.memory,
+		EphemeralStorage:      p.overrides.ephemeralStorage,
+		EphemeralStorageLimit: p.overrides.ephemeralStorageLimit,
+		GPUs:                  p.overrides.gpus,
+		Labels:                p.extras.labels,
+		NodeLabels:            p.extras.nodeLabels,
+		Priority:              p.workloadPriority(),
+		Cluster:               p.cluster,
+		SSHAuthorizedKey:      keys.sshAuthorized,
+		Privileged:            p.privileged,
+	}
+}
+
+// sshKey opens the sealed SSH private key of a cluster sandbox, "" when it has none.
+func (s *Service) sshKey(ref runtimev1alpha1.GrantSandboxRef) (string, error) {
+	sealed := ref.Metadata[sshKeyMetadata]
+	if sealed == "" {
+		return "", nil
+	}
+	return s.grants.OpenSecret(sealed)
+}
+
+// start places a charged sandbox and marks it running. avoidRaw is the
+// avoid-nodes metadata of the create. A failure ends the sandbox with its cause.
+// Cancelling ctx cancels the placement.
+func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest, avoidRaw string) (CreateResult, error) {
+	result, err := s.place(ctx, grantID, sandboxID, pending, req)
+	if err != nil {
+		return CreateResult{}, err
 	}
 	running := grant.RunningUpdate{
 		SandboxName: result.SandboxName,
@@ -403,26 +614,45 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		NodeName:    result.NodeName,
 		Cluster:     result.Cluster,
 	}
-	running.Metadata = placementMetadata(result, metadata[avoidNodesMetadata])
+	running.Metadata = placementMetadata(result, avoidRaw)
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, sandboxID, running); err != nil {
 		_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
-		return SandboxResponse{}, 0, err
+		return CreateResult{}, err
 	}
-	ref.State = runtimev1alpha1.SandboxRunning
-	ref.SandboxName = result.SandboxName
-	return createdResponse(ref, token), http.StatusCreated, nil
+	return result, nil
+}
+
+// placement is an async placement: cancel stops it and done is closed once it returned.
+type placement struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// startAsync runs start in the background on a context detached from the
+// request. Kill cancels it through placements while it runs.
+func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest, avoidRaw string) {
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	p := placement{cancel: cancel, done: make(chan struct{})}
+	s.placements.Store(sandboxID, p)
+	go func() {
+		defer close(p.done)
+		defer cancel()
+		defer s.placements.Delete(sandboxID)
+		_, _ = s.start(runCtx, grantID, sandboxID, pending, req, avoidRaw)
+	}()
 }
 
 // place waits up to pending for the runner to start the sandbox.
-// A gateway close does not cancel the placement. At the deadline a sandbox that
-// is not running yet is ended as pending_timeout before the runner is cancelled.
+// Cancelling ctx cancels the placement; the grant record is still updated.
+// At the deadline a sandbox that is not running yet is ended as
+// pending_timeout before the runner is cancelled.
 func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest) (CreateResult, error) {
 	if s.runner == nil {
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
 		return CreateResult{}, grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", "runner is not configured")
 	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	expired := make(chan bool, 1)
 	timer := time.AfterFunc(pending, func() {
@@ -448,7 +678,12 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 		if timedOut {
 			failed = pendingTimeoutError(pending, runErr.Error())
 		}
-		_ = s.grants.FailSandbox(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error())
+		var finished *WorkloadFinishedError
+		var pod *runtimev1alpha1.EndedPod
+		if errors.As(runErr, &finished) {
+			pod = EndedPodOf(finished.Pods)
+		}
+		_ = s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error(), pod)
 		return CreateResult{}, failed
 	}
 	if timedOut {
@@ -496,11 +731,15 @@ var (
 )
 
 // replay returns a finished attempt. A key that is still pending keeps waiting
-// until the sandbox is running or the request ends.
+// until the sandbox is running or the request ends. An async create does not
+// wait: while pending it returns 202 with state pending.
 func (s *Service) replay(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) (SandboxResponse, int, error) {
-	ref, err := s.waitReplay(ctx, grantID, ref)
-	if err != nil {
-		return SandboxResponse{}, 0, err
+	async := ref.Metadata[asyncMetadata] == "true"
+	if !async {
+		var err error
+		if ref, err = s.waitReplay(ctx, grantID, ref); err != nil {
+			return SandboxResponse{}, 0, err
+		}
 	}
 	if ref.State == runtimev1alpha1.SandboxEnded {
 		return SandboxResponse{}, 0, grant.Op(http.StatusGone, "idempotency_key_spent", spentDetail(ref))
@@ -509,13 +748,59 @@ func (s *Service) replay(ctx context.Context, grantID string, ref runtimev1alpha
 	if err != nil {
 		return SandboxResponse{}, 0, err
 	}
-	return createdResponse(ref, token), http.StatusCreated, nil
+	resp := createdResponse(ref, token)
+	if resp.SSHPrivateKey, err = s.sshKey(ref); err != nil {
+		return SandboxResponse{}, 0, err
+	}
+	if async && ref.State == runtimev1alpha1.SandboxPending {
+		resp.State = runtimev1alpha1.SandboxPending
+		resp.Metadata = visibleMetadata(ref.Metadata)
+		return resp, http.StatusAccepted, nil
+	}
+	return resp, http.StatusCreated, nil
 }
 
 // PromotePending adopts a pending sandbox whose Workload is already running or finished.
 func (s *Service) PromotePending(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error {
 	_, _, err := s.adoptPending(ctx, grantID, ref)
 	return err
+}
+
+// workloadFinishedReason is the end reason of a running sandbox whose
+// Workload finished.
+const workloadFinishedReason = "workload_finished"
+
+// FinishRunning ends a running sandbox whose Workload has finished: the
+// sandbox ends as workload_finished with the failure text and the pod it
+// ended with, then the Workload is deleted.
+func (s *Service) FinishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error {
+	_, _, err := s.finishRunning(ctx, grantID, ref)
+	return err
+}
+
+// finishRunning observes a running sandbox. It ends the sandbox when its
+// Workload has finished and reports true; otherwise it returns what it observed.
+// A Workload that is only being deleted is left to its deleter.
+func (s *Service) finishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) (CreateResult, bool, error) {
+	observer, ok := s.runner.(WorkloadObserver)
+	if !ok || ref.State != runtimev1alpha1.SandboxRunning {
+		return CreateResult{}, false, nil
+	}
+	result, phase, err := observer.Observe(ctx, ref.ID)
+	if err != nil || phase != WorkloadFinished || result.Deleting {
+		return result, false, err
+	}
+	reason := workloadFinishedReason
+	if result.Failure != "" {
+		reason += ": " + result.Failure
+	}
+	if err := s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, ref.ID, reason, EndedPodOf(result.Pods)); err != nil {
+		return result, false, err
+	}
+	if err := s.runner.Delete(context.WithoutCancel(ctx), ref.ID); err != nil {
+		return result, true, err
+	}
+	return result, true, nil
 }
 
 // adoptPending marks a pending sandbox running, or ended when its Workload has finished.
@@ -534,7 +819,7 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 		if result.Failure != "" {
 			reason = grant.Op(http.StatusInternalServerError, "sandbox_create_failed", result.Failure).Error()
 		}
-		if err := s.grants.FailSandbox(context.WithoutCancel(ctx), grantID, ref.ID, reason); err != nil {
+		if err := s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, ref.ID, reason, EndedPodOf(result.Pods)); err != nil {
 			return ref, false, err
 		}
 		ended, err := s.grants.Sandbox(ctx, grantID, ref.Role, ref.ID)
@@ -602,8 +887,20 @@ func (s *Service) target(ctx context.Context, who caller, sandboxID string) (str
 	return who.grantID, ref, err
 }
 
-// Get returns one sandbox for this key's role. Other roles are not found.
+// Get returns one running sandbox for this key's role. A pending or ended
+// sandbox and other roles are not found.
 func (s *Service) Get(ctx context.Context, apiKey, sandboxID string) (SandboxDetail, error) {
+	out, err := s.Detail(ctx, apiKey, sandboxID)
+	if err == nil && out.State != runtimev1alpha1.SandboxRunning {
+		return SandboxDetail{}, grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
+	}
+	return out, err
+}
+
+// Detail returns a sandbox in any state: a pending one with its pending
+// detail, a running one with its Workload pods, and an ended one with its end
+// reason and end pod. A running sandbox whose Workload finished is ended first.
+func (s *Service) Detail(ctx context.Context, apiKey, sandboxID string) (SandboxDetail, error) {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
 		return SandboxDetail{}, err
@@ -612,17 +909,66 @@ func (s *Service) Get(ctx context.Context, apiKey, sandboxID string) (SandboxDet
 	if err != nil {
 		return SandboxDetail{}, err
 	}
-	if ref.State != runtimev1alpha1.SandboxRunning {
-		return SandboxDetail{}, grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
+	if ref.State == runtimev1alpha1.SandboxRunning {
+		result, ended, _ := s.finishRunning(ctx, grantID, ref)
+		if !ended {
+			out := s.detail(ctx, grantID, ref)
+			out.WorkloadPhase, out.Pods = result.WorkloadPhase, result.Pods
+			return out, nil
+		}
+		if ref, err = s.grants.Sandbox(ctx, grantID, ref.Role, ref.ID); err != nil {
+			return SandboxDetail{}, err
+		}
 	}
-	return s.detail(ctx, grantID, ref), nil
+	return s.stateDetail(ctx, grantID, ref), nil
 }
 
-// List returns running sandboxes for this key's role.
-// state is empty, running, or paused. Ended sandboxes are not listed.
+// stateDetail is the detail of a sandbox that is not running: state
+// pending with no endAt and the queue position and status text of its
+// Workload when the runner observes them, or state ended with the end reason
+// and end time.
+func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) SandboxDetail {
+	out := s.detail(ctx, grantID, ref)
+	out.State = ref.State
+	if ref.State == runtimev1alpha1.SandboxEnded {
+		out.EndReason = ref.EndReason
+		out.EndPod = ref.EndPod.DeepCopy()
+		if !ref.EndedAt.IsZero() {
+			out.EndAt = ref.EndedAt.UTC().Format(time.RFC3339)
+		}
+		return out
+	}
+	if ref.State == runtimev1alpha1.SandboxPending {
+		out.EndAt = ""
+	}
+	if observer, ok := s.runner.(WorkloadObserver); ok {
+		if result, phase, err := observer.Observe(ctx, ref.ID); err == nil && phase == WorkloadPending {
+			out.QueuePosition = result.QueuePosition
+			out.PendingReason = result.PendingReason
+			out.WorkloadPhase = result.WorkloadPhase
+			out.PendingPods = result.PendingPods
+			out.Pods = result.Pods
+		}
+	}
+	return out
+}
+
+// List returns the sandboxes of this key's role in the states of the filter:
+// running or paused (see listStates). Ended sandboxes are not listed.
 // A system-admin identity key lists every sandbox only with metadata scope=all;
 // other keys ignore that filter.
 func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int) (ListResponse, error) {
+	return s.list(ctx, apiKey, metadataQuery, state, nextToken, limit, false)
+}
+
+// ListExtended is List that also accepts state pending; a pending sandbox
+// carries its pending detail.
+func (s *Service) ListExtended(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int) (ListResponse, error) {
+	return s.list(ctx, apiKey, metadataQuery, state, nextToken, limit, true)
+}
+
+// list serves List and ListExtended; pending is true when state may name pending.
+func (s *Service) list(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int, pending bool) (ListResponse, error) {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
 		return ListResponse{}, err
@@ -641,8 +987,9 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	if limit <= 0 {
 		limit = defaultListLimit
 	}
-	if state != "" && state != runtimev1alpha1.SandboxRunning && state != "paused" {
-		return ListResponse{}, grant.Op(http.StatusBadRequest, "invalid_sandbox", "state must be running or paused")
+	states, err := listStates(state, pending)
+	if err != nil {
+		return ListResponse{}, err
 	}
 	var refs []grant.OwnedSandbox
 	if all {
@@ -659,10 +1006,10 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	}
 	var filtered []grant.OwnedSandbox
 	for _, sb := range refs {
-		if sb.Ref.State != runtimev1alpha1.SandboxRunning || state == "paused" {
+		if !states[sb.Ref.State] {
 			continue
 		}
-		md := sb.Ref.Metadata
+		md := visibleMetadata(sb.Ref.Metadata)
 		if all {
 			md = withOwner(md, sb.UserID)
 		}
@@ -676,7 +1023,12 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	page := filtered[offset:end]
 	out := ListResponse{Sandboxes: make([]SandboxDetail, 0, len(page))}
 	for _, sb := range page {
-		resp := s.detail(ctx, sb.GrantID, sb.Ref)
+		var resp SandboxDetail
+		if sb.Ref.State == runtimev1alpha1.SandboxRunning {
+			resp = s.detail(ctx, sb.GrantID, sb.Ref)
+		} else {
+			resp = s.stateDetail(ctx, sb.GrantID, sb.Ref)
+		}
 		if all {
 			resp.Metadata = withOwner(resp.Metadata, sb.UserID)
 		}
@@ -688,7 +1040,33 @@ func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	return out, nil
 }
 
-// Kill deletes a sandbox. A repeated delete of an ended sandbox is success.
+// listStates reads a comma-separated state filter: running or paused, and
+// pending when pending is true. Empty is running. No sandbox is ever paused.
+func listStates(raw string, pending bool) (map[string]bool, error) {
+	out := map[string]bool{}
+	if strings.TrimSpace(raw) == "" {
+		out[runtimev1alpha1.SandboxRunning] = true
+		return out, nil
+	}
+	for _, part := range strings.Split(raw, ",") {
+		switch part = strings.TrimSpace(part); {
+		case part == runtimev1alpha1.SandboxRunning, pending && part == runtimev1alpha1.SandboxPending:
+			out[part] = true
+		case part == "paused":
+		case pending:
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "state must be running, paused or pending")
+		default:
+			return nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "state must be running or paused")
+		}
+	}
+	return out, nil
+}
+
+// Kill ends a sandbox as killed, cancels and awaits its async placement in
+// this process, records the manual stop reason on its Workload, then deletes
+// the Workload. An ended sandbox is not found; it
+// keeps its end reason and its Workload is deleted again, and the grant reaper
+// deletes what a failed delete left.
 func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
@@ -698,16 +1076,38 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	if err != nil {
 		return err
 	}
-	if ref.State == runtimev1alpha1.SandboxEnded {
-		return nil
-	}
 	if s.runner == nil {
 		return grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", "runner is not configured")
+	}
+	if ref.State != runtimev1alpha1.SandboxEnded {
+		if err := s.grants.EndSandbox(ctx, grantID, sandboxID, "killed"); err != nil {
+			return err
+		}
+		// Best effort, before a cancelled placement deletes the Workload: a
+		// Workload without the reason is still deleted.
+		if marker, ok := s.runner.(StopMarker); ok {
+			_ = marker.MarkStopped(ctx, sandboxID, StopReasonManual)
+		}
+	}
+	if value, ok := s.placements.Load(sandboxID); ok {
+		p := value.(placement)
+		p.cancel()
+		select {
+		case <-p.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if ref.State == runtimev1alpha1.SandboxEnded {
+		if err := s.runner.Delete(ctx, sandboxID); err != nil {
+			return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
+		}
+		return grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
 	}
 	if err := s.runner.Delete(ctx, sandboxID); err != nil {
 		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
 	}
-	return s.grants.EndSandbox(ctx, grantID, sandboxID, "killed")
+	return nil
 }
 
 // Connect issues another access token without invalidating recent tokens.
@@ -720,14 +1120,18 @@ func (s *Service) Connect(ctx context.Context, apiKey, sandboxID string) (Sandbo
 	if err != nil {
 		return SandboxResponse{}, err
 	}
-	if ref.State == runtimev1alpha1.SandboxEnded {
+	if ref.State != runtimev1alpha1.SandboxRunning {
 		return SandboxResponse{}, grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
 	}
 	token, err := s.addAccessToken(ctx, grantID, sandboxID)
 	if err != nil {
 		return SandboxResponse{}, err
 	}
-	return createdResponse(ref, token), nil
+	resp := createdResponse(ref, token)
+	if resp.SSHPrivateKey, err = s.sshKey(ref); err != nil {
+		return SandboxResponse{}, err
+	}
+	return resp, nil
 }
 
 func (s *Service) addAccessToken(ctx context.Context, grantID, sandboxID string) (string, error) {
@@ -840,7 +1244,7 @@ func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha
 			spec = tpl.Spec
 		}
 	}
-	cpu, mem, disk := sandboxSize(spec)
+	cpu, mem, disk := sandboxSize(spec, ref.Resources)
 	started := ref.RunningAt.Time
 	if started.IsZero() {
 		started = ref.StartedAt.Time
@@ -850,7 +1254,7 @@ func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha
 	}
 	started = started.UTC()
 	end := started.Add(time.Duration(ref.TimeoutSec) * time.Second)
-	return SandboxDetail{SandboxResponse: SandboxResponse{
+	out := SandboxDetail{SandboxResponse: SandboxResponse{
 		TemplateID:  ref.TemplateID,
 		Alias:       ref.Alias,
 		SandboxID:   ref.ID,
@@ -859,24 +1263,42 @@ func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha
 		StartedAt:   started.Format(time.RFC3339),
 		EndAt:       end.Format(time.RFC3339),
 		State:       runtimev1alpha1.SandboxRunning,
-		Metadata:    ref.Metadata,
+		Metadata:    visibleMetadata(ref.Metadata),
 		CPUCount:    cpu,
 		MemoryMB:    mem,
 		DiskSizeMB:  disk,
 	}}
+	if ref.State == runtimev1alpha1.SandboxRunning && ref.Metadata[clusterKindMetadata] != "" {
+		if reader, ok := s.runner.(ClusterReader); ok {
+			if info, err := reader.Cluster(ctx, ref.ID); err == nil {
+				out.Cluster = info
+			}
+		}
+	}
+	return out
 }
 
-// sandboxSize reads cpu cores, memory MiB, and disk MiB from a template spec.
-func sandboxSize(spec string) (int, int, int) {
+// sandboxSize reads cpu cores, memory MiB, and disk MiB from a template spec,
+// with each quantity over sets in place of the template's.
+func sandboxSize(spec string, over *runtimev1alpha1.SandboxResources) (int, int, int) {
 	cpu, mem, disk := 1, 128, sandboxDiskDefaultMB
-	if spec == "" {
-		return cpu, mem, disk
-	}
 	var body struct {
 		Resources corev1.ResourceRequirements `json:"resources"`
 	}
-	if err := json.Unmarshal([]byte(spec), &body); err != nil {
-		return cpu, mem, disk
+	if spec != "" {
+		_ = json.Unmarshal([]byte(spec), &body)
+	}
+	if over != nil {
+		if body.Resources.Limits == nil {
+			body.Resources.Limits = corev1.ResourceList{}
+		}
+		for name, raw := range map[corev1.ResourceName]string{
+			corev1.ResourceCPU: over.CPU, corev1.ResourceMemory: over.Memory, corev1.ResourceEphemeralStorage: over.EphemeralStorage,
+		} {
+			if q, err := resource.ParseQuantity(raw); err == nil {
+				body.Resources.Limits[name] = q
+			}
+		}
 	}
 	if q, ok := resourceQuantity(body.Resources, corev1.ResourceCPU); ok {
 		cores := int((q.MilliValue() + 999) / 1000)

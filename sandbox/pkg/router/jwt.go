@@ -171,18 +171,21 @@ func (jm *JWTManager) generateHopToken(sandboxID, cluster, namespace string, sea
 }
 
 // generateInvokeToken signs a short-lived token that authorizes one /v1 invocation
-// session on one cluster for the caller the managing Router verified.
-func (jm *JWTManager) generateInvokeToken(sessionID, cluster, namespace, userID, userName, role string) (string, error) {
+// session on one cluster for the caller the managing Router verified. policy is
+// the grant policy the managing Router read for the session.
+func (jm *JWTManager) generateInvokeToken(sessionID, cluster, namespace, userID, userName, role string, policy invokePolicy) (string, error) {
 	if sessionID == "" || cluster == "" {
 		return "", fmt.Errorf("session id and cluster are required")
 	}
 	return jm.signRouterToken(invokeAudience, hopExpiration, jwt.MapClaims{
-		"session_id": sessionID,
-		"cluster":    cluster,
-		"namespace":  namespace,
-		"sub":        userID,
-		"user_name":  userName,
-		"role":       role,
+		"session_id":    sessionID,
+		"cluster":       cluster,
+		"namespace":     namespace,
+		"sub":           userID,
+		"user_name":     userName,
+		"role":          role,
+		"grant_checked": true,
+		"sealed":        policy.Sealed,
 	})
 }
 

@@ -1,7 +1,11 @@
 # Example parameters and binding of sandbox-pod-guardrails (see sandbox-pod-guardrails.yaml).
 #
-# Copy this file into your deployment's own configuration, not into this repository, replace the
-# placeholder namespaces and apply it before the policy:
+# deploy/scripts/install.sh applies the policy and, on a cluster without them, creates this ConfigMap
+# from SANDBOX_GUARDRAILS_HOSTPATHS, SANDBOX_GUARDRAILS_VK_NAMESPACES and
+# SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES and this binding from SANDBOX_GUARDRAILS_ACTIONS.
+#
+# To apply them by hand, copy this file into your deployment's own configuration, not into this
+# repository, replace the placeholder namespaces and apply it before the policy:
 #   kubectl --context <cluster> apply -f params.yaml
 #   kubectl --context <cluster> apply -f sandbox-pod-guardrails.yaml
 #
@@ -12,6 +16,11 @@
 # virtual-kubelet.namespaces lists the namespaces whose sandboxes run on virtual-kubelet nodes, whose
 # backend refuses a seccomp profile and any capability added or dropped, so the policy does not require
 # either there. Here that is sandbox-ns-b. Leave the key out when none of your namespaces is one.
+#
+# privileged.namespaces lists the namespaces whose Pods labeled primus-safe.sandbox.privileged=true
+# may be privileged, allow privilege escalation and keep any capabilities. A namespace that is also in
+# virtual-kubelet.namespaces gets no such exemption. Here that is sandbox-ns-a. Leave the key out to
+# allow no privileged sandbox.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -23,6 +32,7 @@ data:
   sandbox-ns-a: /data/shared
   sandbox-ns-b: /data/shared
   virtual-kubelet.namespaces: sandbox-ns-b
+  privileged.namespaces: sandbox-ns-a
 ---
 # The binding of sandbox-pod-guardrails on this cluster. With [Audit, Warn] a violating Pod is let through
 # and the violation comes back as a warning; [Deny, Audit] refuses a violating Pod and writes the API audit

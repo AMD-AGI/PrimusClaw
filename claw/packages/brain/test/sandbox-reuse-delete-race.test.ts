@@ -52,7 +52,7 @@ function specOf(): string {
 function parkedEntry(): Record<string, unknown> {
   return {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-race",
     platformKey: "pk",
     sessionId: SESSION,

@@ -35,7 +35,6 @@ describe("CLAW_AUTH_PROVIDER=identity through the authentication hook", () => {
     fake.platformKey = (r) => (r.headers.authorization === "Bearer sess-carol"
       ? { body: { userId: "u-carol", apiKey: "ak-carol-platform" } }
       : { status: 404, body: { errorMessage: "this user has no primary API key" } });
-    delete process.env.CLAW_DEPLOY_MODE;
     Object.assign(process.env, {
       CLAW_AUTH_PROVIDER: "identity", LLM_KEY_SOURCE: "platformKey", APP_ENV: "production",
       IDENTITY_CLIENT_ENABLED: "true", IDENTITY_ISSUER_URL: fake.issuer, IDENTITY_CLIENT_ID: "svc-claw", IDENTITY_CLIENT_SECRET: "s3cret",

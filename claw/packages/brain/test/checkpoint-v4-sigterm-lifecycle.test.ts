@@ -110,7 +110,7 @@ function stubSideEffects(): SideEffects {
       handsUrl: "http://hands.test",
       created: true,
       token: "t",
-      identity: { provider: "safe-workload", workloadId: "wl-test", platformKey: "pk" },
+      identity: { provider: "e2b", workloadId: "wl-test", platformKey: "pk" },
     }),
     destroyHands: record(undefined),
     reapPendingHands: record(undefined),

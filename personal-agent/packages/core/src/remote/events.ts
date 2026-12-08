@@ -78,6 +78,13 @@ export interface RemoteStep {
   readonly queuedHeld: boolean;
   /** What the person typed at the terminal of a conversation shared with the chat. */
   readonly typed: string | null;
+  /** The id that prompt has in the terminal's conversation (`messageId`), null when the connector does not say. */
+  readonly typedId: string | null;
+  /**
+   * The id of a prompt typed at the terminal that the terminal took back (`user_message_retracted`): Claude Code put it back into the
+   * box and the person sent another in its place, so the terminal no longer shows it.
+   */
+  readonly retracted: string | null;
   /** What is sent is typed into a terminal on the machine (`input: "terminal"`). */
   readonly terminal: boolean | null;
   /** That terminal's permission mode as its connector read it at the start. */
@@ -114,6 +121,8 @@ export const NOTHING: RemoteStep = Object.freeze({
   queuedSeq: null,
   queuedHeld: false,
   typed: null,
+  typedId: null,
+  retracted: null,
   terminal: null,
   terminalMode: null,
   acp: null,
@@ -253,10 +262,25 @@ export function unwrapPasted(text: string): string {
   });
 }
 
+/** The longest message id taken: a transcript entry's id is a UUID. */
+const MESSAGE_ID_MAX = 128;
+
+/** The id a connector gave a prompt of the terminal's conversation (`update.messageId`, as ACP names it), null when it gave none. */
+function messageIdOf(payload: Json): string | null {
+  const id = str(update(payload)["messageId"]);
+  return id !== "" && id.length <= MESSAGE_ID_MAX ? id : null;
+}
+
 function typed(payload: Json): RemoteStep {
   // (a prompt typed at the terminal: the connector does not echo the chat's own messages)
   const text = pyStrip(unwrapPasted(textOf(payload)));
-  return text && !NOT_TYPED.test(text) ? remoteStep({ typed: text }) : NOTHING;
+  return text && !NOT_TYPED.test(text) ? remoteStep({ typed: text, typedId: messageIdOf(payload) }) : NOTHING;
+}
+
+/** A prompt typed at the terminal was taken back: the id it was shown with. One that names none is nothing to take away. */
+function retracted(payload: Json): RemoteStep {
+  const id = messageIdOf(payload);
+  return id === null ? NOTHING : remoteStep({ retracted: id });
 }
 
 /** A tool's name as it may be counted: a word of letters, digits, `_`, `-` and `.` (an MCP tool's `mcp__server__tool` too). */
@@ -383,6 +407,7 @@ const READERS: Readonly<Record<string, Reader>> = {
   agent_message_chunk: chunk,
   agent_thought_chunk: chunk,
   user_message_chunk: typed,
+  user_message_retracted: retracted,
   tool_call: tool,
   tool_call_update: tool,
   plan: (payload) => remoteStep({ plan: planLine(payload) }),

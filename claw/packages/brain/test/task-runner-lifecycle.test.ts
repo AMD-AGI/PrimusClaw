@@ -116,7 +116,7 @@ function stubSideEffects(over: Partial<TaskRunnerSideEffects> = {}, calls: strin
       handsUrl: "http://hands.test",
       created: true,
       token: "t",
-      identity: { provider: "safe-workload", workloadId: "wl-test", platformKey: "pk" },
+      identity: { provider: "e2b", workloadId: "wl-test", platformKey: "pk" },
     }),
     destroyHands: record("destroyHands", undefined),
     reapPendingHands: record("reapPendingHands", undefined),
@@ -446,6 +446,96 @@ test("a save that could not be done still says it is over", async () => {
   assert.deepEqual(saves, [["finished", "failed", r.completion?.workspace_save_id]]);
   assert.equal(r.completion?.failed, false, "the turn itself succeeded");
   assert.deepEqual(r.verdicts, ["ack"]);
+});
+
+/**
+ * The scenario behind the next four. A chat turn that ended with a background shell
+ * running was parked 0.1 s AFTER the API let the session's queue go, and the orphan
+ * sweep, which reads an entry with no `idleSince` as one with nothing in it, stopped
+ * the sandbox inside that gap (production). The park has to land before
+ * the save's finish does: the finish is what releases the hold the sweep respects.
+ */
+function parkProbe(outcomes: string[] = ["parked"]) {
+  const events: Array<Record<string, unknown>> = [];
+  const calls: string[] = [];
+  const at: { start: string[]; landed: string[]; callsAtLanded: string[] } = { start: [], landed: [], callsAtLanded: [] };
+  let n = 0;
+  const sideEffects = {
+    markHandsIdle: (async () => {
+      calls.push("markHandsIdle");
+      if (n === 0) at.start = events.map((e) => String(e.type));
+      // A write that takes a few turns of the event loop: anything that announces
+      // the save's finish without waiting for it lands inside this.
+      for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+      if (n === 0) { at.landed = events.map((e) => String(e.type)); at.callsAtLanded = [...calls]; }
+      return { outcome: outcomes[Math.min(n++, outcomes.length - 1)] };
+    }) as never,
+  } as Partial<TaskRunnerSideEffects>;
+  return { events, calls, at, sideEffects };
+}
+
+test("the sandbox is parked before the session is told the save is over", async () => {
+  const p = parkProbe();
+  const r = await runScenario({
+    taskId: "task-park-before-finish",
+    engineBehavior: withSandbox,
+    sideEffects: p.sideEffects,
+    observe: { events: p.events, calls: p.calls },
+  });
+  assert.ok(p.at.start.includes("exec_complete"), `the turn had ended on the session: ${p.at.start.join(", ")}`);
+  assert.ok(
+    p.at.callsAtLanded.includes("syncWorkspaceToS3"),
+    `and the workspace was already saved: ${p.at.callsAtLanded.join(", ")}`,
+  );
+  assert.ok(
+    !p.at.landed.includes("workspaceSave"),
+    `the park had landed before the save's finish went out, which releases the API's hold on the sandbox: ${p.at.landed.join(", ")}`,
+  );
+  assert.ok(r.types.includes("workspaceSave"), "and the finish still goes out");
+  assert.equal(r.calls.filter((c) => c === "markHandsIdle").length, 1, "the run parks its handle once, not again on the way out");
+  assert.equal(r.calls.filter((c) => c === "unregisterSandbox").length, 1, "and gives up the keepalive once");
+  assert.deepEqual(r.verdicts, ["ack"]);
+});
+
+test("a save that threw still parks before it says it is over", async () => {
+  const p = parkProbe();
+  const r = await runScenario({
+    taskId: "task-park-after-failed-save",
+    engineBehavior: withSandbox,
+    sideEffects: { ...p.sideEffects, syncWorkspaceToS3: (async () => { throw new Error("hands gone"); }) as never },
+    observe: { events: p.events, calls: p.calls },
+  });
+  assert.ok(p.at.landed.includes("exec_complete"), `the park landed while the run was still going: ${p.at.landed.join(", ")}`);
+  assert.ok(!p.at.landed.includes("workspaceSave"), p.at.landed.join(", "));
+  assert.deepEqual(r.events.filter((e) => e.type === "workspaceSave").map((e) => e.outcome), ["failed"]);
+  assert.equal(r.calls.filter((c) => c === "markHandsIdle").length, 1);
+});
+
+test("a park that did not land is tried again on the way out, as before", async () => {
+  // The park reports what the write did, and under contention it can lose: the
+  // run's last release is its other chance, so the early one does not use it up.
+  const p = parkProbe(["failed", "parked"]);
+  const r = await runScenario({
+    taskId: "task-park-retried",
+    engineBehavior: withSandbox,
+    sideEffects: p.sideEffects,
+    observe: { events: p.events, calls: p.calls },
+  });
+  assert.equal(r.calls.filter((c) => c === "markHandsIdle").length, 2);
+  assert.deepEqual(r.verdicts, ["ack"]);
+});
+
+test("a run with nothing to save parks where it always did", async () => {
+  // No save, so no hold for the park to get ahead of: the release still parks.
+  const p = parkProbe();
+  const r = await runScenario({
+    taskId: "task-park-throwaway",
+    engineBehavior: withSandbox,
+    request: { workspace_throwaway: true },
+    sideEffects: p.sideEffects,
+    observe: { events: p.events, calls: p.calls },
+  });
+  assert.equal(r.calls.filter((c) => c === "markHandsIdle").length, 1);
 });
 
 test("a run that declared its workspace throwaway has no save to announce", async () => {
@@ -1519,7 +1609,7 @@ async function recoveryScenario(opts: {
                 handsUrl: "http://hands.test",
                 created: true,
                 token: "t",
-                identity: { provider: "safe-workload", workloadId: "wl-test", platformKey: "pk" },
+                identity: { provider: "e2b", workloadId: "wl-test", platformKey: "pk" },
               };
             }) as never,
           }
@@ -1699,7 +1789,7 @@ test("a DAG node refuses to rebuild a sandbox it inherited", async () => {
 });
 
 test("a DAG create node stops its own sandbox, not whichever sibling wrote the session key", async () => {
-  const identity = { provider: "safe-workload", workloadId: "node-a", namespace: "ns" };
+  const identity = { provider: "e2b", workloadId: "node-a", namespace: "ns" };
   const destroyArgs: unknown[][] = [];
   const ensureArgs: unknown[][] = [];
   const restoreFetch = stubHandsHealth(false);
@@ -1823,7 +1913,7 @@ test("the initial sandbox attach is cancellable too, not just the rebuild", asyn
           handsUrl: "http://hands.test",
           created: true,
           token: "t",
-          identity: { provider: "safe-workload", workloadId: "wl-test", platformKey: "pk" },
+          identity: { provider: "e2b", workloadId: "wl-test", platformKey: "pk" },
         };
       }) as never,
     },

@@ -52,7 +52,7 @@ export {
 // sandbox dies under a live run, the API backfills it for a run whose worker
 // died with it. Two copies of this reading would be two answers to "was it
 // preempted".
-export { platformFactsFromWorkloadDetail } from "./sandbox/platform-facts.js";
+export { platformFactsFromSandboxDetail, platformFactsFromWorkloadDetail } from "./sandbox/platform-facts.js";
 export type { PlatformFacts } from "./sandbox/platform-facts.js";
 export { DagHandleMap, HANDLE_MAP_PREFIX } from "./sandbox/handle-map.js";
 export type { HandleInfo } from "./sandbox/handle-map.js";
@@ -71,3 +71,4 @@ export * from "./images.js";
 export * from "./sandbox-workspaces.js";
 export * from "./workspace-save.js";
 export * from "./run-failure.js";
+export * from "./code-change.js";

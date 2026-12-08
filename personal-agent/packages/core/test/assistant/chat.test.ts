@@ -44,7 +44,13 @@ class Store {
   }
 }
 
-function world(options: Partial<AssistantChatOptions> & { streaming?: boolean; caps?: Partial<SurfaceCaps> } = {}) {
+function world(
+  options: Partial<AssistantChatOptions> & {
+    streaming?: boolean;
+    caps?: Partial<SurfaceCaps>;
+    noConsole?: boolean;
+  } = {},
+) {
   const store = new Store();
   const claw = new FakeAssistantClaw();
   const clock = new FakeClock();
@@ -67,6 +73,7 @@ function world(options: Partial<AssistantChatOptions> & { streaming?: boolean; c
     enabled: true,
     users: new Set(),
     understanding: new Set(),
+    ...(options.noConsole === true ? {} : { publicBaseUrl: "https://claw.example.com" }),
     pluginId: undefined,
     assistantName: "",
     legacyTurn: () => legacy,
@@ -404,6 +411,118 @@ it("a person the assistant understands sends with their token and model key and 
   const unreachable = world({ understanding: new Set([ALICE]), hasAssistantTypes: () => false });
   assert.equal(await unreachable.chat.understand({ ...request, conversation: unreachable.conversation }), false);
   assert.deepEqual(unreachable.claw.calls, []);
+});
+
+it("a message on the plain route sends the linked key beside the token, and none beside a key", async () => {
+  const w = world();
+  await w.chat.route({
+    userId: ALICE,
+    credential: "idt-token",
+    modelKey: "ak-alice",
+    prompt: "hello",
+    conversation: w.conversation,
+    files: [],
+  });
+  await route(w, "again");
+  assert.deepEqual(
+    w.claw.heard.map((h) => [h.key, h.modelKey]),
+    [
+      ["idt-token", "ak-alice"],
+      ["ak-alice", ""],
+    ],
+  );
+});
+
+it("a person Claw holds no key of is told how to link one, not that the assistant is out of reach or that their key was rejected", async () => {
+  const refused = new ClawError(
+    403,
+    '{"ok":false,"error":"platform_key_required","message":"this caller has no platform key"}',
+  );
+  const told = (w: ReturnType<typeof world>, expected: string): void => {
+    const [one = "", ...more] = said(w.surface.outbox, false).map((m) => m.replace(/^final:/, ""));
+    assert.equal(more.length, 0, "told once");
+    assert.ok(one.startsWith(expected), one);
+    assert.equal(
+      one.split("\n").find((line) => line.startsWith("http")),
+      "https://claw.example.com/primus-claw/teams-link",
+      "the console page that gives the code, on a line of its own",
+    );
+    assert.ok(one.includes("/link CODE"), "the command that links it");
+    assert.ok(!one.includes("/unlink") && !one.includes("cannot reach"), "neither of the other two answers");
+  };
+  for (const [lang, expected] of [
+    ["en", "PrimusClaw has no API key of yours to run this with, so nothing was started."],
+    ["zh", "PrimusClaw 里还没有你的 API key，这次没有开始。"],
+  ] as const) {
+    // the assistant reads their message first (a person bound at the identity service who linked no key)
+    const u = world({ understanding: new Set([ALICE]) });
+    u.claw.fail.set("send", refused);
+    const request = {
+      userId: ALICE,
+      credential: "idt-token",
+      modelKey: "",
+      prompt: "hello",
+      context: {},
+      lang,
+      conversation: u.conversation,
+      files: [],
+    };
+    assert.equal(await u.chat.understand(request), false);
+    told(u, expected);
+  }
+  // the older path (the assistant on, not reading first) says it for a refused session and for a refused message alike
+  const session = world();
+  session.claw.fail.set("session", refused);
+  assert.equal(await route(session, "hi"), true);
+  told(session, "PrimusClaw has no API key of yours to run this with, so nothing was started.");
+  const message = world();
+  message.claw.fail.set("send", refused);
+  assert.equal(await route(message, "hi"), true);
+  told(message, "PrimusClaw has no API key of yours to run this with, so nothing was started.");
+  // without the console's address there is no page to name: the refusal is told as any other failure of the message is
+  const bare = world({ noConsole: true });
+  bare.claw.fail.set("session", refused);
+  assert.equal(await route(bare, "hi"), true);
+  assert.deepEqual(said(bare.surface.outbox), [
+    "PrimusClaw rejected your linked key (it may have expired or been deleted). Send /unlink, then link again.",
+  ]);
+  // any other 403 is as it was: a linked key that was refused
+  const other = world({ understanding: new Set([ALICE]) });
+  other.claw.fail.set("send", new ClawError(403, '{"ok":false,"error":"forbidden"}'));
+  assert.equal(
+    await other.chat.understand({
+      userId: ALICE,
+      credential: "ak-alice",
+      modelKey: "",
+      prompt: "hello",
+      context: {},
+      lang: "en",
+      conversation: other.conversation,
+      files: [],
+    }),
+    false,
+  );
+  assert.ok(said(other.surface.outbox).at(-1)?.includes("PrimusClaw rejected your linked key"));
+});
+
+it("with understanding on for everybody, every person the assistant is on for is understood, and no one else", () => {
+  const all = world({ understandingAll: true });
+  assert.equal(all.chat.understands(ALICE), true);
+  assert.equal(
+    all.chat.understands("AAD-Someone-Else"),
+    true,
+    "(a person no list names, whatever the case of their id)",
+  );
+  // (the people the assistant is on for still limit it; the switch off means nobody)
+  const limited = world({ understandingAll: true, users: new Set([ALICE]) });
+  assert.equal(limited.chat.understands(ALICE), true);
+  assert.equal(limited.chat.understands("aad-someone-else"), false);
+  assert.equal(world({ understandingAll: true, enabled: false }).chat.understands(ALICE), false);
+  // (named people are as they were: only they, and no flag means nobody)
+  const named = world({ understanding: new Set([ALICE]) });
+  assert.equal(named.chat.understands(ALICE), true);
+  assert.equal(named.chat.understands("aad-someone-else"), false);
+  assert.equal(world().chat.understands(ALICE), false);
 });
 
 it("files go before the message names them and those that do not are named back", async () => {

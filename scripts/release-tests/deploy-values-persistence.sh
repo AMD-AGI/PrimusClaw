@@ -45,6 +45,7 @@ for ((i=1; i<=\$#; i++)); do
   if [[ "\${!i}" == "-f" || "\${!i}" == "--values" ]]; then
     j=\$((i+1))
     cp "\${!j}" "\${HELM_VALUES_CAPTURE:-/dev/null}"
+    break
   fi
 done
 exit 0
@@ -62,6 +63,9 @@ if [[ "${1:-}" == "apply" && -n "${KUBECTL_APPLY_BODY:-}" ]]; then
 fi
 case "$*" in
   *"config current-context"*) echo release-test ;;
+  *"get secret primus-claw-secrets"*"CLAW_DEPLOY_MODE"*)
+    [ -n "${MOCK_DEPLOY_MODE:-}" ] && printf '%s' "$MOCK_DEPLOY_MODE" | base64
+    exit 0 ;;
   *"get sc"*) printf 'fast (default)\n' ;;
   # wait_pods_ready counts lines that carry both the tag and a ready flag.
   *"get pods"*) printf '%s true\n' "${MOCK_TAG:-none}" ;;
@@ -95,14 +99,13 @@ values_capture="$tmp/helm-values.json"
 # not through render_chart, so a knob wired into only one of the two reaches
 # only one of deploy and upgrade. This asserts the install side.
 assert_installed_with() {
-  local phase="$1" timeout="$2" duration="$3"
-  python3 - "$values_capture" "$phase" "$timeout" "$duration" <<'PY'
+  local phase="$1" duration="$2"
+  python3 - "$values_capture" "$phase" "$duration" <<'PY'
 import json, sys
-path, phase, timeout, duration = sys.argv[1:5]
+path, phase, duration = sys.argv[1:4]
 with open(path, encoding="utf-8") as f:
     values = json.load(f)
 brain = values.get("brain", {})
-assert brain.get("sessionTimeout") == timeout, f"{phase}: sessionTimeout={brain.get('sessionTimeout')!r}"
 assert brain.get("maxSessionDuration") == duration, f"{phase}: maxSessionDuration={brain.get('maxSessionDuration')!r}"
 PY
 }
@@ -112,15 +115,11 @@ PY
 # re-renders both, so "some invocation had it" is too weak a claim -- the value
 # has to be on the command line that produces the Brain Deployment.
 assert_rendered_with() {
-  local phase="$1" timeout="$2" duration="$3" found=0
+  local phase="$1" duration="$2" found=0
   while read -r line; do
     case "$line" in
       *"--show-only templates/brain-deployment.yaml"*)
         found=1
-        case "$line" in
-          *"--set-string brain.sessionTimeout=$timeout"*) ;;
-          *) echo "$phase: brain render lost sessionTimeout=$timeout" >&2; exit 1 ;;
-        esac
         case "$line" in
           *"--set-string brain.maxSessionDuration=$duration"*) ;;
           *) echo "$phase: brain render lost maxSessionDuration=$duration" >&2; exit 1 ;;
@@ -150,12 +149,12 @@ env HOME="$tmp/home" PATH="$tmp/bin:$PATH" HELM_CAPTURE="$capture" \
   HELM_VALUES_CAPTURE="$values_capture" \
   NAMESPACE="$default_namespace" DOMAIN="persist.example" \
   STORAGE_CLASS="release-test-sc" MOCK_TAG="release-test" TAG="release-test" \
-  S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" \
+  S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" AUTH_INTERNAL_TOKEN="release-test-token" \
   bash "$repo_root/claw/deploy/deploy.sh" \
     --skip-pgo --skip-nats --skip-pg --skip-lifecycle --skip-shared-assets \
     >"$tmp/deploy-default.log" 2>&1 || { command cat "$tmp/deploy-default.log" >&2; exit 1; }
 
-for _key in AGENT_SANDBOX_SESSION_TIMEOUT AGENT_SANDBOX_MAX_SESSION_DURATION \
+for _key in AGENT_SANDBOX_MAX_SESSION_DURATION \
             BG_SHELL_ENABLED BASH_MAX_TIMEOUT_SEC; do
   grep -q "^${_key}=\"\"$" "$default_values_file" || {
     echo "a no-knob install left $_key out of the generated values file" >&2
@@ -169,7 +168,6 @@ import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     values = json.load(f)
 brain = values.get("brain", {})
-assert "sessionTimeout" not in brain, f"unset knob reached the chart: {brain!r}"
 assert "maxSessionDuration" not in brain, f"unset knob reached the chart: {brain!r}"
 assert "bashMaxTimeoutSec" not in brain, f"unset knob reached the chart: {brain!r}"
 # `values["features"]` does not exist unless something creates it, so an
@@ -182,23 +180,20 @@ PY
 env HOME="$tmp/home" PATH="$tmp/bin:$PATH" HELM_CAPTURE="$capture" \
   HELM_VALUES_CAPTURE="$values_capture" \
   NAMESPACE="$namespace" DOMAIN="persist.example" STORAGE_CLASS="release-test-sc" \
-  TAG="release-test" S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" \
-  AGENT_SANDBOX_SESSION_TIMEOUT="6h" \
+  TAG="release-test" S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" AUTH_INTERNAL_TOKEN="release-test-token" \
   AGENT_SANDBOX_MAX_SESSION_DURATION="48h" \
   BG_SHELL_ENABLED="true" \
   BASH_MAX_TIMEOUT_SEC="240" \
   PG_SSL_NO_VERIFY="true" \
+  E2B_HANDS_TEMPLATE="tpl-hands" E2B_REVIEW_TEMPLATE="tpl-review" \
+  E2B_CLUSTER_TEMPLATES="sglangrouter=tpl-sgl,atom=tpl-atom" E2B_HANDS_ENV_NAMES="A_ENV,B_ENV" \
+  E2B_API_URL="https://e2b.example" E2B_SANDBOX_URL="https://sbx.example" \
   bash "$repo_root/claw/deploy/deploy.sh" \
     --skip-pgo --skip-nats --skip-pg --skip-lifecycle --skip-shared-assets \
     >"$tmp/deploy.log" 2>&1 || { command cat "$tmp/deploy.log" >&2; exit 1; }
 
-assert_installed_with "first install" "6h" "48h"
+assert_installed_with "first install" "48h"
 
-grep -q '^AGENT_SANDBOX_SESSION_TIMEOUT="6h"$' "$values_file" || {
-  echo "first install did not persist AGENT_SANDBOX_SESSION_TIMEOUT" >&2
-  command cat "$values_file" >&2
-  exit 1
-}
 grep -q '^AGENT_SANDBOX_MAX_SESSION_DURATION="48h"$' "$values_file" || {
   echo "first install did not persist AGENT_SANDBOX_MAX_SESSION_DURATION" >&2
   command cat "$values_file" >&2
@@ -230,7 +225,24 @@ env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" HELM_CAPTURE="$capture" \
   bash "$repo_root/claw/deploy/upgrade.sh" -n "$namespace" --dry-run \
     >"$tmp/upgrade.log" 2>&1 || { command cat "$tmp/upgrade.log" >&2; exit 1; }
 
-assert_rendered_with "upgrade with no env" "6h" "48h"
+assert_rendered_with "upgrade with no env" "48h"
+
+# The E2B settings reach the rendered Deployments on an upgrade that re-passes none of them.
+python3 - "$upgrade_apply" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+want = {
+    "E2B_HANDS_TEMPLATE": "tpl-hands",
+    "E2B_REVIEW_TEMPLATE": "tpl-review",
+    "E2B_CLUSTER_TEMPLATES": "sglangrouter=tpl-sgl,atom=tpl-atom",
+    "E2B_HANDS_ENV_NAMES": "A_ENV,B_ENV",
+    "E2B_API_URL": "https://e2b.example",
+    "E2B_SANDBOX_URL": "https://sbx.example",
+}
+for name, value in want.items():
+    needle = f'- name: {name}\n          value: "{value}"'
+    assert needle in text, f"upgrade with no env lost {name}={value}"
+PY
 
 # Asserted on the rendered API rather than on the helm arguments: a knob
 # forwarded under a key the chart does not read passes an argument check and
@@ -250,7 +262,7 @@ path = sys.argv[1]
 with open(path, encoding="utf-8") as f:
     text = f.read()
 text = re.sub(r'(?m)^(AGENT_SANDBOX_[A-Z_]+)=.*$', r'\1=""', text)
-assert '="6h"' not in text, "failed to blank the values file"
+assert '="48h"' not in text, "failed to blank the values file"
 with open(path, "w", encoding="utf-8") as f:
     f.write(text)
 PY
@@ -259,12 +271,11 @@ PY
 env HOME="$tmp/home" PATH="$tmp/bin:$PATH" HELM_CAPTURE="$capture" \
   MOCK_HELM_STATUS=0 MOCK_TAG="release-test-2b" TAG="release-test-2b" \
   NAMESPACE="$namespace" \
-  AGENT_SANDBOX_SESSION_TIMEOUT="9h" \
   AGENT_SANDBOX_MAX_SESSION_DURATION="36h" \
   bash "$repo_root/claw/deploy/upgrade.sh" -n "$namespace" --skip-health --skip-shared-assets \
     >"$tmp/fill.log" 2>&1 || { command cat "$tmp/fill.log" >&2; exit 1; }
 
-grep -q '^AGENT_SANDBOX_SESSION_TIMEOUT="9h"$' "$values_file" || {
+grep -q '^AGENT_SANDBOX_MAX_SESSION_DURATION="36h"$' "$values_file" || {
   echo "an empty knob in the values file was not filled in from the shell" >&2
   command cat "$values_file" >&2
   exit 1
@@ -276,7 +287,7 @@ env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" HELM_CAPTURE="$capture" \
   bash "$repo_root/claw/deploy/upgrade.sh" -n "$namespace" --dry-run \
     >"$tmp/upgrade1b.log" 2>&1 || { command cat "$tmp/upgrade1b.log" >&2; exit 1; }
 
-EXPECT_BG_SHELL=true assert_rendered_with "upgrade after filling a blank" "9h" "36h"
+EXPECT_BG_SHELL=true assert_rendered_with "upgrade after filling a blank" "36h"
 
 # ── A values file written before the knobs existed ──
 # Every install that predates this feature has one. It has no line to source,
@@ -297,12 +308,11 @@ PY
 env HOME="$tmp/home" PATH="$tmp/bin:$PATH" HELM_CAPTURE="$capture" \
   MOCK_HELM_STATUS=0 MOCK_TAG="release-test-3" TAG="release-test-3" \
   NAMESPACE="$namespace" \
-  AGENT_SANDBOX_SESSION_TIMEOUT="12h" \
   AGENT_SANDBOX_MAX_SESSION_DURATION="72h" \
   bash "$repo_root/claw/deploy/upgrade.sh" -n "$namespace" --skip-health --skip-shared-assets \
     >"$tmp/backfill.log" 2>&1 || { command cat "$tmp/backfill.log" >&2; exit 1; }
 
-grep -q '^AGENT_SANDBOX_SESSION_TIMEOUT="12h"$' "$values_file" || {
+grep -q '^AGENT_SANDBOX_MAX_SESSION_DURATION="72h"$' "$values_file" || {
   echo "pre-existing values file was not back-filled with the new knob" >&2
   command cat "$values_file" >&2
   exit 1
@@ -314,7 +324,7 @@ env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" HELM_CAPTURE="$capture" \
   bash "$repo_root/claw/deploy/upgrade.sh" -n "$namespace" --dry-run \
     >"$tmp/upgrade2.log" 2>&1 || { command cat "$tmp/upgrade2.log" >&2; exit 1; }
 
-assert_rendered_with "upgrade after back-fill" "12h" "72h"
+assert_rendered_with "upgrade after back-fill" "72h"
 
 # ── The Doorbell switches and the eight admission ceilings ──
 # A ceiling staged through the chart and not written into the values file is
@@ -339,7 +349,7 @@ env HOME="$tmp/home" PATH="$tmp/bin:$PATH" HELM_CAPTURE="$capture" \
   HELM_VALUES_CAPTURE="$values_capture" \
   NAMESPACE="$rollout_namespace" DOMAIN="persist.example" \
   STORAGE_CLASS="release-test-sc" MOCK_TAG="release-test" TAG="release-test" \
-  S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" "${rollout_env[@]}" \
+  S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" AUTH_INTERNAL_TOKEN="release-test-token" "${rollout_env[@]}" \
   bash "$repo_root/claw/deploy/deploy.sh" \
     --skip-pgo --skip-nats --skip-pg --skip-lifecycle --skip-shared-assets \
     >"$tmp/deploy-rollout.log" 2>&1 || { command cat "$tmp/deploy-rollout.log" >&2; exit 1; }
@@ -515,5 +525,23 @@ checksum_default="$(grep -o 'checksum/rollout-config: [^ ]*' "$apply_body" | hea
   echo "clearing the ceilings did not change checksum/rollout-config, so the pods would not restart" >&2
   exit 1
 }
+
+# ── A namespace installed in the removed kubernetes mode ──
+# Its Secret records CLAW_DEPLOY_MODE=kubernetes; the upgrade is refused before anything is rendered.
+: >"$capture"
+if env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" HELM_CAPTURE="$capture" \
+  MOCK_HELM_STATUS=0 MOCK_DEPLOY_MODE="kubernetes" TAG="release-test-mode" \
+  bash "$repo_root/claw/deploy/upgrade.sh" -n "$namespace" --dry-run \
+    >"$tmp/upgrade-mode.log" 2>&1; then
+  echo "an upgrade of a kubernetes-mode namespace was not refused" >&2
+  command cat "$tmp/upgrade-mode.log" >&2
+  exit 1
+fi
+grep -q 'primus-claw-secrets.*CLAW_DEPLOY_MODE=kubernetes' "$tmp/upgrade-mode.log" || {
+  echo "the refusal does not name the deployed CLAW_DEPLOY_MODE" >&2
+  command cat "$tmp/upgrade-mode.log" >&2
+  exit 1
+}
+grep -q -- '--show-only' "$capture" && { echo "a kubernetes-mode namespace was rendered before the refusal" >&2; exit 1; }
 
 echo "deploy values persistence: ok"

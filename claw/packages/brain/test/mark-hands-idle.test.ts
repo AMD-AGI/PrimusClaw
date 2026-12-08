@@ -44,10 +44,13 @@ function stubKv(opts: {
   raw?: string;
   getError?: Error;
   updateError?: Error;
+  /** Runs when the entry is read, to change the world during the round trip. */
+  onGet?: () => void;
 }): { kv: KV; calls: StubCalls } {
   const calls: StubCalls = { deleted: [], updated: [], put: [] };
   const kv = {
     async get(key: string) {
+      opts.onGet?.();
       if (opts.getError) throw opts.getError;
       if (opts.raw !== undefined) return { key, value: sc.encode(opts.raw), revision: REVISION };
       if (opts.entry === undefined) return null;
@@ -87,6 +90,35 @@ test("a READY handle is parked with a revision-conditioned write", async () => {
     "conditioned on the revision just read, so a concurrent delete makes it fail",
   );
   assert.deepEqual(calls.deleted, []);
+});
+
+test("a park whose run lost its lock while the entry was being read writes nothing", async () => {
+  // The check a caller makes before calling is a read's round trip older than
+  // the entry it rewrites: in that time the run can lose its lock and a successor
+  // reuse the sandbox, and a park written then marks the successor's live sandbox
+  // idle. So the claim is asked again once the entry is in hand.
+  let owned = true;
+  let asked = 0;
+  const { kv, calls } = stubKv({
+    entry: { status: "ready", workloadId: "w1" },
+    onGet: () => { owned = false; },
+  });
+
+  const result = await markHandsIdle(kv, SID, "w1", { stillOwned: () => { asked++; return owned; } });
+
+  assert.deepEqual(result, { outcome: "superseded" }, "reported as a park that lost to the run's successor");
+  assert.equal(asked, 1, "asked once, after the read");
+  assert.deepEqual(calls.updated, [], "nothing was written");
+  assert.deepEqual(calls.deleted, []);
+});
+
+test("a park whose run still holds its lock is written as before", async () => {
+  const { kv, calls } = stubKv({ entry: { status: "ready", workloadId: "w1" } });
+
+  const result = await markHandsIdle(kv, SID, "w1", { stillOwned: () => true });
+
+  assert.deepEqual(result, { outcome: "parked" });
+  assert.deepEqual(calls.updated, [{ key: KEY, revision: REVISION }]);
 });
 
 test("a read failure never authorizes deleting an unknown owner", async () => {
@@ -149,29 +181,6 @@ test("a handle for a different workload is left untouched", async () => {
   assert.deepEqual(calls.deleted, []);
 });
 
-test("agent-sandbox idle marking compares its full identity", async () => {
-  const { kv, calls } = stubKv({
-    entry: {
-      status: "ready",
-      provider: "agent-sandbox",
-      sessionId: "agent-session",
-      sandboxName: "sandbox-b",
-      namespace: "ns",
-    },
-  });
-
-  const result = await markHandsIdle(kv, SID, {
-    provider: "agent-sandbox",
-    sessionId: "agent-session",
-    sandboxName: "sandbox-a",
-    namespace: "ns",
-  });
-
-  assert.deepEqual(result, { outcome: "skipped", reason: "other_sandbox" });
-  assert.deepEqual(calls.updated, []);
-  assert.deepEqual(calls.deleted, []);
-});
-
 test("a lost write race is recognised as one, not as a KV error", () => {
   // Two callers depend on this distinction, and both do something harmful if it
   // regresses: markHandsIdle above would delete an entry the winner just wrote,
@@ -217,7 +226,7 @@ test("both writers of an idle period leave the handle in one shape", async () =>
   // them, the fleet acts on a verdict from a period that has already ended.
   const HELD = {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "w1",
     handsUrl: "http://sandbox:9100/mcp",
     token: "tok",

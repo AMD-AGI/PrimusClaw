@@ -8,15 +8,16 @@
  * neither the owner's directory nor the workspace's volumes. An ordinary request is run beside each as the control.
  *
  *   S1  the namespace, the GPU and the storage flag the provider is handed; the control keeps the request's own workspace and SaFE's default
- *   S2  the workload body SaFE receives carries `useWorkspaceStorage: false` exactly when asked, and nothing otherwise
+ *   S2  a sandbox without workspace storage is created from the review template, and any other from the Hands template
  *   S3  the fingerprint tells a review sandbox from any other; without a CPU workspace there is no review sandbox
  *   S4  the backstop: what Brain strips from such a request, and the tools it allows whatever the request lists
  *   S5  the prompt is not configuration for such a request (it holds the requester's words): no multi-node cluster, no image from it
  *   S6  such a request without a positive turn budget is refused (0 is no limit to the agent loop)
- *   S7  the resources every provider builds from (Kubernetes mode reads them as they are) carry no GPU key for such a request
+ *   S7  the resources the provider builds from carry no GPU key for such a request
  */
 process.env.SANDBOX_CPU_NAMESPACE = "pool-cpu";
 process.env.SANDBOX_NAMESPACE = "gpu-default";
+process.env.E2B_REVIEW_TEMPLATE = "e2b-claw-review";
 
 import test, { afterEach, before } from "node:test";
 import assert from "node:assert/strict";
@@ -29,7 +30,7 @@ const { ensureHands, bindSandboxReuseEffects, requestSpecFingerprint, reviewSand
 const { resolveSandboxAction } = await import("../src/sandbox/params.js");
 const { bindHandsKv } = await import("../src/sandbox/registry.js");
 const { bindSandboxProviders } = await import("../src/sandbox/factory.js");
-const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
 const { applyReviewProfileBackstop, reviewProfileAllowlist, REVIEW_PROFILE_TOOLS } = await import("../src/agent/review-profile.js");
 const { parseToolAllowlist } = await import("../src/tools/allowlist.js");
 const { isMultiNodeRequest, resolveTopology } = await import("../src/sandbox/multi-node/prompt-flags.js");
@@ -69,15 +70,15 @@ async function created(extra: Partial<ExecuteRequest>): Promise<SandboxCreatePar
   bindHandsKv(echoKv());
   let seen: SandboxCreateParams | undefined;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       seen = params;
-      return { provider: "safe-workload", id: "wl-1", sandboxName: "wl-1", namespace: params.namespace, handsBaseUrl: "", platformKey: PLATFORM_KEY };
+      return { provider: "e2b", id: "wl-1", sandboxName: "wl-1", namespace: params.namespace, handsBaseUrl: "", platformKey: PLATFORM_KEY };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
   restores.push(bindSandboxReuseEffects({ registerSandbox: () => {} }));
   realFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response("ok", { status: 200 })) as unknown as typeof fetch;
@@ -101,7 +102,7 @@ test("S1 a review sandbox goes to the CPU workspace, without a GPU or the worksp
   assert.equal(gpuOf(control), true);
 });
 
-test("S2 the workload SaFE is asked for carries useWorkspaceStorage: false exactly when it is asked, and the field is absent otherwise", async () => {
+test("S2 a sandbox without workspace storage is created from the review template, and any other from the Hands template", async () => {
   realFetch = globalThis.fetch;
   const bodies: Array<Record<string, unknown>> = [];
   globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
@@ -110,11 +111,11 @@ test("S2 the workload SaFE is asked for carries useWorkspaceStorage: false exact
   }) as unknown as typeof fetch;
   const base = { sessionId: "s", namespace: "pool-cpu", image: "img:1", resources: { cpu: "1" }, env: {}, platformKey: PLATFORM_KEY };
   for (const params of [{ ...base, useWorkspaceStorage: false as const }, base]) {
-    await assert.rejects(new SafeWorkloadProvider().create(params), /Create Hands failed: HTTP 500/);
+    await assert.rejects(new E2bSandboxProvider().create(params), /Create Hands failed: HTTP 500/);
   }
-  assert.equal(bodies[0]!.useWorkspaceStorage, false);
-  assert.equal(bodies[0]!.workspace, "pool-cpu");
-  assert.equal("useWorkspaceStorage" in bodies[1]!, false);
+  assert.equal(bodies[0]!.templateID, "e2b-claw-review");
+  assert.equal((bodies[0]!.metadata as Record<string, string>)["agent-sandbox.io/workspace"], "pool-cpu");
+  assert.equal(bodies[1]!.templateID, "e2b-claw-hands");
 });
 
 test("S3 the fingerprint tells a review sandbox from any other; a SaFE deployment without a CPU workspace has no review sandbox", () => {
@@ -126,9 +127,8 @@ test("S3 the fingerprint tells a review sandbox from any other; a SaFE deploymen
   const b = requestSpecFingerprint(review, resolveSandboxAction(review) as never);
   assert.notEqual(a, b, "a sandbox built for anything else is not reused for a review, even in the same namespace");
   assert.equal(requestSpecFingerprint(plain, action as never), a, "and an ordinary one fingerprints as it did");
-  assert.equal(reviewSandboxNamespace(false, "pool-cpu", "agent-ns"), "pool-cpu");
-  assert.equal(reviewSandboxNamespace(true, "", "agent-ns"), "agent-ns", "Kubernetes mode has its own sandbox namespace and no per-user storage");
-  assert.throws(() => reviewSandboxNamespace(false, " ", "agent-ns"), /SANDBOX_CPU_NAMESPACE is not set/);
+  assert.equal(reviewSandboxNamespace("pool-cpu"), "pool-cpu");
+  assert.throws(() => reviewSandboxNamespace(" "), /SANDBOX_CPU_NAMESPACE is not set/);
 });
 
 test("S4 the backstop strips a review request to its profile, and its tools are the fixed list met by the request's own", () => {

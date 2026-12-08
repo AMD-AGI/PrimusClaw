@@ -21,27 +21,32 @@ Claw's installer provisions.
 ## Before you start
 
 You need a Kubernetes cluster, `kubectl`, `helm`, and a storage class. You also
-need a **SaFE endpoint** for `SAFE_API_URL` — SaFE is the authentication and
-workload platform Claw delegates to, and it is a separate system
+need an **identity introspection endpoint** for `IDENTITY_INTROSPECT_URL` —
+the Sandbox control plane checks every caller credential against it. Claw
+delegates workload placement to SaFE, a separate system
 ([AMD-AGI/Primus-SaFE](https://github.com/AMD-AGI/Primus-SaFE)), not part of
-this repository. Production installs require it.
+this repository. Production installs require both.
 
-Without SaFE you can still bring the stack up for evaluation on an isolated
+Without them you can still bring the stack up for evaluation on an isolated
 cluster by passing `--insecure-sandbox`, which deploys the sandbox control plane
 with **no authentication at all**. Do not do this on any cluster that is shared
 or reachable from a network you do not control.
+
+Claw requires `AUTH_INTERNAL_TOKEN` in every mode, `--insecure-sandbox`
+included: set it in `claw/deploy/values.<ns>.env` or the environment. Install
+stops without it.
 
 ## Usage
 
 ```bash
 # Preview. Prints the plan; child installers preview where they support it.
-SAFE_API_URL=https://safe.example.com bash deploy/deploy.sh --dry-run
+IDENTITY_INTROSPECT_URL=https://identity.example.com/oauth/introspect bash deploy/deploy.sh --dry-run
 
 # Execute. --yes is required for any real cluster mutation.
-SAFE_API_URL=https://safe.example.com bash deploy/deploy.sh --yes
+IDENTITY_INTROSPECT_URL=https://identity.example.com/oauth/introspect bash deploy/deploy.sh --yes
 
 # Sandbox + Claw only.
-SAFE_API_URL=https://safe.example.com bash deploy/deploy.sh --yes --skip-litellm
+IDENTITY_INTROSPECT_URL=https://identity.example.com/oauth/introspect bash deploy/deploy.sh --yes --skip-litellm
 
 # Isolated development cluster, no Sandbox auth — read the warning above first.
 bash deploy/deploy.sh --yes --insecure-sandbox

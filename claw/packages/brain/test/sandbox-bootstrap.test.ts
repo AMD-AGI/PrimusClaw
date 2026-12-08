@@ -24,6 +24,7 @@ import {
   inImageStartCmd, type SandboxExecFn,
   HANDS_DOWNLOAD_ATTEMPTS, HANDS_DOWNLOAD_RETRY_DELAY_SEC,
 } from "../src/sandbox/bootstrap.js";
+import { bundledHandsSha256 } from "../src/sandbox/hands-digest.js";
 import type { SandboxExecOptions } from "../src/sandbox/provider.js";
 import {
   CLAW_DEPLOY_ROOT, BRAIN_HTTP_URL, HANDS_BOOTSTRAP_START_TIMEOUT, HANDS_ENV_FILE_WAIT_SEC,
@@ -102,7 +103,8 @@ test("configured sources follow in ascending cost, unconfigured ones are absent"
 
   assert.deepEqual(names, [
     "in_image",
-    ...(CLAW_DEPLOY_ROOT ? ["shared_storage" as const] : []),
+    // Offered only when this Brain has a digest of its own binary to verify the mount's file against.
+    ...(CLAW_DEPLOY_ROOT && bundledHandsSha256() ? ["shared_storage" as const] : []),
     ...(BRAIN_HTTP_URL ? ["brain_http" as const] : []),
   ], "the download must be last, and a source nobody configured must not be attempted");
 });

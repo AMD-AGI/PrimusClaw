@@ -27,6 +27,9 @@ export const linkText = defineCatalog({
     linkingPaused: "Linking is paused for a few minutes because of too many wrong codes. Please try again later.",
     badCode: "That code is not valid or has expired. Get a new one on the console page.",
     identityRefused: "That needs you in person: confirm your identity once on this card, then ask again.",
+    identityFallback:
+      "Your assistant could not take this message, so I handled it the usual way. " +
+      "You can also confirm your identity once on this card, so it can act as you.",
   },
   zh: {
     linkSteps: (p) =>
@@ -47,6 +50,8 @@ export const linkText = defineCatalog({
     linkingPaused: "Linking is paused for a few minutes because of too many wrong codes. Please try again later.",
     badCode: "That code is not valid or has expired. Get a new one on the console page.",
     identityRefused: "这一步需要你本人：在这张卡片上确认一次身份，然后再说一遍就行。",
+    identityFallback:
+      "你的助理这次没能接手这条消息，我已按常规方式处理。你也可以在这张卡片上确认一次身份，之后它就能以你的身份办事。",
   },
 });
 

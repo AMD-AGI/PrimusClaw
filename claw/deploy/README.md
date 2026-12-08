@@ -20,7 +20,7 @@ Browser / MCP Client
 │                                                       │
 │  primus-claw-brain (Deployment)                       │
 │    ├── NATS JetStream consumer                        │
-│    ├── SaFE Sandbox (Hands per-session)               │
+│    ├── Sandbox control plane (E2B API)                │
 │    └── LiteLLM Gateway (LLM proxy)                    │
 └───────────────────────────────────────────────────────┘
 ```
@@ -69,6 +69,18 @@ still set while `LEGACY_TOPOLOGY_ENV` is `true` (the default). Do not set
 file: the released reader does not read it yet, so turning the flag off breaks
 multi-node runs.
 
+atomesh and sglangrouter sandboxes receive neither the file nor those variables.
+They get the whole cluster as one JSON node list in `HYPERLOOM_MN_NODE_LIST`
+(the InferenceSuite multi-node input: framework, model, the router service URL
+and the prefill / decode engine URLs, router / prefill / decode hosts, GPUs per
+node, SSH port, user and key path, transfer backend, optional per-role topology
+and args, `launch_mode: in_place`), and no other multi-node variable. A
+Hyperloom that does not read the node list cannot drive these clusters.
+
+An infera cluster of `infera.engine.sglang` engines gets the same node list
+(`frontend: infera`, `launch_mode: direct`) in addition to the topology file and
+the variables above; a reader that knows the node list prefers it.
+
 ### Upgrade Note: Multi-Node Default Timeout
 
 The multi-node workload lifetime used when a request carries no timeout is now
@@ -77,6 +89,53 @@ configurable through `MULTI_NODE_DEFAULT_TIMEOUT_SECONDS` and defaults to
 the total lifetime, so any graceful-shutdown allowance has to be part of it. To
 keep the old behaviour on an existing deployment, set
 `MULTI_NODE_DEFAULT_TIMEOUT_SECONDS=90000`.
+
+### Upgrade Note: Sandboxes Through the E2B API
+
+Claw creates, finds, waits on, stops and reads every sandbox through the
+sandbox control plane's E2B API, with the requesting user's key. Hands, app,
+review and multi-node cluster sandboxes are E2B sandboxes.
+`CLAW_DEPLOY_MODE=kubernetes` is refused at start-up, and `deploy.sh` and
+`upgrade.sh` refuse a namespace whose `primus-claw-secrets` records it. A
+release that left `CLAW_DEPLOY_MODE` unset installed the kubernetes (BYOK)
+mode; its BYOK users and their sessions do not carry over.
+
+Before upgrading Claw:
+
+1. Upgrade the sandbox control plane to the release that lists pending
+   sandboxes and records `endPod`, and apply its SandboxGrant CRD first
+   (`sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml`).
+2. Set the control plane's `E2B_LABEL_KEY_PREFIXES`
+   (`controlplane.config.e2bLabelKeyPrefixes`) to include `primus-claw/` and
+   `team`. Teardown lists a session's sandboxes by the `primus-claw/session-id`,
+   `primus-claw/message-id`, `primus-claw/component` and
+   `primus-claw/mn-backend` labels.
+3. Register the E2B templates Claw uses and set them in `values.<ns>.env`:
+   `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`, `E2B_CLUSTER_TEMPLATES`
+   and `E2B_HANDS_ENV_NAMES` (`brain.e2b.*`). These, `E2B_API_URL` and
+   `E2B_SANDBOX_URL` are recorded in `values.<ns>.env` and re-rendered by
+   `upgrade.sh`.
+
+Settings:
+
+| Setting | Read by | Meaning |
+|---|---|---|
+| `E2B_API_URL` (`grantSigningKey.e2bApiUrl`) | api, brain | Control plane base URL; empty uses `SAFE_API_URL`. |
+| `SANDBOX_ROUTER_URL` (`secret.sandboxRouterUrl`) | brain | Required. Exec, the jobs probe and the port proxy go through the Router only; Brain refuses to start without it. |
+| `SAFE_API_URL` | api, brain | Sign-in under `CLAW_AUTH_PROVIDER=safe`, `/v1/me`, images, MCP models and the workspace detail of an app run. |
+
+`AUTH_INTERNAL_TOKEN` is required: `deploy.sh` stops when neither
+`values.<ns>.env` nor the environment sets it.
+
+An app run's sandbox is created from the Hands template, so the env it boots
+with is cut to `E2B_HANDS_ENV_NAMES`; the app's start command still receives
+the whole `sandbox_spec.env`. An image entrypoint that reads another variable
+at boot does not see it.
+
+The browser terminal (`/v1/sessions/:id/terminal`, its ticket and WebSocket
+routes and the `TERMINAL_*` settings) is removed: an E2B sandbox has no web
+terminal. The API no longer creates `claw_terminal_tickets`; an existing table
+is left as it is.
 
 The script performs these steps in order:
 
@@ -102,7 +161,7 @@ exist before the first session runs, or workspace sync has nowhere to write.
 | `--skip-nats`          | Skip NATS Helm install (reuse existing)           |
 | `--skip-pg`            | Skip PostgresCluster creation, readiness and grants |
 | `--skip-lifecycle`     | Skip lifecycle rules reminder                     |
-| `--skip-shared-assets` | Skip the shared-volume hands-binary deploy        |
+| `--skip-shared-assets` | Skip writing hands-binary to the shared volume (a sandbox then uses the file there only while it is Brain's own binary) |
 
 ## Configuration Reference
 
@@ -116,7 +175,7 @@ exist before the first session runs, or workspace sync has nowhere to write.
 | `SAFE_API_URL`                 | SaFE platform base URL                   | `https://cluster.example.com`                |
 | `SANDBOX_NAMESPACE`            | SaFE sandbox namespace; the default workspace of a sandbox, also the one `GET /v1/me` names as `sandbox.defaultWorkspaceId` when the caller has it | `example-sandbox`                                     |
 | `SANDBOX_CPU_NAMESPACE`        | Optional. A separate SaFE workspace for sandboxes that ask for no GPU (`gpu` absent or 0); `SANDBOX_NAMESPACE` is then the GPU workspace. A sandbox that asks for a GPU never goes here, even when a request names this workspace, and neither does a multi-node cluster; the Hands sandbox of a multi-node run goes next to its cluster, whatever it asks for. A workspace a request names still wins otherwise. `GET /v1/me` names this one as the default, reports in `sandbox.cpu` whether the caller can have a sandbox in it, and the API stamps no default workspace on tasks (Brain picks per sandbox). Set it on api and brain (`EXTRA_ENV_API_` / `EXTRA_ENV_BRAIN_`) | unset: one workspace for every sandbox |
-| `SANDBOX_ALLOWED_NAMESPACES`   | Optional. The SaFE workspaces a sandbox may be created in, comma or space separated: those whose network policies isolate a sandbox. `SANDBOX_NAMESPACE`, `SANDBOX_CPU_NAMESPACE` and `AGENT_SANDBOX_NAMESPACE` are always included. A request naming another workspace (a message, a session, a DAG node sandbox, an application run or its grant, an A2A send) is refused with 400 `sandbox_workspace_not_allowed`, and Brain refuses to create a sandbox or multi-node cluster there; the workspace Brain falls back to on its own (`default` when `SANDBOX_NAMESPACE` is unset) is always allowed. Set it on api and brain (`EXTRA_ENV_API_` / `EXTRA_ENV_BRAIN_`) | unset: every workspace |
+| `SANDBOX_ALLOWED_NAMESPACES`   | Optional. The SaFE workspaces a sandbox may be created in, comma or space separated: those whose network policies isolate a sandbox. `SANDBOX_NAMESPACE` and `SANDBOX_CPU_NAMESPACE` are always included. A request naming another workspace (a message, a session, a DAG node sandbox, an application run or its grant, an A2A send) is refused with 400 `sandbox_workspace_not_allowed`, and Brain refuses to create a sandbox or multi-node cluster there; the workspace Brain falls back to on its own (`default` when `SANDBOX_NAMESPACE` is unset) is always allowed. Set it on api and brain (`EXTRA_ENV_API_` / `EXTRA_ENV_BRAIN_`) | unset: every workspace |
 | `ANTHROPIC_BASE_URL`           | LLM gateway URL                          | `https://cluster.example.com/llm-gateway`   |
 | `S3_ENDPOINT`                  | MinIO / S3 endpoint                      | `http://minio.minio.svc.cluster.local:9000`          |
 | `S3_SANDBOX_ENDPOINT`          | S3 endpoint as sandboxes reach it, for presigned URLs (default: `S3_API_ENDPOINT`) | `https://cluster.example.com` |
@@ -129,7 +188,7 @@ exist before the first session runs, or workspace sync has nowhere to write.
 
 | Key                    | Description                                          |
 |------------------------|------------------------------------------------------|
-| `AUTH_INTERNAL_TOKEN`  | Shared secret used only for Brain↔Hands / Brain↔API auth and SaFE auth headers |
+| `AUTH_INTERNAL_TOKEN`  | Required. Shared secret used only for Brain↔Hands / Brain↔API auth and SaFE auth headers; must match the SaFE apiserver token |
 | `ANTHROPIC_AUTH_TOKEN` | LLM gateway auth token                               |
 | `OPENAI_API_KEY`       | OpenAI API key (for LiteLLM routing)                 |
 | `S3_ACCESS_KEY`        | MinIO access key                                     |
@@ -139,8 +198,7 @@ exist before the first session runs, or workspace sync has nowhere to write.
 
 | Value | Description |
 |-------|-------------|
-| `secret.clawDeployMode` | `safe` routes sandboxes through the SaFE workload API; `kubernetes` (BYOK) drives the agent-sandbox router directly. Empty selects `safe`. |
-| `secret.sandboxRouterUrl` / `secret.sandboxNamespace` | Rendered into both the `SANDBOX_*` and `AGENT_SANDBOX_*` environment names, because which pair Brain reads is decided by `clawDeployMode`. Required to be non-empty in `kubernetes` mode, where the chart fails rather than letting the first message error out. `sandboxNamespace` is the fallback for requests that carry no `workspace_id`, not the only namespace sandboxes can land in. |
+| `secret.sandboxRouterUrl` / `secret.sandboxNamespace` | Rendered as `SANDBOX_ROUTER_URL` and `SANDBOX_NAMESPACE`. `sandboxNamespace` is the fallback for requests that carry no `workspace_id`, not the only namespace sandboxes can land in. |
 | `secret.litellmApiBase` / `secret.safeDefaultWorkspace` | Defaults used in generated optimization prompts. If `litellmApiBase` is empty, callers of `claw_build_geak_prompt` must pass `api_base`. |
 | `secret.workspacePersistBase` | Shared-filesystem checkpoint root. Empty disables filesystem sync and leaves S3 as durable fallback. |
 | `secret.multiNodeDefaultTimeoutSeconds` / `secret.sandboxDefaultTimeoutSeconds` | Total lifetime when a request supplies no timeout. Defaults do not receive an additional shutdown buffer. |
@@ -162,7 +220,7 @@ kube-router, ...), `networkPolicy` in `charts/claw/values.yaml` renders:
 | `allow-ingress-pod-network` | release | Ingress from `networkPolicy.ingressCIDRs` (typically the pod network). |
 | `allow-egress` | release | Own namespace; `egressNamespaces` (any port); `egressNamespacePorts`; DNS (kube-dns and `dnsIPs`); `egressCIDRs`; public addresses (outside `privateCIDRs`, so no cloud metadata) on `publicEgressPorts`. |
 | `claw-sandbox-egress` | each of `sandboxEgress.namespaces` | Egress of the Hands pods only: DNS, `sandboxEgress.egressPods` (the agent-sandbox control plane), `sandboxEgress.egressCIDRs`, public addresses on `sandboxEgress.publicEgressPorts`. The Kubernetes API, in-cluster databases, cloud metadata and Azure's host endpoint (168.63.129.16, in the default `privateCIDRs`) are not reachable. |
-| `claw-sandbox-ingress` | each of `sandboxEgress.namespaces` | With `sandboxIngress.enabled`: ingress of the Hands pods only from `sandboxIngress.fromPods` (default: the agent-sandbox control plane), `sandboxIngress.fromCIDRs`, and this release's Brain and API pods when they reach Hands directly (`admitClaw: auto`: kubernetes mode, or safe mode without `secret.sandboxHandsViaRouter`), on any port. Kubelet probes come from the node, which kube-router, Calico and Cilium let through. Without it any pod of the cluster can connect to a sandbox's envd. In kubernetes mode the Hands pods do not carry `podLabels` yet (agent-sandbox puts a request's labels on the Sandbox object only), so neither sandbox policy selects them there. |
+| `claw-sandbox-ingress` | each of `sandboxEgress.namespaces` | With `sandboxIngress.enabled`: ingress of the Hands pods only from `sandboxIngress.fromPods` (default: the agent-sandbox control plane), `sandboxIngress.fromCIDRs`, and this release's Brain and API pods when they reach Hands directly (`admitClaw: auto`: without `secret.sandboxHandsViaRouter`), on any port. Kubelet probes come from the node, which kube-router, Calico and Cilium let through. Without it any pod of the cluster can connect to a sandbox's envd. |
 
 Ingress is by CIDR on purpose: a gateway on the host network has no pod
 identity (it arrives from the node address, or from the node's overlay address

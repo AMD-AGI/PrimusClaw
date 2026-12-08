@@ -19,9 +19,8 @@
  *   (c) it could not be authenticated AND there is no row to record it on --
  *       the mapping is the ONLY thing left naming a running workload.
  *
- * (c) is reachable on the live deployment, not in theory: `CLAW_DEPLOY_MODE`
- * is unset (so "safe", not "kubernetes"), the provider is safe-workload with
- * real workload ids, and `loadPlatformKeyForSession` answers "" for a session
+ * (c) is reachable on the live deployment, not in theory: the provider is
+ * e2b with real sandbox ids, and `loadPlatformKeyForSession` answers "" for a session
  * whose config was never stamped, was cleared, or whose row is gone. SaFE
  * refuses an unauthenticated stop, the DAG row is absent so nothing can be
  * written down, and the mapping goes anyway -- leaving a GPU held by a
@@ -103,12 +102,12 @@ beforeEach(async () => {
   bucketHolding({});
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
-    const id = /\/workloads\/([^/]+)\/stop$/.exec(url)?.[1];
+    const id = /\/sandboxes\/([^/]+)$/.exec(url)?.[1];
     if (!id) return new Response("", { status: 404 });
-    const auth = new Headers(init?.headers ?? {}).get("authorization") ?? "";
+    const auth = new Headers(init?.headers ?? {}).get("x-api-key") ?? "";
     safe.attempted.push(id);
     safe.bearers.push(auth);
-    if (!auth.startsWith("Bearer ")) {
+    if (!auth) {
       // What the cluster answers, and the reason this whole case exists: the
       // workload keeps running.
       return new Response("unauthorized", { status: 401 });
@@ -234,7 +233,7 @@ test("X2 CONTROL: an orphan with a platform key is still reaped", async () => {
 
   assert.deepEqual(safe.accepted, ["w-1"], "the orphan is still reaped");
   assert.deepEqual(
-    safe.bearers, ["Bearer pk-live"],
+    safe.bearers, ["pk-live"],
     "with the session's own key on the wire, not the cluster's identity",
   );
   assert.equal(safe.state.get("w-1"), "stopped");

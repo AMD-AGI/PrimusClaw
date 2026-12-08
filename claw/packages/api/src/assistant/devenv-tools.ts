@@ -1255,8 +1255,12 @@ export async function planSend(userId: string, args: DevenvSendArgs, onlineWindo
   } };
 }
 
-/** The send `cmdId` already made (a replayed call, a card pressed twice), as it was answered then; null when there is none. */
-async function priorSend(userId: string, plan: SendPlan, cmdId: string): Promise<SendOutcome | null> {
+/**
+ * The send `cmdId` already made (a replayed call, a card pressed twice, a seat task's command sent again by a call that failed after it was
+ * queued), as it was answered then, in the session the first one went to (never another opened for the same command); null when there is none.
+ * `errandItemId`: the seat task whose command it is.
+ */
+async function priorSend(userId: string, plan: SendPlan, cmdId: string, errandItemId?: string): Promise<SendOutcome | null> {
   const prior = (await db.query(
     `SELECT session_id::text AS session_id FROM claw_remote_audit
       WHERE owner_user_id = $1 AND action = 'command.issued' AND detail->>'cmd_id' = $2 ORDER BY id LIMIT 1`,
@@ -1264,7 +1268,10 @@ async function priorSend(userId: string, plan: SendPlan, cmdId: string): Promise
   )).rows[0] as { session_id: string } | undefined;
   if (!prior) return null;
   const item = (await db.query(
-    "SELECT item_id, seq, title FROM claw_work_items WHERE worker_session_id = $1 AND user_id = $2", [remoteWorkerSessionId(prior.session_id), userId],
+    errandItemId
+      ? "SELECT item_id, seq, title FROM claw_work_items WHERE item_id = $1 AND user_id = $2"
+      : "SELECT item_id, seq, title FROM claw_work_items WHERE worker_session_id = $1 AND user_id = $2",
+    [errandItemId ?? remoteWorkerSessionId(prior.session_id), userId],
   )).rows[0] as { item_id: string; seq: number; title: string } | undefined;
   return {
     ok: true, item_id: item?.item_id ?? "", seq: Number(item?.seq ?? 0), title: item?.title ?? "", session_id: prior.session_id, machine: plan.machine,
@@ -1311,8 +1318,8 @@ export async function executeSend(
   opts: { errandItemId?: string; parkPermissions?: boolean; queueBehind?: boolean } = {},
 ): Promise<SendOutcome> {
   let plan = asked;
-  if (!opts.errandItemId) {
-    const prior = await priorSend(userId, plan, cmdId);
+  {
+    const prior = await priorSend(userId, plan, cmdId, opts.errandItemId);
     if (prior) return prior;
   }
   let connector = await findConnector(userId, plan.connector_id, onlineWindowMs);

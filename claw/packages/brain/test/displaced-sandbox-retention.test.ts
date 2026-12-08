@@ -187,7 +187,7 @@ function w1Binding(): Record<string, unknown> {
     taskId: "t-1",
     dagRootTaskId: "dag-t1",
     runScope: "lock.session.s-1",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "w-1",
     handsUrl: W1_URL,
     sandboxImage: "example.io/torch:2.4",

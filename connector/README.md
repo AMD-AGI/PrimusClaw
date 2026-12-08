@@ -392,7 +392,17 @@ Each entry also says, for a conversation a terminal holds open, what Claude Code
 `working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed" or
 "permission prompt", and `waiting_on`, the tool calls it has no result for as a phone card would say them, such as
 `Run: rm -rf $VICTIM/*` (several are joined by `; `), read from the end of that conversation's transcript with credentials masked,
-and absent when no call is unanswered). The
+and absent when no call is unanswered). What a terminal is doing
+is read from the registry rows of the processes of this machine whenever one of them has the conversation open (a row that can be
+checked: its process is there). The Claude config directory may be on a disk several machines or pods mount, and a pod that is deleted
+leaves the rows of its Claude Code processes behind, so a row of another pid domain, which cannot be checked, never says `working` or `waiting`
+while a process here has the conversation open. With none, such a row counts only while it was written within the last 6 hours and,
+when it says `idle` (or `shell`) and the conversation's transcript is found, not more than 30 seconds before the transcript was last written
+(someone wrote to the conversation after that terminal was done; a `busy` or `waiting` row is not judged by the transcript, which a terminal that
+works writes all through its turn; a transcript that is not found leaves the row judged by its age alone); a conversation that only rows that no
+longer count hold open is reported `idle`. A terminal hook's row
+of another pid domain is written once, when its session starts, and says nothing of what the terminal did since: it counts for as long as it is
+there (and, like every other row of another pid domain, not at all while a process of this machine has the conversation open). (Taking over still refuses on any row of another pid domain, however old.) The
 connector looks at Claude Code's session registry and projects directory every 10 seconds (file names and times, and the end of
 the transcript of a conversation that waits; nothing is started) and reports a change at once instead of at the next heartbeat, so a conversation a terminal has just opened, or one
 that starts waiting, reaches the phone within seconds. A change in the registry itself (a conversation that ended: a `claude -p`
@@ -501,6 +511,16 @@ The last twenty updates already there are sent first, marked `replay`. `session_
 client offers the watch only where the connector can do it. When the terminal no longer has it open the
 watch ends (`session_closed`, reason `terminal_closed`), and taking it over is then a new session, through every check
 above. A watched session stays read-only across a restart of the connector.
+
+A person's prompt is sent with the id of its transcript entry (`update.messageId`). A person who presses Esc before anything has
+come back gets the prompt put back into the terminal's box by Claude Code, and the transcript keeps it (measured on Claude Code
+2.1.334 and 2.1.335: with nothing under it but attachments, and no mark that it was put back); the prompt they then send is written as a
+new branch of the conversation, with the parent the first one had (for the first prompt of a conversation with hooks installed, under the
+last attachment of the first). When that happens the connector sends `user_message_retracted`
+(`update.messageId`: the first prompt's id) just before the prompt that took its place, so a client shows what the terminal shows, one
+prompt; both prompts in one look of the transcript are never sent. A prompt with anything under it but attachments (an answer, a tool's
+result, the note `[Request interrupted by user]`) is never retracted: Esc after part of the answer came back leaves the prompt on the
+terminal's screen too, and a conversation rewound over turns that were answered is not touched either. A watch that starts when a prompt was already put back (its history has both prompts) leaves the first out of the history and tells it as taken back, not marked as history, for a chat that showed it in an earlier watch of the conversation. A watch that starts again after a restart of the connector reads the last 4 MiB of the transcript to know which prompts wait, and tells the prompts it finds taken back (again, for one told before, which a client takes no notice of), so the first prompt is taken back whether the second was written before or after the restart; the rest of what is written while the connector is down is not sent, as for every event.
 
 When the terminal that has the conversation open is a **tmux pane**, the phone can talk to it without taking it over: what
 is sent is typed into that terminal, as the person at it would type it, and the replies are read from the transcript as for a

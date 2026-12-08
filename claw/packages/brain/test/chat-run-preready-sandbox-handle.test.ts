@@ -219,7 +219,7 @@ test("a chat run killed before its first heartbeat leaves its workload on the ro
   //    to ask SaFE with, and this run has to have left it there.
   assert.deepEqual(
     renewals.at(-1)?.sandbox,
-    { provider: "safe-workload", handle: WORKLOAD },
+    { provider: "e2b", handle: WORKLOAD },
     `the row must learn which workload the cluster killed: ${
       JSON.stringify(renewals.map((r) => r.sandbox))}`,
   );
@@ -248,7 +248,7 @@ test("a sibling DAG's newer entry is not reported as this run's workload", async
   // correctly refuses to destroy it, which does not unsay the report.
   const { renewals } = await runPreadyChat({
     status: "pending",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "workload-sibling-dag",
     platformKey: PLATFORM_KEY,
     token: "hands-token",
@@ -269,7 +269,7 @@ test("and neither is one that names no task at all", async () => {
   // written by a build older than the field and cannot be this run's.
   const { renewals } = await runPreadyChat({
     status: "pending",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "workload-unnamed",
     platformKey: PLATFORM_KEY,
     token: "hands-token",
@@ -292,7 +292,7 @@ test("nor the entry a previous attempt of this same task left behind", async () 
   // so this is an identity test with no clock in it.
   const { renewals } = await runPreadyChat({
     status: "pending",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "workload-previous-attempt",
     platformKey: PLATFORM_KEY,
     token: "hands-token",

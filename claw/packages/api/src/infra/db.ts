@@ -12,7 +12,7 @@ import { ensureGithubReviewSchema } from "../github-review/store.js";
 import { lockBoundedMigrationClient, type MigrationLockPolicy } from "./migration-guard.js";
 import { normalizeOverridable } from "../marketplace/plugin-overrides.js";
 import { isTemporaryPublicViolation, requestedPluginExpiry, temporaryPublicError } from "../marketplace/plugin-expiry.js";
-import { terminalTicketsSchemaSql } from "../terminal/schema.js";
+import { ensureCodeChangeSchema } from "../code-changes/schema.js";
 import pino from "pino";
 import {
   REQUIRED_SCHEMA,
@@ -2843,9 +2843,8 @@ export async function initDb(): Promise<void> {
       )
     `);
 
-    // One-time tickets for the browser terminal's WebSocket (terminal/tickets.ts).
-    // Short-lived rows, deleted by their redemption or by the next mint.
-    for (const sql of terminalTicketsSchemaSql()) await client.query(sql);
+    // Code changes and their attempts (code-changes/schema.ts). Always created: a session delete reads them.
+    await ensureCodeChangeSchema(client);
 
     // Off by default: a deployment that has not opted in gets no new tables.
     if (CLAW_NOTIFICATIONS_ENABLED) await ensureNotificationSchema(client);

@@ -11,7 +11,6 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 
 process.env.TASK_DISPATCH_STAGE_TIMEOUT_MS = "200";
-process.env.CLAW_DEPLOY_MODE = "kubernetes";
 process.env.LLM_KEY_SOURCE = "virtualKey";
 process.env.CLAW_AGENT_GUIDELINE_ENABLED = "true";
 const { db } = await import("../src/infra/db.js");

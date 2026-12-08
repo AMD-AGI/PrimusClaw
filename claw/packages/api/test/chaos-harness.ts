@@ -225,6 +225,7 @@ export async function startCluster(opts: { natsServer: string; adminDbUrl: strin
     LLM_API_STYLE: "openai",
     DEFAULT_MODEL: "chaos-model",
     INTERNAL_BACKEND_URL: front.url,
+    SANDBOX_ROUTER_URL: front.url,
     DOTENV_CONFIG_QUIET: "true",
     DOTENV_CONFIG_PATH: join(dir, "no-such.env"),
     // A deployment without the chart's preStop: the test plays that part.

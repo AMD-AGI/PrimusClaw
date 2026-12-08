@@ -20,6 +20,7 @@ on:
       - "**/requirements*.txt"
       - "**/Dockerfile*"
       - ".github/workflows/security.yml"
+      - ".trivyignore.yaml"
   pull_request:
     paths:
       - "**/package.json"
@@ -30,6 +31,7 @@ on:
       - "**/requirements*.txt"
       - "**/Dockerfile*"
       - ".github/workflows/security.yml"
+      - ".trivyignore.yaml"
   schedule:
     # Mondays 03:17 UTC. Off the hour on purpose: scheduled jobs at :00 queue
     # behind everyone else's cron and start late or get dropped outright.
@@ -118,67 +120,6 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           "$(go env GOPATH)/bin/govulncheck" ./...
-
-  pip-audit:
-    name: pip-audit (${{ matrix.package }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - package: sandbox/sdk-python
-            extras: ""
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      # Audits what a fresh install resolves to, not the declared ranges. The
-      # package pins lower bounds only, so the resolved set is what a user
-      # actually receives and is therefore the set worth checking.
-      #
-      # The resolution happens in a throwaway virtualenv and the audit runs
-      # against the frozen result, for two reasons. The package under audit is
-      # not on PyPI, so auditing it directly fails as "not found" under
-      # `--strict`; installing it editable keeps it out of `pip freeze
-      # --exclude-editable` while its dependencies stay in. And the runner's own
-      # interpreter carries pip/setuptools that no manifest in this repo pins, so
-      # auditing the ambient environment reports advisories in GitHub's image
-      # rather than in anything we publish.
-      - name: Audit resolved dependencies
-        run: |
-          set -euo pipefail
-          python -m venv "$RUNNER_TEMP/resolve"
-          "$RUNNER_TEMP/resolve/bin/pip" install --quiet --upgrade pip
-          "$RUNNER_TEMP/resolve/bin/pip" install --quiet \
-            --editable "./${{ matrix.package }}${{ matrix.extras }}"
-          "$RUNNER_TEMP/resolve/bin/pip" freeze --exclude-editable \
-            > "$RUNNER_TEMP/resolved-requirements.txt"
-          echo "Resolved dependency set:"
-          cat "$RUNNER_TEMP/resolved-requirements.txt"
-
-          pip install pip-audit
-          pip-audit --strict --progress-spinner off \
-            -r "$RUNNER_TEMP/resolved-requirements.txt"
-
-  pip-audit-docs:
-    name: pip-audit (docs)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      - name: Audit doc dependencies
-        run: |
-          pip install pip-audit
-          pip-audit --strict --progress-spinner off -r docs/requirements.txt
 
   base-images:
     name: Base image scan
@@ -278,7 +219,7 @@ jobs:
       # vendor's own tooling — npm's bundled dependencies, setuptools' vendored
       # copies — already at the newest version that vendor publishes, so a
       # finding there has no action behind it either. What this repository
-      # declares is covered by the npm audit and pip-audit jobs above; the
+      # declares is covered by the npm audit jobs above; the
       # report step prints the rest.
       #
       # --ignorefile: the gate scans the UPSTREAM base image, so a fix Debian

@@ -51,6 +51,10 @@ const (
 	sandboxIDLabel                = "agent-sandbox.io/sandbox-id"
 	grantAttestationAnnotation    = "agent-sandbox.io/grant-attestation"
 	identityAttestationAnnotation = "agent-sandbox.io/identity-attestation"
+	// sandboxWorkloadKind is the SaFE Workload kind of a one-pod sandbox.
+	sandboxWorkloadKind = "Sandbox"
+	// privilegedWorkloadAnnotation "true" asks SaFE for a privileged sandbox container.
+	privilegedWorkloadAnnotation = "primus-safe.workload.privileged"
 	// excludedNodesLabel and specifiedNodesLabel are the SaFE customer labels
 	// naming the nodes a Workload avoids and prefers, space-separated.
 	excludedNodesLabel  = "excluded-nodes"
@@ -63,10 +67,11 @@ const (
 	// Workload, space-separated, before avoid-nodes are removed from them.
 	preferredNodesAnnotation = "agent-sandbox.io/preferred-nodes"
 	workloadEphemeralStorage = "50Gi"
-	workloadPriority         = int64(2)
-	workloadTTLSeconds       = int64(10)
-	envdPort                 = 8080
-	e2bSandboxPrefix         = "sbx-"
+	// workloadPriority is medium. SaFE admits high priority only for an owner holding high-priority in the workspace.
+	workloadPriority   = int64(1)
+	workloadTTLSeconds = int64(10)
+	envdPort           = 8080
+	e2bSandboxPrefix   = "sbx-"
 	// platformInferenceKey is not copied onto a grant sandbox.
 	platformInferenceKey = "OPENAI_API_KEY"
 	// startupEnv is a shell snippet the Sandbox template evals before exec envd.
@@ -89,6 +94,11 @@ const (
 	// signingSecretFinalizer makes deletion wait until the mirrored copy is removed.
 	signingSecretFinalizer = "primus-safe/secret.finalizer"
 )
+
+// safeStopReasonAnnotation records why a Workload is stopped. SaFE names it in
+// the stop event it writes on each pod when it removes them, and keeps the
+// first reason recorded.
+const safeStopReasonAnnotation = "primus-safe.workload.stop-reason"
 
 const (
 	// useWorkspaceStorageAnnotation "false" makes SaFE mount none of the
@@ -127,9 +137,9 @@ type SafeWorkloadCreator struct {
 
 // IdentityAttester asks the identity provider for a short assertion.
 // subjectKey is the owner's identity key; the assertion names its owner and
-// binds workspace, the Workload name sandbox, and the Workload GPU total gpus.
+// binds workspace, the Workload kind, the Workload name sandbox, and the Workload GPU total gpus.
 type IdentityAttester interface {
-	Attest(ctx context.Context, subjectKey, workspace, sandbox string, gpus int) (string, error)
+	Attest(ctx context.Context, subjectKey, workspace, kind, sandbox string, gpus int) (string, error)
 }
 
 // SetAttestWorkloads turns on an identity assertion for every Workload.
@@ -194,8 +204,13 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	// SaFE copies the Workload name into the session-id annotation. EnvD accepts
 	// a token only when that annotation equals the E2B sandbox id.
 	name := req.SandboxID
-	if c.attestWorkloads || req.OwnerKey {
-		token, err := c.identityAttestation(ctx, req, name, gpuCount(ci))
+	// SaFE admits a privileged Workload only on the claims of an identity assertion.
+	if c.attestWorkloads || req.OwnerKey || req.Privileged {
+		gpus := effectiveGPUs(req, ci)
+		if req.Cluster != nil {
+			gpus = int(req.Cluster.TotalGPUs())
+		}
+		token, err := c.identityAttestation(ctx, req, name, gpus)
 		if err != nil {
 			return nil, err
 		}
@@ -352,6 +367,7 @@ func (c *SafeWorkloadCreator) Present(ctx context.Context, name string) (bool, e
 }
 
 // Observe reports whether a sandbox Workload is running, still pending, finished, or gone.
+// A pending result carries status.queuePosition and the Workload status text.
 func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2b.CreateResult, string, error) {
 	if c == nil || c.dynamic == nil || !strings.HasPrefix(sandboxID, e2bSandboxPrefix) {
 		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
@@ -366,15 +382,19 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
 	if obj.GetDeletionTimestamp() != nil {
 		failure := pendingWorkloadError(fmt.Sprintf("workload %s is being deleted", sandboxID), phase, workloadFailureText(obj))
-		return e2b.CreateResult{Failure: failure.Error()}, e2b.WorkloadFinished, nil
+		deleting := phase != "Failed" && phase != "Succeeded" && phase != "Stopped"
+		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj), Deleting: deleting}, e2b.WorkloadFinished, nil
 	}
 	switch phase {
 	case "Failed", "Succeeded", "Stopped":
-		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error()}, e2b.WorkloadFinished, nil
+		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished, nil
 	case "Running":
 		workspace, _, _ := unstructured.NestedString(obj.Object, "spec", "workspace")
 		cluster := obj.GetLabels()[safeClusterIDLabel]
 		if _, remote := c.remoteClusters[cluster]; remote && cluster != "" {
+			if !clusterPodsReady(obj) {
+				return pendingResult(obj, phase), e2b.WorkloadPending, nil
+			}
 			return e2b.CreateResult{
 				SandboxName:    sandboxID,
 				Namespace:      workspace,
@@ -382,11 +402,13 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 				NodeName:       nodeFromUsage(obj),
 				Cluster:        cluster,
 				PreferredNodes: workloadPreferredNodes(obj),
+				WorkloadPhase:  phase,
+				Pods:           workloadPods(obj),
 			}, e2b.WorkloadRunning, nil
 		}
 		ip, node, ok := c.address(ctx, obj, workspace, sandboxID)
 		if !ok {
-			return e2b.CreateResult{}, e2b.WorkloadPending, nil
+			return pendingResult(obj, phase), e2b.WorkloadPending, nil
 		}
 		return e2b.CreateResult{
 			SandboxName:    sandboxID,
@@ -396,10 +418,114 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 			NodeName:       node,
 			Cluster:        cluster,
 			PreferredNodes: workloadPreferredNodes(obj),
+			WorkloadPhase:  phase,
+			Pods:           workloadPods(obj),
 		}, e2b.WorkloadRunning, nil
 	default:
-		return e2b.CreateResult{}, e2b.WorkloadPending, nil
+		return pendingResult(obj, phase), e2b.WorkloadPending, nil
 	}
+}
+
+// pendingStatusLimit bounds the pending status text. It is larger than
+// workloadFailureLimit because a scale-up is told apart by the end of the text.
+const pendingStatusLimit = 4096
+
+// pendingResult reports a Workload that is not running yet: its phase, queue
+// position, status text and pods.
+func pendingResult(obj *unstructured.Unstructured, phase string) e2b.CreateResult {
+	position, _, _ := unstructured.NestedInt64(obj.Object, "status", "queuePosition")
+	message, _, _ := unstructured.NestedString(obj.Object, "status", "message")
+	reason := strings.Join(strings.Fields(message), " ")
+	if reason == "" {
+		reason = workloadFailureText(obj)
+	}
+	return e2b.CreateResult{
+		QueuePosition: int(position),
+		PendingReason: truncateUTF8(reason, pendingStatusLimit),
+		WorkloadPhase: phase,
+		PendingPods:   pendingPods(obj),
+		Pods:          workloadPods(obj),
+	}
+}
+
+// pendingPods reads status.pods of a Workload.
+func pendingPods(obj *unstructured.Unstructured) []e2b.PendingPod {
+	items, _, _ := unstructured.NestedSlice(obj.Object, "status", "pods")
+	var out []e2b.PendingPod
+	for _, item := range items {
+		pod, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		str := func(key string) string {
+			v, _ := pod[key].(string)
+			return v
+		}
+		containers, _ := pod["containers"].([]any)
+		out = append(out, e2b.PendingPod{
+			Name:           str("podId"),
+			Phase:          str("phase"),
+			Node:           str("adminNodeName"),
+			HostIP:         str("hostIP"),
+			PodIP:          str("podIP"),
+			StartTime:      str("startTime"),
+			ContainerCount: len(containers),
+		})
+	}
+	return out
+}
+
+// workloadPods reads status.pods with each container's last termination.
+func workloadPods(obj *unstructured.Unstructured) []e2b.WorkloadPod {
+	items, _, _ := unstructured.NestedSlice(obj.Object, "status", "pods")
+	var out []e2b.WorkloadPod
+	for _, item := range items {
+		pod, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, e2b.WorkloadPod{
+			Name:       mapString(pod, "podId"),
+			Phase:      mapString(pod, "phase"),
+			Node:       mapString(pod, "adminNodeName"),
+			HostIP:     mapString(pod, "hostIP"),
+			PodIP:      mapString(pod, "podIP"),
+			StartTime:  mapString(pod, "startTime"),
+			EndTime:    mapString(pod, "endTime"),
+			Message:    truncateUTF8(mapString(pod, "failedMessage"), workloadFailureLimit),
+			Containers: podContainers(pod["containers"]),
+		})
+	}
+	return out
+}
+
+// podContainers reads the containers of one status.pods entry.
+func podContainers(raw any) []e2b.PodContainer {
+	items, _ := raw.([]any)
+	var out []e2b.PodContainer
+	for _, item := range items {
+		container, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		c := e2b.PodContainer{
+			Name:    mapString(container, "name"),
+			Reason:  mapString(container, "reason"),
+			Message: truncateUTF8(mapString(container, "message"), workloadFailureLimit),
+		}
+		if code, ok := jsonNumber(container["exitCode"]); ok {
+			exit := int32(code)
+			c.ExitCode = &exit
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// mapString is m[key] when it is a string, else "".
+func mapString(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
 }
 
 // Session rebuilds the session record of an E2B Workload named by the sandbox id.
@@ -567,6 +693,34 @@ func (c *SafeWorkloadCreator) Delete(ctx context.Context, name string) error {
 	return err
 }
 
+// MarkStopReason records the stop reason on a Workload. A missing or deleting
+// Workload, or one that has a reason already, is left unchanged.
+func (c *SafeWorkloadCreator) MarkStopReason(ctx context.Context, name, reason string) error {
+	if c == nil || c.dynamic == nil || name == "" || reason == "" {
+		return nil
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj, err := c.dynamic.Resource(workloadGVR).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		annotations := obj.GetAnnotations()
+		if obj.GetDeletionTimestamp() != nil || annotations[safeStopReasonAnnotation] != "" {
+			return nil
+		}
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[safeStopReasonAnnotation] = reason
+		obj.SetAnnotations(annotations)
+		_, err = c.dynamic.Resource(workloadGVR).Update(ctx, obj, metav1.UpdateOptions{})
+		return err
+	})
+}
+
 // A timeout or a Workload removed while pending names the last phase and status SaFE reported.
 func (c *SafeWorkloadCreator) waitRunning(ctx context.Context, name, workspace string) (string, string, string, error) {
 	var podIP, nodeName, cluster, lastPhase, lastText string
@@ -591,6 +745,9 @@ func (c *SafeWorkloadCreator) waitRunning(ctx context.Context, name, workspace s
 			return false, terminalWorkloadError(name, phase, obj)
 		case "Running":
 			if _, remote := c.remoteClusters[cluster]; remote && cluster != "" {
+				if !clusterPodsReady(obj) {
+					return false, nil
+				}
 				podIP = ""
 				nodeName = nodeFromUsage(obj)
 				return true, nil
@@ -686,12 +843,13 @@ func nodeFromUsage(obj *unstructured.Unstructured) string {
 const workloadFailureLimit = 480
 
 // terminalWorkloadError names the finished phase and the failure text SaFE stored.
+// The error carries the Workload pods (e2b.WorkloadFinishedError).
 func terminalWorkloadError(name, phase string, obj *unstructured.Unstructured) error {
-	text := workloadFailureText(obj)
-	if text == "" {
-		return fmt.Errorf("workload %s phase %s", name, phase)
+	text := fmt.Sprintf("workload %s phase %s", name, phase)
+	if failure := workloadFailureText(obj); failure != "" {
+		text += ": " + failure
 	}
-	return fmt.Errorf("workload %s phase %s: %s", name, phase, text)
+	return &e2b.WorkloadFinishedError{Text: text, Pods: workloadPods(obj)}
 }
 
 // workloadFailureText is status.message, else the failed condition, plus the first pod detail.
@@ -843,6 +1001,9 @@ func firstPodFailure(obj *unstructured.Unstructured) string {
 
 // address reads the pod IP from workload status, then from a pod labeled with the workload id.
 func (c *SafeWorkloadCreator) address(ctx context.Context, obj *unstructured.Unstructured, workspace, name string) (string, string, bool) {
+	if roles, ok := clusterRoles(obj); ok {
+		return clusterAddress(obj, roles)
+	}
 	if ip, node, ok := addressFromStatus(obj); ok {
 		return ip, node, true
 	}
@@ -892,7 +1053,7 @@ func (c *SafeWorkloadCreator) identityAttestation(ctx context.Context, req e2b.C
 	if req.SubjectKey == "" {
 		return "", fmt.Errorf("identity attestation needs the owner's identity key")
 	}
-	token, err := c.identity.Attest(ctx, req.SubjectKey, req.Workspace, name, gpus)
+	token, err := c.identity.Attest(ctx, req.SubjectKey, req.Workspace, specKind(req), name, gpus)
 	if err != nil {
 		return "", fmt.Errorf("identity attestation: %w", err)
 	}
@@ -900,6 +1061,14 @@ func (c *SafeWorkloadCreator) identityAttestation(ctx context.Context, req e2b.C
 		return "", fmt.Errorf("identity attestation is empty")
 	}
 	return token, nil
+}
+
+// specKind returns the SaFE Workload spec kind of a create: the cluster kind of a cluster template, else Sandbox.
+func specKind(req e2b.CreateRequest) string {
+	if req.Cluster != nil {
+		return req.Cluster.Kind
+	}
+	return sandboxWorkloadKind
 }
 
 func validateWorkloadRequest(req e2b.CreateRequest) error {
@@ -930,46 +1099,158 @@ func validateWorkloadRequest(req e2b.CreateRequest) error {
 	return nil
 }
 
+// workloadObject builds the SaFE Workload of a sandbox from its CodeInterpreter.
+// The request image, cpu, memory, ephemeral storage, GPU count and priority
+// replace the template values when set; request labels and node labels are
+// added, and the platform labels and customerLabels win over them.
 func workloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter) (*unstructured.Unstructured, error) {
 	if ci.Spec.Template == nil || ci.Spec.Template.FromImage == "" {
 		return nil, fmt.Errorf("template %s has no image", req.TemplateID)
 	}
+	image := ci.Spec.Template.FromImage
+	if req.Image != "" {
+		image = req.Image
+	}
+	if req.Cluster != nil {
+		return clusterWorkloadObject(name, req, ci, image)
+	}
 	cpu, memory := resourcePair(ci.Spec.Template.Resources)
+	if req.CPU != "" {
+		cpu = req.CPU
+	}
+	if req.Memory != "" {
+		memory = req.Memory
+	}
 	if cpu == "" || memory == "" {
 		return nil, fmt.Errorf("template %s has no cpu or memory", req.TemplateID)
+	}
+	storageSize := ephemeralStorage(ci.Spec.Template.Resources)
+	if req.EphemeralStorage != "" {
+		storageSize = req.EphemeralStorage
 	}
 	resource := map[string]any{
 		"replica":          int64(1),
 		"cpu":              cpu,
 		"memory":           memory,
-		"ephemeralStorage": ephemeralStorage(ci.Spec.Template.Resources),
+		"ephemeralStorage": storageSize,
 	}
-	if ci.Spec.GPU != nil && ci.Spec.GPU.Count > 0 {
-		resource["gpu"] = strconv.Itoa(ci.Spec.GPU.Count)
-		if ci.Spec.GPU.SharedMemory != "" {
+	if req.EphemeralStorageLimit != "" {
+		resource["ephemeralStorageLimit"] = req.EphemeralStorageLimit
+	}
+	gpus := effectiveGPUs(req, ci)
+	if gpus > 0 {
+		resource["gpu"] = strconv.Itoa(gpus)
+		if ci.Spec.GPU != nil && ci.Spec.GPU.SharedMemory != "" {
 			resource["sharedMemory"] = ci.Spec.GPU.SharedMemory
 		}
 	}
+	priority := workloadPriority
+	if req.Priority != nil {
+		priority = *req.Priority
+	}
 	spec := map[string]any{
 		"workspace":               req.Workspace,
-		"images":                  []any{ci.Spec.Template.FromImage},
-		"priority":                workloadPriority,
+		"images":                  []any{image},
+		"priority":                priority,
 		"ttlSecondsAfterFinished": workloadTTLSeconds,
 		"maxRetry":                int64(0),
 		"groupVersionKind": map[string]any{
-			"kind":    "Sandbox",
+			"kind":    sandboxWorkloadKind,
 			"version": "v1",
 		},
 		"resources": []any{resource},
 	}
 	env := sandboxEnv(ci.Spec.Template.Environment, req.Env)
 	applyTemplateRuntime(ci.Spec.Template, env)
-	for key, value := range platformSandboxEnv(req, gpuCount(ci)) {
+	for key, value := range platformSandboxEnv(req, gpus) {
 		env[key] = value
 	}
 	if len(env) > 0 {
 		spec["env"] = env
 	}
+	return finishWorkloadObject(name, req, ci, spec)
+}
+
+// applyNodePlacement sets spec.customerLabels from the create's node labels,
+// avoided nodes and the template's preferred nodes. It reports whether the
+// create avoids or prefers any node.
+func applyNodePlacement(req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, spec map[string]any) bool {
+	avoid := strings.TrimSpace(req.AvoidNodes)
+	preferred := preferredNodes(ci.Spec.Template.PreferredNodes, avoid)
+	customerLabels := map[string]any{}
+	for key, value := range req.NodeLabels {
+		customerLabels[key] = value
+	}
+	if avoid != "" {
+		customerLabels[excludedNodesLabel] = avoid
+	}
+	if preferred != "" {
+		customerLabels[specifiedNodesLabel] = preferred
+	}
+	if len(customerLabels) > 0 {
+		spec["customerLabels"] = customerLabels
+	}
+	return avoid != "" || preferred != ""
+}
+
+// workloadObjectLabels are the Workload labels: the caller labels, then the
+// platform labels, which win on a clash.
+func workloadObjectLabels(name string, req e2b.CreateRequest) map[string]any {
+	labels := map[string]any{}
+	for key, value := range req.Labels {
+		labels[key] = value
+	}
+	labels[safeDisplayNameLabel] = req.Role
+	labels[ownerSessionIDLabel] = req.SessionID
+	labels[sandboxIDLabel] = name
+	if req.UserID != "" {
+		labels[safeUserIDLabel] = req.UserID
+	}
+	if req.GrantID != "" {
+		labels[grantIDLabel] = req.GrantID
+	}
+	if req.OwnerKey {
+		labels[ownerKeyLabel] = "true"
+	}
+	return labels
+}
+
+// workloadObjectAnnotations are the Workload annotations for workspace
+// storage, user, attestations, privilege and node placement.
+func workloadObjectAnnotations(req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, storage runtimev1alpha1.WorkspaceStorageMode, placed bool) map[string]any {
+	annotations := map[string]any{}
+	switch storage {
+	case runtimev1alpha1.WorkspaceStorageOff:
+		annotations[useWorkspaceStorageAnnotation] = "false"
+	case runtimev1alpha1.WorkspaceStorageReadOnly:
+		annotations[workspaceStorageReadOnlyAnnotation] = "true"
+	}
+	if req.UserName != "" {
+		annotations[safeUserNameAnnotation] = req.UserName
+	}
+	if req.Attestation != "" {
+		annotations[grantAttestationAnnotation] = req.Attestation
+	}
+	if req.IdentityAttestation != "" {
+		annotations[identityAttestationAnnotation] = req.IdentityAttestation
+	}
+	if req.Privileged {
+		annotations[privilegedWorkloadAnnotation] = "true"
+	}
+	// A preferred node list never leaves a sandbox pending when the nodes are
+	// full or not in the workspace.
+	if placed {
+		annotations[nodesAffinityAnnotation] = nodesAffinityPreferred
+	}
+	if len(ci.Spec.Template.PreferredNodes) > 0 {
+		annotations[preferredNodesAnnotation] = strings.Join(ci.Spec.Template.PreferredNodes, " ")
+	}
+	return annotations
+}
+
+// finishWorkloadObject adds the template host paths, workspace storage mode,
+// node placement, secrets, labels and annotations to spec and wraps it in a Workload.
+func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, spec map[string]any) (*unstructured.Unstructured, error) {
 	paths := templateHostPaths(ci.Spec.Template)
 	if len(paths) > 0 {
 		spec["hostpath"] = paths
@@ -991,59 +1272,12 @@ func workloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.Code
 	if err := runtimev1alpha1.ValidatePreferredNodes(ci.Spec.Template.PreferredNodes); err != nil {
 		return nil, fmt.Errorf("template %s: %w", req.TemplateID, err)
 	}
-	avoid := strings.TrimSpace(req.AvoidNodes)
-	preferred := preferredNodes(ci.Spec.Template.PreferredNodes, avoid)
-	customerLabels := map[string]any{}
-	if avoid != "" {
-		customerLabels[excludedNodesLabel] = avoid
-	}
-	if preferred != "" {
-		customerLabels[specifiedNodesLabel] = preferred
-	}
-	if len(customerLabels) > 0 {
-		spec["customerLabels"] = customerLabels
-	}
+	placed := applyNodePlacement(req, ci, spec)
 	if req.SigningKeyPEM != "" {
 		spec["secrets"] = []any{map[string]any{"id": signingSecretName(req.SandboxID), "type": "general"}}
 	}
-	labels := map[string]any{
-		safeDisplayNameLabel: req.Role,
-		ownerSessionIDLabel:  req.SessionID,
-		sandboxIDLabel:       name,
-	}
-	if req.UserID != "" {
-		labels[safeUserIDLabel] = req.UserID
-	}
-	if req.GrantID != "" {
-		labels[grantIDLabel] = req.GrantID
-	}
-	if req.OwnerKey {
-		labels[ownerKeyLabel] = "true"
-	}
-	annotations := map[string]any{}
-	switch storage {
-	case runtimev1alpha1.WorkspaceStorageOff:
-		annotations[useWorkspaceStorageAnnotation] = "false"
-	case runtimev1alpha1.WorkspaceStorageReadOnly:
-		annotations[workspaceStorageReadOnlyAnnotation] = "true"
-	}
-	if req.UserName != "" {
-		annotations[safeUserNameAnnotation] = req.UserName
-	}
-	if req.Attestation != "" {
-		annotations[grantAttestationAnnotation] = req.Attestation
-	}
-	if req.IdentityAttestation != "" {
-		annotations[identityAttestationAnnotation] = req.IdentityAttestation
-	}
-	// A preferred node list never leaves a sandbox pending when the nodes are
-	// full or not in the workspace.
-	if avoid != "" || preferred != "" {
-		annotations[nodesAffinityAnnotation] = nodesAffinityPreferred
-	}
-	if len(ci.Spec.Template.PreferredNodes) > 0 {
-		annotations[preferredNodesAnnotation] = strings.Join(ci.Spec.Template.PreferredNodes, " ")
-	}
+	labels := workloadObjectLabels(name, req)
+	annotations := workloadObjectAnnotations(req, ci, storage, placed)
 	layers, err := sandboxlayer.Resolve(ci.Spec.Template.Layers, sandboxlayer.TemplateMounts(ci.Spec.Template))
 	if err != nil {
 		return nil, fmt.Errorf("template %s: %w", req.TemplateID, err)
@@ -1130,6 +1364,15 @@ func gpuCount(ci *runtimev1alpha1.CodeInterpreter) int {
 	return ci.Spec.GPU.Count
 }
 
+// effectiveGPUs is the GPU count the Workload requests: the request count when
+// set, else the template count.
+func effectiveGPUs(req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter) int {
+	if req.GPUs != nil {
+		return *req.GPUs
+	}
+	return gpuCount(ci)
+}
+
 // rocrVisibleDevices lists GPU indexes from zero. One GPU is "0".
 func rocrVisibleDevices(count int) string {
 	if count < 1 {
@@ -1182,17 +1425,13 @@ func applyTemplateRuntime(tmpl *runtimev1alpha1.CodeInterpreterSandboxTemplate, 
 	if tmpl == nil {
 		return
 	}
+	applyTemplateEnvSteps(tmpl, env)
 	var steps []string
 	for _, step := range tmpl.Steps {
 		if len(step.Args) == 0 || step.Args[0] == "" {
 			continue
 		}
 		switch step.Type {
-		case "env":
-			key, value, ok := strings.Cut(step.Args[0], "=")
-			if ok && key != "" && key != platformInferenceKey && key != startupEnv {
-				env[key] = value
-			}
 		case "workdir":
 			steps = append(steps, "cd "+shellSingleQuote(step.Args[0]))
 		case "run":
@@ -1201,6 +1440,22 @@ func applyTemplateRuntime(tmpl *runtimev1alpha1.CodeInterpreterSandboxTemplate, 
 	}
 	if script := strings.Join(steps, " && "); script != "" {
 		env[startupEnv] = script
+	}
+}
+
+// applyTemplateEnvSteps copies the env steps of a template onto the Workload env.
+func applyTemplateEnvSteps(tmpl *runtimev1alpha1.CodeInterpreterSandboxTemplate, env map[string]any) {
+	if tmpl == nil {
+		return
+	}
+	for _, step := range tmpl.Steps {
+		if step.Type != "env" || len(step.Args) == 0 {
+			continue
+		}
+		key, value, ok := strings.Cut(step.Args[0], "=")
+		if ok && key != "" && key != platformInferenceKey && key != startupEnv {
+			env[key] = value
+		}
 	}
 }
 

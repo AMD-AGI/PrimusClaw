@@ -59,7 +59,7 @@ function keeper(base: AssemblyBase, notifyUrl: string): SubscriptionKeeper | und
     logger: base.logger,
     baseUrl: notifyUrl,
     assistant: assistant.enabled,
-    understood: (aadId) => assistant.understandingUsers.has(aadId.toLowerCase()),
+    understood: (aadId) => assistant.understandingAll === true || assistant.understandingUsers.has(aadId.toLowerCase()),
     assistantFor: (aadId) => assistant.users.size === 0 || assistant.users.has(aadId.toLowerCase()),
     userIdOf: async (key) => pyStrip((await base.plugins.identityLookup.ownerOfKey(key))?.id ?? "") || undefined,
     // The surface Claw routes this person's assistant messages by (a reply goes back to the surface the message came from).
@@ -108,7 +108,9 @@ function assistantChat(
     style: () => ({ assistantProgress: style.assistantProgress, assistantStreamSay: style.assistantStreamSay }),
     enabled: settings.assistant.enabled,
     users: settings.assistant.users,
+    understandingAll: settings.assistant.understandingAll === true,
     understanding: settings.assistant.understandingUsers,
+    publicBaseUrl: settings.publicBaseUrl,
     pluginId: settings.claw.pluginId ?? undefined,
     assistantName: settings.botName,
     legacyTurn: (aadId) => hooks.legacyTurn(aadId),

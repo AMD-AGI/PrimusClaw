@@ -126,6 +126,9 @@ rules:
     resources: ["users"]
     verbs: ["get"]
   - apiGroups: ["amd.com"]
+    resources: ["workspaces"]
+    verbs: ["list"]
+  - apiGroups: ["amd.com"]
     resources: ["workloads"]
     # update writes spec.timeout. patch is not granted.
     verbs: ["create", "delete", "get", "list", "update", "watch"]
@@ -140,6 +143,12 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.controlplane.config.rbac.workspaceSAR }}
+  # Workspace SAR (controlplane.config.rbac.workspaceSAR) reviews workspace use and platform roles.
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -336,6 +345,21 @@ spec:
             - name: SANDBOX_UPSTREAM_ONLY
               value: {{ $upstreamOnly | toString | quote }}
             {{- end }}
+            {{- with .Values.router.config.clusterId }}
+            - name: SANDBOX_CLUSTER_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.router.config.clusterRoutes }}
+            - name: SANDBOX_CLUSTER_ROUTES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.router.config.upstreamPublicKeySecret }}
+            - name: SANDBOX_UPSTREAM_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: public.pem
+            {{- end }}
             - name: RBAC_SUBJECT_PREFIX
               value: {{ .Values.controlplane.config.rbac.subjectPrefix | quote }}
             - name: ENABLE_WORKSPACE_SAR
@@ -381,6 +405,10 @@ spec:
             {{- if .Values.controlplane.config.registrySecret }}
             - name: REGISTRY_SECRET
               value: {{ .Values.controlplane.config.registrySecret | quote }}
+            {{- end }}
+            {{- if .Values.controlplane.config.e2bLabelKeyPrefixes }}
+            - name: E2B_LABEL_KEY_PREFIXES
+              value: {{ .Values.controlplane.config.e2bLabelKeyPrefixes | quote }}
             {{- end }}
             {{- with .Values.controlplane.config.identity }}
             {{- if and .tokenUrl (not .introspectUrl) }}
@@ -428,9 +456,19 @@ spec:
             - name: SANDBOX_WATCH_INTERVAL
               value: {{ .Values.controlplane.config.watchInterval | quote }}
             {{- end }}
+            {{- if .Values.controlplane.caBundleConfigMap }}
+            - name: SSL_CERT_FILE
+              value: "/etc/sbx-auth-ca/{{ .Values.controlplane.caBundleKey }}"
+            {{- end }}
             {{- with .Values.controlplane.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- if .Values.controlplane.caBundleConfigMap }}
+          volumeMounts:
+            - name: sbx-auth-ca
+              mountPath: /etc/sbx-auth-ca
+              readOnly: true
+          {{- end }}
           ports:
             - containerPort: {{ .Values.controlplane.ports.router }}
               name: router
@@ -481,6 +519,12 @@ spec:
             capabilities:
               drop: ["ALL"]
           resources: {{ toYaml .Values.controlplane.resources | nindent 12 }}
+      {{- with .Values.controlplane.caBundleConfigMap }}
+      volumes:
+        - name: sbx-auth-ca
+          configMap:
+            name: {{ . | quote }}
+      {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

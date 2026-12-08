@@ -62,7 +62,7 @@ import { allowsSandboxUse, isSandboxTool } from "../tools/hands.js";
 import { isMultiNodeRequest } from "../sandbox/multi-node/prompt-flags.js";
 import { applyReviewProfileBackstop, reviewTurnBudgetRefusal } from "../agent/review-profile.js";
 import { gpuWorkspaceFor } from "../sandbox/workspace-select.js";
-import { getMultiNodeProvider, multiNodeAvailable } from "../sandbox/multi-node/factory.js";
+import { getMultiNodeProvider } from "../sandbox/multi-node/factory.js";
 import type { MultiNodeContext } from "../sandbox/multi-node/types.js";
 import { destroyHands, reapPendingHands, classifySandboxFailure } from "../sandbox/reaper.js";
 import { rememberRouterCredential } from "../sandbox/sandbox-router.js";
@@ -74,8 +74,8 @@ import { checkHandsHealth } from "../sandbox/hands-health.js";
 import { restartHandsInSandbox } from "../sandbox/hands-restart.js";
 import { resolveSandboxAction } from "../sandbox/params.js";
 import {
-  SANDBOX_WORKSPACE_FORBIDDEN, SANDBOX_WORKSPACE_NOT_ALLOWED, provisionTerminalOf, sandboxOpenFailureOf,
-  sandboxUnavailableOf, oneLineText,
+  SANDBOX_WORKSPACE_FORBIDDEN, SANDBOX_WORKSPACE_NOT_ALLOWED, provisionTerminalOf, sandboxFailureOf,
+  sandboxOpenFailureOf, sandboxUnavailableOf, oneLineText,
 } from "../sandbox/errors.js";
 import { placementNodeLabels } from "../sandbox/create-sandbox.js";
 import { runScript, type ScriptProgress } from "./script-runner.js";
@@ -1617,6 +1617,14 @@ class TaskRunner {
    * only the first abort sets it, so any earlier one hides it.
    */
   private leaseLost = false;
+  /**
+   * This run's handle is parked in the idle pool: `markHandsIdle` reported
+   * `parked`, either ahead of the save's finish (`parkBeforeSaveFinished`) or on
+   * the way out. The way out then has nothing left to give back, and must not
+   * park again: a second write would open a new idle period over whatever the
+   * session's next turn has done with the sandbox since.
+   */
+  private handsParked = false;
   private multiNodeContext: MultiNodeContext | null = null;
   private inflightCkptHasData = false;
   private inflightCkptInProgress = false;
@@ -2799,18 +2807,13 @@ class TaskRunner {
    * the idle-skip-ping + expiry side of this.
    */
   private stopKeepaliveAfterTask(): void {
-    // The handle is kept for the next message, so the sandbox is still a target
-    // the sweep can reconcile back in. Its admission slot stays with it: given
-    // up here, the ceiling is handed to another provisioning while this sandbox
-    // is still counted, which is the over-cap state reached through ordinary
-    // use rather than through a race.
-    const keepSlot = { releaseSlot: false };
-    if (this.handsIdentity) {
-      fx().unregisterSandbox(this.sessionId, this.handsIdentity, keepSlot);
-    } else if (this.handsWorkloadId) {
-      fx().unregisterSandbox(this.sessionId, { workloadId: this.handsWorkloadId }, keepSlot);
-    }
+    // Parked already, ahead of the save's finish: nothing left to give back, and
+    // a second park would open a new idle period over whatever the session's
+    // next turn has done with the sandbox since.
+    if (this.handsParked) return;
+    this.unregisterKeepalive();
     void this.parkHandsForIdleReuse().then((outcome) => {
+      if (outcome === "parked") this.handsParked = true;
       logger.info(
         {
           sessionId: this.sessionId,
@@ -2824,6 +2827,80 @@ class TaskRunner {
   }
 
   /**
+   * Stop pinging this run's sandbox from this process. Writes nothing shared.
+   */
+  private unregisterKeepalive(): void {
+    // The handle is kept for the next message, so the sandbox is still a target
+    // the sweep can reconcile back in. Its admission slot stays with it: given
+    // up here, the ceiling is handed to another provisioning while this sandbox
+    // is still counted, which is the over-cap state reached through ordinary
+    // use rather than through a race.
+    const keepSlot = { releaseSlot: false };
+    if (this.handsIdentity) {
+      fx().unregisterSandbox(this.sessionId, this.handsIdentity, keepSlot);
+    } else if (this.handsWorkloadId) {
+      fx().unregisterSandbox(this.sessionId, { workloadId: this.handsWorkloadId }, keepSlot);
+    }
+  }
+
+  /**
+   * Park the sandbox before the session is told its workspace save is over.
+   *
+   * The save's finish is what releases the API's hold on the session
+   * (sessions/save-hold.ts), and while the hold lasts the API's orphan sweep
+   * leaves the sandbox of the closed run alone. Parking after the finish -- at the
+   * end of `releaseAfterTerminal`, behind the transcript, the Backend handoff, the
+   * ack and the sync drain -- left a gap with the hold gone and the entry still
+   * without `idleSince`: measured at 0.1 s on production, long enough
+   * for the sweep to read the entry as one with nothing in it and stop the
+   * sandbox with the turn's background shell running. When the park lands first,
+   * the entry already carries the idle period (and its reuse window) by the time
+   * the hold goes, and the session's next turn, which the finish lets through,
+   * finds the sandbox parked rather than a handle this run is about to park over
+   * it.
+   *
+   * After the save and not before it, so nothing changes for what the save reads:
+   * the park writes the shared entry and stops the pinging, and the sandbox, its
+   * processes and its files are as they were. The sync drain further on is
+   * bounded (WORKSPACE_SYNC_GRACE_MS) and only reads, and a parked handle is not
+   * reclaimed until its reuse window has passed.
+   *
+   * Only while this run still holds its lock: a run that stood down has a
+   * successor who may be driving the sandbox, and the park is the shared write
+   * `handleLeaseLost` exists not to make. Asked before the park and again by the
+   * park itself after it has read the entry and before it writes (`stillOwned`):
+   * the read is a round trip, and a successor that took the lock and reused the
+   * sandbox in that time must not find its entry parked under it. Never throws, so
+   * the finish always goes out after it -- the session's queue waits on that
+   * finish. A park that did not land is the way out's to try again.
+   */
+  private async parkBeforeSaveFinished(): Promise<void> {
+    if (!this.stillOwnsLock()) return;
+    try {
+      this.unregisterKeepalive();
+      const outcome = await this.parkHandsForIdleReuse({ stillOwned: () => this.stillOwnsLock() });
+      if (outcome === "parked") this.handsParked = true;
+      // The line an operator reads to find out whether the handle was put away,
+      // so it is the same line, with where in the run it was written.
+      logger.info(
+        {
+          sessionId: this.sessionId,
+          workloadId: this.handsWorkloadId,
+          parked: outcome === "parked",
+          outcome,
+          beforeSaveFinished: true,
+        },
+        "keepalive.stopped_after_task",
+      );
+    } catch (err) {
+      logger.warn(
+        { err: (err as Error)?.message ?? err, sessionId: this.sessionId, messageId: this.messageId },
+        "keepalive.park_before_save_finished_failed",
+      );
+    }
+  }
+
+  /**
    * Put this run's handle back in the idle pool, reporting what the write did.
    *
    * Only the outcome says a park happened: under BRAIN_LAZY_SANDBOX a turn
@@ -2831,12 +2908,12 @@ class TaskRunner {
    * writes nothing for a handle that is gone, still provisioning, or now naming
    * a different sandbox, and can lose its conditional write to a concurrent one.
    */
-  private async parkHandsForIdleReuse(): Promise<PostTaskParkOutcome> {
+  private async parkHandsForIdleReuse(opts?: { stillOwned: () => boolean }): Promise<PostTaskParkOutcome> {
     if (this.handsIdentity) {
-      return (await fx().markHandsIdle(this.kv, this.sessionId, this.handsIdentity)).outcome;
+      return (await fx().markHandsIdle(this.kv, this.sessionId, this.handsIdentity, opts)).outcome;
     }
     if (this.handsWorkloadId) {
-      return (await fx().markHandsIdle(this.kv, this.sessionId, this.handsWorkloadId)).outcome;
+      return (await fx().markHandsIdle(this.kv, this.sessionId, this.handsWorkloadId, opts)).outcome;
     }
     return "no_sandbox";
   }
@@ -3193,8 +3270,8 @@ class TaskRunner {
   }
 
   private async openSandbox(prestart?: AbortController): Promise<HandsClient> {
-    // Multi-node: provision the GPU cluster before the Hands sandbox, via
-    // whichever mechanism the deploy mode dictates (see multi-node/factory.ts).
+    // Multi-node: provision the GPU cluster before the Hands sandbox, through
+    // the multi-node provider (see multi-node/factory.ts).
     if (isMultiNodeRequest(this.request) && !this.multiNodeContext) {
       const provider = getMultiNodeProvider();
       logger.info(
@@ -3702,10 +3779,8 @@ class TaskRunner {
     // The same rule the sandbox teardown follows, and it has to be here too:
     // the cluster is addressed by messageId, and a successor that took this
     // run over ADOPTS it under that same id. So a terminal handler that has
-    // already been told its sandbox is not its to stop would go on to delete
-    // the GPU cluster the successor is now running on -- which is what
-    // happened: `hands.destroy_skipped_not_owned` followed by
-    // `DELETE /api/v1/workloads/M` against a Running, adopted cluster.
+    // already been told its sandbox is not its to stop must not delete the
+    // GPU cluster the successor is now running on.
     if (!this.stillOwnsLock()) {
       logger.warn(
         { sessionId: this.sessionId, messageId: this.messageId, taskId: this.request.task_id },
@@ -3717,10 +3792,6 @@ class TaskRunner {
     // failed before the context existed still owes the release), by the same rule.
     const namespace = this.multiNodeContext?.namespace ?? gpuWorkspaceFor(this.request.workspace_id);
     if (!namespace || !this.messageId) return;
-    // A deployment without SaFE has no cluster to release. Reachable: a prompt
-    // carrying multi-node flags is not rejected before it gets here, it just
-    // fails to provision, and this still runs on the way out.
-    if (!multiNodeAvailable()) return;
     await getMultiNodeProvider()
       .releaseForMessage(this.sessionId, namespace, this.messageId, { platformKey: this.platformKey });
   }
@@ -3764,6 +3835,11 @@ class TaskRunner {
    * writing, and when that round succeeded `reapBackgroundShells` has nothing
    * left to ask for. A round that failed is not a round, and then this is the
    * run's last chance to reach them.
+   *
+   * The park is the other part `finalizeSuccess` does ahead of this, for a run
+   * that saved its workspace: before the save's finish, which is what releases
+   * the API's hold on the sandbox (`parkBeforeSaveFinished`). The keepalive step
+   * below then finds the handle parked and leaves it be.
    */
   private async releaseAfterTerminal(): Promise<void> {
     await this.releaseStep("rayjob", () => this.teardownRayJob());
@@ -3800,9 +3876,7 @@ class TaskRunner {
    * what costs most while it is held.
    *
    * Nothing reaches this catch today: each of the three already swallows its
-   * own failures, and the one call that could throw past them --
-   * `getMultiNodeProvider` -- is behind the `multiNodeAvailable()` check in
-   * `teardownRayJob`. It is here so the day one of them stops doing that -- a
+   * own failures. It is here so the day one of them stops doing that -- a
    * fourth step, a provider that throws where it used to log -- the ordering
    * does not quietly acquire a second meaning as a short circuit for the steps
    * behind it. Being unreachable is also why there is no seam for injecting a
@@ -4057,6 +4131,8 @@ class TaskRunner {
           }
           logger.info({ sessionId: this.sessionId, messageId: this.messageId, syncOk }, "s3.sync_done");
         } finally {
+          // Before the finish, which lets the API's hold on this sandbox go.
+          await this.parkBeforeSaveFinished();
           await this.announceWorkspaceSave({
             type: WORKSPACE_SAVE_EVENT, phase: "finished", outcome: saveOutcome, save_id: saveId, message_id: this.messageId,
           });
@@ -4738,7 +4814,9 @@ class TaskRunner {
     const rawMsg = String(err?.message || err);
     // A SandboxProvisionTerminalError carries an authoritative machine reason
     // (e.g. sandbox_workload_terminal); else fall back to the message-regex classifier.
-    const sandboxReason = provisionTerminalOf(err)?.reason ?? classifySandboxFailure(rawMsg);
+    const sandboxReason = sandboxFailureOf(err)?.code
+      ?? provisionTerminalOf(err)?.reason
+      ?? classifySandboxFailure(rawMsg);
     // The platform's account of a sandbox that could not be provided, carried
     // beside the code to the run row, the A2A task and the notification, so a
     // caller can tell a refusal from a crash. Masked on the way out, as below.

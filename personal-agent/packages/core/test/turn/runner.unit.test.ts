@@ -270,6 +270,25 @@ it("a review run carries its own options: acting as, the pull request, its lead,
   });
 });
 
+it("a chat turn on an exchanged token sends the person's linked key beside it, with the first message and with every later one", async () => {
+  const created = await go({ script: ANSWER, run: { credential: "tok-run", modelKey: "ak-linked" } });
+  assert.deepEqual(
+    created.claw.created.map((c) => [c.key, c.modelKey]),
+    [["tok-run", "ak-linked"]],
+  );
+  const sent = await go({ script: ANSWER, run: { credential: "tok-run", modelKey: "ak-linked", sessionId: "s1" } });
+  const sends = sent.claw.calls.filter((call) => call[0] === "send");
+  assert.deepEqual(
+    sends.map((call) => [call[1], call[2], call[4]]),
+    [["tok-run", "s1", { modelKey: "ak-linked", channel: "Teams" }]],
+  );
+  const none = await go({ script: ANSWER, run: { credential: "tok-run" } });
+  assert.deepEqual(
+    none.claw.created.map((c) => c.modelKey),
+    [undefined],
+  );
+});
+
 it("a chat turn carries no review outcome", async () => {
   const chatTurn = await go({ script: [[0.1, result("Hi.")]] });
   assert.equal(chatTurn.outcome.finalAnswer, "Hi.");

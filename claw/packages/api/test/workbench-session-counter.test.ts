@@ -15,10 +15,9 @@
  * driven here, because "counted a session that was rolled back" and "counted
  * nothing" are different bugs.
  *
- * `APP_ENV` and `CLAW_DEPLOY_MODE` are read once when `config.ts` loads, so
- * they are set before the dynamic imports: the run route authenticates through
- * the same middleware production uses, and the dev-bypass user it injects
- * carries no platform key.
+ * `APP_ENV` is read once when `config.ts` loads, so it is set before the
+ * dynamic imports: the run route authenticates through the same middleware
+ * production uses, and the dev-bypass user it injects is given a platform key.
  */
 
 import assert from "node:assert/strict";
@@ -28,7 +27,6 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 process.env.APP_ENV = "dev";
 process.env.CLAW_INSECURE_DEV_AUTH = "1";
-process.env.CLAW_DEPLOY_MODE = "kubernetes";
 process.env.ADMIT_TREE_MAX_NODES = "1";
 
 type DbStub = import("./support/db-stub.js").DbStub;
@@ -92,6 +90,14 @@ before(async () => {
     },
   } as never);
   app = Fastify();
+  // The development-bypass user carries no platform key, and a run needs one: give it one after authentication.
+  app.addHook("onRoute", (route) => {
+    const own = route.preHandler === undefined ? [] : Array.isArray(route.preHandler) ? route.preHandler : [route.preHandler];
+    route.preHandler = [...own, async (req) => {
+      const user = (req as { user?: { platformKey: string } }).user;
+      if (user) user.platformKey = "pk-dev-user";
+    }];
+  });
   await registerWorkbenchRunRoutes(app);
   await app.ready();
 });

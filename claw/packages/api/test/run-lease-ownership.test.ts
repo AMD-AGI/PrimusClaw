@@ -14,7 +14,7 @@ import { startHarness, type Harness } from "./scenario-harness.js";
 const TASK_ID = "run-1";
 const TASK_TOKEN = randomBytes(32).toString("hex");
 const originalEnvToken = process.env.AUTH_INTERNAL_TOKEN;
-const SAFE_SANDBOX: SandboxHandle = { provider: "safe-workload", handle: "workload-a" };
+const SAFE_SANDBOX: SandboxHandle = { provider: "e2b", handle: "workload-a" };
 const AGENT_SANDBOX: SandboxHandle = { provider: "agent-sandbox", handle: "pool/agent:a" };
 let app: FastifyInstance;
 let h: Harness;
@@ -93,7 +93,7 @@ async function setSandbox(sandbox: SandboxHandle) {
     `UPDATE claw_tasks SET sandbox_workload_id = $2, metadata = $3::jsonb WHERE task_id = $1`,
     [
       TASK_ID,
-      sandbox.provider === "safe-workload" ? sandbox.handle : null,
+      sandbox.provider === "e2b" ? sandbox.handle : null,
       JSON.stringify({ sandbox, context: "retained" }),
     ],
   );
@@ -248,7 +248,7 @@ for (const status of ["completed", "failed", "cancelled"]) {
 
 for (const sandbox of [SAFE_SANDBOX, AGENT_SANDBOX]) {
   test(`a chat lease records a ${sandbox.provider} sandbox with its scoped token`, async () => {
-    await setSandbox({ provider: "safe-workload", handle: "workload-old" });
+    await setSandbox({ provider: "e2b", handle: "workload-old" });
 
     const res = await renew({ brain_id: "worker-a", sandbox });
 
@@ -258,7 +258,7 @@ for (const sandbox of [SAFE_SANDBOX, AGENT_SANDBOX]) {
     assert.equal(run.callback_url, null);
     assert.equal(run.brain_id, "worker-a");
     assert.equal(run.lease_owner, "worker-a");
-    assert.equal(run.sandbox_workload_id, sandbox.provider === "safe-workload" ? sandbox.handle : null);
+    assert.equal(run.sandbox_workload_id, sandbox.provider === "e2b" ? sandbox.handle : null);
     const metadata = run.metadata as Record<string, unknown>;
     assert.deepEqual(metadata.sandbox, sandbox);
     assert.equal(metadata.context, "retained");
@@ -294,7 +294,7 @@ for (const sandbox of [SAFE_SANDBOX, AGENT_SANDBOX]) {
     // nor an `attempt_id`, because accepting a delivery is not yet running it.
     assert.equal(run.lease_owner, "worker-a");
     assert.equal(run.brain_id, null);
-    assert.equal(run.sandbox_workload_id, sandbox.provider === "safe-workload" ? sandbox.handle : null);
+    assert.equal(run.sandbox_workload_id, sandbox.provider === "e2b" ? sandbox.handle : null);
     assert.deepEqual((run.metadata as Record<string, unknown>).sandbox, sandbox);
   });
 }
@@ -322,13 +322,13 @@ const INVALID_SANDBOXES = [
   { label: "a missing provider", value: { handle: "sandbox-a" } },
   { label: "a missing handle", value: { provider: "agent-sandbox" } },
   { label: "a numeric handle", value: { provider: "agent-sandbox", handle: 7 } },
-  { label: "an empty handle", value: { provider: "safe-workload", handle: "" } },
+  { label: "an empty handle", value: { provider: "e2b", handle: "" } },
   { label: "a blank handle", value: { provider: "agent-sandbox", handle: " \t " } },
-  { label: "a current-directory handle", value: { provider: "safe-workload", handle: "." } },
+  { label: "a current-directory handle", value: { provider: "e2b", handle: "." } },
   { label: "a parent-directory handle", value: { provider: "agent-sandbox", handle: ".." } },
-  { label: "a control character", value: { provider: "safe-workload", handle: "workload\n" } },
+  { label: "a control character", value: { provider: "e2b", handle: "workload\n" } },
   { label: "a delete character", value: { provider: "agent-sandbox", handle: "agent\u007f" } },
-  { label: "an oversized handle", value: { provider: "safe-workload", handle: "x".repeat(1025) } },
+  { label: "an oversized handle", value: { provider: "e2b", handle: "x".repeat(1025) } },
 ];
 
 for (const { label, value } of INVALID_SANDBOXES) {
@@ -463,6 +463,8 @@ test("sandbox metadata from older rows can be absent or malformed", () => {
   }
   assert.deepEqual(parseSandboxHandle(SAFE_SANDBOX), SAFE_SANDBOX);
   assert.deepEqual(parseSandboxHandle(AGENT_SANDBOX), AGENT_SANDBOX);
+  assert.deepEqual(parseSandboxHandle({ provider: "safe-workload", handle: "wl-1" }), { provider: "e2b", handle: "wl-1" },
+    "a handle recorded as safe-workload is read as e2b");
 });
 
 // A fat chat delivery is accepted before any attempt exists, so the acceptance
@@ -695,7 +697,7 @@ test("but a NEW handle with no attempt drops the stamp that described the old on
 
   const metadata = (await storedRun()).metadata as Record<string, unknown>;
   assert.deepEqual(
-    metadata.sandbox, { provider: "safe-workload", handle: "workload-replacement" },
+    metadata.sandbox, { provider: "e2b", handle: "workload-replacement" },
     "the new handle is recorded",
   );
   assert.equal(

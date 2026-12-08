@@ -21,10 +21,15 @@
  * whose session open through Claw already shows that conversation (`SeatLive.held`): a turn the person runs there is not ended in that
  * session, so only a task of Claw's not yet ended is work in it, and it is the one the next task is sent to. A task waiting for its
  * machine fails after a day.
+ *
+ * A task that waits for its seat's terminal can be typed into it at once when the user says not to wait (`work_send` with `send_now`,
+ * `planNow`): Claude Code queues what is typed into a terminal whose turn is running, as it does for an attached chat. What a task
+ * waits for, and every change of that reason, is in its history (`queued` events); one that has waited over half an hour with nothing
+ * written to its terminal's transcript is said to the user once, without being asked (`tellStuckQueues`).
  */
 import { createHash, randomUUID } from "node:crypto";
 import pino from "pino";
-import { REMOTE_AGENT_LIMITS, REMOTE_AGENT_TIMING, REMOTE_EVENT_USER_PROMPT, type AssistantConfirmOption } from "@claw/protocol";
+import { REMOTE_AGENT_LIMITS, REMOTE_AGENT_TIMING, REMOTE_EVENT_SESSION_CLOSED, REMOTE_EVENT_USER_PROMPT, type AssistantConfirmOption } from "@claw/protocol";
 import { readTrustedSessionCredentials, sealedCredentialFields } from "../auth/sealed-session-credentials.js";
 import { CLAW_ASSISTANT_MAX_ACTIVE_ITEMS, CLAW_ASSISTANT_WORKER_MODEL } from "../config.js";
 import { connectionLost, db, inTransaction, type Querier } from "../infra/db.js";
@@ -34,10 +39,11 @@ import { markUntrustedRead, turnMessage } from "./inbound.js";
 import { drainSessionIfIdle, queueServerMessage } from "./messages.js";
 import { recordSystemNotice } from "./outbound.js";
 import {
-  errandNotice, errandText, errandWorkerSessionId, langOf, noteErrandPrompt, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TURN_END, reportErrand,
+  errandNotice, errandText, errandWorkerSessionId, langOf, noteErrandPrompt, noteRemoteEvents, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TURN_END, reportErrand,
   SEAT_QUEUE_REASONS, type ErrandParams, type ErrandQueue, type RemoteLang,
 } from "./remote-items.js";
-import { SEAT_QUEUE_MAX, seatDispatchOn, seatDisplayName, seatsLive, syncSeats, type SeatLive } from "./seats.js";
+import { SEAT_QUEUE_MAX, seatDispatchOn, seatDisplayName, seatsLive, syncSeats, terminalFactsOf, type SeatLive } from "./seats.js";
+import { QUEUE_SUSPECT_MS, queueLooksWrong } from "./prompts.js";
 import type { AssistantTokenClaims } from "./token.js";
 import { assertLiveRun, attendedTurn, ToolRefused } from "./tools.js";
 import { typedCommand } from "./typed-commands.js";
@@ -268,6 +274,54 @@ function planFor(live: SeatLive, newSession: boolean): { plan: SendPlan } | { wa
   return { plan: { ...base, session_id: null, resume_ref: ref, label: `${live.machine}/${String(seat.agent_id)}/new` } };
 }
 
+/**
+ * Where a task goes when the user says not to wait (`send_now`): into the terminal its seat's conversation is open in, now, whatever
+ * the turn there is doing: Claude Code queues what is typed into a terminal that is busy, and the connector holds it back only while
+ * the box holds someone's half-typed text or a question is on the screen. A terminal that can only be watched takes nothing; a seat
+ * Claw's own task runs in goes after that task; a seat that is free is sent to as the queue would send it.
+ */
+function planNow(live: SeatLive): { plan: SendPlan } | { error: string; message: string } {
+  if (live.base === "offline") return { error: "machine_offline", message: "that seat's machine is offline: nothing can be typed into its terminal now, so the task keeps waiting for it" };
+  if (live.base === "working" || live.base === "waiting_for_you") {
+    return { error: "seat_busy", message: "a task of Claw's is running in that seat: it goes after that one, so nothing was typed in" };
+  }
+  if (live.base !== "in_terminal") {
+    const free = planFor(live, false);
+    return "wait" in free ? { error: "seat_busy", message: "that seat is not free: nothing was typed in" } : free;
+  }
+  const seat = live.seat;
+  const base = { connector_id: String(seat.connector_id), machine: live.machine, agent_id: String(seat.agent_id), agent_name: null, cwd: String(seat.cwd) };
+  // Its session open through Claw holds the terminal's conversation: typed into through it, as the queue does when the turn there ends.
+  if (live.held && live.session && live.session.read_only !== true && terminalFactsOf(live)?.activity !== "waiting_for_you") {
+    return { plan: { ...base, session_id: String(live.session.session_id), resume_ref: null, label: `${live.machine}/${String(seat.agent_id)}`, terminal_held: true } };
+  }
+  const facts = terminalFactsOf(live);
+  if (facts && facts.typed && facts.activity === "waiting_for_you") {
+    // A question on its screen is waited out by the connector, never typed over: nothing is "typed now" there. (A terminal that cannot be
+    // typed into at all is refused below, whatever it reports.)
+    return {
+      error: "terminal_waiting_for_person",
+      message: "that seat's terminal asks the person at it a question, and nothing is typed into a screen that asks one: the task goes after they have answered and the turn there has ended; say so",
+    };
+  }
+  if (live.terminal?.typed) {
+    return { plan: { ...base, agent_id: live.terminal.agent_id, session_id: null, resume_ref: live.terminal.ref, label: `${live.machine}/${live.terminal.agent_id}`, terminal: true } };
+  }
+  return {
+    error: "terminal_not_typable",
+    message: "that seat's terminal can only be watched, not typed into, so the task cannot be sent now and stays queued for as long as that conversation "
+      + "is open there, whatever its turn is doing: say so, and offer to stop the task or hand it to the sandbox",
+  };
+}
+
+/**
+ * The session a task's command went to once the task has noted it, else null: its session is set and it no longer waits in a queue. Whether
+ * it still runs does not matter: a turn that ended before the noting was read when it was noted (`noteIssuedPrompt`), and closed the task.
+ */
+export function notedSession(p: Pick<ErrandParams, "queued" | "session_id"> | undefined): string | null {
+  return p && !p.queued && typeof p.session_id === "string" && p.session_id ? p.session_id : null;
+}
+
 /** Where a waiting task stands in its seat's queue: what is ahead of it (the task running there first), and its place. */
 function placeIn(live: SeatLive, itemId: string): { position: number; ahead: number[] } {
   const ahead = [...live.running.map((r) => r.seq)];
@@ -283,7 +337,7 @@ function placeIn(live: SeatLive, itemId: string): { position: number; ahead: num
  * place; a new one is refused when the queue is full. The seat is read again here: whatever a card showed, it is what it is now.
  */
 export async function dispatchErrand(
-  owner: string, itemId: string, opts: { wait?: boolean; onlineWindowMs?: number } = {},
+  owner: string, itemId: string, opts: { wait?: boolean; onlineWindowMs?: number; sendNow?: boolean } = {},
 ): Promise<DispatchOutcome | null> {
   const onlineWindowMs = opts.onlineWindowMs ?? REMOTE_AGENT_TIMING.onlineWindowMs;
   const read = async () => (await db.query(
@@ -308,7 +362,22 @@ export async function dispatchErrand(
     const queuedHere = live!.queue.findIndex((q) => q.item_id === itemId);
     const behind = queuedHere > 0 || (queuedHere < 0 && live!.queue.length > 0);
     const waitWhy: ErrandQueue = live!.base === "offline" ? "machine_offline" : live!.base === "in_terminal" ? "in_terminal" : "seat_busy";
-    const planned = behind ? { wait: queuedHere > 0 ? (live!.queue[queuedHere]!.queued as ErrandQueue) : waitWhy } : planFor(live!, item.params.new_session === true);
+    // The user said not to wait: this task, as it was approved, into its terminal now. Only one that waits for its terminal, and only the
+    // head of its seat's queue (the ones ahead of it are never overtaken).
+    if (opts.sendNow === true) {
+      if (item.params.queued !== "in_terminal") {
+        return { error: "not_waiting_for_terminal", message: "that task does not wait for its seat's terminal (it is running, waits for its card or for something else): nothing was sent" };
+      }
+      if (queuedHere > 0) {
+        const ahead = placeIn(live!, itemId).ahead;
+        return {
+          error: "queue_ahead", message: `${ahead.map((n) => `#${n}`).join(", ")} of that seat goes first: say so; sending this one now would overtake it`,
+          data: { ahead },
+        };
+      }
+    }
+    const planned = opts.sendNow === true ? planNow(live!)
+      : behind ? { wait: queuedHere > 0 ? (live!.queue[queuedHere]!.queued as ErrandQueue) : waitWhy } : planFor(live!, item.params.new_session === true);
     if ("error" in planned) return { error: planned.error, message: planned.message };
     const queue = async (reason: ErrandQueue): Promise<DispatchOutcome> => {
       if (queuedHere < 0 && live!.queue.length >= SEAT_QUEUE_MAX) {
@@ -318,16 +387,35 @@ export async function dispatchErrand(
         };
       }
       const now = new Date();
-      await db.query(
-        `UPDATE claw_work_items SET params = params || $2::jsonb, updated_at = NOW() WHERE item_id = $1`,
-        [itemId, JSON.stringify({
-          queued: reason, queued_at: item.params.queued_at && item.params.queued !== "card" ? item.params.queued_at : now.toISOString(),
-          ...(reason === "machine_offline" ? { queue_expires_at: item.params.queue_expires_at ?? new Date(now.getTime() + OFFLINE_QUEUE_MS).toISOString() } : {}),
-        })],
-      );
-      if (reason !== "machine_offline" && item.params.queue_expires_at) {
-        await db.query("UPDATE claw_work_items SET params = params - 'queue_expires_at' WHERE item_id = $1", [itemId]);
-      }
+      const previous = item.params.queued ?? null;
+      const terminal = terminalFactsOf(live!) ?? null;
+      const queuedAt = item.params.queued_at && item.params.queued !== "card" ? item.params.queued_at : now.toISOString();
+      // One transaction: the reason it waits for and the record of its change are never apart.
+      await inTransaction(async (tx) => {
+        await tx(
+          `UPDATE claw_work_items SET params = params || $2::jsonb, updated_at = NOW() WHERE item_id = $1`,
+          [itemId, JSON.stringify({
+            queued: reason, queued_at: queuedAt,
+            // Since when it waits for this reason: kept while the reason stays (a task queued before this was kept has waited since it
+            // queued, as far as is known), as of now when the reason changes.
+            queued_reason_at: previous === reason ? item.params.queued_reason_at ?? queuedAt : now.toISOString(),
+            ...(reason === "machine_offline" ? { queue_expires_at: item.params.queue_expires_at ?? new Date(now.getTime() + OFFLINE_QUEUE_MS).toISOString() } : {}),
+          })],
+        );
+        if (reason !== "machine_offline" && item.params.queue_expires_at) {
+          await tx("UPDATE claw_work_items SET params = params - 'queue_expires_at' WHERE item_id = $1", [itemId]);
+        }
+        // A change of why it waits (and its first wait) is part of its history: with what its terminal reported then, so that a task
+        // that waited for days can be explained afterwards.
+        if (previous !== reason) {
+          await tx(
+            `INSERT INTO claw_work_item_events (item_id, kind, source, generation, summary, result)
+             SELECT item_id, 'queued', 'remote', generation, $2, $3::jsonb FROM claw_work_items WHERE item_id = $1`,
+            [itemId, `queued: ${reason}${previous ? ` (was ${previous})` : ""}${terminal ? `, terminal ${terminal.activity}` : ""}`,
+              JSON.stringify({ reason, previous, terminal })],
+          );
+        }
+      });
       const after = (await seatsLive(owner, onlineWindowMs, [seatId])).get(seatId) ?? live!;
       return { dispatch: "queued", queued_reason: reason, ...placeIn(after, itemId) };
     };
@@ -341,14 +429,41 @@ export async function dispatchErrand(
     }
     const lang: RemoteLang = item.params.lang === "zh" ? "zh" : "en";
     const caps = live!.agent?.capabilities as Row | undefined;
-    const sent = await executeSend(owner, planned.plan, errandText(Number(item.seq), String(item.params.brief ?? ""), lang),
-      `errand:${itemId}:${Number(item.generation)}`, lang, onlineWindowMs,
-      { errandItemId: itemId, parkPermissions: caps?.permission_park === true });
+    const cmdId = `errand:${itemId}:${Number(item.generation)}`;
+    // Written before the command is queued: a stop that finds the task with no command noted (its noting failed) cancels the one it was
+    // sent with, by this id (`cancelErrand`).
+    await db.query("UPDATE claw_work_items SET params = params || jsonb_build_object('sending_cmd', $2::text) WHERE item_id = $1", [itemId, cmdId]);
+    let sent: Awaited<ReturnType<typeof executeSend>>;
+    try {
+      sent = await executeSend(owner, planned.plan, errandText(Number(item.seq), String(item.params.brief ?? ""), lang), cmdId, lang, onlineWindowMs,
+        { errandItemId: itemId, parkPermissions: caps?.permission_park === true });
+    } catch (err) {
+      // Still under the seat's lock, so no stop or other dispatch of this seat can come between: the command may have been queued before
+      // this failed (its noting is what failed), and is noted as the task's now, when it went or when that is not known, so the task is
+      // not left reading as queued while the connector runs it. A repair that fails too is left to the next look at the seat, which sends
+      // the same command id (the session it first went to) and notes that duplicate.
+      const issued = await commandWasIssued(owner, cmdId).catch(() => null);
+      if (issued !== false) {
+        const repaired = await noteIssuedPrompt(owner, itemId, cmdId).then(() => true, (e) => { logger.warn({ err: e, itemId }, "assistant.errand_repair_failed"); return false; });
+        // Noted: the command went and the task runs under it, which is what the caller was told it would be. Not noted (or nothing to
+        // note): the failure stands, and the next look at the seat tries again.
+        const now = repaired ? (await db.query("SELECT params FROM claw_work_items WHERE item_id = $1", [itemId])).rows[0]?.params as ErrandParams | undefined : undefined;
+        const noted = notedSession(now);
+        if (noted) {
+          logger.warn({ err, itemId }, "assistant.errand_send_repaired");
+          return { dispatch: "sent", session_id: noted };
+        }
+      }
+      throw err;
+    }
     if (!sent.ok) {
       if (sent.error === "busy" || sent.error === "session_closed" || sent.error === "session_read_only") return queue("seat_busy");
       if (sent.error === "connector_offline" || sent.error === "machine_reconnected") return queue("machine_offline");
       return { error: sent.error, message: sent.message };
     }
+    // The same command sent again (a call that failed after it was queued, made again): its first sending was not noted, or is noted
+    // already; the noting is idempotent, so the task's state follows the command that went.
+    if (sent.duplicate) await noteIssuedPrompt(owner, itemId, cmdId).catch((err) => logger.warn({ err, itemId }, "assistant.errand_duplicate_note_failed"));
     // A session opened for it (its conversation taken over, or a new one in its folder) is the seat's own from now on: the next task
     // goes into it, not into one more.
     if (!planned.plan.session_id) {
@@ -705,7 +820,10 @@ export function errandNotStarted(p: Pick<ErrandParams, "queued">): ToolRefused |
   if (!p.queued) return null;
   return new ToolRefused("item_not_started", p.queued === "card"
     ? "that task still waits for the user's card: ask them to press it (or say no), then send more"
-    : "that task still waits in its seat's queue: wait for it to start, or stop it and create a new one");
+    : p.queued === "in_terminal"
+      ? "that task still waits in its seat's queue for its terminal: wait for it to start, type it into that terminal now (work_send with send_now: true, "
+        + "only when the user says not to wait; leave text out), or stop it and create a new one"
+      : "that task still waits in its seat's queue: wait for it to start, or stop it and create a new one");
 }
 
 /** Whether a seat's task is running: one more instruction goes into its session, rather than opening it again. */
@@ -793,6 +911,9 @@ export async function noteIssuedPrompt(owner: string, itemId: string, cmdId: str
     owner, itemId, sessionId: c.session_id, connectorId: c.connector_id, agentId: c.agent_id, machine: c.machine, cmdSeq,
     since: Number(c.event_id) - 1,
   });
+  // The events the session gained since that prompt (its turn may have ended before it was noted): read now, in order, as the next post
+  // would read them, so a task noted late is not left waiting for an end that already went by.
+  await noteRemoteEvents(owner, [c.session_id]).catch((err) => logger.warn({ err, itemId }, "assistant.errand_catch_up_failed"));
 }
 
 /** A claim whose instruction went nowhere, given back: the same words may be sent again in this turn. */
@@ -813,14 +934,14 @@ async function releaseTurnSend(q: Querier, itemId: string, task: string, key: st
  * answered that they were already sent.
  */
 export async function errandWorkSend(
-  claims: AssistantTokenClaims, userId: string, itemId: string, text: string, newSession: boolean,
+  claims: AssistantTokenClaims, userId: string, itemId: string, text: string, newSession: boolean, sendNow = false,
 ): Promise<Record<string, unknown>> {
   // Two calls to one task at once wait for each other. The same words in one turn: the second finds the first's claim (it went) or
   // none (it went nowhere, and the second tries for itself), so neither is told "already sent" of words that were not. Other words:
   // the second finds the task the first opened again and follows it up, rather than opening it again over the first's instruction.
   // Held on the dedicated lock pool (`db.lockPool`, as the sessions idempotency lock is): the call's own queries and transactions take
   // main-pool connections, and calls waiting here must not hold the ones it needs. Released when the call ends, whatever its outcome.
-  return withSeatSendLock(itemId, () => errandWorkSendOnce(claims, userId, itemId, text, newSession));
+  return withSeatSendLock(itemId, () => (sendNow ? errandSendNowOnce(claims, userId, itemId, text) : errandWorkSendOnce(claims, userId, itemId, text, newSession)));
 }
 
 /** `fn` under the session advisory lock of one item's `work_send`, taken on a `db.lockPool` connection and given back after it. */
@@ -853,6 +974,77 @@ async function withSeatSendLock<T>(itemId: string, fn: () => Promise<T>): Promis
       client.release(err as Error);
     }
   }
+}
+
+/** What a send now that typed nothing tells the router: why the task stays queued, by the reason it waits for now. */
+export function notTypedNote(reason: ErrandQueue): string {
+  const why = reason === "machine_offline" ? "its seat's machine went offline"
+    : reason === "seat_busy" ? "its seat became busy" : "the user has too many active items for it to start now";
+  return `Nothing was typed in: the task stays queued (${why}). Say so in one line, never that it was typed in.`;
+}
+
+/** The words `send_now` is counted by in one router turn's sends (`sendKey`): it carries no text of its own. */
+const SEND_NOW_KEY = sendKey("\u0000send_now");
+
+/**
+ * `work_send` with `send_now` to a task waiting for its seat's terminal: the user said not to wait, so the task, as it was approved,
+ * is typed into that terminal now (`planNow`): Claude Code starts it at once when no turn runs there, else queues it behind the turn there. Only the user's own message,
+ * signed in, and a turn that read nothing Claw did not write may say it (as a card is pressed by them): a report or a text an agent
+ * wrote never does. Typed once per router turn: the same call again answers that it was sent.
+ */
+async function errandSendNowOnce(claims: AssistantTokenClaims, userId: string, itemId: string, text: string): Promise<Record<string, unknown>> {
+  const q: Querier = (t, p) => db.query(t, p);
+  if (!seatDispatchOn(userId)) throw new ToolRefused("not_enabled", "tasks cannot be handed to seats for this user now");
+  if (text) throw new ToolRefused("invalid_arguments", "send_now types the task as it was handed over: leave text out (an addition to a task that has not started cannot be sent)");
+  const item = (await q("SELECT item_id, seq, generation, board_state, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2", [itemId, userId])).rows[0] as Row | undefined;
+  if (!item) throw new ToolRefused("item_not_found", "no such item");
+  const p = item.params as ErrandParams;
+  const already = (): Record<string, unknown> => ({
+    ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "already_sent",
+    note: "Already handed to the connector in this turn; nothing was sent again. Do not say it twice.",
+  });
+  const sent = (): Record<string, unknown> => ({
+    ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "sent",
+    // (Whether a turn runs there is only known when Claude Code takes the text; and the connector, not this call, types it: it holds it back
+    // while someone's half-typed text is in the box or a question is on the screen, and refuses it after its own wait.)
+    note: "Handed to the connector to type into that seat's terminal now: Claude Code starts it at once when no turn runs there, else queues it behind the turn running there. "
+      + "If it cannot be typed in (someone's half-typed text is in the box), the task fails and the user is told. Say so in one line, not that it is already running.",
+  });
+  // Asked first: the first call typed it, so the task no longer waits, which would read as a refusal.
+  if (sentThisTurn(p, claims.task_id, SEND_NOW_KEY)) return already();
+  if (item.board_state === "done" || p.queued !== "in_terminal") {
+    throw new ToolRefused("not_waiting_for_terminal", "that task does not wait for its seat's terminal (it is running, waits for its card or for something else, or is closed): nothing was sent");
+  }
+  const message = await turnMessage(q, claims.sid, claims.mid);
+  if (!message) throw new ToolRefused("not_from_user", "only the user's own message can say not to wait: a report or a wake cannot");
+  await attendedTurn(q, claims);
+  const live = (await seatsLive(userId, undefined, [p.seat_id])).get(p.seat_id);
+  const refused = seatRefusal(live, p.seat_id);
+  if (refused) throw refused;
+  if (!await claimTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY)) return already();
+  let out: DispatchOutcome;
+  try {
+    out = (await dispatchErrand(userId, itemId, { sendNow: true }))!;
+  } catch (err) {
+    // (Failed after its command was queued, it may still be typed: the call made again sends the same command id, and `dispatchErrand`
+    // notes that duplicate as the task's, as does every later look at the seat, so nothing reaches the machine twice and no task is left
+    // reading as queued.)
+    await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
+    throw err;
+  }
+  if ("error" in out) {
+    await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
+    throw new ToolRefused(out.error, out.message, out.data);
+  }
+  if (out.dispatch !== "sent") {
+    // Still queued: nothing was typed (a slot of the user's is not free, or the seat became busy). Never told as sent.
+    await releaseTurnSend(q, itemId, claims.task_id, SEND_NOW_KEY).catch(() => undefined);
+    return {
+      ok: true, item_id: itemId, seq: Number(item.seq), dispatch: "queued", queued_reason: out.queued_reason, position: out.position, ahead: out.ahead,
+      note: notTypedNote(out.queued_reason),
+    };
+  }
+  return sent();
 }
 
 async function errandWorkSendOnce(
@@ -1153,6 +1345,85 @@ async function failQueued(owner: string, itemId: string, why: string): Promise<v
   await reportErrand({ itemId, generation: Number(row.generation), kind: "failed", summary: why });
 }
 
+/**
+ * The sessions of running seat tasks that gained an end (a turn's end, a refused command, a closed session) their task has not read for
+ * over a minute: read now, in order, as the next post would read it. An end whose post could not be applied (the pass failed) is caught
+ * up by the next event of the session, and a session whose turn has ended posts no more: this is the next one. Never throws.
+ */
+async function catchUpEnds(owner: string): Promise<void> {
+  try {
+    const behind = (await db.query(
+      `SELECT DISTINCT w.params->>'session_id' AS session_id FROM claw_work_items w
+        WHERE w.user_id = $1 AND w.kind = 'remote' AND w.params->>'errand' = 'true' AND w.board_state <> 'done' AND NOT (w.params ? 'queued')
+          AND jsonb_array_length(COALESCE(w.params->'open_cmd_seqs', '[]'::jsonb)) > 0 AND COALESCE(w.params->>'session_id', '') <> ''
+          AND w.updated_at < NOW() - INTERVAL '1 minute'
+          AND EXISTS (SELECT 1 FROM claw_remote_events e WHERE e.session_id = (w.params->>'session_id')::uuid
+                        AND e.id > COALESCE((w.params->>'last_event_id')::bigint, 0) AND e.type = ANY($2::text[]))`,
+      [owner, [REMOTE_EVENT_TURN_END, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_SESSION_CLOSED]],
+    )).rows as Array<{ session_id: string }>;
+    if (behind.length) await noteRemoteEvents(owner, behind.map((r) => r.session_id));
+  } catch (err) {
+    logger.warn({ err, owner }, "assistant.errand_catch_up_sweep_failed");
+  }
+}
+
+/**
+ * Tasks queued for their seat's terminal over {@link QUEUE_SUSPECT_MS} whose terminal's transcript was not written in that time (or
+ * never reports a write): said to the user once each, in the system's own words, without waiting to be asked, with what the terminal
+ * reports and the way out (typing the task in now). Not for a terminal that asks the person at it something (that is its own notice).
+ * Returns how many were said.
+ */
+async function tellStuckQueues(owner: string, now: number, onlineWindowMs: number): Promise<number> {
+  const due = (await db.query(
+    `SELECT w.item_id, w.params->>'seat_id' AS seat_id
+       FROM claw_work_items w
+      WHERE w.user_id = $1 AND w.kind = 'remote' AND w.params->>'errand' = 'true' AND w.board_state <> 'done' AND w.params->>'queued' = 'in_terminal'
+        AND COALESCE(w.params->>'queued_reason_at', w.params->>'queued_at')::timestamptz <= to_timestamp($2::float8 / 1000) - make_interval(secs => $3::float8)
+        AND COALESCE((w.params->>'queue_suspect_told_at')::timestamptz < COALESCE(w.params->>'queued_reason_at', w.params->>'queued_at')::timestamptz, true)`,
+    [owner, now, QUEUE_SUSPECT_MS / 1000],
+  )).rows as Array<{ item_id: string; seat_id: string }>;
+  let told = 0;
+  for (const d of due) {
+    try {
+      // Decided under the seat's lock, from the task as it is then: a drain that sent it meanwhile is never followed by a line saying it
+      // still waits. A seat another call is working on is looked at again by the next sweep.
+      const said = await withSeatLock(d.seat_id, false, async () => {
+        const r = (await db.query(
+          `SELECT w.seq, w.params, a.session_id AS router_sid
+             FROM claw_work_items w JOIN claw_assistants a ON a.user_id = w.user_id
+            WHERE w.item_id = $1 AND w.user_id = $2 AND w.board_state <> 'done'`,
+          [d.item_id, owner],
+        )).rows[0] as { seq: number; params: ErrandParams; router_sid: string } | undefined;
+        const p = r?.params;
+        if (!r || !p || p.queued !== "in_terminal") return false;
+        const waitingSince = String(p.queued_reason_at ?? p.queued_at);
+        if (p.queue_suspect_told_at && Date.parse(p.queue_suspect_told_at) >= Date.parse(waitingSince)) return false;
+        const live = (await seatsLive(owner, onlineWindowMs, [d.seat_id])).get(d.seat_id);
+        // (Its machine offline: no terminal reports, and the task waits for the machine, which has its own notice: nothing is said of a terminal.)
+        if (!live?.online) return false;
+        // (Behind another task of the seat: only the head of a queue goes, so it is the head that is said to be stuck; this one is said when it is.)
+        if (live.queue.findIndex((q) => q.item_id === d.item_id) > 0) return false;
+        const terminal = terminalFactsOf(live);
+        // (Waiting for this terminal that long: a task that waited behind another of Claw's has only just begun to wait for it.)
+        if (!queueLooksWrong(now - Date.parse(waitingSince), terminal, now)) return false;
+        const queuedMs = now - Date.parse(String(p.queued_at));
+        const seat = p.seat_id ? { seat_id: p.seat_id, alias: p.alias ?? null } : undefined;
+        await recordSystemNotice({
+          userId: owner, sessionId: String(r.router_sid), text: errandNotice("queue_suspect", p, Number(r.seq), "", { queuedMs, terminal, nowMs: now }),
+          key: `remote:${d.item_id}:queue_suspect:${waitingSince}`, itemId: d.item_id,
+          remote: { kind: "progress", session_id: p.session_id ?? "", machine: p.machine ?? "", agent: p.agent_id ?? "", item_seq: Number(r.seq), ...(seat ? { seat } : {}) },
+        });
+        await db.query("UPDATE claw_work_items SET params = params || $2::jsonb WHERE item_id = $1", [d.item_id, JSON.stringify({ queue_suspect_told_at: new Date(now).toISOString() })]);
+        return true;
+      });
+      if (said) told += 1;
+    } catch (err) {
+      logger.warn({ err, itemId: d.item_id }, "assistant.queue_suspect_notice_failed");
+    }
+  }
+  return told;
+}
+
 export interface ErrandSweepResult { reported: number; dropped: number; expired: number; sent: number; told: number }
 
 /**
@@ -1196,6 +1467,8 @@ export async function runErrandSweep(owner: string, now: number = Date.now(), on
     out.expired += 1;
   }
   out.sent += await drainSeatsOf(owner, []);
+  await catchUpEnds(owner);
+  out.told += await tellStuckQueues(owner, now, onlineWindowMs);
   // A task that has run an hour: one line each hour, with its latest step; a machine offline for an hour, once.
   const long = (await q(
     `SELECT w.item_id, w.seq, w.params, a.session_id AS router_sid, c.online, c.last_seen

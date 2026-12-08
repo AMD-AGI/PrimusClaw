@@ -95,7 +95,7 @@ export async function runWorker(opts: {
   const sideEffects: Partial<SideEffects> = {
     ensureHands: noop({
       handsUrl: "http://hands.test", created: opts.sandboxCreated, token: "t",
-      identity: { provider: "safe-workload", workloadId: "wl-1", platformKey: "pk" },
+      identity: { provider: "e2b", workloadId: "wl-1", platformKey: "pk" },
     }),
     destroyHands: noop(undefined),
     reapPendingHands: noop(undefined),

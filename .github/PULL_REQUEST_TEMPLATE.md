@@ -21,7 +21,7 @@
 - [ ] Claw (api / brain / hands / protocol / utils)
 - [ ] Personal agent
 - [ ] Connector
-- [ ] Sandbox (Go / sdk-python)
+- [ ] Sandbox
 - [ ] other
 
 ## Testing

@@ -198,6 +198,7 @@ function lines(lang: Lang): string {
     remoteDomain.readOnlyRefused(lang, true),
     remoteDomain.botLine(lang, "PrimusClaw Assistant"),
     remoteDomain.typedLine("修复一下", lang),
+    remoteDomain.typedTakenBackLine(lang),
     ...remoteDomain.unsolicitedParts("cx-main", "做完了。", lang),
     ...remoteDomain.unsolicitedParts("cx-main", "做完了。", lang, true),
     ...remoteDomain.answerParts(Array.from({ length: 12 }, () => "做".repeat(1500)).join("\n\n"), lang),

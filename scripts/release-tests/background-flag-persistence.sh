@@ -129,7 +129,7 @@ env HOME="$tmp/home" PATH="$tmp/bin:$PATH" HELM_CAPTURE="$capture" \
   HELM_VALUES_CAPTURE="$values_capture" \
   NAMESPACE="$default_namespace" DOMAIN="persist.example" \
   STORAGE_CLASS="release-test-sc" MOCK_TAG="release-test" TAG="release-test" \
-  S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" \
+  S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" AUTH_INTERNAL_TOKEN="release-test-token" \
   bash "$repo_root/claw/deploy/deploy.sh" \
     --skip-pgo --skip-nats --skip-pg --skip-lifecycle --skip-shared-assets \
     >"$tmp/deploy-default.log" 2>&1 || { command cat "$tmp/deploy-default.log" >&2; exit 1; }
@@ -159,7 +159,7 @@ PY
 env HOME="$tmp/home" PATH="$tmp/bin:$PATH" HELM_CAPTURE="$capture" \
   HELM_VALUES_CAPTURE="$values_capture" \
   NAMESPACE="$namespace" DOMAIN="persist.example" STORAGE_CLASS="release-test-sc" \
-  TAG="release-test" S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" \
+  TAG="release-test" S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" AUTH_INTERNAL_TOKEN="release-test-token" \
   BG_SHELL_ENABLED="true" \
   BASH_MAX_TIMEOUT_SEC="600" \
   HANDS_CHILD_ISOLATION="unenforced" \

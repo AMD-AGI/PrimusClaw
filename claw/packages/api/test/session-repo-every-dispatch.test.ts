@@ -25,7 +25,6 @@ import assert from "node:assert/strict";
 import type { Harness } from "./scenario-harness.js";
 
 process.env.TASK_DISPATCH_STAGE_TIMEOUT_MS = "500";
-process.env.CLAW_DEPLOY_MODE = "kubernetes";
 process.env.LLM_KEY_SOURCE = "virtualKey";
 
 const { db, MarketplaceDb } = await import("../src/infra/db.js");

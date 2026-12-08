@@ -18,7 +18,7 @@ External callers must today go through the full API → NATS → Brain pipeline,
 
 ### 1.2 Goals
 
-1. **Standalone mode**: single-process agent server, zero external dependencies (no NATS, no PostgreSQL, no SaFE).
+1. **Standalone mode**: single-process agent server, zero external dependencies.
 2. **REST API**: OpenAI-compatible `/v1/chat/completions` endpoint (streaming + non-streaming).
 3. **A2A protocol**: Google A2A v1.0 (JSON-RPC 2.0 binding) — `GET /.well-known/agent-card.json` for discovery, `POST /a2a` for all RPC methods (`SendMessage`, `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask`).
 4. **SaFE Gateway compatible**: `/invoke` / `/invoke/:skill` for integration with SaFE A2A Gateway.
@@ -1039,7 +1039,7 @@ curl -X POST http://localhost:8080/invoke \
 | 5 | Bearer auth rejection | `401` on invalid/missing token |
 | 6 | Concurrent task limit | `429` when `MAX_CONCURRENT_TASKS` exceeded |
 | 7 | Local Hands bash execution | Tool writes file, subsequent read returns content |
-| 8 | Sandbox Hands execution | Full SaFE workload lifecycle |
+| 8 | Sandbox Hands execution | Full sandbox lifecycle through the E2B API |
 | 9 | Graceful shutdown | In-flight tasks complete, new requests get `503` |
 | 10 | Long-running task | 30+ turn agent loop completes correctly |
 

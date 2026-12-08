@@ -101,6 +101,7 @@ export function retentionStore(kv: KV): RetentionStore & {
     create: reserved.create,
     replace: reserved.replace,
     delete: (key) => kv.delete(key),
+    deleteAt: reserved.delete,
   };
 }
 

@@ -8,7 +8,7 @@ import { singleflightCreate, type FlightResult } from "../shared/singleflight.js
 import { loadUserEnvSnapshot } from "../crypto/user-env.js";
 import { asJsonObject, dispatchTaskToBrain, newChatMessageId } from "../sessions/dispatch.js";
 import { submitSessionMessage } from "../sessions/submit-message.js";
-import { CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_FIRST_ACK_USERS, SESSION_SANDBOX_HOLD_MS, SESSION_SANDBOX_START_ENABLED, isKubernetesMode } from "../config.js";
+import { CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_FIRST_ACK_USERS, SESSION_SANDBOX_HOLD_MS, SESSION_SANDBOX_START_ENABLED } from "../config.js";
 import { attendedViaOfRequest, parseChannelContext, preemptReportTurn, recordAssistantMessage } from "../assistant/inbound.js";
 import { armFirstAck } from "../assistant/lookup-ack.js";
 import { actingTurnRefusalFor } from "../github-review/acting-turns.js";
@@ -22,6 +22,7 @@ import { kv, nc, sc } from "../infra/nats.js";
 import { buildAnswerMessage, buildDecisionMessage } from "../sessions/decision-message.js";
 import { getUser } from "../auth/middleware.js";
 import { getAuthMethod } from "../auth/request-credential.js";
+import { keylessTurnRefusal } from "../auth/session-credentials.js";
 import {
   canAccessSession,
   canAccessSessionAsOperator,
@@ -38,10 +39,12 @@ import { getChangesPatch, getChangesSummary, type ChangesFailure } from "../sess
 import { parseSessionEffort, parseSessionModel } from "../sessions/session-model.js";
 import { vetRequestMcpServers } from "../sessions/request-mcp-servers.js";
 import {
+  isCodeChangeStorePath,
   isUserEnvKeyAllowed,
   validateTopology, type EnvironmentTopology,
 } from "@claw/protocol";
 import { teardownSession, TeardownRefused } from "../sessions/teardown.js";
+import { sessionHoldsArtifacts } from "../code-changes/store.js";
 import { metrics } from "../infra/metrics.js";
 import { sessionWorkspacePrefix } from "../workspace/prefix.js";
 import { releaseSessionRefs } from "../workspace/store.js";
@@ -303,13 +306,15 @@ const ZIP_PRESIGN_EXPIRES_SEC = 3600;
 //                 files, none of them the user's artifacts
 //   .deliveries - the copies `deliver_file` made, each served by its own route
 //                 (routes/session-deliveries.ts); the original is in the listing
+//   .code-changes - a code change's input files and artifacts, served by the
+//                 code-change routes (code-changes/routes.ts) by manifest name
 //
 // `.transcripts/` is deliberately absent. It is written by Brain rather than by
 // the sandbox, so the sync treats it as internal -- but it is the user's record
 // of what their run did, and it was downloadable from this listing for every
 // release before it moved into a directory. Hiding it here would take a feature
 // away as a side effect of a storage-layout change.
-const INTERNAL_PREFIXES_RE = /(?:^|\/)(\.zip-cache|\.uploads|\.skills|\.git|\.deliveries)\//;
+const INTERNAL_PREFIXES_RE = /(?:^|\/)(\.zip-cache|\.uploads|\.skills|\.git|\.deliveries|\.code-changes)\//;
 
 /**
  * Whether an object under the session prefix is hidden from the user's files.
@@ -1136,6 +1141,8 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       ...REQUESTED_REVIEW_CONFIG_KEYS,
       // Written below from the checked top-level `placement`, never taken from `config` unchecked.
       "placement",
+      // Written only by the code-change routes (`code-changes/routes.ts`), after the input files are stored.
+      "code_change",
     ];
     const suppliedReservedKey = reservedConfigKeys.find((key) =>
       Object.prototype.hasOwnProperty.call(sessionConfig, key)
@@ -1166,12 +1173,6 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       return reply.status(400).send({ ok: false, error: parsedPlacement.error });
     }
     if (parsedPlacement.placement) {
-      // Only the SaFE workload backend has node labels to require; refused rather than ignored.
-      if (isKubernetesMode()) {
-        return reply.status(400).send({
-          ok: false, error: "placement is supported only when sandboxes are created through SaFE",
-        });
-      }
       sessionConfig.placement = parsedPlacement.placement;
     }
 
@@ -1280,6 +1281,16 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       return reply.status(400).send({ ok: false, error: sessionEnvResult.error });
     }
     const sessionEnv = sessionEnvResult.env;
+
+    // A first message is a turn, and a turn needs the caller's platform key (`keylessTurnRefusal`). Refused before the
+    // idempotency lock and before any row, so nothing is left behind and a retry with a key is not answered from a cache.
+    if (firstMessage !== null) {
+      const keyless = keylessTurnRefusal(user);
+      if (keyless) {
+        logger.warn({ userId, clientId: user?.delegation?.clientId?.slice(0, 128) }, "session.turn_refused_no_platform_key");
+        return reply.status(403).send(keyless);
+      }
+    }
 
     // A (singleflight): all DB-touching work + the advisory lock live in
     // execute(); every exit is normalized to {statusCode, response} so a joiner
@@ -1928,6 +1939,14 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     // queues into claw_pending_messages (next-turn semantics); if idle it dispatches immediately.
     if (!content) return reply.status(400).send({ ok: false, error: "content required" });
 
+    // A message is a turn, and a turn needs the caller's platform key (`keylessTurnRefusal`): refused before the gate is taken, so
+    // that nothing is written or queued under an empty key.
+    const keyless = keylessTurnRefusal(user);
+    if (keyless) {
+      logger.warn({ sessionId, userId, clientId: user?.delegation?.clientId?.slice(0, 128) }, "session.turn_refused_no_platform_key");
+      return reply.status(403).send(keyless);
+    }
+
     // Lock, gate, queue or dispatch: all of it is `submitSessionMessage`, which is
     // also what a caller that is not an HTTP request goes through.
     let submitted: Awaited<ReturnType<typeof submitSessionMessage>>;
@@ -2240,7 +2259,7 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     const filePath = rawPath.replace(/\/(download|stream)$/, "");
 
     if (filePath.includes("..")) return reply.status(400).send({ ok: false, error: "invalid path" });
-    if (isDeliveryPath(filePath)) return reply.status(404).send({ ok: false, error: "file not found" });
+    if (isDeliveryPath(filePath) || isCodeChangeStorePath(filePath)) return reply.status(404).send({ ok: false, error: "file not found" });
 
     const scope = await requireSessionScope(req, reply, sessionId);
     if (!scope) return reply;
@@ -2695,6 +2714,11 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     // Strict creator-only delete (admin role does NOT bypass this per product spec).
     if (!canAccessSession(session.user_id, userId) && !(!session.user_id && user && isSystemAdmin(user))) {
       return reply.status(403).send({ ok: false, error: "only the session creator can delete this session" });
+    }
+
+    // Deleting the session deletes its prefix, which holds a code change's artifacts until the caller has them.
+    if (session.config?.code_change && await sessionHoldsArtifacts(sessionId)) {
+      return reply.status(409).send({ ok: false, error: "code_change_artifacts_held" });
     }
 
     // Requires the calling user's platformKey — there is no admin fallback.

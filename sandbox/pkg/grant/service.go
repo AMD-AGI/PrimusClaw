@@ -8,7 +8,6 @@ import (
 	"errors"
 	"hash/fnv"
 	"net/http"
-	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -101,6 +100,12 @@ type PendingPromoter interface {
 	PromotePending(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error
 }
 
+// RunningFinisher ends a running sandbox whose Workload has finished.
+// A PendingPromoter that implements it is asked about every running sandbox.
+type RunningFinisher interface {
+	FinishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error
+}
+
 // SetPromoter adopts pending sandboxes that are already running after a control-plane restart.
 func (s *Service) SetPromoter(p PendingPromoter) {
 	if s != nil {
@@ -191,7 +196,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 	if err := s.checkWorkspaces(ctx, tok, req.Owner.Workspaces); err != nil {
 		return IssueResponse{}, 0, err
 	}
-	roles, expanded, stored, err := expandTemplates(req.Issuer.AppRunID, req.Roles, req.Templates)
+	roles, _, stored, err := expandTemplates(req.Issuer.AppRunID, req.Roles, req.Templates)
 	if err != nil {
 		return IssueResponse{}, 0, err
 	}
@@ -208,6 +213,9 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 		return IssueResponse{}, 0, err
 	}
 	if err := validateTemplatePreferredNodes(stored, "invalid_grant"); err != nil {
+		return IssueResponse{}, 0, err
+	}
+	if err := validateTemplateOverrides(stored, "invalid_grant"); err != nil {
 		return IssueResponse{}, 0, err
 	}
 	if err := s.resolveTemplateGPUCounts(ctx, req.Issuer.AppRunID, stored); err != nil {
@@ -275,7 +283,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 		if !specMatches(existing, obj.Spec) {
 			return IssueResponse{}, 0, opErr(http.StatusConflict, "grant_conflict", "grantId already exists with a different spec")
 		}
-		return IssueResponse{GrantID: req.GrantID, Templates: expandedFrom(existing), MaxSandboxes: existing.Spec.MaxSandboxes, MaxGPUs: existing.Spec.MaxGPUs}, http.StatusOK, nil
+		return IssueResponse{GrantID: req.GrantID, Templates: templatesByRole(existing.Spec.Roles), MaxSandboxes: existing.Spec.MaxSandboxes, MaxGPUs: existing.Spec.MaxGPUs}, http.StatusOK, nil
 	}
 	if !sameCap(obj.Spec.MaxSandboxes, req.MaxSandboxes) || !sameCap(obj.Spec.MaxGPUs, req.MaxGPUs) {
 		_ = s.client.Delete(ctx, obj)
@@ -295,7 +303,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 		return IssueResponse{}, 0, opWrap(http.StatusInternalServerError, "template_register_failed", "", err)
 	}
 	s.audit(ctx, audit.EventGrantCreated, req.GrantID, req.Issuer.SessionID, req.Issuer.AppRunID, req.Owner.UserID, req.Owner.UserName, "")
-	return IssueResponse{GrantID: req.GrantID, Keys: keys, Templates: expanded, MaxSandboxes: obj.Spec.MaxSandboxes, MaxGPUs: obj.Spec.MaxGPUs}, http.StatusCreated, nil
+	return IssueResponse{GrantID: req.GrantID, Keys: keys, Templates: templatesByRole(roles), MaxSandboxes: obj.Spec.MaxSandboxes, MaxGPUs: obj.Spec.MaxGPUs}, http.StatusCreated, nil
 }
 
 // Get returns the grant without keys or the platform key.
@@ -479,10 +487,14 @@ func (s *Service) ReapOnce(ctx context.Context) {
 		}
 		if g.Status.State == runtimev1alpha1.GrantStateActive {
 			s.promotePending(ctx, g)
+			s.finishRunning(ctx, g)
 			s.expireOverduePending(ctx, g)
 		}
 		if s.exists != nil && g.Status.State == runtimev1alpha1.GrantStateActive {
 			s.dropMissing(ctx, g)
+		}
+		if s.exists != nil && s.reclaimer != nil {
+			s.deleteEndedLeftovers(ctx, g)
 		}
 		ended := g.Status.State == runtimev1alpha1.GrantStateRevoked || g.Status.State == runtimev1alpha1.GrantStateExpired
 		remaining := 0
@@ -595,6 +607,25 @@ func (s *Service) promotePending(ctx context.Context, g *runtimev1alpha1.Sandbox
 	}
 }
 
+// finishRunning asks the promoter to end running sandboxes whose Workload finished.
+func (s *Service) finishRunning(ctx context.Context, g *runtimev1alpha1.SandboxGrant) {
+	if s == nil {
+		return
+	}
+	finisher, ok := s.promoter.(RunningFinisher)
+	if !ok {
+		return
+	}
+	for _, ref := range g.Status.Sandboxes {
+		if ref.State != runtimev1alpha1.SandboxRunning {
+			continue
+		}
+		if err := finisher.FinishRunning(ctx, g.Name, ref); err != nil {
+			log.Warn("finished sandbox end failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
+		}
+	}
+}
+
 func (s *Service) dropMissing(ctx context.Context, g *runtimev1alpha1.SandboxGrant) {
 	for _, ref := range g.Status.Sandboxes {
 		if pendingWithinDeadline(ref, s.now()) {
@@ -606,6 +637,28 @@ func (s *Service) dropMissing(ctx context.Context, g *runtimev1alpha1.SandboxGra
 		}
 		if err := s.EndSandbox(ctx, g.Name, ref.ID, "missing"); err != nil && !IsReason(err, "sandbox_not_found") {
 			log.Warn("grant reconcile end failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
+		}
+	}
+}
+
+// endedSweepWindow bounds how long after a sandbox ended the reaper checks for a leftover sandbox.
+const endedSweepWindow = time.Hour
+
+// deleteEndedLeftovers reclaims sandboxes still present after their refs
+// ended within endedSweepWindow.
+func (s *Service) deleteEndedLeftovers(ctx context.Context, g *runtimev1alpha1.SandboxGrant) {
+	cutoff := s.now().Add(-endedSweepWindow)
+	for _, ref := range g.Status.Sandboxes {
+		if ref.State != runtimev1alpha1.SandboxEnded || ref.EndedAt.IsZero() || ref.EndedAt.Time.Before(cutoff) {
+			continue
+		}
+		sb := SandboxRef{ID: ref.ID, Role: ref.Role, GPUs: ref.GPUs, SessionID: ref.SessionID}
+		ok, err := s.exists.Exists(ctx, sb)
+		if err != nil || !ok {
+			continue
+		}
+		if err := s.reclaimer.Reclaim(ctx, sb); err != nil {
+			log.Warn("ended sandbox delete failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
 		}
 	}
 }
@@ -761,19 +814,11 @@ func issueFrom(g *runtimev1alpha1.SandboxGrant, expires time.Time, attestation s
 	}
 }
 
-func expandedFrom(g *runtimev1alpha1.SandboxGrant) map[string][]string {
-	out := make(map[string][]string, len(g.Spec.Templates))
-	for _, tpl := range g.Spec.Templates {
-		out[tpl.Name] = expandOne(g.Spec.Issuer.AppRunID, TemplateRequest{Name: tpl.Name, PerGPUCount: tpl.PerGPUCount})
+// templatesByRole returns the registered template names of each role.
+func templatesByRole(roles map[string]runtimev1alpha1.GrantRole) map[string][]string {
+	out := make(map[string][]string, len(roles))
+	for role, r := range roles {
+		out[role] = append([]string(nil), r.Templates...)
 	}
-	names := make([]string, 0, len(out))
-	for name := range out {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	sorted := make(map[string][]string, len(out))
-	for _, name := range names {
-		sorted[name] = out[name]
-	}
-	return sorted
+	return out
 }

@@ -33,7 +33,7 @@ import {
   bindHandsKv, handsEntryKeys, readHandsEntry, reconcileReservedKeys, retentionStore,
   readRunLeaseState, sessionHasActiveRunLease,
 } from "./registry.js";
-import { getAgentSandboxProvider, getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import { dagsNamingWorkload, listAllDagHandles, releaseHandlesForWorkload } from "./handles.js";
 import type { HandleInfo } from "@claw/protocol";
 import { reconcileTargets, renewAndReap, type RosterConfig, type RosterStore } from "./admission-roster.js";
@@ -47,7 +47,7 @@ import { instanceFromEntry, type HandsProbeEntry } from "./container-probe.js";
 import { LIVE_WORK_READ_CEILING_MS, countLiveWork } from "./live-work-gate.js";
 import type { SandboxInstance } from "./provider.js";
 import {
-  ledgerKeyForRetention, reassertRetentions, releaseRetention,
+  ledgerKeyForRetention, reassertRetentions, releaseEndedRetention, releaseRetention,
 } from "./retain-container.js";
 import { HANDS_STATE_DIR } from "./bootstrap.js";
 import { applyHold, putReclaimHold, readReclaimHold, type ReclaimHold } from "./reclaim-hold.js";
@@ -72,14 +72,10 @@ const sc = StringCodec();
 
 /** Minimal info needed by keepalive to ping a sandbox. */
 export interface SandboxEntry {
-  /** undefined / "safe-workload": SaFE path; "agent-sandbox": kubernetes path. */
-  provider?: "safe-workload" | "agent-sandbox";
-  workloadId?: string;   // safe-workload
-  platformKey?: string;  // safe-workload
-  sessionId?: string;    // agent-sandbox
-  sandboxName?: string;  // agent-sandbox
+  provider?: "e2b";
+  workloadId?: string;
+  platformKey?: string;
   namespace?: string;
-  userId?: string;       // agent-sandbox: BYOK identity forwarded to the Router
   /** Multi-node cluster workload id (= message id) for cascade reclaim. */
   messageId?: string;
 }
@@ -94,16 +90,14 @@ export interface SandboxEntry {
  */
 interface HandsKvEntry extends SharedVerdictFields, ReclaimEvidenceFields {
   status?: "pending" | "ready" | "reclaiming" | "closing";
-  provider?: "safe-workload" | "agent-sandbox";
+  provider?: "e2b";
   workloadId?: string;
-  sessionId?: string;
   sandboxName?: string;
   handsUrl: string;
   sandboxImage?: string | null;
   platformKey?: string;
   token?: string;
   namespace?: string;
-  userId?: string;
   createdAt?: string;
   /**
    * The key the run lease is under: the DAG root when the run has one, the
@@ -221,7 +215,7 @@ async function probeJobs(
   sessionId: string,
   opts?: { persistIdentity?: boolean },
 ): Promise<JobsProbeResult> {
-  const entry = { ...info, sessionId: info.sessionId || sessionId };
+  const entry = info;
   if (deps.countActiveShells) {
     // The roster read is substituted; the control-plane check is not. A
     // workload reported absent or terminal is that regardless of who counts
@@ -739,6 +733,16 @@ const failCounts = new Map<string, number>();
 interface RegisteredSandbox {
   sessionId: string;
   entry: SandboxEntry;
+  /**
+   * Set on a target the walk found a retention naming, with the two records that
+   * are the retention. Where the retention enrolled the target, its `sessionId`
+   * is the retention's key read back as one, which names no session; where a
+   * registration this replica made or a binding earlier in the walk had already
+   * enrolled it, it is that one's. Either way a failure on the target is the
+   * retention's to answer for: it is not an eviction's, which would stop the
+   * workload the retention protects.
+   */
+  retention?: { key: string; ledgerKey: string };
 }
 
 const localRegistry = new Map<string, RegisteredSandbox>();
@@ -788,10 +792,22 @@ async function sweepRetention(
   // reached through a session binding or a DAG handle a second roster slot and
   // a second ping a sweep.
   const identity = sandboxRegistryKey(held);
-  census.seenIdentities.add(identity);
-  if (!census.targets.has(identity)) census.targets.set(identity, { sessionId, entry: held });
-
   const ledgerKey = ledgerKeyForRetention(key);
+  census.seenIdentities.add(identity);
+  // Marked even where something else enrolled the target first -- a registration
+  // this replica made when it created the sandbox, or a session binding earlier
+  // in the walk -- because the retention is what says the workload still holds
+  // work, and a failed ping on it must not reach the eviction that stops it. A
+  // copy: the registered object is the local registry's own, and outlives this
+  // sweep.
+  const enrolled = census.targets.get(identity);
+  if (!enrolled?.retention) {
+    census.targets.set(identity, {
+      ...(enrolled ?? { sessionId, entry: held }),
+      retention: { key, ledgerKey },
+    });
+  }
+
   const inst = instanceFromEntry(sessionId, info as never);
   // An entry nothing can be addressed through is not queued at all rather than
   // queued and answered `unknown` every sweep: a read that can never be taken
@@ -838,12 +854,44 @@ async function sweepRetention(
   try {
     await deps.kv.update(key, entry.value, entry.revision);
   } catch (err) {
+    // A lost revision is not a failed refresh. Every replica sweeps this key on
+    // the same cadence, and replicas that read one revision cannot all write on
+    // it; what a loser's conflict says is that the entry was refreshed -- or
+    // released -- by someone else in this window, which is the outcome it wanted.
+    // It is the same reading `refreshRetentionLedger` gives the record behind it.
+    // Counted as a failure it made this replica's census incomplete: the shared
+    // roster was marked stale and every claim in the fleet waited on it, over a
+    // target the walk had already counted.
+    //
+    // Provided what the key holds now is still that retention, or nothing: an
+    // older replica that is mid-rollout can put a session binding on this key (a
+    // session id that starts with the reserved marker has the same name), and
+    // then the workload the key names is one this walk did not count.
+    if (isRevisionConflict(err) && await retentionStillStands(deps.kv, key, held)) return true;
     // This bucket expires entries on its own, so a refresh that failed and was
     // swallowed is a retained container that silently falls out of the sweep.
     logger.error({ err: (err as Error)?.message, key }, "keepalive.retention_refresh_failed");
     return false;
   }
   return true;
+}
+
+/**
+ * Whether `key` still holds the retention of the workload `held` names, or
+ * nothing at all -- the two things a lost revision on it can mean that leave the
+ * census as complete as it was. A binding for another workload under the same
+ * key, or a read that cannot say, is neither.
+ */
+async function retentionStillStands(kv: KV, key: string, held: SandboxEntry): Promise<boolean> {
+  try {
+    const now = await kv.get(key);
+    if (!now || isTombstone(now)) return true;
+    const value = JSON.parse(sc.decode(now.value)) as HandsKvEntry;
+    const named = isRetentionEntry(value) ? sandboxEntryFrom(value) : null;
+    return !!named && sameRegisteredSandbox(held, named);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1218,24 +1266,17 @@ async function refreshRetentionLedger(
 /**
  * The sandbox an entry names, or null where it names none this can address.
  *
- * safe-workload needs a workload id and platform key; agent-sandbox needs a
- * session id. An entry short of either is not a sandbox with no work in it --
- * it is one nothing can be sent to, which is a different answer.
+ * It needs a workload id and platform key. An entry short of either is not a
+ * sandbox with no work in it -- it is one nothing can be sent to, which is a
+ * different answer.
  */
 function sandboxEntryFrom(info: HandsKvEntry): SandboxEntry | null {
-  const provider = info.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload";
-  const usable = provider === "agent-sandbox"
-    ? !!info.sessionId
-    : !!(info.workloadId && info.platformKey);
-  if (!usable) return null;
+  if (!(info.workloadId && info.platformKey)) return null;
   return {
-    provider,
+    provider: "e2b",
     workloadId: info.workloadId,
     platformKey: info.platformKey,
-    sessionId: info.sessionId,
-    sandboxName: info.sandboxName,
     namespace: info.namespace,
-    userId: info.userId,
     messageId: info.messageId || undefined,
   };
 }
@@ -1263,9 +1304,7 @@ export function pingTargetIdentity(entry: SandboxEntry): string {
  * exactly the number of doubly-named sandboxes.
  */
 function sandboxRegistryKey(entry: SandboxEntry): string {
-  return entry.provider === "agent-sandbox"
-    ? `agent:${entry.sessionId || ""}:${entry.namespace || ""}:${entry.sandboxName || ""}`
-    : `safe:${entry.workloadId || ""}`;
+  return `safe:${entry.workloadId || ""}`;
 }
 
 /**
@@ -1332,10 +1371,8 @@ async function deleteExpiredRetryRecord(
  */
 function entryIdentity(info: HandsKvEntry): string {
   return sandboxRegistryKey({
-    provider: info.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+    provider: "e2b",
     workloadId: info.workloadId,
-    sessionId: info.sessionId,
-    sandboxName: info.sandboxName,
     namespace: info.namespace,
   });
 }
@@ -1449,10 +1486,7 @@ async function shouldSkipExpiredRetry(
     workloadId: info.workloadId || entry?.workloadId || pending.workloadId,
     platformKey: info.platformKey || entry?.platformKey,
     token: info.token,
-    sessionId: info.sessionId || entry?.sessionId,
-    sandboxName: info.sandboxName || entry?.sandboxName,
     namespace: info.namespace || entry?.namespace,
-    userId: info.userId || entry?.userId,
     // Only from the handle. `pending.messageId` is the message the retry was
     // for, which every session has; the cascade field is a multi-node cluster
     // id, which only a multi-node handle records. Backfilled from the retry it
@@ -1570,11 +1604,9 @@ async function confirmExpiredRetryStop(
     if (!fresh || isTombstone(fresh)) return false;
     const parsed = JSON.parse(sc.decode(fresh.value)) as HandsKvEntry;
     if (!sameRegisteredSandbox(expected, {
-      provider: parsed.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+      provider: "e2b",
       workloadId: parsed.workloadId,
       platformKey: parsed.platformKey,
-      sessionId: parsed.sessionId,
-      sandboxName: parsed.sandboxName,
       namespace: parsed.namespace,
     })) {
       logger.info(
@@ -1648,11 +1680,9 @@ async function confirmExpiredRetryStop(
     if (!latest || isTombstone(latest)) return false;
     const parsed = JSON.parse(sc.decode(latest.value)) as HandsKvEntry;
     if (!sameRegisteredSandbox(expected, {
-      provider: parsed.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+      provider: "e2b",
       workloadId: parsed.workloadId,
       platformKey: parsed.platformKey,
-      sessionId: parsed.sessionId,
-      sandboxName: parsed.sandboxName,
       namespace: parsed.namespace,
     })) {
       logger.info(
@@ -1698,19 +1728,9 @@ export function registerSandbox(sessionId: string, entry: SandboxEntry): void {
   logger.info({ sessionId, workloadId: entry.workloadId }, "keepalive.registered");
 }
 
+/** Whether two registrations name the same workload. */
 function sameRegisteredSandbox(a: SandboxEntry, b: SandboxEntry): boolean {
-  const aAgent = a.provider === "agent-sandbox";
-  const bAgent = b.provider === "agent-sandbox";
-  if (aAgent !== bAgent) return false;
-  return aAgent
-    ? !!(
-      a.sessionId
-      && a.sessionId === b.sessionId
-      && a.sandboxName
-      && a.sandboxName === b.sandboxName
-      && (a.namespace || "") === (b.namespace || "")
-    )
-    : !!(a.workloadId && a.workloadId === b.workloadId);
+  return !!(a.workloadId && a.workloadId === b.workloadId);
 }
 
 /**
@@ -1789,11 +1809,19 @@ async function idleWriteOutcome(
  * Mark a READY `hands.<sid>` entry idle (keepalive:false) so it is kept as a
  * reuse handle but no longer pinged. The promise reports failures rather than
  * rejecting, and unreadable ownership entries are preserved.
+ *
+ * `stillOwned`, when given, is the caller's claim that it is still the run this
+ * entry belongs to, asked after the entry has been read and before anything is
+ * written: a check made before the call is a read's round trip older than the
+ * entry it is about to rewrite, and in that time the run can lose its lock and a
+ * successor reuse the sandbox. A claim that no longer holds writes nothing and
+ * reports `superseded`, as a write that lost to the successor's would.
  */
 export function markHandsIdle(
   kv: KV,
   sessionId: string,
   known: SandboxEntry | string,
+  opts: { stillOwned?: () => boolean } = {},
 ): Promise<RunEndedParkResult> {
   return readHandsEntry(kv, sessionId)
     .then(async (entry): Promise<RunEndedParkResult> => {
@@ -1824,13 +1852,12 @@ export function markHandsIdle(
         ? !(known && info.workloadId && info.workloadId !== known)
         : sameRegisteredSandbox(known, info);
       if (!sameTarget) return { outcome: "skipped", reason: "other_sandbox" };
+      if (opts.stillOwned && !opts.stillOwned()) return { outcome: "superseded" };
 
       // Verdicts measured while the task held the sandbox cannot cross re-idling.
       forgetBackgroundWork(sandboxRegistryKey({
-        provider: info.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+        provider: "e2b",
         workloadId: info.workloadId,
-        sessionId: info.sessionId,
-        sandboxName: info.sandboxName,
         namespace: info.namespace,
       }));
 
@@ -1949,7 +1976,7 @@ async function renewCensusTargets(
   targets: Map<string, RegisteredSandbox>,
 ): Promise<void> {
   for (const registered of targets.values()) {
-    const sid = registered.entry.sessionId || registered.sessionId;
+    const sid = registered.sessionId;
     if (!sid) continue;
     try {
       const existing = await readHandsEntry(deps.kv, sid);
@@ -2419,17 +2446,9 @@ function peekBackgroundWork(
   return { state: "unknown", source: "none" };
 }
 
-/**
- * Whether the handle contains enough control-plane identity to query EnvD jobs.
- *
- * agent-sandbox needs both the Router session id (header) and the CodeInterpreter
- * name (URL path). sessionId alone still builds `.../code-interpreters//...`,
- * which 404s as jobs-unavailable and never reclaim.
- */
+/** Whether the handle contains enough control-plane identity to query EnvD jobs. */
 function canProbeJobs(info: HandsKvEntry, sessionId: string): boolean {
-  return info.provider === "agent-sandbox"
-    ? !!(info.sessionId || sessionId) && !!info.sandboxName
-    : !!(info.workloadId && info.platformKey);
+  return !!(info.workloadId && info.platformKey);
 }
 
 /** Whether this sandbox identity needs a new background-work probe. */
@@ -3315,6 +3334,13 @@ async function collectKvTarget(
   // and this runs inside the serial walk of the bucket. Left inline, one
   // unresponsive control plane spends the sweep on teardowns and the ping phase
   // behind it never renews a single live record.
+  // First, and whatever status it carries. A replica of an older release closes
+  // the projection of a retention whose ping failed, and one that stops there --
+  // it exits, or its stop fails -- leaves a retention marked `closing`: read as a
+  // session's closing record it is stopped here, with the work it protects.
+  if (isRetentionEntry(info)) {
+    return sweepRetention(deps, census, key, e, info);
+  }
   if (isClosingStatus(info.status)) {
     // Renewed here: closing records are not ping targets, and without a refresh
     // the bucket TTL drops them during the teardown backoff.
@@ -3335,9 +3361,6 @@ async function collectKvTarget(
       census.teardowns.push({ sessionId, info, site: "terminal_stop_retry" });
     }
     return true;
-  }
-  if (isRetentionEntry(info)) {
-    return sweepRetention(deps, census, key, e, info);
   }
   const identity = entryIdentity(info);
   census.seenIdentities.add(identity);
@@ -3707,13 +3730,10 @@ async function collectDagTargets(deps: KeepaliveDeps, census: TargetCensus): Pro
     for (const [dagRoot, handles] of await (deps.listDagHandles ?? listAllDagHandles)()) {
       for (const info of Object.values(handles)) {
         const entry: SandboxEntry = {
-          provider: info.provider === "agent-sandbox" ? "agent-sandbox" : "safe-workload",
+          provider: "e2b",
           workloadId: info.workload_id,
           platformKey: info.platform_key,
-          sessionId: info.session_id,
-          sandboxName: info.sandbox_name,
           namespace: info.namespace,
-          userId: info.user_id,
         };
         // A handle written before its workload can serve anything is not a
         // ping target. The registration happens as soon as SaFE assigns an id,
@@ -3723,9 +3743,7 @@ async function collectDagTargets(deps: KeepaliveDeps, census: TargetCensus): Pro
         // never unhealthy. The session-row scan already skips PENDING for the
         // same reason.
         if (info.pending) continue;
-        const usable = entry.provider === "agent-sandbox"
-          ? !!entry.sessionId : !!(entry.workloadId && entry.platformKey);
-        if (!usable) continue;
+        if (!(entry.workloadId && entry.platformKey)) continue;
         const key = sandboxRegistryKey(entry);
         census.seenIdentities.add(key);
         if (!census.targets.has(key)) {
@@ -3733,7 +3751,7 @@ async function collectDagTargets(deps: KeepaliveDeps, census: TargetCensus): Pro
           // Using the root here made reportTerminalFailure and the ping renew
           // look up a key that never exists.
           census.targets.set(key, {
-            sessionId: entry.sessionId || dagRoot,
+            sessionId: dagRoot,
             entry,
           });
         }
@@ -3762,6 +3780,59 @@ interface KeepaliveFailure {
   entry: SandboxEntry;
   error: unknown;
   gone: boolean;
+  /** Present where the target is a retention; see `RegisteredSandbox.retention`. */
+  retention?: { key: string; ledgerKey: string };
+}
+
+/**
+ * End the retention of a workload the control plane reports gone.
+ *
+ * Nothing in a workload that does not exist is left to protect, and the read
+ * that releases a retention normally -- live work counted inside the container --
+ * has no container to ask, so without this the two records outlive it for ever.
+ * Every replica reaches this verdict in the same sweep; the release is
+ * conditioned on the revisions it read, so one of them removes the records and
+ * the rest find them gone. A release that does not land is left for the next
+ * sweep and is not a gap in the census: the target was counted by the walk.
+ *
+ * The slot is given back here as eviction gives it back, and for the same
+ * reason: the target will not be in the next census, so no sweep reconciles it.
+ */
+async function dropEndedRetention(
+  deps: KeepaliveDeps,
+  failure: KeepaliveFailure & { retention: { key: string; ledgerKey: string } },
+): Promise<void> {
+  const { targetKey, sessionId, entry, retention } = failure;
+  // The same workload, held as a retention: a record that has since come to name
+  // something else is not removed on a verdict about this one.
+  const namesEnded = (value: unknown): boolean => {
+    if (!isRetentionEntry(value)) return false;
+    const held = sandboxEntryFrom(value as HandsKvEntry);
+    return !!held && sameRegisteredSandbox(entry, held);
+  };
+  try {
+    const outcome = await releaseEndedRetention(
+      retentionStore(deps.kv), retention.key, retention.ledgerKey, namesEnded,
+    );
+    if (outcome === "contended" || outcome === "not_this_retention") {
+      logger.warn(
+        { sessionId, workloadId: entry.workloadId, outcome },
+        "keepalive.retention_release_deferred",
+      );
+      return;
+    }
+    failCounts.delete(targetKey);
+    await releaseAdmission(targetKey);
+    logger[outcome === "released" ? "warn" : "info"](
+      { sessionId, workloadId: entry.workloadId, outcome },
+      "keepalive.retention_workload_gone",
+    );
+  } catch (err) {
+    logger.error(
+      { err: (err as Error)?.message, sessionId, workloadId: entry.workloadId },
+      "keepalive.retention_release_failed",
+    );
+  }
 }
 
 /**
@@ -3819,19 +3890,32 @@ async function handleKeepaliveFailures(
     );
     // Automatic eviction is opt-in; the default leaves recovery to platform
     // idle/TTL GC rather than acting on an unavailable control plane.
+    const evictionDue = SANDBOX_KEEPALIVE_FAIL_LIMIT > 0
+      && fails >= SANDBOX_KEEPALIVE_FAIL_LIMIT
+      // A multi-target spike gets one additional full-threshold confirmation;
+      // otherwise a genuine node-wide loss would be suppressed forever.
+      && (!goneCircuitOpen || fails > SANDBOX_KEEPALIVE_FAIL_LIMIT);
+    if (failure.retention) {
+      // A workload a retention names is never evicted on a failed ping: nothing
+      // below -- naming a record by session, closing it, stopping the workload,
+      // deleting the key -- is about it, and it holds live work that a ping the
+      // control plane or router could not answer says nothing about. What ends
+      // the retention on a failed ping is the control plane saying the workload
+      // does not exist, under the same verdict and the same threshold that would
+      // evict a session's sandbox; the eviction of a registration that named the
+      // same workload follows on the next sweep, once the retention is gone.
+      if (evictionDue && failure.gone) {
+        await dropEndedRetention(deps, { ...failure, retention: failure.retention });
+      }
+      continue;
+    }
     if (now() >= phaseDeadline) {
       // Counted and left for the next sweep. The fail count is already
       // recorded, so nothing is forgotten -- only postponed.
       deferredEvictions += 1;
       continue;
     }
-    if (
-      SANDBOX_KEEPALIVE_FAIL_LIMIT > 0
-      && fails >= SANDBOX_KEEPALIVE_FAIL_LIMIT
-      // A multi-target spike gets one additional full-threshold confirmation;
-      // otherwise a genuine node-wide loss would be suppressed forever.
-      && (!goneCircuitOpen || fails > SANDBOX_KEEPALIVE_FAIL_LIMIT)
-    ) {
+    if (evictionDue) {
       // Failure eviction shares claimIdleStop with idle/expired-retry: identity
       // + ready→closing CAS before destroyHands. Lease is fail-closed and only
       // gates MN cascade (held/unknown → skip); claimDespiteLease still stops a
@@ -4069,30 +4153,20 @@ async function pingSandbox(
   target: RegisteredSandbox,
 ): Promise<KeepaliveFailure | null> {
   const { sessionId, entry } = target;
-  const isAgent = entry.provider === "agent-sandbox";
-  if (isAgent ? !entry.sessionId : (!entry.workloadId || !entry.platformKey)) return null;
+  if (!entry.workloadId || !entry.platformKey) return null;
 
   try {
-    // A control-plane status read on both providers, and no command in the
-    // container. Live targets still need a Running check; idle reclaim reads
-    // the EnvD jobs roster separately and does not refresh LastActivity.
-    const status = isAgent
-      ? await getAgentSandboxProvider().get({
-        provider: "agent-sandbox",
-        id: entry.sessionId!,
-        sandboxName: entry.sandboxName ?? "",
-        namespace: entry.namespace ?? "",
-        handsBaseUrl: "",
-        userId: entry.userId,
-      })
-      : await getSafeWorkloadProvider().get({
-        provider: "safe-workload",
-        id: entry.workloadId!,
-        sandboxName: entry.workloadId!,
-        namespace: entry.namespace ?? "",
-        handsBaseUrl: "",
-        platformKey: entry.platformKey!,
-      });
+    // A control-plane status read, and no command in the container. Live
+    // targets still need a Running check; idle reclaim reads the EnvD jobs
+    // roster separately and does not refresh LastActivity.
+    const status = await getE2bSandboxProvider().get({
+      provider: "e2b",
+      id: entry.workloadId,
+      sandboxName: entry.workloadId,
+      namespace: entry.namespace ?? "",
+      handsBaseUrl: "",
+      platformKey: entry.platformKey,
+    });
     if (status.state === "terminal") {
       throw new SandboxRuntimeTerminalError(
         status.reason ?? "sandbox_workload_terminal",
@@ -4107,7 +4181,7 @@ async function pingSandbox(
       // them would let a brief SaFE blip burn FAIL_LIMIT and destroyHands every
       // target, including sandboxes with live background shells.
       logger.info(
-        { sessionId, provider: entry.provider ?? "safe-workload", state: status.state ?? "unknown" },
+        { sessionId, provider: entry.provider ?? "e2b", state: status.state ?? "unknown" },
         "keepalive.sandbox_state_unknown",
       );
       return null;
@@ -4125,15 +4199,18 @@ async function pingSandbox(
       }
     }
     logger.info(
-      { sessionId, provider: entry.provider ?? "safe-workload", workloadId: entry.workloadId },
+      { sessionId, provider: entry.provider ?? "e2b", workloadId: entry.workloadId },
       "keepalive.ping",
     );
     return null;
   } catch (error: any) {
-    if (error instanceof SandboxRuntimeTerminalError) {
+    // Not for a retention: the report reads the key as a session's binding and
+    // closes it with the reason, which turns the retention's projection into a
+    // record the next sweep stops and deletes while the record behind it stands.
+    if (error instanceof SandboxRuntimeTerminalError && !target.retention) {
       await reportTerminalFailure(
         deps,
-        entry.sessionId || sessionId,
+        sessionId,
         targetKey,
         error.reason,
       );
@@ -4146,7 +4223,10 @@ async function pingSandbox(
       );
       return null;
     }
-    return { targetKey, sessionId, entry, error, gone: error?.sandboxGone === true };
+    return {
+      targetKey, sessionId, entry, error, gone: error?.sandboxGone === true,
+      retention: target.retention,
+    };
   }
 }
 

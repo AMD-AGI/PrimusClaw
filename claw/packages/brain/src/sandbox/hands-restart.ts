@@ -24,20 +24,11 @@
  * puts that copy back for the new Hands to read (sandbox/bootstrap.ts
  * restoreEnvFileCmd). A sandbox bootstrapped before the copy existed still
  * carries its environment in its pod spec, which the new Hands inherits.
- *
- * A pod claimed from the warm pool is the case `restartPreservesEnvironment`
- * was written for: it was created before anyone knew whose request it would
- * take, so its environment arrived only through HANDS_ENV_FILE. The restart
- * copy covers it too, but the refusal is kept until a pooled restart has been
- * exercised: raising AGENT_SANDBOX_WARM_POOL_SIZE turns in-place restart off
- * for agent-sandbox, marked `refused`, so the caller falls back to the rebuild
- * it had before rather than treating it as a container worth keeping.
  */
 import pino from "pino";
 import { sleep } from "@claw/utils";
 import { routedHandsPort } from "@claw/protocol";
 import {
-  AGENT_SANDBOX_WARM_POOL_SIZE,
   LOCAL_MODE_HANDS_BINARY,
   SANDBOX_HANDS_RESTART_ENABLED,
   SANDBOX_HANDS_RESTART_EXEC_DEADLINE_MS,
@@ -48,6 +39,7 @@ import {
   bootstrapHandsInSandbox,
   HANDS_DOWNLOADED_BINARY,
   HANDS_IN_IMAGE_BINARY,
+  HANDS_SHARED_COPY_BINARY,
 } from "./bootstrap.js";
 import {
   execInSandbox,
@@ -153,7 +145,7 @@ export function isSafeProcGlob(glob: string): boolean {
 }
 
 function knownHandsBinaryPaths(): string[] {
-  return [HANDS_IN_IMAGE_BINARY, HANDS_DOWNLOADED_BINARY, LOCAL_MODE_HANDS_BINARY]
+  return [HANDS_IN_IMAGE_BINARY, HANDS_DOWNLOADED_BINARY, HANDS_SHARED_COPY_BINARY, LOCAL_MODE_HANDS_BINARY]
     .filter(isSafeHandsBinaryPath);
 }
 
@@ -163,8 +155,11 @@ function knownHandsBinaryPaths(): string[] {
  * A Hands that stopped answering has not necessarily stopped running, and one
  * that still holds the port makes every start attempt fail to bind -- turning
  * "Hands is wedged" into "Hands cannot be started", with the wedged process
- * still there. Only the three bootstrap paths are matched, as space-delimited
- * argv tokens (`/app/hands-binary`, the shared mount, `/tmp/.hands-binary`).
+ * still there. Only the bootstrap paths are matched, as space-delimited argv
+ * tokens (`/app/hands-binary`, `/tmp/.hands-binary`, the verified copy of the
+ * shared binary, and the shared mount itself). A Hands started from shared
+ * storage runs the copy (sandbox/bootstrap.ts sharedStorageStartCmd); the mount
+ * path stays on the list for a sandbox an earlier Brain started from it directly.
  *
  * SIGKILL, and never SIGTERM, which is the whole point of this function. Hands
  * installs a SIGTERM handler that deliberately takes every background shell
@@ -181,7 +176,7 @@ function knownHandsBinaryPaths(): string[] {
  * nor BusyBox's killall. `/proc/<pid>/cmdline` and the shell's `kill` builtin
  * are available in that image and are enough to identify the binary precisely.
  *
- * Match argv[0] against the three bootstrap paths, not an arbitrary argument
+ * Match argv[0] against the bootstrap paths, not an arbitrary argument
  * or substring: a holder whose cmdline merely mentions that name or path must
  * not be SIGKILL'd. Each path is assembled from quoted fragments so
  * the scanner's own `sh -c` argv does not contain the contiguous string --
@@ -222,17 +217,6 @@ export function stopStaleHandsCmdForPaths(
 /** Production scanner using only configured, validated Hands binary paths. */
 export function stopStaleHandsCmd(): string {
   return stopStaleHandsCmdForPaths(knownHandsBinaryPaths());
-}
-
-/**
- * Whether a restarted Hands would still hold the environment this one has.
- *
- * See the note at the top of this file. safe-workload has no pool, and its
- * restart restores the environment from the copy bootstrap kept, so it is
- * always safe.
- */
-export function restartPreservesEnvironment(inst: SandboxInstance): boolean {
-  return inst.provider !== "agent-sandbox" || AGENT_SANDBOX_WARM_POOL_SIZE === 0;
 }
 
 /**
@@ -380,10 +364,9 @@ function joinUntilAborted(
   });
 }
 
+/** Single-flight key for restarts of the sandbox an instance names. */
 function restartKey(inst: SandboxInstance): string {
-  return inst.provider === "agent-sandbox"
-    ? `agent:${inst.namespace}:${inst.sandboxName}:${inst.id}`
-    : `safe:${inst.id}`;
+  return `safe:${inst.id}`;
 }
 
 /**
@@ -448,14 +431,6 @@ export async function restartHandsInSandbox(
       }
       return shared;
     }
-    if (!restartPreservesEnvironment(inst)) {
-      // Refusing costs the container; going ahead would cost the user's
-      // credentials silently, and a sandbox running without them looks healthy
-      // from every angle the run can see.
-      logger.warn({ sessionId }, "sandbox.hands_restart.env_not_reproducible");
-      return { ok: false, detail: "env_not_reproducible", refused: true };
-    }
-
     const attemptRun = (async (): Promise<HandsRestartResult> => {
     // A deadline here abandons the *exec*, not the launch. `setsid` has already
     // detached the process the command started, so a control plane that stopped

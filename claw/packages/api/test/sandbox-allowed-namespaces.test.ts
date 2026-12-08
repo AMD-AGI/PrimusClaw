@@ -39,7 +39,7 @@ import { startHarness, type Harness } from "./scenario-harness.js";
 import { closedDoorbellBarrier } from "./doorbell-barrier-stub.js";
 import { stubDb } from "./support/db-stub.js";
 
-const ENV_KEYS = ["SANDBOX_ALLOWED_NAMESPACES", "SANDBOX_NAMESPACE", "SANDBOX_CPU_NAMESPACE", "AGENT_SANDBOX_NAMESPACE"] as const;
+const ENV_KEYS = ["SANDBOX_ALLOWED_NAMESPACES", "SANDBOX_NAMESPACE", "SANDBOX_CPU_NAMESPACE"] as const;
 
 /** Run `fn` with exactly these settings, and put the process's own back afterwards. */
 async function withEnv<T>(env: Partial<Record<(typeof ENV_KEYS)[number], string>>, fn: () => Promise<T> | T): Promise<T> {
@@ -72,7 +72,6 @@ describe("W1 the setting", () => {
       SANDBOX_ALLOWED_NAMESPACES: "a,b c",
       SANDBOX_NAMESPACE: "gpu-default",
       SANDBOX_CPU_NAMESPACE: " cpu-default ",
-      AGENT_SANDBOX_NAMESPACE: "",
     });
     assert.deepEqual([...allowed!].sort(), ["a", "b", "c", "cpu-default", "gpu-default"]);
     assert.equal(sandboxWorkspaceAllowed("a", allowed), true);

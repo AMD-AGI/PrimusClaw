@@ -7,7 +7,9 @@
  *
  * Bun-compiled binary only. Three sources, tried in ascending cost:
  *   1. /app/hands-binary                         (already in the image, free)
- *   2. CLAW_DEPLOY_ROOT/hands-binary             (shared mount, no network)
+ *   2. CLAW_DEPLOY_ROOT/hands-binary             (shared mount, no network; a
+ *                                                 copy verified against Brain's
+ *                                                 own binary, see below)
  *   3. Brain HTTP /internal/assets/hands-binary  (~90MB download per sandbox)
  *
  * Which one applies used to be decided by guessing from the image name --
@@ -25,6 +27,7 @@ import {
   WAIT_DEFAULT_SEC, HANDS_ENV_FILE_WAIT_SEC, HANDS_CHILD_ISOLATION_ENV,
 } from "../config.js";
 import { toolTimeoutCeilingSec } from "../tools/hands.js";
+import { bundledHandsSha256, SHA256_HEX } from "./hands-digest.js";
 import type { SandboxExecOptions } from "./provider.js";
 
 const logger = pino({ name: "sandbox-bootstrap" });
@@ -45,6 +48,20 @@ export interface HandsBinarySource {
 export const HANDS_IN_IMAGE_BINARY = "/app/hands-binary";
 /** Where the Brain HTTP fallback stores the downloaded binary. */
 export const HANDS_DOWNLOADED_BINARY = "/tmp/.hands-binary";
+
+/**
+ * Seconds each step that touches the shared mount may take before the source
+ * gives up: the check that the file is there, and the copy.
+ *
+ * A mount that has stopped answering should cost this source, not the whole
+ * bootstrap: the exec budget (HANDS_BOOTSTRAP_START_TIMEOUT) is shared by every
+ * source, so a step that hangs to the end of it leaves the download no time. A
+ * healthy copy of the ~90MB binary takes seconds. The bound is `timeout`'s, so
+ * it cannot free a process stuck in uninterruptible I/O on a hard mount; that
+ * one still holds the exec until its own deadline, as a plain `test -f` on the
+ * mount always did.
+ */
+export const HANDS_SHARED_COPY_TIMEOUT_SEC = 30;
 
 /**
  * How long the in-image probe may run before it is killed.
@@ -259,10 +276,62 @@ export function inImageStartCmd(
     + launchCmd(baseEnv, binPath, envFile, envWaitSec, logPath);
 }
 
-/** Shell snippet: run binary directly from shared storage mount. */
-function sharedStorageStartCmd(baseEnv: string, envFile?: string): string {
-  return `test -f ${LOCAL_MODE_HANDS_BINARY} && test -x ${LOCAL_MODE_HANDS_BINARY} || { echo "hands-binary not found or not executable" >&2; exit 1; } && `
-    + launchCmd(baseEnv, LOCAL_MODE_HANDS_BINARY, envFile);
+/**
+ * Shell snippet: run the Hands binary on shared storage, as a verified copy.
+ *
+ * The mount is not trusted. Where it is an NFS export without root squash, any
+ * sandbox that mounts it can overwrite the file, and a file run from there
+ * would start in every sandbox -- the ones that hold the Hands token and the
+ * user's keys included. So the shared file is never executed. It is copied to a
+ * path inside this sandbox, the COPY is hashed, and only a copy whose sha256
+ * equals `sha256` -- the digest of the binary this Brain carries -- is started.
+ * Hashing the shared path and then running it would leave a window between the
+ * check and the start in which the file can change; the copy is the bytes that
+ * were checked.
+ *
+ * Anything short of a match exits non-zero and leaves nothing behind, so the
+ * loop in bootstrapHandsInSandbox falls through to the next source: a missing
+ * file, a stalled mount, a sandbox without `sha256sum` (no way to check is not a
+ * pass), a file somebody replaced, and a file an older release left behind --
+ * whose hash is simply not this Brain's.
+ *
+ * `srcPath`, `copyPath`, `logPath` and `mountTimeoutSec` are parameters so a
+ * test can run the command against a stand-in, not write the production paths
+ * on the host and not wait out the production bound; production callers pass
+ * none of them.
+ */
+export function sharedStorageStartCmd(
+  baseEnv: string,
+  sha256: string,
+  envFile?: string,
+  srcPath: string = LOCAL_MODE_HANDS_BINARY,
+  copyPath: string = HANDS_SHARED_COPY_BINARY,
+  logPath: string = HANDS_LOG_PATH,
+  mountTimeoutSec: number = HANDS_SHARED_COPY_TIMEOUT_SEC,
+): string {
+  // Interpolated into a shell below, so only the shape a digest has gets in.
+  if (!SHA256_HEX.test(sha256)) throw new Error("sharedStorageStartCmd: sha256 must be 64 lowercase hex characters");
+  // Once the copy exists, every way out removes it: nothing unverified stays in
+  // the sandbox for a later source to run.
+  const giveUp = (msg: string, copied = true): string =>
+    `{ echo "${msg}" >&2; ${copied ? `rm -f ${copyPath}; ` : ""}exit 1; }`;
+  // `timeout` where there is one, for each step that touches the mount; without
+  // it the steps are simply unbounded. (An external `test`, run by `timeout`,
+  // replaces the shell's builtin one; a `test` that cannot be found fails the
+  // source, the safe way round.)
+  return `_t=; command -v timeout >/dev/null 2>&1 && _t="timeout -k 2 ${mountTimeoutSec}"; `
+    + `command -v sha256sum >/dev/null 2>&1 || ${giveUp("sha256sum is not available, cannot verify the shared hands-binary", false)}; `
+    + `$_t test -f ${srcPath} || ${giveUp("hands-binary not found on shared storage, or the mount did not answer in time", false)}; `
+    // The directory is made private before the copy goes in it (see
+    // HANDS_SHARED_COPY_BINARY). rm first: the copy may be the executable of a
+    // Hands that was just killed, which cp cannot overwrite in place ("Text file busy").
+    + `mkdir -p ${dirOf(copyPath)} && chmod 700 ${dirOf(copyPath)} || ${giveUp(`cannot create ${dirOf(copyPath)}`, false)}; `
+    + `rm -f ${copyPath}; `
+    + `(umask 077; $_t cp ${srcPath} ${copyPath}) || ${giveUp("copy of the shared hands-binary failed or did not finish in time")}; `
+    + `_h=$(sha256sum ${copyPath} 2>/dev/null); _h=\${_h%% *}; `
+    + `[ "$_h" = "${sha256}" ] || ${giveUp(`shared hands-binary sha256 \${_h:-unreadable} does not match this Brain's ${sha256}`)}; `
+    + `chmod 700 ${copyPath} || ${giveUp("chmod of the shared hands-binary copy failed")}; `
+    + launchCmd(baseEnv, copyPath, envFile, HANDS_ENV_FILE_WAIT_SEC, logPath);
 }
 
 /** Shell snippet: download binary from Brain via curl, then run.
@@ -294,6 +363,7 @@ function brainDownloadStartCmd(baseEnv: string, envFile?: string): string {
  * The other two appear only when configured, so a deployment with neither is
  * left with one attempt and an error naming it, rather than the previous
  * up-front refusal that also turned away images carrying their own binary.
+ * Shared storage also needs Brain's digest of its own binary.
  *
  * Exported for tests: the commands are pure strings, so the ordering and the
  * conditions are checkable without a sandbox.
@@ -305,8 +375,12 @@ export function handsBinarySources(
   const sources: HandsBinarySource[] = [
     { name: "in_image", cmd: inImageStartCmd(baseEnv, HANDS_IN_IMAGE_BINARY, SELF_CHECK_TIMEOUT_SEC, envFile) },
   ];
-  if (CLAW_DEPLOY_ROOT) {
-    sources.push({ name: "shared_storage", cmd: sharedStorageStartCmd(baseEnv, envFile) });
+  // Offered only to a Brain that can say what the binary should be: without its
+  // own digest there is nothing to verify the mount's file against, and an
+  // unverified file is not run (see sharedStorageStartCmd).
+  const sharedSha256 = bundledHandsSha256();
+  if (CLAW_DEPLOY_ROOT && sharedSha256) {
+    sources.push({ name: "shared_storage", cmd: sharedStorageStartCmd(baseEnv, sharedSha256, envFile) });
   }
   if (BRAIN_HTTP_URL) {
     sources.push({ name: "brain_http", cmd: brainDownloadStartCmd(baseEnv, envFile) });
@@ -372,6 +446,23 @@ function childIsolationEnv(): string {
 
 // Kept outside the synced, user-writable workspace.
 export const HANDS_STATE_DIR = "/tmp/.claw-hands";
+
+/**
+ * Where the verified copy of the shared-storage binary is kept and run from.
+ *
+ * In the state directory, which launchCmd and writeEnvFileCmd keep at 0700 and
+ * which already holds the private copy of the user's environment: only root
+ * can write there, so nothing else in the sandbox can swap the file between the
+ * hash check and the start, or plant a link at the path first. A path in /tmp
+ * itself would leave both open to any other user of the sandbox.
+ *
+ * The name is not free. EnvD tells Hands from user work by the basename of
+ * argv[0], `hands-binary` or `.hands-binary`; a Hands started from any other
+ * name would be counted as a job and hold its sandbox open past every idle
+ * window. The in-place restart (hands-restart.ts) finds a wedged Hands by this
+ * path as well.
+ */
+export const HANDS_SHARED_COPY_BINARY = `${HANDS_STATE_DIR}/hands-binary`;
 
 // Shell ids and PIDs must stay outside the all-runs-writable, externally synced workspace.
 export const HANDS_LOG_PATH = `${HANDS_STATE_DIR}/hands.log`;

@@ -217,9 +217,8 @@ test("a run with a lease claims it before it starts working", async () => {
 
 for (const identity of [
   { workloadId: "workload-1", platformKey: "private-key" },
-  { provider: "agent-sandbox" as const, sessionId: "router-session-1", sandboxName: "pod-1" },
 ]) {
-  test(`a later heartbeat reports the lazily attached ${identity.provider ?? "safe-workload"} handle`, async (t) => {
+  test("a later heartbeat reports the lazily attached e2b handle", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
     const { renewals } = await runScenario({
       lease: { url: "http://api.test/v1/internal/tasks/t-1/lease", token: "tok" },
@@ -232,8 +231,8 @@ for (const identity of [
     });
     assert.equal(renewals[0].sandbox, undefined);
     assert.deepEqual(renewals.at(-1)?.sandbox, {
-      provider: identity.provider ?? "safe-workload",
-      handle: identity.provider === "agent-sandbox" ? identity.sessionId : identity.workloadId,
+      provider: "e2b",
+      handle: identity.workloadId,
     });
     assert.ok(renewals.length > 1);
   });
@@ -262,7 +261,7 @@ test("a renewal sent while the sandbox is still provisioning names the pending w
       await settle();
       // What onProvisioned writes, field for field, while the provision is
       // still waiting on the pod -- no `provider`, which is why sandboxForLease
-      // has to fall back to safe-workload for it.
+      // has to fall back to e2b for it.
       await ctl.kv.put(handsSessionKey(SESSION), JSON.stringify({
         status: "pending",
         // Recorded by `makeOnProvisioned` alongside everything else, and what
@@ -290,9 +289,9 @@ test("a renewal sent while the sandbox is still provisioning names the pending w
 
   assert.equal(renewals[0].sandbox, undefined,
     "nothing was provisioned when the lease was taken, so there is nothing to name");
-  assert.deepEqual(renewals[1]?.sandbox, { provider: "safe-workload", handle: "workload-pending-1" },
+  assert.deepEqual(renewals[1]?.sandbox, { provider: "e2b", handle: "workload-pending-1" },
     "a run the cluster kills here must still leave the workload id on its row");
-  assert.deepEqual(renewals.at(-1)?.sandbox, { provider: "safe-workload", handle: "workload-ready" },
+  assert.deepEqual(renewals.at(-1)?.sandbox, { provider: "e2b", handle: "workload-ready" },
     "and the attached sandbox still wins once ensureHands has returned");
 });
 
@@ -602,6 +601,65 @@ test("a run that passes its self-fence while saving its work ended its turn but 
   assert.equal(completions[0].failed, false);
   assert.deepEqual(agentDone, [], "a stood-down run does not report the task done");
   assert.ok(!verdicts.includes("ack"), `verdicts: ${verdicts.join(", ")}`);
+});
+
+test("a run that stands down during its save does not park the sandbox it no longer owns", async (t) => {
+  // The park is a write to the session's shared entry, and a run that lost its
+  // lease may have a successor driving that sandbox: parking it would tell the
+  // fleet to stop pinging a sandbox in use (`handleLeaseLost`). The park that
+  // now comes before the save's finish is the run's own, so only while it holds.
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let fenced = false;
+  let parks = 0;
+  const { completions } = await runScenario({
+    lease: { url: "http://api.test/v1/internal/tasks/t-1/lease", token: "tok" },
+    // A sandbox the run opened and so has a handle to park.
+    identity: { provider: "e2b", workloadId: "wl-lease", platformKey: "pk" } as SandboxEntry,
+    async engineBehavior(extras) {
+      await extras?.attachHands?.();
+      return result();
+    },
+    overrides: {
+      lockPastSelfFence: (() => fenced) as never,
+      markHandsIdle: (async () => { parks++; return { outcome: "parked" }; }) as never,
+      syncWorkspaceToS3: (async () => {
+        fenced = true;
+        t.mock.timers.tick(SELF_FENCE_CHECK_MS);
+        return { uploaded: 1, totalFiles: 1, failedCount: 0, exhausted: false, empty: false };
+      }) as never,
+    },
+  });
+  assert.equal(completions.length, 1, "the turn had ended on the session");
+  assert.equal(parks, 0, "a stood-down run writes nothing to the shared entry");
+});
+
+test("the park before the save's finish asks the run's own lock again once its read is done", async (t) => {
+  // The ownership claim handed to the park reads the run's live state: true while
+  // the run holds its lock, false the moment the fence goes up, so a park that
+  // is mid-read when the run stands down writes nothing (markHandsIdle's own
+  // test pins that half).
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let fenced = false;
+  const asked: boolean[] = [];
+  await runScenario({
+    lease: { url: "http://api.test/v1/internal/tasks/t-1/lease", token: "tok" },
+    identity: { provider: "e2b", workloadId: "wl-lease", platformKey: "pk" } as SandboxEntry,
+    async engineBehavior(extras) {
+      await extras?.attachHands?.();
+      return result();
+    },
+    overrides: {
+      lockPastSelfFence: (() => fenced) as never,
+      markHandsIdle: (async (_kv: unknown, _sid: unknown, _known: unknown, opts?: { stillOwned?: () => boolean }) => {
+        asked.push(opts?.stillOwned?.() ?? false);
+        fenced = true;
+        t.mock.timers.tick(SELF_FENCE_CHECK_MS);
+        asked.push(opts?.stillOwned?.() ?? true);
+        return { outcome: "superseded" };
+      }) as never,
+    },
+  });
+  assert.deepEqual(asked, [true, false]);
 });
 
 test("a claimed doorbell's completion names the claim it holds", async () => {

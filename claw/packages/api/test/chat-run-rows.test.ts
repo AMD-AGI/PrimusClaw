@@ -82,6 +82,21 @@ test("opening a run records what it is and what it owns", async () => {
   assert.equal(metadata.message_id, INPUT.messageId, "how Brain refers to this run");
 });
 
+test("a run's own budget is recorded where the deadline stamp reads it, and the stamped deadline is handed back", async () => {
+  const deadline = new Date("2026-01-01T00:15:00.000Z");
+  let seen = stubDb((sql) => (/^INSERT INTO claw_tasks/.test(sql)
+    ? { rows: [{ task_id: "ktsk_x", deadline_at: deadline }], rowCount: 1 } : undefined));
+  const run = await openChatRun({ ...INPUT, budgetSec: 900 });
+  const metadata = JSON.parse(seen[0].params.find((p) => typeof p === "string" && p.includes("message_id")) as string);
+  assert.deepEqual(metadata.derived, { budget_sec: 900 });
+  assert.equal(run?.deadlineAt, deadline.toISOString());
+
+  seen = stubDb();
+  await openChatRun(INPUT);
+  const plain = JSON.parse(seen[0].params.find((p) => typeof p === "string" && p.includes("message_id")) as string);
+  assert.equal(plain.derived, undefined, "a run that declares nothing takes the chat default");
+});
+
 test("a fat run is marked as one and opens with an armed receipt", async () => {
   // The marker is positive rather than inferred: it decides which reapers may
   // touch the row, and a fat row that carried no marker would be

@@ -39,7 +39,6 @@ function provider(result: SessionDestroyResult = { complete: true, found: 0, del
   return {
     calls,
     deps: {
-      multiNodeAvailable: () => true,
       destroyForSession: async (sessionId: string, opts: { platformKey: string }) => {
         calls.push({ sessionId, platformKey: opts.platformKey });
         return result;
@@ -106,55 +105,27 @@ test("an unreadable store is not read as an absent binding", async () => {
   assert.deepEqual(p.calls, []);
 });
 
-test("a deployment without SaFE has nothing to destroy and reads nothing", async () => {
-  bindStore({ getError: new Error("must not be read") });
-  const p = provider();
-
-  const result = await destroySessionCompute(SID, "", { ...p.deps, multiNodeAvailable: () => false });
-
-  assert.deepEqual(result, { complete: true, found: 0, deleted: 0 });
-});
-
-test("the binding's workspace goes with the key, whichever key it is", async () => {
-  bindStore({ entry: { workloadId: "w1", platformKey: "binding-key", namespace: "pool-cpu" } });
-  const seen: Array<{ platformKey: string; workspaces: string[] }> = [];
-  const deps = {
-    multiNodeAvailable: () => true,
-    destroyForSession: async (_sid: string, opts: { platformKey: string; workspaces: string[] }) => {
-      seen.push(opts);
-      return { complete: true, found: 0, deleted: 0 };
-    },
-  };
-
-  await destroySessionCompute(SID, "", deps);
-  await destroySessionCompute(SID, "caller-key", deps);
-
-  assert.deepEqual(seen, [
-    { platformKey: "binding-key", workspaces: ["pool-cpu"] },
-    { platformKey: "caller-key", workspaces: ["pool-cpu"] },
-  ]);
-});
-
-test("a non-admin session's teardown completes through the real provider", async (t) => {
-  // The whole path that parked sessions as cleanup_incomplete_parked: the binding names pool-cpu, the
-  // key may list only there, and the provider must ask there.
-  const { SafeMultiNodeProvider } = await import("../src/sandbox/multi-node/safe-provider.js");
-  bindStore({ entry: { workloadId: "w1", platformKey: "user-key", namespace: "pool-cpu" } });
+test("a session's teardown completes through the real provider with the binding's key", async (t) => {
+  const { E2bMultiNodeProvider } = await import("../src/sandbox/multi-node/e2b-provider.js");
+  bindStore({ entry: { workloadId: "sbx-1", platformKey: "user-key", namespace: "pool-cpu" } });
   const original = globalThis.fetch;
+  const listed: string[] = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     if ((init?.method ?? "GET") === "DELETE") return new Response(null, { status: 204 });
-    const ws = new URL(String(input), "http://safe.test").searchParams.get("workspaceId");
-    if (ws !== "pool-cpu") return new Response("{}", { status: 403 });
-    return new Response(JSON.stringify({ totalCount: 1, items: [{ workloadId: "w1", phase: "running" }] }), { status: 200 });
+    const headers = new Headers(init?.headers);
+    if (headers.get("X-API-Key") !== "user-key") return new Response("{}", { status: 401 });
+    listed.push(new URL(String(input), "http://e2b.test").searchParams.get("metadata") ?? "");
+    const metadata = { "agent-sandbox.io/label.primus-claw/component": "hands" };
+    return new Response(JSON.stringify([{ sandboxID: "sbx-1", metadata }]), { status: 200 });
   }) as typeof globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
 
   const result = await destroySessionCompute(SID, "", {
-    multiNodeAvailable: () => true,
-    destroyForSession: (sid, opts) => new SafeMultiNodeProvider().destroyForSession(sid, opts),
+    destroyForSession: (sid, opts) => new E2bMultiNodeProvider().destroyForSession(sid, opts),
   });
 
   assert.deepEqual(result, { complete: true, found: 1, deleted: 1 });
+  assert.deepEqual(listed, [`agent-sandbox.io%2Flabel.primus-claw%2Fsession-id=${SID}`]);
 });
 
 test("a failed lookup is asked again before the teardown is called incomplete", async () => {
@@ -169,7 +140,6 @@ test("a failed lookup is asked again before the teardown is called incomplete", 
   let calls = 0;
 
   const result = await destroySessionCompute(SID, "caller-key", {
-    multiNodeAvailable: () => true,
     destroyForSession: async () => answers[calls++],
     sleep: async (ms) => { waits.push(ms); },
   });
@@ -184,7 +154,6 @@ test("a lookup that keeps failing is retried a bounded number of times, and a re
   let lookups = 0;
   const waits: number[] = [];
   const failed = await destroySessionCompute(SID, "caller-key", {
-    multiNodeAvailable: () => true,
     destroyForSession: async () => { lookups += 1; return { complete: false, reason: "lookup_failed", found: 0, deleted: 0 }; },
     sleep: async (ms) => { waits.push(ms); },
   });
@@ -194,7 +163,6 @@ test("a lookup that keeps failing is retried a bounded number of times, and a re
 
   let deletes = 0;
   const refused = await destroySessionCompute(SID, "caller-key", {
-    multiNodeAvailable: () => true,
     destroyForSession: async () => { deletes += 1; return { complete: false, reason: "delete_failed", found: 1, deleted: 0 }; },
     sleep: async () => { throw new Error("must not wait"); },
   });

@@ -82,26 +82,50 @@ describe("the review for a colleague", () => {
 });
 
 describe("the assistant's settings", () => {
+  const ASSISTANT_ON: Env = { ASSISTANT_ENABLED: "1", TEAMS_ASSISTANT_UNDERSTANDING: "on" };
+
   it("off by default and on only for the people listed", () => {
     assert.deepEqual([...settings().assistant.understandingUsers], []);
+    assert.equal(settings().assistant.understandingAll, false);
     assert.deepEqual([...settings({ TEAMS_ASSISTANT_UNDERSTANDING_USERS: "AAD-Y" }).assistant.understandingUsers], []);
+    assert.equal(settings({ TEAMS_ASSISTANT_UNDERSTANDING_USERS: "*" }).assistant.understandingAll, false);
     const on = settings({
-      ASSISTANT_ENABLED: "1",
-      TEAMS_ASSISTANT_UNDERSTANDING: "on",
+      ...ASSISTANT_ON,
       TEAMS_ASSISTANT_UNDERSTANDING_USERS: "AAD-Y, aad-w,",
     });
     assert.deepEqual(new Set(on.assistant.understandingUsers), new Set(["aad-y", "aad-w"]));
+    assert.equal(on.assistant.understandingAll, false);
     const fromAssistant = settings({
       ASSISTANT_ENABLED: "1",
       ASSISTANT_USERS: "AAD-Z",
       TEAMS_ASSISTANT_UNDERSTANDING: "on",
     });
     assert.deepEqual([...fromAssistant.assistant.understandingUsers], ["aad-z"]);
+    assert.equal(fromAssistant.assistant.understandingAll, false);
+  });
+
+  it("on with no names and the assistant on for everybody is everybody, as a flag and not a list, and the worker starts", () => {
+    for (const names of [undefined, "", "  ", " , ,", "*", " * ", "aad-y, *"]) {
+      const all = settings({
+        ...ASSISTANT_ON,
+        ...(names === undefined ? {} : { PA_ASSISTANT_UNDERSTANDING_USERS: names }),
+      }).assistant;
+      assert.equal(all.understandingAll, true, JSON.stringify(names));
+      assert.deepEqual([...all.understandingUsers], [], JSON.stringify(names));
+    }
+  });
+
+  it('"*" is everybody the assistant is on for: ASSISTANT_USERS still limits it', () => {
+    const limited = settings({ ...ASSISTANT_ON, ASSISTANT_USERS: "AAD-Z", PA_ASSISTANT_UNDERSTANDING_USERS: "*" });
+    assert.equal(limited.assistant.understandingAll, true);
+    assert.deepEqual([...limited.assistant.users], ["aad-z"]);
+    assert.deepEqual([...limited.assistant.understandingUsers], []);
   });
 
   const cannot: Array<[Env, string]> = [
     [{ TEAMS_ASSISTANT_UNDERSTANDING: "on", TEAMS_ASSISTANT_UNDERSTANDING_USERS: "aad-y" }, "needs ASSISTANT_ENABLED"],
-    [{ ASSISTANT_ENABLED: "1", TEAMS_ASSISTANT_UNDERSTANDING: "on" }, "names nobody"],
+    [{ TEAMS_ASSISTANT_UNDERSTANDING: "on" }, "needs ASSISTANT_ENABLED"],
+    [{ TEAMS_ASSISTANT_UNDERSTANDING: "on", PA_ASSISTANT_UNDERSTANDING_USERS: "*" }, "needs ASSISTANT_ENABLED"],
     [
       { ASSISTANT_ENABLED: "1", TEAMS_ASSISTANT_UNDERSTANDING: "shadow", TEAMS_ASSISTANT_UNDERSTANDING_USERS: "aad-y" },
       "on or off",

@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+import { retiredDeployModeProblem } from "@claw/utils";
 import Fastify from "fastify";
 import {
   StringCodec,
@@ -20,6 +21,7 @@ import {
 import { keepalivePingsPerSweep, keepaliveSweepCeilingSec } from "./sandbox/keepalive.js";
 import { toolTimeoutCeilingSec } from "./tools/hands.js";
 import { rosterDeps } from "./sandbox/roster-store.js";
+import { sandboxRouterBases } from "./sandbox/sandbox-router.js";
 import { bindAdmission } from "./sandbox/admission.js";
 import { initA2ARegistry } from "./clients/a2a.js";
 import { initSystemEnvCache } from "./infra/system-env.js";
@@ -36,6 +38,7 @@ import {
   MAX_CONCURRENT, MAX_RESIDENT, TASK_POISON_DELIVERY_COUNT, AUTH_INTERNAL_TOKEN,
   SAFE_API_URL,
   BRAIN_BUNDLED_HANDS_BINARY,
+  CLAW_DEPLOY_ROOT,
   BRAIN_VERSION,
   BRAIN_REGISTRY_BUCKET, BRAIN_REGISTRY_TTL_MS, BRAIN_TOMBSTONES_BUCKET,
   LOCK_REFRESH_INTERVAL_MS, TASK_LOCK_DEAD_HOLDER_MS,
@@ -60,11 +63,12 @@ import {
 } from "./config.js";
 import { existsSync, createReadStream } from "fs";
 import { initDagHandles } from "./sandbox/handles.js";
+import { primeBundledHandsSha256 } from "./sandbox/hands-digest.js";
 import { initBgHandleRows } from "./sandbox/bg-row-store.js";
 import {
   assertReservedKeysFree, bindHandsKv, isValidHandsToken,
 } from "./sandbox/registry.js";
-import { getMultiNodeProvider, multiNodeAvailable } from "./sandbox/multi-node/factory.js";
+import { getMultiNodeProvider } from "./sandbox/multi-node/factory.js";
 import type { SessionDestroyResult } from "./sandbox/multi-node/types.js";
 import { destroySessionCompute } from "./sandbox/session-compute-teardown.js";
 import { installSessionCleanupSubscribers } from "./sandbox/session-cleanup-subscriber.js";
@@ -548,6 +552,16 @@ function validateStartupConfig(): void {
     );
   }
 
+  const deployModeProblem = retiredDeployModeProblem();
+  if (deployModeProblem !== null) {
+    logger.error({ CLAW_DEPLOY_MODE: process.env.CLAW_DEPLOY_MODE }, `startup.deploy_mode_refused: ${deployModeProblem}`);
+    process.exit(1);
+  }
+  if (sandboxRouterBases().length === 0) {
+    logger.error("startup.sandbox_router_missing: SANDBOX_ROUTER_URL is required");
+    process.exit(1);
+  }
+
   // Same reasoning as the API's copy: a value that was set and then refused
   // means the process is running on a default nobody chose.
   const refused = envSettingProblems();
@@ -724,7 +738,6 @@ async function teardownDeletedSession(sid: string, payload: Uint8Array): Promise
   let failureReason: SessionCleanupIncompleteReason | undefined;
   try {
     const destroyed: SessionDestroyResult = await destroySessionCompute(sid, offeredKey, {
-      multiNodeAvailable,
       destroyForSession: (sessionId, opts) => getMultiNodeProvider().destroyForSession(sessionId, opts),
     });
     complete = destroyed.complete;
@@ -907,6 +920,14 @@ async function main(): Promise<void> {
   // refuses its own configuration must refuse it while it is still holding
   // nothing.
   const capacity = proveKeepaliveCapacity();
+  // The Hands binary on shared storage is run only as a copy that hashes to this Brain's own
+  // (sandbox/hands-digest.ts), so the digest is taken before anything can start a sandbox. Not
+  // taken where there is no shared storage: nothing would use it.
+  if (CLAW_DEPLOY_ROOT) {
+    const handsSha256 = await primeBundledHandsSha256();
+    if (handsSha256) logger.info({ sha256: handsSha256 }, "brain.hands_digest.ready");
+    else logger.warn({ path: BRAIN_BUNDLED_HANDS_BINARY }, "brain.hands_digest.unavailable: the shared-storage Hands source is off");
+  }
   // Off unless IDENTITY_CLIENT_ENABLED is set; nothing in Brain uses it yet.
   startIdentityClient(logger);
   const jsm = await initializeInfrastructure();

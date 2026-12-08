@@ -41,7 +41,7 @@ describe("a session's delete ends its app runs' grants and leaves the outcome re
   const sql = async (text: string, params: unknown[] = []) => (await c.app.db.db.query(text, params)).rows as any[];
 
   before(async () => {
-    c = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", CLAW_DEPLOY_MODE: "kubernetes", LLM_KEY_SOURCE: "virtualKey" });
+    c = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", LLM_KEY_SOURCE: "virtualKey" });
     teardown = await import("../src/sessions/teardown.js");
     Object.assign(original, teardown.teardownPorts, { signer: teardown.teardownGrantSigner?.current });
   });

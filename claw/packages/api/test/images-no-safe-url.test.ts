@@ -13,7 +13,6 @@ import Fastify from "fastify";
 
 test("an unset SAFE_API_URL is 503 images_unavailable, not an empty list", async () => {
   delete process.env.SAFE_API_URL;
-  process.env.CLAW_DEPLOY_MODE = "safe";
   delete process.env.CLAW_INSECURE_DEV_AUTH;
   const app = Fastify();
   try {

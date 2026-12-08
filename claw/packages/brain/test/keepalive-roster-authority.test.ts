@@ -37,7 +37,7 @@ const CONFIG: RosterConfig = {
 const CAPACITY = { ceiling: CONFIG.ceiling, reconciliationReserve: CONFIG.reconciliationReserve };
 
 const entry = (workloadId: string, over: Record<string, unknown> = {}) => JSON.stringify({
-  status: "ready", provider: "safe-workload", workloadId,
+  status: "ready", provider: "e2b", workloadId,
   platformKey: "pk", namespace: "ns",
   handsUrl: `http://${workloadId}:9100/mcp`, token: "tok",
   ...over,
@@ -121,7 +121,7 @@ test("one physical sandbox named twice takes one slot and one ping", async () =>
     countActiveShells: async () => 1,
     listDagHandles: async () => [["dag-root-1", {
       primary: {
-        workload_id: "wl-shared", platform_key: "pk", provider: "safe-workload",
+        workload_id: "wl-shared", platform_key: "pk", provider: "e2b",
         hands_url: "http://wl-shared:9100/mcp", namespace: "ns",
       },
     }]],

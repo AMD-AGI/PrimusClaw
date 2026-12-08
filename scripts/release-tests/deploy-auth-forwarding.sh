@@ -21,7 +21,8 @@ chmod +x "$tmp/bin/kubectl"
 
 cat >"$tmp/repo/sandbox/deploy/scripts/install.sh" <<'EOF'
 #!/usr/bin/env bash
-printf 'SAFE_API_URL=%s\n' "${SAFE_API_URL:-}" >"$CAPTURE"
+printf 'IDENTITY_INTROSPECT_URL=%s\n' "${IDENTITY_INTROSPECT_URL:-}" >"$CAPTURE"
+printf 'IDENTITY_TOKEN_URL=%s\n' "${IDENTITY_TOKEN_URL:-}" >>"$CAPTURE"
 printf 'ALLOW_INSECURE_NO_AUTH=%s\n' "${ALLOW_INSECURE_NO_AUTH:-}" >>"$CAPTURE"
 printf 'EGRESS_ENABLED=%s\n' "${EGRESS_ENABLED:-}" >>"$CAPTURE"
 printf 'EGRESS_EXTRA_BLOCKED_CIDRS=%s\n' "${EGRESS_EXTRA_BLOCKED_CIDRS:-}" >>"$CAPTURE"
@@ -34,6 +35,7 @@ chmod +x "$tmp/repo/sandbox/deploy/scripts/install.sh"
 cat >"$tmp/repo/claw/deploy/deploy.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'SANDBOX_ROUTER_AUTH_ENABLED=%s\n' "${SANDBOX_ROUTER_AUTH_ENABLED:-}" >"$CAPTURE.claw"
+printf 'E2B_API_URL=%s\n' "${E2B_API_URL:-}" >>"$CAPTURE.claw"
 exit 0
 EOF
 chmod +x "$tmp/repo/claw/deploy/deploy.sh"
@@ -49,25 +51,29 @@ common_env=(
 )
 
 capture="$tmp/safe.env"
-env "${common_env[@]}" CAPTURE="$capture" SAFE_API_URL="https://safe.example" \
+env "${common_env[@]}" CAPTURE="$capture" IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
   bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null
-grep -qx 'SAFE_API_URL=https://safe.example' "$capture"
+grep -qx 'IDENTITY_INTROSPECT_URL=https://identity.example/oauth/introspect' "$capture"
+grep -qx 'IDENTITY_TOKEN_URL=' "$capture"
 grep -qx 'ALLOW_INSECURE_NO_AUTH=' "$capture"
 grep -qx 'EGRESS_ENABLED=false' "$capture"
 grep -qx 'EGRESS_EXTRA_BLOCKED_CIDRS=10.0.0.0/8,192.168.0.0/16' "$capture"
 grep -qx 'SANDBOX_EXTRA_CA_CONFIGMAP=' "$capture"
 # A Router installed with auth tells Claw so.
 grep -qx 'SANDBOX_ROUTER_AUTH_ENABLED=true' "$capture.claw"
+# Claw reaches the E2B API of the Router installed here.
+grep -qx 'E2B_API_URL=http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080' "$capture.claw"
 
 capture="$tmp/extra-ca.env"
-env "${common_env[@]}" CAPTURE="$capture" SAFE_API_URL="https://auth.example" \
+env "${common_env[@]}" CAPTURE="$capture" IDENTITY_INTROSPECT_URL="https://auth.example/oauth/introspect" IDENTITY_TOKEN_URL="https://auth.example/oauth/token" \
   SANDBOX_EXTRA_CA_CONFIGMAP=org-ca SANDBOX_WORKLOAD_NAMESPACE=agents \
   bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null
+grep -qx 'IDENTITY_TOKEN_URL=https://auth.example/oauth/token' "$capture"
 grep -qx 'SANDBOX_EXTRA_CA_CONFIGMAP=org-ca' "$capture"
 grep -qx 'SANDBOX_EXTRA_CA_NAMESPACES=agents' "$capture"
 
 cat >"$tmp/profile.env" <<'EOF'
-SAFE_API_URL=https://profile-safe.example
+IDENTITY_INTROSPECT_URL=https://profile-identity.example/oauth/introspect
 STORAGE_CLASS=profile-sc
 EOF
 chmod 600 "$tmp/profile.env"
@@ -75,11 +81,11 @@ capture="$tmp/profile-capture.env"
 env "${common_env[@]}" CAPTURE="$capture" \
   bash "$tmp/repo/deploy/deploy.sh" --config "$tmp/profile.env" \
   --yes --skip-litellm --skip-sandbox-check >/dev/null
-grep -qx 'SAFE_API_URL=https://profile-safe.example' "$capture"
+grep -qx 'IDENTITY_INTROSPECT_URL=https://profile-identity.example/oauth/introspect' "$capture"
 grep -qx 'DRY_RUN=' "$capture"
 
 cat >"$tmp/unsafe-profile.env" <<'EOF'
-SAFE_API_URL=https://profile-safe.example
+IDENTITY_INTROSPECT_URL=https://profile-identity.example/oauth/introspect
 DRY_RUN=true
 REPO_ROOT=/tmp/not-the-repository
 EOF
@@ -108,14 +114,22 @@ fi
 capture="$tmp/insecure.env"
 env "${common_env[@]}" CAPTURE="$capture" \
   bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check --insecure-sandbox >/dev/null
-grep -qx 'SAFE_API_URL=' "$capture"
+grep -qx 'IDENTITY_INTROSPECT_URL=' "$capture"
 grep -qx 'ALLOW_INSECURE_NO_AUTH=true' "$capture"
 grep -qx 'SANDBOX_ROUTER_AUTH_ENABLED=false' "$capture.claw"
 
 capture="$tmp/explicit-router-auth.env"
-env "${common_env[@]}" CAPTURE="$capture" SAFE_API_URL="https://safe.example" SANDBOX_ROUTER_AUTH_ENABLED=false \
+env "${common_env[@]}" CAPTURE="$capture" IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" SANDBOX_ROUTER_AUTH_ENABLED=false \
+  SANDBOX_NAMESPACE=sbx-system \
   bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null
 grep -qx 'SANDBOX_ROUTER_AUTH_ENABLED=false' "$capture.claw"
+grep -qx 'E2B_API_URL=http://agent-sandbox-router.sbx-system.svc.cluster.local:8080' "$capture.claw"
+
+capture="$tmp/explicit-e2b.env"
+env "${common_env[@]}" CAPTURE="$capture" IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
+  E2B_API_URL=https://e2b.example \
+  bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null
+grep -qx 'E2B_API_URL=https://e2b.example' "$capture.claw"
 
 if env "${common_env[@]}" CAPTURE="$tmp/missing.env" \
   bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null 2>&1; then

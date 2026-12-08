@@ -128,6 +128,20 @@ func (c *Client) CanUseWorkspace(ctx context.Context, tok identity.Token, ws str
 	return c.Allowed(ctx, tok.Subject, reviewGroups(tok), workspaceUse(ws))
 }
 
+// workspacePrivileged is the review for privileged sandboxes in one named workspace.
+func workspacePrivileged(name string) authorizationv1.ResourceAttributes {
+	return authorizationv1.ResourceAttributes{Group: "amd.com", Resource: "workspaces", Name: name, Verb: "privileged"}
+}
+
+// CanUsePrivileged reports whether the subject may run privileged sandboxes in workspace ws.
+// An empty name is rejected.
+func (c *Client) CanUsePrivileged(ctx context.Context, tok identity.Token, ws string) (bool, error) {
+	if ws == "" {
+		return false, ErrEmptyWorkspace
+	}
+	return c.Allowed(ctx, tok.Subject, reviewGroups(tok), workspacePrivileged(ws))
+}
+
 // CanUseAllWorkspaces reports whether the subject may use any workspace.
 // It is the only review that leaves the workspace name empty.
 func (c *Client) CanUseAllWorkspaces(ctx context.Context, tok identity.Token) (bool, error) {

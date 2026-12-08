@@ -10,7 +10,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-delete process.env.CLAW_DEPLOY_MODE;
 delete process.env.CLAW_AUTH_PROVIDER;
 delete process.env.CLAW_INSECURE_DEV_AUTH;
 delete process.env.CLAW_PLATFORM_ACCESS_ROLES;

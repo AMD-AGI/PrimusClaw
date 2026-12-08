@@ -40,6 +40,7 @@ import {
 } from "../events/store.js";
 import { metrics } from "../infra/metrics.js";
 import { teardownSession, TeardownRefused } from "../sessions/teardown.js";
+import { sessionHoldsArtifacts } from "../code-changes/store.js";
 import pino from "pino";
 import { sandboxWorkspaceRefusal } from "../tasks/sandbox-workspaces.js";
 import { storableJson, storableText } from "@claw/utils";
@@ -965,10 +966,13 @@ function registerAnthropicSessionWriteRoutes(app: FastifyInstance): void {
     const userId = user?.userId ?? "default";
     const sessionId = req.params.id;
     const existing = (await db.query(
-      "SELECT user_id FROM claw_sessions WHERE session_id = $1 AND deleted_at IS NULL",
+      "SELECT user_id, (config->'code_change') IS NOT NULL AS code_change FROM claw_sessions WHERE session_id = $1 AND deleted_at IS NULL",
       [sessionId],
     )).rows[0];
     if (!existing || existing.user_id !== userId) return sendError(reply, 404, "not_found_error", "session not found");
+    if (existing.code_change === true && await sessionHoldsArtifacts(sessionId)) {
+      return sendError(reply, 409, "invalid_request_error", "code_change_artifacts_held");
+    }
 
     // The same deletion the standard endpoint runs. This used to publish a bare
     // interrupt and soft-delete the row, which stops the task but leaves the

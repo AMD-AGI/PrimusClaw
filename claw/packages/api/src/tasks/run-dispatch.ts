@@ -27,6 +27,7 @@ import {
 } from "./chat-run.js";
 import { RUN_CREDENTIALS_FIELD, gpuNodesFromSpec, stripRunSecrets, wantsSandboxFromSpec } from "./run-spec.js";
 import { credentialsFromTask, sealRunCredentials } from "./run-secrets.js";
+import { declaredBudgetSec } from "./run-budget.js";
 
 const logger = pino({ name: "run-dispatch" });
 
@@ -141,6 +142,7 @@ async function openAdmittedRun(
     pluginId: input.pluginId,
     sandboxImage: input.sandboxImage,
     spec: persistableSpec(input.task),
+    budgetSec: declaredBudgetSec(input.task),
     status: "queued",
     issueLease: false,
     client,

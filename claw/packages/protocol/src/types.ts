@@ -5,6 +5,7 @@ import type { RunTimeReport } from "./run-time.js";
 
 import type { EnvironmentTopology } from "./topology.js";
 import type { SessionRepo } from "./session-repo.js";
+import type { CodeChangeTurn } from "./code-change.js";
 import type { SandboxPlacement } from "./sandbox-placement.js";
 
 /** The reasoning efforts every provider Brain speaks to accepts under the same name. */
@@ -207,7 +208,7 @@ export interface RunLeaseRequest {
    * with no sandbox attached, and a Brain predating the field, both send none
    * -- the endpoint refuses a malformed value rather than inferring one.
    */
-  sandbox?: { provider: "safe-workload" | "agent-sandbox"; handle: string };
+  sandbox?: { provider: "e2b" | "agent-sandbox"; handle: string };
   lease_seconds?: number;
   phase?: RunPhase;
   wait_reason?: RunWaitReason;
@@ -364,6 +365,13 @@ export interface ExecuteRequest {
    */
   files_workspace_required?: boolean;
 
+  /**
+   * The code change this turn is an attempt of (`code-change.ts`), from the session's `config.code_change`. Brain puts the
+   * bound repository at its commit and places its input files before the model is asked anything, and copies the patch,
+   * result and verification files to the store when the loop ends. Absent for every other session.
+   */
+  code_change?: CodeChangeTurn;
+
   // ── Execution mode ────────────────────────────────────────────────────
   /** Defaults to "llm" when omitted (legacy chat path). */
   mode?: TaskMode;
@@ -409,7 +417,7 @@ export interface ExecuteRequest {
    * `"review"`: a review one person asked another to make, run as the reviewer (the API's `review-profile.ts`). The run gets a fixed
    * profile whatever else the request carries: the review tools and the sandbox's file and shell tools only (Brain applies the same
    * allow-list again), no skills, memory, plugins, stored variables or extra MCP servers, and it is marked `withhold_sandbox_keys`. Its
-   * sandbox is built in the deployment's CPU sandbox workspace (SANDBOX_CPU_NAMESPACE; AGENT_SANDBOX_NAMESPACE in Kubernetes mode), never
+   * sandbox is built in the deployment's CPU sandbox workspace (SANDBOX_CPU_NAMESPACE), never
    * a workspace the request names, a multi-node cluster's or a GPU workspace, and is created with `useWorkspaceStorage: false`, so SaFE
    * mounts neither the owner's directory nor the workspace's volumes. Absent: a session like any other.
    */

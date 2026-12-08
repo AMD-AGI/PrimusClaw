@@ -26,16 +26,16 @@ const SESSION = "sess-counters";
 const KEY = `hands.${SESSION}`;
 
 const provider = {
-  kind: "safe-workload",
+  kind: "e2b",
   async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   async get() { return { running: true, healthy: true }; },
   async stop() {},
 } as unknown as SandboxProvider;
-bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+bindSandboxProviders({ safeWorkload: provider });
 
 const deleted: string[] = [];
 let value = sc.encode(JSON.stringify({
-  status: "ready", provider: "safe-workload", workloadId: "wl-c",
+  status: "ready", provider: "e2b", workloadId: "wl-c",
   platformKey: "pk", namespace: "ns",
   handsUrl: "http://sandbox:9100/mcp", token: "tok",
   keepalive: false, idleSince: 0,

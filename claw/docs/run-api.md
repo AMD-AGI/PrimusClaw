@@ -105,7 +105,7 @@ never became usable records one of the provisioning codes --
 `sandbox_envd_exited`, `sandbox_timed_out`, `sandbox_pending_timeout`, `sandbox_unschedulable`,
 `sandbox_start_timeout`,
 `sandbox_status_unreadable`, `sandbox_gone`, `sandbox_create_failed`, `sandbox_rejected`,
-`sandbox_workspace_forbidden`,
+`sandbox_quota_exceeded`, `sandbox_workspace_forbidden`,
 `sandbox_image_missing`, `sandbox_auth_missing`, `sandbox_template_missing`,
 `sandbox_health_failed`, `sandbox_bootstrap_failed` -- and nothing in it executed.
 
@@ -113,7 +113,8 @@ A run whose turn asked for a sandbox and never got one is `failed` with the code
 attempt even when its agent went on to answer without one: the answer is in the session, but
 none of the work that needed the sandbox ran. That covers a create the platform refused
 (`sandbox_rejected`: any 4xx but 403, 408, 425 and 429, such as an admission webhook's denial;
-it is not sent again within the run), a create that failed (`sandbox_create_failed`: a 5xx, a 408,
+it is not sent again within the run), a used-up per-person sandbox or GPU quota
+(`sandbox_quota_exceeded`: a 429 `grant_quota_exceeded`; not sent again within the run), a create that failed (`sandbox_create_failed`: a 5xx, a 408,
 425 or 429, or no answer; such a create is retried, and the run fails with this code once it has
 no retry left, or reaches its deadline while the create is failing), a workload that failed before it was ready (its terminal code, such as
 `sandbox_workload_terminal`), and no capacity (`sandbox_unschedulable`, `sandbox_pending_timeout`,
@@ -259,7 +260,7 @@ one whose sandboxes the platform keeps taking away:
 | `cancelled` | The run was cancelled, or its session was deleted. |
 | `task_closed` | The run's task was closed by something other than the run (for example the lost-worker reaper) before the application ended. |
 | `no_exit_record` | The run ended with no exit record. |
-| `sandbox_rejected` | The platform refused to create the sandbox (`sandbox_rejected`, such as an admission webhook's quota denial, or the account or workspace refused: `sandbox_workspace_forbidden`, `sandbox_workspace_not_allowed`, `sandbox_placement_invalid`). |
+| `sandbox_rejected` | The platform refused to create the sandbox (`sandbox_rejected`, such as an admission webhook's quota denial, or the account or workspace refused: `sandbox_workspace_forbidden`, `sandbox_workspace_not_allowed`, `sandbox_placement_invalid`, or the quota used up: `sandbox_quota_exceeded`). |
 | `sandbox_create_failed` | Every request to create the sandbox failed (a 5xx, or no answer) until the run reached its deadline. |
 | `sandbox_unschedulable` | No node would take the sandbox (`sandbox_unschedulable`), or it waited for capacity past the ceiling (`sandbox_pending_timeout`). |
 | `sandbox_start_timeout` | The sandbox was scheduled but did not become ready in time. |

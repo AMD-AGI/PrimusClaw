@@ -19,7 +19,7 @@ const {
   parseRouterBases, isConnectFailure, fetchThroughRouters, withRouterFailover,
   resetRouterPreferenceForTest, sandboxRouterBases, handsViaRouter, safeHandsBaseUrl,
 } = await import("../src/sandbox/sandbox-router.js");
-const { SafeWorkloadProvider } = await import("../src/sandbox/safe-workload-provider.js");
+const { E2bSandboxProvider } = await import("../src/sandbox/e2b-sandbox-provider.js");
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -130,8 +130,8 @@ test("exec moves to the next Router base when the first refuses, and runs once",
     if (new URL(String(input)).host === "r1.test") throw refused();
     return { ok: true, status: 200, json: async () => ({ exit_code: 0, stdout: "hi\n", stderr: "" }) } as Response;
   }) as typeof fetch;
-  const inst = { provider: "safe-workload" as const, id: "wl-1", sandboxName: "wl-1", namespace: "ns", handsBaseUrl: "", platformKey: "pk" };
-  const r = await new SafeWorkloadProvider().exec(inst, "echo hi", "5s");
+  const inst = { provider: "e2b" as const, id: "wl-1", sandboxName: "wl-1", namespace: "ns", handsBaseUrl: "", platformKey: "pk" };
+  const r = await new E2bSandboxProvider().exec(inst, "echo hi", "5s");
   assert.deepEqual(r, { exitCode: 0, stdout: "hi\n", stderr: "" });
   assert.deepEqual(seen, [
     "POST http://r1.test/v1/namespaces/ns/code-interpreters/wl-1/invocations/api/execute",
@@ -142,8 +142,8 @@ test("exec moves to the next Router base when the first refuses, and runs once",
 test("exec is not re-sent when the connection broke after it opened", async () => {
   const seen: string[] = [];
   globalThis.fetch = (async (input: unknown) => { seen.push(String(input)); throw reset(); }) as typeof fetch;
-  const inst = { provider: "safe-workload" as const, id: "wl-1", sandboxName: "wl-1", namespace: "ns", handsBaseUrl: "", platformKey: "pk" };
-  await assert.rejects(() => new SafeWorkloadProvider().exec(inst, "echo hi", "5s"));
+  const inst = { provider: "e2b" as const, id: "wl-1", sandboxName: "wl-1", namespace: "ns", handsBaseUrl: "", platformKey: "pk" };
+  await assert.rejects(() => new E2bSandboxProvider().exec(inst, "echo hi", "5s"));
   assert.equal(seen.length, 1);
 });
 

@@ -28,7 +28,6 @@ secret:
   authInternalToken: release-test-internal-token
   userEnvEncryptionKey: 01234567890123456789012345678901
   natsPassword: release-test-nats-password
-  clawDeployMode: release-test
   llmApiStyle: anthropic
   anthropicBaseUrl: https://llm.release.example
   openaiBaseUrl: https://llm.release.example/v1

@@ -11,8 +11,10 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { turnAsksPerson } from "@claw/protocol";
 import {
-  END_SENTENCE_MAX, END_SUMMARY_MAX, terminalAskSummary, terminalAttachCommand, terminalEarlierLeads, terminalEndNotice, terminalEndSummary,
+  END_SENTENCE_MAX, END_SUMMARY_MAX, terminalAskedCounted, terminalAskSummary, terminalAttachCommand, terminalEarlierLeads, terminalEndNotice,
+  terminalEndSummary,
 } from "../src/assistant/remote-items.js";
 
 /** An answer as an agent writes one: what it did first, then the details, then what comes next. */
@@ -143,6 +145,31 @@ test("an earlier question whose words the connector no longer carries is still s
   assert.equal(terminalEndNotice({ ...WHERE, lang: "en" }, 3, false, "", { summary: "", more: false }, null, [{ kind: "failed", text: "", count: 3 }]),
     "[ops] finished · dev-pod · ops/tools · terminal idle · #3\n3 earlier turns stopped with an error; see the terminal\nMute: /approvals mute #3");
   assert.deepEqual(terminalEarlierLeads([{ text: "构建通过。", failed: false }], 0, 0), [], "nothing asked or failed: nothing leads");
+});
+
+test("the connector's count of earlier questions is dropped only when every carried text is whole, not cut", () => {
+  // The connector counts a question on an earlier turn's whole message, then carries only its last 400 units ("…" first). A last
+  // paragraph that is mostly markup can put the question in the part that was cut: the copy read here no longer shows it.
+  const whole = `需要你确认这几项：${" **x**".repeat(73)}`;
+  const cut = `…${whole.slice(-399)}`;
+  assert.equal(cut.length, 400);
+  assert.equal(turnAsksPerson(whole), true, "the connector counted this turn's question");
+  assert.equal(turnAsksPerson(cut), false, "and the carried copy does not show it");
+  assert.deepEqual(terminalEarlierLeads([{ text: cut, failed: false }], terminalAskedCounted(2, [{ text: cut }], 1), 0),
+    [{ kind: "asked", text: "", count: 1 }], "so the count stands, and the run is pushed");
+
+  // Every earlier turn's words carried and whole (a patrol's "现在没有需要你决定的事"): read here, the count adds nothing.
+  const patrol = "plan 12 还停着，没有新会话。\n\n现在没有需要你决定的事。";
+  assert.equal(terminalAskedCounted(2, [{ text: patrol }], 1), 0);
+  assert.deepEqual(terminalEarlierLeads([{ text: patrol, failed: false }], terminalAskedCounted(2, [{ text: patrol }], 1), 0), []);
+  // One cut text among whole ones is enough for the count to stand; the length decides, one unit short of the cut is whole.
+  assert.equal(terminalAskedCounted(3, [{ text: patrol }, { text: cut }], 2), 2);
+  assert.equal(terminalAskedCounted(2, [{ text: "x".repeat(399) }], 1), 0);
+  assert.equal(terminalAskedCounted(2, [{ text: "x".repeat(400) }], 1), 1);
+  // Not a folded run, or not every turn's words carried: the count is all there is to go by.
+  assert.equal(terminalAskedCounted(1, [], 1), 1);
+  assert.equal(terminalAskedCounted(7, ["2", "3", "4", "5", "6"].map((text) => ({ text })), 1), 1);
+  assert.equal(terminalAskedCounted(2, [{ text: patrol }], 0), 0);
 });
 
 test("an asking turn's words are the end of its last paragraph, in whole sentences", () => {

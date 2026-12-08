@@ -43,6 +43,13 @@ controlplane:
     sandboxNodeSelector: ""
     registrySecret: ""
     watchInterval: "30s"
+    # Comma-separated Workload label key prefixes an E2B create may set through
+    # agent-sandbox.io/label.<key> metadata (E2B_LABEL_KEY_PREFIXES), for
+    # example "primus-claw/session-id,team/". An entry ending in "/" admits
+    # every key under it; any other entry admits that key and the keys under
+    # entry + "/". List the exact keys a deployment needs.
+    # Empty refuses every label.* key.
+    e2bLabelKeyPrefixes: ""
     # Extra CA anchors for sandboxes whose egress sits behind a TLS-intercepting
     # proxy, supplied per environment instead of baked into an image.
     # sandboxExtraCAConfigMap names a ConfigMap whose keys are PEM certificates;
@@ -143,6 +150,11 @@ controlplane:
   nodeSelector: {}
   tolerations: []
   extraEnv: []
+  # ConfigMap of the PEM CA bundle the control plane trusts for its outbound
+  # TLS (identity provider, managing host). Mounted at /etc/sbx-auth-ca;
+  # SSL_CERT_FILE points at caBundleKey. Empty keeps the image trust store.
+  caBundleConfigMap: ""
+  caBundleKey: ca-certificates.crt
 
 # ── Security posture ─────────────────────────────────────────────────────────
 # READ THIS BEFORE DEPLOYING. The values shipped below are DEVELOPMENT defaults:
@@ -176,6 +188,16 @@ router:
     # SANDBOX_UPSTREAM_PUBLIC_KEY is set only on a cluster Router in multi-cluster
     # mode; a single-cluster deployment leaves it unset.
     upstreamOnly: ""
+    # Multi-cluster mode (docs/multi-cluster.md). Empty leaves each one unset.
+    # clusterId is this control plane's SaFE cluster id (SANDBOX_CLUSTER_ID),
+    # on the managing and on each remote cluster.
+    clusterId: ""
+    # Comma-separated id=baseURL pairs of the remote clusters, set on the managing
+    # control plane only (SANDBOX_CLUSTER_ROUTES).
+    clusterRoutes: ""
+    # Secret in the release namespace whose public.pem is the managing Router's
+    # public key, set on a remote cluster only (SANDBOX_UPSTREAM_PUBLIC_KEY).
+    upstreamPublicKeySecret: ""
     # Label selector (kubectl -l syntax) of the namespaces the Router and the
     # Workload Manager serve, e.g. "example.com/sandbox=enabled". A request for
     # a namespace that does not match gets 403 namespace_not_admitted (not 404,
@@ -223,6 +245,7 @@ router:
     paths:
       - /sandboxes
       - /v2/sandboxes
+      - /ext/v1/sandboxes
       - /files
       - /api/files
       - /process.Process
@@ -231,6 +254,28 @@ router:
     annotations:
       higress.io/route-priority: "100"
       higress.io/ignore-path-case: "false"
+      higress.io/proxy-body-size: "0"
+      higress.io/proxy-buffering: "off"
+      higress.io/proxy-read-timeout: "3600"
+      higress.io/proxy-send-timeout: "3600"
+      higress.io/timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-body-size: "0"
+      nginx.ingress.kubernetes.io/proxy-buffering: "off"
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  # Ingress on a remote cluster for the hops of the managing Router. host is
+  # the managing host, which the managing ingress keeps when it forwards
+  # /<clusterId>/ here. It requires router.config.clusterId and
+  # router.config.upstreamPublicKeySecret. invocations also routes
+  # /v1/namespaces/ for code interpreter invocations; it requires
+  # router.config.upstreamOnly or router.config.namespaceSelector.
+  upstreamIngress:
+    enabled: false
+    name: agent-sandbox-upstream
+    className: higress
+    host: ""
+    invocations: false
+    annotations:
       higress.io/proxy-body-size: "0"
       higress.io/proxy-buffering: "off"
       higress.io/proxy-read-timeout: "3600"

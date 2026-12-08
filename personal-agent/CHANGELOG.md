@@ -15,12 +15,103 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
-## Unreleased
+## 0.15.6
+
+A patch release over [0.15.5](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.5). A reply no longer shows twice in a Teams chat when Claw refuses a `say` of the assistant and the assistant then writes the message again: the words of the refused `say` are given up while they wait for Teams' one request a second, and a reply that does not start with the words already streamed is no longer sent as the stream's final, which Teams refuses (#1007). What the packages export only grows (in `@primusclaw/personal-agent`: the new type `StreamUpdateOptions`, which is `UpdateOptions` plus the optional `beforeSend: AbortSignal`, and the optional second parameter of `inform` and `emit` of `LiveStream` and of `ReceiptStream`, which is now typed `StreamUpdateOptions` instead of `UpdateOptions`, so a call or an implementation that uses `UpdateOptions` still type-checks and a surface that does not read `beforeSend` sends the update as before; the runtime, teams and ingress packages export exactly what they did), the store is unchanged, and no environment variable is new.
+
+**Connector:** nothing is needed. **Claw:** nothing is needed for this change to work, and the `say` change that goes with it (`#302取消` answered with `#302 已取消` is no longer refused when the person wrote that number themselves in the message the turn answers) is in `claw-v0.6.9`; each works against every version of the other.
+
+**Incompatible:** none. A surface that implements `LiveStream` and does not read `beforeSend` keeps working: the reply replaces the words it had shown, as before.
 
 ### Fixed
 
+- `@primusclaw/personal-agent`: a reply showed twice in a Teams chat when Claw refused a `say` of the assistant and it wrote the message again: the words
+  of the refused `say` stayed in the chat as a message and the rewrite came beside it. The words of a `say` are streamed into the receipt as
+  a preview. An update of them that was already waiting for its turn in Teams' one request a second was still sent after Claw took the
+  `say` back (`toolTextVoid`, or the say's failed `toolUsed`); it is now given up while it has not been sent (the new optional member
+  `beforeSend` of the new type `StreamUpdateOptions`, which `LiveStream.inform` and `emit` take, and the Teams stream reads; one already on
+  its way is carried on to Teams' answer, so that the receipt knows what the chat holds). And a reply that does not start with the words
+  already streamed was sent as the stream's final, which Teams refuses with 403 `ContentStreamNotAllowed` (a final must contain what was
+  streamed) and which the worker then takes as the end of the stream, so the closing with the streamed words and the edit into the reply that were meant to follow never
+  ran and the reply came as a message of its own. The stream is now closed with the words it has, which Teams takes, and that message is
+  edited into the reply (when Teams refuses the edit, the words are deleted if they can be and the reply is sent as a message of its own, as before;
+  a final with the words that fails is tried once more, and then the reply is tried as the final, as before). A stream with no message id to edit by, or on a
+  surface that does not edit messages (`SurfaceCaps.edit`), is closed with the reply itself. Needs nothing of Claw or the connector. Compatibility: the exports only grow
+  (`StreamUpdateOptions`, and `beforeSend` on it); a surface that does not read `beforeSend` sends the update as before, and the reply
+  still replaces its words. (#1007)
+
+## 0.15.5
+
+A patch release over [0.15.4](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.4). A prompt typed at a shared terminal that Claude Code put back into the
+terminal's box (Esc before any of the answer was written) is taken out of the chat when the connector says the terminal took it back, so the chat no longer shows two
+prompts where the terminal has one (#997). What the packages export only grows, by one new name and four new members (in `@primusclaw/personal-agent`: the function `remoteDomain.typedTakenBackLine`; the fields `typedId` and
+`retracted` (both `string | null`) of the interface `remoteDomain.RemoteStep` that `remoteDomain.remoteStep()` returns, so code that builds one with `remoteStep()` is unaffected and only an object literal typed as a `RemoteStep` would need to give them;
+the string `typedTakenBack` of the text catalog `remoteView.remoteText`; and the optional number `retractRetryMs` of `FollowTimings`, the type of `RemoteSettings.timings`; the runtime, teams and ingress packages export exactly what they did), the store is unchanged, and no environment variable is new.
+
+**Connector:** the retraction (`user_message_retracted`) comes from `connector-v0.3.9`. With an older connector the event is never sent and everything is as it was.
+
+**Claw:** nothing is needed: every Claw version stores and relays an event type it does not know.
+
+**Incompatible:** none. A worker of 0.15.4 or older reads the new event as unknown and shows both prompts as before.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: the message that shows a prompt typed at a shared terminal is taken out of the chat when the connector says the terminal
+  took the prompt back (connector 0.3.9): deleted, or, where the channel refuses the delete, edited down to "Taken back in the terminal." ("终端里已撤回。" in Chinese),
+  and the reply that comes after the prompt sent in its place is headed as the answer to that one (said while a turn of the chat's own is
+  reading the session, the retraction is handled by that turn's reader, in one try, and the follower tries again what stays). A prompt shown as several messages (one
+  for each block of text in it) is taken away whole, a refusal is tried again twice at once (after 2 and 4 seconds), and a message that
+  stays is tried again at each of the next five events of the session. A worker that restarted since the prompt was shown has forgotten its message and leaves it, a
+  prompt not shown (the person could not be woken then) has nothing to take away, and on a channel that cannot delete (one that queues its
+  sends and gives a message's id only with a late acknowledgement) a prompt is shown as before and stays. (#997)
+
+## 0.15.4
+
+A patch release over [0.15.3](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.3). The assistant reads the first message of every person it is on
+for, and a person it cannot reach at that moment is read the ordinary way, not told "I cannot reach your assistant" and left with no turn (#985). A plain chat turn
+on an exchanged identity token carries the person's linked key beside it, as the assistant's path does, and a person Claw holds no key of is told how to link one
+where it was "The task ran into an error" (#987). A person whose own model key the gateway refused is told what to do about it, in their language (#984).
+What the packages export only grows, by members that are optional or new (in `@primusclaw/personal-agent`: `understandingAll?` on `AssistantSettings` and
+`AssistantChatOptions`, `publicBaseUrl?` on `AssistantChatOptions`, `modelKey?` on `AssistantRouteRequest` and on the request of `AssistantChat.route`,
+the method `identityAfterFallback()` of `Credentials`, the field `failureReason` of the class `TurnState` (the `turn` namespace; its constructor sets it to "", so code that builds a
+`TurnState` with `new` is unaffected, and only an object literal typed as one would need to give it), and the names `PLATFORM_KEY_REQUIRED`, `TURN_FAILURE_REASON_FIELD`, `MODEL_KEY_INVALID`, `MODEL_KEY_MISSING`,
+`modelKeyRefusalOf`, `modelKeyRefusalOfCode`, `modelKeyFailureCode`, `ModelKeyRefusal`, `FALLBACK_CARD_INTERVAL_SECONDS` and `FALLBACK_CARD_NOTICE`; the runtime, teams and
+ingress packages export exactly what they did), so code that builds or implements them still type-checks, and the store is unchanged.
+
+**Claw:** the refusal of a turn that has no key (#987) and the code of a refused model key (#984) need `claw-v0.6.7`: deploy Claw first. With an older Claw a turn that has no key
+is started and fails as before, and a refused model key is told as before; #985 needs nothing from Claw or the connector.
+
+**Incompatible:** none. A deployment that names people in `PA_ASSISTANT_UNDERSTANDING_USERS` reads as before; `PA_ASSISTANT_UNDERSTANDING` on with no names, which stopped the
+worker at start, now means every person the assistant is on for (see Changed).
+
+### Changed
+
+- `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent`: with `PA_ASSISTANT_UNDERSTANDING` on and no one named (`PA_ASSISTANT_UNDERSTANDING_USERS`
+  empty or unset, and `ASSISTANT_USERS` empty), or with `*` in the list, the assistant reads the first message of every person it is on for
+  (`ASSISTANT_USERS` still limits it); that combination used to stop the worker at start. The setting is a flag (`AssistantSettings.understandingAll`,
+  a new optional field; `understandingUsers` stays for the named), and every person's notification subscription then also asks for `assistant.action`, as a named
+  person's did. A named list is read as before. A person the assistant is set to read first but cannot reach at that moment (its events are not
+  subscribed, or their Claw user id is not known yet) is no longer told "I cannot reach your assistant" and left with no turn: the message goes the
+  ordinary way, as a person who is not listed gets (the rule layer, then the assistant or a session). Where chats run on the identity exchange
+  (`PA_EXCHANGE_FOR_CHAT`) and the person has not confirmed their identity, they are also told once, in their language, with the card that confirms
+  it. Nothing new is needed of Claw: a Claw from before `assistant.action` refuses the type and the subscription asks for the events it has, as for a
+  named person.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: a plain chat turn on an exchanged identity token (`PA_EXCHANGE_FOR_CHAT`) now carries the person's linked key beside
+  it (`x-api-key`), as the assistant's path and a review always did. Where Claw's callers are verified by the identity service
+  (`CLAW_AUTH_PROVIDER=identity`) a service's token alone is no key, so such a turn carried no key whether or not the person had linked one, and failed with the
+  gateway's "token not present" (`TurnRun.modelKey` is new and optional). A person who is bound and has linked no key, whose
+  turn Claw now refuses with `403 platform_key_required` (`claw-v0.6.7`: an older Claw starts the turn and it fails
+  as before), is told in their language that Claw holds no API key of theirs and how to link one (the console page and `/link CODE`), instead of
+  "The task ran into an error", and gets no Report a problem card: it is theirs to fix. A review's turn with that refusal is told as before.
+  The assistant's older path (the assistant on for a person but not reading their message first) and the hand-over of an accepted observer suggestion sent the token alone as well, and
+  now send the linked key beside it, as the path that reads first does (`AssistantRouteRequest.modelKey` is new and optional), so that Claw's refusal does not reach a person who has linked a key. The same person's message to
+  the assistant (on either path) is told how to link a key where it was "I cannot reach your assistant just now" or "PrimusClaw rejected your linked key"
+  (`AssistantChatOptions.publicBaseUrl` is new and optional: code that builds an `AssistantChat` by hand and does not pass the console's address gets the answers it had).
 - `@primusclaw/personal-agent`: a turn Claw ended because the model gateway refused the person's own key (the `failure_reason` `model_key_invalid`
-  or `model_key_missing` on the failed turn's `ResultMessage`, which Claw sends from the release that carries it, `CHANGELOG.md`, Unreleased)
+  or `model_key_missing` on the failed turn's `ResultMessage`, which Claw sends from `claw-v0.6.7`)
   tells the person what to do about their key, in their language, instead of "The task ran into an error": the key bound in the LLM gateway was
   refused or is not bound, and to update it in SaFE's LLM gateway settings, then ask again. A refusal the deployment's refusal policy recognises by
   the gateway's words is read first, as before. When the policy reads nothing and Claw's code names the refusal, the refusal is `missing` or

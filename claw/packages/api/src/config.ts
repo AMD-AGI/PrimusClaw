@@ -131,6 +131,8 @@ export function resolveCorsOrigin(raw: string | undefined): string[] | false {
   return origins.length > 0 ? origins : false;
 }
 export const SAFE_API_URL = env("SAFE_API_URL");
+/** Sandbox E2B control plane base (`${E2B_API_URL}/sandboxes`); defaults to the SaFE host. */
+export const E2B_API_URL = env("E2B_API_URL", SAFE_API_URL).replace(/\/+$/, "");
 /**
  * The SaFE workspace a sandbox starts in when a request names none. Brain reads the
  * same variable for the same purpose; the API reads it to name that workspace in
@@ -146,6 +148,8 @@ export const SANDBOX_NAMESPACE = env("SANDBOX_NAMESPACE");
  * Empty when not configured.
  */
 export const SANDBOX_CPU_NAMESPACE = env("SANDBOX_CPU_NAMESPACE");
+/** Brain's template for a requested review's sandbox (E2B_REVIEW_TEMPLATE); empty means Brain refuses that sandbox. */
+export const E2B_REVIEW_TEMPLATE = env("E2B_REVIEW_TEMPLATE");
 /**
  * Management API of the Agent Sandbox control plane that `GET /v1/admin/sandbox/*`
  * lists for the console. Not SANDBOX_ROUTER_URL: that names the Router Brain
@@ -157,24 +161,15 @@ export const SANDBOX_ADMIN_URL = env(
   "http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080",
 );
 
-// --- Deploy mode ---
-// "safe": existing SaFE deployment (SaFE auth). "kubernetes": standalone BYOK (no SaFE auth).
-export type DeployMode = "safe" | "kubernetes";
-export const CLAW_DEPLOY_MODE: DeployMode =
-  env("CLAW_DEPLOY_MODE", "safe") === "kubernetes" ? "kubernetes" : "safe";
-export function isKubernetesMode(): boolean {
-  return CLAW_DEPLOY_MODE === "kubernetes";
-}
-
-// --- Auth provider (SaFE deploy mode) ---
+// --- Auth provider ---
 // "safe" (default): callers are verified by SaFE's /api/v1/auth/verify, which returns the platform key.
 // "identity": callers are verified by the identity service, which also holds each user's platform key.
 export type AuthProvider = "identity" | "safe";
 export const CLAW_AUTH_PROVIDER: AuthProvider =
   env("CLAW_AUTH_PROVIDER", "safe") === "identity" ? "identity" : "safe";
-/** True when the identity service verifies callers (SaFE deploy mode only). */
+/** True when the identity service verifies callers. */
 export function isIdentityAuthProvider(): boolean {
-  return !isKubernetesMode() && CLAW_AUTH_PROVIDER === "identity";
+  return CLAW_AUTH_PROVIDER === "identity";
 }
 
 // --- LLM key source ---
@@ -277,32 +272,6 @@ export const SESSION_SANDBOX_HOLD_MS = Math.min(
 // all of them: an assistant session runs for weeks (one reached 33,196 events, 28.6 MB), and every connection to it read
 // the whole history into this process and wrote it to the client. `?history=all` still asks for everything.
 export const SSE_HISTORY_TAIL = envInt("SSE_HISTORY_TAIL", 2000, { min: 1, max: 1_000_000 });
-
-// --- The browser terminal ---
-// `GET /v1/sessions/:id/terminal/ws` is a WebSocket proxy to the sandbox's shell,
-// so every open terminal holds two sockets and a pod's pty for as long as it
-// lives. These bound that per replica. A limit that is slightly loose across
-// replicas still bounds the cost, which is all they are for.
-//
-// Connections: at most this many terminals open on one replica, in total and
-// for one user. Past either, the upgrade is refused with 429.
-export const TERMINAL_MAX_CONNECTIONS = envInt("TERMINAL_MAX_CONNECTIONS", 200, { min: 1, max: 100_000 });
-export const TERMINAL_MAX_CONNECTIONS_PER_USER = envInt("TERMINAL_MAX_CONNECTIONS_PER_USER", 5, { min: 1, max: 1000 });
-// A terminal with no input and no output in either direction for this long is
-// closed. Pings do not count: they only prove the sockets are alive. Output does,
-// so someone watching `top` is not cut off; a forgotten tab on `tail -f` is the
-// lifetime's to end, below.
-export const TERMINAL_IDLE_TIMEOUT_SECONDS = envInt("TERMINAL_IDLE_TIMEOUT_SECONDS", 900, { min: 10, max: 86_400 });
-// No terminal stays open longer than this, whatever is going on in it: traffic
-// does not extend it, which is what makes it a bound where the idle timeout
-// above is not (output that never stops keeps a terminal from ever being idle).
-// The shell holds the user's SaFE key, and nothing tells it that the key was
-// revoked or the session deleted; the browser reconnects with a new ticket.
-// There is no way to turn this off: 0, or anything outside 60 seconds to 7 days
-// (604800), is refused -- the default applies, and start-up reports the setting
-// as refused like any other -- because a switch that makes the shell open for as
-// long as the browser likes is the thing this exists to prevent.
-export const TERMINAL_MAX_LIFETIME_SECONDS = envInt("TERMINAL_MAX_LIFETIME_SECONDS", 28_800, { min: 60, max: 604_800 });
 
 // --- How long an idle sandbox stays reusable ---
 // Brain's setting, read here under the same name and default because the orphan
@@ -536,13 +505,23 @@ export const SESSION_RETENTION_LOCK_RETRY_MIN = envInt("SESSION_RETENTION_LOCK_R
 // Kept under the leader lock's ten-minute stall alarm.
 export const SESSION_RETENTION_HOLD_BUDGET_SEC = envInt("SESSION_RETENTION_HOLD_BUDGET_SEC", 300, { min: 1 });
 
+// --- Code-change artifacts ---
+// How many days an ended code-change attempt's patch, result and verification
+// files are held for a caller that has not confirmed it persisted them
+// (POST /v1/code-changes/:id/attempts/:n/release). A confirmation deletes them
+// at once; a hold that runs out is deleted by the expiry sweep
+// (code-changes/expiry.ts), every this many minutes. Inputs are left to the
+// session's own deletion.
+export const CODE_CHANGE_HOLD_DAYS = envInt("CODE_CHANGE_HOLD_DAYS", 7, { min: 1, max: 365 });
+export const CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN = envInt("CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN", 60, { min: 1, max: 1440 });
+
 // --- Memory / Skill LLM ---
 export const MEMORY_LLM_MODEL = env("MEMORY_LLM_MODEL", env("DEFAULT_MODEL", "claude-opus-4-6"));
 export const MEMORY_LLM_API_KEY = env("MEMORY_LLM_API_KEY", env("ANTHROPIC_AUTH_TOKEN", env("ANTHROPIC_API_KEY")));
 export const MEMORY_LLM_BASE_URL = env("MEMORY_LLM_BASE_URL", env("ANTHROPIC_BASE_URL"));
 export type LlmApiStyle = "anthropic" | "openai";
 // Keep this value raw: auth/byok.ts uses the configured source to determine
-// the verification protocol, so falling back to ANTHROPIC_BASE_URL here would
+// the gateway protocol, so falling back to ANTHROPIC_BASE_URL here would
 // incorrectly turn a native Anthropic endpoint into an OpenAI/Bearer target.
 export const OPENAI_BASE_URL = env("OPENAI_BASE_URL");
 export const BYOK_VERIFY_MODELS_URL = env("BYOK_VERIFY_MODELS_URL");

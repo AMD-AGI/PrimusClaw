@@ -119,6 +119,71 @@ release version, and its `appVersion` stays `latest`.
   streams them for the run; before, that stream dropped them. Additive: the event's identity stays
   `(app_task_id, epoch, event.id)`, and a Brain older than this release sends events without it. See
   `claw/docs/run-api.md`, "Events of an app run".
+- Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
+  (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
+  attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files
+  under `/workspace/.code-change/in/`, and when the run ends copies the patch against the commit, `result.json` and the
+  verification files to the session's prefix. The run's budget is the change's `limits.max_runtime_sec` instead of
+  `RUN_BUDGET_CHAT_SEC`, and a run delivered again keeps the work it set up. A start that ended part way is taken back
+  by the next create, retry or cancel ten minutes on; until then a start whose session could not be deleted keeps the
+  attempt (`503 attempt_start_unconfirmed`). The first read after the run ended, or else the expiry sweep, settles the attempt: one of 15 outcomes,
+  and a manifest of the artifacts with their sha256 and its own digest. Artifacts are read from
+  `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>` and held for `CODE_CHANGE_HOLD_DAYS` (default 7), or
+  until `POST .../attempts/:n/release` names the manifest digest, which deletes them (a read after that is
+  `410 artifacts_released`). A hold that runs out without a release is deleted by a sweep on one replica every
+  `CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN` (default 60) minutes, and a read after it runs out is `410 artifacts_expired`;
+  input files stay until the session is deleted. While held, the attempt's session cannot be deleted
+  (`409 code_change_artifacts_held`) and archived-session retention does not take it. `POST .../retry` (with the spec digest) starts the next attempt up to
+  `limits.max_attempts`, and `POST .../cancel` stops the running one. Schema: two new tables, `claw_code_changes` and
+  `claw_code_change_attempts`, created by `initDb`. `code_change` is now a reserved session config key. Needs a Brain of
+  this release: an older one ignores the change, and every attempt ends `agent_failed`.
+- Claw: a user can say not to wait for a task that is queued for its seat's terminal, and it is typed in at once. `work_send` takes
+  `send_now: true` (with no `text`) for such a task: the task, as it was approved, is handed to the connector to type into the
+  terminal its seat's conversation is open in, whatever the turn there is doing (Claude Code starts it at once when no turn runs there, else queues it behind that turn), as it
+  does for a chat attached to the terminal (the connector holds it back while someone's half-typed text is in the box or a question
+  is on the screen, and the user is told if it cannot be typed in). Only the user's own signed-in message that read nothing Claw did not write may say it. It is refused with
+  `terminal_not_typable` for a terminal that can only be watched, `terminal_waiting_for_person` for one that can be typed into but whose
+  screen asks the person a question (nothing is typed over it), `queue_ahead` for a task behind another of that seat's (the one ahead is never overtaken),
+  `seat_busy` and `machine_offline` when the seat cannot take it now, and `not_waiting_for_terminal` for a task that waits for
+  anything else; the same call again in one
+  router turn types nothing more; one that cannot start the task (the user has no free slot) types nothing and says it stays queued.
+  A task that has waited for its terminal for over 30 minutes whose transcript was not written in that time
+  (a terminal that asks the person at it something is not that) is now said to the user once by the sweep, with what the terminal
+  reports and the way out, without waiting to be asked. A send whose command was queued but whose noting failed is noted under the
+  seat's lock (else by the next look, which sends the same command id into the session it first went to), a stop that finds such a
+  command cancels it as it cancels a command it knows of, and the sweep reads the end of a turn its task missed for over a minute. Needs no newer connector than the one that already types into terminals
+  (0.1.9 or later, on a tmux pane, with `terminal_input` on); an older one reports no terminal that can be typed into, so the
+  task waits as before.
+- Agent Sandbox: the E2B API covers what Claw needs to create every sandbox through it. A template may allow image and
+  resource overrides (`overrides.image`, `overrides.resources`) that a create sets through `image` and `resources`; metadata
+  `agent-sandbox.io/label.<key>`, `node-labels` and `priority` set Workload labels, required node labels and priority, with the
+  label keys a caller may set listed in `E2B_LABEL_KEY_PREFIXES` (`controlplane.config.e2bLabelKeyPrefixes`; a sealed template
+  ignores all three, `primus-claw/session-id` is reserved for grant keys, and a value that is invalid, reserved or not allowed
+  is not applied and stays plain metadata; list the exact keys a deployment needs, since an allowed label carries the value
+  the caller states); metadata `async=true` returns `202` with a
+  pending sandbox. New extension routes, outside the E2B API, report a sandbox in every state: `GET /ext/v1/sandboxes/{id}`
+  (`queuePosition`, `pendingReason`, `workloadPhase`, `pendingPods`, `pods`, `endReason`, `endPod`) and `GET /ext/v1/sandboxes`,
+  whose `state` also takes `pending`; the public Ingress paths (`router.publicIngress.paths`) gain `/ext/v1/sandboxes`. A cluster
+  template creates one multi-pod Workload from its roles, `topology` changes the roles within the template's bounds (a role's
+  `multinode` is set by the create and read only by `InferaDeployment`), the largest GPU total its roles allow is bounded by `maxGpusPerSandbox`, its pods get the
+  template env steps and, per GPU role, `ROCR_VISIBLE_DEVICES`, a pod whose sshd does not start fails, and the sandbox detail returns
+  the role pods; a cluster template with `run` or `workdir` steps (in either spec form) or with `overrides.resources` is refused, and a role allows at most 256 pods and 64 GPUs per pod. `GET /sandboxes` takes `state=running,paused`
+  comma-separated or repeated, as the E2B SDK sends it. A running sandbox whose Workload finished is ended as `workload_finished`, then its Workload
+  is deleted; the grant records the pod it ended with (`endPod`), and the extension detail reports the Workload `pods` of a
+  pending or running sandbox and the `endPod` of an ended one. A create replayed with an `Idempotency-Key` must repeat the
+  image, resources, topology, labels, node labels, priority, async mode, privileged and env names, else it is
+  `409 idempotency_request_mismatch` (the grant records the digest as `requestDigest`; a sandbox created before the upgrade has none and its replay is not compared). The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets (`resources`), and the sandbox detail and list report `cpuCount`, `memoryMB` and `diskSizeMB` from them. `DELETE` of a sandbox ends it as killed
+  before its Workload is deleted, a repeated `DELETE` of an ended sandbox deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the grant reaper
+  deletes a Workload still present within an hour of its sandbox's end. Apply
+  `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See `sandbox/docs/E2B.md`.
+  The E2B routes follow the E2B API: create metadata is free-form (a key outside `agent-sandbox.io/`, `claw.io/` and
+  `hyperloom.` was `403 metadata_not_allowed`, and an unprefixed platform name was `403 metadata_reserved`; a prefixed
+  platform key is now dropped), `GET /sandboxes/{id}/metrics` returns `200` with an empty array instead of `501`, the Router
+  serves the metrics and logs routes, and connect and timeout of a pending sandbox return `404`.
+  **Incompatible:** `DELETE /sandboxes/{id}` of an ended sandbox returned `204`; it now returns `404 sandbox_not_found`, as
+  the E2B API does for a sandbox that is gone.
+  **Incompatible:** a grant whose cluster template allows a larger GPU total than the attestation's `maxGpusPerSandbox` is
+  refused with `400 attestation_invalid`; the issuer raises the attestation value or lowers the template bounds.
 - Claw: a plugin can declare an env override secret, `overridable.env.<NAME>.secret: true`, so a launch can hand an app
   run a credential (a token, with the address it is for as an ordinary variable) through `overrides.env`. The value is sealed
   with the run (new nullable column `claw_app_runs.override_secrets_enc`, added at start; sealed as the run's MCP token and
@@ -336,9 +401,53 @@ release version, and its `appVersion` stays `latest`.
   is the latest work item of the conversation, null when none is left), named as `devenv_list`'s `muted_conversations` names them,
   which now carry `item` too. The personal agent needs the Claw release with this entry: with an older Claw, `/approvals` says
   the setting cannot be reached now.
+- Sandbox: `install.sh` registers the control plane as a service client of the identity provider when
+  `IDENTITY_ADMIN_TOKEN` (a `system-admin` bearer token, such as a system administrator's API key `ak-...`) and `IDENTITY_ADMIN_URL` are set and the identity client Secret
+  is absent, and creates that Secret from the returned `client_id` and `client_secret`. The client is named
+  `IDENTITY_CLIENT_NAME`, else `agent-sandbox-controlplane-<SANDBOX_CLUSTER_ID>`, and may introspect for `agent-sandbox`
+  and ask assertions for `agent-sandbox-admission` with detail type `agent-sandbox-workload`. A client of that name
+  already registered has its secret rotated. An existing Secret with a `client_id` is kept. The identity provider may
+  run in another cluster. No peer version is needed.
 
 ### Changed
 
+- Claw: the Hands binary on shared storage (`CLAW_DEPLOY_ROOT`) is no longer run from the mount. A sandbox copies it to `/tmp/.claw-hands/hands-binary`
+  (in Hands' own 0700 state directory, so nothing but root can change it between the check and the start),
+  checks that the copy's sha256 is the one of the binary the starting Brain carries (`BRAIN_BUNDLED_HANDS_BINARY`, hashed once when Brain
+  starts), and runs the copy only if it is; the mount path itself is never executed. On a mismatch (a file someone replaced, or one an earlier
+  release left behind), a failed copy (the check for the file and the copy are each bounded to 30 seconds where `timeout` exists; a mount that blocks in
+  uninterruptible I/O can still hold the start until its own deadline, as a plain `test -f` on it always did) or a sandbox without `sha256sum`, the source fails and bootstrap goes on to the Brain HTTP
+  download, as it did before for a missing file; where `BRAIN_HTTP_URL` is empty (it is derived from `POD_NAMESPACE`, so empty only outside a cluster) there is no download source, and a
+  mismatching file now fails the bootstrap with an error naming each source tried, where it used to start. The image's own `/app/hands-binary` is still tried first and, where it works, no shared file is looked at. Where the mount is writable by sandboxes (an NFS export without root squash), a file written there could
+  otherwise have started inside every sandbox, the ones that hold the Hands token and the user's keys included. A Brain that cannot hash its
+  binary (no file at `BRAIN_BUNDLED_HANDS_BINARY`) does not offer the shared source and logs `brain.hands_digest.unavailable`; the digest is not
+  taken at all when `CLAW_DEPLOY_ROOT` is empty. Not compatible with a mount that holds a binary of another build than the Brain's: a sandbox whose image has no usable
+  `/app/hands-binary` now downloads from Brain, as it does with no mount. So `claw/deploy/deploy.sh` and `claw/deploy/upgrade.sh` write the mount from a Ready Brain pod of the
+  Deployment's current revision (not picked by tag, which can be pushed again; its own `/app/hands-binary`, renamed into place; a failed copy only warns, and where Brain is rolled again while it runs the copy is made again for the Brain that runs, three times at most), once Brain's rollout has completed: after it in `deploy.sh` (it copied before the
+  chart was applied, from the API pod of the release being replaced), after the old pods have exited in a full upgrade and in `--only-brain` (which copied from an API pod it had not
+  upgraded; a sandbox of a new pod downloads from Brain until then), and after `brain.min_version` is re-pointed in `--rollback` (which left the newer binary behind). `upgrade.sh --only-hands` rewrites the file from the Brain that runs (it waits for a rollout of Brain still going to complete first)
+  and refuses a TAG other than the one Brain runs, because a Hands of another tag could not reach a sandbox. `--only-api` and `--skip-shared-assets` leave the mount as it is. A Brain rolled any other way
+  (`helm upgrade` by hand, the top-level `deploy/upgrade.sh`) leaves the old file, and its sandboxes download from Brain until `upgrade.sh -n <ns> --only-hands` (TAG the one Brain runs)
+  rewrites it. The in-place restart goes through the same sources, so one that reaches the shared source copies and hashes the file first (seconds for ~90MB, and the
+  download after a mismatch), inside its existing `SANDBOX_HANDS_RESTART_EXEC_DEADLINE_MS`. A Hands that an earlier Brain started straight from the mount is still found and replaced by the in-place restart.
+- Agent Sandbox: the Python SDK and `sandbox-cli` (`sandbox/sdk-python`, package `agent_sandbox`) are removed, with the Sphinx
+  site under `docs/` that documented them, its workflow, `make verify-docs` and the pip audit and Dependabot entries. Clients use
+  the E2B SDK or the HTTP API.
+- Claw: every sandbox goes through the sandbox control plane's E2B API, with the requesting user's key. Brain creates Hands,
+  app, review and multi-node cluster sandboxes there, waits on `GET /ext/v1/sandboxes/{id}`, finds a session's, a message's or an app
+  run's sandboxes by their `primus-claw/*` labels (`GET /ext/v1/sandboxes?state=running,pending&metadata=...`) and kills them with
+  `DELETE`; the API stops sandboxes and backfills platform facts (from `endPod` or `pods`) the same way.
+  `CLAW_DEPLOY_MODE=kubernetes` is refused at start-up, and `deploy.sh` and `upgrade.sh` refuse a namespace whose
+  `primus-claw-secrets` records it before rendering anything. A release that left `CLAW_DEPLOY_MODE` unset installed the
+  kubernetes (BYOK) mode; its BYOK users and their sessions do not carry over. `E2B_API_URL` (`grantSigningKey.e2bApiUrl`,
+  read by api and brain; empty uses `SAFE_API_URL`) names the control plane, and `SANDBOX_ROUTER_URL` is required: Brain
+  refuses to start without it. Needs the sandbox control plane of this release, with its SandboxGrant CRD applied first and
+  `E2B_LABEL_KEY_PREFIXES` including `primus-claw/` and `team`. `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`,
+  `E2B_CLUSTER_TEMPLATES`, `E2B_HANDS_ENV_NAMES`, `E2B_API_URL` and `E2B_SANDBOX_URL` are recorded in `values.<ns>.env` and
+  re-rendered by `upgrade.sh`. Sandbox handles carry the provider `e2b`; one recorded as `safe-workload` is read as
+  `e2b`. The API offers a requested review a sandbox only when `E2B_REVIEW_TEMPLATE` is set. The browser terminal (`/v1/sessions/:id/terminal`, its ticket and WebSocket routes, the
+  `TERMINAL_*` settings and the `claw_terminal_tickets` schema) is removed: an E2B sandbox has no web terminal. See "Upgrade
+  Note: Sandboxes Through the E2B API" in `claw/deploy/README.md`.
 - Claw, personal agent: the reviews others ask of a person are summed up, not told line by line. The person a review is asked of no
   longer hears that it started and how it ended (the personal agent's two lines, and a "Run completed" card per review), and the
   one who asked no longer hears that it waits for a slot, started or approved but is not merged yet. Instead Claw sends the person
@@ -535,8 +644,152 @@ release version, and its `appVersion` stays `latest`.
   `sandbox/deploy/k8s/alerts/sandbox-cleanup-alerts.yaml` and `personal-agent/deploy/teams-ingress-alerts.yaml`, name
   their contact point as `${ALERT_RECEIVER}` instead of one fixed receiver, and their headers show how to apply them with
   `envsubst` (the sandbox file needs it now: applied as it is, it names a receiver that does not exist).
+- Sandbox: a template spec may set `priority` (0, 1 or 2), the SaFE Workload priority of its sandboxes. The Workload
+  priority is the create metadata `agent-sandbox.io/priority` on a template that is not sealed, lowered to the template
+  `priority` (else 1) when above it; else the template `priority`, else medium (1) instead of high (2). A sealed template ignores the create metadata and applies only its own
+  `priority`. A template `priority` outside 0 to 2 refuses the create with `500 template_spec_invalid`. A SaFE that
+  checks high priority on sandbox Workloads admits priority 2 only for an owner who may set high priority in the
+  workspace. No peer version is needed.
 ### Fixed
 
+- Claw: a tool call longer than the turn's output budget failed the run after four identical attempts and eight minutes. Brain asks the
+  model for at most 16384 tokens a turn, and the input of a `gh_review_submit` whose `coverage` names 380 changed files is about 18,500:
+  the turn ended at `max_tokens` with the call still being written, the call was never closed, and Brain read it as an empty input
+  (`TOOL_INPUT_EMPTY`), took that for a cut stream and sent the same request again, 5, 15 and 30 s apart, each cut at the same place after about
+  107 s. A turn that ends at its output limit with a tool call half written is now `TOOL_INPUT_MAX_TOKENS`, on the Anthropic and the OpenAI
+  wire alike (on the OpenAI wire, which has no event that closes a call, a call whose arguments are not JSON or lack one its schema requires;
+  a cut call of a tool that requires no argument is no longer run with none), and the loop asks that turn again at once with
+  32768 tokens. Only a Claude model is asked with more, since another model may refuse a budget it does not take; a call cut at 32768, or at
+  a model with no larger budget, ends the turn with that error instead of being repeated. The idle watchdog also stopped counting the silence
+  of a tool call being written as an idle stream: without eager input streaming the API sends a call's input whole, and through the gateway a
+  43 KB call arrived after 113 s of nothing, against a `STREAM_IDLE_TIMEOUT_MS` of 120 s in a deployment. While a tool block is open the
+  limit is now the larger of `STREAM_IDLE_TIMEOUT_MS` and `STREAM_FIRST_BYTE_TIMEOUT_MS` (600 s unless set); every other block keeps
+  `STREAM_IDLE_TIMEOUT_MS`. A call that needs more than 32768 tokens still ends the turn: this does not shorten what a review has to say
+  about a pull request with more than about 600 changed files. Needs no setting, no Helm value and no newer API.
+
+- Connector: a terminal that began a turn and ended it while a heartbeat was looking at what holds the conversations stayed `working` on the
+  phone (and what Claw sent to it waited for a turn that was not running) until the next heartbeat. The heartbeat described the conversation
+  from the list of processes, made after the turn began, but what it took as told to the phone was the summary of the registry taken before
+  the list, which said idle: once the turn had ended the registry was that summary again, and the cheap look that runs every few seconds
+  found nothing to report. A look that failed (the processes could not be listed, or the scan for rows that cannot be read did not answer in time) left `unknown` the same way. A look during
+  which a row of the registry was written, and one that failed (also after the heartbeat that waited for it had given up), now leave nothing
+  marked as told, so the next cheap look asks for another heartbeat, which makes the look again. That is done once for a run of looks that failed (a look that
+  keeps failing, on a machine too loaded to make it, is not a heartbeat for every cheap look) and once for a run of looks during which a row was written (when the
+  next one is written to as well, the phone has what its heartbeat said until the periodic one, as before). Needs nothing of Claw. Release 0.3.12.
+
+- Connector: a heartbeat that could not get the look at what holds the conversations in time left the phone with `unknown` of every conversation
+  until the next heartbeat, however soon the look answered. A heartbeat waits 3 seconds for that look (`claude agents --json`, the registry
+  rows, the scan for rows that cannot be read) and says `unknown` of them when it is slower, which is the case where a machine is loaded or a disk
+  stalls: starting the command alone can take seconds. What it took as told to the phone was what the registry said at that moment, so the cheap
+  look that runs every few seconds found nothing to report when the look answered, and the phone kept `unknown` (a conversation neither
+  idle nor working, nothing typed into its terminal) for the rest of the heartbeat interval. The look is now kept when it answers after the heartbeat that gave up on it, and one more heartbeat is sent
+  the moment it does, with what it found (at most one for each look that was too slow, however slow; a heartbeat that was still waiting for it
+  tells the phone itself, and a change since is reported as before). Needs nothing of Claw. Release 0.3.11.
+
+- Claw: a retained container whose workload no longer exists held up every new sandbox in the fleet, and was stopped and
+  put back every minute. A retention is released when a live-work read inside its container says nothing is running, and a
+  workload that is gone cannot answer, so its two records (`hands.retained-*` and `retention.*`) stood for ever. Each sweep
+  of each Brain then read the retention's key as a session's binding when its ping said the workload was absent, closed the
+  entry and stopped the workload, and deleted the projection, and the next sweep restored the projection from the record that
+  was never deleted. The replicas run that sweep on one cadence, so they raced each other to refresh the same key on one
+  revision, and a replica that lost counted it as a gap in its census: the shared roster was marked stale (`census_incomplete`)
+  and a new sandbox waited up to 75 s for it and was refused when it did not clear. Now a retention whose workload the control
+  plane reports absent, or in a terminal phase, is released by one replica (each record removed at the revision it was read at;
+  the others re-read and find it gone) under the verdict and the threshold that evict a session's sandbox
+  (`SANDBOX_KEEPALIVE_FAIL_LIMIT`, and the multi-target circuit; with eviction off, the default of 0, nothing is released on a
+  failed ping, as before); a workload that a retention names is no longer closed, stopped or deleted because its ping failed,
+  also where this Brain has it registered, and a retention that an older Brain left marked `closing` is read as a retention; and a
+  refresh that lost its revision to another replica is not a gap in the census (unless the key now holds something that is not that
+  retention). A retention whose workload is merely unreachable is kept as before. Needs nothing of the API or an older Brain: the records are the ones
+  Brain already writes, and a replica of an older release goes on running the old sweep until it is rolled.
+
+- Connector: a conversation open in an idle terminal was reported as `working` for as long as a row of a pod that no longer exists was in
+  the Claude config directory, so everything Claw handed to that terminal waited for a turn that was not running (two seats of one user, for two
+  days: 49 rows in the shared directory, 41 older than a day, 21 of them `busy`, in 11 pid domains). A Claude config directory on a shared
+  disk (CephFS) is read by every pod that mounts it, and a pod that is deleted leaves the rows of its Claude Code processes behind; a row of
+  another pid domain cannot be checked against a process, so it counted as a holder and any `busy` one made the report `working`. The report
+  of a conversation now takes what says what it is doing from the processes of this machine whenever one has it open (their rows can
+  be checked: the process is there), and only from them. With none, a row of another pid domain counts unless it cannot be the word of
+  a process that is still at the conversation: it was last written more than 6 hours ago, or it says its terminal is `idle` (or `shell`) and was last written
+  more than 30 seconds before the last write of the conversation's transcript (when that is found; someone wrote to the conversation after that terminal was done. A `busy` or
+  `waiting` row is not judged by the transcript, which a terminal that works writes all through its turn); a conversation that only rows that no longer count held open is then `idle` in the report.
+  A terminal hook's row of another pid domain is written once, when its session starts, so it says nothing of what the terminal did since: it counts for as long as it is there,
+  unless a process of this machine has the conversation open. Taking a conversation over is unchanged: any row of another pid domain, however old, still refuses it
+  (`session_live_elsewhere`), because it may be a terminal of another machine that has been idle for weeks. Needs nothing of Claw: the
+  fields are those it reads already, and a task that waited for `working` to end is sent once the report says `idle`. Release 0.3.10.
+- Personal agent: a reply showed twice in a Teams chat when Claw refused a `say` of the assistant and it wrote the message again: the words
+  of the refused `say` stayed in the chat as a message and the rewrite came beside it. The words of a `say` are streamed into the receipt as
+  a preview. An update of them that was already waiting for its turn in Teams' one request a second was still sent after Claw took the
+  `say` back (`toolTextVoid`, or the say's failed `toolUsed`); it is now given up while it has not been sent (the new optional member
+  `beforeSend` of the new type `StreamUpdateOptions`, which `LiveStream.inform` and `emit` take, and the Teams stream reads; one already on
+  its way is carried on to Teams' answer, so that the receipt knows what the chat holds). And a reply that does not start with the words
+  already streamed was sent as the stream's final, which Teams refuses with 403 `ContentStreamNotAllowed` (a final must contain what was
+  streamed) and which the worker then takes as the end of the stream, so the closing with the streamed words and the edit into the reply that were meant to follow never
+  ran and the reply came as a message of its own. The stream is now closed with the words it has, which Teams takes, and that message is
+  edited into the reply (when Teams refuses the edit, the words are deleted if they can be and the reply is sent as a message of its own, as before;
+  a final with the words that fails is tried once more, and then the reply is tried as the final, as before). A stream with no message id to edit by, or on a
+  surface that does not edit messages (`SurfaceCaps.edit`), is closed with the reply itself. Needs nothing of Claw or the connector. Compatibility: the exports only grow
+  (`StreamUpdateOptions`, and `beforeSend` on it); a surface that does not read `beforeSend` sends the update as before, and the reply
+  still replaces its words.
+- Claw: `say` no longer refuses an item named by its number alone (`bare_item_number`) when the user wrote that number themselves in the
+  message the turn answers (`#302取消` answered with `#302 已取消`), since they know what it stands for. Another item's number, a number the
+  user wrote as a pull request's, an issue's or a run's (`PR #302`), a number written in an earlier message and a number in a worker's
+  report are refused as before. Needs nothing of the personal agent or the connector.
+- Claw: a task queued for its seat's terminal was described, to the router and so to the user, by one sentence that held whatever
+  the terminal was doing ("a turn is running (or waits for the user) ... or, for a terminal that cannot be typed into, when it is
+  closed"): no time, no word on the terminal's real state, a way out that meant closing the terminal, and no way to send the task
+  when the user said not to wait. A task for the coordinator's own terminal stayed queued for 49 hours behind it. The status line now
+  says how long the task has queued, what its terminal reports (working, waiting for the person at it, at its prompt), when its
+  transcript was last written and whether text can be typed into it (nothing of a terminal whose machine is offline), and says
+  "the status looks wrong" for a task that has waited for its terminal over 30 minutes with no transcript write. The router prompt (`router-dispatch-v4`) never has the user end, close or exit a terminal
+  session, promises no time, answers a progress ask for a seat that runs on its own (a coordinator, a loop, an automation) from that
+  seat's latest conclusions instead of queueing behind it, and never takes a task that has waited for hours for a new ask. Every change of
+  the reason a seat task waits (and its first wait) is written to its history, `claw_work_item_events` kind `queued`, with the
+  previous reason and what the terminal reported; before, a task queued for two days had only its `created` and `stopped` events.
+- Claw: the sandbox of a chat turn that ended with a background shell running could be stopped within about 0.1 s of the turn
+  ending, killing the shell. The API's orphan sweep read a sandbox entry that had no `idleSince` yet (Brain had not parked it) as
+  one with nothing in it, and Brain parked only after it had told the session its workspace save was over, which is what releases
+  the API's hold on the sandbox. The sweep now waits for the park of such an entry (not for one that is closing, dead or left by a
+  session delete, and not for a session no run of which has ended), counted from the end of the session's last run and for at most
+  30 minutes, the lifetime of a background-work verdict, so a Brain that died before parking does not keep the sandbox for good (a
+  sweep that cannot read that end time waits and asks again on its next tick); cancel and session delete still stop it at once.
+  Brain now parks the sandbox right after the save and before it reports the save over, only while it still holds the run. Each
+  half works without the other (the API's alone closes the gap), so no peer version is needed.
+- Connector: a prompt typed at a terminal and put back into its box with Esc stayed in the chat, and the edited prompt sent next showed
+  after it, so the chat had two where the terminal has one. Claude Code puts the prompt back whenever Esc comes before anything of the
+  answer was written, and measured on 2.1.334 and 2.1.335 it leaves the transcript with the prompt in it, nothing under it but attachments
+  and no mark that it was put back; the prompt sent in its place is written with the same `parentUuid` (for the first prompt of a
+  conversation with hooks installed, as the connector installs them, under the last attachment of the first one). The watch of a terminal's conversation
+  now sends `user_message_retracted` (`update.messageId`) for the first prompt right before the prompt that took its place, and a prompt
+  taken back in the same look of the transcript (every 250 ms) is not sent at all. Every `user_message_chunk` of a person's prompt now
+  carries its transcript entry's id as `update.messageId`. A prompt with an answer, a tool's result or the note `[Request interrupted
+  by user]` under it is never retracted (Esc after part of the answer came back leaves the prompt on the terminal's screen, and so in
+  the chat), and neither is one a terminal's rewind over answered turns removed. Until the second prompt is sent the transcript cannot
+  tell the Esc from a slow first word, so the first prompt stays in the chat until then (a watch that starts after the second prompt was
+  written leaves the first out of its history and tells it as taken back, not as history) (a connector that restarts in between reads the
+  last 4 MiB of the transcript again and tells the prompts it finds taken back there, so the first goes even when the second was written
+  while it was down; the rest of what is written while it is down is not sent, as for every event). Needs nothing of Claw: every version stores and relays an event type it does not know. Compatibility: an older personal agent reads the new event as unknown and
+  shows both prompts as before; an older connector sends no retraction. Release 0.3.9.
+- Personal agent: the message that shows a prompt typed at a shared terminal is taken out of the chat when the connector says the terminal
+  took the prompt back (connector 0.3.9): deleted, or, where the channel refuses the delete, edited down to "Taken back in the terminal." ("终端里已撤回。" in Chinese),
+  and the reply that comes after the prompt sent in its place is headed as the answer to that one (said while a turn of the chat's own is
+  reading the session, the retraction is handled by that turn's reader, in one try, and the follower tries again what stays). A prompt shown as several messages (one
+  for each block of text in it) is taken away whole, a refusal is tried again twice at once (after 2 and 4 seconds), and a message that
+  stays is tried again at each of the next five events of the session. A worker that restarted since the prompt was shown has forgotten its message and leaves it, a
+  prompt not shown (the person could not be woken then) has nothing to take away, and on a channel that cannot delete (one that queues its
+  sends and gives a message's id only with a late acknowledgement) a prompt is shown as before and stays.
+- Claw: a turn asked for by a caller that has no platform key is refused at the door, not started and left to fail. With
+  `CLAW_AUTH_PROVIDER=identity` a service that speaks for a person with a delegated identity token (a service named in
+  `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS` or `CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS`) and brings no `x-api-key` has no key: the
+  identity service gives a platform key only to a browser session or to the key itself, and the SaFE provider's token exchange that found it
+  does not exist there. Such a turn was accepted, Brain's model call carried no key and came back as SaFE's `401 {"errorCode":"Primus.00009",
+  "errorMessage":"token not present"}`, and in Teams the person read only "The task ran into an error". `POST /v1/sessions`
+  with a first message and `POST /v1/sessions/:id/messages` now answer `403 platform_key_required` (the word the assistant routes already use; it is
+  in `@claw/protocol` as `PLATFORM_KEY_REQUIRED`) before a session row, a message, a queue row or a run is written, and name `x-api-key`. A
+  request that starts no turn is not judged, a service that is not named for keys (one that only answers confirmations, a review's acting-as turn)
+  runs as it always did, and Kubernetes (BYOK) mode, which has no platform key, is unchanged. Compatibility: a client that sent such a turn
+  and read the 200 now reads a 403; the personal agent of this release tells the person how to link a key (see `personal-agent/CHANGELOG.md`),
+  an older one says "PrimusClaw rejected your linked key". Deploy the API first.
 - Claw: a run whose model call the gateway refuses because of the user's own key now ends with a code and one sentence for the user, not the
   gateway's JSON (a session's turn read `401 {"type":"error","error":{"type":"authentication_error", ...invalid subscription key...}}`, and in Teams only
   "The task ran into an error"). Two refusals are told apart, by one rule in `@claw/protocol` (`claw-api/model-key.ts`) that Brain and the API
@@ -957,6 +1210,33 @@ release version, and its `appVersion` stays `latest`.
   long, or never ended, the question sat unanswered in a terminal. Such an end is now told like any other (Claw's own test for what
   asks the person, `turnAsksPerson`, decides); a `Stop` with background work that does not ask you anything is still held until the
   work finishes. Nothing is needed from Claw: the end is the same `terminal_turn_end` event, sent in one more case.
+- Claw: a turn nobody typed (a scheduled one, or one another session started) that ended with a line saying nothing needs you, such as
+  `现在没有需要你决定的事。` ("nothing needs your decision now", what a patrol that found nothing says), was read as a question to you and
+  pushed at once, every half hour, instead of being gathered into the conversation's summary. `turnAsksPerson` (`@claw/protocol`)
+  now does not count a statement that the agent waits for you (`需要你决定`, `等你确认`, "waiting on your approval", "need your
+  input") when a negation stands right in front of it (for example `没有`, `暂无`, `无需`, `不`, `未`; `no`, `nothing`, `not`,
+  `never`, `without`, `n't`, followed by nothing but the little words that sit between it and what it denies, such as `任何`, `在` or
+  `is`). A request is not denied that way: `请你确认`, `你来决定`, "please confirm", "should I" and the like ask even after a
+  negation, and only a "no need" right before one takes it back (`无需请你确认`, `不用麻烦你确认了`). Nothing is denied in a conditional
+  (`如果没有需要你决定的事…`, "if nothing is waiting on your approval…"), so `若无其他事项请您批准`, `如果没有其他事项请你确认合并` and
+  "If there is nothing else please confirm the merge." ask, and neither is the 不 of `要不` ("how about": `要不请你确认一下`) a
+  negation. The same words in another clause, after a "but", in a clause with a second negation, which may cancel the first
+  (`不是没有需要你决定的事`, `这一步不得不请你确认`, "there isn't anything that doesn't need your approval"), or followed by a real
+  question (`现在没有需要你决定的事。还有一件事等你回复：要不要…`) still ask, and a question mark at the end still asks. A long run of
+  the little words cannot make the test slow. When a folded run carries the words of every earlier turn, and each is shorter than
+  the 400 characters the connector cuts them to, Claw reads them itself and no longer adds the connector's own count of the
+  questions in them, which a connector without this rule makes with the old test; a count over words the connector no longer
+  carries, or over words it cut, pushes as before (the question may be in the part that was cut). The connector bundles the same
+  function (its count of earlier questions, and the hold of an end while background work runs) and takes the rule with its next
+  release, 0.3.11; this needs no other release, and an older connector's count is covered by the recount above whenever the words are
+  carried whole.
+- Claw: the notice that a conversation open in a terminal has waited a minute for you named only the conversation when the connector could
+  not say which call it waits on (a connector older than 0.3.8, or no unanswered call at the end of the transcript): `… 在等你（权限确认）：
+  dispatron。已经等了一分多钟，回到那个终端处理。` It now says that the request itself is not visible from Claw and to open the terminal,
+  with `/agent attach <ref>` when the conversation's ref is one the chat attaches by; a notice that has the call is unchanged. The names
+  in that notice also keep their parentheses as they are (stored as `Claude Code (dev pod, /home/u)`, not `Claude Code \(dev pod, /home/u\)`):
+  `inertMd` takes a `plainParens` option that escapes only the `(` right after a `]`, which is what opens a link's address, so
+  `[Confirm](https://…)` in a title is still not a link. Needs no other release.
 
 ## [0.5.8] - 2026-11-18
 

@@ -55,16 +55,16 @@ test("a new sandbox, and the same sandbox reused after a restart, are health-che
   bindHandsKv(echoKv());
   let creates = 0;
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async create(params: SandboxCreateParams) {
       creates += 1;
-      return { provider: "safe-workload", id: "wl-9", sandboxName: "wl-9", namespace: params.namespace, handsBaseUrl: "", platformKey: params.platformKey };
+      return { provider: "e2b", id: "wl-9", sandboxName: "wl-9", namespace: params.namespace, handsBaseUrl: "", platformKey: params.platformKey };
     },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async stop() {},
     async get() { return { running: true, healthy: true, state: "running" }; },
   } as unknown as SandboxProvider;
-  restores.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restores.push(bindSandboxProviders({ safeWorkload: provider }));
   restores.push(bindSandboxReuseEffects({ registerSandbox: () => {} }));
 
   const routed: Array<{ url: string; auth: string | null }> = [];

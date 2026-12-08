@@ -26,7 +26,7 @@ afterEach(() => { restore?.(); restore = null; });
 function deletedEntry(runScope?: string): Record<string, unknown> {
   return {
     ...(runScope ? { runScope } : {}),
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-1",
     platformKey: "pk",
     namespace: "ns",

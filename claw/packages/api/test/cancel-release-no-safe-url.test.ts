@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A deployment with no `SAFE_API_URL` releases nothing, and must say so.
+ * A deployment with no `E2B_API_URL` releases nothing, and must say so.
  *
  * This is the third of the acceptance cases and the one most likely to be
  * dismissed as a misconfiguration rather than an outcome. It is not: the
@@ -13,7 +13,7 @@
  * `released` field exists to surface.
  *
  * It is a separate file from cancel-release-confirmation.test.ts because
- * `SAFE_API_URL` is read once at module scope, so the two values cannot coexist
+ * `E2B_API_URL` is read once at module scope, so the two values cannot coexist
  * in one process; see config-blank-env.test.ts for the same reason.
  */
 import test, { after } from "node:test";
@@ -21,8 +21,9 @@ import assert from "node:assert/strict";
 import type { HandleInfo } from "@claw/protocol";
 
 delete process.env.SAFE_API_URL;
+delete process.env.E2B_API_URL;
 
-const { SAFE_API_URL } = await import("../src/config.js");
+const { E2B_API_URL } = await import("../src/config.js");
 const { db } = await import("../src/infra/db.js");
 const { handleRegistry, unreleasedRecord } = await import("../src/tasks/sandbox-stopper.js");
 const { cancelTask } = await import("../src/tasks/lifecycle.js");
@@ -46,8 +47,8 @@ unreleasedRecord.mark = async (_dag, h, w) => { recorded.add(key(h, w)); };
 unreleasedRecord.clear = async (_dag, h, w) => { recorded.delete(key(h, w)); };
 unreleasedRecord.any = async () => recorded.size > 0;
 
-test("an unset SAFE_API_URL is an unconfirmed release, not a quiet success", async () => {
-  assert.equal(SAFE_API_URL, "", "the premise of this file: the setting is absent");
+test("an unset E2B_API_URL is an unconfirmed release, not a quiet success", async () => {
+  assert.equal(E2B_API_URL, "", "the premise of this file: the setting is absent");
 
   db.query = (async (text: string) => {
     const sql = text.replace(/\s+/g, " ").trim();

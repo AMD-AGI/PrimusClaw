@@ -64,12 +64,15 @@ Common env:
   NAMESPACE=primus-claw  # unified namespace for Claw + LiteLLM (Sandbox uses SANDBOX_NAMESPACE)
   STORAGE_CLASS          # if unset, prompted interactively from `kubectl get sc`
   DOMAIN
+  AUTH_INTERNAL_TOKEN    # required by Claw, also with --insecure-sandbox; or set in claw/deploy/values.<ns>.env
 
 Sandbox env:
   SANDBOX_NAMESPACE=agent-sandbox-system
   SANDBOX_IMAGE_TAG=latest            # the release docker.io/rocm/primusclaw:agent-sandbox-{controlplane,envd-injector}-<tag>
   SANDBOX_IMAGE_REGISTRY=<prefix>     # optional; images of your own, <prefix>agent-sandbox-controlplane:<tag> and so on
-  SAFE_API_URL=https://<safe-api>       # required unless --insecure-sandbox
+  IDENTITY_INTROSPECT_URL=https://<identity>/oauth/introspect  # required unless --insecure-sandbox
+  IDENTITY_TOKEN_URL=https://<identity>/oauth/token  # optional; token endpoint for workload assertions
+  SANDBOX_E2B_LABEL_KEY_PREFIXES=primus-claw/,team  # Workload label keys an E2B create may set; Brain finds its sandboxes by them
   SANDBOX_EGRESS_ENABLED=true
   SANDBOX_EGRESS_EXTRA_BLOCKED_CIDRS=10.0.0.0/8,192.168.0.0/16
   SANDBOX_EXTRA_CA_CONFIGMAP=<your-ca-configmap>  # optional; PEM CA certs trusted in every sandbox
@@ -89,6 +92,7 @@ Claw env:
   CLAW_NAMESPACE=<NAMESPACE>          # defaults to $NAMESPACE
   CLAW_TAG=<tag>                      # optional; default the release docker.io/rocm/primusclaw:claw-latest (claw-<version> pins one)
   CLAW_REGISTRY=<registry>            # optional; an image of your own, <registry>/claw:<tag> (CLAW_TAG then defaults to latest)
+  E2B_API_URL=<url>                   # optional; the sandbox control plane's E2B API, default the Router installed here
   LLM_API_STYLE=anthropic|openai      # explicit Brain wire protocol
   PG_SSL_NO_VERIFY=true               # keep api's PG connection encrypted but skip
                                       # server-cert validation; required against a
@@ -96,8 +100,7 @@ Claw env:
   ANTHROPIC_BASE_URL / OPENAI_BASE_URL # only with --skip-litellm; else Claw targets https://$DOMAIN/llm-gateway.
                                        # If unset with --skip-litellm on a TTY, you'll be prompted (BYOK: no server key stored).
 
-Multi-node GPU clusters are provisioned through the SaFE Workload API, so
-CLAW_DEPLOY_MODE must be `safe`; any other mode rejects multi-node requests.
+Multi-node GPU clusters are E2B cluster sandboxes of the sandbox control plane.
 They also need the SaFE Workspace to declare shared storage, mounted at the same
 absolute path in the sandbox and every GPU pod: a run writes its profiles and
 traces there and reads them back on the next round. SaFE mounts those volumes and
@@ -149,15 +152,15 @@ SKIP_LITELLM_HEALTH="$CLI_SKIP_LITELLM_HEALTH"
 INSECURE_SANDBOX="$CLI_INSECURE_SANDBOX"
 readonly SCRIPT_DIR REPO_ROOT
 
-if [ "$INSECURE_SANDBOX" = "true" ] && [ -n "${SAFE_API_URL:-}" ]; then
-  echo "ERROR: --insecure-sandbox cannot be combined with SAFE_API_URL" >&2
+if [ "$INSECURE_SANDBOX" = "true" ] && [ -n "${IDENTITY_INTROSPECT_URL:-}" ]; then
+  echo "ERROR: --insecure-sandbox cannot be combined with IDENTITY_INTROSPECT_URL" >&2
   exit 2
 fi
 if [ "$DEPLOY_SANDBOX" = "true" ] \
    && [ "$INSECURE_SANDBOX" != "true" ] \
-   && [ -z "${SAFE_API_URL:-}" ]; then
+   && [ -z "${IDENTITY_INTROSPECT_URL:-}" ]; then
   echo "ERROR: Sandbox authentication must be explicit." >&2
-  echo "Set SAFE_API_URL=https://<safe-api>, or use --insecure-sandbox for an isolated development cluster." >&2
+  echo "Set IDENTITY_INTROSPECT_URL=https://<identity>/oauth/introspect, or use --insecure-sandbox for an isolated development cluster." >&2
   exit 2
 fi
 
@@ -329,8 +332,10 @@ if [ "$DEPLOY_SANDBOX" = "true" ]; then
   if [ "$INSECURE_SANDBOX" = "true" ]; then
     sandbox_env+=("ALLOW_INSECURE_NO_AUTH=true")
   else
-    sandbox_env+=("SAFE_API_URL=$SAFE_API_URL")
+    sandbox_env+=("IDENTITY_INTROSPECT_URL=$IDENTITY_INTROSPECT_URL")
+    [ -n "${IDENTITY_TOKEN_URL:-}" ] && sandbox_env+=("IDENTITY_TOKEN_URL=$IDENTITY_TOKEN_URL")
   fi
+  sandbox_env+=("E2B_LABEL_KEY_PREFIXES=${SANDBOX_E2B_LABEL_KEY_PREFIXES:-primus-claw/,team}")
   [ -n "${SANDBOX_EGRESS_ENABLED:-}" ] && sandbox_env+=("EGRESS_ENABLED=$SANDBOX_EGRESS_ENABLED")
   [ -n "${SANDBOX_EGRESS_EXTRA_BLOCKED_CIDRS:-}" ] && sandbox_env+=("EGRESS_EXTRA_BLOCKED_CIDRS=$SANDBOX_EGRESS_EXTRA_BLOCKED_CIDRS")
   if [ -n "${SANDBOX_EXTRA_CA_CONFIGMAP:-}" ]; then
@@ -382,6 +387,13 @@ if [ "$DEPLOY_CLAW" = "true" ]; then
     else
       claw_env+=("SANDBOX_ROUTER_AUTH_ENABLED=true")
     fi
+  fi
+  # Claw creates every sandbox through the E2B API (E2B_API_URL). It follows the
+  # Router installed here; an explicit value wins.
+  if [ -n "${E2B_API_URL:-}" ]; then
+    claw_env+=("E2B_API_URL=$E2B_API_URL")
+  elif [ "$DEPLOY_SANDBOX" = "true" ]; then
+    claw_env+=("E2B_API_URL=http://agent-sandbox-router.${SANDBOX_NAMESPACE}.svc.cluster.local:8080")
   fi
 
   log "+ env ${claw_env[*]} bash $REPO_ROOT/claw/deploy/deploy.sh ${claw_flags[*]}"

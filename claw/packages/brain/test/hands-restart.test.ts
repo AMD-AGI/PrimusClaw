@@ -41,7 +41,7 @@ afterEach(() => {
 });
 
 const ENTRY = {
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "wl-1",
   platformKey: "pk",
   namespace: "ns",
@@ -317,7 +317,7 @@ test("an explicit identity is used instead of the session's key", async () => {
     sessionId: "sess-shared",
     handsUrl: "http://sandbox:9100/mcp",
     token: "tok-1",
-    entry: { provider: "safe-workload", workloadId: "inherited-wl", namespace: "ns" },
+    entry: { provider: "e2b", workloadId: "inherited-wl", namespace: "ns" },
   });
 
   assert.equal(r.ok, true);

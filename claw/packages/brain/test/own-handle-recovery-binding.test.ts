@@ -207,12 +207,12 @@ async function sandbox() {
 /** A provider whose ping succeeds, so nothing is evicted by the fail limit. */
 function stubPingableProvider(): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, healthy: true, state: "running" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 function requestFor(sessionId: string, dagRoot: string, taskId: string): ExecuteRequest {
@@ -364,7 +364,7 @@ test("R2 the control: a DAG that kept its binding ends the chat the same way", a
   const action = actionFor(request);
   const store = fakeHandsKv({
     [handsSessionKey(SESSION)]: {
-      status: "ready", provider: "safe-workload", workloadId: "wl-r2",
+      status: "ready", provider: "e2b", workloadId: "wl-r2",
       handsUrl: w.mcpUrl, token: "tok-r2", platformKey: "pk", namespace: "ns",
       specFingerprint: requestSpecFingerprint(request, action),
       taskId: "task-r2", dagRootTaskId: "dag-r2",
@@ -401,7 +401,7 @@ test("R3 a sibling holding the session slot keeps it", async () => {
   const request = requestFor(SESSION, "dag-r3", "task-r3");
   const action = actionFor(request);
   const siblingBinding = {
-    status: "ready", provider: "safe-workload", workloadId: "wl-sib",
+    status: "ready", provider: "e2b", workloadId: "wl-sib",
     handsUrl: sib.mcpUrl, token: "tok-sib", platformKey: "pk", namespace: "ns",
     specFingerprint: requestSpecFingerprint(request, action),
     taskId: "task-sib", dagRootTaskId: "dag-sib",

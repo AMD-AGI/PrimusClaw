@@ -63,7 +63,7 @@ function storeKv(initial: Record<string, unknown>): { kv: KV; store: Map<string,
 test("an expired idle handle CAS-es to closing before stop", async () => {
   const { kv, store } = storeKv({
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-1",
     platformKey: "pk",
     namespace: "ns",
@@ -76,12 +76,12 @@ test("an expired idle handle CAS-es to closing before stop", async () => {
   bindHandsKv(kv);
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0 });
@@ -98,7 +98,7 @@ test("an expired idle handle CAS-es to closing before stop", async () => {
 test("a closing handle is not treated as idle-empty work", async () => {
   const { kv, store } = storeKv({
     status: "closing",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-1",
     platformKey: "pk",
     namespace: "ns",
@@ -111,12 +111,12 @@ test("a closing handle is not treated as idle-empty work", async () => {
   bindHandsKv(kv);
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0 });
@@ -136,7 +136,7 @@ test("a sandbox without GET /api/jobs is not reclaimed after the idle window", a
   // JobsUnavailable cannot prove an empty roster. Hard timeout is the backstop.
   const { kv, store } = storeKv({
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-1",
     platformKey: "pk",
     namespace: "ns",
@@ -149,12 +149,12 @@ test("a sandbox without GET /api/jobs is not reclaimed after the idle window", a
   bindHandsKv(kv);
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     const absent = async () => {
@@ -178,7 +178,7 @@ test("JobsUnavailable never closes over a concurrent ready write", async () => {
   store.set(key, {
     value: sc.encode(JSON.stringify({
       status: "ready",
-      provider: "safe-workload",
+      provider: "e2b",
       workloadId: "wl-jobs",
       platformKey: "pk",
       namespace: "ns",
@@ -223,12 +223,12 @@ test("JobsUnavailable never closes over a concurrent ready write", async () => {
   bindHandsKv(kv);
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     let probed = false;
@@ -239,7 +239,7 @@ test("JobsUnavailable never closes over a concurrent ready write", async () => {
         store.set(key, {
           value: sc.encode(JSON.stringify({
             status: "ready",
-            provider: "safe-workload",
+            provider: "e2b",
             workloadId: "wl-jobs",
             platformKey: "pk",
             namespace: "ns",
@@ -270,7 +270,7 @@ test("an in-window unknown probe renews the handle without clearing quiescedAt",
   const quiescedAt = idleSince;
   const { kv, store } = storeKv({
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-unk",
     platformKey: "pk",
     namespace: "ns",
@@ -283,12 +283,12 @@ test("an in-window unknown probe renews the handle without clearing quiescedAt",
   });
   bindHandsKv(kv);
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   try {
     await runKeepaliveTickForTest({
       kv,
@@ -313,7 +313,7 @@ test("a tombstoned hands key during reclaim is treated as already gone", async (
   store.set(key, {
     value: sc.encode(JSON.stringify({
       status: "ready",
-      provider: "safe-workload",
+      provider: "e2b",
       workloadId: "wl-tomb",
       platformKey: "pk",
       namespace: "ns",
@@ -351,12 +351,12 @@ test("a tombstoned hands key during reclaim is treated as already gone", async (
   bindHandsKv(kv);
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     const countActiveShells = async () => {
@@ -383,7 +383,7 @@ test("idle reclaim CAS uses the enrollment revision after a concurrent ready wri
   store.set(key, {
     value: sc.encode(JSON.stringify({
       status: "ready",
-      provider: "safe-workload",
+      provider: "e2b",
       workloadId: "wl-race",
       platformKey: "pk",
       namespace: "ns",
@@ -428,12 +428,12 @@ test("idle reclaim CAS uses the enrollment revision after a concurrent ready wri
   bindHandsKv(kv);
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     let probed = false;
@@ -445,7 +445,7 @@ test("idle reclaim CAS uses the enrollment revision after a concurrent ready wri
         store.set(key, {
           value: sc.encode(JSON.stringify({
             status: "ready",
-            provider: "safe-workload",
+            provider: "e2b",
             workloadId: "wl-race",
             platformKey: "pk",
             namespace: "ns",
@@ -476,7 +476,7 @@ test("idle reclaim CAS uses the enrollment revision after a concurrent ready wri
 test("a recorded terminalReason stops the sandbox instead of leaking it", async () => {
   const { kv, store } = storeKv({
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-term",
     platformKey: "pk",
     namespace: "ns",
@@ -485,12 +485,12 @@ test("a recorded terminalReason stops the sandbox instead of leaking it", async 
   bindHandsKv(kv);
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0 });
@@ -505,7 +505,7 @@ test("a recorded terminalReason stops the sandbox instead of leaking it", async 
 test("a handle without platformKey does not reset its idle clock", async () => {
   const { kv, store } = storeKv({
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-1",
     namespace: "ns",
     keepalive: false,
@@ -515,12 +515,12 @@ test("a handle without platformKey does not reset its idle clock", async () => {
   bindHandsKv(kv);
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   try {
     await runKeepaliveTickForTest({ kv, countActiveShells: async () => 0, now: () => 1_000_000 });
     assert.equal(stopped.length, 0);
@@ -536,7 +536,7 @@ test("a handle without platformKey does not reset its idle clock", async () => {
 test("an absent workload is reaped without a frontend sandbox failure", async () => {
   const { kv } = storeKv({
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-1",
     platformKey: "pk",
     namespace: "ns",
@@ -550,12 +550,12 @@ test("an absent workload is reaped without a frontend sandbox failure", async ()
   const events: Array<{ status?: string; reason?: string }> = [];
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: false, state: "absent" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     const { SandboxTerminalProbeError } = await import("../src/sandbox/job-probe.js");
@@ -582,7 +582,7 @@ test("an absent workload is reaped without a frontend sandbox failure", async ()
 test("a terminal jobs answer closes and records the reason in one reclaim CAS", async () => {
   const { kv, store } = storeKv({
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl-term-cas",
     platformKey: "pk",
     namespace: "ns",
@@ -604,12 +604,12 @@ test("a terminal jobs answer closes and records the reason in one reclaim CAS", 
   const events: Array<{ status?: string; reason?: string }> = [];
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, state: "running" }; },
     async stop(inst: { id?: string }) { stopped.push(String(inst.id ?? "")); },
   } as unknown as SandboxProvider;
-  const restore = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  const restore = bindSandboxProviders({ safeWorkload: provider });
   const restoreRetry = bindSandboxStopRetry({ attempts: 1, delayMs: 0 });
   try {
     const { SandboxTerminalProbeError } = await import("../src/sandbox/job-probe.js");

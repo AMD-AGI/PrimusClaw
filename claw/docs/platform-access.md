@@ -52,8 +52,8 @@ user's roles in `roles`. Only a credential the platform verified brings them: th
 cookie, and an `ak-` key presented as `Authorization: Bearer`, as `x-api-key` or, on the
 file-download routes, as `?token=`.
 
-An identity provider's access token (`CLAW_IDENTITY_TOKEN_AUTH_ENABLED`), a connector's
-access token and a BYOK key in Kubernetes mode are not verified by the platform. Claw builds
+An identity provider's access token (`CLAW_IDENTITY_TOKEN_AUTH_ENABLED`) and a connector's
+access token are not verified by the platform. Claw builds
 those callers itself and gives them the single role `default`, which is Claw's marker for an
 ordinary user and not something the platform said. Counting it would let a person who has no
 access yet in through a different kind of credential, so **with the setting on, those callers are

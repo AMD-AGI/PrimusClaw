@@ -25,7 +25,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import pino from "pino";
 import { safePreview } from "@claw/utils";
 import { getUser } from "../auth/middleware.js";
-import { SAFE_API_URL, isKubernetesMode } from "../config.js";
+import { SAFE_API_URL } from "../config.js";
 import { callerAuthOf } from "./app-run-create.js";
 
 const logger = pino({ name: "images" });
@@ -127,7 +127,6 @@ export async function searchImages(
   /** For tests: a shorter wait, or a SaFE other than the configured one. */
   opts: { timeoutMs?: number; baseUrl?: string } = {},
 ): Promise<ImagesOutcome> {
-  if (isKubernetesMode()) return refuse(503, "images_unavailable", "this deployment has no image registry to search");
   const base = (opts.baseUrl ?? SAFE_API_URL).replace(/\/+$/, "");
   if (!base) return refuse(503, "images_unavailable", "the image registry is not configured");
   if (!auth.authorization && !auth.cookie) {
