@@ -65,6 +65,8 @@
 #   SANDBOX_GUARDRAILS_HOSTPATHS=             # new ConfigMap: ns=/root[,/root...][;ns=...], host path roots per namespace
 #   SANDBOX_GUARDRAILS_VK_NAMESPACES=         # new ConfigMap: comma-separated namespaces on virtual-kubelet nodes
 #   SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES= # new ConfigMap: comma-separated namespaces that may run privileged sandboxes
+#   SANDBOX_GUARDRAILS_EGRESS_SIDECAR_NAMESPACES= # new ConfigMap: namespaces whose egress-sidecar may add NET_ADMIN/NET_RAW
+#   SANDBOX_GUARDRAILS_EGRESS_SIDECAR_IMAGES= # new ConfigMap: exact images of that egress-sidecar (with namespaces above)
 #                                             # The ConfigMap and the binding are created only when missing; existing ones are kept.
 #   AUTO_INSTALL_HELM=true                    # auto-download helm to HELM_INSTALL_DIR if missing
 #   HELM_VERSION=v3.14.0
@@ -157,6 +159,8 @@ SANDBOX_GUARDRAILS_ACTIONS="${SANDBOX_GUARDRAILS_ACTIONS:-Audit,Warn}"
 SANDBOX_GUARDRAILS_HOSTPATHS="${SANDBOX_GUARDRAILS_HOSTPATHS:-}"
 SANDBOX_GUARDRAILS_VK_NAMESPACES="${SANDBOX_GUARDRAILS_VK_NAMESPACES:-}"
 SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES="${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES:-}"
+SANDBOX_GUARDRAILS_EGRESS_SIDECAR_NAMESPACES="${SANDBOX_GUARDRAILS_EGRESS_SIDECAR_NAMESPACES:-}"
+SANDBOX_GUARDRAILS_EGRESS_SIDECAR_IMAGES="${SANDBOX_GUARDRAILS_EGRESS_SIDECAR_IMAGES:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(dirname "${SCRIPT_DIR}")"
@@ -273,6 +277,20 @@ dns_name_ok() {
     esac
 }
 
+# validate_image_list checks a comma-separated list of distinct container image references named by var.
+validate_image_list() {
+    local var="$1" value="$2" img seen=","
+    local -a list
+    IFS=',' read -r -a list <<<"${value}"
+    for img in "${list[@]}"; do
+        img="${img// /}"
+        [[ -n "${img}" ]] || continue
+        [[ "${img}" =~ ^[A-Za-z0-9._:@+/-]+$ ]] || err "${var} must list container image references, got ${img}"
+        [[ "${seen}" != *",${img},"* ]] || err "${var} lists ${img} more than once"
+        seen+="${img},"
+    done
+}
+
 # validate_namespace_list checks a comma-separated list of distinct namespaces named by var.
 validate_namespace_list() {
     local var="$1" value="$2" ns seen=","
@@ -324,6 +342,8 @@ validate_sandbox_guardrails() {
     done
     validate_namespace_list SANDBOX_GUARDRAILS_VK_NAMESPACES "${SANDBOX_GUARDRAILS_VK_NAMESPACES}"
     validate_namespace_list SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES "${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES}"
+    validate_namespace_list SANDBOX_GUARDRAILS_EGRESS_SIDECAR_NAMESPACES "${SANDBOX_GUARDRAILS_EGRESS_SIDECAR_NAMESPACES}"
+    validate_image_list SANDBOX_GUARDRAILS_EGRESS_SIDECAR_IMAGES "${SANDBOX_GUARDRAILS_EGRESS_SIDECAR_IMAGES}"
 }
 
 # guardrails_params_manifest prints the parameter ConfigMap of sandbox-pod-guardrails from the variables.
@@ -350,6 +370,10 @@ EOF
         || echo "  virtual-kubelet.namespaces: \"${SANDBOX_GUARDRAILS_VK_NAMESPACES// /}\""
     [[ -z "${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES// /}" ]] \
         || echo "  privileged.namespaces: \"${SANDBOX_GUARDRAILS_PRIVILEGED_NAMESPACES// /}\""
+    [[ -z "${SANDBOX_GUARDRAILS_EGRESS_SIDECAR_NAMESPACES// /}" ]] \
+        || echo "  egress-sidecar.namespaces: \"${SANDBOX_GUARDRAILS_EGRESS_SIDECAR_NAMESPACES// /}\""
+    [[ -z "${SANDBOX_GUARDRAILS_EGRESS_SIDECAR_IMAGES// /}" ]] \
+        || echo "  egress-sidecar.images: \"${SANDBOX_GUARDRAILS_EGRESS_SIDECAR_IMAGES// /}\""
 }
 
 # guardrails_binding_manifest prints the binding of sandbox-pod-guardrails with SANDBOX_GUARDRAILS_ACTIONS.
