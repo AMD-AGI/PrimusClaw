@@ -184,6 +184,7 @@ function isUsable(info: Record<string, unknown>): boolean {
   // is what says so. The kubernetes path is single-phase and never writes one,
   // so the rows the rollout gates iterate are unchanged.
   if (info.status !== "pending" && !nonEmpty(info.handsUrl)) return false;
+  // A legacy agent-sandbox record is addressed by name and namespace.
   // What a rollback deletes by differs per provider, so "has an identifier" is
   // not the test: a kubernetes Sandbox is addressed by name *and* namespace,
   // and a row carrying one without the other names nothing kubectl can reach.

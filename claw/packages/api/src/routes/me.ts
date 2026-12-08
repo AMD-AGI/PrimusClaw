@@ -55,7 +55,7 @@
  * user lookup failed would demote a workspace admin to a plain user on the
  * strength of an outage. A failed read is a failure.
  *
- * Without SaFE to ask -- kubernetes/BYOK mode, or the development auth bypass --
+ * Without SaFE to ask -- the development auth bypass --
  * there are no workspaces and no cluster: identity and roles are answered from the
  * authenticated user, `workspaces` is empty and `sandbox.available` is false.
  *
@@ -78,7 +78,7 @@ import pino from "pino";
 import { callerAuthOf } from "../auth/caller-auth.js";
 import { devAuthBypassEnabled, getUser } from "../auth/middleware.js";
 import type { UserInfo } from "../auth/models.js";
-import { SAFE_API_URL, SANDBOX_CPU_NAMESPACE, SANDBOX_NAMESPACE, isKubernetesMode } from "../config.js";
+import { SAFE_API_URL, SANDBOX_CPU_NAMESPACE, SANDBOX_NAMESPACE } from "../config.js";
 import { UpstreamError, getUpstreamJson } from "../shared/upstream.js";
 
 const logger = pino({ name: "me-route" });
@@ -207,7 +207,7 @@ export function buildMe(
 
 /**
  * Who the caller is, from the authenticated identity (what SaFE's verification
- * reported, or the synthetic one in BYOK / dev modes). `name` and `email` are left
+ * reported, or the synthetic one in dev mode). `name` and `email` are left
  * out when the account has none, not sent empty.
  */
 function identityOf(user: Pick<UserInfo, "userId" | "userName" | "roles" | "email">): Pick<Me, "userId" | "name" | "email" | "roles"> {
@@ -229,7 +229,7 @@ export async function registerMeRoutes(app: FastifyInstance): Promise<void> {
     if (!user) return refuse(reply, 401, "authentication_required", "authentication is required");
 
     // Nothing to ask: the identity is all there is, and saying so beats a failure.
-    if (isKubernetesMode() || devAuthBypassEnabled()) {
+    if (devAuthBypassEnabled()) {
       return reply.send({ ...identityOf(user), sandbox: { available: false }, workspaces: [] } satisfies Me);
     }
     if (!SAFE_API_URL) return refuse(reply, 503, "safe_not_configured", "SAFE_API_URL is not configured");

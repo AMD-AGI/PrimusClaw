@@ -11,7 +11,7 @@ const GPU_RESOURCE_KEY = "amd.com/gpu";
 /** SaFE's `resources[].ephemeralStorageLimit`: an ephemeral-storage limit above the request. */
 const EPHEMERAL_STORAGE_LIMIT_KEY = "ephemeralStorageLimit";
 
-/** One element of POST /api/v1/workloads `resources` (SaFE shape). */
+/** One element of a workload's `resources` (SaFE shape). */
 export type WorkloadResourceEntry = Record<string, string | number>;
 
 /**

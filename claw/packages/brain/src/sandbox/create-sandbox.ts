@@ -12,7 +12,7 @@
  */
 import { parseSandboxPlacement, type ExecuteRequest } from "@claw/protocol";
 import type { SandboxCreateParams, SandboxInstance } from "./provider.js";
-import { getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import { SandboxProvisionTerminalError } from "./errors.js";
 
 /** Idle TTL (ttlSecondsAfterFinished) create falls back to when the spec names none. */
@@ -51,8 +51,8 @@ export function composeSandboxLabels(args: {
 }
 
 /** Create a SaFE workload sandbox through the shared provider. */
-export function createSafeWorkloadSandbox(params: SandboxCreateParams): Promise<SandboxInstance> {
-  return getSafeWorkloadProvider().create(params);
+export function createE2bSandbox(params: SandboxCreateParams): Promise<SandboxInstance> {
+  return getE2bSandboxProvider().create(params);
 }
 
 /** Failure reason of a sandbox whose request carries a placement that does not pass the check. */
@@ -73,24 +73,4 @@ export function placementNodeLabels(request: Pick<ExecuteRequest, "placement">):
     throw new SandboxProvisionTerminalError(SANDBOX_PLACEMENT_INVALID, `sandbox not created: ${parsed.error}`);
   }
   return parsed.placement?.nodeLabels;
-}
-
-/**
- * Whether a workload SaFE describes (`GET /api/v1/workloads/<id>`) was created with exactly
- * this placement: its `customerLabels` name the same labels with the same values.
- *
- * For the paths that adopt a workload something earlier created rather than create one: a
- * Brain that did not read the placement creates the session's workload without it, and
- * adopting that one would run the session on nodes its placement excludes. An absent,
- * null or empty `customerLabels` is no placement. Only asked when the request names one,
- * so a session without a placement adopts exactly as it always did.
- */
-export function workloadPlacementMatches(detail: unknown, nodeLabels: Record<string, string>): boolean {
-  const raw = typeof detail === "object" && detail !== null
-    ? (detail as { customerLabels?: unknown }).customerLabels
-    : undefined;
-  const have = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-  const want = Object.entries(nodeLabels);
-  if (Object.keys(have).length !== want.length) return false;
-  return want.every(([k, v]) => Object.prototype.hasOwnProperty.call(have, k) && have[k] === v);
 }

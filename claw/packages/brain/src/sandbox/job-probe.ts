@@ -2,25 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 import {
-  AGENT_SANDBOX_ROUTER_URL,
-  AGENT_SANDBOX_NAMESPACE,
   AUTH_INTERNAL_TOKEN,
-  SAFE_API_URL,
   SANDBOX_NAMESPACE,
 } from "../config.js";
-import { getAgentSandboxProvider, getSafeWorkloadProvider } from "./factory.js";
+import { getE2bSandboxProvider } from "./factory.js";
 import type { SandboxInstance, SandboxStatus } from "./provider.js";
 import { SandboxRuntimeTerminalError } from "./errors.js";
 import { fetchThroughRouters, sandboxRouterBases } from "./sandbox-router.js";
 
 export interface JobProbeEntry {
-  provider?: "safe-workload" | "agent-sandbox";
+  provider?: "e2b";
   workloadId?: string;
   platformKey?: string;
-  sessionId?: string;
   sandboxName?: string;
   namespace?: string;
-  userId?: string;
   podUid?: string;
   envdInstanceId?: string;
 }
@@ -62,17 +57,15 @@ export class SandboxJobsUnavailableError extends Error {
 
 /** Convert a persisted handle into the provider-neutral sandbox identity. */
 function instanceFromEntry(entry: JobProbeEntry): SandboxInstance {
-  const agent = entry.provider === "agent-sandbox";
-  const id = agent ? entry.sessionId : entry.workloadId;
+  const id = entry.workloadId;
   if (!id) throw new Error("sandbox jobs probe is missing its workload identity");
   return {
-    provider: agent ? "agent-sandbox" : "safe-workload",
+    provider: "e2b",
     id,
     sandboxName: entry.sandboxName || entry.workloadId || "",
-    namespace: entry.namespace || (agent ? AGENT_SANDBOX_NAMESPACE : SANDBOX_NAMESPACE),
+    namespace: entry.namespace || SANDBOX_NAMESPACE,
     handsBaseUrl: "",
     platformKey: entry.platformKey,
-    userId: entry.userId,
   };
 }
 
@@ -168,10 +161,7 @@ export async function countSandboxUserProcesses(
  */
 export async function assertSandboxRunning(entry: JobProbeEntry): Promise<void> {
   const inst = instanceFromEntry(entry);
-  const provider = inst.provider === "agent-sandbox"
-    ? getAgentSandboxProvider()
-    : getSafeWorkloadProvider();
-  requireRunning(await provider.get(inst));
+  requireRunning(await getE2bSandboxProvider().get(inst));
 }
 
 /**
@@ -220,27 +210,17 @@ export async function inspectSandboxJobs(
   timeoutMs = JOBS_PROBE_BUDGET_MS,
 ): Promise<JobsProbeResult> {
   const inst = instanceFromEntry(entry);
-  const agent = inst.provider === "agent-sandbox";
   const deadline = Date.now() + timeoutMs;
   await withinBudget(assertSandboxRunning(entry), deadline, "workload status read");
 
-  // SaFE mode may list several Router bases (see sandbox-router.ts); the
-  // agent-sandbox provider and the no-Router ingress each have one.
-  const routers = agent ? [] : sandboxRouterBases();
-  const base = agent
-    ? AGENT_SANDBOX_ROUTER_URL.replace(/\/+$/, "")
-    : (routers.length > 0 ? routers[0] : `${SAFE_API_URL}/sandbox`);
-  if (!base) throw new Error("sandbox jobs probe router URL is not configured");
+  // Several Router bases may be listed (see sandbox-router.ts).
+  const routers = sandboxRouterBases();
+  if (routers.length === 0) throw new Error("sandbox jobs probe: SANDBOX_ROUTER_URL is not configured");
 
-  const name = agent ? inst.sandboxName : inst.id;
-  const path = `/v1/namespaces/${inst.namespace}/code-interpreters/${name}/invocations/api/jobs`;
+  const path = `/v1/namespaces/${inst.namespace}/code-interpreters/${inst.id}/invocations/api/jobs`;
   const headers: Record<string, string> = { "x-session-id": inst.id };
-  if (agent) {
-    if (inst.userId) headers.userId = inst.userId;
-  } else {
-    headers.Authorization = `Bearer ${inst.platformKey ?? ""}`;
-    if (AUTH_INTERNAL_TOKEN.trim()) headers["X-Internal-Token"] = AUTH_INTERNAL_TOKEN.trim();
-  }
+  headers.Authorization = `Bearer ${inst.platformKey ?? ""}`;
+  if (AUTH_INTERNAL_TOKEN.trim()) headers["X-Internal-Token"] = AUTH_INTERNAL_TOKEN.trim();
 
   const remaining = deadline - Date.now();
   if (remaining <= 0) {
@@ -251,9 +231,7 @@ export async function inspectSandboxJobs(
     headers,
     signal: AbortSignal.timeout(remaining),
   };
-  const response = routers.length > 0
-    ? await fetchThroughRouters(routers, path, init, fetch)
-    : await fetch(`${base}${path}`, init);
+  const response = await fetchThroughRouters(routers, path, init, fetch);
   if (!response.ok) {
     if (response.status === 404 || response.status === 405 || response.status === 501) {
       throw new SandboxJobsUnavailableError(response.status);

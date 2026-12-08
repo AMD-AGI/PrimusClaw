@@ -82,7 +82,6 @@ describe("mode=app task creation", { skip }, () => {
 
   before(async () => {
     assert.deepEqual(validateAppManifest(MANIFEST), [], "the fixture manifest must be valid, or every refusal below is vacuous");
-    process.env.CLAW_DEPLOY_MODE = "safe";
     ctx.h = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", APP_GRANT_ISSUE_TIMEOUT_MS: "1000", APP_GRANT_REVOKE_RETRY_MS: "1000" });
     (await import("../src/crypto/user-env.js")).initUserEnvCrypto();
     ctx.ports = (await import("../src/tasks/app-run.js")).appRunPorts;

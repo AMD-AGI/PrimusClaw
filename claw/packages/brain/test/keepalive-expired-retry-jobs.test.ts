@@ -31,7 +31,7 @@ const HANDS_KEY = `hands.${SESSION}`;
 
 const BINDING = {
   status: "ready",
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: WL,
   platformKey: "pk",
   namespace: "ns",
@@ -92,12 +92,12 @@ afterEach(() => {
 
 function bindRunningProvider(writes: Writes): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, healthy: true, state: "running" }; },
     async stop(inst: { id: string }) { writes.stopped.push(inst.id); },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
 }
 
 test("an expired retry does not stop a sandbox whose jobs roster is still busy", async () => {

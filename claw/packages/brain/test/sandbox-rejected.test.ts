@@ -16,7 +16,7 @@ import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-import { SafeWorkloadProvider, createRefused, SHUTDOWN_BUFFER_SECONDS } from "../src/sandbox/safe-workload-provider.js";
+import { E2bSandboxProvider, createRefused, SHUTDOWN_BUFFER_SECONDS } from "../src/sandbox/e2b-sandbox-provider.js";
 import {
   SandboxProvisionTerminalError, SANDBOX_REJECTED, platformErrorText, sandboxOpenFailureOf, sandboxUnavailableOf,
   timeoutRefusalNote, workloadTerminalText,
@@ -55,7 +55,7 @@ const params = (timeoutSec?: number) => ({
 test("the production webhook denial: terminal sandbox_rejected, SaFE's words, the timeout asked for and the one sent", async () => {
   answer(400, WEBHOOK_DENIAL);
   const events: Array<Record<string, unknown>> = [];
-  const err = await new SafeWorkloadProvider()
+  const err = await new E2bSandboxProvider()
     .create({ ...params(61_200), onEvent: async (e) => { events.push(e); } })
     .then(() => null, (e: unknown) => e);
   assert.ok(err instanceof SandboxProvisionTerminalError);
@@ -98,7 +98,7 @@ test("the note says what was sent when the deployment capped it, or when the run
 
 test("a refusal that is not about the timeout carries no timeout note", async () => {
   answer(422, JSON.stringify({ errorCode: "Primus.00002", errorMessage: "Bad request. image is not allowed: img:1" }));
-  const err = await new SafeWorkloadProvider().create(params(61_200)).then(() => null, (e: unknown) => e);
+  const err = await new E2bSandboxProvider().create(params(61_200)).then(() => null, (e: unknown) => e);
   assert.ok(err instanceof SandboxProvisionTerminalError);
   assert.equal(err.message, "The platform refused to create the sandbox (HTTP 422): Bad request. image is not allowed: img:1");
 });
@@ -106,13 +106,13 @@ test("a refusal that is not about the timeout carries no timeout note", async ()
 test("the platform's text is bounded, on one line, and never carries the run's key", async () => {
   const long = `Bad request. bearer ${KEY}\n${"x".repeat(5000)}`;
   answer(400, JSON.stringify({ errorCode: "Primus.00002", errorMessage: long }));
-  const err = await new SafeWorkloadProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
+  const err = await new E2bSandboxProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
   assert.ok(!err.message.includes(KEY), err.message);
   assert.ok(!err.message.includes("\n"));
   assert.ok(err.message.length < 800, String(err.message.length));
   // A 5xx keeps its retryable error, masked the same way.
   answer(503, `upstream said token=${KEY}`);
-  const retryable = await new SafeWorkloadProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
+  const retryable = await new E2bSandboxProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
   assert.ok(!(retryable instanceof SandboxProvisionTerminalError));
   assert.ok(retryable.message.startsWith("Create Hands failed: HTTP 503"), retryable.message);
   assert.ok(!retryable.message.includes(KEY), retryable.message);
@@ -147,14 +147,14 @@ test("a credential the sandbox's env carried, echoed back by the platform, is ma
     answer(status, JSON.stringify({ errorCode: "Primus.00002", errorMessage: echo }));
     let err: Error | null = null;
     const logs = await logsOf(async () => {
-      err = await new SafeWorkloadProvider().create(withEnv).then(() => null, (e: unknown) => e as Error);
+      err = await new E2bSandboxProvider().create(withEnv).then(() => null, (e: unknown) => e as Error);
     });
     assert.ok(err, String(status));
     const message = (err as unknown as Error).message;
     assert.ok(message.includes("MY_SERVICE_CREDENTIAL=<redacted>"), message);
     assert.ok(!message.includes(CUSTOM) && !message.includes(KEY), message);
     // The refusal is logged here with the platform's body; a 5xx is logged by whoever catches it.
-    if (status === 400) assert.ok(logs.includes("safe-workload.create_rejected"), `logged: ${logs}`);
+    if (status === 400) assert.ok(logs.includes("e2b-sandbox.create_rejected"), `logged: ${logs}`);
     assert.ok(!logs.includes(CUSTOM) && !logs.includes(KEY), logs);
   }
 });
@@ -190,7 +190,7 @@ test("a credential the platform echoed across the cut of its text leaves no part
     answer(status, JSON.stringify({ errorMessage: said }));
     let err: Error | null = null;
     const logs = await logsOf(async () => {
-      err = await new SafeWorkloadProvider().create(withEnv).then(() => null, (e: unknown) => e as Error);
+      err = await new E2bSandboxProvider().create(withEnv).then(() => null, (e: unknown) => e as Error);
     });
     const message = (err as unknown as Error).message;
     assert.equal(leaksPartOf(message, STRADDLING), null, `${status}: ${message}`);
@@ -220,7 +220,7 @@ for (const [name, cred] of [["a PEM key", PEM], ["a value of short lines", SHORT
       answer(status, echo);
       let err: Error | null = null;
       const logs = await logsOf(async () => {
-        err = await new SafeWorkloadProvider().create(withEnv).then(() => null, (e: unknown) => e as Error);
+        err = await new E2bSandboxProvider().create(withEnv).then(() => null, (e: unknown) => e as Error);
       });
       const message = (err as unknown as Error).message;
       for (const line of body) {
@@ -250,7 +250,7 @@ test("a credential echoed in Go's HTML-safe JSON, or with a piece a pattern know
       answer(status, goJson({ errorCode: "Primus.00001", errorMessage: `error creating workload: env ${name}=${value}` }));
       let err: Error | null = null;
       const logs = await logsOf(async () => {
-        err = await new SafeWorkloadProvider().create(withEnv).then(() => null, (e: unknown) => e as Error);
+        err = await new E2bSandboxProvider().create(withEnv).then(() => null, (e: unknown) => e as Error);
       });
       const message = (err as unknown as Error).message;
       for (const [what, text] of [["failure", message], ["log", logs]] as const) {
@@ -265,7 +265,7 @@ test("a credential echoed in Go's HTML-safe JSON, or with a piece a pattern know
 
 test("a 5xx body on several lines is folded onto one", async () => {
   answer(502, "<html>\r\n<h1>Bad Gateway</h1>\n\tupstream reset\n</html>");
-  const err = await new SafeWorkloadProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
+  const err = await new E2bSandboxProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
   assert.equal(err.message, "Create Hands failed: HTTP 502 <html> <h1>Bad Gateway</h1> upstream reset </html>");
 });
 
@@ -283,7 +283,7 @@ test("which answers are a refusal: every 4xx but 403 and the ones that mean late
 test("a create that never reached the platform is a create that failed, and says so", async () => {
   realFetch = globalThis.fetch;
   globalThis.fetch = (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch;
-  const err = await new SafeWorkloadProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
+  const err = await new E2bSandboxProvider().create(params(600)).then(() => null, (e: unknown) => e) as Error;
   assert.equal(classifySandboxFailure(err.message), "sandbox_create_failed", err.message);
   assert.deepEqual(sandboxOpenFailureOf(err, classifySandboxFailure)?.reason, "sandbox_create_failed");
 });
@@ -314,4 +314,12 @@ test("which open failures fail the run: provisioning endings and a failed create
   const wrapped = new Error("tool failed", { cause: new Error("Create Hands failed: HTTP 500 x") });
   assert.equal(sandboxOpenFailureOf(wrapped, classifySandboxFailure)?.reason, "sandbox_create_failed");
   assert.equal(sandboxOpenFailureOf(new Error("model provider timed out"), classifySandboxFailure), null);
+});
+
+test("a create answered without a sandboxID quotes none of its body", async () => {
+  answer(202, JSON.stringify({ envdAccessToken: "envd-token-secret" }));
+  const err = await new E2bSandboxProvider().create(params()).then(() => null, (e: unknown) => e);
+  assert.ok(err instanceof Error);
+  assert.match(err.message, /no sandboxID/);
+  assert.doesNotMatch(err.message, /envd-token-secret/);
 });

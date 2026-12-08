@@ -52,7 +52,7 @@ const SIBLING_HANDLE = "trainer";
 
 const RETAINED = {
   status: "ready",
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: WORKLOAD,
   platformKey: "pk",
   namespace: "ns",
@@ -89,12 +89,12 @@ afterEach(() => {
 /** Pings succeed; the live-work read answers `clear`. */
 function stubContainer(): void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, healthy: true }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  restore.push(bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider }));
+  restore.push(bindSandboxProviders({ safeWorkload: provider }));
   restore.push(bindContainerProbeEffects({
     exec: async () => ({ exitCode: 0, stdout: CLEAR_STATE, stderr: "" }),
   }));
@@ -201,7 +201,7 @@ test("a retained container a live sibling still holds keeps its handle", async (
   const table = handleTable();
   await table.map.create(SIBLING_DAG, SIBLING_HANDLE, {
     workload_id: WORKLOAD, hands_url: "http://sandbox:9100/mcp", token: "tok",
-    platform_key: "pk", namespace: "ns", provider: "safe-workload",
+    platform_key: "pk", namespace: "ns", provider: "e2b",
   });
   stubContainer();
 
@@ -264,7 +264,7 @@ test("a handle held by another DAG defers the release rather than refusing it", 
   const table = handleTable();
   await table.map.create(SIBLING_DAG, SIBLING_HANDLE, {
     workload_id: WORKLOAD, hands_url: "http://sandbox:9100/mcp", token: "tok",
-    platform_key: "pk", namespace: "ns", provider: "safe-workload",
+    platform_key: "pk", namespace: "ns", provider: "e2b",
   });
   stubContainer();
   const deps = {

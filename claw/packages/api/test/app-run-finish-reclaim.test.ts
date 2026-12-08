@@ -29,7 +29,7 @@ describe("app run finishing is re-claimed", { skip }, () => {
   const sql = async (text: string, params: unknown[] = []) => (await c.app.db.db.query(text, params)).rows as any[];
 
   before(async () => {
-    c = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", CLAW_DEPLOY_MODE: "kubernetes", LLM_KEY_SOURCE: "virtualKey" });
+    c = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", LLM_KEY_SOURCE: "virtualKey" });
     sweeper = await import("../src/tasks/sweeper.js");
     dispatcher = await import("../src/tasks/dispatcher.js");
     dispatcher.taskPublisher.publish = (async (payload: unknown) => { published.push(JSON.parse(typeof payload === "string" ? payload : new TextDecoder().decode(payload as Uint8Array))); }) as never;

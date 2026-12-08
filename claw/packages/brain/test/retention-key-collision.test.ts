@@ -27,7 +27,7 @@ import { matchesKvFilter } from "./fixtures/kv-filter.js";
 const GENERATION = "sb-generation-1";
 const COLLIDING_SESSION = `${RETAINED_PREFIX}${encodeKeyPart(GENERATION)}`;
 const SESSION_BINDING = JSON.stringify({
-  status: "ready", provider: "safe-workload", workloadId: "wl-live",
+  status: "ready", provider: "e2b", workloadId: "wl-live",
   handsUrl: "http://sandbox-live:9100/mcp",
 });
 

@@ -440,32 +440,11 @@ test("H12 a legacy bare-string entry still counts as a workload on record", asyn
 test("H29 a registration with no workload id does not take a live workload's name", async () => {
   // The refusal used to read `previous && info.workload_id && previous !==
   // info.workload_id`, so an incoming EMPTY workload id short-circuited it
-  // entirely. An agent-sandbox registration always carries one -- its identity
-  // is the Router session, not a SaFE workload -- so in kubernetes mode, where
-  // both shapes coexist under one handle name, it walked straight over a handle
-  // still naming a live SaFE workload and took its only reference with it.
-  // Backend then reads the DAG as holding a Router sandbox and the workload as
-  // held by nobody: a cancel stops nothing and the GPU stays allocated.
-  //
-  // An absent workload id is not evidence that the handle on record is stale.
+  // entirely. An absent workload id is not evidence that the handle on record
+  // is stale: a registration that names nothing could not be found afterwards,
+  // so it is refused rather than handed a name it cannot be looked up by.
   await replaceDagHandle("dag-29", "main", { workload_id: "W-live" });
 
-  await assert.rejects(
-    () => replaceDagHandle("dag-29", "main", {
-      workload_id: "", provider: "agent-sandbox", session_id: "S-router",
-      sandbox_name: "sb-1", namespace: "ns-1",
-    }),
-    /still names W-live/,
-  );
-  const afterSandbox = await lookupDagHandle("dag-29", "main");
-  assert.equal(afterSandbox?.workload_id, "W-live",
-    "the only reference to the live workload is still the one on record");
-  assert.equal(afterSandbox?.session_id, undefined,
-    "and the Router session did not land on top of it");
-
-  // The same for a registration that names nothing at all: no workload id and
-  // no session either. Nothing could find that sandbox afterwards, so it is
-  // refused rather than handed a name it cannot be looked up by.
   await assert.rejects(
     () => replaceDagHandle("dag-29", "main", { workload_id: "", hands_url: "http://h" }),
     /still names W-live/,
@@ -965,10 +944,9 @@ test("H25 what round 43 found the halves of", async () => {
   // else's refuses.
   assert.equal(/if \(usable\) \{ found = \{ key: name, entry: e \}; break; \}/.test(body), false,
     "the loop must not stop before it knows whose the row is");
-  // Round 45: `owner &&` was a regression on this line. A legitimate
-  // agent-sandbox READY binding carries `workloadId: ""` -- its identity is the
-  // Router session -- so skipping the comparison for an empty owner let a SaFE
-  // rollback overwrite a live Router binding. Strict inequality, empty included.
+  // Round 45: `owner &&` was a regression on this line. A binding this
+  // rollback cannot attribute to its own workload is left alone. Strict
+  // inequality, empty included.
   assert.match(body, /if \(!readable \|\| owner !== workloadId\)/,
     "unreadable is not evidence the slot is free, and neither is an empty owner");
   assert.equal(/readHandsEntry\(/.test(body), false,
@@ -988,7 +966,7 @@ test("H25 what round 43 found the halves of", async () => {
   // registration refused by a RETAINED workload takes the name anyway.
   assert.match(hs, /opts\?\.mayTakeFrom && await opts\.mayTakeFrom\(previous\)/,
     "a name held by a retained workload can be taken");
-  assert.equal((eh.match(/mayTakeFrom: retainedTaker\(/g) || []).length, 4,
+  assert.equal((eh.match(/mayTakeFrom: retainedTaker\(/g) || []).length, 3,
     "and every registration path supplies that, or the stale handle is forever");
   const taker = eh.slice(eh.indexOf("function retainedTaker"));
   assert.match(taker.slice(0, taker.indexOf("\n}")), /RETENTION_LEDGER_FILTER/,

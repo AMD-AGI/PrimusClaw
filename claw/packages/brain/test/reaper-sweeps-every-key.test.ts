@@ -84,11 +84,11 @@ function bucket(entries: Array<[string, unknown]>): { kv: KV; deleted: string[] 
 function recordStops(): string[] {
   const stopped: string[] = [];
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async stop(inst: { id: string }) { stopped.push(inst.id); },
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
   } as unknown as SandboxProvider;
-  restoreProviders = bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  restoreProviders = bindSandboxProviders({ safeWorkload: provider });
   return stopped;
 }
 
@@ -106,7 +106,7 @@ function health(healthyHosts: string[]): string[] {
 function ready(name: string, extra: Record<string, unknown> = {}) {
   return {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: `wl-${name}`,
     platformKey: "pk",
     namespace: "ns",
@@ -119,7 +119,7 @@ function ready(name: string, extra: Record<string, unknown> = {}) {
 function pending(name: string, ageMs: number, runScope: string) {
   return {
     status: "pending",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: `wl-${name}`,
     platformKey: "pk",
     namespace: "ns",
@@ -236,7 +236,7 @@ test("a second health pass started while one is running does nothing", async () 
 
 function parked(extra: Record<string, unknown> = {}) {
   return {
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "wl",
     platformKey: "pk",
     namespace: "ns",

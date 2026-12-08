@@ -9,7 +9,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { IdentityUnavailableError, type IntrospectionResult } from "@claw/utils";
 
-delete process.env.CLAW_DEPLOY_MODE;
 process.env.CLAW_AUTH_PROVIDER = "identity";
 delete process.env.LLM_KEY_SOURCE;
 delete process.env.IDENTITY_CLIENT_ENABLED;

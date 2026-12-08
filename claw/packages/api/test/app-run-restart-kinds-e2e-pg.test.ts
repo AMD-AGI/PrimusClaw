@@ -18,7 +18,7 @@
  * The run is created through the API's task route and driven by Brain's real
  * AppRunner through the API's internal routes, against a real Postgres (skipped
  * without DATABASE_URL, and a skip is not a pass). The sandbox is made by Brain's
- * real `ensureAppSandbox` and SaFE provider against a stand-in SaFE over HTTP; the
+ * real `ensureAppSandbox` and sandbox provider against a stand-in E2B control plane over HTTP; the
  * application runs in a real `sh` and writes its own `exit.json`.
  *
  * Every application here exits on its own (or once told to); `after` checks that
@@ -46,8 +46,16 @@ const OWNER_KEY = "pk-owner-app-restart-kinds";
 /** Marks every application shell this file starts, so `after` can look for any left. */
 const MARK = `claw-restart-kinds-e2e-${process.pid}`;
 
-const workloads = new Map<string, { runId: string; stopped: boolean }>();
-const wid = () => `claw-${Date.now()}-sandbox-${Math.random().toString(36).slice(2, 7)}`;
+/** Sandboxes by id; `ended` is the end reason once the sandbox has ended. */
+const sandboxes = new Map<string, { metadata: Record<string, string>; ended: string | null }>();
+const wid = () => `sbx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+/** The platform takes a live sandbox away: the control plane ends it as `missing`. */
+const loseSandbox = (id: string): boolean => {
+  const s = sandboxes.get(id);
+  if (!s || s.ended !== null) return false;
+  s.ended = "missing";
+  return true;
+};
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
@@ -58,9 +66,10 @@ function readBody(req: IncomingMessage): Promise<string> {
 }
 
 /**
- * SaFE's workload API as these runs need it: every create is Running at once. A
- * workload the test removes from `workloads` is one the platform took away: SaFE
- * answers 404 for it, as for a sandbox whose node was lost.
+ * The E2B API and SaFE workspace read as these runs need them: every create is
+ * running at once. A sandbox the test ends with {@link loseSandbox} is one the
+ * platform took away: it leaves the list and its detail reads ended, as for a
+ * sandbox whose node was lost.
  */
 function startFakeSafe(): Promise<{ url: string; server: Server }> {
   const server = createServer(async (req, res) => {
@@ -71,24 +80,26 @@ function startFakeSafe(): Promise<{ url: string; server: Server }> {
       res.end(JSON.stringify(body));
     };
     if (req.method === "GET" && url.pathname === `/api/v1/workspaces/${WORKSPACE}`) return send(200, { workspaceId: WORKSPACE });
-    if (req.method === "GET" && url.pathname === "/api/v1/workloads") {
-      const runId = url.searchParams.get("envValue");
-      const items = [...workloads].filter(([, w]) => w.runId === runId && !w.stopped)
-        .map(([id]) => ({ workloadId: id, phase: "Running", groupVersionKind: { kind: "Sandbox" } }));
-      return send(200, { items, totalCount: items.length });
+    if (req.method === "GET" && url.pathname === "/ext/v1/sandboxes") {
+      const want = [...new URLSearchParams(url.searchParams.get("metadata") ?? "")];
+      const rows = [...sandboxes].filter(([, s]) => s.ended === null && want.every(([k, v]) => s.metadata[k] === v))
+        .map(([id, s]) => ({ sandboxID: id, state: "running", startedAt: new Date().toISOString(), metadata: s.metadata }));
+      return send(200, rows);
     }
-    if (req.method === "POST" && url.pathname === "/api/v1/workloads") {
-      const body = JSON.parse(raw) as { env?: Record<string, string> };
+    if (req.method === "POST" && url.pathname === "/sandboxes") {
+      const body = JSON.parse(raw) as { metadata?: Record<string, string> };
       const id = wid();
-      workloads.set(id, { runId: String(body.env?.CLAW_APP_RUN_ID ?? ""), stopped: false });
-      return send(200, { workloadId: id });
+      sandboxes.set(id, { metadata: body.metadata ?? {}, ended: null });
+      return send(201, { sandboxID: id });
     }
-    const one = /^\/api\/v1\/workloads\/([^/]+)(\/stop)?$/.exec(url.pathname);
+    const one = /^\/(?:ext\/v1\/)?sandboxes\/([^/]+)$/.exec(url.pathname);
     if (one) {
-      const w = workloads.get(decodeURIComponent(one[1]!));
-      if (!w) return send(404, { errorMessage: "not found" });
-      if (req.method !== "GET") { w.stopped = true; return send(200, {}); }
-      return send(200, w.stopped ? { phase: "Stopped" } : { phase: "Running", pods: [{ adminNodeName: "node-a1" }] });
+      const s = sandboxes.get(decodeURIComponent(one[1]!));
+      if (!s) return send(404, { message: "not found" });
+      if (req.method === "DELETE") { s.ended ??= "killed"; res.writeHead(204); return res.end(); }
+      return send(200, s.ended !== null
+        ? { sandboxID: one[1], state: "ended", endReason: s.ended }
+        : { sandboxID: one[1], state: "running", pods: [{ name: `${one[1]}-0`, phase: "Running", node: "node-a1" }] });
     }
     return send(200, {});
   });
@@ -157,7 +168,6 @@ describe("an app run's crash restarts and platform losses, and the longest time 
   };
 
   before(async () => {
-    process.env.CLAW_DEPLOY_MODE = "safe";
     process.env.AUTH_INTERNAL_TOKEN = INTERNAL;
     const fake = await startFakeSafe();
     safe = fake.server;
@@ -292,7 +302,7 @@ describe("an app run's crash restarts and platform losses, and the longest time 
     /** The platform takes the run's sandbox away; wait for the run to be running in a new one. */
     const lose = async (next: number) => {
       const gone = (await runRow(taskId)).sandbox_workload_id as string;
-      assert.ok(workloads.delete(gone), "the platform took the sandbox away");
+      assert.ok(loseSandbox(gone), "the platform took the sandbox away");
       await upFor(next);
       assert.notEqual((await runRow(taskId)).sandbox_workload_id, gone, "a new sandbox was made");
     };
@@ -360,7 +370,7 @@ describe("an app run's crash restarts and platform losses, and the longest time 
     let dir2 = "";
     try {
       await until("start 1 running", async () => { const row = await runRow(second); dir2 = row.state_dir ?? ""; return row.state === "running" && dir2 !== "" && starts(dir2) === 1; });
-      assert.ok(workloads.delete((await runRow(second)).sandbox_workload_id));
+      assert.ok(loseSandbox((await runRow(second)).sandbox_workload_id));
       assert.equal((await d2).kind, "ended");
       const end = await appOf(second);
       assert.deepEqual(counts(end), { restarts: 0, crash_restarts: 0, platform_losses: 0 }, "no new sandbox was made");

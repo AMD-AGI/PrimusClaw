@@ -65,7 +65,6 @@ Object.assign(process.env, {
   SAFE_API_URL: `http://127.0.0.1:${(safe.address() as AddressInfo).port}`,
   AUTH_INTERNAL_TOKEN: "internal-token-for-tests",
 });
-delete process.env.CLAW_DEPLOY_MODE;
 process.env.CLAW_AUTH_PROVIDER = "safe";
 
 type Mod<T> = T extends Promise<infer U> ? U : never;

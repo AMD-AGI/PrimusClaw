@@ -64,6 +64,7 @@ Common env:
   NAMESPACE=primus-claw  # unified namespace for Claw + LiteLLM (Sandbox uses SANDBOX_NAMESPACE)
   STORAGE_CLASS          # if unset, prompted interactively from `kubectl get sc`
   DOMAIN
+  AUTH_INTERNAL_TOKEN    # required by Claw, also with --insecure-sandbox; or set in claw/deploy/values.<ns>.env
 
 Sandbox env:
   SANDBOX_NAMESPACE=agent-sandbox-system
@@ -91,6 +92,7 @@ Claw env:
   CLAW_NAMESPACE=<NAMESPACE>          # defaults to $NAMESPACE
   CLAW_TAG=<tag>                      # optional; default the release docker.io/rocm/primusclaw:claw-latest (claw-<version> pins one)
   CLAW_REGISTRY=<registry>            # optional; an image of your own, <registry>/claw:<tag> (CLAW_TAG then defaults to latest)
+  E2B_API_URL=<url>                   # optional; the sandbox control plane's E2B API, default the Router installed here
   LLM_API_STYLE=anthropic|openai      # explicit Brain wire protocol
   PG_SSL_NO_VERIFY=true               # keep api's PG connection encrypted but skip
                                       # server-cert validation; required against a
@@ -98,8 +100,7 @@ Claw env:
   ANTHROPIC_BASE_URL / OPENAI_BASE_URL # only with --skip-litellm; else Claw targets https://$DOMAIN/llm-gateway.
                                        # If unset with --skip-litellm on a TTY, you'll be prompted (BYOK: no server key stored).
 
-Multi-node GPU clusters are provisioned through the SaFE Workload API, so
-CLAW_DEPLOY_MODE must be `safe`; any other mode rejects multi-node requests.
+Multi-node GPU clusters are E2B cluster sandboxes of the sandbox control plane.
 They also need the SaFE Workspace to declare shared storage, mounted at the same
 absolute path in the sandbox and every GPU pod: a run writes its profiles and
 traces there and reads them back on the next round. SaFE mounts those volumes and
@@ -386,6 +387,13 @@ if [ "$DEPLOY_CLAW" = "true" ]; then
     else
       claw_env+=("SANDBOX_ROUTER_AUTH_ENABLED=true")
     fi
+  fi
+  # Claw creates every sandbox through the E2B API (E2B_API_URL). It follows the
+  # Router installed here; an explicit value wins.
+  if [ -n "${E2B_API_URL:-}" ]; then
+    claw_env+=("E2B_API_URL=$E2B_API_URL")
+  elif [ "$DEPLOY_SANDBOX" = "true" ]; then
+    claw_env+=("E2B_API_URL=http://agent-sandbox-router.${SANDBOX_NAMESPACE}.svc.cluster.local:8080")
   fi
 
   log "+ env ${claw_env[*]} bash $REPO_ROOT/claw/deploy/deploy.sh ${claw_flags[*]}"

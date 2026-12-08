@@ -18,7 +18,6 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 process.env.APP_ENV = "dev";
 process.env.CLAW_INSECURE_DEV_AUTH = "1";
-process.env.CLAW_DEPLOY_MODE = "kubernetes";
 process.env.CLAW_GITHUB_REVIEW_ENABLED = "true";
 process.env.CLAW_GITHUB_REVIEW_MCP_SECRET = "t".repeat(40);
 
@@ -43,6 +42,17 @@ const PLUGIN_ROW = {
 let app: FastifyInstance;
 let dbStub: DbStub | null = null;
 
+/** Give the development-bypass user, which carries no platform key, one after authentication: a run needs one. */
+function givePlatformKeyAfterAuth(target: FastifyInstance): void {
+  target.addHook("onRoute", (route) => {
+    const own = route.preHandler === undefined ? [] : Array.isArray(route.preHandler) ? route.preHandler : [route.preHandler];
+    route.preHandler = [...own, async (req) => {
+      const user = (req as { user?: { platformKey: string } }).user;
+      if (user) user.platformKey = "pk-dev-user";
+    }];
+  });
+}
+
 before(async () => {
   process.env.USER_ENV_ENCRYPTION_KEY ??= Buffer.alloc(32, 7).toString("base64");
   (await import("../src/crypto/user-env.js")).initUserEnvCrypto();
@@ -54,6 +64,7 @@ before(async () => {
     runs: { normaliseInput: (body: Record<string, unknown>) => ({ ...body }), sessionName: () => "acting-bench-run" },
   } as never);
   app = Fastify();
+  givePlatformKeyAfterAuth(app);
   await registerWorkbenchRunRoutes(app);
   await app.ready();
 });
@@ -106,6 +117,7 @@ test("W3 the nodes of a run into a session that acts as a user are written witho
   const personApp = Fastify();
   // The person's own token: set before the route's own check, which for the development bypass records no method.
   personApp.addHook("preHandler", async (req) => { (req as unknown as { authMethod: string }).authMethod = "identity_token"; });
+  givePlatformKeyAfterAuth(personApp);
   await registerWorkbenchRunRoutes(personApp);
   await personApp.ready();
   const vault: Record<string, string> = { GITHUB_TOKEN: "ghp_vault_planted_0001", HF_TOKEN: "hf_vault_planted_0002", MY_PRIVATE_SETTING: "vault-planted-0003" };

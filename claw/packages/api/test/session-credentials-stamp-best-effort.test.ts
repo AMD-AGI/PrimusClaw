@@ -25,7 +25,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import Fastify, { type FastifyInstance } from "fastify";
 
-process.env.CLAW_DEPLOY_MODE = "safe";
 
 const { db } = await import("../src/infra/db.js");
 const { registerSessionRoutes } = await import("../src/routes/sessions.js");

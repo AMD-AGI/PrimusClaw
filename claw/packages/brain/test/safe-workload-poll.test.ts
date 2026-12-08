@@ -11,7 +11,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { __test__ } from "../src/sandbox/safe-workload-provider.js";
+import { __test__ } from "../src/sandbox/e2b-sandbox-provider.js";
 import { classifyWorkloadTerminalReason } from "../src/sandbox/errors.js";
 
 const { pollWorkloadUntilRunning } = __test__;
@@ -65,6 +65,8 @@ async function runPoll(entries: Entry[], opts: { unreadableTimeoutMs?: number; p
       // Off by default so the existing cases exercise only the behaviour they name.
       pendingTimeoutMs: opts.pendingTimeoutMs ?? 0,
     },
+    "hands",
+    { readDetail: (b) => b as Record<string, unknown> },
   );
   return { p, events, clock };
 }

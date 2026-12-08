@@ -103,7 +103,6 @@ describe("the platform-role requirement through the authentication hook", () => 
       SAFE_API_URL: safe.url, AUTH_INTERNAL_TOKEN: "t", APP_ENV: "production", CLAW_REMOTE_AGENTS_ENABLED: "true",
     });
     delete process.env.CLAW_INSECURE_DEV_AUTH;
-    delete process.env.CLAW_DEPLOY_MODE;
     process.env.CLAW_AUTH_PROVIDER = "safe";
     ({ startIdentityClient } = await import("../src/auth/identity.js"));
     ({ getCachedUserLlmKey } = await import("../src/llm/client.js"));

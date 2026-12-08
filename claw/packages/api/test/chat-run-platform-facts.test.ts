@@ -61,13 +61,13 @@ after(async () => {
 function platformAnswers(message: string, containerReason: string): () => number {
   let reads = 0;
   globalThis.fetch = (async (url, init) => {
-    assert.equal(String(url), "http://platform.test/api/v1/workloads/workload-1");
-    assert.equal(new Headers(init?.headers).get("Authorization"), `Bearer ${PLATFORM_KEY}`);
+    assert.equal(String(url), "http://platform.test/ext/v1/sandboxes/workload-1");
+    assert.equal(new Headers(init?.headers).get("X-API-Key"), PLATFORM_KEY);
     reads++;
     return Response.json({
       phase: "Failed",
       pods: [{
-        phase: "Failed", failedMessage: message, adminNodeName: "node-1",
+        phase: "Failed", message: message, node: "node-1",
         containers: [{ exitCode: 137, reason: containerReason }],
       }],
     });
@@ -103,7 +103,7 @@ for (const [message, containerReason, expected] of [
       payload: {
         brain_id: "worker-1", lease_seconds: 45,
         attempt_id: "attempt-1", claim_count: 0, delivery_seq: 0, delivery_count: 0,
-        sandbox: { provider: "safe-workload", handle: "workload-1" },
+        sandbox: { provider: "e2b", handle: "workload-1" },
       },
     });
     assert.equal(response.statusCode, 200);
@@ -171,7 +171,7 @@ for (const [message, containerReason, expected] of [
       payload: {
         brain_id: "worker-1", lease_seconds: 45,
         attempt_id: "attempt-1", claim_count: 0, delivery_seq: 0, delivery_count: 0,
-        sandbox: { provider: "safe-workload", handle: "workload-1" },
+        sandbox: { provider: "e2b", handle: "workload-1" },
       },
     });
     assert.equal(leased.statusCode, 200);

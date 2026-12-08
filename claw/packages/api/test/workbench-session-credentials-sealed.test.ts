@@ -11,9 +11,8 @@
  * replica wrote last), so a run that only merged the new blob in would leave
  * the old key in the clear and still running the session.
  *
- * Kubernetes/BYOK mode, so the caller is verified against a fake gateway by the
- * same middleware production uses. The deploy mode is read at import, hence its
- * own file.
+ * The caller is verified against a fake SaFE by the same middleware production
+ * uses. Configuration is read at import, hence its own file.
  */
 import assert from "node:assert/strict";
 import test, { after, before, describe } from "node:test";
@@ -29,28 +28,31 @@ const skip = postgresSkipReason();
 
 const WORKBENCH_ID = "sealed-bench";
 const DAG_ID = "sealed-bench-dag";
-const KEY = "sk-caller-new";
+const KEY = "ak-caller-new";
+const PLATFORM_KEY = "pk-caller-new";
+const VIRTUAL_KEY = "vk-caller-new";
 
 describe("workbench run into an existing session", { skip }, () => {
   let h: AdmissionCluster;
-  let gateway: FakeUpstream;
+  let safe: FakeUpstream;
   let app: FastifyInstance;
   let read: typeof import("../src/auth/sealed-session-credentials.js")["readTrustedSessionCredentials"];
 
   before(async () => {
-    gateway = await startFakeUpstream((req, res) =>
-      req.headers.authorization === `Bearer ${KEY}`
-        ? sendJson(res, 200, { data: [{ id: "m", owned_by: "me" }] })
-        : sendJson(res, 401, { error: "bad key" }));
+    safe = await startFakeUpstream((req, res) => {
+      const q = JSON.parse(req.body || "{}") as { apiKey?: string };
+      if (req.method !== "POST" || req.url !== "/api/v1/auth/verify" || q.apiKey !== KEY) {
+        return sendJson(res, 401, { message: "invalid credential" });
+      }
+      sendJson(res, 200, { data: { id: "u-caller", name: "caller", platformKey: PLATFORM_KEY, virtualKey: VIRTUAL_KEY } });
+    });
     process.env.APP_ENV = "production";
     delete process.env.CLAW_INSECURE_DEV_AUTH;
     delete process.env.LLM_KEY_SOURCE;
-    process.env.SAFE_API_URL = gateway.url;
+    process.env.CLAW_AUTH_PROVIDER = "safe";
+    process.env.SAFE_API_URL = safe.url;
     process.env.AUTH_INTERNAL_TOKEN = "internal-token-for-tests";
-    process.env.OPENAI_BASE_URL = gateway.url;
-    process.env.BYOK_VERIFY_API_STYLE = "openai";
-    for (const k of ["BYOK_VERIFY_MODELS_URL", "MEMORY_LLM_BASE_URL", "ANTHROPIC_BASE_URL"]) delete process.env[k];
-    h = await startAdmissionCluster({ CLAW_DEPLOY_MODE: "kubernetes" });
+    h = await startAdmissionCluster({});
     read = (await import("../src/auth/sealed-session-credentials.js")).readTrustedSessionCredentials;
 
     await q(
@@ -81,7 +83,7 @@ describe("workbench run into an existing session", { skip }, () => {
   after(async () => {
     await app?.close();
     await h?.stop();
-    await gateway?.close();
+    await safe?.close();
   });
 
   const q = async (text: string, params: unknown[] = []) =>
@@ -115,7 +117,7 @@ describe("workbench run into an existing session", { skip }, () => {
     const [{ config, text }] = await q("SELECT config, config::text AS text FROM claw_sessions WHERE session_id = $1", [sid]);
     assert.deepEqual(Object.keys(config).sort(),
       ["_server_managed_credentials", "hidden", "model", "sealed_credentials", "source"]);
-    assert.deepEqual(read(config), { platformKey: "", llmApiKey: KEY }, "the session runs as this caller");
-    for (const key of ["pk-old", "sk-old", "vk-older", KEY]) assert.equal(text.includes(key), false, key);
+    assert.deepEqual(read(config), { platformKey: PLATFORM_KEY, llmApiKey: VIRTUAL_KEY }, "the session runs as this caller");
+    for (const key of ["pk-old", "sk-old", "vk-older", PLATFORM_KEY, VIRTUAL_KEY]) assert.equal(text.includes(key), false, key);
   });
 });

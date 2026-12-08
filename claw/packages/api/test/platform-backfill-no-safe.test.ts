@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The backfill on a deployment that has no SaFE to ask.
+ * The backfill on a deployment that has no sandbox control plane to ask.
  *
- * Its own header calls it best-effort and inert without SAFE_API_URL, and this
+ * Its own header calls it best-effort and inert without E2B_API_URL, and this
  * is the only file that can hold it to that: config.ts reads the environment
  * once at module scope, so a suite that sets the variable -- every other
  * platform-backfill suite does -- can never observe the unset branch. Kept in
@@ -17,7 +17,8 @@ import assert from "node:assert/strict";
 import { PGlite } from "@electric-sql/pglite";
 
 delete process.env.SAFE_API_URL;
-const { SAFE_API_URL } = await import("../src/config.js");
+delete process.env.E2B_API_URL;
+const { E2B_API_URL } = await import("../src/config.js");
 const { db } = await import("../src/infra/db.js");
 const { backfillPlatformFacts, drainPendingPlatformFacts, platformBackfillPorts } =
   await import("../src/tasks/platform-backfill.js");
@@ -70,7 +71,7 @@ beforeEach(async () => {
   platformBackfillPorts.cannotRead = () => { /* counted through the row below */ };
   globalThis.fetch = (async (url: string | URL | Request) => {
     fetched.push(String(url));
-    throw new Error("a deployment without SaFE has no endpoint to reach");
+    throw new Error("a deployment without a control plane has no endpoint to reach");
   }) as typeof fetch;
 });
 
@@ -97,12 +98,12 @@ async function row(id: string): Promise<Record<string, unknown>> {
   return r.rows[0] as Record<string, unknown>;
 }
 
-test("the module is inert, not merely unsuccessful, without SAFE_API_URL", async () => {
+test("the module is inert, not merely unsuccessful, without E2B_API_URL", async () => {
   // Without the guard the drain still selects the row and still claims it: the
   // attempt count goes up and the retry is deferred by up to RETRY_MAX_SEC on
   // every tick, and the only thing the writes record is that a read nobody
   // could have made was tried. The row itself is what proves which happened.
-  assert.equal(SAFE_API_URL, "", "this suite is meaningless with SaFE configured");
+  assert.equal(E2B_API_URL, "", "this suite is meaningless with the control plane configured");
   await seedTerminal("no-safe");
 
   assert.equal(await drainPendingPlatformFacts(), 0);

@@ -17,10 +17,8 @@
  * Two things about this undo have already been wrong, which is why it is
  * tested rather than reasoned about:
  *
- *   - It addressed `identity.sessionId`. For agent-sandbox that is the
- *     ROUTER's session id, while keepalive registrations and the
- *     `hands.<session>` key are both keyed by Claw's -- so both halves went to
- *     a session that does not exist, and the undo reported success.
+ *   - It must address the Claw session: keepalive registrations and the
+ *     `hands.<session>` key are both keyed by it.
  *   - It wrapped `markHandsIdle` in a try/catch. That function REPORTS failure
  *     instead of throwing -- `parked`, `gone`, `skipped`, `superseded` or
  *     `failed` -- and a conflict is the ordinary case here because the entry
@@ -30,7 +28,7 @@
  *     workload again from KV and pings a sandbox no turn owns.
  *
  * Coverage:
- *   A1 the undo addresses the Claw session, not the Router's
+ *   A1 the undo addresses the Claw session
  *   A2 it drops the registration before restoring the idle marker
  *   A3 only the outcomes meaning "not undone" are reported (real log output)
  *   A4 the sandbox is not stopped -- this path did not create it
@@ -51,7 +49,6 @@ let restore: Array<() => void> = [];
 afterEach(() => { restore.forEach((f) => f()); restore = []; });
 
 const CLAW_SESSION = "claw-sess-1";
-const ROUTER_SESSION = "router-sess-9";
 
 /** Records what the undo did, and fails the registration that triggers it. */
 function stubUndo(parkOutcome: "parked" | "superseded" | "failed") {
@@ -91,21 +88,21 @@ async function adopt(parkOutcome: "parked" | "superseded" | "failed") {
     {
       handsUrl: "http://hands", created: false, token: "tok",
       identity: {
-        provider: "agent-sandbox", sessionId: ROUTER_SESSION,
-        sandboxName: "sb-1", namespace: "ns",
+        provider: "e2b", workloadId: "wl-1",
+        platformKey: "pk", namespace: "ns",
       },
     } as never,
   ).then(() => null, (e: unknown) => e as Error);
   return { ...probe, err };
 }
 
-test("A1 the undo addresses the Claw session, not the Router's", async () => {
+test("A1 the undo addresses the Claw session", async () => {
   const { unregistered, parked, err } = await adopt("parked");
 
   assert.ok(err, "a registration that cannot be written still fails the turn");
   assert.deepEqual(
     unregistered, [CLAW_SESSION],
-    "keepalive registrations are keyed by the Claw session; the Router's id unwinds nothing",
+    "keepalive registrations are keyed by the Claw session",
   );
   assert.deepEqual(
     parked, [CLAW_SESSION],

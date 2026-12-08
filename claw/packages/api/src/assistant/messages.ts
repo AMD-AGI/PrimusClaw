@@ -15,7 +15,7 @@
  * The dedupe key makes a replayed tool call or a redelivered event leave one row.
  */
 import pino from "pino";
-import { CLAW_ASSISTANT_ENABLED, CLAW_DEPLOY_MODE, RUN_DOORBELL_DISPATCH } from "../config.js";
+import { CLAW_ASSISTANT_ENABLED, RUN_DOORBELL_DISPATCH } from "../config.js";
 import { readTrustedSessionCredentials } from "../auth/session-credentials.js";
 import { actingUserOf } from "../github-review/acting-as.js";
 import type { AttendedProof } from "../github-review/acting-session.js";
@@ -54,9 +54,9 @@ export async function queueServerMessage(q: StatementRunner, m: ServerMessage): 
   if (!session) return { ok: false, error: "session_not_found" };
   if (actingUserOf(session.config) !== null && !m.attended) return { ok: false, error: "acting_session_unattended" };
   const creds = readTrustedSessionCredentials(session.config);
-  // The same rule a message from the owner is held to (`assertSessionCredentialsForDispatch`): on SaFE the
+  // The same rule a message from the owner is held to (`assertSessionCredentialsForDispatch`): the
   // platform key is what owns the workload, so a turn without one is not started under a shared identity.
-  if (CLAW_DEPLOY_MODE !== "kubernetes" && !creds.platformKey) return { ok: false, error: "no_credentials" };
+  if (!creds.platformKey) return { ok: false, error: "no_credentials" };
   const secrets = pendingSecretColumns({
     llmKey: creds.llmApiKey,
     platformKey: creds.platformKey,

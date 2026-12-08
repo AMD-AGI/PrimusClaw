@@ -85,7 +85,7 @@ beforeEach(() => {
   unreleasedRecord.any = async () => false;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    stopped.push(/\/workloads\/([^/]+)\/stop$/.exec(url)?.[1] ?? url);
+    stopped.push(/\/sandboxes\/([^/]+)$/.exec(url)?.[1] ?? url);
     return new Response("", { status: 200 });
   }) as typeof globalThis.fetch;
   // The real reader over a Map, with its production default window -- the call
@@ -132,7 +132,7 @@ beforeEach(() => {
 function unparked(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     status: "ready",
-    provider: "safe-workload",
+    provider: "e2b",
     workloadId: "w-1",
     platformKey: "pk-1",
     handsUrl: "http://hands.test",

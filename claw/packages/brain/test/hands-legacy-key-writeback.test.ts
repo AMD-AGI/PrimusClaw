@@ -40,7 +40,7 @@ const REVISION = 11;
 
 const BINDING = {
   status: "ready",
-  provider: "safe-workload",
+  provider: "e2b",
   workloadId: "wl-1",
   platformKey: "pk-1",
   sessionId: SESSION_ID,
@@ -108,12 +108,12 @@ function settle(): Promise<void> {
 /** Expired-retry stop confirms Running before reading the jobs roster. */
 function bindRunningProvider(): () => void {
   const provider = {
-    kind: "safe-workload",
+    kind: "e2b",
     async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
     async get() { return { running: true, healthy: true, state: "running" }; },
     async stop() {},
   } as unknown as SandboxProvider;
-  return bindSandboxProviders({ safeWorkload: provider, agentSandbox: provider });
+  return bindSandboxProviders({ safeWorkload: provider });
 }
 
 test("the container probe finds a binding held under the legacy key", async () => {
@@ -267,7 +267,7 @@ test("an expired retry on a locally registered generation deletes that one", asy
   bindHandsKv(kv);
   const restore = bindRunningProvider();
   const local = {
-    provider: "safe-workload" as const,
+    provider: "e2b" as const,
     workloadId: "wl-1",
     platformKey: "pk-1",
     sessionId: SESSION_ID,
@@ -304,7 +304,7 @@ test("an expired retry deletes nothing when no record names the registered gener
   bindHandsKv(kv);
   const restore = bindRunningProvider();
   const local = {
-    provider: "safe-workload" as const,
+    provider: "e2b" as const,
     workloadId: "wl-gone",
     platformKey: "pk-1",
     sessionId: SESSION_ID,

@@ -27,7 +27,6 @@ export async function startWorld(env: Record<string, string> = {}) {
     CLAW_ASSISTANT_ENABLED: "true",
     CLAW_ASSISTANT_TOKEN_KEY: TOKEN_KEY,
     CLAW_NOTIFICATIONS_ENABLED: "true",
-    CLAW_DEPLOY_MODE: "safe",
     ...env,
   });
   const q = async (text: string, params: unknown[] = []) =>

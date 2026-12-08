@@ -8,8 +8,7 @@
  * its own expiry and names the one run it is for. The service still asks the database whether that run is
  * live on every call: the token proves who the turn is, not that the turn is still the current one.
  *
- * HMAC-SHA256 under `CLAW_ASSISTANT_TOKEN_KEY`, not the `<SAFE_API_KEY>` placeholder: a kubernetes/BYOK
- * deployment has no platform key to expand.
+ * HMAC-SHA256 under `CLAW_ASSISTANT_TOKEN_KEY`, not the `<SAFE_API_KEY>` placeholder.
  */
 import { createHmac } from "node:crypto";
 import { constantTimeEquals } from "@claw/utils";

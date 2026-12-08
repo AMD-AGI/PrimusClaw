@@ -23,6 +23,7 @@ export {
 export { isRevisionConflict } from "./kv/errors.js";
 export {
   readIntSetting,
+  retiredDeployModeProblem,
   PG_INT4_MAX,
   type IntSetting,
   type IntSettingBounds,

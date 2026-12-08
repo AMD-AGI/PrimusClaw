@@ -33,7 +33,6 @@ describe("app run GPU admission", { skip }, () => {
   const res = (gpus: number) => ({ image: "registry.example.invalid/app:1", gpus, workspace: "ws-ok" });
 
   before(async () => {
-    process.env.CLAW_DEPLOY_MODE = "safe";
     h = await startAdmissionCluster({ APP_RUNS_ENABLED: "true", ADMIT_HARD_GPU_NODES: "1" });
     (await import("../src/crypto/user-env.js")).initUserEnvCrypto();
     const ports = (await import("../src/tasks/app-run.js")).appRunPorts as any;

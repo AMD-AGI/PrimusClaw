@@ -304,7 +304,7 @@ describe("K2 every other way SaFE or the provider can answer", () => {
     assert.equal(exchangeCalls().length, 0);
   });
 
-  test("with no SaFE to ask (Kubernetes mode) the user has no keys and nothing is asked", async () => {
+  test("with no SaFE to ask the user has no keys and nothing is asked", async () => {
     const u = user(await run(mint(), null));
     assert.equal(u.userId, "u-alice");
     assert.equal(u.platformKey, "");
@@ -610,7 +610,7 @@ describe("K7 a delegated token has no keys, except an allow-listed service's, wh
     }
   });
 
-  test("with no SaFE to verify the key (Kubernetes mode, or a verifier that cannot) it is a 500 authentication_misconfigured, never keyless", async () => {
+  test("with no SaFE to verify the key (or a verifier that cannot) it is a 500 authentication_misconfigured, never keyless", async () => {
     for (const verifier of [null, {}, { verifyAccessToken: client.verifyAccessToken.bind(client) }] as const) {
       const e = refused(await run(asService(), verifier, { "x-api-key": "ak-alice-platform" }));
       assert.deepEqual([e.status, e.legacyError], [500, "authentication_misconfigured"]);
