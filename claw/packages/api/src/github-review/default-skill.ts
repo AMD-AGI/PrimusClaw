@@ -259,7 +259,8 @@ const DEEP_REVIEW_STEPS = `## Steps
    answers how many files still have no conclusion; sending a batch again changes nothing. Inline comments
    and \`non_blocking\` notes can be sent ahead the same way, under a name you give the review
    (\`review\`); the review carries them only if \`gh_review_submit\` is given that name as
-   \`staged_review\`. Then call \`gh_review_submit\` with the event, the body and the judgement, and with
+   \`staged_review\`, and once it is posted the name is that review's: another review gets another name.
+   Then call \`gh_review_submit\` with the event, the body and the judgement, and with
    the last entries or none.
 6. Keep only findings that are all of these:
    - introduced by this change (check the base: a problem that was already there is not yours);

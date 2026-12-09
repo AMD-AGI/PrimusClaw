@@ -44,12 +44,15 @@ describe("U coverage groups", () => {
       // What is built or released is read as what it is, in a docs or a test directory too, and so is a kind of file nobody listed as a document.
       "docs/Makefile", "docs/Dockerfile", "tests/Dockerfile", "tests/Makefile", "tests/e2e/deploy.sh", "docs/examples/main.tf", "docs/examples/Jenkinsfile", "docs/tool",
       "vendor/github.com/a/b/Makefile", "docs/archive.tar.gz",
+      // What a test runner loads by itself, or is set up by, decides which tests run: it is not a test.
+      "tests/conftest.py", "tests/unit/conftest.py", "test/pytest.ini", "tests/tox.ini", "tests/jest.config.js", "tests/vitest.config.ts", "test/jest.setup.ts", "tests/setupTests.ts",
+      "tests/e2e/playwright.config.ts", "tests/global-setup.ts", "spec/spec_helper.rb", "spec/rails_helper.rb", "tests/.mocharc.json", "tests/phpunit.xml",
       // A manifest says what is installed or built, and configuration is read by a tool: neither is words, in a docs or a test directory too.
       "docs/package.json", "docs/examples/go.mod", "tests/package.json", "tests/e2e/pyproject.toml", "docs/mkdocs.yml", "docs/docker-compose.yaml", "docs/config.toml", "docs/examples/demo.json",
     ]) assert.equal(groupKind(path), null, path);
     // (a manifest inside vendored code is that code's own)
     assert.equal(groupKind("vendor/github.com/a/b/go.mod"), "vendored");
-    assert.deepEqual(["docs/guide.md", "docs/diagram.svg", "tests/run.sh", "tests/fixtures/data.json"].map((p) => groupKind(p)), ["docs", "docs", "test", "test"]);
+    assert.deepEqual(["docs/guide.md", "docs/diagram.svg", "tests/run.sh", "tests/fixtures/data.json", "tests/unit/test_login.py", "tests/helpers.py"].map((p) => groupKind(p)), ["docs", "docs", "test", "test", "test", "test"]);
     // A move is judged by both ends: a source file renamed into tests/ is still a source file.
     assert.equal(groupKind("tests/moved.test.ts", "src/core.ts"), null);
     assert.equal(groupKind("docs/new.md", "docs/old.md"), "docs");
@@ -656,6 +659,29 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(await writeDraft(e.db, key, read!.version, { coverage: [], texts: text("second") }), true);
     assert.equal(await writeDraft(e.db, key, read!.version, { coverage: [], texts: text("stale") }), false, "a write made from what was read before the second is not made");
     assert.deepEqual((await readDraft(e.db, key))!.texts.r1!.comments.map((x: any) => x.body), ["second"]);
+  });
+
+  test("S27 the comments of a review that is out are that review's: they are not changed, and a review of a new name starts a new set", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    const c = (line: number, body: string) => ({ path: core[0], line, body });
+    await add({ review: "r1", comments: [c(2, "first finding")] });
+    const args = { event: "REQUEST_CHANGES", body: "One finding.", staged_review: "r1", coverage: reviewed(core) };
+    assert.equal((await submit(args)).body.status, "submitted");
+    // The answer was lost, and meanwhile something changed the set: a retry must carry what the review carried, so the set stays as it was.
+    for (const change of [{ comments: [c(3, "second finding")] }, { comments: [c(3, "second finding")], restart_comments: true }, { restart_comments: true }]) {
+      const refused = await add({ review: "r1", ...change });
+      assert.equal(refused.body.reason, "review_name_used", refused.text);
+    }
+    assert.equal((await submit(args)).body.status, "already_submitted");
+    assert.equal(posted().length, 1);
+    assert.equal((await add({ review: "r2", comments: [c(3, "second finding")] })).isError, false);
+    assert.equal((await add({ coverage: reviewed(core) })).isError, false, "the coverage is the run's, and is not sealed by a review");
+    // A review that was not posted (writes off) seals nothing.
+    e.configure({ CLAW_GITHUB_WRITES_ENABLED: "false" });
+    const dry = await submit({ ...args, staged_review: "r2", body: "Dry." });
+    assert.equal(dry.body.status, "dry_run", dry.text);
+    assert.equal((await add({ review: "r2", comments: [c(2, "changed")], restart_comments: true })).isError, false);
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {

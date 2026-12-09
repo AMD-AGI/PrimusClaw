@@ -872,7 +872,8 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     no braces, classes or negation) or a directory (`tests`, `tests/`), and its `note` is required.
     Only files that are no product code may be concluded that way, and the kinds are fixed in code
     (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
-    (`isTest`, `isDoc` in `risk-signals.ts`; a documentation file is words or a picture by its
+    (`isTest`, `isDoc` in `risk-signals.ts`; a test runner's own configuration and setup, such as
+    `conftest.py`, `pytest.ini`, `jest.config.*` or `global-setup.*`, is not a test; a documentation file is words or a picture by its
     extension, so a script, a program, a Makefile or a Dockerfile, a manifest or any other
     configuration (json, yaml, toml) in a docs directory is read as what it is), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
     `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.js.map`, `*.css.map`, `*.snap`, and anything under `generated/`,
@@ -910,7 +911,10 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     same name as `staged_review`. A review that names none carries none (and its answer says which
     names exist, `staged_reviews_not_used`), a name nobody sent ahead is refused
     (`staged_review_not_found`), and the same review sent again after a lost answer names the same
-    set, carries the same comments and finds the review it posted. Nothing is marked used. The
+    set, carries the same comments and finds the review it posted. Nothing is marked used; instead,
+    once a review that names a set is posted (or held for the acting user), as the audit log says,
+    that set is not changed (`review_name_used`): send the comments of a new review under a new name.
+    The
     entries are idempotent (an entry for a file or group replaces the one before it, a comment or
     note already kept for the name is not added twice) and a call is kept whole or not at all (the
     changed files it judged against are only a cache and are kept even when the call is refused). A

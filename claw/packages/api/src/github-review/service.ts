@@ -917,6 +917,9 @@ export class GithubReview {
       }
       if ((raw.length > 0 || restartCoverage) && !ctx.settings.deepReview) throw new Refusal("coverage_not_asked", "this review does not ask for coverage: send only comments and notes ahead, if any");
       const key = this.draftKey(ctx, ref, headSha);
+      if (isReviewName(name) && (comments.length > 0 || notes.length > 0 || restart) && await this.reviewNameUsed(ctx, headSha, name)) {
+        throw new Refusal("review_name_used", `a review that carries the comments named ${name} was already posted on this head commit: they are that review's, so send the comments of a new review under a new name`);
+      }
       await purgeDrafts(this.deps.db);
       // The entries are read against the changed files, which do not change with the draft, so once.
       let entries: CoverageCheck["entries"] = [];
@@ -986,6 +989,19 @@ export class GithubReview {
   }
 
   /**
+   * Whether a review that carries the comments sent ahead under this name is already out on this head commit (posted, held for the acting
+   * user, or sent again after being posted), as the audit log says: the comments are then that review's payload, and the same review sent
+   * again must carry the same, so they are not changed.
+   */
+  private async reviewNameUsed(ctx: Ctx, headSha: string, name: string): Promise<boolean> {
+    const r = await this.deps.db.query(
+      `SELECT 1 FROM claw_github_audit WHERE session_id = $1 AND tool = 'gh_review_submit' AND result = 'ok' AND head_sha = $2
+          AND detail IN ('submitted', 'already_submitted', 'confirmation_required') AND arguments->>'staged_review' = $3 LIMIT 1`,
+      [ctx.actor.sessionId, headSha, name]);
+    return r.rows.length > 0;
+  }
+
+  /**
    * The changed files a run's coverage is judged against: those `gh_pr_get` read of this head in this process, else read from GitHub now.
    * The scope is the one the final call uses, so a re-review that reads only the change since the last head concludes on that change.
    */
@@ -995,7 +1011,11 @@ export class GithubReview {
     const { repo, pr } = await this.load(ctx, ref);
     this.requireOpen(pr);
     this.requireHead(pr, headSha);
-    return coveragePlan(await this.coverageScope(ctx, ref, repo, pr, null, await this.readChangedFiles(ctx, ref, pr)));
+    // A re-review's scope needs the whole change read (`collectChange`), whose file list is then the one used: the files are read once.
+    const continuation = this.deps.continuationOf ? await this.deps.continuationOf(ctx.actor.sessionId) : null;
+    const change = continuation ? await this.collectChange(ctx, ref, pr) : null;
+    const changed = change ? change.files : await this.readChangedFiles(ctx, ref, pr);
+    return coveragePlan(await this.coverageScope(ctx, ref, repo, pr, change, changed));
   }
 
   /** The inline comments sent ahead, in the shape they are kept in; where they sit in the diff is checked with the review, which reads the diff. */

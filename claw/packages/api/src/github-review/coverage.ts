@@ -100,6 +100,19 @@ function isDocumentFile(base: string): boolean {
   return dot < 0 ? DOC_NAMES.has(base) : DOC_EXTENSIONS.has(base.slice(dot + 1));
 }
 
+/**
+ * What a test runner loads by itself and what sets it up: a conftest, a runner's configuration, a global setup. It is not a test, it decides
+ * which tests run and how, and a change to it is read as what it is, in a test directory too.
+ */
+const HARNESS_NAMES: ReadonlySet<string> = new Set([
+  "conftest.py", "pytest.ini", "tox.ini", "noxfile.py", "setup.cfg", "phpunit.xml", "phpunit.xml.dist", "testng.xml", "spec_helper.rb", "rails_helper.rb", "test_helper.rb",
+]);
+const HARNESS_PREFIXES: readonly string[] = [
+  "jest.config.", "jest.setup.", "vitest.config.", "vitest.setup.", "vitest.workspace.", "playwright.config.", "cypress.config.", "karma.conf.", "wdio.conf.",
+  "setuptests.", "setup-tests.", "globalsetup.", "global-setup.", "globalteardown.", "global-teardown.", "test_helper.", ".mocharc",
+];
+const isHarnessFile = (base: string): boolean => HARNESS_NAMES.has(base) || HARNESS_PREFIXES.some((p) => base.startsWith(p));
+
 const GENERATED_DIRS: ReadonlySet<string> = new Set(["generated", "__generated__", "__snapshots__"]);
 const VENDORED_DIRS: ReadonlySet<string> = new Set(["vendor", "vendored", "third_party", "third-party", "thirdparty", "node_modules", "bower_components", "godeps"]);
 /** The endings of what a tool writes: protocol buffers, minified bundles and their maps, a test runner's snapshots. */
@@ -121,7 +134,7 @@ function kindOfPath(path: string): GroupKind | null {
   // A manifest says what is installed or built: in a test or a docs directory too, it is read as what it is.
   if (isManifestPath(path)) return null;
   // The risk rules' own reading of what is a test and what is documentation (risk-signals.ts), so that a file is the same kind to both.
-  if (isTest(path)) return "test";
+  if (isTest(path)) return isHarnessFile(base) ? null : "test";
   if (isDoc(path) && isDocumentFile(base)) return "docs";
   return null;
 }
