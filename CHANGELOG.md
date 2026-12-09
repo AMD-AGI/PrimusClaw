@@ -173,8 +173,8 @@ release version, and its `appVersion` stays `latest`.
   deletes a Workload still present within an hour of its sandbox's end. Apply
   `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See `sandbox/docs/E2B.md`.
   The E2B routes follow the E2B API: create metadata is free-form (a key outside `agent-sandbox.io/`, `claw.io/` and
-  `hyperloom.` was `403 metadata_not_allowed`, and an unprefixed platform name was `403 metadata_reserved`; a prefixed
-  platform key is now dropped), `GET /sandboxes/{id}/metrics` returns `200` with an empty array instead of `501`, the Router
+  `hyperloom.` was `403 metadata_not_allowed`, and an unprefixed platform name was `403 metadata_reserved`; it is now
+  ordinary metadata), `GET /sandboxes/{id}/metrics` returns `200` with an empty array instead of `501`, the Router
   serves the metrics and logs routes, and connect and timeout of a pending sandbox return `404`.
   **Incompatible:** `DELETE /sandboxes/{id}` of an ended sandbox returned `204`; it now returns `404 sandbox_not_found`, as
   the E2B API does for a sandbox that is gone.
@@ -407,6 +407,25 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Sandbox: the E2B API is the only sandbox create and delete path. `controlplane.config.sandboxBackend`
+  (`SANDBOX_BACKEND`) selects where an E2B sandbox runs: `safe` (default) creates a SaFE Workload, `direct` creates
+  a Sandbox CR from the template in this cluster without SaFE; a create that needs SaFE (`topology`, a sealed
+  template, a privileged sandbox, `image` or `resources`) returns `400 safe_backend_required` on `direct`. The
+  `/v1/templates`, `/v1/code-interpreter/sessions` list, `/v1/sandbox/sessions/{id}/policy` and `logs`, owner
+  policy and invocation routes are unchanged. See `sandbox/docs/E2B.md`.
+  **Incompatible:** `POST /v1/code-interpreter`, `POST /v1/code-interpreter/stream`, and `GET` and `DELETE` of
+  `/v1/code-interpreter/sessions/{id}` and its `/recover` are removed; create and delete a sandbox with
+  `POST /sandboxes` and `DELETE /sandboxes/{id}`.
+  **Incompatible:** an invocation under `/v1/namespaces/{ns}/code-interpreters/{name}/invocations/*` without
+  `x-session-id` returns `400`; it no longer creates a sandbox. A session the store does not hold returns `404`
+  without a Workload Manager recovery call.
+  **Incompatible:** an E2B create that sets a platform metadata key (`agent-sandbox.io/node-name`, `owner-user-id`,
+  `same-node`, `preferred-node`, `nodes`, `signing-public-key`, `cluster-kind`, `ssh-key-sealed`) returns
+  `403 metadata_reserved`; the key was dropped. A grant-key create of a template its role does not hold (a template
+  of another role, a user template or an unknown name) returns `403 template_not_allowed`; it was
+  `404 template_not_found`.
+  **Incompatible:** `POST /sandboxes/{id}/connect` no longer returns `sshPrivateKey`; the create and a replay of its
+  idempotency key return it.
 - Sandbox: the `sandbox-pod-guardrails` exemption for `NET_ADMIN` and `NET_RAW` on the init container
   `egress-sidecar` requires `egress-sidecar.namespaces` and `egress-sidecar.images` in the parameter
   ConfigMap; a container name alone does not unlock them. `install.sh` takes

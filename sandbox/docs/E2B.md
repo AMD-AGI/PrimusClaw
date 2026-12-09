@@ -1,6 +1,32 @@
 # E2B API
 
-Agent Sandbox serves the [E2B](https://e2b.dev) control plane and data plane, so the official E2B SDK can create and use sandboxes on SaFE. Each sandbox is a SaFE Workload named by its sandbox id.
+Agent Sandbox serves the [E2B](https://e2b.dev) control plane and data plane, so the official E2B SDK can create and use sandboxes on SaFE. Each sandbox is a SaFE Workload named by its sandbox id, or a Sandbox CR with the [direct backend](#backends).
+
+The E2B API is the only way to create and delete a sandbox. The `/v1` routes that remain serve templates, the session list, session policy and logs, and the per-sandbox data plane under `/v1/namespaces/{ns}/code-interpreters/{id}/invocations/*`.
+
+## Extensions
+
+The E2B fields and status codes keep their E2B meaning. Agent Sandbox extends the API only in these places:
+
+| Extension      | Where                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------- |
+| Metadata keys  | Keys under the `agent-sandbox.io/` prefix (see [Metadata keys](#metadata-keys))              |
+| Routes         | `/ext/v1/sandboxes` (see [Extension routes](#extension-routes))                              |
+| Create fields  | `image`, `resources` (see [Image and resources](#image-and-resources)), `topology` (see [Cluster create](#cluster-create)) |
+| Response field | `sshPrivateKey` (see [Cluster create](#cluster-create))                                      |
+
+Metadata without the `agent-sandbox.io/` prefix is caller metadata, stored and returned as given. A client that uses none of the extensions runs against the official E2B SDK unchanged; the SDK conformance tests and the Hyperloom contract suite run in CI against the control plane.
+
+## Backends
+
+`controlplane.config.sandboxBackend` (`SANDBOX_BACKEND`) selects where a sandbox runs:
+
+| Value            | Sandbox                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------ |
+| `safe` (default) | A SaFE Workload in the caller's workspace                                                  |
+| `direct`         | A Sandbox CR built from the template in the control-plane namespace of this cluster; a template with a warm pool takes a pod through a SandboxClaim |
+
+With `direct`, the create applies `envs`, the timeout and `agent-sandbox.io/label.<key>` labels to the Sandbox and its pod; a pod taken from a warm pool keeps the labels it was created with. `agent-sandbox.io/priority` and `agent-sandbox.io/node-labels` are not applied. A create that needs SaFE (`topology`, a sealed template, a privileged sandbox, `image` or `resources`) returns `400 safe_backend_required`.
 
 ## Access
 
@@ -33,7 +59,7 @@ The public Ingress forwards these path prefixes to the Router as they are, with 
 | `/filesystem.Filesystem` | Data plane filesystem RPC                 | `https://<safe-host>/filesystem.Filesystem/ListDir` |
 | `/v1/templates`          | Template management (see [API.md](API.md#template-examples)) | `https://<safe-host>/v1/templates` |
 
-Other `/v1` routes (`/v1/code-interpreter`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
+Other `/v1` routes (`/v1/code-interpreter/sessions`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
 
 ## Keys
 
@@ -56,7 +82,7 @@ A sandbox runs in a SaFE workspace the caller belongs to.
 - A workspace the caller does not belong to returns `403 user_not_in_workspace`.
 - The workspace allows the `Sandbox` workload scope; otherwise SaFE refuses the sandbox Workload.
 
-Create metadata is free-form: every key is stored and returned as given. The platform keys (`agent-sandbox.io/node-name`, `owner-user-id`, `same-node`, `preferred-node`, `nodes`, `signing-public-key`, `cluster-kind`, `ssh-key-sealed`) are written by the control plane only; a create that sets one has it dropped. The same names without the `agent-sandbox.io/` prefix are ordinary keys.
+Create metadata is free-form: every key is stored and returned as given. The platform keys (`agent-sandbox.io/node-name`, `owner-user-id`, `same-node`, `preferred-node`, `nodes`, `signing-public-key`, `cluster-kind`, `ssh-key-sealed`) are written by the control plane only; a create that sets one returns `403 metadata_reserved` naming the keys. The same names without the `agent-sandbox.io/` prefix are ordinary keys.
 
 ## Templates
 
@@ -208,7 +234,7 @@ Cluster pods run no envd: `commands` and `files` of the SDK do not reach them. C
 
 ### User templates
 
-A user creates a template for a workspace with `POST /v1/templates` and the `workspace` field (see [API.md](API.md)). Its template id is the template name. A name cannot start with `e2b-`. All user templates share the control-plane namespace, so a name is unique across users and workspaces: a name already taken returns 409. User templates are used with SaFE API keys; a grant key runs only the templates of its role.
+A user creates a template for a workspace with `POST /v1/templates` and the `workspace` field (see [API.md](API.md)). Its template id is the template name. A name cannot start with `e2b-`. All user templates share the control-plane namespace, so a name is unique across users and workspaces: a name already taken returns 409. User templates are used with SaFE API keys; a grant key runs only the templates of its role, and any other template id returns `403 template_not_allowed`.
 
 - The template id is matched exactly: first against the owner policy, then against user templates. An id that matches neither returns `404 template_not_found`.
 - A caller may use its own templates and public templates. Another user's private template returns `404 template_not_found`; a `system-admin` may use any.
@@ -381,7 +407,7 @@ A value below that is invalid, reserved or not allowed is not applied; the key i
 - `priority`: applied when it is an integer from 0 to 2. It sets the SaFE Workload priority, at most the template `priority` (else `1`): a higher value is lowered to it. Without it the Workload takes the template `priority`, else `1`. A template `priority` outside 0 to 2 refuses the create with `500 template_spec_invalid`. SaFE admits priority `2` only for an owner who may set high priority in the workspace.
 - `async`: on when it is `true`.
 - A sealed template applies no `label.*`, `node-labels` or `priority` metadata; its sandboxes take the template `priority`, else `1`.
-- `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them has them dropped. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
+- `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them returns `403 metadata_reserved`. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
 
 ### Async create
 
@@ -456,7 +482,7 @@ A create on a cluster template may change its roles with `topology`, within the 
 
 Every pod of an SSH role that is not `multinode` runs sshd on the same port. A role with `rdmaResource` runs on the host network, so two of its pods on one node collide on that port and the second pod fails; such a role with more than one replica sizes each pod to take a whole node.
 
-When a role sets `ssh`, the control plane generates an SSH key pair per sandbox. The private key is returned as `sshPrivateKey` (PEM) by the create, by a replay of its idempotency key and by `POST /sandboxes/{id}/connect`; it is stored sealed and never appears in `metadata`. It ends with the sandbox.
+When a role sets `ssh`, the control plane generates an SSH key pair per sandbox. The private key is returned as `sshPrivateKey` (PEM) only by the create and by a replay of its idempotency key; connect, get, list and the extension routes do not return it. It is stored sealed, never appears in `metadata`, logs or error bodies, and ends with the sandbox.
 
 `GET /sandboxes/{id}` of a running cluster sandbox carries `cluster`:
 
@@ -570,7 +596,9 @@ from e2b import Sandbox
 | 400    | `workspace_required`    | The caller must set metadata `agent-sandbox.io/workspace` |
 | 400    | `template_name_reserved` | A user template name starts with `e2b-`          |
 | 400    | `template_field_not_allowed` | A non-admin caller set a restricted template field |
-| 403    | `template_not_allowed`  | Template is not allowed for the caller            |
+| 403    | `template_not_allowed`  | Template is not allowed for the caller; a grant key gets it for any template its role does not hold |
+| 403    | `metadata_reserved`     | Create metadata sets a key the control plane writes |
+| 400    | `safe_backend_required` | The create needs the SaFE backend and the direct backend serves it |
 | 403    | `env_not_allowed`       | Environment variable is not accepted              |
 | 400    | `invalid_sandbox`       | A create field or metadata value is malformed     |
 | 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |

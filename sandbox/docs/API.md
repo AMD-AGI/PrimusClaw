@@ -22,7 +22,7 @@ The public Ingress forwards these path prefixes to the Router unchanged:
 | `/sandboxes`, `/v2/sandboxes` | E2B control plane ([E2B.md](E2B.md)) |
 | `/files`, `/api/files`, `/process.Process`, `/filesystem.Filesystem` | E2B data plane |
 
-The other routes in this document (`/v1/code-interpreter`, `/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are reached through the in-cluster Service.
+The other routes in this document (`/v1/code-interpreter/sessions`, `/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are reached through the in-cluster Service.
 
 ## Authentication
 
@@ -38,15 +38,16 @@ An identity provider that cannot answer returns `503` (`caller_auth_unavailable`
 
 ```
 1. POST   /v1/templates                              create a template (one-time)
-2. POST   /v1/code-interpreter                        create a sandbox -> sessionId
-3. <Sandbox API> + x-session-id                       execute / files / etc.
-4. DELETE /v1/code-interpreter/sessions/{sessionId}   delete the sandbox
-
-The `sessionId` is `<namespace>/<name>`. In a path it is either two segments
-(`/sessions/{namespace}/{name}`) or one percent-encoded segment
-(`/sessions/{namespace}%2F{name}`). A legacy opaque id (`sess_...`) is also
-accepted as one segment.
+2. POST   /sandboxes                                  create a sandbox (E2B API) -> sandboxID
+3. <Sandbox API> + x-session-id: <sandboxID>          execute / files / etc.
+4. DELETE /sandboxes/{sandboxID}                      delete the sandbox
 ```
+
+Sandboxes are created and deleted only through the E2B API ([E2B.md](E2B.md)).
+The session id of a sandbox is its E2B `sandboxID`. In a `/v1/sandbox/sessions`
+path it is one segment; a `<namespace>/<name>` id is either two segments
+(`/sessions/{namespace}/{name}`) or one percent-encoded segment
+(`/sessions/{namespace}%2F{name}`).
 
 ---
 
@@ -63,16 +64,12 @@ Source: `pkg/router/server.go`
 | GET    | `/v1/templates/{namespace}/{name}`        | Get a template                           |
 | PUT    | `/v1/templates/{namespace}/{name}`        | Update a template (full spec replace)    |
 | DELETE | `/v1/templates/{namespace}/{name}`        | Delete a template (cascades WarmPool)    |
-| POST   | `/v1/code-interpreter`                    | Create a sandbox (returns `sessionId`)   |
-| POST   | `/v1/code-interpreter/stream`             | Create a sandbox (SSE)                   |
 | GET    | `/v1/code-interpreter/sessions`           | List sandboxes (filter / page / sort)    |
-| GET    | `/v1/code-interpreter/sessions/{id}`      | Get a sandbox                            |
-| DELETE | `/v1/code-interpreter/sessions/{id}`      | Delete a sandbox                         |
 | GET    | `/v1/sandbox/sessions/{id}/policy`        | Get egress policy                        |
 | PATCH  | `/v1/sandbox/sessions/{id}/policy`        | Update egress policy                     |
 | GET    | `/v1/sandbox/sessions/{id}/logs`          | Get session logs                         |
 
-`{id}` is the `sessionId` (`<namespace>/<name>`, see Typical Flow).
+`{id}` is the session id (see Typical Flow).
 
 Any caller may create a private template and update or delete its own private templates. Changing the `public` flag, changing a public template, and changing another user's template require the `system-admin` role. A create with `"public": true` from a caller other than `system-admin` stores a private template. A caller reads its own templates and public templates; reading another user's private template returns 403.
 
@@ -282,29 +279,6 @@ List query parameters:
 
 The list response is `{"totalCount": <n>, "items": [...]}`. Update returns `200` with the template, and delete returns `204`; a get, update or delete of a missing template returns `404`. `PUT` accepts `"public": true|false` from a `system-admin` to change visibility.
 
-### Create a sandbox
-
-```http
-POST /v1/code-interpreter
-Content-Type: application/json
-
-{ "name": "python-311-runc", "namespace": "default" }
-```
-
-Returns:
-
-```json
-{ "sessionId": "default/python-311-runc-a3f8k2m1",
-  "sandboxName": "python-311-runc-a3f8k2m1",
-  "namespace": "default",
-  "entryPoints": { "default": "http://...svc.cluster.local:8080" } }
-```
-
-With caller authentication, only `system-admin` creates a sandbox in the control-plane namespace, which is also the namespace used when `namespace` is omitted; other callers get 403 `control_plane_namespace`.
-
-`sessionId` is returned only once — save it. CPU/memory/GPU come from the
-template; no runtime override.
-
 ---
 
 ## Sandbox API
@@ -319,10 +293,9 @@ Below, `{base}` denotes that prefix; `{endpoint}` is one of the routes below.
 Methods supported: `GET, POST, DELETE, PUT, PATCH`.
 
 Headers: credentials (Cookie or `Authorization: Bearer ak-...`) plus
-`x-session-id`. If `x-session-id` is omitted, a `POST` auto-creates a sandbox
-(and returns the new id in the `x-session-id` response header); non-`POST`
-requests without a valid session return `404`. The Router caps concurrency at
-1000 (`429` when exceeded).
+`x-session-id` set to the sandbox id. A request without `x-session-id` returns
+`400`; a session that does not exist returns `404`. The Router caps concurrency
+at 1000 (`429` when exceeded).
 
 Endpoints (source: `pkg/envd/server.go`):
 
