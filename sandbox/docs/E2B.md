@@ -2,7 +2,7 @@
 
 Agent Sandbox serves the [E2B](https://e2b.dev) control plane and data plane, so the official E2B SDK can create and use sandboxes on SaFE. Each sandbox is a SaFE Workload named by its sandbox id, or a Sandbox CR with the [direct backend](#backends).
 
-The E2B API is the only way to create and delete a sandbox. The `/v1` routes that remain serve templates, the session list, session policy and logs, and the per-sandbox data plane under `/v1/namespaces/{ns}/code-interpreters/{id}/invocations/*`.
+The E2B API is the only way to create, list and delete a sandbox. The `/v1` routes that remain serve templates, session policy and logs, and the per-sandbox data plane under `/v1/namespaces/{ns}/code-interpreters/{id}/invocations/*`.
 
 ## Extensions
 
@@ -59,7 +59,7 @@ The public Ingress forwards these path prefixes to the Router as they are, with 
 | `/filesystem.Filesystem` | Data plane filesystem RPC                 | `https://<safe-host>/filesystem.Filesystem/ListDir` |
 | `/v1/templates`          | Template management (see [API.md](API.md#template-examples)) | `https://<safe-host>/v1/templates` |
 
-Other `/v1` routes (`/v1/code-interpreter/sessions`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
+Other `/v1` routes (`/v1/templates`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
 
 ## Keys
 
@@ -366,7 +366,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
-- A `system-admin` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
+- A `system-admin` or `system-admin-readonly` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
 
 ## Create options
 

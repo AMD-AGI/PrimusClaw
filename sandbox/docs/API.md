@@ -22,7 +22,7 @@ The public Ingress forwards these path prefixes to the Router unchanged:
 | `/sandboxes`, `/v2/sandboxes` | E2B control plane ([E2B.md](E2B.md)) |
 | `/files`, `/api/files`, `/process.Process`, `/filesystem.Filesystem` | E2B data plane |
 
-The other routes in this document (`/v1/code-interpreter/sessions`, `/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are reached through the in-cluster Service.
+The other routes in this document (`/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are reached through the in-cluster Service.
 
 ## Authentication
 
@@ -64,7 +64,6 @@ Source: `pkg/router/server.go`
 | GET    | `/v1/templates/{namespace}/{name}`        | Get a template                           |
 | PUT    | `/v1/templates/{namespace}/{name}`        | Update a template (full spec replace)    |
 | DELETE | `/v1/templates/{namespace}/{name}`        | Delete a template (cascades WarmPool)    |
-| GET    | `/v1/code-interpreter/sessions`           | List sandboxes (filter / page / sort)    |
 | GET    | `/v1/sandbox/sessions/{id}/policy`        | Get egress policy                        |
 | PATCH  | `/v1/sandbox/sessions/{id}/policy`        | Update egress policy                     |
 | GET    | `/v1/sandbox/sessions/{id}/logs`          | Get session logs                         |

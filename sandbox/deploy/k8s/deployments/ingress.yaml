@@ -23,7 +23,6 @@
 #
 #   # Control plane (Router proxies to Workload Manager)
 #   curl https://sandbox.example.com/x-flannel/sandbox/v1/templates
-#   curl https://sandbox.example.com/x-flannel/sandbox/v1/code-interpreter/sessions
 #
 #   # Data plane (Router handles directly)
 #   curl https://sandbox.example.com/x-flannel/sandbox/v1/namespaces/default/code-interpreters/python-311-runc/invocations/api/health \
@@ -62,14 +61,6 @@ spec:
             port:
               number: 8080
         path: /sandbox/(v1/namespaces/.*)
-        pathType: Prefix
-      # Control plane: code-interpreter session list (Router reverse-proxies to WM)
-      - backend:
-          service:
-            name: agent-sandbox-router
-            port:
-              number: 8080
-        path: /sandbox/(v1/code-interpreter.*)
         pathType: Prefix
       # Control plane: sandbox session policy endpoints (Router reverse-proxies to WM)
       - backend:
