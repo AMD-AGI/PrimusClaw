@@ -308,6 +308,7 @@ func (allowIdentity) Introspect(context.Context, string) (identity.Token, error)
 type fakeAuthz struct {
 	workspaces map[string][]string
 	admins     map[string]bool
+	readers    map[string]bool
 	err        error
 }
 
@@ -334,6 +335,9 @@ func (f *fakeAuthz) PlatformRole(_ context.Context, tok identity.Token) (string,
 	}
 	if f.admins[tok.Subject] {
 		return identity.RoleSystemAdmin, nil
+	}
+	if f.readers[tok.Subject] {
+		return identity.RoleSystemAdminReadonly, nil
 	}
 	return identity.RoleDefault, nil
 }
@@ -377,6 +381,7 @@ func defaultAuthz() *fakeAuthz {
 	return &fakeAuthz{
 		workspaces: map[string][]string{"u-123": {"*"}, "u-1": {"lab"}, "u-2": {"lab", "prod"}},
 		admins:     map[string]bool{"u-8": true, "u-9": true},
+		readers:    map[string]bool{"u-7": true},
 	}
 }
 

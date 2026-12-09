@@ -117,6 +117,7 @@ type caller struct {
 	userID  string
 	groups  []string
 	admin   bool
+	reader  bool
 	token   identity.Token
 }
 
@@ -159,6 +160,7 @@ func (s *Service) lookup(ctx context.Context, apiKey string, write bool) (caller
 		userID:  token.Subject,
 		groups:  token.Groups,
 		admin:   admin,
+		reader:  admin || platformRole == identity.RoleSystemAdminReadonly,
 		token:   token,
 	}, nil
 }
@@ -971,8 +973,8 @@ func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1
 
 // List returns the sandboxes of this key's role in the states of the filter:
 // running or paused (see listStates). Ended sandboxes are not listed.
-// A system-admin identity key lists every sandbox only with metadata scope=all;
-// other keys ignore that filter.
+// A system-admin or system-admin-readonly identity key lists every sandbox only
+// with metadata scope=all; other keys ignore that filter.
 func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int) (ListResponse, error) {
 	return s.list(ctx, apiKey, metadataQuery, state, nextToken, limit, false)
 }
@@ -994,7 +996,7 @@ func (s *Service) list(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	if err != nil {
 		return ListResponse{}, err
 	}
-	all := who.owner && who.admin && want[scopeMetadata] == scopeAll
+	all := who.owner && who.reader && want[scopeMetadata] == scopeAll
 	delete(want, scopeMetadata)
 	offset, err := decodeOffset(nextToken)
 	if err != nil {
