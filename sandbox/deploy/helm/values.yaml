@@ -50,6 +50,9 @@ controlplane:
     # entry + "/". List the exact keys a deployment needs.
     # Empty refuses every label.* key.
     e2bLabelKeyPrefixes: ""
+    # Where E2B sandboxes run (SANDBOX_BACKEND): "safe" creates SaFE Workloads;
+    # "direct" creates Sandbox CRs from the template in this cluster without SaFE.
+    sandboxBackend: "safe"
     # Extra CA anchors for sandboxes whose egress sits behind a TLS-intercepting
     # proxy, supplied per environment instead of baked into an image.
     # sandboxExtraCAConfigMap names a ConfigMap whose keys are PEM certificates;

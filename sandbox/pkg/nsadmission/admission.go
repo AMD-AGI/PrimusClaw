@@ -18,20 +18,16 @@
 // 403 says the sandbox may exist but this deployment will not serve it, which
 // such clients treat as "unknown" and leave alone.
 //
-// On the Router's /v1/namespaces/:namespace routes, a request without a
-// session ID (which auto-creates a sandbox in the URL namespace) is judged by
-// the URL namespace before any session lookup, sandbox creation or proxying.
-// A request with a session ID is judged by the namespace the session's sandbox
-// actually lives in, after the lookup and before anything reaches the sandbox;
-// the URL namespace is not compared with it, because existing clients name a
-// default namespace in the URL whatever namespace the session lives in. The
-// Workload Manager applies the check to sandbox creation and to template
-// create/get/update/delete, to the routes keyed by session ID (get and delete
-// a session, get and patch its policy, read its logs), judged by the
-// namespace the session lives in, and filters the session and template lists
-// down to admitted namespaces. Session recovery (/sessions/:id/recover) is not
-// gated: its caller is the Router, which judges the recovered session's own
-// namespace before using it, and the Router does not expose that route.
+// On the Router's /v1/namespaces/:namespace routes, every request is judged by
+// the URL namespace before any session lookup or proxying, and a request with
+// a session ID is judged again by the namespace the session's sandbox actually
+// lives in, after the lookup and before anything reaches the sandbox; the URL
+// namespace is not compared with it, because existing clients name a default
+// namespace in the URL whatever namespace the session lives in. The Workload
+// Manager applies the check to template create/get/update/delete, to the
+// routes keyed by session ID (get and patch a session's policy, read its
+// logs), judged by the namespace the session lives in, and filters the session
+// and template lists down to admitted namespaces.
 //
 // The check fails closed: until the informer has synced, or when the cache
 // cannot answer, every request gets 503. That is deliberately not 404 either,

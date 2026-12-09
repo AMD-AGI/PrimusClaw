@@ -74,10 +74,7 @@ func newForwardPairFor(t *testing.T, caller, session string) *forwardPair {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sm, err := NewSessionManager(execStore, "http://127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sm := NewSessionManager(execStore)
 	p.exec = &Server{
 		cfg:            Config{EnableAuth: true, Identity: identity.NewClient(execID.URL, "agent-sandbox", "secret", "")},
 		store:          execStore,
@@ -250,10 +247,7 @@ func TestForwardedMissDoesNotSendHopTokenToWM(t *testing.T) {
 	}))
 	t.Cleanup(wm.Close)
 	emptyStore := store.NewMemoryStore()
-	sm, err := NewSessionManager(emptyStore, wm.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sm := NewSessionManager(emptyStore)
 	p.exec.store = emptyStore
 	p.exec.sessionManager = sm
 

@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
@@ -88,8 +90,21 @@ func (s *Server) Create(ctx context.Context, req e2b.CreateRequest) (e2b.CreateR
 		nodeName = result.NodeName
 		policy = result
 	case s.k8s != nil:
-		_ = s.store.DeleteSandboxBySessionID(context.WithoutCancel(ctx), req.SandboxID)
-		return e2b.CreateResult{}, fmt.Errorf("safe workload client is not configured")
+		result, err := s.createDirect(ctx, req, ttl)
+		if err != nil {
+			_ = s.store.DeleteSandboxBySessionID(context.WithoutCancel(ctx), req.SandboxID)
+			if errors.Is(err, ErrTemplateNotFound) {
+				return e2b.CreateResult{}, e2b.ErrTemplateMissing
+			}
+			return e2b.CreateResult{}, err
+		}
+		podIP = result.PodIP
+		sandboxName = result.SandboxName
+		sandboxKind = result.Kind
+		if result.PodPort > 0 {
+			port = result.PodPort
+		}
+		policy = result
 	}
 
 	// The lifetime counts from the time the sandbox is running, not from the create.
@@ -136,12 +151,73 @@ func (s *Server) Create(ctx context.Context, req e2b.CreateRequest) (e2b.CreateR
 	}, nil
 }
 
-// Observe reads a sandbox Workload without creating one.
+// safeOnlyField names the first field of req only the SaFE Workload backend
+// serves, or returns "" when req has none.
+func safeOnlyField(req e2b.CreateRequest) string {
+	switch {
+	case req.Cluster != nil:
+		return "topology"
+	case req.SigningKeyPEM != "":
+		return "a sealed template"
+	case req.Privileged:
+		return "a privileged sandbox"
+	case req.Image != "":
+		return "image"
+	case req.CPU != "" || req.Memory != "" || req.EphemeralStorage != "" ||
+		req.EphemeralStorageLimit != "" || req.GPUs != nil:
+		return "resources"
+	}
+	return ""
+}
+
+// createDirect builds a Sandbox CR from the template of req when no SaFE
+// Workload client is configured. The session-id annotation is the E2B sandbox
+// id. Priority and node labels are not applied.
+func (s *Server) createDirect(ctx context.Context, req e2b.CreateRequest, ttl time.Duration) (*SandboxResult, error) {
+	if field := safeOnlyField(req); field != "" {
+		return nil, grant.Op(http.StatusBadRequest, "safe_backend_required", field+" needs the SaFE Workload backend")
+	}
+	overrides := &SandboxOverrides{
+		Environment:        req.Env,
+		Labels:             req.Labels,
+		MaxSessionDuration: ttl.String(),
+	}
+	user := &UserIdentity{UserID: req.UserID, UserName: req.UserName}
+	result, err := s.k8s.CreateSandbox(ctx, req.TemplateID, req.Namespace, req.SandboxID, user, overrides)
+	status := "success"
+	if err != nil {
+		status = "failed"
+	}
+	sandboxCreateTotal.WithLabelValues(req.TemplateID, status).Inc()
+	return result, err
+}
+
+// Observe reads a sandbox Workload without creating one. Without the SaFE
+// Workload client it reads the Sandbox CR: running once its pod has an
+// address, missing when no Sandbox holds the session.
 func (s *Server) Observe(ctx context.Context, sandboxID string) (e2b.CreateResult, string, error) {
-	if s == nil || s.workloads == nil {
+	if s == nil {
 		return e2b.CreateResult{}, e2b.WorkloadPending, nil
 	}
-	return s.workloads.Observe(ctx, sandboxID)
+	if s.workloads != nil {
+		return s.workloads.Observe(ctx, sandboxID)
+	}
+	if s.k8s == nil {
+		return e2b.CreateResult{}, e2b.WorkloadPending, nil
+	}
+	info, err := s.store.GetSandboxBySessionID(ctx, sandboxID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	case err != nil || info.PodIP == "":
+		return e2b.CreateResult{}, e2b.WorkloadPending, nil
+	}
+	return e2b.CreateResult{
+		SandboxName: info.SandboxName,
+		Namespace:   info.Namespace,
+		PodIP:       info.PodIP,
+		PodPort:     info.PodPort,
+	}, e2b.WorkloadRunning, nil
 }
 
 // Cluster reads the role pods of a running cluster sandbox.
@@ -155,7 +231,15 @@ func (s *Server) Cluster(ctx context.Context, sandboxID string) (*e2b.ClusterInf
 // Adopt finishes a running sandbox whose create call no longer runs, such as
 // after a control-plane restart. It stores the timeout on the Workload,
 // measured from now, and writes the running session record.
+// Without the SaFE Workload client the Sandbox CR is the record and only its
+// shutdown time is set.
 func (s *Server) Adopt(ctx context.Context, sandboxID string, result e2b.CreateResult, timeout time.Duration) error {
+	if s != nil && s.workloads == nil && s.k8s != nil {
+		if timeout <= 0 {
+			return nil
+		}
+		return s.k8s.SetShutdownTime(ctx, result.Namespace, result.SandboxName, time.Now().Add(timeout))
+	}
 	if s == nil || s.workloads == nil {
 		return fmt.Errorf("safe workload client is not configured")
 	}
@@ -241,11 +325,16 @@ func (s *Server) SetTimeout(ctx context.Context, sandboxID string, timeout time.
 	if err != nil {
 		return err
 	}
-	if info.Kind == store.WorkloadKind {
+	switch {
+	case info.Kind == store.WorkloadKind:
 		if s.workloads == nil {
 			return fmt.Errorf("safe workload client is not configured")
 		}
 		if err := s.workloads.AlignTimeout(ctx, info.SandboxName, timeout, now); err != nil {
+			return err
+		}
+	case s.k8s != nil && (info.Kind == store.SandboxKind || info.Kind == store.SandboxClaimKind):
+		if err := s.k8s.SetShutdownTime(ctx, info.Namespace, info.SandboxName, now.Add(timeout)); err != nil {
 			return err
 		}
 	}

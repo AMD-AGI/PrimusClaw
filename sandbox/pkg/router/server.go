@@ -129,13 +129,7 @@ func New(
 		store: st,
 	}
 
-	// Initialize SessionManager
-	sm, err := NewSessionManager(st, cfg.WorkloadManagerURL)
-	if err != nil {
-		log.Warn("SessionManager init failed (WORKLOAD_MANAGER_URL not set?)", "error", err)
-	} else {
-		s.sessionManager = sm
-	}
+	s.sessionManager = NewSessionManager(st)
 
 	// Initialize JWT manager — reconcile the RSA key pair with the Router
 	// identity Secret that Workload Manager injects into sandbox Pods.
@@ -157,7 +151,7 @@ func New(
 // setupRoutes configures HTTP routes.
 // Router serves as the **unified API gateway**: all external traffic enters here.
 // - Data-plane routes (invocations) are handled locally (session routing + reverse proxy to Pod).
-// - Control-plane routes (code-interpreter CRUD, templates) are reverse-proxied to Workload Manager.
+// - Control-plane routes (session list, templates, policy) are reverse-proxied to Workload Manager.
 func (s *Server) setupRoutes() {
 	s.engine = gin.New()
 	// The default recovery dumps request headers and masks only Authorization.
@@ -212,16 +206,8 @@ func (s *Server) setupRoutes() {
 	namespaced.PATCH("/code-interpreters/:name/invocations/*path", s.handleCodeInterpreterInvoke)
 
 	// ── Control plane: proxied to Workload Manager ───────────────────────
-	// Sandbox session management
-	v1.POST("/code-interpreter", s.proxyToWM)
-	v1.POST("/code-interpreter/stream", s.proxyToWM) // SSE streaming sandbox creation
+	// Sandbox session list
 	v1.GET("/code-interpreter/sessions", s.proxyToWM)
-	// Dual-read: one segment is a legacy opaque id; two segments are namespace/name.
-	// Gin requires the same wildcard name at each depth (:namespace).
-	v1.GET("/code-interpreter/sessions/:namespace", s.proxyToWM)
-	v1.DELETE("/code-interpreter/sessions/:namespace", s.proxyToWM)
-	v1.GET("/code-interpreter/sessions/:namespace/:name", s.proxyToWM)
-	v1.DELETE("/code-interpreter/sessions/:namespace/:name", s.proxyToWM)
 
 	// Template management (CRUD)
 	v1.POST("/templates", s.proxyToWM)
@@ -575,13 +561,11 @@ func (s *Server) handleInvoke(c *gin.Context, kind string) {
 	// Extract session ID from request header
 	sessionID := c.GetHeader("x-session-id")
 
-	// Non-POST requests without x-session-id are rejected immediately.
-	// Auto-creating a sandbox only makes sense for POST (execute, upload, create session).
-	// GET/DELETE/PUT/PATCH are read or targeted operations that require an existing sandbox.
-	if sessionID == "" && c.Request.Method != http.MethodPost {
+	// Every invocation targets an existing sandbox.
+	if sessionID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "x-session-id header is required for " + c.Request.Method + " requests. " +
-				"Create a sandbox first via POST /v1/code-interpreter to get a sessionId.",
+			"error": "x-session-id header is required. " +
+				"Create a sandbox first via POST /sandboxes to get a session id.",
 		})
 		return
 	}
@@ -639,7 +623,7 @@ func (s *Server) handleInvoke(c *gin.Context, kind string) {
 
 // resolveInvokeSandbox finds the sandbox an invocation targets and authorizes the
 // caller for it: a Workload in another cluster is forwarded to that cluster's
-// Router, a local session is looked up or created, admitted by its namespace and
+// Router, a local session is looked up, admitted by its namespace and
 // checked against its owner or the forwarded invocation. ok is false when the
 // request has been answered.
 func (s *Server) resolveInvokeSandbox(c *gin.Context, sessionID, namespace, name, kind string) (info *store.SandboxInfo, ok bool) {
@@ -651,13 +635,9 @@ func (s *Server) resolveInvokeSandbox(c *gin.Context, sessionID, namespace, name
 		})
 		return nil, false
 	}
-	var local *store.SandboxInfo
-	if sessionID != "" {
-		handled, found := s.forwardRemoteInvocation(c, sessionID)
-		if handled {
-			return nil, false
-		}
-		local = found
+	handled, local := s.forwardRemoteInvocation(c, sessionID)
+	if handled {
+		return nil, false
 	}
 
 	if local == nil && s.sessionManager == nil {
@@ -665,29 +645,9 @@ func (s *Server) resolveInvokeSandbox(c *gin.Context, sessionID, namespace, name
 		return nil, false
 	}
 
-	// Get or create sandbox — delegate to SessionManager.
-	// The SessionManager has a 3-layer lookup:
-	//   1. Session store (CR-backed in production)
-	//   2. WM recovery endpoint → Sandbox CR (fallback)
-	//   3. Error with actionable message
-	// Auto-creation (when sessionID is empty) only happens for POST requests (guarded above).
-	// A forwarded invocation carries a hop token and may still carry the
-	// caller's API key. Neither is a caller credential for the Workload Manager.
-	authorization := c.GetHeader("Authorization")
-	apiKey := c.GetHeader(identity.APIKeyHeader)
-	if forwarded {
-		authorization = ""
-		apiKey = ""
-	}
-	requestContext := withCallerCredentials(
-		c.Request.Context(),
-		authorization,
-		apiKey,
-		c.GetHeader("Cookie"),
-	)
 	info, err := local, error(nil)
 	if info == nil {
-		info, err = s.sessionManager.GetSandboxBySession(requestContext, sessionID, namespace, name, kind)
+		info, err = s.sessionManager.GetSandboxBySession(c.Request.Context(), sessionID, namespace, name, kind)
 	}
 	if err != nil {
 		log.Error("GetSandboxBySession failed",
@@ -700,9 +660,7 @@ func (s *Server) resolveInvokeSandbox(c *gin.Context, sessionID, namespace, name
 	// is, so judging the URL would let a session from a non-admitted namespace
 	// through any admitted one (and unlabelling a namespace would not cut off
 	// its live sessions), while refusing a URL that merely differs would break
-	// clients that name a default namespace for every session. For an
-	// auto-created sandbox this repeats the middleware's check on the same
-	// namespace.
+	// clients that name a default namespace for every session.
 	if !s.cfg.Namespaces.Gate(c, info.Namespace) {
 		return nil, false
 	}
@@ -723,23 +681,12 @@ func (s *Server) resolveInvokeSandbox(c *gin.Context, sessionID, namespace, name
 	return info, true
 }
 
-// writeSessionLookupError answers a failed session lookup: a Workload Manager
-// refusal is relayed as is, a missing session or template is 404, a store
-// outage is 503 and anything else is 502.
+// writeSessionLookupError answers a failed session lookup: a missing session or
+// template is 404, a store outage is 503 and anything else is 502.
 func writeSessionLookupError(c *gin.Context, err error, kind, name, namespace string) {
 	errMsg := err.Error()
 
-	// A Workload Manager refusal or transient condition is relayed as is.
-	var wmErr *wmStatusError
-	if errors.As(err, &wmErr) {
-		if wmErr.RetryAfter != "" {
-			c.Header("Retry-After", wmErr.RetryAfter)
-		}
-		c.Data(wmErr.Status, "application/json; charset=utf-8", wmErr.Body)
-		return
-	}
-
-	// Session not found (expired/deleted, not recoverable from K8s either)
+	// Session not found (expired or deleted)
 	if strings.Contains(errMsg, "session") && strings.Contains(errMsg, "not found") {
 		c.JSON(http.StatusNotFound, gin.H{"error": errMsg})
 		return
@@ -751,7 +698,7 @@ func writeSessionLookupError(c *gin.Context, err error, kind, name, namespace st
 		})
 		return
 	}
-	// Store connection error (and K8s recovery also failed)
+	// Store connection error
 	if strings.Contains(errMsg, "store lookup failed") {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":  "session store temporarily unavailable, please retry",

@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package workloadmanager
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	sandboxv1alpha1 "sigs.k8s.io/agent-sandbox/api/v1alpha1"
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
+	"sigs.k8s.io/agent-sandbox/pkg/e2b"
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
+	"sigs.k8s.io/agent-sandbox/pkg/store"
+)
+
+var errStopAfterSandbox = errors.New("stop after the sandbox create")
+
+// directServer returns a Server without the SaFE Workload client whose
+// Kubernetes client records the Sandbox it is asked to create and then fails.
+func directServer(t *testing.T, created *[]*sandboxv1alpha1.Sandbox) (*Server, store.Store) {
+	t.Helper()
+	ci := &runtimev1alpha1.CodeInterpreter{
+		ObjectMeta: metav1.ObjectMeta{Name: "tmpl", Namespace: "agent-sandbox-system"},
+		Spec: runtimev1alpha1.CodeInterpreterSpec{
+			AuthMode: runtimev1alpha1.AuthModeNone,
+			Template: &runtimev1alpha1.CodeInterpreterSandboxTemplate{FromImage: "python:3.11"},
+		},
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(policyRollbackScheme(t)).
+		WithObjects(ci).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, cl ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+				if sb, ok := obj.(*sandboxv1alpha1.Sandbox); ok {
+					*created = append(*created, sb.DeepCopy())
+					return errStopAfterSandbox
+				}
+				return cl.Create(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	st := store.NewMemoryStore()
+	return New(DefaultConfig(), st).WithK8s(&K8sSandboxCreator{client: c}), st
+}
+
+func TestE2BCreateWithoutSafeBuildsSandboxFromTemplate(t *testing.T) {
+	var created []*sandboxv1alpha1.Sandbox
+	s, st := directServer(t, &created)
+	_, err := s.Create(context.Background(), e2b.CreateRequest{
+		SandboxID: "sbx-direct1", TemplateID: "tmpl", Namespace: "agent-sandbox-system",
+		Timeout: 30 * time.Minute, UserID: "u1", UserName: "user one",
+		Env:    map[string]string{"FOO": "bar"},
+		Labels: map[string]string{"team": "primus-claw"},
+	})
+	if !errors.Is(err, errStopAfterSandbox) {
+		t.Fatalf("create err = %v, want the Sandbox create to be attempted", err)
+	}
+	if len(created) != 1 {
+		t.Fatalf("created %d Sandboxes, want 1", len(created))
+	}
+	sb := created[0]
+	if got := sb.Annotations[sessionIDAnnotationKey]; got != "sbx-direct1" {
+		t.Fatalf("session-id annotation = %q, want the E2B sandbox id", got)
+	}
+	if got := sb.Spec.PodTemplate.ObjectMeta.Labels["team"]; got != "primus-claw" {
+		t.Fatalf("pod label team = %q, want the caller label", got)
+	}
+	env := map[string]string{}
+	for _, e := range sb.Spec.PodTemplate.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["FOO"] != "bar" {
+		t.Fatalf("container env = %v, want FOO=bar", env)
+	}
+	if sb.Spec.ShutdownTime == nil || time.Until(sb.Spec.ShutdownTime.Time) > 31*time.Minute {
+		t.Fatalf("shutdown time = %v, want the requested timeout", sb.Spec.ShutdownTime)
+	}
+	if _, err := st.GetSandboxBySessionID(context.Background(), "sbx-direct1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a failed create left a session record: %v", err)
+	}
+}
+
+func TestE2BCreateWithoutSafeRefusesSafeOnlyFields(t *testing.T) {
+	gpus := 1
+	cases := map[string]e2b.CreateRequest{
+		"cluster":    {Cluster: &e2b.ClusterPlan{}},
+		"sealed":     {SigningKeyPEM: "key"},
+		"privileged": {Privileged: true},
+		"image":      {Image: "example.invalid/x:1"},
+		"cpu":        {CPU: "2"},
+		"gpus":       {GPUs: &gpus},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			var created []*sandboxv1alpha1.Sandbox
+			s, _ := directServer(t, &created)
+			req.SandboxID, req.TemplateID, req.Namespace = "sbx-direct2", "tmpl", "agent-sandbox-system"
+			_, err := s.Create(context.Background(), req)
+			var op *grant.OpError
+			if !errors.As(err, &op) || op.Status != http.StatusBadRequest || op.Reason != "safe_backend_required" {
+				t.Fatalf("err = %v, want 400 safe_backend_required", err)
+			}
+			if len(created) != 0 {
+				t.Fatal("a refused create reached the cluster")
+			}
+		})
+	}
+}

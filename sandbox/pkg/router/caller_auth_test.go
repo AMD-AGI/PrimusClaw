@@ -395,7 +395,7 @@ func TestIdentityHeadersPreservedWhenAuthDisabled(t *testing.T) {
 	s.setupRoutes()
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/code-interpreter", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/code-interpreter/sessions", nil)
 	req.Header.Set(UserIDHeader, "upstream-user")
 	req.Header.Set(UserNameHeader, "Upstream User")
 	req.Header.Set(UserRoleHeader, "system-admin-readonly")
