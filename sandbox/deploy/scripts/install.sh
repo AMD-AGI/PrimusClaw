@@ -58,8 +58,9 @@
 #   EGRESS_ENABLED=true                       # enable EnvD egress enforcement
 #   EGRESS_EXTRA_BLOCKED_CIDRS=               # comma-separated additional CIDRs
 #                                             # one of the two above MUST be provided
-#   SANDBOX_EGRESS_LLM_HOSTS=                 # comma-separated hosts egress-controlled sandboxes may reach under llm-only;
-#                                             # unset = the hosts of Ingress conductor-litellm in namespace primus-safe, if present
+#   SANDBOX_EGRESS_LLM_HOSTS=                 # comma-separated hosts (or *.name wildcards) egress-controlled sandboxes may reach
+#                                             # under llm-only; unset = the hosts of Ingress conductor-litellm in namespace
+#                                             # primus-safe (SaFE deployments), if present
 #   CONTROLPLANE_INGRESS_CIDRS=               # comma-separated CIDRs the control plane also admits
 #                                             # (host-network gateways, node overlay addresses; see
 #                                             # controlplane.networkPolicy in values.yaml). Unset = pods only
@@ -287,24 +288,50 @@ dns_name_ok() {
     esac
 }
 
-# resolve_egress_llm_hosts validates SANDBOX_EGRESS_LLM_HOSTS. When it is unset, it takes the hosts
-# of the LiteLLM Ingress (conductor-litellm in primus-safe); with no such Ingress it stays empty.
+# egress_llm_host_ok reports whether a host is a DNS name or a one-level wildcard (*.name).
+egress_llm_host_ok() {
+    dns_name_ok "${1#\*.}" domain
+}
+
+# resolve_egress_llm_hosts normalizes SANDBOX_EGRESS_LLM_HOSTS: each item is trimmed, lowercased and
+# listed once, and is a DNS name or a one-level wildcard (*.example.com), as the Router and envd accept.
+# When it is unset, the hosts come from the LiteLLM Ingress of a SaFE deployment (conductor-litellm in
+# primus-safe). An invalid item of an explicit value is an error; an invalid Ingress host is skipped.
 resolve_egress_llm_hosts() {
-    local host raw hosts=()
-    if [[ -z "${SANDBOX_EGRESS_LLM_HOSTS}" ]]; then
-        raw="$(kubectl -n primus-safe get ingress conductor-litellm \
-            -o jsonpath='{range .spec.rules[*]}{.host}{"\n"}{end}' 2>/dev/null || true)"
-        SANDBOX_EGRESS_LLM_HOSTS="$(printf '%s\n' "${raw}" | tr 'A-Z' 'a-z' | awk 'NF && !seen[$0]++' | paste -sd, -)"
-        if [[ -n "${SANDBOX_EGRESS_LLM_HOSTS}" ]]; then
+    local explicit=false raw item host hosts=() seen=","
+    if [[ -n "${SANDBOX_EGRESS_LLM_HOSTS}" ]]; then
+        explicit=true
+        raw="${SANDBOX_EGRESS_LLM_HOSTS//,/$'\n'}"
+    elif ! raw="$(kubectl -n primus-safe get ingress conductor-litellm --ignore-not-found \
+            -o jsonpath='{range .spec.rules[*]}{.host}{"\n"}{end}')"; then
+        warn "Could not read Ingress conductor-litellm in primus-safe; the egress LLM hosts stay empty"
+        raw=""
+    fi
+    while IFS= read -r item; do
+        host="${item#"${item%%[![:space:]]*}"}"
+        host="${host%"${host##*[![:space:]]}"}"
+        host="$(printf '%s' "${host}" | tr 'A-Z' 'a-z')"
+        [[ -n "${host}" ]] || continue
+        if ! egress_llm_host_ok "${host}"; then
+            if [[ "${explicit}" == "true" ]]; then
+                err "SANDBOX_EGRESS_LLM_HOSTS must list DNS names or *.name wildcards, got ${host}"
+            fi
+            warn "Skipping Ingress host ${host}: not a DNS name or a *.name wildcard"
+            continue
+        fi
+        if [[ "${seen}" != *",${host},"* ]]; then
+            seen+="${host},"
+            hosts+=("${host}")
+        fi
+    done <<< "${raw}"
+    if (( ${#hosts[@]} )); then
+        SANDBOX_EGRESS_LLM_HOSTS="$(IFS=,; echo "${hosts[*]}")"
+        if [[ "${explicit}" != "true" ]]; then
             log "Egress LLM hosts taken from Ingress conductor-litellm: ${SANDBOX_EGRESS_LLM_HOSTS}"
         fi
+    else
+        SANDBOX_EGRESS_LLM_HOSTS=""
     fi
-    [[ -n "${SANDBOX_EGRESS_LLM_HOSTS}" ]] || return 0
-    IFS=, read -r -a hosts <<< "${SANDBOX_EGRESS_LLM_HOSTS}"
-    for host in "${hosts[@]}"; do
-        dns_name_ok "${host}" domain \
-            || err "SANDBOX_EGRESS_LLM_HOSTS must list lowercase DNS names, got ${host}"
-    done
 }
 
 # validate_image_list checks a comma-separated list of distinct container image references named by var.
