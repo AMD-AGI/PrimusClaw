@@ -952,9 +952,16 @@ export class GithubReview {
       }
     }
     if (approved.length === 0 && unconfirmed.length > 0) {
-      throw new Refusal("ci_approval_unconfirmed", "GitHub did not say whether the workflow run was approved (no answer, or an error of its own), so it is not known that CI started: look at the pull request's checks before anything else is tried, and do not call this again blindly. Say that it is not known whether CI was started.", { unconfirmed_runs: unconfirmed });
+      throw new Refusal("ci_approval_unconfirmed", "GitHub did not say whether the workflow run was approved (no answer, or an error of its own), so it is not known that CI started: look at the pull request's checks before anything else is tried, and do not call this again blindly. Say that it is not known whether CI was started.", { unconfirmed_runs: unconfirmed, failed_runs: failed });
     }
-    if (approved.length === 0 && first) throw first;
+    if (approved.length === 0 && first) {
+      // GitHub's own refusal, in GitHub's words and with the codes `errorOutcome` gives it, with every run it was given for named.
+      const code = first.rateLimited ? "github_rate_limited" : first.status === 404 ? "github_not_found" : "github_error";
+      throw new Refusal(code, first.message, {
+        github_status: first.status, github_request_id: first.requestId, failed_runs: failed,
+        ...(first.retryAfterSeconds ? { retry_after_seconds: first.retryAfterSeconds } : {}),
+      });
+    }
     return {
       status: "approved", head_sha: headSha, approved_runs: approved.length, run_ids: approved,
       ...(failed.length ? { failed_runs: failed } : {}),

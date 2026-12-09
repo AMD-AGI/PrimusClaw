@@ -380,6 +380,7 @@ describe("F what GitHub can answer", () => {
     assert.equal(o.isError, true);
     assert.equal(reason(o), "github_error");
     assert.equal(o.body.github_status, 403);
+    assert.deepEqual(o.body.failed_runs, [{ run_id: 501, github_status: 403 }, { run_id: 502, github_status: 403 }], "every run GitHub refused is named, as in a partial success");
     assert.equal(e.gh.approvals.length, 2);
     assert.equal(o.text.includes(TOKEN), false);
     const [row] = await e.sql("SELECT result, write FROM claw_github_audit WHERE tool = 'gh_ci_approve'");
@@ -392,6 +393,17 @@ describe("F what GitHub can answer", () => {
     const o = await approve();
     assert.equal(o.isError, false, o.text);
     assert.deepEqual([o.body.approved_runs, o.body.run_ids, o.body.failed_runs], [2, [501, 503], [{ run_id: 502, github_status: 404 }]]);
+  });
+
+  test("F2b a refusal and then a rate limit, with nothing approved, is GitHub's rate limit with the refused run named, and nothing else is tried", async () => {
+    fromFork([held(501), held(502), held(503)]);
+    e.gh.fail["/repos/AMD-AGI/demo/actions/runs/501/approve"] = { status: 404, message: "Not Found", method: "POST" };
+    e.gh.fail["/repos/AMD-AGI/demo/actions/runs/502/approve"] = { status: 429, message: "slow down", method: "POST" };
+    const o = await approve();
+    assert.equal(o.isError, true);
+    assert.equal(reason(o), "github_not_found", "the first refusal gives the code, as for any other call");
+    assert.deepEqual(o.body.failed_runs, [{ run_id: 501, github_status: 404 }, { run_id: 502, github_status: 429 }]);
+    assert.equal(e.gh.approvals.length, 2, "503 is not tried after the rate limit");
   });
 
   test("F3 a rate limit stops the rest: what was approved is said, nothing else is tried", async () => {
@@ -410,6 +422,7 @@ describe("F what GitHub can answer", () => {
     assert.equal(first.isError, true);
     assert.equal(reason(first), "ci_approval_unconfirmed");
     assert.deepEqual(first.body.unconfirmed_runs, [501]);
+    assert.deepEqual(first.body.failed_runs, [{ run_id: 501, github_status: 502 }]);
     assert.match(String(first.body.message), /not known that CI started/);
     assert.equal(e.gh.approvals.length, 1, "the rest is not tried");
     // After a success: the call says what it did and what it does not know.
