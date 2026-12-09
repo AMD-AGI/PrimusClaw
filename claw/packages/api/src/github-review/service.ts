@@ -904,6 +904,7 @@ export class GithubReview {
     if (held.length === 0) {
       return { status: "nothing_to_approve", head_sha: headSha, note: "GitHub holds no workflow run of this head for approval, so there is nothing to start: whatever has not reported has not been started by the repository's own workflows (or is still queued). Do not call this again for this head." };
     }
+    await this.requireSoleOpenPull(ctx, ref, pr);
     // The last reads before the write, so that what the gates judged is what is started: the head is still the pinned one, and GitHub would
     // not merge the pull request by itself when the runs pass (auto-merge on, or a place in the merge queue), which is a merge the session
     // may not make (review only) or one the acting user has to confirm (a review the assistant started): the same two refusals an approval has.
@@ -950,6 +951,20 @@ export class GithubReview {
       note: "GitHub is starting this head's workflow runs with the acting user's approval. They take minutes: do not wait for them or look again in this session. "
         + "CI is not green yet, so an approval of the pull request is refused (ci_not_green): post a comment-only review, and say that CI was started and that the review has to be asked for again once CI is green.",
     };
+  }
+
+  /**
+   * A fork's held runs say nothing of which pull request they are for (`pull_requests` is empty), so two open pull requests from one head
+   * branch (to two base branches) have runs that cannot be told apart, and approving one's would start the other's, which this session did not
+   * read as its own. A head that is the head of another open pull request is left to a person.
+   */
+  private async requireSoleOpenPull(ctx: Ctx, ref: PrRef, pr: PrInfo): Promise<void> {
+    const [owner] = pr.headRepo.split("/");
+    const open = (await ctx.client.get<Array<{ number?: unknown } | null>>(repoPath(ref, "/pulls"), { head: `${owner}:${pr.headRef}`, state: "open", per_page: 5 })).json;
+    const others = (Array.isArray(open) ? open : []).filter((p) => p?.number !== ref.number);
+    if (others.length > 0) {
+      throw new Refusal("ci_ambiguous_pull_request", "another open pull request has this very head branch and commit (to another base branch), and the workflow runs GitHub holds for the two cannot be told apart, so starting them could start the other pull request's: nothing was started. Say that a person with write access has to approve the workflow runs on the pull request's page on GitHub.");
+    }
   }
 
   /**
@@ -2574,7 +2589,7 @@ const NO_CHECK_HINT = "; if the pull request comes from a fork or an outside con
 /** What the overview says of workflow runs GitHub holds for approval (`checks.awaiting_approval`). */
 function awaitingApprovalNote(runs: number): string {
   return `GitHub holds ${runs} workflow run(s) of this head until someone with write access approves them (a pull request from a fork or an outside contributor), `
-    + "so no check has reported and CI cannot turn green by itself. Once you have read the whole change and found nothing that must be fixed, gh_ci_approve starts them "
+    + "so their checks have not reported and CI cannot turn green by itself. Once you have read the whole change and found nothing that must be fixed, gh_ci_approve starts them "
     + "with the acting user's own account; it refuses a change to workflows, local actions or CI scripts, which a person approves on GitHub.";
 }
 

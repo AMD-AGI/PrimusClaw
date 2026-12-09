@@ -721,11 +721,11 @@ release version, and its `appVersion` stays `latest`.
   older personal agent says "PrimusClaw did not accept the request" for it, and an older Claw is read as before. Needs no newer peer.
 - Claw: a review asked of someone else could not approve or merge a pull request whose CI had never started. A pull request from a fork, or
   from a contributor without write access, has its workflow runs held by GitHub (`action_required`) until someone with write access approves
-  them, and until then no check reports on its head: the approval was refused `ci_not_green` ("no check has reported") however long the
-  review waited, and the review ended with a comment and nobody to start the CI. The person who must approve the runs is the one whose
+  them, and until then no check of theirs reports on its head: where nothing else reports, the approval was refused `ci_not_green` ("no check has
+  reported") however long the review waited, and the review ended with a comment and nobody to start the CI. The person who must approve the runs is the one whose
   account reviews, not the one who asked and not the author, and the review had no way to do it. There is a fifth review tool,
   `gh_ci_approve`, which approves the held workflow runs (`pull_request` event) of the pull request's pinned head (its commit, branch and repository: another
-  pull request can share the commit) with the acting user's own GitHub
+  pull request can share the commit, and one that shares the whole head, to another base branch, is left to a person) with the acting user's own GitHub
   credential, the one the review and the merge use; the identity provider is asked for no other. Starting CI runs the pull request's code,
   so it is gated like an approval: the session has read that head (and, on the sandbox path, run the second pass), the acting user has write
   permission, the change is whole and touches no workflow, local action (its `action.yml` wherever it is), CI script, CODEOWNERS or review

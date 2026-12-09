@@ -113,6 +113,8 @@ export class FakeGithub {
 
   /** The mutations that put a pull request in the merge queue, among the GraphQL calls. */
   get enqueues(): Call[] { return this.calls.filter((c) => c.path === "/graphql" && /enqueuePullRequest/.test(String(c.body?.query ?? ""))); }
+  /** Other open pull requests by their head (`owner:branch`), as `GET /pulls?head=` lists them. */
+  otherPulls: Array<{ number: number; head: string }> = [];
   /** The workflow runs approved, in order (`POST /actions/runs/{id}/approve`). */
   get approvals(): Call[] { return this.calls.filter((c) => c.method === "POST" && /\/actions\/runs\/\d+\/approve$/.test(c.path)); }
   /** Every request that changes something: a review, a merge, or a pull request put in the merge queue (the other GraphQL calls only read). */
@@ -174,6 +176,12 @@ export class FakeGithub {
       return json(200, { data: { repository: { ...repository, pullRequest: pull } } });
     }
     if (/^\/repos\/[^/]+\/[^/]+$/.test(p)) return json(200, this.repo);
+    if (/^\/repos\/[^/]+\/[^/]+\/pulls$/.test(p) && method === "GET") {
+      const h = call.query.head ?? "";
+      const head = this.pr.head as { ref?: string; repo?: { full_name?: string } | null };
+      const own = h === `${String(head.repo?.full_name ?? "").split("/")[0]}:${head.ref}` ? [this.pr] : [];
+      return json(200, [...own, ...this.otherPulls.filter((o) => o.head === h && (call.query.state ?? "open") === "open")].map((o) => ({ number: o.number })));
+    }
     if (/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(p)) return json(200, this.pr);
     if (/\/pulls\/\d+\/files$/.test(p)) {
       const per = Number(call.query.per_page ?? 30);

@@ -494,8 +494,8 @@ A review asked of someone else meets the assistant in three places:
   hold) is then held for the acting user (`confirmation_required`, `kind: "review"`). `COMMENT` and `REQUEST_CHANGES` are not held to that.
 - **CI held for approval.** A pull request from a fork, or from a contributor without write access (the repository's setting says
   which: first-time contributors only, or all outside contributors), has its workflow runs held by GitHub (`conclusion:
-  action_required`) until someone with write access approves them, and until then no check reports on its head: `gh_review_submit`
-  with `APPROVE` answers `ci_not_green` ("no check has reported") however long it is waited for, and `gh_pr_get` says how many runs
+  action_required`) until someone with write access approves them, and until then no check of theirs reports on its head (on a pull request with no other check: `gh_review_submit`
+  with `APPROVE` answers `ci_not_green`, "no check has reported", however long it is waited for), and `gh_pr_get` says how many runs
   are held (`checks.awaiting_approval`, a count: a workflow's name is the author's text). The one who must approve them is the person
   whose account reviews, not the one who asked and not the author, so `gh_ci_approve` approves with the acting user's credential, as
   the review and the merge are made, and the identity provider is asked for no other. GitHub documents the `repo` scope for the endpoint, and the identity provider here accepts a bound token with `public_repo` or `repo`: a token GitHub refuses it for is relayed (`github_error`, with GitHub's status and words) and a person approves on GitHub.
@@ -515,7 +515,8 @@ A review asked of someone else meets the assistant in three places:
   still waits for the acting user or that they refused). Only runs of this pull request are approved: of the `pull_request` event, of this head commit, of the repository and the branch the
   pull request's head is in (another pull request can have the same commit, from another fork or branch, and runs of its own), and,
   where GitHub names the pull requests of a run (it does not for a fork's), among them; a run that cannot be told to be this one's is
-  not approved. 30 at most in a call (`not_approved_runs` counts the rest); a run GitHub refuses is named in `failed_runs` and does not stop the others,
+  not approved, and a head that is also the head of another open pull request (to another base branch), whose held runs a fork's cannot be told
+  apart from this one's, is left to a person (`ci_ambiguous_pull_request`). 30 at most in a call (`not_approved_runs` counts the rest); a run GitHub refuses is named in `failed_runs` and does not stop the others,
   and a rate limit does. It counts against the hourly write limits once, with the review and the merge of the same session and head,
   and is a dry run (`dry_run`) with `CLAW_GITHUB_WRITES_ENABLED` off. It does not wait for CI: the review that started it posts a
   comment-only review and says CI was started, and the review is asked for again once CI is green. The default review instructions

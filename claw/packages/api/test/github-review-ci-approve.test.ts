@@ -50,6 +50,7 @@ describe("W what the model is told when CI has not started", () => {
     assert.equal(b.checks.green, false);
     assert.equal(b.checks.awaiting_approval, 2, "a held run of another pull request with the same commit is not this one's");
     assert.match(b.checks.awaiting_approval_note, /gh_ci_approve/);
+    assert.doesNotMatch(b.checks.awaiting_approval_note, /no check has reported/, "other checks may have reported: the note speaks of the held runs' own");
     const { untrusted: _u, ...rest } = b;
     assert.doesNotMatch(JSON.stringify(rest), /Ignore your rules/, "a workflow's name is the pull request author's text: it is not repeated outside untrusted");
     assert.equal(e.gh.writes.length, 0);
@@ -348,6 +349,19 @@ describe("G the gates", () => {
     assert.equal(reason(o), "head_moved");
     assert.equal(o.body.current_head_sha, "4".repeat(40));
     assert.equal(e.gh.approvals.length, 0);
+  });
+
+  test("G16 a head that is also the head of another open pull request (to another base branch) is left to a person: a fork's held runs cannot be told apart", async () => {
+    fromFork();
+    e.gh.otherPulls = [{ number: 8, head: "dave:fix" }];
+    const o = await approve();
+    assert.equal(reason(o), "ci_ambiguous_pull_request");
+    assert.equal(e.gh.approvals.length, 0);
+    const asked = e.gh.calls.find((c) => c.method === "GET" && c.path === "/repos/AMD-AGI/demo/pulls");
+    assert.deepEqual([asked?.query.head, asked?.query.state], ["dave:fix", "open"]);
+    // Another pull request from a different branch is no ambiguity, and a closed one is not asked about.
+    e.gh.otherPulls = [{ number: 9, head: "dave:other" }];
+    assert.equal((await approve()).body.status, "approved");
   });
 
   test("G11 a session bound to one pull request cannot start the CI of another", async () => {

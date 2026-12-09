@@ -160,7 +160,7 @@ export function buildReviewToolServer(service: GithubReview, actor: ReviewActor,
   mcp.tool(
     "gh_ci_approve",
     "Start the CI that GitHub holds for approval on this head, with the acting user's own account. A pull request from a fork or an outside contributor has "
-    + "its workflow runs held until someone with write access approves them, and until then no check reports (gh_pr_get's `checks.awaiting_approval` counts them, "
+    + "its workflow runs held until someone with write access approves them, and until then no check of theirs reports (gh_pr_get's `checks.awaiting_approval` counts them, "
     + "and an approval refused with ci_not_green says no check has reported): the person whose account reviews is the one who approves, whoever asked for the review. "
     + "It runs the pull request's own code, so it is gated as an approval is: this session read this head, the acting user has write permission, and it is not a "
     + "pull request that changes workflows, local actions or CI scripts (a person approves those on GitHub), nor one the acting user's review mode holds, "
