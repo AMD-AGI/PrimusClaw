@@ -887,7 +887,8 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     instructions, agent instruction files, the licence: `isControlPath` in `risk.ts`, and
     `isReviewInstructionPath`), is released and deployed (`isReleasePath`: Dockerfiles, Makefiles,
     charts, install scripts, infrastructure code) or is a manifest (`isManifestPath`: `package.json`,
-    `go.mod`, ...; except inside vendored code, and not even in a generated directory), even where its
+    `go.mod`, ...; except inside vendored code, and not even in a generated directory) or configures a
+    build, a compiler or a test runner (`tsconfig*`, `*.config.*`, `conftest.py`, ...), even where its
     name reads like a test or a document. The service reads each
     group against all the changed files it matches, those that need no conclusion too: a group that
     matches any file of another kind (a file moved into a test directory from source code is judged
@@ -946,8 +947,9 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     made from the draft marks it busy in the same version-checked write its read is made from, and
     nothing changes under it until it ends: a call that sends something ahead meanwhile, and a second
     review, are refused (`write_in_progress`, nothing kept). The mark is a lease with an owner: the
-    review renews it while it works, only it takes it off, and it lapses by itself after 5 minutes
-    for a call that died. A review made from a draft also finds the
+    review renews it while it works (a renewal counts as a write, so a call that read the draft before
+    it cannot write it after), only it takes it off and lifts a seal (a review that lost its lease does
+    neither), and it lapses by itself after 5 minutes for a call that died. A review made from a draft also finds the
     review it already posted before it applies the gates that can change after a post (the coverage
     sent ahead), so a retry after a lost answer is told `already_submitted` and not refused. A
     held approval of

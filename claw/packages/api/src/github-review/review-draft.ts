@@ -186,25 +186,28 @@ export async function beginReview(db: Queryable, key: DraftKey, name: string | n
   return { status: "busy" };
 }
 
-/** Keeps the busy mark of a review that is still being made from lapsing; false when it is no longer this review's. Not a change of the draft: its version stays. */
+/**
+ * Keeps the busy mark of a review that is still being made from lapsing; false when it is no longer this review's. It counts as a write, so that
+ * a call that read the draft while the mark had lapsed cannot write it after the mark was renewed.
+ */
 export async function renewBusy(db: Queryable, key: DraftKey, token: string): Promise<boolean> {
   const r = await db.query(
-    `UPDATE claw_github_review_drafts SET busy_until = NOW() + ($6::bigint * INTERVAL '1 second')
+    `UPDATE claw_github_review_drafts SET busy_until = NOW() + ($6::bigint * INTERVAL '1 second'), version = version + 1
       WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND busy_by = $5`, [...keyParams(key), token, BUSY_SECONDS]);
   return (r.rowCount ?? 0) > 0;
 }
 
 /**
- * Ends a review made from the draft: its busy mark goes (only if it is still the review's own: a mark that lapsed and was taken over by
- * another review is not taken off), and the seal of the name goes with it when `lift` names it (a review refused before anything was posted).
+ * Ends a review made from the draft: its busy mark goes, and the seal of the name goes with it when `lift` names it (a review refused before
+ * anything was posted). Both only if the mark is still the review's own: a review that lost its lease (it lapsed, and another review began)
+ * takes nothing off and lifts nothing, since the other may have posted with that set.
  */
 export async function endReview(db: Queryable, key: DraftKey, token: string, lift: string | null): Promise<void> {
   for (let attempt = 0; attempt < BEGIN_ATTEMPTS; attempt++) {
     const draft = await readDraft(db, key);
     if (!draft) return;
-    const own = draft.busyBy === token;
+    if (draft.busyBy !== token) return;
     const sealed = lift === null ? draft.sealed : draft.sealed.filter((n) => n !== lift);
-    if (!own && sealed.length === draft.sealed.length) return;
-    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed, coverageDigest: draft.coverageDigest, busyBy: own ? null : draft.busyBy })) return;
+    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed, coverageDigest: draft.coverageDigest, busyBy: null })) return;
   }
 }

@@ -53,6 +53,8 @@ describe("U coverage groups", () => {
       "deploy/component/uv.lock", "deploy/uv.lock", ".github/actions/setup/package-lock.json",
       // A manifest is a manifest in a generated directory too; only vendored code's own are its own.
       "generated/pkg/package.json", "api/generated/go.mod", "web/__generated__/package.json",
+      // So is the configuration of a build, a compiler or a test runner, wherever it sits.
+      "generated/tsconfig.json", "api/generated/jest.config.js", "web/__generated__/webpack.config.ts", "docs/vite.config.ts",
       // The configuration of the tests and of what they run on: a compiler's, a linter's, a transpiler's, a service they start, a dotfile.
       "tests/tsconfig.json", "tests/tsconfig.base.json", "tests/jsconfig.json", "tests/e2e/docker-compose.yml", "tests/.babelrc", "tests/.eslintrc.json", "test/babel.config.js", "tests/eslint.config.mjs",
       "tests/openapi.yaml", "tests/settings.ini", "tests/webpack.config.js", "tests/.env.test",
@@ -921,7 +923,10 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     // The review is long: its mark would lapse, and renewing it extends it, for its owner only.
     await e.sql("UPDATE claw_github_review_drafts SET busy_until = NOW() + INTERVAL '1 second'");
     assert.equal(await renewBusy(e.db, key, "someone-else"), false);
+    const beforeRenew = (await readDraft(e.db, key))!;
     assert.equal(await renewBusy(e.db, key, token), true);
+    // A call that read the draft while the mark had lapsed cannot write it after it was renewed.
+    assert.equal(await writeDraft(e.db, key, beforeRenew.version, { coverage: [], texts: beforeRenew.texts, sealed: beforeRenew.sealed, coverageDigest: null }), false);
     const left = Number((await e.sql("SELECT EXTRACT(EPOCH FROM busy_until - NOW()) AS s FROM claw_github_review_drafts"))[0]?.s);
     assert.ok(left > 250, `renewed to ${left} s`);
     // Someone else's end does not take it off.
@@ -933,8 +938,12 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(second.status, "ok");
     await endReview(e.db, key, token, null);
     assert.equal((await readDraft(e.db, key))!.busy, true, "the second review still holds it");
+    // Nor does it lift the seal: the review that took over may have posted with that set.
+    await endReview(e.db, key, token, "r1");
+    assert.deepEqual((await readDraft(e.db, key))!.sealed, ["r1"]);
     await endReview(e.db, key, (second as { token: string }).token, null);
     assert.equal((await readDraft(e.db, key))!.busy, false);
+    assert.deepEqual((await readDraft(e.db, key))!.sealed, ["r1"]);
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {

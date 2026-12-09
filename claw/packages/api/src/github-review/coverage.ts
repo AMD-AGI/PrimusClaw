@@ -121,9 +121,14 @@ const HARNESS_PREFIXES: readonly string[] = [
 const CONFIG_EXTENSIONS: ReadonlySet<string> = new Set(["json", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "properties", "env"]);
 const FIXTURE_DIRS: ReadonlySet<string> = new Set(["fixtures", "fixture", "testdata", "__fixtures__", "__snapshots__", "__mocks__", "snapshots", "golden", "data"]);
 
+/** The name of a file that configures a build, a compiler or a test runner, wherever it sits: read as what it is, whatever directory it is in. */
+function isConfigurationName(base: string): boolean {
+  return HARNESS_NAMES.has(base) || HARNESS_PREFIXES.some((p) => base.startsWith(p)) || base.includes(".config.") || base.includes(".conf.") || base.startsWith("tsconfig") || base.startsWith("jsconfig");
+}
+
 /** A file of a test directory that configures the tests, or what they run on, and is no test: read as what it is. */
 function isTestConfiguration(base: string, dirs: readonly string[]): boolean {
-  if (HARNESS_NAMES.has(base) || HARNESS_PREFIXES.some((p) => base.startsWith(p)) || base.includes(".config.") || base.includes(".conf.") || base.startsWith("tsconfig") || base.startsWith("jsconfig")) return true;
+  if (isConfigurationName(base)) return true;
   if (dirs.some((d) => FIXTURE_DIRS.has(d))) return false;
   const dot = base.lastIndexOf(".");
   return base.startsWith(".") || (dot > 0 && CONFIG_EXTENSIONS.has(base.slice(dot + 1)));
@@ -145,10 +150,10 @@ function kindOfPath(path: string): GroupKind | null {
   const parts = lower.split("/");
   const base = parts[parts.length - 1] ?? "";
   const dirs = parts.slice(0, -1);
-  // Vendored code is another project's: its manifests are its own. Any other manifest says what is installed or built, and is read as what it is
-  // wherever it sits (a generated, a test or a docs directory).
+  // Vendored code is another project's: its manifests are its own. Any other manifest, and the configuration of a build, a compiler or a test
+  // runner, says what is installed or built, and is read as what it is wherever it sits (a generated, a test or a docs directory).
   if (dirs.some((d) => VENDORED_DIRS.has(d))) return "vendored";
-  if (isManifestPath(path)) return null;
+  if (isManifestPath(path) || isConfigurationName(base)) return null;
   if (dirs.some((d) => GENERATED_DIRS.has(d)) || GENERATED_ENDINGS.some((e) => base.endsWith(e)) || GENERATED_INFIXES.some((i) => base.includes(i)) || base.startsWith("zz_generated.")) return "generated";
   // The risk rules' own reading of what is a test and what is documentation (risk-signals.ts), so that a file is the same kind to both.
   if (isTest(path)) return isTestConfiguration(base, dirs) ? null : "test";
