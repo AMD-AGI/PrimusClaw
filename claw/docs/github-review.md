@@ -911,9 +911,11 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     carried leave the draft in one statement (what was sent meanwhile stays for the next review),
     that review sent again after a lost answer, even after later reviews, is given back exactly what
     it carried and finds the one it posted, and a later review of the same head is not given them
-    (`restart_comments` starts the set over). A draft not touched for 7 days is not read, and the
-    next call that sends something ahead drops it.
+    (`restart_comments` starts the set over, and a review sent after it is a new review). A draft
+    not touched for 7 days is not read, and the next call that sends something ahead drops it.
     The totals are the review's own: at most 30 inline comments and 30 notes with those sent ahead.
+    Calls that arrive together each see the count before the other, so the final call refuses a set
+    over the limit (`too_many_comments`, `too_many_notes`) and never cuts it to fit.
   - An entry for a path that is no changed file is ignored by `gh_review_submit` and said in
     `coverage.problems` of its answer; `gh_review_add_coverage` refuses it.
 - **Checks by language.** The instructions end with short lists of what usually goes wrong in the

@@ -827,6 +827,11 @@ export class GithubReview {
       // the call, under the lock an approval takes, so that taking the lock is still the first thing an approval does.
       const review = async (): Promise<Record<string, unknown>> => {
         const ahead = await this.sentAhead(ctx, ref, headSha, event, text, args);
+        // The limit on notes is checked where they are sent ahead, but calls that arrive together each see the count before the other: the
+        // whole set is refused here, and never cut to fit (comments are refused the same way where they are placed).
+        if (Array.isArray(ahead.notes) && ahead.notes.length > MAX_REVIEW_NOTES) {
+          throw new Refusal("too_many_notes", `a review carries at most ${MAX_REVIEW_NOTES} non-blocking notes, and with the ones sent ahead this one has ${ahead.notes.length}: send restart_comments with the ones to keep, and submit again. Nothing was posted.`);
+        }
         let result: Record<string, unknown>;
         try {
           result = await this.submit(ctx, ref, headSha, {

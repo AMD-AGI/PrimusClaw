@@ -89,7 +89,8 @@ export async function putPlan(db: Queryable, key: DraftKey, plan: CoveragePlan):
 
 /**
  * One call's part of a review, in one statement: conclusions (an entry for a file or group that is there replaces it), and comments and
- * notes without the ones already kept. `restart` drops the comments and notes kept so far and keeps only these.
+ * notes without the ones already kept. `restart` drops the comments and notes kept so far and keeps only these, and forgets which reviews
+ * took earlier ones: a review sent after a restart is a new review, whatever its text, never the retry of one sent before it.
  */
 export async function addToDraft(
   db: Queryable, key: DraftKey, part: { entries: readonly StagedEntry[]; comments: readonly unknown[]; notes: readonly unknown[]; restart: boolean },
@@ -102,7 +103,8 @@ export async function addToDraft(
   await db.query(
     `INSERT INTO claw_github_review_drafts AS d (session_id, repo, pr, head_sha, coverage, comments, notes) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb)
      ON CONFLICT (session_id, repo, pr, head_sha) DO UPDATE SET coverage = d.coverage || EXCLUDED.coverage,
-       comments = ${appended("comments")}, notes = ${appended("notes")}, updated_at = NOW()`,
+       comments = ${appended("comments")}, notes = ${appended("notes")},
+       taken = CASE WHEN $8::boolean THEN '{}'::jsonb ELSE d.taken END, updated_at = NOW()`,
     [...keyParams(key), JSON.stringify(entries), JSON.stringify(part.comments), JSON.stringify(part.notes), part.restart]);
 }
 

@@ -14,6 +14,7 @@ import test, { after, afterEach, describe } from "node:test";
 import {
   checkCoverage, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, matchGroup, parseGroup, previousOf,
 } from "../src/github-review/coverage.js";
+import { addToDraft } from "../src/github-review/review-draft.js";
 import { HEAD, type FakeFile } from "./support/fake-github.js";
 import { PR, closeShared, reviewEnv, type ReviewEnv } from "./support/review-env.js";
 
@@ -537,6 +538,37 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(o.body.reason, "coverage_missing", "a review whose draft is a week old stands on none of it");
     const fresh = await add({ coverage: reviewed(core.slice(0, 1)) });
     assert.deepEqual([fresh.body.status, (fresh.body.coverage as any).entries, fresh.body.comments], ["staged", 1, 0], "and the old comments are gone with it");
+  });
+
+  test("S22 comments restarted after a review was posted are a new set: the same event and body is not taken for the retry of the review before", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    const c = (line: number, body: string) => ({ path: core[0], line, body });
+    const args = { event: "REQUEST_CHANGES", body: "Findings.", coverage: reviewed(core) };
+    await add({ comments: [c(2, "old finding")] });
+    assert.equal((await submit(args)).body.status, "submitted");
+    // The review was posted with a wrong finding; the model sends the right one, and the same words.
+    await add({ comments: [c(3, "right finding")], restart_comments: true });
+    const again = await submit(args);
+    assert.equal(again.body.status, "submitted", again.text);
+    assert.deepEqual(posted().map((w) => w.body.comments.map((x: any) => x.body)), [["old finding"], ["right finding"]]);
+  });
+
+  test("S23 notes that arrived together and are more than a review carries are refused as a set, and never cut to fit", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    const notes = (from: number) => Array.from({ length: 20 }, (_, i) => ({ path: core[0] as string, line: null, body: `note ${from + i}` }));
+    // Two calls that each saw an empty draft: the limit is kept by the final call, whatever order they came in.
+    const key = { sessionId: e.actor.sessionId, repo: "AMD-AGI/demo", pr: 7, headSha: HEAD };
+    await Promise.all([notes(0), notes(20)].map((part) => addToDraft(e.db, key, { entries: [], comments: [], notes: part, restart: false })));
+    assert.equal((await staged())[0]?.notes.length, 40);
+    const refused = await submit({ event: "COMMENT", coverage: reviewed(core) });
+    assert.equal(refused.body.reason, "too_many_notes", refused.text);
+    assert.equal(posted().length, 0);
+    const fixed = await add({ non_blocking: notes(0), restart_comments: true });
+    assert.equal(fixed.body.non_blocking, 20);
+    assert.equal((await submit({ event: "COMMENT", coverage: reviewed(core) })).body.status, "submitted");
+    assert.match(posted()[0]?.body.body, /note 0\b/);
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
