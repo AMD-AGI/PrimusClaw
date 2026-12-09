@@ -821,6 +821,19 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(posted().length, 1);
   });
 
+  test("S35 a held approval keeps its digest when the deep review is switched off before it is confirmed", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    await add({ coverage: reviewed(core) });
+    const held = await submit({ event: "APPROVE", risk_judgement: { level: "high", reason: "a person should look at this" } });
+    assert.equal(held.body.status, "confirmation_required", held.text);
+    e.configure({ CLAW_GITHUB_REVIEW_DEEP_ENABLED: "false" });
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1,2 +1,3 @@\n a\n+b-from-another-base\n c" };
+    const answer = await e.service.decide("u-bob", String(held.body.confirmation_id), "allow");
+    assert.deepEqual([answer.body.status, answer.body.reason], ["stale", "coverage_stale"], JSON.stringify(answer.body));
+    assert.equal(posted().length, 0);
+  });
+
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
     e = await reviewEnv({}, { coverage: "strict" });
     const { core } = synthetic({ core: 2, tests: 0 });

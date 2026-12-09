@@ -1104,8 +1104,9 @@ export class GithubReview {
     const files = change ? change.files : deep ? await this.readChangedFiles(ctx, ref, pr) : null;
     const moved: Array<{ path: string; from: number; to: number }> = [];
     let comments = this.checkComments(o.rawComments, change, moved);
-    // A held review is posted against the change whose coverage was checked, after its comments are found still in the diff (that refusal is older).
-    if (o.confirmation && o.heldDigest && ctx.settings.deepReview) await this.requireSameChange(ctx, ref, repo, pr, o.heldDigest);
+    // A held review is posted against the change whose coverage was checked, after its comments are found still in the diff (that refusal is older),
+    // whatever the deep review's setting is by now: a digest it was held with is kept.
+    if (o.confirmation && o.heldDigest) await this.requireSameChange(ctx, ref, repo, pr, o.heldDigest);
     let repeated: Array<{ path: string; line: number; thread_id: string | null }> = [];
     const event = o.event;
     let text = o.text;
