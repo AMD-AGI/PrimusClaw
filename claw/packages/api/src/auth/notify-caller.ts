@@ -18,6 +18,7 @@ import pino from "pino";
 import { IdentityUnavailableError, JwtVerificationError } from "@claw/utils";
 import { CLAW_NOTIFICATIONS_ENABLED, CLAW_NOTIFY_ENTRY_ENABLED, serviceNoticeSettings } from "../config.js";
 import { identityClient } from "./identity.js";
+import { identityTokenSettings } from "./identity-token.js";
 import type { AuthErrorSpec } from "./middleware.js";
 
 const logger = pino({ name: "auth" });
@@ -39,6 +40,8 @@ const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/;
 const MAX_CLIENT_ID_CHARS = 128;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const NOTICE_ID = /^[^/]+$/;
+/** The `token_type` the identity provider's introspection gives a client-credentials token. */
+const CLIENT_TOKEN_TYPE = "client_token";
 
 /** Whether the entry's routes exist in this process. */
 export function notifyEntryEnabled(): boolean {
@@ -125,6 +128,20 @@ export async function verifyNotifyCaller(req: FastifyRequest, pathname: string):
     }
     if (claims.sub !== clientId) {
       return reject("subject", refuse(403, "not_a_service_token", "the access token's subject is not its client; the entry takes a service's own token"));
+    }
+    if (claims.gid !== undefined || claims.bid !== undefined) {
+      return reject("group_claims", refuse(403, "not_a_service_token", "the access token carries a person's group claims; the entry takes a service's own token"));
+    }
+    // With introspection on, the provider's word is asked on every call (a client disabled since the token was issued is
+    // refused at once); a provider that cannot answer is a 503, below.
+    if (identityTokenSettings().introspect) {
+      const answer = await identity.introspect(token, { tokenTypeHint: "access_token" });
+      if (!answer.active || (answer.sub !== undefined && answer.sub !== clientId)) {
+        return reject("inactive", refuse(401, "invalid_token", "the access token is no longer active"));
+      }
+      if (answer.tokenType !== CLIENT_TOKEN_TYPE) {
+        return reject("token_type", refuse(403, "not_a_service_token", "the identity provider does not know the access token as a client's token"));
+      }
     }
     const caller = parseNotifyCallers(settings.callers).find((c) => c.clientId === clientId);
     if (!caller) return reject("not_registered", refuse(403, "caller_not_allowed", "this service may not post notifications"));

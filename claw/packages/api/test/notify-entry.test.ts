@@ -46,13 +46,13 @@ describe("the notification entry", { skip }, () => {
   const transport: Transport = async (req) => { sent.push(req); return answer; };
   const deliver = () => outbox.deliverDue({ transport, resolve: pub, allowedHosts: new Set() });
 
-  function mint(over: Record<string, unknown> = {}): string {
+  function mint(over: Record<string, unknown> = {}, header?: Record<string, unknown>): string {
     const claims: Record<string, unknown> = {
       iss: fake.issuer, aud: "claw-api", sub: "notify-svc", client_id: "notify-svc", scope: "claw.notify",
       jti: randomUUID(), iat: nowSec(), nbf: nowSec() - 1, exp: nowSec() + 300, ...over,
     };
     for (const k of Object.keys(claims)) if (claims[k] === undefined) delete claims[k];
-    return signJwt({ key, claims });
+    return signJwt({ key, claims, ...(header ? { header } : {}) });
   }
   const as = (token: string) => ({ authorization: `Bearer ${token}` });
 
@@ -135,12 +135,38 @@ describe("the notification entry", { skip }, () => {
         ["an unlisted client", await post(notice(), mint({ sub: "rogue", client_id: "rogue" })), 403, "caller_not_allowed"],
         ["another audience", await post(notice(), mint({ aud: "pulse-mcp" })), 401, "invalid_token"],
         ["an expired token", await post(notice(), mint({ exp: nowSec() - 120, iat: nowSec() - 600, nbf: nowSec() - 600 })), 401, "invalid_token"],
+        ["a token that is not an access token", await post(notice(), mint({}, { typ: "JWT" })), 401, "invalid_token"],
+        ["a token with a person's group", await post(notice(), mint({ gid: "g-1" })), 403, "not_a_service_token"],
+        ["a token with a business line", await post(notice(), mint({ bid: "b-1" })), 403, "not_a_service_token"],
       ];
       for (const [name, res, status, error] of cases) {
         assert.equal(res.status, status, name);
         assert.equal(res.body.error, error, name);
       }
       assert.equal(Number((await q("SELECT COUNT(*) AS n FROM claw_service_notices")).rows[0].n), 1, "no refused call wrote a notice");
+    });
+
+    test("with introspection on, the provider's word decides, and a provider that cannot answer is a 503", async () => {
+      process.env.CLAW_IDENTITY_TOKEN_INTROSPECT = "true";
+      const before = fake.introspect;
+      try {
+        const cases: Array<[string, () => { status?: number; body: unknown }, number, string | undefined]> = [
+          ["an active client token", () => ({ body: { active: true, sub: "notify-svc", token_type: "client_token" } }), 201, undefined],
+          ["a token the provider no longer knows", () => ({ body: { active: false } }), 401, "invalid_token"],
+          ["a token of another subject", () => ({ body: { active: true, sub: "u1", token_type: "client_token" } }), 401, "invalid_token"],
+          ["a token that is not a client's", () => ({ body: { active: true, sub: "notify-svc", token_type: "access_token" } }), 403, "not_a_service_token"],
+          ["a provider that is down", () => ({ status: 503, body: { error: "unavailable" } }), 503, "authentication_service_unavailable"],
+        ];
+        for (const [name, reply, status, error] of cases) {
+          fake.introspect = reply;
+          const res = await post(notice({ dedupe_key: randomUUID() }));
+          assert.equal(res.status, status, name);
+          if (error !== undefined) assert.equal(res.body.error, error, name);
+        }
+      } finally {
+        fake.introspect = before;
+        delete process.env.CLAW_IDENTITY_TOKEN_INTROSPECT;
+      }
     });
 
     test("a caller list that cannot be read admits nobody", async () => {
