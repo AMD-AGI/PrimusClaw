@@ -199,7 +199,7 @@ elif case == "public":
     if len(ings) != 1:
         fail(f"expected the public Ingress, got {[d['metadata']['name'] for d in kind('Ingress')]}")
     paths = [p["path"] for p in ings[0]["spec"]["rules"][0]["http"]["paths"]]
-    want = ["/sandboxes", "/v2/sandboxes", "/ext/v1/sandboxes", "/files", "/api/files", "/process.Process", "/filesystem.Filesystem", "/ext/v1/templates", "/v1/templates"]
+    want = ["/sandboxes", "/v2/sandboxes", "/ext/v1/sandboxes", "/files", "/ext/v1/files", "/api/files", "/process.Process", "/filesystem.Filesystem", "/ext/v1/templates", "/v1/templates"]
     if paths != want:
         fail(f"public paths {paths}")
     if ings[0]["spec"]["rules"][0]["host"] != "sandbox.example.com":
@@ -279,7 +279,7 @@ render "$tmp/public.yaml" "${auth[@]}" \
   --set-string 'router.publicIngress.hosts[0]=sandbox.example.com'
 check "$tmp/public.yaml" public
 
-for path in / /v1 /v2 /api /internal /internal/v1/grants /metrics /v1/namespaces /v1/code-interpreter /v1/sandbox /v1/templatesx /ext/v1 /ext/v1/templatesx; do
+for path in / /v1 /v2 /api /internal /internal/v1/grants /metrics /v1/namespaces /v1/code-interpreter /v1/sandbox /v1/templatesx /ext/v1 /ext/v1/templatesx /ext/v1/filesx; do
   refused "public-path=$path" "must name a specific route" "${auth[@]}" \
     --set router.publicIngress.enabled=true \
     --set-string 'router.publicIngress.hosts[0]=sandbox.example.com' \

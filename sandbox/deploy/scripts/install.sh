@@ -1002,7 +1002,7 @@ if [[ -n "${INGRESS_HOST}" ]]; then
     )
     # The chart refuses public /v1 paths without caller auth and a namespace selector.
     # /v1/namespaces/ is served by router.ingress on the same host.
-    public_paths="/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem"
+    public_paths="/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/ext/v1/files,/api/files,/process.Process,/filesystem.Filesystem"
     if router_ingress_enabled; then
         public_paths+=",/ext/v1/templates,/v1/templates"
         HELM_ARGS+=(

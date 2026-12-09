@@ -429,6 +429,8 @@ release version, and its `appVersion` stays `latest`.
 - Sandbox: `/ext/v1/templates` serves template management (create, stream create, list, get, update and delete) with
   the caller authentication of `/v1`. The public Ingress publishes it; it requires `router.config.enableAuth` and
   `router.config.namespaceSelector`. Claw reads the admin template list from it.
+- Sandbox: `/ext/v1/files` serves the workspace file API (upload, download, listing and delete) on the E2B data
+  plane, with the `E2b-Sandbox-Id` and `X-Access-Token` headers. The public Ingress publishes it.
 - Sandbox: a `system-admin-readonly` identity key lists every sandbox with the metadata filter
   `agent-sandbox.io/scope=all`, as a `system-admin` key does. Other operations of that key are unchanged.
 - Claw: `GET /v1/admin/sandbox/sessions` reads `GET /ext/v1/sandboxes` with the admin's SaFE key and

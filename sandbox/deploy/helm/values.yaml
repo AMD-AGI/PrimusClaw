@@ -250,6 +250,7 @@ router:
       - /v2/sandboxes
       - /ext/v1/sandboxes
       - /files
+      - /ext/v1/files
       - /api/files
       - /process.Process
       - /filesystem.Filesystem

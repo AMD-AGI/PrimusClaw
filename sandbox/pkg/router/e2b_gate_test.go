@@ -94,6 +94,10 @@ func TestE2BGateChecksTokenAndSealedPath(t *testing.T) {
 	if file.code != http.StatusForbidden {
 		t.Fatalf("file=%d %s", file.code, file.body)
 	}
+	file = gateRequest(t, front.URL+"/ext/v1/files?path=/out/a", token)
+	if file.code != http.StatusForbidden {
+		t.Fatalf("ext file=%d %s", file.code, file.body)
+	}
 	file = gateRequest(t, front.URL+"/files?path=/out/a", token)
 	if file.code != http.StatusOK || file.body != "from-envd" {
 		t.Fatalf("file=%d %s", file.code, file.body)
@@ -276,4 +280,23 @@ func claimList(value any) string {
 	}
 	text, _ := items[0].(string)
 	return text
+}
+
+func TestRewriteExtFiles(t *testing.T) {
+	cases := map[string]string{
+		"/ext/v1/files":           "/api/files",
+		"/ext/v1/files?path=/tmp": "/api/files?path=/tmp",
+		"/ext/v1/files/a/b.txt":   "/api/files/a/b.txt",
+		"/ext/v1/files/a%2Fb":     "/api/files/a%2Fb",
+		"/ext/v1/filesx":          "/ext/v1/filesx",
+		"/files?path=/tmp":        "/files?path=/tmp",
+		"/ext/v1/sandboxes/sbx-1": "/ext/v1/sandboxes/sbx-1",
+	}
+	for in, want := range cases {
+		r := httptest.NewRequest(http.MethodGet, in, nil)
+		rewriteExtFiles(r)
+		if r.URL.RequestURI() != want || r.RequestURI != want && in != want {
+			t.Errorf("%s: got %s (RequestURI %s), want %s", in, r.URL.RequestURI(), r.RequestURI, want)
+		}
+	}
 }

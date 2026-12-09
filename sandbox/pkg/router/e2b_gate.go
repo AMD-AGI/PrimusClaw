@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -30,6 +31,22 @@ func (s *Server) WithGrants(svc *grant.Service) *Server {
 	return s
 }
 
+// extFilesPrefix is the public path of the envd file API, served as /api/files.
+const extFilesPrefix = "/ext/v1/files"
+
+// rewriteExtFiles maps an /ext/v1/files path to the envd /api/files path.
+func rewriteExtFiles(r *http.Request) {
+	u := r.URL
+	if u.Path != extFilesPrefix && !strings.HasPrefix(u.Path, extFilesPrefix+"/") {
+		return
+	}
+	u.Path = "/api/files" + strings.TrimPrefix(u.Path, extFilesPrefix)
+	if u.RawPath != "" {
+		u.RawPath = "/api/files" + strings.TrimPrefix(u.RawPath, extFilesPrefix)
+	}
+	r.RequestURI = u.RequestURI()
+}
+
 // e2bAccessGate handles a request that carries both E2B data-plane headers.
 // Other requests continue to the existing routes.
 func (s *Server) e2bAccessGate(c *gin.Context) {
@@ -39,6 +56,7 @@ func (s *Server) e2bAccessGate(c *gin.Context) {
 		c.Next()
 		return
 	}
+	rewriteExtFiles(c.Request)
 	if s.grants == nil {
 		writeGate(c, http.StatusServiceUnavailable, "sandbox_unavailable", "grant service is not configured")
 		c.Abort()

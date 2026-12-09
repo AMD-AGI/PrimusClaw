@@ -11,7 +11,7 @@ The E2B fields and status codes keep their E2B meaning. Agent Sandbox extends th
 | Extension      | Where                                                                                        |
 | -------------- | -------------------------------------------------------------------------------------------- |
 | Metadata keys  | Keys under the `agent-sandbox.io/` prefix (see [Metadata keys](#metadata-keys))              |
-| Routes         | `/ext/v1/sandboxes` (see [Extension routes](#extension-routes)), `/ext/v1/templates` (see [User templates](#user-templates)) |
+| Routes         | `/ext/v1/sandboxes` and `/ext/v1/files` (see [Extension routes](#extension-routes)), `/ext/v1/templates` (see [User templates](#user-templates)) |
 | Create fields  | `image`, `resources` (see [Image and resources](#image-and-resources)), `topology` (see [Cluster create](#cluster-create)) |
 | Response field | `sshPrivateKey` (see [Cluster create](#cluster-create))                                      |
 
@@ -54,7 +54,8 @@ The public Ingress forwards these path prefixes to the Router as they are, with 
 | `/sandboxes`             | E2B control plane                                                    | `https://<safe-host>/sandboxes`                     |
 | `/v2/sandboxes`          | E2B control plane (SDK 2.51+ create and connect)                     | `https://<safe-host>/v2/sandboxes`                  |
 | `/ext/v1/sandboxes`      | Sandbox extension routes (see [Extension routes](#extension-routes)) | `https://<safe-host>/ext/v1/sandboxes`              |
-| `/files`, `/api/files`   | Data plane file read and write                                       | `https://<safe-host>/files?path=/etc/os-release`    |
+| `/files`                 | Data plane file read and write                                       | `https://<safe-host>/files?path=/etc/os-release`    |
+| `/ext/v1/files`          | Data plane file upload, download, listing and delete (see [Extension routes](#extension-routes)) | `https://<safe-host>/ext/v1/files?path=.` |
 | `/process.Process`       | Data plane process RPC                                               | `https://<safe-host>/process.Process/Start`         |
 | `/filesystem.Filesystem` | Data plane filesystem RPC                                            | `https://<safe-host>/filesystem.Filesystem/ListDir` |
 | `/ext/v1/templates`      | Template management (see [API.md](API.md#template-examples))         | `https://<safe-host>/ext/v1/templates`              |
@@ -426,6 +427,15 @@ These routes are not part of the E2B API. They take the same keys as the E2B rou
 | ------ | ------------------------------ | ------------------------------------------------------------------------ |
 | GET    | `/ext/v1/sandboxes/{id}`       | `200` with the sandbox detail in any state; `404 sandbox_not_found` for a sandbox of another role or user |
 | GET    | `/ext/v1/sandboxes`            | `200` with a JSON array, as `GET /sandboxes`; `state` also takes `pending` |
+
+`/ext/v1/files` reads and writes files in the sandbox workspace with the data-plane headers of the E2B file API (`E2b-Sandbox-Id` and `X-Access-Token`). Paths are relative to the workspace root.
+
+| Method | Path                           | Response                                                                 |
+| ------ | ------------------------------ | ------------------------------------------------------------------------ |
+| POST   | `/ext/v1/files`                | Upload, as JSON Base64 or multipart                                      |
+| GET    | `/ext/v1/files/{path}`         | The file bytes                                                           |
+| GET    | `/ext/v1/files?path={dir}`     | `200` `{"files": [{name, size, mode, is_dir, mtime}]}`                   |
+| DELETE | `/ext/v1/files/{path}`         | `204`; a directory is deleted with its contents                          |
 
 The detail is the `GET /sandboxes/{id}` body with these fields:
 
