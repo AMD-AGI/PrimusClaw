@@ -946,6 +946,21 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.deepEqual((await readDraft(e.db, key))!.sealed, ["r1"]);
   });
 
+  test("S40 a review sent again is found before its comments are placed in the diff as it is now: a line that left the diff since does not make a posted review a refused one", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    await add({ coverage: reviewed(core), review: "r1", comments: [{ path: core[0], line: 3, body: "a finding on line 3" }] });
+    const args = { event: "REQUEST_CHANGES", body: "One finding.", staged_review: "r1" };
+    assert.equal((await submit(args)).body.status, "submitted");
+    // The base branch changed under the head commit: the diff of the file has one line now, and line 3 is not in it.
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1 +1 @@\n-x\n+y" };
+    const retry = await submit(args);
+    assert.equal(retry.body.status, "already_submitted", retry.text);
+    assert.equal(posted().length, 1);
+    // A review that was not posted is placed in the diff as it is, and refused for what is not in it.
+    assert.equal((await submit({ ...args, body: "Another." })).body.reason, "comments_outside_diff");
+  });
+
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
     e = await reviewEnv({}, { coverage: "strict" });
     const { core } = synthetic({ core: 2, tests: 0 });

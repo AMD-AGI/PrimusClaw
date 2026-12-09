@@ -412,7 +412,7 @@ export type ConfirmationKind = "merge" | "review" | "requester_merge";
 /** The kind of the question put to the requester (`ConfirmationKind`). */
 export const REQUESTER_MERGE = "requester_merge";
 
-/** A digest of what a review says, its text and inline comments: the marker a posted review carries, and part of the key of a held one. */
+/** A digest of what a review says, its text and inline comments (and on which lines): the marker a posted review carries, and part of the key of a held one. */
 export function reviewDigest(text: string, comments: ReviewComment[]): string {
   return createHash("sha256").update(JSON.stringify([text, comments.map((c) => [c.path, c.line, c.side, c.body])])).digest("hex").slice(0, 12);
 }

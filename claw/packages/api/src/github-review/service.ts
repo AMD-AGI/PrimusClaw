@@ -1115,6 +1115,18 @@ export class GithubReview {
     ctx.acc.confirmationId = o.confirmation?.id;
     // Before the diff, CI or the threads are read and before anyone is asked: an approval by the person who wrote the change is no review.
     if (o.event === "APPROVE") this.requireNotAuthor(ctx, pr, "an approval");
+    // The same review, sent again after its answer was lost, is found before anything that can change after a post is asked of it (the diff its
+    // comments sit in, the coverage sent ahead, the notes the check keeps): it is already out, and refusing it for what has changed since would
+    // say that nothing was posted. A re-review leaves out comments that repeat an open finding, which only the placed comments say: it is looked
+    // for again further on.
+    let prior: Array<{ id?: number; body?: string; html_url?: string }> | undefined;
+    let continued = false;
+    if (o.earlyRetry && !o.confirmation) {
+      prior = await this.listReviews<{ id?: number; body?: string; html_url?: string }>(ctx, ref);
+      continued = (this.deps.continuationOf ? await this.deps.continuationOf(ctx.actor.sessionId) : null)?.findings.length ? true : false;
+      const found = continued ? undefined : this.priorAsked(ctx, pr, o.event, o.text, o.rawComments, prior);
+      if (found) return { status: "already_submitted", head_sha: headSha, review_id: found.id ?? null, url: found.html_url ?? null, event: o.event };
+    }
     // A held review that its person allowed is posted as it was held: its coverage and its findings were checked before it was held.
     const deep = ctx.settings.deepReview && !o.confirmation;
     // An approval reads the whole change for its gates anyway (requireApprovable): read once, here.
@@ -1127,12 +1139,8 @@ export class GithubReview {
     // A held review is posted against the change whose coverage was checked, after its comments are found still in the diff (that refusal is older),
     // whatever the deep review's setting is by now: a digest it was held with is kept.
     if (o.confirmation && o.heldDigest) await this.requireSameChange(ctx, ref, repo, pr, o.heldDigest);
-    // The same review, sent again after its answer was lost, is found before what can change after a post (the coverage sent ahead, the notes the
-    // check keeps) is asked of it: it is already out, and refusing it for what the draft says now would say that nothing was posted.
-    let prior: Array<{ id?: number; body?: string; html_url?: string }> | undefined;
-    if (o.earlyRetry && !o.confirmation) {
-      prior = await this.listReviews<{ id?: number; body?: string; html_url?: string }>(ctx, ref);
-      // (the comments it posts: a re-review leaves out those that repeat a finding of the last review that is still open)
+    if (continued && prior) {
+      // (the comments a re-review posts: those that repeat a finding of the last review that is still open are left out)
       const found = this.priorReview(ctx, pr, o.event, o.text, deep ? (await this.newComments(ctx, comments)).kept : comments, prior);
       if (found) return { status: "already_submitted", head_sha: headSha, review_id: found.id ?? null, url: found.html_url ?? null, event: o.event };
     }
@@ -2627,6 +2635,21 @@ export class GithubReview {
   ): { id?: number; body?: string; html_url?: string } | undefined {
     const marker = this.markers(this.runId(ctx, pr.headSha), event, identity, identity, comments);
     return existing.find((r) => typeof r.body === "string" && marker.known.some((m) => (r.body as string).includes(m)));
+  }
+
+  /**
+   * The review already posted under these words and these comments as they were asked for, before they are placed in the diff as it is now: on
+   * the lines they were given, which is where they were posted unless a quoted line moved them (a comment moved is looked for after it is placed).
+   */
+  private priorAsked(
+    ctx: Ctx, pr: PrInfo, event: string, identity: string, raw: unknown, existing: Array<{ id?: number; body?: string; html_url?: string }>,
+  ): { id?: number; body?: string; html_url?: string } | undefined {
+    if (raw !== undefined && raw !== null && !Array.isArray(raw)) return undefined;
+    const asked = (Array.isArray(raw) ? raw : []).map((c) => {
+      const item = (c ?? {}) as Record<string, unknown>;
+      return { path: typeof item.path === "string" ? item.path : "", line: Number(item.line), side: item.side === "LEFT" ? "LEFT" as const : "RIGHT" as const, body: typeof item.body === "string" ? item.body.trim() : "" };
+    });
+    return this.priorReview(ctx, pr, event, identity, asked, existing);
   }
 
   private markers(runId: string, event: string, identity: string, text: string, comments: ReviewComment[]): { write: string; known: string[] } {

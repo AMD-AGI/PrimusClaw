@@ -951,7 +951,10 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     it cannot write it after), only it takes it off and lifts a seal (a review that lost its lease does
     neither), and it lapses by itself after 5 minutes for a call that died. A review made from a draft also finds the
     review it already posted before it applies the gates that can change after a post (the coverage
-    sent ahead), so a retry after a lost answer is told `already_submitted` and not refused. A
+    sent ahead, the diff the comments sit in, the notes the check keeps), so a retry after a lost
+    answer is told `already_submitted` and not refused (a comment that a quoted line moved when it
+    was placed is looked for after it is placed again, and a re-review's, which leaves out comments
+    that repeat an open finding, too). A
     held approval of
     a deep review records the digest of the change its coverage was checked against, and its
     confirmation is posted only against that change (otherwise `coverage_stale`, and the
