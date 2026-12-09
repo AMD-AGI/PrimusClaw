@@ -930,6 +930,7 @@ export class GithubReview {
     ctx.acc.write = true;
     const approved: number[] = [];
     const failed: Array<{ run_id: number; github_status: number }> = [];
+    const unconfirmed: number[] = [];
     let first: GithubError | null = null;
     for (const id of batch) {
       try {
@@ -937,16 +938,27 @@ export class GithubReview {
         approved.push(id);
       } catch (err) {
         if (!(err instanceof GithubError)) throw err;
+        // No answer (a timeout, a dropped connection) or an error of GitHub's own: whether this run was approved is not known, and a write is
+        // never tried again blindly. The rest would meet the same, so none is tried.
+        if (err.status === 0 || err.status >= 500) {
+          unconfirmed.push(id);
+          failed.push({ run_id: id, github_status: err.status });
+          break;
+        }
         failed.push({ run_id: id, github_status: err.status });
         first ??= err;
         // A rate limit would refuse the rest as well; a refusal of one run (it ended, or was approved meanwhile) does not.
         if (err.rateLimited) break;
       }
     }
+    if (approved.length === 0 && unconfirmed.length > 0) {
+      throw new Refusal("ci_approval_unconfirmed", "GitHub did not say whether the workflow run was approved (no answer, or an error of its own), so it is not known that CI started: look at the pull request's checks before anything else is tried, and do not call this again blindly. Say that it is not known whether CI was started.", { unconfirmed_runs: unconfirmed });
+    }
     if (approved.length === 0 && first) throw first;
     return {
       status: "approved", head_sha: headSha, approved_runs: approved.length, run_ids: approved,
       ...(failed.length ? { failed_runs: failed } : {}),
+      ...(unconfirmed.length ? { unconfirmed_runs: unconfirmed } : {}),
       ...(held.length > batch.length ? { not_approved_runs: held.length - batch.length } : {}),
       note: "GitHub is starting this head's workflow runs with the acting user's approval. They take minutes: do not wait for them or look again in this session. "
         + "CI is not green yet, so an approval of the pull request is refused (ci_not_green): post a comment-only review, and say that CI was started and that the review has to be asked for again once CI is green.",

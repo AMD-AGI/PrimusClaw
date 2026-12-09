@@ -403,6 +403,27 @@ describe("F what GitHub can answer", () => {
     assert.equal(e.gh.approvals.length, 2);
   });
 
+  test("F5 an answer that does not say whether a run was approved (an error of GitHub's, no answer at all) is not a refusal: it stops there, is said as unconfirmed, and is not tried again", async () => {
+    fromFork([held(501), held(502), held(503)]);
+    e.gh.fail["/repos/AMD-AGI/demo/actions/runs/501/approve"] = { status: 502, message: "Bad Gateway", method: "POST" };
+    const first = await approve();
+    assert.equal(first.isError, true);
+    assert.equal(reason(first), "ci_approval_unconfirmed");
+    assert.deepEqual(first.body.unconfirmed_runs, [501]);
+    assert.match(String(first.body.message), /not known that CI started/);
+    assert.equal(e.gh.approvals.length, 1, "the rest is not tried");
+    // After a success: the call says what it did and what it does not know.
+    delete e.gh.fail["/repos/AMD-AGI/demo/actions/runs/501/approve"];
+    e.gh.calls = [];
+    e.gh.networkFail = [{ prefix: "/repos/AMD-AGI/demo/actions/runs/502/approve", method: "POST" }];
+    const second = await approve();
+    assert.equal(second.isError, false, second.text);
+    assert.deepEqual([second.body.run_ids, second.body.unconfirmed_runs, second.body.failed_runs], [[501], [502], [{ run_id: 502, github_status: 0 }]]);
+    assert.equal(e.gh.approvals.length, 2, "501 approved, 502 got no answer, 503 not tried");
+    const rows = await e.sql("SELECT result, write FROM claw_github_audit WHERE tool = 'gh_ci_approve' ORDER BY id");
+    assert.deepEqual(rows, [{ result: "refused", write: true }, { result: "ok", write: true }]);
+  });
+
   test("F4 an identity provider that cannot be asked is refused before GitHub is asked anything", async () => {
     fromFork();
     e.identity.answer = down;

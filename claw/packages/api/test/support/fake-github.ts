@@ -94,6 +94,8 @@ export class FakeGithub {
   onReview: (review: Record<string, any>) => void = () => {};
   /** Errors by path prefix, for a test of how failures read. */
   fail: Record<string, { status: number; message: string; method?: string }> = {};
+  /** Requests that get no answer at all (the connection drops), by path prefix and method. */
+  networkFail: Array<{ prefix: string; method?: string }> = [];
   /** Hold every request until released, for a test of concurrency. */
   gate: Promise<void> | null = null;
 
@@ -135,6 +137,7 @@ export class FakeGithub {
     if (this.gate) await this.gate;
     const json = (status: number, body: unknown, extra: Record<string, string> = {}): Response =>
       new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "x-github-request-id": `REQ-${this.calls.length}`, ...extra } });
+    if (this.networkFail.some((f) => call.path.startsWith(f.prefix) && (!f.method || f.method === method))) throw new TypeError("fetch failed");
     for (const [prefix, f] of Object.entries(this.fail)) {
       if (call.path.startsWith(prefix) && (!f.method || f.method === method)) return json(f.status, { message: f.message });
     }

@@ -517,7 +517,8 @@ A review asked of someone else meets the assistant in three places:
   where GitHub names the pull requests of a run (it does not for a fork's), among them; a run that cannot be told to be this one's is
   not approved, and a head that is also the head of another open pull request (to another base branch), whose held runs a fork's cannot be told
   apart from this one's, is left to a person (`ci_ambiguous_pull_request`). 30 at most in a call (`not_approved_runs` counts the rest); a run GitHub refuses is named in `failed_runs` and does not stop the others,
-  and a rate limit does. It counts against the hourly write limits once, with the review and the merge of the same session and head,
+  and a rate limit does; an answer that does not say whether a run was approved (no answer at all, or an error of GitHub's own) stops there, is
+  said as unconfirmed (`unconfirmed_runs`, or `ci_approval_unconfirmed` when nothing was approved) and is not tried again. It counts against the hourly write limits once, with the review and the merge of the same session and head,
   and is a dry run (`dry_run`) with `CLAW_GITHUB_WRITES_ENABLED` off. It does not wait for CI: the review that started it posts a
   comment-only review and says CI was started, and the review is asked for again once CI is green. The default review instructions
   of the deep review tell the model this (step 10).
