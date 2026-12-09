@@ -1308,7 +1308,7 @@ describe("assistant review items", { skip }, () => {
     const codes = writeRefusalCodes();
     assert.ok(codes.length >= 60 && ["credential_expired", "github_error", "delegation_off", "ci_not_green", "internal_error"].every((x) => codes.includes(x)), codes.join(","));
     for (const code of codes) {
-      for (const tool of ["gh_review_submit", "gh_pr_merge"]) {
+      for (const tool of ["gh_review_submit", "gh_pr_merge", "gh_ci_approve"]) {
         for (const reviewOnly of [false, true]) {
           const f = { ...base, reviewOnly, unchanged: { headSha: "a".repeat(40), at: 1 }, turns: 1, writes: [wr(tool, "refused", code)] };
           assert.equal(ri.unchangedReview(f as never), false, `${tool} ${code}`);
@@ -2469,8 +2469,10 @@ describe("assistant review items", { skip }, () => {
     for (const [tool, result, detail] of [
       // (already_merged ends the item, which is done after it: asked last, below; so does a session out of GitHub requests, which did
       // not review and is told to whoever asked: BU2)
-      ...writeRefusalCodes().filter((code) => code !== "already_merged" && code !== ri.BUDGET_REFUSAL).flatMap((code) => [["gh_review_submit", "refused", code], ["gh_pr_merge", "refused", code]]),
-      ["gh_review_submit", "started", ""], ["gh_pr_merge", "started", ""],
+      ...writeRefusalCodes().filter((code) => code !== "already_merged" && code !== ri.BUDGET_REFUSAL).flatMap((code) => [["gh_review_submit", "refused", code], ["gh_pr_merge", "refused", code], ["gh_ci_approve", "refused", code]]),
+      ["gh_review_submit", "started", ""], ["gh_pr_merge", "started", ""], ["gh_ci_approve", "started", ""],
+      // (CI started and nothing posted after it is a write made: the requester is not told "no new commits", and the reviewer is asked)
+      ["gh_ci_approve", "ok", "approved"],
     ] as Array<[string, string, string]>) {
       await w.q("UPDATE claw_github_audit SET tool = $2, result = $3, detail = $4 WHERE id = $1", [write, tool, result, detail]);
       assert.equal((await w.q(UNCHANGED_HEAD_SQL, [sid, "bob"])).length, 0, `${tool} ${result} ${detail}: not unchanged`);
@@ -3452,6 +3454,13 @@ describe("assistant review items", { skip }, () => {
     for (const m of src.matchAll(/const tool = (?:\w+ \? )?"([a-z_]+)"(?: : "([a-z_]+)")?/g)) { tools.add(m[1]!); if (m[2]) tools.add(m[2]); }
     assert.ok(tools.has("gh_thread_resolve") && tools.has("gh_pr_follow") && tools.has("gh_review_submit"), [...tools].join(","));
     assert.deepEqual([...tools].sort(), Object.keys(ri.REVIEW_TOOL_EFFECTS).sort());
+    // What a review "tried" is read off one list of the write tools, which is the `write_flag` class and nothing else.
+    const { REVIEW_WRITE_TOOLS } = await import("../src/github-review/store.js");
+    assert.deepEqual([...REVIEW_WRITE_TOOLS].sort(), Object.entries(ri.REVIEW_TOOL_EFFECTS).filter(([, e]) => e === "write_flag").map(([t]) => t).sort());
+    // (and the one place that spells the list out, the re-run proof's "tried no write at all", spells exactly it)
+    const proof = readFileSync(join(import.meta.dirname, "../src/github-review/acting-session.ts"), "utf8");
+    const spelled = /AND a\.tool IN \(([^)]*)\)\)\s*AND NOT EXISTS \(SELECT 1 FROM claw_github_confirmations/.exec(proof)?.[1] ?? "";
+    assert.deepEqual(spelled.split(",").map((t) => t.trim().replace(/'/g, "")).sort(), [...REVIEW_WRITE_TOOLS].sort());
     // Each class that changes GitHub, written as the review tools write it, against the same budget refusal: never "not reviewed".
     await w.user("alice");
     await w.user("bob");

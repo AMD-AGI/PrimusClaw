@@ -278,6 +278,15 @@ export const REVIEW_ROWS_ONLY = `tool NOT LIKE '${GITHUB_MCP_AUDIT_TOOL_PREFIX}%
 export const UNBUDGETED_TOOLS: readonly string[] = ["gh_pr_follow", "gh_pr_check"];
 
 /**
+ * The calls of a review's own turns that write to GitHub (a review, a merge, the start of CI held for approval): their audit row is marked
+ * `write` once sent, whatever became of it. What a review "tried" is read off these rows (`assistant/review-items.ts`, `acting-session.ts`),
+ * and `REVIEW_TOOL_EFFECTS` there classes each tool, a test checking that its `write_flag` class is exactly this list.
+ */
+export const REVIEW_WRITE_TOOLS: readonly string[] = ["gh_review_submit", "gh_pr_merge", "gh_ci_approve"];
+/** `REVIEW_WRITE_TOOLS` as the members of an SQL `IN (...)` list. */
+export const REVIEW_WRITE_TOOLS_SQL: string = REVIEW_WRITE_TOOLS.map((t) => `'${t}'`).join(", ");
+
+/**
  * What this session has already asked of GitHub with the review tools: the requests of the calls held to its budget only. The calls the
  * server makes without that budget (`skipBudget`: its follow-ups of the pull request, the check before the first turn, a person's answer to
  * a held write) are not the session's spending, and never count against it (a review item open for eight hours had its 400

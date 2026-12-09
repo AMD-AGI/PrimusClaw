@@ -732,7 +732,7 @@ release version, and its `appVersion` stays `latest`.
   configuration file (a person approves those on GitHub, in every review mode), the head is read once more just before the write, where
   GitHub would merge the pull request by itself when the runs pass (auto-merge, the merge queue) a review-only session may not start them
   and an assistant's review needs the acting user's confirmation first, and the reviewer's `risk_judgement` is not one the acting user's
-  review mode holds (refused, not held for a confirmation). A run GitHub refuses does not stop the others; an answer that does not say whether a run was approved (no answer, a 5xx) stops there and is said as unconfirmed, never as a refusal. It is audited as `gh_ci_approve`, counts once with the review and the merge of the same head
+  review mode holds (refused, not held for a confirmation). A run GitHub refuses does not stop the others; an answer that does not say whether a run was approved (no answer, a 5xx) stops there and is said as unconfirmed, never as a refusal. A review item counts a `gh_ci_approve` call as a write tried, as it does a review or a merge: a re-review of an unchanged head that started CI and posted nothing is not told as "no new commits", and the reviewer is asked. It is audited as `gh_ci_approve`, counts once with the review and the merge of the same head
   against the hourly write limits, and is a dry run when writes are off. `gh_pr_get` says how many runs are held
   (`checks.awaiting_approval`, a count: a workflow's name is the author's text), and the refusal of an approval for want of any check says
   what to do. The deep review's default instructions (step 10) tell the model; the earlier review instructions are unchanged. CI is not
