@@ -408,7 +408,7 @@ A review asked of someone else meets the assistant in three places:
 | `gh_pr_risk` | Whether an approval or a merge would be held, and why, for the `risk_judgement` and `risk_flags` (`security_finding`, `review_skipped`) the model passes (see High risk): the judgement decides, except for the hard holds, and none holds. |
 | `gh_review_submit` | One review on the pinned head commit (the model may pass the same `risk_flags` as to `gh_pr_risk`, and they count for an `APPROVE`), with inline comments that must sit on lines the diff shows. `COMMENT`, `REQUEST_CHANGES` or `APPROVE`. A body footer says `Reviewed by <agent name> on behalf of <login> (requested by <name>), run <id>` (the agent name is `CLAW_GITHUB_REVIEW_AGENT_NAME`, default `Claw`) and a hidden marker (the run, the event and a digest of the text and inline comments) keeps a retry of the same review from posting twice, while a different review of the same kind on the same commit is posted. An `APPROVE` the model judges high, without a judgement, or with a hard hold is held until the acting user confirms (below). |
 | `gh_pr_merge` | Approves when needed and merges, if every gate is open. On a base branch that is merged through a merge queue it puts the pull request in the queue instead of merging it (`queued`, below). A merge the model judges high, without a judgement, or with a hard hold is held until the acting user confirms. |
-| `gh_ci_approve` | Starts the CI GitHub holds for approval on the pinned head, with the acting user's own account (see "CI held for approval"): `POST /actions/runs/{id}/approve` for each workflow run of that head that is `action_required`, of the `pull_request` event. Takes the `head_sha` and the same `risk_judgement` and `risk_flags` as `gh_review_submit`. |
+| `gh_ci_approve` | Starts the CI GitHub holds for approval on the pinned head, with the acting user's own account (see "CI held for approval"): `POST /actions/runs/{id}/approve` for each workflow run of that pull request's head (its commit, branch and repository) that is `action_required`, of the `pull_request` event. Takes the `head_sha` and the same `risk_judgement` and `risk_flags` as `gh_review_submit`. |
 
 ## Gates (all enforced inside the tools)
 
@@ -512,8 +512,10 @@ A review asked of someone else meets the assistant in three places:
   hold a merge (`ci_approval_held`); and the reviewer's
   `risk_judgement` is not one the acting user's review mode holds (`ci_approval_held`: under `high_risk_confirm` a missing or `high`
   judgement, a flag or a hard hold; under `fully_auto` only what the repository itself requires, and an earlier hold of the head that
-  still waits for the acting user or that they refused). Only runs of this head, of the `pull_request` event, are approved, 30 at
-  most in a call (`not_approved_runs` counts the rest); a run GitHub refuses is named in `failed_runs` and does not stop the others,
+  still waits for the acting user or that they refused). Only runs of this pull request are approved: of the `pull_request` event, of this head commit, of the repository and the branch the
+  pull request's head is in (another pull request can have the same commit, from another fork or branch, and runs of its own), and,
+  where GitHub names the pull requests of a run (it does not for a fork's), among them; a run that cannot be told to be this one's is
+  not approved. 30 at most in a call (`not_approved_runs` counts the rest); a run GitHub refuses is named in `failed_runs` and does not stop the others,
   and a rate limit does. It counts against the hourly write limits once, with the review and the merge of the same session and head,
   and is a dry run (`dry_run`) with `CLAW_GITHUB_WRITES_ENABLED` off. It does not wait for CI: the review that started it posts a
   comment-only review and says CI was started, and the review is asked for again once CI is green. The default review instructions

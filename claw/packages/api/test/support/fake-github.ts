@@ -53,7 +53,12 @@ export class FakeGithub {
    * someone with write access approves it has `conclusion: "action_required"` (and the `event` of a pull request); `?status=` matches a run's
    * status or its conclusion, as GitHub's does. `POST /actions/runs/{id}/approve` starts a held run.
    */
-  workflowRuns: Array<{ id: number; workflow_id: number; check_suite_id: number; head_sha?: string; name?: string; event?: string; status?: string; conclusion?: string | null }> = [];
+  workflowRuns: Array<{
+    id: number; workflow_id: number; check_suite_id: number; head_sha?: string; head_branch?: string; head_repository?: { full_name: string } | null;
+    /** Empty for a fork's pull request, as GitHub gives it. */
+    pull_requests?: Array<{ number: number }>;
+    name?: string; event?: string; status?: string; conclusion?: string | null;
+  }> = [];
   /** GitHub answers with the runs of other commits as well (a test of what is approved when the filter is not kept). */
   workflowRunsIgnoreHead = false;
   statuses: Array<{ context: string; state: string }> = [];

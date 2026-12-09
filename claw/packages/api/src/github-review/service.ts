@@ -198,6 +198,8 @@ interface PrInfo {
   merged: boolean;
   headSha: string;
   headRef: string;
+  /** The repository the head branch is in (`owner/name`, lower case): another repository for a fork's pull request; empty when GitHub did not say (a deleted fork). */
+  headRepo: string;
   baseRef: string;
   /** The base branch's tip when the pull request was read. */
   baseSha: string;
@@ -508,7 +510,7 @@ export class GithubReview {
     const state = await this.readState(ctx, ref, pr, repo);
     // CI that is not green may not have started at all: GitHub holds a fork's or an outside contributor's workflow runs until someone with write
     // access approves them, and until then no check reports on the head. Said here so that the model does not wait for what cannot come.
-    const held = state.checks.green ? [] : await this.heldRunsOrNone(ctx, ref, pr.headSha);
+    const held = state.checks.green ? [] : await this.heldRunsOrNone(ctx, ref, pr);
     // At the base commit the head was compared with (instructionChanges), not wherever the branch is by now.
     const selected = await selectReviewInstructions(ctx.client, ref, pr.baseRef, pr.baseSha, ctx.settings.deepReview);
     // The deep review is also given the checks for the languages the change touches (review-rules.ts), whoever wrote the instructions.
@@ -898,7 +900,7 @@ export class GithubReview {
       throw new Refusal("ci_approval_held", `starting this pull request's CI is held for ${ctx.cred.login}: ${risk.reasons.join("; ")}. Nothing was started. Say that a person with write access has to approve the workflow runs on the pull request's page on GitHub, and why, in the words of the reasons.`,
         { reasons: risk.reasons });
     }
-    const held = await this.heldWorkflowRuns(ctx, ref, headSha);
+    const held = await this.heldWorkflowRuns(ctx, ref, pr);
     if (held.length === 0) {
       return { status: "nothing_to_approve", head_sha: headSha, note: "GitHub holds no workflow run of this head for approval, so there is nothing to start: whatever has not reported has not been started by the repository's own workflows (or is still queued). Do not call this again for this head." };
     }
@@ -951,19 +953,28 @@ export class GithubReview {
   }
 
   /**
-   * The workflow runs of the head commit that GitHub holds until someone with write access approves them (a pull request from a fork, or from an
-   * outside contributor, as the repository's setting says): conclusion `action_required` on a run of the `pull_request` event, whose approval
-   * is `POST /actions/runs/{id}/approve`. Only runs of this very commit are named, however GitHub filters.
+   * The workflow runs of this pull request's head that GitHub holds until someone with write access approves them (a pull request from a
+   * fork, or from an outside contributor, as the repository's setting says): conclusion `action_required` on a run of the `pull_request`
+   * event, whose approval is `POST /actions/runs/{id}/approve`. Only runs of this pull request: of this very commit, of the branch and the
+   * repository the pull request's head is in (another pull request can have the same commit, from another fork or branch, and runs of its
+   * own), and, where GitHub names the pull requests of a run (it does not for a fork's), among them. A run that cannot be told to be this
+   * pull request's is not named.
    */
-  private async heldWorkflowRuns(ctx: Ctx, ref: PrRef, headSha: string): Promise<number[]> {
+  private async heldWorkflowRuns(ctx: Ctx, ref: PrRef, pr: PrInfo): Promise<number[]> {
     const ids: number[] = [];
     for (let page = 1; page <= MAX_HELD_RUN_PAGES; page++) {
-      const got = (await ctx.client.get<{ workflow_runs?: unknown }>(repoPath(ref, "/actions/runs"), { head_sha: headSha, status: "action_required", per_page: 100, page })).json;
+      const got = (await ctx.client.get<{ workflow_runs?: unknown }>(repoPath(ref, "/actions/runs"), { head_sha: pr.headSha, status: "action_required", per_page: 100, page })).json;
       const list = Array.isArray(got?.workflow_runs) ? got.workflow_runs : [];
-      for (const w of list as Array<{ id?: unknown; head_sha?: unknown; event?: unknown; status?: unknown; conclusion?: unknown } | null>) {
+      for (const w of list as Array<{
+        id?: unknown; head_sha?: unknown; head_branch?: unknown; head_repository?: { full_name?: unknown } | null; pull_requests?: unknown;
+        event?: unknown; status?: unknown; conclusion?: unknown;
+      } | null>) {
         if (typeof w?.id !== "number" || !Number.isSafeInteger(w.id) || w.id < 1 || ids.includes(w.id)) continue;
-        if (String(w.head_sha ?? "").toLowerCase() !== headSha || w.event !== "pull_request") continue;
+        if (String(w.head_sha ?? "").toLowerCase() !== pr.headSha || w.event !== "pull_request") continue;
         if (w.conclusion !== "action_required" && w.status !== "action_required") continue;
+        if (!pr.headRepo || String(w.head_repository?.full_name ?? "").toLowerCase() !== pr.headRepo || w.head_branch !== pr.headRef) continue;
+        if (Array.isArray(w.pull_requests) && w.pull_requests.length > 0
+          && !w.pull_requests.some((p) => (p as { number?: unknown } | null)?.number === ref.number)) continue;
         ids.push(w.id);
       }
       if (list.length < 100) break;
@@ -972,9 +983,9 @@ export class GithubReview {
   }
 
   /** `heldWorkflowRuns` for the overview, which a read GitHub refused must not fail: what cannot be read is not said. A rate limit is not swallowed. */
-  private async heldRunsOrNone(ctx: Ctx, ref: PrRef, headSha: string): Promise<number[]> {
+  private async heldRunsOrNone(ctx: Ctx, ref: PrRef, pr: PrInfo): Promise<number[]> {
     try {
-      return await this.heldWorkflowRuns(ctx, ref, headSha);
+      return await this.heldWorkflowRuns(ctx, ref, pr);
     } catch (err) {
       if (err instanceof GithubError && !err.rateLimited) return [];
       throw err;
@@ -1688,7 +1699,7 @@ export class GithubReview {
     const base = (p.base ?? {}) as { ref?: string; repo?: { full_name?: string } | null };
     const pr: PrInfo = {
       number: ref.number, title: String(p.title ?? ""), body: String(p.body ?? ""), state: String(p.state ?? ""),
-      draft: p.draft === true, merged: p.merged === true, headSha: String(head.sha ?? "").toLowerCase(), headRef: String(head.ref ?? ""),
+      draft: p.draft === true, merged: p.merged === true, headSha: String(head.sha ?? "").toLowerCase(), headRef: String(head.ref ?? ""), headRepo: String(head.repo?.full_name ?? "").toLowerCase(),
       baseRef: String(base.ref ?? ""), baseSha: String((base as { sha?: string }).sha ?? "").toLowerCase(), authorLogin: String((p.user as { login?: string } | undefined)?.login ?? ""),
       authorAssociation: String(p.author_association ?? ""),
       fork: !head.repo || !base.repo || String(head.repo.full_name).toLowerCase() !== String(base.repo.full_name).toLowerCase(),

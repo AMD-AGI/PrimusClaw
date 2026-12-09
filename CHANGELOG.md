@@ -724,7 +724,8 @@ release version, and its `appVersion` stays `latest`.
   them, and until then no check reports on its head: the approval was refused `ci_not_green` ("no check has reported") however long the
   review waited, and the review ended with a comment and nobody to start the CI. The person who must approve the runs is the one whose
   account reviews, not the one who asked and not the author, and the review had no way to do it. There is a fifth review tool,
-  `gh_ci_approve`, which approves the held workflow runs (`pull_request` event) of the pinned head with the acting user's own GitHub
+  `gh_ci_approve`, which approves the held workflow runs (`pull_request` event) of the pull request's pinned head (its commit, branch and repository: another
+  pull request can share the commit) with the acting user's own GitHub
   credential, the one the review and the merge use; the identity provider is asked for no other. Starting CI runs the pull request's code,
   so it is gated like an approval: the session has read that head (and, on the sandbox path, run the second pass), the acting user has write
   permission, the change is whole and touches no workflow, local action (its `action.yml` wherever it is), CI script, CODEOWNERS or review

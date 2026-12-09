@@ -215,7 +215,7 @@ describe("B a tool call", () => {
 
   test("B8 gh_ci_approve through MCP starts the held CI with the acting user's token, and the schema asks for a pinned head", async () => {
     e.identity.answer = async () => credential({ delegation: true });
-    e.gh.workflowRuns = [{ id: 501, workflow_id: 1, check_suite_id: 1, head_sha: HEAD, name: "tests", event: "pull_request", status: "completed", conclusion: "action_required" }];
+    e.gh.workflowRuns = [{ id: 501, workflow_id: 1, check_suite_id: 1, head_sha: HEAD, head_branch: "fix", head_repository: { full_name: "AMD-AGI/demo" }, name: "tests", event: "pull_request", status: "completed", conclusion: "action_required" }];
     const c = await connect(token());
     const tool = (await c.listTools()).tools.find((t) => t.name === "gh_ci_approve");
     const props = (tool?.inputSchema as { properties?: Record<string, unknown>; required?: string[] }) ?? {};
