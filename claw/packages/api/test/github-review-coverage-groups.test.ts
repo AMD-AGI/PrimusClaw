@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import test, { after, afterEach, describe } from "node:test";
 import {
-  checkCoverage, coverageFiles, coverageSkipped, coverageText, groupKind, matchGroup, parseGroup,
+  checkCoverage, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, matchGroup, parseGroup, previousOf,
 } from "../src/github-review/coverage.js";
 import { HEAD, type FakeFile } from "./support/fake-github.js";
 import { PR, closeShared, reviewEnv, type ReviewEnv } from "./support/review-env.js";
@@ -417,6 +417,64 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     const over = await add({ coverage: groups(30, 21) });
     assert.equal(over.body.reason, "too_many_groups", over.text);
     assert.equal((await add({ coverage: groups(30, 20) })).isError, false);
+  });
+
+  test("S16 files named like the properties every object has (constructor, toString, __proto__) are ordinary files: gh_pr_get answers, and they are concluded like any other", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const names = ["constructor", "toString", "__proto__", "hasOwnProperty", "src/app.ts"];
+    e.gh.files = names.map((n) => file(n));
+    Object.assign(e.gh.pr, { changed_files: names.length });
+    const o = await e.service.getPr(e.actor, { pr: PR });
+    assert.equal(o.isError, false, o.text);
+    assert.deepEqual((o.body.coverage as any).required, names);
+    const r = await add({ coverage: reviewed(names) });
+    assert.equal(r.isError, false, r.text);
+    assert.equal((r.body.coverage as any).missing, 0);
+    const done = await submit({ event: "COMMENT" });
+    assert.equal(done.body.status, "submitted", done.text);
+    // Where a file was moved from is its own entry in the map, never one an object inherits, as the map is when it comes back from the database.
+    const plan = JSON.parse(JSON.stringify(coveragePlan(e.gh.files.map((f) => ({ path: f.filename, patch: f.patch }))))) as ReturnType<typeof coveragePlan>;
+    assert.deepEqual(names.map((n) => previousOf(plan, n)), names.map(() => undefined));
+    assert.deepEqual(names.map((n) => previousOf(coveragePlan([{ path: n, previousPath: "src/old.ts", patch: PATCH }]), n)), names.map(() => "src/old.ts"));
+    const moved = checkCoverage([{ path: "constructor", patch: PATCH }, { path: "tests/a.test.ts", previousPath: "toString", patch: PATCH }], [{ path: "constructor", status: "reviewed" }, { group: "tests/**", status: "reviewed", note: "read" }]);
+    assert.deepEqual(moved.refused.map((x) => x.files), [["tests/a.test.ts"]], "it was moved from a file that is not a test");
+  });
+
+  test("S17 comments sent while a review is being posted stay for the next review, and the review sent again finds exactly what it carried", async () => {
+    let during: (() => Promise<unknown>) | null = null;
+    e = await reviewEnv({}, { coverage: "strict", deps: { completeFindingCheck: async () => { const f = during; during = null; if (f) await f(); return "```json\n{\"findings\":[]}\n```"; } } });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    const c = (line: number, body: string) => ({ path: core[0], line, body });
+    await add({ coverage: reviewed(core), comments: [c(2, "first finding")] });
+    // The model's next call arrives while the review is being made: after what the review took was read, before it was posted.
+    during = () => add({ comments: [c(3, "second finding")] });
+    const args = { event: "REQUEST_CHANGES", body: "One finding." };
+    const o = await submit(args);
+    assert.equal(o.body.status, "submitted", o.text);
+    assert.deepEqual(posted()[0]?.body.comments.map((x: any) => x.body), ["first finding"], "the review carried what it had read");
+    assert.deepEqual((await staged())[0]?.comments.map((x: any) => x.body), ["second finding"], "and the one that came meanwhile is still to be sent");
+    const retry = await submit(args);
+    assert.equal(retry.body.status, "already_submitted", retry.text);
+    assert.equal(posted().length, 1);
+    const next = await submit({ event: "COMMENT", body: "And one more." });
+    assert.equal(next.body.status, "submitted", next.text);
+    assert.deepEqual(posted()[1]?.body.comments.map((x: any) => x.body), ["second finding"]);
+    assert.deepEqual((await staged())[0]?.comments, []);
+  });
+
+  test("S18 a call is one write: its coverage, comments and notes reach the draft in a single statement, so it is kept whole or not at all", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 3, tests: 0 });
+    await add({ coverage: reviewed(core.slice(0, 1)) });
+    const seen: string[] = [];
+    const query = e.db.query.bind(e.db);
+    e.db.query = (text, params) => { seen.push(text); return query(text, params); };
+    const o = await add({ coverage: reviewed(core.slice(1)), comments: [{ path: core[0], line: 2, body: "a finding" }], non_blocking: [{ path: core[1], line: null, body: "a note" }] });
+    assert.equal(o.isError, false, o.text);
+    assert.equal(seen.filter((t) => /INSERT INTO claw_github_review_drafts/.test(t)).length, 1);
+    assert.equal(seen.filter((t) => /UPDATE claw_github_review_drafts/.test(t)).length, 0);
+    const row = (await staged())[0];
+    assert.deepEqual([Object.keys(row?.coverage).length, row?.comments.length, row?.notes.length], [3, 1, 1]);
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {

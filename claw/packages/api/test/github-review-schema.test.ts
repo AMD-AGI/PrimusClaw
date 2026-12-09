@@ -100,8 +100,8 @@ test("the table of what a session sends of a review ahead is added to a database
     for (let round = 1; round <= 2; round++) {
       for (const sql of GITHUB_REVIEW_SCHEMA_SQL) await pg.exec(sql);
       await pg.query("INSERT INTO claw_github_review_drafts (session_id, repo, pr, head_sha) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING", key);
-      const rows = (await pg.query("SELECT coverage, comments, notes, plan, posted_key FROM claw_github_review_drafts")).rows;
-      assert.deepEqual(rows, [{ coverage: {}, comments: [], notes: [], plan: null, posted_key: null }], `round ${round}: one run is one row, empty until something is sent`);
+      const rows = (await pg.query("SELECT coverage, comments, notes, plan, taken_by, taken_comments, taken_notes FROM claw_github_review_drafts")).rows;
+      assert.deepEqual(rows, [{ coverage: {}, comments: [], notes: [], plan: null, taken_by: null, taken_comments: [], taken_notes: [] }], `round ${round}: one run is one row, empty until something is sent`);
     }
     // One row for a session's review of a head commit: a second insert for the same run is the same row.
     await assert.rejects(pg.query("INSERT INTO claw_github_review_drafts (session_id, repo, pr, head_sha) VALUES ($1, $2, $3, $4)", key), /claw_github_review_drafts_pkey/);

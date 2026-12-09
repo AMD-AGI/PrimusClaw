@@ -874,7 +874,7 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
     (`isTest`, `isDoc` in `risk-signals.ts`; a script or a program in a docs directory, or a source
     file named like a notice, is code and not documentation), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
-    `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.map`, `*.snap`, and anything under `generated/`,
+    `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.js.map`, `*.css.map`, `*.snap`, and anything under `generated/`,
     `__generated__/` or `__snapshots__/`), **vendored** code (under `vendor/`, `third_party/`,
     `node_modules/` and the like) and **lock files**. Every other changed file, source code,
     configuration and CI included, is concluded by an entry of its own, and so is whatever decides
@@ -895,15 +895,20 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     keeps is per run, one session's review of one head commit of one pull request, in
     `claw_github_review_drafts` (dropped after 7 days without a call), and is idempotent: an entry
     for a file or group replaces the one before it, a comment or note already kept is not added
-    twice, and a batch with a malformed entry, a path that is no changed file or a refused group is
-    refused as a whole (`coverage_entries_refused`). The changed files it judges against come from
+    twice, and a call is one statement, kept whole or not at all (the changed files it judged
+    against are only a cache and are kept even when the call is refused). A call with a malformed
+    entry, a path that is no changed file or a refused group is refused as a whole
+    (`coverage_entries_refused`). The changed files it judges against come from
     this process's last `gh_pr_get` of the head, else from GitHub once for the run; the final
     `gh_review_submit` reads them again and checks the whole of it (`coverage_missing`,
     `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). Comments
-    and notes kept ahead belong to the review that took them: that review sent again after a lost
-    answer is given them and finds the one it posted, a later review of the same head is not, and
-    sending comments again starts a new set (`restart_comments` starts it over). The totals are
-    the review's own: at most 30 inline comments and 30 notes with those sent ahead.
+    and notes kept ahead belong to the review that takes them: once it is out, exactly the ones it
+    carried leave the draft (what was sent meanwhile stays for the next review), that review sent
+    again after a lost answer is given back exactly what it carried and finds the one it posted, and
+    a later review of the same head is not given them (`restart_comments` starts the set over).
+    The totals are the review's own: at most 30 inline comments and 30 notes with those sent ahead.
+  - An entry for a path that is no changed file is ignored by `gh_review_submit` and said in
+    `coverage.problems` of its answer; `gh_review_add_coverage` refuses it.
 - **Checks by language.** The instructions end with short lists of what usually goes wrong in the
   languages and file types the change touches (Go, Python, TypeScript and JavaScript, shell, GitHub
   Actions workflows, containers and Kubernetes; `review-rules.ts`). They name defect classes only,

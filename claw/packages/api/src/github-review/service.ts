@@ -26,7 +26,7 @@ import {
   IdentityCredentialRefusedError, IdentityUnavailableError, type DecisionRuntime, type DecisionTarget, type ResolveCredentialRequest, type ResolvedCredential,
 } from "@claw/utils";
 import { appOfRun, evaluateChecks, hasMergeQueueRule, requiredContextsFromBranch, requiredContextsFromRules, type ChecksVerdict, suiteOfRun, withWorkflows } from "./checks.js";
-import { MAX_GROUPS, checkCoverage, checkCoveragePlan, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, type CoverageCheck, type CoveragePlan, type GroupKind } from "./coverage.js";
+import { MAX_GROUPS, checkCoverage, checkCoveragePlan, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, previousOf, type CoverageCheck, type CoveragePlan, type GroupKind } from "./coverage.js";
 import { commentableLines } from "./diff.js";
 import {
   DECISION_FINDING_TIMEOUT_MS, planDecisionFindingCheck, runDecisionFindingCheck, sameFindingOutcome, type DecisionFallback, type DecisionFindingCheck,
@@ -40,7 +40,7 @@ import { isReviewInstructionPath, selectReviewInstructions } from "./repo-skill.
 import { chooseReviewPath, reviewPathAdvice } from "./review-path.js";
 import { languageChecksText } from "./review-rules.js";
 import { placeComment, repeatsOpenFinding } from "./relocate.js";
-import { addEntries, addText, markUsed, purgeDrafts, putPlan, readDraft, MAX_STAGED_ENTRIES, type DraftKey } from "./review-draft.js";
+import { addToDraft, markTaken, purgeDrafts, putPlan, readDraft, MAX_STAGED_ENTRIES, type DraftKey } from "./review-draft.js";
 import { clipPrSummary } from "./pr-summary.js";
 import { isReviewTarget, reviewOnlyOf } from "./review-target.js";
 import { SANDBOX_RECIPE_USAGE, buildSandboxRecipe } from "./sandbox-recipe.js";
@@ -443,7 +443,7 @@ function coverageBlock(files: readonly RiskFile[]): Record<string, unknown> {
   const plan = coveragePlan(files);
   const groupable: Partial<Record<GroupKind, number>> = {};
   for (const p of plan.required) {
-    const kind = groupKind(p, plan.previous[p]);
+    const kind = groupKind(p, previousOf(plan, p));
     if (kind) groupable[kind] = (groupable[kind] ?? 0) + 1;
   }
   const grouped = Object.keys(groupable).length > 0;
@@ -858,8 +858,8 @@ export class GithubReview {
 
   /**
    * What this run sent ahead of its final call (review-draft.ts), joined with what the final call gives. The comments and notes belong to
-   * the review that took them: that review sent again (the answer was lost) has them and finds the one it posted, a different review of
-   * the same head does not. `used` says, once the review is out, which one took them.
+   * the review that takes them: that review sent again (the answer was lost) is given exactly what it carried and finds the one it posted,
+   * any other review of the same head is given what has been sent since. `used` says, once the review is out, that it took them.
    */
   private async sentAhead(
     ctx: Ctx, ref: PrRef, headSha: string, event: string, text: string, args: Record<string, unknown>,
@@ -868,16 +868,16 @@ export class GithubReview {
     const draft = await readDraft(this.deps.db, key);
     if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, used: async () => {} };
     const reviewKey = createHash("sha256").update(JSON.stringify([event, text, args.comments ?? null, args.non_blocking ?? null])).digest("hex").slice(0, 16);
-    const mine = draft.usedBy === null || draft.usedBy === reviewKey;
-    const comments = mine ? draft.comments : [];
-    const notes = mine ? draft.notes : [];
+    const again = draft.takenBy === reviewKey;
+    const comments = again ? draft.takenComments : draft.comments;
+    const notes = again ? draft.takenNotes : draft.notes;
     return {
       comments: withoutRepeats(joined(comments, args.comments)), notes: withoutRepeats(joined(notes, args.non_blocking)), coverage: joined(draft.coverage, args.coverage),
       commentsAhead: comments.length,
       used: async () => {
-        if (draft.usedBy !== null || (comments.length === 0 && notes.length === 0)) return;
+        if (again || (comments.length === 0 && notes.length === 0)) return;
         // The review is out: a failure to say so only means a later review of this head may be offered the same comments.
-        await markUsed(this.deps.db, key, reviewKey).catch((err) => (this.deps.logger ?? logger).info({ session_id: ctx.actor.sessionId, code: (err as { code?: string })?.code ?? "" }, "github_review.draft_not_marked"));
+        await markTaken(this.deps.db, key, reviewKey, { comments, notes }).catch((err) => (this.deps.logger ?? logger).info({ session_id: ctx.actor.sessionId, code: (err as { code?: string })?.code ?? "" }, "github_review.draft_not_marked"));
       },
     };
   }
@@ -904,8 +904,8 @@ export class GithubReview {
       const key = this.draftKey(ctx, ref, headSha);
       await purgeDrafts(this.deps.db);
       const draft = await readDraft(this.deps.db, key);
-      // What a new set of comments adds up to with the ones kept (those the posted review took, or that this call starts over, are no longer there).
-      const kept = restart || (draft?.usedBy ?? null) !== null ? { comments: [], notes: [] } : { comments: draft?.comments ?? [], notes: draft?.notes ?? [] };
+      // What a new set of comments adds up to with the ones kept (those a posted review took are no longer among them; a restart drops them).
+      const kept = restart ? { comments: [], notes: [] } : { comments: draft?.comments ?? [], notes: draft?.notes ?? [] };
       if (new Set([...kept.comments, ...comments].map(textKey)).size > MAX_REVIEW_COMMENTS) {
         throw new Refusal("too_many_comments", `at most ${MAX_REVIEW_COMMENTS} inline comments in a review, with the ones sent ahead (${kept.comments.length} kept); send restart_comments to start them over`);
       }
@@ -933,11 +933,10 @@ export class GithubReview {
         if (groups.size > MAX_GROUPS) throw new Refusal("too_many_groups", `a review concludes with at most ${MAX_GROUPS} groups, with the ones sent ahead (${groups.size} would be kept)`);
         entries = check.entries;
       }
-      if (entries.length > 0) await addEntries(this.deps.db, key, entries);
-      if (comments.length > 0 || notes.length > 0 || restart) await addText(this.deps.db, key, { comments, notes, restart });
+      // One statement for the whole call: all of it is kept or none.
+      await addToDraft(this.deps.db, key, { entries, comments, notes, restart });
       const now = await readDraft(this.deps.db, key);
-      const open = now !== null && now.usedBy === null;
-      const body: Record<string, unknown> = { status: "staged", head_sha: headSha, comments: open ? now.comments.length : 0, non_blocking: open ? now.notes.length : 0 };
+      const body: Record<string, unknown> = { status: "staged", head_sha: headSha, comments: now?.comments.length ?? 0, non_blocking: now?.notes.length ?? 0 };
       if (now?.plan) {
         const c = checkCoveragePlan(now.plan, now.coverage);
         body.coverage = {

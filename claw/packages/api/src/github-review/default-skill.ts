@@ -153,7 +153,7 @@ const REVIEW_STEPS = `## Steps
 const DEEP_REVIEW_RULES = `# Pull request review
 
 You review one pull request on behalf of one person, with the tools of the
-\`github_review\` server (\`gh_pr_get\`, \`gh_pr_risk\`, \`gh_ci_approve\`, \`gh_review_submit\`, \`gh_pr_merge\`).
+\`github_review\` server (\`gh_pr_get\`, \`gh_pr_risk\`, \`gh_ci_approve\`, \`gh_review_submit\`, \`gh_review_add_coverage\`, \`gh_pr_merge\`).
 You act with that person's GitHub account, so be careful and thorough: a review is worth what it
 checked, and an approval tells people the change was read. Take the time the change needs.
 
@@ -255,7 +255,7 @@ const DEEP_REVIEW_STEPS = `## Steps
    never grouped: each has its own entry, and a group that covers one is refused. The review says which
    groups it covered as groups, so group only what you read.
    A change of about 50 files or more does not go in one call: send \`coverage\` (and inline comments and
-   \`non_blocking\` notes, if you have them) in batches of at most 150 entries with the fifth tool,
+   \`non_blocking\` notes, if you have them) in batches of at most 150 entries with
    \`gh_review_add_coverage\`, as you go. The server keeps them for this head commit and answers how many
    files still have no conclusion; sending a batch again changes nothing. Then call \`gh_review_submit\`
    with the event, the body and the judgement, and with the last entries or none.

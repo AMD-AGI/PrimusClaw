@@ -65,9 +65,14 @@ export function coverageFiles(files: readonly FileLike[]): { required: string[];
 }
 
 export function coveragePlan(files: readonly FileLike[]): CoveragePlan {
-  const previous: Record<string, string> = {};
+  const previous: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const f of files) if (f.previousPath !== undefined && f.previousPath !== f.path) previous[f.path] = f.previousPath;
   return { ...coverageFiles(files), previous };
+}
+
+/** Where a file was moved from, if it was: only an own entry of the map counts (a file called `constructor` has not been moved from a function). */
+export function previousOf(plan: Pick<CoveragePlan, "previous">, path: string): string | undefined {
+  return Object.hasOwn(plan.previous, path) ? plan.previous[path] : undefined;
 }
 
 // ---------------------------------------------------------------------------------------------------------- what may be grouped
@@ -226,7 +231,7 @@ export function checkCoveragePlan(plan: CoveragePlan, raw: unknown): CoverageChe
   for (const g of [...asked.values()].sort((a, b) => (a.group < b.group ? -1 : a.group > b.group ? 1 : 0))) {
     const matched = everything.filter((p) => matchGroup(g.group, p));
     if (matched.length === 0) { refused.push({ group: g.group, reason: "matches no changed file" }); continue; }
-    const core = matched.filter((p) => groupKind(p, plan.previous[p]) === null);
+    const core = matched.filter((p) => groupKind(p, previousOf(plan, p)) === null);
     if (core.length > 0) {
       refused.push({
         group: g.group, count: core.length, files: core.slice(0, GROUP_FILES_SHOWN),
