@@ -127,8 +127,9 @@ release version, and its `appVersion` stays `latest`.
   source code counts as the source file), or no file at all, is refused as `coverage_group_refused` with the files named, and covers
   nothing. A reviewed group lets an approval through and a skipped one stops it, as a skipped file does, and an entry that cannot be read is
   never taken as reviewed by a group; the posted review lists its groups under "Reviewed as groups". A new tool, `gh_review_add_coverage`,
-  takes `coverage` (at most 300 entries a call), inline `comments` and `non_blocking` notes ahead of the final `gh_review_submit`, so that
-  no call has to carry the whole review (`restart_coverage` and `restart_comments` take entries back). `gh_review_submit` uses what was sent
+  takes `coverage` (at most 300 entries a call) and inline `comments` and `non_blocking` notes (under a review name, `review`) ahead of the
+  final `gh_review_submit`, so that no call has to carry the whole review; the review carries the comments when `gh_review_submit` is given
+  the same name as `staged_review` (`restart_coverage` and `restart_comments` take entries back). `gh_review_submit` uses what was sent
   ahead with what it is given and checks all of it again. What is kept is per review run (one session's review of one head commit),
   idempotent (an entry sent again changes nothing), kept whole or not at all, and not read after 7 days. `gh_pr_get` counts the files a
   group could take in `coverage.groupable`, and the deep review instructions say to group tests and documents and to send a change of about

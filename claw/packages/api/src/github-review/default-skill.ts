@@ -254,11 +254,13 @@ const DEEP_REVIEW_STEPS = `## Steps
    them (against which implementation, what you looked for). Source code, configuration and CI files are
    never grouped: each has its own entry, and a group that covers one is refused. The review says which
    groups it covered as groups, so group only what you read.
-   A change of about 50 files or more does not go in one call: send \`coverage\` (and inline comments and
-   \`non_blocking\` notes, if you have them) in batches of at most 150 entries with
-   \`gh_review_add_coverage\`, as you go. The server keeps them for this head commit and answers how many
-   files still have no conclusion; sending a batch again changes nothing. Then call \`gh_review_submit\`
-   with the event, the body and the judgement, and with the last entries or none.
+   A change of about 50 files or more does not go in one call: send \`coverage\` in batches of at most 150
+   entries with \`gh_review_add_coverage\`, as you go. The server keeps them for this head commit and
+   answers how many files still have no conclusion; sending a batch again changes nothing. Inline comments
+   and \`non_blocking\` notes can be sent ahead the same way, under a name you give the review
+   (\`review\`); the review carries them only if \`gh_review_submit\` is given that name as
+   \`staged_review\`. Then call \`gh_review_submit\` with the event, the body and the judgement, and with
+   the last entries or none.
 6. Keep only findings that are all of these:
    - introduced by this change (check the base: a problem that was already there is not yours);
    - actionable: the author knows what to change;

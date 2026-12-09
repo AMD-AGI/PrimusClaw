@@ -407,7 +407,7 @@ A review asked of someone else meets the assistant in three places:
 | `gh_pr_get` | The pull request, its files and diff, CI, review threads, existing comments, the risk evidence and hard holds for the model's `risk_judgement`, what the acting user may do, the review path (below) and the review instructions. Text that came from the pull request is under `untrusted`. Call it first. Every answer fits under Brain's cut of this tool's results (24000 characters; 6000 for other tools), at most 23000 characters: the first is the overview, and what does not fit in it (`instructions`, `files`, `diff`, `conversation`) is read whole in pages, with `section`, `head_sha`, `read_id` and `offset` from each page's `next_offset` (on the deep review's sandbox path, `how_to_read` says the diff is read once from the checkout instead, and paged only if the checkout fails). Brain must be deployed before the API: an older Brain cuts a page at 6000 characters. Offsets are the whole diff's, with or without `file`; an offset past the end, or a `file` that is not in the change, is refused (`offset_out_of_range`, `unknown_file`), never answered with an empty page. A page is served from what the session read of that head and costs one GitHub request, which re-checks the repository gates, the head and the base branch; when the base branch has moved, the pull request is read again and the page is served only if it still reads the same (`read_id`), else refused with `read_changed`. |
 | `gh_pr_risk` | Whether an approval or a merge would be held, and why, for the `risk_judgement` and `risk_flags` (`security_finding`, `review_skipped`) the model passes (see High risk): the judgement decides, except for the hard holds, and none holds. |
 | `gh_review_submit` | One review on the pinned head commit (the model may pass the same `risk_flags` as to `gh_pr_risk`, and they count for an `APPROVE`), with inline comments that must sit on lines the diff shows. `COMMENT`, `REQUEST_CHANGES` or `APPROVE`. A body footer says `Reviewed by <agent name> on behalf of <login> (requested by <name>), run <id>` (the agent name is `CLAW_GITHUB_REVIEW_AGENT_NAME`, default `Claw`) and a hidden marker (the run, the event and a digest of the text and inline comments) keeps a retry of the same review from posting twice, while a different review of the same kind on the same commit is posted. An `APPROVE` the model judges high, without a judgement, or with a hard hold is held until the acting user confirms (below). |
-| `gh_review_add_coverage` | Part of a large review sent ahead of `gh_review_submit`: conclusions on the changed files (`coverage`, one by one or as groups, see Coverage below), inline `comments` and `non_blocking` notes. The server keeps them for the session's review of that head commit (table `claw_github_review_drafts`), a call is kept whole or not at all, and the same entry sent again changes nothing. It posts nothing and asks GitHub for nothing once the changed files are known; the answer says how many files still have no conclusion. `gh_review_submit` uses what was sent ahead together with what it is given, and makes every check again. |
+| `gh_review_add_coverage` | Part of a large review sent ahead of `gh_review_submit`: conclusions on the changed files (`coverage`, one by one or as groups, see Coverage below), and inline `comments` and `non_blocking` notes under a review name (`review`). The server keeps them for the session's review of that head commit (table `claw_github_review_drafts`), a call is kept whole or not at all, and the same entry sent again changes nothing. It posts nothing and asks GitHub for nothing once the changed files are known; the answer says how many files still have no conclusion. `gh_review_submit` uses the coverage and, when given the name as `staged_review`, the comments, together with what it is given, and makes every check again. |
 | `gh_pr_merge` | Approves when needed and merges, if every gate is open. On a base branch that is merged through a merge queue it puts the pull request in the queue instead of merging it (`queued`, below). A merge the model judges high, without a judgement, or with a hard hold is held until the acting user confirms. |
 | `gh_ci_approve` | Starts the CI GitHub holds for approval on the pinned head, with the acting user's own account (see "CI held for approval"): `POST /actions/runs/{id}/approve` for each workflow run of that pull request's head (its commit, branch and repository) that is `action_required`, of the `pull_request` event. Takes the `head_sha` and the same `risk_judgement` and `risk_flags` as `gh_review_submit`. |
 
@@ -898,31 +898,35 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     refused (`coverage_group_refused`), whatever it says, and so is the review. The work of matching is
     bounded (30 million steps in all): a group that runs it out, and every group after it, is refused as
     too costly to match, so that a pattern and the paths of a pull request cannot hold the API's process.
-  - **Batches.** `gh_review_add_coverage` takes `coverage` (at most 300 entries a call), `comments`
-    and `non_blocking` ahead of the final call, so no call has to carry the whole review. What it
-    keeps is per run, one session's review of one head commit of one pull request, in
-    `claw_github_review_drafts` (dropped after 7 days without a call), and is idempotent: an entry
-    for a file or group replaces the one before it, a comment or note already kept is not added
-    twice, and a call is kept whole or not at all (the changed files it judged against are only a
-    cache and are kept even when the call is refused). A call reads the draft, checks the limits
-    against it and writes its whole result in one statement that holds only while the draft is
-    still at the version it read, else it reads and checks again: calls that arrive together cannot
-    pass a limit together that each passes alone. A call with a malformed entry, a path that is no
-    changed file or a refused group is refused as a whole (`coverage_entries_refused`).
-    `restart_coverage` and `restart_comments` keep only what the call carries, to take back entries,
-    or to repair a draft that is over a limit. The changed files it judges against come from
-    this process's last `gh_pr_get` of the head, else from GitHub once for the run; the final
+  - **Batches.** `gh_review_add_coverage` takes `coverage` (at most 300 entries a call), and
+    `comments` and `non_blocking` ahead of the final call, so no call has to carry the whole review.
+    What it keeps is per run, one session's review of one head commit of one pull request, in
+    `claw_github_review_drafts` (not read after 7 days without a call, and dropped by the next call
+    that sends something ahead). The conclusions are the run's: they describe what was read of the
+    head, whatever review is made of it, and the final `gh_review_submit` uses them with the ones it
+    is given. The comments and notes are a review's own: they are sent under a name the session
+    gives that review (`review`, 1 to 40 letters, digits, dots, dashes and underscores, required
+    with them, at most 20 names), and the review carries them when `gh_review_submit` is given the
+    same name as `staged_review`. A review that names none carries none (and its answer says which
+    names exist, `staged_reviews_not_used`), a name nobody sent ahead is refused
+    (`staged_review_not_found`), and the same review sent again after a lost answer names the same
+    set, carries the same comments and finds the review it posted. Nothing is marked used. The
+    entries are idempotent (an entry for a file or group replaces the one before it, a comment or
+    note already kept for the name is not added twice) and a call is kept whole or not at all (the
+    changed files it judged against are only a cache and are kept even when the call is refused). A
+    call reads the draft, checks the limits against it and writes its whole result in one statement
+    that holds only while the draft is still at the version it read, else it reads and checks again:
+    calls that arrive together cannot pass a limit together that each passes alone. A call with a
+    malformed entry, a path that is no changed file or a refused group is refused as a whole
+    (`coverage_entries_refused`). `restart_coverage` keeps only the entries the call carries, and
+    `restart_comments` only the comments and notes it carries for that name, to take entries back or
+    to repair a draft that is over a limit. The changed files it judges against come from this
+    process's last `gh_pr_get` of the head, else from GitHub once for the run; the final
     `gh_review_submit` reads them again and checks the whole of it (`coverage_missing`,
-    `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). Comments
-    and notes kept ahead belong to the review that takes them: once it is out, exactly the ones it
-    carried leave the draft in one statement (what was sent meanwhile stays for the next review),
-    that review sent again after a lost answer, even after later reviews, is given back exactly what
-    it carried and finds the one it posted, and a later review of the same head is not given them
-    (`restart_comments` starts the set over, and a review sent after it is a new review). A draft
-    not touched for 7 days is not read, and the next call that sends something ahead drops it.
-    The totals are the review's own: at most 30 inline comments and 30 notes with those sent ahead.
-    Calls that arrive together each see the count before the other, so the final call refuses a set
-    over the limit (`too_many_comments`, `too_many_notes`) and never cuts it to fit.
+    `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). The totals
+    are the review's own: at most 30 inline comments and 30 notes, with those sent ahead; a set over
+    the limit however it got there is refused (`too_many_comments`, `too_many_notes`) and never cut
+    to fit.
   - An entry for a path that is no changed file is ignored by `gh_review_submit` and said in
     `coverage.problems` of its answer; `gh_review_add_coverage` refuses it.
 - **Checks by language.** The instructions end with short lists of what usually goes wrong in the

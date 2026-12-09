@@ -40,7 +40,7 @@ import { isReviewInstructionPath, selectReviewInstructions } from "./repo-skill.
 import { chooseReviewPath, reviewPathAdvice } from "./review-path.js";
 import { languageChecksText } from "./review-rules.js";
 import { placeComment, repeatsOpenFinding } from "./relocate.js";
-import { entryKey, markTaken, purgeDrafts, putPlan, readDraft, writeDraft, MAX_STAGED_ENTRIES, type DraftKey } from "./review-draft.js";
+import { entryKey, isReviewName, purgeDrafts, putPlan, readDraft, textOf, writeDraft, MAX_STAGED_ENTRIES, MAX_STAGED_REVIEWS, type DraftKey, type ReviewText } from "./review-draft.js";
 import { clipPrSummary } from "./pr-summary.js";
 import { isReviewTarget, reviewOnlyOf } from "./review-target.js";
 import { SANDBOX_RECIPE_USAGE, buildSandboxRecipe } from "./sandbox-recipe.js";
@@ -825,14 +825,15 @@ export class GithubReview {
       const text = typeof args.body === "string" ? args.body.trim() : "";
       if (!text) throw new Refusal("empty_review", "a review needs a body");
       if (text.length > MAX_BODY_CHARS) throw new Refusal("body_too_long", `the body is longer than ${MAX_BODY_CHARS} characters`);
-      // What this run sent ahead with gh_review_add_coverage is part of the review, whatever the final call does not repeat. It is read inside
-      // the call, under the lock an approval takes, so that taking the lock is still the first thing an approval does.
+      // What this run sent ahead with gh_review_add_coverage is part of the review: the coverage always, and the comments and notes of the
+      // review this call names. It is read inside the call, under the lock an approval takes, so that taking the lock is still the first
+      // thing an approval does.
       const review = async (): Promise<Record<string, unknown>> => {
-        const ahead = await this.sentAhead(ctx, ref, headSha, event, text, args);
-        // The limit on notes is checked where they are sent ahead, but calls that arrive together each see the count before the other: the
-        // whole set is refused here, and never cut to fit (comments are refused the same way where they are placed).
+        const ahead = await this.sentAhead(ctx, ref, headSha, args);
+        // The limit on notes is checked where they are sent ahead, and the draft keeps it, but the whole set is checked here too: a set over it
+        // is refused, never cut to fit (comments are refused the same way where they are placed).
         if (Array.isArray(ahead.notes) && ahead.notes.length > MAX_REVIEW_NOTES) {
-          throw new Refusal("too_many_notes", `a review carries at most ${MAX_REVIEW_NOTES} non-blocking notes, and with the ones sent ahead this one has ${ahead.notes.length}: send restart_comments with the ones to keep, and submit again. Nothing was posted.`);
+          throw new Refusal("too_many_notes", `a review carries at most ${MAX_REVIEW_NOTES} non-blocking notes, and with the ones sent ahead this one has ${ahead.notes.length}: send the ones to keep again with restart_comments, and submit again. Nothing was posted.`);
         }
         let result: Record<string, unknown>;
         try {
@@ -843,13 +844,13 @@ export class GithubReview {
         } catch (err) {
           // The comments sent ahead come first in the list the problems number: say so, and how to correct them.
           if (err instanceof Refusal && err.code === "comments_outside_diff" && ahead.commentsAhead > 0) {
-            throw new Refusal(err.code, `${err.message}. Comments 0 to ${ahead.commentsAhead - 1} of the problems' numbering were sent ahead: send the comments again with gh_review_add_coverage and restart_comments to correct them`,
+            throw new Refusal(err.code, `${err.message}. Comments 0 to ${ahead.commentsAhead - 1} of the problems' numbering were sent ahead: send the comments again with gh_review_add_coverage, the same review name and restart_comments, to correct them`,
               { ...err.extra, comments_sent_ahead: ahead.commentsAhead });
           }
           throw err;
         }
-        await ahead.used();
-        return result;
+        // A review that names no set carries none: the sets that exist are said, so that a model that meant one sees it was left out.
+        return ahead.notUsed.length > 0 ? { ...result, staged_reviews_not_used: ahead.notUsed } : result;
       };
       // A comment approves nothing and is never held, so it does not wait for an approval or a merge being decided. Except where reviews
       // are items (`recordPosted`): a restart reads what the old session posted and stops it under this lock, so a review still being
@@ -864,30 +865,29 @@ export class GithubReview {
   }
 
   /**
-   * What this run sent ahead of its final call (review-draft.ts), joined with what the final call gives. The comments and notes belong to
-   * the review that takes them: that review sent again (the answer was lost) is given exactly what it carried and finds the one it posted,
-   * any other review of the same head is given what has been sent since. `used` says, once the review is out, that it took them.
+   * What this run sent ahead of its final call (review-draft.ts), joined with what the final call gives: the coverage of the run, and the
+   * comments and notes of the review the call names (`staged_review`). A name that has nothing sent ahead is refused, so that a review is
+   * never posted without comments its session meant it to carry. The names of the sets this call does not use come back in `notUsed`.
    */
   private async sentAhead(
-    ctx: Ctx, ref: PrRef, headSha: string, event: string, text: string, args: Record<string, unknown>,
-  ): Promise<{ comments: unknown; notes: unknown; coverage: unknown; commentsAhead: number; used: () => Promise<void> }> {
-    const key = this.draftKey(ctx, ref, headSha);
-    const draft = await readDraft(this.deps.db, key);
-    if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, used: async () => {} };
-    const reviewKey = createHash("sha256").update(JSON.stringify([event, text, args.comments ?? null, args.non_blocking ?? null])).digest("hex").slice(0, 16);
-    // A review that took comments before is given exactly what it carried, however many reviews have taken comments since.
-    const before = Object.hasOwn(draft.taken, reviewKey) ? draft.taken[reviewKey] : undefined;
-    const again = before !== undefined;
-    const comments = before ? before.comments : draft.comments;
-    const notes = before ? before.notes : draft.notes;
+    ctx: Ctx, ref: PrRef, headSha: string, args: Record<string, unknown>,
+  ): Promise<{ comments: unknown; notes: unknown; coverage: unknown; commentsAhead: number; notUsed: string[] }> {
+    const named = args.staged_review;
+    if (named !== undefined && named !== null && !isReviewName(named)) {
+      throw new Refusal("invalid_staged_review", "staged_review names the review whose comments were sent ahead: 1 to 40 letters, digits, dots, dashes and underscores");
+    }
+    const draft = await readDraft(this.deps.db, this.draftKey(ctx, ref, headSha));
+    const set = draft && typeof named === "string" ? textOf(draft, named) : undefined;
+    if (typeof named === "string" && !set) {
+      throw new Refusal("staged_review_not_found", `no comments or notes were sent ahead for a review named ${named} on this head commit: send them with gh_review_add_coverage and that review name, or leave staged_review out. Nothing was posted.`,
+        { sent_ahead: Object.keys(draft?.texts ?? {}).slice(0, 20) });
+    }
+    if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, notUsed: [] };
+    const comments = set?.comments ?? [];
     return {
-      comments: withoutRepeats(joined(comments, args.comments)), notes: withoutRepeats(joined(notes, args.non_blocking)), coverage: joined(draft.coverage, args.coverage),
+      comments: withoutRepeats(joined(comments, args.comments)), notes: withoutRepeats(joined(set?.notes ?? [], args.non_blocking)), coverage: joined(draft.coverage, args.coverage),
       commentsAhead: comments.length,
-      used: async () => {
-        if (again || (comments.length === 0 && notes.length === 0)) return;
-        // The review is out: a failure to say so only means a later review of this head may be offered the same comments.
-        await markTaken(this.deps.db, key, reviewKey, { comments, notes }).catch((err) => (this.deps.logger ?? logger).info({ session_id: ctx.actor.sessionId, code: (err as { code?: string })?.code ?? "" }, "github_review.draft_not_marked"));
-      },
+      notUsed: Object.keys(draft.texts).filter((n) => n !== named).slice(0, 20),
     };
   }
 
@@ -907,6 +907,11 @@ export class GithubReview {
       const restartCoverage = args.restart_coverage === true;
       const comments = this.stagedComments(args.comments);
       const notes = this.stagedNotes(args.non_blocking);
+      const name = args.review;
+      if ((comments.length > 0 || notes.length > 0 || restart) && !isReviewName(name)) {
+        throw new Refusal("review_name_required", "name the review these comments and notes are for (review: 1 to 40 letters, digits, dots, dashes and underscores), and give the same name as staged_review to gh_review_submit");
+      }
+      if (name !== undefined && name !== null && !isReviewName(name)) throw new Refusal("review_name_required", "review names the review the comments are for: 1 to 40 letters, digits, dots, dashes and underscores");
       if (raw.length === 0 && comments.length === 0 && notes.length === 0 && !restart && !restartCoverage) {
         throw new Refusal("nothing_to_add", "send coverage entries, comments or non_blocking notes: this call has none");
       }
@@ -935,32 +940,37 @@ export class GithubReview {
       for (let attempt = 1; ; attempt++) {
         const draft = await readDraft(this.deps.db, key);
         const keptEntries = restartCoverage ? [] : draft?.coverage ?? [];
-        const kept = restart ? { comments: [], notes: [] } : { comments: draft?.comments ?? [], notes: draft?.notes ?? [] };
         const merged = new Map(keptEntries.map((e) => [entryKey(e), e] as const));
         for (const e of entries) merged.set(entryKey(e), e);
-        const allComments = withoutRepeats([...kept.comments, ...comments]) as unknown[];
-        const allNotes = withoutRepeats([...kept.notes, ...notes]) as unknown[];
-        if (allComments.length > MAX_REVIEW_COMMENTS) {
-          throw new Refusal("too_many_comments", `at most ${MAX_REVIEW_COMMENTS} inline comments in a review, with the ones sent ahead (${kept.comments.length} kept); send restart_comments to start them over`);
-        }
-        if (allNotes.length > MAX_REVIEW_NOTES) {
-          throw new Refusal("too_many_notes", `at most ${MAX_REVIEW_NOTES} non-blocking notes in a review, with the ones sent ahead (${kept.notes.length} kept); send restart_comments to start them over`);
-        }
         if (merged.size > MAX_STAGED_ENTRIES) throw new Refusal("too_many_entries", `a review keeps at most ${MAX_STAGED_ENTRIES} coverage entries ahead; send restart_coverage to start them over`);
         const groups = [...merged.values()].filter((e) => e.group !== undefined).length;
         if (groups > MAX_GROUPS) {
           throw new Refusal("too_many_groups", `a review concludes with at most ${MAX_GROUPS} groups, with the ones sent ahead (${groups} would be kept); send restart_coverage to start the coverage over`);
         }
-        const written = await writeDraft(this.deps.db, key, draft?.version ?? null, {
-          coverage: [...merged.values()], comments: allComments, notes: allNotes,
-          // A restart of the comments forgets which reviews took earlier ones: a review after it is a new review.
-          taken: restart ? {} : draft?.taken ?? {},
-        });
+        const texts: Record<string, ReviewText> = { ...draft?.texts };
+        if (isReviewName(name) && (comments.length > 0 || notes.length > 0 || restart)) {
+          const before = textOf({ texts }, name);
+          if (!before && Object.keys(texts).length >= MAX_STAGED_REVIEWS) {
+            throw new Refusal("too_many_reviews", `comments are kept ahead for at most ${MAX_STAGED_REVIEWS} reviews of one head commit`);
+          }
+          const kept = restart ? { comments: [], notes: [] } : { comments: before?.comments ?? [], notes: before?.notes ?? [] };
+          const allComments = withoutRepeats([...kept.comments, ...comments]) as unknown[];
+          const allNotes = withoutRepeats([...kept.notes, ...notes]) as unknown[];
+          if (allComments.length > MAX_REVIEW_COMMENTS) {
+            throw new Refusal("too_many_comments", `at most ${MAX_REVIEW_COMMENTS} inline comments in a review, with the ones sent ahead (${kept.comments.length} kept); send restart_comments to start them over`);
+          }
+          if (allNotes.length > MAX_REVIEW_NOTES) {
+            throw new Refusal("too_many_notes", `at most ${MAX_REVIEW_NOTES} non-blocking notes in a review, with the ones sent ahead (${kept.notes.length} kept); send restart_comments to start them over`);
+          }
+          Object.defineProperty(texts, name, { value: { comments: allComments, notes: allNotes }, enumerable: true, writable: true, configurable: true });
+        }
+        const written = await writeDraft(this.deps.db, key, draft?.version ?? null, { coverage: [...merged.values()], texts });
         if (written) break;
         if (attempt >= DRAFT_WRITE_ATTEMPTS) throw new Refusal("write_in_progress", "other calls kept changing this review's draft; nothing of this call was kept, send it again");
       }
       const now = await readDraft(this.deps.db, key);
-      const body: Record<string, unknown> = { status: "staged", head_sha: headSha, comments: now?.comments.length ?? 0, non_blocking: now?.notes.length ?? 0 };
+      const set = now && isReviewName(name) ? textOf(now, name) : undefined;
+      const body: Record<string, unknown> = { status: "staged", head_sha: headSha, ...(isReviewName(name) ? { review: name, comments: set?.comments.length ?? 0, non_blocking: set?.notes.length ?? 0 } : {}) };
       if (now?.plan) {
         const c = checkCoveragePlan(now.plan, now.coverage);
         body.coverage = {
