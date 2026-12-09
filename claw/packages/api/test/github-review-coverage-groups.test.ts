@@ -35,7 +35,13 @@ describe("U coverage groups", () => {
     for (const path of [
       "src/app.ts", ".github/workflows/ci.yml", "Dockerfile", "deploy/values.yaml", "claw/packages/api/src/github-review/service.ts", "scripts/release.sh",
       "src/vendorish.ts", "src/generated_names.ts", "src/mod/testing.ts", "Makefile", "package.json", "src/db/migrations/001.sql",
+      // What decides who controls the repository is never a test or a document, whatever it is called.
+      ".github/workflows/unit-test.yml", ".github/actions/e2e/action.yml", ".github/scripts/docs.sh", ".github/CODEOWNERS", "CODEOWNERS", "SECURITY.md",
+      "LICENSE", "AGENTS.md", "tests/CLAUDE.md", ".claude/skills/pr-review/SKILL.md", ".github/claw-review.yml", "Jenkinsfile",
+      // A script or a program is code even where the name reads like a document or the directory is for them.
+      "docs/build.sh", "docs/examples/demo.py", "src/license_check.go", "src/notice.ts", "src/readme_parser.go",
     ]) assert.equal(groupKind(path), null, path);
+    assert.deepEqual(["docs/examples/demo.json", "docs/diagram.svg", "tests/run.sh"].map((p) => groupKind(p)), ["docs", "docs", "test"]);
     // A move is judged by both ends: a source file renamed into tests/ is still a source file.
     assert.equal(groupKind("tests/moved.test.ts", "src/core.ts"), null);
     assert.equal(groupKind("docs/new.md", "docs/old.md"), "docs");
@@ -101,6 +107,16 @@ describe("U coverage groups", () => {
     // A source file moved into tests/ cannot be grouped away.
     const moved = [{ path: "src/a.ts", patch: PATCH }, { path: "tests/moved.test.ts", previousPath: "src/old.ts", patch: PATCH }];
     assert.deepEqual(checkCoverage(moved, [{ path: "src/a.ts", status: "reviewed" }, group("tests/**")]).refused[0]?.files, ["tests/moved.test.ts"]);
+  });
+
+  test("U4b a workflow that is named like a test cannot be grouped away: the group that matches it is refused, and its own entry is what covers it", () => {
+    const files = changed("src/a.ts", ".github/workflows/unit-test.yml", "tests/t.test.ts");
+    const a = { path: "src/a.ts", status: "reviewed" };
+    const refused = checkCoverage(files, [a, group("**/*test*")]);
+    assert.deepEqual(refused.refused.map((r) => [r.group, r.files]), [["**/*test*", [".github/workflows/unit-test.yml"]]]);
+    assert.deepEqual(refused.missing, [".github/workflows/unit-test.yml", "tests/t.test.ts"]);
+    const fine = checkCoverage(files, [a, { path: ".github/workflows/unit-test.yml", status: "reviewed" }, group("tests/**")]);
+    assert.deepEqual([fine.missing, fine.refused], [[], []]);
   });
 
   test("U5 an entry for one file beats the group it is in, and a skipped group is not a reviewed one", () => {
@@ -258,9 +274,10 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.deepEqual(blocked.body.missing, [core[0]]);
     assert.equal(posted().length, 0);
     // The one file may come with the final call itself.
-    const o = await submit({ event: "APPROVE", coverage: reviewed([core[0] as string]) });
+    const o = await submit({ event: "APPROVE", coverage: [...reviewed([core[0] as string]), { path: "src/not-in-the-change.ts", status: "reviewed" }] });
     assert.equal(o.body.status, "submitted", o.text);
     assert.equal(posted().length, 1);
+    assert.match(JSON.stringify((o.body.coverage as any).problems), /src\/not-in-the-change\.ts is not a changed file/, "an entry that was read as nothing is said, not silently dropped");
   });
 
   test("S4 a skipped group is named in the review and an approval of it is refused, as a skipped file is", async () => {

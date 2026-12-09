@@ -2446,7 +2446,13 @@ export class GithubReview {
           posted_blocking: checked.blocking.length, posted_notes: checked.nonBlocking.length,
         },
       } : {}),
-      ...(coverage ? { coverage: { skipped: coverage.skipped, ...(coverage.groups.length ? { groups: coverage.groups } : {}), not_required: coverage.exempt.map((e) => e.path).slice(0, 50) } } : {}),
+      ...(coverage ? {
+        coverage: {
+          skipped: coverage.skipped, ...(coverage.groups.length ? { groups: coverage.groups } : {}), not_required: coverage.exempt.map((e) => e.path).slice(0, 50),
+          // Entries that were read as nothing (a path that is no changed file, a malformed entry): said, since the review went ahead without them.
+          ...(coverage.problems.length ? { problems: coverage.problems.slice(0, 20) } : {}),
+        },
+      } : {}),
     };
   }
 

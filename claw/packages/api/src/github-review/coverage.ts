@@ -10,12 +10,15 @@
  *
  * A pull request of hundreds of files would need hundreds of entries, more than a model can write in one call. So a conclusion may also
  * be one entry for a group of files, `{ group: "tests/**", status, note }`, where the group is a glob or a directory. Only files that
- * are no product code may be concluded that way ({@link groupKind}: tests, generated, vendored, documentation and lock files): a group
- * that covers any other changed file is refused, so the core code is always concluded file by file. A group is a conclusion like any
+ * are no product code may be concluded that way ({@link groupKind}: tests, generated, vendored, documentation and lock files, and never
+ * what decides who controls the repository, such as its workflows): a group that covers any other changed file is refused, so the core
+ * code is always concluded file by file. A group is a conclusion like any
  * other: reviewed lets an approval through, skipped stops it.
  */
-import { LOCKS, diffNotSent, type RiskFile } from "./risk.js";
+import { isReviewInstructionPath } from "./repo-skill.js";
+import { LOCKS, diffNotSent, isControlPath, type RiskFile } from "./risk.js";
 import { isDoc, isTest } from "./risk-signals.js";
+import { isNonTestSource } from "./review-path.js";
 
 export interface CoverageEntry { path: string; status: "reviewed" | "skipped"; note: string }
 
@@ -80,6 +83,8 @@ const GENERATED_INFIXES: readonly string[] = [".gen.", ".generated."];
 
 function kindOfPath(path: string): GroupKind | null {
   if (LOCKS.test(path)) return "lock";
+  // What decides who controls the repository, or what the reviewing model and other agents are told, is read file by file, whatever it is called.
+  if (isControlPath(path) || isReviewInstructionPath(path)) return null;
   const lower = path.toLowerCase();
   const parts = lower.split("/");
   const base = parts[parts.length - 1] ?? "";
@@ -88,7 +93,8 @@ function kindOfPath(path: string): GroupKind | null {
   if (dirs.some((d) => VENDORED_DIRS.has(d))) return "vendored";
   // The risk rules' own reading of what is a test and what is documentation (risk-signals.ts), so that a file is the same kind to both.
   if (isTest(path)) return "test";
-  if (isDoc(path)) return "docs";
+  // Documentation is words: a script or a program in a docs directory, or a source file named like a notice, is code and is read as code.
+  if (isDoc(path) && !isNonTestSource(path)) return "docs";
   return null;
 }
 

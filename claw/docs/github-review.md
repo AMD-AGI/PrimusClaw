@@ -872,11 +872,15 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     no braces, classes or negation) or a directory (`tests`, `tests/`), and its `note` is required.
     Only files that are no product code may be concluded that way, and the kinds are fixed in code
     (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
-    (`isTest`, `isDoc` in `risk-signals.ts`), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
+    (`isTest`, `isDoc` in `risk-signals.ts`; a script or a program in a docs directory, or a source
+    file named like a notice, is code and not documentation), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
     `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.map`, `*.snap`, and anything under `generated/`,
     `__generated__/` or `__snapshots__/`), **vendored** code (under `vendor/`, `third_party/`,
     `node_modules/` and the like) and **lock files**. Every other changed file, source code,
-    configuration and CI included, is concluded by an entry of its own. The service reads each
+    configuration and CI included, is concluded by an entry of its own, and so is whatever decides
+    who controls the repository (workflows and actions, CODEOWNERS, the review configuration and
+    instructions, agent instruction files, the licence: `isControlPath` in `risk.ts`, and
+    `isReviewInstructionPath`) even where its name reads like a test or a document. The service reads each
     group against all the changed files it matches, those that need no conclusion too: a group that
     matches any file of another kind (a file moved into a test directory from source code is judged
     by both of its paths), or no file, is refused (`coverage_group_refused`, with the files named)
