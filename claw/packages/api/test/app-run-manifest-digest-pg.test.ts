@@ -96,6 +96,8 @@ describe("app.manifest_digest of an app run", { skip }, () => {
     assert.equal(row.manifest.env.NOTE, "first", "the stored manifest has the override applied");
     assert.match(row.manifest_digest ?? "", /^sha256:[0-9a-f]{64}$/);
     assert.equal(row.manifest_digest, digestOf(row.manifest));
+    // Not only the row against itself: the plugin's manifest with the override applied, as a consumer would build it.
+    assert.equal(row.manifest_digest, digestOf({ ...MANIFEST, env: { ...MANIFEST.env, NOTE: "first" } }));
     assert.notEqual(row.manifest_digest, digestOf(MANIFEST), "the digest is of the effective manifest, not the plugin's");
     assert.equal(await readDigest(run), row.manifest_digest);
   });
@@ -115,6 +117,7 @@ describe("app.manifest_digest of an app run", { skip }, () => {
     const row = await stored(run.taskId);
     assert.equal(row.manifest.env.STORE_TOKEN, `[sealed override secret of ${run.taskId}]`);
     assert.equal(row.manifest_digest, digestOf(row.manifest));
+    assert.equal(row.manifest_digest, digestOf({ ...MANIFEST, env: { ...MANIFEST.env, NOTE: "first", STORE_TOKEN: `[sealed override secret of ${run.taskId}]` } }));
     const clear = { ...row.manifest, env: { ...row.manifest.env, STORE_TOKEN: TOKEN } };
     assert.notEqual(row.manifest_digest, digestOf(clear));
     assert.equal(await readDigest(run), row.manifest_digest);

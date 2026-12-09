@@ -19,7 +19,9 @@
 // return code 0, the report names this run, the input the program read equals the
 // input that was sent, the program saw at least the GPUs that were asked for, and
 // its container's `cpu.max` and `memory.max` match `APP_CPU` and `APP_MEMORY_GI` when given.
-// It needs a deployment with `APP_RUNS_ENABLED=true`; anything else fails.
+// The last two assume the platform sets a container's limits equal to its requests, as
+// SaFE does; on a platform that does not, they fail. It needs a deployment with
+// `APP_RUNS_ENABLED=true`; anything else fails.
 //
 // Usage:
 //   CLAW_API_URL=https://<host>/<claw-api> API_KEY=ak-... APP_IMAGE=<image> APP_WORKSPACE=<workspace> \
@@ -28,7 +30,8 @@
 // Required:
 //   CLAW_API_URL      Base URL of the Claw API (no trailing /v1). No default.
 //   API_KEY           A key of the user the run is made as. Never printed.
-//   APP_IMAGE         Image of the app container; it needs `sh`, `base64` and `cat`.
+//   APP_IMAGE         Image of the app container; it needs `sh`, `base64`, `cat`, `tr`,
+//                     `mkdir` and `mv` (`nproc` is reported when present).
 //   APP_WORKSPACE     Workspace the app container runs in.
 // Optional:
 //   APP_GPUS          GPUs of the app container (default 0).
@@ -75,6 +78,8 @@ const KEEP = env.KEEP_SESSION === "1";
 if (!Number.isInteger(GPUS)) usage("APP_GPUS must be a whole number");
 
 const POLL_MS = 5_000;
+/** Consecutive failed reads of the task (no answer, 429 or 5xx) the wait rides out before it gives up. */
+const MAX_TRANSIENT_READS = 6;
 const REPORT_TYPE = "claw.probe.report";
 
 // The verification program. It reads the input Claw wrote, looks at the devices
@@ -214,121 +219,156 @@ async function readReport(sessionId, taskId) {
   return null;
 }
 
-async function main() {
-  let pluginId = null;
-  let sessionId = null;
-  try {
-    const plugin = must("register plugin", await call("POST", "/v1/plugins", {
-      name: `app-run-probe-${nonce}`,
-      version: "0.1.0",
-      description: "Temporary plugin of one app-run probe",
-      ttl_seconds: 86400,
-      resource: { app: { manifest: MANIFEST } },
-    }));
-    pluginId = plugin?.data?.id;
-    if (pluginId === undefined || pluginId === null) throw new Error("register plugin: no id in the answer");
-    console.log(`plugin ${pluginId} registered`);
+async function registerPlugin() {
+  const plugin = must("register plugin", await call("POST", "/v1/plugins", {
+    name: `app-run-probe-${nonce}`,
+    version: "0.1.0",
+    description: "Temporary plugin of one app-run probe",
+    ttl_seconds: 86400,
+    resource: { app: { manifest: MANIFEST } },
+  }));
+  const id = plugin?.data?.id;
+  if (id === undefined || id === null) throw new Error("register plugin: no id in the answer");
+  console.log(`plugin ${id} registered`);
+  return id;
+}
 
-    const session = must("create session", await call("POST", "/v1/sessions", { name: `app-run-probe ${nonce}` }));
-    sessionId = session?.data?.session_id;
-    if (!sessionId) throw new Error("create session: no session_id in the answer");
-    console.log(`session ${sessionId} created`);
+async function createSession() {
+  const session = must("create session", await call("POST", "/v1/sessions", { name: `app-run-probe ${nonce}` }));
+  const id = session?.data?.session_id;
+  if (!id) throw new Error("create session: no session_id in the answer");
+  console.log(`session ${id} created`);
+  return id;
+}
 
-    const resources = {
-      image: IMAGE,
-      gpus: GPUS,
-      workspace: WORKSPACE,
-      ...(CPU === undefined ? {} : { cpu: CPU }),
-      ...(MEMORY_GI === undefined ? {} : { memory_gi: MEMORY_GI }),
-      grant: { max_runtime_sec: MAX_RUNTIME_SEC },
-    };
-    const created = must("start app run", await call(
-      "POST", `/v1/sessions/${encodeURIComponent(sessionId)}/tasks`,
-      { mode: "app", plugin_id: pluginId, input: INPUT, resources },
-      { "idempotency-key": `app-run-probe-${nonce}` },
-    ));
-    const taskId = created?.task_id;
-    if (!taskId) throw new Error("start app run: no task_id in the answer");
-    console.log(`app run ${taskId} started with ${JSON.stringify(resources)}`);
-    const stream = watchTaskStream(taskId);
+const RESOURCES = {
+  image: IMAGE,
+  gpus: GPUS,
+  workspace: WORKSPACE,
+  ...(CPU === undefined ? {} : { cpu: CPU }),
+  ...(MEMORY_GI === undefined ? {} : { memory_gi: MEMORY_GI }),
+  grant: { max_runtime_sec: MAX_RUNTIME_SEC },
+};
 
-    const deadline = Date.now() + WAIT_SEC * 1000;
-    let item = null;
-    let seen = "";
-    for (;;) {
-      item = must("read task", await call("GET", `/v1/tasks/${encodeURIComponent(taskId)}`))?.item ?? null;
+async function startRun(pluginId, sessionId) {
+  const created = must("start app run", await call(
+    "POST", `/v1/sessions/${encodeURIComponent(sessionId)}/tasks`,
+    { mode: "app", plugin_id: pluginId, input: INPUT, resources: RESOURCES },
+    { "idempotency-key": `app-run-probe-${nonce}` },
+  ));
+  const taskId = created?.task_id;
+  if (!taskId) throw new Error("start app run: no task_id in the answer");
+  console.log(`app run ${taskId} started with ${JSON.stringify(RESOURCES)}`);
+  return taskId;
+}
+
+/** Poll the task until it ends. No answer, a 429 or a 5xx is retried; any other answer than 200 fails the probe. */
+async function waitForEnd(taskId) {
+  const deadline = Date.now() + WAIT_SEC * 1000;
+  let seen = "";
+  let transient = 0;
+  for (;;) {
+    const r = await call("GET", `/v1/tasks/${encodeURIComponent(taskId)}`).catch((e) => ({ status: 0, text: String(e) }));
+    if (r.status === 0 || r.status === 429 || r.status >= 500) {
+      transient += 1;
+      console.log(`  ${new Date().toISOString()} read task answered ${r.status || "nothing"} (${transient}/${MAX_TRANSIENT_READS})`);
+      if (transient >= MAX_TRANSIENT_READS) must("read task", r);
+    } else {
+      transient = 0;
+      const item = must("read task", r)?.item ?? null;
       const now = `${item?.status}/${item?.app?.sandbox?.state ?? "-"}`;
       if (now !== seen) {
         console.log(`  ${new Date().toISOString()} task ${now} workload=${item?.app?.sandbox?.workload_id || "-"}`);
         seen = now;
       }
-      if (["completed", "failed", "cancelled"].includes(item?.status)) break;
-      if (Date.now() > deadline) throw new Error(`the run did not end within ${WAIT_SEC}s (last: ${now})`);
-      await sleep(POLL_MS);
+      if (["completed", "failed", "cancelled"].includes(item?.status)) return item;
     }
+    if (Date.now() > deadline) throw new Error(`the run did not end within ${WAIT_SEC}s (last: ${seen || "no answer"})`);
+    await sleep(POLL_MS);
+  }
+}
 
-    const outcome = item?.app?.outcome ?? null;
-    console.log(`outcome ${JSON.stringify(outcome)}; restarts=${item?.app?.restarts}; failure_reason=${item?.failure_reason ?? null}`);
-    check("task completed", item?.status === "completed", item?.status);
-    check("outcome.cause is exited", outcome?.cause === "exited", outcome?.cause);
-    check("outcome.final", outcome?.final === true);
-    check("outcome.returncode is 0", outcome?.returncode === 0, outcome?.returncode);
+function checkOutcome(item) {
+  const outcome = item?.app?.outcome ?? null;
+  console.log(`outcome ${JSON.stringify(outcome)}; restarts=${item?.app?.restarts}; failure_reason=${item?.failure_reason ?? null}`);
+  check("task completed", item?.status === "completed", item?.status);
+  check("outcome.cause is exited", outcome?.cause === "exited", outcome?.cause);
+  check("outcome.final", outcome?.final === true);
+  check("outcome.returncode is 0", outcome?.returncode === 0, outcome?.returncode);
+}
 
-    // The events are forwarded at least once before the run ends; the stored copy can
-    // trail the task's own end by the event consumer's lag.
-    let report = null;
-    const reportDeadline = Date.now() + 60_000;
-    while (!(report = await readReport(sessionId, taskId)) && Date.now() < reportDeadline) await sleep(2_000);
-    check("report read back from the session history", report !== null);
+/** The events are forwarded at least once before the run ends; the stored copy can trail the task's end by the event consumer's lag. */
+async function waitForReport(sessionId, taskId) {
+  let report = null;
+  const deadline = Date.now() + 60_000;
+  while (!(report = await readReport(sessionId, taskId)) && Date.now() < deadline) await sleep(2_000);
+  check("report read back from the session history", report !== null);
+  return report;
+}
+
+function checkReport(taskId, report) {
+  const data = report.data ?? {};
+  check("report names this run", data.run_id === taskId, data.run_id);
+  let input = null;
+  try { input = JSON.parse(Buffer.from(String(data.input_b64 ?? ""), "base64").toString("utf8")); } catch { /* checked below */ }
+  check("the program read the input that was sent", sameJson(input, INPUT));
+  check(`the program sees at least ${GPUS} GPU device(s)`, Number(data.gpu_devices) >= GPUS, data.gpu_devices);
+  // The platform sets a container's limits equal to its requests, so the cgroup limits show what was granted.
+  if (CPU !== undefined) {
+    const [quota, period] = String(data.cpu_max ?? "").split(" ");
+    const granted = Number(quota) / Number(period);
+    check(`cpu.max grants ${CPU} CPU`, Number.isFinite(granted) && Math.abs(granted - CPU) <= 0.001, data.cpu_max);
+  }
+  if (MEMORY_GI !== undefined) {
+    const want = MEMORY_GI * 2 ** 30;
+    const got = Number(data.memory_max);
+    check(`memory.max grants ${MEMORY_GI} GiB`, Number.isFinite(got) && Math.abs(got - want) < 4096, data.memory_max);
+  }
+  const limits = Buffer.from(String(data.grant_limits_b64 ?? ""), "base64").toString("utf8");
+  console.log(`container: nproc=${data.nproc} cpu.max=${data.cpu_max} memory.max=${data.memory_max}; grant limits=${limits || "(none)"}`);
+}
+
+async function removeTemporaries(pluginId, sessionId) {
+  if (sessionId) {
+    const r = await call("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}`).catch((e) => ({ status: 0, text: String(e) }));
+    if (r.status >= 300 || r.status === 0) console.error(`cleanup: deleting session ${sessionId} answered ${r.status}`);
+  }
+  if (pluginId !== null) {
+    const r = await call("DELETE", `/v1/plugins/${encodeURIComponent(pluginId)}`).catch((e) => ({ status: 0, text: String(e) }));
+    if (r.status >= 300 || r.status === 0) console.error(`cleanup: deleting plugin ${pluginId} answered ${r.status} (it expires in a day)`);
+  }
+}
+
+async function main() {
+  let pluginId = null;
+  let sessionId = null;
+  try {
+    pluginId = await registerPlugin();
+    sessionId = await createSession();
+    const taskId = await startRun(pluginId, sessionId);
+    const stream = watchTaskStream(taskId);
+    const item = await waitForEnd(taskId);
+    checkOutcome(item);
+    const report = await waitForReport(sessionId, taskId);
     const streamed = await stream.seen(report ? 10_000 : 0);
     console.log(streamed
       ? "[PASS] report streamed on GET /v1/tasks/{id}/events"
       : "[WARN] report not seen on GET /v1/tasks/{id}/events (a deployment without task_id on app events does not forward it)");
-    if (report) {
-      const data = report.data ?? {};
-      check("report names this run", data.run_id === taskId, data.run_id);
-      let input = null;
-      try { input = JSON.parse(Buffer.from(String(data.input_b64 ?? ""), "base64").toString("utf8")); } catch { /* checked below */ }
-      check("the program read the input that was sent", sameJson(input, INPUT));
-      check(`the program sees at least ${GPUS} GPU device(s)`, Number(data.gpu_devices) >= GPUS, data.gpu_devices);
-      // SaFE sets a container's limits equal to its requests, so the cgroup limits show what was granted.
-      if (CPU !== undefined) {
-        const [quota, period] = String(data.cpu_max ?? "").split(" ");
-        const granted = Number(quota) / Number(period);
-        check(`cpu.max grants ${CPU} CPU`, Number.isFinite(granted) && Math.abs(granted - CPU) <= 0.001, data.cpu_max);
-      }
-      if (MEMORY_GI !== undefined) {
-        const want = MEMORY_GI * 2 ** 30;
-        const got = Number(data.memory_max);
-        check(`memory.max grants ${MEMORY_GI} GiB`, Number.isFinite(got) && Math.abs(got - want) < 4096, data.memory_max);
-      }
-      const limits = Buffer.from(String(data.grant_limits_b64 ?? ""), "base64").toString("utf8");
-      console.log(`container: nproc=${data.nproc} cpu.max=${data.cpu_max} memory.max=${data.memory_max}; grant limits=${limits || "(none)"}`);
-    }
-
+    if (report) checkReport(taskId, report);
     console.log(JSON.stringify({
       result: failures.length === 0 ? "pass" : "fail",
       failures,
       plugin_id: pluginId,
       session_id: sessionId,
       task_id: taskId,
-      resources,
+      resources: RESOURCES,
       status: item?.status,
       app: item?.app ?? null,
       report: report?.data ?? null,
       report_on_task_stream: streamed,
     }, null, 2));
   } finally {
-    if (!KEEP) {
-      if (sessionId) {
-        const r = await call("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}`).catch((e) => ({ status: 0, text: String(e) }));
-        if (r.status >= 300 || r.status === 0) console.error(`cleanup: deleting session ${sessionId} answered ${r.status}`);
-      }
-      if (pluginId !== null) {
-        const r = await call("DELETE", `/v1/plugins/${encodeURIComponent(pluginId)}`).catch((e) => ({ status: 0, text: String(e) }));
-        if (r.status >= 300 || r.status === 0) console.error(`cleanup: deleting plugin ${pluginId} answered ${r.status} (it expires in a day)`);
-      }
-    }
+    if (!KEEP) await removeTemporaries(pluginId, sessionId);
   }
   return failures.length === 0 ? 0 : 1;
 }

@@ -272,16 +272,22 @@ its restart budget, or (for `sandbox_create_failed`) at its deadline. A run canc
 or past its deadline while merely queued reads `cancelled` or `deadline`, with
 `sandbox.state` saying where the sandbox was.
 
-`manifest_digest` identifies the manifest the run was admitted with: the plugin's
-manifest with the launch's `overrides` applied, and the value of a secret override
-replaced by the run's placeholder (`[sealed override secret of <task id>]`), as the
-run stores it. It is `sha256:` and the hex SHA-256 of that manifest as canonical JSON
-(object keys sorted, no whitespace), the same digest code changes use. Two runs of the
-same plugin with the same overrides have the same digest; any override that differs
-changes it, and a run with a secret override has a digest of its own, since its
-placeholder names the run. It is set at admission and never changes. For a run
-admitted before this field existed it is computed from the stored manifest when read;
-it is `null` only when no manifest can be read.
+`manifest_digest` identifies the manifest the run was admitted with, as the run stores
+it: the plugin's `resource.app.manifest` as registered, with the launch's `overrides`
+applied as [plugins.md, "Launching with `overrides`"](plugins.md#launching-with-overrides)
+describes, and the value of each secret override replaced by the string
+`[sealed override secret of <task id>]`. It is `sha256:` and the lowercase hex SHA-256
+of the UTF-8 bytes of that manifest canonicalized per
+[RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) (JSON Canonicalization Scheme), the
+same digest code changes use. A consumer that holds the manifest it expects computes
+the same value with any RFC 8785 implementation. Two runs of the same plugin with the
+same `overrides` have the same digest, and any `overrides` value that differs changes
+it. A run with a secret override has a digest of its own, since its placeholder names
+the run. The digest does not cover the request's `resources` (`image` included: an
+image given there is not written into the stored manifest) or its `input`. It is set at
+admission and never changes. For a run admitted before this field existed it is
+computed from the stored manifest when read; it is `null` only when no manifest can be
+read.
 
 An app run's time limit is the smaller of the manifest's `limits.max_runtime_sec` and
 the request's `resources.grant.max_runtime_sec`, counted from the run's creation (queue
@@ -305,7 +311,9 @@ The application's CloudEvents (manifest `events`) reach the session's event stre
 the session's history (`GET /v1/chat/sessions/{id}/messages?mode=replay`). `task_id`
 equals `app_task_id`, so `GET /v1/tasks/{id}/events` also streams a run's events while
 it is open (it replays no history). An event's identity is `(app_task_id, epoch,
-event.id)`; drop a repeat on it.
+event.id)`; drop a repeat on it. The task stream is closed for a reader that stops
+reading once 4 MiB is queued for it; the reader reconnects and starts from a new
+snapshot, and reads what it missed from the session's history.
 
 Events are for progress. An event line over 64 KiB is skipped, not forwarded, so a
 report larger than that must not be sent as an event; reading a run's files back is not

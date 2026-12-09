@@ -37,7 +37,7 @@ import {
 } from "../tasks/dag-expander.js";
 import { getTask, listTasksByDag } from "../tasks/db.js";
 import { readAppRunStatuses } from "../tasks/app-run-status.js";
-import { taskStreamForwards, taskStreamIds } from "../tasks/task-event-filter.js";
+import { TASK_STREAM_MAX_BACKLOG, taskStreamForwards, taskStreamIds, writeTaskStreamFrame } from "../tasks/task-event-filter.js";
 import { cancelTask, retryTask } from "../tasks/lifecycle.js";
 import { newBatchId } from "../tasks/ids.js";
 import { canViewPlugin, enrichPluginToolsInline, pluginSandboxImage } from "../marketplace/plugins.js";
@@ -684,7 +684,10 @@ async function streamTaskEvents(
         try {
           const evt = JSON.parse(sc.decode(m.data)) as Record<string, unknown>;
           if (!taskStreamForwards(evt, rootId, taskIds)) continue;
-          reply.raw.write(`data: ${JSON.stringify(redactPublicJson(evt))}\n\n`);
+          if (!writeTaskStreamFrame(reply.raw, `data: ${JSON.stringify(redactPublicJson(evt))}\n\n`, TASK_STREAM_MAX_BACKLOG)) {
+            await cleanup();
+            break;
+          }
         } catch {
           /* skip malformed */
         }

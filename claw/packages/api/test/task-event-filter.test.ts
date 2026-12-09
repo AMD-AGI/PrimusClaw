@@ -5,7 +5,7 @@ import { test, after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createSingleTask, isCreateRefusal } from "../src/tasks/dag-expander.js";
 import { getTask, listTasksByDag } from "../src/tasks/db.js";
-import { taskStreamForwards, taskStreamIds } from "../src/tasks/task-event-filter.js";
+import { TASK_STREAM_MAX_BACKLOG, taskStreamForwards, taskStreamIds, writeTaskStreamFrame } from "../src/tasks/task-event-filter.js";
 import { startHarness, type Harness } from "./scenario-harness.js";
 
 let harness: Harness;
@@ -36,6 +36,24 @@ test("an app run's events reach its own task stream", async () => {
     "an event from a Brain that does not send task_id names no task and is not forwarded",
   );
   assert.equal(taskStreamForwards(appEvent("tsk_other", { task_id: "tsk_other" }), rootId, ids), false);
+});
+
+test("every task outside a DAG, not only an app run, gets its own events on its stream", async () => {
+  const created = await createSingleTask({ session_id: "s-stream", input: {} });
+  assert.ok(!isCreateRefusal(created), "the task is created");
+  const taskId = (created as { task_id: string }).task_id;
+  const { rootId, ids } = await streamIdsFor(taskId);
+  assert.equal(taskStreamForwards({ type: "exec_complete", task_id: taskId }, rootId, ids), true);
+  assert.equal(taskStreamForwards({ type: "exec_complete", task_id: "tsk_other" }, rootId, ids), false);
+});
+
+test("a frame is written while the reader keeps up; past the backlog the stream is destroyed", () => {
+  const sink = { written: [] as string[], writableLength: 0, destroyed: false, write(c: string) { this.written.push(c); this.writableLength += c.length; }, destroy() { this.destroyed = true; } };
+  assert.equal(writeTaskStreamFrame(sink, "a".repeat(10), 16), true);
+  assert.equal(sink.destroyed, false);
+  assert.equal(writeTaskStreamFrame(sink, "b".repeat(10), 16), false);
+  assert.equal(sink.destroyed, true);
+  assert.equal(TASK_STREAM_MAX_BACKLOG, 4 * 1024 * 1024);
 });
 
 test("task, message and root ids of a DAG are forwarded; another root is not", () => {

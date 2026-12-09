@@ -28,3 +28,25 @@ export function taskStreamForwards(evt: Record<string, unknown>, rootId: string,
   }
   return Boolean(evtRootId || evtTaskId || evtMessageId);
 }
+
+/** The largest backlog a stalled reader of a task stream may leave in this process before its stream is cut. */
+export const TASK_STREAM_MAX_BACKLOG = 4 * 1024 * 1024;
+
+/** The part of a response the task stream writes to. */
+export interface TaskStreamSink {
+  write(chunk: string): unknown;
+  readonly writableLength: number;
+  destroy(): unknown;
+}
+
+/**
+ * Write one frame; false, with the stream destroyed, once a reader that stopped reading has left more than
+ * `maxBacklog` bytes queued in this process. The stream has no cursor: the reader reconnects and starts from a new
+ * snapshot.
+ */
+export function writeTaskStreamFrame(out: TaskStreamSink, frame: string, maxBacklog: number): boolean {
+  out.write(frame);
+  if (out.writableLength <= maxBacklog) return true;
+  out.destroy();
+  return false;
+}
