@@ -227,7 +227,9 @@ describe("H what is held for the acting user", () => {
     const o = await submit({ event: "APPROVE", body: "Looks right to me.", comments: [inline] });
     assert.equal(o.body.status, "confirmation_required");
     const [row] = await rows();
-    assert.deepEqual(row?.review, { event: "APPROVE", body: "Looks right to me.", comments: [{ ...inline, side: "RIGHT" }] });
+    const { coverageDigest, ...held } = row?.review ?? {};
+    assert.deepEqual(held, { event: "APPROVE", body: "Looks right to me.", comments: [{ ...inline, side: "RIGHT" }] });
+    assert.match(String(coverageDigest), /^[0-9a-f]{32}$/, "and the digest of the change its coverage was checked against, which the confirmation is posted against");
     assert.equal(row?.title, "Fix the thing");
     assert.equal(row?.author, "alice");
   });

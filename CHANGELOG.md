@@ -135,7 +135,10 @@ release version, and its `appVersion` stays `latest`.
   group could take in `coverage.groupable`, and the deep review instructions say to group tests and documents and to send a change of about
   50 files or more in batches. Schema: one new table, `claw_github_review_drafts`, created by `initDb` while the review is enabled. The
   review tools gain a fifth tool (`gh_review_add_coverage`) and `coverage` entries gain `group`; a review that sends one `coverage` entry
-  per file in one call works as before. Needs no setting, no Helm value and no newer Brain.
+  per file in one call works as before. A held approval of a deep review now also records the digest of the change its coverage was checked
+  against (in the held review's JSON, no schema change), and its confirmation is posted only against that change: if the same head commit
+  comes with another diff by then (the base branch changed), the confirmation is `stale` (`coverage_stale`) and nothing is posted; a held
+  review of an earlier release has no digest and is posted as before. Needs no setting, no Helm value and no newer Brain.
 - Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
   (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
   attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files

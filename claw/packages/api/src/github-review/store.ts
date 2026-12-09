@@ -399,7 +399,7 @@ export type ConfirmationStatus = "pending" | "merging" | "merged" | "queued" | "
 export type ReviewEvent = "COMMENT" | "REQUEST_CHANGES" | "APPROVE";
 export interface ReviewComment { path: string; line: number; side: "RIGHT" | "LEFT"; body: string }
 /** A review held for the acting user, as it will be posted (its footer is added when it is). */
-export interface HeldReview { event: ReviewEvent; body: string; comments: ReviewComment[] }
+export interface HeldReview { event: ReviewEvent; body: string; comments: ReviewComment[]; /** The digest of the change a deep review's coverage was checked against (coverage.ts `CoveragePlan.digest`), when it had one. */ coverageDigest?: string }
 /**
  * What a confirmation holds: a merge (approve if needed, then merge), or a review, held for the acting user; or `requester_merge`, the
  * question put to the person who asked for a review of someone else when the reviewer approved and cannot merge (`REQUESTER_MERGE`): their
@@ -418,7 +418,11 @@ export function reviewDigest(text: string, comments: ReviewComment[]): string {
 function readHeldReview(value: unknown): HeldReview | null {
   const v = value !== null && typeof value === "object" ? value as Record<string, unknown> : null;
   if (!v || !["COMMENT", "REQUEST_CHANGES", "APPROVE"].includes(String(v.event)) || typeof v.body !== "string" || !Array.isArray(v.comments)) return null;
-  return { event: v.event as ReviewEvent, body: v.body, comments: v.comments as ReviewComment[] };
+  return {
+    event: v.event as ReviewEvent, body: v.body, comments: v.comments as ReviewComment[],
+    // Read as a digest or not at all: a held review of an earlier release has none, and is posted as it always was.
+    ...(typeof v.coverageDigest === "string" && v.coverageDigest ? { coverageDigest: v.coverageDigest } : {}),
+  };
 }
 
 export interface Confirmation {

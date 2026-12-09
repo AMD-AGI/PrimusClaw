@@ -26,6 +26,8 @@ export interface CoverageEntry { path: string; status: "reviewed" | "skipped"; n
 export interface CoverageGroupResult { group: string; status: "reviewed" | "skipped"; note: string; files: number }
 
 export interface CoverageCheck {
+  /** The digest of the change the coverage was read against ({@link CoveragePlan.digest}). */
+  digest: string;
   /** The entries that were read, as they are kept: a path or a group as {@link parseGroup} gave it, the status, and the note clipped. */
   entries: Array<{ path?: string; group?: string; status: "reviewed" | "skipped"; note: string }>;
   /** Files that need a conclusion and have none, of their own or from a group. */
@@ -322,6 +324,7 @@ export function checkCoveragePlan(plan: CoveragePlan, raw: unknown, steps: numbe
     else missing.push(p);
   }
   return {
+    digest: plan.digest,
     entries,
     missing,
     skipped: [...seen.values()].filter((e) => e.status === "skipped").map((e) => ({ path: e.path, note: e.note })),

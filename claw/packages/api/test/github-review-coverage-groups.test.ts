@@ -783,6 +783,44 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal((await submit({ event: "APPROVE" })).body.status, "submitted");
   });
 
+  test("S33 a refusal of a review sent again does not lift a seal that was there before it: the first of them may have been posted", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    const c = (line: number, body: string) => ({ path: core[0], line, body });
+    await add({ coverage: reviewed(core), review: "r1", comments: [c(2, "first finding")] });
+    const args = { event: "REQUEST_CHANGES", body: "One finding.", staged_review: "r1" };
+    assert.equal((await submit(args)).body.status, "submitted");
+    // The answer was lost; before the retry the base branch changed under the head commit, and the retry is refused.
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1,2 +1,3 @@\n a\n+b-from-another-base\n c" };
+    assert.equal((await submit(args)).body.reason, "coverage_stale");
+    assert.equal((await staged())[0]?.sealed[0], "r1", "the set is still the set of the review that may have been posted");
+    assert.equal((await add({ review: "r1", comments: [c(3, "changed")], restart_comments: true })).body.reason, "review_name_used");
+    // A review that this call sealed and that was refused lifts its own seal (S28).
+  });
+
+  test("S34 a held approval is posted only against the change whose coverage was checked when it was held", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    await add({ coverage: reviewed(core) });
+    const judged = { level: "high", reason: "a person should look at this" };
+    const held = await submit({ event: "APPROVE", risk_judgement: judged });
+    assert.equal(held.body.status, "confirmation_required", held.text);
+    const stored = (await e.sql("SELECT review FROM claw_github_confirmations"))[0]?.review;
+    assert.match(String(stored.coverageDigest), /^[0-9a-f]{32}$/);
+    // The base branch changed under the same head commit while it waited.
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1,2 +1,3 @@\n a\n+b-from-another-base\n c" };
+    const answer = await e.service.decide("u-bob", String(held.body.confirmation_id), "allow");
+    assert.deepEqual([answer.body.status, answer.body.reason], ["stale", "coverage_stale"], JSON.stringify(answer.body));
+    assert.equal(posted().length, 0);
+    // The same confirmation against the unchanged change is posted.
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: PATCH };
+    const second = await submit({ event: "APPROVE", risk_judgement: judged, body: "Again." });
+    assert.equal(second.body.status, "confirmation_required", second.text);
+    const ok = await e.service.decide("u-bob", String(second.body.confirmation_id), "allow");
+    assert.equal(ok.body.status, "submitted", JSON.stringify(ok.body));
+    assert.equal(posted().length, 1);
+  });
+
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
     e = await reviewEnv({}, { coverage: "strict" });
     const { core } = synthetic({ core: 2, tests: 0 });

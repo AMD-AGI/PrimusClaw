@@ -358,7 +358,7 @@ export async function registerGithubReviewRoutes(app: FastifyInstance, opts: Git
       if (!summaries.has(key)) summaries.set(key, await latestPrSummary(database, c.sessionId, c.repo, c.pr).catch(() => null));
     }
     const items = rows.map((c) => ({
-      id: c.id, kind: c.kind, review: c.review, repo: c.repo, pr: c.pr, title: c.title, author: c.author, head_sha: c.headSha, reasons: c.reasons, checks: c.checks,
+      id: c.id, kind: c.kind, review: c.review ? { event: c.review.event, body: c.review.body, comments: c.review.comments } : null, repo: c.repo, pr: c.pr, title: c.title, author: c.author, head_sha: c.headSha, reasons: c.reasons, checks: c.checks,
       actor_user_id: c.actorUserId, requester_user_id: c.requesterUserId, session_id: c.sessionId, expires_at: c.expiresAt, status: c.status,
       decided_by: c.decidedBy, decided_via: c.decidedVia,
       pr_summary: summaries.get(JSON.stringify([c.sessionId, c.repo.toLowerCase(), c.pr])) ?? null,

@@ -146,16 +146,17 @@ const SEAL_ATTEMPTS = 8;
 /**
  * Seals the set of this name and returns the draft as it was written, so that what a review carries is exactly what was sealed: the seal
  * is the write made from the draft that was read, and a write from an older read does not land. Null when there is no such set (or no draft)
- * or the draft kept changing. A set that is sealed already is returned as it is.
+ * or the draft kept changing. A set that is sealed already is returned as it is, with `sealedNow` false: whoever sealed it first may have
+ * posted the review, and this one must not lift the seal.
  */
-export async function sealName(db: Queryable, key: DraftKey, name: string): Promise<{ draft: Draft; set: ReviewText } | null> {
+export async function sealName(db: Queryable, key: DraftKey, name: string): Promise<{ draft: Draft; set: ReviewText; sealedNow: boolean } | null> {
   for (let attempt = 0; attempt < SEAL_ATTEMPTS; attempt++) {
     const draft = await readDraft(db, key);
     const set = draft ? textOf(draft, name) : undefined;
     if (!draft || !set) return null;
-    if (draft.sealed.includes(name)) return { draft, set };
+    if (draft.sealed.includes(name)) return { draft, set, sealedNow: false };
     const sealed = [...draft.sealed, name];
-    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed, coverageDigest: draft.coverageDigest })) return { draft: { ...draft, sealed, version: draft.version + 1 }, set };
+    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed, coverageDigest: draft.coverageDigest })) return { draft: { ...draft, sealed, version: draft.version + 1 }, set, sealedNow: true };
   }
   return null;
 }

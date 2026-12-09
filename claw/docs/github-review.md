@@ -918,7 +918,8 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     review that names a set seals it in the write its read of the draft is made from, so that nothing
     sent ahead afterwards changes it (`review_name_used`) and a call that read the draft before the
     seal cannot write over it. A review that is refused before anything is posted, or is a dry run,
-    lifts the seal so that the set can be corrected; any other end (posted, held for the acting user,
+    lifts the seal if that call put it there (a seal that was there already may be of a review whose
+    answer was lost) so that the set can be corrected; any other end (posted, held for the acting user,
     an error that does not say whether GitHub took it) leaves it, and the comments of a new review
     go under a new name. The
     entries are idempotent (an entry for a file or group replaces the one before it, a comment or
@@ -940,7 +941,10 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     diff now (the base branch changed). A call whose entries were read against another change than
     the entries kept is refused and keeps nothing, and `restart_coverage` replaces the entries and
     reads the changed files again, so it is how coverage of a change that has moved on is begun
-    anew; a restart that is refused leaves the old entries with their own digest. The totals
+    anew; a restart that is refused leaves the old entries with their own digest. A held approval of
+    a deep review records the digest of the change its coverage was checked against, and its
+    confirmation is posted only against that change (otherwise `coverage_stale`, and the
+    confirmation is `stale`). The totals
     are the review's own: at most 30 inline comments and 30 notes, with those sent ahead; a set over
     the limit however it got there is refused (`too_many_comments`, `too_many_notes`) and never cut
     to fit.
