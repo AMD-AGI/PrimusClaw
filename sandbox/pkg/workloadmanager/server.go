@@ -274,6 +274,10 @@ func (s *Server) setupRoutes() {
 		log.Info("WM: caller auth middleware enabled on /v1/ routes")
 	}
 
+	// Sandbox session list. Sandboxes are created and deleted through the
+	// E2B API (/sandboxes, /ext/v1).
+	v1.GET("/code-interpreter/sessions", s.handleListSandboxes)
+
 	// Template management endpoints — CRUD for CodeInterpreter CRD objects.
 	// Allows clients to manage templates without direct kubectl access.
 	templates := v1.Group("/templates")
@@ -402,6 +406,169 @@ func (s *Server) admitNamespace(c *gin.Context, namespace string) bool {
 // the request may proceed.
 func (s *Server) admitSession(c *gin.Context, info *store.SandboxInfo) bool {
 	return s.cfg.Namespaces.Gate(c, info.Namespace)
+}
+
+// ─── Sandbox list & detail handlers ──────────────────────────────────────────
+
+// ListSandboxesRequest defines query parameters for listing sandboxes.
+// Follows SaFE ListWorkloadRequest convention: offset/limit pagination, sortBy/order, multi-field filters.
+type ListSandboxesRequest struct {
+	// Filter by user ID (exact match)
+	UserID string `form:"userId" binding:"omitempty"`
+	// Filter by username (fuzzy match, same as SaFE)
+	UserName string `form:"userName" binding:"omitempty"`
+	// Filter by namespace (exact match)
+	Namespace string `form:"namespace" binding:"omitempty"`
+	// Filter by status: creating, running (exact match)
+	Status string `form:"status" binding:"omitempty"`
+	// Filter by session ID (fuzzy match)
+	SessionID string `form:"sessionId" binding:"omitempty"`
+	// Filter by sandbox name (fuzzy match)
+	SandboxName string `form:"sandboxName" binding:"omitempty"`
+	// Pagination offset, default 0
+	Offset int `form:"offset" binding:"omitempty,min=0"`
+	// Pagination limit, default 100
+	Limit int `form:"limit" binding:"omitempty,min=1"`
+	// Sort field: createdAt, lastActivity, expiresAt. Default: createdAt
+	SortBy string `form:"sortBy" binding:"omitempty"`
+	// Sort order: desc, asc. Default: desc
+	Order string `form:"order" binding:"omitempty,oneof=desc asc"`
+}
+
+// SandboxListItem is a single item in the sandbox list response (frontend-friendly).
+type SandboxListItem struct {
+	SessionID    string            `json:"sessionId"`
+	SandboxName  string            `json:"sandboxName"`
+	Namespace    string            `json:"namespace"`
+	Status       string            `json:"status"`
+	PodIP        string            `json:"podIp,omitempty"`
+	EntryPoints  map[string]string `json:"entryPoints,omitempty"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	LastActivity time.Time         `json:"lastActivity"`
+	ExpiresAt    time.Time         `json:"expiresAt"`
+	UserID       string            `json:"userId,omitempty"`
+	UserName     string            `json:"userName,omitempty"`
+}
+
+// SandboxListResponse is the response body for GET /v1/code-interpreter/sessions.
+// totalCount is the total BEFORE pagination (same as SaFE convention).
+type SandboxListResponse struct {
+	TotalCount int               `json:"totalCount"`
+	Items      []SandboxListItem `json:"items"`
+}
+
+// handleListSandboxes handles GET /v1/code-interpreter/sessions.
+// Supports filtering by userId, namespace, status, sessionId, sandboxName.
+// Supports pagination (offset/limit) and sorting (sortBy/order).
+func (s *Server) handleListSandboxes(c *gin.Context) {
+	var req ListSandboxesRequest
+	if err := c.ShouldBindQuery(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid query parameters: " + err.Error()})
+		return
+	}
+	// Defaults
+	if req.Limit <= 0 {
+		req.Limit = 100
+	}
+	if req.SortBy == "" {
+		req.SortBy = "createdAt"
+	}
+	if req.Order == "" {
+		req.Order = "desc"
+	}
+
+	// Permission: default users can only see their own sandboxes
+	if !canViewAll(c) {
+		if uid := currentUserID(c); uid != "" {
+			req.UserID = uid // force filter to own sandboxes
+		}
+	}
+
+	if !s.cfg.Namespaces.GateReady(c) {
+		return
+	}
+	all, err := s.store.ListAllSandboxes(c.Request.Context(), 10000)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list sandboxes: " + err.Error()})
+		return
+	}
+
+	// ── Filter ──
+	filtered := make([]SandboxListItem, 0, len(all))
+	for _, info := range all {
+		// Skip placeholders
+		if info.Status == "creating" {
+			continue
+		}
+		if req.UserID != "" && info.UserID != req.UserID {
+			continue
+		}
+		if req.UserName != "" && !strings.Contains(strings.ToLower(info.UserName), strings.ToLower(req.UserName)) {
+			continue
+		}
+		if req.Namespace != "" && info.Namespace != req.Namespace {
+			continue
+		}
+		// Sessions in namespaces this deployment does not serve are not listed.
+		if !s.cfg.Namespaces.Filter(info.Namespace) {
+			continue
+		}
+		if req.Status != "" && info.Status != req.Status {
+			continue
+		}
+		if req.SessionID != "" && !strings.Contains(info.SessionID, req.SessionID) {
+			continue
+		}
+		if req.SandboxName != "" && !strings.Contains(info.SandboxName, req.SandboxName) {
+			continue
+		}
+		filtered = append(filtered, SandboxListItem{
+			SessionID:    info.SessionID,
+			SandboxName:  info.SandboxName,
+			Namespace:    info.Namespace,
+			Status:       info.Status,
+			PodIP:        info.PodIP,
+			EntryPoints:  info.EntryPoints,
+			CreatedAt:    info.CreatedAt,
+			LastActivity: info.LastActivity,
+			ExpiresAt:    info.ExpiresAt,
+			UserID:       info.UserID,
+			UserName:     info.UserName,
+		})
+	}
+
+	// ── Sort ──
+	sort.Slice(filtered, func(i, j int) bool {
+		var ti, tj time.Time
+		switch req.SortBy {
+		case "lastActivity":
+			ti, tj = filtered[i].LastActivity, filtered[j].LastActivity
+		case "expiresAt":
+			ti, tj = filtered[i].ExpiresAt, filtered[j].ExpiresAt
+		default: // createdAt
+			ti, tj = filtered[i].CreatedAt, filtered[j].CreatedAt
+		}
+		if req.Order == "asc" {
+			return ti.Before(tj)
+		}
+		return ti.After(tj) // desc
+	})
+
+	// ── Paginate ──
+	totalCount := len(filtered)
+	start := req.Offset
+	if start > totalCount {
+		start = totalCount
+	}
+	end := start + req.Limit
+	if end > totalCount {
+		end = totalCount
+	}
+
+	c.JSON(http.StatusOK, SandboxListResponse{
+		TotalCount: totalCount,
+		Items:      filtered[start:end],
+	})
 }
 
 func pathSandboxRef(c *gin.Context) (namespace, name, id string, ok bool) {

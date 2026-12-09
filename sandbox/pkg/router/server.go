@@ -172,7 +172,7 @@ func (s *Server) proxyExtTemplatesToWM(c *gin.Context) {
 // setupRoutes configures HTTP routes.
 // Router serves as the **unified API gateway**: all external traffic enters here.
 // - Data-plane routes (invocations) are handled locally (session routing + reverse proxy to Pod).
-// - Control-plane routes (templates, policy) are reverse-proxied to Workload Manager.
+// - Control-plane routes (session list, templates, policy) are reverse-proxied to Workload Manager.
 func (s *Server) setupRoutes() {
 	s.engine = gin.New()
 	// The default recovery dumps request headers and masks only Authorization.
@@ -227,6 +227,9 @@ func (s *Server) setupRoutes() {
 	namespaced.PATCH("/code-interpreters/:name/invocations/*path", s.handleCodeInterpreterInvoke)
 
 	// ── Control plane: proxied to Workload Manager ───────────────────────
+	// Sandbox session list
+	v1.GET("/code-interpreter/sessions", s.proxyToWM)
+
 	// Template management (CRUD). /ext/v1/templates serves the same routes
 	// with the same caller authentication.
 	registerTemplateRoutes(v1.Group("/templates"), s.proxyToWM)

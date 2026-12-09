@@ -174,6 +174,41 @@ func TestWMSessionRoutesFailClosedWhenUnsynced(t *testing.T) {
 	}
 }
 
+func TestWMSessionListShowsOnlyAdmittedNamespaces(t *testing.T) {
+	rig := newWMRig(t, wmAdmitter(t, true), false)
+	seedSessions(t, rig)
+	for _, q := range []string{"", "?namespace=denied"} {
+		w := rig.serve(http.MethodGet, "/v1/code-interpreter/sessions"+q, "")
+		var resp SandboxListResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("list%s: %d %s", q, w.Code, w.Body)
+		}
+		for _, it := range resp.Items {
+			if it.Namespace != "admitted" {
+				t.Fatalf("list%s showed a session in %q", q, it.Namespace)
+			}
+		}
+		if want := map[string]int{"": 1, "?namespace=denied": 0}[q]; resp.TotalCount != want {
+			t.Fatalf("list%s: totalCount %d, want %d", q, resp.TotalCount, want)
+		}
+	}
+
+	unsynced := newWMRig(t, wmAdmitter(t, false), false)
+	seedSessions(t, unsynced)
+	if w := unsynced.serve(http.MethodGet, "/v1/code-interpreter/sessions", ""); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unsynced list: got %d %s, want 503", w.Code, w.Body)
+	}
+
+	none := newWMRig(t, nil, false)
+	seedSessions(t, none)
+	w := none.serve(http.MethodGet, "/v1/code-interpreter/sessions", "")
+	var resp SandboxListResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.TotalCount != 2 {
+		t.Fatalf("no selector must list every session, got %d", resp.TotalCount)
+	}
+}
+
 func TestWMTemplateListShowsOnlyAdmittedNamespaces(t *testing.T) {
 	rig := newWMRig(t, wmAdmitter(t, true), true)
 	w := rig.serve(http.MethodGet, "/v1/templates", "")

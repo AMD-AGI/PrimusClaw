@@ -411,11 +411,11 @@ release version, and its `appVersion` stays `latest`.
   (`SANDBOX_BACKEND`) selects where an E2B sandbox runs: `safe` (default) creates a SaFE Workload, `direct` creates
   a Sandbox CR from the template in this cluster without SaFE; a create that needs SaFE (`topology`, a sealed
   template, a privileged sandbox, `image` or `resources`) returns `400 safe_backend_required` on `direct`. The
-  `/v1/templates`, `/v1/sandbox/sessions/{id}/policy` and `logs`, owner policy and invocation routes are
-  unchanged. See `sandbox/docs/E2B.md`.
-  **Incompatible:** `POST /v1/code-interpreter`, `POST /v1/code-interpreter/stream`, the `GET /v1/code-interpreter/sessions`
-  list, and `GET` and `DELETE` of `/v1/code-interpreter/sessions/{id}` and its `/recover` are removed; create, list
-  and delete a sandbox with `POST /sandboxes`, `GET /ext/v1/sandboxes` and `DELETE /sandboxes/{id}`.
+  `/v1/templates`, `/v1/code-interpreter/sessions` list, `/v1/sandbox/sessions/{id}/policy` and `logs`, owner
+  policy and invocation routes are unchanged. See `sandbox/docs/E2B.md`.
+  **Incompatible:** `POST /v1/code-interpreter`, `POST /v1/code-interpreter/stream`, and `GET` and `DELETE` of
+  `/v1/code-interpreter/sessions/{id}` and its `/recover` are removed; create and delete a sandbox with
+  `POST /sandboxes` and `DELETE /sandboxes/{id}`.
   **Incompatible:** an invocation under `/v1/namespaces/{ns}/code-interpreters/{name}/invocations/*` without
   `x-session-id` returns `400`; it no longer creates a sandbox. A session the store does not hold returns `404`
   without a Workload Manager recovery call.
