@@ -141,7 +141,9 @@ release version, and its `appVersion` stays `latest`.
   review of an earlier release has no digest and is posted as before. The hidden run marker of a posted review is now a digest of the
   review's own words and inline comments instead of the whole body as posted (which also carries the notes the finding check kept and what
   coverage says), so a retry finds its review however those differ by then; the digest of the whole body that earlier releases wrote is
-  still looked for. Needs no setting, no Helm value and no newer Brain.
+  still looked for, and a posted review carries a second hidden line (`claw-review:asked`) with the digest of its comments as they were
+  asked for, so that a retry finds it however the diff has moved their quoted lines since. Needs no setting, no Helm value and no newer
+  Brain.
 - Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
   (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
   attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files

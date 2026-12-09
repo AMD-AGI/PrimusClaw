@@ -976,6 +976,28 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(posted().length, 1);
   });
 
+  test("S42 a retry is found by the comments as they were asked for, however the diff has moved their quoted lines since: the review carries them apart from the placed ones", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1,2 +1,3 @@\n first_line_of_code\n+second_line_of_code\n third_line_of_code" };
+    await add({ coverage: reviewed(core), review: "r1", comments: [{ path: core[0], line: 1, body: "about the last line", existing_code: "third_line_of_code" }] });
+    const args = { event: "REQUEST_CHANGES", body: "One finding.", staged_review: "r1" };
+    assert.equal((await submit(args)).body.status, "submitted");
+    assert.deepEqual(posted()[0]?.body.comments.map((c: any) => c.line), [3]);
+    assert.match(posted()[0]?.body.body, /<!-- claw-review:asked:[0-9a-f]{12}:REQUEST_CHANGES:[0-9a-f]{12} -->/);
+    // The base branch moved the quoted code to line 4, and the coverage sent ahead is stale: neither the line it was given (1) nor the one it was
+    // first placed on (3) nor the one it would be placed on now (4) is the one the marker of the placed comments has.
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1,3 +1,4 @@\n first_line_of_code\n+inserted_line_of_code\n+second_line_of_code\n third_line_of_code" };
+    e.gh.files[1] = { ...e.gh.files[1]!, patch: "@@ -1,2 +1,3 @@\n a\n+b-from-another-base\n c" };
+    const retry = await submit(args);
+    assert.equal(retry.body.status, "already_submitted", retry.text);
+    assert.equal(posted().length, 1);
+    // Fresh coverage given directly does not make it a second review either.
+    const direct = await submit({ ...args, coverage: reviewed(core) });
+    assert.equal(direct.body.status, "already_submitted", direct.text);
+    assert.equal(posted().length, 1);
+  });
+
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
     e = await reviewEnv({}, { coverage: "strict" });
     const { core } = synthetic({ core: 2, tests: 0 });

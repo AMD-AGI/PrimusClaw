@@ -331,6 +331,8 @@ const TRANSIENT_REFUSALS = new Set(["too_many_concurrent", "rate_limited", "gith
 export const MAX_PENDING_CONFIRMATIONS = 30;
 /** The hidden line in a review's footer that names the run; a retry looks for it. The prefix an earlier release wrote is still looked for (legacy-names.ts). */
 const RUN_MARKER_PREFIX = "claw-review:run";
+/** The second hidden line of a review: the run, the event and a digest of the comments as they were asked for, on the lines they were given. */
+const ASKED_MARKER_PREFIX = "claw-review:asked";
 const REVIEW_EVENTS: readonly ReviewEvent[] = ["COMMENT", "REQUEST_CHANGES", "APPROVE"];
 /**
  * GitHub works a pull request's merge state out asynchronously: it reads UNKNOWN while it computes, and BLOCKED until
@@ -1117,14 +1119,11 @@ export class GithubReview {
     if (o.event === "APPROVE") this.requireNotAuthor(ctx, pr, "an approval");
     // The same review, sent again after its answer was lost, is found before anything that can change after a post is asked of it (the diff its
     // comments sit in, the coverage sent ahead, the notes the check keeps): it is already out, and refusing it for what has changed since would
-    // say that nothing was posted. A re-review leaves out comments that repeat an open finding, which only the placed comments say: it is looked
-    // for again further on.
+    // say that nothing was posted. It is found by the comments as they were asked for, which the review carries apart from the placed ones.
     let prior: Array<{ id?: number; body?: string; html_url?: string }> | undefined;
-    let continued = false;
     if (o.earlyRetry && !o.confirmation) {
       prior = await this.listReviews<{ id?: number; body?: string; html_url?: string }>(ctx, ref);
-      continued = (this.deps.continuationOf ? await this.deps.continuationOf(ctx.actor.sessionId) : null)?.findings.length ? true : false;
-      const found = continued ? undefined : this.priorAsked(ctx, pr, o.event, o.text, o.rawComments, prior);
+      const found = this.priorAsked(ctx, pr, o.event, o.text, o.rawComments, prior);
       if (found) return { status: "already_submitted", head_sha: headSha, review_id: found.id ?? null, url: found.html_url ?? null, event: o.event };
     }
     // A held review that its person allowed is posted as it was held: its coverage and its findings were checked before it was held.
@@ -1140,8 +1139,8 @@ export class GithubReview {
     // whatever the deep review's setting is by now: a digest it was held with is kept.
     if (o.confirmation && o.heldDigest) await this.requireSameChange(ctx, ref, repo, pr, o.heldDigest);
     if (prior) {
-      // The comments as they are posted: placed in the diff as it is now (a quoted line may have moved one), and, in a re-review, without those
-      // that repeat a finding of the last review that is still open.
+      // A review that carries no asked marker (one an earlier release made) is found by its comments as they are posted: placed in the diff as it
+      // is now, and, in a re-review, without those that repeat a finding of the last review that is still open.
       const found = this.priorReview(ctx, pr, o.event, o.text, deep ? (await this.newComments(ctx, comments)).kept : comments, prior);
       if (found) return { status: "already_submitted", head_sha: headSha, review_id: found.id ?? null, url: found.html_url ?? null, event: o.event };
     }
@@ -1177,7 +1176,7 @@ export class GithubReview {
         return { ...held, ...this.checkSummary(checked, coverage) };
       }
     }
-    const result = await this.writeReview(ctx, ref, pr, event, text, comments, o.text, prior);
+    const result = await this.writeReview(ctx, ref, pr, event, text, comments, o.text, prior, o.confirmation ? null : this.askedComments(o.rawComments));
     return {
       status: result.status, head_sha: headSha, ...result.detail, ...this.checkSummary(checked, coverage),
       ...(moved.length ? { moved_comments: moved } : {}), ...(repeated.length ? { said_in_body_as_still_open: repeated } : {}),
@@ -2638,19 +2637,31 @@ export class GithubReview {
     return existing.find((r) => typeof r.body === "string" && marker.known.some((m) => (r.body as string).includes(m)));
   }
 
+  /** The comments as they were asked for: where and what, on the lines they were given, before any is placed in the diff as it is (null when they are not a list). */
+  private askedComments(raw: unknown): ReviewComment[] | null {
+    if (raw !== undefined && raw !== null && !Array.isArray(raw)) return null;
+    return (Array.isArray(raw) ? raw : []).map((c) => {
+      const item = (c ?? {}) as Record<string, unknown>;
+      return { path: typeof item.path === "string" ? item.path : "", line: Number(item.line), side: item.side === "LEFT" ? "LEFT" as const : "RIGHT" as const, body: typeof item.body === "string" ? item.body.trim() : "" };
+    });
+  }
+
+  private askedMarker(runId: string, event: string, identity: string, asked: ReviewComment[]): string {
+    return `<!-- ${ASKED_MARKER_PREFIX}:${runId}:${event}:${reviewDigest(identity, asked)} -->`;
+  }
+
   /**
-   * The review already posted under these words and these comments as they were asked for, before they are placed in the diff as it is now: on
-   * the lines they were given, which is where they were posted unless a quoted line moved them (a comment moved is looked for after it is placed).
+   * The review already posted under these words and these comments as they were asked for. A review carries that digest apart from the one of
+   * the comments as they were placed, so a retry finds it however the diff has moved the quoted lines since, and before any gate that can change
+   * after a post is applied.
    */
   private priorAsked(
     ctx: Ctx, pr: PrInfo, event: string, identity: string, raw: unknown, existing: Array<{ id?: number; body?: string; html_url?: string }>,
   ): { id?: number; body?: string; html_url?: string } | undefined {
-    if (raw !== undefined && raw !== null && !Array.isArray(raw)) return undefined;
-    const asked = (Array.isArray(raw) ? raw : []).map((c) => {
-      const item = (c ?? {}) as Record<string, unknown>;
-      return { path: typeof item.path === "string" ? item.path : "", line: Number(item.line), side: item.side === "LEFT" ? "LEFT" as const : "RIGHT" as const, body: typeof item.body === "string" ? item.body.trim() : "" };
-    });
-    return this.priorReview(ctx, pr, event, identity, asked, existing);
+    const asked = this.askedComments(raw);
+    if (asked === null) return undefined;
+    const marker = this.askedMarker(this.runId(ctx, pr.headSha), event, identity, asked);
+    return existing.find((r) => typeof r.body === "string" && (r.body as string).includes(marker));
   }
 
   private markers(runId: string, event: string, identity: string, text: string, comments: ReviewComment[]): { write: string; known: string[] } {
@@ -2704,7 +2715,7 @@ export class GithubReview {
   /** Post one review. Looks for its own marker first (this review, not another of the same kind), so a retry never posts twice. */
   private async writeReview(
     ctx: Ctx, ref: PrRef, pr: PrInfo, event: string, text: string, comments: ReviewComment[], identity: string = text,
-    listed?: Array<{ id?: number; body?: string; html_url?: string }>,
+    listed?: Array<{ id?: number; body?: string; html_url?: string }>, asked?: ReviewComment[] | null,
   ): Promise<{ status: string; detail: Record<string, unknown> }> {
     const runId = this.runId(ctx, pr.headSha);
     const marker = this.markers(runId, event, identity, text, comments);
@@ -2712,7 +2723,7 @@ export class GithubReview {
     const prior = existing.find((r) => typeof r.body === "string" && marker.known.some((m) => (r.body as string).includes(m)));
     if (prior) return { status: "already_submitted", detail: { review_id: prior.id ?? null, url: prior.html_url ?? null, event } };
     const payload = {
-      commit_id: pr.headSha, event, body: `${text}${this.footer(ctx, runId, marker.write)}`,
+      commit_id: pr.headSha, event, body: `${text}${this.footer(ctx, runId, marker.write)}${asked ? `\n${this.askedMarker(runId, event, identity, asked)}` : ""}`,
       ...(comments.length ? { comments: comments.map((c) => ({ path: c.path, line: c.line, side: c.side, body: c.body })) } : {}),
     };
     if (!ctx.settings.writesEnabled) {

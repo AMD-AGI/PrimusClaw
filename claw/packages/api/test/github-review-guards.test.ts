@@ -996,7 +996,7 @@ describe("N names: the footer, the marker and the repository's configuration fil
   test("N2 a review is marked with the neutral prefix, and only with that", async () => {
     e = await fresh();
     await submit();
-    assert.match(body(), /\n<!-- claw-review:run:[0-9a-f]{12}:COMMENT:[0-9a-f]{12} -->$/);
+    assert.match(body(), /\n<!-- claw-review:run:[0-9a-f]{12}:COMMENT:[0-9a-f]{12} -->\n<!-- claw-review:asked:[0-9a-f]{12}:COMMENT:[0-9a-f]{12} -->$/);
     assert.equal(body().includes(LEGACY_RUN_MARKER_PREFIX), false);
   });
 

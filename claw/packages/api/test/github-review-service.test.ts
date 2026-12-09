@@ -377,7 +377,7 @@ describe("S reviews", () => {
       { path: "src/app.ts", line: 3, side: "RIGHT", body: "This drops the error." },
       { path: "src/app.ts", line: 2, side: "LEFT", body: "Why was this removed?" },
     ]);
-    assert.match(w[0]?.body.body, /^Looks fine\.\n\n---\nReviewed by Claw on behalf of bob \(requested by Alice A\), run [0-9a-f]{12}\n<!-- claw-review:run:[0-9a-f]{12}:COMMENT:[0-9a-f]{12} -->$/);
+    assert.match(w[0]?.body.body, /^Looks fine\.\n\n---\nReviewed by Claw on behalf of bob \(requested by Alice A\), run [0-9a-f]{12}\n<!-- claw-review:run:[0-9a-f]{12}:COMMENT:[0-9a-f]{12} -->\n<!-- claw-review:asked:[0-9a-f]{12}:COMMENT:[0-9a-f]{12} -->$/);
     assert.doesNotMatch(w[0]?.body.body, /[\u{1F300}-\u{1FAFF}]/u);
   });
 
@@ -444,7 +444,7 @@ describe("S2 one review is not another of the same kind", () => {
         assert.equal(posted() - before, 2, `${name} ${event}`);
         // What GitHub got for the second is what the model sent, in full.
         const last = e.gh.reviews[e.gh.reviews.length - 1] as any;
-        assert.match(String(last.body), /<!-- claw-review:run:[0-9a-f]{12}:[A-Z_]+:[0-9a-f]{12} -->$/, name);
+        assert.match(String(last.body), /<!-- claw-review:run:[0-9a-f]{12}:[A-Z_]+:[0-9a-f]{12} -->\n<!-- claw-review:asked:[0-9a-f]{12}:[A-Z_]+:[0-9a-f]{12} -->$/, name);
       }
     }
   });
