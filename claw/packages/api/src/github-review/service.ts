@@ -1139,8 +1139,9 @@ export class GithubReview {
     // A held review is posted against the change whose coverage was checked, after its comments are found still in the diff (that refusal is older),
     // whatever the deep review's setting is by now: a digest it was held with is kept.
     if (o.confirmation && o.heldDigest) await this.requireSameChange(ctx, ref, repo, pr, o.heldDigest);
-    if (continued && prior) {
-      // (the comments a re-review posts: those that repeat a finding of the last review that is still open are left out)
+    if (prior) {
+      // The comments as they are posted: placed in the diff as it is now (a quoted line may have moved one), and, in a re-review, without those
+      // that repeat a finding of the last review that is still open.
       const found = this.priorReview(ctx, pr, o.event, o.text, deep ? (await this.newComments(ctx, comments)).kept : comments, prior);
       if (found) return { status: "already_submitted", head_sha: headSha, review_id: found.id ?? null, url: found.html_url ?? null, event: o.event };
     }

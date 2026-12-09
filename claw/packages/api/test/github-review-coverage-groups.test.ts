@@ -961,6 +961,21 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal((await submit({ ...args, body: "Another." })).body.reason, "comments_outside_diff");
   });
 
+  test("S41 a retry of a review whose comment a quoted line moved is found after the comment is placed, before the coverage sent ahead is asked of it", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1,2 +1,3 @@\n first_line_of_code\n+second_line_of_code\n third_line_of_code" };
+    await add({ coverage: reviewed(core), review: "r1", comments: [{ path: core[0], line: 1, body: "about the last line", existing_code: "third_line_of_code" }] });
+    const args = { event: "REQUEST_CHANGES", body: "One finding.", staged_review: "r1" };
+    assert.equal((await submit(args)).body.status, "submitted");
+    assert.deepEqual(posted()[0]?.body.comments.map((c: any) => c.line), [3], "the quoted line moved it from line 1 to line 3");
+    // Another file changes under the same head commit, so the coverage sent ahead is stale; the retry must still be found.
+    e.gh.files[1] = { ...e.gh.files[1]!, patch: "@@ -1,2 +1,3 @@\n a\n+b-from-another-base\n c" };
+    const retry = await submit(args);
+    assert.equal(retry.body.status, "already_submitted", retry.text);
+    assert.equal(posted().length, 1);
+  });
+
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
     e = await reviewEnv({}, { coverage: "strict" });
     const { core } = synthetic({ core: 2, tests: 0 });
