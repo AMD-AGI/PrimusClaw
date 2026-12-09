@@ -58,6 +58,8 @@
 #   EGRESS_ENABLED=true                       # enable EnvD egress enforcement
 #   EGRESS_EXTRA_BLOCKED_CIDRS=               # comma-separated additional CIDRs
 #                                             # one of the two above MUST be provided
+#   SANDBOX_EGRESS_LLM_HOSTS=                 # comma-separated hosts egress-controlled sandboxes may reach under llm-only;
+#                                             # unset = the hosts of Ingress conductor-litellm in namespace primus-safe, if present
 #   CONTROLPLANE_INGRESS_CIDRS=               # comma-separated CIDRs the control plane also admits
 #                                             # (host-network gateways, node overlay addresses; see
 #                                             # controlplane.networkPolicy in values.yaml). Unset = pods only
@@ -135,6 +137,7 @@ HELM_INSTALL_DIR="${HELM_INSTALL_DIR:-${HOME}/.local/bin}"
 DRY_RUN="${DRY_RUN:-false}"
 EGRESS_ENABLED="${EGRESS_ENABLED:-true}"
 EGRESS_EXTRA_BLOCKED_CIDRS="${EGRESS_EXTRA_BLOCKED_CIDRS:-}"
+SANDBOX_EGRESS_LLM_HOSTS="${SANDBOX_EGRESS_LLM_HOSTS:-}"
 CONTROLPLANE_INGRESS_CIDRS="${CONTROLPLANE_INGRESS_CIDRS:-}"
 SANDBOX_EXTRA_CA_CONFIGMAP="${SANDBOX_EXTRA_CA_CONFIGMAP:-}"
 SANDBOX_EXTRA_CA_NAMESPACES="${SANDBOX_EXTRA_CA_NAMESPACES:-default}"
@@ -282,6 +285,26 @@ dns_name_ok() {
         domain) [[ "${value}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] ;;
         *) return 1 ;;
     esac
+}
+
+# resolve_egress_llm_hosts validates SANDBOX_EGRESS_LLM_HOSTS. When it is unset, it takes the hosts
+# of the LiteLLM Ingress (conductor-litellm in primus-safe); with no such Ingress it stays empty.
+resolve_egress_llm_hosts() {
+    local host raw hosts=()
+    if [[ -z "${SANDBOX_EGRESS_LLM_HOSTS}" ]]; then
+        raw="$(kubectl -n primus-safe get ingress conductor-litellm \
+            -o jsonpath='{range .spec.rules[*]}{.host}{"\n"}{end}' 2>/dev/null || true)"
+        SANDBOX_EGRESS_LLM_HOSTS="$(printf '%s\n' "${raw}" | tr 'A-Z' 'a-z' | awk 'NF && !seen[$0]++' | paste -sd, -)"
+        if [[ -n "${SANDBOX_EGRESS_LLM_HOSTS}" ]]; then
+            log "Egress LLM hosts taken from Ingress conductor-litellm: ${SANDBOX_EGRESS_LLM_HOSTS}"
+        fi
+    fi
+    [[ -n "${SANDBOX_EGRESS_LLM_HOSTS}" ]] || return 0
+    IFS=, read -r -a hosts <<< "${SANDBOX_EGRESS_LLM_HOSTS}"
+    for host in "${hosts[@]}"; do
+        dns_name_ok "${host}" domain \
+            || err "SANDBOX_EGRESS_LLM_HOSTS must list lowercase DNS names, got ${host}"
+    done
 }
 
 # validate_image_list checks a comma-separated list of distinct container image references named by var.
@@ -697,6 +720,7 @@ if [[ "${DRY_RUN}" != "true" ]]; then
 fi
 ensure_helm
 kubectl cluster-info >/dev/null 2>&1 || err "kubectl cannot reach cluster, check kubeconfig/context"
+resolve_egress_llm_hosts
 
 CTX="$(kubectl config current-context 2>/dev/null || echo '<unknown>')"
 
@@ -744,6 +768,7 @@ log "Release:         ${RELEASE}"
 log "Image:           ${CONTROLPLANE_REPOSITORY}:${CONTROLPLANE_TAG}"
 log "Envd injector:   ${ENVD_INJECTOR_IMAGE}"
 log "Envd keys:       ${ENVD_KEY_SOURCE}"
+log "Egress LLM hosts: ${SANDBOX_EGRESS_LLM_HOSTS:-<none>}"
 log "Dry-run:         ${DRY_RUN}"
 
 # ── Step 1: CRDs ──────────────────────────────────────────────────────────────
@@ -952,6 +977,7 @@ fi
 [[ -n "${IDENTITY_CLIENT_SECRET_NAME}" ]] && HELM_ARGS+=( --set-string "controlplane.config.identity.clientSecret=${IDENTITY_CLIENT_SECRET_NAME}" )
 [[ -n "${SANDBOX_CLUSTER_ID}" ]] && HELM_ARGS+=( --set-string "router.config.clusterId=${SANDBOX_CLUSTER_ID}" )
 [[ -n "${NAMESPACE_SELECTOR}" ]] && HELM_ARGS+=( --set-string "router.config.namespaceSelector=${NAMESPACE_SELECTOR//,/\\,}" )
+[[ -n "${SANDBOX_EGRESS_LLM_HOSTS}" ]] && HELM_ARGS+=( --set-string "controlplane.config.egressLlmHosts=${SANDBOX_EGRESS_LLM_HOSTS//,/\\,}" )
 [[ -n "${E2B_LABEL_KEY_PREFIXES}" ]] && HELM_ARGS+=( --set-string "controlplane.config.e2bLabelKeyPrefixes=${E2B_LABEL_KEY_PREFIXES//,/\\,}" )
 [[ -n "${E2B_OWNER_POLICY_CONFIGMAP}" ]] && HELM_ARGS+=( --set-string "controlplane.config.identity.ownerPolicyConfigMap=${E2B_OWNER_POLICY_CONFIGMAP}" )
 if [[ -n "${CONTROLPLANE_REPLICAS}" ]]; then
