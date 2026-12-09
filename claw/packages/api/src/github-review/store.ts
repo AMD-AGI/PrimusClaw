@@ -131,6 +131,7 @@ export const GITHUB_REVIEW_SCHEMA_SQL = [
       texts       JSONB NOT NULL DEFAULT '{}'::jsonb,
       sealed      JSONB NOT NULL DEFAULT '[]'::jsonb,
       coverage_digest TEXT,
+      busy_until  TIMESTAMPTZ,
       version     INTEGER NOT NULL DEFAULT 0,
       created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),

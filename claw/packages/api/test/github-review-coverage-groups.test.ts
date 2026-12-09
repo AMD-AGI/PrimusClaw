@@ -238,7 +238,7 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
   const submit = (over: Record<string, unknown> = {}) => e.service.submitReview(e.actor, { pr: PR, head_sha: HEAD, event: "COMMENT", body: "Read all of it.", risk_judgement: LOW, ...over });
   const reviewed = (paths: string[]) => paths.map((path) => ({ path, status: "reviewed" }));
   const chunks = <T,>(list: T[], n: number): T[][] => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
-  const staged = async () => (await e.sql("SELECT coverage, texts, sealed, coverage_digest, plan IS NOT NULL AS has_plan FROM claw_github_review_drafts"));
+  const staged = async () => (await e.sql("SELECT coverage, texts, sealed, coverage_digest, busy_until, plan IS NOT NULL AS has_plan FROM claw_github_review_drafts"));
 
   /** A pull request of this many files: the core code in many directories, and the rest tests, documents and generated code. */
   function synthetic(spec: { core: number; tests: number; docs?: number; generated?: number }): { core: string[]; all: string[] } {
@@ -522,7 +522,7 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.deepEqual(moved.refused.map((x) => x.files), [["tests/a.test.ts"]], "it was moved from a file that is not a test");
   });
 
-  test("S17 a set a review is carrying cannot be changed while it is being made: a call that arrives then is refused, and the review carries exactly what it read", async () => {
+  test("S17 a draft a review is carrying cannot be changed while it is being made: a call that arrives then is refused, and the review carries exactly what it read", async () => {
     let during: (() => Promise<any>) | null = null;
     let refusedDuring: any = null;
     e = await reviewEnv({}, { coverage: "strict", deps: { completeFindingCheck: async () => { const f = during; during = null; if (f) refusedDuring = await f(); return "```json\n{\"findings\":[]}\n```"; } } });
@@ -534,7 +534,7 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     const args = { event: "REQUEST_CHANGES", body: "One finding.", staged_review: "r1" };
     const o = await submit(args);
     assert.equal(o.body.status, "submitted", o.text);
-    assert.equal(refusedDuring.body.reason, "review_name_used", "the set was sealed in the write the review's read was made from");
+    assert.equal(refusedDuring.body.reason, "write_in_progress", "the draft is marked busy in the write the review's read was made from");
     assert.deepEqual(posted()[0]?.body.comments.map((x: any) => x.body), ["first finding"]);
     assert.deepEqual((await staged())[0]?.texts.r1.comments.map((x: any) => x.body), ["first finding"]);
     assert.equal((await submit(args)).body.status, "already_submitted", "the same review sent again carries the same, and finds the one it posted");
@@ -786,19 +786,23 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal((await submit({ event: "APPROVE" })).body.status, "submitted");
   });
 
-  test("S33 a refusal of a review sent again does not lift a seal that was there before it: the first of them may have been posted", async () => {
+  test("S33 a refusal of a review sent again does not lift a seal that was there before it: the first try may have posted a review that GitHub has not listed", async () => {
     e = await reviewEnv({}, { coverage: "strict" });
     const { core } = synthetic({ core: 2, tests: 0 });
     const c = (line: number, body: string) => ({ path: core[0], line, body });
     await add({ coverage: reviewed(core), review: "r1", comments: [c(2, "first finding")] });
     const args = { event: "REQUEST_CHANGES", body: "One finding.", staged_review: "r1" };
-    assert.equal((await submit(args)).body.status, "submitted");
-    // The answer was lost; before the retry the base branch changed under the head commit, and the retry is refused.
+    // The first try ends in an error that does not say whether GitHub took the review: the set stays as the review carried it.
+    e.gh.fail["/repos/AMD-AGI/demo/pulls/7/reviews"] = { status: 502, message: "bad gateway", method: "POST" };
+    assert.equal((await submit(args)).body.reason, "github_error");
+    delete e.gh.fail["/repos/AMD-AGI/demo/pulls/7/reviews"];
+    assert.equal((await staged())[0]?.sealed[0], "r1");
+    // Before the retry the base branch changed under the head commit, and the retry is refused: that refusal does not lift a seal it did not put there.
     e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1,2 +1,3 @@\n a\n+b-from-another-base\n c" };
     assert.equal((await submit(args)).body.reason, "coverage_stale");
     assert.equal((await staged())[0]?.sealed[0], "r1", "the set is still the set of the review that may have been posted");
     assert.equal((await add({ review: "r1", comments: [c(3, "changed")], restart_comments: true })).body.reason, "review_name_used");
-    // A review that this call sealed and that was refused lifts its own seal (S28).
+    assert.equal(e.gh.reviews.length, 0, "GitHub took no review");
   });
 
   test("S34 a held approval is posted only against the change whose coverage was checked when it was held", async () => {
@@ -837,23 +841,42 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(posted().length, 0);
   });
 
-  test("S36 a review is posted only from the draft it read: what changes it meanwhile stops the review, and nothing is posted", async () => {
+  test("S36 a draft a review is being made from is not changed: a call that arrives meanwhile is refused with nothing kept, a second review is refused too, and the mark is gone when the review is out", async () => {
     let during: (() => Promise<any>) | null = null;
-    let answered: any = null;
-    e = await reviewEnv({}, { coverage: "strict", deps: { completeFindingCheck: async () => { const f = during; during = null; if (f) answered = await f(); return "```json\n{\"findings\":[]}\n```"; } } });
+    const answered: any[] = [];
+    e = await reviewEnv({}, { coverage: "strict", deps: { completeFindingCheck: async () => { const f = during; during = null; if (f) answered.push(await f()); return "```json\n{\"findings\":[]}\n```"; } } });
     const { core } = synthetic({ core: 2, tests: 3 });
     const c = (line: number, body: string) => ({ path: core[0], line, body });
     await add({ coverage: [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read" }], review: "r1", comments: [c(2, "a finding")] });
-    // While the approval is being made, a call says the tests were skipped after all.
-    during = () => add({ coverage: [{ group: "tests/**", status: "skipped", note: "not read after all" }] });
+    // While the approval is being made, a call says the tests were skipped after all, and a second review is asked for.
+    during = async () => [await add({ coverage: [{ group: "tests/**", status: "skipped", note: "not read after all" }] }), await submit({ event: "COMMENT", body: "Meanwhile.", staged_review: "r1" })];
     const approve = await submit({ event: "APPROVE", staged_review: "r1" });
-    assert.equal(answered.isError, false, answered.text);
-    assert.equal(approve.body.reason, "draft_changed", approve.text);
-    assert.equal(posted().length, 0);
-    // Sent again, the approval is made from the draft as it is, and is refused for what it says.
-    assert.equal((await submit({ event: "APPROVE", staged_review: "r1" })).body.reason, "coverage_incomplete");
-    // The seal this call put on r1 was lifted with the refusal.
-    assert.equal((await staged())[0]?.sealed.length, 0);
+    assert.equal(approve.body.status, "submitted", approve.text);
+    assert.deepEqual(answered[0].map((r: any) => r.body.reason), ["write_in_progress", "write_in_progress"]);
+    assert.match(posted()[0]?.body.body, /\*\*Reviewed as groups\*\*/, "the review was made from the draft it read");
+    assert.equal((await staged())[0]?.coverage["g:tests/**"].status, "reviewed", "and nothing of the call that came meanwhile was kept");
+    // The review is out and the draft is free.
+    assert.equal((await add({ coverage: [{ group: "tests/**", status: "skipped", note: "not read after all" }] })).isError, false);
+    // A call that died leaves the mark, which lapses by itself.
+    await e.sql("UPDATE claw_github_review_drafts SET busy_until = NOW() + INTERVAL '5 minutes'");
+    assert.equal((await add({ coverage: reviewed(core) })).body.reason, "write_in_progress");
+    await e.sql("UPDATE claw_github_review_drafts SET busy_until = NOW() - INTERVAL '1 second'");
+    assert.equal((await add({ coverage: reviewed(core) })).isError, false);
+  });
+
+  test("S36b a review sent again after it was posted is found before the coverage sent ahead is asked of it, whatever coverage says by then", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 3 });
+    await add({ coverage: [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read" }], review: "r1", comments: [{ path: core[0], line: 2, body: "a finding" }] });
+    const args = { event: "APPROVE", staged_review: "r1" };
+    assert.equal((await submit(args)).body.status, "submitted");
+    // The answer was lost; before the retry a call says the tests were skipped, and the approval would now be refused for that.
+    assert.equal((await add({ coverage: [{ group: "tests/**", status: "skipped", note: "not read after all" }] })).isError, false);
+    const retry = await submit(args);
+    assert.equal(retry.body.status, "already_submitted", retry.text);
+    assert.equal(posted().length, 1);
+    // A different review of the same head is made from the draft as it is now.
+    assert.equal((await submit({ event: "APPROVE", body: "Another.", staged_review: "r1" })).body.reason, "coverage_incomplete");
   });
 
   test("S37 a review sent again finds the review it posted whatever coverage says by then: the marker is of the review's own words and comments, not of the body the service composed", async () => {

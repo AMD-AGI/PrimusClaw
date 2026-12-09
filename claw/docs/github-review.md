@@ -941,9 +941,13 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     diff now (the base branch changed). A call whose entries were read against another change than
     the entries kept is refused and keeps nothing, and `restart_coverage` replaces the entries and
     reads the changed files again, so it is how coverage of a change that has moved on is begun
-    anew; a restart that is refused leaves the old entries with their own digest. A review is posted
-    only from the draft it read: a call that changed the draft while the review was being made stops
-    it (`draft_changed`, nothing posted, and the call sent again is made from the draft as it is). A
+    anew; a restart that is refused leaves the old entries with their own digest. A review that is
+    made from the draft marks it busy in the same version-checked write its read is made from, and
+    nothing changes under it until it ends: a call that sends something ahead meanwhile, and a second
+    review, are refused (`write_in_progress`, nothing kept). The mark goes when the review ends and
+    lapses by itself after 5 minutes for a call that died. A review made from a draft also finds the
+    review it already posted before it applies the gates that can change after a post (the coverage
+    sent ahead), so a retry after a lost answer is told `already_submitted` and not refused. A
     held approval of
     a deep review records the digest of the change its coverage was checked against, and its
     confirmation is posted only against that change (otherwise `coverage_stale`, and the
