@@ -398,12 +398,24 @@ describe("F what GitHub can answer", () => {
   test("F2b a refusal and then a rate limit, with nothing approved, is GitHub's rate limit with the refused run named, and nothing else is tried", async () => {
     fromFork([held(501), held(502), held(503)]);
     e.gh.fail["/repos/AMD-AGI/demo/actions/runs/501/approve"] = { status: 404, message: "Not Found", method: "POST" };
-    e.gh.fail["/repos/AMD-AGI/demo/actions/runs/502/approve"] = { status: 429, message: "slow down", method: "POST" };
+    e.gh.fail["/repos/AMD-AGI/demo/actions/runs/502/approve"] = { status: 429, message: "slow down", method: "POST", headers: { "retry-after": "30" } };
     const o = await approve();
     assert.equal(o.isError, true);
-    assert.equal(reason(o), "github_not_found", "the first refusal gives the code, as for any other call");
+    assert.equal(reason(o), "github_rate_limited", "what ended the call is what the caller has to know");
+    assert.equal(o.body.retry_after_seconds, 30);
     assert.deepEqual(o.body.failed_runs, [{ run_id: 501, github_status: 404 }, { run_id: 502, github_status: 429 }]);
+    assert.equal(o.body.github_status, 429);
     assert.equal(e.gh.approvals.length, 2, "503 is not tried after the rate limit");
+  });
+
+  test("F2c refusals alone, none a rate limit, give the first one's code with every run named", async () => {
+    fromFork([held(501), held(502)]);
+    e.gh.fail["/repos/AMD-AGI/demo/actions/runs/501/approve"] = { status: 404, message: "Not Found", method: "POST" };
+    e.gh.fail["/repos/AMD-AGI/demo/actions/runs/502/approve"] = { status: 403, message: "This workflow run is not waiting for approval", method: "POST" };
+    const o = await approve();
+    assert.equal(reason(o), "github_not_found");
+    assert.deepEqual(o.body.failed_runs, [{ run_id: 501, github_status: 404 }, { run_id: 502, github_status: 403 }]);
+    assert.equal(e.gh.approvals.length, 2);
   });
 
   test("F3 a rate limit stops the rest: what was approved is said, nothing else is tried", async () => {

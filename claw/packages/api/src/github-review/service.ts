@@ -932,6 +932,7 @@ export class GithubReview {
     const failed: Array<{ run_id: number; github_status: number }> = [];
     const unconfirmed: number[] = [];
     let first: GithubError | null = null;
+    let limited: GithubError | null = null;
     for (const id of batch) {
       try {
         await ctx.client.request("POST", repoPath(ref, `/actions/runs/${id}/approve`));
@@ -948,18 +949,23 @@ export class GithubReview {
         failed.push({ run_id: id, github_status: err.status });
         first ??= err;
         // A rate limit would refuse the rest as well; a refusal of one run (it ended, or was approved meanwhile) does not.
-        if (err.rateLimited) break;
+        if (err.rateLimited) {
+          limited = err;
+          break;
+        }
       }
     }
     if (approved.length === 0 && unconfirmed.length > 0) {
       throw new Refusal("ci_approval_unconfirmed", "GitHub did not say whether the workflow run was approved (no answer, or an error of its own), so it is not known that CI started: look at the pull request's checks before anything else is tried, and do not call this again blindly. Say that it is not known whether CI was started.", { unconfirmed_runs: unconfirmed, failed_runs: failed });
     }
-    if (approved.length === 0 && first) {
+    // What ended the loop, when it ended it, is what a caller has to know (a rate limit says when to come back); else the first refusal.
+    const why = limited ?? first;
+    if (approved.length === 0 && why) {
       // GitHub's own refusal, in GitHub's words and with the codes `errorOutcome` gives it, with every run it was given for named.
-      const code = first.rateLimited ? "github_rate_limited" : first.status === 404 ? "github_not_found" : "github_error";
-      throw new Refusal(code, first.message, {
-        github_status: first.status, github_request_id: first.requestId, failed_runs: failed,
-        ...(first.retryAfterSeconds ? { retry_after_seconds: first.retryAfterSeconds } : {}),
+      const code = why.rateLimited ? "github_rate_limited" : why.status === 404 ? "github_not_found" : "github_error";
+      throw new Refusal(code, why.message, {
+        github_status: why.status, github_request_id: why.requestId, failed_runs: failed,
+        ...(why.retryAfterSeconds ? { retry_after_seconds: why.retryAfterSeconds } : {}),
       });
     }
     return {
