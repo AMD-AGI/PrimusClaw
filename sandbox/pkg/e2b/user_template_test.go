@@ -97,7 +97,7 @@ func TestIdentityKeyUserTemplates(t *testing.T) {
 }
 
 // TestGrantKeyUserTemplates checks that a grant key runs only the templates of
-// its role: a user template of the grant user or a public one is 404.
+// its role: a user template of the grant user or a public one is 403.
 func TestGrantKeyUserTemplates(t *testing.T) {
 	svc, runner, keys, cl := testPlaneWithClient(t, 600, []int32{1}, 4, `{}`, []string{"pool-gpu-2"})
 	key := keys["measurement"]
@@ -107,7 +107,7 @@ func TestGrantKeyUserTemplates(t *testing.T) {
 
 	for _, id := range []string{"g-own", "g-public", "missing"} {
 		_, _, err := svc.Create(ctx, key, CreateBody{TemplateID: id})
-		wantNotFound(t, err, id)
+		wantOp(t, err, http.StatusForbidden, "template_not_allowed")
 	}
 	if len(runner.created) != 0 {
 		t.Fatalf("grant key started %d sandboxes from user templates", len(runner.created))

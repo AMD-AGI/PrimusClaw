@@ -810,9 +810,11 @@ func TestReplayMarksAPreferredNode(t *testing.T) {
 
 // A caller may not set agent-sandbox.io/preferred-node; preferred-node is its own key.
 func TestPreferredNodeMetadataIsReserved(t *testing.T) {
-	md := callerMetadata(map[string]string{preferredNodeMetadata: "true", "preferred-node": "true"})
-	if _, ok := md[preferredNodeMetadata]; ok || md["preferred-node"] != "true" {
-		t.Fatalf("metadata=%v", md)
+	if err := checkCallerMetadata(map[string]string{preferredNodeMetadata: "true"}); !grant.IsReason(err, "metadata_reserved") {
+		t.Fatalf("err=%v", err)
+	}
+	if err := checkCallerMetadata(map[string]string{"preferred-node": "true"}); err != nil {
+		t.Fatalf("unprefixed key err=%v", err)
 	}
 }
 
@@ -948,8 +950,17 @@ func TestListFiltersHyperloomMetadata(t *testing.T) {
 func TestCreateKeepsFreeFormMetadataAndRefusesEnvAndTimeout(t *testing.T) {
 	svc, _, keys := testPlane(t, 600, []int32{1, 8}, 4)
 	key := keys["measurement"]
-	md := map[string]string{"node-name": "n1", "idempotency-key": "once", "other": "x",
-		nodeNameMetadata: "n1", signingPublicKeyMetadata: "pem", ownerUserMetadata: "u-1"}
+	md := map[string]string{"node-name": "n1", "idempotency-key": "once", "other": "x"}
+	for _, k := range []string{nodeNameMetadata, signingPublicKeyMetadata, ownerUserMetadata} {
+		forged := map[string]string{k: "x"}
+		for name, value := range md {
+			forged[name] = value
+		}
+		_, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: forged})
+		if !grant.IsReason(err, "metadata_reserved") {
+			t.Fatalf("platform metadata %s err=%v", k, err)
+		}
+	}
 	created, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1", Metadata: md})
 	if err != nil {
 		t.Fatalf("free-form metadata err=%v", err)
@@ -961,11 +972,6 @@ func TestCreateKeepsFreeFormMetadataAndRefusesEnvAndTimeout(t *testing.T) {
 	for _, k := range []string{"node-name", "idempotency-key", "other"} {
 		if got.Metadata[k] != md[k] {
 			t.Fatalf("metadata %s=%q", k, got.Metadata[k])
-		}
-	}
-	for _, k := range []string{nodeNameMetadata, signingPublicKeyMetadata, ownerUserMetadata} {
-		if got.Metadata[k] == md[k] {
-			t.Fatalf("platform metadata %s kept the caller value", k)
 		}
 	}
 	_, _, err = svc.Create(context.Background(), key, CreateBody{TemplateID: "runner"})

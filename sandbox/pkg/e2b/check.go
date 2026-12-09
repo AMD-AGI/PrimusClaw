@@ -452,22 +452,22 @@ var reservedMetadataKeys = map[string]struct{}{
 	"ssh-key-sealed":     {},
 }
 
-// callerMetadata returns md without the reserved agent-sandbox.io/ keys, which
-// only the platform writes. Every other key is kept as given.
-func callerMetadata(md map[string]string) map[string]string {
-	var out map[string]string
-	for key, value := range md {
+// checkCallerMetadata refuses md with 403 metadata_reserved when it sets a
+// reserved agent-sandbox.io/ key, which only the platform writes.
+func checkCallerMetadata(md map[string]string) error {
+	var reserved []string
+	for key := range md {
 		if name, ok := strings.CutPrefix(key, metadataPrefix); ok {
-			if _, reserved := reservedMetadataKeys[name]; reserved {
-				continue
+			if _, found := reservedMetadataKeys[name]; found {
+				reserved = append(reserved, key)
 			}
 		}
-		if out == nil {
-			out = make(map[string]string, len(md))
-		}
-		out[key] = value
 	}
-	return out
+	if len(reserved) == 0 {
+		return nil
+	}
+	sort.Strings(reserved)
+	return grant.Op(http.StatusForbidden, "metadata_reserved", strings.Join(reserved, ", ")+" is written by the platform")
 }
 
 type resolvedTemplate struct {
@@ -533,7 +533,26 @@ func resolveTemplate(snap grant.Snapshot, role, requested string) (resolvedTempl
 	if len(matches) > 1 {
 		return resolvedTemplate{}, grant.Op(http.StatusForbidden, "template_not_allowed", requested+" matches more than one gpu size")
 	}
+	if grantHoldsTemplate(snap, requested) {
+		return resolvedTemplate{}, grant.Op(http.StatusForbidden, "template_not_allowed", requested+" is not a template of role "+role)
+	}
 	return resolvedTemplate{}, grant.TemplateNotFound(requested)
+}
+
+// grantHoldsTemplate reports whether requested names a template of the grant,
+// by expanded or short name, under any role.
+func grantHoldsTemplate(snap grant.Snapshot, requested string) bool {
+	for _, cap := range snap.Roles {
+		if contains(cap.Templates, requested) {
+			return true
+		}
+	}
+	for _, tpl := range snap.Templates {
+		if tpl.Name == requested || contains(expandNames(snap.AppRunID, tpl), requested) {
+			return true
+		}
+	}
+	return false
 }
 
 // pendingWait is the time a create waits for the sandbox to run: the caller's

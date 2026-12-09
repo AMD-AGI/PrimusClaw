@@ -419,8 +419,8 @@ func TestSystemAdminReachesEverySandbox(t *testing.T) {
 }
 
 func TestCallerCannotSetOwnerMetadata(t *testing.T) {
-	if md := callerMetadata(map[string]string{ownerUserMetadata: "u-1", "team": "a"}); len(md) != 1 || md["team"] != "a" {
-		t.Fatalf("metadata = %v", md)
+	if err := checkCallerMetadata(map[string]string{ownerUserMetadata: "u-1", "team": "a"}); !grant.IsReason(err, "metadata_reserved") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
