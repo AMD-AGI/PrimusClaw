@@ -1,0 +1,440 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The deep review's coverage for a large pull request: a path group instead of one entry per file, and a review sent in several calls.
+ *
+ *   U  the unit pieces of coverage.ts: which paths may be grouped, what a group pattern matches, how a list with groups is read
+ *   S  through the service: gh_review_add_coverage keeps a run's coverage, comments and notes, gh_review_submit uses them
+ *
+ * A 380-file and a 700-file pull request are made here as the review of #979 met them: most of the files are tests.
+ */
+import assert from "node:assert/strict";
+import test, { after, afterEach, describe } from "node:test";
+import {
+  checkCoverage, coverageFiles, coverageSkipped, coverageText, groupKind, matchGroup, parseGroup,
+} from "../src/github-review/coverage.js";
+import { HEAD, type FakeFile } from "./support/fake-github.js";
+import { PR, closeShared, reviewEnv, type ReviewEnv } from "./support/review-env.js";
+
+const PATCH = "@@ -1,2 +1,3 @@\n a\n+b\n c";
+const file = (path: string, extra: Partial<FakeFile> = {}): FakeFile => ({ filename: path, status: "modified", additions: 1, deletions: 0, patch: PATCH, ...extra });
+const changed = (...paths: string[]) => paths.map((p) => ({ path: p, patch: PATCH }));
+
+describe("U coverage groups", () => {
+  test("U1 which paths may be grouped: tests, generated, vendored, documentation and lock files; never source, configuration or CI, and never a file moved from one", () => {
+    const grouped: Array<[string, string]> = [
+      ["tests/unit/a.test.ts", "test"], ["claw/packages/api/test/support/x.ts", "test"], ["pkg/a_test.go", "test"], ["src/__mocks__/m.ts", "test"],
+      ["docs/guide/a.md", "docs"], ["README.md", "docs"], ["CHANGELOG.md", "docs"],
+      ["api/v1/svc.pb.go", "generated"], ["gen/x_pb2.py", "generated"], ["web/routeTree.gen.ts", "generated"], ["dist/app.min.js", "generated"],
+      ["pkg/zz_generated.deepcopy.go", "generated"], ["web/generated/api.ts", "generated"], ["src/__snapshots__/a.test.ts.snap", "generated"],
+      ["third_party/lib/x.c", "vendored"], ["go/vendor/github.com/a/b/c.go", "vendored"], ["web/node_modules/x/index.js", "vendored"],
+      ["package-lock.json", "lock"], ["a/b/go.sum", "lock"],
+    ];
+    for (const [path, kind] of grouped) assert.equal(groupKind(path), kind, path);
+    for (const path of [
+      "src/app.ts", ".github/workflows/ci.yml", "Dockerfile", "deploy/values.yaml", "claw/packages/api/src/github-review/service.ts", "scripts/release.sh",
+      "src/vendorish.ts", "src/generated_names.ts", "src/mod/testing.ts", "Makefile", "package.json", "src/db/migrations/001.sql",
+    ]) assert.equal(groupKind(path), null, path);
+    // A move is judged by both ends: a source file renamed into tests/ is still a source file.
+    assert.equal(groupKind("tests/moved.test.ts", "src/core.ts"), null);
+    assert.equal(groupKind("docs/new.md", "docs/old.md"), "docs");
+  });
+
+  test("U2 a group is a glob or a directory: * stays in a segment, ** crosses them, a bare or slash-ended name is the directory", () => {
+    const ok = (raw: string) => { const g = parseGroup(raw); assert.equal(g.ok, true, raw); return (g as { pattern: string }).pattern; };
+    assert.equal(ok("tests/**"), "tests/**");
+    assert.equal(ok("tests"), "tests/**");
+    assert.equal(ok("tests/"), "tests/**");
+    assert.equal(ok("./docs/"), "docs/**");
+    assert.equal(ok("**/*.test.ts"), "**/*.test.ts");
+    for (const bad of ["", "   ", "../x/**", "a//b", "src/{a,b}/**", "src/[ab].ts", "a\\b", "!tests/**", "x".repeat(201), "a/./b/**"]) assert.equal(parseGroup(bad).ok, false, JSON.stringify(bad));
+    const m = (pattern: string, path: string) => matchGroup(ok(pattern), path);
+    assert.deepEqual(["tests/a.ts", "tests/x/y/z.ts"].map((p) => m("tests/**", p)), [true, true]);
+    assert.deepEqual(["tests", "src/tests/a.ts", "tests-extra/a.ts"].map((p) => m("tests/**", p)), [false, false, false], "a directory, not a prefix, and not a file of that name");
+    assert.deepEqual(["a.test.ts", "x/y/a.test.ts", "a.test.tsx"].map((p) => m("**/*.test.ts", p)), [true, true, false]);
+    assert.deepEqual(["src/a/gen.ts", "src/a/b/gen.ts"].map((p) => m("src/*/gen.ts", p)), [true, false]);
+    assert.deepEqual(["src/gen.ts", "src/a/b/gen.ts"].map((p) => m("src/**/gen.ts", p)), [true, true]);
+    assert.deepEqual(["docs/a.md", "docs/ab.md"].map((p) => m("docs/?.md", p)), [true, false]);
+    assert.deepEqual(["README.md", "docs/README.md"].map((p) => m("*.md", p)), [true, false], "anchored at the root, like a glob");
+    // The walk never backtracks without bound.
+    const hard = ok(`${"a*".repeat(30)}b`);
+    const started = Date.now();
+    assert.equal(matchGroup(hard, "a".repeat(200)), false);
+    assert.ok(Date.now() - started < 500);
+  });
+
+  const FILES = [
+    ...changed("src/a.ts", "src/b.go"), ...changed("tests/t0.test.ts", "tests/t1.test.ts", "tests/t2.test.ts"),
+    ...changed("docs/guide.md", "package-lock.json"), { path: "img.png" },
+  ];
+  const core = [{ path: "src/a.ts", status: "reviewed" }, { path: "src/b.go", status: "reviewed" }];
+  const group = (g: string, status = "reviewed", note = "read them against the code") => ({ group: g, status, note });
+
+  test("U3 a reviewed group covers the files of its kinds; the core files still need their own entries", () => {
+    const c = checkCoverage(FILES, [...core, group("tests/**"), group("docs/**")]);
+    assert.deepEqual([c.missing, c.skipped, c.refused, c.problems], [[], [], [], []]);
+    assert.deepEqual(c.groups, [
+      { group: "docs/**", status: "reviewed", note: "read them against the code", files: 1 },
+      { group: "tests/**", status: "reviewed", note: "read them against the code", files: 3 },
+    ], "in the order of the patterns, whatever order they were sent in");
+    assert.deepEqual(coverageSkipped(c), 0);
+    // Left out, a core file is still missing however much a group covers.
+    assert.deepEqual(checkCoverage(FILES, [core[0], group("tests/**"), group("docs/**")]).missing, ["src/b.go"]);
+    // A group may also name the files that need no conclusion.
+    assert.deepEqual(checkCoverage(FILES, [...core, group("tests/**"), group("docs/**"), group("**/*.json", "reviewed", "lock files")]).refused, []);
+  });
+
+  test("U4 a group that covers a file of the core code, or no file at all, is refused and covers nothing", () => {
+    for (const g of ["src/**", "**", "*/*.ts", "**/*.go"]) {
+      const c = checkCoverage(FILES, [...core, group("tests/**"), group("docs/**"), group(g)]);
+      assert.equal(c.refused.length, 1, g);
+      assert.equal(c.refused[0]?.group, g);
+      assert.match(c.refused[0]?.reason ?? "", /not tests, generated, vendored, documentation or lock files/);
+      assert.ok((c.refused[0]?.files ?? []).every((p) => p.startsWith("src/") || p === "img.png" || p.endsWith(".ts") || p.endsWith(".go")), g);
+    }
+    assert.deepEqual(checkCoverage(FILES, [...core, group("**")]).refused[0]?.files, ["src/a.ts", "src/b.go", "img.png"], "a file that needs no conclusion is judged too: a group is for what it is, not for what it happens to leave out");
+    const none = checkCoverage(FILES, [...core, group("nowhere/**")]);
+    assert.match(none.refused[0]?.reason ?? "", /matches no changed file/);
+    // What a refused group would have covered is missing.
+    assert.deepEqual(checkCoverage(FILES, [group("src/**"), ...changed("tests/t0.test.ts").map((f) => ({ path: f.path, status: "reviewed" }))]).missing, ["src/a.ts", "src/b.go", "tests/t1.test.ts", "tests/t2.test.ts", "docs/guide.md"]);
+    // A source file moved into tests/ cannot be grouped away.
+    const moved = [{ path: "src/a.ts", patch: PATCH }, { path: "tests/moved.test.ts", previousPath: "src/old.ts", patch: PATCH }];
+    assert.deepEqual(checkCoverage(moved, [{ path: "src/a.ts", status: "reviewed" }, group("tests/**")]).refused[0]?.files, ["tests/moved.test.ts"]);
+  });
+
+  test("U5 an entry for one file beats the group it is in, and a skipped group is not a reviewed one", () => {
+    const one = checkCoverage(FILES, [...core, group("tests/**"), group("docs/**"), { path: "tests/t1.test.ts", status: "skipped", note: "generated at build time" }]);
+    assert.deepEqual(one.skipped, [{ path: "tests/t1.test.ts", note: "generated at build time" }]);
+    assert.deepEqual(one.groups.map((g) => [g.group, g.files]), [["docs/**", 1], ["tests/**", 2]]);
+    assert.equal(coverageSkipped(one), 1);
+    const skipped = checkCoverage(FILES, [...core, group("tests/**", "skipped", "not read"), group("docs/**"), { path: "tests/t0.test.ts", status: "reviewed" }]);
+    assert.deepEqual(skipped.skipped, []);
+    assert.equal(coverageSkipped(skipped), 2, "the other two files of the skipped group");
+    assert.deepEqual(skipped.missing, []);
+    // Two groups on one file: a skipped one counts.
+    const both = checkCoverage(FILES, [...core, group("tests/**"), group("**/*.test.ts", "skipped", "no"), group("docs/**")]);
+    assert.equal(coverageSkipped(both), 3);
+  });
+
+  test("U6 an entry is a path or a group, a group says how it was covered, and the last entry for one key wins", () => {
+    const c = checkCoverage(FILES, [
+      ...core, { group: "tests/**", status: "reviewed" }, { path: "tests/t0.test.ts", group: "tests/**", status: "reviewed", note: "x" }, group("docs/**"),
+      { group: "tests/**", status: "skipped", note: "first said skipped" }, { group: "tests/**", status: "reviewed", note: "then reviewed" },
+    ]);
+    assert.equal(c.problems.length, 2);
+    assert.match(c.problems.join("\n"), /say how the group tests\/\*\* was covered/);
+    assert.match(c.problems.join("\n"), /a path or a group, not both/);
+    assert.deepEqual(c.groups.map((g) => [g.group, g.status, g.note]), [["docs/**", "reviewed", "read them against the code"], ["tests/**", "reviewed", "then reviewed"]]);
+    assert.deepEqual(c.missing, []);
+  });
+
+  test("U6b a review concludes with at most fifty groups: the fifty-first is a problem and covers nothing", () => {
+    const many = Array.from({ length: 51 }, (_, i) => group(`tests/t${"*".repeat(i + 1)}.test.ts`));
+    const c = checkCoverage(FILES, [...core, ...many]);
+    assert.deepEqual(c.problems, ["coverage 52: at most 50 groups in a review"]);
+    assert.equal(c.groups.length, 50);
+    assert.deepEqual(c.refused, []);
+    assert.deepEqual(c.missing, ["docs/guide.md"], "the tests are covered by the fifty, the document by none");
+  });
+
+  test("U7 what the review says of its coverage: nothing when every file was read one by one, groups named, skipped ones counted", () => {
+    const required = coverageFiles(FILES).required.length;
+    assert.equal(coverageText(checkCoverage(FILES, [...core, ...changed("tests/t0.test.ts", "tests/t1.test.ts", "tests/t2.test.ts", "docs/guide.md").map((f) => ({ path: f.path, status: "reviewed" }))]), required), "");
+    const text = coverageText(checkCoverage(FILES, [...core, group("tests/**"), group("docs/**", "skipped", "left to the docs owner")]), required);
+    assert.equal(text, [
+      "**Not reviewed** (5 of 6 changed files were):",
+      "- group `docs/**` (1 file): left to the docs owner",
+      "",
+      "**Reviewed as groups** (3 of 6 changed files, the rest one by one):",
+      "- `tests/**` (3 files): read them against the code",
+    ].join("\n"));
+  });
+});
+
+describe("S gh_review_add_coverage and gh_review_submit", () => {
+  let e: ReviewEnv;
+  afterEach(async () => { await e?.close(); });
+  after(closeShared);
+
+  const LOW = { level: "low", reason: "an ordinary change" };
+  const posted = () => e.gh.writes.filter((w) => w.path === "/repos/AMD-AGI/demo/pulls/7/reviews");
+  const filesReads = () => e.gh.calls.filter((c) => c.method === "GET" && c.path === "/repos/AMD-AGI/demo/pulls/7/files").length;
+  const add = (over: Record<string, unknown>, actor = e.actor) => e.service.addCoverage(actor, { pr: PR, head_sha: HEAD, ...over });
+  const submit = (over: Record<string, unknown> = {}) => e.service.submitReview(e.actor, { pr: PR, head_sha: HEAD, event: "COMMENT", body: "Read all of it.", risk_judgement: LOW, ...over });
+  const reviewed = (paths: string[]) => paths.map((path) => ({ path, status: "reviewed" }));
+  const chunks = <T,>(list: T[], n: number): T[][] => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
+  const staged = async () => (await e.sql("SELECT coverage, comments, notes, plan IS NOT NULL AS has_plan FROM claw_github_review_drafts"));
+
+  /** A pull request of this many files: the core code in many directories, and the rest tests, documents and generated code. */
+  function synthetic(spec: { core: number; tests: number; docs?: number; generated?: number }): { core: string[]; all: string[] } {
+    const core = Array.from({ length: spec.core }, (_, i) => `src/mod${i % 25}/file${i}.ts`);
+    const rest = [
+      ...Array.from({ length: spec.tests }, (_, i) => `tests/unit/t${i}.test.ts`),
+      ...Array.from({ length: spec.docs ?? 0 }, (_, i) => `docs/page${i}.md`),
+      ...Array.from({ length: spec.generated ?? 0 }, (_, i) => `api/v1/svc${i}.pb.go`),
+    ];
+    const all = [...core, ...rest];
+    e.gh.files = all.map((p) => file(p));
+    Object.assign(e.gh.pr, { changed_files: all.length, additions: all.length, deletions: 0 });
+    return { core, all };
+  }
+
+  for (const [label, spec] of [["380", { core: 153, tests: 227 }], ["700", { core: 250, tests: 380, docs: 40, generated: 30 }]] as const) {
+    test(`S1 a ${label}-file pull request is approved from groups and batches: no call carries more than 100 entries, and no entry is one of its tests`, async () => {
+      e = await reviewEnv({}, { coverage: "strict" });
+      const { core, all } = synthetic(spec);
+      const overview = (await e.service.getPr(e.actor, { pr: PR })).body as Record<string, any>;
+      assert.equal(overview.coverage.required.length, all.length);
+      assert.deepEqual(overview.coverage.groupable, { test: spec.tests, ...(spec.docs ? { docs: spec.docs } : {}), ...(spec.generated ? { generated: spec.generated } : {}) });
+      assert.match(overview.coverage.how, /`groupable`/);
+      assert.match(overview.coverage.how, /batches of at most 150 entries with gh_review_add_coverage/);
+      const afterOverview = filesReads();
+      const sent: number[] = [];
+      let last: Record<string, any> = {};
+      for (const batch of chunks(reviewed(core), 100)) {
+        const r = await add({ coverage: batch });
+        assert.equal(r.isError, false, r.text);
+        sent.push(batch.length);
+        last = r.body;
+      }
+      assert.equal(last.coverage.missing, all.length - core.length, "only the groups are left");
+      const groups = [
+        { group: "tests/**", status: "reviewed", note: "checked against the implementation they test" },
+        ...(spec.docs ? [{ group: "docs/**", status: "reviewed", note: "read for what they say of the change" }] : []),
+        ...(spec.generated ? [{ group: "**/*.pb.go", status: "reviewed", note: "regenerated from the schema, which is in the change" }] : []),
+      ];
+      const r = await add({ coverage: groups });
+      assert.equal(r.isError, false, r.text);
+      sent.push(groups.length);
+      assert.deepEqual([r.body.status, (r.body.coverage as any).missing], ["staged", 0], r.text);
+      assert.equal(filesReads(), afterOverview, "what gh_pr_get read of the files is not read again to stage");
+      assert.ok(Math.max(...sent) <= 100, sent.join());
+      assert.ok(sent.reduce((a, b) => a + b, 0) < all.length / 2, "the entries sent are fewer than the files");
+      const o = await submit({ event: "APPROVE" });
+      assert.equal(o.isError, false, o.text);
+      assert.equal(o.body.status, "submitted", o.text);
+      assert.equal(posted().length, 1);
+      assert.equal(posted()[0]?.body.event, "APPROVE");
+      assert.match(posted()[0]?.body.body, new RegExp(`\\*\\*Reviewed as groups\\*\\* \\(${spec.tests + (spec.docs ?? 0) + (spec.generated ?? 0)} of ${all.length} changed files`));
+      assert.match(posted()[0]?.body.body, /- `tests\/\*\*` \(\d+ files\): checked against the implementation they test/);
+      const sizes: Record<string, number> = { "tests/**": spec.tests, "docs/**": spec.docs ?? 0, "**/*.pb.go": spec.generated ?? 0 };
+      assert.deepEqual((o.body.coverage as any).groups.map((g: any) => [g.group, g.files]), groups.map((g) => [g.group, sizes[g.group]]).sort((a, b) => (a[0] as string) < (b[0] as string) ? -1 : 1));
+    });
+  }
+
+  test("S2 a group that covers a core file is refused when it is sent ahead and when it is sent with the review, and nothing is kept or posted", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 12, tests: 30 });
+    const bad = await add({ coverage: [{ group: "src/**", status: "reviewed", note: "all of src" }] });
+    assert.equal(bad.isError, true);
+    assert.equal(bad.body.reason, "coverage_entries_refused");
+    const refused = (bad.body.groups as any[])[0];
+    assert.equal(refused.group, "src/**");
+    assert.equal(refused.count, 12);
+    assert.deepEqual(refused.files, core.slice(0, 12));
+    assert.deepEqual((await staged()).map((r: any) => r.coverage), [{}], "a refused batch keeps none of its entries");
+    const direct = await submit({ event: "APPROVE", coverage: [...reviewed(core), { group: "src/**", status: "reviewed", note: "all of src" }, { group: "tests/**", status: "reviewed", note: "read" }] });
+    assert.equal(direct.isError, true);
+    assert.equal(direct.body.reason, "coverage_group_refused");
+    assert.equal((direct.body.groups as any[])[0].group, "src/**");
+    assert.equal(posted().length, 0);
+    // The whole batch is refused for the one entry: the valid entries next to it are sent again.
+    const mixed = await add({ coverage: [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read" }, { path: "src/not-in-the-change.ts", status: "reviewed" }] });
+    assert.equal(mixed.body.reason, "coverage_entries_refused");
+    assert.match(JSON.stringify(mixed.body.problems), /src\/not-in-the-change\.ts is not a changed file/);
+    assert.deepEqual((await staged()).map((r: any) => r.coverage), [{}]);
+  });
+
+  test("S3 a file with no conclusion still blocks an approval, however much is staged, and the staged part is there when it is sent", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 40, tests: 60 });
+    const tests = { group: "tests/**", status: "reviewed", note: "read" };
+    const r = await add({ coverage: [...reviewed(core.slice(1)), tests] });
+    assert.equal(r.isError, false, r.text);
+    assert.deepEqual((r.body.coverage as any).missing_paths, [core[0]]);
+    const blocked = await submit({ event: "APPROVE" });
+    assert.equal(blocked.body.reason, "coverage_missing");
+    assert.deepEqual(blocked.body.missing, [core[0]]);
+    assert.equal(posted().length, 0);
+    // The one file may come with the final call itself.
+    const o = await submit({ event: "APPROVE", coverage: reviewed([core[0] as string]) });
+    assert.equal(o.body.status, "submitted", o.text);
+    assert.equal(posted().length, 1);
+  });
+
+  test("S4 a skipped group is named in the review and an approval of it is refused, as a skipped file is", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 5, tests: 20 });
+    await add({ coverage: [...reviewed(core), { group: "tests/**", status: "skipped", note: "not read" }] });
+    const approve = await submit({ event: "APPROVE" });
+    assert.equal(approve.body.reason, "coverage_incomplete");
+    assert.equal(posted().length, 0);
+    const comment = await submit({ event: "COMMENT" });
+    assert.equal(comment.isError, false, comment.text);
+    assert.match(posted()[0]?.body.body, /\*\*Not reviewed\*\* \(5 of 25 changed files were\):\n- group `tests\/\*\*` \(20 files\): not read/);
+  });
+
+  test("S5 sending a batch again changes nothing, a later entry for the same file replaces the earlier, and the final call may be sent again", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 30, tests: 10 });
+    const batch = [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read" }];
+    const first = await add({ coverage: batch });
+    const again = await add({ coverage: batch });
+    assert.deepEqual(again.body, first.body);
+    assert.equal(Object.keys((await staged())[0]?.coverage).length, 31);
+    const skip = await add({ coverage: [{ path: core[0], status: "skipped", note: "unreadable" }] });
+    assert.equal((skip.body.coverage as any).skipped, 1);
+    const fixed = await add({ coverage: reviewed([core[0] as string]) });
+    assert.equal((fixed.body.coverage as any).skipped, 0);
+    const one = await submit({ event: "REQUEST_CHANGES", comments: [] });
+    assert.equal(one.body.status, "submitted", one.text);
+    const retry = await submit({ event: "REQUEST_CHANGES", comments: [] });
+    assert.equal(retry.body.status, "already_submitted", retry.text);
+    assert.equal(posted().length, 1);
+  });
+
+  test("S6 the staged part belongs to one session and one head commit", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 6, tests: 6 });
+    await add({ coverage: [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read" }] });
+    const other = { ...e.actor, sessionId: "s-2" };
+    const o = await e.service.submitReview(other, { pr: PR, head_sha: HEAD, event: "COMMENT", body: "x", risk_judgement: LOW });
+    assert.equal(o.body.reason, "coverage_missing", "another session's review does not stand on it");
+    // Another session stages its own, and a pull request that moved is refused as before, with what was staged for the old head left alone.
+    const moved = await add({ coverage: reviewed(core) }, other);
+    assert.equal(moved.isError, false, moved.text);
+    assert.equal(((await staged()) as any[]).length, 2);
+    e.gh.pr.head.sha = "2".repeat(40);
+    e.gh.graphql.headRefOid = "2".repeat(40);
+    const stale = await submit({ event: "COMMENT" });
+    assert.equal(stale.body.reason, "head_moved", stale.text);
+  });
+
+  test("S7 the first call reads the changed files once when gh_pr_get was not asked of this process, and no later call reads them again", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 250, tests: 250 });
+    const before = filesReads();
+    for (const batch of chunks(reviewed(core), 100)) assert.equal((await add({ coverage: batch })).isError, false);
+    assert.equal(filesReads() - before, 5, "500 files are five pages, read once");
+    assert.equal((await staged())[0]?.has_plan, true);
+  });
+
+  test("S8 inline comments and notes can be sent ahead: they are posted with the review, once, and a retry of it finds it", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    synthetic({ core: 3, tests: 0 });
+    const c = (line: number, body: string) => ({ path: "src/mod0/file0.ts", line, body });
+    assert.equal((await add({ comments: [c(2, "first finding")] })).isError, false);
+    const two = await add({ comments: [c(2, "first finding"), c(3, "second finding")], non_blocking: [{ path: "src/mod1/file1.ts", line: null, body: "rename it" }] });
+    assert.deepEqual([two.body.comments, two.body.non_blocking], [2, 1], "the same comment sent again is one");
+    const args = { event: "REQUEST_CHANGES", body: "Two findings.", coverage: reviewed(["src/mod0/file0.ts", "src/mod1/file1.ts", "src/mod2/file2.ts"]) };
+    const o = await submit(args);
+    assert.equal(o.body.status, "submitted", o.text);
+    assert.deepEqual(posted()[0]?.body.comments.map((x: any) => [x.line, x.body]), [[2, "first finding"], [3, "second finding"]]);
+    assert.match(posted()[0]?.body.body, /rename it/);
+    // The response was lost and the model sends it again: it finds the review, and posts nothing.
+    const retry = await submit(args);
+    assert.equal(retry.body.status, "already_submitted", retry.text);
+    assert.equal(posted().length, 1);
+    // A later review of the same head is not given the findings the first one carried.
+    const later = await submit({ event: "COMMENT", body: "CI is green now.", coverage: args.coverage });
+    assert.equal(later.body.status, "submitted", later.text);
+    assert.equal(posted().length, 2);
+    assert.equal(posted()[1]?.body.comments, undefined);
+    assert.doesNotMatch(posted()[1]?.body.body, /rename it/);
+    // And what is sent ahead after a review is posted starts a new set.
+    assert.equal((await add({ comments: [c(3, "a new finding")] })).body.comments, 1);
+  });
+
+  test("S9 a comment that is not on a line of the diff refuses the review naming the staged ones, and sending the comments again starts them over", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    synthetic({ core: 2, tests: 0 });
+    await add({ comments: [{ path: "src/mod0/file0.ts", line: 99, body: "off the diff" }] });
+    const coverage = reviewed(["src/mod0/file0.ts", "src/mod1/file1.ts"]);
+    const bad = await submit({ event: "REQUEST_CHANGES", coverage });
+    assert.equal(bad.body.reason, "comments_outside_diff");
+    assert.match(String(bad.body.message), /sent ahead/);
+    assert.equal(posted().length, 0);
+    const fixed = await add({ comments: [{ path: "src/mod0/file0.ts", line: 2, body: "on the diff" }], restart_comments: true });
+    assert.equal(fixed.body.comments, 1);
+    const o = await submit({ event: "REQUEST_CHANGES", coverage });
+    assert.equal(o.body.status, "submitted", o.text);
+    assert.deepEqual(posted()[0]?.body.comments.map((x: any) => x.body), ["on the diff"]);
+  });
+
+  test("S10 more than the review may carry is refused: 30 inline comments in all, with those sent ahead", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    synthetic({ core: 1, tests: 0 });
+    const many = (n: number, tag: string) => Array.from({ length: n }, (_, i) => ({ path: "src/mod0/file0.ts", line: 2, body: `${tag} ${i}` }));
+    assert.equal((await add({ comments: many(20, "a") })).isError, false);
+    const over = await add({ comments: many(11, "b") });
+    assert.equal(over.body.reason, "too_many_comments", over.text);
+    assert.equal((await staged())[0]?.comments.length, 20);
+  });
+
+  test("S11 with the deep review off no coverage is asked and none is kept, while comments can still be sent ahead", async () => {
+    e = await reviewEnv({ CLAW_GITHUB_REVIEW_DEEP_ENABLED: "false" }, { coverage: "strict" });
+    synthetic({ core: 2, tests: 0 });
+    const refused = await add({ coverage: reviewed(["src/mod0/file0.ts"]) });
+    assert.equal(refused.body.reason, "coverage_not_asked");
+    assert.equal((await add({ comments: [{ path: "src/mod0/file0.ts", line: 2, body: "a finding" }] })).isError, false);
+    const o = await submit({ event: "REQUEST_CHANGES", coverage: undefined });
+    assert.equal(o.body.status, "submitted", o.text);
+    assert.deepEqual(posted()[0]?.body.comments.map((x: any) => x.body), ["a finding"]);
+  });
+
+  test("S12 a call with nothing to add, a pull request the session is not bound to, and a head that is not a commit are refused", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    synthetic({ core: 2, tests: 0 });
+    assert.equal((await add({})).body.reason, "nothing_to_add");
+    assert.equal((await add({ coverage: [] })).body.reason, "nothing_to_add");
+    assert.equal((await add({ head_sha: "main", coverage: reviewed(["src/mod0/file0.ts"]) })).body.reason, "head_sha_required");
+    assert.equal((await add({ pr: "AMD-AGI/other#1", coverage: reviewed(["src/mod0/file0.ts"]) }, { ...e.actor, reviewTarget: { owner: "AMD-AGI", repo: "demo", number: 7 } })).body.reason, "review_target_mismatch");
+  });
+
+  test("S12b the groups kept ahead are counted with the ones a call adds: 50 in all", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    synthetic({ core: 1, tests: 60 });
+    const groups = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ group: `tests/unit/t${from + i}*`, status: "reviewed", note: "read" }));
+    assert.equal((await add({ coverage: groups(0, 30) })).isError, false);
+    const over = await add({ coverage: groups(30, 21) });
+    assert.equal(over.body.reason, "too_many_groups", over.text);
+    assert.equal((await add({ coverage: groups(30, 20) })).isError, false);
+  });
+
+  test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 0 });
+    await add({ coverage: reviewed(core) });
+    await e.sql("UPDATE claw_github_review_drafts SET updated_at = NOW() - INTERVAL '8 days'");
+    await add({ coverage: reviewed(core) }, { ...e.actor, sessionId: "s-3" });
+    assert.deepEqual((await e.sql("SELECT session_id FROM claw_github_review_drafts")).map((r: any) => r.session_id), ["s-3"]);
+  });
+
+  test("S15 gh_pr_get says what a group may take, and to send in batches, only where that helps: a small change is told neither, a long list of source files only the batches", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    synthetic({ core: 3, tests: 0 });
+    assert.deepEqual(((await e.service.getPr(e.actor, { pr: PR })).body as any).coverage, { required: ["src/mod0/file0.ts", "src/mod1/file1.ts", "src/mod2/file2.ts"], exempt: [] });
+    synthetic({ core: 3, tests: 4 });
+    const some = ((await e.service.getPr(e.actor, { pr: PR })).body as any).coverage;
+    assert.deepEqual(some.groupable, { test: 4 });
+    assert.match(some.how, /may be concluded as a group/);
+    assert.doesNotMatch(some.how, /batches/);
+    synthetic({ core: 60, tests: 0 });
+    const long = ((await e.service.getPr(e.actor, { pr: PR })).body as any).coverage;
+    assert.equal(long.groupable, undefined);
+    assert.match(long.how, /^This list is long: send the conclusions in batches/);
+  });
+
+  test("S14 the staging call is audited as a read and spends no GitHub request once the changed files are known", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 4, tests: 0 });
+    await add({ coverage: reviewed(core.slice(0, 2)) });
+    const before = e.gh.calls.length;
+    await add({ coverage: reviewed(core.slice(2)) });
+    assert.equal(e.gh.calls.length, before, "the second call asked GitHub nothing");
+    const rows = await e.sql("SELECT tool, result, detail, write, github_requests FROM claw_github_audit WHERE tool = 'gh_review_add_coverage' ORDER BY id");
+    assert.deepEqual(rows.map((r: any) => [r.result, r.detail, r.write]), [["ok", "staged", false], ["ok", "staged", false]]);
+    assert.equal(rows[1]?.github_requests, 0);
+  });
+});

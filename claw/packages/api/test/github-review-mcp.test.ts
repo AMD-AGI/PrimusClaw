@@ -6,7 +6,7 @@
  * signed session token against the API's own route, plus the confirmation routes.
  *
  *   A  who may call: the token, the session row and its owner
- *   B  what a tool call is: five tools, errors as errors, nothing secret in an answer
+ *   B  what a tool call is: six tools, errors as errors, nothing secret in an answer
  *   C  the confirmation routes: only the acting user decides, and only by signing in (C3: not with the key a sandbox holds)
  *   D  with the feature off, nothing exists
  */
@@ -75,10 +75,10 @@ const call = async (client: Client, name: string, args: Record<string, unknown>)
 describe("A who may call", () => {
   beforeEach(async () => { await boot(); });
 
-  test("A1 a valid token lists exactly the five tools", async () => {
+  test("A1 a valid token lists exactly the six tools", async () => {
     const c = await connect(token());
     const tools = (await c.listTools()).tools;
-    assert.deepEqual(tools.map((t) => t.name).sort(), ["gh_ci_approve", "gh_pr_get", "gh_pr_merge", "gh_pr_risk", "gh_review_submit"]);
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["gh_ci_approve", "gh_pr_get", "gh_pr_merge", "gh_pr_risk", "gh_review_add_coverage", "gh_review_submit"]);
     for (const t of tools) assert.ok(t.description && t.description.length > 20, t.name);
     await c.close();
   });
@@ -162,6 +162,33 @@ describe("B a tool call", () => {
     const r = await call(c, "gh_review_submit", { pr: PR, head_sha: HEAD, event: "COMMENT", body: "Fine." });
     assert.equal(r.isError, false, r.text);
     assert.match(String(e.gh.writes[0]?.body.body), /Reviewed by Claw on behalf of bob \(requested by Alice A\)/);
+    await c.close();
+  });
+
+  test("B3b a group entry and the tool that sends a review ahead come through the schema: a group is not dropped on the way, and one call is cut at 300 entries", async () => {
+    e.identity.answer = async () => credential({ delegation: true });
+    const patch = "@@ -1,2 +1,3 @@\n a\n+b\n c";
+    const paths = ["src/a.ts", "src/b.ts", "tests/t0.test.ts", "tests/t1.test.ts"];
+    e.gh.files = paths.map((filename) => ({ filename, status: "modified", additions: 1, deletions: 0, patch }));
+    Object.assign(e.gh.pr, { changed_files: paths.length });
+    const c = await connect(token());
+    // A group that covers source code reaches the service and is refused there: it was not stripped to an entry with neither path nor group.
+    const bad = await call(c, "gh_review_submit", { pr: PR, head_sha: HEAD, event: "COMMENT", body: "Fine.", coverage: [{ group: "src/**", status: "reviewed", note: "all of it" }] });
+    assert.equal(bad.isError, true);
+    assert.equal(bad.body.reason, "coverage_group_refused", bad.text);
+    const added = await call(c, "gh_review_add_coverage", {
+      pr: PR, head_sha: HEAD, coverage: [{ path: "src/a.ts", status: "reviewed" }, { path: "src/b.ts", status: "reviewed" }, { group: "tests/**", status: "reviewed", note: "read against the code" }],
+    });
+    assert.equal(added.isError, false, added.text);
+    assert.deepEqual([added.body.status, added.body.coverage.missing, added.body.coverage.groups], ["staged", 0, 1]);
+    // The final call carries none of it (the empty list is the harness's own: a test review without coverage is given one of every file).
+    const o = await call(c, "gh_review_submit", { pr: PR, head_sha: HEAD, event: "COMMENT", body: "Fine.", coverage: [] });
+    assert.equal(o.isError, false, o.text);
+    assert.match(String(e.gh.writes[0]?.body.body), /\*\*Reviewed as groups\*\* \(2 of 4 changed files, the rest one by one\):\n- `tests\/\*\*` \(2 files\): read against the code/);
+    const many = await c.callTool({ name: "gh_review_add_coverage", arguments: { pr: PR, head_sha: HEAD, coverage: Array.from({ length: 301 }, (_, i) => ({ path: `f${i}`, status: "reviewed" })) } }) as { isError?: boolean };
+    assert.equal(many.isError, true);
+    const rows = await e.sql("SELECT count(*)::int AS n FROM claw_github_audit WHERE tool = 'gh_review_add_coverage'");
+    assert.equal(rows[0]?.n, 1, "the call the schema refused never reached the service");
     await c.close();
   });
 

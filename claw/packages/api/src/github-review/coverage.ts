@@ -7,24 +7,50 @@
  * A file with no conclusion refuses the review (nothing is posted); a skipped file is named in the posted body and an approval is
  * refused. Files there is nothing to read in (a lock file, a binary, a diff GitHub did not send, a Git LFS pointer) are not asked
  * for. The idea is the coverage manifest of alibaba/open-code-review (`agent.go` registerCoverage/finalizeManifest).
+ *
+ * A pull request of hundreds of files would need hundreds of entries, more than a model can write in one call. So a conclusion may also
+ * be one entry for a group of files, `{ group: "tests/**", status, note }`, where the group is a glob or a directory. Only files that
+ * are no product code may be concluded that way ({@link groupKind}: tests, generated, vendored, documentation and lock files): a group
+ * that covers any other changed file is refused, so the core code is always concluded file by file. A group is a conclusion like any
+ * other: reviewed lets an approval through, skipped stops it.
  */
 import { LOCKS, diffNotSent, type RiskFile } from "./risk.js";
+import { isDoc, isTest } from "./risk-signals.js";
 
 export interface CoverageEntry { path: string; status: "reviewed" | "skipped"; note: string }
 
+/** A group entry as it was accepted: `files` is how many files that need a conclusion this group is the conclusion of. */
+export interface CoverageGroupResult { group: string; status: "reviewed" | "skipped"; note: string; files: number }
+
 export interface CoverageCheck {
-  /** Files that need a conclusion and have none. */
+  /** The entries that were read, as they are kept: a path or a group as {@link parseGroup} gave it, the status, and the note clipped. */
+  entries: Array<{ path?: string; group?: string; status: "reviewed" | "skipped"; note: string }>;
+  /** Files that need a conclusion and have none, of their own or from a group. */
   missing: string[];
-  /** Files the review says it skipped, with why. */
+  /** Files the review says it skipped, one by one, with why. The files of a skipped group are counted in {@link coverageSkipped}, not listed here. */
   skipped: Array<{ path: string; note: string }>;
+  /** The groups that were accepted, in the order of their patterns. */
+  groups: CoverageGroupResult[];
+  /** Groups that were not accepted, and why: they conclude on nothing. */
+  refused: Array<{ group: string; reason: string; count?: number; files?: string[] }>;
   /** Files with nothing to read, and why: they need no conclusion. */
   exempt: Array<{ path: string; why: string }>;
   /** Entries that name no changed file, or are malformed. */
   problems: string[];
 }
 
+/** What the changed files need, worked out once: the files that need a conclusion, the ones that do not, and the files that were moved. */
+export interface CoveragePlan {
+  required: string[];
+  exempt: Array<{ path: string; why: string }>;
+  /** A file that was renamed or copied, with the path it came from: what a group may cover is judged by both ends. */
+  previous: Record<string, string>;
+}
+
+type FileLike = Pick<RiskFile, "path" | "patch" | "previousPath">;
+
 /** The files a review must conclude on, and the ones it need not (nothing to read in them). */
-export function coverageFiles(files: readonly Pick<RiskFile, "path" | "patch" | "previousPath">[]): { required: string[]; exempt: CoverageCheck["exempt"] } {
+export function coverageFiles(files: readonly FileLike[]): { required: string[]; exempt: CoverageCheck["exempt"] } {
   const required: string[] = [];
   const exempt: CoverageCheck["exempt"] = [];
   for (const f of files) {
@@ -35,34 +61,227 @@ export function coverageFiles(files: readonly Pick<RiskFile, "path" | "patch" | 
   return { required, exempt };
 }
 
-/** Reads `coverage` as the model passed it, against the files that need a conclusion. */
-export function checkCoverage(files: readonly Pick<RiskFile, "path" | "patch" | "previousPath">[], raw: unknown): CoverageCheck {
-  const { required, exempt } = coverageFiles(files);
-  const known = new Set(files.map((f) => f.path));
+export function coveragePlan(files: readonly FileLike[]): CoveragePlan {
+  const previous: Record<string, string> = {};
+  for (const f of files) if (f.previousPath !== undefined && f.previousPath !== f.path) previous[f.path] = f.previousPath;
+  return { ...coverageFiles(files), previous };
+}
+
+// ---------------------------------------------------------------------------------------------------------- what may be grouped
+
+export type GroupKind = "lock" | "generated" | "vendored" | "test" | "docs";
+
+const GENERATED_DIRS: ReadonlySet<string> = new Set(["generated", "__generated__", "__snapshots__"]);
+const VENDORED_DIRS: ReadonlySet<string> = new Set(["vendor", "vendored", "third_party", "third-party", "thirdparty", "node_modules", "bower_components", "godeps"]);
+/** The endings of what a tool writes: protocol buffers, minified bundles and their maps, a test runner's snapshots. */
+const GENERATED_ENDINGS: readonly string[] = [".pb.go", ".pb.ts", ".pb.js", "_pb2.py", "_pb2.pyi", "_pb2_grpc.py", ".min.js", ".min.css", ".js.map", ".css.map", ".snap"];
+/** Names a generator gives its output: `routeTree.gen.ts`, `types.generated.ts`, `zz_generated.deepcopy.go`. */
+const GENERATED_INFIXES: readonly string[] = [".gen.", ".generated."];
+
+function kindOfPath(path: string): GroupKind | null {
+  if (LOCKS.test(path)) return "lock";
+  const lower = path.toLowerCase();
+  const parts = lower.split("/");
+  const base = parts[parts.length - 1] ?? "";
+  const dirs = parts.slice(0, -1);
+  if (dirs.some((d) => GENERATED_DIRS.has(d)) || GENERATED_ENDINGS.some((e) => base.endsWith(e)) || GENERATED_INFIXES.some((i) => base.includes(i)) || base.startsWith("zz_generated.")) return "generated";
+  if (dirs.some((d) => VENDORED_DIRS.has(d))) return "vendored";
+  // The risk rules' own reading of what is a test and what is documentation (risk-signals.ts), so that a file is the same kind to both.
+  if (isTest(path)) return "test";
+  if (isDoc(path)) return "docs";
+  return null;
+}
+
+/**
+ * What kind of file a path is, when it is one a group may conclude on, else null (product code, configuration, CI: it needs its own entry).
+ * A file that was moved is judged by both of its paths, so source code cannot be hidden by renaming it into a test directory.
+ */
+export function groupKind(path: string, previousPath?: string): GroupKind | null {
+  const kind = kindOfPath(path);
+  if (kind === null) return null;
+  return previousPath !== undefined && previousPath !== path && kindOfPath(previousPath) === null ? null : kind;
+}
+
+// ---------------------------------------------------------------------------------------------------------- group patterns
+
+const MAX_GROUP_CHARS = 200;
+/** The most groups one review concludes with: a few kinds of file, not a way of writing one entry per file. Each is matched against every changed file. */
+export const MAX_GROUPS = 50;
+const GROUP_REFUSED_CHARS = /[\\{}[\]!]/;
+const hasWildcard = (s: string): boolean => s.includes("*") || s.includes("?");
+
+/**
+ * A group as the model wrote it, read to its pattern: a glob over a changed file's whole path from the repository root, where `*` is any
+ * run of characters inside one directory level, `?` one such character and a segment `**` any number of levels (at least one when it is
+ * the last). A name without wildcards, or ending in `/`, is that directory and everything below it. Nothing else is special: no braces,
+ * classes or negation, so an extension list is one group per extension.
+ */
+export function parseGroup(raw: unknown): { ok: true; pattern: string } | { ok: false; error: string } {
+  if (typeof raw !== "string") return { ok: false, error: "a group is a text" };
+  let text = raw.trim();
+  while (text.startsWith("./")) text = text.slice(2);
+  if (!text) return { ok: false, error: "the group is empty" };
+  if (text.length > MAX_GROUP_CHARS) return { ok: false, error: `a group is at most ${MAX_GROUP_CHARS} characters` };
+  if (GROUP_REFUSED_CHARS.test(text) || [...text].some((c) => c.charCodeAt(0) < 32)) {
+    return { ok: false, error: "only * ** and ? are special in a group: no braces, classes, negation or escapes (one group per extension)" };
+  }
+  const segments = text.replace(/^\/+/, "").split("/");
+  if (segments[segments.length - 1] === "") segments.pop();
+  if (segments.length === 0) return { ok: false, error: "the group is empty" };
+  if (segments.some((s) => s === "" || s === "." || s === "..")) return { ok: false, error: "a group names a path from the repository root: no empty, . or .. parts" };
+  if (!segments.some(hasWildcard)) segments.push("**");
+  return { ok: true, pattern: segments.join("/") };
+}
+
+/** Whether `name` matches `pattern` (`*` and `?` only), without backtracking beyond the last `*`. */
+function segmentMatches(pattern: string, name: string): boolean {
+  let p = 0;
+  let n = 0;
+  let star = -1;
+  let resume = 0;
+  while (n < name.length) {
+    const c = pattern[p];
+    if (c === "*") { star = p++; resume = n; continue; }
+    if (c !== undefined && (c === "?" || c === name[n])) { p++; n++; continue; }
+    if (star < 0) return false;
+    p = star + 1;
+    n = ++resume;
+  }
+  while (pattern[p] === "*") p++;
+  return p === pattern.length;
+}
+
+/** Whether a path is in a group, by its parsed pattern ({@link parseGroup}). */
+export function matchGroup(pattern: string, path: string): boolean {
+  const pat = pattern.split("/");
+  const parts = path.split("/");
+  // reach[j] after pattern segment i: whether the first j path segments can be what the first i pattern segments match.
+  let reach: boolean[] = Array.from({ length: parts.length + 1 }, (_, j) => j === 0);
+  for (let i = 0; i < pat.length; i++) {
+    const seg = pat[i] as string;
+    const next: boolean[] = new Array(parts.length + 1).fill(false);
+    if (seg === "**") {
+      // Any number of levels; the last `**` takes at least one, so that `docs/**` is what is in docs and not a file called docs.
+      const atLeastOne = i === pat.length - 1;
+      for (let j = 0; j <= parts.length; j++) {
+        next[j] = atLeastOne ? j > 0 && (reach[j - 1] === true || next[j - 1] === true) : reach[j] === true || (j > 0 && next[j - 1] === true);
+      }
+    } else {
+      for (let j = 1; j <= parts.length; j++) next[j] = reach[j - 1] === true && segmentMatches(seg, parts[j - 1] as string);
+    }
+    reach = next;
+  }
+  return reach[parts.length] === true;
+}
+
+// ---------------------------------------------------------------------------------------------------------- reading a list
+
+const GROUP_FILES_SHOWN = 20;
+
+/** Reads `coverage` as the model passed it (files and groups), against the files that need a conclusion. */
+export function checkCoverage(files: readonly FileLike[], raw: unknown): CoverageCheck {
+  return checkCoveragePlan(coveragePlan(files), raw);
+}
+
+export function checkCoveragePlan(plan: CoveragePlan, raw: unknown): CoverageCheck {
+  const { required, exempt } = plan;
+  const known = new Set([...required, ...exempt.map((x) => x.path)]);
   const problems: string[] = [];
   const seen = new Map<string, CoverageEntry>();
+  const asked = new Map<string, { group: string; status: "reviewed" | "skipped"; note: string }>();
+  const refused: CoverageCheck["refused"] = [];
+  const entries: CoverageCheck["entries"] = [];
   if (raw !== undefined && raw !== null && !Array.isArray(raw)) problems.push("coverage must be a list");
   (Array.isArray(raw) ? raw : []).forEach((e, i) => {
     const item = (e ?? {}) as Record<string, unknown>;
     const path = typeof item.path === "string" ? item.path.trim() : "";
+    const group = typeof item.group === "string" ? item.group.trim() : "";
     const status = item.status;
     const note = typeof item.note === "string" ? item.note.replace(/\s+/g, " ").trim().slice(0, 300) : "";
-    if (!path || (status !== "reviewed" && status !== "skipped")) { problems.push(`coverage ${i}: path and a status of reviewed or skipped are required`); return; }
+    if ((!path && !group) || (status !== "reviewed" && status !== "skipped")) { problems.push(`coverage ${i}: a path or a group, and a status of reviewed or skipped, are required`); return; }
+    if (path && group) { problems.push(`coverage ${i}: give a path or a group, not both`); return; }
+    if (group) {
+      const parsed = parseGroup(group);
+      if (!parsed.ok) { refused.push({ group, reason: parsed.error }); return; }
+      if (!note) { problems.push(`coverage ${i}: say how the group ${parsed.pattern} was covered (note)`); return; }
+      if (!asked.has(parsed.pattern) && asked.size >= MAX_GROUPS) { problems.push(`coverage ${i}: at most ${MAX_GROUPS} groups in a review`); return; }
+      asked.set(parsed.pattern, { group: parsed.pattern, status, note });
+      entries.push({ group: parsed.pattern, status, note });
+      return;
+    }
     if (!known.has(path)) { problems.push(`coverage ${i}: ${path} is not a changed file of this pull request`); return; }
     if (status === "skipped" && !note) { problems.push(`coverage ${i}: say why ${path} was skipped (note)`); return; }
     seen.set(path, { path, status, note });
+    entries.push({ path, status, note });
   });
+  // A group covers only what is no product code, and something: judged against every changed file it matches, those that need no conclusion too.
+  const everything = [...required, ...exempt.map((x) => x.path)];
+  const accepted: Array<{ group: string; status: "reviewed" | "skipped"; note: string; files: number }> = [];
+  for (const g of [...asked.values()].sort((a, b) => (a.group < b.group ? -1 : a.group > b.group ? 1 : 0))) {
+    const matched = everything.filter((p) => matchGroup(g.group, p));
+    if (matched.length === 0) { refused.push({ group: g.group, reason: "matches no changed file" }); continue; }
+    const core = matched.filter((p) => groupKind(p, plan.previous[p]) === null);
+    if (core.length > 0) {
+      refused.push({
+        group: g.group, count: core.length, files: core.slice(0, GROUP_FILES_SHOWN),
+        reason: `covers ${core.length} changed ${core.length === 1 ? "file" : "files"} that ${core.length === 1 ? "is" : "are"} not tests, generated, vendored, documentation or lock files: those are concluded one by one, so name the files of this group that are of those kinds, or narrow the group`,
+      });
+      continue;
+    }
+    accepted.push({ ...g, files: 0 });
+  }
+  const missing: string[] = [];
+  for (const p of required) {
+    if (seen.has(p)) continue;
+    // Of the groups a file is in, one that skipped it decides; else the first.
+    const inGroups = accepted.filter((g) => matchGroup(g.group, p));
+    const decided = inGroups.find((g) => g.status === "skipped") ?? inGroups[0];
+    if (decided) decided.files++;
+    else missing.push(p);
+  }
   return {
-    missing: required.filter((p) => !seen.has(p)),
+    entries,
+    missing,
     skipped: [...seen.values()].filter((e) => e.status === "skipped").map((e) => ({ path: e.path, note: e.note })),
+    groups: accepted,
+    refused,
     exempt,
     problems,
   };
 }
 
-/** What the posted body says of the coverage: nothing when every file that needs a conclusion was reviewed. */
+/** How many files that need a conclusion were skipped: one by one, or as the files of a skipped group. */
+export function coverageSkipped(c: CoverageCheck): number {
+  return c.skipped.length + c.groups.filter((g) => g.status === "skipped").reduce((n, g) => n + g.files, 0);
+}
+
+const GROUP_LINES_SHOWN = 25;
+const groupLine = (g: CoverageGroupResult, quoted: string): string => `- ${quoted} (${g.files} ${g.files === 1 ? "file" : "files"}): ${g.note}`;
+
+/**
+ * What the posted body says of the coverage: nothing when every file that needs a conclusion was reviewed one by one; the files
+ * and groups that were not reviewed; and the groups that were, since a group is a lighter reading than a file's own entry.
+ */
 export function coverageText(c: CoverageCheck, requiredCount: number): string {
-  if (!c.skipped.length) return "";
-  const reviewed = requiredCount - c.skipped.length;
-  return `**Not reviewed** (${reviewed} of ${requiredCount} changed files were):\n${c.skipped.map((s) => `- \`${s.path}\`: ${s.note}`).join("\n")}`;
+  const skipped = coverageSkipped(c);
+  const skippedGroups = c.groups.filter((g) => g.status === "skipped" && g.files > 0);
+  const reviewedGroups = c.groups.filter((g) => g.status === "reviewed" && g.files > 0);
+  const parts: string[] = [];
+  if (skipped > 0) {
+    const lines = [
+      ...c.skipped.map((s) => `- \`${s.path}\`: ${s.note}`),
+      ...skippedGroups.slice(0, GROUP_LINES_SHOWN).map((g) => groupLine(g, `group \`${g.group}\``)),
+      ...(skippedGroups.length > GROUP_LINES_SHOWN ? [`- and ${skippedGroups.length - GROUP_LINES_SHOWN} more groups`] : []),
+    ];
+    parts.push(`**Not reviewed** (${requiredCount - skipped} of ${requiredCount} changed files were):\n${lines.join("\n")}`);
+  }
+  if (reviewedGroups.length > 0) {
+    const files = reviewedGroups.reduce((n, g) => n + g.files, 0);
+    const lines = [
+      ...reviewedGroups.slice(0, GROUP_LINES_SHOWN).map((g) => groupLine(g, `\`${g.group}\``)),
+      ...(reviewedGroups.length > GROUP_LINES_SHOWN ? [`- and ${reviewedGroups.length - GROUP_LINES_SHOWN} more groups`] : []),
+    ];
+    parts.push(`**Reviewed as groups** (${files} of ${requiredCount} changed files, the rest one by one):\n${lines.join("\n")}`);
+  }
+  return parts.join("\n\n");
 }

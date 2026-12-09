@@ -26,7 +26,7 @@ import {
   IdentityCredentialRefusedError, IdentityUnavailableError, type DecisionRuntime, type DecisionTarget, type ResolveCredentialRequest, type ResolvedCredential,
 } from "@claw/utils";
 import { appOfRun, evaluateChecks, hasMergeQueueRule, requiredContextsFromBranch, requiredContextsFromRules, type ChecksVerdict, suiteOfRun, withWorkflows } from "./checks.js";
-import { checkCoverage, coverageFiles, coverageText, type CoverageCheck } from "./coverage.js";
+import { MAX_GROUPS, checkCoverage, checkCoveragePlan, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, type CoverageCheck, type CoveragePlan, type GroupKind } from "./coverage.js";
 import { commentableLines } from "./diff.js";
 import {
   DECISION_FINDING_TIMEOUT_MS, planDecisionFindingCheck, runDecisionFindingCheck, sameFindingOutcome, type DecisionFallback, type DecisionFindingCheck,
@@ -40,6 +40,7 @@ import { isReviewInstructionPath, selectReviewInstructions } from "./repo-skill.
 import { chooseReviewPath, reviewPathAdvice } from "./review-path.js";
 import { languageChecksText } from "./review-rules.js";
 import { placeComment, repeatsOpenFinding } from "./relocate.js";
+import { addEntries, addText, markUsed, purgeDrafts, putPlan, readDraft, MAX_STAGED_ENTRIES, type DraftKey } from "./review-draft.js";
 import { clipPrSummary } from "./pr-summary.js";
 import { isReviewTarget, reviewOnlyOf } from "./review-target.js";
 import { SANDBOX_RECIPE_USAGE, buildSandboxRecipe } from "./sandbox-recipe.js";
@@ -431,6 +432,45 @@ function failure(code: string, message: string, extra: Record<string, unknown>, 
   return { isError: true, body, text: redact(JSON.stringify(body)) };
 }
 
+const COVERAGE_GROUPS_HOW = "Files of the kinds in `groupable` may be concluded as a group: one entry `{group, status, note}` for a glob (`*`, `**`, `?`) or a directory, "
+  + "with the note saying how you covered them. Every other file (source code, configuration, CI) is concluded one by one, and a group that covers one is refused.";
+/** From this many files that need a conclusion, the overview says to send them ahead in batches instead of in the one final call. */
+const COVERAGE_BATCH_FILES = 50;
+const COVERAGE_BATCH_HOW = "This list is long: send the conclusions in batches of at most 150 entries with gh_review_add_coverage as you go, then call gh_review_submit with the rest.";
+
+/** What `gh_pr_get` says of the files that need a conclusion: which they are, and how many of each kind a group may conclude (coverage.ts). */
+function coverageBlock(files: readonly RiskFile[]): Record<string, unknown> {
+  const plan = coveragePlan(files);
+  const groupable: Partial<Record<GroupKind, number>> = {};
+  for (const p of plan.required) {
+    const kind = groupKind(p, plan.previous[p]);
+    if (kind) groupable[kind] = (groupable[kind] ?? 0) + 1;
+  }
+  const grouped = Object.keys(groupable).length > 0;
+  const how = [grouped ? COVERAGE_GROUPS_HOW : "", plan.required.length >= COVERAGE_BATCH_FILES ? COVERAGE_BATCH_HOW : ""].filter(Boolean).join(" ");
+  return { required: plan.required, exempt: plan.exempt, ...(grouped ? { groupable } : {}), ...(how ? { how } : {}) };
+}
+
+/** What is sent ahead of a review (`gh_review_add_coverage`) joined with what the final call gives: the final call's own, after, and a value that is not a list left for the checks to refuse. */
+function joined(ahead: readonly unknown[], given: unknown): unknown {
+  if (ahead.length === 0) return given;
+  if (given === undefined || given === null) return [...ahead];
+  return Array.isArray(given) ? [...ahead, ...given] : given;
+}
+
+/** A comment or a note, as the one key that says whether it is there already: where it is and what it says. */
+function textKey(item: unknown): string {
+  const i = (item ?? {}) as Record<string, unknown>;
+  return JSON.stringify([i.path, i.line ?? null, i.side === "LEFT" ? "LEFT" : "RIGHT", typeof i.body === "string" ? i.body.trim() : i.body]);
+}
+
+/** A list without the entries that repeat an earlier one (what was sent ahead, and again with the final call). */
+function withoutRepeats(list: unknown): unknown {
+  if (!Array.isArray(list)) return list;
+  const seen = new Set<string>();
+  return list.filter((item) => { const k = textKey(item); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+
 export class GithubReview {
   private readonly inflight = new Map<string, number>();
   /** Per session, acting user and pull request, the last `gh_pr_get` read; a Map keeps insertion order, which is the eviction order. */
@@ -479,7 +519,7 @@ export class GithubReview {
 
   /** What this session read of the pull request: from memory when `pinned` is the head it read and still the head, else from GitHub. */
   private async reviewRead(ctx: Ctx, ref: PrRef, pin: { headSha: string; readId: string } | null): Promise<ReviewRead> {
-    const key = [ctx.actor.sessionId, ctx.actor.actorUserId, ref.owner.toLowerCase(), ref.repo.toLowerCase(), ref.number].join("\n");
+    const key = this.readKey(ctx, ref);
     const known = pin ? this.reads.get(key) : undefined;
     if (pin && known && known.readId === pin.readId && known.pr.headSha === pin.headSha) {
       // A base branch that moved can move the merge base, and with it the diff: then the pages are served only if a new read says the same.
@@ -498,6 +538,10 @@ export class GithubReview {
       }
     }
     return read;
+  }
+
+  private readKey(ctx: Ctx, ref: PrRef): string {
+    return [ctx.actor.sessionId, ctx.actor.actorUserId, ref.owner.toLowerCase(), ref.repo.toLowerCase(), ref.number].join("\n");
   }
 
   private remember(key: string, read: ReviewRead): void {
@@ -585,7 +629,7 @@ export class GithubReview {
       },
       review_instructions_source: { source: instructions.source, path: instructions.skillPath ?? null, base_sha: instructions.baseSha ?? null, note: instructions.note ?? null },
       // The files gh_review_submit asks a conclusion for (coverage.ts): those of this read, without the ones there is nothing to read in.
-      ...(ctx.settings.deepReview ? { coverage: coverageFiles(shown) } : {}),
+      ...(ctx.settings.deepReview ? { coverage: coverageBlock(shown) } : {}),
       ...(continuation && scope ? { continuation: this.continuationBlock(continuation, scope) } : {}),
     };
     const previousNotes = continuation
@@ -779,16 +823,183 @@ export class GithubReview {
       const text = typeof args.body === "string" ? args.body.trim() : "";
       if (!text) throw new Refusal("empty_review", "a review needs a body");
       if (text.length > MAX_BODY_CHARS) throw new Refusal("body_too_long", `the body is longer than ${MAX_BODY_CHARS} characters`);
-      const review = () => this.submit(ctx, ref, headSha, {
-        event: event as ReviewEvent, text, rawComments: args.comments, flags: this.flags(args), judgement: this.judgement(ctx, args), confirmation: null,
-        notes: this.checkNotes(args.non_blocking), coverage: args.coverage,
-      });
+      // What this run sent ahead with gh_review_add_coverage is part of the review, whatever the final call does not repeat. It is read inside
+      // the call, under the lock an approval takes, so that taking the lock is still the first thing an approval does.
+      const review = async (): Promise<Record<string, unknown>> => {
+        const ahead = await this.sentAhead(ctx, ref, headSha, event, text, args);
+        let result: Record<string, unknown>;
+        try {
+          result = await this.submit(ctx, ref, headSha, {
+            event: event as ReviewEvent, text, rawComments: ahead.comments, flags: this.flags(args), judgement: this.judgement(ctx, args), confirmation: null,
+            notes: this.checkNotes(ahead.notes), coverage: ahead.coverage,
+          });
+        } catch (err) {
+          // The comments sent ahead come first in the list the problems number: say so, and how to correct them.
+          if (err instanceof Refusal && err.code === "comments_outside_diff" && ahead.commentsAhead > 0) {
+            throw new Refusal(err.code, `${err.message}. Comments 0 to ${ahead.commentsAhead - 1} of the problems' numbering were sent ahead: send the comments again with gh_review_add_coverage and restart_comments to correct them`,
+              { ...err.extra, comments_sent_ahead: ahead.commentsAhead });
+          }
+          throw err;
+        }
+        await ahead.used();
+        return result;
+      };
       // A comment approves nothing and is never held, so it does not wait for an approval or a merge being decided. Except where reviews
       // are items (`recordPosted`): a restart reads what the old session posted and stops it under this lock, so a review still being
       // posted is either in what the next one continues or refused as stopped, never posted after it was read.
       const locked = event === "APPROVE" || this.deps.recordPosted === true;
       return ok(withPrSummary(this.withMode(ctx, locked ? await this.oneAtATime(ctx, ref, review) : await review()), args), (t) => ctx.client.redact(t));
     });
+  }
+
+  private draftKey(ctx: Ctx, ref: PrRef, headSha: string): DraftKey {
+    return { sessionId: ctx.actor.sessionId, repo: `${ref.owner}/${ref.repo}`, pr: ref.number, headSha };
+  }
+
+  /**
+   * What this run sent ahead of its final call (review-draft.ts), joined with what the final call gives. The comments and notes belong to
+   * the review that took them: that review sent again (the answer was lost) has them and finds the one it posted, a different review of
+   * the same head does not. `used` says, once the review is out, which one took them.
+   */
+  private async sentAhead(
+    ctx: Ctx, ref: PrRef, headSha: string, event: string, text: string, args: Record<string, unknown>,
+  ): Promise<{ comments: unknown; notes: unknown; coverage: unknown; commentsAhead: number; used: () => Promise<void> }> {
+    const key = this.draftKey(ctx, ref, headSha);
+    const draft = await readDraft(this.deps.db, key);
+    if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, used: async () => {} };
+    const reviewKey = createHash("sha256").update(JSON.stringify([event, text, args.comments ?? null, args.non_blocking ?? null])).digest("hex").slice(0, 16);
+    const mine = draft.usedBy === null || draft.usedBy === reviewKey;
+    const comments = mine ? draft.comments : [];
+    const notes = mine ? draft.notes : [];
+    return {
+      comments: withoutRepeats(joined(comments, args.comments)), notes: withoutRepeats(joined(notes, args.non_blocking)), coverage: joined(draft.coverage, args.coverage),
+      commentsAhead: comments.length,
+      used: async () => {
+        if (draft.usedBy !== null || (comments.length === 0 && notes.length === 0)) return;
+        // The review is out: a failure to say so only means a later review of this head may be offered the same comments.
+        await markUsed(this.deps.db, key, reviewKey).catch((err) => (this.deps.logger ?? logger).info({ session_id: ctx.actor.sessionId, code: (err as { code?: string })?.code ?? "" }, "github_review.draft_not_marked"));
+      },
+    };
+  }
+
+  /**
+   * `gh_review_add_coverage`: part of a large review, sent ahead of `gh_review_submit` and kept for this run (review-draft.ts): conclusions on
+   * the changed files (one by one, or as groups, coverage.ts), inline comments and non-blocking notes. A call is kept whole or not at all, and
+   * sending one again changes nothing. It posts nothing; every check of the review is made at `gh_review_submit`, which reads all of it again.
+   * The changed files it is judged against are read from GitHub once per run, unless this process's `gh_pr_get` read of the head has them.
+   */
+  addCoverage(actor: ReviewActor, args: Record<string, unknown>): Promise<ToolOutcome> {
+    return this.run(actor, "gh_review_add_coverage", args, async (ctx, ref) => {
+      const headSha = this.pinned(args.head_sha);
+      ctx.acc.headSha = headSha;
+      const raw = args.coverage === undefined || args.coverage === null ? [] : args.coverage;
+      if (!Array.isArray(raw)) throw new Refusal("invalid_coverage", "coverage must be a list");
+      const restart = args.restart_comments === true;
+      const comments = this.stagedComments(args.comments);
+      const notes = this.stagedNotes(args.non_blocking);
+      if (raw.length === 0 && comments.length === 0 && notes.length === 0 && !restart) {
+        throw new Refusal("nothing_to_add", "send coverage entries, comments or non_blocking notes: this call has none");
+      }
+      if (raw.length > 0 && !ctx.settings.deepReview) throw new Refusal("coverage_not_asked", "this review does not ask for coverage: send only comments and notes ahead, if any");
+      const key = this.draftKey(ctx, ref, headSha);
+      await purgeDrafts(this.deps.db);
+      const draft = await readDraft(this.deps.db, key);
+      // What a new set of comments adds up to with the ones kept (those the posted review took, or that this call starts over, are no longer there).
+      const kept = restart || (draft?.usedBy ?? null) !== null ? { comments: [], notes: [] } : { comments: draft?.comments ?? [], notes: draft?.notes ?? [] };
+      if (new Set([...kept.comments, ...comments].map(textKey)).size > MAX_REVIEW_COMMENTS) {
+        throw new Refusal("too_many_comments", `at most ${MAX_REVIEW_COMMENTS} inline comments in a review, with the ones sent ahead (${kept.comments.length} kept); send restart_comments to start them over`);
+      }
+      if (new Set([...kept.notes, ...notes].map(textKey)).size > MAX_REVIEW_NOTES) {
+        throw new Refusal("too_many_notes", `at most ${MAX_REVIEW_NOTES} non-blocking notes in a review, with the ones sent ahead (${kept.notes.length} kept); send restart_comments to start them over`);
+      }
+      let plan: CoveragePlan | null = draft?.plan ?? null;
+      let entries: CoverageCheck["entries"] = [];
+      if (raw.length > 0) {
+        if (!plan) {
+          plan = await this.coveragePlanFor(ctx, ref, headSha);
+          // Kept even when this call is refused: the call sent again does not read the pull request again.
+          await putPlan(this.deps.db, key, plan);
+        }
+        const check = checkCoveragePlan(plan, raw);
+        if (check.problems.length > 0 || check.refused.length > 0) {
+          throw new Refusal("coverage_entries_refused",
+            "some entries cannot be kept, so none of this call was: fix the ones named (a group may cover tests, generated, vendored, documentation and lock files only) and send the whole call again",
+            { problems: check.problems.slice(0, 20), groups: check.refused.slice(0, 20) });
+        }
+        if ((draft?.coverage.length ?? 0) + check.entries.length > MAX_STAGED_ENTRIES) {
+          throw new Refusal("too_many_entries", `a review keeps at most ${MAX_STAGED_ENTRIES} coverage entries ahead`);
+        }
+        const groups = new Set([...(draft?.coverage ?? []), ...check.entries].flatMap((e) => (e.group !== undefined ? [e.group] : [])));
+        if (groups.size > MAX_GROUPS) throw new Refusal("too_many_groups", `a review concludes with at most ${MAX_GROUPS} groups, with the ones sent ahead (${groups.size} would be kept)`);
+        entries = check.entries;
+      }
+      if (entries.length > 0) await addEntries(this.deps.db, key, entries);
+      if (comments.length > 0 || notes.length > 0 || restart) await addText(this.deps.db, key, { comments, notes, restart });
+      const now = await readDraft(this.deps.db, key);
+      const open = now !== null && now.usedBy === null;
+      const body: Record<string, unknown> = { status: "staged", head_sha: headSha, comments: open ? now.comments.length : 0, non_blocking: open ? now.notes.length : 0 };
+      if (now?.plan) {
+        const c = checkCoveragePlan(now.plan, now.coverage);
+        body.coverage = {
+          required: now.plan.required.length, entries: now.coverage.length, groups: c.groups.length, skipped: coverageSkipped(c),
+          missing: c.missing.length, missing_paths: c.missing.slice(0, 50),
+        };
+        body.next = c.missing.length > 0
+          ? `${c.missing.length} changed files still have no conclusion (the first ${Math.min(50, c.missing.length)} are in missing_paths): send them, one by one or as a group where they are tests, generated, vendored, documentation or lock files, then call gh_review_submit`
+          : "every changed file has a conclusion: call gh_review_submit with the review's event, body and judgement";
+      }
+      return ok(body, (t) => ctx.client.redact(t));
+    });
+  }
+
+  /**
+   * The changed files a run's coverage is judged against: those `gh_pr_get` read of this head in this process, else read from GitHub now.
+   * The scope is the one the final call uses, so a re-review that reads only the change since the last head concludes on that change.
+   */
+  private async coveragePlanFor(ctx: Ctx, ref: PrRef, headSha: string): Promise<CoveragePlan> {
+    const known = this.reads.get(this.readKey(ctx, ref));
+    if (known && known.pr.headSha === headSha) return coveragePlan(known.files);
+    const { repo, pr } = await this.load(ctx, ref);
+    this.requireOpen(pr);
+    this.requireHead(pr, headSha);
+    return coveragePlan(await this.coverageScope(ctx, ref, repo, pr, null, await this.readChangedFiles(ctx, ref, pr)));
+  }
+
+  /** The inline comments sent ahead, in the shape they are kept in; where they sit in the diff is checked with the review, which reads the diff. */
+  private stagedComments(raw: unknown): Array<Record<string, unknown>> {
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw)) throw new Refusal("invalid_comments", "comments must be a list");
+    const problems: string[] = [];
+    const out: Array<Record<string, unknown>> = [];
+    raw.forEach((c, i) => {
+      const item = (c ?? {}) as Record<string, unknown>;
+      const path = typeof item.path === "string" ? item.path.trim() : "";
+      const body = typeof item.body === "string" ? item.body.trim() : "";
+      if (!path || !Number.isInteger(item.line) || (item.line as number) < 1 || !body) { problems.push(`comment ${i}: path, line and body are required`); return; }
+      if (body.length > MAX_COMMENT_CHARS) { problems.push(`comment ${i}: longer than ${MAX_COMMENT_CHARS} characters`); return; }
+      const code = typeof item.existing_code === "string" && item.existing_code.trim() ? item.existing_code.slice(0, 2000) : undefined;
+      out.push({ path, line: item.line, side: item.side === "LEFT" ? "LEFT" : "RIGHT", body, ...(code ? { existing_code: code } : {}) });
+    });
+    if (problems.length) throw new Refusal("invalid_comments", "some comments cannot be kept, so none of this call was", { problems });
+    return withoutRepeats(out) as Array<Record<string, unknown>>;
+  }
+
+  /** The non-blocking notes sent ahead, in the shape `checkNotes` reads them. */
+  private stagedNotes(raw: unknown): Array<Record<string, unknown>> {
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw)) throw new Refusal("invalid_notes", "non_blocking must be a list");
+    const problems: string[] = [];
+    const out: Array<Record<string, unknown>> = [];
+    raw.forEach((e, i) => {
+      const item = (e ?? {}) as Record<string, unknown>;
+      const path = typeof item.path === "string" ? item.path.trim() : "";
+      const body = typeof item.body === "string" ? item.body.trim().slice(0, MAX_COMMENT_CHARS) : "";
+      if (!path || !body) { problems.push(`note ${i}: path and body are required`); return; }
+      const code = typeof item.existing_code === "string" && item.existing_code.trim() ? item.existing_code.slice(0, 2000) : undefined;
+      out.push({ path, line: Number.isInteger(item.line) && (item.line as number) > 0 ? item.line : null, body, ...(code ? { existing_code: code } : {}) });
+    });
+    if (problems.length) throw new Refusal("invalid_notes", "some notes cannot be kept, so none of this call was", { problems });
+    return withoutRepeats(out) as Array<Record<string, unknown>>;
   }
 
   /**
@@ -2091,24 +2302,39 @@ export class GithubReview {
   }
 
   /**
-   * The deep review's coverage (coverage.ts): every changed file there is something to read in has a conclusion, or nothing is posted, and
-   * an approval needs every one of them reviewed. A re-review that reads only the change since the last head concludes on that change.
+   * The files a deep review concludes on: all the changed ones, or for a re-review that reads only the change since the last head, that
+   * change (`continuationScope`).
+   */
+  private async coverageScope(ctx: Ctx, ref: PrRef, repo: RepoInfo, pr: PrInfo, change: Change | null, changed: RiskFile[]): Promise<RiskFile[]> {
+    const continuation = this.deps.continuationOf ? await this.deps.continuationOf(ctx.actor.sessionId) : null;
+    // The scope needs the repository's configuration of the change too; read here only for a re-review, and only when not read yet.
+    const scope = continuation ? await this.continuationScope(ctx, ref, repo, pr, change ?? await this.collectChange(ctx, ref, pr), continuation) : null;
+    return scope && scope.scope !== "full" ? scope.files : changed;
+  }
+
+  /**
+   * The deep review's coverage (coverage.ts): every changed file there is something to read in has a conclusion, of its own or from a group
+   * of files that are no product code, or nothing is posted, and an approval needs every one of them reviewed. A re-review that reads only
+   * the change since the last head concludes on that change.
    */
   private async requireCoverage(
     ctx: Ctx, ref: PrRef, repo: RepoInfo, pr: PrInfo, change: Change | null, changed: RiskFile[], raw: unknown, event: ReviewEvent,
   ): Promise<CoverageCheck> {
-    const continuation = this.deps.continuationOf ? await this.deps.continuationOf(ctx.actor.sessionId) : null;
-    // The scope needs the repository's configuration of the change too; read here only for a re-review, and only when not read yet.
-    const scope = continuation ? await this.continuationScope(ctx, ref, repo, pr, change ?? await this.collectChange(ctx, ref, pr), continuation) : null;
-    const files = scope && scope.scope !== "full" ? scope.files : changed;
+    const files = await this.coverageScope(ctx, ref, repo, pr, change, changed);
     const c = checkCoverage(files, raw);
+    if (c.refused.length) {
+      throw new Refusal("coverage_group_refused",
+        `${c.refused.length} ${c.refused.length === 1 ? "group" : "groups"} in coverage cannot conclude on what ${c.refused.length === 1 ? "it names" : "they name"}: a group may cover tests, generated, vendored, documentation and lock files only, `
+        + "and every other changed file is concluded by its own entry. Fix the groups named and submit again. Nothing was posted.",
+        { groups: c.refused.slice(0, 20) });
+    }
     if (c.missing.length) {
-      throw new Refusal("coverage_missing", `${c.missing.length} changed files have no conclusion in coverage (reviewed, or skipped with the reason): conclude on each and submit again. Nothing was posted.`,
+      throw new Refusal("coverage_missing", `${c.missing.length} changed files have no conclusion in coverage (reviewed, or skipped with the reason; tests, generated, vendored, documentation and lock files may be concluded as a group): conclude on each and submit again. Nothing was posted.`,
         { missing: c.missing.slice(0, 100), problems: c.problems.slice(0, 20) });
     }
-    if (event === "APPROVE" && c.skipped.length) {
+    if (event === "APPROVE" && coverageSkipped(c) > 0) {
       throw new Refusal("coverage_incomplete", "an approval needs every changed file reviewed, and coverage skips some: review them, or post the review as COMMENT and name what was not reviewed. Nothing was posted.",
-        { skipped: c.skipped.map((x) => x.path).slice(0, 100) });
+        { skipped: c.skipped.map((x) => x.path).slice(0, 100), skipped_groups: c.groups.filter((g) => g.status === "skipped" && g.files > 0).map((g) => ({ group: g.group, files: g.files })).slice(0, 20) });
     }
     return c;
   }
@@ -2220,7 +2446,7 @@ export class GithubReview {
           posted_blocking: checked.blocking.length, posted_notes: checked.nonBlocking.length,
         },
       } : {}),
-      ...(coverage ? { coverage: { skipped: coverage.skipped, not_required: coverage.exempt.map((e) => e.path).slice(0, 50) } } : {}),
+      ...(coverage ? { coverage: { skipped: coverage.skipped, ...(coverage.groups.length ? { groups: coverage.groups } : {}), not_required: coverage.exempt.map((e) => e.path).slice(0, 50) } } : {}),
     };
   }
 

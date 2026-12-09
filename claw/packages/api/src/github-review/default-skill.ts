@@ -248,6 +248,17 @@ const DEEP_REVIEW_STEPS = `## Steps
    (you read all of its diff and judged it) or \`skipped\` with the reason, and \`gh_review_submit\` takes
    the list as \`coverage\`. A file with no conclusion refuses the review; a skipped file is named in the
    review and stops an approval.
+   Tests, generated, vendored and documentation files (\`coverage.groupable\` counts them) may be concluded
+   as a group once you have read them: one entry \`{"group": "tests/**", "status": "reviewed", "note": "..."}\`
+   for a glob (\`*\`, \`**\`, \`?\`) from the repository root or a directory, the note saying how you covered
+   them (against which implementation, what you looked for). Source code, configuration and CI files are
+   never grouped: each has its own entry, and a group that covers one is refused. The review says which
+   groups it covered as groups, so group only what you read.
+   A change of about 50 files or more does not go in one call: send \`coverage\` (and inline comments and
+   \`non_blocking\` notes, if you have them) in batches of at most 150 entries with the fifth tool,
+   \`gh_review_add_coverage\`, as you go. The server keeps them for this head commit and answers how many
+   files still have no conclusion; sending a batch again changes nothing. Then call \`gh_review_submit\`
+   with the event, the body and the judgement, and with the last entries or none.
 6. Keep only findings that are all of these:
    - introduced by this change (check the base: a problem that was already there is not yours);
    - actionable: the author knows what to change;
@@ -367,6 +378,9 @@ const DEEP_REVIEW_STEPS = `## Steps
      nothing was approved or merged. Say so; a comment-only review is still open.
    - \`head_not_read\`, \`second_pass_required\` or \`review_not_submitted\`: a step was skipped; do what it says.
    - \`coverage_missing\`: some files of \`coverage.required\` have no conclusion: conclude on them and submit again.
+   - \`coverage_group_refused\` (or \`coverage_entries_refused\` from \`gh_review_add_coverage\`): a group in \`coverage\` covers
+     a file that is no test, generated, vendored or documentation file, or no file at all. The answer names it and the
+     files: list those one by one, or narrow the group, and send it again.
    - If a tool answers \`review_target_mismatch\`, this session is bound to one pull request: do not try
      another one.
    Never state that something was merged or approved unless a tool result says so.

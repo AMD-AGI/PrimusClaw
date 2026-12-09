@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The two tables behind GitHub pull request review, created only while
+ * The tables behind GitHub pull request review, created only while
  * `CLAW_GITHUB_REVIEW_ENABLED` is on:
  *
  *  - `claw_github_confirmations`: a high-risk write held for the acting user, a merge or an approving review (with its
@@ -13,6 +13,7 @@
  *    anything and finished after. Neither table holds a credential: not the GitHub
  *    token and not the session token. The audit table has no foreign key on
  *    purpose: it outlives the sessions it describes.
+ *  - `claw_github_review_drafts`: the part of a large review a session sent ahead of its `gh_review_submit` (review-draft.ts).
  */
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
@@ -117,6 +118,24 @@ export const GITHUB_REVIEW_SCHEMA_SQL = [
   // The commit a merge made (`gh_pr_merge` answered merged), as GitHub gave it; null for every other call. The owner of a review that
   // merged in its own run is told it (assistant/review-result.ts).
   `ALTER TABLE claw_github_audit ADD COLUMN IF NOT EXISTS merge_sha TEXT`,
+  // What a session sends of one review ahead of its gh_review_submit (review-draft.ts): the conclusions on the changed files, inline comments and
+  // notes, for one run (session and head commit of a pull request). Nothing here is posted by itself, and no credential is kept. No foreign key, like
+  // the audit table: rows are dropped by age.
+  `CREATE TABLE IF NOT EXISTS claw_github_review_drafts (
+      session_id  TEXT NOT NULL,
+      repo        TEXT NOT NULL,
+      pr          INTEGER NOT NULL,
+      head_sha    TEXT NOT NULL,
+      plan        JSONB,
+      coverage    JSONB NOT NULL DEFAULT '{}'::jsonb,
+      comments    JSONB NOT NULL DEFAULT '[]'::jsonb,
+      notes       JSONB NOT NULL DEFAULT '[]'::jsonb,
+      posted_key  TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (session_id, repo, pr, head_sha)
+    )`,
+  `CREATE INDEX IF NOT EXISTS idx_github_review_drafts_updated ON claw_github_review_drafts(updated_at)`,
 ];
 
 export async function ensureGithubReviewSchema(client: pg.PoolClient): Promise<void> {

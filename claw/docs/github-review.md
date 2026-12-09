@@ -407,6 +407,7 @@ A review asked of someone else meets the assistant in three places:
 | `gh_pr_get` | The pull request, its files and diff, CI, review threads, existing comments, the risk evidence and hard holds for the model's `risk_judgement`, what the acting user may do, the review path (below) and the review instructions. Text that came from the pull request is under `untrusted`. Call it first. Every answer fits under Brain's cut of this tool's results (24000 characters; 6000 for other tools), at most 23000 characters: the first is the overview, and what does not fit in it (`instructions`, `files`, `diff`, `conversation`) is read whole in pages, with `section`, `head_sha`, `read_id` and `offset` from each page's `next_offset` (on the deep review's sandbox path, `how_to_read` says the diff is read once from the checkout instead, and paged only if the checkout fails). Brain must be deployed before the API: an older Brain cuts a page at 6000 characters. Offsets are the whole diff's, with or without `file`; an offset past the end, or a `file` that is not in the change, is refused (`offset_out_of_range`, `unknown_file`), never answered with an empty page. A page is served from what the session read of that head and costs one GitHub request, which re-checks the repository gates, the head and the base branch; when the base branch has moved, the pull request is read again and the page is served only if it still reads the same (`read_id`), else refused with `read_changed`. |
 | `gh_pr_risk` | Whether an approval or a merge would be held, and why, for the `risk_judgement` and `risk_flags` (`security_finding`, `review_skipped`) the model passes (see High risk): the judgement decides, except for the hard holds, and none holds. |
 | `gh_review_submit` | One review on the pinned head commit (the model may pass the same `risk_flags` as to `gh_pr_risk`, and they count for an `APPROVE`), with inline comments that must sit on lines the diff shows. `COMMENT`, `REQUEST_CHANGES` or `APPROVE`. A body footer says `Reviewed by <agent name> on behalf of <login> (requested by <name>), run <id>` (the agent name is `CLAW_GITHUB_REVIEW_AGENT_NAME`, default `Claw`) and a hidden marker (the run, the event and a digest of the text and inline comments) keeps a retry of the same review from posting twice, while a different review of the same kind on the same commit is posted. An `APPROVE` the model judges high, without a judgement, or with a hard hold is held until the acting user confirms (below). |
+| `gh_review_add_coverage` | Part of a large review sent ahead of `gh_review_submit`: conclusions on the changed files (`coverage`, one by one or as groups, see Coverage below), inline `comments` and `non_blocking` notes. The server keeps them for the session's review of that head commit (table `claw_github_review_drafts`), a call is kept whole or not at all, and the same entry sent again changes nothing. It posts nothing and asks GitHub for nothing once the changed files are known; the answer says how many files still have no conclusion. `gh_review_submit` uses what was sent ahead together with what it is given, and makes every check again. |
 | `gh_pr_merge` | Approves when needed and merges, if every gate is open. On a base branch that is merged through a merge queue it puts the pull request in the queue instead of merging it (`queued`, below). A merge the model judges high, without a judgement, or with a hard hold is held until the acting user confirms. |
 | `gh_ci_approve` | Starts the CI GitHub holds for approval on the pinned head, with the acting user's own account (see "CI held for approval"): `POST /actions/runs/{id}/approve` for each workflow run of that pull request's head (its commit, branch and repository) that is `action_required`, of the `pull_request` event. Takes the `head_sha` and the same `risk_judgement` and `risk_flags` as `gh_review_submit`. |
 
@@ -863,6 +864,42 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
   `coverage_missing` with nothing posted, a skipped file is named in the posted body under
   "Not reviewed", and an approval with a skipped file is refused as `coverage_incomplete`. A
   re-review that reads only the change since the last head concludes on that change.
+  - **Groups.** A pull request of hundreds of files is more entries than a model can write in one
+    call (380 files were about 18,500 tokens), so a conclusion may be one entry for a group of files,
+    `{"group": "tests/**", "status": "reviewed", "note": "checked against the implementation"}`, in
+    place of `path`. A group is a glob over the whole path from the repository root (`*` is any run
+    of characters inside one directory level, `?` one character, a segment `**` any number of levels;
+    no braces, classes or negation) or a directory (`tests`, `tests/`), and its `note` is required.
+    Only files that are no product code may be concluded that way, and the kinds are fixed in code
+    (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
+    (`isTest`, `isDoc` in `risk-signals.ts`), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
+    `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.map`, `*.snap`, and anything under `generated/`,
+    `__generated__/` or `__snapshots__/`), **vendored** code (under `vendor/`, `third_party/`,
+    `node_modules/` and the like) and **lock files**. Every other changed file, source code,
+    configuration and CI included, is concluded by an entry of its own. The service reads each
+    group against all the changed files it matches, those that need no conclusion too: a group that
+    matches any file of another kind (a file moved into a test directory from source code is judged
+    by both of its paths), or no file, is refused (`coverage_group_refused`, with the files named)
+    and covers nothing. A group is a conclusion like a file's: `reviewed` lets an approval through,
+    `skipped` stops it. An entry for one file beats the group it is in, and where two groups
+    match a file one that skipped it decides. The posted body lists the groups under "Reviewed as
+    groups" (and a skipped one under "Not reviewed"), since a group is a lighter reading than a
+    file's own entry; `gh_pr_get` counts the files each kind could take in `coverage.groupable`. A review
+    concludes with at most 50 groups, each of which is matched against every changed file.
+  - **Batches.** `gh_review_add_coverage` takes `coverage` (at most 300 entries a call), `comments`
+    and `non_blocking` ahead of the final call, so no call has to carry the whole review. What it
+    keeps is per run, one session's review of one head commit of one pull request, in
+    `claw_github_review_drafts` (dropped after 7 days without a call), and is idempotent: an entry
+    for a file or group replaces the one before it, a comment or note already kept is not added
+    twice, and a batch with a malformed entry, a path that is no changed file or a refused group is
+    refused as a whole (`coverage_entries_refused`). The changed files it judges against come from
+    this process's last `gh_pr_get` of the head, else from GitHub once for the run; the final
+    `gh_review_submit` reads them again and checks the whole of it (`coverage_missing`,
+    `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). Comments
+    and notes kept ahead belong to the review that took them: that review sent again after a lost
+    answer is given them and finds the one it posted, a later review of the same head is not, and
+    sending comments again starts a new set (`restart_comments` starts it over). The totals are
+    the review's own: at most 30 inline comments and 30 notes with those sent ahead.
 - **Checks by language.** The instructions end with short lists of what usually goes wrong in the
   languages and file types the change touches (Go, Python, TypeScript and JavaScript, shell, GitHub
   Actions workflows, containers and Kubernetes; `review-rules.ts`). They name defect classes only,

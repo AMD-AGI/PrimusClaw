@@ -4,7 +4,7 @@
 /**
  * The review tools as an MCP server hosted by the API, and the routes around it.
  *
- *  - `POST /v1/internal/github-review/mcp`: the five tools. Brain calls it with the
+ *  - `POST /v1/internal/github-review/mcp`: the six tools. Brain calls it with the
  *    signed session token (see session-tools.ts); each call is checked against the
  *    session row again (still there, same owner, same `acting_as`), and the tools
  *    themselves enforce every gate (see service.ts). The path is under
@@ -75,13 +75,30 @@ const PR_SUMMARY = z.string().optional().describe(
   + `${PR_SUMMARY_MAX_CJK} Chinese or ${PR_SUMMARY_MAX_OTHER} English characters, in the language you write your answer in (the language of the person who asked). `
   + "It is shown with your conclusion to the person who asked and on the acting user's confirmation; a longer one is cut");
 
+const COMMENT = z.object({
+  path: z.string(), line: z.number().int(), side: z.enum(["RIGHT", "LEFT"]).optional(), body: z.string(),
+  existing_code: z.string().optional().describe("The line or few lines of the head the comment is about, copied exactly: they place it when the line number is off"),
+});
+const NOTE = z.object({
+  path: z.string(), line: z.number().int().nullable().optional(), body: z.string(),
+  existing_code: z.string().optional().describe("The code of the head the note is about, copied exactly"),
+});
+/** One conclusion on a changed file (`path`) or on a group of files (`group`, coverage.ts). */
+const COVERAGE_ENTRY = z.object({
+  path: z.string().optional().describe("One changed file"),
+  group: z.string().optional().describe("Instead of path: a group of files that are tests, generated, vendored, documentation or lock files, as a glob (`*`, `**`, `?`) from the repository root or a directory, e.g. tests/** or docs. A group that covers any other changed file is refused"),
+  status: z.enum(["reviewed", "skipped"]),
+  note: z.string().optional().describe("Why a file was skipped; for a group, always: how you covered it"),
+});
+
 function toResult(outcome: ToolOutcome): { content: Array<{ type: "text"; text: string }>; isError?: boolean } {
   return { content: [{ type: "text" as const, text: outcome.text }], ...(outcome.isError ? { isError: true } : {}) };
 }
 
 /**
- * The five tools, bound to one session's actor; and a sixth, `gh_thread_resolve`, for a re-review that has the last review's threads to
- * resolve (`resolvable`): no other session is offered it.
+ * The six tools (`gh_pr_get`, `gh_pr_risk`, `gh_review_submit`, `gh_review_add_coverage`, `gh_pr_merge` and `gh_ci_approve`), bound to one
+ * session's actor; and `gh_thread_resolve`, for a re-review that has the last review's threads to resolve (`resolvable`): no other session
+ * is offered it.
  */
 export function buildReviewToolServer(service: GithubReview, actor: ReviewActor, opts: { resolvable?: boolean } = {}): McpServer {
   const mcp = new McpServer({ name: "github-review", version: "1.0.0" });
@@ -126,19 +143,29 @@ export function buildReviewToolServer(service: GithubReview, actor: ReviewActor,
       pr_summary: PR_SUMMARY,
       risk_flags: FLAGS,
       risk_judgement: JUDGEMENT,
-      comments: z.array(z.object({
-        path: z.string(), line: z.number().int(), side: z.enum(["RIGHT", "LEFT"]).optional(), body: z.string(),
-        existing_code: z.string().optional().describe("The line or few lines of the head the comment is about, copied exactly: they place it when the line number is off"),
-      })).max(30).optional().describe("Inline comments; each must be on a line the diff shows"),
-      non_blocking: z.array(z.object({
-        path: z.string(), line: z.number().int().nullable().optional(), body: z.string(),
-        existing_code: z.string().optional().describe("The code of the head the note is about, copied exactly"),
-      })).max(30).optional().describe("Non-blocking suggestions and open questions, one each: they are listed under the review body, not posted inline"),
-      coverage: z.array(z.object({
-        path: z.string(), status: z.enum(["reviewed", "skipped"]), note: z.string().optional(),
-      })).max(3000).optional().describe("A conclusion for every file in coverage.required of gh_pr_get: reviewed, or skipped with the reason in note (deep review)"),
+      comments: z.array(COMMENT).max(30).optional().describe("Inline comments; each must be on a line the diff shows. With the ones sent ahead by gh_review_add_coverage, at most 30"),
+      non_blocking: z.array(NOTE).max(30).optional().describe("Non-blocking suggestions and open questions, one each: they are listed under the review body, not posted inline"),
+      coverage: z.array(COVERAGE_ENTRY).max(3000).optional().describe(
+        "A conclusion for every file in coverage.required of gh_pr_get: reviewed, or skipped with the reason in note (deep review). Files that are tests, generated, "
+        + "vendored, documentation or lock files may be one `group` entry instead. What was sent ahead with gh_review_add_coverage counts: send here only the rest, or nothing"),
     },
     async (a) => toResult(await service.submitReview(actor, a)),
+  );
+  mcp.tool(
+    "gh_review_add_coverage",
+    "Send part of a large review ahead of gh_review_submit, when the whole of it is too much for one call (about 50 changed files or more): conclusions on the changed files, "
+    + "inline comments and non-blocking notes. The server keeps them for this session's review of this head commit, and gh_review_submit uses them with what it is given. "
+    + "Send `coverage` in batches of at most 150 entries; tests, generated, vendored, documentation and lock files can be one `group` entry each, every other file needs its own. "
+    + "A call is kept whole or not at all, sending the same entry again changes nothing, and nothing is posted by this tool. The answer says how many files still have no conclusion.",
+    {
+      pr: z.string().describe(PR_HELP),
+      head_sha: z.string().describe("The head_sha from gh_pr_get; what is sent ahead belongs to this head commit"),
+      coverage: z.array(COVERAGE_ENTRY).max(300).optional().describe("Conclusions on changed files of coverage.required of gh_pr_get, or on groups of them (deep review)"),
+      comments: z.array(COMMENT).max(30).optional().describe("Inline comments for the review, kept until it is posted; they are checked against the diff when the review is submitted"),
+      non_blocking: z.array(NOTE).max(30).optional().describe("Non-blocking notes for the review, kept until it is posted"),
+      restart_comments: z.boolean().optional().describe("Forget the comments and non_blocking notes sent ahead so far, and keep only those of this call (to correct one)"),
+    },
+    async (a) => toResult(await service.addCoverage(actor, a)),
   );
   mcp.tool(
     "gh_pr_merge",
