@@ -937,7 +937,8 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     sent ahead are of the change they were judged against: the plan keeps a digest of the changed
     files and their diffs, and the final call refuses them (`coverage_stale`) when the same head
     commit comes with another diff now (the base branch changed); `restart_coverage` also forgets
-    the plan, so the next call reads the changed files again. The totals
+    the plan, so the next call reads the changed files again, and a batch that was checked against
+    a plan another call replaced meanwhile is not kept (`coverage_stale`). The totals
     are the review's own: at most 30 inline comments and 30 notes, with those sent ahead; a set over
     the limit however it got there is refused (`too_many_comments`, `too_many_notes`) and never cut
     to fit.

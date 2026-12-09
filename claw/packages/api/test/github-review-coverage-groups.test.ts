@@ -747,6 +747,25 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(posted().length, 2);
   });
 
+  test("S31 entries checked against a plan that another call replaced meanwhile are not kept: a batch is kept only into a draft that has the plan it was checked against", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 3, tests: 0 });
+    await add({ coverage: reviewed(core.slice(0, 1)) });
+    let fired = false;
+    const query = e.db.query.bind(e.db);
+    e.db.query = async (text, params) => {
+      // Between this call's check and its write, another call replaces the plan (a restart of the coverage that read the files again).
+      if (!fired && /^\s*UPDATE claw_github_review_drafts SET coverage/.test(text)) {
+        fired = true;
+        await e.sql("UPDATE claw_github_review_drafts SET plan = jsonb_set(plan, '{digest}', '\"refreshed\"'), version = version + 1");
+      }
+      return query(text, params);
+    };
+    const r = await add({ coverage: reviewed(core.slice(1)) });
+    assert.equal(r.body.reason, "coverage_stale", r.text);
+    assert.deepEqual(Object.keys((await staged())[0]?.coverage), [`f:${core[0]}`], "nothing of the call was kept");
+  });
+
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
     e = await reviewEnv({}, { coverage: "strict" });
     const { core } = synthetic({ core: 2, tests: 0 });

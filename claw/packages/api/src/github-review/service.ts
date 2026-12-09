@@ -935,6 +935,8 @@ export class GithubReview {
       if (restartCoverage) await dropPlan(this.deps.db, key);
       // The entries are read against the changed files, which do not change with the draft, so once.
       let entries: CoverageCheck["entries"] = [];
+      // The digest of the plan the entries were read against: they are kept only into a draft that still has that plan.
+      let validatedAgainst: string | null = null;
       if (raw.length > 0) {
         let plan = (await readDraft(this.deps.db, key))?.plan ?? null;
         if (!plan) {
@@ -949,11 +951,17 @@ export class GithubReview {
             { problems: check.problems.slice(0, 20), groups: check.refused.slice(0, 20) });
         }
         entries = check.entries;
+        validatedAgainst = plan.digest;
       }
       // The limits are checked against the draft as it is when this call writes, and the call writes only if it still is: a call that
       // arrives together with another reads again and checks again, so that two calls cannot pass together a limit that each passes alone.
       for (let attempt = 1; ; attempt++) {
         const draft = await readDraft(this.deps.db, key);
+        // Another call may have read the changed files again (a restart of the coverage) since these entries were checked: they are then of a
+        // change that may not be the one the draft's plan describes, and are not kept.
+        if (validatedAgainst !== null && draft?.plan?.digest !== validatedAgainst) {
+          throw new Refusal("coverage_stale", "the changed files were read again while this call was being made, so its entries were not checked against the change the draft now holds: nothing of it was kept, send it again");
+        }
         const keptEntries = restartCoverage ? [] : draft?.coverage ?? [];
         const merged = new Map(keptEntries.map((e) => [entryKey(e), e] as const));
         for (const e of entries) merged.set(entryKey(e), e);
