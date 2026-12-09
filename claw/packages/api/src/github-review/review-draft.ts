@@ -68,6 +68,13 @@ export function textOf(draft: Pick<Draft, "texts">, name: string): ReviewText | 
   return Object.hasOwn(draft.texts, name) ? draft.texts[name] : undefined;
 }
 
+/** Forgets the changed files the run's coverage is judged against, so that the next call that sends coverage reads them again (a restart of the coverage). */
+export async function dropPlan(db: Queryable, key: DraftKey): Promise<void> {
+  await db.query(
+    "UPDATE claw_github_review_drafts SET plan = NULL, version = version + 1, updated_at = NOW() WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4",
+    keyParams(key));
+}
+
 /** Drops the drafts nobody has touched for {@link DRAFT_KEEP_DAYS} days: a review item is at most a few hours old, and its session is gone long before. */
 export async function purgeDrafts(db: Queryable): Promise<void> {
   await db.query("DELETE FROM claw_github_review_drafts WHERE updated_at < NOW() - ($1::bigint * INTERVAL '1 day')", [DRAFT_KEEP_DAYS]);

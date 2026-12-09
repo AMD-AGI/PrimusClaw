@@ -873,7 +873,10 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     Only files that are no product code may be concluded that way, and the kinds are fixed in code
     (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
     (`isTest`, `isDoc` in `risk-signals.ts`; a test runner's own configuration and setup, such as
-    `conftest.py`, `pytest.ini`, `jest.config.*`, `setup.*` or `global-setup.*`, is not a test; a documentation file is words or a picture by its
+    `conftest.py`, `pytest.ini`, `jest.config.*`, `setup.*` or `global-setup.*`, a compiler's or
+    linter's configuration (`tsconfig*`, `*.config.*`), a dotfile, and a file of a configuration
+    format (json, yaml, toml, ini, xml, ...) outside a directory of fixtures or test data are not
+    tests; a documentation file is words or a picture by its
     extension, so a script, a program, a Makefile or a Dockerfile, a manifest or any other
     configuration (json, yaml, toml) in a docs directory is read as what it is), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
     `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.js.map`, `*.css.map`, `*.snap`, and anything under `generated/`,
@@ -930,7 +933,11 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     to repair a draft that is over a limit. The changed files it judges against come from this
     process's last `gh_pr_get` of the head, else from GitHub once for the run; the final
     `gh_review_submit` reads them again and checks the whole of it (`coverage_missing`,
-    `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). The totals
+    `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). Conclusions
+    sent ahead are of the change they were judged against: the plan keeps a digest of the changed
+    files and their diffs, and the final call refuses them (`coverage_stale`) when the same head
+    commit comes with another diff now (the base branch changed); `restart_coverage` also forgets
+    the plan, so the next call reads the changed files again. The totals
     are the review's own: at most 30 inline comments and 30 notes, with those sent ahead; a set over
     the limit however it got there is refused (`too_many_comments`, `too_many_notes`) and never cut
     to fit.

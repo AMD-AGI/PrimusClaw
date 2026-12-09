@@ -26,7 +26,7 @@ import {
   IdentityCredentialRefusedError, IdentityUnavailableError, type DecisionRuntime, type DecisionTarget, type ResolveCredentialRequest, type ResolvedCredential,
 } from "@claw/utils";
 import { appOfRun, evaluateChecks, hasMergeQueueRule, requiredContextsFromBranch, requiredContextsFromRules, type ChecksVerdict, suiteOfRun, withWorkflows } from "./checks.js";
-import { MAX_GROUPS, checkCoverage, checkCoveragePlan, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, previousOf, type CoverageCheck, type CoveragePlan, type GroupKind } from "./coverage.js";
+import { MAX_GROUPS, checkCoveragePlan, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, previousOf, type CoverageCheck, type CoveragePlan, type GroupKind } from "./coverage.js";
 import { commentableLines } from "./diff.js";
 import {
   DECISION_FINDING_TIMEOUT_MS, planDecisionFindingCheck, runDecisionFindingCheck, sameFindingOutcome, type DecisionFallback, type DecisionFindingCheck,
@@ -40,7 +40,7 @@ import { isReviewInstructionPath, selectReviewInstructions } from "./repo-skill.
 import { chooseReviewPath, reviewPathAdvice } from "./review-path.js";
 import { languageChecksText } from "./review-rules.js";
 import { placeComment, repeatsOpenFinding } from "./relocate.js";
-import { entryKey, isReviewName, purgeDrafts, putPlan, readDraft, sealName, textOf, unsealName, writeDraft, MAX_STAGED_ENTRIES, MAX_STAGED_REVIEWS, type DraftKey, type ReviewText } from "./review-draft.js";
+import { dropPlan, entryKey, isReviewName, purgeDrafts, putPlan, readDraft, sealName, textOf, unsealName, writeDraft, MAX_STAGED_ENTRIES, MAX_STAGED_REVIEWS, type DraftKey, type ReviewText } from "./review-draft.js";
 import { clipPrSummary } from "./pr-summary.js";
 import { isReviewTarget, reviewOnlyOf } from "./review-target.js";
 import { SANDBOX_RECIPE_USAGE, buildSandboxRecipe } from "./sandbox-recipe.js";
@@ -845,7 +845,7 @@ export class GithubReview {
         try {
           result = await this.submit(ctx, ref, headSha, {
             event: event as ReviewEvent, text, rawComments: ahead.comments, flags: this.flags(args), judgement: this.judgement(ctx, args), confirmation: null,
-            notes: this.checkNotes(ahead.notes), coverage: ahead.coverage,
+            notes: this.checkNotes(ahead.notes), coverage: ahead.coverage, stagedDigest: ahead.stagedDigest,
           });
         } catch (err) {
           if (err instanceof Refusal) await unseal();
@@ -879,7 +879,7 @@ export class GithubReview {
    */
   private async sentAhead(
     ctx: Ctx, ref: PrRef, headSha: string, args: Record<string, unknown>,
-  ): Promise<{ comments: unknown; notes: unknown; coverage: unknown; commentsAhead: number; notUsed: string[] }> {
+  ): Promise<{ comments: unknown; notes: unknown; coverage: unknown; commentsAhead: number; notUsed: string[]; stagedDigest: string | null }> {
     const named = args.staged_review;
     if (named !== undefined && named !== null && !isReviewName(named)) {
       throw new Refusal("invalid_staged_review", "staged_review names the review whose comments were sent ahead: 1 to 40 letters, digits, dots, dashes and underscores");
@@ -893,12 +893,14 @@ export class GithubReview {
       throw new Refusal("staged_review_not_found", `no comments or notes were sent ahead for a review named ${named} on this head commit (or they kept changing): send them with gh_review_add_coverage and that review name, or leave staged_review out. Nothing was posted.`,
         { sent_ahead: Object.keys(draft?.texts ?? {}).slice(0, 20) });
     }
-    if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, notUsed: [] };
+    if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, notUsed: [], stagedDigest: null };
     const comments = set?.comments ?? [];
     return {
       comments: withoutRepeats(joined(comments, args.comments)), notes: withoutRepeats(joined(set?.notes ?? [], args.non_blocking)), coverage: joined(draft.coverage, args.coverage),
       commentsAhead: comments.length,
       notUsed: Object.keys(draft.texts).filter((n) => n !== named).slice(0, 20),
+      // The change the coverage sent ahead was judged against: the final call checks it is the change it is made of (`requireCoverage`).
+      stagedDigest: draft.coverage.length > 0 ? draft.plan?.digest ?? "" : null,
     };
   }
 
@@ -929,6 +931,8 @@ export class GithubReview {
       if ((raw.length > 0 || restartCoverage) && !ctx.settings.deepReview) throw new Refusal("coverage_not_asked", "this review does not ask for coverage: send only comments and notes ahead, if any");
       const key = this.draftKey(ctx, ref, headSha);
       await purgeDrafts(this.deps.db);
+      // A restart of the coverage reads the changed files again: it is how coverage judged against a change that has moved on is begun anew.
+      if (restartCoverage) await dropPlan(this.deps.db, key);
       // The entries are read against the changed files, which do not change with the draft, so once.
       let entries: CoverageCheck["entries"] = [];
       if (raw.length > 0) {
@@ -1065,6 +1069,8 @@ export class GithubReview {
     o: {
       event: ReviewEvent; text: string; rawComments: unknown; flags: string[]; judgement: ReviewerJudgement | null; confirmation: Confirmation | null;
       notes?: Finding[]; coverage?: unknown;
+      /** The digest of the change the coverage sent ahead was judged against, or null when none was sent (`CoveragePlan.digest`). */
+      stagedDigest?: string | null;
     },
   ): Promise<Record<string, unknown>> {
     const { repo, pr } = await this.load(ctx, ref);
@@ -1088,7 +1094,7 @@ export class GithubReview {
     let checked: FindingCheckOutcome | null = null;
     let coverage: CoverageCheck | null = null;
     if (deep && files) {
-      coverage = await this.requireCoverage(ctx, ref, repo, pr, change, files, o.coverage, event);
+      coverage = await this.requireCoverage(ctx, ref, repo, pr, change, files, o.coverage, event, o.stagedDigest ?? null);
       // The check withdraws notes only: every inline finding is posted as the reviewer wrote it (finding-check.ts).
       checked = await this.checkFindings(ctx, pr, files, comments, o.notes ?? []);
       // A re-review does not open a second thread where one of the last review's is still open: the finding is said in the body.
@@ -2369,10 +2375,15 @@ export class GithubReview {
    * the change since the last head concludes on that change.
    */
   private async requireCoverage(
-    ctx: Ctx, ref: PrRef, repo: RepoInfo, pr: PrInfo, change: Change | null, changed: RiskFile[], raw: unknown, event: ReviewEvent,
+    ctx: Ctx, ref: PrRef, repo: RepoInfo, pr: PrInfo, change: Change | null, changed: RiskFile[], raw: unknown, event: ReviewEvent, stagedDigest: string | null,
   ): Promise<CoverageCheck> {
     const files = await this.coverageScope(ctx, ref, repo, pr, change, changed);
-    const c = checkCoverage(files, raw);
+    const plan = coveragePlan(files);
+    // Conclusions sent ahead are of the change they were judged against: the same head commit can come with another diff (the base changed).
+    if (stagedDigest !== null && stagedDigest !== plan.digest) {
+      throw new Refusal("coverage_stale", "the coverage sent ahead was judged against a change that is not this one (the files or their diffs differ now, as when the base branch changed under the same head commit): read the pull request again, and send the coverage again with restart_coverage. Nothing was posted.");
+    }
+    const c = checkCoveragePlan(plan, raw);
     if (c.refused.length) {
       throw new Refusal("coverage_group_refused",
         `${c.refused.length} ${c.refused.length === 1 ? "group" : "groups"} in coverage cannot conclude on what ${c.refused.length === 1 ? "it names" : "they name"}: a group may cover tests, generated, vendored, documentation and lock files only, `

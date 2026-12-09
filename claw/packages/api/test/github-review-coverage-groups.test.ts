@@ -48,12 +48,17 @@ describe("U coverage groups", () => {
       "tests/conftest.py", "tests/unit/conftest.py", "test/pytest.ini", "tests/tox.ini", "tests/jest.config.js", "tests/vitest.config.ts", "test/jest.setup.ts", "tests/setupTests.ts",
       "tests/e2e/playwright.config.ts", "tests/global-setup.ts", "spec/spec_helper.rb", "spec/rails_helper.rb", "tests/.mocharc.json", "tests/phpunit.xml",
       "test/setup.js", "tests/setup.ts", "tests/unit/teardown.ts",
+      // The configuration of the tests and of what they run on: a compiler's, a linter's, a transpiler's, a service they start, a dotfile.
+      "tests/tsconfig.json", "tests/tsconfig.base.json", "tests/jsconfig.json", "tests/e2e/docker-compose.yml", "tests/.babelrc", "tests/.eslintrc.json", "test/babel.config.js", "tests/eslint.config.mjs",
+      "tests/openapi.yaml", "tests/settings.ini", "tests/webpack.config.js", "tests/.env.test",
       // A manifest says what is installed or built, and configuration is read by a tool: neither is words, in a docs or a test directory too.
       "docs/package.json", "docs/examples/go.mod", "tests/package.json", "tests/e2e/pyproject.toml", "docs/mkdocs.yml", "docs/docker-compose.yaml", "docs/config.toml", "docs/examples/demo.json",
     ]) assert.equal(groupKind(path), null, path);
     // (a manifest inside vendored code is that code's own)
     assert.equal(groupKind("vendor/github.com/a/b/go.mod"), "vendored");
-    assert.deepEqual(["docs/guide.md", "docs/diagram.svg", "tests/run.sh", "tests/fixtures/data.json", "tests/unit/test_login.py", "tests/helpers.py"].map((p) => groupKind(p)), ["docs", "docs", "test", "test", "test", "test"]);
+    assert.deepEqual(
+      ["docs/guide.md", "docs/diagram.svg", "tests/run.sh", "tests/fixtures/data.json", "tests/unit/test_login.py", "tests/helpers.py", "tests/data/cases.yaml", "tests/testdata/in.xml", "tests/__snapshots__/a.snap"].map((p) => groupKind(p)),
+      ["docs", "docs", "test", "test", "test", "test", "test", "test", "generated"], "configuration formats are the data of a test only in a directory of fixtures");
     // A move is judged by both ends: a source file renamed into tests/ is still a source file.
     assert.equal(groupKind("tests/moved.test.ts", "src/core.ts"), null);
     assert.equal(groupKind("docs/new.md", "docs/old.md"), "docs");
@@ -721,6 +726,25 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     const other = { sessionId: e.actor.sessionId, repo: "AMD-AGI/demo", pr: 8, headSha: HEAD };
     assert.equal(await writeDraft(e.db, other, null, { coverage: [], texts: { r1: { comments: [c], notes: [] } }, sealed: [] }), true);
     assert.deepEqual((await readDraft(e.db, other))!.sealed, [], "pull request 8 has not sealed r1");
+  });
+
+  test("S30 coverage sent ahead is of the change it was judged against: the same head commit with another diff refuses it, and a restart of the coverage reads the change again", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 3, tests: 0 });
+    await add({ coverage: reviewed(core) });
+    const ok = await submit({ event: "COMMENT" });
+    assert.equal(ok.body.status, "submitted", ok.text);
+    // The base branch changed under the same head commit: the diff of a file is another one now.
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1,2 +1,3 @@\n a\n+b-from-another-base\n c" };
+    const stale = await submit({ event: "COMMENT", body: "Again." });
+    assert.equal(stale.body.reason, "coverage_stale", stale.text);
+    assert.equal(posted().length, 1);
+    // Sent with the final call itself, the conclusions are of the call, not of the draft.
+    assert.equal((await submit({ event: "COMMENT", body: "Own.", coverage: reviewed(core) })).body.reason, "coverage_stale", "what was sent ahead is checked whatever the call adds");
+    const again = await add({ coverage: reviewed(core), restart_coverage: true });
+    assert.equal(again.isError, false, again.text);
+    assert.equal((await submit({ event: "COMMENT", body: "Now." })).body.status, "submitted");
+    assert.equal(posted().length, 2);
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {

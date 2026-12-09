@@ -15,6 +15,7 @@
  * refused, so the core code is always concluded file by file. A group is a conclusion like any
  * other: reviewed lets an approval through, skipped stops it.
  */
+import { createHash } from "node:crypto";
 import { isReviewInstructionPath } from "./repo-skill.js";
 import { LOCKS, diffNotSent, isControlPath, isManifestPath, isReleasePath, type RiskFile } from "./risk.js";
 import { isDoc, isTest } from "./risk-signals.js";
@@ -53,6 +54,8 @@ export interface CoveragePlan {
   exempt: Array<{ path: string; why: string }>;
   /** A file that was renamed or copied, with the path it came from: what a group may cover is judged by both ends. */
   previous: Record<string, string>;
+  /** A digest of the files and their diffs the plan was made from: conclusions sent ahead are of that change, and of no other with the same head commit. */
+  digest: string;
 }
 
 type FileLike = Pick<RiskFile, "path" | "patch" | "previousPath">;
@@ -72,7 +75,8 @@ export function coverageFiles(files: readonly FileLike[]): { required: string[];
 export function coveragePlan(files: readonly FileLike[]): CoveragePlan {
   const previous: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const f of files) if (f.previousPath !== undefined && f.previousPath !== f.path) previous[f.path] = f.previousPath;
-  return { ...coverageFiles(files), previous };
+  const digest = createHash("sha256").update(JSON.stringify(files.map((f) => [f.path, f.previousPath ?? null, f.patch ?? null]))).digest("hex").slice(0, 32);
+  return { ...coverageFiles(files), previous, digest };
 }
 
 /** Where a file was moved from, if it was: only an own entry of the map counts (a file called `constructor` has not been moved from a function). */
@@ -111,7 +115,17 @@ const HARNESS_PREFIXES: readonly string[] = [
   "jest.config.", "jest.setup.", "vitest.config.", "vitest.setup.", "vitest.workspace.", "playwright.config.", "cypress.config.", "karma.conf.", "wdio.conf.",
   "setuptests.", "setup-tests.", "globalsetup.", "global-setup.", "globalteardown.", "global-teardown.", "test_helper.", ".mocharc", "setup.", "teardown.",
 ];
-const isHarnessFile = (base: string): boolean => HARNESS_NAMES.has(base) || HARNESS_PREFIXES.some((p) => base.startsWith(p));
+/** Configuration formats: in a test directory they configure the tests or what they run on, unless they are the data of a test. */
+const CONFIG_EXTENSIONS: ReadonlySet<string> = new Set(["json", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "properties", "env"]);
+const FIXTURE_DIRS: ReadonlySet<string> = new Set(["fixtures", "fixture", "testdata", "__fixtures__", "__snapshots__", "__mocks__", "snapshots", "golden", "data"]);
+
+/** A file of a test directory that configures the tests, or what they run on, and is no test: read as what it is. */
+function isTestConfiguration(base: string, dirs: readonly string[]): boolean {
+  if (HARNESS_NAMES.has(base) || HARNESS_PREFIXES.some((p) => base.startsWith(p)) || base.includes(".config.") || base.includes(".conf.") || base.startsWith("tsconfig") || base.startsWith("jsconfig")) return true;
+  if (dirs.some((d) => FIXTURE_DIRS.has(d))) return false;
+  const dot = base.lastIndexOf(".");
+  return base.startsWith(".") || (dot > 0 && CONFIG_EXTENSIONS.has(base.slice(dot + 1)));
+}
 
 const GENERATED_DIRS: ReadonlySet<string> = new Set(["generated", "__generated__", "__snapshots__"]);
 const VENDORED_DIRS: ReadonlySet<string> = new Set(["vendor", "vendored", "third_party", "third-party", "thirdparty", "node_modules", "bower_components", "godeps"]);
@@ -134,7 +148,7 @@ function kindOfPath(path: string): GroupKind | null {
   // A manifest says what is installed or built: in a test or a docs directory too, it is read as what it is.
   if (isManifestPath(path)) return null;
   // The risk rules' own reading of what is a test and what is documentation (risk-signals.ts), so that a file is the same kind to both.
-  if (isTest(path)) return isHarnessFile(base) ? null : "test";
+  if (isTest(path)) return isTestConfiguration(base, dirs) ? null : "test";
   if (isDoc(path) && isDocumentFile(base)) return "docs";
   return null;
 }
