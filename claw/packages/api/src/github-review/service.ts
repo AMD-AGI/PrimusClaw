@@ -856,9 +856,12 @@ export class GithubReview {
    * Approving runs the pull request's own code on the repository's CI, so it is gated like an approval of the pull request. The session
    * has read this very head (and, on the sandbox path, run the second pass); the acting user has write permission; the change is whole
    * (its file list was not cut) and touches none of the files that decide what CI is and with what rights it runs (`controlPathsChanged`:
-   * workflows, local actions, CI scripts), which a person reads on GitHub; and the approval is not one their review mode holds (the
-   * reviewer's `risk_judgement`, as `gh_review_submit` takes it). A held one is refused, not asked: the person approves the runs on
-   * GitHub. Only the runs of this head that GitHub holds, and only of the `pull_request` event, are approved.
+   * workflows, local actions, CI scripts, an action's definition anywhere), which a person reads on GitHub; and the approval is not one
+   * their review mode holds (the reviewer's `risk_judgement`, as `gh_review_submit` takes it). Where GitHub would merge the pull request by
+   * itself when the runs pass (auto-merge, the merge queue) it is also what an approval is there: refused for a session that asked for a
+   * review only, and held for the acting user as the assistant's reviews hold a merge. The head is read once more just before the write.
+   * A held one is refused, not asked: the person approves the runs on GitHub. Only the runs of this head that GitHub holds, and only of
+   * the `pull_request` event, are approved.
    */
   approveCi(actor: ReviewActor, args: Record<string, unknown>): Promise<ToolOutcome> {
     return this.run(actor, "gh_ci_approve", args, async (ctx, ref) => {
@@ -887,7 +890,7 @@ export class GithubReview {
     const control = controlPathsChanged(change.files);
     if (!change.complete || control.length > 0) {
       throw new Refusal("ci_change_needs_person", control.length > 0
-        ? "this pull request changes files that decide what CI runs and with what rights (workflows, local actions, CI scripts, CODEOWNERS or the review configuration), so its CI is not started for it here: nothing was started. Say that a person with write access has to read that change and approve the workflow runs on the pull request's page on GitHub."
+        ? "this pull request changes files that decide what CI runs and with what rights (workflows, local actions and their definitions, CI scripts, CODEOWNERS or the review configuration), so its CI is not started for it here: nothing was started. Say that a person with write access has to read that change and approve the workflow runs on the pull request's page on GitHub."
         : "the pull request's file list was cut, so it cannot be told that it leaves CI alone: nothing was started. Say that a person with write access has to approve the workflow runs on the pull request's page on GitHub.",
       control.length > 0 ? { control_files: control.slice(0, 10) } : {});
     }
@@ -898,6 +901,22 @@ export class GithubReview {
     const held = await this.heldWorkflowRuns(ctx, ref, headSha);
     if (held.length === 0) {
       return { status: "nothing_to_approve", head_sha: headSha, note: "GitHub holds no workflow run of this head for approval, so there is nothing to start: whatever has not reported has not been started by the repository's own workflows (or is still queued). Do not call this again for this head." };
+    }
+    // The last reads before the write, so that what the gates judged is what is started: the head is still the pinned one, and GitHub would
+    // not merge the pull request by itself when the runs pass (auto-merge on, or a place in the merge queue), which is a merge the session
+    // may not make (review only) or one the acting user has to confirm (a review the assistant started): the same two refusals an approval has.
+    const state = await this.readMergeFacts(ctx, ref);
+    if (state.headOid && state.headOid !== headSha) {
+      throw new Refusal("head_moved", "the pull request has new commits since gh_pr_get; read it again and review the new head. Nothing was started.", { current_head_sha: state.headOid });
+    }
+    if (mergesByItself(state)) {
+      if (ctx.actor.reviewOnly) {
+        throw new Refusal("review_only", "this session was asked for a review only, and auto-merge is on for this pull request (or it is in the merge queue), so starting its CI could merge it: nothing was started. Say that a person has to approve the workflow runs on the pull request's page on GitHub.");
+      }
+      const merging = this.confirmedMergesOnly(ctx, risk);
+      if (merging.level === "high") {
+        throw new Refusal("ci_approval_held", `GitHub would merge this pull request by itself once its CI passes (auto-merge is on, or it is in the merge queue), and that merge is held for ${ctx.cred.login}: ${merging.reasons.join("; ")}. Nothing was started. Say that a person with write access has to approve the workflow runs on the pull request's page on GitHub.`, { reasons: merging.reasons });
+      }
     }
     const batch = held.slice(0, MAX_CI_APPROVALS);
     if (!ctx.settings.writesEnabled) {

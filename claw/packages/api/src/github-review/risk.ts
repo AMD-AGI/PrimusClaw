@@ -200,15 +200,23 @@ const CONTROL_PATHS: RegExp[] = [
   new RegExp(`^\\.github\\/(claw-review|${LEGACY_REPO_CONFIG_STEM})\\.ya?ml$`, "i"),
 ];
 /**
- * The files of a change that decide who controls the repository (`CONTROL_PATHS`): its workflows and local actions, its CI scripts, CODEOWNERS
- * and this feature's own configuration. Each path of `files` that is one, or was one before a move, once; empty when the change touches none.
- * The rules hold a change to one whatever the reviewer says, and `gh_ci_approve` never starts CI for one: a person looks at those on GitHub.
+ * The definition of an action a workflow runs, wherever it is: a workflow names a local action by any path (`uses: ./ci/setup`), and what
+ * makes the directory one is its `action.yml` or `action.yaml`, which `CONTROL_PATHS` knows only under `.github/actions`.
+ */
+const ACTION_DEFINITION = /(^|\/)action\.ya?ml$/i;
+
+/**
+ * The files of a change that decide what CI is and with what rights it runs: those of `CONTROL_PATHS` (workflows, local actions and CI
+ * scripts under `.github/`, other CI systems' files, CODEOWNERS, this feature's own configuration) and an action's definition anywhere. Each
+ * path of `files` that is one, or was one before a move, once; empty when the change touches none. The rules hold a change to the first
+ * kind whatever the reviewer says, and `gh_ci_approve` starts CI for neither: a person looks at those on GitHub. Not the code such a file
+ * runs (a script, a test, a Makefile): it is part of the change the review reads, and the reviewer's judgement is on it.
  */
 export function controlPathsChanged(files: ReadonlyArray<Pick<RiskFile, "path" | "previousPath">>): string[] {
   const hit = new Set<string>();
   for (const f of files) {
     for (const q of f.previousPath && f.previousPath !== f.path ? [f.path, f.previousPath] : [f.path]) {
-      if (CONTROL_PATHS.some((re) => re.test(q))) hit.add(q);
+      if (CONTROL_PATHS.some((re) => re.test(q)) || ACTION_DEFINITION.test(q)) hit.add(q);
     }
   }
   return [...hit];

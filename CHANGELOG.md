@@ -727,14 +727,16 @@ release version, and its `appVersion` stays `latest`.
   `gh_ci_approve`, which approves the held workflow runs (`pull_request` event) of the pinned head with the acting user's own GitHub
   credential, the one the review and the merge use; the identity provider is asked for no other. Starting CI runs the pull request's code,
   so it is gated like an approval: the session has read that head (and, on the sandbox path, run the second pass), the acting user has write
-  permission, the change is whole and touches no workflow, local action, CI script, CODEOWNERS or review configuration file (a person
-  approves those on GitHub, in every review mode), and the reviewer's `risk_judgement` is not one the acting user's review mode holds
-  (refused, not held for a confirmation). It is audited as `gh_ci_approve`, counts once with the review and the merge of the same head
+  permission, the change is whole and touches no workflow, local action (its `action.yml` wherever it is), CI script, CODEOWNERS or review
+  configuration file (a person approves those on GitHub, in every review mode), the head is read once more just before the write, where
+  GitHub would merge the pull request by itself when the runs pass (auto-merge, the merge queue) a review-only session may not start them
+  and an assistant's review needs the acting user's confirmation first, and the reviewer's `risk_judgement` is not one the acting user's
+  review mode holds (refused, not held for a confirmation). It is audited as `gh_ci_approve`, counts once with the review and the merge of the same head
   against the hourly write limits, and is a dry run when writes are off. `gh_pr_get` says how many runs are held
   (`checks.awaiting_approval`, a count: a workflow's name is the author's text), and the refusal of an approval for want of any check says
   what to do. The deep review's default instructions (step 10) tell the model; the earlier review instructions are unchanged. CI is not
   green when the tool answers, so the review posts a comment-only review and is asked for again once it is. No schema, setting or Helm
-  value changes; the GitHub binding's `repo` scope is enough. No peer version is needed: Brain offers every tool of the `github_review` server.
+  value changes. GitHub documents the `repo` scope for the endpoint and the identity provider here accepts a bound token with `public_repo` or `repo`: a token GitHub refuses is relayed as `github_error` with GitHub's status, and a person approves on GitHub. No peer version is needed: Brain offers every tool of the `github_review` server.
 - Claw: a tool call longer than the turn's output budget failed the run after four identical attempts and eight minutes. Brain asks the
   model for at most 16384 tokens a turn, and the input of a `gh_review_submit` whose `coverage` names 380 changed files is about 18,500:
   the turn ended at `max_tokens` with the call still being written, the call was never closed, and Brain read it as an empty input

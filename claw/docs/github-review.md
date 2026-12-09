@@ -498,13 +498,18 @@ A review asked of someone else meets the assistant in three places:
   with `APPROVE` answers `ci_not_green` ("no check has reported") however long it is waited for, and `gh_pr_get` says how many runs
   are held (`checks.awaiting_approval`, a count: a workflow's name is the author's text). The one who must approve them is the person
   whose account reviews, not the one who asked and not the author, so `gh_ci_approve` approves with the acting user's credential, as
-  the review and the merge are made, and the identity provider is asked for no other (GitHub needs the `repo` scope of the binding,
-  which it has). Approving runs the pull request's own code on the repository's CI, so it has the gates of an approval, and is
+  the review and the merge are made, and the identity provider is asked for no other. GitHub documents the `repo` scope for the endpoint, and the identity provider here accepts a bound token with `public_repo` or `repo`: a token GitHub refuses it for is relayed (`github_error`, with GitHub's status and words) and a person approves on GitHub.
+  Approving runs the pull request's own code on the repository's CI, so it has the gates of an approval, and is
   refused, not held for a confirmation, where the approval would be held: this session has read this head (`head_not_read`, and on
   the sandbox path the second pass); the acting user has write permission (`no_write_permission`); the pull request is open, not a
-  draft and still at the pinned head; the file list is whole and touches none of the files that decide what CI runs and with what
-  rights, the workflows, local actions and scripts under `.github/`, CI configuration of other systems, CODEOWNERS and the review
-  configuration (`ci_change_needs_person`, in every review mode: a person reads those and approves on GitHub); and the reviewer's
+  draft and still at the pinned head (read once more just before the write: `head_moved`); the file list is whole and touches none of
+  the files that decide what CI runs and with what rights, the workflows, local actions and scripts under `.github/`, an action's
+  `action.yml` or `action.yaml` wherever it is (a workflow names a local action by any path), CI configuration of other systems,
+  CODEOWNERS and the review configuration (`ci_change_needs_person`, in every review mode: a person reads those and approves on
+  GitHub; the code such a file runs, a script or a test, is part of the change the review reads and judges); where GitHub would merge
+  the pull request by itself when the runs pass (auto-merge is on, or it is in the merge queue) the start is what an approval is
+  there, refused for a session that asked for a review only (`review_only`) and held for the acting user, as the assistant's reviews
+  hold a merge (`ci_approval_held`); and the reviewer's
   `risk_judgement` is not one the acting user's review mode holds (`ci_approval_held`: under `high_risk_confirm` a missing or `high`
   judgement, a flag or a hard hold; under `fully_auto` only what the repository itself requires, and an earlier hold of the head that
   still waits for the acting user or that they refused). Only runs of this head, of the `pull_request` event, are approved, 30 at

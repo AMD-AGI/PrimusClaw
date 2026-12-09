@@ -202,6 +202,7 @@ describe("G the gates", () => {
   });
 
   test("G5 a change to workflows, local actions or CI scripts is never started here, in any review mode: a person reads it on GitHub", async () => {
+    e.configure({ CLAW_GITHUB_REQUESTS_PER_SESSION: "1000" });
     fromFork();
     for (const mode of ["high_risk_confirm", "fully_auto"] as const) {
       await setReviewMode(e.db, "u-bob", mode);
@@ -209,6 +210,8 @@ describe("G the gates", () => {
         workflowFile,
         [{ filename: ".github/actions/setup/action.yml", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+x" }],
         [{ filename: ".github/scripts/run.sh", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n a\n+b" }],
+        [{ filename: "ci/local-test/action.yml", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n a\n+b" }],
+        [{ filename: "tools/setup/action.yaml", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+x" }],
         [{ filename: "tools/ci.yml", status: "renamed", previous_filename: ".github/workflows/ci.yml", additions: 0, deletions: 0, patch: "" }],
       ]) {
         e.gh.files = files;
@@ -297,6 +300,35 @@ describe("G the gates", () => {
     assert.equal(e.gh.approvals.length, 0);
   });
 
+  test("G14 where GitHub would merge the pull request by itself when the runs pass, a review-only session may not start them, and an assistant's review needs the acting user's confirmation first", async () => {
+    fromFork();
+    e.gh.graphql.autoMergeRequest = { enabledAt: "2026-12-09T00:00:00Z" };
+    const reviewOnly = await e.service.approveCi({ ...e.actor, reviewOnly: true }, { pr: PR, head_sha: HEAD, risk_judgement: LOW });
+    assert.equal(reason(reviewOnly), "review_only");
+    const assistant = await e.service.approveCi({ ...e.actor, mergeNeedsConfirmation: true }, { pr: PR, head_sha: HEAD, risk_judgement: LOW });
+    assert.equal(reason(assistant), "ci_approval_held");
+    assert.match(String(assistant.body.message), /merge this pull request by itself/);
+    assert.equal(e.gh.approvals.length, 0);
+    // The merge queue is the same; and a plain review of the acting user's own, which an approval may start, starts the runs too.
+    e.gh.graphql.autoMergeRequest = null;
+    e.gh.graphql.isInMergeQueue = true;
+    assert.equal(reason(await e.service.approveCi({ ...e.actor, reviewOnly: true }, { pr: PR, head_sha: HEAD, risk_judgement: LOW })), "review_only");
+    assert.equal((await approve()).body.status, "approved");
+    // Without auto-merge a review-only session may start CI: it merges nothing.
+    e.gh.graphql.isInMergeQueue = false;
+    e.gh.workflowRuns = [held(801)];
+    assert.equal((await e.service.approveCi({ ...e.actor, reviewOnly: true }, { pr: PR, head_sha: HEAD, risk_judgement: LOW })).body.status, "approved");
+  });
+
+  test("G15 a head that moved after the gates were judged, before the runs are approved, is refused and nothing is sent", async () => {
+    fromFork();
+    e.gh.graphqlQueue = [{ headRefOid: "4".repeat(40) }];
+    const o = await approve();
+    assert.equal(reason(o), "head_moved");
+    assert.equal(o.body.current_head_sha, "4".repeat(40));
+    assert.equal(e.gh.approvals.length, 0);
+  });
+
   test("G11 a session bound to one pull request cannot start the CI of another", async () => {
     fromFork();
     const o = await e.service.approveCi({ ...e.actor, reviewTarget: { owner: "AMD-AGI", repo: "demo", number: 8 } }, { pr: PR, head_sha: HEAD, risk_judgement: LOW });
@@ -356,8 +388,12 @@ describe("C the files that decide what CI runs", () => {
       { path: "src/app.ts" },
       { path: "docs/workflows/notes.md" },
       { path: "src/.github/workflows/not-the-root.yml" },
+      { path: "ci/local-test/action.yml" },
+      { path: "tools/setup/ACTION.YAML" },
+      { path: "tools/setup/action.yml.bak" },
+      { path: "src/reaction.yml" },
     ]);
-    assert.deepEqual(hit.sort(), [".github/CODEOWNERS", ".github/actions/x/action.yml", ".github/scripts/run.sh", ".github/workflows/ci.yml", ".github/workflows/old.yml"]);
+    assert.deepEqual(hit.sort(), [".github/CODEOWNERS", ".github/actions/x/action.yml", ".github/scripts/run.sh", ".github/workflows/ci.yml", ".github/workflows/old.yml", "ci/local-test/action.yml", "tools/setup/ACTION.YAML"]);
     assert.deepEqual(controlPathsChanged([{ path: "src/app.ts" }]), []);
   });
 });
