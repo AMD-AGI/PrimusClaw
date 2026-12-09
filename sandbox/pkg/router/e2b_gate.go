@@ -31,18 +31,27 @@ func (s *Server) WithGrants(svc *grant.Service) *Server {
 	return s
 }
 
-// extFilesPrefix is the public path of the envd file API, served as /api/files.
-const extFilesPrefix = "/ext/v1/files"
+const (
+	// extFilesPrefix is the public path of the envd file API.
+	extFilesPrefix = "/ext/v1/files"
+	// envdFilesPrefix is the envd path of the file API; the E2B data plane does not serve it.
+	envdFilesPrefix = "/api/files"
+)
+
+// underPrefix reports whether path is prefix or a path below it.
+func underPrefix(path, prefix string) bool {
+	return path == prefix || strings.HasPrefix(path, prefix+"/")
+}
 
 // rewriteExtFiles maps an /ext/v1/files path to the envd /api/files path.
 func rewriteExtFiles(r *http.Request) {
 	u := r.URL
-	if u.Path != extFilesPrefix && !strings.HasPrefix(u.Path, extFilesPrefix+"/") {
+	if !underPrefix(u.Path, extFilesPrefix) {
 		return
 	}
-	u.Path = "/api/files" + strings.TrimPrefix(u.Path, extFilesPrefix)
+	u.Path = envdFilesPrefix + strings.TrimPrefix(u.Path, extFilesPrefix)
 	if u.RawPath != "" {
-		u.RawPath = "/api/files" + strings.TrimPrefix(u.RawPath, extFilesPrefix)
+		u.RawPath = envdFilesPrefix + strings.TrimPrefix(u.RawPath, extFilesPrefix)
 	}
 	r.RequestURI = u.RequestURI()
 }
@@ -54,6 +63,11 @@ func (s *Server) e2bAccessGate(c *gin.Context) {
 	token := c.GetHeader("X-Access-Token")
 	if sandboxID == "" || token == "" {
 		c.Next()
+		return
+	}
+	if underPrefix(c.Request.URL.Path, envdFilesPrefix) {
+		writeGate(c, http.StatusNotFound, "not_found", "the file API is served under "+extFilesPrefix)
+		c.Abort()
 		return
 	}
 	rewriteExtFiles(c.Request)

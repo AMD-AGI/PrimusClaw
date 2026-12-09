@@ -431,6 +431,8 @@ release version, and its `appVersion` stays `latest`.
   `router.config.namespaceSelector`. Claw reads the admin template list from it.
 - Sandbox: `/ext/v1/files` serves the workspace file API (upload, download, listing and delete) on the E2B data
   plane, with the `E2b-Sandbox-Id` and `X-Access-Token` headers. The public Ingress publishes it.
+  **Incompatible:** the E2B data plane no longer serves `/api/files`; it returns `404 not_found`. The public Ingress
+  does not list `/api/files`, and `router.publicIngress.paths` refuses it.
 - Sandbox: a `system-admin-readonly` identity key lists every sandbox with the metadata filter
   `agent-sandbox.io/scope=all`, as a `system-admin` key does. Other operations of that key are unchanged.
 - Claw: `GET /v1/admin/sandbox/sessions` reads `GET /ext/v1/sandboxes` with the admin's SaFE key and

@@ -251,7 +251,6 @@ router:
       - /ext/v1/sandboxes
       - /files
       - /ext/v1/files
-      - /api/files
       - /process.Process
       - /filesystem.Filesystem
       - /ext/v1/templates
