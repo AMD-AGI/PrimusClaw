@@ -868,9 +868,11 @@ export class GithubReview {
     const draft = await readDraft(this.deps.db, key);
     if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, used: async () => {} };
     const reviewKey = createHash("sha256").update(JSON.stringify([event, text, args.comments ?? null, args.non_blocking ?? null])).digest("hex").slice(0, 16);
-    const again = draft.takenBy === reviewKey;
-    const comments = again ? draft.takenComments : draft.comments;
-    const notes = again ? draft.takenNotes : draft.notes;
+    // A review that took comments before is given exactly what it carried, however many reviews have taken comments since.
+    const before = Object.hasOwn(draft.taken, reviewKey) ? draft.taken[reviewKey] : undefined;
+    const again = before !== undefined;
+    const comments = before ? before.comments : draft.comments;
+    const notes = before ? before.notes : draft.notes;
     return {
       comments: withoutRepeats(joined(comments, args.comments)), notes: withoutRepeats(joined(notes, args.non_blocking)), coverage: joined(draft.coverage, args.coverage),
       commentsAhead: comments.length,
@@ -2333,7 +2335,7 @@ export class GithubReview {
     }
     if (event === "APPROVE" && coverageSkipped(c) > 0) {
       throw new Refusal("coverage_incomplete", "an approval needs every changed file reviewed, and coverage skips some: review them, or post the review as COMMENT and name what was not reviewed. Nothing was posted.",
-        { skipped: c.skipped.map((x) => x.path).slice(0, 100), skipped_groups: c.groups.filter((g) => g.status === "skipped" && g.files > 0).map((g) => ({ group: g.group, files: g.files })).slice(0, 20) });
+        { skipped: c.skipped.map((x) => x.path).slice(0, 100), skipped_groups: c.groups.filter((g) => g.status === "skipped" && g.files > 0).map((g) => ({ group: g.group, files: g.files })).slice(0, 20), unread_entries: c.unread.slice(0, 20) });
     }
     return c;
   }

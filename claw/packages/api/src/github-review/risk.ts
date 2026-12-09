@@ -247,6 +247,10 @@ const RELEASE_PATHS: RegExp[] = [
   /(^|\/)(install|setup|release|publish|deploy)[^/]*\.(sh|ps1)$/i,
   /(^|\/)Makefile$/i,
 ];
+/** Whether a path is a release or deployment file (a Dockerfile, a Makefile, a chart, an install script, infrastructure code): the risk rules hold a change to one, and coverage never lets one be concluded as part of a group. */
+export function isReleasePath(path: string): boolean {
+  return RELEASE_PATHS.some((re) => re.test(path));
+}
 const MANIFESTS = /(^|\/)(package\.json|go\.mod|requirements[^/]*\.txt|pyproject\.toml|Cargo\.toml|Gemfile|pom\.xml|build\.gradle(\.kts)?|setup\.py|setup\.cfg|composer\.json|Pipfile|Package\.swift|mix\.exs|pubspec\.ya?ml|Podfile)$/i;
 export const LOCKS = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock|deno\.lock|go\.sum|poetry\.lock|pdm\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|Gemfile\.lock|composer\.lock|packages\.lock\.json|gradle\.lockfile|Podfile\.lock|Package\.resolved|mix\.lock|pubspec\.lock|flake\.lock)$/i;
 

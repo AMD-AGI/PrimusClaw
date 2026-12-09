@@ -15,9 +15,11 @@
  * by their own statement so that a refused call does not read them again.
  *
  * Comments and notes belong to the review that takes them. When a review is out, `markTaken` moves exactly the ones it carried out of
- * what is still to be sent, in the same statement that says which review took them; comments that arrived meanwhile stay for the next
- * review. The same review sent again after a lost answer is given back exactly what it carried (`taken_*`), and so finds the review it
- * posted.
+ * what is still to be sent, in the same statement that keeps what it carried under its key (`taken`); comments that arrived meanwhile stay
+ * for the next review. The same review sent again after a lost answer, even when later reviews have taken comments since, is given back
+ * exactly what it carried, and so finds the review it posted.
+ *
+ * A draft not touched for {@link DRAFT_KEEP_DAYS} days is not there: it is not read, and the next call that sends something ahead drops it.
  */
 import type { CoveragePlan } from "./coverage.js";
 import type { Queryable } from "./store.js";
@@ -33,14 +35,14 @@ export interface Draft {
   /** The inline comments and notes still to be sent with a review. */
   comments: unknown[];
   notes: unknown[];
-  /** The review that last took comments or notes (its key), and exactly what it took. */
-  takenBy: string | null;
-  takenComments: unknown[];
-  takenNotes: unknown[];
+  /** What each review that took comments or notes carried, by the review's key. */
+  taken: Record<string, { comments: unknown[]; notes: unknown[] }>;
 }
 
 /** How long a run's draft is kept without being touched. */
 export const DRAFT_KEEP_DAYS = 7;
+/** The most reviews of one run whose comments are remembered for a retry; past it the memory starts over with the review that took comments last. */
+const MAX_TAKEN_REVIEWS = 20;
 /** The most entries one run keeps: more than a pull request has files (risk.ts MAX_FILES_READ), with room for its groups. */
 export const MAX_STAGED_ENTRIES = 4000;
 
@@ -59,11 +61,11 @@ export async function purgeDrafts(db: Queryable): Promise<void> {
 
 export async function readDraft(db: Queryable, key: DraftKey): Promise<Draft | null> {
   const r = await db.query(
-    `SELECT plan, coverage, comments, notes, taken_by, taken_comments, taken_notes FROM claw_github_review_drafts
-      WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4`, keyParams(key));
+    `SELECT plan, coverage, comments, notes, taken FROM claw_github_review_drafts
+      WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND updated_at >= NOW() - ($5::bigint * INTERVAL '1 day')`, [...keyParams(key), DRAFT_KEEP_DAYS]);
   const row = r.rows[0] as {
     plan: CoveragePlan | null; coverage: Record<string, StagedEntry> | null; comments: unknown[] | null; notes: unknown[] | null;
-    taken_by: string | null; taken_comments: unknown[] | null; taken_notes: unknown[] | null;
+    taken: Draft["taken"] | null;
   } | undefined;
   if (!row) return null;
   const coverage = row.coverage ?? {};
@@ -73,9 +75,7 @@ export async function readDraft(db: Queryable, key: DraftKey): Promise<Draft | n
     coverage: Object.keys(coverage).sort().map((k) => coverage[k] as StagedEntry),
     comments: row.comments ?? [],
     notes: row.notes ?? [],
-    takenBy: row.taken_by ?? null,
-    takenComments: row.taken_comments ?? [],
-    takenNotes: row.taken_notes ?? [],
+    taken: row.taken ?? {},
   };
 }
 
@@ -113,7 +113,9 @@ export async function addToDraft(
 export async function markTaken(db: Queryable, key: DraftKey, reviewKey: string, taken: { comments: readonly unknown[]; notes: readonly unknown[] }): Promise<void> {
   await db.query(
     `UPDATE claw_github_review_drafts SET comments = ${without("comments", "$6")}, notes = ${without("notes", "$7")},
-            taken_by = $5, taken_comments = $6::jsonb, taken_notes = $7::jsonb, updated_at = NOW()
+            taken = CASE WHEN (SELECT count(*) FROM jsonb_object_keys(taken)) >= $8::int THEN '{}'::jsonb ELSE taken END
+                    || jsonb_build_object($5::text, jsonb_build_object('comments', $6::jsonb, 'notes', $7::jsonb)),
+            updated_at = NOW()
       WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4`,
-    [...keyParams(key), reviewKey, JSON.stringify(taken.comments), JSON.stringify(taken.notes)]);
+    [...keyParams(key), reviewKey, JSON.stringify(taken.comments), JSON.stringify(taken.notes), MAX_TAKEN_REVIEWS]);
 }

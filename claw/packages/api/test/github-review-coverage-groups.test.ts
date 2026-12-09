@@ -40,6 +40,9 @@ describe("U coverage groups", () => {
       "LICENSE", "AGENTS.md", "tests/CLAUDE.md", ".claude/skills/pr-review/SKILL.md", ".github/claw-review.yml", "Jenkinsfile",
       // A script or a program is code even where the name reads like a document or the directory is for them.
       "docs/build.sh", "docs/examples/demo.py", "src/license_check.go", "src/notice.ts", "src/readme_parser.go",
+      // What is built or released is read as what it is, in a docs or a test directory too, and so is a kind of file nobody listed as a document.
+      "docs/Makefile", "docs/Dockerfile", "tests/Dockerfile", "tests/Makefile", "tests/e2e/deploy.sh", "docs/examples/main.tf", "docs/examples/Jenkinsfile", "docs/tool",
+      "vendor/github.com/a/b/Makefile", "docs/archive.tar.gz",
     ]) assert.equal(groupKind(path), null, path);
     assert.deepEqual(["docs/examples/demo.json", "docs/diagram.svg", "tests/run.sh"].map((p) => groupKind(p)), ["docs", "docs", "test"]);
     // A move is judged by both ends: a source file renamed into tests/ is still a source file.
@@ -145,13 +148,35 @@ describe("U coverage groups", () => {
     assert.deepEqual(c.missing, []);
   });
 
-  test("U6b a review concludes with at most fifty groups: the fifty-first is a problem and covers nothing", () => {
-    const many = Array.from({ length: 51 }, (_, i) => group(`tests/t${"*".repeat(i + 1)}.test.ts`));
-    const c = checkCoverage(FILES, [...core, ...many]);
-    assert.deepEqual(c.problems, ["coverage 52: at most 50 groups in a review"]);
+  test("U6b a review concludes with at most fifty groups: the fifty-first is refused, whatever it says, and the review with it", () => {
+    const many = Array.from({ length: 50 }, (_, i) => group(`tests/t${"*".repeat(i + 1)}.test.ts`));
+    const skip51 = { group: `tests/t${"*".repeat(51)}.test.ts`, status: "skipped", note: "not read" };
+    const c = checkCoverage(FILES, [...core, ...many, skip51, group("docs/**")]);
     assert.equal(c.groups.length, 50);
-    assert.deepEqual(c.refused, []);
-    assert.deepEqual(c.missing, ["docs/guide.md"], "the tests are covered by the fifty, the document by none");
+    assert.deepEqual(c.refused.map((r) => r.reason), ["at most 50 groups in a review", "at most 50 groups in a review"], "the fifty-first, and docs/**, which came after it");
+    assert.deepEqual(c.missing, ["docs/guide.md"]);
+  });
+
+  test("U8 an entry that cannot be read is never taken as reviewed by a group: it counts as skipped, and an approval waits for it", () => {
+    const base = [...core, group("tests/**"), group("docs/**")];
+    const cases: Array<[string, unknown]> = [
+      ["no note on a skip", { path: "tests/t1.test.ts", status: "skipped" }],
+      ["a status that is not one", { path: "tests/t1.test.ts", status: "skip", note: "not read" }],
+      ["a path and a group", { path: "tests/t1.test.ts", group: "tests/**", status: "skipped", note: "not read" }],
+      ["a group with no note", { group: "**/*.test.ts", status: "skipped" }],
+      ["a group with no status", { group: "**/*.test.ts", note: "not read" }],
+    ];
+    for (const [label, entry] of cases) {
+      const c = checkCoverage(FILES, [...base, entry]);
+      assert.equal(c.unread.length, 1, label);
+      assert.equal(coverageSkipped(c), 1, label);
+      assert.deepEqual(c.skipped, [], label);
+      assert.match(coverageText(c, 6), /\*\*Not reviewed\*\* \(6 of 6 changed files were\):\n- `[^`]+`: not known \(/, label);
+    }
+    // A path that is not in the change is a problem, and nothing else: it says nothing about any file.
+    const stray = checkCoverage(FILES, [...base, { path: "src/nowhere.ts", status: "skipped" }]);
+    assert.deepEqual([stray.unread, coverageSkipped(stray)], [[], 0]);
+    assert.equal(stray.problems.length, 1);
   });
 
   test("U7 what the review says of its coverage: nothing when every file was read one by one, groups named, skipped ones counted", () => {
@@ -460,6 +485,10 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(next.body.status, "submitted", next.text);
     assert.deepEqual(posted()[1]?.body.comments.map((x: any) => x.body), ["second finding"]);
     assert.deepEqual((await staged())[0]?.comments, []);
+    // The answer of the first review was lost after all and the second has been made since: the first is still given what it carried, and found.
+    const late = await submit(args);
+    assert.equal(late.body.status, "already_submitted", late.text);
+    assert.equal(posted().length, 2);
   });
 
   test("S18 a call is one write: its coverage, comments and notes reach the draft in a single statement, so it is kept whole or not at all", async () => {
@@ -475,6 +504,39 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(seen.filter((t) => /UPDATE claw_github_review_drafts/.test(t)).length, 0);
     const row = (await staged())[0];
     assert.deepEqual([Object.keys(row?.coverage).length, row?.comments.length, row?.notes.length], [3, 1, 1]);
+  });
+
+  test("S19 an approval cannot be got from a group that was dropped: too many groups, or an entry that cannot be read, stop it", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 3, tests: 6 });
+    const star = (n: number, status = "reviewed") => ({ group: `tests/unit/t${"*".repeat(n)}`, status, note: "read" });
+    // The fifty-first group says skipped: it is refused with the review, not dropped for the fifty before it to approve.
+    const fifty = Array.from({ length: 50 }, (_, i) => star(i + 1));
+    const over = await submit({ event: "APPROVE", coverage: [...reviewed(core), ...fifty, star(51, "skipped")] });
+    assert.equal(over.body.reason, "coverage_group_refused", over.text);
+    assert.deepEqual((over.body.groups as any[]).map((g) => g.reason), ["at most 50 groups in a review"]);
+    // A skip with no note is not a conclusion, and the group that covers the file does not make it one.
+    const quiet = await submit({ event: "APPROVE", coverage: [...reviewed(core), star(1), { path: "tests/unit/t1.test.ts", status: "skipped" }] });
+    assert.equal(quiet.body.reason, "coverage_incomplete", quiet.text);
+    assert.deepEqual((quiet.body.unread_entries as any[]).map((u) => u.entry), ["tests/unit/t1.test.ts"]);
+    assert.equal(posted().length, 0);
+    const comment = await submit({ event: "COMMENT", coverage: [...reviewed(core), star(1), { path: "tests/unit/t1.test.ts", status: "skipped" }] });
+    assert.equal(comment.body.status, "submitted", comment.text);
+    assert.match(posted()[0]?.body.body, /\*\*Not reviewed\*\* \(9 of 9 changed files were\):\n- `tests\/unit\/t1\.test\.ts`: not known \(say why tests\/unit\/t1\.test\.ts was skipped \(note\)\)/);
+    // Sent ahead, the same: the fifty-first is refused on the way in, with the fifty that are kept.
+    assert.equal((await add({ coverage: fifty })).isError, false);
+    assert.equal((await add({ coverage: [star(51, "skipped")] })).body.reason, "too_many_groups");
+  });
+
+  test("S20 a draft not touched for a week is not read by the final call, and what is sent ahead after it begins again", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 3, tests: 5 });
+    await add({ coverage: [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read" }], comments: [{ path: core[0], line: 2, body: "a finding" }] });
+    await e.sql("UPDATE claw_github_review_drafts SET updated_at = NOW() - INTERVAL '8 days'");
+    const o = await submit({ event: "COMMENT" });
+    assert.equal(o.body.reason, "coverage_missing", "a review whose draft is a week old stands on none of it");
+    const fresh = await add({ coverage: reviewed(core.slice(0, 1)) });
+    assert.deepEqual([fresh.body.status, (fresh.body.coverage as any).entries, fresh.body.comments], ["staged", 1, 0], "and the old comments are gone with it");
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {

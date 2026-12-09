@@ -872,24 +872,29 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     no braces, classes or negation) or a directory (`tests`, `tests/`), and its `note` is required.
     Only files that are no product code may be concluded that way, and the kinds are fixed in code
     (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
-    (`isTest`, `isDoc` in `risk-signals.ts`; a script or a program in a docs directory, or a source
-    file named like a notice, is code and not documentation), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
+    (`isTest`, `isDoc` in `risk-signals.ts`; a documentation file is words, pictures or plain data
+    by its extension, so a script, a program, a Makefile or a Dockerfile in a docs directory is read
+    as what it is), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
     `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.js.map`, `*.css.map`, `*.snap`, and anything under `generated/`,
     `__generated__/` or `__snapshots__/`), **vendored** code (under `vendor/`, `third_party/`,
     `node_modules/` and the like) and **lock files**. Every other changed file, source code,
     configuration and CI included, is concluded by an entry of its own, and so is whatever decides
     who controls the repository (workflows and actions, CODEOWNERS, the review configuration and
     instructions, agent instruction files, the licence: `isControlPath` in `risk.ts`, and
-    `isReviewInstructionPath`) even where its name reads like a test or a document. The service reads each
+    `isReviewInstructionPath`) or is released and deployed (`isReleasePath`: Dockerfiles, Makefiles,
+    charts, install scripts, infrastructure code), even where its name reads like a test or a document. The service reads each
     group against all the changed files it matches, those that need no conclusion too: a group that
     matches any file of another kind (a file moved into a test directory from source code is judged
     by both of its paths), or no file, is refused (`coverage_group_refused`, with the files named)
     and covers nothing. A group is a conclusion like a file's: `reviewed` lets an approval through,
     `skipped` stops it. An entry for one file beats the group it is in, and where two groups
-    match a file one that skipped it decides. The posted body lists the groups under "Reviewed as
+    match a file one that skipped it decides. An entry that names a changed file or a group and
+    cannot be read (no status, a group with no note, a path and a group in one entry) is not taken as
+    reviewed by another group: it counts as skipped (`unread_entries`), and an approval waits for it. The posted body lists the groups under "Reviewed as
     groups" (and a skipped one under "Not reviewed"), since a group is a lighter reading than a
     file's own entry; `gh_pr_get` counts the files each kind could take in `coverage.groupable`. A review
-    concludes with at most 50 groups, each of which is matched against every changed file.
+    concludes with at most 50 groups, each of which is matched against every changed file; one more is
+    refused (`coverage_group_refused`), whatever it says, and so is the review.
   - **Batches.** `gh_review_add_coverage` takes `coverage` (at most 300 entries a call), `comments`
     and `non_blocking` ahead of the final call, so no call has to carry the whole review. What it
     keeps is per run, one session's review of one head commit of one pull request, in
@@ -903,9 +908,11 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     `gh_review_submit` reads them again and checks the whole of it (`coverage_missing`,
     `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). Comments
     and notes kept ahead belong to the review that takes them: once it is out, exactly the ones it
-    carried leave the draft (what was sent meanwhile stays for the next review), that review sent
-    again after a lost answer is given back exactly what it carried and finds the one it posted, and
-    a later review of the same head is not given them (`restart_comments` starts the set over).
+    carried leave the draft in one statement (what was sent meanwhile stays for the next review),
+    that review sent again after a lost answer, even after later reviews, is given back exactly what
+    it carried and finds the one it posted, and a later review of the same head is not given them
+    (`restart_comments` starts the set over). A draft not touched for 7 days is not read, and the
+    next call that sends something ahead drops it.
     The totals are the review's own: at most 30 inline comments and 30 notes with those sent ahead.
   - An entry for a path that is no changed file is ignored by `gh_review_submit` and said in
     `coverage.problems` of its answer; `gh_review_add_coverage` refuses it.

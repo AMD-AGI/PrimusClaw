@@ -11,14 +11,13 @@
  * A pull request of hundreds of files would need hundreds of entries, more than a model can write in one call. So a conclusion may also
  * be one entry for a group of files, `{ group: "tests/**", status, note }`, where the group is a glob or a directory. Only files that
  * are no product code may be concluded that way ({@link groupKind}: tests, generated, vendored, documentation and lock files, and never
- * what decides who controls the repository, such as its workflows): a group that covers any other changed file is refused, so the core
- * code is always concluded file by file. A group is a conclusion like any
+ * what decides who controls the repository or is released, such as workflows and Dockerfiles): a group that covers any other changed file is
+ * refused, so the core code is always concluded file by file. A group is a conclusion like any
  * other: reviewed lets an approval through, skipped stops it.
  */
 import { isReviewInstructionPath } from "./repo-skill.js";
-import { LOCKS, diffNotSent, isControlPath, type RiskFile } from "./risk.js";
+import { LOCKS, diffNotSent, isControlPath, isReleasePath, type RiskFile } from "./risk.js";
 import { isDoc, isTest } from "./risk-signals.js";
-import { isNonTestSource } from "./review-path.js";
 
 export interface CoverageEntry { path: string; status: "reviewed" | "skipped"; note: string }
 
@@ -36,6 +35,12 @@ export interface CoverageCheck {
   groups: CoverageGroupResult[];
   /** Groups that were not accepted, and why: they conclude on nothing. */
   refused: Array<{ group: string; reason: string; count?: number; files?: string[] }>;
+  /**
+   * Entries that name a changed file or a group and could not be read (no status, a group with no note, a path and a group in one entry):
+   * what they said is not known, so they count as skipped, and an approval is refused until they are fixed. A group's files cannot be quietly
+   * taken as reviewed by another group because the entry that skipped them was dropped.
+   */
+  unread: Array<{ entry: string; reason: string }>;
   /** Files with nothing to read, and why: they need no conclusion. */
   exempt: Array<{ path: string; why: string }>;
   /** Entries that name no changed file, or are malformed. */
@@ -79,6 +84,21 @@ export function previousOf(plan: Pick<CoveragePlan, "previous">, path: string): 
 
 export type GroupKind = "lock" | "generated" | "vendored" | "test" | "docs";
 
+/**
+ * What a documentation file is, once it is in a docs directory (or is named like one): words, pictures and plain data. Anything else there,
+ * a script, a program, a Makefile or a Dockerfile, is something that runs, and is read as what it is. A list of what is documentation, and not
+ * of what is not, so that a kind of file nobody thought of is read file by file.
+ */
+const DOC_EXTENSIONS: ReadonlySet<string> = new Set([
+  "md", "mdx", "markdown", "rst", "txt", "adoc", "org", "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "pdf", "drawio", "puml", "json", "yaml", "yml", "toml", "csv", "tsv", "html",
+]);
+const DOC_NAMES: ReadonlySet<string> = new Set(["readme", "changelog", "contributing", "authors", "notice"]);
+
+function isDocumentFile(base: string): boolean {
+  const dot = base.lastIndexOf(".");
+  return dot < 0 ? DOC_NAMES.has(base) : DOC_EXTENSIONS.has(base.slice(dot + 1));
+}
+
 const GENERATED_DIRS: ReadonlySet<string> = new Set(["generated", "__generated__", "__snapshots__"]);
 const VENDORED_DIRS: ReadonlySet<string> = new Set(["vendor", "vendored", "third_party", "third-party", "thirdparty", "node_modules", "bower_components", "godeps"]);
 /** The endings of what a tool writes: protocol buffers, minified bundles and their maps, a test runner's snapshots. */
@@ -88,8 +108,9 @@ const GENERATED_INFIXES: readonly string[] = [".gen.", ".generated."];
 
 function kindOfPath(path: string): GroupKind | null {
   if (LOCKS.test(path)) return "lock";
-  // What decides who controls the repository, or what the reviewing model and other agents are told, is read file by file, whatever it is called.
-  if (isControlPath(path) || isReviewInstructionPath(path)) return null;
+  // What decides who controls the repository, what is released or deployed, or what the reviewing model and other agents are told, is read
+  // file by file, whatever it is called.
+  if (isControlPath(path) || isReviewInstructionPath(path) || isReleasePath(path)) return null;
   const lower = path.toLowerCase();
   const parts = lower.split("/");
   const base = parts[parts.length - 1] ?? "";
@@ -98,8 +119,7 @@ function kindOfPath(path: string): GroupKind | null {
   if (dirs.some((d) => VENDORED_DIRS.has(d))) return "vendored";
   // The risk rules' own reading of what is a test and what is documentation (risk-signals.ts), so that a file is the same kind to both.
   if (isTest(path)) return "test";
-  // Documentation is words: a script or a program in a docs directory, or a source file named like a notice, is code and is read as code.
-  if (isDoc(path) && !isNonTestSource(path)) return "docs";
+  if (isDoc(path) && isDocumentFile(base)) return "docs";
   return null;
 }
 
@@ -203,25 +223,32 @@ export function checkCoveragePlan(plan: CoveragePlan, raw: unknown): CoverageChe
   const refused: CoverageCheck["refused"] = [];
   const entries: CoverageCheck["entries"] = [];
   if (raw !== undefined && raw !== null && !Array.isArray(raw)) problems.push("coverage must be a list");
+  const unread: CoverageCheck["unread"] = [];
   (Array.isArray(raw) ? raw : []).forEach((e, i) => {
     const item = (e ?? {}) as Record<string, unknown>;
     const path = typeof item.path === "string" ? item.path.trim() : "";
     const group = typeof item.group === "string" ? item.group.trim() : "";
     const status = item.status;
     const note = typeof item.note === "string" ? item.note.replace(/\s+/g, " ").trim().slice(0, 300) : "";
-    if ((!path && !group) || (status !== "reviewed" && status !== "skipped")) { problems.push(`coverage ${i}: a path or a group, and a status of reviewed or skipped, are required`); return; }
-    if (path && group) { problems.push(`coverage ${i}: give a path or a group, not both`); return; }
+    // An entry that is dropped is a problem; one that names a changed file or a group is also said not to be known (`unread`).
+    const dropped = (reason: string, entry: string, names: boolean): void => {
+      problems.push(`coverage ${i}: ${reason}`);
+      if (names) unread.push({ entry, reason });
+    };
+    if (!path && !group) { problems.push(`coverage ${i}: a path or a group, and a status of reviewed or skipped, are required`); return; }
+    if (status !== "reviewed" && status !== "skipped") { dropped("a status of reviewed or skipped is required", group || path, group !== "" || known.has(path)); return; }
+    if (path && group) { dropped("give a path or a group, not both", `${path} and ${group}`, true); return; }
     if (group) {
       const parsed = parseGroup(group);
       if (!parsed.ok) { refused.push({ group, reason: parsed.error }); return; }
-      if (!note) { problems.push(`coverage ${i}: say how the group ${parsed.pattern} was covered (note)`); return; }
-      if (!asked.has(parsed.pattern) && asked.size >= MAX_GROUPS) { problems.push(`coverage ${i}: at most ${MAX_GROUPS} groups in a review`); return; }
+      if (!note) { dropped(`say how the group ${parsed.pattern} was covered (note)`, parsed.pattern, true); return; }
+      if (!asked.has(parsed.pattern) && asked.size >= MAX_GROUPS) { refused.push({ group: parsed.pattern, reason: `at most ${MAX_GROUPS} groups in a review` }); return; }
       asked.set(parsed.pattern, { group: parsed.pattern, status, note });
       entries.push({ group: parsed.pattern, status, note });
       return;
     }
     if (!known.has(path)) { problems.push(`coverage ${i}: ${path} is not a changed file of this pull request`); return; }
-    if (status === "skipped" && !note) { problems.push(`coverage ${i}: say why ${path} was skipped (note)`); return; }
+    if (status === "skipped" && !note) { dropped(`say why ${path} was skipped (note)`, path, true); return; }
     seen.set(path, { path, status, note });
     entries.push({ path, status, note });
   });
@@ -256,13 +283,18 @@ export function checkCoveragePlan(plan: CoveragePlan, raw: unknown): CoverageChe
     skipped: [...seen.values()].filter((e) => e.status === "skipped").map((e) => ({ path: e.path, note: e.note })),
     groups: accepted,
     refused,
+    unread,
     exempt,
     problems,
   };
 }
 
-/** How many files that need a conclusion were skipped: one by one, or as the files of a skipped group. */
+/** How many files that need a conclusion were skipped (one by one, or as the files of a skipped group), and entries that could not be read, which count as skipped. */
 export function coverageSkipped(c: CoverageCheck): number {
+  return coverageSkippedFiles(c) + c.unread.length;
+}
+
+function coverageSkippedFiles(c: CoverageCheck): number {
   return c.skipped.length + c.groups.filter((g) => g.status === "skipped").reduce((n, g) => n + g.files, 0);
 }
 
@@ -275,6 +307,7 @@ const groupLine = (g: CoverageGroupResult, quoted: string): string => `- ${quote
  */
 export function coverageText(c: CoverageCheck, requiredCount: number): string {
   const skipped = coverageSkipped(c);
+  const skippedFiles = coverageSkippedFiles(c);
   const skippedGroups = c.groups.filter((g) => g.status === "skipped" && g.files > 0);
   const reviewedGroups = c.groups.filter((g) => g.status === "reviewed" && g.files > 0);
   const parts: string[] = [];
@@ -283,8 +316,9 @@ export function coverageText(c: CoverageCheck, requiredCount: number): string {
       ...c.skipped.map((s) => `- \`${s.path}\`: ${s.note}`),
       ...skippedGroups.slice(0, GROUP_LINES_SHOWN).map((g) => groupLine(g, `group \`${g.group}\``)),
       ...(skippedGroups.length > GROUP_LINES_SHOWN ? [`- and ${skippedGroups.length - GROUP_LINES_SHOWN} more groups`] : []),
+      ...c.unread.slice(0, GROUP_LINES_SHOWN).map((u) => `- \`${u.entry}\`: not known (${u.reason})`),
     ];
-    parts.push(`**Not reviewed** (${requiredCount - skipped} of ${requiredCount} changed files were):\n${lines.join("\n")}`);
+    parts.push(`**Not reviewed** (${requiredCount - skippedFiles} of ${requiredCount} changed files were):\n${lines.join("\n")}`);
   }
   if (reviewedGroups.length > 0) {
     const files = reviewedGroups.reduce((n, g) => n + g.files, 0);
