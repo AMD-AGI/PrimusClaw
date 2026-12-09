@@ -873,7 +873,7 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     Only files that are no product code may be concluded that way, and the kinds are fixed in code
     (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
     (`isTest`, `isDoc` in `risk-signals.ts`; a test runner's own configuration and setup, such as
-    `conftest.py`, `pytest.ini`, `jest.config.*` or `global-setup.*`, is not a test; a documentation file is words or a picture by its
+    `conftest.py`, `pytest.ini`, `jest.config.*`, `setup.*` or `global-setup.*`, is not a test; a documentation file is words or a picture by its
     extension, so a script, a program, a Makefile or a Dockerfile, a manifest or any other
     configuration (json, yaml, toml) in a docs directory is read as what it is), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
     `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.js.map`, `*.css.map`, `*.snap`, and anything under `generated/`,
@@ -911,10 +911,13 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     same name as `staged_review`. A review that names none carries none (and its answer says which
     names exist, `staged_reviews_not_used`), a name nobody sent ahead is refused
     (`staged_review_not_found`), and the same review sent again after a lost answer names the same
-    set, carries the same comments and finds the review it posted. Nothing is marked used; instead,
-    once a review that names a set is posted (or held for the acting user), as the audit log says,
-    that set is not changed (`review_name_used`): send the comments of a new review under a new name.
-    The
+    set, carries the same comments and finds the review it posted. Nothing is marked used; instead, a
+    review that names a set seals it in the write its read of the draft is made from, so that nothing
+    sent ahead afterwards changes it (`review_name_used`) and a call that read the draft before the
+    seal cannot write over it. A review that is refused before anything is posted, or is a dry run,
+    lifts the seal so that the set can be corrected; any other end (posted, held for the acting user,
+    an error that does not say whether GitHub took it) leaves it, and the comments of a new review
+    go under a new name. The
     entries are idempotent (an entry for a file or group replaces the one before it, a comment or
     note already kept for the name is not added twice) and a call is kept whole or not at all (the
     changed files it judged against are only a cache and are kept even when the call is refused). A

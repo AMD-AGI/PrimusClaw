@@ -13,7 +13,12 @@
  * and notes are a review's own, and are kept under a name the session gives that review (`review`): the final call names the same one
  * (`staged_review`) to carry them. A review that names none carries none, and the same review sent again after a lost answer names the
  * same set and carries the same comments, so it finds the review it posted. Nothing is marked used or taken back: which comments a review
- * carries is what its own call says, and no state is left to be wrong about it.
+ * carries is what its own call says.
+ *
+ * A set must not change between the comments a review carried and the same review sent again, so a review that names a set seals it, in
+ * the write that its read is made from (`sealName`): a call that sends something ahead for a sealed name is refused, and a call that read
+ * the draft before the seal cannot write over it. A review that is refused before anything is posted lifts the seal; any other end leaves
+ * it (a name is cheap, and a new payload takes a new one).
  *
  * A call is kept whole or not at all, and calls that arrive together lose nothing and cannot together pass a limit that each passes alone:
  * a call reads the draft, checks it against the limits, and writes the whole of its result in one statement that holds only while the draft
@@ -41,6 +46,8 @@ export interface Draft {
   coverage: StagedEntry[];
   /** The comments and notes sent ahead, by the name of the review they are for. */
   texts: Record<string, ReviewText>;
+  /** The names of the sets a review has taken to carry (see the header): they are not changed. */
+  sealed: string[];
 }
 
 /** How long a run's draft is kept without being touched. */
@@ -68,9 +75,11 @@ export async function purgeDrafts(db: Queryable): Promise<void> {
 
 export async function readDraft(db: Queryable, key: DraftKey): Promise<Draft | null> {
   const r = await db.query(
-    `SELECT version, plan, coverage, texts FROM claw_github_review_drafts
+    `SELECT version, plan, coverage, texts, sealed FROM claw_github_review_drafts
       WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND updated_at >= NOW() - ($5::bigint * INTERVAL '1 day')`, [...keyParams(key), DRAFT_KEEP_DAYS]);
-  const row = r.rows[0] as { version: number; plan: CoveragePlan | null; coverage: Record<string, StagedEntry> | null; texts: Record<string, ReviewText> | null } | undefined;
+  const row = r.rows[0] as {
+    version: number; plan: CoveragePlan | null; coverage: Record<string, StagedEntry> | null; texts: Record<string, ReviewText> | null; sealed: string[] | null;
+  } | undefined;
   if (!row) return null;
   const coverage = row.coverage ?? {};
   return {
@@ -79,6 +88,7 @@ export async function readDraft(db: Queryable, key: DraftKey): Promise<Draft | n
     // In the order of the keys, so that the same entries read back the same way however they arrived.
     coverage: Object.keys(coverage).sort().map((k) => coverage[k] as StagedEntry),
     texts: row.texts ?? {},
+    sealed: row.sealed ?? [],
   };
 }
 
@@ -95,21 +105,50 @@ export async function putPlan(db: Queryable, key: DraftKey, plan: CoveragePlan):
  * there was none). False when another call wrote first: read again, check again, and write again.
  */
 export async function writeDraft(
-  db: Queryable, key: DraftKey, expected: number | null, next: { coverage: readonly StagedEntry[]; texts: Readonly<Record<string, ReviewText>> },
+  db: Queryable, key: DraftKey, expected: number | null,
+  next: { coverage: readonly StagedEntry[]; texts: Readonly<Record<string, ReviewText>>; sealed: readonly string[] },
 ): Promise<boolean> {
   const coverage: Record<string, StagedEntry> = {};
   for (const e of next.coverage) coverage[entryKey(e)] = e;
-  const values = [JSON.stringify(coverage), JSON.stringify(next.texts)];
+  const values = [JSON.stringify(coverage), JSON.stringify(next.texts), JSON.stringify(next.sealed)];
   if (expected === null) {
     const r = await db.query(
-      `INSERT INTO claw_github_review_drafts (session_id, repo, pr, head_sha, coverage, texts, version)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, 1) ON CONFLICT (session_id, repo, pr, head_sha) DO NOTHING`,
+      `INSERT INTO claw_github_review_drafts (session_id, repo, pr, head_sha, coverage, texts, sealed, version)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, 1) ON CONFLICT (session_id, repo, pr, head_sha) DO NOTHING`,
       [...keyParams(key), ...values]);
     return (r.rowCount ?? 0) > 0;
   }
   const r = await db.query(
-    `UPDATE claw_github_review_drafts SET coverage = $5::jsonb, texts = $6::jsonb, version = version + 1, updated_at = NOW()
-      WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND version = $7`,
+    `UPDATE claw_github_review_drafts SET coverage = $5::jsonb, texts = $6::jsonb, sealed = $7::jsonb, version = version + 1, updated_at = NOW()
+      WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND version = $8`,
     [...keyParams(key), ...values, expected]);
   return (r.rowCount ?? 0) > 0;
+}
+
+const SEAL_ATTEMPTS = 8;
+
+/**
+ * Seals the set of this name and returns the draft as it was written, so that what a review carries is exactly what was sealed: the seal
+ * is the write made from the draft that was read, and a write from an older read does not land. Null when there is no such set (or no draft)
+ * or the draft kept changing. A set that is sealed already is returned as it is.
+ */
+export async function sealName(db: Queryable, key: DraftKey, name: string): Promise<{ draft: Draft; set: ReviewText } | null> {
+  for (let attempt = 0; attempt < SEAL_ATTEMPTS; attempt++) {
+    const draft = await readDraft(db, key);
+    const set = draft ? textOf(draft, name) : undefined;
+    if (!draft || !set) return null;
+    if (draft.sealed.includes(name)) return { draft, set };
+    const sealed = [...draft.sealed, name];
+    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed })) return { draft: { ...draft, sealed, version: draft.version + 1 }, set };
+  }
+  return null;
+}
+
+/** Lifts the seal of a review that was refused before anything was posted: its set may be corrected. */
+export async function unsealName(db: Queryable, key: DraftKey, name: string): Promise<void> {
+  for (let attempt = 0; attempt < SEAL_ATTEMPTS; attempt++) {
+    const draft = await readDraft(db, key);
+    if (!draft || !draft.sealed.includes(name)) return;
+    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed: draft.sealed.filter((n) => n !== name) })) return;
+  }
 }

@@ -109,7 +109,7 @@ const HARNESS_NAMES: ReadonlySet<string> = new Set([
 ]);
 const HARNESS_PREFIXES: readonly string[] = [
   "jest.config.", "jest.setup.", "vitest.config.", "vitest.setup.", "vitest.workspace.", "playwright.config.", "cypress.config.", "karma.conf.", "wdio.conf.",
-  "setuptests.", "setup-tests.", "globalsetup.", "global-setup.", "globalteardown.", "global-teardown.", "test_helper.", ".mocharc",
+  "setuptests.", "setup-tests.", "globalsetup.", "global-setup.", "globalteardown.", "global-teardown.", "test_helper.", ".mocharc", "setup.", "teardown.",
 ];
 const isHarnessFile = (base: string): boolean => HARNESS_NAMES.has(base) || HARNESS_PREFIXES.some((p) => base.startsWith(p));
 

@@ -40,7 +40,7 @@ import { isReviewInstructionPath, selectReviewInstructions } from "./repo-skill.
 import { chooseReviewPath, reviewPathAdvice } from "./review-path.js";
 import { languageChecksText } from "./review-rules.js";
 import { placeComment, repeatsOpenFinding } from "./relocate.js";
-import { entryKey, isReviewName, purgeDrafts, putPlan, readDraft, textOf, writeDraft, MAX_STAGED_ENTRIES, MAX_STAGED_REVIEWS, type DraftKey, type ReviewText } from "./review-draft.js";
+import { entryKey, isReviewName, purgeDrafts, putPlan, readDraft, sealName, textOf, unsealName, writeDraft, MAX_STAGED_ENTRIES, MAX_STAGED_REVIEWS, type DraftKey, type ReviewText } from "./review-draft.js";
 import { clipPrSummary } from "./pr-summary.js";
 import { isReviewTarget, reviewOnlyOf } from "./review-target.js";
 import { SANDBOX_RECIPE_USAGE, buildSandboxRecipe } from "./sandbox-recipe.js";
@@ -833,15 +833,22 @@ export class GithubReview {
         // The limit on notes is checked where they are sent ahead, and the draft keeps it, but the whole set is checked here too: a set over it
         // is refused, never cut to fit (comments are refused the same way where they are placed).
         if (Array.isArray(ahead.notes) && ahead.notes.length > MAX_REVIEW_NOTES) {
+          if (typeof args.staged_review === "string") await unsealName(this.deps.db, this.draftKey(ctx, ref, headSha), args.staged_review).catch(() => undefined);
           throw new Refusal("too_many_notes", `a review carries at most ${MAX_REVIEW_NOTES} non-blocking notes, and with the ones sent ahead this one has ${ahead.notes.length}: send the ones to keep again with restart_comments, and submit again. Nothing was posted.`);
         }
         let result: Record<string, unknown>;
+        // A review that is refused before anything is posted lifts the seal of its set, so that the set can be corrected; any other end of it
+        // (posted, held, an error that does not say whether GitHub took it) leaves the set as the review carried it.
+        const unseal = async (): Promise<void> => {
+          if (typeof args.staged_review === "string") await unsealName(this.deps.db, this.draftKey(ctx, ref, headSha), args.staged_review).catch(() => undefined);
+        };
         try {
           result = await this.submit(ctx, ref, headSha, {
             event: event as ReviewEvent, text, rawComments: ahead.comments, flags: this.flags(args), judgement: this.judgement(ctx, args), confirmation: null,
             notes: this.checkNotes(ahead.notes), coverage: ahead.coverage,
           });
         } catch (err) {
+          if (err instanceof Refusal) await unseal();
           // The comments sent ahead come first in the list the problems number: say so, and how to correct them.
           if (err instanceof Refusal && err.code === "comments_outside_diff" && ahead.commentsAhead > 0) {
             throw new Refusal(err.code, `${err.message}. Comments 0 to ${ahead.commentsAhead - 1} of the problems' numbering were sent ahead: send the comments again with gh_review_add_coverage, the same review name and restart_comments, to correct them`,
@@ -849,6 +856,7 @@ export class GithubReview {
           }
           throw err;
         }
+        if (result.status === "dry_run") await unseal();
         // A review that names no set carries none: the sets that exist are said, so that a model that meant one sees it was left out.
         return ahead.notUsed.length > 0 ? { ...result, staged_reviews_not_used: ahead.notUsed } : result;
       };
@@ -876,10 +884,13 @@ export class GithubReview {
     if (named !== undefined && named !== null && !isReviewName(named)) {
       throw new Refusal("invalid_staged_review", "staged_review names the review whose comments were sent ahead: 1 to 40 letters, digits, dots, dashes and underscores");
     }
-    const draft = await readDraft(this.deps.db, this.draftKey(ctx, ref, headSha));
-    const set = draft && typeof named === "string" ? textOf(draft, named) : undefined;
+    const key = this.draftKey(ctx, ref, headSha);
+    // The set this review carries is sealed in the write its read is made from: nothing sent ahead after that can change it (review-draft.ts).
+    const sealed = typeof named === "string" ? await sealName(this.deps.db, key, named) : null;
+    const draft = sealed ? sealed.draft : await readDraft(this.deps.db, key);
+    const set = sealed?.set;
     if (typeof named === "string" && !set) {
-      throw new Refusal("staged_review_not_found", `no comments or notes were sent ahead for a review named ${named} on this head commit: send them with gh_review_add_coverage and that review name, or leave staged_review out. Nothing was posted.`,
+      throw new Refusal("staged_review_not_found", `no comments or notes were sent ahead for a review named ${named} on this head commit (or they kept changing): send them with gh_review_add_coverage and that review name, or leave staged_review out. Nothing was posted.`,
         { sent_ahead: Object.keys(draft?.texts ?? {}).slice(0, 20) });
     }
     if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, notUsed: [] };
@@ -917,9 +928,6 @@ export class GithubReview {
       }
       if ((raw.length > 0 || restartCoverage) && !ctx.settings.deepReview) throw new Refusal("coverage_not_asked", "this review does not ask for coverage: send only comments and notes ahead, if any");
       const key = this.draftKey(ctx, ref, headSha);
-      if (isReviewName(name) && (comments.length > 0 || notes.length > 0 || restart) && await this.reviewNameUsed(ctx, headSha, name)) {
-        throw new Refusal("review_name_used", `a review that carries the comments named ${name} was already posted on this head commit: they are that review's, so send the comments of a new review under a new name`);
-      }
       await purgeDrafts(this.deps.db);
       // The entries are read against the changed files, which do not change with the draft, so once.
       let entries: CoverageCheck["entries"] = [];
@@ -952,6 +960,9 @@ export class GithubReview {
         }
         const texts: Record<string, ReviewText> = { ...draft?.texts };
         if (isReviewName(name) && (comments.length > 0 || notes.length > 0 || restart)) {
+          if (draft?.sealed.includes(name)) {
+            throw new Refusal("review_name_used", `a review that carries the comments named ${name} was made on this head commit: they are that review's, so send the comments of a new review under a new name`);
+          }
           const before = textOf({ texts }, name);
           if (!before && Object.keys(texts).length >= MAX_STAGED_REVIEWS) {
             throw new Refusal("too_many_reviews", `comments are kept ahead for at most ${MAX_STAGED_REVIEWS} reviews of one head commit`);
@@ -967,7 +978,7 @@ export class GithubReview {
           }
           Object.defineProperty(texts, name, { value: { comments: allComments, notes: allNotes }, enumerable: true, writable: true, configurable: true });
         }
-        const written = await writeDraft(this.deps.db, key, draft?.version ?? null, { coverage: [...merged.values()], texts });
+        const written = await writeDraft(this.deps.db, key, draft?.version ?? null, { coverage: [...merged.values()], texts, sealed: draft?.sealed ?? [] });
         if (written) break;
         if (attempt >= DRAFT_WRITE_ATTEMPTS) throw new Refusal("write_in_progress", "other calls kept changing this review's draft; nothing of this call was kept, send it again");
       }
@@ -986,19 +997,6 @@ export class GithubReview {
       }
       return ok(body, (t) => ctx.client.redact(t));
     });
-  }
-
-  /**
-   * Whether a review that carries the comments sent ahead under this name is already out on this head commit (posted, held for the acting
-   * user, or sent again after being posted), as the audit log says: the comments are then that review's payload, and the same review sent
-   * again must carry the same, so they are not changed.
-   */
-  private async reviewNameUsed(ctx: Ctx, headSha: string, name: string): Promise<boolean> {
-    const r = await this.deps.db.query(
-      `SELECT 1 FROM claw_github_audit WHERE session_id = $1 AND tool = 'gh_review_submit' AND result = 'ok' AND head_sha = $2
-          AND detail IN ('submitted', 'already_submitted', 'confirmation_required') AND arguments->>'staged_review' = $3 LIMIT 1`,
-      [ctx.actor.sessionId, headSha, name]);
-    return r.rows.length > 0;
   }
 
   /**
