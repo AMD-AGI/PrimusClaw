@@ -900,7 +900,7 @@ export class GithubReview {
       commentsAhead: comments.length,
       notUsed: Object.keys(draft.texts).filter((n) => n !== named).slice(0, 20),
       // The change the coverage sent ahead was judged against: the final call checks it is the change it is made of (`requireCoverage`).
-      stagedDigest: draft.coverage.length > 0 ? draft.plan?.digest ?? "" : null,
+      stagedDigest: draft.coverage.length > 0 ? draft.coverageDigest ?? "" : null,
     };
   }
 
@@ -935,7 +935,7 @@ export class GithubReview {
       if (restartCoverage) await dropPlan(this.deps.db, key);
       // The entries are read against the changed files, which do not change with the draft, so once.
       let entries: CoverageCheck["entries"] = [];
-      // The digest of the plan the entries were read against: they are kept only into a draft that still has that plan.
+      // The digest of the plan the entries were read against: it is written with them, and they are kept only beside entries read against the same.
       let validatedAgainst: string | null = null;
       if (raw.length > 0) {
         let plan = (await readDraft(this.deps.db, key))?.plan ?? null;
@@ -957,12 +957,16 @@ export class GithubReview {
       // arrives together with another reads again and checks again, so that two calls cannot pass together a limit that each passes alone.
       for (let attempt = 1; ; attempt++) {
         const draft = await readDraft(this.deps.db, key);
-        // Another call may have read the changed files again (a restart of the coverage) since these entries were checked: they are then of a
-        // change that may not be the one the draft's plan describes, and are not kept.
-        if (validatedAgainst !== null && draft?.plan?.digest !== validatedAgainst) {
-          throw new Refusal("coverage_stale", "the changed files were read again while this call was being made, so its entries were not checked against the change the draft now holds: nothing of it was kept, send it again");
-        }
         const keptEntries = restartCoverage ? [] : draft?.coverage ?? [];
+        // The entries kept and these were read against the same change, or the draft would hold conclusions of one change under the digest of
+        // another (the changed files were read again by a restart of the coverage, in this call's time or before it).
+        let coverageDigest = restartCoverage ? null : draft?.coverageDigest ?? null;
+        if (validatedAgainst !== null) {
+          if (keptEntries.length > 0 && coverageDigest !== validatedAgainst) {
+            throw new Refusal("coverage_stale", "the entries sent ahead so far were judged against another change than these (the changed files were read again): nothing of this call was kept; send the coverage again with restart_coverage");
+          }
+          coverageDigest = validatedAgainst;
+        }
         const merged = new Map(keptEntries.map((e) => [entryKey(e), e] as const));
         for (const e of entries) merged.set(entryKey(e), e);
         if (merged.size > MAX_STAGED_ENTRIES) throw new Refusal("too_many_entries", `a review keeps at most ${MAX_STAGED_ENTRIES} coverage entries ahead; send restart_coverage to start them over`);
@@ -990,7 +994,7 @@ export class GithubReview {
           }
           Object.defineProperty(texts, name, { value: { comments: allComments, notes: allNotes }, enumerable: true, writable: true, configurable: true });
         }
-        const written = await writeDraft(this.deps.db, key, draft?.version ?? null, { coverage: [...merged.values()], texts, sealed: draft?.sealed ?? [] });
+        const written = await writeDraft(this.deps.db, key, draft?.version ?? null, { coverage: [...merged.values()], texts, sealed: draft?.sealed ?? [], coverageDigest: merged.size > 0 ? coverageDigest : null });
         if (written) break;
         if (attempt >= DRAFT_WRITE_ATTEMPTS) throw new Refusal("write_in_progress", "other calls kept changing this review's draft; nothing of this call was kept, send it again");
       }

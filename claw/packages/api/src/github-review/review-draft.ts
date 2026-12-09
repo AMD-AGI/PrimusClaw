@@ -20,6 +20,11 @@
  * the draft before the seal cannot write over it. A review that is refused before anything is posted lifts the seal; any other end leaves
  * it (a name is cheap, and a new payload takes a new one).
  *
+ * The conclusions are of the change they were judged against, and the draft says which: `coverage_digest` is the digest of the plan the entries
+ * were read against (`CoveragePlan.digest`), written with them in the same statement, so that no plan installed later can stand for entries
+ * it did not check. A call whose entries were read against another change than the entries kept is refused, and the final call compares the
+ * digest with the change in front of it.
+ *
  * A call is kept whole or not at all, and calls that arrive together lose nothing and cannot together pass a limit that each passes alone:
  * a call reads the draft, checks it against the limits, and writes the whole of its result in one statement that holds only while the draft
  * is still at the `version` it read (`writeDraft`); when another call got there first, it reads again and checks again. The changed files the
@@ -48,6 +53,8 @@ export interface Draft {
   texts: Record<string, ReviewText>;
   /** The names of the sets a review has taken to carry (see the header): they are not changed. */
   sealed: string[];
+  /** The digest of the change the entries in `coverage` were judged against; null when there are none. */
+  coverageDigest: string | null;
 }
 
 /** How long a run's draft is kept without being touched. */
@@ -82,10 +89,11 @@ export async function purgeDrafts(db: Queryable): Promise<void> {
 
 export async function readDraft(db: Queryable, key: DraftKey): Promise<Draft | null> {
   const r = await db.query(
-    `SELECT version, plan, coverage, texts, sealed FROM claw_github_review_drafts
+    `SELECT version, plan, coverage, texts, sealed, coverage_digest FROM claw_github_review_drafts
       WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND updated_at >= NOW() - ($5::bigint * INTERVAL '1 day')`, [...keyParams(key), DRAFT_KEEP_DAYS]);
   const row = r.rows[0] as {
     version: number; plan: CoveragePlan | null; coverage: Record<string, StagedEntry> | null; texts: Record<string, ReviewText> | null; sealed: string[] | null;
+    coverage_digest: string | null;
   } | undefined;
   if (!row) return null;
   const coverage = row.coverage ?? {};
@@ -96,6 +104,7 @@ export async function readDraft(db: Queryable, key: DraftKey): Promise<Draft | n
     coverage: Object.keys(coverage).sort().map((k) => coverage[k] as StagedEntry),
     texts: row.texts ?? {},
     sealed: row.sealed ?? [],
+    coverageDigest: row.coverage_digest ?? null,
   };
 }
 
@@ -113,21 +122,21 @@ export async function putPlan(db: Queryable, key: DraftKey, plan: CoveragePlan):
  */
 export async function writeDraft(
   db: Queryable, key: DraftKey, expected: number | null,
-  next: { coverage: readonly StagedEntry[]; texts: Readonly<Record<string, ReviewText>>; sealed: readonly string[] },
+  next: { coverage: readonly StagedEntry[]; texts: Readonly<Record<string, ReviewText>>; sealed: readonly string[]; coverageDigest: string | null },
 ): Promise<boolean> {
   const coverage: Record<string, StagedEntry> = {};
   for (const e of next.coverage) coverage[entryKey(e)] = e;
-  const values = [JSON.stringify(coverage), JSON.stringify(next.texts), JSON.stringify(next.sealed)];
+  const values = [JSON.stringify(coverage), JSON.stringify(next.texts), JSON.stringify(next.sealed), next.coverageDigest];
   if (expected === null) {
     const r = await db.query(
-      `INSERT INTO claw_github_review_drafts (session_id, repo, pr, head_sha, coverage, texts, sealed, version)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, 1) ON CONFLICT (session_id, repo, pr, head_sha) DO NOTHING`,
+      `INSERT INTO claw_github_review_drafts (session_id, repo, pr, head_sha, coverage, texts, sealed, coverage_digest, version)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, 1) ON CONFLICT (session_id, repo, pr, head_sha) DO NOTHING`,
       [...keyParams(key), ...values]);
     return (r.rowCount ?? 0) > 0;
   }
   const r = await db.query(
-    `UPDATE claw_github_review_drafts SET coverage = $5::jsonb, texts = $6::jsonb, sealed = $7::jsonb, version = version + 1, updated_at = NOW()
-      WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND version = $8`,
+    `UPDATE claw_github_review_drafts SET coverage = $5::jsonb, texts = $6::jsonb, sealed = $7::jsonb, coverage_digest = $8, version = version + 1, updated_at = NOW()
+      WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND version = $9`,
     [...keyParams(key), ...values, expected]);
   return (r.rowCount ?? 0) > 0;
 }
@@ -146,7 +155,7 @@ export async function sealName(db: Queryable, key: DraftKey, name: string): Prom
     if (!draft || !set) return null;
     if (draft.sealed.includes(name)) return { draft, set };
     const sealed = [...draft.sealed, name];
-    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed })) return { draft: { ...draft, sealed, version: draft.version + 1 }, set };
+    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed, coverageDigest: draft.coverageDigest })) return { draft: { ...draft, sealed, version: draft.version + 1 }, set };
   }
   return null;
 }
@@ -156,6 +165,6 @@ export async function unsealName(db: Queryable, key: DraftKey, name: string): Pr
   for (let attempt = 0; attempt < SEAL_ATTEMPTS; attempt++) {
     const draft = await readDraft(db, key);
     if (!draft || !draft.sealed.includes(name)) return;
-    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed: draft.sealed.filter((n) => n !== name) })) return;
+    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed: draft.sealed.filter((n) => n !== name), coverageDigest: draft.coverageDigest })) return;
   }
 }

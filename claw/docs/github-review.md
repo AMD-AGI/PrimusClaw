@@ -934,11 +934,13 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     process's last `gh_pr_get` of the head, else from GitHub once for the run; the final
     `gh_review_submit` reads them again and checks the whole of it (`coverage_missing`,
     `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). Conclusions
-    sent ahead are of the change they were judged against: the plan keeps a digest of the changed
-    files and their diffs, and the final call refuses them (`coverage_stale`) when the same head
-    commit comes with another diff now (the base branch changed); `restart_coverage` also forgets
-    the plan, so the next call reads the changed files again, and a batch that was checked against
-    a plan another call replaced meanwhile is not kept (`coverage_stale`). The totals
+    sent ahead are of the change they were judged against: the draft keeps, written with the entries
+    in the same statement, the digest of the changed files and their diffs they were read against,
+    and the final call refuses them (`coverage_stale`) when the same head commit comes with another
+    diff now (the base branch changed). A call whose entries were read against another change than
+    the entries kept is refused and keeps nothing, and `restart_coverage` replaces the entries and
+    reads the changed files again, so it is how coverage of a change that has moved on is begun
+    anew; a restart that is refused leaves the old entries with their own digest. The totals
     are the review's own: at most 30 inline comments and 30 notes, with those sent ahead; a set over
     the limit however it got there is refused (`too_many_comments`, `too_many_notes`) and never cut
     to fit.

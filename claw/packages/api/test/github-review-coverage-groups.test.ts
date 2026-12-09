@@ -235,7 +235,7 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
   const submit = (over: Record<string, unknown> = {}) => e.service.submitReview(e.actor, { pr: PR, head_sha: HEAD, event: "COMMENT", body: "Read all of it.", risk_judgement: LOW, ...over });
   const reviewed = (paths: string[]) => paths.map((path) => ({ path, status: "reviewed" }));
   const chunks = <T,>(list: T[], n: number): T[][] => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
-  const staged = async () => (await e.sql("SELECT coverage, texts, sealed, plan IS NOT NULL AS has_plan FROM claw_github_review_drafts"));
+  const staged = async () => (await e.sql("SELECT coverage, texts, sealed, coverage_digest, plan IS NOT NULL AS has_plan FROM claw_github_review_drafts"));
 
   /** A pull request of this many files: the core code in many directories, and the rest tests, documents and generated code. */
   function synthetic(spec: { core: number; tests: number; docs?: number; generated?: number }): { core: string[]; all: string[] } {
@@ -663,11 +663,11 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     synthetic({ core: 1, tests: 0 });
     const key = { sessionId: e.actor.sessionId, repo: "AMD-AGI/demo", pr: 7, headSha: HEAD };
     const text = (body: string) => ({ r1: { comments: [{ path: "src/mod0/file0.ts", line: 2, side: "RIGHT", body }], notes: [] } });
-    assert.equal(await writeDraft(e.db, key, null, { coverage: [], texts: text("first"), sealed: [] }), true);
-    assert.equal(await writeDraft(e.db, key, null, { coverage: [], texts: {}, sealed: [] }), false, "a draft that is there is not made again");
+    assert.equal(await writeDraft(e.db, key, null, { coverage: [], texts: text("first"), sealed: [], coverageDigest: null }), true);
+    assert.equal(await writeDraft(e.db, key, null, { coverage: [], texts: {}, sealed: [], coverageDigest: null }), false, "a draft that is there is not made again");
     const read = await readDraft(e.db, key);
-    assert.equal(await writeDraft(e.db, key, read!.version, { coverage: [], texts: text("second"), sealed: [] }), true);
-    assert.equal(await writeDraft(e.db, key, read!.version, { coverage: [], texts: text("stale"), sealed: [] }), false, "a write made from what was read before the second is not made");
+    assert.equal(await writeDraft(e.db, key, read!.version, { coverage: [], texts: text("second"), sealed: [], coverageDigest: null }), true);
+    assert.equal(await writeDraft(e.db, key, read!.version, { coverage: [], texts: text("stale"), sealed: [], coverageDigest: null }), false, "a write made from what was read before the second is not made");
     assert.deepEqual((await readDraft(e.db, key))!.texts.r1!.comments.map((x: any) => x.body), ["second"]);
   });
 
@@ -724,7 +724,7 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     const draft = (await staged())[0];
     assert.deepEqual(draft?.sealed, ["r1"]);
     const other = { sessionId: e.actor.sessionId, repo: "AMD-AGI/demo", pr: 8, headSha: HEAD };
-    assert.equal(await writeDraft(e.db, other, null, { coverage: [], texts: { r1: { comments: [c], notes: [] } }, sealed: [] }), true);
+    assert.equal(await writeDraft(e.db, other, null, { coverage: [], texts: { r1: { comments: [c], notes: [] } }, sealed: [], coverageDigest: null }), true);
     assert.deepEqual((await readDraft(e.db, other))!.sealed, [], "pull request 8 has not sealed r1");
   });
 
@@ -747,23 +747,40 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(posted().length, 2);
   });
 
-  test("S31 entries checked against a plan that another call replaced meanwhile are not kept: a batch is kept only into a draft that has the plan it was checked against", async () => {
+  test("S31 entries read against one change are never kept beside entries read against another: a call whose draft was recorded against another digest meanwhile keeps nothing", async () => {
     e = await reviewEnv({}, { coverage: "strict" });
     const { core } = synthetic({ core: 3, tests: 0 });
     await add({ coverage: reviewed(core.slice(0, 1)) });
     let fired = false;
     const query = e.db.query.bind(e.db);
     e.db.query = async (text, params) => {
-      // Between this call's check and its write, another call replaces the plan (a restart of the coverage that read the files again).
+      // Between this call's check and its write, another call restarts the coverage against a change that has moved on.
       if (!fired && /^\s*UPDATE claw_github_review_drafts SET coverage/.test(text)) {
         fired = true;
-        await e.sql("UPDATE claw_github_review_drafts SET plan = jsonb_set(plan, '{digest}', '\"refreshed\"'), version = version + 1");
+        await e.sql("UPDATE claw_github_review_drafts SET coverage_digest = 'another-change', version = version + 1");
       }
       return query(text, params);
     };
     const r = await add({ coverage: reviewed(core.slice(1)) });
     assert.equal(r.body.reason, "coverage_stale", r.text);
     assert.deepEqual(Object.keys((await staged())[0]?.coverage), [`f:${core[0]}`], "nothing of the call was kept");
+  });
+
+  test("S32 a restart of the coverage that is refused does not give the old entries the digest of the new plan: they are still of the change they were judged against", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 3, tests: 0 });
+    await add({ coverage: reviewed(core) });
+    e.gh.files[0] = { ...e.gh.files[0]!, patch: "@@ -1,2 +1,3 @@\n a\n+b-from-another-base\n c" };
+    // The restart reads the changed files again, stores that plan, and is refused for its entries: the old entries stay, as they were.
+    const refused = await add({ coverage: [{ path: "src/not-in-the-change.ts", status: "reviewed" }], restart_coverage: true });
+    assert.equal(refused.body.reason, "coverage_entries_refused");
+    assert.equal(Object.keys((await staged())[0]?.coverage).length, 3);
+    const stale = await submit({ event: "APPROVE" });
+    assert.equal(stale.body.reason, "coverage_stale", stale.text);
+    assert.equal(posted().length, 0);
+    // Sent again as it should be, they are of the change in front of the review.
+    assert.equal((await add({ coverage: reviewed(core), restart_coverage: true })).isError, false);
+    assert.equal((await submit({ event: "APPROVE" })).body.status, "submitted");
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
