@@ -42,11 +42,12 @@ export function markdownActivity(markdown: string): JsonObject {
 /**
  * A final answer as an xml-format message (bold labels, colour on status lines, links, code). Anything that goes
  * wrong in the conversion sends the markdown unchanged: the user always gets the answer. Only the error's kind is
- * logged, never the text.
+ * logged, never the text. With `bareLinks: false` the unchanged text goes as plain text instead, so Teams' markdown
+ * does not turn a URL in it into a link.
  */
 export function richTextActivity(
   markdown: string,
-  options: { readonly lead?: boolean } = {},
+  options: { readonly lead?: boolean; readonly bareLinks?: boolean } = {},
   logger: Logger = silentLogger,
 ): JsonObject {
   try {
@@ -55,6 +56,8 @@ export function richTextActivity(
     logger.warn("rich answer conversion failed; sending the markdown", {
       errorName: err instanceof Error ? err.name : typeof err,
     });
-    return markdownActivity(markdown);
+    return options.bareLinks === false
+      ? { type: "message", text: markdown, textFormat: "plain" }
+      : markdownActivity(markdown);
   }
 }

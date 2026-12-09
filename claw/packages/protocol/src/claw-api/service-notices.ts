@@ -116,6 +116,7 @@ export interface ServiceNoticePayload {
  * what an earlier copy recorded. Anything else, or no body, is `delivered`.
  */
 export const SERVICE_NOTICE_RECEIVER_STATUSES = ["delivered", "held", "muted", "dropped", "duplicate"] as const;
+export type ServiceNoticeReceiverStatus = (typeof SERVICE_NOTICE_RECEIVER_STATUSES)[number];
 
 /** What a person's chat app may report about a notice it held, once it has sent it from its own store or muted it. */
 export const SERVICE_NOTICE_RELEASE_STATES = ["delivered", "muted"] as const;

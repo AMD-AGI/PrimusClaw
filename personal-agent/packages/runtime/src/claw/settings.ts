@@ -9,6 +9,7 @@ import {
   pyStr,
   pyStrOf,
   pyTruthy,
+  serviceNoticeStatePath,
   type ClawCredential,
   type ClawMergeConfirmationsPort,
   type ClawNotificationsPort,
@@ -169,7 +170,7 @@ export class HttpNotifications implements ClawNotificationsPort {
     notificationId: string,
     state: ServiceNoticeReleaseState,
   ): Promise<void> {
-    const path = `/v1/notifications/${segment(notificationId)}/recipients/me/state`;
+    const path = serviceNoticeStatePath(segment(notificationId));
     await this.http.json({ method: "POST", path, key, body: { state } });
   }
 }

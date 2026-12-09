@@ -132,7 +132,9 @@ export class Deliveries {
       return true;
     }
     if (type === SERVICE_NOTICE) {
-      await conversation.send({ body: { type: "rich", markdown: serviceNoticeMarkdown(event), lead: false } });
+      await conversation.send({
+        body: { type: "rich", markdown: serviceNoticeMarkdown(event), lead: false, bareLinks: false },
+      });
       return true;
     }
     if (await this.answerLostTurn(userId, conversation, event)) {

@@ -10,7 +10,7 @@ import { cpLength } from "@primusclaw/personal-agent";
 import { checkHtml } from "./check.js";
 import { LABEL_PX, LEAD_PX, MAX_INPUT_CHARS, MAX_OUTPUT_BYTES, RichTextError } from "./constants.js";
 import { escaping, strip } from "./escape.js";
-import { inlineFrags, joinHtml } from "./inline.js";
+import { inlineFrags, joinHtml, withoutBareLinks } from "./inline.js";
 import { boldOnly, BULLET, cells, FENCE, headingText, NUMBERED, QUOTE, RULE, startsBlock, TABLE_SEP } from "./lines.js";
 import { unmatchedTicks } from "./scan.js";
 import { heading, statusLine } from "./status.js";
@@ -176,7 +176,14 @@ function lineBlock(lines: readonly string[], i: number, line: string, w: Writer)
  * `markdown` as Teams xml. `lead`: the answer's first line is its verdict, so a bold first line is the heading; a
  * later part of a long answer passes false. Throws RichTextError when the result is not safe or too long.
  */
-export function toTeamsHtml(markdown: string, options: { readonly lead?: boolean } = {}): string {
+export function toTeamsHtml(
+  markdown: string,
+  options: { readonly lead?: boolean; readonly bareLinks?: boolean } = {},
+): string {
+  return options.bareLinks === false ? withoutBareLinks(() => convert(markdown, options)) : convert(markdown, options);
+}
+
+function convert(markdown: string, options: { readonly lead?: boolean }): string {
   if (markdown.length > MAX_INPUT_CHARS && cpLength(markdown) > MAX_INPUT_CHARS) {
     throw new RichTextError("answer too long to convert");
   }

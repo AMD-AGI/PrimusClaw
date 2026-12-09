@@ -23,9 +23,10 @@
  */
 import { GITHUB_MCP_SERVER, TRIGGER_MCP_PATH, TRIGGER_MCP_SERVER } from "@claw/protocol";
 import {
-  CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_PLUGIN_ID, CLAW_DEVENV_SEATS, CLAW_DEVENV_SEATS_USERS, CLAW_NOTIFICATIONS_ENABLED,
-  CLAW_NOTIFY_ENTRY_ENABLED, CLAW_REMOTE_AGENTS_ENABLED, CLAW_USER_SKILLS_ENABLED, INTERNAL_BACKEND_URL,
+  CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_PLUGIN_ID, CLAW_DEVENV_SEATS, CLAW_DEVENV_SEATS_USERS,
+  CLAW_REMOTE_AGENTS_ENABLED, CLAW_USER_SKILLS_ENABLED, INTERNAL_BACKEND_URL,
 } from "../config.js";
+import { notifyEntryEnabled } from "../auth/notify-caller.js";
 import { githubMcpServers } from "../github-mcp/mcp.js";
 import { resolveTaskPlugin } from "../marketplace/plugins.js";
 import { verifyTriggerToken } from "../triggers/token.js";
@@ -91,7 +92,7 @@ export function readToolPatterns(server: string): string[] {
  */
 function withUserSkills(tools: string[]): readonly string[] {
   const seats = CLAW_REMOTE_AGENTS_ENABLED && CLAW_ASSISTANT_ENABLED && (CLAW_DEVENV_SEATS || CLAW_DEVENV_SEATS_USERS.size > 0);
-  const notices = CLAW_NOTIFICATIONS_ENABLED && CLAW_NOTIFY_ENTRY_ENABLED;
+  const notices = notifyEntryEnabled();
   return (CLAW_USER_SKILLS_ENABLED ? tools : tools.filter((t) => t !== "skill_read" && t !== "skill_list" && t !== "skill_draft"))
     .filter((t) => seats || t !== "seat_roster")
     .filter((t) => notices || t !== "notifications_read");

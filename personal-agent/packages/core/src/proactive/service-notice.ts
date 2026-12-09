@@ -4,7 +4,8 @@
 /**
  * A notice a platform service sent the person through Claw (`service.notice`), as the chat shows it: its title, its body, its fields
  * as lines and its links to open. Every word is the service's, so all of it is shown as literal text: nothing it says can format
- * the message, add a link, or pass for something this chat said. A link is shown only when it is https (Claw checked it too).
+ * the message, add a link, or pass for something this chat said. A link is shown only when it is https (Claw checked it too),
+ * and a URL written in the title, body or fields stays text: the message is sent with `bareLinks: false`.
  */
 import type { JsonObject } from "../json.js";
 
@@ -28,11 +29,22 @@ function list(value: unknown): JsonObject[] {
     : [];
 }
 
+/** What could end or break a Markdown link's destination, percent-encoded (`encodeURIComponent` leaves `(` and `)` as they are). */
+const DESTINATION_BREAKS: ReadonlyMap<string, string> = new Map([
+  ["(", "%28"],
+  [")", "%29"],
+  ["<", "%3C"],
+  [">", "%3E"],
+  [" ", "%20"],
+  ["\\", "%5C"],
+  ["`", "%60"],
+]);
+
 function safeLink(raw: string): string | undefined {
   try {
     const url = new URL(raw);
     if (url.protocol !== "https:" || url.username || url.password) return undefined;
-    return url.toString().replace(/[()<> ]/g, (c) => encodeURIComponent(c));
+    return url.toString().replace(/[()<> \\`]/g, (c) => DESTINATION_BREAKS.get(c) ?? c);
   } catch {
     return undefined;
   }
@@ -51,7 +63,7 @@ export function serviceNoticeMarkdown(event: JsonObject): string {
   if (fields.length) lines.push(fields.join("\n"));
   const links = list(event["links"]).flatMap((l) => {
     const url = safeLink(str(l["url"]));
-    return url === undefined ? [] : [`[${literal(str(l["label"])) || url}](${url})`];
+    return url === undefined ? [] : [`[${literal(str(l["label"])) || literal(url)}](${url})`];
   });
   if (links.length) lines.push(links.join(" · "));
   return lines.join("\n\n");

@@ -30,9 +30,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import pino from "pino";
 import {
-  SERVICE_NOTICE_EVENT_TYPE, SERVICE_NOTICE_LIMITS as LIMITS, SERVICE_NOTICE_NAME_PATTERN,
+  SERVICE_NOTICE_EVENT_TYPE, SERVICE_NOTICE_LIMITS as LIMITS, SERVICE_NOTICE_NAME_PATTERN, SERVICE_NOTICE_RECEIVER_STATUSES,
   type ServiceNoticeField, type ServiceNoticeLink, type ServiceNoticePayload, type ServiceNoticeRecipient,
-  type ServiceNoticeRecipientState, type ServiceNoticeReleaseState, type ServiceNoticeView,
+  type ServiceNoticeReceiverStatus, type ServiceNoticeRecipientState, type ServiceNoticeReleaseState, type ServiceNoticeView,
 } from "@claw/protocol";
 import { storableJson } from "@claw/utils";
 import { serviceNoticeSettings } from "../config.js";
@@ -449,13 +449,16 @@ export function readNotice(callerClientId: string, noticeId: string): Promise<Se
  * `muted` replace what the app had not shown yet; `dropped` (no chat with the person) only a `pending`; `duplicate` (an
  * earlier copy was taken) only a `pending`, as `delivered`: what that copy recorded stands.
  */
-function recordedAs(status: string | undefined): { state: ServiceNoticeRecipientState; reason: string | null; over: string[] } {
+function recordedAs(word: string | undefined): { state: ServiceNoticeRecipientState; reason: string | null; over: string[] } {
+  const status: ServiceNoticeReceiverStatus | undefined = SERVICE_NOTICE_RECEIVER_STATUSES.find((s) => s === word);
   switch (status) {
     case "held": return { state: "held", reason: null, over: ["pending", "unreachable"] };
     case "muted": return { state: "muted", reason: null, over: ["pending", "unreachable"] };
     case "dropped": return { state: "unreachable", reason: "no_chat", over: ["pending"] };
     case "duplicate": return { state: "delivered", reason: null, over: ["pending"] };
-    default: return { state: "delivered", reason: null, over: ["pending", "held", "muted", "unreachable"] };
+    // (`delivered`, and an answer without a word of this list: the app took the event)
+    case "delivered":
+    case undefined: return { state: "delivered", reason: null, over: ["pending", "held", "muted", "unreachable"] };
   }
 }
 
@@ -527,7 +530,3 @@ export function startServiceNoticeSweeper(): void {
   sweepTimer.unref();
 }
 
-export function stopServiceNoticeSweeper(): void {
-  if (sweepTimer) clearInterval(sweepTimer);
-  sweepTimer = null;
-}
