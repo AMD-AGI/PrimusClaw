@@ -145,10 +145,11 @@ function kindOfPath(path: string): GroupKind | null {
   const parts = lower.split("/");
   const base = parts[parts.length - 1] ?? "";
   const dirs = parts.slice(0, -1);
-  if (dirs.some((d) => GENERATED_DIRS.has(d)) || GENERATED_ENDINGS.some((e) => base.endsWith(e)) || GENERATED_INFIXES.some((i) => base.includes(i)) || base.startsWith("zz_generated.")) return "generated";
+  // Vendored code is another project's: its manifests are its own. Any other manifest says what is installed or built, and is read as what it is
+  // wherever it sits (a generated, a test or a docs directory).
   if (dirs.some((d) => VENDORED_DIRS.has(d))) return "vendored";
-  // A manifest says what is installed or built: in a test or a docs directory too, it is read as what it is.
   if (isManifestPath(path)) return null;
+  if (dirs.some((d) => GENERATED_DIRS.has(d)) || GENERATED_ENDINGS.some((e) => base.endsWith(e)) || GENERATED_INFIXES.some((i) => base.includes(i)) || base.startsWith("zz_generated.")) return "generated";
   // The risk rules' own reading of what is a test and what is documentation (risk-signals.ts), so that a file is the same kind to both.
   if (isTest(path)) return isTestConfiguration(base, dirs) ? null : "test";
   if (isDoc(path) && isDocumentFile(base)) return "docs";

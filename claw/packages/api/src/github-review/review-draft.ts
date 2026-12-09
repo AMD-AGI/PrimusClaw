@@ -35,6 +35,7 @@
  *
  * A draft not touched for {@link DRAFT_KEEP_DAYS} days is not there: it is not read, and the next call that sends something ahead drops it.
  */
+import { randomUUID } from "node:crypto";
 import type { CoveragePlan } from "./coverage.js";
 import type { Queryable } from "./store.js";
 
@@ -59,6 +60,8 @@ export interface Draft {
   coverageDigest: string | null;
   /** A review is being made from this draft (and the mark has not lapsed). */
   busy: boolean;
+  /** Who holds the mark: the token `beginReview` gave the review, which renews it and is the only one that takes it off. */
+  busyBy: string | null;
 }
 
 /** How long a draft stays marked busy for a review that is being made; a review that ends takes the mark off at once. */
@@ -95,11 +98,11 @@ export async function purgeDrafts(db: Queryable): Promise<void> {
 
 export async function readDraft(db: Queryable, key: DraftKey): Promise<Draft | null> {
   const r = await db.query(
-    `SELECT version, plan, coverage, texts, sealed, coverage_digest, (busy_until IS NOT NULL AND busy_until > NOW()) AS busy FROM claw_github_review_drafts
+    `SELECT version, plan, coverage, texts, sealed, coverage_digest, (busy_until IS NOT NULL AND busy_until > NOW()) AS busy, busy_by FROM claw_github_review_drafts
       WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND updated_at >= NOW() - ($5::bigint * INTERVAL '1 day')`, [...keyParams(key), DRAFT_KEEP_DAYS]);
   const row = r.rows[0] as {
     version: number; plan: CoveragePlan | null; coverage: Record<string, StagedEntry> | null; texts: Record<string, ReviewText> | null; sealed: string[] | null;
-    coverage_digest: string | null; busy: boolean | null;
+    coverage_digest: string | null; busy: boolean | null; busy_by: string | null;
   } | undefined;
   if (!row) return null;
   const coverage = row.coverage ?? {};
@@ -112,6 +115,7 @@ export async function readDraft(db: Queryable, key: DraftKey): Promise<Draft | n
     sealed: row.sealed ?? [],
     coverageDigest: row.coverage_digest ?? null,
     busy: row.busy === true,
+    busyBy: row.busy_by ?? null,
   };
 }
 
@@ -129,22 +133,22 @@ export async function putPlan(db: Queryable, key: DraftKey, plan: CoveragePlan):
  */
 export async function writeDraft(
   db: Queryable, key: DraftKey, expected: number | null,
-  next: { coverage: readonly StagedEntry[]; texts: Readonly<Record<string, ReviewText>>; sealed: readonly string[]; coverageDigest: string | null; busy?: boolean },
+  next: { coverage: readonly StagedEntry[]; texts: Readonly<Record<string, ReviewText>>; sealed: readonly string[]; coverageDigest: string | null; busyBy?: string | null },
 ): Promise<boolean> {
   const coverage: Record<string, StagedEntry> = {};
   for (const e of next.coverage) coverage[entryKey(e)] = e;
-  const values = [JSON.stringify(coverage), JSON.stringify(next.texts), JSON.stringify(next.sealed), next.coverageDigest, next.busy === true, BUSY_SECONDS];
+  const values = [JSON.stringify(coverage), JSON.stringify(next.texts), JSON.stringify(next.sealed), next.coverageDigest, next.busyBy ?? null, BUSY_SECONDS];
   if (expected === null) {
     const r = await db.query(
-      `INSERT INTO claw_github_review_drafts (session_id, repo, pr, head_sha, coverage, texts, sealed, coverage_digest, busy_until, version)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, CASE WHEN $9::boolean THEN NOW() + ($10::bigint * INTERVAL '1 second') ELSE NULL END, 1)
+      `INSERT INTO claw_github_review_drafts (session_id, repo, pr, head_sha, coverage, texts, sealed, coverage_digest, busy_by, busy_until, version)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9::text, CASE WHEN $9::text IS NOT NULL THEN NOW() + ($10::bigint * INTERVAL '1 second') ELSE NULL END, 1)
        ON CONFLICT (session_id, repo, pr, head_sha) DO NOTHING`,
       [...keyParams(key), ...values]);
     return (r.rowCount ?? 0) > 0;
   }
   const r = await db.query(
     `UPDATE claw_github_review_drafts SET coverage = $5::jsonb, texts = $6::jsonb, sealed = $7::jsonb, coverage_digest = $8,
-            busy_until = CASE WHEN $9::boolean THEN NOW() + ($10::bigint * INTERVAL '1 second') ELSE NULL END, version = version + 1, updated_at = NOW()
+            busy_by = $9::text, busy_until = CASE WHEN $9::text IS NOT NULL THEN NOW() + ($10::bigint * INTERVAL '1 second') ELSE NULL END, version = version + 1, updated_at = NOW()
       WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND version = $11`,
     [...keyParams(key), ...values, expected]);
   return (r.rowCount ?? 0) > 0;
@@ -157,12 +161,13 @@ export type Begun =
   | { status: "none" }
   | { status: "busy" }
   | { status: "no_set"; draft: Draft }
-  | { status: "ok"; draft: Draft; set: ReviewText | undefined; sealedNow: boolean };
+  | { status: "ok"; draft: Draft; set: ReviewText | undefined; sealedNow: boolean; token: string };
 
 /**
- * Begins a review made from the draft: marks it busy and, when the review names a set, seals it, in one write made from the draft that is
- * returned, so that what the review carries is exactly that and nothing sent ahead changes it until the review ends. A set that is sealed
- * already is returned as it is, with `sealedNow` false: whoever sealed it first may have posted the review, and this one must not lift the seal.
+ * Begins a review made from the draft: marks it busy under a token of its own and, when the review names a set, seals it, in one write made
+ * from the draft that is returned, so that what the review carries is exactly that and nothing sent ahead changes it until the review ends.
+ * The review renews the mark while it works (`renewBusy`) and is the only one that takes it off. A set that is sealed already is returned as
+ * it is, with `sealedNow` false: whoever sealed it first may have posted the review, and this one must not lift the seal.
  */
 export async function beginReview(db: Queryable, key: DraftKey, name: string | null): Promise<Begun> {
   for (let attempt = 0; attempt < BEGIN_ATTEMPTS; attempt++) {
@@ -173,19 +178,33 @@ export async function beginReview(db: Queryable, key: DraftKey, name: string | n
     if (name !== null && !set) return { status: "no_set", draft };
     const sealedNow = name !== null && !draft.sealed.includes(name);
     const sealed = sealedNow ? [...draft.sealed, name as string] : draft.sealed;
-    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed, coverageDigest: draft.coverageDigest, busy: true })) {
-      return { status: "ok", draft: { ...draft, sealed, busy: true, version: draft.version + 1 }, set, sealedNow };
+    const token = randomUUID();
+    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed, coverageDigest: draft.coverageDigest, busyBy: token })) {
+      return { status: "ok", draft: { ...draft, sealed, busy: true, busyBy: token, version: draft.version + 1 }, set, sealedNow, token };
     }
   }
   return { status: "busy" };
 }
 
-/** Ends a review made from the draft: the busy mark goes, and the seal of the name goes with it when `lift` names it (a review refused before anything was posted). */
-export async function endReview(db: Queryable, key: DraftKey, lift: string | null): Promise<void> {
+/** Keeps the busy mark of a review that is still being made from lapsing; false when it is no longer this review's. Not a change of the draft: its version stays. */
+export async function renewBusy(db: Queryable, key: DraftKey, token: string): Promise<boolean> {
+  const r = await db.query(
+    `UPDATE claw_github_review_drafts SET busy_until = NOW() + ($6::bigint * INTERVAL '1 second')
+      WHERE session_id = $1 AND repo = $2 AND pr = $3 AND head_sha = $4 AND busy_by = $5`, [...keyParams(key), token, BUSY_SECONDS]);
+  return (r.rowCount ?? 0) > 0;
+}
+
+/**
+ * Ends a review made from the draft: its busy mark goes (only if it is still the review's own: a mark that lapsed and was taken over by
+ * another review is not taken off), and the seal of the name goes with it when `lift` names it (a review refused before anything was posted).
+ */
+export async function endReview(db: Queryable, key: DraftKey, token: string, lift: string | null): Promise<void> {
   for (let attempt = 0; attempt < BEGIN_ATTEMPTS; attempt++) {
     const draft = await readDraft(db, key);
     if (!draft) return;
+    const own = draft.busyBy === token;
     const sealed = lift === null ? draft.sealed : draft.sealed.filter((n) => n !== lift);
-    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed, coverageDigest: draft.coverageDigest, busy: false })) return;
+    if (!own && sealed.length === draft.sealed.length) return;
+    if (await writeDraft(db, key, draft.version, { coverage: draft.coverage, texts: draft.texts, sealed, coverageDigest: draft.coverageDigest, busyBy: own ? null : draft.busyBy })) return;
   }
 }

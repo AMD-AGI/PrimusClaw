@@ -14,7 +14,7 @@ import test, { after, afterEach, describe } from "node:test";
 import {
   checkCoverage, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, matchGroup, parseGroup, previousOf,
 } from "../src/github-review/coverage.js";
-import { readDraft, writeDraft } from "../src/github-review/review-draft.js";
+import { beginReview, endReview, readDraft, renewBusy, writeDraft } from "../src/github-review/review-draft.js";
 import { reviewDigest } from "../src/github-review/store.js";
 import { HEAD, type FakeFile } from "./support/fake-github.js";
 import { PR, closeShared, reviewEnv, type ReviewEnv } from "./support/review-env.js";
@@ -51,6 +51,8 @@ describe("U coverage groups", () => {
       "test/setup.js", "tests/setup.ts", "tests/unit/teardown.ts",
       // A lock file in a release or control directory is read there as what the directory is.
       "deploy/component/uv.lock", "deploy/uv.lock", ".github/actions/setup/package-lock.json",
+      // A manifest is a manifest in a generated directory too; only vendored code's own are its own.
+      "generated/pkg/package.json", "api/generated/go.mod", "web/__generated__/package.json",
       // The configuration of the tests and of what they run on: a compiler's, a linter's, a transpiler's, a service they start, a dotfile.
       "tests/tsconfig.json", "tests/tsconfig.base.json", "tests/jsconfig.json", "tests/e2e/docker-compose.yml", "tests/.babelrc", "tests/.eslintrc.json", "test/babel.config.js", "tests/eslint.config.mjs",
       "tests/openapi.yaml", "tests/settings.ini", "tests/webpack.config.js", "tests/.env.test",
@@ -238,7 +240,7 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
   const submit = (over: Record<string, unknown> = {}) => e.service.submitReview(e.actor, { pr: PR, head_sha: HEAD, event: "COMMENT", body: "Read all of it.", risk_judgement: LOW, ...over });
   const reviewed = (paths: string[]) => paths.map((path) => ({ path, status: "reviewed" }));
   const chunks = <T,>(list: T[], n: number): T[][] => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
-  const staged = async () => (await e.sql("SELECT coverage, texts, sealed, coverage_digest, busy_until, plan IS NOT NULL AS has_plan FROM claw_github_review_drafts"));
+  const staged = async () => (await e.sql("SELECT coverage, texts, sealed, coverage_digest, busy_until, busy_by, plan IS NOT NULL AS has_plan FROM claw_github_review_drafts"));
 
   /** A pull request of this many files: the core code in many directories, and the rest tests, documents and generated code. */
   function synthetic(spec: { core: number; tests: number; docs?: number; generated?: number }): { core: string[]; all: string[] } {
@@ -905,6 +907,34 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     const old = await submit({ event: "COMMENT", body: "Looks fine." });
     assert.equal(old.body.status, "already_submitted", old.text);
     assert.equal(posted().length, before);
+  });
+
+  test("S38 the busy mark is a lease with an owner: the review that holds it renews it, and nobody else takes it off", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    synthetic({ core: 1, tests: 0 });
+    const key = { sessionId: e.actor.sessionId, repo: "AMD-AGI/demo", pr: 7, headSha: HEAD };
+    assert.equal(await writeDraft(e.db, key, null, { coverage: [], texts: { r1: { comments: [{ path: "src/mod0/file0.ts", line: 2, side: "RIGHT", body: "x" }], notes: [] } }, sealed: [], coverageDigest: null }), true);
+    const first = await beginReview(e.db, key, "r1");
+    assert.equal(first.status, "ok");
+    const token = (first as { token: string }).token;
+    assert.equal((await beginReview(e.db, key, "r1")).status, "busy");
+    // The review is long: its mark would lapse, and renewing it extends it, for its owner only.
+    await e.sql("UPDATE claw_github_review_drafts SET busy_until = NOW() + INTERVAL '1 second'");
+    assert.equal(await renewBusy(e.db, key, "someone-else"), false);
+    assert.equal(await renewBusy(e.db, key, token), true);
+    const left = Number((await e.sql("SELECT EXTRACT(EPOCH FROM busy_until - NOW()) AS s FROM claw_github_review_drafts"))[0]?.s);
+    assert.ok(left > 250, `renewed to ${left} s`);
+    // Someone else's end does not take it off.
+    await endReview(e.db, key, "someone-else", null);
+    assert.equal((await readDraft(e.db, key))!.busy, true);
+    // A mark that lapsed and was taken over is not taken off by the review that lost it.
+    await e.sql("UPDATE claw_github_review_drafts SET busy_until = NOW() - INTERVAL '1 second'");
+    const second = await beginReview(e.db, key, "r1");
+    assert.equal(second.status, "ok");
+    await endReview(e.db, key, token, null);
+    assert.equal((await readDraft(e.db, key))!.busy, true, "the second review still holds it");
+    await endReview(e.db, key, (second as { token: string }).token, null);
+    assert.equal((await readDraft(e.db, key))!.busy, false);
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {
