@@ -14,7 +14,7 @@ import test, { after, afterEach, describe } from "node:test";
 import {
   checkCoverage, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, matchGroup, parseGroup, previousOf,
 } from "../src/github-review/coverage.js";
-import { addToDraft } from "../src/github-review/review-draft.js";
+import { markTaken, readDraft, writeDraft } from "../src/github-review/review-draft.js";
 import { HEAD, type FakeFile } from "./support/fake-github.js";
 import { PR, closeShared, reviewEnv, type ReviewEnv } from "./support/review-env.js";
 
@@ -44,8 +44,12 @@ describe("U coverage groups", () => {
       // What is built or released is read as what it is, in a docs or a test directory too, and so is a kind of file nobody listed as a document.
       "docs/Makefile", "docs/Dockerfile", "tests/Dockerfile", "tests/Makefile", "tests/e2e/deploy.sh", "docs/examples/main.tf", "docs/examples/Jenkinsfile", "docs/tool",
       "vendor/github.com/a/b/Makefile", "docs/archive.tar.gz",
+      // A manifest says what is installed or built, and configuration is read by a tool: neither is words, in a docs or a test directory too.
+      "docs/package.json", "docs/examples/go.mod", "tests/package.json", "tests/e2e/pyproject.toml", "docs/mkdocs.yml", "docs/docker-compose.yaml", "docs/config.toml", "docs/examples/demo.json",
     ]) assert.equal(groupKind(path), null, path);
-    assert.deepEqual(["docs/examples/demo.json", "docs/diagram.svg", "tests/run.sh"].map((p) => groupKind(p)), ["docs", "docs", "test"]);
+    // (a manifest inside vendored code is that code's own)
+    assert.equal(groupKind("vendor/github.com/a/b/go.mod"), "vendored");
+    assert.deepEqual(["docs/guide.md", "docs/diagram.svg", "tests/run.sh", "tests/fixtures/data.json"].map((p) => groupKind(p)), ["docs", "docs", "test", "test"]);
     // A move is judged by both ends: a source file renamed into tests/ is still a source file.
     assert.equal(groupKind("tests/moved.test.ts", "src/core.ts"), null);
     assert.equal(groupKind("docs/new.md", "docs/old.md"), "docs");
@@ -178,6 +182,22 @@ describe("U coverage groups", () => {
     const stray = checkCoverage(FILES, [...base, { path: "src/nowhere.ts", status: "skipped" }]);
     assert.deepEqual([stray.unread, coverageSkipped(stray)], [[], 0]);
     assert.equal(stray.problems.length, 1);
+  });
+
+  test("U9 the work a list of groups may cost is bounded: over it the group being matched is refused, and every group after it, so the list is read in bounded time", () => {
+    const long = "a".repeat(250);
+    const files = [{ path: "src/a.ts", patch: PATCH }, ...Array.from({ length: 3000 }, (_, i) => ({ path: `tests/d${i}/${long}.test.ts`, patch: PATCH }))];
+    const entries = [{ path: "src/a.ts", status: "reviewed" }, group(`tests/**/${"a*".repeat(60)}b.test.ts`), group("tests/**")];
+    // A pattern written to be slow, against paths written to make it slow, is read in well under a second.
+    const started = Date.now();
+    checkCoverage(files, entries);
+    assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+    // With the work a list may cost cut down, the same list runs out of it.
+    const small = checkCoverage(files, entries, 20_000);
+    assert.deepEqual(small.refused.map((r) => /costs too much/.test(r.reason)), [true, true]);
+    assert.equal(small.missing.length, 3000, "a group that could not be matched covers nothing");
+    const fine = checkCoverage(files, [entries[0], group("tests/**")]);
+    assert.deepEqual([fine.missing, fine.refused], [[], []]);
   });
 
   test("U7 what the review says of its coverage: nothing when every file was read one by one, groups named, skipped ones counted", () => {
@@ -501,8 +521,7 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     e.db.query = (text, params) => { seen.push(text); return query(text, params); };
     const o = await add({ coverage: reviewed(core.slice(1)), comments: [{ path: core[0], line: 2, body: "a finding" }], non_blocking: [{ path: core[1], line: null, body: "a note" }] });
     assert.equal(o.isError, false, o.text);
-    assert.equal(seen.filter((t) => /INSERT INTO claw_github_review_drafts/.test(t)).length, 1);
-    assert.equal(seen.filter((t) => /UPDATE claw_github_review_drafts/.test(t)).length, 0);
+    assert.equal(seen.filter((t) => /^\s*(INSERT INTO|UPDATE) claw_github_review_drafts/.test(t)).length, 1);
     const row = (await staged())[0];
     assert.deepEqual([Object.keys(row?.coverage).length, row?.comments.length, row?.notes.length], [3, 1, 1]);
   });
@@ -554,13 +573,13 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.deepEqual(posted().map((w) => w.body.comments.map((x: any) => x.body)), [["old finding"], ["right finding"]]);
   });
 
-  test("S23 notes that arrived together and are more than a review carries are refused as a set, and never cut to fit", async () => {
+  test("S23 a set of notes over what a review carries, however it got there, is refused as a set and never cut to fit, and a restart repairs it", async () => {
     e = await reviewEnv({}, { coverage: "strict" });
     const { core } = synthetic({ core: 2, tests: 0 });
     const notes = (from: number) => Array.from({ length: 20 }, (_, i) => ({ path: core[0] as string, line: null, body: `note ${from + i}` }));
-    // Two calls that each saw an empty draft: the limit is kept by the final call, whatever order they came in.
-    const key = { sessionId: e.actor.sessionId, repo: "AMD-AGI/demo", pr: 7, headSha: HEAD };
-    await Promise.all([notes(0), notes(20)].map((part) => addToDraft(e.db, key, { entries: [], comments: [], notes: part, restart: false })));
+    // The calls keep the limit themselves (S24); this is a draft that is over it all the same.
+    await add({ non_blocking: notes(0) });
+    await e.sql("UPDATE claw_github_review_drafts SET notes = notes || $1::jsonb", [JSON.stringify(notes(20))]);
     assert.equal((await staged())[0]?.notes.length, 40);
     const refused = await submit({ event: "COMMENT", coverage: reviewed(core) });
     assert.equal(refused.body.reason, "too_many_notes", refused.text);
@@ -569,6 +588,57 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     assert.equal(fixed.body.non_blocking, 20);
     assert.equal((await submit({ event: "COMMENT", coverage: reviewed(core) })).body.status, "submitted");
     assert.match(posted()[0]?.body.body, /note 0\b/);
+  });
+
+  test("S24 calls that arrive together cannot pass a limit together that each passes alone: the group limit holds across three at once", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    synthetic({ core: 1, tests: 70 });
+    const groups = (from: number) => Array.from({ length: 20 }, (_, i) => ({ group: `tests/unit/t${from + i}*`, status: "reviewed", note: "read" }));
+    const results = await Promise.all([0, 20, 40].map((from) => add({ coverage: groups(from) })));
+    assert.deepEqual(results.map((r) => r.isError).sort(), [false, false, true]);
+    assert.equal(results.find((r) => r.isError)?.body.reason, "too_many_groups");
+    const row = (await staged())[0];
+    assert.equal(Object.keys(row?.coverage).filter((k) => k.startsWith("g:")).length, 40, "two of the three are kept, whole, and the third not at all");
+    // Notes, the same.
+    const notes = (from: number) => Array.from({ length: 20 }, (_, i) => ({ path: "src/mod0/file0.ts", line: null, body: `note ${from + i}` }));
+    const more = await Promise.all([notes(0), notes(20)].map((part) => add({ non_blocking: part })));
+    assert.deepEqual(more.map((r) => r.isError).sort(), [false, true]);
+    assert.equal((await staged())[0]?.notes.length, 20);
+  });
+
+  test("S25 coverage sent ahead can be taken back: restart_coverage keeps only what the call carries, and it repairs a draft that is over a limit", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 3, tests: 5 });
+    await add({ coverage: [...reviewed(core), { group: "tests/**", status: "skipped", note: "not yet" }] });
+    assert.equal((await submit({ event: "APPROVE" })).body.reason, "coverage_incomplete");
+    const again = await add({ coverage: [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read now" }], restart_coverage: true });
+    assert.deepEqual([again.body.status, (again.body.coverage as any).entries, (again.body.coverage as any).skipped], ["staged", 4, 0]);
+    // Only an entry for the same key replaces one without a restart, so a wrong group is taken back by a restart.
+    const restarted = await add({ coverage: reviewed(core), restart_coverage: true });
+    assert.deepEqual([(restarted.body.coverage as any).entries, (restarted.body.coverage as any).groups, (restarted.body.coverage as any).missing], [3, 0, 5]);
+    // A draft that is over the limit some other way is repaired the same way.
+    const many = Array.from({ length: 60 }, (_, i) => ({ group: `tests/t${"*".repeat(i + 1)}`, status: "reviewed", note: "read" }));
+    await e.sql("UPDATE claw_github_review_drafts SET coverage = coverage || $1::jsonb", [JSON.stringify(Object.fromEntries(many.map((g) => [`g:${g.group}`, g])))]);
+    assert.equal((await submit({ event: "COMMENT" })).body.reason, "coverage_group_refused");
+    const repaired = await add({ coverage: [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read" }], restart_coverage: true });
+    assert.equal((repaired.body.coverage as any).missing, 0);
+    assert.equal((await submit({ event: "COMMENT" })).body.status, "submitted");
+  });
+
+  test("S26 a write made from a draft that has changed since it was read is not made: a review that took comments in between is not undone by a call that read the draft before", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    synthetic({ core: 1, tests: 0 });
+    const key = { sessionId: e.actor.sessionId, repo: "AMD-AGI/demo", pr: 7, headSha: HEAD };
+    const c1 = { path: "src/mod0/file0.ts", line: 2, side: "RIGHT", body: "first finding" };
+    assert.equal(await writeDraft(e.db, key, null, { coverage: [], comments: [c1], notes: [], taken: {} }), true);
+    assert.equal(await writeDraft(e.db, key, null, { coverage: [], comments: [], notes: [], taken: {} }), false, "a draft that is there is not made again");
+    const read = await readDraft(e.db, key);
+    await markTaken(e.db, key, "r1", { comments: [c1], notes: [] });
+    const stale = await writeDraft(e.db, key, read!.version, { coverage: [], comments: [c1, { ...c1, line: 3, body: "second finding" }], notes: [], taken: {} });
+    assert.equal(stale, false, "its comments would have brought back the one the review took");
+    const now = await readDraft(e.db, key);
+    assert.deepEqual([now!.comments, Object.keys(now!.taken)], [[], ["r1"]]);
+    assert.equal(await writeDraft(e.db, key, now!.version, { coverage: [], comments: [{ ...c1, body: "next" }], notes: [], taken: now!.taken }), true);
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {

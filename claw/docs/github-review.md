@@ -872,17 +872,18 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     no braces, classes or negation) or a directory (`tests`, `tests/`), and its `note` is required.
     Only files that are no product code may be concluded that way, and the kinds are fixed in code
     (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
-    (`isTest`, `isDoc` in `risk-signals.ts`; a documentation file is words, pictures or plain data
-    by its extension, so a script, a program, a Makefile or a Dockerfile in a docs directory is read
-    as what it is), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
+    (`isTest`, `isDoc` in `risk-signals.ts`; a documentation file is words or a picture by its
+    extension, so a script, a program, a Makefile or a Dockerfile, a manifest or any other
+    configuration (json, yaml, toml) in a docs directory is read as what it is), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
     `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.js.map`, `*.css.map`, `*.snap`, and anything under `generated/`,
     `__generated__/` or `__snapshots__/`), **vendored** code (under `vendor/`, `third_party/`,
     `node_modules/` and the like) and **lock files**. Every other changed file, source code,
     configuration and CI included, is concluded by an entry of its own, and so is whatever decides
     who controls the repository (workflows and actions, CODEOWNERS, the review configuration and
     instructions, agent instruction files, the licence: `isControlPath` in `risk.ts`, and
-    `isReviewInstructionPath`) or is released and deployed (`isReleasePath`: Dockerfiles, Makefiles,
-    charts, install scripts, infrastructure code), even where its name reads like a test or a document. The service reads each
+    `isReviewInstructionPath`), is released and deployed (`isReleasePath`: Dockerfiles, Makefiles,
+    charts, install scripts, infrastructure code) or is a manifest (`isManifestPath`: `package.json`,
+    `go.mod`, ...; except inside vendored code), even where its name reads like a test or a document. The service reads each
     group against all the changed files it matches, those that need no conclusion too: a group that
     matches any file of another kind (a file moved into a test directory from source code is judged
     by both of its paths), or no file, is refused (`coverage_group_refused`, with the files named)
@@ -894,16 +895,22 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     groups" (and a skipped one under "Not reviewed"), since a group is a lighter reading than a
     file's own entry; `gh_pr_get` counts the files each kind could take in `coverage.groupable`. A review
     concludes with at most 50 groups, each of which is matched against every changed file; one more is
-    refused (`coverage_group_refused`), whatever it says, and so is the review.
+    refused (`coverage_group_refused`), whatever it says, and so is the review. The work of matching is
+    bounded (30 million steps in all): a group that runs it out, and every group after it, is refused as
+    too costly to match, so that a pattern and the paths of a pull request cannot hold the API's process.
   - **Batches.** `gh_review_add_coverage` takes `coverage` (at most 300 entries a call), `comments`
     and `non_blocking` ahead of the final call, so no call has to carry the whole review. What it
     keeps is per run, one session's review of one head commit of one pull request, in
     `claw_github_review_drafts` (dropped after 7 days without a call), and is idempotent: an entry
     for a file or group replaces the one before it, a comment or note already kept is not added
-    twice, and a call is one statement, kept whole or not at all (the changed files it judged
-    against are only a cache and are kept even when the call is refused). A call with a malformed
-    entry, a path that is no changed file or a refused group is refused as a whole
-    (`coverage_entries_refused`). The changed files it judges against come from
+    twice, and a call is kept whole or not at all (the changed files it judged against are only a
+    cache and are kept even when the call is refused). A call reads the draft, checks the limits
+    against it and writes its whole result in one statement that holds only while the draft is
+    still at the version it read, else it reads and checks again: calls that arrive together cannot
+    pass a limit together that each passes alone. A call with a malformed entry, a path that is no
+    changed file or a refused group is refused as a whole (`coverage_entries_refused`).
+    `restart_coverage` and `restart_comments` keep only what the call carries, to take back entries,
+    or to repair a draft that is over a limit. The changed files it judges against come from
     this process's last `gh_pr_get` of the head, else from GitHub once for the run; the final
     `gh_review_submit` reads them again and checks the whole of it (`coverage_missing`,
     `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). Comments

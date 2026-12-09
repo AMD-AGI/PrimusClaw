@@ -16,7 +16,7 @@
  * other: reviewed lets an approval through, skipped stops it.
  */
 import { isReviewInstructionPath } from "./repo-skill.js";
-import { LOCKS, diffNotSent, isControlPath, isReleasePath, type RiskFile } from "./risk.js";
+import { LOCKS, diffNotSent, isControlPath, isManifestPath, isReleasePath, type RiskFile } from "./risk.js";
 import { isDoc, isTest } from "./risk-signals.js";
 
 export interface CoverageEntry { path: string; status: "reviewed" | "skipped"; note: string }
@@ -85,12 +85,13 @@ export function previousOf(plan: Pick<CoveragePlan, "previous">, path: string): 
 export type GroupKind = "lock" | "generated" | "vendored" | "test" | "docs";
 
 /**
- * What a documentation file is, once it is in a docs directory (or is named like one): words, pictures and plain data. Anything else there,
- * a script, a program, a Makefile or a Dockerfile, is something that runs, and is read as what it is. A list of what is documentation, and not
- * of what is not, so that a kind of file nobody thought of is read file by file.
+ * What a documentation file is, once it is in a docs directory (or is named like one): words and pictures. Anything else there, a script, a
+ * program, a Makefile or a Dockerfile, a manifest or any other configuration (json, yaml, toml), is something that is run or read by a
+ * tool, and is read as what it is. A list of what is documentation, and not of what is not, so that a kind of file nobody thought of is read
+ * file by file.
  */
 const DOC_EXTENSIONS: ReadonlySet<string> = new Set([
-  "md", "mdx", "markdown", "rst", "txt", "adoc", "org", "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "pdf", "drawio", "puml", "json", "yaml", "yml", "toml", "csv", "tsv", "html",
+  "md", "mdx", "markdown", "rst", "txt", "adoc", "org", "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "pdf", "drawio", "puml", "html",
 ]);
 const DOC_NAMES: ReadonlySet<string> = new Set(["readme", "changelog", "contributing", "authors", "notice"]);
 
@@ -117,6 +118,8 @@ function kindOfPath(path: string): GroupKind | null {
   const dirs = parts.slice(0, -1);
   if (dirs.some((d) => GENERATED_DIRS.has(d)) || GENERATED_ENDINGS.some((e) => base.endsWith(e)) || GENERATED_INFIXES.some((i) => base.includes(i)) || base.startsWith("zz_generated.")) return "generated";
   if (dirs.some((d) => VENDORED_DIRS.has(d))) return "vendored";
+  // A manifest says what is installed or built: in a test or a docs directory too, it is read as what it is.
+  if (isManifestPath(path)) return null;
   // The risk rules' own reading of what is a test and what is documentation (risk-signals.ts), so that a file is the same kind to both.
   if (isTest(path)) return "test";
   if (isDoc(path) && isDocumentFile(base)) return "docs";
@@ -164,13 +167,23 @@ export function parseGroup(raw: unknown): { ok: true; pattern: string } | { ok: 
   return { ok: true, pattern: segments.join("/") };
 }
 
-/** Whether `name` matches `pattern` (`*` and `?` only), without backtracking beyond the last `*`. */
-function segmentMatches(pattern: string, name: string): boolean {
+/**
+ * The work a read of a list of groups may do, in steps of the matcher: a group is matched against every changed file, whose paths a pull
+ * request's author writes, and the groups are written by a model that reads what that author wrote. A pattern and a path that make the walk
+ * cost its worst (many `*` against a long run of one character) cost a bounded number of steps in all, after which the group that was being
+ * matched is refused ({@link checkCoveragePlan}), so that no list can hold the API's process for long.
+ */
+export const MATCH_STEPS = 30_000_000;
+export interface MatchBudget { steps: number }
+
+/** Whether `name` matches `pattern` (`*` and `?` only), without backtracking beyond the last `*`; false, and the budget below zero, when the work is over. */
+function segmentMatches(pattern: string, name: string, budget?: MatchBudget): boolean {
   let p = 0;
   let n = 0;
   let star = -1;
   let resume = 0;
   while (n < name.length) {
+    if (budget && --budget.steps < 0) return false;
     const c = pattern[p];
     if (c === "*") { star = p++; resume = n; continue; }
     if (c !== undefined && (c === "?" || c === name[n])) { p++; n++; continue; }
@@ -182,10 +195,11 @@ function segmentMatches(pattern: string, name: string): boolean {
   return p === pattern.length;
 }
 
-/** Whether a path is in a group, by its parsed pattern ({@link parseGroup}). */
-export function matchGroup(pattern: string, path: string): boolean {
+/** Whether a path is in a group, by its parsed pattern ({@link parseGroup}). With a budget, the work is counted; over it, false. */
+export function matchGroup(pattern: string, path: string, budget?: MatchBudget): boolean {
   const pat = pattern.split("/");
   const parts = path.split("/");
+  if (budget && (budget.steps -= pat.length * (parts.length + 1)) < 0) return false;
   // reach[j] after pattern segment i: whether the first j path segments can be what the first i pattern segments match.
   let reach: boolean[] = Array.from({ length: parts.length + 1 }, (_, j) => j === 0);
   for (let i = 0; i < pat.length; i++) {
@@ -198,7 +212,7 @@ export function matchGroup(pattern: string, path: string): boolean {
         next[j] = atLeastOne ? j > 0 && (reach[j - 1] === true || next[j - 1] === true) : reach[j] === true || (j > 0 && next[j - 1] === true);
       }
     } else {
-      for (let j = 1; j <= parts.length; j++) next[j] = reach[j - 1] === true && segmentMatches(seg, parts[j - 1] as string);
+      for (let j = 1; j <= parts.length; j++) next[j] = reach[j - 1] === true && segmentMatches(seg, parts[j - 1] as string, budget);
     }
     reach = next;
   }
@@ -210,11 +224,12 @@ export function matchGroup(pattern: string, path: string): boolean {
 const GROUP_FILES_SHOWN = 20;
 
 /** Reads `coverage` as the model passed it (files and groups), against the files that need a conclusion. */
-export function checkCoverage(files: readonly FileLike[], raw: unknown): CoverageCheck {
-  return checkCoveragePlan(coveragePlan(files), raw);
+export function checkCoverage(files: readonly FileLike[], raw: unknown, steps: number = MATCH_STEPS): CoverageCheck {
+  return checkCoveragePlan(coveragePlan(files), raw, steps);
 }
 
-export function checkCoveragePlan(plan: CoveragePlan, raw: unknown): CoverageCheck {
+/** `steps` is the work the groups may cost in all ({@link MATCH_STEPS}); a test passes less. */
+export function checkCoveragePlan(plan: CoveragePlan, raw: unknown, steps: number = MATCH_STEPS): CoverageCheck {
   const { required, exempt } = plan;
   const known = new Set([...required, ...exempt.map((x) => x.path)]);
   const problems: string[] = [];
@@ -254,9 +269,11 @@ export function checkCoveragePlan(plan: CoveragePlan, raw: unknown): CoverageChe
   });
   // A group covers only what is no product code, and something: judged against every changed file it matches, those that need no conclusion too.
   const everything = [...required, ...exempt.map((x) => x.path)];
-  const accepted: Array<{ group: string; status: "reviewed" | "skipped"; note: string; files: number }> = [];
+  const accepted: Array<{ group: string; status: "reviewed" | "skipped"; note: string; files: number; matched: ReadonlySet<string> }> = [];
+  const budget: MatchBudget = { steps };
   for (const g of [...asked.values()].sort((a, b) => (a.group < b.group ? -1 : a.group > b.group ? 1 : 0))) {
-    const matched = everything.filter((p) => matchGroup(g.group, p));
+    const matched = everything.filter((p) => matchGroup(g.group, p, budget));
+    if (budget.steps < 0) { refused.push({ group: g.group, reason: "matching it against the files of this change costs too much: narrow it" }); continue; }
     if (matched.length === 0) { refused.push({ group: g.group, reason: "matches no changed file" }); continue; }
     const core = matched.filter((p) => groupKind(p, previousOf(plan, p)) === null);
     if (core.length > 0) {
@@ -266,13 +283,13 @@ export function checkCoveragePlan(plan: CoveragePlan, raw: unknown): CoverageChe
       });
       continue;
     }
-    accepted.push({ ...g, files: 0 });
+    accepted.push({ ...g, files: 0, matched: new Set(matched) });
   }
   const missing: string[] = [];
   for (const p of required) {
     if (seen.has(p)) continue;
     // Of the groups a file is in, one that skipped it decides; else the first.
-    const inGroups = accepted.filter((g) => matchGroup(g.group, p));
+    const inGroups = accepted.filter((g) => g.matched.has(p));
     const decided = inGroups.find((g) => g.status === "skipped") ?? inGroups[0];
     if (decided) decided.files++;
     else missing.push(p);
@@ -281,7 +298,7 @@ export function checkCoveragePlan(plan: CoveragePlan, raw: unknown): CoverageChe
     entries,
     missing,
     skipped: [...seen.values()].filter((e) => e.status === "skipped").map((e) => ({ path: e.path, note: e.note })),
-    groups: accepted,
+    groups: accepted.map((g) => ({ group: g.group, status: g.status, note: g.note, files: g.files })),
     refused,
     unread,
     exempt,

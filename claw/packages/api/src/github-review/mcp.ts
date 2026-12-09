@@ -164,6 +164,7 @@ export function buildReviewToolServer(service: GithubReview, actor: ReviewActor,
       comments: z.array(COMMENT).max(30).optional().describe("Inline comments for the review, kept until it is posted; they are checked against the diff when the review is submitted"),
       non_blocking: z.array(NOTE).max(30).optional().describe("Non-blocking notes for the review, kept until it is posted"),
       restart_comments: z.boolean().optional().describe("Forget the comments and non_blocking notes sent ahead so far, and keep only those of this call (to correct one)"),
+      restart_coverage: z.boolean().optional().describe("Forget the coverage entries sent ahead so far, and keep only those of this call (to take one back)"),
     },
     async (a) => toResult(await service.addCoverage(actor, a)),
   );

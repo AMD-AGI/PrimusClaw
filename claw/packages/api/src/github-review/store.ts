@@ -131,6 +131,7 @@ export const GITHUB_REVIEW_SCHEMA_SQL = [
       comments    JSONB NOT NULL DEFAULT '[]'::jsonb,
       notes       JSONB NOT NULL DEFAULT '[]'::jsonb,
       taken       JSONB NOT NULL DEFAULT '{}'::jsonb,
+      version     INTEGER NOT NULL DEFAULT 0,
       created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (session_id, repo, pr, head_sha)

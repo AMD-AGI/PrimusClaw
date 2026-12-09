@@ -40,7 +40,7 @@ import { isReviewInstructionPath, selectReviewInstructions } from "./repo-skill.
 import { chooseReviewPath, reviewPathAdvice } from "./review-path.js";
 import { languageChecksText } from "./review-rules.js";
 import { placeComment, repeatsOpenFinding } from "./relocate.js";
-import { addToDraft, markTaken, purgeDrafts, putPlan, readDraft, MAX_STAGED_ENTRIES, type DraftKey } from "./review-draft.js";
+import { entryKey, markTaken, purgeDrafts, putPlan, readDraft, writeDraft, MAX_STAGED_ENTRIES, type DraftKey } from "./review-draft.js";
 import { clipPrSummary } from "./pr-summary.js";
 import { isReviewTarget, reviewOnlyOf } from "./review-target.js";
 import { SANDBOX_RECIPE_USAGE, buildSandboxRecipe } from "./sandbox-recipe.js";
@@ -305,6 +305,8 @@ const MAX_CI_APPROVALS = 30;
 const MAX_REVIEW_COMMENTS = 30;
 const MAX_COMMENT_CHARS = 4000;
 const MAX_REVIEW_NOTES = 30;
+/** How often a call that sends part of a review ahead reads the draft again when another call wrote it first, before it says so. */
+const DRAFT_WRITE_ATTEMPTS = 8;
 const MAX_BODY_CHARS = 20_000;
 /** How long the lock of an approval or a merge decision lasts without renewal (`oneAtATime` renews it every quarter of this). */
 const WRITE_LOCK_SECONDS = 120;
@@ -902,26 +904,19 @@ export class GithubReview {
       const raw = args.coverage === undefined || args.coverage === null ? [] : args.coverage;
       if (!Array.isArray(raw)) throw new Refusal("invalid_coverage", "coverage must be a list");
       const restart = args.restart_comments === true;
+      const restartCoverage = args.restart_coverage === true;
       const comments = this.stagedComments(args.comments);
       const notes = this.stagedNotes(args.non_blocking);
-      if (raw.length === 0 && comments.length === 0 && notes.length === 0 && !restart) {
+      if (raw.length === 0 && comments.length === 0 && notes.length === 0 && !restart && !restartCoverage) {
         throw new Refusal("nothing_to_add", "send coverage entries, comments or non_blocking notes: this call has none");
       }
-      if (raw.length > 0 && !ctx.settings.deepReview) throw new Refusal("coverage_not_asked", "this review does not ask for coverage: send only comments and notes ahead, if any");
+      if ((raw.length > 0 || restartCoverage) && !ctx.settings.deepReview) throw new Refusal("coverage_not_asked", "this review does not ask for coverage: send only comments and notes ahead, if any");
       const key = this.draftKey(ctx, ref, headSha);
       await purgeDrafts(this.deps.db);
-      const draft = await readDraft(this.deps.db, key);
-      // What a new set of comments adds up to with the ones kept (those a posted review took are no longer among them; a restart drops them).
-      const kept = restart ? { comments: [], notes: [] } : { comments: draft?.comments ?? [], notes: draft?.notes ?? [] };
-      if (new Set([...kept.comments, ...comments].map(textKey)).size > MAX_REVIEW_COMMENTS) {
-        throw new Refusal("too_many_comments", `at most ${MAX_REVIEW_COMMENTS} inline comments in a review, with the ones sent ahead (${kept.comments.length} kept); send restart_comments to start them over`);
-      }
-      if (new Set([...kept.notes, ...notes].map(textKey)).size > MAX_REVIEW_NOTES) {
-        throw new Refusal("too_many_notes", `at most ${MAX_REVIEW_NOTES} non-blocking notes in a review, with the ones sent ahead (${kept.notes.length} kept); send restart_comments to start them over`);
-      }
-      let plan: CoveragePlan | null = draft?.plan ?? null;
+      // The entries are read against the changed files, which do not change with the draft, so once.
       let entries: CoverageCheck["entries"] = [];
       if (raw.length > 0) {
+        let plan = (await readDraft(this.deps.db, key))?.plan ?? null;
         if (!plan) {
           plan = await this.coveragePlanFor(ctx, ref, headSha);
           // Kept even when this call is refused: the call sent again does not read the pull request again.
@@ -933,15 +928,37 @@ export class GithubReview {
             "some entries cannot be kept, so none of this call was: fix the ones named (a group may cover tests, generated, vendored, documentation and lock files only) and send the whole call again",
             { problems: check.problems.slice(0, 20), groups: check.refused.slice(0, 20) });
         }
-        if ((draft?.coverage.length ?? 0) + check.entries.length > MAX_STAGED_ENTRIES) {
-          throw new Refusal("too_many_entries", `a review keeps at most ${MAX_STAGED_ENTRIES} coverage entries ahead`);
-        }
-        const groups = new Set([...(draft?.coverage ?? []), ...check.entries].flatMap((e) => (e.group !== undefined ? [e.group] : [])));
-        if (groups.size > MAX_GROUPS) throw new Refusal("too_many_groups", `a review concludes with at most ${MAX_GROUPS} groups, with the ones sent ahead (${groups.size} would be kept)`);
         entries = check.entries;
       }
-      // One statement for the whole call: all of it is kept or none.
-      await addToDraft(this.deps.db, key, { entries, comments, notes, restart });
+      // The limits are checked against the draft as it is when this call writes, and the call writes only if it still is: a call that
+      // arrives together with another reads again and checks again, so that two calls cannot pass together a limit that each passes alone.
+      for (let attempt = 1; ; attempt++) {
+        const draft = await readDraft(this.deps.db, key);
+        const keptEntries = restartCoverage ? [] : draft?.coverage ?? [];
+        const kept = restart ? { comments: [], notes: [] } : { comments: draft?.comments ?? [], notes: draft?.notes ?? [] };
+        const merged = new Map(keptEntries.map((e) => [entryKey(e), e] as const));
+        for (const e of entries) merged.set(entryKey(e), e);
+        const allComments = withoutRepeats([...kept.comments, ...comments]) as unknown[];
+        const allNotes = withoutRepeats([...kept.notes, ...notes]) as unknown[];
+        if (allComments.length > MAX_REVIEW_COMMENTS) {
+          throw new Refusal("too_many_comments", `at most ${MAX_REVIEW_COMMENTS} inline comments in a review, with the ones sent ahead (${kept.comments.length} kept); send restart_comments to start them over`);
+        }
+        if (allNotes.length > MAX_REVIEW_NOTES) {
+          throw new Refusal("too_many_notes", `at most ${MAX_REVIEW_NOTES} non-blocking notes in a review, with the ones sent ahead (${kept.notes.length} kept); send restart_comments to start them over`);
+        }
+        if (merged.size > MAX_STAGED_ENTRIES) throw new Refusal("too_many_entries", `a review keeps at most ${MAX_STAGED_ENTRIES} coverage entries ahead; send restart_coverage to start them over`);
+        const groups = [...merged.values()].filter((e) => e.group !== undefined).length;
+        if (groups > MAX_GROUPS) {
+          throw new Refusal("too_many_groups", `a review concludes with at most ${MAX_GROUPS} groups, with the ones sent ahead (${groups} would be kept); send restart_coverage to start the coverage over`);
+        }
+        const written = await writeDraft(this.deps.db, key, draft?.version ?? null, {
+          coverage: [...merged.values()], comments: allComments, notes: allNotes,
+          // A restart of the comments forgets which reviews took earlier ones: a review after it is a new review.
+          taken: restart ? {} : draft?.taken ?? {},
+        });
+        if (written) break;
+        if (attempt >= DRAFT_WRITE_ATTEMPTS) throw new Refusal("write_in_progress", "other calls kept changing this review's draft; nothing of this call was kept, send it again");
+      }
       const now = await readDraft(this.deps.db, key);
       const body: Record<string, unknown> = { status: "staged", head_sha: headSha, comments: now?.comments.length ?? 0, non_blocking: now?.notes.length ?? 0 };
       if (now?.plan) {
