@@ -847,6 +847,14 @@ export class GithubReview {
           result = await this.submit(ctx, ref, headSha, {
             event: event as ReviewEvent, text, rawComments: ahead.comments, flags: this.flags(args), judgement: this.judgement(ctx, args), confirmation: null,
             notes: this.checkNotes(ahead.notes), coverage: ahead.coverage, stagedDigest: ahead.stagedDigest,
+            // The review is made from the draft it read, and posted only if that is still the draft: a call that changed it meanwhile (the
+            // finding check and the reads of the pull request take time) is not an approval by a reader who had not read it.
+            draftCheck: ahead.version === null ? undefined : async () => {
+              const now = await readDraft(this.deps.db, this.draftKey(ctx, ref, headSha));
+              if (now && now.version !== ahead.version) {
+                throw new Refusal("draft_changed", "what was sent ahead for this review changed while it was being made, so it was not posted: send it again, or leave out what is not meant for it. Nothing was posted.");
+              }
+            },
           });
         } catch (err) {
           if (err instanceof Refusal) await unseal();
@@ -880,7 +888,7 @@ export class GithubReview {
    */
   private async sentAhead(
     ctx: Ctx, ref: PrRef, headSha: string, args: Record<string, unknown>,
-  ): Promise<{ comments: unknown; notes: unknown; coverage: unknown; commentsAhead: number; notUsed: string[]; stagedDigest: string | null; sealedNow: boolean }> {
+  ): Promise<{ comments: unknown; notes: unknown; coverage: unknown; commentsAhead: number; notUsed: string[]; stagedDigest: string | null; sealedNow: boolean; version: number | null }> {
     const named = args.staged_review;
     if (named !== undefined && named !== null && !isReviewName(named)) {
       throw new Refusal("invalid_staged_review", "staged_review names the review whose comments were sent ahead: 1 to 40 letters, digits, dots, dashes and underscores");
@@ -894,7 +902,7 @@ export class GithubReview {
       throw new Refusal("staged_review_not_found", `no comments or notes were sent ahead for a review named ${named} on this head commit (or they kept changing): send them with gh_review_add_coverage and that review name, or leave staged_review out. Nothing was posted.`,
         { sent_ahead: Object.keys(draft?.texts ?? {}).slice(0, 20) });
     }
-    if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, notUsed: [], stagedDigest: null, sealedNow: false };
+    if (!draft) return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, notUsed: [], stagedDigest: null, sealedNow: false, version: null };
     const comments = set?.comments ?? [];
     return {
       comments: withoutRepeats(joined(comments, args.comments)), notes: withoutRepeats(joined(set?.notes ?? [], args.non_blocking)), coverage: joined(draft.coverage, args.coverage),
@@ -903,6 +911,7 @@ export class GithubReview {
       // The change the coverage sent ahead was judged against: the final call checks it is the change it is made of (`requireCoverage`).
       stagedDigest: draft.coverage.length > 0 ? draft.coverageDigest ?? "" : null,
       sealedNow: sealed?.sealedNow === true,
+      version: draft.version,
     };
   }
 
@@ -1087,6 +1096,8 @@ export class GithubReview {
       stagedDigest?: string | null;
       /** A held review's digest of the change its coverage was checked against: the confirmation posts it only against the same change. */
       heldDigest?: string | null;
+      /** Run just before a review is posted or held: refuses it if what it was made from has changed. */
+      draftCheck?: () => Promise<void>;
     },
   ): Promise<Record<string, unknown>> {
     const { repo, pr } = await this.load(ctx, ref);
@@ -1133,6 +1144,7 @@ export class GithubReview {
       if (!o.confirmation) await this.requireSecondPass(ctx, ref, headSha);
       const risk = await this.requireApprovable(ctx, ref, repo, pr, change, o.flags, o.judgement);
       if (!o.confirmation && risk.level === "high") {
+        await o.draftCheck?.();
         // The coverage was checked against this change: the confirmation, which does not check it again, is refused if the change is another one then.
         const review: HeldReview = { event: event, body: text, comments, ...(coverage ? { coverageDigest: coverage.digest } : {}) };
         const held = await this.hold(ctx, ref, pr, headSha, {
@@ -1142,7 +1154,8 @@ export class GithubReview {
         return { ...held, ...this.checkSummary(checked, coverage) };
       }
     }
-    const result = await this.writeReview(ctx, ref, pr, event, text, comments);
+    await o.draftCheck?.();
+    const result = await this.writeReview(ctx, ref, pr, event, text, comments, o.text);
     return {
       status: result.status, head_sha: headSha, ...result.detail, ...this.checkSummary(checked, coverage),
       ...(moved.length ? { moved_comments: moved } : {}), ...(repeated.length ? { said_in_body_as_still_open: repeated } : {}),
@@ -2583,12 +2596,16 @@ export class GithubReview {
    * The hidden line that says a review was posted: which run (session and head commit), which event, and a digest of what the
    * review says (its text and inline comments). A retry of the same review finds it; a different review of the same kind on the
    * same commit does not, and is posted. `write` is the one that is posted; `known` adds the one an earlier release posted, so that a
-   * review it already made is still found.
+   * review it already made is still found. The digest is of the review's own words and comments (`identity`), not of the body as it is
+   * posted, which also carries what the service adds to it (the notes the check kept, what coverage says): a retry finds its review
+   * whatever those say by then. `known` has the digest of the whole body too, as earlier releases made it.
    */
-  private markers(runId: string, event: string, text: string, comments: ReviewComment[]): { write: string; known: string[] } {
-    const rest = `:${runId}:${event}:${reviewDigest(text, comments)} -->`;
-    const write = `<!-- ${RUN_MARKER_PREFIX}${rest}`;
-    return { write, known: [write, `<!-- ${LEGACY_RUN_MARKER_PREFIX}${rest}`] };
+  private markers(runId: string, event: string, identity: string, text: string, comments: ReviewComment[]): { write: string; known: string[] } {
+    const rest = (t: string): string => `:${runId}:${event}:${reviewDigest(t, comments)} -->`;
+    const write = `<!-- ${RUN_MARKER_PREFIX}${rest(identity)}`;
+    const known = [write, `<!-- ${LEGACY_RUN_MARKER_PREFIX}${rest(identity)}`];
+    if (text !== identity) known.push(`<!-- ${RUN_MARKER_PREFIX}${rest(text)}`, `<!-- ${LEGACY_RUN_MARKER_PREFIX}${rest(text)}`);
+    return { write, known };
   }
 
   private footer(ctx: Ctx, runId: string, marker: string): string {
@@ -2633,10 +2650,10 @@ export class GithubReview {
 
   /** Post one review. Looks for its own marker first (this review, not another of the same kind), so a retry never posts twice. */
   private async writeReview(
-    ctx: Ctx, ref: PrRef, pr: PrInfo, event: string, text: string, comments: ReviewComment[],
+    ctx: Ctx, ref: PrRef, pr: PrInfo, event: string, text: string, comments: ReviewComment[], identity: string = text,
   ): Promise<{ status: string; detail: Record<string, unknown> }> {
     const runId = this.runId(ctx, pr.headSha);
-    const marker = this.markers(runId, event, text, comments);
+    const marker = this.markers(runId, event, identity, text, comments);
     const existing = await this.listReviews<{ id?: number; body?: string; html_url?: string }>(ctx, ref);
     const prior = existing.find((r) => typeof r.body === "string" && marker.known.some((m) => (r.body as string).includes(m)));
     if (prior) return { status: "already_submitted", detail: { review_id: prior.id ?? null, url: prior.html_url ?? null, event } };

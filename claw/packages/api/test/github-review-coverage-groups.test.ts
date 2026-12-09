@@ -15,6 +15,7 @@ import {
   checkCoverage, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, matchGroup, parseGroup, previousOf,
 } from "../src/github-review/coverage.js";
 import { readDraft, writeDraft } from "../src/github-review/review-draft.js";
+import { reviewDigest } from "../src/github-review/store.js";
 import { HEAD, type FakeFile } from "./support/fake-github.js";
 import { PR, closeShared, reviewEnv, type ReviewEnv } from "./support/review-env.js";
 
@@ -48,6 +49,8 @@ describe("U coverage groups", () => {
       "tests/conftest.py", "tests/unit/conftest.py", "test/pytest.ini", "tests/tox.ini", "tests/jest.config.js", "tests/vitest.config.ts", "test/jest.setup.ts", "tests/setupTests.ts",
       "tests/e2e/playwright.config.ts", "tests/global-setup.ts", "spec/spec_helper.rb", "spec/rails_helper.rb", "tests/.mocharc.json", "tests/phpunit.xml",
       "test/setup.js", "tests/setup.ts", "tests/unit/teardown.ts",
+      // A lock file in a release or control directory is read there as what the directory is.
+      "deploy/component/uv.lock", "deploy/uv.lock", ".github/actions/setup/package-lock.json",
       // The configuration of the tests and of what they run on: a compiler's, a linter's, a transpiler's, a service they start, a dotfile.
       "tests/tsconfig.json", "tests/tsconfig.base.json", "tests/jsconfig.json", "tests/e2e/docker-compose.yml", "tests/.babelrc", "tests/.eslintrc.json", "test/babel.config.js", "tests/eslint.config.mjs",
       "tests/openapi.yaml", "tests/settings.ini", "tests/webpack.config.js", "tests/.env.test",
@@ -832,6 +835,53 @@ describe("S gh_review_add_coverage and gh_review_submit", () => {
     const answer = await e.service.decide("u-bob", String(held.body.confirmation_id), "allow");
     assert.deepEqual([answer.body.status, answer.body.reason], ["stale", "coverage_stale"], JSON.stringify(answer.body));
     assert.equal(posted().length, 0);
+  });
+
+  test("S36 a review is posted only from the draft it read: what changes it meanwhile stops the review, and nothing is posted", async () => {
+    let during: (() => Promise<any>) | null = null;
+    let answered: any = null;
+    e = await reviewEnv({}, { coverage: "strict", deps: { completeFindingCheck: async () => { const f = during; during = null; if (f) answered = await f(); return "```json\n{\"findings\":[]}\n```"; } } });
+    const { core } = synthetic({ core: 2, tests: 3 });
+    const c = (line: number, body: string) => ({ path: core[0], line, body });
+    await add({ coverage: [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read" }], review: "r1", comments: [c(2, "a finding")] });
+    // While the approval is being made, a call says the tests were skipped after all.
+    during = () => add({ coverage: [{ group: "tests/**", status: "skipped", note: "not read after all" }] });
+    const approve = await submit({ event: "APPROVE", staged_review: "r1" });
+    assert.equal(answered.isError, false, answered.text);
+    assert.equal(approve.body.reason, "draft_changed", approve.text);
+    assert.equal(posted().length, 0);
+    // Sent again, the approval is made from the draft as it is, and is refused for what it says.
+    assert.equal((await submit({ event: "APPROVE", staged_review: "r1" })).body.reason, "coverage_incomplete");
+    // The seal this call put on r1 was lifted with the refusal.
+    assert.equal((await staged())[0]?.sealed.length, 0);
+  });
+
+  test("S37 a review sent again finds the review it posted whatever coverage says by then: the marker is of the review's own words and comments, not of the body the service composed", async () => {
+    e = await reviewEnv({}, { coverage: "strict" });
+    const { core } = synthetic({ core: 2, tests: 3 });
+    await add({ coverage: [...reviewed(core), { group: "tests/**", status: "reviewed", note: "read them against the code" }] });
+    const first = await submit({ event: "COMMENT", body: "Looks fine." });
+    assert.equal(first.body.status, "submitted", first.text);
+    assert.match(posted()[0]?.body.body, /read them against the code/);
+    // The note of the group is changed afterwards, so the body the service would compose is another one.
+    await add({ coverage: [{ group: "tests/**", status: "reviewed", note: "read them one by one" }] });
+    const retry = await submit({ event: "COMMENT", body: "Looks fine." });
+    assert.equal(retry.body.status, "already_submitted", retry.text);
+    assert.equal(posted().length, 1);
+    // A review of other words is another review.
+    assert.equal((await submit({ event: "COMMENT", body: "Another thought." })).body.status, "submitted");
+    // One an earlier release made (the digest of the whole body) is still found.
+    const body = posted()[0]?.body.body as string;
+    const marker = /<!-- (claw-review:run:[0-9a-f]{12}:COMMENT:)([0-9a-f]{12}) -->/.exec(body);
+    assert.ok(marker, "the new marker is in the body");
+    const composed = body.split("\n\n---\nReviewed by")[0] as string;
+    await add({ coverage: [{ group: "tests/**", status: "reviewed", note: "read them against the code" }] });
+    e.gh.reviews.length = 0;
+    e.gh.reviews.push({ id: 1234, state: "COMMENTED", user: { login: "bob" }, commit_id: HEAD, body: `${composed}\n\n---\n<!-- ${marker![1]}${reviewDigest(composed, [])} -->` });
+    const before = posted().length;
+    const old = await submit({ event: "COMMENT", body: "Looks fine." });
+    assert.equal(old.body.status, "already_submitted", old.text);
+    assert.equal(posted().length, before);
   });
 
   test("S13 a staged run left alone for a week is dropped the next time a run is begun", async () => {

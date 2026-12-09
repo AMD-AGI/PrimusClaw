@@ -138,7 +138,10 @@ release version, and its `appVersion` stays `latest`.
   per file in one call works as before. A held approval of a deep review now also records the digest of the change its coverage was checked
   against (in the held review's JSON, no schema change), and its confirmation is posted only against that change: if the same head commit
   comes with another diff by then (the base branch changed), the confirmation is `stale` (`coverage_stale`) and nothing is posted; a held
-  review of an earlier release has no digest and is posted as before. Needs no setting, no Helm value and no newer Brain.
+  review of an earlier release has no digest and is posted as before. The hidden run marker of a posted review is now a digest of the
+  review's own words and inline comments instead of the whole body as posted (which also carries the notes the finding check kept and what
+  coverage says), so a retry finds its review however those differ by then; the digest of the whole body that earlier releases wrote is
+  still looked for. Needs no setting, no Helm value and no newer Brain.
 - Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
   (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
   attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files

@@ -137,10 +137,10 @@ const GENERATED_ENDINGS: readonly string[] = [".pb.go", ".pb.ts", ".pb.js", "_pb
 const GENERATED_INFIXES: readonly string[] = [".gen.", ".generated."];
 
 function kindOfPath(path: string): GroupKind | null {
-  if (LOCKS.test(path)) return "lock";
   // What decides who controls the repository, what is released or deployed, or what the reviewing model and other agents are told, is read
-  // file by file, whatever it is called.
+  // file by file, whatever it is called: a lock file in a release directory too.
   if (isControlPath(path) || isReviewInstructionPath(path) || isReleasePath(path)) return null;
+  if (LOCKS.test(path)) return "lock";
   const lower = path.toLowerCase();
   const parts = lower.split("/");
   const base = parts[parts.length - 1] ?? "";
