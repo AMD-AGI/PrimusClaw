@@ -331,14 +331,14 @@ describe("assistant review continuation", { skip }, () => {
       await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/v1/internal/github-review/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
       return (await client.listTools()).tools.map((t) => t.name).sort();
     };
-    const FOUR = ["gh_pr_get", "gh_pr_merge", "gh_pr_risk", "gh_review_submit"];
+    const TOOLS = ["gh_ci_approve", "gh_pr_get", "gh_pr_merge", "gh_pr_risk", "gh_review_submit"];
     const first = await start();
-    assert.deepEqual(await tools(first.session_id), FOUR, "a first review");
+    assert.deepEqual(await tools(first.session_id), TOOLS, "a first review");
     await post(first.session_id, HEAD, [{ path: "src/app.ts", line: 3, body: "c_bad" }]);
     await turnEnds(first.session_id);
     const second = await restart(first.item_id);
-    assert.deepEqual(await tools(second.session_id), [...FOUR, "gh_thread_resolve"].sort(), "a re-review with a thread to resolve");
+    assert.deepEqual(await tools(second.session_id), [...TOOLS, "gh_thread_resolve"].sort(), "a re-review with a thread to resolve");
     assert.equal((await service.resolveThread(actor(second.session_id), { pr: PR_REF, thread_id: "PRRT_1", head_sha: HEAD })).body.status, "resolved");
-    assert.deepEqual(await tools(second.session_id), FOUR, "once every recorded thread is resolved, there is nothing to resolve");
+    assert.deepEqual(await tools(second.session_id), TOOLS, "once every recorded thread is resolved, there is nothing to resolve");
   });
 });
