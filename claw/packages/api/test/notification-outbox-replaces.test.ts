@@ -147,7 +147,7 @@ describe("notification outbox: a row that replaces an earlier message", { skip }
     const cases: Array<[string, () => Promise<void>]> = [
       ["taken", async () => { await put(sub, ACK); await setRow(ACK, "attempts = 1, delivered_at = NOW(), last_status = '200'"); }],
       ["dropped", async () => { await put(sub, ACK); await setRow(ACK, "attempts = 1, dropped_at = NOW()"); }],
-      ["quarantined", async () => { await put(sub, ACK); await setRow(ACK, "attempts = 3, quarantined_at = NOW()"); }],
+      ["quarantined", async () => { await put(sub, ACK); await setRow(ACK, "attempts = 3, quarantined_at = NOW(), dropped_at = NOW(), last_status = 'http_422'"); }],
       ["held", async () => { await put(sub, ACK, {}, { status: "held", seconds: 30 }); }],
       ["never recorded", async () => {}],
     ];
