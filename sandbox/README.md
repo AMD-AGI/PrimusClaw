@@ -334,7 +334,7 @@ See [Production hardening](#production-hardening) for the rest of the checklist
 ### Use
 
 ```
-1. Create a template   POST   /v1/templates                              (one-time, defines the spec)
+1. Create a template   POST   /ext/v1/templates                              (one-time, defines the spec)
 2. Create a sandbox    POST   /sandboxes                                 (E2B API, returns sandboxID)
 3. Use the sandbox     Sandbox API + sandboxID as x-session-id           (execute, files, etc.)
 4. Delete the sandbox  DELETE /sandboxes/{sandboxID}

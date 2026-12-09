@@ -258,7 +258,7 @@ grep -qF -- '--set-string router.publicIngress.hosts[0]=sandbox.example.com' "$c
 grep -q 'public Ingress is rendered by Helm at https://sandbox.example.com' "$output"
 grep -qF -- '--set router.publicIngress.paths={/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem}' "$capture"
 
-# With caller auth and a namespace selector the host also serves /v1/templates and, through router.ingress, /v1/namespaces/.
+# With caller auth and a namespace selector the host also serves /ext/v1/templates and, through router.ingress, /v1/namespaces/.
 rm -f "$capture"
 if ! env PATH="$tmp/bin:$PATH" \
   HELM_CAPTURE="$capture" \
@@ -283,7 +283,7 @@ if ! env PATH="$tmp/bin:$PATH" \
 fi
 grep -qF -- '--set-string router.config.namespaceSelector=kubernetes.io/metadata.name in (release-test\,sandboxes)' "$capture"
 grep -qF -- '--set-string controlplane.config.e2bLabelKeyPrefixes=primus-claw/\,team' "$capture"
-grep -qF -- '--set router.publicIngress.paths={/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem,/v1/templates}' "$capture"
+grep -qF -- '--set router.publicIngress.paths={/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem,/ext/v1/templates,/v1/templates}' "$capture"
 grep -qF -- '--set router.ingress.enabled=true' "$capture"
 grep -qF -- '--set-string router.ingress.host=sandbox.example.com' "$capture"
 grep -qF -- '--set-string router.ingress.annotations.higress\.io/route-priority=100' "$capture"

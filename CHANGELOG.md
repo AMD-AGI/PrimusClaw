@@ -426,6 +426,9 @@ release version, and its `appVersion` stays `latest`.
   `404 template_not_found`.
   **Incompatible:** `POST /sandboxes/{id}/connect` no longer returns `sshPrivateKey`; the create and a replay of its
   idempotency key return it.
+- Sandbox: `/ext/v1/templates` serves template management (create, stream create, list, get, update and delete) with
+  the caller authentication of `/v1`. The public Ingress publishes it; it requires `router.config.enableAuth` and
+  `router.config.namespaceSelector`. Claw reads the admin template list from it.
 - Sandbox: a `system-admin-readonly` identity key lists every sandbox with the metadata filter
   `agent-sandbox.io/scope=all`, as a `system-admin` key does. Other operations of that key are unchanged.
 - Claw: `GET /v1/admin/sandbox/sessions` reads `GET /ext/v1/sandboxes` with the admin's SaFE key and

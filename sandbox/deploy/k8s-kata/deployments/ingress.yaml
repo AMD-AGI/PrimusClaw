@@ -50,6 +50,13 @@ spec:
             name: agent-sandbox-router
             port:
               number: 8080
+        path: /sandbox/(ext/v1/templates.*)
+        pathType: Prefix
+      - backend:
+          service:
+            name: agent-sandbox-router
+            port:
+              number: 8080
         path: /sandbox/(v1/templates.*)
         pathType: Prefix
       - backend:

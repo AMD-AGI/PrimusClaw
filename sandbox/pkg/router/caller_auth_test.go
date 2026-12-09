@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -406,4 +407,53 @@ func TestIdentityHeadersPreservedWhenAuthDisabled(t *testing.T) {
 	assert.Equal(t, "upstream-user", headers.Get(UserIDHeader))
 	assert.Equal(t, "Upstream User", headers.Get(UserNameHeader))
 	assert.Equal(t, "system-admin-readonly", headers.Get(UserRoleHeader))
+}
+
+func TestExtTemplatesRequireCallerAuth(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	idServer := httptest.NewServer(http.HandlerFunc(inactiveAnswer))
+	t.Cleanup(idServer.Close)
+
+	cfg := DefaultConfig()
+	cfg.EnableAuth = true
+	cfg.Identity = identity.NewClient(idServer.URL, "agent-sandbox", "secret", "")
+	s := &Server{cfg: cfg, store: store.NewMemoryStore()}
+	s.setupRoutes()
+
+	for _, path := range []string{"/ext/v1/templates", "/ext/v1/templates/ns/tpl"} {
+		w := httptest.NewRecorder()
+		s.engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		assert.Equal(t, http.StatusUnauthorized, w.Code, path)
+	}
+}
+
+func TestExtTemplatesForwardToV1Templates(t *testing.T) {
+	type seen struct{ method, uri string }
+	got := make(chan seen, 1)
+	wmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- seen{r.Method, r.URL.RequestURI()}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(wmServer.Close)
+
+	cfg := DefaultConfig()
+	cfg.EnableAuth = false
+	cfg.WorkloadManagerURL = wmServer.URL
+	s := &Server{cfg: cfg, store: store.NewMemoryStore()}
+	s.setupRoutes()
+
+	cases := []struct{ method, path, want string }{
+		{http.MethodGet, "/ext/v1/templates?workspace=lab", "/v1/templates?workspace=lab"},
+		{http.MethodPost, "/ext/v1/templates", "/v1/templates"},
+		{http.MethodPost, "/ext/v1/templates/stream", "/v1/templates/stream"},
+		{http.MethodGet, "/ext/v1/templates/ns/tpl", "/v1/templates/ns/tpl"},
+		{http.MethodPut, "/ext/v1/templates/ns/tpl", "/v1/templates/ns/tpl"},
+		{http.MethodDelete, "/ext/v1/templates/ns/tpl", "/v1/templates/ns/tpl"},
+	}
+	for _, tc := range cases {
+		w := httptest.NewRecorder()
+		s.engine.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}")))
+		require.Equal(t, http.StatusOK, w.Code, tc.path)
+		assert.Equal(t, seen{tc.method, tc.want}, <-got, tc.path)
+	}
 }

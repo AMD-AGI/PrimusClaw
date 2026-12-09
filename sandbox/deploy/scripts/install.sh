@@ -30,7 +30,7 @@
 #   TEMPLATES_VARIANT=default                 # default | kata (both use default-templates.yaml)
 #   IDENTITY_INTROSPECT_URL=                  # set to enable /v1 authentication (recommended)
 #   NAMESPACE_SELECTOR=                       # label selector of the namespaces the Router serves; with IDENTITY_INTROSPECT_URL
-#                                             # and INGRESS_HOST the host also serves /v1/templates and /v1/namespaces/
+#                                             # and INGRESS_HOST the host also serves /ext/v1/templates and /v1/namespaces/
 #   E2B_LABEL_KEY_PREFIXES=                   # comma-separated Workload label keys an E2B create may set, e.g. primus-claw/,team
 #   E2B_OWNER_POLICY_CONFIGMAP=               # ConfigMap (key policy.json) of the E2B owner policy; requires IDENTITY_INTROSPECT_URL
 #   CONTROLPLANE_REPLICAS=                    # control plane replicas; unset keeps the chart default
@@ -1004,7 +1004,7 @@ if [[ -n "${INGRESS_HOST}" ]]; then
     # /v1/namespaces/ is served by router.ingress on the same host.
     public_paths="/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem"
     if router_ingress_enabled; then
-        public_paths+=",/v1/templates"
+        public_paths+=",/ext/v1/templates,/v1/templates"
         HELM_ARGS+=(
             --set "router.ingress.enabled=true"
             --set-string "router.ingress.className=${INGRESS_CLASS}"
@@ -1014,7 +1014,7 @@ if [[ -n "${INGRESS_HOST}" ]]; then
             HELM_ARGS+=( --set-string "router.ingress.annotations.${annotation%%=*}=${annotation#*=}" )
         done
     else
-        warn "the public Ingress serves the E2B routes only; /v1/templates and /v1/namespaces/ need IDENTITY_INTROSPECT_URL and NAMESPACE_SELECTOR"
+        warn "the public Ingress serves the E2B routes only; /ext/v1/templates and /v1/namespaces/ need IDENTITY_INTROSPECT_URL and NAMESPACE_SELECTOR"
     fi
     HELM_ARGS+=( --set "router.publicIngress.paths={${public_paths}}" )
     # An Ingress created by an older installer has no Helm ownership. Adopt it

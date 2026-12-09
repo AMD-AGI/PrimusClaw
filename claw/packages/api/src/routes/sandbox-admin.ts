@@ -4,7 +4,7 @@
 /**
  * Read-only admin view of the Agent Sandbox control plane, for the console.
  *
- *   GET /v1/admin/sandbox/templates   templates of every user (Router /v1/templates)
+ *   GET /v1/admin/sandbox/templates   templates of every user (Router /ext/v1/templates)
  *   GET /v1/admin/sandbox/sessions    sandboxes of every user (Router /ext/v1/sandboxes,
  *                                     metadata agent-sandbox.io/scope=all)
  *
@@ -50,7 +50,7 @@ const SESSION_FILTERS = ["namespace", "userId", "userName", "status", "sessionId
 
 /** The filters each Router list endpoint takes, besides paging and sorting. */
 const FILTERS = {
-  "/v1/templates": ["namespace", "userId", "userName", "name", "public"],
+  "/ext/v1/templates": ["namespace", "userId", "userName", "name", "public"],
 } as const;
 
 type UpstreamPath = keyof typeof FILTERS;
@@ -240,11 +240,11 @@ async function getFromRouter(path: string, params: URLSearchParams, headers: Rec
 
 /** The template list of every user, as the Router returns it. */
 async function listTemplates(query: Record<string, unknown>, user: UserInfo, reply: FastifyReply): Promise<unknown> {
-  const params = buildUpstreamQuery("/v1/templates", query);
+  const params = buildUpstreamQuery("/ext/v1/templates", query);
   if ("error" in params) return reply.status(400).send(authErrorPayload("bad_request", params.error));
   const headers = routerHeaders(user, false);
   if (!headers) return noRouterCredentials(reply);
-  const answer = await getFromRouter("/v1/templates", params, headers);
+  const answer = await getFromRouter("/ext/v1/templates", params, headers);
   if (!answer.ok) return reply.status(answer.status).send(answer.payload);
   return { ok: true, data: answer.data };
 }

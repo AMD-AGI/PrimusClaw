@@ -148,6 +148,27 @@ func New(
 	return s, nil
 }
 
+// registerTemplateRoutes adds the template CRUD routes to g.
+func registerTemplateRoutes(g *gin.RouterGroup, h gin.HandlerFunc) {
+	g.POST("", h)
+	g.POST("/stream", h) // SSE streaming template creation
+	g.GET("", h)
+	g.GET("/:namespace/:name", h)
+	g.PUT("/:namespace/:name", h)
+	g.DELETE("/:namespace/:name", h)
+}
+
+// proxyExtTemplatesToWM forwards an /ext/v1/templates request to the Workload
+// Manager /v1/templates route of the same method and suffix.
+func (s *Server) proxyExtTemplatesToWM(c *gin.Context) {
+	u := c.Request.URL
+	u.Path = "/v1" + strings.TrimPrefix(u.Path, "/ext/v1")
+	if u.RawPath != "" {
+		u.RawPath = "/v1" + strings.TrimPrefix(u.RawPath, "/ext/v1")
+	}
+	s.proxyToWM(c)
+}
+
 // setupRoutes configures HTTP routes.
 // Router serves as the **unified API gateway**: all external traffic enters here.
 // - Data-plane routes (invocations) are handled locally (session routing + reverse proxy to Pod).
@@ -206,13 +227,15 @@ func (s *Server) setupRoutes() {
 	namespaced.PATCH("/code-interpreters/:name/invocations/*path", s.handleCodeInterpreterInvoke)
 
 	// ── Control plane: proxied to Workload Manager ───────────────────────
-	// Template management (CRUD)
-	v1.POST("/templates", s.proxyToWM)
-	v1.POST("/templates/stream", s.proxyToWM) // SSE streaming template creation
-	v1.GET("/templates", s.proxyToWM)
-	v1.GET("/templates/:namespace/:name", s.proxyToWM)
-	v1.PUT("/templates/:namespace/:name", s.proxyToWM)
-	v1.DELETE("/templates/:namespace/:name", s.proxyToWM)
+	// Template management (CRUD). /ext/v1/templates serves the same routes
+	// with the same caller authentication.
+	registerTemplateRoutes(v1.Group("/templates"), s.proxyToWM)
+	ext := s.engine.Group("/ext/v1/templates")
+	ext.Use(s.concurrencyLimitMiddleware())
+	if s.cfg.EnableAuth {
+		ext.Use(stripUntrustedIdentityHeaders(), s.callerAuthMiddleware())
+	}
+	registerTemplateRoutes(ext, s.proxyExtTemplatesToWM)
 
 	// Sandbox policy management (proxied to WM).
 	// Dual-read: one segment is a legacy or percent-encoded session id.

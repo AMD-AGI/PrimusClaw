@@ -119,7 +119,7 @@ test("both admin roles can list templates and sandboxes, each from its own Route
         }],
       },
     });
-    assert.equal(calls[0].url, `${BASE}/v1/templates?`);
+    assert.equal(calls[0].url, `${BASE}/ext/v1/templates?`);
     const u = new URL(calls[1].url);
     assert.equal(`${u.origin}${u.pathname}`, `${BASE}/ext/v1/sandboxes`);
     assert.deepEqual(Object.fromEntries(u.searchParams), {
@@ -288,7 +288,7 @@ test("a Router refusal of the caller's filters is a 400; a refusal of our creden
 
 test("buildUpstreamQuery keeps filters per endpoint", () => {
   const q = { userName: "al", public: "true", sandboxName: "x" };
-  assert.deepEqual([...(buildUpstreamQuery("/v1/templates", q) as URLSearchParams).keys()].sort(), ["public", "userName"]);
+  assert.deepEqual([...(buildUpstreamQuery("/ext/v1/templates", q) as URLSearchParams).keys()].sort(), ["public", "userName"]);
 });
 
 test("session rows filter on the old fields and sort by expiresAt when asked", () => {
