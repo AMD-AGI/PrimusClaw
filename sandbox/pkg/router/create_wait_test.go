@@ -130,14 +130,20 @@ func (d *deadlineRecorder) readDeadline() time.Time {
 // and how long, on the fake clock, the Router held the call.
 func callWM(t *testing.T, cfg Config, call wmCall, status int, after time.Duration) wmOutcome {
 	t.Helper()
-	return callWMBody(t, cfg, call.method, call.path, func(*deadlineRecorder) io.ReadCloser {
+	return callWMHeader(t, cfg, call, nil, status, after)
+}
+
+// callWMHeader is callWM with request headers.
+func callWMHeader(t *testing.T, cfg Config, call wmCall, header http.Header, status int, after time.Duration) wmOutcome {
+	t.Helper()
+	return callWMBody(t, cfg, call.method, call.path, header, func(*deadlineRecorder) io.ReadCloser {
 		return io.NopCloser(strings.NewReader(call.body))
 	}, status, after)
 }
 
 // callWMBody is callWM with a request body made from the response writer, which
 // holds the read deadline the body is read under.
-func callWMBody(t *testing.T, cfg Config, method, path string, body func(*deadlineRecorder) io.ReadCloser,
+func callWMBody(t *testing.T, cfg Config, method, path string, header http.Header, body func(*deadlineRecorder) io.ReadCloser,
 	status int, after time.Duration) wmOutcome {
 	t.Helper()
 	var out wmOutcome
@@ -148,6 +154,9 @@ func callWMBody(t *testing.T, cfg Config, method, path string, body func(*deadli
 		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(method, path, nil)
+		for name, values := range header {
+			c.Request.Header[name] = values
+		}
 		c.Request.Body = body(rec)
 		start := time.Now()
 		s.proxyToWM(c)
@@ -365,7 +374,7 @@ func TestCreateBodyOverTheLimitIsRefused(t *testing.T) {
 // body has its own deadline, since no deadline bounds the call yet.
 func TestCreateBodyThatDoesNotArriveIsRefused(t *testing.T) {
 	var started time.Time
-	out := callWMBody(t, Config{}, http.MethodPost, "/v2/sandboxes", func(rec *deadlineRecorder) io.ReadCloser {
+	out := callWMBody(t, Config{}, http.MethodPost, "/v2/sandboxes", nil, func(rec *deadlineRecorder) io.ReadCloser {
 		started = time.Now()
 		return &stalledBody{rec: rec, head: []byte(`{"templateID":"tpl",`)}
 	}, http.StatusCreated, time.Second)
@@ -420,5 +429,153 @@ func TestInvalidPendingTimeoutIsLeftToTheWorkloadManager(t *testing.T) {
 		if out.rec.Code != http.StatusBadRequest || len(out.calls) != 1 {
 			t.Fatalf("body %q: status=%d calls=%d", body, out.rec.Code, len(out.calls))
 		}
+	}
+}
+
+// The Workload Manager reads the create body with a JSON decoder, which takes the
+// first value of the body and leaves what follows it alone. The Router reads
+// the same body for the same metadata: a body with bytes after its JSON object
+// gets the wait its pending timeout asks for, and is refused when the pending
+// timeout is too long, as the same body without them.
+func TestCreateBodyWithTrailingBytesIsReadLikeTheWorkloadManagerReadsIt(t *testing.T) {
+	for name, trailing := range map[string]string{
+		"a newline":        "\n",
+		"a second object":  `{"metadata":{"agent-sandbox.io/pending-timeout":"30"}}`,
+		"text":             " trailing",
+		"an unclosed text": `{"metadata":`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			held := callWM(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("1500")) + trailing},
+				http.StatusCreated, never)
+			if held.rec.Code != http.StatusGatewayTimeout || held.waited != 1560*time.Second {
+				t.Fatalf("status=%d waited=%s, want the pending timeout plus a minute; body=%s",
+					held.rec.Code, held.waited, held.rec.Body.String())
+			}
+			if len(held.calls) != 1 || !strings.HasSuffix(string(held.calls[0].Body), trailing) {
+				t.Fatalf("the Workload Manager was not sent the body as it came: %+v", held.calls)
+			}
+			refused := callWM(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("7200")) + trailing},
+				http.StatusCreated, time.Second)
+			if refused.rec.Code != http.StatusBadRequest || len(refused.calls) != 0 {
+				t.Fatalf("status=%d calls=%d body=%s", refused.rec.Code, len(refused.calls), refused.rec.Body.String())
+			}
+		})
+	}
+}
+
+// A create that carries an idempotency key may be the replay of one whose
+// sandbox is still being placed, and a replay waits for that sandbox, not for
+// the pending timeout it was sent with: the replay may set another, or none, and
+// the Workload Manager does not compare it. Such a create is held open up to the
+// maximum, whatever its own pending timeout is. The Workload Manager ends the
+// wait itself at the sandbox's pending timeout, so a first create is not
+// kept longer than it would be.
+func TestCreateWithAnIdempotencyKeyIsHeldUpToTheMaximum(t *testing.T) {
+	keyHeader := http.Header{"Idempotency-Key": {"key-1"}}
+	keyMetadata := func(md map[string]string) string {
+		md["agent-sandbox.io/idempotency-key"] = "key-1"
+		return createBody(md)
+	}
+	cases := []struct {
+		name       string
+		cfg        Config
+		call       wmCall
+		header     http.Header
+		wantWaited time.Duration
+	}{
+		{
+			name: "key header, a short pending timeout",
+			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("30"))}, header: keyHeader,
+			wantWaited: time.Hour,
+		},
+		{
+			name: "key header, a pending timeout of 1500 s",
+			call: wmCall{http.MethodPost, "/sandboxes", createBody(pendingTimeout("1500"))}, header: keyHeader,
+			wantWaited: time.Hour,
+		},
+		{
+			name: "key header, no pending timeout",
+			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(nil)}, header: keyHeader,
+			wantWaited: time.Hour,
+		},
+		{
+			name: "key header, no body",
+			call: wmCall{http.MethodPost, "/v2/sandboxes", ""}, header: keyHeader,
+			wantWaited: time.Hour,
+		},
+		{
+			name:       "key in the metadata, a pending timeout of 1500 s",
+			call:       wmCall{http.MethodPost, "/v2/sandboxes", keyMetadata(pendingTimeout("1500"))},
+			wantWaited: time.Hour,
+		},
+		{
+			name:       "key in the metadata, a short pending timeout",
+			call:       wmCall{http.MethodPost, "/v2/sandboxes", keyMetadata(pendingTimeout("30"))},
+			wantWaited: time.Hour,
+		},
+		{
+			name: "the maximum is the configured one",
+			cfg:  Config{MaxCreateWait: 30 * time.Minute},
+			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("30"))}, header: keyHeader,
+			wantWaited: 30 * time.Minute,
+		},
+		{
+			name:       "an empty key header is no key",
+			call:       wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("1500"))},
+			header:     http.Header{"Idempotency-Key": {"  "}},
+			wantWaited: 1560 * time.Second,
+		},
+		{
+			name: "an empty key in the metadata is no key",
+			call: wmCall{http.MethodPost, "/v2/sandboxes", func() string {
+				md := pendingTimeout("1500")
+				md["agent-sandbox.io/idempotency-key"] = ""
+				return createBody(md)
+			}()},
+			wantWaited: 1560 * time.Second,
+		},
+		{
+			name:       "no key: a pending timeout of 1500 s sizes the wait",
+			call:       wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("1500"))},
+			wantWaited: 1560 * time.Second,
+		},
+		{
+			name:       "an async create with a key answers before the sandbox runs",
+			call:       wmCall{http.MethodPost, "/v2/sandboxes", keyMetadata(map[string]string{"agent-sandbox.io/async": "true"})},
+			wantWaited: 10 * time.Minute,
+		},
+		{
+			name: "a key does not lengthen an ordinary call",
+			call: wmCall{http.MethodPost, "/v2/sandboxes/sbx-1/connect", createBody(pendingTimeout("30"))}, header: keyHeader,
+			wantWaited: 10 * time.Minute,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := callWMHeader(t, tc.cfg, tc.call, tc.header, http.StatusCreated, never)
+			if out.rec.Code != http.StatusGatewayTimeout || out.waited != tc.wantWaited {
+				t.Fatalf("status=%d waited=%s, want waited=%s; body=%s",
+					out.rec.Code, out.waited, tc.wantWaited, out.rec.Body.String())
+			}
+		})
+	}
+	// The answer of the Workload Manager reaches the caller of a replay that
+	// waited for a sandbox past the ten minutes an ordinary call has.
+	out := callWMHeader(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("30"))},
+		keyHeader, http.StatusCreated, 25*time.Minute)
+	if out.rec.Code != http.StatusCreated || out.waited != 25*time.Minute || !strings.Contains(out.rec.Body.String(), "sbx-stub") {
+		t.Fatalf("status=%d waited=%s body=%s", out.rec.Code, out.waited, out.rec.Body.String())
+	}
+}
+
+// A key does not excuse a pending timeout no synchronous create can wait for:
+// the Router cannot tell a replay from a first create, and the first would be cut
+// with its sandbox still being placed.
+func TestCreateWithAnIdempotencyKeyIsStillRefusedForATooLongPendingTimeout(t *testing.T) {
+	out := callWMHeader(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("3541"))},
+		http.Header{"Idempotency-Key": {"key-1"}}, http.StatusCreated, time.Second)
+	if out.rec.Code != http.StatusBadRequest || len(out.calls) != 0 ||
+		!strings.Contains(out.rec.Body.String(), "at most 3540 seconds") {
+		t.Fatalf("status=%d calls=%d body=%s", out.rec.Code, len(out.calls), out.rec.Body.String())
 	}
 }

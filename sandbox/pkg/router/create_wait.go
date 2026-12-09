@@ -104,8 +104,12 @@ type refusal struct {
 // wait plus createWaitMargin, and never less than wmCallTimeout. A create that
 // sets none takes its wait from the template, which the Router does not see, so
 // it is held open up to MaxCreateWait; the Workload Manager ends the wait itself
-// at the template's pending timeout. A create with agent-sandbox.io/async=true
-// answers before the sandbox runs and is bounded like any other call.
+// at the template's pending timeout. So is a create that carries an idempotency
+// key: it may replay a create whose sandbox is still being placed, which waits
+// for that sandbox and not for the pending timeout the replay was sent with (the
+// Workload Manager does not compare the two), and the Router cannot tell a
+// replay from a first create. A create with agent-sandbox.io/async=true answers
+// before the sandbox runs and is bounded like any other call.
 func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
 	r := c.Request
 	if !waitsForPlacement(r) {
@@ -123,10 +127,7 @@ func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
 		return wmCallTimeout, nil
 	}
 	pending, ok := e2b.RequestedPendingWait(metadata)
-	if !ok {
-		return ceiling, nil
-	}
-	if pending+createWaitMargin > ceiling {
+	if ok && pending+createWaitMargin > ceiling {
 		return 0, &refusal{http.StatusBadRequest, "invalid_sandbox", fmt.Sprintf(
 			"agent-sandbox.io/pending-timeout is %d seconds, longer than one synchronous create can wait: "+
 				"this Router holds a create open for at most %d seconds, of which %d are kept for the answer, "+
@@ -134,6 +135,12 @@ func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
 				"and read the sandbox on /ext/v1/sandboxes/{id}",
 			int64(pending/time.Second), int64(ceiling/time.Second), int64(createWaitMargin/time.Second),
 			int64(max(ceiling-createWaitMargin, 0)/time.Second))}
+	}
+	// The pending timeout above is refused when it is too long whatever else the
+	// create carries: the Router cannot tell a replay from a first create, and a
+	// first create would be cut with its sandbox still being placed.
+	if !ok || e2b.HasIdempotencyKey(c.GetHeader("Idempotency-Key"), metadata) {
+		return ceiling, nil
 	}
 	return min(max(wmCallTimeout, pending+createWaitMargin), ceiling), nil
 }
@@ -176,7 +183,10 @@ func peekCreateMetadata(c *gin.Context) (map[string]string, *refusal) {
 	var body struct {
 		Metadata map[string]string `json:"metadata"`
 	}
-	if json.Unmarshal(head, &body) != nil {
+	// A decoder, as the Workload Manager reads the body: it takes the first JSON
+	// value and leaves bytes after it alone, where json.Unmarshal refuses them and
+	// the Router would size the wait of a create the Workload Manager reads.
+	if json.NewDecoder(bytes.NewReader(head)).Decode(&body) != nil {
 		return nil, nil
 	}
 	return body.Metadata, nil

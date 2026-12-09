@@ -71,6 +71,37 @@ func TestRequestedPendingWaitReadsWhatPendingWaitReads(t *testing.T) {
 	}
 }
 
+// The Router holds a create that carries an idempotency key open up to its
+// maximum, since it may replay a sandbox still being placed; it must find the
+// key where Create does, in the Idempotency-Key header or the metadata key, or a
+// replay is held for a wait that is not the sandbox's.
+func TestHasIdempotencyKeyReadsWhatCreateReads(t *testing.T) {
+	headers := []string{"", "   ", "key-1", " key-1 ", "Key_1", strings.Repeat("a", 256)}
+	metadatas := []map[string]string{
+		nil,
+		{},
+		{idempotencyMetadataKey: ""},
+		{idempotencyMetadataKey: "key-1"},
+		{idempotencyMetadataKey: "key-2"},
+		{pendingTimeoutMetadata: "60"},
+	}
+	for _, header := range headers {
+		for _, md := range metadatas {
+			body := CreateBody{Metadata: md}
+			if err := applyIdempotencyHeader(&body, header); err != nil {
+				continue // refused before any sandbox: the key is not read
+			}
+			want := body.Metadata[idempotencyMetadataKey] != ""
+			if got := HasIdempotencyKey(header, md); got != want {
+				t.Errorf("HasIdempotencyKey(%q, %v)=%v, Create takes a key: %v", header, md, got, want)
+			}
+		}
+	}
+	if HasIdempotencyKey("", nil) {
+		t.Fatal("a create without a header or metadata has no key")
+	}
+}
+
 func TestCreateMetadataOverridesPendingTimeout(t *testing.T) {
 	svc, runner, keys := testPlaneWithSpec(t, 600, []int32{1}, 1, `{"pendingTimeoutSec":120}`)
 	runner.hold = make(chan struct{})

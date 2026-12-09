@@ -592,6 +592,16 @@ func RequestedPendingWait(metadata map[string]string) (wait time.Duration, ok bo
 	return time.Duration(sec) * time.Second, true
 }
 
+// HasIdempotencyKey reports whether a create carries an idempotency key: in the
+// Idempotency-Key header, or the agent-sandbox.io/idempotency-key metadata, the
+// two places Create takes one from.
+//
+// It exists for the Router, which holds a create that may replay a sandbox
+// still being placed, and cannot tell a replay from a first create.
+func HasIdempotencyKey(header string, metadata map[string]string) bool {
+	return strings.TrimSpace(header) != "" || metadata[idempotencyMetadataKey] != ""
+}
+
 func resolvedFrom(id, alias string, gpus int32, body specBody) resolvedTemplate {
 	pending := defaultPendingWait
 	if body.PendingTimeoutSec > 0 {
