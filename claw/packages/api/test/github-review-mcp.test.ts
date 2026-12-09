@@ -6,7 +6,7 @@
  * signed session token against the API's own route, plus the confirmation routes.
  *
  *   A  who may call: the token, the session row and its owner
- *   B  what a tool call is: four tools, errors as errors, nothing secret in an answer
+ *   B  what a tool call is: five tools, errors as errors, nothing secret in an answer
  *   C  the confirmation routes: only the acting user decides, and only by signing in (C3: not with the key a sandbox holds)
  *   D  with the feature off, nothing exists
  */
@@ -75,10 +75,10 @@ const call = async (client: Client, name: string, args: Record<string, unknown>)
 describe("A who may call", () => {
   beforeEach(async () => { await boot(); });
 
-  test("A1 a valid token lists exactly the four tools", async () => {
+  test("A1 a valid token lists exactly the five tools", async () => {
     const c = await connect(token());
     const tools = (await c.listTools()).tools;
-    assert.deepEqual(tools.map((t) => t.name).sort(), ["gh_pr_get", "gh_pr_merge", "gh_pr_risk", "gh_review_submit"]);
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["gh_ci_approve", "gh_pr_get", "gh_pr_merge", "gh_pr_risk", "gh_review_submit"]);
     for (const t of tools) assert.ok(t.description && t.description.length > 20, t.name);
     await c.close();
   });
@@ -210,6 +210,25 @@ describe("B a tool call", () => {
     assert.equal(held.body.status, "confirmation_required");
     assert.equal(held.body.reasons[0], "the reviewer's judgement: changes the shape of every run's result");
     assert.equal(e.gh.calls.filter((x) => x.method === "PUT").length, 0);
+    await c.close();
+  });
+
+  test("B8 gh_ci_approve through MCP starts the held CI with the acting user's token, and the schema asks for a pinned head", async () => {
+    e.identity.answer = async () => credential({ delegation: true });
+    e.gh.workflowRuns = [{ id: 501, workflow_id: 1, check_suite_id: 1, head_sha: HEAD, name: "tests", event: "pull_request", status: "completed", conclusion: "action_required" }];
+    const c = await connect(token());
+    const tool = (await c.listTools()).tools.find((t) => t.name === "gh_ci_approve");
+    const props = (tool?.inputSchema as { properties?: Record<string, unknown>; required?: string[] }) ?? {};
+    assert.ok("risk_judgement" in (props.properties ?? {}) && "risk_flags" in (props.properties ?? {}));
+    assert.deepEqual([...(props.required ?? [])].sort(), ["head_sha", "pr"]);
+    const bad = await c.callTool({ name: "gh_ci_approve", arguments: { pr: PR } }) as { isError?: boolean };
+    assert.equal(bad.isError, true, "no head_sha, no call");
+    assert.equal(e.gh.approvals.length, 0);
+    const r = await call(c, "gh_ci_approve", { pr: PR, head_sha: HEAD, risk_judgement: { level: "low", reason: "an ordinary change" } });
+    assert.equal(r.isError, false, r.text);
+    assert.deepEqual([r.body.status, r.body.approved_runs], ["approved", 1]);
+    assert.deepEqual(e.gh.approvals.map((a) => a.authorization), [`Bearer ${TOKEN}`], "the acting user's token, never the requester's");
+    assert.equal(r.text.includes(TOKEN), false);
     await c.close();
   });
 

@@ -719,6 +719,22 @@ release version, and its `appVersion` stays `latest`.
   connected), authorize the organization on GitHub's page (or under Settings > Applications > Authorized OAuth Apps > GitHub CLI >
   Organization access). A client that matches Claw's error codes sees a new one for a refusal it saw as `pr_check_unavailable`; an
   older personal agent says "PrimusClaw did not accept the request" for it, and an older Claw is read as before. Needs no newer peer.
+- Claw: a review asked of someone else could not approve or merge a pull request whose CI had never started. A pull request from a fork, or
+  from a contributor without write access, has its workflow runs held by GitHub (`action_required`) until someone with write access approves
+  them, and until then no check reports on its head: the approval was refused `ci_not_green` ("no check has reported") however long the
+  review waited, and the review ended with a comment and nobody to start the CI. The person who must approve the runs is the one whose
+  account reviews, not the one who asked and not the author, and the review had no way to do it. There is a fifth review tool,
+  `gh_ci_approve`, which approves the held workflow runs (`pull_request` event) of the pinned head with the acting user's own GitHub
+  credential, the one the review and the merge use; the identity provider is asked for no other. Starting CI runs the pull request's code,
+  so it is gated like an approval: the session has read that head (and, on the sandbox path, run the second pass), the acting user has write
+  permission, the change is whole and touches no workflow, local action, CI script, CODEOWNERS or review configuration file (a person
+  approves those on GitHub, in every review mode), and the reviewer's `risk_judgement` is not one the acting user's review mode holds
+  (refused, not held for a confirmation). It is audited as `gh_ci_approve`, counts once with the review and the merge of the same head
+  against the hourly write limits, and is a dry run when writes are off. `gh_pr_get` says how many runs are held
+  (`checks.awaiting_approval`, a count: a workflow's name is the author's text), and the refusal of an approval for want of any check says
+  what to do. The deep review's default instructions (step 10) tell the model; the earlier review instructions are unchanged. CI is not
+  green when the tool answers, so the review posts a comment-only review and is asked for again once it is. No schema, setting or Helm
+  value changes; the GitHub binding's `repo` scope is enough. No peer version is needed: Brain offers every tool of the `github_review` server.
 - Claw: a tool call longer than the turn's output budget failed the run after four identical attempts and eight minutes. Brain asks the
   model for at most 16384 tokens a turn, and the input of a `gh_review_submit` whose `coverage` names 380 changed files is about 18,500:
   the turn ended at `max_tokens` with the call still being written, the call was never closed, and Brain read it as an empty input

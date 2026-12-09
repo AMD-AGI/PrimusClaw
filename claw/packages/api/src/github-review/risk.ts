@@ -199,6 +199,21 @@ const CONTROL_PATHS: RegExp[] = [
   /^(\.github\/|docs\/)?CODEOWNERS$/i,
   new RegExp(`^\\.github\\/(claw-review|${LEGACY_REPO_CONFIG_STEM})\\.ya?ml$`, "i"),
 ];
+/**
+ * The files of a change that decide who controls the repository (`CONTROL_PATHS`): its workflows and local actions, its CI scripts, CODEOWNERS
+ * and this feature's own configuration. Each path of `files` that is one, or was one before a move, once; empty when the change touches none.
+ * The rules hold a change to one whatever the reviewer says, and `gh_ci_approve` never starts CI for one: a person looks at those on GitHub.
+ */
+export function controlPathsChanged(files: ReadonlyArray<Pick<RiskFile, "path" | "previousPath">>): string[] {
+  const hit = new Set<string>();
+  for (const f of files) {
+    for (const q of f.previousPath && f.previousPath !== f.path ? [f.path, f.previousPath] : [f.path]) {
+      if (CONTROL_PATHS.some((re) => re.test(q))) hit.add(q);
+    }
+  }
+  return [...hit];
+}
+
 const AUTH_PATH = /(^|[/._-])(auth|authn|authz|rbac|iam|oauth|oidc|jwt|session|sessions|crypto|tls|sandbox|permission|permissions)([/._-]|$)/i;
 const SECRET_PATHS: RegExp[] = [
   /\.(pem|key|p12|pfx|jks|keystore)$/i,

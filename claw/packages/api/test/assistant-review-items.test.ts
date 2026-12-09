@@ -3470,7 +3470,7 @@ describe("assistant review items", { skip }, () => {
       // (a review or a merge sent and then refused for anything at all, a 5xx included, has had its effect)
       if (effect === "write_flag") cases.push([tool, () => row(tool, "refused", "github_error", true), { resolved: 0, wrote: true }]);
     }
-    assert.equal(cases.length, 3);
+    assert.equal(cases.length, 4, "a review, a merge, the start of held CI and a thread resolved");
     for (const [tool, write, expected] of cases) {
       const id = await write();
       assert.deepEqual(await effects(), expected, tool);
