@@ -124,6 +124,45 @@ test("a member list that cannot be read leaves what the text writes unknown: no 
   assert.equal(seen.people, undefined); // (Lin Mei may be a second reviewer; with the list unread, no one can tell)
 });
 
+for (const [name, text, model] of [
+  ["a model field", `请 {Bob} 帮我 review ${PR} model: claude-opus-5.5`, "claude-opus-5.5"],
+  ["a model field in chinese", `请 {Bob} 帮我 review ${PR} 模型：gpt-6-luna`, "gpt-6-luna"],
+  ["no model", `请 {Bob} 帮我 review ${PR}`, ""],
+  ["用 X", `请 {Bob} 用 gpt-6-luna 帮我 review ${PR}`, undefined],
+  ["the word model", `请 {Bob} 帮我 review ${PR}，看看 model 的部分`, undefined],
+] as const) {
+  test(`the model a request writes is read from the asker's words (${name})`, async () => {
+    const seen = await peopleIn(text);
+    assert.equal(seen.facts?.model, model);
+  });
+}
+
+test("a model a quoted message writes is not the model the asker asks for", async () => {
+  const seen: Seen = { facts: undefined, people: undefined, calls: 0 };
+  const world = recording(MEMBERS, seen);
+  const message = groupMessage(`请 {Bob} 帮我 review ${PR}`, ALICE, [BOB]);
+  const quoted = {
+    messageId: "m0",
+    author: "Carol",
+    text: "run it on model: other-model-1",
+    fromBot: false,
+    sentAt: "",
+    deleted: false,
+    source: "entity",
+  } as const;
+  await world.service.request({
+    message: { ...message, quotes: [quoted] },
+    text: message.text,
+    sender: ALICE,
+    conversation: world.surface.conversation(message.conversation),
+    scope: CONV,
+    lang: () => "zh",
+  });
+  assert.equal(seen.calls, 1);
+  assert.equal(seen.facts?.model, ""); // (checkIntent holds a model to the asker's text, so a quote's would only be a question)
+  assert.deepEqual(seen.facts.pulls, [PR]);
+});
+
 test("the member list is read for the people only when a reader asks for them", async () => {
   const counted = async (asking: boolean): Promise<number> => {
     const intent: IntentReader = {

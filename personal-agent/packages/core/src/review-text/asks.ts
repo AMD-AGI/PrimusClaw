@@ -18,6 +18,19 @@ export function modelFieldPattern(): RegExp {
   return pyRegExp(MODEL_FIELD_SOURCE, "gi");
 }
 
+/** A hint of a model written in a way `modelFieldPattern` does not read: "用 X", or the word "model". */
+const MODEL_HINT = /(?:\bmodel\b|模型|用\s*[A-Za-z0-9])/iu;
+
+/**
+ * The model a text writes ("model: X", 模型：X): "" when it writes none; undefined when it seems to write one in a way this
+ * does not read ("用 X"), which only a reader of the whole text can settle.
+ */
+export function modelWritten(text: string): string | undefined {
+  const written = modelFieldPattern().exec(text)?.groups?.model;
+  if (written !== undefined) return written;
+  return MODEL_HINT.test(text) ? undefined : "";
+}
+
 /** "review 合入", and the same with 并 / 并且 / 和 / 与 / 、 / 然后 between (Python's `re.I`, so `İ` and `ı` fold to i). */
 const REVIEW_MERGE = pyRegExp(String.raw`review\s*(?:(?:并且|并|和|与|、|然后)\s*)?合入`, "i");
 

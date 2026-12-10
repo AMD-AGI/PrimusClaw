@@ -22,7 +22,7 @@ import {
 import { checkIntent } from "../intent-check.js";
 import { type Mention, namedWithin } from "../../review-text/names.js";
 import { MARK_CLOSE, MARK_OPEN, pullsIn, keyOf, shortName, type PullKey } from "../../review-text/pull-ref.js";
-import { asksReviewOnly, saysReviewAndMerge } from "../../review-text/asks.js";
+import { asksReviewOnly, modelWritten, saysReviewAndMerge } from "../../review-text/asks.js";
 import { parseReviewAsk, type ReviewAsk } from "../request-parse.js";
 import { bareName, unique } from "../../review-text/text/unicode.js";
 import type { ReviewDeps } from "./deps.js";
@@ -199,6 +199,7 @@ export class RequestReader {
     const asked = { conversation: asking.message.conversation, group: asking.group };
     const facts: RequestFacts = {
       pulls: found.map(shortName),
+      model: modelWritten(text),
       people: () => this.reviewers.candidates(asked, text, mentions),
     };
     const raw = await this.deps.intent.read(key, full, listed, asking.channel, facts);

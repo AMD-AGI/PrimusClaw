@@ -122,12 +122,15 @@ export interface ListedPerson {
 
 /**
  * What the code has already read from a request without a model, for a reader that classifies it instead of extracting from
- * it. `pulls`: every pull request the message and what it quotes name, each as owner/repo#N. `people`: everyone the message
+ * it. `pulls`: every pull request the message and what it quotes name, each as owner/repo#N. `model`: from the asker's own
+ * words, never a quote's. `people`: everyone the message
  * names, the people it mentions and the members of the chat whose names it writes; undefined when they cannot be told
  * apart (the same words fit several members, or a name read does not stand in the text as the reading must give it).
  */
 export interface RequestFacts {
   readonly pulls: readonly string[];
+  /** The model the asker's own text writes with `model:` ("" none; undefined: it seems to name one in a way the code cannot read). */
+  readonly model: string | undefined;
   people(): Promise<readonly ListedPerson[] | undefined>;
 }
 

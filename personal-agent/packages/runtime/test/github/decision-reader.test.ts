@@ -26,11 +26,15 @@ const WEILEI: ListedPerson = { reviewer: "weilei", name: "Wei Lei", marker: "" }
 /** What the model that writes JSON reads: the reading the decision model is compared with, or falls back to. */
 const WRITTEN = { intent: "review_merge", reviewer: "29:mei", prs: [PR], model: "" };
 
+/** The model the code cannot read: what `RequestFacts.model` says with undefined. */
+const UNREADABLE = "unreadable";
 const facts = (
   people: readonly ListedPerson[] | undefined | "fails",
   pulls: readonly string[] = [PR],
+  model = "",
 ): RequestFacts => ({
   pulls,
+  model: model === UNREADABLE ? undefined : model,
   people: () => (people === "fails" ? Promise.reject(new Error("no roster")) : Promise.resolve(people)),
 });
 
@@ -217,28 +221,18 @@ test("live: a message that is not a request needs no reviewer: no one named is n
   assert.deepEqual(r.written, []);
 });
 
-for (const [name, text, model] of [
-  ["no model", TEXT, ""],
-  ["a model field", `${TEXT} model: claude-opus-5.5`, "claude-opus-5.5"],
-  ["a model field in chinese", `${TEXT} 模型：gpt-6-luna`, "gpt-6-luna"],
-] as const) {
-  test(`live: the model is the one the text writes (${name})`, async () => {
-    const r = rig({ live: LIVE, script: CONFIDENT });
-    assert.equal((await intentOf(r, text))?.model, model);
-  });
-}
+test("live: the model is the one the code read from the asker's own words", async () => {
+  const named = rig({ live: LIVE, script: CONFIDENT });
+  assert.equal((await intentOf(named, TEXT, facts([MEI], [PR], "claude-opus-5.5")))?.model, "claude-opus-5.5");
+  const none = rig({ live: LIVE, script: CONFIDENT });
+  assert.equal((await intentOf(none, TEXT, facts([MEI])))?.model, "");
+});
 
-for (const [name, hint] of [
-  ["用 X", `${TEXT} 用 gpt-6-luna`],
-  ["the word model", `${TEXT} on the model of your choice`],
-  ["模型 without a field", `${TEXT} 模型你定`],
-] as const) {
-  test(`live: a model written in a way the code cannot read is left to the other model (${name})`, async () => {
-    const r = rig({ live: LIVE, script: CONFIDENT });
-    assert.deepEqual(await intentOf(r, hint), WRITTEN);
-    assert.deepEqual(r.written, ["intent"]);
-  });
-}
+test("live: a model written in a way the code cannot read is left to the other model", async () => {
+  const r = rig({ live: LIVE, script: CONFIDENT });
+  assert.deepEqual(await intentOf(r, TEXT, facts([MEI], [PR], UNREADABLE)), WRITTEN);
+  assert.deepEqual(r.written, ["intent"]);
+});
 
 test("live: without what the code read, the other model reads and no decision is asked for", async () => {
   const r = rig({ live: LIVE, script: CONFIDENT });
@@ -326,6 +320,9 @@ for (const [name, written, agree] of [
   ["a pull request more", { ...WRITTEN, prs: [PR, "AMD-AGI/Hyperloom#13"] }, false],
   ["another model", { ...WRITTEN, model: "claude-opus-5.5" }, false],
   ["another reviewer", { ...WRITTEN, reviewer: "29:other" }, false],
+  ["the same reviewer by name", { ...WRITTEN, reviewer: "Mei Lin" }, true],
+  ["a second reviewer the other model sees", { ...WRITTEN, reviewers: ["29:mei", "29:w"] }, false],
+  ["the same reviewer written twice", { ...WRITTEN, reviewers: ["29:mei", "Mei Lin"] }, true],
 ] as const) {
   test(`shadow: the readings agree only where who, the pull requests and the model are the same (${name})`, async () => {
     const r = rig({ script: CONFIDENT, written });
@@ -399,6 +396,14 @@ test("shadow: a model that writes JSON that fails fails for the person as it did
     r.logger.lines.filter((l) => l.level === "warn").map((l) => [l.message, l.fields.scenario, l.fields.error]),
     [["a decision model's reading could not be compared", "review_intent", "Error"]],
   );
+});
+
+test("shadow: a model that writes JSON that gave no JSON says nothing of the decision model", async () => {
+  const r = rig({ script: CONFIDENT, written: { intent: null } });
+  assert.deepEqual(await intentOf(r), { intent: null });
+  await until(() => r.logger.lines.some((l) => l.message === "a model read a request"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!r.logger.lines.some((l) => l.message.includes("compared")));
 });
 
 test("shadow: with no reading from the model that writes JSON there is nothing to compare", async () => {

@@ -5,8 +5,9 @@
  * What a review request, a 1:1 message about the confirmation setting and an answer to what waits are, read by classifying
  * them with a decision model (`system-one.ts`: yes and choice questions, a probability for each answer) instead of asking
  * a model to write JSON. The reading it gives is the one the model's JSON would be (`intent-check.ts` holds it to the
- * message just the same); everything the message spells out is read by the code: the pull requests by its patterns, the
- * reviewer among the people it mentions or writes (`RequestFacts.people`), the model by `modelFieldPattern`.
+ * message just the same). What the message spells out is found by the code: the pull requests by its patterns, the people
+ * it mentions or writes (`RequestFacts.people`), the model (`RequestFacts.model`); the decision model only says which pull
+ * request the request is about, who of the one person found reviews, and whether a review and a merge are asked for.
  *
  * Each reading is in one of two states (PA_DECISION_LIVE): live, where the decision model's reading is used and the
  * model that writes JSON is asked only when it gives none (a failure, or a probability too near the middle to trust); or
@@ -22,7 +23,6 @@ import {
   displayName,
   errorName,
   flat,
-  modelFieldPattern,
   own,
   personOf,
   pullKey,
@@ -56,22 +56,22 @@ import {
  * messages of our own, before any reading is made live.
  */
 /** At or above this probability a message asks for a review; at or below `REVIEW_NO` it does not; between, the other model reads it. */
-export const REVIEW_YES = 0.9;
-export const REVIEW_NO = 0.1;
+const REVIEW_YES = 0.9;
+const REVIEW_NO = 0.1;
 /** At or above this a message explicitly asks to merge too. Below it, whatever it is, the request is a review only. */
-export const MERGE_YES = 0.97;
+const MERGE_YES = 0.97;
 /** The least probability the reviewer chosen may have. */
-export const REVIEWER_MIN = 0.8;
+const REVIEWER_MIN = 0.8;
 /** A pull request the message names is one the request is about at or above this probability, and is not at or below `PULL_NO`. */
-export const PULL_YES = 0.9;
-export const PULL_NO = 0.1;
+const PULL_YES = 0.9;
+const PULL_NO = 0.1;
 /** More pull requests than this are left to the other model, which reads them as it always has. */
-export const MAX_PULLS = 10;
+const MAX_PULLS = 10;
 /** The least probability the setting chosen may have. */
-export const MODE_MIN = 0.8;
+const MODE_MIN = 0.8;
 /** An answer makes the rules read a message loosely, so it needs more than the other side does. */
-export const ANSWER_YES = 0.95;
-export const ANSWER_NO = 0.05;
+const ANSWER_YES = 0.95;
+const ANSWER_NO = 0.05;
 
 type Reading = Record<string, unknown>;
 type Decide = () => Promise<Reading | undefined>;
@@ -203,16 +203,6 @@ function intentReading(
   return { intent: merge ? "review_merge" : "review", reviewer, prs, model };
 }
 
-/** A hint of a model written in a way `modelFieldPattern` does not read ("用 X", a word "model"). */
-const MODEL_HINT = /(?:\bmodel\b|模型|用\s*[A-Za-z0-9])/iu;
-
-/** The model a request writes ("model: X"); "" when it writes none; undefined when it seems to write one that is not so read. */
-function modelOf(text: string): string | undefined {
-  const written = modelFieldPattern().exec(text)?.groups?.model;
-  if (written !== undefined) return written;
-  return MODEL_HINT.test(text) ? undefined : "";
-}
-
 function modeReading(decided: Decided): Reading | undefined {
   const setting = decided.pick("setting");
   return setting.p >= MODE_MIN ? MODE_READINGS.get(setting.option) : undefined;
@@ -232,20 +222,32 @@ function pullKeys(reading: Reading): string[] {
   return unique(items.flatMap((item) => pullsIn(item).map(pullKey)).sort());
 }
 
+/** Everyone a reading asks to review, each as one person (a mention by its id or name, a name as written), sorted. */
+function reviewersOf(reading: Reading, mentions: readonly ListedMention[]): string[] {
+  const named: unknown[] = Array.isArray(reading.reviewers) ? (reading.reviewers as unknown[]) : [reading.reviewer];
+  const known = mentions.map((m) => ({ channelUserId: m.id, userId: "", name: m.name }));
+  return unique(
+    named
+      .map(textOf)
+      .filter((who) => flat(who) !== "")
+      .map((who) => personOf(who, known)),
+  ).sort();
+}
+
 /**
- * What a reading comes to, to say whether two agree: its intent, who is to review, the pull requests and the model it names,
- * and the setting.
+ * What a reading comes to, to say whether two agree: its intent, everyone it asks to review, the pull requests and the model
+ * it names, and the setting.
  */
 function signature(reading: Reading, mentions: readonly ListedMention[]): string {
-  const reviewer = textOf(reading.reviewer);
-  const who = flat(reviewer)
-    ? personOf(
-        reviewer,
-        mentions.map((m) => ({ channelUserId: m.id, userId: "", name: m.name })),
-      )
-    : "";
   const model = textOf(reading.model).trim().toLowerCase();
-  return JSON.stringify([textOf(reading.intent), who, pullKeys(reading), model, textOf(reading.mode)]);
+  const parts = [
+    textOf(reading.intent),
+    reviewersOf(reading, mentions),
+    pullKeys(reading),
+    model,
+    textOf(reading.mode),
+  ];
+  return JSON.stringify(parts);
 }
 
 export interface DecisionReaderOptions {
@@ -279,7 +281,7 @@ export class DecisionIntentReader implements IntentReader {
         const people = await facts.people();
         const one = people?.length === 1 ? people : [];
         return this.classify(key, "review_intent", text, intentQuestions(one, facts.pulls), (decided) =>
-          intentReading(decided, people, facts.pulls, modelOf(text)),
+          intentReading(decided, people, facts.pulls, facts.model),
         );
       },
     );
@@ -347,7 +349,7 @@ export class DecisionIntentReader implements IntentReader {
     return seen;
   }
 
-  /** Counts, once both have answered, whether the decision model read what the other model did (neither failing). */
+  /** Counts, once both have answered, whether the decision model read what the other model did (neither giving no reading). */
   private async compare(
     scenario: DecisionScenario,
     mentions: readonly ListedMention[],
@@ -356,7 +358,8 @@ export class DecisionIntentReader implements IntentReader {
   ): Promise<void> {
     try {
       const [current, other] = await Promise.all([seen, decided]);
-      if (current === undefined || other === undefined) return;
+      // (a reading with no intent is no reading: the model gave no JSON, which says nothing of the decision model)
+      if (current === undefined || other === undefined || typeof current.intent !== "string") return;
       const agree = signature(current, mentions) === signature(other, mentions);
       const before = this.counts.get(scenario) ?? { agreed: 0, disagreed: 0 };
       const counts = agree
