@@ -9,7 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { callSystemOne, systemOneUrl, DECISION_TIMEOUT_MS } from "../src/decision/client.js";
-import { DecisionError } from "../src/decision/types.js";
+import { DecisionError, type DecisionRequest } from "../src/decision/types.js";
 import { QUESTIONS, REQUEST, TARGET, goodBody, hangsUntilAborted, json, scripted, until } from "./decision-fake.js";
 
 const call = (fetch: typeof globalThis.fetch, extra: { timeoutMs?: number } = {}) =>
@@ -239,6 +239,22 @@ test("an answer that is not JSON, not an object or too large is format", async (
     const err = await failure(call(scripted(() => json(200, body)).fetch));
     assert.equal(err.reason, "format", `${body.slice(0, 8)}: ${err.message}`);
   }
+});
+
+test("an option or a question named __proto__ keeps its own entry and does not replace a prototype", async () => {
+  const questions = JSON.parse(
+    '{"__proto__": {"type": "choice", "criteria": {"__proto__": "The first", "other": "The second"}}}',
+  ) as DecisionRequest["questions"];
+  const body = '{"answers": {"__proto__": {"type": "choice", "choice": "__proto__", "probabilities": {"__proto__": 0.7, "other": 0.3}}}}';
+  const result = await callSystemOne({
+    target: TARGET, model: "decision-model", request: { state: "a state", questions }, fetch: scripted(() => json(200, body)).fetch,
+  });
+  const answer = result.answers["__proto__"];
+  assert.ok(Object.hasOwn(result.answers, "__proto__"), "the answer is stored under its own key");
+  assert.equal(answer?.type, "choice");
+  if (answer?.type !== "choice") return;
+  assert.deepEqual(Object.keys(answer.probabilities), ["__proto__", "other"]);
+  assert.deepEqual([answer.probabilities["__proto__"], answer.probabilities.other, answer.choice], [0.7, 0.3, "__proto__"]);
 });
 
 test("an answer is named by its position, never by the id the caller chose", async () => {

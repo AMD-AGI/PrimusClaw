@@ -25,19 +25,17 @@ function numberUpTo(value: unknown, what: string, max: number): number {
   return value;
 }
 
-/** One probability for every option or level asked about and for nothing else, each in [0, 1], summing to 1. */
+/**
+ * One probability for every option or level asked about and for nothing else, each in [0, 1], summing to 1. Built from
+ * entries, since an option can be named `__proto__` and assigning to that key would replace the object's prototype.
+ */
 function probabilities(value: unknown, names: ReadonlySet<string>, what: string): Record<string, number> {
   const given = objectOf(value, `${what} probabilities`);
   const keys = Object.keys(given);
   if (keys.length !== names.size || !keys.every((key) => names.has(key))) throw bad(`${what} probabilities are not for the options asked`);
-  const out: Record<string, number> = {};
-  let sum = 0;
-  for (const name of keys) {
-    out[name] = numberUpTo(given[name], `${what} probability`, 1);
-    sum += out[name];
-  }
-  if (Math.abs(sum - 1) > TOLERANCE) throw bad(`${what} probabilities do not sum to 1`);
-  return out;
+  const entries = keys.map((name) => [name, numberUpTo(given[name], `${what} probability`, 1)] as const);
+  if (Math.abs(entries.reduce((sum, [, p]) => sum + p, 0) - 1) > TOLERANCE) throw bad(`${what} probabilities do not sum to 1`);
+  return Object.fromEntries(entries);
 }
 
 function answerTo(question: DecisionQuestion, given: Record<string, unknown>, what: string): DecisionAnswer {
@@ -74,11 +72,10 @@ function tokens(usage: unknown, key: string): number {
 export function readDecisionResult(questions: DecisionRequest["questions"], body: unknown): DecisionResult {
   const root = objectOf(body, "the response");
   const given = objectOf(root.answers, "answers");
-  const answers: Record<string, DecisionAnswer> = {};
-  Object.entries(questions).forEach(([id, question], position) => {
+  const answers = Object.fromEntries(Object.entries(questions).map(([id, question], position) => {
     const what = `answer ${position + 1}`;
     if (!Object.hasOwn(given, id)) throw bad(`${what} is missing`);
-    answers[id] = answerTo(question, objectOf(given[id], what), what);
-  });
+    return [id, answerTo(question, objectOf(given[id], what), what)] as const;
+  }));
   return { answers, inputTokens: tokens(root.usage, "input_tokens"), outputTokens: tokens(root.usage, "output_tokens") };
 }
