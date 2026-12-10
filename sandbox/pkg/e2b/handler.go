@@ -27,20 +27,22 @@ func NewHandler(svc *Service) *Handler {
 }
 
 // Mount registers the E2B routes and the /ext/v1 extension routes on the engine root.
-// Both prefixes serve the same operations. SDK 2.51+ creates and connects on /v2.
-// PATCH sets the timeout, the same operation as POST .../timeout.
+// SDK 2.51+ creates and connects on /v2. The Router forwards the compatibility
+// aliases as these standard routes.
 func (h *Handler) Mount(r gin.IRoutes) {
-	for _, prefix := range []string{"/sandboxes", "/v2/sandboxes"} {
-		r.POST(prefix, h.create)
-		r.GET(prefix, h.list)
-		r.GET(prefix+"/:sandboxID/metrics", h.metrics)
-		r.GET(prefix+"/:sandboxID/logs", h.logs)
-		r.GET(prefix+"/:sandboxID", h.get)
-		r.DELETE(prefix+"/:sandboxID", h.kill)
-		r.PATCH(prefix+"/:sandboxID", h.timeout)
-		r.POST(prefix+"/:sandboxID/connect", h.connect)
-		r.POST(prefix+"/:sandboxID/timeout", h.timeout)
-	}
+	r.POST("/sandboxes", h.create)
+	r.GET("/sandboxes", h.list)
+	r.GET("/sandboxes/metrics", h.batchMetrics)
+	r.GET("/sandboxes/:sandboxID/metrics", h.metrics)
+	r.GET("/sandboxes/:sandboxID/logs", h.logs)
+	r.GET("/sandboxes/:sandboxID", h.get)
+	r.DELETE("/sandboxes/:sandboxID", h.kill)
+	r.POST("/sandboxes/:sandboxID/connect", h.connect)
+	r.POST("/sandboxes/:sandboxID/timeout", h.timeout)
+	r.POST("/v2/sandboxes", h.create)
+	r.GET("/v2/sandboxes", h.list)
+	r.GET("/v2/sandboxes/:sandboxID/logs", h.logs)
+	r.POST("/v2/sandboxes/:sandboxID/connect", h.connect)
 	r.GET("/ext/v1/sandboxes", h.listExtended)
 	r.GET("/ext/v1/sandboxes/:sandboxID", h.detail)
 	r.GET("/ext/v1/sandboxes/:sandboxID/network", h.network)
@@ -177,12 +179,57 @@ func (h *Handler) timeout(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// metrics answers an empty series: no sandbox metrics are collected.
+// metrics answers the sandbox's resource samples within the optional start
+// and end query bounds, in Unix seconds.
 func (h *Handler) metrics(c *gin.Context) {
-	if _, ok := h.ready(c); !ok {
+	key, ok := apiKey(c)
+	if !ok {
 		return
 	}
-	c.JSON(http.StatusOK, []any{})
+	start, err1 := parseUnixQuery(c.Query("start"))
+	end, err2 := parseUnixQuery(c.Query("end"))
+	if err1 != nil || err2 != nil {
+		writeErr(c, grant.Op(http.StatusBadRequest, "invalid_query", "start and end must be Unix seconds"))
+		return
+	}
+	points, err := h.svc.Metrics(c.Request.Context(), key, c.Param("sandboxID"), start, end)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, points)
+}
+
+// batchMetrics answers the newest sample of each sandbox named by the
+// sandbox_ids query that the key may read.
+func (h *Handler) batchMetrics(c *gin.Context) {
+	key, ok := apiKey(c)
+	if !ok {
+		return
+	}
+	ids, err := parseSandboxIDs(c.Query("sandbox_ids"))
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	points, err := h.svc.BatchMetrics(c.Request.Context(), key, ids)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"sandboxes": points})
+}
+
+// parseUnixQuery parses an optional non-negative Unix seconds query value.
+func parseUnixQuery(v string) (int64, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0, strconv.ErrSyntax
+	}
+	return n, nil
 }
 
 func (h *Handler) logs(c *gin.Context) {

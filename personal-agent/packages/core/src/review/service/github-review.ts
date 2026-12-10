@@ -74,7 +74,7 @@ export class GithubReview {
     this.account = new GithubAccount(deps);
     this.connect = new GithubConnect(deps, this.account, random);
     this.reviewers = new ReviewerReader(deps);
-    this.requests = new RequestReader(deps);
+    this.requests = new RequestReader(deps, this.reviewers);
     this.notices = new Notices(deps, postWorkCard);
     this.cards = new ItemCards(deps, (itemId) => this.follows.following(itemId));
     this.follows = new AskerFollow(deps, this.cards, this.notices);

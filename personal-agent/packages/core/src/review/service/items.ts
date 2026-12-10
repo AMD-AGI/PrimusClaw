@@ -18,7 +18,9 @@ import {
   PR_CHECK_REASONS,
   REVIEWER_REASONS,
   REVIEWS_STARTED_AT_ONCE,
+  type CredentialRefused,
   batchRefusal,
+  credentialRefusedOf,
 } from "../refusals.js";
 import { reviewPrompt } from "../prompts.js";
 import type { ReviewTurn } from "../review-turn.js";
@@ -34,8 +36,11 @@ export type ItemsAsked =
   | { readonly kind: "started"; readonly reviews: ReviewTurn[] }
   /** A Claw without review items: the sessions are made here. */
   | { readonly kind: "no_items" }
-  /** Claw started none, or could not be asked: what the asker is told. */
-  | { readonly kind: "refused"; readonly text: string };
+  /**
+   * Claw started none, or could not be asked: what the asker is told. `credentialRefused`: GitHub refused the reviewer's own
+   * GitHub connection (not an outage: they have to reconnect, and `text` says so to the asker; the steps are the reviewer's).
+   */
+  | { readonly kind: "refused"; readonly text: string; readonly credentialRefused?: CredentialRefused };
 
 export interface ItemsRequest {
   readonly token: string;
@@ -94,9 +99,9 @@ export class ReviewItems {
       try {
         started = await this.ask(request, left, sentModel);
       } catch (err) {
-        const next = this.afterRefusal(err, left, refused, who);
-        if (next === "no_items" || (typeof next === "object" && "text" in next))
-          return next === "no_items" ? { kind: "no_items" } : { kind: "refused", text: next.text };
+        const next = this.afterRefusal(err, left, refused, who, request.actingToken === "");
+        if (next === "no_items") return { kind: "no_items" };
+        if ("text" in next) return { kind: "refused", ...next };
         left = next;
         continue;
       }
@@ -121,13 +126,14 @@ export class ReviewItems {
     });
   }
 
-  /** What a refusal leaves: the reviews to ask for again, no items here, or the one line for the asker. */
+  /** What a refusal leaves: the reviews to ask for again, no items here, or the one line for the asker. `self`: a review of the asker's own. */
   private afterRefusal(
     err: unknown,
     left: readonly ReviewTurn[],
     refused: [PullRef, string][],
     who: string,
-  ): ReviewTurn[] | "no_items" | { readonly text: string } {
+    self: boolean,
+  ): ReviewTurn[] | "no_items" | { readonly text: string; readonly credentialRefused?: CredentialRefused } {
     if (err instanceof ReviewsRefused) {
       this.deps.logger.info("Claw refused a request for reviews", { status: err.status, error: err.error });
       if (
@@ -146,7 +152,7 @@ export class ReviewItems {
         refused.push([one.pull, err.error === "pr_check_failed" ? this.checkReason(reason, err.error, one) : ALREADY]);
         return left.filter((r) => r !== one);
       }
-      return { text: batchRefusal(err, who, left.length, this.deps.errors) };
+      return this.refusedAll(err, who, left.length, self);
     }
     if (err instanceof ClawError) {
       if (err.status === 404) {
@@ -161,6 +167,19 @@ export class ReviewItems {
     return {
       text: "我暂时没能从 PrimusClaw 得到回答，不确定 review 是否已经开始。请稍后再发一次（同一个 PR 不会重复开始）。",
     };
+  }
+
+  /** What the asker is told of a request Claw refused as a whole; GitHub refusing the reviewer's own connection is named for the reviewer's steps. */
+  private refusedAll(
+    err: ReviewsRefused,
+    who: string,
+    count: number,
+    self: boolean,
+  ): { readonly text: string; readonly credentialRefused?: CredentialRefused } {
+    const text = batchRefusal(err, who, count, this.deps.errors, self);
+    return err.error === "reviewer_credential_refused"
+      ? { text, credentialRefused: credentialRefusedOf(err.data) }
+      : { text };
   }
 
   private checkReason(reason: string, error: string, one: ReviewTurn): string {

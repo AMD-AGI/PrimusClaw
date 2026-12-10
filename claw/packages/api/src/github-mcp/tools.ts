@@ -18,6 +18,7 @@ import { FIXTURE_BASE, isGateFixture } from "./fixtures.js";
 import pino from "pino";
 import { z } from "zod";
 import { appOfRun, latestCheckRuns, suiteOfRun, withWorkflows } from "../github-review/checks.js";
+import { isTokenRefusal, reconnectSteps } from "../github-review/credential-refused.js";
 import { GithubError, GithubGraphqlError, isValidOwner, parseRepoRef, repoPath, type GithubClient } from "../github-review/github.js";
 
 const logger = pino({ name: "github-mcp-tools" });
@@ -106,6 +107,15 @@ const GITHUB_STATUS_MEANS: Record<number, string> = {
 };
 
 /**
+ * What GitHub's 401 or 403 means when the call was made with the connection the user made with /github bind (the OAuth token the
+ * identity provider keeps; a `GH_TOKEN` of theirs is another token, and keeps `GITHUB_STATUS_MEANS`): the connection itself was
+ * refused, which asking again does not change. The steps are fixed (`reconnectSteps`), so that no model has to write them.
+ */
+const BINDING_REFUSED = "GitHub refused the user's GitHub connection (the one made with /github bind): it was revoked or has run out, or the organization "
+  + "that owns the repository has not authorized it (organization SSO), or it lacks a permission. This is not an outage, and asking again will not help. "
+  + `Tell the user to mend it this way: ${reconnectSteps("the organization that owns the repository")}`;
+
+/**
  * A read's failure, in these tools' own words: the status GitHub answered with and what it means, never GitHub's message.
  *
  * A failed read reads nothing anyone else wrote, which is what lets an assistant's router turn go on and start the work a lookup
@@ -113,7 +123,7 @@ const GITHUB_STATUS_MEANS: Record<number, string> = {
  * message, a GraphQL error and a transport error can each carry what someone else chose (a name, a query, an address), so none
  * of them is passed on. They are logged, with GitHub's request id. `BadInput` is these tools' own, fixed, text.
  */
-function readFailure(err: unknown): string {
+function readFailure(err: unknown, binding: boolean): string {
   if (err instanceof BadInput) return err.message;
   if (err instanceof GithubGraphqlError) {
     return "GitHub refused the request: the repository, pull request or thread may not exist, or the user's GitHub token cannot see it";
@@ -124,13 +134,14 @@ function readFailure(err: unknown): string {
       return `GitHub answered ${err.status}: rate limited${err.retryAfterSeconds ? `; retry after ${err.retryAfterSeconds} seconds` : ""}`;
     }
     if (err.status >= 500) return `GitHub answered ${err.status}: GitHub could not answer (or its answer was too large to read); try once more`;
+    if (binding && isTokenRefusal(err.status)) return `GitHub answered ${err.status}: ${BINDING_REFUSED}`;
     return `GitHub answered ${err.status}: ${GITHUB_STATUS_MEANS[err.status] ?? "the request was refused"}`;
   }
   return "the call failed; try once more";
 }
 
 /** `sources`: what a read's answer lists as sources, put in the result's `_meta` where only Brain reads it, never the model. */
-async function answer(tool: string, run: () => Promise<unknown>, sources?: (value: any) => CiteSource[]): Promise<ToolResult> {
+async function answerWith(binding: boolean, tool: string, run: () => Promise<unknown>, sources?: (value: any) => CiteSource[]): Promise<ToolResult> {
   try {
     const value = await run();
     let listed: CiteSource[] = [];
@@ -150,7 +161,7 @@ async function answer(tool: string, run: () => Promise<unknown>, sources?: (valu
         tool, errorClass: (err as Error)?.constructor?.name, status: (err as GithubError)?.status, requestId: (err as GithubError)?.requestId,
         err: (err as Error)?.message,
       }, "github_mcp.read_failed");
-      return { content: [{ type: "text", text: readFailure(err) }], isError: true };
+      return { content: [{ type: "text", text: readFailure(err, binding) }], isError: true };
     }
     // A write's failure says what GitHub said (its message, redacted with the token by the client): a worker acts on it, and
     // no router turn calls a write.
@@ -627,6 +638,8 @@ export interface GithubToolDeps {
   fetchImpl?: typeof fetch;
   /** Around every call of every tool, reads and writes alike (mcp.ts: the audit of a call made with a GitHub binding). */
   onCall?: GithubToolCallHook;
+  /** The call's token is the user's GitHub binding (`/github bind`), not a `GH_TOKEN` of theirs: a refusal of it says how it is mended. */
+  binding?: boolean;
 }
 
 /**
@@ -675,8 +688,9 @@ async function tailBytes(body: ReadableStream<Uint8Array> | null, max: number): 
   return Buffer.concat(kept, size);
 }
 
-export function buildGithubToolServer({ gh, fetchImpl = fetch, webHost = "github.com", onCall }: GithubToolDeps): McpServer {
+export function buildGithubToolServer({ gh, fetchImpl = fetch, webHost = "github.com", onCall, binding = false }: GithubToolDeps): McpServer {
   const server = new McpServer({ name: "github", version: "1.0.0" });
+  const answer = (tool: string, run: () => Promise<unknown>, sources?: (value: any) => CiteSource[]): Promise<ToolResult> => answerWith(binding, tool, run, sources);
   const mcp = registrar(server, onCall);
   const host = webHost.toLowerCase();
   const on = (list: Array<CiteSource | null>): CiteSource[] => sourcesOn(host, list);

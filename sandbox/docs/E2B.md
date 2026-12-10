@@ -1,6 +1,32 @@
 # E2B API
 
-Agent Sandbox serves the [E2B](https://e2b.dev) control plane and data plane, so the official E2B SDK can create and use sandboxes on SaFE. Each sandbox is a SaFE Workload named by its sandbox id.
+Agent Sandbox serves the [E2B](https://e2b.dev) control plane and data plane, so the official E2B SDK can create and use sandboxes on SaFE. Each sandbox is a SaFE Workload named by its sandbox id, or a Sandbox CR with the [direct backend](#backends).
+
+The E2B API is the only way to create, list and delete a sandbox. Templates are managed under `/ext/v1/templates`. The `/v1` routes that remain serve session policy and logs, and the per-sandbox data plane under `/v1/namespaces/{ns}/code-interpreters/{id}/invocations/*`.
+
+## Extensions
+
+The E2B fields and status codes keep their E2B meaning. Agent Sandbox extends the API only in these places:
+
+| Extension      | Where                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------- |
+| Metadata keys  | Keys under the `agent-sandbox.io/` prefix (see [Metadata keys](#metadata-keys))              |
+| Routes         | `/ext/v1/sandboxes` and `/ext/v1/files` (see [Extension routes](#extension-routes)), `/ext/v1/templates` (see [User templates](#user-templates)) |
+| Create fields  | `image`, `resources` (see [Image and resources](#image-and-resources)), `topology` (see [Cluster create](#cluster-create)) |
+| Response field | `sshPrivateKey` (see [Cluster create](#cluster-create))                                      |
+
+Metadata without the `agent-sandbox.io/` prefix is caller metadata, stored and returned as given. A client that uses none of the extensions runs against the official E2B SDK unchanged; the SDK conformance tests and the Hyperloom contract suite run in CI against the control plane.
+
+## Backends
+
+`controlplane.config.sandboxBackend` (`SANDBOX_BACKEND`) selects where a sandbox runs:
+
+| Value            | Sandbox                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------ |
+| `safe` (default) | A SaFE Workload in the caller's workspace                                                  |
+| `direct`         | A Sandbox CR in the namespace named by the caller's workspace, built from the template in the control-plane namespace of this cluster |
+
+With `direct`, the workspace namespace must exist and be admitted by `router.config.namespaceSelector`: a create in a namespace the selector does not admit returns `403 namespace_not_admitted`, and `503 namespace_admission_unavailable` while the namespace cache has not synced. A template with a warm pool takes a pod through a SandboxClaim only when the workspace is the control-plane namespace. The Sandbox shuts down at the timeout counted from the time its pod runs, the `endAt` the API reports. The create applies `envs`, the timeout and `agent-sandbox.io/label.<key>` labels to the Sandbox and its pod; a pod taken from a warm pool keeps the labels it was created with. `agent-sandbox.io/priority` and `agent-sandbox.io/node-labels` are not applied. A create that needs SaFE (`topology`, a sealed template, a privileged sandbox, `image` or `resources`) returns `400 safe_backend_required`.
 
 ## Access
 
@@ -23,17 +49,32 @@ The data plane uses the `envdAccessToken` returned at create or connect. The SDK
 
 The public Ingress forwards these path prefixes to the Router as they are, with no prefix added or stripped. `E2B_API_URL` and `E2B_SANDBOX_URL` are the host only; the SDK appends the paths.
 
-| Path prefix              | Purpose                                   | Example                                          |
-| ------------------------ | ----------------------------------------- | ------------------------------------------------ |
-| `/sandboxes`             | E2B control plane                         | `https://<safe-host>/sandboxes`                  |
-| `/v2/sandboxes`          | E2B control plane (SDK 2.51+ create and connect) | `https://<safe-host>/v2/sandboxes`        |
-| `/ext/v1/sandboxes`      | Sandbox extension routes (see [Extension routes](#extension-routes)) | `https://<safe-host>/ext/v1/sandboxes` |
-| `/files`, `/api/files`   | Data plane file read and write            | `https://<safe-host>/files?path=/etc/os-release` |
-| `/process.Process`       | Data plane process RPC                    | `https://<safe-host>/process.Process/Start`      |
-| `/filesystem.Filesystem` | Data plane filesystem RPC                 | `https://<safe-host>/filesystem.Filesystem/ListDir` |
-| `/v1/templates`          | Template management (see [API.md](API.md#template-examples)) | `https://<safe-host>/v1/templates` |
+| Path prefix              | Purpose                                                              | Example                                             |
+| ------------------------ | -------------------------------------------------------------------- | --------------------------------------------------- |
+| `/sandboxes`             | E2B control plane                                                    | `https://<safe-host>/sandboxes`                     |
+| `/v2/sandboxes`          | E2B control plane (SDK 2.51+ create and connect)                     | `https://<safe-host>/v2/sandboxes`                  |
+| `/ext/v1/sandboxes`      | Sandbox extension routes (see [Extension routes](#extension-routes)) | `https://<safe-host>/ext/v1/sandboxes`              |
+| `/files`                 | Data plane file read and write                                       | `https://<safe-host>/files?path=/etc/os-release`    |
+| `/ext/v1/files`          | Data plane file upload, download, listing and delete (see [Extension routes](#extension-routes)) | `https://<safe-host>/ext/v1/files?path=.` |
+| `/process.Process`       | Data plane process RPC                                               | `https://<safe-host>/process.Process/Start`         |
+| `/filesystem.Filesystem` | Data plane filesystem RPC                                            | `https://<safe-host>/filesystem.Filesystem/ListDir` |
+| `/ext/v1/templates`      | Template management (see [API.md](API.md#template-examples))         | `https://<safe-host>/ext/v1/templates`              |
 
-Other `/v1` routes (`/v1/code-interpreter`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
+Other `/v1` routes (`/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
+
+### Compatibility aliases
+
+The Router forwards these routes as the standard route on the right, with the same body and response. New callers use the standard route.
+
+| Alias                                 | Standard route                   |
+| ------------------------------------- | -------------------------------- |
+| `PATCH /sandboxes/{id}`               | `POST /sandboxes/{id}/timeout`   |
+| `PATCH /v2/sandboxes/{id}`            | `POST /sandboxes/{id}/timeout`   |
+| `POST /v2/sandboxes/{id}/timeout`     | `POST /sandboxes/{id}/timeout`   |
+| `GET /v2/sandboxes/{id}`              | `GET /sandboxes/{id}`            |
+| `DELETE /v2/sandboxes/{id}`           | `DELETE /sandboxes/{id}`         |
+| `GET /v2/sandboxes/{id}/metrics`      | `GET /sandboxes/{id}/metrics`    |
+| `/v1/templates/*`                     | `/ext/v1/templates/*`            |
 
 ## Keys
 
@@ -56,7 +97,7 @@ A sandbox runs in a SaFE workspace the caller belongs to.
 - A workspace the caller does not belong to returns `403 user_not_in_workspace`.
 - The workspace allows the `Sandbox` workload scope; otherwise SaFE refuses the sandbox Workload.
 
-Create metadata is free-form: every key is stored and returned as given. The platform keys (`agent-sandbox.io/node-name`, `owner-user-id`, `same-node`, `preferred-node`, `nodes`, `signing-public-key`, `cluster-kind`, `ssh-key-sealed`) are written by the control plane only; a create that sets one has it dropped. The same names without the `agent-sandbox.io/` prefix are ordinary keys.
+Create metadata is free-form: every key is stored and returned as given. The platform keys (`agent-sandbox.io/node-name`, `owner-user-id`, `same-node`, `preferred-node`, `nodes`, `signing-public-key`, `cluster-kind`, `ssh-key-sealed`) are written by the control plane only; a create that sets one returns `403 metadata_reserved` naming the keys. The same names without the `agent-sandbox.io/` prefix are ordinary keys.
 
 ## Templates
 
@@ -208,7 +249,7 @@ Cluster pods run no envd: `commands` and `files` of the SDK do not reach them. C
 
 ### User templates
 
-A user creates a template for a workspace with `POST /v1/templates` and the `workspace` field (see [API.md](API.md)). Its template id is the template name. A name cannot start with `e2b-`. All user templates share the control-plane namespace, so a name is unique across users and workspaces: a name already taken returns 409. User templates are used with SaFE API keys; a grant key runs only the templates of its role.
+A user creates a template for a workspace with `POST /ext/v1/templates` and the `workspace` field (see [API.md](API.md)). Its template id is the template name. A name cannot start with `e2b-`. All user templates share the control-plane namespace, so a name is unique across users and workspaces: a name already taken returns 409. User templates are used with SaFE API keys; a grant key runs only the templates of its role, and any other template id returns `403 template_not_allowed`.
 
 - The template id is matched exactly: first against the owner policy, then against user templates. An id that matches neither returns `404 template_not_found`.
 - A caller may use its own templates and public templates. Another user's private template returns `404 template_not_found`; a `system-admin` may use any.
@@ -221,7 +262,7 @@ A user creates a template for a workspace with `POST /v1/templates` and the `wor
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $E2B_API_KEY" -H "Content-Type: application/json" \
-  $E2B_API_URL/v1/templates \
+  $E2B_API_URL/ext/v1/templates \
   -d '{
     "name": "my-python",
     "workspace": "<workspace-id>",
@@ -258,10 +299,10 @@ sbx.kill()
 3. Update or delete the template with the management API (see [API.md](API.md#template-examples)).
 
 ```bash
-curl -s -X DELETE -H "Authorization: Bearer $E2B_API_KEY" $E2B_API_URL/v1/templates/<control-plane-namespace>/my-python
+curl -s -X DELETE -H "Authorization: Bearer $E2B_API_KEY" $E2B_API_URL/ext/v1/templates/<control-plane-namespace>/my-python
 ```
 
-The template namespace is the control-plane namespace; `GET /v1/templates?workspace=<workspace-id>` lists, with their `metadata.namespace`, the templates of the workspace that the caller may read: its own and public ones, or all of them for a `system-admin` or `system-admin-readonly`.
+The template namespace is the control-plane namespace; `GET /ext/v1/templates?workspace=<workspace-id>` lists, with their `metadata.namespace`, the templates of the workspace that the caller may read: its own and public ones, or all of them for a `system-admin` or `system-admin-readonly`.
 
 ### Managing policy templates
 
@@ -305,7 +346,7 @@ sbx = Sandbox.create(
 
 ## Egress control
 
-A template with `egressControl: true` creates sandboxes whose outbound traffic can be restricted to the LLM hosts and opened again while they run. It is off by default. It is set in the template spec, in the `{"template": {...}}` form inside `template`: in the owner policy, in a grant, or on a user template with `POST /v1/templates` and `PUT /v1/templates/{namespace}/{name}`. A change applies to sandboxes created afterwards.
+A template with `egressControl: true` creates sandboxes whose outbound traffic can be restricted to the LLM hosts and opened again while they run. It is off by default. It is set in the template spec, in the `{"template": {...}}` form inside `template`: in the owner policy, in a grant, or on a user template with `POST /ext/v1/templates` and `PUT /ext/v1/templates/{namespace}/{name}`. A change applies to sandboxes created afterwards. A step-by-step guide is in [egress-control.md](egress-control.md).
 
 - The control plane passes it to SaFE as the Workload annotation `agent-sandbox.io/egress-control: "true"`. SaFE adds the init container `egress-sidecar` (`restartPolicy: Always`) to the sandbox Pod. It holds `NET_ADMIN` and `NET_RAW`, installs the outbound traffic rules and runs the transparent proxy. The sandbox containers keep their capabilities without these two.
 - The sidecar applies a policy only from a Router token it verifies: signed by the Router, for this sandbox, and with a version above the applied one.
@@ -335,12 +376,12 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
-- The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
+- The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. A synchronous create can ask for at most the Router's maximum wait less 60 seconds (see [Synchronous create](#synchronous-create)). The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
 - A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
 - An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
-- A `system-admin` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
+- A `system-admin` or `system-admin-readonly` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
 
 ## Create options
 
@@ -381,7 +422,41 @@ A value below that is invalid, reserved or not allowed is not applied; the key i
 - `priority`: applied when it is an integer from 0 to 2. It sets the SaFE Workload priority, at most the template `priority` (else `1`): a higher value is lowered to it. Without it the Workload takes the template `priority`, else `1`. A template `priority` outside 0 to 2 refuses the create with `500 template_spec_invalid`. SaFE admits priority `2` only for an owner who may set high priority in the workspace.
 - `async`: on when it is `true`.
 - A sealed template applies no `label.*`, `node-labels` or `priority` metadata; its sandboxes take the template `priority`, else `1`.
-- `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them has them dropped. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
+- `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them returns `403 metadata_reserved`. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
+
+### Synchronous create
+
+A create without `agent-sandbox.io/async: "true"` returns `201` once the sandbox runs, so the call stays open while the sandbox is placed. A node that has to start first, a GPU queue or an image pull can take longer than ten minutes. The Router holds the call open for as long as the create's pending wait needs, and no longer:
+
+| The create sets                                | The Router waits for the answer                                                                                                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent-sandbox.io/pending-timeout`             | the pending timeout plus 60 seconds, which the control plane needs to end a sandbox that is not running and answer `503 pending_timeout`; at least 10 minutes             |
+| no pending timeout                             | up to the maximum below. The Router does not see the template, whose `pendingTimeoutSec` (else 15 minutes) ends the wait in the control plane                              |
+| an idempotency key (the `Idempotency-Key` header, or the metadata key `agent-sandbox.io/idempotency-key`), on a synchronous create, whatever its pending timeout | up to the maximum below: the create may replay a sandbox still being placed, which waits for that sandbox and not for the pending timeout the replay carries |
+| `agent-sandbox.io/async: "true"`               | 10 minutes, as for any other call: the call returns before the sandbox runs, with or without a key                                                                        |
+
+The maximum is the Router flag `--max-create-wait`, in the chart `router.config.maxCreateWaitSeconds`: 3600 seconds by default, the timeout of the chart's ingress annotations. Keep it within the timeout of the ingress in front of the Router, which cuts a longer call first. It must be at least 10 minutes (600 seconds), the least a synchronous create is held open: the control plane refuses to start with a smaller one. Every other call to the control plane is cut after 10 minutes with `504 upstream_timeout`.
+
+- A create whose `pending-timeout` plus 60 seconds is above the maximum is refused at once with `400 invalid_sandbox`, before a sandbox is created, a create with an idempotency key included: the Router cannot tell a replay from a first create. The message names the largest value that fits: 3540 seconds by default. Lower it, or create with `agent-sandbox.io/async: "true"` and read the sandbox on the [extension routes](#extension-routes).
+- The Router reads the body of an E2B create to find its metadata: a body larger than 1 MiB is refused with `413 invalid_sandbox`, and one that takes longer than 15 seconds to arrive with `408 request_timeout`.
+- A template whose `pendingTimeoutSec` is above the maximum is not refused: the Router does not read the template, so the call ends at the maximum with `504 upstream_timeout` while the sandbox is still being placed. Set `pending-timeout` to a value that fits, which also replaces the template wait.
+- A `504 upstream_timeout` on a create, or a client that gave up (for instance the SDK's own `request_timeout`), does not stop the placement. Repeat the same create with the same idempotency key (the `Idempotency-Key` header, or the metadata key `agent-sandbox.io/idempotency-key`): the replay, which carries a key and so is held open up to the maximum whatever `pending-timeout` it sets (the control plane does not compare it with the first create's), waits for the sandbox being placed and returns it with `201`, or `410 idempotency_key_spent` with the end reason if it ended; for a template wait above the maximum it can end with `504` again, and is repeated again. Do not create another. A pending sandbox is not in `GET /sandboxes`; `GET /ext/v1/sandboxes/{id}` reports it.
+
+The E2B Python SDK (2.67.1) cannot read the `202` reply of an async create, so a caller that uses the SDK creates synchronously. It sets `pending-timeout` and an SDK `request_timeout` of at least that plus 60 seconds (the SDK's default is 60 seconds), and an idempotency key it can repeat:
+
+```python
+from e2b import Sandbox
+
+sbx = Sandbox.create(
+    "<template-id>",
+    timeout=1800,
+    metadata={
+        "agent-sandbox.io/pending-timeout": "1800",
+        "agent-sandbox.io/idempotency-key": "<key of a-z, 0-9 and ->",
+    },
+    request_timeout=1860,
+)
+```
 
 ### Async create
 
@@ -401,6 +476,15 @@ These routes are not part of the E2B API. They take the same keys as the E2B rou
 | GET    | `/ext/v1/sandboxes/{id}`       | `200` with the sandbox detail in any state; `404 sandbox_not_found` for a sandbox of another role or user |
 | GET    | `/ext/v1/sandboxes`            | `200` with a JSON array, as `GET /sandboxes`; `state` also takes `pending` |
 
+`/ext/v1/files` reads and writes files in the sandbox workspace with the data-plane headers of the E2B file API (`E2b-Sandbox-Id` and `X-Access-Token`). Paths are relative to the workspace root.
+
+| Method | Path                           | Response                                                                 |
+| ------ | ------------------------------ | ------------------------------------------------------------------------ |
+| POST   | `/ext/v1/files`                | Upload, as JSON Base64 or multipart                                      |
+| GET    | `/ext/v1/files/{path}`         | The file bytes                                                           |
+| GET    | `/ext/v1/files?path={dir}`     | `200` `{"files": [{name, size, mode, is_dir, mtime}]}`                   |
+| DELETE | `/ext/v1/files/{path}`         | `204`; a directory is deleted with its contents                          |
+
 The detail is the `GET /sandboxes/{id}` body with these fields:
 
 | `state`   | Extra fields                                                                                                 |
@@ -419,7 +503,7 @@ A running sandbox whose Workload reaches `Failed`, `Succeeded` or `Stopped` is e
 
 `GET /sandboxes` lists running sandboxes. The `state` query takes `running` and `paused`, comma-separated or repeated; no sandbox is paused. `GET /ext/v1/sandboxes` also takes `pending` and lists a pending sandbox with the fields above. Ended sandboxes are not listed. The `metadata` query matches caller metadata, including `agent-sandbox.io/label.<key>`, for example `GET /ext/v1/sandboxes?metadata=agent-sandbox.io%2Flabel.primus-claw%2Fsession%3Ds1&state=running,pending`.
 
-`GET /sandboxes/{id}/metrics` returns `200` with an empty array: no sandbox metrics are collected. `GET /sandboxes/{id}/logs` returns `200` with empty `logs` and `logEntries`.
+`GET /sandboxes/{id}/metrics` returns the sandbox's resource samples from the last hour, one every 5 seconds, within the optional `start` and `end` query bounds in Unix seconds. Each sample has the E2B fields (`cpuCount`, `cpuUsedPct`, `memUsed`, `memTotal`, `memCache`, `diskUsed`, `diskTotal`) and, for a GPU sandbox, `gpus` with `busyPct`, `vramUsed` and `vramTotal` per GPU. `GET /sandboxes/metrics?sandbox_ids=a,b` (at most 100 distinct ids) returns `{"sandboxes": {"<id>": sample}}` with the newest sample of each named running sandbox the key may read; other ids are left out. For a multi-node sandbox the samples of its envd Pods are added up per 5-second interval: counts and bytes are summed, `cpuUsedPct` is weighted by `cpuCount`, and `gpus` lists every Pod's GPUs with their `pod`. Each such sample carries `podCount`, the sandbox's envd Pods, and `podsReported`, the Pods whose samples it adds up; a Pod that cannot be read within 3 seconds, or has no sample in the interval, is left out of it, and the newest sample leaves out a Pod whose newest sample is more than 10 seconds older than the others. The batch route answers within 15 seconds. The Router exports the newest sample of each sandbox Pod in its cluster on `/metrics` as `sandbox_*` series with a `pod` label. `GET /sandboxes/{id}/logs` returns `200` with empty `logs` and `logEntries`.
 
 ### Cluster create
 
@@ -456,7 +540,7 @@ A create on a cluster template may change its roles with `topology`, within the 
 
 Every pod of an SSH role that is not `multinode` runs sshd on the same port. A role with `rdmaResource` runs on the host network, so two of its pods on one node collide on that port and the second pod fails; such a role with more than one replica sizes each pod to take a whole node.
 
-When a role sets `ssh`, the control plane generates an SSH key pair per sandbox. The private key is returned as `sshPrivateKey` (PEM) by the create, by a replay of its idempotency key and by `POST /sandboxes/{id}/connect`; it is stored sealed and never appears in `metadata`. It ends with the sandbox.
+When a role sets `ssh`, the control plane generates an SSH key pair per sandbox. The private key is returned as `sshPrivateKey` (PEM) only by the create and by a replay of its idempotency key; connect, get, list and the extension routes do not return it. It is stored sealed, never appears in `metadata`, logs or error bodies, and ends with the sandbox.
 
 `GET /sandboxes/{id}` of a running cluster sandbox carries `cluster`:
 
@@ -519,9 +603,6 @@ curl -s -X POST -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json"
   -d '{"templateID":"<template-id>","timeout":1800}' $E2B_API_URL/sandboxes
 curl -s -X POST -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
   -d '{"timeout":3600}' $E2B_API_URL/sandboxes/<sandboxID>/timeout
-# PATCH sets the timeout in the same way
-curl -s -X PATCH -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
-  -d '{"timeout":3600}' $E2B_API_URL/sandboxes/<sandboxID>
 curl -s -X DELETE -H "X-API-Key: $E2B_API_KEY" $E2B_API_URL/sandboxes/<sandboxID>
 ```
 
@@ -570,9 +651,13 @@ from e2b import Sandbox
 | 400    | `workspace_required`    | The caller must set metadata `agent-sandbox.io/workspace` |
 | 400    | `template_name_reserved` | A user template name starts with `e2b-`          |
 | 400    | `template_field_not_allowed` | A non-admin caller set a restricted template field |
-| 403    | `template_not_allowed`  | Template is not allowed for the caller            |
+| 403    | `template_not_allowed`  | Template is not allowed for the caller; a grant key gets it for any template its role does not hold |
+| 403    | `metadata_reserved`     | Create metadata sets a key the control plane writes |
+| 400    | `safe_backend_required` | The create needs the SaFE backend and the direct backend serves it |
 | 403    | `env_not_allowed`       | Environment variable is not accepted              |
-| 400    | `invalid_sandbox`       | A create field or metadata value is malformed     |
+| 400    | `invalid_sandbox`       | A create field or metadata value is malformed, or the pending timeout is longer than one synchronous create can wait |
+| 408    | `request_timeout`       | The body of a create took longer than 15 seconds to arrive |
+| 413    | `invalid_sandbox`       | The body of a create is larger than 1 MiB         |
 | 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
@@ -586,6 +671,6 @@ from e2b import Sandbox
 | 503    | `owner_policy_not_applied` | Owner policy is missing or not applied yet     |
 | 503    | `pending_timeout`       | Sandbox was not running within the pending timeout |
 | 503    | `identity_unavailable`  | Identity or the user record cannot be read        |
-| 504    | `upstream_timeout`      | The gateway stopped waiting; a create is still pending in the control plane, so list the sandboxes before creating another |
+| 504    | `upstream_timeout`      | The gateway stopped waiting; a create is still pending in the control plane, so repeat it with the same idempotency key, or read it on `GET /ext/v1/sandboxes`, before creating another |
 
-A create that waits for a free GPU stays pending until the Workload is scheduled; a larger `request_timeout` keeps the call open while it waits.
+A create that waits for a free GPU stays pending until the Workload is scheduled; a larger `request_timeout` keeps the call open while it waits, up to the limits of a [synchronous create](#synchronous-create).

@@ -11,7 +11,7 @@
 import { errorName } from "../../errors.js";
 import { reviewStartText as t } from "../../locales/review-start.js";
 import type { InboundMessage } from "../../ports/surface.js";
-import { shortName } from "../../review-text/pull-ref.js";
+import { pullKey, shortName } from "../../review-text/pull-ref.js";
 import type { PullRef } from "../../claw/model.js";
 import { modelNote } from "../receipt.js";
 import { ALREADY, REVIEWS_STARTED_AT_ONCE, itemsNote, mergeLine, modelChosenNote, refusedText } from "../refusals.js";
@@ -119,7 +119,9 @@ export class ReviewLaunch {
     const asked = await this.items.start(request, s.reviews, s.refused);
     if (asked.kind === "refused") {
       s.giveBack(counted);
-      await say(this.deps, s.ctx.conversation, asked.text);
+      // (the ones Claw refused one by one on the way are not what the reviewer's connection stopped)
+      const stopped = counted.filter((r) => !s.refused.some(([pull]) => pullKey(pull) === pullKey(r.pull)));
+      await say(this.deps, s.ctx.conversation, await this.refusedAllText(s, asked, stopped));
       return undefined;
     }
     let reviews: ReviewTurn[];
@@ -156,6 +158,29 @@ export class ReviewLaunch {
     s.giveBack(counted.filter((r) => !reviews.includes(r))); // refused by Claw, or under review already
     for (const r of reviews) if (r.item !== undefined) s.slots?.itemIds.add(r.item.itemId);
     return reviews;
+  }
+
+  /**
+   * What the asker is told when Claw started none of the reviews: its refusal's sentence and, when GitHub refused the reviewer's own
+   * GitHub connection, what became of the steps that mend it (they go to the reviewer, whom only they can help).
+   */
+  private async refusedAllText(
+    s: Settled,
+    asked: Extract<ItemsAsked, { kind: "refused" }>,
+    reviews: readonly ReviewTurn[],
+  ): Promise<string> {
+    if (asked.credentialRefused === undefined) return asked.text;
+    return (
+      asked.text +
+      (await this.notices.credentialRefused(
+        s.ctx.conversation.ref,
+        s.ctx.group,
+        s.ctx.sender,
+        s.actor,
+        reviews.map((r) => r.pull),
+        asked.credentialRefused,
+      ))
+    );
   }
 
   private async nothingStarted(s: Settled): Promise<void> {
@@ -340,7 +365,7 @@ export class ReviewLaunch {
       if (started === undefined) s.giveBack([review]);
     }
     if (asked.kind === "refused") {
-      await say(this.deps, s.ctx.conversation, asked.text);
+      await say(this.deps, s.ctx.conversation, await this.refusedAllText(s, asked, [review]));
       return true;
     }
     if (started === undefined) {

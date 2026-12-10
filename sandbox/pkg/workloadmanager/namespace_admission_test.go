@@ -95,15 +95,6 @@ func (r *wmRig) serve(method, path, body string) *httptest.ResponseRecorder {
 	return w
 }
 
-func (r *wmRig) sessions(t *testing.T) int {
-	t.Helper()
-	all, err := r.store.ListAllSandboxes(context.Background(), 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(all)
-}
-
 func (r *wmRig) templateExists(t *testing.T, namespace, name string) bool {
 	t.Helper()
 	err := r.k8s.Get(context.Background(), ctrlclient.ObjectKey{Namespace: namespace, Name: name},
@@ -127,22 +118,7 @@ type wmEntry struct {
 const templateSpec = `"spec":{"template":{"fromImage":"example.invalid/sandbox:1"}}`
 
 func wmEntries() []wmEntry {
-	sessionCreated := func(t *testing.T, r *wmRig, _ string) bool { return r.sessions(t) > 0 }
 	return []wmEntry{
-		{
-			name: "POST /v1/code-interpreter",
-			request: func(ns string) (string, string, string) {
-				return http.MethodPost, "/v1/code-interpreter", `{"name":"tmpl","namespace":"` + ns + `"}`
-			},
-			admittedCode: http.StatusOK, effect: sessionCreated,
-		},
-		{
-			name: "POST /v1/code-interpreter/stream",
-			request: func(ns string) (string, string, string) {
-				return http.MethodPost, "/v1/code-interpreter/stream", `{"name":"tmpl","namespace":"` + ns + `"}`
-			},
-			admittedCode: http.StatusOK, effect: sessionCreated,
-		},
 		{
 			name: "POST /v1/templates", withK8s: true,
 			request: func(ns string) (string, string, string) {
@@ -241,9 +217,9 @@ func TestWMUnsyncedAdmissionFailsClosed(t *testing.T) {
 }
 
 func TestWMWithoutSelectorAdmitsEveryNamespace(t *testing.T) {
-	rig := newWMRig(t, nil, false)
-	w := rig.serve(http.MethodPost, "/v1/code-interpreter", `{"name":"tmpl","namespace":"anything"}`)
-	if w.Code != http.StatusOK || rig.sessions(t) != 1 {
+	rig := newWMRig(t, nil, true)
+	w := rig.serve(http.MethodPost, "/v1/templates", `{"name":"new","namespace":"anything",`+templateSpec+`}`)
+	if w.Code != http.StatusCreated || !rig.templateExists(t, "anything", "new") {
 		t.Fatalf("no selector must keep today's behaviour: %d %s", w.Code, w.Body)
 	}
 }

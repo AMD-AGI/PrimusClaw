@@ -259,19 +259,36 @@ func validatePodIP(pod *corev1.Pod) (string, error) {
 // and waits for the Pod to be Running, returning its IP.
 // Resource configuration is read from the CodeInterpreter template.
 // Safe parameters can be overridden via the overrides argument.
+// sessionID is written as the session-id annotation; "" uses namespace/name.
 func (c *K8sSandboxCreator) CreateSandbox(
 	ctx context.Context,
 	ciName string,
 	namespace string,
+	sessionID string,
 	user *UserIdentity,
 	overrides *SandboxOverrides,
 ) (*SandboxResult, error) {
-	// Look up CodeInterpreter
+	return c.CreateSandboxIn(ctx, ciName, namespace, namespace, sessionID, user, overrides)
+}
+
+// CreateSandboxIn creates a Sandbox in sandboxNamespace from the CodeInterpreter
+// ciName in templateNamespace and waits for its Pod, as CreateSandbox does.
+// A WarmPool is used only when both namespaces are the same.
+func (c *K8sSandboxCreator) CreateSandboxIn(
+	ctx context.Context,
+	ciName string,
+	templateNamespace string,
+	sandboxNamespace string,
+	sessionID string,
+	user *UserIdentity,
+	overrides *SandboxOverrides,
+) (*SandboxResult, error) {
+	namespace := sandboxNamespace
 	ci := &runtimev1alpha1.CodeInterpreter{}
 	if err := c.client.Get(ctx,
-		types.NamespacedName{Name: ciName, Namespace: namespace}, ci); err != nil {
+		types.NamespacedName{Name: ciName, Namespace: templateNamespace}, ci); err != nil {
 		if k8serrors.IsNotFound(err) {
-			return nil, fmt.Errorf("%w: CodeInterpreter %q not found in namespace %q", ErrTemplateNotFound, ciName, namespace)
+			return nil, fmt.Errorf("%w: CodeInterpreter %q not found in namespace %q", ErrTemplateNotFound, ciName, templateNamespace)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
 	}
@@ -280,11 +297,13 @@ func (c *K8sSandboxCreator) CreateSandbox(
 	// Note: CodeInterpreter names must NOT contain dots (e.g. use "python-311-runc"
 	// instead of "python-3.11-runc") to satisfy DNS-1035 Service naming rules.
 	sandboxName := ciName + "-" + randString(8)
-	sessionID := api.FormatSandboxID(namespace, sandboxName)
+	if sessionID == "" {
+		sessionID = api.FormatSandboxID(namespace, sandboxName)
+	}
 
 	var result *SandboxResult
 	var err error
-	if ci.Spec.WarmPoolSize != nil && *ci.Spec.WarmPoolSize > 0 {
+	if ci.Spec.WarmPoolSize != nil && *ci.Spec.WarmPoolSize > 0 && templateNamespace == sandboxNamespace {
 		result, err = c.createViaClaim(ctx, ci, sandboxName, sessionID, user, overrides)
 	} else {
 		result, err = c.createDirect(ctx, ci, sandboxName, namespace, sessionID, user, overrides)
@@ -1061,7 +1080,32 @@ func randString(n int) string {
 	return string(b)
 }
 
-// DeleteSandbox deletes the Sandbox object (Pod is cascade-deleted by controller).
+// SetShutdownTime moves the shutdown time of the Sandbox name in namespace to
+// at, and that of the SandboxClaim of the same name when one exists.
+func (c *K8sSandboxCreator) SetShutdownTime(ctx context.Context, namespace, name string, at time.Time) error {
+	key := types.NamespacedName{Name: name, Namespace: namespace}
+	shutdown := metav1.NewTime(at)
+	sb := &sandboxv1alpha1.Sandbox{}
+	if err := c.client.Get(ctx, key, sb); err != nil {
+		return err
+	}
+	sbPatch := ctrlclient.MergeFrom(sb.DeepCopy())
+	sb.Spec.ShutdownTime = &shutdown
+	if err := c.client.Patch(ctx, sb, sbPatch); err != nil {
+		return err
+	}
+	claim := &extensionsv1alpha1.SandboxClaim{}
+	if err := c.client.Get(ctx, key, claim); err != nil {
+		return ctrlclient.IgnoreNotFound(err)
+	}
+	claimPatch := ctrlclient.MergeFrom(claim.DeepCopy())
+	if claim.Spec.Lifecycle == nil {
+		claim.Spec.Lifecycle = &extensionsv1alpha1.Lifecycle{ShutdownPolicy: extensionsv1alpha1.ShutdownPolicyDelete}
+	}
+	claim.Spec.Lifecycle.ShutdownTime = &shutdown
+	return c.client.Patch(ctx, claim, claimPatch)
+}
+
 // DeleteSandbox deletes a Sandbox object (Pod is cascade-deleted by controller).
 func (c *K8sSandboxCreator) DeleteSandbox(ctx context.Context, info *store.SandboxInfo) error {
 	sandbox := &sandboxv1alpha1.Sandbox{}
@@ -1370,10 +1414,17 @@ func applyOverrides(
 		}
 	}
 
-	// 5. Labels: merge (reject system prefix and the SaFE privileged label)
+	// 5. Labels: merge onto the Sandbox and its Pod (reject system prefix and
+	// the SaFE privileged label)
 	for k, v := range overrides.Labels {
 		if !strings.HasPrefix(k, systemAnnotationPrefix) && k != privilegedSandboxLabel {
 			sandboxLabels[k] = v
+			if podTemplate.ObjectMeta.Labels == nil {
+				podTemplate.ObjectMeta.Labels = map[string]string{}
+			}
+			if _, set := podTemplate.ObjectMeta.Labels[k]; !set {
+				podTemplate.ObjectMeta.Labels[k] = v
+			}
 		}
 	}
 

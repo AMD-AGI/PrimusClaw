@@ -455,7 +455,7 @@ describe("an administrator signed in through the provider reaches the admin page
   });
 
   const page = async (token: string) => {
-    const r = await fetch(`${base}/v1/admin/sandbox/sessions`, { headers: { authorization: `Bearer ${token}` } });
+    const r = await fetch(`${base}/v1/admin/sandbox/templates`, { headers: { authorization: `Bearer ${token}` } });
     return { status: r.status, body: await r.json().catch(() => null) as any };
   };
 

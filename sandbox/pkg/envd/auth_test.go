@@ -89,6 +89,31 @@ func TestSealedLegacyMiddlewareRejectsAPIRoutes(t *testing.T) {
 	}
 }
 
+// TestSealedLegacyMiddlewareAllowsMetricsRead checks that a sealed token reads
+// the metrics samples and still reaches no other legacy route.
+func TestSealedLegacyMiddlewareAllowsMetricsRead(t *testing.T) {
+	handler := (&Server{}).sealedLegacyMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/api/metrics", http.StatusNoContent},
+		{http.MethodPost, "/api/metrics", http.StatusForbidden},
+		{http.MethodPost, "/api/execute", http.StatusForbidden},
+		{http.MethodGet, "/api/metrics/../files", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req = req.WithContext(e2bapi.WithRequestPolicy(req.Context(), e2bapi.RequestPolicy{Sealed: true}))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s %s status=%d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
+}
+
 // TestHandlerCapturesOnlyAuthenticatedTokens checks which bearer envd keeps for
 // its calls to Workload Manager: the newest one Router-signed for this sandbox,
 // and never one from the public health check.

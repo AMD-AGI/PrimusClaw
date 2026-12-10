@@ -7,8 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -302,38 +300,6 @@ func TestGCScansPastFailedFirstPage(t *testing.T) {
 	}
 	if _, err := base.GetSandboxBySessionID(context.Background(), "sbx-100"); err == nil {
 		t.Fatal("record after the old first page was not collected")
-	}
-}
-
-func TestNativeDeleteRemovesSafeWorkload(t *testing.T) {
-	st := store.NewMemoryStore()
-	if err := st.StoreSandbox(context.Background(), &store.SandboxInfo{
-		Kind: store.WorkloadKind, SessionID: "sbx-1", SandboxName: "sbx-1",
-		Namespace: "project1-dev", Status: "running",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	obj := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "amd.com/v1",
-		"kind":       "Workload",
-		"metadata":   map[string]any{"name": "sbx-1"},
-	}}
-	dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
-		workloadGVR: "WorkloadList",
-	}, obj)
-	srv := New(DefaultConfig(), st).WithSafeWorkloads(NewSafeWorkloadCreator(dc, nil))
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodDelete, "/v1/code-interpreter/sessions/sbx-1", nil)
-	srv.router.ServeHTTP(w, req)
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-	}
-	_, err := dc.Resource(workloadGVR).Get(context.Background(), "sbx-1", metav1.GetOptions{})
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("workload still present: %v", err)
-	}
-	if _, err := st.GetSandboxBySessionID(context.Background(), "sbx-1"); err == nil {
-		t.Fatal("session still present")
 	}
 }
 

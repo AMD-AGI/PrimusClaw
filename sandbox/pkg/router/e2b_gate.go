@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -30,6 +31,31 @@ func (s *Server) WithGrants(svc *grant.Service) *Server {
 	return s
 }
 
+const (
+	// extFilesPrefix is the public path of the envd file API.
+	extFilesPrefix = "/ext/v1/files"
+	// envdFilesPrefix is the envd path of the file API; the E2B data plane does not serve it.
+	envdFilesPrefix = "/api/files"
+)
+
+// underPrefix reports whether path is prefix or a path below it.
+func underPrefix(path, prefix string) bool {
+	return path == prefix || strings.HasPrefix(path, prefix+"/")
+}
+
+// rewriteExtFiles maps an /ext/v1/files path to the envd /api/files path.
+func rewriteExtFiles(r *http.Request) {
+	u := r.URL
+	if !underPrefix(u.Path, extFilesPrefix) {
+		return
+	}
+	u.Path = envdFilesPrefix + strings.TrimPrefix(u.Path, extFilesPrefix)
+	if u.RawPath != "" {
+		u.RawPath = envdFilesPrefix + strings.TrimPrefix(u.RawPath, extFilesPrefix)
+	}
+	r.RequestURI = u.RequestURI()
+}
+
 // e2bAccessGate handles a request that carries both E2B data-plane headers.
 // Other requests continue to the existing routes.
 func (s *Server) e2bAccessGate(c *gin.Context) {
@@ -39,6 +65,12 @@ func (s *Server) e2bAccessGate(c *gin.Context) {
 		c.Next()
 		return
 	}
+	if underPrefix(c.Request.URL.Path, envdFilesPrefix) {
+		writeGate(c, http.StatusNotFound, "not_found", "the file API is served under "+extFilesPrefix)
+		c.Abort()
+		return
+	}
+	rewriteExtFiles(c.Request)
 	if s.grants == nil {
 		writeGate(c, http.StatusServiceUnavailable, "sandbox_unavailable", "grant service is not configured")
 		c.Abort()
@@ -102,6 +134,17 @@ func (s *Server) proxyE2B(c *gin.Context) {
 		return
 	}
 	s.proxyToWM(c)
+}
+
+// proxyE2BAs returns a handler that forwards the request as method on
+// /sandboxes/{sandboxID}+suffix, the standard E2B route of an alias.
+func (s *Server) proxyE2BAs(method, suffix string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Method = method
+		c.Request.URL.Path = "/sandboxes/" + c.Param("sandboxID") + suffix
+		c.Request.URL.RawPath = ""
+		s.proxyE2B(c)
+	}
 }
 
 func (s *Server) proxyEnvD(c *gin.Context, info *store.SandboxInfo, ref runtimev1alpha1.GrantSandboxRef) {

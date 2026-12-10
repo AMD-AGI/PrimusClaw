@@ -1,0 +1,160 @@
+# Egress Control Guide
+
+Egress control restricts the outbound traffic of a running sandbox to the LLM gateway hosts and opens it again on request. This guide shows how a user turns it on for a template, switches the policy of a sandbox, and checks the result. The reference for the routes and the Pod behavior is [Egress control](E2B.md#egress-control) in E2B.md.
+
+This page uses these placeholders:
+
+| Placeholder | Meaning |
+|---|---|
+| `<safe-host>` | Public SaFE host that serves the control plane |
+| `<workspace-id>` | SaFE workspace the template and the sandbox belong to |
+| `<control-plane-namespace>` | Namespace that holds user templates |
+| `<llm-host>` | A host listed in `SANDBOX_EGRESS_LLM_HOSTS` on the control plane |
+
+## Policies
+
+| Policy | Outbound traffic |
+|---|---|
+| `default` | Not restricted. A new sandbox starts with this policy. |
+| `llm-only` | TCP only to the hosts in `SANDBOX_EGRESS_LLM_HOSTS`, and DNS to the sandbox nameservers. Other traffic is rejected and open connections are cut. |
+
+Every path of a listed host is reachable under `llm-only`. Traffic to any other host is rejected, whether it addresses the host by name or by IP, over HTTP or HTTPS.
+
+## Requirements
+
+- A SaFE API key (`ak-...`), sent as `X-API-Key`.
+- A workspace that accepts Sandbox workloads and does not run on virtual-kubelet nodes. A sandbox on a virtual-kubelet node has no egress control and refuses a switch with `409 egress_unsupported`.
+- A control plane with `SANDBOX_EGRESS_LLM_HOSTS` set. Without it the control plane refuses `llm-only`.
+- A sandbox Pod template of the cluster whose envd-injector image contains the egress sidecar.
+
+```bash
+export E2B_API_KEY=ak-xxxx
+export E2B_API_URL=https://<safe-host>
+```
+
+## Step 1: Create a template with egress control
+
+Set `egressControl: true` in the template spec. A template name is unique across users and cannot start with `e2b-`.
+
+```bash
+curl -s -X POST "$E2B_API_URL/ext/v1/templates" \
+  -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "my-egress",
+    "workspace": "<workspace-id>",
+    "spec": {
+      "template": {
+        "fromImage": "python:3.11-slim",
+        "egressControl": true,
+        "resources": {
+          "requests": {"cpu": "1", "memory": "2Gi"},
+          "limits": {"cpu": "2", "memory": "4Gi"}
+        }
+      }
+    }
+  }'
+```
+
+The response status is `201`. Sandboxes created from the template afterwards carry the egress sidecar.
+
+## Step 2: Create a sandbox
+
+```bash
+curl -s -X POST "$E2B_API_URL/sandboxes" \
+  -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "templateID": "my-egress",
+    "timeout": 600,
+    "metadata": {"agent-sandbox.io/workspace": "<workspace-id>"}
+  }'
+```
+
+The response carries `sandboxID`.
+
+```bash
+export SBX_ID=sbx-xxxx
+```
+
+## Step 3: Switch the policy
+
+A sandbox starts with open egress. Set `llm-only` before running code that must not reach other hosts.
+
+```bash
+curl -s -X PUT "$E2B_API_URL/ext/v1/sandboxes/$SBX_ID/network" \
+  -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
+  -d '{"policy": "llm-only"}'
+```
+
+Read the current state:
+
+```bash
+curl -s "$E2B_API_URL/ext/v1/sandboxes/$SBX_ID/network" -H "X-API-Key: $E2B_API_KEY"
+```
+
+The response is `{"policy": "llm-only", "version": 1, "supported": true}`. `version` increases with every switch. `supported: false` means the sandbox has no egress control.
+
+Open egress again:
+
+```bash
+curl -s -X PUT "$E2B_API_URL/ext/v1/sandboxes/$SBX_ID/network" \
+  -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
+  -d '{"policy": "default"}'
+```
+
+A Workload session takes the same switch with `PATCH /v1/sandbox/sessions/{id}/policy` (see [API.md](API.md#egress-control)).
+
+## Step 4: Verify
+
+Run these commands in the sandbox, for example with the E2B SDK `sbx.commands.run`:
+
+```bash
+# An LLM host: the request reaches the server and returns an HTTP status
+curl -sS -m 8 -o /dev/null -w "%{http_code}\n" https://<llm-host>/
+
+# Any other host under llm-only: the connection is reset
+curl -sS -m 8 -o /dev/null https://example.com/
+```
+
+A TCP connect to a rejected host can still succeed, because the transparent proxy accepts the connection and then decides by host name. Check with an HTTP request, not with a bare connect.
+
+## Change an existing template
+
+A user template is updated with `PUT /ext/v1/templates/<control-plane-namespace>/<name>`. The spec is replaced as a whole, so read the template first, change `egressControl`, and send the complete spec.
+
+```bash
+curl -s "$E2B_API_URL/ext/v1/templates/<control-plane-namespace>/my-egress" \
+  -H "X-API-Key: $E2B_API_KEY"
+
+curl -s -X PUT "$E2B_API_URL/ext/v1/templates/<control-plane-namespace>/my-egress" \
+  -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "spec": {
+      "template": {
+        "fromImage": "python:3.11-slim",
+        "egressControl": true,
+        "resources": {
+          "requests": {"cpu": "1", "memory": "2Gi"},
+          "limits": {"cpu": "2", "memory": "4Gi"}
+        }
+      }
+    }
+  }'
+```
+
+A change applies to sandboxes created afterwards. A running sandbox keeps the egress setting it was created with, and the egress-control annotation of its Workload cannot change. A sandbox created without `egressControl` is replaced by a new sandbox from the updated template.
+
+## Errors
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `invalid_policy` | The policy is neither `llm-only` nor `default` |
+| 404 | `sandbox_not_found` | The sandbox does not exist or belongs to another caller |
+| 409 | `egress_unsupported` | The sandbox has no egress control |
+| 501 | `egress_unavailable` | The control plane has no egress control configured |
+| 503 | `sandbox_unavailable` | The sandbox did not confirm the change. The policy is recorded and applied with the next request to the sandbox. Read the state again or repeat the call. |
+
+## Behavior notes
+
+- A recreated Pod (eviction, reschedule) starts with open egress and version 0. The recorded policy is applied again with the next Router request or the next `GET /ext/v1/sandboxes/{id}/network`.
+- Packages needed at run time are installed in the template steps, or while the policy is `default`.
+- The owner of a sandbox and a `system-admin` identity key may read and switch the policy. Another key gets `404 sandbox_not_found`.

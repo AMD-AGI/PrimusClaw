@@ -242,6 +242,44 @@ describe("N base merged", () => {
   });
 });
 
+describe("N11 coverage sent ahead in a re-review", () => {
+  test("N11 it is judged against the scope the final call uses, and the changed files are read once", async () => {
+    await env();
+    e.gh.files = [
+      { filename: "src/app.ts", status: "modified", additions: 4, deletions: 1, patch: PR_PATCH },
+      { filename: "src/other.ts", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n x\n+y" },
+    ];
+    e.gh.pr.changed_files = 2;
+    const filesReads = () => e.gh.calls.filter((c) => c.method === "GET" && c.path === "/repos/AMD-AGI/demo/pulls/7/files").length;
+    const before = filesReads();
+    const o = await e.service.addCoverage(e.actor, { pr: PR, head_sha: HEAD, coverage: [{ path: "src/app.ts", status: "reviewed" }] });
+    assert.equal(o.isError, false, o.text);
+    assert.deepEqual([(o.body.coverage as any).required, (o.body.coverage as any).missing], [1, 0], "the change since the last head is one file");
+    assert.equal(filesReads() - before, 1, "and the list of the changed files was read once, not once for the scope and once for the list");
+    const outside = await e.service.addCoverage(e.actor, { pr: PR, head_sha: HEAD, coverage: [{ path: "src/other.ts", status: "reviewed" }] });
+    assert.equal(outside.body.reason, "coverage_entries_refused", "a file outside that scope is not one of the files to conclude on");
+  });
+});
+
+describe("N12 a re-review sent again after it was posted", () => {
+  test("N12 is found by the comments it posted, those that repeat an open finding left out, whatever coverage says by then", async () => {
+    await env();
+    const reviewed = [{ path: "src/app.ts", status: "reviewed" }];
+    const comments = [{ path: "src/app.ts", line: 3, body: "c_fixed is\n  still   wrong" }, { path: "src/app.ts", line: 4, body: "d_new_issue leaks" }];
+    assert.equal((await e.service.addCoverage(e.actor, { pr: PR, head_sha: HEAD, coverage: reviewed, review: "r1", comments })).isError, false);
+    const args = { pr: PR, head_sha: HEAD, event: "APPROVE", body: "Two things, and neither blocks.", risk_judgement: LOW, staged_review: "r1", coverage: [] };
+    const first = await e.service.submitReview(e.actor, args);
+    assert.equal(first.body.status, "submitted", first.text);
+    const posted = () => e.gh.writes.filter((w) => w.path === "/repos/AMD-AGI/demo/pulls/7/reviews");
+    assert.deepEqual(posted()[0]?.body.comments.map((c: any) => c.line), [4], "the finding that repeats an open one is said in the body, not posted again");
+    // The answer was lost, and before the retry the file was said to be skipped.
+    assert.equal((await e.service.addCoverage(e.actor, { pr: PR, head_sha: HEAD, coverage: [{ path: "src/app.ts", status: "skipped", note: "not read after all" }] })).isError, false);
+    const retry = await e.service.submitReview(e.actor, args);
+    assert.equal(retry.body.status, "already_submitted", retry.text);
+    assert.equal(posted().length, 1);
+  });
+});
+
 describe("T gh_thread_resolve", () => {
   test("T1 resolves a thread the last review recorded and the acting user's account opened", async () => {
     await env();

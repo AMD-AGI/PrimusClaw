@@ -7,6 +7,7 @@
  */
 export * from "./views.js";
 export { REVIEW_MODE_NAMES, isReviewMode, type ReviewMode } from "./review-turn.js";
+export { pullsWritten } from "./intent-check.js";
 export { connectionsText, UNKNOWN, type ConnectionsInput } from "./connect/connections.js";
 export { GithubReview } from "./service/github-review.js";
 export { ReviewHandoffAction, type HandoffActionDeps } from "./service/handoff-action.js";

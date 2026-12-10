@@ -418,9 +418,55 @@ func TestSystemAdminReachesEverySandbox(t *testing.T) {
 	}
 }
 
+func TestReadonlyAdminListsEverySandbox(t *testing.T) {
+	plane, _, keys := testPlane(t, 3600, []int32{1}, 2)
+	policy := samplePolicy()
+	policy.Default = nil
+	policy.Owners = nil
+	if err := plane.grants.SetOwnerPolicy(context.Background(), policy); err != nil {
+		t.Fatal(err)
+	}
+	plane.identity = &fakeIntrospector{tokens: map[string]identity.Token{
+		"ak-alice": {Subject: "u-1"},
+		"ak-ro":    {Subject: "u-7", Roles: []string{"system-admin-readonly"}},
+	}}
+	ctx := context.Background()
+
+	claw, _, err := plane.Create(ctx, keys["dev"], CreateBody{TemplateID: "runner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, _, err := plane.Create(ctx, "ak-alice", CreateBody{TemplateID: "runner", Timeout: 3600, Metadata: map[string]string{workspaceMetadata: "lab"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := plane.List(ctx, "ak-ro", "", "", "", 0); err != nil || len(got.Sandboxes) != 0 {
+		t.Fatalf("readonly default list = %+v %v", got, err)
+	}
+	list, err := plane.ListExtended(ctx, "ak-ro", url.Values{scopeMetadata: {scopeAll}}.Encode(), "", "", 0)
+	if err != nil || len(list.Sandboxes) != 2 {
+		t.Fatalf("readonly list = %+v %v", list, err)
+	}
+	owners := map[string]string{}
+	for _, sb := range list.Sandboxes {
+		owners[sb.SandboxID] = sb.Metadata[ownerUserMetadata]
+	}
+	if owners[claw.SandboxID] != "u-123" || owners[alice.SandboxID] != "u-1" {
+		t.Fatalf("readonly list owners = %v", owners)
+	}
+
+	if _, err := plane.Get(ctx, "ak-ro", alice.SandboxID); opReason(err) != "sandbox_not_found" {
+		t.Fatalf("readonly get err = %v", err)
+	}
+	if err := plane.Kill(ctx, "ak-ro", alice.SandboxID); opReason(err) != "sandbox_not_found" {
+		t.Fatalf("readonly kill err = %v", err)
+	}
+}
+
 func TestCallerCannotSetOwnerMetadata(t *testing.T) {
-	if md := callerMetadata(map[string]string{ownerUserMetadata: "u-1", "team": "a"}); len(md) != 1 || md["team"] != "a" {
-		t.Fatalf("metadata = %v", md)
+	if err := checkCallerMetadata(map[string]string{ownerUserMetadata: "u-1", "team": "a"}); !grant.IsReason(err, "metadata_reserved") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

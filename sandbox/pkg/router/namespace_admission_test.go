@@ -58,16 +58,14 @@ func newAdmitter(t *testing.T, synced bool) *nsadmission.Admitter {
 }
 
 // recordingSessionManager records every lookup, so a test can prove the
-// admission check ran before the session layer -- which is where an
-// auto-create would happen.
+// admission check ran before the session layer.
 type recordingSessionManager struct {
 	mu    sync.Mutex
 	calls []string // "namespace|sessionID"
 	info  *store.SandboxInfo
 }
 
-// GetSandboxBySession mirrors the real manager's namespace handling: an
-// auto-create (no session ID) makes a sandbox in the URL namespace, while a
+// GetSandboxBySession mirrors the real manager's namespace handling: a
 // session ID resolves to its sandbox wherever that lives (m.info.Namespace),
 // whatever namespace the URL names.
 func (m *recordingSessionManager) GetSandboxBySession(_ context.Context, sessionID, namespace, _, _ string) (*store.SandboxInfo, error) {
@@ -75,9 +73,6 @@ func (m *recordingSessionManager) GetSandboxBySession(_ context.Context, session
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, namespace+"|"+sessionID)
 	info := *m.info
-	if sessionID == "" {
-		info.Namespace = namespace
-	}
 	return &info, nil
 }
 
@@ -139,9 +134,6 @@ type invokeCase struct {
 func invokeCases(port string) []invokeCase {
 	return []invokeCase{
 		{"invocation with session", http.MethodPost, "/api/execute", "sid-1"},
-		// The auto-create path: POST with no x-session-id makes the session
-		// manager create a sandbox.
-		{"invocation without session (auto-create)", http.MethodPost, "/api/execute", ""},
 		{"port proxy", http.MethodGet, "/proxy/" + port + "/mcp", "sid-1"},
 	}
 }
@@ -203,17 +195,20 @@ func assertNotAdmitted(t *testing.T, code int, body map[string]any) {
 	}
 }
 
-// Without a session ID the request would create a sandbox in the URL
-// namespace, so that namespace is judged before the session layer is touched.
-func TestInvokeAutoCreateInDeniedNamespaceGets403BeforeSessionLayer(t *testing.T) {
+// An invocation without a session ID is judged on the URL namespace first and
+// is then refused with 400: it never reaches the session layer.
+func TestInvokeWithoutSessionNeverReachesSessionLayer(t *testing.T) {
 	rig := newAdmissionRig(t, newAdmitter(t, true))
-	tc := invokeCase{"auto-create", http.MethodPost, "/api/execute", ""}
+	tc := invokeCase{"no session", http.MethodPost, "/api/execute", ""}
 	for _, ns := range []string{"denied", "does-not-exist"} {
 		code, body := rig.do(t, tc, ns)
 		assertNotAdmitted(t, code, body)
 	}
+	if code, body := rig.do(t, tc, "admitted"); code != http.StatusBadRequest {
+		t.Fatalf("got %d %v, want 400", code, body)
+	}
 	if calls := rig.sessions.Calls(); len(calls) != 0 {
-		t.Fatalf("a denied namespace reached the session layer (auto-create): %v", calls)
+		t.Fatalf("an invocation without a session reached the session layer: %v", calls)
 	}
 	if n := rig.upstream.Load(); n != 0 {
 		t.Fatalf("a denied namespace reached the sandbox %d times", n)
@@ -281,13 +276,6 @@ func TestInvokeUnsyncedAdmissionFailsClosed(t *testing.T) {
 			}
 		})
 	}
-	// Session requests are looked up (read-only) and then refused; the
-	// auto-create never reaches the session layer.
-	for _, call := range rig.sessions.Calls() {
-		if strings.HasSuffix(call, "|") {
-			t.Fatalf("an unsynced cache let an auto-create through: %v", rig.sessions.Calls())
-		}
-	}
 	if n := rig.upstream.Load(); n != 0 {
 		t.Fatalf("an unsynced cache let %d requests reach the sandbox", n)
 	}
@@ -318,58 +306,5 @@ func TestReadinessWaitsForNamespaceCache(t *testing.T) {
 	s.cfg.Namespaces = newAdmitter(t, true)
 	if w := get(t, s, "/health/ready"); w.Code != http.StatusOK {
 		t.Fatalf("synced namespace cache: ready = %d, want 200", w.Code)
-	}
-}
-
-// On the auto-create path the Workload Manager makes the admission decision
-// too; its 403 and 503 must reach the client with their status, body and
-// Retry-After, not as a 502.
-func TestInvokeAutoCreateRelaysWorkloadManagerRefusal(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	cases := []struct {
-		status     int
-		body       string
-		retryAfter string
-	}{
-		{http.StatusForbidden, `{"code":"namespace_not_admitted","error":"namespace \"x\" is not served by this deployment"}`, ""},
-		{http.StatusServiceUnavailable, `{"code":"namespace_admission_unavailable","error":"namespace admission is not ready, retry later"}`, "1"},
-	}
-	for _, tc := range cases {
-		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
-			wm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if tc.retryAfter != "" {
-					w.Header().Set("Retry-After", tc.retryAfter)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer wm.Close()
-			s := &Server{
-				cfg:            Config{},
-				store:          store.NewMemoryStore(),
-				sessionManager: &defaultSessionManager{wmURL: wm.URL, httpClient: wm.Client()},
-			}
-			s.setupRoutes()
-			ts := httptest.NewServer(s.engine)
-			defer ts.Close()
-
-			resp, err := ts.Client().Post(ts.URL+"/v1/namespaces/x/code-interpreters/ci/invocations/api/execute",
-				"application/json", strings.NewReader(`{"command":["true"]}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			var got map[string]any
-			_ = json.NewDecoder(resp.Body).Decode(&got)
-			var want map[string]any
-			_ = json.Unmarshal([]byte(tc.body), &want)
-			if resp.StatusCode != tc.status || got["code"] != want["code"] {
-				t.Fatalf("got %d %v, want %d %v", resp.StatusCode, got, tc.status, want)
-			}
-			if resp.Header.Get("Retry-After") != tc.retryAfter {
-				t.Fatalf("Retry-After = %q, want %q", resp.Header.Get("Retry-After"), tc.retryAfter)
-			}
-		})
 	}
 }

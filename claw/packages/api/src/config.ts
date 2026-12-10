@@ -19,7 +19,7 @@ import {
   type ReasoningEffort,
   type RunLeaseTiming,
 } from "@claw/protocol";
-import { readIntSetting, type IntSettingBounds } from "@claw/utils";
+import { readDecisionConfig, readIntSetting, type IntSettingBounds } from "@claw/utils";
 import { readApiBackground } from "./startup/background.js";
 
 /**
@@ -519,6 +519,13 @@ export const CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN = envInt("CODE_CHANGE_EXPIRY_
 export const MEMORY_LLM_MODEL = env("MEMORY_LLM_MODEL", env("DEFAULT_MODEL", "claude-opus-4-6"));
 export const MEMORY_LLM_API_KEY = env("MEMORY_LLM_API_KEY", env("ANTHROPIC_AUTH_TOKEN", env("ANTHROPIC_API_KEY")));
 export const MEMORY_LLM_BASE_URL = env("MEMORY_LLM_BASE_URL", env("ANTHROPIC_BASE_URL"));
+
+// --- Decision models (@claw/utils, decision/) ---
+// DECISION_MODEL (blank: off) and DECISION_LIVE (the scenarios whose decision is used; the others shadow), read the same
+// way by Brain. An entry that names no scenario is left out and reported at start-up.
+export const DECISION_CONFIG = readDecisionConfig(process.env);
+for (const problem of DECISION_CONFIG.problems) reportSettingProblem(problem);
+
 export type LlmApiStyle = "anthropic" | "openai";
 // Keep this value raw: auth/byok.ts uses the configured source to determine
 // the gateway protocol, so falling back to ANTHROPIC_BASE_URL here would

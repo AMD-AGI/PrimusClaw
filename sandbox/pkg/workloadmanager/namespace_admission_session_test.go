@@ -66,8 +66,6 @@ func sessionRoutes() []sessionRoute {
 		return info != nil && info.PolicyVersion == 0
 	}
 	return []sessionRoute{
-		{"GET session", http.MethodGet, "/v1/code-interpreter/sessions/%s", "", http.StatusOK, present},
-		{"DELETE session", http.MethodDelete, "/v1/code-interpreter/sessions/%s", "", http.StatusNoContent, present},
 		{"GET policy", http.MethodGet, "/v1/sandbox/sessions/%s/policy", "", http.StatusOK, present},
 		{"PATCH policy", http.MethodPatch, "/v1/sandbox/sessions/%s/policy", `{"policyMode":"audit"}`, http.StatusOK, policyUnchanged},
 		{"GET logs", http.MethodGet, "/v1/sandbox/sessions/%s/logs", "", http.StatusOK, present},

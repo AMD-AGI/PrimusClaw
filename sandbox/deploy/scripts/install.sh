@@ -30,7 +30,7 @@
 #   TEMPLATES_VARIANT=default                 # default | kata (both use default-templates.yaml)
 #   IDENTITY_INTROSPECT_URL=                  # set to enable /v1 authentication (recommended)
 #   NAMESPACE_SELECTOR=                       # label selector of the namespaces the Router serves; with IDENTITY_INTROSPECT_URL
-#                                             # and INGRESS_HOST the host also serves /v1/templates and /v1/namespaces/
+#                                             # and INGRESS_HOST the host also serves /ext/v1/templates and /v1/namespaces/
 #   E2B_LABEL_KEY_PREFIXES=                   # comma-separated Workload label keys an E2B create may set, e.g. primus-claw/,team
 #   E2B_OWNER_POLICY_CONFIGMAP=               # ConfigMap (key policy.json) of the E2B owner policy; requires IDENTITY_INTROSPECT_URL
 #   CONTROLPLANE_REPLICAS=                    # control plane replicas; unset keeps the chart default
@@ -58,6 +58,9 @@
 #   EGRESS_ENABLED=true                       # enable EnvD egress enforcement
 #   EGRESS_EXTRA_BLOCKED_CIDRS=               # comma-separated additional CIDRs
 #                                             # one of the two above MUST be provided
+#   SANDBOX_EGRESS_LLM_HOSTS=                 # comma-separated hosts (or *.name wildcards) egress-controlled sandboxes may reach
+#                                             # under llm-only; unset = the hosts of Ingress conductor-litellm in namespace
+#                                             # primus-safe (SaFE deployments), if present
 #   CONTROLPLANE_INGRESS_CIDRS=               # comma-separated CIDRs the control plane also admits
 #                                             # (host-network gateways, node overlay addresses; see
 #                                             # controlplane.networkPolicy in values.yaml). Unset = pods only
@@ -135,6 +138,7 @@ HELM_INSTALL_DIR="${HELM_INSTALL_DIR:-${HOME}/.local/bin}"
 DRY_RUN="${DRY_RUN:-false}"
 EGRESS_ENABLED="${EGRESS_ENABLED:-true}"
 EGRESS_EXTRA_BLOCKED_CIDRS="${EGRESS_EXTRA_BLOCKED_CIDRS:-}"
+SANDBOX_EGRESS_LLM_HOSTS="${SANDBOX_EGRESS_LLM_HOSTS:-}"
 CONTROLPLANE_INGRESS_CIDRS="${CONTROLPLANE_INGRESS_CIDRS:-}"
 SANDBOX_EXTRA_CA_CONFIGMAP="${SANDBOX_EXTRA_CA_CONFIGMAP:-}"
 SANDBOX_EXTRA_CA_NAMESPACES="${SANDBOX_EXTRA_CA_NAMESPACES:-default}"
@@ -282,6 +286,53 @@ dns_name_ok() {
         domain) [[ "${value}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] ;;
         *) return 1 ;;
     esac
+}
+
+# egress_llm_host_ok reports whether a host is a DNS name or a one-level wildcard (*.name).
+egress_llm_host_ok() {
+    dns_name_ok "${1#\*.}" domain
+}
+
+# resolve_egress_llm_hosts normalizes SANDBOX_EGRESS_LLM_HOSTS: each item is trimmed, lowercased and
+# listed once, and is a DNS name or a one-level wildcard (*.example.com), as the Router and envd accept.
+# When it is unset, the hosts come from the LiteLLM Ingress of a SaFE deployment (conductor-litellm in
+# primus-safe). An invalid item of an explicit value is an error; an invalid Ingress host is skipped.
+# A failure to read the Ingress leaves the hosts empty and the install goes on.
+resolve_egress_llm_hosts() {
+    local explicit=false raw item host hosts=() seen=","
+    if [[ -n "${SANDBOX_EGRESS_LLM_HOSTS}" ]]; then
+        explicit=true
+        raw="${SANDBOX_EGRESS_LLM_HOSTS//,/$'\n'}"
+    elif ! raw="$(kubectl -n primus-safe get ingress conductor-litellm --ignore-not-found \
+            -o jsonpath='{range .spec.rules[*]}{.host}{"\n"}{end}')"; then
+        warn "Could not read Ingress conductor-litellm in primus-safe; the install continues without egress LLM hosts and the release's controlplane.config.egressLlmHosts becomes empty. Rerun with SANDBOX_EGRESS_LLM_HOSTS set to keep them"
+        raw=""
+    fi
+    while IFS= read -r item; do
+        host="${item#"${item%%[![:space:]]*}"}"
+        host="${host%"${host##*[![:space:]]}"}"
+        host="$(printf '%s' "${host}" | tr 'A-Z' 'a-z')"
+        [[ -n "${host}" ]] || continue
+        if ! egress_llm_host_ok "${host}"; then
+            if [[ "${explicit}" == "true" ]]; then
+                err "SANDBOX_EGRESS_LLM_HOSTS must list DNS names or *.name wildcards, got ${host}"
+            fi
+            warn "Skipping Ingress host ${host}: not a DNS name or a *.name wildcard"
+            continue
+        fi
+        if [[ "${seen}" != *",${host},"* ]]; then
+            seen+="${host},"
+            hosts+=("${host}")
+        fi
+    done <<< "${raw}"
+    if (( ${#hosts[@]} )); then
+        SANDBOX_EGRESS_LLM_HOSTS="$(IFS=,; echo "${hosts[*]}")"
+        if [[ "${explicit}" != "true" ]]; then
+            log "Egress LLM hosts taken from Ingress conductor-litellm: ${SANDBOX_EGRESS_LLM_HOSTS}"
+        fi
+    else
+        SANDBOX_EGRESS_LLM_HOSTS=""
+    fi
 }
 
 # validate_image_list checks a comma-separated list of distinct container image references named by var.
@@ -697,6 +748,7 @@ if [[ "${DRY_RUN}" != "true" ]]; then
 fi
 ensure_helm
 kubectl cluster-info >/dev/null 2>&1 || err "kubectl cannot reach cluster, check kubeconfig/context"
+resolve_egress_llm_hosts
 
 CTX="$(kubectl config current-context 2>/dev/null || echo '<unknown>')"
 
@@ -744,6 +796,7 @@ log "Release:         ${RELEASE}"
 log "Image:           ${CONTROLPLANE_REPOSITORY}:${CONTROLPLANE_TAG}"
 log "Envd injector:   ${ENVD_INJECTOR_IMAGE}"
 log "Envd keys:       ${ENVD_KEY_SOURCE}"
+log "Egress LLM hosts: ${SANDBOX_EGRESS_LLM_HOSTS:-<none>}"
 log "Dry-run:         ${DRY_RUN}"
 
 # ── Step 1: CRDs ──────────────────────────────────────────────────────────────
@@ -952,6 +1005,7 @@ fi
 [[ -n "${IDENTITY_CLIENT_SECRET_NAME}" ]] && HELM_ARGS+=( --set-string "controlplane.config.identity.clientSecret=${IDENTITY_CLIENT_SECRET_NAME}" )
 [[ -n "${SANDBOX_CLUSTER_ID}" ]] && HELM_ARGS+=( --set-string "router.config.clusterId=${SANDBOX_CLUSTER_ID}" )
 [[ -n "${NAMESPACE_SELECTOR}" ]] && HELM_ARGS+=( --set-string "router.config.namespaceSelector=${NAMESPACE_SELECTOR//,/\\,}" )
+[[ -n "${SANDBOX_EGRESS_LLM_HOSTS}" ]] && HELM_ARGS+=( --set-string "controlplane.config.egressLlmHosts=${SANDBOX_EGRESS_LLM_HOSTS//,/\\,}" )
 [[ -n "${E2B_LABEL_KEY_PREFIXES}" ]] && HELM_ARGS+=( --set-string "controlplane.config.e2bLabelKeyPrefixes=${E2B_LABEL_KEY_PREFIXES//,/\\,}" )
 [[ -n "${E2B_OWNER_POLICY_CONFIGMAP}" ]] && HELM_ARGS+=( --set-string "controlplane.config.identity.ownerPolicyConfigMap=${E2B_OWNER_POLICY_CONFIGMAP}" )
 if [[ -n "${CONTROLPLANE_REPLICAS}" ]]; then
@@ -1002,9 +1056,9 @@ if [[ -n "${INGRESS_HOST}" ]]; then
     )
     # The chart refuses public /v1 paths without caller auth and a namespace selector.
     # /v1/namespaces/ is served by router.ingress on the same host.
-    public_paths="/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/api/files,/process.Process,/filesystem.Filesystem"
+    public_paths="/sandboxes,/v2/sandboxes,/ext/v1/sandboxes,/files,/ext/v1/files,/process.Process,/filesystem.Filesystem"
     if router_ingress_enabled; then
-        public_paths+=",/v1/templates"
+        public_paths+=",/ext/v1/templates,/v1/templates"
         HELM_ARGS+=(
             --set "router.ingress.enabled=true"
             --set-string "router.ingress.className=${INGRESS_CLASS}"
@@ -1014,7 +1068,7 @@ if [[ -n "${INGRESS_HOST}" ]]; then
             HELM_ARGS+=( --set-string "router.ingress.annotations.${annotation%%=*}=${annotation#*=}" )
         done
     else
-        warn "the public Ingress serves the E2B routes only; /v1/templates and /v1/namespaces/ need IDENTITY_INTROSPECT_URL and NAMESPACE_SELECTOR"
+        warn "the public Ingress serves the E2B routes only; /ext/v1/templates and /v1/namespaces/ need IDENTITY_INTROSPECT_URL and NAMESPACE_SELECTOR"
     fi
     HELM_ARGS+=( --set "router.publicIngress.paths={${public_paths}}" )
     # An Ingress created by an older installer has no Helm ownership. Adopt it

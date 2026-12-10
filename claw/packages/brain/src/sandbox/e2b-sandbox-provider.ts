@@ -38,6 +38,7 @@ import {
   e2bPendingTimeout,
   e2bPriority,
   e2bQuotaExceeded,
+  e2bRedactBody,
   e2bRequest,
   E2B_EXT_SANDBOXES,
   e2bSandboxUrl,
@@ -307,7 +308,7 @@ export class E2bSandboxProvider implements SandboxProvider {
       // through a credential leaves a prefix no later mask matches, and a
       // multi-line one folded onto a line no longer matches the value sent.
       const sent = requestSecrets(apiKey, params.env);
-      const mask = (text: string): string => redactSecrets(text, sent).text;
+      const mask = (text: string): string => e2bRedactBody(redactSecrets(text, sent).text);
       const errBody = oneLineText(mask(rawBody), 300);
       if (resp.status === 403 && (resp.body.reason === "user_not_in_workspace" || resp.body.code === "user_not_in_workspace")) {
         // The account may not create workloads here. Retrying cannot change

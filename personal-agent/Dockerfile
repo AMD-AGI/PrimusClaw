@@ -60,11 +60,13 @@ ENV NODE_ENV=production
 WORKDIR /app
 # The libpam packages, libzstd1 and zlib1g are already present; naming them makes apt pull the patched builds (libpam
 # 1.5.2-6+deb12u3 for CVE-2025-6020, libzstd1 1.5.4+dfsg2-5+deb12u1 for CVE-2026-124851, zlib1g 1:1.2.13.dfsg-1+deb12u1
-# for CVE-2026-85091) even when the base image has not been rebuilt yet. The image scan reads no ignore file
+# for CVE-2026-85091, util-linux 2.38.1-5+deb12u4 and its libraries for CVE-2026-53613, libc6 2.36-9+deb12u15 for
+# CVE-2026-136270) even when the base image has not been rebuilt yet. The image scan reads no ignore file
 # (.github/scripts/image-scan.sh), so the image has to carry them. Delete the names once the pinned base carries them.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
     libpam0g libpam-modules libpam-modules-bin libpam-runtime libzstd1 zlib1g \
+    bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra libc6 libc-bin \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app /app
 # The base image's global npm (and npx) go: the worker is started with `node` and spawns no package manager, and

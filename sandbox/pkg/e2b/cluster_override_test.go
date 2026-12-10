@@ -285,8 +285,8 @@ func TestClusterCreatePlansRolesAndKeepsTheSSHKeySealed(t *testing.T) {
 		t.Fatalf("replay status=%d err=%v same key=%t", status, err, replayed.SSHPrivateKey == resp.SSHPrivateKey)
 	}
 	connected, err := svc.Connect(context.Background(), key, resp.SandboxID)
-	if err != nil || connected.SSHPrivateKey != resp.SSHPrivateKey {
-		t.Fatalf("connect err=%v same key=%t", err, connected.SSHPrivateKey == resp.SSHPrivateKey)
+	if err != nil || connected.SSHPrivateKey != "" {
+		t.Fatalf("connect err=%v returned key=%t", err, connected.SSHPrivateKey != "")
 	}
 	if len(runner.created) != 1 {
 		t.Fatalf("created=%d", len(runner.created))

@@ -33,11 +33,12 @@ import {
   proofForReviewAfterGreenCi, proofForReviewAfterLapse, proofForReviewAfterNoCall,
   type AttendedProof,
 } from "../github-review/acting-session.js";
+import { isTokenRefusal, reconnectSteps } from "../github-review/credential-refused.js";
 import { isValidPrRef, type PrRef } from "../github-review/github.js";
 import type { StartedReview, StartedReviewForRequester } from "@claw/protocol";
 import { WORKFLOW_SCOPE_REFUSAL, type FollowRequest, type ReviewActor, type ReviewContinuation, type ToolOutcome } from "../github-review/service.js";
 import { readGithubReviewSettings } from "../github-review/settings.js";
-import { REQUESTER_MERGE, REVIEW_ROWS_ONLY, closeConfirmationsForStop, type PostedReview } from "../github-review/store.js";
+import { REQUESTER_MERGE, REVIEW_ROWS_ONLY, REVIEW_WRITE_TOOLS, REVIEW_WRITE_TOOLS_SQL, closeConfirmationsForStop, type PostedReview } from "../github-review/store.js";
 import { db, inTransaction, type Querier, type StatementRunner } from "../infra/db.js";
 import { insertSessionRow } from "../routes/sessions.js";
 import { queuedMessageId, SWEEPABLE_RUN_STATUSES, stopSessionRuns } from "../tasks/chat-run.js";
@@ -544,11 +545,45 @@ async function refuseOverLimit(q: StatementRunner, actingAs: string, wanted: num
   }
 }
 
-/** Codes of the pull request check that will pass by themselves: the request may be made again. */
-const TRANSIENT_CHECKS = new Set(["identity_unavailable", "audit_unavailable", "github_rate_limited", "github_error", "too_many_concurrent", "internal_error", "write_in_progress"]);
+/**
+ * Codes of the pull request check that will pass by themselves: the request may be made again. `github_rate_limited` is GitHub saying to
+ * wait (a 429, or a 403 that says the limit is spent), and stays among them. `github_error` is not: it is GitHub failing only when it
+ * carries no 4xx status (`githubFailed`).
+ */
+const TRANSIENT_CHECKS = new Set(["identity_unavailable", "audit_unavailable", "github_rate_limited", "too_many_concurrent", "internal_error", "write_in_progress"]);
 
-/** That GitHub has the pull request and the acting user's account may review it, before a session is made for it (a typo costs nothing). */
-async function checkPullRequests(actor: Omit<ReviewActor, "sessionId">, prs: Array<{ pr: PrRef; sessionId: string }>): Promise<void> {
+/**
+ * Whether a `github_error` answer is GitHub failing, which passes: a 5xx, a timeout or a broken connection (status 0). A 4xx that is not
+ * a rate limit (that is `github_rate_limited`, above) is GitHub refusing the request, which asking again does not change (a 401 or 403 is
+ * the acting user's own connection refused: `reviewerRefused`).
+ */
+function githubFailed(body: Record<string, unknown>): boolean {
+  const status = Number(body.github_status);
+  return !(status >= 400 && status < 500);
+}
+
+/**
+ * GitHub refused the acting user's own GitHub connection when their pull request was read (401 or 403): an outage would not be refused
+ * for this one person, and asking again changes nothing until they mend it, so it is not `pr_check_unavailable`. Said to whoever asked
+ * with the reviewer named; said, with the steps that mend it, to a person who asked for a review as themselves (`self`).
+ */
+function reviewerRefused(pr: PrRef, status: number, reviewer: { userId: string; name: string }, self: boolean): ReviewItemRefused {
+  const message = self
+    ? `${prName(pr)}: GitHub refused your GitHub connection (HTTP ${status}) when the pull request was read with it. This is not an outage, and asking again will not help until it is mended. `
+      + `Tell the user to mend it this way: ${reconnectSteps(pr.owner)}`
+    : `${prName(pr)}: GitHub refused ${reviewer.name}'s GitHub connection (HTTP ${status}) when the pull request was read with it. This is not an outage, and asking again will not help: `
+      + `${reviewer.name} has to reconnect GitHub, and authorize ${pr.owner} on GitHub's page, first`;
+  return new ReviewItemRefused(403, "reviewer_credential_refused", message,
+    { pr, reason: "github_error", github_status: status, reviewer: { user_id: reviewer.userId, name: reviewer.name } });
+}
+
+/**
+ * That GitHub has the pull request and the acting user's account may review it, before a session is made for it (a typo costs nothing).
+ * `reviewer`: whose account reads: how they are called to whoever asked, and whether that is the one who asked (`self`).
+ */
+async function checkPullRequests(
+  actor: Omit<ReviewActor, "sessionId">, prs: Array<{ pr: PrRef; sessionId: string }>, reviewer: { name: string; self: boolean },
+): Promise<void> {
   const check = reviewItemPorts.checkPullRequest;
   if (!check) throw new ReviewItemRefused(503, "pr_check_unavailable", "GitHub review is not set up on this deployment", {});
   for (const { pr, sessionId } of prs) {
@@ -556,7 +591,11 @@ async function checkPullRequests(actor: Omit<ReviewActor, "sessionId">, prs: Arr
     if (!outcome.isError) continue;
     const reason = String(outcome.body.reason ?? "refused");
     const message = `${prName(pr)}: ${String(outcome.body.message ?? reason)}`;
-    throw TRANSIENT_CHECKS.has(reason)
+    const status = Number(outcome.body.github_status);
+    if (reason === "github_error" && isTokenRefusal(status)) {
+      throw reviewerRefused(pr, status, { userId: actor.actorUserId, name: reviewer.name }, reviewer.self);
+    }
+    throw TRANSIENT_CHECKS.has(reason) || (reason === "github_error" && githubFailed(outcome.body))
       ? new ReviewItemRefused(503, "pr_check_unavailable", message, { pr, reason })
       : new ReviewItemRefused(422, "pr_check_failed", message, { pr, reason });
   }
@@ -751,7 +790,7 @@ export async function startReviews(
   if (forOther) await refuseUnlessDelegated(actingAs, user.userId, name);
   await refuseOverLimit(db, actingAs, plans.length);
   await checkPullRequests({ requesterUserId: user.userId, actorUserId: actingAs, requesterLabel: (plans[0]?.params.requester_label ?? plans[0]?.config.acting_as_requester) as string },
-    plans.map((p) => ({ pr: p.pr, sessionId: p.sessionId })));
+    plans.map((p) => ({ pr: p.pr, sessionId: p.sessionId })), { name, self: !forOther });
   await getOrCreateAssistant(owner.userId);
   const created = await inReviewTransaction(owner.userId, requestedBy, plans.map((p) => p.pr), async (query) => {
     const q = { query };
@@ -1024,7 +1063,7 @@ export async function restartReview(
   if (requestedBy) await refuseUnlessDelegated(was.acting_as, requestedBy, was.acting_as_name || was.acting_as);
   await refuseOverLimit(db, was.acting_as, 1, itemId);
   await checkPullRequests({ requesterUserId: requestedBy ?? user.userId, actorUserId: was.acting_as, requesterLabel: (was.requester_label ?? checked.config.acting_as_requester) as string },
-    [{ pr: was.pr, sessionId: plan.sessionId }]);
+    [{ pr: was.pr, sessionId: plan.sessionId }], { name: was.acting_as_name || was.acting_as, self: was.acting_as === user.userId });
   await getOrCreateAssistant(user.userId);
   const result = await inReviewTransaction(user.userId, requestedBy, [was.pr], async (query) => {
     const q = { query };
@@ -1279,7 +1318,6 @@ export function unchangedReview(f: ReviewFacts): boolean {
   if (!f.unchanged || f.turn !== "finished" || f.lastPosted || f.confirmations.length > 0) return false;
   return !f.writes.some((w) => WRITE_TOOLS.has(w.tool));
 }
-const WRITE_TOOLS: ReadonlySet<string> = new Set(["gh_review_submit", "gh_pr_merge"]);
 
 /** The audit rows of `GithubReview.followPullRequest`, and the details of those that end a review item. */
 export const FOLLOW_TOOL = "gh_pr_follow";
@@ -1334,19 +1372,28 @@ export function budgetPartial(f: ReviewFacts): boolean {
 /**
  * What each review tool (`GithubReview.run`) can change on GitHub, read when a review ends, every tool in exactly one class
  * (`test/assistant-review-items.test.ts` reads the tool names off the service and checks each is here):
- *   - `read`: changes nothing (`gh_pr_get`, `gh_pr_risk`, `gh_pr_check`);
- *   - `write_flag`: a review or a merge, whose audit row is marked `write` once it is sent (`reserveWrite`), whatever became of it;
+ *   - `read`: changes nothing on GitHub (`gh_pr_get`, `gh_pr_risk`, `gh_pr_check`, `gh_review_add_coverage`);
+ *   - `write_flag`: a review, a merge or the start of CI held for approval (`gh_ci_approve`), whose audit row is marked `write` once it is
+ *     sent (`reserveWrite`), whatever became of it;
  *   - `resolve`: a review thread resolved with the acting account, which is no review and no merge (so not marked `write`, and not in their
  *     hourly limits): its row says `resolved` when it did;
  *   - `server`: the server's own follow-up (`gh_pr_follow`), never a call of the session's turns: what it does ends the item on its own.
  */
 export const REVIEW_TOOL_EFFECTS = {
   gh_pr_get: "read", gh_pr_risk: "read", gh_pr_check: "read",
-  gh_review_submit: "write_flag", gh_pr_merge: "write_flag",
+  // Keeps part of a review on the server for the final `gh_review_submit`: nothing on GitHub changes.
+  gh_review_add_coverage: "read",
+  gh_review_submit: "write_flag", gh_pr_merge: "write_flag", gh_ci_approve: "write_flag",
   gh_thread_resolve: "resolve",
   gh_pr_follow: "server",
 } as const satisfies Record<string, "read" | "write_flag" | "resolve" | "server">;
 const toolsOf = (effect: string): string[] => Object.entries(REVIEW_TOOL_EFFECTS).filter(([, e]) => e === effect).map(([t]) => t);
+/**
+ * The calls of a review's turns that are writes (the `write_flag` class: a review, a merge, the start of CI held for approval): an attempt at
+ * one, whatever became of it, is not "no write tried" (`unchangedReview`), and a pull request one was made on is followed until it ends.
+ */
+const WRITE_TOOLS: ReadonlySet<string> = new Set(REVIEW_WRITE_TOOLS);
+const WRITE_TOOLS_SQL = REVIEW_WRITE_TOOLS_SQL;
 
 /** What session $1's own calls changed on GitHub (`ReviewFacts.changed`): threads resolved, and any write sent (a dry run sends nothing). */
 export const GITHUB_EFFECTS_SQL = `
@@ -1684,7 +1731,7 @@ async function readFacts(q: StatementRunner, row: { user_id: string; worker_sess
   )).rows as Array<{ status: string; kind: string; at: unknown; head_sha: string | null }>;
   const writes = (await q.query(
     `SELECT tool, result, detail, at, merge_state, head_sha FROM claw_github_audit
-      WHERE session_id = $1 AND tool IN ('gh_pr_merge', 'gh_review_submit', '${FOLLOW_TOOL}') AND result <> 'started'`,
+      WHERE session_id = $1 AND tool IN (${WRITE_TOOLS_SQL}, '${FOLLOW_TOOL}') AND result <> 'started'`,
     [sessionId],
   )).rows as Array<{ tool: string; result: string; detail: string; at: unknown; merge_state: string | null; head_sha: string | null }>;
   const turn = (await q.query(
@@ -1749,15 +1796,15 @@ async function readFacts(q: StatementRunner, row: { user_id: string; worker_sess
 
 /**
  * The head session $1 last read (`gh_pr_get`), with when, if the acting account $2 had already posted a review of the same pull request at
- * that head in another session (`ReviewFacts.unchanged`), and session $1 tried no write at all (no review or merge call, in any state,
- * one still unfinished included); no row otherwise.
+ * that head in another session (`ReviewFacts.unchanged`), and session $1 tried no write at all (no review, merge or CI-approval call, in any
+ * state, one still unfinished included); no row otherwise.
  */
 export const UNCHANGED_HEAD_SQL = `
   SELECT g.head_sha, g.at FROM (
     SELECT repo, pr, head_sha, at FROM claw_github_audit
      WHERE session_id = $1 AND tool = 'gh_pr_get' AND result = 'ok' AND head_sha <> '' AND pr IS NOT NULL
      ORDER BY at DESC, id DESC LIMIT 1) g
-   WHERE NOT EXISTS (SELECT 1 FROM claw_github_audit w WHERE w.session_id = $1 AND w.tool IN ('gh_review_submit', 'gh_pr_merge'))
+   WHERE NOT EXISTS (SELECT 1 FROM claw_github_audit w WHERE w.session_id = $1 AND w.tool IN (${WRITE_TOOLS_SQL}))
      AND EXISTS (SELECT 1 FROM claw_github_audit a
                   WHERE a.actor_user_id = $2 AND a.session_id <> $1 AND a.tool = 'gh_review_submit' AND a.result = 'ok'
                     AND a.detail IN ('submitted', 'already_submitted') AND lower(a.repo) = lower(g.repo) AND a.pr = g.pr
@@ -2035,7 +2082,7 @@ export async function followReviewItems(now = Date.now()): Promise<number> {
       WHERE w.kind = 'review' AND w.board_state <> 'done' AND w.outcome IS DISTINCT FROM 'stopped'
         AND COALESCE(NULLIF(substring(w.params->>'followed_at' from '^[0-9]{1,15}$'), '')::bigint, 0) < $1
         AND (EXISTS (SELECT 1 FROM claw_github_confirmations c WHERE c.session_id = w.worker_session_id)
-          OR EXISTS (SELECT 1 FROM claw_github_audit a WHERE a.session_id = w.worker_session_id AND a.tool IN ('gh_review_submit', 'gh_pr_merge') AND a.result <> 'started')
+          OR EXISTS (SELECT 1 FROM claw_github_audit a WHERE a.session_id = w.worker_session_id AND a.tool IN (${WRITE_TOOLS_SQL}) AND a.result <> 'started')
           -- A turn that ended without writing anything (it failed, or posted nothing), and a review the server halted: their pull
           -- request can still be merged or closed by someone, which ends them too.
           OR EXISTS (SELECT 1 FROM claw_tasks t WHERE t.session_id = w.worker_session_id AND t.origin = 'chat')

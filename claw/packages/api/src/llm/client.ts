@@ -3,6 +3,7 @@
 
 import { MEMORY_LLM_MODEL, MEMORY_LLM_API_KEY, MEMORY_LLM_BASE_URL } from "../config.js";
 import pino from "pino";
+import type { LegacyUsage } from "@claw/utils";
 
 const logger = pino({ name: "llm-client" });
 
@@ -43,7 +44,7 @@ export function getCachedUserLlmKey(userId: string): CachedLlmKey | undefined {
   return userLlmKeyCache.get(userId);
 }
 
-function resolveKey(userId: string | null): { apiKey: string; baseUrl: string; source: "user" | "env" } {
+export function resolveKey(userId: string | null): { apiKey: string; baseUrl: string; source: "user" | "env" } {
   if (userId) {
     const cached = userLlmKeyCache.get(userId);
     if (cached?.virtualKey) {
@@ -147,12 +148,15 @@ export async function callMemoryLLM<T = Record<string, unknown>>(
 /**
  * One model call whose answer is wanted as text (the GitHub review's independent finding check): the user's cached key, or the
  * deployment's, like {@link callMemoryLLM}, with the caller's abort signal instead of a fixed timeout. Throws on any failure.
+ * `onDone` is told how long a call that was answered took and the tokens it used, for the comparison with a decision model.
  */
 export async function callLlmText(
-  userId: string | null, prompt: string, opts: { model: string; maxTokens: number; signal: AbortSignal; system?: string },
+  userId: string | null, prompt: string,
+  opts: { model: string; maxTokens: number; signal: AbortSignal; system?: string; onDone?: (usage: LegacyUsage) => void },
 ): Promise<string> {
   const { apiKey, baseUrl, source } = resolveKey(userId);
   if (!apiKey || !baseUrl) throw new Error(`LLM key unavailable (source=${source})`);
+  const started = Date.now();
   const resp = await fetch(`${baseUrl}/v1/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
@@ -162,6 +166,7 @@ export async function callLlmText(
     signal: opts.signal,
   });
   if (!resp.ok) throw new Error(`LLM ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
-  const data = await resp.json() as { content?: Array<{ type?: string; text?: string }> };
+  const data = await resp.json() as { content?: Array<{ type?: string; text?: string }>; usage?: { input_tokens?: number; output_tokens?: number } };
+  opts.onDone?.({ ms: Date.now() - started, inputTokens: data.usage?.input_tokens, outputTokens: data.usage?.output_tokens });
   return (data.content ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join("");
 }
