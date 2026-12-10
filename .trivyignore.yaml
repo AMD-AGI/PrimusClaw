@@ -88,7 +88,9 @@
 # still carries the old builds, so the pin stays and the entries below hold the
 # gate until the publisher rebuilds. claw/Dockerfile and personal-agent/Dockerfile
 # name these packages in their runtime apt step. Delete the entries when a
-# rebuilt digest is pinned.
+# rebuilt digest is pinned. The same digest still carries libzstd1
+# 1.5.4+dfsg2-5 and zlib1g 1:1.2.13.dfsg-1, so the CVE-2026-124851 and
+# CVE-2026-85091 entries, expired on 2026-12-07, are pushed out to the same day.
 vulnerabilities:
   - id: CVE-2025-6020
     statement: >-
@@ -101,13 +103,13 @@ vulnerabilities:
       libzstd1 1.5.4+dfsg2-5+deb12u1 is published; the base image has not been
       rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
       install the patched package themselves.
-    expired_at: 2026-12-07
+    expired_at: 2026-12-17
   - id: CVE-2026-85091
     statement: >-
       zlib1g 1:1.2.13.dfsg-1+deb12u1 is published; the base image has not been
       rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
       install the patched package themselves.
-    expired_at: 2026-12-07
+    expired_at: 2026-12-17
   - id: CVE-2026-53613
     statement: >-
       util-linux 2.38.1-5+deb12u4 is published; the base image has not been
