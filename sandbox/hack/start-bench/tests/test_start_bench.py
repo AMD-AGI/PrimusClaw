@@ -112,7 +112,10 @@ def run_bench(fake, *extra):
             "--out", out,
         ] + list(extra)
         rc = start_bench.main(argv)
-        rows = json.load(open(out))["rows"] if os.path.exists(out) else []
+        rows = []
+        if os.path.exists(out):
+            with open(out) as handle:
+                rows = json.load(handle)["rows"]
     server.shutdown()
     server.server_close()
     return rc, rows, err.getvalue()
