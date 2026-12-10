@@ -439,15 +439,22 @@ func main() {
 		log.Error("router init failed", "error", err)
 		os.Exit(1)
 	}
+	podFinder := workloadmanager.NewPodAddressFinder(mgr.GetClient())
 	if err := routerServer.ConfigureDataPlane(
 		os.Getenv(router.EnvClusterID),
 		os.Getenv(router.EnvClusterRoutes),
 		os.Getenv(router.EnvUpstreamPublicKey),
-		workloadmanager.NewPodAddressFinder(mgr.GetClient()).PodAddress,
+		podFinder.PodAddress,
 	); err != nil {
 		log.Error("dataplane route config failed", "error", err)
 		os.Exit(1)
 	}
+	var admitNamespace func(string) bool
+	if wmCfg.Namespaces != nil {
+		admitNamespace = wmCfg.Namespaces.Filter
+	}
+	routerServer.WithLocalSandboxes(localSandboxes(podFinder, st, admitNamespace))
+	routerServer.WithEnvDPods(envdPods(podFinder))
 	if workloads != nil {
 		workloads.SetRemoteClusters(routerServer.RemoteClusterIDs())
 		routerServer.WithWorkloadLocator(workloads.Locate)
@@ -475,6 +482,7 @@ func main() {
 			Namespace:        grant.Namespace(wmCfg.Namespace),
 			LabelKeyPrefixes: labelKeyPrefixes(os.Getenv("E2B_LABEL_KEY_PREFIXES")),
 			Egress:           routerServer,
+			Metrics:          routerServer,
 		}
 		if idClient != nil {
 			opts.Identity = idClient
@@ -720,4 +728,53 @@ func startGrants(ctx context.Context, cl ctrlclient.Client, reader ctrlclient.Re
 	go svc.Run(ctx, 30*time.Second)
 	log.Info("grant service started", "namespace", ns)
 	return svc, nil
+}
+
+// localSandboxes lists the sandboxes whose envd Pod runs in this cluster: the
+// Sandbox CRs of the session store, then the sandbox Workload Pods in the
+// namespaces admit accepts.
+func localSandboxes(f *workloadmanager.PodAddressFinder, st store.Store, admit func(string) bool) router.LocalSandboxLister {
+	return func(ctx context.Context) ([]router.LocalSandbox, error) {
+		var out []router.LocalSandbox
+		seen := map[string]bool{}
+		if st != nil {
+			infos, err := st.ListAllSandboxes(ctx, 0)
+			if err != nil {
+				return nil, err
+			}
+			for _, info := range infos {
+				if info.SessionID == "" || info.PodIP == "" || seen[info.SessionID] {
+					continue
+				}
+				seen[info.SessionID] = true
+				out = append(out, router.LocalSandbox{ID: info.SessionID, Namespace: info.Namespace, Pod: info.PodName, PodIP: info.PodIP, Port: info.PodPort, UserID: info.UserID})
+			}
+		}
+		pods, err := f.SandboxPods(ctx, admit)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range pods {
+			if seen[p.SessionID] {
+				continue
+			}
+			out = append(out, router.LocalSandbox{ID: p.SessionID, Namespace: p.Namespace, Pod: p.PodName, PodIP: p.PodIP, Port: p.Port, UserID: p.UserID})
+		}
+		return out, nil
+	}
+}
+
+// envdPods lists every envd Pod of a sandbox Workload in this cluster.
+func envdPods(f *workloadmanager.PodAddressFinder) router.EnvDPodsFunc {
+	return func(ctx context.Context, namespace, sandboxID string) ([]router.EnvDPod, error) {
+		pods, err := f.EnvDPods(ctx, namespace, sandboxID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]router.EnvDPod, 0, len(pods))
+		for _, p := range pods {
+			out = append(out, router.EnvDPod{Name: p.PodName, IP: p.PodIP, Port: p.Port})
+		}
+		return out, nil
+	}
 }

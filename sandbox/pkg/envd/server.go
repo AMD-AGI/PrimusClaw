@@ -59,6 +59,7 @@ type Server struct {
 	egress        egressControl // egress policy set by Router tokens (nil when EgressEnabled)
 	drainTimeout  time.Duration
 	jobs          *jobRegistry
+	metrics       *metricsSampler
 	podUID        string
 	instanceID    string
 }
@@ -113,6 +114,7 @@ func New(cfg Config) (*Server, error) {
 		egressEnabled: cfg.EgressEnabled,
 		drainTimeout:  cfg.ShutdownDrainTimeout,
 		jobs:          newJobRegistry(),
+		metrics:       newMetricsSampler(defaultMetricsSource(cfg.Workspace)),
 		podUID:        strings.TrimSpace(os.Getenv("POD_UID")),
 		instanceID:    newEnvDInstanceID(),
 	}
@@ -210,6 +212,9 @@ func (s *Server) Handler() http.Handler {
 	// GPU
 	mux.HandleFunc("/api/gpu/status", s.handleGPUStatus)
 
+	// Resource usage samples
+	mux.HandleFunc(metricsPath, s.handleMetrics)
+
 	mux.HandleFunc("/egress", s.handleEgress)
 
 	// Middleware chain (outer runs first): JWT auth → egress policy → session capture → handler.
@@ -221,12 +226,14 @@ func (s *Server) Handler() http.Handler {
 	return root
 }
 
-// sealedLegacyMiddleware rejects EnvD's legacy API for a sealed token.
-// Sealed callers must use the E2B handlers, which enforce the file policy.
+// sealedLegacyMiddleware rejects EnvD's legacy API for a sealed token, except
+// the metrics read. Sealed callers must use the E2B handlers, which enforce the
+// file policy.
 func (s *Server) sealedLegacyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		policy, verified := e2bapi.PolicyFrom(r.Context())
-		if verified && policy.Sealed && strings.HasPrefix(r.URL.Path, "/api/") {
+		metricsRead := r.Method == http.MethodGet && r.URL.Path == metricsPath
+		if verified && policy.Sealed && strings.HasPrefix(r.URL.Path, "/api/") && !metricsRead {
 			httpError(w, "sealed_denied: legacy API is not available", http.StatusForbidden)
 			return
 		}
@@ -286,6 +293,10 @@ func (s *Server) Run(ctx context.Context) error {
 		}()
 
 		s.startWMSync(ctx)
+	}
+
+	if s.metrics != nil {
+		go s.metrics.run(ctx)
 	}
 
 	srv := &http.Server{
