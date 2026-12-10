@@ -34,11 +34,11 @@
     "@azure/service-bus": "^7.10.0",
     "@primusclaw/personal-agent": "0.15.6",
     "@primusclaw/personal-agent-teams": "0.15.6",
-    "jose": "^6.2.18"
+    "jose": "^6.3.0"
   },
   "devDependencies": {
     "rhea": "^3.0.5",
-    "ws": "^8.23.0",
+    "ws": "^8.23.1",
     "@types/ws": "^8.18.2"
   }
 }
