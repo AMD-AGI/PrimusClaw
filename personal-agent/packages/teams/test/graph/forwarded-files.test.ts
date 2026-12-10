@@ -158,6 +158,11 @@ test("a duplicate sign-in invoke does not read the held message a second time", 
   await r.handle(invoke);
   await r.handle({ ...invoke, id: "1793695000099" });
   assert.equal(r.routed.length, 1);
+  // (the sign-in is said once: the duplicate, which finds no message waiting, does not say it again)
+  assert.deepEqual(
+    r.outbox.texts.filter((t) => /signed in with Microsoft/u.test(t)),
+    ["You are signed in with Microsoft. I am reading what you forwarded now."],
+  );
 });
 
 test("a sign-in that did not hold: the held message goes on with its files said not to be passed on, and no second card is posted", async () => {

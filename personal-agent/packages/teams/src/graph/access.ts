@@ -195,7 +195,9 @@ export class GraphAccess implements DelegatedAccess {
    * not for the confirmation.
    */
   private async confirm(body: JsonObject, who: Who, waiting: Waiting): Promise<void> {
-    if (waiting === "none" && !this.firstConfirmation(who)) return;
+    // (every confirmation is recorded, the one that says the message is being read too: a duplicate of the invoke finds nothing waiting)
+    const first = this.firstConfirmation(who);
+    if (waiting === "none" && !first) return;
     try {
       await this.say(body, who, (said) =>
         waiting === "live" ? said.signedInReading : waiting === "expired" ? said.signedInExpired : said.signedIn,
