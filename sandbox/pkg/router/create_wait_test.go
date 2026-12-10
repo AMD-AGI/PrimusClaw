@@ -5,6 +5,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -567,5 +568,62 @@ func TestCreateWithAnIdempotencyKeyIsStillRefusedForATooLongPendingTimeout(t *te
 	if out.rec.Code != http.StatusBadRequest || len(out.calls) != 0 ||
 		!strings.Contains(out.rec.Body.String(), "at most 3540 seconds") {
 		t.Fatalf("status=%d calls=%d body=%s", out.rec.Code, len(out.calls), out.rec.Body.String())
+	}
+}
+
+// A synchronous create is held open for 10 minutes at the least, and
+// MaxCreateWait is the most: a maximum below the 10 minutes is refused, so that
+// the wait the documentation promises holds for every value that is accepted.
+func TestCheckMaxCreateWaitRefusesAMaximumBelowTheLeastACreateIsHeld(t *testing.T) {
+	tests := []struct {
+		name    string
+		d       time.Duration
+		wantErr bool
+	}{
+		{name: "negative", d: -time.Second, wantErr: true},
+		{name: "zero", d: 0, wantErr: true},
+		{name: "one second", d: time.Second, wantErr: true},
+		{name: "five minutes", d: 5 * time.Minute, wantErr: true},
+		{name: "one nanosecond under ten minutes", d: 10*time.Minute - time.Nanosecond, wantErr: true},
+		{name: "ten minutes", d: 10 * time.Minute},
+		{name: "one nanosecond over ten minutes", d: 10*time.Minute + time.Nanosecond},
+		{name: "half an hour", d: 30 * time.Minute},
+		{name: "the default", d: DefaultMaxCreateWait},
+		{name: "a day", d: 24 * time.Hour},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckMaxCreateWait(tc.d)
+			if tc.wantErr && err == nil {
+				t.Fatalf("CheckMaxCreateWait(%s) accepted a maximum below %s", tc.d, MinMaxCreateWait)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("CheckMaxCreateWait(%s) = %v, want nil", tc.d, err)
+			}
+			if err != nil && !strings.Contains(err.Error(), tc.d.String()) {
+				t.Errorf("the error does not name the value %s: %v", tc.d, err)
+			}
+		})
+	}
+	if MinMaxCreateWait != wmCallTimeout {
+		t.Errorf("MinMaxCreateWait = %s, want wmCallTimeout %s: the least a create is held open", MinMaxCreateWait, wmCallTimeout)
+	}
+}
+
+// The Router refuses to be built with a maximum below the least a create is
+// held, rather than serving creates it cuts before the documented 10 minutes.
+// The check runs before the store and the clientset are used.
+func TestNewRefusesAMaxCreateWaitBelowTheLeastACreateIsHeld(t *testing.T) {
+	for _, d := range []time.Duration{-time.Minute, 5 * time.Minute, 10*time.Minute - time.Second} {
+		cfg := DefaultConfig()
+		cfg.MaxCreateWait = d
+		s, err := New(context.Background(), cfg, nil, nil)
+		if err == nil || s != nil {
+			t.Fatalf("New with MaxCreateWait %s = (%v, %v), want a refusal", d, s, err)
+		}
+		// Not another failure of New: the one the check names.
+		if want := CheckMaxCreateWait(d); want == nil || err.Error() != want.Error() {
+			t.Errorf("New with MaxCreateWait %s: %v, want %v", d, err, want)
+		}
 	}
 }

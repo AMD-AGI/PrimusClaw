@@ -50,6 +50,24 @@ const (
 // so that a test can shorten it.
 var createBodyReadTimeout = 15 * time.Second
 
+// MinMaxCreateWait is the least Config.MaxCreateWait the Router accepts. A
+// synchronous create is held open for at least wmCallTimeout, the wait of any
+// other call, and MaxCreateWait is the most it is held open: a smaller maximum
+// would cut a create before the call that has no pending wait of its own.
+const MinMaxCreateWait = wmCallTimeout
+
+// CheckMaxCreateWait reports why d cannot be the longest the Router holds a
+// synchronous create open: a maximum below MinMaxCreateWait. Zero and a
+// negative duration are below it too, so a flag set to 0 is refused instead of
+// being replaced by the default behind the operator's back.
+func CheckMaxCreateWait(d time.Duration) error {
+	if d < MinMaxCreateWait {
+		return fmt.Errorf("the maximum create wait is %s, below the %s that is the least a synchronous create "+
+			"is held open (the wait of any other call to the Workload Manager)", d, MinMaxCreateWait)
+	}
+	return nil
+}
+
 // maxCreateWait is the longest one synchronous create is held open.
 func (s *Server) maxCreateWait() time.Duration {
 	if s.cfg.MaxCreateWait > 0 {

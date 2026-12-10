@@ -169,14 +169,15 @@ func main() {
 	flag.DurationVar(&routerCfg.MaxCreateWait, "max-create-wait", router.DefaultMaxCreateWait,
 		"The longest the Router holds one synchronous sandbox create open while the sandbox is placed; "+
 			"a create whose agent-sandbox.io/pending-timeout needs longer is refused. "+
+			"At least 10m: a synchronous create is held open that long whatever it sets. "+
 			"Keep it within the timeout of the ingress in front of the Router")
 	flag.DurationVar(&stopGrace, "shutdown-stop-grace", defaultStopGrace,
 		"After the Router has drained, how long the Workload Manager and controllers may take to stop. "+
 			"terminationGracePeriodSeconds must cover preStop + shutdown-delay + shutdown-timeout + this")
 	flag.Parse()
 
-	if routerCfg.MaxCreateWait < 0 {
-		log.Error("--max-create-wait must not be negative", "value", routerCfg.MaxCreateWait.String())
+	if err := router.CheckMaxCreateWait(routerCfg.MaxCreateWait); err != nil {
+		log.Error("invalid --max-create-wait", "error", err.Error())
 		os.Exit(1)
 	}
 

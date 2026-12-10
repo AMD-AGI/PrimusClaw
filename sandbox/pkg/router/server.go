@@ -63,8 +63,10 @@ type Config struct {
 	// MaxCreateWait is the longest the Router holds one synchronous sandbox
 	// create open while the Workload Manager places the sandbox. A create that
 	// asks for a longer pending timeout is refused with 400 invalid_sandbox.
-	// Zero means DefaultMaxCreateWait. Keep it within the timeout of the
-	// ingress in front of the Router, which cuts the call first when it is shorter.
+	// Zero means DefaultMaxCreateWait. At least MinMaxCreateWait: New refuses a
+	// smaller one, because a synchronous create is held open for 10 minutes at
+	// the least. Keep it within the timeout of the ingress in front of the
+	// Router, which cuts the call first when it is shorter.
 	MaxCreateWait time.Duration
 }
 
@@ -136,6 +138,12 @@ func New(
 	s := &Server{
 		cfg:   cfg,
 		store: st,
+	}
+	// Zero is the default; a negative or a short maximum is not made into it.
+	if cfg.MaxCreateWait != 0 {
+		if err := CheckMaxCreateWait(cfg.MaxCreateWait); err != nil {
+			return nil, err
+		}
 	}
 
 	s.sessionManager = NewSessionManager(st)

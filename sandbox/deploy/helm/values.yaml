@@ -188,7 +188,8 @@ router:
     # none is held open this long, and its template's pendingTimeoutSec ends the
     # wait earlier. Keep it within the timeout of the ingress in front of the Router
     # (3600 s in the ingress annotations of this chart): the ingress cuts the call
-    # first when it is shorter.
+    # first when it is shorter. At least 600: a synchronous create is held open
+    # for 10 minutes at the least, and the control plane refuses to start with less.
     maxCreateWaitSeconds: 3600
     # false leaves the Router and Workload Manager with NO auth middleware at
     # all — not a weaker check, none. Set true in production; it requires
