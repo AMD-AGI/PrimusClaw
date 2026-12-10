@@ -465,6 +465,11 @@ test("a file card with a name: the marker names the file, and a name cannot brea
   assert.equal(event.forwards?.[0]?.text, `two files\n${fileNamed("ccs300-note.md")}${fileNamed("a b c.md")}`);
 });
 
+test("a file card outside the paragraph a forward's text is read from still comes with the message", () => {
+  const html = forwardHtml(`<p itemprop="copy">${DOC_WORDS}</p><attachment id="f1" name="note.md"></attachment>`, BOB);
+  assert.equal(eventOf(teamsDm("", html)).forwards?.[0]?.text, `${DOC_WORDS}\n${fileNamed("note.md")}`);
+});
+
 test("a forwarded message that is only a file card is that marker, not a message without text", () => {
   const a = teamsDm("", forwardHtml('<attachment id="f1" name="plan.pdf"></attachment>', BOB));
   assert.equal(eventOf(a).forwards?.[0]?.text, fileNamed("plan.pdf"));

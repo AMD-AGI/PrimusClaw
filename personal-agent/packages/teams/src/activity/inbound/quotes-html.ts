@@ -67,7 +67,8 @@ export const IMAGE_MARKER = /\uE010img([0-9]+)\uE011/gu;
 
 /**
  * A file a forwarded message carries: the `<attachment id="...">` placeholder Teams leaves in the message's HTML where
- * the file card stood. The file itself is not in the forward (no address, no bytes), so it is only named.
+ * the file card stood. The placeholder has no address to fetch the file by, so the text names it and says it was not
+ * passed on (`forwards.ts`).
  */
 export interface HtmlFile {
   /** The `id` of the placeholder (Teams' id of the attachment), "" when it has none. */
@@ -161,7 +162,7 @@ class ReplyReader {
     this.say(imageMarker(this.images.length - 1));
   }
 
-  /** A file placeholder (`<attachment id="...">`, also self-closed) is a marker (when images are read), never dropped. */
+  /** A file placeholder (`<attachment id="...">`, also self-closed) is a marker, when the reader reads a forwarded message. */
   private file(tag: string, attrs: Parameters<typeof attrValue>[0]): void {
     if (tag !== "attachment" || this.images === undefined) return;
     const name = squashSpaces(pyStr(attrValue(attrs, "name")).replace(MARKS, "").replace(BRACKETS, " "));
@@ -239,6 +240,10 @@ function quoteOf(attrs: string, reader: ReplyReader): Quote {
     // A blockquote without the usual markup: everything in it but the author's name is the quote.
     const everything = reader.everything.join("");
     text = sender ? everything.replace(sender, () => "") : everything;
+  }
+  // (a file card outside the paragraph the text was read from still stands with the message)
+  for (let at = 0; at < reader.files.length; at += 1) {
+    if (!text.includes(fileMarker(at))) text += `\n${fileMarker(at)}`;
   }
   return {
     messageId: ITEMID.exec(attrs)?.[1] ?? "",
