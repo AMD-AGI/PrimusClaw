@@ -515,6 +515,17 @@ test("a reference that shows only a file or an image, and a blockquote of the sa
   assert.deepEqual(event.files, [{ name: "", type: "", handle: { kind: "pasted", url: CONNECTOR_IMG, index: 1 } }]);
 });
 
+test("readings of a message that is only a file, one with an id and one without, are one; two different files are two", () => {
+  const card = (id: string): string => `<attachment id="${id}" name="plan.pdf"></attachment>`;
+  const once = teamsDm("", forwardHtml(card("f1")), { attachments: [reference({ html: card("f1") })] });
+  assert.deepEqual(
+    eventOf(once).forwards?.map((f) => f.text),
+    [fileNamed("plan.pdf")],
+  );
+  const two = teamsDm("", forwardHtml(card("f1")), { attachments: [reference({ html: card("f2") })] });
+  assert.equal(eventOf(two).forwards?.length, 2);
+});
+
 test("a client that also writes the forwarded words into the plain text: the file marker does not keep them as the person's", () => {
   const html = `<p>please look</p>${forwardHtml(`<p>${DOC_WORDS}</p><attachment id="f1"></attachment>`, BOB)}`;
   assert.equal(eventOf(teamsDm(`please look ${DOC_WORDS}`, html)).text, "please look");

@@ -130,9 +130,21 @@ function plainText(read: Read): string {
   return squashSpaces(read.text.replace(IMAGE_MARKER, "").replace(FILE_MARKER, ""));
 }
 
+/** The images and files `read` shows, each by the key Teams names it by (one that has no key is left out). */
+function mediaKeys(read: Read): Set<string> {
+  const keys = new Set<string>();
+  for (const image of read.images) if (imageKey(image)) keys.add(`image ${imageKey(image)}`);
+  for (const file of read.files) if (fileKey(file)) keys.add(`file ${fileKey(file)}`);
+  return keys;
+}
+
+/** By message id when both have one, else by the same words, or, with no words, by showing the same image or file. */
 function sameForward(known: Read, other: Read): boolean {
   if (known.messageId && other.messageId) return known.messageId === other.messageId;
-  return plainText(known) !== "" && plainText(known) === plainText(other);
+  const words = plainText(known);
+  if (words !== "") return words === plainText(other);
+  const keys = mediaKeys(known);
+  return plainText(other) === "" && [...mediaKeys(other)].some((key) => keys.has(key));
 }
 
 /** The same image as Teams names it: its stored id, else its address, else nothing to match it by. */
