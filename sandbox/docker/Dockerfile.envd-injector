@@ -33,7 +33,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -ldflags="-s -w" -o /envd ./cmd/envd/main.go
 
 # ── Stage 1: Statically compile tmux ────────────────────────────────────────────────────
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tmux-builder
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS tmux-builder
 
 RUN apk add --no-cache \
     build-base \
@@ -67,7 +67,7 @@ RUN wget -q -O /tmp/tmux.tar.gz \
 # xtables-legacy-multi is a multi-call binary (like busybox), distinguished by argv[0]
 # for iptables / ip6tables. Static linking ensures it runs in any user base image.
 # Kata guest kernel requires iptables-legacy; nftables backend is not compatible.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS iptables-builder
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS iptables-builder
 
 RUN apk add --no-cache \
     build-base \
@@ -128,7 +128,7 @@ RUN wget -q -O /tmp/iptables.tar.xz \
 # the same content under the names self-maintained sandbox templates used
 # before the generic names existed. They are kept so those templates keep
 # working unchanged; new templates should use the generic names.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS ca-fetcher
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS ca-fetcher
 
 ARG EXTRA_CA_CERT_URLS=""
 
