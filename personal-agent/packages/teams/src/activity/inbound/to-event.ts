@@ -105,7 +105,12 @@ function messageOf(activity: Activity, sender: UserRef, options: ToEventOptions)
   const botName = options.botName ?? DEFAULT_BOT_NAME;
   const said = withoutTypedBotName(
     forwarded.forwards.length && !forwardsInText(activity)
-      ? ownWords(messageText(activity), forwarded.forwards, /<attachment\b/iu.test(pyStr(activity.text)))
+      ? ownWords(
+          messageText(activity),
+          forwarded.forwards,
+          /<attachment\b/iu.test(pyStr(activity.text)),
+          forwarded.annotated,
+        )
       : messageText(activity),
     botName,
   );

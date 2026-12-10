@@ -30,12 +30,14 @@ export const MAX_MESSAGES_READ = 5;
 /** The longest address of a file read through Graph's shares. */
 const LINK_CHARS = 2048;
 
+/** `signin`: they must sign in first; `stays`: the sign-in Graph refused could not be cleared at the token service (it is still there). */
 export type Resolved =
-  { readonly kind: "signin" } | { readonly kind: "files"; readonly info: ReadonlyMap<string, GraphFileInfo> };
+  | { readonly kind: "signin"; readonly stays: boolean }
+  | { readonly kind: "files"; readonly info: ReadonlyMap<string, GraphFileInfo> };
 
 type Original =
   | { readonly kind: "attachments"; readonly list: readonly GraphAttachment[] }
-  | { readonly kind: "signin" }
+  | { readonly kind: "signin"; readonly stays: boolean }
   | { readonly kind: "refused"; readonly reason: string };
 
 /** What the fetcher asks of the Graph reader (`TeamsFileFetcher`). */
@@ -117,7 +119,7 @@ export class GraphFiles implements GraphFileTransport {
     }
     if (token === undefined) {
       this.denied(owner, "not_signed_in");
-      return { kind: "signin" };
+      return { kind: "signin", stays: false };
     }
     const info = new Map<string, GraphFileInfo>();
     let reads = 0;
@@ -133,7 +135,7 @@ export class GraphFiles implements GraphFileTransport {
       }
       reads += 1;
       const original = await this.original(owner, token, ref);
-      if (original.kind === "signin") return { kind: "signin" };
+      if (original.kind === "signin") return { kind: "signin", stays: original.stays };
       if (original.kind === "refused") this.refuse(ref, original.reason, info);
       else for (const id of ref.ids) info.set(id, this.describe(owner, original.list, id));
     }
@@ -145,8 +147,8 @@ export class GraphFiles implements GraphFileTransport {
   }
 
   /**
-   * The original's attachments; `signin` when Graph refused the person's token (it is cleared, so the next sign-in is clean);
-   * or why the original could not be read.
+   * The original's attachments; `signin` when Graph refused the person's token (it is cleared, so the next sign-in is clean;
+   * `stays` when the token service could not clear it); or why the original could not be read.
    */
   private async original(owner: GraphOwner, token: string, ref: ForwardedFileRef): Promise<Original> {
     try {
@@ -155,8 +157,11 @@ export class GraphFiles implements GraphFileTransport {
       if (!(error instanceof GraphError)) throw error;
       if (error.kind === "unauthorized") {
         this.denied(owner, "expired", error.status);
-        await this.parts.service.signOut(owner).catch(() => undefined);
-        return { kind: "signin" };
+        const stays = await this.parts.service.signOut(owner).then(
+          () => false,
+          () => true,
+        );
+        return { kind: "signin", stays };
       }
       if (error.kind !== "no_access") return { kind: "refused", reason: WORDS.graphUnavailable };
       this.denied(owner, "no_access", error.status);

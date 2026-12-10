@@ -294,6 +294,8 @@ function graphFileWords(id: string, graph: GraphFileSet, files: InboundFile[]): 
 export interface ForwardsAndFiles {
   readonly forwards: InboundForward[];
   readonly files: InboundFile[];
+  /** Those of `forwards` whose text `forwardsOf` added file words to (a Graph answer was given and the message carried files). */
+  readonly annotated: ReadonlySet<InboundForward>;
 }
 
 /**
@@ -309,7 +311,7 @@ export function forwardsOf(
 ): ForwardsAndFiles {
   const read = forwardsRead(activity);
   const all = [...files];
-  if (read.length === 0) return { forwards: [], files: all };
+  if (read.length === 0) return { forwards: [], files: all, annotated: new Set() };
   const serviceUrl = pyStr(activity.serviceUrl);
   /** The place (1-based) of the file each stored image already is. */
   const placeOf = new Map<string, number>();
@@ -318,6 +320,7 @@ export function forwardsOf(
     const id = file.handle["kind"] === "pasted" ? (/\/attachments\/([^/]+)\/views\//u.exec(url)?.[1] ?? "") : "";
     if (id) placeOf.set(decoded(id), at + 1);
   }
+  const annotated = new Set<InboundForward>();
   const forwards = read.map((forward): InboundForward => {
     const words = forward.images.map((image) => {
       const id = objectIdOf(image);
@@ -333,7 +336,7 @@ export function forwardsOf(
       return `[image-${String(place)}]`;
     });
     const fileWords = graph === undefined ? [] : forward.files.map((file) => graphFileWords(file.id, graph, all));
-    return {
+    const made: InboundForward = {
       messageId: forward.messageId,
       author: forward.sender,
       text: tidy(
@@ -342,6 +345,8 @@ export function forwardsOf(
       sentAt: forward.time,
       source: forward.source,
     };
+    if (fileWords.length > 0) annotated.add(made);
+    return made;
   });
   logger?.info("forwarded messages read", {
     count: forwards.length,
@@ -350,7 +355,7 @@ export function forwardsOf(
     ...(graph === undefined ? {} : { files: read.reduce((n, f) => n + f.files.length, 0) }),
     attachmentTypes: kindsOf(activity.attachments, "contentType").join(","),
   });
-  return { forwards, files: all };
+  return { forwards, files: all, annotated };
 }
 
 /**
@@ -362,7 +367,9 @@ export function forwardsInText(activity: Activity): boolean {
   return FORWARD_ITEMTYPE.test(pyStr(activity.text));
 }
 
-/** What `forwardsOf` says in a forwarded text for an image or a file: no words of the message's own. */
+/** What `forwardsOf` says in a forwarded text for an image: no words of the message's own. */
+const IMAGE_WORDS = /\[image(?:-[0-9]+| not passed on)\]/gu;
+/** What it says there for an image or, when it added the words of a file (Microsoft sign-in), for a file: no words of the message's own. */
 const MEDIA_WORDS = /\[(?:image(?:-[0-9]+| not passed on)|file(?:: | not passed on: )[^\]\n]*)\]/gu;
 
 /** The ` <address>` a forwarded text says after a link's words (quotes-html). */
@@ -374,10 +381,19 @@ const LINK_ADDRESS = / <https?:\/\/[^\s<>]+>/gu;
  * and they must not read as the person's own words. Only that shape is cut: every forwarded message's text, in order, at
  * the end of `text` (after a space, or as all of it). A forwarded text the person happens to repeat in their own words
  * ("who said LGTM on this?" with "LGTM" forwarded), or one written anywhere else, stays theirs; `text` is untouched then.
+ * The words `forwardsOf` made of an image are not in that copy; nor are those of a file, for the forwards it `annotated`: a
+ * forwarded text that merely says `[file: ...]` is a text like any other (as without the sign-in, where nothing is added).
  */
-export function ownWords(text: string, forwards: readonly InboundForward[], keepSome = false): string {
+export function ownWords(
+  text: string,
+  forwards: readonly InboundForward[],
+  keepSome = false,
+  annotated: ReadonlySet<InboundForward> = new Set(),
+): string {
   // (a forwarded message with no text, an image or a file alone, leaves nothing in `text`)
-  const said = forwards.map((f) => squashSpaces(f.text.replace(MEDIA_WORDS, ""))).filter(Boolean);
+  const said = forwards
+    .map((f) => squashSpaces(f.text.replace(annotated.has(f) ? MEDIA_WORDS : IMAGE_WORDS, "")))
+    .filter(Boolean);
   if (said.length === 0) return text;
   let own = squashSpaces(text);
   for (const one of [...said].reverse()) {

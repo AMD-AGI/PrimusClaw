@@ -11,7 +11,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { InboundFile, InboundMessage } from "@primusclaw/personal-agent";
+import type { InboundFile, InboundMessage, UserRef } from "@primusclaw/personal-agent";
 
 import { UndeliverableError } from "../../src/connector/errors.js";
 import { TeamsFileFetcher } from "../../src/inbound/fetcher.js";
@@ -250,6 +250,37 @@ test("a refused sign-in the service cannot clear: /graph signin a moment after t
   assert.ok(!r.outbox.texts.includes("You are signed in with Microsoft. To sign out, send /graph signout."));
 });
 
+test("a refused sign-in the service cannot clear, met while a forwarded file is read a moment after a card: a new card is posted, and the message waits for it", async () => {
+  const r = rig();
+  r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
+  r.graphApi.files.set(DOC_LINK, { bytes: BYTES });
+  await r.handle(FORWARD("c-1")); // (not signed in: the first card)
+  assert.equal(r.outbox.cards.length, 1);
+  r.fake.signedIn.set(TEAMS_USER, "gt-expired"); // (signed in since, with a token Graph does not take, and the service cannot clear it)
+  r.fake.failSignOut = true;
+  await r.handle(FORWARD("c-2")); // (inside the card cooldown)
+  assert.equal(r.routed.length, 0);
+  assert.equal(r.outbox.cards.length, 2);
+  r.fake.failSignOut = false;
+  r.fake.codes.set("123456", TEAMS_USER);
+  r.graphApi.valid.add(ISSUED);
+  await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
+  assert.deepEqual(
+    r.routed.map((e) => e.id),
+    ["c-2"],
+  );
+});
+
+test("a refused sign-in the service did clear keeps the card cooldown: a second forward a moment after the card posts no second card", async () => {
+  const r = rig();
+  await r.handle(FORWARD("c-3")); // (not signed in: the first card)
+  r.fake.signedIn.set(TEAMS_USER, "gt-expired");
+  await r.handle(FORWARD("c-4")); // (Graph refuses the token, the service clears it; the card is the one posted a moment ago)
+  assert.equal(r.fake.signedIn.has(TEAMS_USER), false);
+  assert.equal(r.outbox.cards.length, 1);
+  assert.equal(r.routed.length, 0);
+});
+
 test("a held message whose handling fails stays held: the sign-in invoke the broker delivers again reads it", async () => {
   const r = rig({ routeFails: 1 });
   r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
@@ -279,6 +310,38 @@ test("after revocation (/graph signout) the next forwarded file asks for the sig
   // the message that waited for the sign-in is gone with the revocation: signing in later does not read it
   await r.handle(dm("/graph signout", { id: "so-2" }));
   r.fake.codes.set("123456", TEAMS_USER);
+  await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
+  assert.equal(r.routed.length, 0);
+});
+
+test("a sign-out the service cannot do (/graph signout) still drops the message that waited: a later sign-in does not read it, and the person is told it failed", async () => {
+  const r = rig();
+  r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
+  r.graphApi.files.set(DOC_LINK, { bytes: BYTES });
+  await r.handle(FORWARD("w-1"));
+  assert.equal(r.outbox.cards.length, 1);
+  r.fake.failSignOut = true;
+  await r.handle(dm("/graph signout", { id: "so-4" }));
+  assert.match(r.outbox.texts.at(-1) ?? "", /I could not sign you out just now/u);
+  r.fake.failSignOut = false;
+  r.fake.codes.set("123456", TEAMS_USER);
+  r.graphApi.valid.add(ISSUED);
+  await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
+  assert.equal(r.routed.length, 0);
+  assert.ok(!r.outbox.texts.some((t) => /I am reading what you forwarded now/u.test(t)));
+});
+
+test("a sign-out the service cannot do (/unlink) still drops the message that waited, and answers that it did not clear the sign-in", async () => {
+  const r = rig();
+  const asker: UserRef = { id: AAD, channelUserId: TEAMS_USER, name: "", email: "" };
+  r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
+  r.graphApi.files.set(DOC_LINK, { bytes: BYTES });
+  await r.handle(FORWARD("w-2"));
+  r.fake.failSignOut = true;
+  assert.equal(await r.graph.signOut(asker), false);
+  r.fake.failSignOut = false;
+  r.fake.codes.set("123456", TEAMS_USER);
+  r.graphApi.valid.add(ISSUED);
   await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
   assert.equal(r.routed.length, 0);
 });
@@ -455,6 +518,19 @@ test("with the setting off a forwarded file is read as it always was: its words 
   );
   assert.deepEqual(message(r).files, []);
   assert.equal(r.graphApi.seen.length + r.fake.seen.length + r.outbox.sent.length, 0);
+});
+
+test("signed in: the words Graph's file annotation adds are cut with the forwarded text's copy in the plain text, so they are not the person's own words", async () => {
+  const r = rig();
+  signedIn(r);
+  await r.handle(
+    dm(`please look the plan <attachment id="${ORIGINAL}"></attachment>`, { attachments: [forwardedFile()] }),
+  );
+  assert.deepEqual(
+    message(r).forwards?.map((f) => f.text),
+    ["the plan\n[file: plan.docx]"],
+  );
+  assert.equal(message(r).text, "please look");
 });
 
 test("in a group chat a forwarded file is not read from Graph, whoever is signed in", async () => {

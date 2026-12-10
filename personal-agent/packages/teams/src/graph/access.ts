@@ -128,6 +128,9 @@ export class GraphAccess implements DelegatedAccess {
 
   async signOut(user: UserRef): Promise<boolean> {
     if (!user.channelUserId) return false;
+    // (a message waiting for a sign-in is dropped when the person asks to sign out, not read after a later sign-in: also when the
+    // service could not clear the sign-in, which is then said to them)
+    this.held.delete(user.channelUserId);
     try {
       await this.parts.service.signOut({ channelUserId: user.channelUserId, channelId: "msteams" });
     } catch (error) {
@@ -136,7 +139,6 @@ export class GraphAccess implements DelegatedAccess {
     }
     this.cards.delete(user.channelUserId);
     this.confirmed.delete(user.channelUserId);
-    this.held.delete(user.channelUserId); // (a message waiting for a sign-in that was just revoked is dropped, not read)
     return true;
   }
 
@@ -236,7 +238,8 @@ export class GraphAccess implements DelegatedAccess {
     if (this.resuming.has(who.channelUserId)) return unsigned; // (the sign-in just done did not hold: told, not asked for again)
     this.hold(who, body);
     try {
-      await this.offerCard(body, who, true, true);
+      // (a refused sign-in the service could not clear stays there: its card is not held back by the cooldown of one posted a moment ago)
+      await this.offerCard(body, who, true, true, resolved.stays);
     } catch (error) {
       if (isUndelivered(error)) {
         // (the card could not be delivered: the message still waits for a sign-in, and is not marked handled, so that the one the
