@@ -31,10 +31,21 @@ func workloadPod(name, id, ip string) *corev1.Pod {
 	}
 }
 
+// crPod is a Sandbox CR's Pod in phase with the Ready condition ready.
+func crPod(name, ip string, phase corev1.PodPhase, ready corev1.ConditionStatus) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ws", Name: name},
+		Status: corev1.PodStatus{
+			Phase: phase, PodIP: ip,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}},
+		},
+	}
+}
+
 // TestLocalSandboxesListsEveryPod checks that the exporter lists one entry per
 // envd Pod, a Sandbox CR of the store once when its Pod, named by PodName or
-// else SandboxName, is running, and every Pod of a Workload, including one
-// whose store entry names a Pod that is not running.
+// else SandboxName, is running and ready, and every Pod of a Workload,
+// including one whose store entry names a Pod that is not running.
 func TestLocalSandboxesListsEveryPod(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -44,18 +55,10 @@ func TestLocalSandboxesListsEveryPod(t *testing.T) {
 		workloadPod("wl-1-worker-0", "wl-1", "10.0.0.2"),
 		workloadPod("wl-1-master-0", "wl-1", "10.0.0.1"),
 		workloadPod("cr-1-copy", "cr-1", "10.0.0.9"),
-		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "ws", Name: "cr-1-pod"},
-			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.1.1"},
-		},
-		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "ws", Name: "cr-2-pod"},
-			Status:     corev1.PodStatus{Phase: corev1.PodPending, PodIP: "10.0.1.2"},
-		},
-		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "ws", Name: "cr-4"},
-			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.1.4"},
-		},
+		crPod("cr-1-pod", "10.0.1.1", corev1.PodRunning, corev1.ConditionTrue),
+		crPod("cr-2-pod", "10.0.1.2", corev1.PodPending, corev1.ConditionFalse),
+		crPod("cr-4", "10.0.1.4", corev1.PodRunning, corev1.ConditionTrue),
+		crPod("cr-6-pod", "10.0.1.6", corev1.PodRunning, corev1.ConditionFalse),
 		workloadPod("wl-2-master-0", "wl-2", "10.0.0.5"),
 	).Build()
 	st := store.NewMemoryStore()
@@ -70,6 +73,7 @@ func TestLocalSandboxesListsEveryPod(t *testing.T) {
 		{SessionID: "cr-4", Namespace: "ws", SandboxName: "cr-4", PodIP: "10.0.1.4", PodPort: 49983},
 		{SessionID: "wl-2", Namespace: "ws", SandboxName: "wl-2", PodName: "wl-2-gone", PodIP: "10.0.0.5", PodPort: 8080},
 		{SessionID: "cr-5", Namespace: "ws", PodIP: "10.0.1.5", PodPort: 49983},
+		{SessionID: "cr-6", Namespace: "ws", PodName: "cr-6-pod", PodIP: "10.0.1.6", PodPort: 49983},
 	} {
 		if err := st.StoreSandbox(context.Background(), info); err != nil {
 			t.Fatal(err)

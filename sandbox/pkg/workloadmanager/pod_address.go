@@ -65,9 +65,9 @@ func pickEnvDPod(pods []corev1.Pod) *corev1.Pod {
 	return first
 }
 
-// PodRunning reports whether the Pod namespace/name is running with an IP and
-// is not being deleted. A missing Pod is not running.
-func (f *PodAddressFinder) PodRunning(ctx context.Context, namespace, name string) (bool, error) {
+// PodReady reports whether the Pod namespace/name is running and ready with an
+// IP and is not being deleted. A missing Pod is not ready.
+func (f *PodAddressFinder) PodReady(ctx context.Context, namespace, name string) (bool, error) {
 	if f == nil || f.client == nil {
 		return false, fmt.Errorf("pod address client is not configured")
 	}
@@ -78,7 +78,15 @@ func (f *PodAddressFinder) PodRunning(ctx context.Context, namespace, name strin
 		}
 		return false, err
 	}
-	return pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil && pod.Status.PodIP != "", nil
+	if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil || pod.Status.PodIP == "" {
+		return false, nil
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return c.Status == corev1.ConditionTrue, nil
+		}
+	}
+	return false, nil
 }
 
 // SandboxPod is one envd Pod of a running sandbox in this cluster.
