@@ -170,45 +170,11 @@ func (s *Server) locateEgress(ctx context.Context, sessionID string) (cluster, n
 }
 
 // envdEgress reads GET /egress from the session's envd with a token carrying
-// policy, directly in this cluster or through the data-plane hop. An envd
-// without the endpoint reports egress control unsupported.
+// policy. An envd without the endpoint reports egress control unsupported.
 func (s *Server) envdEgress(ctx context.Context, sessionID, cluster, namespace string, policy e2b.EgressPolicy) (e2b.EgressState, error) {
-	if s.jwt == nil {
-		return e2b.EgressState{}, errors.New("sandbox authentication unavailable")
-	}
-	var target, token string
-	if base, ok := s.forwardTarget(cluster); ok {
-		u, err := hopURL(base, sessionID, envdEgressPath, "")
-		if err != nil {
-			return e2b.EgressState{}, err
-		}
-		if token, err = s.jwt.generateHopToken(sessionID, cluster, namespace, false, nil, nil, policy); err != nil {
-			return e2b.EgressState{}, err
-		}
-		target = u.String()
-	} else {
-		info, err := s.localSandbox(ctx, namespace, sessionID)
-		if err != nil || info == nil || info.PodIP == "" {
-			return e2b.EgressState{}, fmt.Errorf("sandbox address unavailable: %v", err)
-		}
-		port := info.PodPort
-		if port == 0 {
-			port = 8080
-		}
-		if token, err = s.jwt.GenerateScopedToken(sessionID, e2b.RequestPolicy{Egress: policy}); err != nil {
-			return e2b.EgressState{}, err
-		}
-		target = "http://" + net.JoinHostPort(info.PodIP, strconv.Itoa(port)) + envdEgressPath
-	}
 	ctx, cancel := context.WithTimeout(ctx, egressQueryTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return e2b.EgressState{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("E2b-Sandbox-Id", sessionID)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := s.envdGet(ctx, sessionID, cluster, namespace, policy, envdEgressPath, "")
 	if err != nil {
 		return e2b.EgressState{}, err
 	}
@@ -228,4 +194,52 @@ func (s *Server) envdEgress(ctx context.Context, sessionID, cluster, namespace s
 		return e2b.EgressState{}, err
 	}
 	return e2b.EgressState{Policy: body.Mode, Version: body.Version, Supported: body.Supported}, nil
+}
+
+// envdGet sends GET path?rawQuery to the session's envd with a token carrying
+// policy, directly in this cluster or through the data-plane hop. The caller
+// closes the response body.
+func (s *Server) envdGet(ctx context.Context, sessionID, cluster, namespace string, policy e2b.EgressPolicy, path, rawQuery string) (*http.Response, error) {
+	if s.jwt == nil {
+		return nil, errors.New("sandbox authentication unavailable")
+	}
+	var target, token string
+	if base, ok := s.forwardTarget(cluster); ok {
+		u, err := hopURL(base, sessionID, path, rawQuery)
+		if err != nil {
+			return nil, err
+		}
+		if token, err = s.jwt.generateHopToken(sessionID, cluster, namespace, false, nil, nil, policy); err != nil {
+			return nil, err
+		}
+		target = u.String()
+	} else {
+		info, err := s.localSandbox(ctx, namespace, sessionID)
+		if err != nil || info == nil || info.PodIP == "" {
+			return nil, fmt.Errorf("sandbox address unavailable: %v", err)
+		}
+		port := info.PodPort
+		if port == 0 {
+			port = 8080
+		}
+		if token, err = s.jwt.GenerateScopedToken(sessionID, e2b.RequestPolicy{Egress: policy}); err != nil {
+			return nil, err
+		}
+		target = "http://" + net.JoinHostPort(info.PodIP, strconv.Itoa(port)) + path
+		if rawQuery != "" {
+			target += "?" + rawQuery
+		}
+	}
+	return envdDo(ctx, target, token, sessionID)
+}
+
+// envdDo sends GET target with an envd token for sessionID.
+func envdDo(ctx context.Context, target, token, sessionID string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("E2b-Sandbox-Id", sessionID)
+	return http.DefaultClient.Do(req)
 }

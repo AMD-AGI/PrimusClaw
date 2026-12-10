@@ -439,15 +439,17 @@ func main() {
 		log.Error("router init failed", "error", err)
 		os.Exit(1)
 	}
+	podFinder := workloadmanager.NewPodAddressFinder(mgr.GetClient())
 	if err := routerServer.ConfigureDataPlane(
 		os.Getenv(router.EnvClusterID),
 		os.Getenv(router.EnvClusterRoutes),
 		os.Getenv(router.EnvUpstreamPublicKey),
-		workloadmanager.NewPodAddressFinder(mgr.GetClient()).PodAddress,
+		podFinder.PodAddress,
 	); err != nil {
 		log.Error("dataplane route config failed", "error", err)
 		os.Exit(1)
 	}
+	routerServer.WithLocalSandboxes(localSandboxes(podFinder))
 	if workloads != nil {
 		workloads.SetRemoteClusters(routerServer.RemoteClusterIDs())
 		routerServer.WithWorkloadLocator(workloads.Locate)
@@ -475,6 +477,7 @@ func main() {
 			Namespace:        grant.Namespace(wmCfg.Namespace),
 			LabelKeyPrefixes: labelKeyPrefixes(os.Getenv("E2B_LABEL_KEY_PREFIXES")),
 			Egress:           routerServer,
+			Metrics:          routerServer,
 		}
 		if idClient != nil {
 			opts.Identity = idClient
@@ -720,4 +723,19 @@ func startGrants(ctx context.Context, cl ctrlclient.Client, reader ctrlclient.Re
 	go svc.Run(ctx, 30*time.Second)
 	log.Info("grant service started", "namespace", ns)
 	return svc, nil
+}
+
+// localSandboxes lists the sandboxes whose envd Pod runs in this cluster.
+func localSandboxes(f *workloadmanager.PodAddressFinder) router.LocalSandboxLister {
+	return func(ctx context.Context) ([]router.LocalSandbox, error) {
+		pods, err := f.SandboxPods(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]router.LocalSandbox, 0, len(pods))
+		for _, p := range pods {
+			out = append(out, router.LocalSandbox{ID: p.SessionID, Namespace: p.Namespace, PodIP: p.PodIP, Port: p.Port, UserID: p.UserID})
+		}
+		return out, nil
+	}
 }

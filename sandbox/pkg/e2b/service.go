@@ -74,6 +74,8 @@ type Service struct {
 	placements sync.Map
 	// egress switches the egress policy of a running sandbox; nil disables it.
 	egress EgressSwitcher
+	// metrics reads the resource samples of a running sandbox; nil answers an empty series.
+	metrics MetricsReader
 }
 
 // Options configures a Service.
@@ -91,12 +93,15 @@ type Options struct {
 	// Egress switches the egress policy of a running sandbox. Nil answers the
 	// network routes with 501.
 	Egress EgressSwitcher
+	// Metrics reads the resource samples of a running sandbox. Nil answers the
+	// metrics route with an empty series.
+	Metrics MetricsReader
 }
 
 // New returns an E2B control plane.
 func New(opt Options) *Service {
 	return &Service{grants: opt.Grants, runner: opt.Runner, namespace: opt.Namespace, identity: opt.Identity,
-		labelKeyPrefixes: append([]string(nil), opt.LabelKeyPrefixes...), egress: opt.Egress}
+		labelKeyPrefixes: append([]string(nil), opt.LabelKeyPrefixes...), egress: opt.Egress, metrics: opt.Metrics}
 }
 
 // grantKeyPrefix marks a key issued by the grant API.

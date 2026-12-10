@@ -206,6 +206,12 @@ release version, and its `appVersion` stays `latest`.
   hold a value for a variable the plugin declares secret (`422 app_manifest_invalid`, at launch and when the plugin is written; of two `PUT`, `PATCH` or in-place upsert writes made at once to one version that each change
   one of the manifest and the declaration, the second is `409 conflict`). See
   `claw/docs/plugins.md`, "Secret variables".
+- Agent Sandbox: per-sandbox resource metrics. envd samples its container's CPU, working set memory, workspace disk and
+  each GPU it can see (busy percent and VRAM) every 5 seconds, keeps one hour, and serves them on `GET /api/metrics`.
+  `GET /sandboxes/{id}/metrics` returns those samples in the E2B shape, with `gpus` added, instead of an empty array; an
+  envd of an earlier release still answers an empty array. The Router exports the newest sample of each sandbox in its
+  cluster on `/metrics` (`sandbox_cpu_used_percent`, `sandbox_memory_used_bytes`, `sandbox_gpu_busy_percent` and others,
+  labelled by `sandbox_id`, `namespace` and `user_id`).
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node

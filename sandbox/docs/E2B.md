@@ -469,7 +469,7 @@ A running sandbox whose Workload reaches `Failed`, `Succeeded` or `Stopped` is e
 
 `GET /sandboxes` lists running sandboxes. The `state` query takes `running` and `paused`, comma-separated or repeated; no sandbox is paused. `GET /ext/v1/sandboxes` also takes `pending` and lists a pending sandbox with the fields above. Ended sandboxes are not listed. The `metadata` query matches caller metadata, including `agent-sandbox.io/label.<key>`, for example `GET /ext/v1/sandboxes?metadata=agent-sandbox.io%2Flabel.primus-claw%2Fsession%3Ds1&state=running,pending`.
 
-`GET /sandboxes/{id}/metrics` returns `200` with an empty array: no sandbox metrics are collected. `GET /sandboxes/{id}/logs` returns `200` with empty `logs` and `logEntries`.
+`GET /sandboxes/{id}/metrics` returns the sandbox's resource samples from the last hour, one every 5 seconds, within the optional `start` and `end` query bounds in Unix seconds. Each sample has the E2B fields (`cpuCount`, `cpuUsedPct`, `memUsed`, `memTotal`, `diskUsed`, `diskTotal`) and, for a GPU sandbox, `gpus` with `busyPct`, `vramUsed` and `vramTotal` per GPU. The Router exports the newest sample of each sandbox in its cluster on `/metrics` as `sandbox_*` series. `GET /sandboxes/{id}/logs` returns `200` with empty `logs` and `logEntries`.
 
 ### Cluster create
 

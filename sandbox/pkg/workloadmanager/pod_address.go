@@ -10,6 +10,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
 )
 
 // PodAddressFinder lists pods for a SaFE Workload in this cluster.
@@ -59,4 +61,50 @@ func pickEnvDPod(pods []corev1.Pod) *corev1.Pod {
 		}
 	}
 	return first
+}
+
+// SandboxPod is the envd Pod of a running sandbox in this cluster.
+type SandboxPod struct {
+	SessionID string
+	Namespace string
+	PodIP     string
+	Port      int
+	UserID    string
+}
+
+// SandboxPods lists the envd Pod of each running sandbox in this cluster: the
+// running Pods that carry the session id annotation, one per session.
+func (f *PodAddressFinder) SandboxPods(ctx context.Context) ([]SandboxPod, error) {
+	if f == nil || f.client == nil {
+		return nil, fmt.Errorf("pod address client is not configured")
+	}
+	var pods corev1.PodList
+	if err := f.client.List(ctx, &pods); err != nil {
+		return nil, err
+	}
+	bySession := map[string][]corev1.Pod{}
+	var order []string
+	for _, pod := range pods.Items {
+		id := pod.Annotations[sessionIDAnnotationKey]
+		if id == "" || pod.Status.Phase != corev1.PodRunning {
+			continue
+		}
+		if _, seen := bySession[id]; !seen {
+			order = append(order, id)
+		}
+		bySession[id] = append(bySession[id], pod)
+	}
+	out := make([]SandboxPod, 0, len(order))
+	for _, id := range order {
+		pod := pickEnvDPod(bySession[id])
+		if pod == nil {
+			continue
+		}
+		user := pod.Labels[safeUserIDLabel]
+		if user == "" {
+			user = pod.Labels[grant.TemplateUserLabel]
+		}
+		out = append(out, SandboxPod{SessionID: id, Namespace: pod.Namespace, PodIP: pod.Status.PodIP, Port: envdPort, UserID: user})
+	}
+	return out, nil
 }

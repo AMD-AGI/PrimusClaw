@@ -59,6 +59,7 @@ type Server struct {
 	egress        egressControl // egress policy set by Router tokens (nil when EgressEnabled)
 	drainTimeout  time.Duration
 	jobs          *jobRegistry
+	metrics       *metricsSampler
 	podUID        string
 	instanceID    string
 }
@@ -113,6 +114,7 @@ func New(cfg Config) (*Server, error) {
 		egressEnabled: cfg.EgressEnabled,
 		drainTimeout:  cfg.ShutdownDrainTimeout,
 		jobs:          newJobRegistry(),
+		metrics:       newMetricsSampler(defaultMetricsSource(cfg.Workspace)),
 		podUID:        strings.TrimSpace(os.Getenv("POD_UID")),
 		instanceID:    newEnvDInstanceID(),
 	}
@@ -210,6 +212,9 @@ func (s *Server) Handler() http.Handler {
 	// GPU
 	mux.HandleFunc("/api/gpu/status", s.handleGPUStatus)
 
+	// Resource usage samples
+	mux.HandleFunc("/api/metrics", s.handleMetrics)
+
 	mux.HandleFunc("/egress", s.handleEgress)
 
 	// Middleware chain (outer runs first): JWT auth → egress policy → session capture → handler.
@@ -286,6 +291,10 @@ func (s *Server) Run(ctx context.Context) error {
 		}()
 
 		s.startWMSync(ctx)
+	}
+
+	if s.metrics != nil {
+		go s.metrics.run(ctx)
 	}
 
 	srv := &http.Server{

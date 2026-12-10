@@ -178,12 +178,37 @@ func (h *Handler) timeout(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// metrics answers an empty series: no sandbox metrics are collected.
+// metrics answers the sandbox's resource samples within the optional start
+// and end query bounds, in Unix seconds.
 func (h *Handler) metrics(c *gin.Context) {
-	if _, ok := h.ready(c); !ok {
+	key, ok := apiKey(c)
+	if !ok {
 		return
 	}
-	c.JSON(http.StatusOK, []any{})
+	start, err1 := parseUnixQuery(c.Query("start"))
+	end, err2 := parseUnixQuery(c.Query("end"))
+	if err1 != nil || err2 != nil {
+		writeErr(c, grant.Op(http.StatusBadRequest, "invalid_query", "start and end must be Unix seconds"))
+		return
+	}
+	points, err := h.svc.Metrics(c.Request.Context(), key, c.Param("sandboxID"), start, end)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, points)
+}
+
+// parseUnixQuery parses an optional non-negative Unix seconds query value.
+func parseUnixQuery(v string) (int64, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0, strconv.ErrSyntax
+	}
+	return n, nil
 }
 
 func (h *Handler) logs(c *gin.Context) {
