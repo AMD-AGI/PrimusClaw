@@ -731,8 +731,8 @@ func startGrants(ctx context.Context, cl ctrlclient.Client, reader ctrlclient.Re
 }
 
 // localSandboxes lists the sandboxes whose envd Pod runs in this cluster: the
-// Sandbox CRs of the session store, then the sandbox Workload Pods in the
-// namespaces admit accepts.
+// Sandbox CRs of the session store whose Pod is running, then the sandbox
+// Workload Pods in the namespaces admit accepts.
 func localSandboxes(f *workloadmanager.PodAddressFinder, st store.Store, admit func(string) bool) router.LocalSandboxLister {
 	return func(ctx context.Context) ([]router.LocalSandbox, error) {
 		var out []router.LocalSandbox
@@ -747,6 +747,13 @@ func localSandboxes(f *workloadmanager.PodAddressFinder, st store.Store, admit f
 					continue
 				}
 				seen[info.SessionID] = true
+				running, err := f.PodRunning(ctx, info.Namespace, info.PodName)
+				if err != nil {
+					return nil, err
+				}
+				if !running {
+					continue
+				}
 				out = append(out, router.LocalSandbox{ID: info.SessionID, Namespace: info.Namespace, Pod: info.PodName, PodIP: info.PodIP, Port: info.PodPort, UserID: info.UserID})
 			}
 		}

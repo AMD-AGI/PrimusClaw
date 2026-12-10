@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -62,6 +63,22 @@ func pickEnvDPod(pods []corev1.Pod) *corev1.Pod {
 		}
 	}
 	return first
+}
+
+// PodRunning reports whether the Pod namespace/name is running with an IP and
+// is not being deleted. A missing Pod is not running.
+func (f *PodAddressFinder) PodRunning(ctx context.Context, namespace, name string) (bool, error) {
+	if f == nil || f.client == nil {
+		return false, fmt.Errorf("pod address client is not configured")
+	}
+	var pod corev1.Pod
+	if err := f.client.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, &pod); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil && pod.Status.PodIP != "", nil
 }
 
 // SandboxPod is one envd Pod of a running sandbox in this cluster.

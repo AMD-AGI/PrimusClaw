@@ -31,7 +31,8 @@ func workloadPod(name, id, ip string) *corev1.Pod {
 }
 
 // TestLocalSandboxesListsEveryPod checks that the exporter lists one entry per
-// envd Pod, a Sandbox CR of the store once, and every Pod of a Workload.
+// envd Pod, a Sandbox CR of the store once when its Pod is running, and every
+// Pod of a Workload.
 func TestLocalSandboxesListsEveryPod(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -41,12 +42,28 @@ func TestLocalSandboxesListsEveryPod(t *testing.T) {
 		workloadPod("wl-1-worker-0", "wl-1", "10.0.0.2"),
 		workloadPod("wl-1-master-0", "wl-1", "10.0.0.1"),
 		workloadPod("cr-1-copy", "cr-1", "10.0.0.9"),
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ws", Name: "cr-1-pod"},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.1.1"},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ws", Name: "cr-2-pod"},
+			Status:     corev1.PodStatus{Phase: corev1.PodPending, PodIP: "10.0.1.2"},
+		},
 	).Build()
 	st := store.NewMemoryStore()
 	if err := st.StoreSandbox(context.Background(), &store.SandboxInfo{
 		SessionID: "cr-1", Namespace: "ws", PodName: "cr-1-pod", PodIP: "10.0.1.1", PodPort: 49983, UserID: "u-2",
 	}); err != nil {
 		t.Fatal(err)
+	}
+	for _, info := range []*store.SandboxInfo{
+		{SessionID: "cr-2", Namespace: "ws", PodName: "cr-2-pod", PodIP: "10.0.1.2", PodPort: 49983},
+		{SessionID: "cr-3", Namespace: "ws", PodName: "cr-3-gone", PodIP: "10.0.1.3", PodPort: 49983},
+	} {
+		if err := st.StoreSandbox(context.Background(), info); err != nil {
+			t.Fatal(err)
+		}
 	}
 	finder := workloadmanager.NewPodAddressFinder(cl)
 
