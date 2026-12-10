@@ -389,8 +389,9 @@ export class GraphAccess implements DelegatedAccess {
       await this.say(body, who, (words) => words.signInStatusUnknown);
       return;
     }
-    this.cards.set(who.channelUserId, now);
     await this.parts.outbox.publish(envelope("send", referenceOf(body), card));
+    // (the cooldown starts when the card was posted: one that could not be published holds nothing back, so a new request gets a card)
+    this.cards.set(who.channelUserId, now);
   }
 
   private firstConfirmation(who: Who): boolean {

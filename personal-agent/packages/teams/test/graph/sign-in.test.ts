@@ -117,6 +117,18 @@ test("a second request inside the cooldown does not post a second card", async (
   assert.equal(r.outbox.cards.length, 2);
 });
 
+test("a card that could not be published starts no cooldown: the /graph signin a moment after gets a card", async () => {
+  const r = rig();
+  r.outbox.fail = new UndeliverableError("the connector refused it");
+  await r.handle(dm("/graph signin", { id: "lost" }));
+  assert.equal(r.outbox.cards.length, 0);
+  r.outbox.fail = undefined;
+  await r.handle(dm("/graph signin", { id: "retry" })); // (inside the cooldown a posted card would start)
+  assert.equal(r.outbox.cards.length, 1);
+  await r.handle(dm("/graph signin", { id: "again" }));
+  assert.equal(r.outbox.cards.length, 1); // (the card that was posted does start it)
+});
+
 test("a redelivered /graph message is answered once", async () => {
   const r = rig();
   await r.handle(dm("/graph signin", { id: "same" }));
