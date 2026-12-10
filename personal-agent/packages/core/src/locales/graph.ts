@@ -35,6 +35,9 @@ export const graphText = defineCatalog({
     holdFull:
       "Too many people are waiting to sign in with Microsoft just now, so I could not keep your forwarded message until " +
       "you sign in. I went on without its files: try again in a few minutes.",
+    holdOwnFull:
+      "Several of your forwarded messages are already waiting for you to sign in with Microsoft, so I could not keep this " +
+      "one too. I went on without its files: sign in (send /graph signin), then forward it again.",
     inOneToOne: "Microsoft sign-in is done in a 1:1 chat with me: open one and send /graph signin.",
     unlinkSignedOut: " Your Microsoft sign-in was cleared too.",
     unlinkNotSignedOut: " I could not clear your Microsoft sign-in; send /graph signout to try again.",
@@ -58,6 +61,8 @@ export const graphText = defineCatalog({
     signInMissingPermission:
       "你已用 Microsoft 登录，但这次登录缺少我需要的权限（User.Read），我没法使用它。请告诉负责运行我的人：Microsoft 连接需要授予 User.Read。",
     holdFull: "现在等待 Microsoft 登录的人太多，我没能保留你转发的消息等你登录。我已先不带文件处理它：请几分钟后再试。",
+    holdOwnFull:
+      "你已有好几条转发的消息在等你登录 Microsoft，我没能再保留这一条。我已先不带文件处理它：请先登录（发 /graph signin），再重新转发。",
     inOneToOne: "Microsoft 登录在和我的 1:1 聊天里完成：打开一个聊天，发 /graph signin。",
     unlinkSignedOut: " 你的 Microsoft 登录也已清除。",
     unlinkNotSignedOut: " 我没能清除你的 Microsoft 登录；发 /graph signout 重试。",

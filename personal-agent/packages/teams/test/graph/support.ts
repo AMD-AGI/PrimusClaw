@@ -61,6 +61,8 @@ export class FakeTokenService {
   forceStatus = 0;
   /** A sign-out the service cannot do (it answers 500 and keeps the sign-in). */
   failSignOut = false;
+  /** A sign-in card the service cannot make (GetSignInResource answers 500). */
+  failResource = false;
   signInLink = "https://login.example.com/signin?state=abc";
   withExchangeResource = true;
   private issued = 0;
@@ -116,6 +118,7 @@ export class FakeTokenService {
         this.signedIn.delete(user);
         return method === "DELETE" ? this.json(200, {}) : this.json(405, {});
       case "/api/botsignin/GetSignInResource":
+        if (this.failResource) return this.json(500, {});
         return this.json(200, {
           signInLink: this.signInLink,
           tokenExchangeResource: this.withExchangeResource

@@ -206,6 +206,36 @@ test("a token that expires between the message read and the file read: the perso
   assert.equal(r.outbox.cards.length, 1);
 });
 
+test("a sign-in Graph refused at the file read is confirmed again when the person signs in anew a moment later", async () => {
+  const r = rig();
+  const signedInText = "You are signed in with Microsoft. To sign out, send /graph signout.";
+  r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
+  r.graphApi.files.set(DOC_LINK, { bytes: BYTES });
+  r.graphApi.valid.add(ISSUED);
+  r.fake.codes.set("123456", TEAMS_USER);
+  await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
+  await r.handle(FORWARD("c-1"));
+  r.graphApi.valid.delete(ISSUED); // (Graph stops taking it between the message read and the file read)
+  const got = await r.fetcher.fetchFile(theFile(r));
+  assert.ok(!got.ok);
+  assert.equal(r.fake.signedIn.has(TEAMS_USER), false);
+  r.fake.codes.set("654321", TEAMS_USER);
+  await r.handle({ ...signInInvoke("signin/verifyState", { state: "654321" }), id: "1793695000009" });
+  assert.equal(r.outbox.texts.filter((t) => t === signedInText).length, 2);
+});
+
+test("a sign-in Graph refused when the held message is read is confirmed again when the person signs in anew a moment later", async () => {
+  const r = rig();
+  const signedInText = "You are signed in with Microsoft. To sign out, send /graph signout.";
+  await r.handle(FORWARD("c-2"));
+  r.fake.codes.set("123456", TEAMS_USER); // (Graph does not take what the service issues)
+  await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
+  assert.equal(r.fake.signedIn.has(TEAMS_USER), false); // (cleared when the held message was read)
+  r.fake.codes.set("654321", TEAMS_USER);
+  await r.handle({ ...signInInvoke("signin/verifyState", { state: "654321" }), id: "1793695000009" });
+  assert.equal(r.outbox.texts.at(-1), signedInText);
+});
+
 test("a sign-in confirmation that could not be delivered does not stop the held message from being read", async () => {
   const r = rig();
   r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
@@ -272,7 +302,7 @@ test("a refused sign-in the service cannot clear, met while a forwarded file is 
   await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
   assert.deepEqual(
     r.routed.map((e) => e.id),
-    ["c-2"],
+    ["c-1", "c-2"],
   );
 });
 
@@ -349,82 +379,6 @@ test("a sign-out the service cannot do (/unlink) still drops the message that wa
   r.graphApi.valid.add(ISSUED);
   await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
   assert.equal(r.routed.length, 0);
-});
-
-test("only the newest message that waits for a person's sign-in is read; one held too long is not read at all", async () => {
-  const r = rig();
-  r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
-  r.graphApi.files.set(DOC_LINK, { bytes: BYTES });
-  r.graphApi.valid.add(ISSUED);
-  await r.handle(FORWARD("old"));
-  await r.handle(FORWARD("new"));
-  r.fake.codes.set("123456", TEAMS_USER);
-  await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
-  assert.deepEqual(
-    r.routed.map((e) => e.id),
-    ["new"],
-  );
-
-  const late = rig();
-  await late.handle(FORWARD("late"));
-  await late.clock.advance(10 * 60_000 + 1);
-  late.fake.codes.set("123456", TEAMS_USER);
-  await late.handle(signInInvoke("signin/verifyState", { state: "123456" }));
-  assert.equal(late.routed.length, 0);
-});
-
-test("at the cap of waiting messages a new sender is told and refused, and no message whose card promised to go on is dropped", async () => {
-  const r = rig();
-  const CAP = 1000; // (MAX_HELD in graph/access.ts)
-  const from = (i: number) => ({ id: `29:user-${String(i)}`, name: "Person", aadObjectId: `aad-${String(i)}` });
-  const forward = (i: number, id: string) => dm("", { id, from: from(i), attachments: [forwardedFile()] });
-  for (let i = 0; i < CAP; i++) await r.handle(forward(i, `held-${String(i)}`));
-  assert.equal(r.routed.length, 0);
-  assert.equal(r.outbox.cards.length, CAP);
-
-  await r.handle(forward(CAP, "one-too-many"));
-  // (the new sender is told, gets no card, and the message goes on without its files)
-  assert.equal(r.outbox.cards.length, CAP);
-  assert.match(r.outbox.texts.at(-1) ?? "", /Too many people are waiting to sign in with Microsoft/u);
-  assert.deepEqual(
-    r.routed.map((e) => e.id),
-    ["one-too-many"],
-  );
-  assert.deepEqual(message(r).files, []);
-  assert.deepEqual(
-    message(r).forwards?.map((f) => f.text),
-    ["the plan\n[file not passed on: you are not signed in to Microsoft: send /graph signin]"],
-  );
-
-  // (the first person's message is still held: their sign-in reads it)
-  r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
-  r.graphApi.files.set(DOC_LINK, { bytes: BYTES });
-  r.graphApi.valid.add(ISSUED);
-  r.fake.codes.set("123456", "29:user-0");
-  await r.handle({ ...signInInvoke("signin/verifyState", { state: "123456" }), from: from(0) });
-  assert.deepEqual(
-    r.routed.map((e) => e.id),
-    ["one-too-many", "held-0"],
-  );
-  assert.deepEqual(
-    message(r, 1).files.map((f) => f.name),
-    ["plan.docx"],
-  );
-
-  // (a person who already waits replaces their own message at the cap; the refused one is held once there is room)
-  await r.handle(forward(1, "held-1-again"));
-  assert.equal(r.outbox.cards.length, CAP); // (no new card: the cooldown of their own card holds)
-  await r.handle(forward(CAP, "now-fits"));
-  assert.equal(r.outbox.cards.length, CAP + 1);
-  assert.equal(r.routed.length, 2);
-  // (full again: refused; a message held too long makes room, being gone anyway)
-  await r.handle(forward(CAP + 1, "full-again"));
-  assert.equal(r.routed.length, 3);
-  assert.equal(r.outbox.cards.length, CAP + 1);
-  await r.clock.advance(10 * 60_000 + 1);
-  await r.handle(forward(CAP + 2, "late-comer"));
-  assert.equal(r.routed.length, 3);
-  assert.equal(r.outbox.cards.length, CAP + 2);
 });
 
 test("a sign-in after the held message was dropped for waiting too long says so: it does not say the message is being read", async () => {

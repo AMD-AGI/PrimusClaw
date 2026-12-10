@@ -52,11 +52,13 @@ const CARD_COOLDOWN_MS = 10_000;
 const CONFIRM_ONCE_MS = 60_000;
 const BOT_PREFIX = /^28:/u;
 /**
- * A message that waits for its sender's sign-in is kept this long, and for at most this many people at once (in memory only).
- * At that many a new sender is told and refused: no message whose card promised to go on with it is dropped for them.
+ * A message that waits for its sender's sign-in is kept this long, for at most this many people at once and at most this many
+ * messages of one person (in memory only). At that many a new sender, or a person's next message, is told and refused: no
+ * message whose card promised to go on with it is dropped for it.
  */
 const HOLD_MS = 10 * 60_000;
 const MAX_HELD = 1000;
+const MAX_HELD_EACH = 5;
 
 export interface GraphAccessParts {
   readonly connection: string;
@@ -75,11 +77,17 @@ export interface GraphBinding {
   readonly langOf: (userId: string, locale: string) => Lang;
 }
 
-/** What waits for a person's sign-in: a message held in time, one held too long (dropped), or nothing. */
+/** What waits for a person's sign-in: a message held in time, only ones held too long (dropped), or nothing. */
 type Waiting = "live" | "expired" | "none";
 
 /** Handles a held message once its sender has signed in (the worker's inbound handler: the message is read as if it had just come). */
 export type Resume = (body: JsonObject) => Promise<void>;
+
+/** A message that waits for its sender's sign-in, and when it was held. */
+interface HeldMessage {
+  readonly body: JsonObject;
+  readonly at: number;
+}
 
 /** Who an activity is from, as the token service and the security events name them. */
 interface Who extends ServiceUser {
@@ -108,14 +116,21 @@ export class GraphAccess implements DelegatedAccess {
   private readonly logger: Logger;
   private readonly cards = new Map<string, number>();
   private readonly confirmed = new Map<string, number>();
-  /** Per person (the channel's user id), the message that waits for their sign-in: one each, the newest, in memory only. */
-  private readonly held = new Map<string, { readonly body: JsonObject; readonly at: number }>();
-  /** The people whose held message is being handled again: a sign-in needed again then is told, not asked for again. */
+  /**
+   * Per person (the channel's user id), the messages that wait for their sign-in, the oldest first, in memory only. The Map keeps
+   * the person whose newest message was held longest ago first; a person is in it with at least one message.
+   */
+  private readonly held = new Map<string, HeldMessage[]>();
+  /** The people whose held messages are being handled again: a sign-in needed again then is told, not asked for again. */
   private readonly resuming = new Set<string>();
   private resume: Resume | undefined;
 
   constructor(private readonly parts: GraphAccessParts) {
     this.logger = parts.logger ?? silentLogger;
+    // (a sign-in Graph refused, found when the files are read, is gone: the person's next one is confirmed, not taken as a duplicate)
+    parts.files.onRefused((owner) => {
+      this.confirmed.delete(owner.channelUserId);
+    });
   }
 
   /** What reads the files for the fetcher (`TeamsFileFetcher`). */
@@ -131,7 +146,7 @@ export class GraphAccess implements DelegatedAccess {
 
   async signOut(user: UserRef): Promise<boolean> {
     if (!user.channelUserId) return false;
-    // (a message waiting for a sign-in is dropped when the person asks to sign out, not read after a later sign-in: also when the
+    // (the messages waiting for a sign-in are dropped when the person asks to sign out, not read after a later sign-in: also when the
     // service could not clear the sign-in, which is then said to them)
     this.held.delete(user.channelUserId);
     try {
@@ -211,11 +226,11 @@ export class GraphAccess implements DelegatedAccess {
     }
   }
 
-  /** What waits for this person's sign-in: a message held for less than `HOLD_MS` (`live`), one held longer (`expired`), or none. */
+  /** What waits for this person's sign-in: a message held for less than `HOLD_MS` (`live`), only ones held longer (`expired`), or none. */
   private waiting(userId: string): Waiting {
-    const held = this.held.get(userId);
-    if (held === undefined) return "none";
-    return this.parts.clock.monotonicMs() - held.at >= HOLD_MS ? "expired" : "live";
+    const newest = this.held.get(userId)?.at(-1);
+    if (newest === undefined) return "none";
+    return this.parts.clock.monotonicMs() - newest.at >= HOLD_MS ? "expired" : "live";
   }
 
   /** The forwarded messages of a message in a 1:1 chat that carried files (none: nothing for Graph to read). */
@@ -226,8 +241,8 @@ export class GraphAccess implements DelegatedAccess {
 
   /**
    * What reading the files of `refs` as the sender gives (what `toInboundEvent` puts in the message), or `waiting`: they are
-   * not signed in, so the card is posted and the message is held, and read automatically once they have signed in. A
-   * message held already for the same person is replaced by this one.
+   * not signed in, so the card is posted and the message is held, and read automatically once they have signed in, after the
+   * ones they sent before it (up to `MAX_HELD_EACH` wait for one person).
    */
   async forwardedFiles(body: JsonObject, refs: readonly ForwardedFileRef[]): Promise<GraphFileSet | "waiting"> {
     const who = whoOf(body);
@@ -241,11 +256,13 @@ export class GraphAccess implements DelegatedAccess {
     if (resolved.kind === "files") return { owner, info: resolved.info };
     const unsigned = { owner, info: this.parts.files.unsigned(refs) };
     if (this.resuming.has(who.channelUserId)) return unsigned; // (the sign-in just done did not hold: told, not asked for again)
-    if (!this.hold(who, body)) {
-      // (as many people wait as are kept: this one is told, and the message goes on without its files; no card, as it could not be held)
-      this.logger.warn("a message could not be held for a sign-in: too many wait");
+    const held = this.hold(who, body);
+    if (typeof held === "string") {
+      // (as many people wait as are kept, or as many of this person's messages: they are told, and the message goes on without its
+      // files; no card, as it could not be held)
+      this.logger.warn("a message could not be held for a sign-in", { full: held });
       try {
-        await this.say(body, who, (said) => said.holdFull);
+        await this.say(body, who, (said) => (held === "own" ? said.holdOwnFull : said.holdFull));
       } catch (error) {
         if (!isUndelivered(error)) throw error;
         this.logger.warn("the notice that the message could not be held was not delivered", { error: error.name });
@@ -263,7 +280,7 @@ export class GraphAccess implements DelegatedAccess {
         return "waiting";
       }
       if (!(error instanceof TokenServiceError)) throw error;
-      this.held.delete(who.channelUserId);
+      this.unhold(who.channelUserId, held); // (the ones held before it were promised a card and wait on)
       this.logger.warn("the sign-in could not be offered", { error: errorName(error), status: error.status });
       return unsigned;
     }
@@ -271,37 +288,57 @@ export class GraphAccess implements DelegatedAccess {
   }
 
   /**
-   * Holds `body` for `who`, replacing the message they already wait with. False when as many people wait as `MAX_HELD` and this
-   * one is not among them: nobody's message is dropped for them, except the oldest one, once it waited too long to be read anyway.
+   * Holds `body` for `who`, after the messages they already wait with. Refused (`all`) when as many people wait as `MAX_HELD` and
+   * this one is not among them, or (`own`) when `MAX_HELD_EACH` of their own messages wait: nobody's message is dropped for the
+   * new one, except the oldest, once it waited too long to be read anyway.
    */
-  private hold(who: Who, body: JsonObject): boolean {
+  private hold(who: Who, body: JsonObject): HeldMessage | "all" | "own" {
     const now = this.parts.clock.monotonicMs();
+    const waiting = this.held.get(who.channelUserId) ?? [];
+    const [first] = waiting;
+    const mine =
+      waiting.length >= MAX_HELD_EACH && first !== undefined && now - first.at >= HOLD_MS ? waiting.slice(1) : waiting;
+    if (mine.length >= MAX_HELD_EACH) return "own";
     if (!this.held.has(who.channelUserId) && this.held.size >= MAX_HELD) {
-      const [oldest] = this.held.entries(); // (the Map keeps the oldest first)
-      if (oldest === undefined || now - oldest[1].at < HOLD_MS) return false;
+      const [oldest] = this.held.entries(); // (the Map keeps the one whose newest message waited longest first)
+      const newest = oldest?.[1].at(-1);
+      if (oldest === undefined || newest === undefined || now - newest.at < HOLD_MS) return "all";
       this.held.delete(oldest[0]);
     }
+    const message = { body, at: now };
     this.held.delete(who.channelUserId); // (re-inserted below: the Map keeps the oldest first)
-    this.held.set(who.channelUserId, { body, at: now });
-    return true;
+    this.held.set(who.channelUserId, [...mine, message]);
+    return message;
+  }
+
+  /** Takes back a message `hold` kept (the others of that person stay). */
+  private unhold(userId: string, message: HeldMessage): void {
+    const rest = (this.held.get(userId) ?? []).filter((held) => held !== message);
+    if (rest.length === 0) this.held.delete(userId);
+    else this.held.set(userId, rest);
   }
 
   /**
-   * The person signed in: the message that waited for it is handled now, as if it had just come. `waiting` is what the person
-   * was just told: one told "reading" is read, and one told it is gone is not.
+   * The person signed in: the messages that waited for it are handled now, in the order they came, as if each had just come.
+   * `waiting` is what the person was just told: one told "reading" has them all read, and one told they are gone has none.
    */
   private async continueHeld(who: Who, waiting: Waiting): Promise<void> {
-    const held = this.held.get(who.channelUserId);
+    const queue = this.held.get(who.channelUserId) ?? [];
     this.held.delete(who.channelUserId);
-    if (held === undefined || this.resume === undefined) return;
-    if (waiting !== "live" && this.parts.clock.monotonicMs() - held.at >= HOLD_MS) return;
+    if (this.resume === undefined) return;
     this.resuming.add(who.channelUserId);
     try {
-      await this.resume(held.body);
-    } catch (error) {
-      // (a failure the broker retries by delivering the sign-in invoke again: the message is still waiting then, unless a newer one is)
-      if (!this.held.has(who.channelUserId)) this.held.set(who.channelUserId, held);
-      throw error;
+      for (const [index, held] of queue.entries()) {
+        if (waiting !== "live" && this.parts.clock.monotonicMs() - held.at >= HOLD_MS) continue; // (told it is gone)
+        try {
+          await this.resume(held.body);
+        } catch (error) {
+          // (a failure the broker retries by delivering the sign-in invoke again: this message and the ones after it are still
+          // waiting then, before a newer one)
+          this.held.set(who.channelUserId, [...queue.slice(index), ...(this.held.get(who.channelUserId) ?? [])]);
+          throw error;
+        }
+      }
     } finally {
       this.resuming.delete(who.channelUserId);
     }
@@ -345,10 +382,10 @@ export class GraphAccess implements DelegatedAccess {
       if (held !== undefined) {
         try {
           await this.parts.service.signOut(who);
-          this.confirmed.delete(who.channelUserId);
         } catch {
           stays = true;
         }
+        this.confirmed.delete(who.channelUserId); // (also one that stays: the sign-in the person makes anew is confirmed)
       }
       await this.offerCard(body, who, true, false, stays);
     } catch (error) {

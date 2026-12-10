@@ -79,7 +79,24 @@ function isLink(link: string): boolean {
 }
 
 export class GraphFiles implements GraphFileTransport {
+  private refused: ((owner: GraphOwner) => void) | undefined;
+
   constructor(private readonly parts: GraphFilesParts) {}
+
+  /** Told each time Graph refused a person's sign-in (after it was cleared at the token service, or could not be). */
+  onRefused(listener: (owner: GraphOwner) => void): void {
+    this.refused = listener;
+  }
+
+  /** A sign-in Graph refused: cleared at the token service if it can be (false: it could not), and made known to the listener. */
+  private async clearRefused(owner: GraphOwner): Promise<boolean> {
+    const cleared = await this.parts.service.signOut(owner).then(
+      () => true,
+      () => false,
+    );
+    this.refused?.(owner);
+    return cleared;
+  }
 
   private event(name: SecurityEventName, owner: GraphOwner, fields: Readonly<Record<string, LogValue>>): void {
     this.parts.events.emit(name, { aad_object_id: owner.aadId, activity_id: owner.activityId, ...fields });
@@ -157,11 +174,7 @@ export class GraphFiles implements GraphFileTransport {
       if (!(error instanceof GraphError)) throw error;
       if (error.kind === "unauthorized") {
         this.denied(owner, "expired", error.status);
-        const stays = await this.parts.service.signOut(owner).then(
-          () => false,
-          () => true,
-        );
-        return { kind: "signin", stays };
+        return { kind: "signin", stays: !(await this.clearRefused(owner)) };
       }
       if (error.kind !== "no_access") return { kind: "refused", reason: WORDS.graphUnavailable };
       this.denied(owner, "no_access", error.status);
@@ -202,7 +215,7 @@ export class GraphFiles implements GraphFileTransport {
     const { owner } = handle;
     if (error.status === 401) {
       this.denied(owner, "expired", 401);
-      await this.parts.service.signOut(owner).catch(() => undefined); // (so `/graph signin` starts a new sign-in, not "already signed in")
+      await this.clearRefused(owner); // (so `/graph signin` starts a new sign-in, not "already signed in")
       return WORDS.expired;
     }
     if (error.status === 403 || error.status === 404) {

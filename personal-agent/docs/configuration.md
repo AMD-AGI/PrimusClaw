@@ -256,8 +256,8 @@ bot's managed identity does not change): the worker asks the Bot Framework token
 it needs one and never stores it. The connection must grant the delegated scopes `Chat.Read`, `Files.Read.All` and
 `User.Read` (with `openid`, `profile` and `offline_access`). `User.Read` is what `/graph signin` checks a held token with
 (`GET /me`): a token Graph answers 403 there is "signed in, but missing a permission", and the person is told to ask for
-`User.Read` to be granted. At most 1000 people can have a forwarded message waiting for their sign-in at once; one more
-is told so and their message goes on without its files. The Teams ingress passes the two sign-in invokes (`signin/verifyState`,
+`User.Read` to be granted. At most 1000 people can have forwarded messages waiting for their sign-in at once, and at most five messages one
+person; one more person, or a sixth message, is told so and the message goes on without its files. The Teams ingress passes the two sign-in invokes (`signin/verifyState`,
 `signin/tokenExchange`) to the worker. The app package needs the token service in its `validDomains`
 (`token.botframework.com`).
 
