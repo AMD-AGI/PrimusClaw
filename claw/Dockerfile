@@ -175,10 +175,14 @@ ENV NODE_ENV=production \
 # perl-base, the libpam packages, libzstd1 and zlib1g are already present; naming them makes
 # apt pull the patched builds (perl-base 5.36.0-7+deb12u4, libpam 1.5.2-6+deb12u3 for
 # CVE-2025-6020, libzstd1 1.5.4+dfsg2-5+deb12u1 for CVE-2026-124851, zlib1g
-# 1:1.2.13.dfsg-1+deb12u1 for CVE-2026-85091) even when the base image has not been rebuilt yet.
+# 1:1.2.13.dfsg-1+deb12u1 for CVE-2026-85091, util-linux 2.38.1-5+deb12u4 and its libraries for
+# CVE-2026-53613, libc6 2.36-9+deb12u15 for CVE-2026-136270) even when the base image has not
+# been rebuilt yet.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tini ca-certificates bash curl xz-utils perl-base \
     libpam0g libpam-modules libpam-modules-bin libpam-runtime libzstd1 zlib1g \
+    bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra \
+    libc6 libc-bin \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /workspace
 
