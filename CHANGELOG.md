@@ -115,6 +115,35 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: the deep GitHub review can approve a large pull request, which it could only comment on before. Every changed file needed its own
+  `coverage` entry and any skipped one refused an approval, so a pull request of 380 files (#979) was commented, and one of 600 or more
+  files has a list longer than even the 32768-token retry of #1026 can carry. A `coverage` entry of `gh_review_submit` may now be `{group,
+  status, note}` instead of `{path, status}`: `group` is a glob over the path from the repository root (`*`, `**`, `?`) or a directory, and
+  `note` (required) says how the files were covered. Only tests, documentation, generated, vendored and lock files may be grouped, with at
+  most 50 groups in a review (the risk rules' own `isTest` and `isDoc`, and fixed lists of generated and vendored paths, in `coverage.ts`);
+  every other changed file, source code, configuration and CI included, still needs an entry of its own, and so does anything that decides
+  who controls the repository or is released, and every manifest (workflows, an action's definition wherever it is, CODEOWNERS, review and agent instructions, Dockerfiles,
+  Makefiles, `package.json`), whatever its name looks like. A group that matches one of those (a file moved into a test directory from
+  source code counts as the source file), or no file at all, is refused as `coverage_group_refused` with the files named, and covers
+  nothing. A reviewed group lets an approval through and a skipped one stops it, as a skipped file does, and an entry that cannot be read is
+  never taken as reviewed by a group; the posted review lists its groups under "Reviewed as groups". A new tool, `gh_review_add_coverage`,
+  takes `coverage` (at most 300 entries a call) and inline `comments` and `non_blocking` notes (under a review name, `review`) ahead of the
+  final `gh_review_submit`, so that no call has to carry the whole review; the review carries the comments when `gh_review_submit` is given
+  the same name as `staged_review` (`restart_coverage` and `restart_comments` take entries back). `gh_review_submit` uses what was sent
+  ahead with what it is given and checks all of it again. What is kept is per review run (one session's review of one head commit),
+  idempotent (an entry sent again changes nothing), kept whole or not at all, and not read after 7 days. `gh_pr_get` counts the files a
+  group could take in `coverage.groupable`, and the deep review instructions say to group tests and documents and to send a change of about
+  50 files or more in batches. Schema: one new table, `claw_github_review_drafts`, created by `initDb` while the review is enabled. The
+  review tools gain a sixth tool (`gh_review_add_coverage`) and `coverage` entries gain `group`; a review that sends one `coverage` entry
+  per file in one call works as before. A held approval of a deep review now also records the digest of the change its coverage was checked
+  against (in the held review's JSON, no schema change), and its confirmation is posted only against that change: if the same head commit
+  comes with another diff by then (the base branch changed), the confirmation is `stale` (`coverage_stale`) and nothing is posted; a held
+  review of an earlier release has no digest and is posted as before. The hidden run marker of a posted review is now a digest of the
+  review's own words and inline comments instead of the whole body as posted (which also carries the notes the finding check kept and what
+  coverage says), so a retry finds its review however those differ by then; the digest of the whole body that earlier releases wrote is
+  still looked for, and a posted review carries a second hidden line (`claw-review:asked`) with the digest of its comments as they were
+  asked for, so that a retry finds it however the diff has moved their quoted lines since. Needs no setting, no Helm value and no newer
+  Brain.
 - Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
   (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
   attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files

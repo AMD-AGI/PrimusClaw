@@ -26,7 +26,7 @@ import {
   IdentityCredentialRefusedError, IdentityUnavailableError, type DecisionRuntime, type DecisionTarget, type ResolveCredentialRequest, type ResolvedCredential,
 } from "@claw/utils";
 import { appOfRun, evaluateChecks, hasMergeQueueRule, requiredContextsFromBranch, requiredContextsFromRules, type ChecksVerdict, suiteOfRun, withWorkflows } from "./checks.js";
-import { checkCoverage, coverageFiles, coverageText, type CoverageCheck } from "./coverage.js";
+import { MAX_GROUPS, checkCoveragePlan, coverageFiles, coveragePlan, coverageSkipped, coverageText, groupKind, previousOf, type CoverageCheck, type CoveragePlan, type GroupKind } from "./coverage.js";
 import { commentableLines } from "./diff.js";
 import {
   DECISION_FINDING_TIMEOUT_MS, planDecisionFindingCheck, runDecisionFindingCheck, sameFindingOutcome, type DecisionFallback, type DecisionFindingCheck,
@@ -40,6 +40,7 @@ import { isReviewInstructionPath, selectReviewInstructions } from "./repo-skill.
 import { chooseReviewPath, reviewPathAdvice } from "./review-path.js";
 import { languageChecksText } from "./review-rules.js";
 import { placeComment, repeatsOpenFinding } from "./relocate.js";
+import { beginReview, dropPlan, endReview, entryKey, isReviewName, purgeDrafts, putPlan, readDraft, renewBusy, textOf, writeDraft, BUSY_SECONDS, MAX_STAGED_ENTRIES, MAX_STAGED_REVIEWS, type DraftKey, type ReviewText } from "./review-draft.js";
 import { clipPrSummary } from "./pr-summary.js";
 import { isReviewTarget, reviewOnlyOf } from "./review-target.js";
 import { SANDBOX_RECIPE_USAGE, buildSandboxRecipe } from "./sandbox-recipe.js";
@@ -304,6 +305,8 @@ const MAX_CI_APPROVALS = 30;
 const MAX_REVIEW_COMMENTS = 30;
 const MAX_COMMENT_CHARS = 4000;
 const MAX_REVIEW_NOTES = 30;
+/** How often a call that sends part of a review ahead reads the draft again when another call wrote it first, before it says so. */
+const DRAFT_WRITE_ATTEMPTS = 8;
 const MAX_BODY_CHARS = 20_000;
 /** How long the lock of an approval or a merge decision lasts without renewal (`oneAtATime` renews it every quarter of this). */
 const WRITE_LOCK_SECONDS = 120;
@@ -328,6 +331,8 @@ const TRANSIENT_REFUSALS = new Set(["too_many_concurrent", "rate_limited", "gith
 export const MAX_PENDING_CONFIRMATIONS = 30;
 /** The hidden line in a review's footer that names the run; a retry looks for it. The prefix an earlier release wrote is still looked for (legacy-names.ts). */
 const RUN_MARKER_PREFIX = "claw-review:run";
+/** The second hidden line of a review: the run, the event and a digest of the comments as they were asked for, on the lines they were given. */
+const ASKED_MARKER_PREFIX = "claw-review:asked";
 const REVIEW_EVENTS: readonly ReviewEvent[] = ["COMMENT", "REQUEST_CHANGES", "APPROVE"];
 /**
  * GitHub works a pull request's merge state out asynchronously: it reads UNKNOWN while it computes, and BLOCKED until
@@ -431,6 +436,45 @@ function failure(code: string, message: string, extra: Record<string, unknown>, 
   return { isError: true, body, text: redact(JSON.stringify(body)) };
 }
 
+const COVERAGE_GROUPS_HOW = "Files of the kinds in `groupable` may be concluded as a group: one entry `{group, status, note}` for a glob (`*`, `**`, `?`) or a directory, "
+  + "with the note saying how you covered them. Every other file (source code, configuration, CI) is concluded one by one, and a group that covers one is refused.";
+/** From this many files that need a conclusion, the overview says to send them ahead in batches instead of in the one final call. */
+const COVERAGE_BATCH_FILES = 50;
+const COVERAGE_BATCH_HOW = "This list is long: send the conclusions in batches of at most 150 entries with gh_review_add_coverage as you go, then call gh_review_submit with the rest.";
+
+/** What `gh_pr_get` says of the files that need a conclusion: which they are, and how many of each kind a group may conclude (coverage.ts). */
+function coverageBlock(files: readonly RiskFile[]): Record<string, unknown> {
+  const plan = coveragePlan(files);
+  const groupable: Partial<Record<GroupKind, number>> = {};
+  for (const p of plan.required) {
+    const kind = groupKind(p, previousOf(plan, p));
+    if (kind) groupable[kind] = (groupable[kind] ?? 0) + 1;
+  }
+  const grouped = Object.keys(groupable).length > 0;
+  const how = [grouped ? COVERAGE_GROUPS_HOW : "", plan.required.length >= COVERAGE_BATCH_FILES ? COVERAGE_BATCH_HOW : ""].filter(Boolean).join(" ");
+  return { required: plan.required, exempt: plan.exempt, ...(grouped ? { groupable } : {}), ...(how ? { how } : {}) };
+}
+
+/** What is sent ahead of a review (`gh_review_add_coverage`) joined with what the final call gives: the final call's own, after, and a value that is not a list left for the checks to refuse. */
+function joined(ahead: readonly unknown[], given: unknown): unknown {
+  if (ahead.length === 0) return given;
+  if (given === undefined || given === null) return [...ahead];
+  return Array.isArray(given) ? [...ahead, ...given] : given;
+}
+
+/** A comment or a note, as the one key that says whether it is there already: where it is and what it says. */
+function textKey(item: unknown): string {
+  const i = (item ?? {}) as Record<string, unknown>;
+  return JSON.stringify([i.path, i.line ?? null, i.side === "LEFT" ? "LEFT" : "RIGHT", typeof i.body === "string" ? i.body.trim() : i.body]);
+}
+
+/** A list without the entries that repeat an earlier one (what was sent ahead, and again with the final call). */
+function withoutRepeats(list: unknown): unknown {
+  if (!Array.isArray(list)) return list;
+  const seen = new Set<string>();
+  return list.filter((item) => { const k = textKey(item); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+
 export class GithubReview {
   private readonly inflight = new Map<string, number>();
   /** Per session, acting user and pull request, the last `gh_pr_get` read; a Map keeps insertion order, which is the eviction order. */
@@ -479,7 +523,7 @@ export class GithubReview {
 
   /** What this session read of the pull request: from memory when `pinned` is the head it read and still the head, else from GitHub. */
   private async reviewRead(ctx: Ctx, ref: PrRef, pin: { headSha: string; readId: string } | null): Promise<ReviewRead> {
-    const key = [ctx.actor.sessionId, ctx.actor.actorUserId, ref.owner.toLowerCase(), ref.repo.toLowerCase(), ref.number].join("\n");
+    const key = this.readKey(ctx, ref);
     const known = pin ? this.reads.get(key) : undefined;
     if (pin && known && known.readId === pin.readId && known.pr.headSha === pin.headSha) {
       // A base branch that moved can move the merge base, and with it the diff: then the pages are served only if a new read says the same.
@@ -498,6 +542,10 @@ export class GithubReview {
       }
     }
     return read;
+  }
+
+  private readKey(ctx: Ctx, ref: PrRef): string {
+    return [ctx.actor.sessionId, ctx.actor.actorUserId, ref.owner.toLowerCase(), ref.repo.toLowerCase(), ref.number].join("\n");
   }
 
   private remember(key: string, read: ReviewRead): void {
@@ -585,7 +633,7 @@ export class GithubReview {
       },
       review_instructions_source: { source: instructions.source, path: instructions.skillPath ?? null, base_sha: instructions.baseSha ?? null, note: instructions.note ?? null },
       // The files gh_review_submit asks a conclusion for (coverage.ts): those of this read, without the ones there is nothing to read in.
-      ...(ctx.settings.deepReview ? { coverage: coverageFiles(shown) } : {}),
+      ...(ctx.settings.deepReview ? { coverage: coverageBlock(shown) } : {}),
       ...(continuation && scope ? { continuation: this.continuationBlock(continuation, scope) } : {}),
     };
     const previousNotes = continuation
@@ -779,16 +827,268 @@ export class GithubReview {
       const text = typeof args.body === "string" ? args.body.trim() : "";
       if (!text) throw new Refusal("empty_review", "a review needs a body");
       if (text.length > MAX_BODY_CHARS) throw new Refusal("body_too_long", `the body is longer than ${MAX_BODY_CHARS} characters`);
-      const review = () => this.submit(ctx, ref, headSha, {
-        event: event as ReviewEvent, text, rawComments: args.comments, flags: this.flags(args), judgement: this.judgement(ctx, args), confirmation: null,
-        notes: this.checkNotes(args.non_blocking), coverage: args.coverage,
-      });
+      // What this run sent ahead with gh_review_add_coverage is part of the review: the coverage always, and the comments and notes of the
+      // review this call names. It is read inside the call, under the lock an approval takes, so that taking the lock is still the first
+      // thing an approval does.
+      const review = async (): Promise<Record<string, unknown>> => {
+        const ahead = await this.sentAhead(ctx, ref, headSha, args);
+        // A review that is refused before anything is posted lifts the seal of its set, so that the set can be corrected, if it was this call that
+        // sealed it: a seal that was there already may be of a review that was posted and whose answer was lost, and is left. Any other end
+        // (posted, held, an error that does not say whether GitHub took it) leaves the set as the review carried it. Whatever the end, the draft
+        // is no longer busy.
+        let lift = false;
+        // The review keeps the busy mark of the draft alive while it works, however long the reads of a large pull request and the finding check take.
+        const key = this.draftKey(ctx, ref, headSha);
+        const renew = ahead.token === null ? null : setInterval(() => { void renewBusy(this.deps.db, key, ahead.token as string).catch(() => undefined); }, (BUSY_SECONDS * 1000) / 4);
+        renew?.unref?.();
+        try {
+          // The limit on notes is checked where they are sent ahead, and the draft keeps it, but the whole set is checked here too: a set over it
+          // is refused, never cut to fit (comments are refused the same way where they are placed).
+          if (Array.isArray(ahead.notes) && ahead.notes.length > MAX_REVIEW_NOTES) {
+            lift = true;
+            throw new Refusal("too_many_notes", `a review carries at most ${MAX_REVIEW_NOTES} non-blocking notes, and with the ones sent ahead this one has ${ahead.notes.length}: send the ones to keep again with restart_comments, and submit again. Nothing was posted.`);
+          }
+          const result = await this.submit(ctx, ref, headSha, {
+            event: event as ReviewEvent, text, rawComments: ahead.comments, flags: this.flags(args), judgement: this.judgement(ctx, args), confirmation: null,
+            notes: this.checkNotes(ahead.notes), coverage: ahead.coverage, stagedDigest: ahead.stagedDigest,
+            // A review made from a draft finds the review it already posted before it applies the gates that can change after a post.
+            earlyRetry: ahead.token !== null,
+          });
+          if (result.status === "dry_run") lift = true;
+          // A review that names no set carries none: the sets that exist are said, so that a model that meant one sees it was left out.
+          return ahead.notUsed.length > 0 ? { ...result, staged_reviews_not_used: ahead.notUsed } : result;
+        } catch (err) {
+          if (err instanceof Refusal) lift = true;
+          // The comments sent ahead come first in the list the problems number: say so, and how to correct them.
+          if (err instanceof Refusal && err.code === "comments_outside_diff" && ahead.commentsAhead > 0) {
+            throw new Refusal(err.code, `${err.message}. Comments 0 to ${ahead.commentsAhead - 1} of the problems' numbering were sent ahead: send the comments again with gh_review_add_coverage, the same review name and restart_comments, to correct them`,
+              { ...err.extra, comments_sent_ahead: ahead.commentsAhead });
+          }
+          throw err;
+        } finally {
+          if (renew) clearInterval(renew);
+          if (ahead.token !== null) {
+            const name = typeof args.staged_review === "string" && ahead.sealedNow && lift ? args.staged_review : null;
+            await endReview(this.deps.db, key, ahead.token, name).catch(() => undefined);
+          }
+        }
+      };
       // A comment approves nothing and is never held, so it does not wait for an approval or a merge being decided. Except where reviews
       // are items (`recordPosted`): a restart reads what the old session posted and stops it under this lock, so a review still being
       // posted is either in what the next one continues or refused as stopped, never posted after it was read.
       const locked = event === "APPROVE" || this.deps.recordPosted === true;
       return ok(withPrSummary(this.withMode(ctx, locked ? await this.oneAtATime(ctx, ref, review) : await review()), args), (t) => ctx.client.redact(t));
     });
+  }
+
+  private draftKey(ctx: Ctx, ref: PrRef, headSha: string): DraftKey {
+    return { sessionId: ctx.actor.sessionId, repo: `${ref.owner}/${ref.repo}`, pr: ref.number, headSha };
+  }
+
+  /**
+   * What this run sent ahead of its final call (review-draft.ts), joined with what the final call gives: the coverage of the run, and the
+   * comments and notes of the review the call names (`staged_review`). A name that has nothing sent ahead is refused, so that a review is
+   * never posted without comments its session meant it to carry. The names of the sets this call does not use come back in `notUsed`.
+   */
+  private async sentAhead(
+    ctx: Ctx, ref: PrRef, headSha: string, args: Record<string, unknown>,
+  ): Promise<{ comments: unknown; notes: unknown; coverage: unknown; commentsAhead: number; notUsed: string[]; stagedDigest: string | null; sealedNow: boolean; token: string | null }> {
+    const named = args.staged_review;
+    if (named !== undefined && named !== null && !isReviewName(named)) {
+      throw new Refusal("invalid_staged_review", "staged_review names the review whose comments were sent ahead: 1 to 40 letters, digits, dots, dashes and underscores");
+    }
+    const key = this.draftKey(ctx, ref, headSha);
+    // The review begins on the draft it reads: the draft is marked busy, and the set the review names is sealed, in the write that read is made
+    // from, so that nothing sent ahead changes what the review carries until it ends (review-draft.ts).
+    const begun = await beginReview(this.deps.db, key, typeof named === "string" ? named : null);
+    if (begun.status === "busy") {
+      throw new Refusal("write_in_progress", "another review is being made from this draft (or it is being changed); nothing was done, try again in a moment");
+    }
+    if (begun.status === "no_set" || (begun.status === "none" && typeof named === "string")) {
+      throw new Refusal("staged_review_not_found", `no comments or notes were sent ahead for a review named ${String(named)} on this head commit: send them with gh_review_add_coverage and that review name, or leave staged_review out. Nothing was posted.`,
+        { sent_ahead: Object.keys(begun.status === "no_set" ? begun.draft.texts : {}).slice(0, 20) });
+    }
+    if (begun.status === "none") return { comments: args.comments, notes: args.non_blocking, coverage: args.coverage, commentsAhead: 0, notUsed: [], stagedDigest: null, sealedNow: false, token: null };
+    const draft = begun.draft;
+    const set = begun.set;
+    const comments = set?.comments ?? [];
+    return {
+      comments: withoutRepeats(joined(comments, args.comments)), notes: withoutRepeats(joined(set?.notes ?? [], args.non_blocking)), coverage: joined(draft.coverage, args.coverage),
+      commentsAhead: comments.length,
+      notUsed: Object.keys(draft.texts).filter((n) => n !== named).slice(0, 20),
+      // The change the coverage sent ahead was judged against: the final call checks it is the change it is made of (`requireCoverage`).
+      stagedDigest: draft.coverage.length > 0 ? draft.coverageDigest ?? "" : null,
+      sealedNow: begun.sealedNow,
+      token: begun.token,
+    };
+  }
+
+  /**
+   * `gh_review_add_coverage`: part of a large review, sent ahead of `gh_review_submit` and kept for this run (review-draft.ts): conclusions on
+   * the changed files (one by one, or as groups, coverage.ts), inline comments and non-blocking notes. A call is kept whole or not at all, and
+   * sending one again changes nothing. It posts nothing; every check of the review is made at `gh_review_submit`, which reads all of it again.
+   * The changed files it is judged against are read from GitHub once per run, unless this process's `gh_pr_get` read of the head has them.
+   */
+  addCoverage(actor: ReviewActor, args: Record<string, unknown>): Promise<ToolOutcome> {
+    return this.run(actor, "gh_review_add_coverage", args, async (ctx, ref) => {
+      const headSha = this.pinned(args.head_sha);
+      ctx.acc.headSha = headSha;
+      const raw = args.coverage === undefined || args.coverage === null ? [] : args.coverage;
+      if (!Array.isArray(raw)) throw new Refusal("invalid_coverage", "coverage must be a list");
+      const restart = args.restart_comments === true;
+      const restartCoverage = args.restart_coverage === true;
+      const comments = this.stagedComments(args.comments);
+      const notes = this.stagedNotes(args.non_blocking);
+      const name = args.review;
+      if ((comments.length > 0 || notes.length > 0 || restart) && !isReviewName(name)) {
+        throw new Refusal("review_name_required", "name the review these comments and notes are for (review: 1 to 40 letters, digits, dots, dashes and underscores), and give the same name as staged_review to gh_review_submit");
+      }
+      if (name !== undefined && name !== null && !isReviewName(name)) throw new Refusal("review_name_required", "review names the review the comments are for: 1 to 40 letters, digits, dots, dashes and underscores");
+      if (raw.length === 0 && comments.length === 0 && notes.length === 0 && !restart && !restartCoverage) {
+        throw new Refusal("nothing_to_add", "send coverage entries, comments or non_blocking notes: this call has none");
+      }
+      if ((raw.length > 0 || restartCoverage) && !ctx.settings.deepReview) throw new Refusal("coverage_not_asked", "this review does not ask for coverage: send only comments and notes ahead, if any");
+      const key = this.draftKey(ctx, ref, headSha);
+      await purgeDrafts(this.deps.db);
+      // A restart of the coverage reads the changed files again: it is how coverage judged against a change that has moved on is begun anew.
+      if (restartCoverage) await dropPlan(this.deps.db, key);
+      // The entries are read against the changed files, which do not change with the draft, so once.
+      let entries: CoverageCheck["entries"] = [];
+      // The digest of the plan the entries were read against: it is written with them, and they are kept only beside entries read against the same.
+      let validatedAgainst: string | null = null;
+      if (raw.length > 0) {
+        let plan = (await readDraft(this.deps.db, key))?.plan ?? null;
+        if (!plan) {
+          plan = await this.coveragePlanFor(ctx, ref, headSha);
+          // Kept even when this call is refused: the call sent again does not read the pull request again.
+          await putPlan(this.deps.db, key, plan);
+        }
+        const check = checkCoveragePlan(plan, raw);
+        if (check.problems.length > 0 || check.refused.length > 0) {
+          throw new Refusal("coverage_entries_refused",
+            "some entries cannot be kept, so none of this call was: fix the ones named (a group may cover tests, generated, vendored, documentation and lock files only) and send the whole call again",
+            { problems: check.problems.slice(0, 20), groups: check.refused.slice(0, 20) });
+        }
+        entries = check.entries;
+        validatedAgainst = plan.digest;
+      }
+      // The limits are checked against the draft as it is when this call writes, and the call writes only if it still is: a call that
+      // arrives together with another reads again and checks again, so that two calls cannot pass together a limit that each passes alone.
+      for (let attempt = 1; ; attempt++) {
+        const draft = await readDraft(this.deps.db, key);
+        // A review is being made from the draft: nothing changes under it. (A review that begins after this read bumps the version, and the
+        // write below is then not made.)
+        if (draft?.busy) throw new Refusal("write_in_progress", "a review is being made from this draft; nothing of this call was kept, send it again when that review is out");
+        const keptEntries = restartCoverage ? [] : draft?.coverage ?? [];
+        // The entries kept and these were read against the same change, or the draft would hold conclusions of one change under the digest of
+        // another (the changed files were read again by a restart of the coverage, in this call's time or before it).
+        let coverageDigest = restartCoverage ? null : draft?.coverageDigest ?? null;
+        if (validatedAgainst !== null) {
+          if (keptEntries.length > 0 && coverageDigest !== validatedAgainst) {
+            throw new Refusal("coverage_stale", "the entries sent ahead so far were judged against another change than these (the changed files were read again): nothing of this call was kept; send the coverage again with restart_coverage");
+          }
+          coverageDigest = validatedAgainst;
+        }
+        const merged = new Map(keptEntries.map((e) => [entryKey(e), e] as const));
+        for (const e of entries) merged.set(entryKey(e), e);
+        if (merged.size > MAX_STAGED_ENTRIES) throw new Refusal("too_many_entries", `a review keeps at most ${MAX_STAGED_ENTRIES} coverage entries ahead; send restart_coverage to start them over`);
+        const groups = [...merged.values()].filter((e) => e.group !== undefined).length;
+        if (groups > MAX_GROUPS) {
+          throw new Refusal("too_many_groups", `a review concludes with at most ${MAX_GROUPS} groups, with the ones sent ahead (${groups} would be kept); send restart_coverage to start the coverage over`);
+        }
+        const texts: Record<string, ReviewText> = { ...draft?.texts };
+        if (isReviewName(name) && (comments.length > 0 || notes.length > 0 || restart)) {
+          if (draft?.sealed.includes(name)) {
+            throw new Refusal("review_name_used", `a review that carries the comments named ${name} was made on this head commit: they are that review's, so send the comments of a new review under a new name`);
+          }
+          const before = textOf({ texts }, name);
+          if (!before && Object.keys(texts).length >= MAX_STAGED_REVIEWS) {
+            throw new Refusal("too_many_reviews", `comments are kept ahead for at most ${MAX_STAGED_REVIEWS} reviews of one head commit`);
+          }
+          const kept = restart ? { comments: [], notes: [] } : { comments: before?.comments ?? [], notes: before?.notes ?? [] };
+          const allComments = withoutRepeats([...kept.comments, ...comments]) as unknown[];
+          const allNotes = withoutRepeats([...kept.notes, ...notes]) as unknown[];
+          if (allComments.length > MAX_REVIEW_COMMENTS) {
+            throw new Refusal("too_many_comments", `at most ${MAX_REVIEW_COMMENTS} inline comments in a review, with the ones sent ahead (${kept.comments.length} kept); send restart_comments to start them over`);
+          }
+          if (allNotes.length > MAX_REVIEW_NOTES) {
+            throw new Refusal("too_many_notes", `at most ${MAX_REVIEW_NOTES} non-blocking notes in a review, with the ones sent ahead (${kept.notes.length} kept); send restart_comments to start them over`);
+          }
+          Object.defineProperty(texts, name, { value: { comments: allComments, notes: allNotes }, enumerable: true, writable: true, configurable: true });
+        }
+        const written = await writeDraft(this.deps.db, key, draft?.version ?? null, { coverage: [...merged.values()], texts, sealed: draft?.sealed ?? [], coverageDigest: merged.size > 0 ? coverageDigest : null });
+        if (written) break;
+        if (attempt >= DRAFT_WRITE_ATTEMPTS) throw new Refusal("write_in_progress", "other calls kept changing this review's draft; nothing of this call was kept, send it again");
+      }
+      const now = await readDraft(this.deps.db, key);
+      const set = now && isReviewName(name) ? textOf(now, name) : undefined;
+      const body: Record<string, unknown> = { status: "staged", head_sha: headSha, ...(isReviewName(name) ? { review: name, comments: set?.comments.length ?? 0, non_blocking: set?.notes.length ?? 0 } : {}) };
+      if (now?.plan) {
+        const c = checkCoveragePlan(now.plan, now.coverage);
+        body.coverage = {
+          required: now.plan.required.length, entries: now.coverage.length, groups: c.groups.length, skipped: coverageSkipped(c),
+          missing: c.missing.length, missing_paths: c.missing.slice(0, 50),
+        };
+        body.next = c.missing.length > 0
+          ? `${c.missing.length} changed files still have no conclusion (the first ${Math.min(50, c.missing.length)} are in missing_paths): send them, one by one or as a group where they are tests, generated, vendored, documentation or lock files, then call gh_review_submit`
+          : "every changed file has a conclusion: call gh_review_submit with the review's event, body and judgement";
+      }
+      return ok(body, (t) => ctx.client.redact(t));
+    });
+  }
+
+  /**
+   * The changed files a run's coverage is judged against: those `gh_pr_get` read of this head in this process, else read from GitHub now.
+   * The scope is the one the final call uses, so a re-review that reads only the change since the last head concludes on that change.
+   */
+  private async coveragePlanFor(ctx: Ctx, ref: PrRef, headSha: string): Promise<CoveragePlan> {
+    const known = this.reads.get(this.readKey(ctx, ref));
+    if (known && known.pr.headSha === headSha) return coveragePlan(known.files);
+    const { repo, pr } = await this.load(ctx, ref);
+    this.requireOpen(pr);
+    this.requireHead(pr, headSha);
+    // A re-review's scope needs the whole change read (`collectChange`), whose file list is then the one used: the files are read once.
+    const continuation = this.deps.continuationOf ? await this.deps.continuationOf(ctx.actor.sessionId) : null;
+    const change = continuation ? await this.collectChange(ctx, ref, pr) : null;
+    const changed = change ? change.files : await this.readChangedFiles(ctx, ref, pr);
+    return coveragePlan(await this.coverageScope(ctx, ref, repo, pr, change, changed));
+  }
+
+  /** The inline comments sent ahead, in the shape they are kept in; where they sit in the diff is checked with the review, which reads the diff. */
+  private stagedComments(raw: unknown): Array<Record<string, unknown>> {
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw)) throw new Refusal("invalid_comments", "comments must be a list");
+    const problems: string[] = [];
+    const out: Array<Record<string, unknown>> = [];
+    raw.forEach((c, i) => {
+      const item = (c ?? {}) as Record<string, unknown>;
+      const path = typeof item.path === "string" ? item.path.trim() : "";
+      const body = typeof item.body === "string" ? item.body.trim() : "";
+      if (!path || !Number.isInteger(item.line) || (item.line as number) < 1 || !body) { problems.push(`comment ${i}: path, line and body are required`); return; }
+      if (body.length > MAX_COMMENT_CHARS) { problems.push(`comment ${i}: longer than ${MAX_COMMENT_CHARS} characters`); return; }
+      const code = typeof item.existing_code === "string" && item.existing_code.trim() ? item.existing_code.slice(0, 2000) : undefined;
+      out.push({ path, line: item.line, side: item.side === "LEFT" ? "LEFT" : "RIGHT", body, ...(code ? { existing_code: code } : {}) });
+    });
+    if (problems.length) throw new Refusal("invalid_comments", "some comments cannot be kept, so none of this call was", { problems });
+    return withoutRepeats(out) as Array<Record<string, unknown>>;
+  }
+
+  /** The non-blocking notes sent ahead, in the shape `checkNotes` reads them. */
+  private stagedNotes(raw: unknown): Array<Record<string, unknown>> {
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw)) throw new Refusal("invalid_notes", "non_blocking must be a list");
+    const problems: string[] = [];
+    const out: Array<Record<string, unknown>> = [];
+    raw.forEach((e, i) => {
+      const item = (e ?? {}) as Record<string, unknown>;
+      const path = typeof item.path === "string" ? item.path.trim() : "";
+      const body = typeof item.body === "string" ? item.body.trim().slice(0, MAX_COMMENT_CHARS) : "";
+      if (!path || !body) { problems.push(`note ${i}: path and body are required`); return; }
+      const code = typeof item.existing_code === "string" && item.existing_code.trim() ? item.existing_code.slice(0, 2000) : undefined;
+      out.push({ path, line: Number.isInteger(item.line) && (item.line as number) > 0 ? item.line : null, body, ...(code ? { existing_code: code } : {}) });
+    });
+    if (problems.length) throw new Refusal("invalid_notes", "some notes cannot be kept, so none of this call was", { problems });
+    return withoutRepeats(out) as Array<Record<string, unknown>>;
   }
 
   /**
@@ -803,6 +1103,12 @@ export class GithubReview {
     o: {
       event: ReviewEvent; text: string; rawComments: unknown; flags: string[]; judgement: ReviewerJudgement | null; confirmation: Confirmation | null;
       notes?: Finding[]; coverage?: unknown;
+      /** The digest of the change the coverage sent ahead was judged against, or null when none was sent (`CoveragePlan.digest`). */
+      stagedDigest?: string | null;
+      /** A held review's digest of the change its coverage was checked against: the confirmation posts it only against the same change. */
+      heldDigest?: string | null;
+      /** The review was made from a draft: if the same review is posted already, say so before the gates that can change after a post are applied. */
+      earlyRetry?: boolean;
     },
   ): Promise<Record<string, unknown>> {
     const { repo, pr } = await this.load(ctx, ref);
@@ -811,6 +1117,15 @@ export class GithubReview {
     ctx.acc.confirmationId = o.confirmation?.id;
     // Before the diff, CI or the threads are read and before anyone is asked: an approval by the person who wrote the change is no review.
     if (o.event === "APPROVE") this.requireNotAuthor(ctx, pr, "an approval");
+    // The same review, sent again after its answer was lost, is found before anything that can change after a post is asked of it (the diff its
+    // comments sit in, the coverage sent ahead, the notes the check keeps): it is already out, and refusing it for what has changed since would
+    // say that nothing was posted. It is found by the comments as they were asked for, which the review carries apart from the placed ones.
+    let prior: Array<{ id?: number; body?: string; html_url?: string }> | undefined;
+    if (o.earlyRetry && !o.confirmation) {
+      prior = await this.listReviews<{ id?: number; body?: string; html_url?: string }>(ctx, ref);
+      const found = this.priorAsked(ctx, pr, o.event, o.text, o.rawComments, prior);
+      if (found) return { status: "already_submitted", head_sha: headSha, review_id: found.id ?? null, url: found.html_url ?? null, event: o.event };
+    }
     // A held review that its person allowed is posted as it was held: its coverage and its findings were checked before it was held.
     const deep = ctx.settings.deepReview && !o.confirmation;
     // An approval reads the whole change for its gates anyway (requireApprovable): read once, here.
@@ -820,23 +1135,29 @@ export class GithubReview {
     const files = change ? change.files : deep ? await this.readChangedFiles(ctx, ref, pr) : null;
     const moved: Array<{ path: string; from: number; to: number }> = [];
     let comments = this.checkComments(o.rawComments, change, moved);
+    // A held review is posted against the change whose coverage was checked, after its comments are found still in the diff (that refusal is older),
+    // whatever the deep review's setting is by now: a digest it was held with is kept.
+    if (o.confirmation && o.heldDigest) await this.requireSameChange(ctx, ref, repo, pr, o.heldDigest);
+    if (prior) {
+      // A review that carries no asked marker (one an earlier release made) is found by its comments as they are posted: placed in the diff as it
+      // is now, and, in a re-review, without those that repeat a finding of the last review that is still open.
+      const found = this.priorReview(ctx, pr, o.event, o.text, deep ? (await this.newComments(ctx, comments)).kept : comments, prior);
+      if (found) return { status: "already_submitted", head_sha: headSha, review_id: found.id ?? null, url: found.html_url ?? null, event: o.event };
+    }
     let repeated: Array<{ path: string; line: number; thread_id: string | null }> = [];
     const event = o.event;
     let text = o.text;
     let checked: FindingCheckOutcome | null = null;
     let coverage: CoverageCheck | null = null;
     if (deep && files) {
-      coverage = await this.requireCoverage(ctx, ref, repo, pr, change, files, o.coverage, event);
+      coverage = await this.requireCoverage(ctx, ref, repo, pr, change, files, o.coverage, event, o.stagedDigest ?? null);
       // The check withdraws notes only: every inline finding is posted as the reviewer wrote it (finding-check.ts).
       checked = await this.checkFindings(ctx, pr, files, comments, o.notes ?? []);
       // A re-review does not open a second thread where one of the last review's is still open: the finding is said in the body.
-      const continuation = this.deps.continuationOf ? await this.deps.continuationOf(ctx.actor.sessionId) : null;
-      if (continuation?.findings.length) {
-        const stillOpen = comments.filter((c) => c.side === "RIGHT" && repeatsOpenFinding(continuation.findings, c.path, c.line, c.body));
-        repeated = stillOpen.map((c) => ({ path: c.path, line: c.line, thread_id: repeatsOpenFinding(continuation.findings, c.path, c.line, c.body)?.thread_id ?? null }));
-        comments = comments.filter((c) => !stillOpen.includes(c));
-        if (stillOpen.length) text = `${text.trimEnd()}\n\n**Still open from the last review**\n${stillOpen.map((c) => `- \`${c.path}:${c.line}\`: ${c.body.replace(/\s*\n\s*/g, " ").trim()}`).join("\n")}`;
-      }
+      const { kept, stillOpen, openOf } = await this.newComments(ctx, comments);
+      repeated = stillOpen.map((c) => ({ path: c.path, line: c.line, thread_id: openOf(c)?.thread_id ?? null }));
+      comments = kept;
+      if (stillOpen.length) text = `${text.trimEnd()}\n\n**Still open from the last review**\n${stillOpen.map((c) => `- \`${c.path}:${c.line}\`: ${c.body.replace(/\s*\n\s*/g, " ").trim()}`).join("\n")}`;
       text = this.composeBody(text, this.placeNotes(checked.nonBlocking, files), coverage, files);
     } else if (o.notes?.length) {
       text = this.composeBody(text, o.notes, null, null);
@@ -846,7 +1167,8 @@ export class GithubReview {
       if (!o.confirmation) await this.requireSecondPass(ctx, ref, headSha);
       const risk = await this.requireApprovable(ctx, ref, repo, pr, change, o.flags, o.judgement);
       if (!o.confirmation && risk.level === "high") {
-        const review: HeldReview = { event: event, body: text, comments };
+        // The coverage was checked against this change: the confirmation, which does not check it again, is refused if the change is another one then.
+        const review: HeldReview = { event: event, body: text, comments, ...(coverage ? { coverageDigest: coverage.digest } : {}) };
         const held = await this.hold(ctx, ref, pr, headSha, {
           kind: "review", review, reasons: risk.reasons, checks: {},
           message: `The approval is held for ${ctx.cred.login} to confirm. Nothing was posted. Say that the approval waits for their decision and why, in the words of the reasons.`,
@@ -854,7 +1176,7 @@ export class GithubReview {
         return { ...held, ...this.checkSummary(checked, coverage) };
       }
     }
-    const result = await this.writeReview(ctx, ref, pr, event, text, comments);
+    const result = await this.writeReview(ctx, ref, pr, event, text, comments, o.text, prior, o.confirmation ? null : this.askedComments(o.rawComments));
     return {
       status: result.status, head_sha: headSha, ...result.detail, ...this.checkSummary(checked, coverage),
       ...(moved.length ? { moved_comments: moved } : {}), ...(repeated.length ? { said_in_body_as_still_open: repeated } : {}),
@@ -1463,7 +1785,7 @@ export class GithubReview {
     const tool = held ? "gh_review_submit" : asRequester ? REQUESTER_MERGE_TOOL : "gh_pr_merge";
     const outcome = await this.run(actor, tool, { pr: `${confirmation.repo}#${confirmation.pr}`, head_sha: confirmation.headSha, confirmation_id: id, ...(via ? { decided_by_service: via.clientId, decided_by_service_act: via.actorSub } : {}) }, async (ctx) => {
       const body = held
-        ? await this.submit(ctx, ref, confirmation.headSha, { event: held.event, text: held.body, rawComments: held.comments, flags: [], judgement: null, confirmation })
+        ? await this.submit(ctx, ref, confirmation.headSha, { event: held.event, text: held.body, rawComments: held.comments, flags: [], judgement: null, confirmation, heldDigest: held.coverageDigest ?? null })
         : asRequester
           ? await this.mergeForRequester(ctx, ref, confirmation)
           : await this.merge(ctx, ref, confirmation.headSha, { flags: [], judgement: null, confirmation });
@@ -1499,7 +1821,7 @@ export class GithubReview {
         return { http: 200, body: { ok: true, status: "retry", reason, message: "this could not be tried just now; the confirmation is still open, so allow it again in a moment" } };
       }
     }
-    const final = reason === "head_moved" ? "stale" : "refused";
+    const final = reason === "head_moved" || reason === "coverage_stale" ? "stale" : "refused";
     await finishConfirmation(this.deps.db, id, final, deciderUserId, { ...by, reason, ...(wrote ? { wrote: true } : {}) });
     const message = [outcome.body.message, wrote ? "A review, an approval or a merge was already sent to GitHub in this try, so this confirmation is closed; look at the pull request before asking again." : null].filter(Boolean).join(" ");
     return { http: 200, body: { ok: true, status: final, reason, message: message || null, ...(wrote ? { wrote: true } : {}) } };
@@ -2091,24 +2413,64 @@ export class GithubReview {
   }
 
   /**
-   * The deep review's coverage (coverage.ts): every changed file there is something to read in has a conclusion, or nothing is posted, and
-   * an approval needs every one of them reviewed. A re-review that reads only the change since the last head concludes on that change.
+   * A held review is posted as it was held, coverage and all, so it is posted against the change whose coverage was checked: the same head
+   * commit can come with another diff (the base branch changed while the approval waited), and then it is not posted.
    */
-  private async requireCoverage(
-    ctx: Ctx, ref: PrRef, repo: RepoInfo, pr: PrInfo, change: Change | null, changed: RiskFile[], raw: unknown, event: ReviewEvent,
-  ): Promise<CoverageCheck> {
+  private async requireSameChange(ctx: Ctx, ref: PrRef, repo: RepoInfo, pr: PrInfo, digest: string): Promise<void> {
+    const files = await this.coverageScope(ctx, ref, repo, pr, null, await this.readChangedFiles(ctx, ref, pr));
+    if (coveragePlan(files).digest !== digest) {
+      throw new Refusal("coverage_stale", "the change is not the one whose coverage was checked when this approval was held (the files or their diffs differ now, as when the base branch changed under the same head commit): it was not posted; review the pull request again");
+    }
+  }
+
+  /** The inline comments a deep review posts, and those it does not because they repeat a finding of the last review that is still open (said in the body). */
+  private async newComments(ctx: Ctx, comments: ReviewComment[]): Promise<{ kept: ReviewComment[]; stillOpen: ReviewComment[]; openOf: (c: ReviewComment) => ReturnType<typeof repeatsOpenFinding> }> {
+    const continuation = this.deps.continuationOf ? await this.deps.continuationOf(ctx.actor.sessionId) : null;
+    if (!continuation?.findings.length) return { kept: comments, stillOpen: [], openOf: () => null };
+    const openOf = (c: ReviewComment): ReturnType<typeof repeatsOpenFinding> => (c.side === "RIGHT" ? repeatsOpenFinding(continuation.findings, c.path, c.line, c.body) : null);
+    const stillOpen = comments.filter((c) => openOf(c));
+    return { kept: comments.filter((c) => !stillOpen.includes(c)), stillOpen, openOf };
+  }
+
+  /**
+   * The files a deep review concludes on: all the changed ones, or for a re-review that reads only the change since the last head, that
+   * change (`continuationScope`).
+   */
+  private async coverageScope(ctx: Ctx, ref: PrRef, repo: RepoInfo, pr: PrInfo, change: Change | null, changed: RiskFile[]): Promise<RiskFile[]> {
     const continuation = this.deps.continuationOf ? await this.deps.continuationOf(ctx.actor.sessionId) : null;
     // The scope needs the repository's configuration of the change too; read here only for a re-review, and only when not read yet.
     const scope = continuation ? await this.continuationScope(ctx, ref, repo, pr, change ?? await this.collectChange(ctx, ref, pr), continuation) : null;
-    const files = scope && scope.scope !== "full" ? scope.files : changed;
-    const c = checkCoverage(files, raw);
+    return scope && scope.scope !== "full" ? scope.files : changed;
+  }
+
+  /**
+   * The deep review's coverage (coverage.ts): every changed file there is something to read in has a conclusion, of its own or from a group
+   * of files that are no product code, or nothing is posted, and an approval needs every one of them reviewed. A re-review that reads only
+   * the change since the last head concludes on that change.
+   */
+  private async requireCoverage(
+    ctx: Ctx, ref: PrRef, repo: RepoInfo, pr: PrInfo, change: Change | null, changed: RiskFile[], raw: unknown, event: ReviewEvent, stagedDigest: string | null,
+  ): Promise<CoverageCheck> {
+    const files = await this.coverageScope(ctx, ref, repo, pr, change, changed);
+    const plan = coveragePlan(files);
+    // Conclusions sent ahead are of the change they were judged against: the same head commit can come with another diff (the base changed).
+    if (stagedDigest !== null && stagedDigest !== plan.digest) {
+      throw new Refusal("coverage_stale", "the coverage sent ahead was judged against a change that is not this one (the files or their diffs differ now, as when the base branch changed under the same head commit): read the pull request again, and send the coverage again with restart_coverage. Nothing was posted.");
+    }
+    const c = checkCoveragePlan(plan, raw);
+    if (c.refused.length) {
+      throw new Refusal("coverage_group_refused",
+        `${c.refused.length} ${c.refused.length === 1 ? "group" : "groups"} in coverage cannot conclude on what ${c.refused.length === 1 ? "it names" : "they name"}: a group may cover tests, generated, vendored, documentation and lock files only, `
+        + "and every other changed file is concluded by its own entry. Fix the groups named and submit again. Nothing was posted.",
+        { groups: c.refused.slice(0, 20) });
+    }
     if (c.missing.length) {
-      throw new Refusal("coverage_missing", `${c.missing.length} changed files have no conclusion in coverage (reviewed, or skipped with the reason): conclude on each and submit again. Nothing was posted.`,
+      throw new Refusal("coverage_missing", `${c.missing.length} changed files have no conclusion in coverage (reviewed, or skipped with the reason; tests, generated, vendored, documentation and lock files may be concluded as a group): conclude on each and submit again. Nothing was posted.`,
         { missing: c.missing.slice(0, 100), problems: c.problems.slice(0, 20) });
     }
-    if (event === "APPROVE" && c.skipped.length) {
+    if (event === "APPROVE" && coverageSkipped(c) > 0) {
       throw new Refusal("coverage_incomplete", "an approval needs every changed file reviewed, and coverage skips some: review them, or post the review as COMMENT and name what was not reviewed. Nothing was posted.",
-        { skipped: c.skipped.map((x) => x.path).slice(0, 100) });
+        { skipped: c.skipped.map((x) => x.path).slice(0, 100), skipped_groups: c.groups.filter((g) => g.status === "skipped" && g.files > 0).map((g) => ({ group: g.group, files: g.files })).slice(0, 20), unread_entries: c.unread.slice(0, 20) });
     }
     return c;
   }
@@ -2220,7 +2582,13 @@ export class GithubReview {
           posted_blocking: checked.blocking.length, posted_notes: checked.nonBlocking.length,
         },
       } : {}),
-      ...(coverage ? { coverage: { skipped: coverage.skipped, not_required: coverage.exempt.map((e) => e.path).slice(0, 50) } } : {}),
+      ...(coverage ? {
+        coverage: {
+          skipped: coverage.skipped, ...(coverage.groups.length ? { groups: coverage.groups } : {}), not_required: coverage.exempt.map((e) => e.path).slice(0, 50),
+          // Entries that were read as nothing (a path that is no changed file, a malformed entry): said, since the review went ahead without them.
+          ...(coverage.problems.length ? { problems: coverage.problems.slice(0, 20) } : {}),
+        },
+      } : {}),
     };
   }
 
@@ -2258,12 +2626,50 @@ export class GithubReview {
    * The hidden line that says a review was posted: which run (session and head commit), which event, and a digest of what the
    * review says (its text and inline comments). A retry of the same review finds it; a different review of the same kind on the
    * same commit does not, and is posted. `write` is the one that is posted; `known` adds the one an earlier release posted, so that a
-   * review it already made is still found.
+   * review it already made is still found. The digest is of the review's own words and comments (`identity`), not of the body as it is
+   * posted, which also carries what the service adds to it (the notes the check kept, what coverage says): a retry finds its review
+   * whatever those say by then. `known` has the digest of the whole body too, as earlier releases made it.
    */
-  private markers(runId: string, event: string, text: string, comments: ReviewComment[]): { write: string; known: string[] } {
-    const rest = `:${runId}:${event}:${reviewDigest(text, comments)} -->`;
-    const write = `<!-- ${RUN_MARKER_PREFIX}${rest}`;
-    return { write, known: [write, `<!-- ${LEGACY_RUN_MARKER_PREFIX}${rest}`] };
+  private priorReview(
+    ctx: Ctx, pr: PrInfo, event: string, identity: string, comments: ReviewComment[], existing: Array<{ id?: number; body?: string; html_url?: string }>,
+  ): { id?: number; body?: string; html_url?: string } | undefined {
+    const marker = this.markers(this.runId(ctx, pr.headSha), event, identity, identity, comments);
+    return existing.find((r) => typeof r.body === "string" && marker.known.some((m) => (r.body as string).includes(m)));
+  }
+
+  /** The comments as they were asked for: where and what, on the lines they were given, before any is placed in the diff as it is (null when they are not a list). */
+  private askedComments(raw: unknown): ReviewComment[] | null {
+    if (raw !== undefined && raw !== null && !Array.isArray(raw)) return null;
+    return (Array.isArray(raw) ? raw : []).map((c) => {
+      const item = (c ?? {}) as Record<string, unknown>;
+      return { path: typeof item.path === "string" ? item.path : "", line: Number(item.line), side: item.side === "LEFT" ? "LEFT" as const : "RIGHT" as const, body: typeof item.body === "string" ? item.body.trim() : "" };
+    });
+  }
+
+  private askedMarker(runId: string, event: string, identity: string, asked: ReviewComment[]): string {
+    return `<!-- ${ASKED_MARKER_PREFIX}:${runId}:${event}:${reviewDigest(identity, asked)} -->`;
+  }
+
+  /**
+   * The review already posted under these words and these comments as they were asked for. A review carries that digest apart from the one of
+   * the comments as they were placed, so a retry finds it however the diff has moved the quoted lines since, and before any gate that can change
+   * after a post is applied.
+   */
+  private priorAsked(
+    ctx: Ctx, pr: PrInfo, event: string, identity: string, raw: unknown, existing: Array<{ id?: number; body?: string; html_url?: string }>,
+  ): { id?: number; body?: string; html_url?: string } | undefined {
+    const asked = this.askedComments(raw);
+    if (asked === null) return undefined;
+    const marker = this.askedMarker(this.runId(ctx, pr.headSha), event, identity, asked);
+    return existing.find((r) => typeof r.body === "string" && (r.body as string).includes(marker));
+  }
+
+  private markers(runId: string, event: string, identity: string, text: string, comments: ReviewComment[]): { write: string; known: string[] } {
+    const rest = (t: string): string => `:${runId}:${event}:${reviewDigest(t, comments)} -->`;
+    const write = `<!-- ${RUN_MARKER_PREFIX}${rest(identity)}`;
+    const known = [write, `<!-- ${LEGACY_RUN_MARKER_PREFIX}${rest(identity)}`];
+    if (text !== identity) known.push(`<!-- ${RUN_MARKER_PREFIX}${rest(text)}`, `<!-- ${LEGACY_RUN_MARKER_PREFIX}${rest(text)}`);
+    return { write, known };
   }
 
   private footer(ctx: Ctx, runId: string, marker: string): string {
@@ -2308,15 +2714,16 @@ export class GithubReview {
 
   /** Post one review. Looks for its own marker first (this review, not another of the same kind), so a retry never posts twice. */
   private async writeReview(
-    ctx: Ctx, ref: PrRef, pr: PrInfo, event: string, text: string, comments: ReviewComment[],
+    ctx: Ctx, ref: PrRef, pr: PrInfo, event: string, text: string, comments: ReviewComment[], identity: string = text,
+    listed?: Array<{ id?: number; body?: string; html_url?: string }>, asked?: ReviewComment[] | null,
   ): Promise<{ status: string; detail: Record<string, unknown> }> {
     const runId = this.runId(ctx, pr.headSha);
-    const marker = this.markers(runId, event, text, comments);
-    const existing = await this.listReviews<{ id?: number; body?: string; html_url?: string }>(ctx, ref);
+    const marker = this.markers(runId, event, identity, text, comments);
+    const existing = listed ?? await this.listReviews<{ id?: number; body?: string; html_url?: string }>(ctx, ref);
     const prior = existing.find((r) => typeof r.body === "string" && marker.known.some((m) => (r.body as string).includes(m)));
     if (prior) return { status: "already_submitted", detail: { review_id: prior.id ?? null, url: prior.html_url ?? null, event } };
     const payload = {
-      commit_id: pr.headSha, event, body: `${text}${this.footer(ctx, runId, marker.write)}`,
+      commit_id: pr.headSha, event, body: `${text}${this.footer(ctx, runId, marker.write)}${asked ? `\n${this.askedMarker(runId, event, identity, asked)}` : ""}`,
       ...(comments.length ? { comments: comments.map((c) => ({ path: c.path, line: c.line, side: c.side, body: c.body })) } : {}),
     };
     if (!ctx.settings.writesEnabled) {

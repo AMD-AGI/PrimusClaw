@@ -331,7 +331,7 @@ describe("assistant review continuation", { skip }, () => {
       await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/v1/internal/github-review/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
       return (await client.listTools()).tools.map((t) => t.name).sort();
     };
-    const TOOLS = ["gh_ci_approve", "gh_pr_get", "gh_pr_merge", "gh_pr_risk", "gh_review_submit"];
+    const TOOLS = ["gh_ci_approve", "gh_pr_get", "gh_pr_merge", "gh_pr_risk", "gh_review_add_coverage", "gh_review_submit"];
     const first = await start();
     assert.deepEqual(await tools(first.session_id), TOOLS, "a first review");
     await post(first.session_id, HEAD, [{ path: "src/app.ts", line: 3, body: "c_bad" }]);

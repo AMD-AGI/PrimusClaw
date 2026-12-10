@@ -222,6 +222,15 @@ export function controlPathsChanged(files: ReadonlyArray<Pick<RiskFile, "path" |
   return [...hit];
 }
 
+/**
+ * Whether a path decides who controls the repository or what runs in its name: workflows and the actions they run (an action's definition
+ * wherever it is, `ACTION_DEFINITION`), CODEOWNERS, this feature's own configuration, the files agents and the review take their
+ * instructions from, the licence. A change to one holds whatever the reviewer says, and coverage never lets one be concluded as part of a
+ * group, whatever its name looks like (a workflow called `unit-test.yml`).
+ */
+export function isControlPath(path: string): boolean {
+  return GOVERNANCE_PATHS.some((re) => re.test(path)) || CONTROL_PATHS.some((re) => re.test(path)) || ACTION_DEFINITION.test(path);
+}
 const AUTH_PATH = /(^|[/._-])(auth|authn|authz|rbac|iam|oauth|oidc|jwt|session|sessions|crypto|tls|sandbox|permission|permissions)([/._-]|$)/i;
 const SECRET_PATHS: RegExp[] = [
   /\.(pem|key|p12|pfx|jks|keystore)$/i,
@@ -238,7 +247,15 @@ const RELEASE_PATHS: RegExp[] = [
   /(^|\/)(install|setup|release|publish|deploy)[^/]*\.(sh|ps1)$/i,
   /(^|\/)Makefile$/i,
 ];
+/** Whether a path is a release or deployment file (a Dockerfile, a Makefile, a chart, an install script, infrastructure code): the risk rules hold a change to one, and coverage never lets one be concluded as part of a group. */
+export function isReleasePath(path: string): boolean {
+  return RELEASE_PATHS.some((re) => re.test(path));
+}
 const MANIFESTS = /(^|\/)(package\.json|go\.mod|requirements[^/]*\.txt|pyproject\.toml|Cargo\.toml|Gemfile|pom\.xml|build\.gradle(\.kts)?|setup\.py|setup\.cfg|composer\.json|Pipfile|Package\.swift|mix\.exs|pubspec\.ya?ml|Podfile)$/i;
+/** Whether a path is a package or build manifest (`package.json`, `go.mod`, `pyproject.toml`, ...): what a change to one installs or builds is not read from its words, and coverage never lets one be concluded as part of a test or documentation group. */
+export function isManifestPath(path: string): boolean {
+  return MANIFESTS.test(path);
+}
 export const LOCKS = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock|deno\.lock|go\.sum|poetry\.lock|pdm\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|Gemfile\.lock|composer\.lock|packages\.lock\.json|gradle\.lockfile|Podfile\.lock|Package\.resolved|mix\.lock|pubspec\.lock|flake\.lock)$/i;
 
 const INSECURE_LINES: Array<[RegExp, string]> = [

@@ -79,7 +79,7 @@ review and the merge and who is the reviewer of record, and whose own standing a
    `config.acting_as` or when it is neither a boolean nor null (null and absent are false), and a stored value that is
    not a boolean reads as true.
 2. From then on every turn of that session is offered an MCP server named `github_review`
-   (reserved: a request cannot replace it) with five tools, hosted by the API at
+   (reserved: a request cannot replace it) with six tools, hosted by the API at
    `POST /v1/internal/github-review/mcp`. Brain calls it with a token signed by the API
    (`CLAW_GITHUB_REVIEW_MCP_SECRET`) that names the session, its owner and `acting_as`; the
    route checks the session row again on every call.
@@ -406,7 +406,8 @@ A review asked of someone else meets the assistant in three places:
 |---|---|
 | `gh_pr_get` | The pull request, its files and diff, CI, review threads, existing comments, the risk evidence and hard holds for the model's `risk_judgement`, what the acting user may do, the review path (below) and the review instructions. Text that came from the pull request is under `untrusted`. Call it first. Every answer fits under Brain's cut of this tool's results (24000 characters; 6000 for other tools), at most 23000 characters: the first is the overview, and what does not fit in it (`instructions`, `files`, `diff`, `conversation`) is read whole in pages, with `section`, `head_sha`, `read_id` and `offset` from each page's `next_offset` (on the deep review's sandbox path, `how_to_read` says the diff is read once from the checkout instead, and paged only if the checkout fails). Brain must be deployed before the API: an older Brain cuts a page at 6000 characters. Offsets are the whole diff's, with or without `file`; an offset past the end, or a `file` that is not in the change, is refused (`offset_out_of_range`, `unknown_file`), never answered with an empty page. A page is served from what the session read of that head and costs one GitHub request, which re-checks the repository gates, the head and the base branch; when the base branch has moved, the pull request is read again and the page is served only if it still reads the same (`read_id`), else refused with `read_changed`. |
 | `gh_pr_risk` | Whether an approval or a merge would be held, and why, for the `risk_judgement` and `risk_flags` (`security_finding`, `review_skipped`) the model passes (see High risk): the judgement decides, except for the hard holds, and none holds. |
-| `gh_review_submit` | One review on the pinned head commit (the model may pass the same `risk_flags` as to `gh_pr_risk`, and they count for an `APPROVE`), with inline comments that must sit on lines the diff shows. `COMMENT`, `REQUEST_CHANGES` or `APPROVE`. A body footer says `Reviewed by <agent name> on behalf of <login> (requested by <name>), run <id>` (the agent name is `CLAW_GITHUB_REVIEW_AGENT_NAME`, default `Claw`) and a hidden marker (the run, the event and a digest of the text and inline comments) keeps a retry of the same review from posting twice, while a different review of the same kind on the same commit is posted. An `APPROVE` the model judges high, without a judgement, or with a hard hold is held until the acting user confirms (below). |
+| `gh_review_submit` | One review on the pinned head commit (the model may pass the same `risk_flags` as to `gh_pr_risk`, and they count for an `APPROVE`), with inline comments that must sit on lines the diff shows. `COMMENT`, `REQUEST_CHANGES` or `APPROVE`. A body footer says `Reviewed by <agent name> on behalf of <login> (requested by <name>), run <id>` (the agent name is `CLAW_GITHUB_REVIEW_AGENT_NAME`, default `Claw`) and a hidden marker (the run, the event and a digest of the review's own words and inline comments, not of the notes and coverage the service adds to the body, so a retry finds its review whatever those say by then; the digest of the whole body that earlier releases wrote is still looked for; and a second hidden line, `claw-review:asked`, with the digest of the comments as they were asked for, on the lines they were given, which finds the review however the diff has moved their quoted lines since) keeps a retry of the same review from posting twice, while a different review of the same kind on the same commit is posted. An `APPROVE` the model judges high, without a judgement, or with a hard hold is held until the acting user confirms (below). |
+| `gh_review_add_coverage` | Part of a large review sent ahead of `gh_review_submit`: conclusions on the changed files (`coverage`, one by one or as groups, see Coverage below), and inline `comments` and `non_blocking` notes under a review name (`review`). The server keeps them for the session's review of that head commit (table `claw_github_review_drafts`), a call is kept whole or not at all, and the same entry sent again changes nothing. It posts nothing and asks GitHub for nothing once the changed files are known; the answer says how many files still have no conclusion. `gh_review_submit` uses the coverage and, when given the name as `staged_review`, the comments, together with what it is given, and makes every check again. |
 | `gh_pr_merge` | Approves when needed and merges, if every gate is open. On a base branch that is merged through a merge queue it puts the pull request in the queue instead of merging it (`queued`, below). A merge the model judges high, without a judgement, or with a hard hold is held until the acting user confirms. |
 | `gh_ci_approve` | Starts the CI GitHub holds for approval on the pinned head, with the acting user's own account (see "CI held for approval"): `POST /actions/runs/{id}/approve` for each workflow run of that pull request's head (its commit, branch and repository) that is `action_required`, of the `pull_request` event. Takes the `head_sha` and the same `risk_judgement` and `risk_flags` as `gh_review_submit`. |
 
@@ -863,6 +864,105 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
   `coverage_missing` with nothing posted, a skipped file is named in the posted body under
   "Not reviewed", and an approval with a skipped file is refused as `coverage_incomplete`. A
   re-review that reads only the change since the last head concludes on that change.
+  - **Groups.** A pull request of hundreds of files is more entries than a model can write in one
+    call (380 files were about 18,500 tokens), so a conclusion may be one entry for a group of files,
+    `{"group": "tests/**", "status": "reviewed", "note": "checked against the implementation"}`, in
+    place of `path`. A group is a glob over the whole path from the repository root (`*` is any run
+    of characters inside one directory level, `?` one character, a segment `**` any number of levels;
+    no braces, classes or negation) or a directory (`tests`, `tests/`), and its `note` is required.
+    Only files that are no product code may be concluded that way, and the kinds are fixed in code
+    (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
+    (`isTest`, `isDoc` in `risk-signals.ts`; a test runner's own configuration and setup, such as
+    `conftest.py`, `pytest.ini`, `jest.config.*`, `setup.*` or `global-setup.*`, a compiler's or
+    linter's configuration (`tsconfig*`, `*.config.*`), a dotfile, and a file of a configuration
+    format (json, yaml, toml, ini, xml, ...) outside a directory of fixtures or test data are not
+    tests; a documentation file is words or a picture by its
+    extension, so a script, a program, a Makefile or a Dockerfile, a manifest or any other
+    configuration (json, yaml, toml) in a docs directory is read as what it is), **generated** files (`*.pb.go`, `*_pb2.py`, `*.gen.*`,
+    `*.generated.*`, `zz_generated.*`, `*.min.js`, `*.js.map`, `*.css.map`, `*.snap`, and anything under `generated/`,
+    `__generated__/` or `__snapshots__/`), **vendored** code (under `vendor/`, `third_party/`,
+    `node_modules/` and the like) and **lock files**. Every other changed file, source code,
+    configuration and CI included, is concluded by an entry of its own, and so is whatever decides
+    who controls the repository (workflows and actions, CODEOWNERS, the review configuration and
+    instructions, agent instruction files, the licence: `isControlPath` in `risk.ts`, and
+    `isReviewInstructionPath`), is released and deployed (`isReleasePath`: Dockerfiles, Makefiles,
+    charts, install scripts, infrastructure code) or is a manifest (`isManifestPath`: `package.json`,
+    `go.mod`, ...; except inside vendored code, and not even in a generated directory) or configures a
+    build, a compiler or a test runner (`tsconfig*`, `*.config.*`, `conftest.py`, ...), even where its
+    name reads like a test or a document. The service reads each
+    group against all the changed files it matches, those that need no conclusion too: a group that
+    matches any file of another kind (a file moved into a test directory from source code is judged
+    by both of its paths), or no file, is refused (`coverage_group_refused`, with the files named)
+    and covers nothing. A group is a conclusion like a file's: `reviewed` lets an approval through,
+    `skipped` stops it. An entry for one file beats the group it is in, and where two groups
+    match a file one that skipped it decides. An entry that names a changed file or a group and
+    cannot be read (no status, a group with no note, a path and a group in one entry) is not taken as
+    reviewed by another group: it counts as skipped (`unread_entries`), and an approval waits for it. The posted body lists the groups under "Reviewed as
+    groups" (and a skipped one under "Not reviewed"), since a group is a lighter reading than a
+    file's own entry; `gh_pr_get` counts the files each kind could take in `coverage.groupable`. A review
+    concludes with at most 50 groups, each of which is matched against every changed file; one more is
+    refused (`coverage_group_refused`), whatever it says, and so is the review. The work of matching is
+    bounded (30 million steps in all): a group that runs it out, and every group after it, is refused as
+    too costly to match, so that a pattern and the paths of a pull request cannot hold the API's process.
+  - **Batches.** `gh_review_add_coverage` takes `coverage` (at most 300 entries a call), and
+    `comments` and `non_blocking` ahead of the final call, so no call has to carry the whole review.
+    What it keeps is per run, one session's review of one head commit of one pull request, in
+    `claw_github_review_drafts` (not read after 7 days without a call, and dropped by the next call
+    that sends something ahead). The conclusions are the run's: they describe what was read of the
+    head, whatever review is made of it, and the final `gh_review_submit` uses them with the ones it
+    is given. The comments and notes are a review's own: they are sent under a name the session
+    gives that review (`review`, 1 to 40 letters, digits, dots, dashes and underscores, required
+    with them, at most 20 names), and the review carries them when `gh_review_submit` is given the
+    same name as `staged_review`. A review that names none carries none (and its answer says which
+    names exist, `staged_reviews_not_used`), a name nobody sent ahead is refused
+    (`staged_review_not_found`), and the same review sent again after a lost answer names the same
+    set, carries the same comments and finds the review it posted. Nothing is marked used; instead, a
+    review that names a set seals it in the write its read of the draft is made from, so that nothing
+    sent ahead afterwards changes it (`review_name_used`) and a call that read the draft before the
+    seal cannot write over it. A review that is refused before anything is posted, or is a dry run,
+    lifts the seal if that call put it there (a seal that was there already may be of a review whose
+    answer was lost) so that the set can be corrected; any other end (posted, held for the acting user,
+    an error that does not say whether GitHub took it) leaves it, and the comments of a new review
+    go under a new name. The
+    entries are idempotent (an entry for a file or group replaces the one before it, a comment or
+    note already kept for the name is not added twice) and a call is kept whole or not at all (the
+    changed files it judged against are only a cache and are kept even when the call is refused). A
+    call reads the draft, checks the limits against it and writes its whole result in one statement
+    that holds only while the draft is still at the version it read, else it reads and checks again:
+    calls that arrive together cannot pass a limit together that each passes alone. A call with a
+    malformed entry, a path that is no changed file or a refused group is refused as a whole
+    (`coverage_entries_refused`). `restart_coverage` keeps only the entries the call carries, and
+    `restart_comments` only the comments and notes it carries for that name, to take entries back or
+    to repair a draft that is over a limit. The changed files it judges against come from this
+    process's last `gh_pr_get` of the head, else from GitHub once for the run; the final
+    `gh_review_submit` reads them again and checks the whole of it (`coverage_missing`,
+    `coverage_group_refused`, `coverage_incomplete`, the diff placement of the comments). Conclusions
+    sent ahead are of the change they were judged against: the draft keeps, written with the entries
+    in the same statement, the digest of the changed files and their diffs they were read against,
+    and the final call refuses them (`coverage_stale`) when the same head commit comes with another
+    diff now (the base branch changed). A call whose entries were read against another change than
+    the entries kept is refused and keeps nothing, and `restart_coverage` replaces the entries and
+    reads the changed files again, so it is how coverage of a change that has moved on is begun
+    anew; a restart that is refused leaves the old entries with their own digest. A review that is
+    made from the draft marks it busy in the same version-checked write its read is made from, and
+    nothing changes under it until it ends: a call that sends something ahead meanwhile, and a second
+    review, are refused (`write_in_progress`, nothing kept). The mark is a lease with an owner: the
+    review renews it while it works (a renewal counts as a write, so a call that read the draft before
+    it cannot write it after), only it takes it off and lifts a seal (a review that lost its lease does
+    neither), and it lapses by itself after 5 minutes for a call that died. A review made from a draft also finds the
+    review it already posted before it applies the gates that can change after a post (the coverage
+    sent ahead, the diff the comments sit in, the notes the check keeps), by the `asked` digest, so a
+    retry after a lost answer is told `already_submitted` and not refused (a review that has only the
+    earlier marker is looked for after its comments are placed). A
+    held approval of
+    a deep review records the digest of the change its coverage was checked against, and its
+    confirmation is posted only against that change (otherwise `coverage_stale`, and the
+    confirmation is `stale`). The totals
+    are the review's own: at most 30 inline comments and 30 notes, with those sent ahead; a set over
+    the limit however it got there is refused (`too_many_comments`, `too_many_notes`) and never cut
+    to fit.
+  - An entry for a path that is no changed file is ignored by `gh_review_submit` and said in
+    `coverage.problems` of its answer; `gh_review_add_coverage` refuses it.
 - **Checks by language.** The instructions end with short lists of what usually goes wrong in the
   languages and file types the change touches (Go, Python, TypeScript and JavaScript, shell, GitHub
   Actions workflows, containers and Kubernetes; `review-rules.ts`). They name defect classes only,

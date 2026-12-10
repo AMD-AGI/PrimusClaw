@@ -1372,7 +1372,7 @@ export function budgetPartial(f: ReviewFacts): boolean {
 /**
  * What each review tool (`GithubReview.run`) can change on GitHub, read when a review ends, every tool in exactly one class
  * (`test/assistant-review-items.test.ts` reads the tool names off the service and checks each is here):
- *   - `read`: changes nothing (`gh_pr_get`, `gh_pr_risk`, `gh_pr_check`);
+ *   - `read`: changes nothing on GitHub (`gh_pr_get`, `gh_pr_risk`, `gh_pr_check`, `gh_review_add_coverage`);
  *   - `write_flag`: a review, a merge or the start of CI held for approval (`gh_ci_approve`), whose audit row is marked `write` once it is
  *     sent (`reserveWrite`), whatever became of it;
  *   - `resolve`: a review thread resolved with the acting account, which is no review and no merge (so not marked `write`, and not in their
@@ -1381,6 +1381,8 @@ export function budgetPartial(f: ReviewFacts): boolean {
  */
 export const REVIEW_TOOL_EFFECTS = {
   gh_pr_get: "read", gh_pr_risk: "read", gh_pr_check: "read",
+  // Keeps part of a review on the server for the final `gh_review_submit`: nothing on GitHub changes.
+  gh_review_add_coverage: "read",
   gh_review_submit: "write_flag", gh_pr_merge: "write_flag", gh_ci_approve: "write_flag",
   gh_thread_resolve: "resolve",
   gh_pr_follow: "server",

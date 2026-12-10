@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The two tables behind GitHub pull request review, created only while
+ * The tables behind GitHub pull request review, created only while
  * `CLAW_GITHUB_REVIEW_ENABLED` is on:
  *
  *  - `claw_github_confirmations`: a high-risk write held for the acting user, a merge or an approving review (with its
@@ -13,6 +13,7 @@
  *    anything and finished after. Neither table holds a credential: not the GitHub
  *    token and not the session token. The audit table has no foreign key on
  *    purpose: it outlives the sessions it describes.
+ *  - `claw_github_review_drafts`: the part of a large review a session sent ahead of its `gh_review_submit` (review-draft.ts).
  */
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
@@ -117,6 +118,27 @@ export const GITHUB_REVIEW_SCHEMA_SQL = [
   // The commit a merge made (`gh_pr_merge` answered merged), as GitHub gave it; null for every other call. The owner of a review that
   // merged in its own run is told it (assistant/review-result.ts).
   `ALTER TABLE claw_github_audit ADD COLUMN IF NOT EXISTS merge_sha TEXT`,
+  // What a session sends of one review ahead of its gh_review_submit (review-draft.ts): the conclusions on the changed files, inline comments and
+  // notes, for one run (session and head commit of a pull request). Nothing here is posted by itself, and no credential is kept. No foreign key, like
+  // the audit table: rows are dropped by age.
+  `CREATE TABLE IF NOT EXISTS claw_github_review_drafts (
+      session_id  TEXT NOT NULL,
+      repo        TEXT NOT NULL,
+      pr          INTEGER NOT NULL,
+      head_sha    TEXT NOT NULL,
+      plan        JSONB,
+      coverage    JSONB NOT NULL DEFAULT '{}'::jsonb,
+      texts       JSONB NOT NULL DEFAULT '{}'::jsonb,
+      sealed      JSONB NOT NULL DEFAULT '[]'::jsonb,
+      coverage_digest TEXT,
+      busy_until  TIMESTAMPTZ,
+      busy_by     TEXT,
+      version     INTEGER NOT NULL DEFAULT 0,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (session_id, repo, pr, head_sha)
+    )`,
+  `CREATE INDEX IF NOT EXISTS idx_github_review_drafts_updated ON claw_github_review_drafts(updated_at)`,
 ];
 
 export async function ensureGithubReviewSchema(client: pg.PoolClient): Promise<void> {
@@ -379,7 +401,7 @@ export type ConfirmationStatus = "pending" | "merging" | "merged" | "queued" | "
 export type ReviewEvent = "COMMENT" | "REQUEST_CHANGES" | "APPROVE";
 export interface ReviewComment { path: string; line: number; side: "RIGHT" | "LEFT"; body: string }
 /** A review held for the acting user, as it will be posted (its footer is added when it is). */
-export interface HeldReview { event: ReviewEvent; body: string; comments: ReviewComment[] }
+export interface HeldReview { event: ReviewEvent; body: string; comments: ReviewComment[]; /** The digest of the change a deep review's coverage was checked against (coverage.ts `CoveragePlan.digest`), when it had one. */ coverageDigest?: string }
 /**
  * What a confirmation holds: a merge (approve if needed, then merge), or a review, held for the acting user; or `requester_merge`, the
  * question put to the person who asked for a review of someone else when the reviewer approved and cannot merge (`REQUESTER_MERGE`): their
@@ -390,7 +412,7 @@ export type ConfirmationKind = "merge" | "review" | "requester_merge";
 /** The kind of the question put to the requester (`ConfirmationKind`). */
 export const REQUESTER_MERGE = "requester_merge";
 
-/** A digest of what a review says, its text and inline comments: the marker a posted review carries, and part of the key of a held one. */
+/** A digest of what a review says, its text and inline comments (and on which lines): the marker a posted review carries, and part of the key of a held one. */
 export function reviewDigest(text: string, comments: ReviewComment[]): string {
   return createHash("sha256").update(JSON.stringify([text, comments.map((c) => [c.path, c.line, c.side, c.body])])).digest("hex").slice(0, 12);
 }
@@ -398,7 +420,11 @@ export function reviewDigest(text: string, comments: ReviewComment[]): string {
 function readHeldReview(value: unknown): HeldReview | null {
   const v = value !== null && typeof value === "object" ? value as Record<string, unknown> : null;
   if (!v || !["COMMENT", "REQUEST_CHANGES", "APPROVE"].includes(String(v.event)) || typeof v.body !== "string" || !Array.isArray(v.comments)) return null;
-  return { event: v.event as ReviewEvent, body: v.body, comments: v.comments as ReviewComment[] };
+  return {
+    event: v.event as ReviewEvent, body: v.body, comments: v.comments as ReviewComment[],
+    // Read as a digest or not at all: a held review of an earlier release has none, and is posted as it always was.
+    ...(typeof v.coverageDigest === "string" && v.coverageDigest ? { coverageDigest: v.coverageDigest } : {}),
+  };
 }
 
 export interface Confirmation {
