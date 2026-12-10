@@ -130,6 +130,16 @@ for (const [name, respond, outcome] of [
     "malformed",
   ],
   [
+    "a probability for an option that was not offered",
+    () => Promise.resolve(Response.json(answers(choice({ person_1: 0.9, none: 0.1, extra: 1 })))),
+    "malformed",
+  ],
+  [
+    "a choice that is not the most probable option",
+    () => Promise.resolve(Response.json(answers(choice({ person_1: 0.3, none: 0.7 })))),
+    "malformed",
+  ],
+  [
     "probabilities outside 0 to 1 that sum to 1",
     () => Promise.resolve(Response.json(answers(choice({ person_1: 1.5, none: -0.5 })))),
     "malformed",

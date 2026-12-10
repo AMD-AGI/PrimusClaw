@@ -8,7 +8,7 @@
  * says. undefined for anything but a whole, well-formed answer in time: the caller reads the request another way.
  */
 
-import { errorName, own, type Clock, type Logger } from "@primusclaw/personal-agent";
+import { errorName, own, pyRstrip, type Clock, type Logger } from "@primusclaw/personal-agent";
 import { z } from "zod";
 
 import { systemClock } from "../system-clock.js";
@@ -123,16 +123,20 @@ function failure(error: unknown): Exclude<Outcome, "ok"> {
   return name === "SyntaxError" ? "malformed" : "unreachable";
 }
 
-/** The option a choice took, held to the options asked about and to one distribution over them. */
+/**
+ * The option a choice took, held to the options asked about and to one distribution over exactly them: a probability for
+ * each, none for anything else, summing to 1, with the option taken the most probable.
+ */
 function picked(answer: Answers[string], options: readonly string[]): Picked {
   const probabilities = answer.probabilities ?? {};
   const option = answer.choice ?? "";
   const p = own(probabilities, option);
   const all = options.map((o) => own(probabilities, o));
   const sum = all.reduce<number>((total, x) => total + (x ?? 0), 0);
-  if (p === undefined || !options.includes(option) || !all.every(isProbability) || Math.abs(sum - 1) > SUM_TOLERANCE) {
+  const only = Object.keys(probabilities).every((key) => options.includes(key));
+  if (p === undefined || !options.includes(option) || !only || !all.every(isProbability))
     throw new Unusable("malformed");
-  }
+  if (Math.abs(sum - 1) > SUM_TOLERANCE || all.some((x) => x > p)) throw new Unusable("malformed");
   return { option, p };
 }
 
@@ -170,7 +174,7 @@ export class SystemOneClient {
   private readonly clock: Clock;
 
   constructor(private readonly options: SystemOneOptions) {
-    this.url = `${options.baseUrl.replace(/\/+$/u, "")}/systemone`;
+    this.url = `${pyRstrip(options.baseUrl, "/")}/systemone`;
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
     this.clock = options.clock ?? systemClock;
   }
