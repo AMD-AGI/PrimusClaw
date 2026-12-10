@@ -5,6 +5,7 @@ package workloadmanager
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -46,5 +47,37 @@ func TestSandboxPodsIgnoresSpoofedPods(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].SessionID != "sbx-1" || got[0].PodIP != "10.0.0.1" {
 		t.Fatalf("SandboxPods = %+v, want only sbx-1 at 10.0.0.1", got)
+	}
+}
+
+// TestEnvDPodsListsEveryRolePod checks that every envd Pod of a multi-node
+// sandbox is listed, the master Pod first.
+func TestEnvDPodsListsEveryRolePod(t *testing.T) {
+	sch := k8sruntime.NewScheme()
+	if err := corev1.AddToScheme(sch); err != nil {
+		t.Fatal(err)
+	}
+	c := ctrlfake.NewClientBuilder().WithScheme(sch).WithObjects(
+		sandboxPod("ws", "sbx-2-worker-1", "sbx-2", "sbx-2", "10.0.1.3"),
+		sandboxPod("ws", "sbx-2-master-0", "sbx-2", "sbx-2", "10.0.1.1"),
+		sandboxPod("ws", "sbx-2-worker-0", "sbx-2", "sbx-2", "10.0.1.2"),
+		sandboxPod("ws", "sbx-3-master-0", "sbx-3", "sbx-3", "10.0.2.1"),
+	).Build()
+	f := NewPodAddressFinder(c)
+
+	got, err := f.EnvDPods(context.Background(), "ws", "sbx-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range got {
+		names = append(names, p.PodName)
+	}
+	if strings.Join(names, ",") != "sbx-2-master-0,sbx-2-worker-0,sbx-2-worker-1" {
+		t.Fatalf("EnvDPods = %v", names)
+	}
+	all, err := f.SandboxPods(context.Background(), nil)
+	if err != nil || len(all) != 4 {
+		t.Fatalf("SandboxPods = %+v err=%v, want 4 Pods", all, err)
 	}
 }

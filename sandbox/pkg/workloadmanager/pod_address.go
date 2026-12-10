@@ -6,6 +6,7 @@ package workloadmanager
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -63,18 +64,19 @@ func pickEnvDPod(pods []corev1.Pod) *corev1.Pod {
 	return first
 }
 
-// SandboxPod is the envd Pod of a running sandbox in this cluster.
+// SandboxPod is one envd Pod of a running sandbox in this cluster.
 type SandboxPod struct {
 	SessionID string
 	Namespace string
+	PodName   string
 	PodIP     string
 	Port      int
 	UserID    string
 }
 
-// SandboxPods lists the envd Pod of each running sandbox Workload in this
+// SandboxPods lists every envd Pod of the running sandbox Workloads in this
 // cluster: running Pods in an admitted namespace whose Workload id label equals
-// their session id annotation, one per session. A nil admit admits every namespace.
+// their session id annotation. A nil admit admits every namespace.
 func (f *PodAddressFinder) SandboxPods(ctx context.Context, admit func(namespace string) bool) ([]SandboxPod, error) {
 	if f == nil || f.client == nil {
 		return nil, fmt.Errorf("pod address client is not configured")
@@ -83,32 +85,54 @@ func (f *PodAddressFinder) SandboxPods(ctx context.Context, admit func(namespace
 	if err := f.client.List(ctx, &pods, ctrlclient.HasLabels{safeWorkloadIDLabel}); err != nil {
 		return nil, err
 	}
-	bySession := map[string][]corev1.Pod{}
-	var order []string
-	for _, pod := range pods.Items {
+	return sandboxPodsOf(pods.Items, admit), nil
+}
+
+// EnvDPods lists every envd Pod of the sandbox Workload sandboxID in namespace,
+// the master Pod first.
+func (f *PodAddressFinder) EnvDPods(ctx context.Context, namespace, sandboxID string) ([]SandboxPod, error) {
+	if f == nil || f.client == nil || namespace == "" || sandboxID == "" {
+		return nil, fmt.Errorf("pod address client is not configured")
+	}
+	var pods corev1.PodList
+	if err := f.client.List(ctx, &pods,
+		ctrlclient.InNamespace(namespace),
+		ctrlclient.MatchingLabels{safeWorkloadIDLabel: sandboxID},
+	); err != nil {
+		return nil, err
+	}
+	return sandboxPodsOf(pods.Items, nil), nil
+}
+
+// sandboxPodsOf keeps the running Pods with an IP whose Workload id label
+// equals their session id annotation, in admitted namespaces, ordered by
+// session with each session's master Pod first.
+func sandboxPodsOf(pods []corev1.Pod, admit func(namespace string) bool) []SandboxPod {
+	var out []SandboxPod
+	for _, pod := range pods {
 		id := pod.Annotations[sessionIDAnnotationKey]
-		if id == "" || id != pod.Labels[safeWorkloadIDLabel] || pod.Status.Phase != corev1.PodRunning {
+		if id == "" || id != pod.Labels[safeWorkloadIDLabel] || pod.Status.Phase != corev1.PodRunning ||
+			pod.DeletionTimestamp != nil || pod.Status.PodIP == "" {
 			continue
 		}
 		if admit != nil && !admit(pod.Namespace) {
-			continue
-		}
-		if _, seen := bySession[id]; !seen {
-			order = append(order, id)
-		}
-		bySession[id] = append(bySession[id], pod)
-	}
-	out := make([]SandboxPod, 0, len(order))
-	for _, id := range order {
-		pod := pickEnvDPod(bySession[id])
-		if pod == nil {
 			continue
 		}
 		user := pod.Labels[safeUserIDLabel]
 		if user == "" {
 			user = pod.Labels[grant.TemplateUserLabel]
 		}
-		out = append(out, SandboxPod{SessionID: id, Namespace: pod.Namespace, PodIP: pod.Status.PodIP, Port: envdPort, UserID: user})
+		out = append(out, SandboxPod{SessionID: id, Namespace: pod.Namespace, PodName: pod.Name, PodIP: pod.Status.PodIP, Port: envdPort, UserID: user})
 	}
-	return out, nil
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].SessionID != out[j].SessionID {
+			return out[i].SessionID < out[j].SessionID
+		}
+		mi, mj := strings.HasSuffix(out[i].PodName, "-master-0"), strings.HasSuffix(out[j].PodName, "-master-0")
+		if mi != mj {
+			return mi
+		}
+		return out[i].PodName < out[j].PodName
+	})
+	return out
 }

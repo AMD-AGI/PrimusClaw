@@ -87,6 +87,9 @@ type Server struct {
 	dp dataPlane
 	// locator finds the cluster of a Workload session; nil keeps every invocation local.
 	locator WorkloadLocator
+	// envdPods lists every envd Pod of a sandbox Workload in this cluster; nil
+	// reads the one Pod localSandbox resolves.
+	envdPods EnvDPodsFunc
 
 	// policies caches the sealed allow-list of grant sandboxes by sandbox id.
 	policyMu sync.Mutex

@@ -200,6 +200,16 @@ func (s *Server) handleDataPlaneHop(c *gin.Context) {
 	if !hopSealedAllows(c, suffix, ref) {
 		return
 	}
+	if c.Request.Method == http.MethodGet && suffix == envdMetricsPath {
+		points, err := s.localMetrics(c.Request.Context(), ref.Namespace, sandboxID, c.Request.URL.RawQuery)
+		if err != nil {
+			log.Warn("dataplane: sandbox metrics read failed", "sandbox", sandboxID, "error", err)
+			writeGate(c, http.StatusBadGateway, "sandbox_unavailable", sandboxID)
+			return
+		}
+		c.JSON(http.StatusOK, points)
+		return
+	}
 	info, err := s.localSandbox(c.Request.Context(), ref.Namespace, sandboxID)
 	if err != nil || info == nil || info.PodIP == "" {
 		writeGate(c, http.StatusBadGateway, "sandbox_unavailable", sandboxID)

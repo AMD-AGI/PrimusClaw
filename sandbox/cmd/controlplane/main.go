@@ -454,6 +454,7 @@ func main() {
 		admitNamespace = wmCfg.Namespaces.Filter
 	}
 	routerServer.WithLocalSandboxes(localSandboxes(podFinder, st, admitNamespace))
+	routerServer.WithEnvDPods(envdPods(podFinder))
 	if workloads != nil {
 		workloads.SetRemoteClusters(routerServer.RemoteClusterIDs())
 		routerServer.WithWorkloadLocator(workloads.Locate)
@@ -746,7 +747,7 @@ func localSandboxes(f *workloadmanager.PodAddressFinder, st store.Store, admit f
 					continue
 				}
 				seen[info.SessionID] = true
-				out = append(out, router.LocalSandbox{ID: info.SessionID, Namespace: info.Namespace, PodIP: info.PodIP, Port: info.PodPort, UserID: info.UserID})
+				out = append(out, router.LocalSandbox{ID: info.SessionID, Namespace: info.Namespace, Pod: info.PodName, PodIP: info.PodIP, Port: info.PodPort, UserID: info.UserID})
 			}
 		}
 		pods, err := f.SandboxPods(ctx, admit)
@@ -757,8 +758,22 @@ func localSandboxes(f *workloadmanager.PodAddressFinder, st store.Store, admit f
 			if seen[p.SessionID] {
 				continue
 			}
-			seen[p.SessionID] = true
-			out = append(out, router.LocalSandbox{ID: p.SessionID, Namespace: p.Namespace, PodIP: p.PodIP, Port: p.Port, UserID: p.UserID})
+			out = append(out, router.LocalSandbox{ID: p.SessionID, Namespace: p.Namespace, Pod: p.PodName, PodIP: p.PodIP, Port: p.Port, UserID: p.UserID})
+		}
+		return out, nil
+	}
+}
+
+// envdPods lists every envd Pod of a sandbox Workload in this cluster.
+func envdPods(f *workloadmanager.PodAddressFinder) router.EnvDPodsFunc {
+	return func(ctx context.Context, namespace, sandboxID string) ([]router.EnvDPod, error) {
+		pods, err := f.EnvDPods(ctx, namespace, sandboxID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]router.EnvDPod, 0, len(pods))
+		for _, p := range pods {
+			out = append(out, router.EnvDPod{Name: p.PodName, IP: p.PodIP, Port: p.Port})
 		}
 		return out, nil
 	}

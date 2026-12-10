@@ -208,13 +208,15 @@ release version, and its `appVersion` stays `latest`.
   `claw/docs/plugins.md`, "Secret variables".
 - Agent Sandbox: per-sandbox resource metrics. envd samples its container's CPU, working set memory, workspace disk and
   each GPU it can see (busy percent and VRAM) every 5 seconds, keeps one hour, and serves them on `GET /api/metrics`.
-  `GET /sandboxes/{id}/metrics` returns those samples in the E2B shape, with `gpus` added, instead of an empty array, and
-  the E2B batch route `GET /sandboxes/metrics?sandbox_ids=` returns the newest sample of each named running sandbox the
-  key may read; an envd of an earlier release still answers an empty array. The Router reads envd metrics with a sealed
-  token that has no file roots, and envd answers `GET /api/metrics` to such a token. The Router exports the newest sample of each sandbox in its
-  cluster on `/metrics` (`sandbox_cpu_used_percent`, `sandbox_memory_used_bytes`, `sandbox_gpu_busy_percent` and others,
-  labelled by `sandbox_id`, `namespace` and `user_id`, and `sandbox_usage_list_failed`) for the Sandbox CRs of its
-  session store and the sandbox Workload Pods, in its admitted namespaces, whose Workload id label equals their session id.
+  `GET /sandboxes/{id}/metrics` returns those samples in the E2B shape, with `gpus` added, instead of an empty array,
+  and the E2B batch route `GET /sandboxes/metrics?sandbox_ids=` returns the newest sample of each named running sandbox
+  the key may read; an envd of an earlier release still answers an empty array. A multi-node sandbox's samples add up
+  the samples of every Pod, read by the Router of the cluster the Pods run in, with each GPU naming its `pod`. The
+  Router reads envd metrics with a sealed token that has no file roots, and envd answers `GET /api/metrics` to such a
+  token. The Router exports the newest sample of each sandbox in its cluster on `/metrics`, one series per sandbox Pod
+  (`sandbox_cpu_used_percent`, `sandbox_memory_used_bytes`, `sandbox_gpu_busy_percent` and others, labelled by
+  `sandbox_id`, `namespace`, `pod` and `user_id`, and `sandbox_usage_list_failed`) for the Sandbox CRs of its session
+  store and the sandbox Workload Pods, in its admitted namespaces, whose Workload id label equals their session id.
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node

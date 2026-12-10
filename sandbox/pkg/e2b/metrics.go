@@ -43,6 +43,8 @@ type GPUMetric struct {
 	BusyPct   float64 `json:"busyPct"`
 	VRAMUsed  int64   `json:"vramUsed"`
 	VRAMTotal int64   `json:"vramTotal"`
+	// Pod names the Pod of a multi-node sandbox that holds the GPU.
+	Pod string `json:"pod,omitempty"`
 }
 
 // ErrMetricsUnavailable reports a sandbox whose metrics could not be read.

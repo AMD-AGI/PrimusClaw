@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -23,8 +25,10 @@ import (
 )
 
 const (
-	envdMetricsPath     = "/api/metrics"
-	metricsQueryTimeout = 10 * time.Second
+	envdMetricsPath = "/api/metrics"
+	// metricsSampleInterval is envd's time between two samples.
+	metricsSampleInterval = 5 * time.Second
+	metricsQueryTimeout   = 10 * time.Second
 	// usageCacheTTL is how long one collection of local sandbox usage is served.
 	usageCacheTTL = 15 * time.Second
 	// usageCollectTimeout bounds one collection, under the Prometheus scrape timeout.
@@ -35,13 +39,30 @@ const (
 	usageFetchConcurrency = 16
 )
 
-// LocalSandbox is a running sandbox whose envd Pod is in this cluster.
+// LocalSandbox is one envd Pod of a running sandbox in this cluster.
 type LocalSandbox struct {
 	ID        string
 	Namespace string
+	Pod       string
 	PodIP     string
 	Port      int
 	UserID    string
+}
+
+// EnvDPod is one envd Pod of a sandbox in this cluster.
+type EnvDPod struct {
+	Name string
+	IP   string
+	Port int
+}
+
+// EnvDPodsFunc lists every envd Pod of a sandbox Workload in this cluster, the master Pod first.
+type EnvDPodsFunc func(ctx context.Context, namespace, sandboxID string) ([]EnvDPod, error)
+
+// WithEnvDPods makes the metrics reads of a sandbox in this cluster cover every envd Pod pods lists.
+func (s *Server) WithEnvDPods(pods EnvDPodsFunc) *Server {
+	s.envdPods = pods
+	return s
 }
 
 // LocalSandboxLister lists the running sandboxes whose envd Pod is in this cluster.
@@ -76,7 +97,9 @@ func (s *Server) LatestSandboxMetric(ctx context.Context, sandboxID string) (e2b
 	return points[len(points)-1], true, nil
 }
 
-// readEnvdMetrics sends GET /api/metrics?rawQuery to the sandbox's envd.
+// readEnvdMetrics reads GET /api/metrics?rawQuery for a sandbox: from every
+// envd Pod in this cluster, or from the cluster Router over the data-plane hop,
+// which reads its Pods the same way.
 func (s *Server) readEnvdMetrics(ctx context.Context, sandboxID, rawQuery string) ([]e2b.SandboxMetric, error) {
 	var cluster, namespace string
 	if s.locator != nil {
@@ -88,12 +111,180 @@ func (s *Server) readEnvdMetrics(ctx context.Context, sandboxID, rawQuery string
 	}
 	ctx, cancel := context.WithTimeout(ctx, metricsQueryTimeout)
 	defer cancel()
+	if _, remote := s.forwardTarget(cluster); !remote {
+		return s.localMetrics(ctx, namespace, sandboxID, rawQuery)
+	}
 	resp, err := s.envdGet(ctx, sandboxID, cluster, namespace, metricsReadPolicy, envdMetricsPath, rawQuery)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", e2b.ErrMetricsUnavailable, err)
 	}
 	defer resp.Body.Close()
 	return decodeEnvdMetrics(resp)
+}
+
+// localMetrics reads GET /api/metrics?rawQuery from every envd Pod of a
+// sandbox in this cluster and merges the Pods' samples into the sandbox's.
+func (s *Server) localMetrics(ctx context.Context, namespace, sandboxID, rawQuery string) ([]e2b.SandboxMetric, error) {
+	if s.jwt == nil {
+		return nil, fmt.Errorf("%w: sandbox authentication unavailable", e2b.ErrMetricsUnavailable)
+	}
+	pods, err := s.metricsPods(ctx, namespace, sandboxID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", e2b.ErrMetricsUnavailable, err)
+	}
+	token, err := s.jwt.GenerateScopedToken(sandboxID, metricsReadPolicy)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", e2b.ErrMetricsUnavailable, err)
+	}
+	series := make([][]e2b.SandboxMetric, len(pods))
+	errs := make([]error, len(pods))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, usageFetchConcurrency)
+	for i, pod := range pods {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func(i int, pod EnvDPod) {
+			defer func() { <-slots; wg.Done() }()
+			target := "http://" + net.JoinHostPort(pod.IP, strconv.Itoa(pod.Port)) + envdMetricsPath
+			if rawQuery != "" {
+				target += "?" + rawQuery
+			}
+			resp, err := envdDo(ctx, target, token, sandboxID)
+			if err != nil {
+				errs[i] = fmt.Errorf("%w: %v", e2b.ErrMetricsUnavailable, err)
+				return
+			}
+			defer resp.Body.Close()
+			series[i], errs[i] = decodeEnvdMetrics(resp)
+		}(i, pod)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(pods) > 1 {
+		for i, pod := range pods {
+			for j := range series[i] {
+				gpus := append([]e2b.GPUMetric(nil), series[i][j].GPUs...)
+				for k := range gpus {
+					gpus[k].Pod = pod.Name
+				}
+				series[i][j].GPUs = gpus
+			}
+		}
+	}
+	latest := false
+	if q, err := url.ParseQuery(rawQuery); err == nil {
+		latest = q.Get("latest") == "true"
+	}
+	return mergeMetrics(series, latest), nil
+}
+
+// metricsPods returns the envd Pods of a sandbox in this cluster: every Pod
+// envdPods lists, else the one Pod localSandbox resolves.
+func (s *Server) metricsPods(ctx context.Context, namespace, sandboxID string) ([]EnvDPod, error) {
+	if s.envdPods != nil && namespace != "" {
+		pods, err := s.envdPods(ctx, namespace, sandboxID)
+		if err != nil {
+			return nil, err
+		}
+		if len(pods) > 0 {
+			return pods, nil
+		}
+	}
+	info, err := s.localSandbox(ctx, namespace, sandboxID)
+	if err != nil || info == nil || info.PodIP == "" {
+		return nil, fmt.Errorf("sandbox address unavailable: %v", err)
+	}
+	port := info.PodPort
+	if port == 0 {
+		port = 8080
+	}
+	return []EnvDPod{{Name: info.PodName, IP: info.PodIP, Port: port}}, nil
+}
+
+// mergeMetrics merges the samples of a sandbox's Pods. One Pod's series is
+// returned as it is. Otherwise samples are grouped by sample interval and a
+// group is kept only when every Pod with samples has one in it; latest
+// combines each Pod's newest sample instead.
+func mergeMetrics(series [][]e2b.SandboxMetric, latest bool) []e2b.SandboxMetric {
+	var withData [][]e2b.SandboxMetric
+	for _, points := range series {
+		if len(points) > 0 {
+			withData = append(withData, points)
+		}
+	}
+	switch {
+	case len(withData) == 0:
+		return []e2b.SandboxMetric{}
+	case len(withData) == 1:
+		return withData[0]
+	case latest:
+		newest := make([]e2b.SandboxMetric, len(withData))
+		for i, points := range withData {
+			newest[i] = points[len(points)-1]
+		}
+		return []e2b.SandboxMetric{combineSamples(newest)}
+	}
+	step := int64(metricsSampleInterval / time.Second)
+	buckets := map[int64][]e2b.SandboxMetric{}
+	for i, points := range withData {
+		for _, p := range points {
+			key := p.TimestampUnix - p.TimestampUnix%step
+			group := buckets[key]
+			if len(group) < i+1 {
+				group = append(group, make([]e2b.SandboxMetric, i+1-len(group))...)
+			}
+			group[i] = p
+			buckets[key] = group
+		}
+	}
+	keys := make([]int64, 0, len(buckets))
+	for k, group := range buckets {
+		complete := len(group) == len(withData)
+		for _, p := range group {
+			complete = complete && p.TimestampUnix != 0
+		}
+		if complete {
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	out := make([]e2b.SandboxMetric, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, combineSamples(buckets[k]))
+	}
+	return out
+}
+
+// combineSamples sums the samples of a sandbox's Pods into one: counts and
+// bytes add up, CPU percent is weighted by CPU count, GPUs are renumbered in
+// Pod order, and the time is the newest sample's.
+func combineSamples(points []e2b.SandboxMetric) e2b.SandboxMetric {
+	var out e2b.SandboxMetric
+	weighted := 0.0
+	for _, p := range points {
+		if p.TimestampUnix > out.TimestampUnix {
+			out.TimestampUnix, out.Timestamp = p.TimestampUnix, p.Timestamp
+		}
+		out.CPUCount += p.CPUCount
+		weighted += p.CPUUsedPct * float64(p.CPUCount)
+		out.MemUsed += p.MemUsed
+		out.MemTotal += p.MemTotal
+		out.MemCache += p.MemCache
+		out.DiskUsed += p.DiskUsed
+		out.DiskTotal += p.DiskTotal
+		for _, g := range p.GPUs {
+			g.Index = len(out.GPUs)
+			out.GPUs = append(out.GPUs, g)
+		}
+	}
+	if out.CPUCount > 0 {
+		out.CPUUsedPct = math.Round(weighted/float64(out.CPUCount)*100) / 100
+	}
+	return out
 }
 
 // decodeEnvdMetrics decodes an envd metrics answer. 404, and the 403 an envd of
@@ -119,8 +310,8 @@ type sandboxUsage struct {
 }
 
 var (
-	usageLabels       = []string{"sandbox_id", "namespace", "user_id"}
-	usageGPULabels    = []string{"sandbox_id", "namespace", "user_id", "gpu"}
+	usageLabels       = []string{"sandbox_id", "namespace", "pod", "user_id"}
+	usageGPULabels    = []string{"sandbox_id", "namespace", "pod", "user_id", "gpu"}
 	descCPUUsedPct    = prometheus.NewDesc("sandbox_cpu_used_percent", "CPU used by the sandbox container, as a percent of its CPU limit.", usageLabels, nil)
 	descCPUCount      = prometheus.NewDesc("sandbox_cpu_count", "CPU limit of the sandbox container, rounded up.", usageLabels, nil)
 	descMemUsed       = prometheus.NewDesc("sandbox_memory_used_bytes", "Working set memory of the sandbox container.", usageLabels, nil)
@@ -133,8 +324,8 @@ var (
 	descListFailed    = prometheus.NewDesc("sandbox_usage_list_failed", "1 when the last collection could not list the local sandboxes, else 0.", nil, nil)
 )
 
-// usageCollector exports the newest sample of each local sandbox. Series of a
-// sandbox that is gone disappear with it.
+// usageCollector exports the newest sample of each local sandbox Pod. Series
+// of a Pod that is gone disappear with it.
 type usageCollector struct {
 	mu         sync.Mutex
 	server     *Server
@@ -176,7 +367,7 @@ func (c *usageCollector) Collect(ch chan<- prometheus.Metric) {
 		c.at = time.Now()
 	}
 	for _, u := range c.cached {
-		l := []string{u.sandbox.ID, u.sandbox.Namespace, u.sandbox.UserID}
+		l := []string{u.sandbox.ID, u.sandbox.Namespace, u.sandbox.Pod, u.sandbox.UserID}
 		p := u.point
 		ch <- prometheus.MustNewConstMetric(descCPUUsedPct, prometheus.GaugeValue, p.CPUUsedPct, l...)
 		ch <- prometheus.MustNewConstMetric(descCPUCount, prometheus.GaugeValue, float64(p.CPUCount), l...)
