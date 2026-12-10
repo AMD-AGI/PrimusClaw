@@ -297,6 +297,7 @@ egress_llm_host_ok() {
 # listed once, and is a DNS name or a one-level wildcard (*.example.com), as the Router and envd accept.
 # When it is unset, the hosts come from the LiteLLM Ingress of a SaFE deployment (conductor-litellm in
 # primus-safe). An invalid item of an explicit value is an error; an invalid Ingress host is skipped.
+# A failure to read the Ingress leaves the hosts empty and the install goes on.
 resolve_egress_llm_hosts() {
     local explicit=false raw item host hosts=() seen=","
     if [[ -n "${SANDBOX_EGRESS_LLM_HOSTS}" ]]; then
@@ -304,7 +305,7 @@ resolve_egress_llm_hosts() {
         raw="${SANDBOX_EGRESS_LLM_HOSTS//,/$'\n'}"
     elif ! raw="$(kubectl -n primus-safe get ingress conductor-litellm --ignore-not-found \
             -o jsonpath='{range .spec.rules[*]}{.host}{"\n"}{end}')"; then
-        warn "Could not read Ingress conductor-litellm in primus-safe; the egress LLM hosts stay empty"
+        warn "Could not read Ingress conductor-litellm in primus-safe; the install continues without egress LLM hosts and the release's controlplane.config.egressLlmHosts becomes empty. Rerun with SANDBOX_EGRESS_LLM_HOSTS set to keep them"
         raw=""
     fi
     while IFS= read -r item; do
