@@ -320,6 +320,21 @@ test("shadow: the model that writes JSON reads as before, and the decision model
   assert.ok(!["Hyperloom", "合入", "Who does", "key-EXAMPLE"].some((text) => r.logger.dump().includes(text)));
 });
 
+const LINK = "https://github.com/AMD-AGI/Hyperloom/pull/12";
+for (const [name, written, agree] of [
+  ["the same pull request as a link", { ...WRITTEN, prs: [LINK] }, true],
+  ["a pull request more", { ...WRITTEN, prs: [PR, "AMD-AGI/Hyperloom#13"] }, false],
+  ["another model", { ...WRITTEN, model: "claude-opus-5.5" }, false],
+  ["another reviewer", { ...WRITTEN, reviewer: "29:other" }, false],
+] as const) {
+  test(`shadow: the readings agree only where who, the pull requests and the model are the same (${name})`, async () => {
+    const r = rig({ script: CONFIDENT, written });
+    await intentOf(r);
+    await until(() => r.logger.lines.some((l) => l.message.includes("compared")));
+    assert.equal(r.logger.lines.find((l) => l.message.includes("compared"))?.fields.agree, agree);
+  });
+}
+
 test("shadow: a disagreement is counted, and the counts go on from call to call", async () => {
   const r = rig({ script: { ...CONFIDENT, asks_merge: 0.2 } }); // (the model that writes JSON reads a merge; this one a review)
   await intentOf(r);

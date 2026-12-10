@@ -185,14 +185,16 @@ export class ReviewerReader {
    * The members of the chat whose names the text writes, one entry for each distinct way it writes a name: the places in its
    * words, the members found at those very words (one name written that fits several people has several), and the words as
    * they stand. A name found inside a longer one ("Lin Mei" inside "Zhang Lin Mei") is part of that one, not a second.
+   * undefined when the member list is needed and cannot be read: what the text writes is then not known.
    */
-  private async namesWritten(asked: Asked, markedText: string): Promise<Written[]> {
+  private async namesWritten(asked: Asked, markedText: string): Promise<Written[] | undefined> {
     const stripped = withoutMarkers(markedText)
       .replace(prUrlPattern(), " ")
       .replace(prShortPattern(), " ")
       .replace(modelFieldPattern(), " ");
     const words = tokens(stripped);
-    const members = words.length ? ((await this.roster(asked)) ?? []) : [];
+    const members = words.length ? await this.roster(asked) : [];
+    if (members === undefined) return undefined;
     const found = new Map<string, { at: ReadonlySet<string>; ids: Map<string, string> }>();
     for (const member of members) {
       const at = namedIn(words, member);
@@ -220,7 +222,8 @@ export class ReviewerReader {
   ): Promise<{ people: Map<string, string>; count: number }> {
     const people = new Map(ask.mentions.map((m) => [mentionId(m), m.name] as const));
     let groups: Set<string>[] = [...people.keys()].map((id) => new Set([id]));
-    for (const named of await this.namesWritten(asked, markedText)) {
+    // (a member list that cannot be read names no one: the check of the reviewer's own, later, asks again)
+    for (const named of (await this.namesWritten(asked, markedText)) ?? []) {
       for (const [id, name] of named.ids) if (!people.has(id)) people.set(id, name);
       const ids = new Set(named.ids.keys());
       const joined = groups.filter((g) => [...g].some((i) => ids.has(i)));
@@ -235,7 +238,8 @@ export class ReviewerReader {
   /**
    * The people a request names, for a reader that chooses among them: those the text mentions and the members whose names it
    * writes (a member also mentioned is that mention), each as a reading must give them. undefined when a name written fits
-   * several members or does not stand in the text as a reading must give it: the reader that reads the whole request is asked.
+   * several members, does not stand in the text as a reading must give it, or cannot be looked for because the member list
+   * cannot be read: the reader that reads the whole request is asked.
    */
   async candidates(
     asked: Asked,
@@ -249,7 +253,9 @@ export class ReviewerReader {
       const kept = people.get(id);
       people.set(id, { reviewer: id, name: m.name, marker: kept === undefined ? marker : `${kept.marker} ${marker}` });
     });
-    for (const named of await this.namesWritten(asked, markedText)) {
+    const written = await this.namesWritten(asked, markedText);
+    if (written === undefined) return undefined;
+    for (const named of written) {
       const [first, ...more] = named.ids;
       if (first === undefined || more.length > 0 || !writtenIn(named.written, markedText)) return undefined;
       const [id, name] = first;

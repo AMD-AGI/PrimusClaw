@@ -107,6 +107,23 @@ test("a name that fits several members of the chat cannot be told apart: no list
   assert.equal(seen.people, undefined);
 });
 
+test("a member list that cannot be read leaves what the text writes unknown: no list at all", async () => {
+  const seen: Seen = { facts: undefined, people: undefined, calls: 0 };
+  const intent: IntentReader = {
+    read: async (_key, _text, _mentions, _channel, facts) => {
+      seen.calls += 1;
+      seen.people = await facts?.people();
+      return { intent: "none" };
+    },
+    readMode: () => Promise.resolve(undefined),
+    readAnswer: () => Promise.resolve(undefined),
+  };
+  const world = reviewWorld(["AMD-AGI"], { intent }); // (no member list for the group: Teams could not give it)
+  await ask(world, `请 {Bob} 帮我 review ${PR}，cc Lin Mei`);
+  assert.equal(seen.calls, 1);
+  assert.equal(seen.people, undefined); // (Lin Mei may be a second reviewer; with the list unread, no one can tell)
+});
+
 test("the member list is read for the people only when a reader asks for them", async () => {
   const counted = async (asking: boolean): Promise<number> => {
     const intent: IntentReader = {

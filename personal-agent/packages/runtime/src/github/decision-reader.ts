@@ -25,6 +25,9 @@ import {
   modelFieldPattern,
   own,
   personOf,
+  pullKey,
+  pullsIn,
+  unique,
   type Clock,
   type DecisionScenario,
   type GithubReviewSettings,
@@ -223,7 +226,16 @@ function answerReading(decided: Decided): Reading | undefined {
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
 
-/** What a reading comes to, to say whether two agree: its intent, who is to review, and the setting. */
+/** The pull requests a reading names, as keys (a link and owner/repo#N for one are the same), sorted. */
+function pullKeys(reading: Reading): string[] {
+  const items = Array.isArray(reading.prs) ? (reading.prs as unknown[]).map(textOf) : [];
+  return unique(items.flatMap((item) => pullsIn(item).map(pullKey)).sort());
+}
+
+/**
+ * What a reading comes to, to say whether two agree: its intent, who is to review, the pull requests and the model it names,
+ * and the setting.
+ */
 function signature(reading: Reading, mentions: readonly ListedMention[]): string {
   const reviewer = textOf(reading.reviewer);
   const who = flat(reviewer)
@@ -232,7 +244,8 @@ function signature(reading: Reading, mentions: readonly ListedMention[]): string
         mentions.map((m) => ({ channelUserId: m.id, userId: "", name: m.name })),
       )
     : "";
-  return JSON.stringify([textOf(reading.intent), who, textOf(reading.mode)]);
+  const model = textOf(reading.model).trim().toLowerCase();
+  return JSON.stringify([textOf(reading.intent), who, pullKeys(reading), model, textOf(reading.mode)]);
 }
 
 export interface DecisionReaderOptions {
