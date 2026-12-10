@@ -23,6 +23,7 @@ The public Ingress forwards these path prefixes to the Router unchanged:
 | `/files`, `/ext/v1/files`, `/process.Process`, `/filesystem.Filesystem` | E2B data plane                    |
 
 The other routes in this document (`/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are reached through the in-cluster Service.
+Compatibility aliases and their standard routes are listed in [E2B.md](E2B.md#compatibility-aliases).
 
 ## Authentication
 

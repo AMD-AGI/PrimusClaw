@@ -434,6 +434,10 @@ release version, and its `appVersion` stays `latest`.
   plane, with the `E2b-Sandbox-Id` and `X-Access-Token` headers. The public Ingress publishes it.
   **Incompatible:** the E2B data plane no longer serves `/api/files`; it returns `404 not_found`. The public Ingress
   does not list `/api/files`, and `router.publicIngress.paths` refuses it.
+- Sandbox: the Router forwards the E2B compatibility aliases as their standard routes: `PATCH /sandboxes/{id}`,
+  `PATCH /v2/sandboxes/{id}` and `POST /v2/sandboxes/{id}/timeout` as `POST /sandboxes/{id}/timeout`, and
+  `GET`/`DELETE /v2/sandboxes/{id}` and `GET /v2/sandboxes/{id}/metrics` as the same routes under `/sandboxes`.
+  The Workload Manager serves only the standard routes.
 - Sandbox: a `system-admin-readonly` identity key lists every sandbox with the metadata filter
   `agent-sandbox.io/scope=all`, as a `system-admin` key does. Other operations of that key are unchanged.
 - Claw: `GET /v1/admin/sandbox/sessions` reads `GET /ext/v1/sandboxes` with the admin's SaFE key and

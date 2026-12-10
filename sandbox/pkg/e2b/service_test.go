@@ -1141,12 +1141,7 @@ func TestV2RoutesReachHandlers(t *testing.T) {
 	}{
 		{http.MethodPost, "/v2/sandboxes", http.StatusCreated},
 		{http.MethodGet, "/v2/sandboxes", http.StatusOK},
-		{http.MethodGet, "/v2/sandboxes/missing", http.StatusNotFound},
-		{http.MethodDelete, "/v2/sandboxes/missing", http.StatusNotFound},
-		{http.MethodPatch, "/v2/sandboxes/missing", http.StatusNotFound},
 		{http.MethodPost, "/v2/sandboxes/missing/connect", http.StatusNotFound},
-		{http.MethodPost, "/v2/sandboxes/missing/timeout", http.StatusNotFound},
-		{http.MethodPatch, "/sandboxes/missing", http.StatusNotFound},
 	}
 	for _, tc := range cases {
 		w := httptest.NewRecorder()

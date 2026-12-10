@@ -136,6 +136,17 @@ func (s *Server) proxyE2B(c *gin.Context) {
 	s.proxyToWM(c)
 }
 
+// proxyE2BAs returns a handler that forwards the request as method on
+// /sandboxes/{sandboxID}+suffix, the standard E2B route of an alias.
+func (s *Server) proxyE2BAs(method, suffix string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Method = method
+		c.Request.URL.Path = "/sandboxes/" + c.Param("sandboxID") + suffix
+		c.Request.URL.RawPath = ""
+		s.proxyE2B(c)
+	}
+}
+
 func (s *Server) proxyEnvD(c *gin.Context, info *store.SandboxInfo, ref runtimev1alpha1.GrantSandboxRef) {
 	port := info.PodPort
 	if port == 0 {

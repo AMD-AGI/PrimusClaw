@@ -138,7 +138,6 @@ func TestSSHPrivateKeyOnlyInCreateAndReplay(t *testing.T) {
 	id := created.SandboxID
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodGet, "/sandboxes/" + id, ""},
-		{http.MethodGet, "/v2/sandboxes/" + id, ""},
 		{http.MethodGet, "/sandboxes", ""},
 		{http.MethodGet, "/ext/v1/sandboxes/" + id, ""},
 		{http.MethodGet, "/ext/v1/sandboxes", ""},

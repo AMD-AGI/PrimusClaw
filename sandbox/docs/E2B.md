@@ -62,6 +62,20 @@ The public Ingress forwards these path prefixes to the Router as they are, with 
 
 Other `/v1` routes (`/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
 
+### Compatibility aliases
+
+The Router forwards these routes as the standard route on the right, with the same body and response. New callers use the standard route.
+
+| Alias                                 | Standard route                   |
+| ------------------------------------- | -------------------------------- |
+| `PATCH /sandboxes/{id}`               | `POST /sandboxes/{id}/timeout`   |
+| `PATCH /v2/sandboxes/{id}`            | `POST /sandboxes/{id}/timeout`   |
+| `POST /v2/sandboxes/{id}/timeout`     | `POST /sandboxes/{id}/timeout`   |
+| `GET /v2/sandboxes/{id}`              | `GET /sandboxes/{id}`            |
+| `DELETE /v2/sandboxes/{id}`           | `DELETE /sandboxes/{id}`         |
+| `GET /v2/sandboxes/{id}/metrics`      | `GET /sandboxes/{id}/metrics`    |
+| `/v1/templates/*`                     | `/ext/v1/templates/*`            |
+
 ## Keys
 
 | Key                     | Issued by          | Scope                                                      |
@@ -555,9 +569,6 @@ curl -s -X POST -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json"
   -d '{"templateID":"<template-id>","timeout":1800}' $E2B_API_URL/sandboxes
 curl -s -X POST -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
   -d '{"timeout":3600}' $E2B_API_URL/sandboxes/<sandboxID>/timeout
-# PATCH sets the timeout in the same way
-curl -s -X PATCH -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
-  -d '{"timeout":3600}' $E2B_API_URL/sandboxes/<sandboxID>
 curl -s -X DELETE -H "X-API-Key: $E2B_API_KEY" $E2B_API_URL/sandboxes/<sandboxID>
 ```
 
