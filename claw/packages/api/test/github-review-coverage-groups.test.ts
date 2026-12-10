@@ -40,6 +40,8 @@ describe("U coverage groups", () => {
       // What decides who controls the repository is never a test or a document, whatever it is called.
       ".github/workflows/unit-test.yml", ".github/actions/e2e/action.yml", ".github/scripts/docs.sh", ".github/CODEOWNERS", "CODEOWNERS", "SECURITY.md",
       "LICENSE", "AGENTS.md", "tests/CLAUDE.md", ".claude/skills/pr-review/SKILL.md", ".github/claw-review.yml", "Jenkinsfile",
+      // An action's definition is one wherever a workflow runs it from (`uses: ./tests/ci/setup`), as `controlPathsChanged` reads it.
+      "tests/ci/setup/action.yml", "docs/ci/setup/action.yaml", "web/generated/ci/action.yml", "third_party/ci/setup/action.yaml",
       // A script or a program is code even where the name reads like a document or the directory is for them.
       "docs/build.sh", "docs/examples/demo.py", "src/license_check.go", "src/notice.ts", "src/readme_parser.go",
       // What is built or released is read as what it is, in a docs or a test directory too, and so is a kind of file nobody listed as a document.

@@ -122,7 +122,7 @@ release version, and its `appVersion` stays `latest`.
   `note` (required) says how the files were covered. Only tests, documentation, generated, vendored and lock files may be grouped, with at
   most 50 groups in a review (the risk rules' own `isTest` and `isDoc`, and fixed lists of generated and vendored paths, in `coverage.ts`);
   every other changed file, source code, configuration and CI included, still needs an entry of its own, and so does anything that decides
-  who controls the repository or is released, and every manifest (workflows, CODEOWNERS, review and agent instructions, Dockerfiles,
+  who controls the repository or is released, and every manifest (workflows, an action's definition wherever it is, CODEOWNERS, review and agent instructions, Dockerfiles,
   Makefiles, `package.json`), whatever its name looks like. A group that matches one of those (a file moved into a test directory from
   source code counts as the source file), or no file at all, is refused as `coverage_group_refused` with the files named, and covers
   nothing. A reviewed group lets an approval through and a skipped one stops it, as a skipped file does, and an entry that cannot be read is
