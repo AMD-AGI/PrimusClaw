@@ -376,6 +376,10 @@ spec:
               value: {{ ternary "true" "false" .Values.egress.enabled | quote }}
             - name: EGRESS_EXTRA_BLOCKED_CIDRS
               value: {{ .Values.egress.extraBlockedCIDRs | quote }}
+            {{- if .Values.controlplane.config.egressLlmHosts }}
+            - name: SANDBOX_EGRESS_LLM_HOSTS
+              value: {{ .Values.controlplane.config.egressLlmHosts | quote }}
+            {{- end }}
             {{- if .Values.controlplane.config.sandboxNodeSelector }}
             - name: SANDBOX_NODE_SELECTOR
               value: {{ .Values.controlplane.config.sandboxNodeSelector | quote }}

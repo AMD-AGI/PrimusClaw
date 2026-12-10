@@ -41,6 +41,9 @@ controlplane:
     sandboxImageRegistry: ""
     # Optional key=value selector applied to sandbox workload pods.
     sandboxNodeSelector: ""
+    # Comma-separated hosts an egress-controlled sandbox may reach under the llm-only
+    # policy (SANDBOX_EGRESS_LLM_HOSTS). Empty makes the control plane refuse llm-only.
+    egressLlmHosts: ""
     registrySecret: ""
     watchInterval: "30s"
     # Comma-separated Workload label key prefixes an E2B create may set through
