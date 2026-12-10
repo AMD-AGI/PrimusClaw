@@ -315,18 +315,35 @@ test("shadow: the model that writes JSON reads as before, and the decision model
 });
 
 const LINK = "https://github.com/AMD-AGI/Hyperloom/pull/12";
+const OTHER = "AMD-AGI/Hyperloom#13";
+// (the decision model takes #12 of the two pull requests the message names, never #13)
+const TWO: Script = { ...CONFIDENT, pull_1: 0.99, pull_2: 0.02 };
 for (const [name, written, agree] of [
   ["the same pull request as a link", { ...WRITTEN, prs: [LINK] }, true],
-  ["a pull request more", { ...WRITTEN, prs: [PR, "AMD-AGI/Hyperloom#13"] }, false],
+  ["the same pull request as a bare number", { ...WRITTEN, prs: ["12"] }, true],
+  ["the same pull request with a hash", { ...WRITTEN, prs: ["#12"] }, true],
+  ["a pull request more that the message names", { ...WRITTEN, prs: [PR, OTHER] }, false],
+  ["a pull request less", { ...WRITTEN, prs: [OTHER] }, false],
+  [
+    "a pull request the message does not name, which the request check drops",
+    { ...WRITTEN, prs: [PR, "AMD-AGI/Hyperloom#99"] },
+    true,
+  ],
   ["another model", { ...WRITTEN, model: "claude-opus-5.5" }, false],
   ["another reviewer", { ...WRITTEN, reviewer: "29:other" }, false],
   ["the same reviewer by name", { ...WRITTEN, reviewer: "Mei Lin" }, true],
   ["a second reviewer the other model sees", { ...WRITTEN, reviewers: ["29:mei", "29:w"] }, false],
   ["the same reviewer written twice", { ...WRITTEN, reviewers: ["29:mei", "Mei Lin"] }, true],
+  [
+    "a reviewer that acts other than the one it lists",
+    { ...WRITTEN, reviewer: "29:other", reviewers: ["29:mei"] },
+    false,
+  ],
+  ["a reviewer that acts and a list that differ the other way", { ...WRITTEN, reviewers: ["29:other"] }, false],
 ] as const) {
   test(`shadow: the readings agree only where who, the pull requests and the model are the same (${name})`, async () => {
-    const r = rig({ script: CONFIDENT, written });
-    await intentOf(r);
+    const r = rig({ script: TWO, written });
+    await intentOf(r, TEXT, facts([MEI], [PR, OTHER]));
     await until(() => r.logger.lines.some((l) => l.message.includes("compared")));
     assert.equal(r.logger.lines.find((l) => l.message.includes("compared"))?.fields.agree, agree);
   });

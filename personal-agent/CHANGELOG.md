@@ -30,7 +30,7 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   read by the model as before, and a merge needs a higher probability than a review. Each call logs its model, outcome, latency,
   tokens and number of questions, as the model's calls do now, and the log counts how often the two readings agree. The exports only grow: the
   optional fifth parameter `facts` of `IntentReader.read` and the new types `RequestFacts` and `ListedPerson`, `DECISION_SCENARIOS` and
-  `DecisionScenario`, `modelWritten`, the optional fields `decisionModel` and `decisionLive` of `GithubReviewSettings`, and in runtime `SystemOneClient`,
+  `DecisionScenario`, `modelWritten`, `pullsWritten`, the optional fields `decisionModel` and `decisionLive` of `GithubReviewSettings`, and in runtime `SystemOneClient`,
   `DecisionIntentReader`, `intentReaderOf` and `DECISION_MS`. Needs nothing of Claw or the connector, and a gateway that serves System One requests.
 
 ## 0.15.6

@@ -27,6 +27,8 @@ import {
   personOf,
   pullKey,
   pullsIn,
+  pullsWritten,
+  pyStrip,
   unique,
   type Clock,
   type DecisionScenario,
@@ -35,6 +37,7 @@ import {
   type ListedMention,
   type ListedPerson,
   type Logger,
+  type PullKey,
   type RequestFacts,
 } from "@primusclaw/personal-agent";
 
@@ -216,38 +219,48 @@ function answerReading(decided: Decided): Reading | undefined {
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
 
-/** The pull requests a reading names, as keys (a link and owner/repo#N for one are the same), sorted. */
-function pullKeys(reading: Reading): string[] {
+/** The pull requests a reading names among those the message has (as `checkIntent` takes them), as keys, sorted. */
+function pullKeys(reading: Reading, found: ReadonlySet<PullKey>): string[] {
   const items = Array.isArray(reading.prs) ? (reading.prs as unknown[]).map(textOf) : [];
-  return unique(items.flatMap((item) => pullsIn(item).map(pullKey)).sort());
+  return unique(items.flatMap((item) => [...pullsWritten(pyStrip(item), found)])).sort();
 }
 
-/** Everyone a reading asks to review, each as one person (a mention by its id or name, a name as written), sorted. */
+/** What the message has that a reading's names are read against: the people it mentions and the pull requests it names. */
+interface Seen {
+  readonly mentions: readonly ListedMention[];
+  readonly found: ReadonlySet<PullKey>;
+}
+
+/** For a reading that names no one and no pull request. */
+const NOTHING: Seen = { mentions: [], found: new Set() };
+
+/** A reviewer a reading writes as one person (a mention by its id or name, a name as written); "" for no one. */
+function personIn(who: string, mentions: readonly ListedMention[]): string {
+  const known = mentions.map((m) => ({ channelUserId: m.id, userId: "", name: m.name }));
+  return flat(who) ? personOf(who, known) : "";
+}
+
+/** Everyone a reading asks to review, as people, sorted: its `reviewers` where it has them, else its `reviewer`. */
 function reviewersOf(reading: Reading, mentions: readonly ListedMention[]): string[] {
   const named: unknown[] = Array.isArray(reading.reviewers) ? (reading.reviewers as unknown[]) : [reading.reviewer];
-  const known = mentions.map((m) => ({ channelUserId: m.id, userId: "", name: m.name }));
-  return unique(
-    named
-      .map(textOf)
-      .filter((who) => flat(who) !== "")
-      .map((who) => personOf(who, known)),
-  ).sort();
+  return unique(named.map((who) => personIn(textOf(who), mentions)).filter(Boolean)).sort();
 }
 
 /**
- * What a reading comes to, to say whether two agree: its intent, everyone it asks to review, the pull requests and the model
- * it names, and the setting.
+ * What a reading comes to, to say whether two agree: its intent, the reviewer that acts and everyone it asks to review, the
+ * pull requests and the model it names, and the setting.
  */
-function signature(reading: Reading, mentions: readonly ListedMention[]): string {
+function signature(reading: Reading, seen: Seen): string {
+  const { mentions, found } = seen;
   const model = textOf(reading.model).trim().toLowerCase();
-  const parts = [
+  return JSON.stringify([
     textOf(reading.intent),
+    personIn(textOf(reading.reviewer), mentions),
     reviewersOf(reading, mentions),
-    pullKeys(reading),
+    pullKeys(reading, found),
     model,
     textOf(reading.mode),
-  ];
-  return JSON.stringify(parts);
+  ]);
 }
 
 export interface DecisionReaderOptions {
@@ -272,9 +285,10 @@ export class DecisionIntentReader implements IntentReader {
     channel: string,
     facts?: RequestFacts,
   ): Promise<Reading | undefined> {
+    const found = new Set((facts?.pulls ?? []).flatMap((pull) => pullsIn(pull).map(pullKey)));
     return this.reading(
       "review_intent",
-      mentions,
+      { mentions, found },
       () => this.options.current.read(key, text, mentions, channel, facts),
       async () => {
         if (facts === undefined) return undefined;
@@ -290,7 +304,7 @@ export class DecisionIntentReader implements IntentReader {
   readMode(key: string, text: string, channel: string): Promise<Reading | undefined> {
     return this.reading(
       "review_mode",
-      [],
+      NOTHING,
       () => this.options.current.readMode(key, text, channel),
       () => this.classify(key, "review_mode", text, new Map([["setting", SETTING]]), modeReading),
     );
@@ -306,7 +320,7 @@ export class DecisionIntentReader implements IntentReader {
     const state = `Message: ${text}\nWaiting for this person:\n${waiting.join("\n")}`;
     return this.reading(
       "review_answer",
-      [],
+      NOTHING,
       () => this.options.current.readAnswer(key, text, pending, channel),
       () => this.classify(key, "review_answer", state, new Map([["is_answer", IS_ANSWER]]), answerReading),
     );
@@ -339,28 +353,28 @@ export class DecisionIntentReader implements IntentReader {
    */
   private async reading(
     scenario: DecisionScenario,
-    mentions: readonly ListedMention[],
+    seen: Seen,
     current: Decide,
     decide: Decide,
   ): Promise<Reading | undefined> {
     if (this.options.live.has(scenario)) return (await this.attempt(scenario, decide)) ?? current();
-    const seen = current();
-    void this.compare(scenario, mentions, seen, this.attempt(scenario, decide));
-    return seen;
+    const written = current();
+    void this.compare(scenario, seen, written, this.attempt(scenario, decide));
+    return written;
   }
 
   /** Counts, once both have answered, whether the decision model read what the other model did (neither giving no reading). */
   private async compare(
     scenario: DecisionScenario,
-    mentions: readonly ListedMention[],
-    seen: Promise<Reading | undefined>,
+    seen: Seen,
+    written: Promise<Reading | undefined>,
     decided: Promise<Reading | undefined>,
   ): Promise<void> {
     try {
-      const [current, other] = await Promise.all([seen, decided]);
+      const [current, other] = await Promise.all([written, decided]);
       // (a reading with no intent is no reading: the model gave no JSON, which says nothing of the decision model)
       if (current === undefined || other === undefined || typeof current.intent !== "string") return;
-      const agree = signature(current, mentions) === signature(other, mentions);
+      const agree = signature(current, seen) === signature(other, seen);
       const before = this.counts.get(scenario) ?? { agreed: 0, disagreed: 0 };
       const counts = agree
         ? { agreed: before.agreed + 1, disagreed: before.disagreed }
