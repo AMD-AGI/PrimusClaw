@@ -158,7 +158,7 @@ export function toSessionItem(sandbox: unknown): SessionItem {
     status: str(sb.state),
     templateID: str(sb.templateID),
     createdAt: str(sb.startedAt),
-    expiresAt: str(sb.expiresAt),
+    expiresAt: str(sb.endAt) || str(sb.expiresAt),
     userId: owner,
     userName: owner,
   };
@@ -252,7 +252,8 @@ async function listTemplates(query: Record<string, unknown>, user: UserInfo, rep
 /**
  * The sandboxes of every user as console session rows. Every page of the
  * extension list with metadata scope=all is read, up to MAX_SANDBOX_PAGES, then
- * filtered, sorted and paged here.
+ * filtered, sorted and paged here. `truncated` is true when pages remain after
+ * MAX_SANDBOX_PAGES; the rows and totalCount then cover only the pages read.
  */
 async function listSessions(query: Record<string, unknown>, user: UserInfo, reply: FastifyReply): Promise<unknown> {
   const q = parseSessionQuery(query);
@@ -277,7 +278,7 @@ async function listSessions(query: Record<string, unknown>, user: UserInfo, repl
     nextToken = answer.nextToken;
     if (!nextToken) break;
   }
-  return { ok: true, data: pageSessions(rows, q) };
+  return { ok: true, data: { ...pageSessions(rows, q), truncated: nextToken !== "" } };
 }
 
 export async function registerSandboxAdminRoutes(app: FastifyInstance): Promise<void> {

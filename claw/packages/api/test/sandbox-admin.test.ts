@@ -92,7 +92,9 @@ const sandbox = (id: string, owner: string, startedAt: string, extra: Record<str
   templateID: "runner",
   state: "running",
   startedAt,
-  expiresAt: "2026-12-10T00:00:00Z",
+  endAt: "2026-12-10T00:00:00Z",
+  pausedRetentionSeconds: null,
+  expiresAt: null,
   envdAccessToken: "secret-token",
   metadata: { "agent-sandbox.io/owner-user-id": owner, "agent-sandbox.io/workspace": "lab" },
   ...extra,
@@ -117,6 +119,7 @@ test("both admin roles can list templates and sandboxes, each from its own Route
           sessionId: "sbx-1", sandboxName: "sbx-1", namespace: "lab", status: "running", templateID: "runner",
           createdAt: "2026-12-09T01:00:00Z", expiresAt: "2026-12-10T00:00:00Z", userId: "u-1", userName: "u-1",
         }],
+        truncated: false,
       },
     });
     assert.equal(calls[0].url, `${BASE}/ext/v1/templates?`);
@@ -153,13 +156,26 @@ test("the session list reads every page, then filters, sorts and pages here; cal
   await app.close();
 });
 
-test("the session list stops after ten pages", async () => {
+test("the session list stops after ten pages and says it is truncated", async () => {
   answer = async () => Response.json([sandbox(`sbx-${calls.length}`, "u-1", "2026-12-09T01:00:00Z")], { headers: { "X-Next-Token": "more" } });
   const app = await appAs(FULL_ADMIN);
   const res = await app.inject({ method: "GET", url: "/v1/admin/sandbox/sessions" });
   assert.equal(res.statusCode, 200);
   assert.equal(calls.length, 10);
   assert.equal(res.json().data.totalCount, 10);
+  assert.equal(res.json().data.truncated, true);
+  await app.close();
+});
+
+test("a session list that ends on its tenth page is not truncated", async () => {
+  answer = async () => Response.json(
+    [sandbox(`sbx-${calls.length}`, "u-1", "2026-12-09T01:00:00Z")],
+    { headers: calls.length < 10 ? { "X-Next-Token": "more" } : {} },
+  );
+  const app = await appAs(FULL_ADMIN);
+  const res = await app.inject({ method: "GET", url: "/v1/admin/sandbox/sessions" });
+  assert.equal(calls.length, 10);
+  assert.equal(res.json().data.truncated, false);
   await app.close();
 });
 
@@ -293,10 +309,12 @@ test("buildUpstreamQuery keeps filters per endpoint", () => {
 
 test("session rows filter on the old fields and sort by expiresAt when asked", () => {
   const rows = [
-    toSessionItem(sandbox("sbx-1", "u-1", "2026-12-09T01:00:00Z", { expiresAt: "2026-12-11T00:00:00Z" })),
+    toSessionItem(sandbox("sbx-1", "u-1", "2026-12-09T01:00:00Z", { endAt: "2026-12-11T00:00:00Z" })),
     toSessionItem(sandbox("sbx-2", "u-2", "2026-12-09T02:00:00Z", { state: "paused" })),
     toSessionItem({ sandboxID: "sbx-3", state: "pending" }),
   ];
+  assert.equal(rows[0].expiresAt, "2026-12-11T00:00:00Z");
+  assert.equal(toSessionItem({ sandboxID: "sbx-4", expiresAt: "2026-12-12T00:00:00Z" }).expiresAt, "2026-12-12T00:00:00Z");
   const page = (query: Record<string, string>) => pageSessions(rows, parseSessionQuery(query) as Exclude<ReturnType<typeof parseSessionQuery>, { error: string }>);
   assert.deepEqual(page({ status: "paused" }).items.map((r) => r.sessionId), ["sbx-2"]);
   assert.deepEqual(page({ userId: "u-1" }).items.map((r) => r.sessionId), ["sbx-1"]);
