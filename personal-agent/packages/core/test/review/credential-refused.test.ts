@@ -122,7 +122,7 @@ test("when Bob cannot be written to, the asker is told what Bob can do instead",
   assert.equal(saidIn(world.surface, BOB_DM), "");
   assert.equal(
     saidIn(world.surface, CONV),
-    "GitHub 拒绝了 Bob 连接的 GitHub 授权（HTTP 401），所以一个也没有开始 review。这不是 GitHub 或身份服务的故障，重试没有用：要等 Bob 先重新连接 GitHub。\n\n我没能私信 Bob；请 Bob 在 1:1 里给我发 `/github bind` 重新连接（如果我说已经连接，先发 `/github unbind`，再发 `/github bind`），之后你再 @ 我一次。",
+    "GitHub 拒绝了 Bob 连接的 GitHub 授权（HTTP 401），所以一个也没有开始 review。这不是 GitHub 或身份服务的故障，重试没有用：要等 Bob 先重新连接 GitHub。\n\n我没能私信 Bob；请 Bob 在 1:1 里给我发 `/github bind` 重新连接（如果我说已经连接，先发 `/github unbind`，再发 `/github bind`；`/github unbind` 会同时关掉自动合入，原来开着的话，连好后再发一次 `/github auto-merge on`），之后你再 @ 我一次。",
   );
 });
 
@@ -208,6 +208,11 @@ test("the steps say the same in both languages, and give no application, page or
     ]) {
       assert.ok(steps.includes(must), `${lang}: ${must}`);
     }
+    // (granting organization access mends only an SSO 403; after a 401 the steps send the person back to reconnecting)
+    assert.ok(
+      steps.includes("403") && steps.includes("401"),
+      `${lang}: the route without reconnecting is for a 403 only`,
+    );
     // (auto-merge is a standing permission for colleagues: named only as what `/github unbind` turns off, never as a step on its own)
     const unbindLine = steps.split("\n").find((line) => line.includes("`/github unbind` "));
     assert.ok(

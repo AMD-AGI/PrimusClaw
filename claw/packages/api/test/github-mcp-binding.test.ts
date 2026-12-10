@@ -273,9 +273,9 @@ describe("D a GitHub binding serves an owner who keeps no GH_TOKEN", () => {
     const mended = (status: number) => `GitHub answered ${status}: GitHub refused the user's GitHub connection (the one made with /github bind): it was revoked or has run out, `
       + "or the organization that owns the repository has not authorized it (organization SSO), or it lacks a permission. This is not an outage, and asking again will not help. "
       + "Tell the user to mend it this way: 1. Reconnect GitHub: send /github bind to the assistant in a one-to-one chat (if it says GitHub is already connected, send /github unbind first, "
-      + "then /github bind) and approve the code on GitHub's page; the page names the application \"GitHub CLI\", which is expected. "
+      + "then /github bind; /github unbind also turns auto-merge off, so if it was on, send /github auto-merge on once GitHub is connected again) and approve the code on GitHub's page; the page names the application \"GitHub CLI\", which is expected. "
       + "2. On that GitHub page, if the organization that owns the repository is listed under organization SSO, click Authorize next to it. "
-      + "Alternatively, without reconnecting: on github.com open Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access and grant the organization that owns the repository. "
+      + "Only when GitHub answered 403 because of organization SSO does this also work without reconnecting: on github.com open Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access and grant the organization that owns the repository. A 401 means the connection was revoked or has run out: only reconnecting mends it. "
       + "A personal access token is not what this uses: name no other application, page or setting.";
     const c = await connect();
     for (const status of [401, 403]) {

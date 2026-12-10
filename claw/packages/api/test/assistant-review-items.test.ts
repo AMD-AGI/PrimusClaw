@@ -566,9 +566,9 @@ describe("assistant review items", { skip }, () => {
     assert.deepEqual([own.status, own.body.error, own.body.data.reviewer, own.body.data.github_status], [403, "reviewer_credential_refused", { user_id: "alice", name: "alice" }, 403]);
     assert.equal(own.body.message, "AMD-AGI/PrimusClaw#9: GitHub refused your GitHub connection (HTTP 403) when the pull request was read with it. This is not an outage, and asking again will not help until it is mended. "
       + "Tell the user to mend it this way: 1. Reconnect GitHub: send /github bind to the assistant in a one-to-one chat (if it says GitHub is already connected, send /github unbind first, "
-      + "then /github bind) and approve the code on GitHub's page; the page names the application \"GitHub CLI\", which is expected. "
+      + "then /github bind; /github unbind also turns auto-merge off, so if it was on, send /github auto-merge on once GitHub is connected again) and approve the code on GitHub's page; the page names the application \"GitHub CLI\", which is expected. "
       + "2. On that GitHub page, if AMD-AGI is listed under organization SSO, click Authorize next to it. "
-      + "Alternatively, without reconnecting: on github.com open Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access and grant AMD-AGI. "
+      + "Only when GitHub answered 403 because of organization SSO does this also work without reconnecting: on github.com open Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access and grant AMD-AGI. A 401 means the connection was revoked or has run out: only reconnecting mends it. "
       + "A personal access token is not what this uses: name no other application, page or setting.");
     // A restart reads the pull request the same way.
     checkAnswer = () => ({ isError: false, body: { status: "ok", title: "t", head_sha: "a".repeat(40) } });

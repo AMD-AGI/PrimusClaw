@@ -21,8 +21,8 @@ export function isTokenRefusal(status: unknown): boolean {
  */
 export function reconnectSteps(org: string): string {
   return "1. Reconnect GitHub: send /github bind to the assistant in a one-to-one chat (if it says GitHub is already connected, send /github unbind first, "
-    + "then /github bind) and approve the code on GitHub's page; the page names the application \"GitHub CLI\", which is expected. "
+    + "then /github bind; /github unbind also turns auto-merge off, so if it was on, send /github auto-merge on once GitHub is connected again) and approve the code on GitHub's page; the page names the application \"GitHub CLI\", which is expected. "
     + `2. On that GitHub page, if ${org} is listed under organization SSO, click Authorize next to it. `
-    + `Alternatively, without reconnecting: on github.com open Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access and grant ${org}. `
+    + `Only when GitHub answered 403 because of organization SSO does this also work without reconnecting: on github.com open Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access and grant ${org}. A 401 means the connection was revoked or has run out: only reconnecting mends it. `
     + "A personal access token is not what this uses: name no other application, page or setting.";
 }

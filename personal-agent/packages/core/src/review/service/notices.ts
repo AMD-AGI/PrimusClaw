@@ -264,7 +264,8 @@ export class Notices {
     });
     const sent = await this.onceADay(actor, via, "credential_refused", (chat) => say(this.deps, chat, notice));
     const again = group ? "再 @ 我一次" : "再发一次";
-    const reconnect = "`/github bind` 重新连接（如果我说已经连接，先发 `/github unbind`，再发 `/github bind`）";
+    const reconnect =
+      "`/github bind` 重新连接（如果我说已经连接，先发 `/github unbind`，再发 `/github bind`；`/github unbind` 会同时关掉自动合入，原来开着的话，连好后再发一次 `/github auto-merge on`）";
     if (self) {
       if (sent) return `\n\n修复步骤${group ? "我已私信你" : "见上"}；处理好后请${again}。`;
       return `\n\n我没能私信你；请在 1:1 里给我发 ${reconnect}，之后${again}。`;
