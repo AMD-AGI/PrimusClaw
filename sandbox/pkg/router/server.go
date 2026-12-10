@@ -216,7 +216,7 @@ func (s *Server) setupRoutes() {
 	//
 	// Namespace admission (403 namespace_not_admitted, see package
 	// nsadmission): a request without a session ID is judged by the URL
-	// namespace in this middleware, before the auto-create; a request with one
+	// namespace in this middleware; a request with one
 	// is judged in handleInvoke by the namespace its sandbox lives in, before
 	// any invocation, port proxy or tunnel.
 	namespaced := v1.Group("/namespaces/:namespace", s.namespaceAdmissionMiddleware())

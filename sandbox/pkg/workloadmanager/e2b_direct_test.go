@@ -206,3 +206,41 @@ func TestE2BCreateWithoutSafeRequiresAWorkspace(t *testing.T) {
 		t.Fatal("a refused create reached the cluster")
 	}
 }
+
+func TestE2BCreateWithoutSafeChecksWorkspaceAdmission(t *testing.T) {
+	cases := []struct {
+		name, workspace string
+		synced          bool
+		status          int
+		reason          string
+	}{
+		{"not admitted", "denied", true, http.StatusForbidden, "namespace_not_admitted"},
+		{"cold cache", "admitted", false, http.StatusServiceUnavailable, "namespace_admission_unavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var created []*sandboxv1alpha1.Sandbox
+			s, _ := directServer(t, &created)
+			s.cfg.Namespaces = wmAdmitter(t, tc.synced)
+			_, err := s.Create(context.Background(), e2b.CreateRequest{
+				SandboxID: "sbx-direct5", TemplateID: "tmpl", Namespace: "agent-sandbox-system", Workspace: tc.workspace,
+			})
+			var op *grant.OpError
+			if !errors.As(err, &op) || op.Status != tc.status || op.Reason != tc.reason {
+				t.Fatalf("err = %v, want %d %s", err, tc.status, tc.reason)
+			}
+			if len(created) != 0 {
+				t.Fatal("a refused create reached the cluster")
+			}
+		})
+	}
+	var created []*sandboxv1alpha1.Sandbox
+	s, _ := directServer(t, &created)
+	s.cfg.Namespaces = wmAdmitter(t, true)
+	_, _ = s.Create(context.Background(), e2b.CreateRequest{
+		SandboxID: "sbx-direct6", TemplateID: "tmpl", Namespace: "agent-sandbox-system", Workspace: "admitted",
+	})
+	if len(created) != 1 || created[0].Namespace != "admitted" {
+		t.Fatalf("created %d Sandboxes, want 1 in the admitted workspace", len(created))
+	}
+}

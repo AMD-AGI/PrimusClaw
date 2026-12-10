@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	log "sigs.k8s.io/agent-sandbox/pkg/logx"
+	"sigs.k8s.io/agent-sandbox/pkg/nsadmission"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
 
@@ -191,6 +192,14 @@ func (s *Server) createDirect(ctx context.Context, req e2b.CreateRequest, ttl ti
 	}
 	if req.Workspace == "" {
 		return nil, grant.Op(http.StatusBadRequest, "workspace_required", "the direct backend runs a sandbox in its workspace namespace")
+	}
+	switch s.cfg.Namespaces.Admit(req.Workspace) {
+	case nsadmission.Admitted:
+	case nsadmission.NotAdmitted:
+		return nil, grant.Op(http.StatusForbidden, "namespace_not_admitted",
+			fmt.Sprintf("namespace %q is not served by this deployment", req.Workspace))
+	default:
+		return nil, grant.Op(http.StatusServiceUnavailable, "namespace_admission_unavailable", "namespace admission is not ready, retry later")
 	}
 	overrides := &SandboxOverrides{
 		Environment:        req.Env,
