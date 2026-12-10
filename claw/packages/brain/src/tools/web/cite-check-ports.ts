@@ -168,6 +168,8 @@ function shadowJudge(runtime: DecisionRuntime, ctx: WebToolContext, input: Judge
       if (!verdicts) throw new Error("the model judge gave no answer");
       return verdicts;
     });
+    // The shadow settles `answered`; if it throws before it can, nothing would, and a rejection nobody handles ends the process.
+    answered.catch(() => undefined);
     runtime.shadow("cite_check", decisionTarget(ctx), decisionRequest(input), answered, (decision, legacy) => {
       const disagreed = verdictsOf(decision, legacy.length).filter((verdict, i) => verdict !== legacy[i]).length;
       logger.info({ statements: legacy.length, disagreed }, "cite_check.shadow_compared");

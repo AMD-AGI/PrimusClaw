@@ -12,7 +12,7 @@
  *   CD4 DECISION_MODEL blank: the model judge alone, and nothing is sent to the decision endpoint or recorded
  *   CD5 shadow: the model's verdicts are the judge's; whether the decision model agreed is recorded for an answered judgement, the
  *       model judge's time and tokens are recorded beside the decision model's, and a failure on either side records no comparison
- *   CD6 shadow: a decision call that never answers does not make the judge wait, and a defect in the shadow itself does not reach it
+ *   CD6 shadow: a decision call that never answers does not make the judge wait, and a defect in the shadow itself neither reaches it nor leaves a rejection unhandled
  *   CD7 shadow: the text a report is delivered as is the same, byte for byte, whatever the decision model answers, fails to
  *       answer or hangs on; live: the decision model's verdicts are what the report is rewritten by, and a failure is not checked
  */
@@ -236,10 +236,21 @@ test("CD6 shadow: a decision call that never answers does not make the judge wai
   assert.deepEqual(h.compared, [["cite_check", "decision-model", true]]);
 });
 
-test("CD6 shadow: a defect in the shadow itself never reaches the judge", async () => {
-  const h = harness(SHADOW, answering(agreeing));
-  h.runtime.shadow = () => { throw new Error("boom"); };
-  assert.deepEqual(await h.ports.judge(INPUT, SIGNAL), [true, false]);
+test("CD6 shadow: a defect in the shadow itself never reaches the judge, and leaves no rejection unhandled", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const h = harness(SHADOW, answering(agreeing));
+    h.runtime.shadow = () => { throw new Error("boom"); };
+    assert.deepEqual(await h.ports.judge(INPUT, SIGNAL), [true, false]);
+    h.ctx.anthropic.messages.create = async () => { throw new Error("model unavailable"); };
+    await assert.rejects(h.ports.judge(INPUT, SIGNAL), /model unavailable/, "the model judge's own failure is still the judge's");
+    await turns();
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
 
 async function delivered(env: Record<string, string>, endpoint: Parameters<typeof harness>[1]) {
