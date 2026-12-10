@@ -33,6 +33,7 @@ import {
   proofForReviewAfterGreenCi, proofForReviewAfterLapse, proofForReviewAfterNoCall,
   type AttendedProof,
 } from "../github-review/acting-session.js";
+import { isTokenRefusal, reconnectSteps } from "../github-review/credential-refused.js";
 import { isValidPrRef, type PrRef } from "../github-review/github.js";
 import type { StartedReview, StartedReviewForRequester } from "@claw/protocol";
 import { WORKFLOW_SCOPE_REFUSAL, type FollowRequest, type ReviewActor, type ReviewContinuation, type ToolOutcome } from "../github-review/service.js";
@@ -544,11 +545,45 @@ async function refuseOverLimit(q: StatementRunner, actingAs: string, wanted: num
   }
 }
 
-/** Codes of the pull request check that will pass by themselves: the request may be made again. */
-const TRANSIENT_CHECKS = new Set(["identity_unavailable", "audit_unavailable", "github_rate_limited", "github_error", "too_many_concurrent", "internal_error", "write_in_progress"]);
+/**
+ * Codes of the pull request check that will pass by themselves: the request may be made again. `github_rate_limited` is GitHub saying to
+ * wait (a 429, or a 403 that says the limit is spent), and stays among them. `github_error` is not: it is GitHub failing only when it
+ * carries no 4xx status (`githubFailed`).
+ */
+const TRANSIENT_CHECKS = new Set(["identity_unavailable", "audit_unavailable", "github_rate_limited", "too_many_concurrent", "internal_error", "write_in_progress"]);
 
-/** That GitHub has the pull request and the acting user's account may review it, before a session is made for it (a typo costs nothing). */
-async function checkPullRequests(actor: Omit<ReviewActor, "sessionId">, prs: Array<{ pr: PrRef; sessionId: string }>): Promise<void> {
+/**
+ * Whether a `github_error` answer is GitHub failing, which passes: a 5xx, a timeout or a broken connection (status 0). A 4xx that is not
+ * a rate limit (that is `github_rate_limited`, above) is GitHub refusing the request, which asking again does not change (a 401 or 403 is
+ * the acting user's own connection refused: `reviewerRefused`).
+ */
+function githubFailed(body: Record<string, unknown>): boolean {
+  const status = Number(body.github_status);
+  return !(status >= 400 && status < 500);
+}
+
+/**
+ * GitHub refused the acting user's own GitHub connection when their pull request was read (401 or 403): an outage would not be refused
+ * for this one person, and asking again changes nothing until they mend it, so it is not `pr_check_unavailable`. Said to whoever asked
+ * with the reviewer named; said, with the steps that mend it, to a person who asked for a review as themselves (`self`).
+ */
+function reviewerRefused(pr: PrRef, status: number, reviewer: { userId: string; name: string }, self: boolean): ReviewItemRefused {
+  const message = self
+    ? `${prName(pr)}: GitHub refused your GitHub connection (HTTP ${status}) when the pull request was read with it. This is not an outage, and asking again will not help until it is mended. `
+      + `Tell the user to mend it this way: ${reconnectSteps(pr.owner)}`
+    : `${prName(pr)}: GitHub refused ${reviewer.name}'s GitHub connection (HTTP ${status}) when the pull request was read with it. This is not an outage, and asking again will not help: `
+      + `${reviewer.name} has to reconnect GitHub, and authorize ${pr.owner} on GitHub's page, first`;
+  return new ReviewItemRefused(403, "reviewer_credential_refused", message,
+    { pr, reason: "github_error", github_status: status, reviewer: { user_id: reviewer.userId, name: reviewer.name } });
+}
+
+/**
+ * That GitHub has the pull request and the acting user's account may review it, before a session is made for it (a typo costs nothing).
+ * `reviewer`: whose account reads: how they are called to whoever asked, and whether that is the one who asked (`self`).
+ */
+async function checkPullRequests(
+  actor: Omit<ReviewActor, "sessionId">, prs: Array<{ pr: PrRef; sessionId: string }>, reviewer: { name: string; self: boolean },
+): Promise<void> {
   const check = reviewItemPorts.checkPullRequest;
   if (!check) throw new ReviewItemRefused(503, "pr_check_unavailable", "GitHub review is not set up on this deployment", {});
   for (const { pr, sessionId } of prs) {
@@ -556,7 +591,11 @@ async function checkPullRequests(actor: Omit<ReviewActor, "sessionId">, prs: Arr
     if (!outcome.isError) continue;
     const reason = String(outcome.body.reason ?? "refused");
     const message = `${prName(pr)}: ${String(outcome.body.message ?? reason)}`;
-    throw TRANSIENT_CHECKS.has(reason)
+    const status = Number(outcome.body.github_status);
+    if (reason === "github_error" && isTokenRefusal(status)) {
+      throw reviewerRefused(pr, status, { userId: actor.actorUserId, name: reviewer.name }, reviewer.self);
+    }
+    throw TRANSIENT_CHECKS.has(reason) || (reason === "github_error" && githubFailed(outcome.body))
       ? new ReviewItemRefused(503, "pr_check_unavailable", message, { pr, reason })
       : new ReviewItemRefused(422, "pr_check_failed", message, { pr, reason });
   }
@@ -751,7 +790,7 @@ export async function startReviews(
   if (forOther) await refuseUnlessDelegated(actingAs, user.userId, name);
   await refuseOverLimit(db, actingAs, plans.length);
   await checkPullRequests({ requesterUserId: user.userId, actorUserId: actingAs, requesterLabel: (plans[0]?.params.requester_label ?? plans[0]?.config.acting_as_requester) as string },
-    plans.map((p) => ({ pr: p.pr, sessionId: p.sessionId })));
+    plans.map((p) => ({ pr: p.pr, sessionId: p.sessionId })), { name, self: !forOther });
   await getOrCreateAssistant(owner.userId);
   const created = await inReviewTransaction(owner.userId, requestedBy, plans.map((p) => p.pr), async (query) => {
     const q = { query };
@@ -1024,7 +1063,7 @@ export async function restartReview(
   if (requestedBy) await refuseUnlessDelegated(was.acting_as, requestedBy, was.acting_as_name || was.acting_as);
   await refuseOverLimit(db, was.acting_as, 1, itemId);
   await checkPullRequests({ requesterUserId: requestedBy ?? user.userId, actorUserId: was.acting_as, requesterLabel: (was.requester_label ?? checked.config.acting_as_requester) as string },
-    [{ pr: was.pr, sessionId: plan.sessionId }]);
+    [{ pr: was.pr, sessionId: plan.sessionId }], { name: was.acting_as_name || was.acting_as, self: was.acting_as === user.userId });
   await getOrCreateAssistant(user.userId);
   const result = await inReviewTransaction(user.userId, requestedBy, [was.pr], async (query) => {
     const q = { query };
