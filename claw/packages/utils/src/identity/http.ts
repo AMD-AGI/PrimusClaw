@@ -39,7 +39,7 @@ function isTimeout(err: unknown): boolean {
   return e.cause?.name === "TimeoutError" || code === "UND_ERR_HEADERS_TIMEOUT" || code === "UND_ERR_BODY_TIMEOUT" || code === "UND_ERR_CONNECT_TIMEOUT";
 }
 
-async function readCapped(resp: Response, maxBytes: number): Promise<string | null> {
+export async function readCapped(resp: Response, maxBytes: number): Promise<string | null> {
   if (!resp.body) return "";
   const reader = resp.body.getReader();
   const chunks: Uint8Array[] = [];

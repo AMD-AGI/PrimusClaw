@@ -17,7 +17,7 @@ import type { SessionDestroyResult } from "../sandbox/multi-node/types.js";
 // Type-only, so this stays a leaf module: container-probe imports it at runtime.
 import type { ContainerProbeReason, ContainerProbeVerdict } from "../sandbox/container-probe.js";
 import type { HandsRecoveryAction } from "../agent/index.js";
-import type { IdentityMetrics } from "@claw/utils";
+import type { DecisionMetrics, IdentityMetrics } from "@claw/utils";
 
 /**
  * Label domain of claw_brain_sandbox_recovery_decision_total: what the recovery
@@ -881,6 +881,37 @@ const identityClientEnabled = new Gauge({
   registers: [registry],
 });
 
+// ─── Decision models (@claw/utils, decision/) ─────────────────────────
+// What the shared decision runtime reports. `path` tells a call to the decision model from the existing path it is
+// compared with, so one query gives calls, time and tokens side by side. `scenario`, `path`, `outcome` and `kind` are
+// closed unions; `model` is a name from configuration (the decision model, the existing path's model), never a request's.
+// Nothing is recorded while DECISION_MODEL is blank.
+const decisionCallsTotal = new Counter({
+  name: "claw_decision_calls_total",
+  help: "Decision model calls and the existing path's judgements, by scenario, model, path and outcome (ok or the failure reason).",
+  labelNames: ["scenario", "model", "path", "outcome"] as const,
+  registers: [registry],
+});
+const decisionDurationSeconds = new Histogram({
+  name: "claw_decision_duration_seconds",
+  help: "Wall-clock time of a decision model call or of the existing path's judgement, by scenario, model and path.",
+  labelNames: ["scenario", "model", "path"] as const,
+  buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 240],
+  registers: [registry],
+});
+const decisionTokensTotal = new Counter({
+  name: "claw_decision_tokens_total",
+  help: "Tokens a decision model call or the existing path's judgement used, by scenario, model, path and kind (input, output).",
+  labelNames: ["scenario", "model", "path", "kind"] as const,
+  registers: [registry],
+});
+const decisionShadowTotal = new Counter({
+  name: "claw_decision_shadow_total",
+  help: "Shadow comparisons of the decision model with the existing path, by scenario, model and agreement (agree, disagree).",
+  labelNames: ["scenario", "model", "agreement"] as const,
+  registers: [registry],
+});
+
 export const metrics = {
   /** Handed to the identity client at construction; see @claw/utils identity/. */
   identity: {
@@ -895,6 +926,18 @@ export const metrics = {
       identityUpstreamSeconds.observe({ op }, seconds);
     },
   } satisfies IdentityMetrics,
+  /** Handed to the decision runtime at construction; see @claw/utils decision/. */
+  decision: {
+    onCall({ scenario, model, path, outcome, seconds, inputTokens, outputTokens }): void {
+      decisionCallsTotal.inc({ scenario, model, path, outcome });
+      decisionDurationSeconds.observe({ scenario, model, path }, seconds);
+      decisionTokensTotal.inc({ scenario, model, path, kind: "input" }, inputTokens);
+      decisionTokensTotal.inc({ scenario, model, path, kind: "output" }, outputTokens);
+    },
+    onShadowCompared(scenario, model, agreed): void {
+      decisionShadowTotal.inc({ scenario, model, agreement: agreed ? "agree" : "disagree" });
+    },
+  } satisfies DecisionMetrics,
   setIdentityClientEnabled(enabled: boolean): void {
     identityClientEnabled.set(enabled ? 1 : 0);
   },

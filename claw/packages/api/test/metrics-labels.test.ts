@@ -23,6 +23,7 @@ import {
   RUN_FAIL_CLAIM_REASONS, RUN_UNCLAIM_REASONS,
   type RunFailClaimReason, type RunUnclaimReason,
 } from "@claw/protocol";
+import { DECISION_SCENARIOS, type DecisionCallRecord, type DecisionPath } from "@claw/utils";
 import { heldClaimReasonFrom } from "../src/tasks/run-claim.js";
 import {
   ADMISSION_DIMENSIONS, metrics, registry,
@@ -88,6 +89,11 @@ const QUEUE_EXIT_OUTCOMES = [
 ] as const satisfies readonly QueueExitOutcome[];
 const EVER_HELD = ["true", "false"] as const satisfies readonly EverHeld[];
 
+const DECISION_PATHS = ["decision", "legacy"] as const satisfies readonly DecisionPath[];
+const DECISION_OUTCOMES = [
+  "ok", "timeout", "auth", "rate_limit", "upstream", "format",
+] as const satisfies readonly DecisionCallRecord["outcome"][];
+
 /** Every §4.2 family, in the order the catalogue lists them. */
 const FAMILIES = {
   claw_api_session_created_total: "counter",
@@ -110,6 +116,10 @@ const FAMILIES = {
   claw_api_run_queue_wait_seconds: "histogram",
   claw_api_run_queue_timeout_total: "counter",
   claw_api_doorbell_lease_requeued_total: "counter",
+  claw_decision_calls_total: "counter",
+  claw_decision_duration_seconds: "histogram",
+  claw_decision_tokens_total: "counter",
+  claw_decision_shadow_total: "counter",
 } as const;
 
 test("existing outcome counters: outcome enum closed at 2 values", () => {
@@ -226,6 +236,19 @@ test("run_queue_timeout_total: ever_held enum closed at 2 values", () => {
 
 test("doorbell_lease_requeued_total: unlabelled counter callable", () => {
   assert.doesNotThrow(() => metrics.onDoorbellLeaseRequeued(3));
+});
+
+test("decision metrics: scenario × path × outcome enum closed at 2 × 2 × 6, shadow agreement both ways", () => {
+  for (const scenario of DECISION_SCENARIOS) {
+    for (const path of DECISION_PATHS) {
+      for (const outcome of DECISION_OUTCOMES) {
+        assert.doesNotThrow(() => metrics.decision.onCall({
+          scenario, model: "decision-model", path, outcome, seconds: 0.25, inputTokens: 10, outputTokens: 2,
+        }));
+      }
+    }
+    for (const agreed of [true, false]) assert.doesNotThrow(() => metrics.decision.onShadowCompared(scenario, "decision-model", agreed));
+  }
 });
 
 test("every catalogued metric is on the local registry, exactly once", async () => {
