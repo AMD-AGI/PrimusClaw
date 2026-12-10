@@ -3,8 +3,8 @@
 
 /**
  * `app.manifest_digest` of an app run, against a real Postgres whose schema `initDb` built: the digest stored at admission is
- * `digestOf` the manifest stored on the run's row (overrides applied, a secret as the run's placeholder), both read routes
- * answer it, it changes with an override and not without one, and a row admitted before the column reads the digest of its
+ * `digestOf` the manifest stored on the run's row (overrides applied, the run's image as `container.image`, a secret as the
+ * run's placeholder), both read routes answer it, it changes with an override or the image and not without one, and a row admitted before the column reads the digest of its
  * stored manifest. Skipped, and printed as skipped, without DATABASE_URL; a skip is not a pass.
  */
 import assert from "node:assert/strict";
@@ -66,12 +66,12 @@ describe("app.manifest_digest of an app run", { skip }, () => {
     await q("DELETE FROM claw_tasks");
   });
 
-  const admit = async (env: Record<string, string>): Promise<{ taskId: string; sessionId: string }> => {
+  const admit = async (env: Record<string, string>, resources: Record<string, unknown> = {}): Promise<{ taskId: string; sessionId: string }> => {
     const sessionId = `s-digest-${++sessions}`;
     await q("INSERT INTO claw_sessions (session_id, name, user_id, mode) VALUES ($1, 't', 'u1', 'claw')", [sessionId]);
     const res = await app.inject({
       method: "POST", url: `/v1/sessions/${sessionId}/tasks`,
-      payload: { mode: "app", plugin_id: pluginId, input: { x: 1 }, resources: RES, overrides: { env } },
+      payload: { mode: "app", plugin_id: pluginId, input: { x: 1 }, resources: { ...RES, ...resources }, overrides: { env } },
     });
     assert.equal(res.statusCode, 200, res.body);
     return { taskId: res.json().task_id as string, sessionId };
@@ -110,6 +110,17 @@ describe("app.manifest_digest of an app run", { skip }, () => {
     assert.notEqual(da, db);
     assert.equal(da, dc);
     assert.equal(db, digestOf((await stored(b.taskId)).manifest));
+  });
+
+  test("covers the image the run runs: two runs that differ only in resources.image have different digests", async () => {
+    const plain = await admit({ NOTE: "first" });
+    const other = await admit({ NOTE: "first" }, { image: "registry.example.invalid/other:2" });
+    const row = await stored(other.taskId);
+    assert.equal(row.manifest.container.image, "registry.example.invalid/other:2");
+    assert.equal(row.manifest_digest, digestOf({ ...MANIFEST, container: { image: "registry.example.invalid/other:2" }, env: { ...MANIFEST.env, NOTE: "first" } }));
+    assert.notEqual(await readDigest(other), await readDigest(plain));
+    const same = await admit({ NOTE: "first" }, { image: MANIFEST.container.image });
+    assert.equal(await readDigest(same), await readDigest(plain), "the manifest's own image given again is the same run");
   });
 
   test("a secret override is digested as the run's placeholder, never as its value", async () => {

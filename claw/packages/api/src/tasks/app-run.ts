@@ -721,7 +721,10 @@ export async function admitAppRun(
   // stored of the run: its manifest and its task's audit. A text that names the run cannot be one a plugin or a caller wrote.
   const secretNames = Object.keys(overrides?.secrets ?? {});
   const placeholder = appSecretOverridePlaceholder(taskId);
-  const storedManifest = putPlaceholders(manifest, secretNames, placeholder);
+  // The image the run runs, from `resources.image` or the manifest's own, is the stored manifest's `container.image`, so that
+  // the manifest's digest covers it.
+  const withPlaceholders = putPlaceholders(manifest, secretNames, placeholder);
+  const storedManifest: AppManifestV1 = { ...withPlaceholders, container: { ...withPlaceholders.container, image: resolved.image } };
   const storedAudit = overrides ? { ...overrides.audit, values: putPlaceholders(overrides.audit.values as { env?: Record<string, string> }, secretNames, placeholder) } : undefined;
   const grantId = newGrantId();
   const maxRuntimeSec = appRunMaxRuntimeSec(manifest, req.body.resources);

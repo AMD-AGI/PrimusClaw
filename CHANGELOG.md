@@ -122,8 +122,10 @@ release version, and its `appVersion` stays `latest`.
   includes events that name the task itself (its `exec_complete` among them); before, it forwarded none. A reader that
   stops reading has its stream closed once 4 MiB is queued for it, and reconnects to a new snapshot.
 - Claw: `app.manifest_digest` on `GET /v1/tasks/{id}` and `GET /v1/runs`, the `sha256:` digest of the manifest an app run
-  was admitted with (overrides applied, secrets as the run's placeholder), canonicalized per RFC 8785. It does not cover
-  the request's `resources` (`image` included) or `input`. Stored at
+  was admitted with (overrides applied, secrets as the run's placeholder), canonicalized per RFC 8785. The stored manifest's
+  `container.image` is now the image the run runs (`resources.image` when given), so the digest covers it; it does not
+  cover the rest of the request's `resources` (`gpus`, `cpu`, `memory_gi`, `workspace`, `sandbox_workspace`, `grant`) or
+  `input`. Stored at
   admission in a new column, `claw_app_runs.manifest_digest`, which the API adds at start (`ADD COLUMN IF NOT EXISTS`, no
   backfill); a run admitted before it has the digest computed from its stored manifest when read. See `claw/docs/run-api.md`.
 - Claw: the deep GitHub review can approve a large pull request, which it could only comment on before. Every changed file needed its own

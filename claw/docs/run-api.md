@@ -275,16 +275,18 @@ or past its deadline while merely queued reads `cancelled` or `deadline`, with
 `manifest_digest` identifies the manifest the run was admitted with, as the run stores
 it: the plugin's `resource.app.manifest` as registered, with the launch's `overrides`
 applied as [plugins.md, "Launching with `overrides`"](plugins.md#launching-with-overrides)
-describes, and the value of each secret override replaced by the string
-`[sealed override secret of <task id>]`. It is `sha256:` and the lowercase hex SHA-256
+describes, `container.image` set to the image the run runs (the request's
+`resources.image` when given, otherwise the manifest's own), and the value of each
+secret override replaced by the string `[sealed override secret of <task id>]`. It is `sha256:` and the lowercase hex SHA-256
 of the UTF-8 bytes of that manifest canonicalized per
 [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) (JSON Canonicalization Scheme), the
 same digest code changes use. A consumer that holds the manifest it expects computes
 the same value with any RFC 8785 implementation. Two runs of the same plugin with the
-same `overrides` have the same digest, and any `overrides` value that differs changes
-it. A run with a secret override has a digest of its own, since its placeholder names
-the run. The digest does not cover the request's `resources` (`image` included: an
-image given there is not written into the stored manifest) or its `input`. It is set at
+same `overrides` and image have the same digest, and any `overrides` value or image that
+differs changes it. A run with a secret override has a digest of its own, since its
+placeholder names the run. The digest does not cover the rest of the request's
+`resources` (`gpus`, `cpu`, `memory_gi`, `workspace`, `sandbox_workspace`, `grant`) or
+its `input`. It is set at
 admission and never changes. For a run admitted before this field existed it is
 computed from the stored manifest when read; it is `null` only when no manifest can be
 read.

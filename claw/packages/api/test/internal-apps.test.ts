@@ -137,7 +137,7 @@ const holdLease = (id: string) => q(
       assert.equal(run.restarts, 0);
       assert.equal(run.state_dir, null);
       assert.equal(run.sandbox_workload_id, null);
-      assert.deepEqual(run.manifest, MANIFEST);
+      assert.deepEqual(run.manifest, { ...MANIFEST, container: { ...MANIFEST.container, image: RESOURCES.image } }, "stored with the run's image");
       assert.deepEqual(run.input, INPUT);
       assert.equal(run.workspace_id, "ws-ok");
       assert.equal(run.sandbox_spec.image, RESOURCES.image);

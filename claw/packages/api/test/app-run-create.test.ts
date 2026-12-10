@@ -149,7 +149,7 @@ describe("mode=app task creation", { skip }, () => {
     const r = (await q("SELECT * FROM claw_app_runs WHERE task_id = $1", [task_id])).rows[0] as any;
     assert.equal(r.session_id, "s1");
     assert.equal(r.state, "provisioning");
-    assert.deepEqual(r.manifest, MANIFEST);
+    assert.deepEqual(r.manifest, { ...MANIFEST, container: { ...MANIFEST.container, image: GOOD_RES.image } }, "stored with the run's image");
     assert.equal(r.grant_limits, null, "no grant was signed, so there are no grant limits to store");
     assert.equal(r.created_by, "u1");
     assert.match(r.request_hash, /^[0-9a-f]{64}$/);
@@ -820,7 +820,7 @@ describe("mode=app task creation", { skip }, () => {
       assert.equal(seen.length, 2);
       assert.notEqual(seen[0].run.grantId, seen[1].run.grantId, "an attempt never re-issues an id an earlier attempt used");
       assert.match(seen[1].run.grantId, /^gr-[0-9a-z]{26}$/);
-      assert.deepEqual(seen[1].manifest, MANIFEST);
+      assert.deepEqual(seen[1].manifest, { ...MANIFEST, container: { ...MANIFEST.container, image: GOOD_RES.image } });
       assert.ok(!JSON.stringify(seen[1]).includes("attacker.example"), "the grant hook is never given the input");
       assert.equal(seen[1].request.resources.image, GOOD_RES.image);
       assert.deepEqual(seen[1].request.resources.grant, GOOD_RES.grant);
