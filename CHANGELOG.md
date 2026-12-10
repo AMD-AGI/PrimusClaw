@@ -694,8 +694,9 @@ release version, and its `appVersion` stays `latest`.
   that GitHub or the identity service was "temporarily unavailable", and a model asked how to mend it wrote steps of its own (an
   application that does not exist, a token page that does not apply). Claw's pull request check (`POST /v1/assistant/reviews` and a
   restart) now answers `403 reviewer_credential_refused`, with `data.github_status` and `data.reviewer` (`user_id`, `name`), for a
-  `github_error` of GitHub status 401 or 403, instead of `503 pr_check_unavailable`; that code is kept for GitHub failing (a 5xx, a timeout) and the
-  identity service not answering, and any other 4xx of GitHub is `422 pr_check_failed`. The GitHub tools of a router turn, when they read with
+  `github_error` of GitHub status 401 or 403, instead of `503 pr_check_unavailable`; that code is kept for GitHub failing (a 5xx, a timeout),
+  GitHub's rate limit (a 429, or a 403 that says the limit is spent: it passes) and the identity service not answering, and any other 4xx
+  `github_error` is `422 pr_check_failed`. The GitHub tools of a router turn, when they read with
   the connection made with `/github bind`, answer a 401 or 403 with fixed steps instead of a guess (a `GH_TOKEN` of the user's keeps its words).
   The personal agent tells the asker whose connection was refused and that asking again will not help, and sends the reviewer, in their own
   chat once a day, the fixed steps in English and Chinese: send `/github bind` (after `/github unbind` when it says GitHub is already

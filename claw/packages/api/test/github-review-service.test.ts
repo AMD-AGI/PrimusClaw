@@ -184,6 +184,7 @@ describe("P which pull requests", () => {
       [{ status: 401, message: "Bad credentials" }, "github_error", 401],
       [{ status: 502, message: "Bad Gateway" }, "github_error", 502],
       [{ status: 403, message: "API rate limit exceeded" }, "github_rate_limited", 403],
+      [{ status: 429, message: "Too Many Requests" }, "github_rate_limited", 429],
       [{ status: 404, message: "Not Found" }, "github_not_found", 404],
     ] as const) {
       e.gh.fail = { "/repos/AMD-AGI/demo/pulls/7": fail };

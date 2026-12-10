@@ -546,14 +546,16 @@ async function refuseOverLimit(q: StatementRunner, actingAs: string, wanted: num
 }
 
 /**
- * Codes of the pull request check that will pass by themselves: the request may be made again. `github_error` is not among them: it is
- * GitHub failing only when it carries no 4xx status (`githubFailed`).
+ * Codes of the pull request check that will pass by themselves: the request may be made again. `github_rate_limited` is GitHub saying to
+ * wait (a 429, or a 403 that says the limit is spent), and stays among them. `github_error` is not: it is GitHub failing only when it
+ * carries no 4xx status (`githubFailed`).
  */
 const TRANSIENT_CHECKS = new Set(["identity_unavailable", "audit_unavailable", "github_rate_limited", "too_many_concurrent", "internal_error", "write_in_progress"]);
 
 /**
- * Whether a `github_error` answer is GitHub failing, which passes: a 5xx, a timeout or a broken connection (status 0). A 4xx is GitHub
- * refusing the request, which asking again does not change (a 401 or 403 is the acting user's own connection refused: `reviewerRefused`).
+ * Whether a `github_error` answer is GitHub failing, which passes: a 5xx, a timeout or a broken connection (status 0). A 4xx that is not
+ * a rate limit (that is `github_rate_limited`, above) is GitHub refusing the request, which asking again does not change (a 401 or 403 is
+ * the acting user's own connection refused: `reviewerRefused`).
  */
 function githubFailed(body: Record<string, unknown>): boolean {
   const status = Number(body.github_status);

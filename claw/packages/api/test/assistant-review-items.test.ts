@@ -13,7 +13,7 @@
  *   V6  a review counts toward the user's limit of unfinished items, and says that is what was met
  *   V7  GitHub is asked before a session is made: a refusal, or an outage, makes nothing
  *   V7b GitHub refusing the reviewer's own GitHub connection (401, 403) is `reviewer_credential_refused` with the reviewer named, not an
- *       outage; only GitHub failing (5xx, a timeout) is `pr_check_unavailable`, and another refusal of the request is `pr_check_failed`
+ *       outage; only GitHub failing (5xx, a timeout) or its rate limit is `pr_check_unavailable`, and another refusal of the request is `pr_check_failed`
  *   S1  stop denies what the session holds, in the same transaction; a merge being made, or made, refuses the stop and changes nothing
  *   S2  the assistant's work_stop passes those two refusals on as they are
  *   S3  a merge being made without a confirmation (the write lock is held) refuses the stop too; after the stop the tools see it
@@ -583,6 +583,12 @@ describe("assistant review items", { skip }, () => {
       checkAnswer = () => answer(status);
       const outage = await start("alice", { prs: [PR(9)], acting_as: "bob" });
       assert.deepEqual([outage.status, outage.body.error, outage.body.data.reason], [503, "pr_check_unavailable", "github_error"], String(status));
+    }
+    // GitHub's rate limit passes by itself, and is told as that, whichever status says it: never as the reviewer's connection refused.
+    for (const status of [429, 403]) {
+      checkAnswer = () => ({ isError: true, body: { status: "refused", reason: "github_rate_limited", message: `GitHub answered ${status}: rate limit`, github_status: status } });
+      const limited = await start("alice", { prs: [PR(9)], acting_as: "bob" });
+      assert.deepEqual([limited.status, limited.body.error, limited.body.data.reason], [503, "pr_check_unavailable", "github_rate_limited"], String(status));
     }
     // Any other refusal of the request is GitHub's answer, not an outage: asking again changes nothing.
     checkAnswer = () => answer(422);
