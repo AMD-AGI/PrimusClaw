@@ -35,3 +35,4 @@ export {
   natsKvStore,
 } from "./kv/store.js";
 export * from "./identity/index.js";
+export * from "./decision/index.js";

@@ -81,6 +81,41 @@ describe("the review for a colleague", () => {
   });
 });
 
+describe("the decision model that reads a request", () => {
+  const review: Env = {
+    ...ON,
+    TEAMS_GITHUB_REVIEW_ENABLED: "on",
+    TEAMS_GITHUB_REVIEW_OWNERS: "o",
+    PERSONAL_AGENT_MODEL: "m",
+  };
+
+  it("is off unless it is named, and decides nothing until a reading is named live", () => {
+    const off = settings(review).githubReview;
+    assert.deepEqual([off.decisionModel, off.decisionLive], ["", []]);
+    const named = settings({ ...review, PA_DECISION_MODEL: " decider " }).githubReview;
+    assert.deepEqual([named.decisionModel, named.decisionLive], ["decider", []]);
+  });
+
+  it("reads the readings it decides from a closed list: any case, once each, in the list's order", () => {
+    const live = settings({ ...review, PA_DECISION_LIVE: "Review_Mode, review_intent ,review_mode,," }).githubReview;
+    assert.deepEqual(live.decisionLive, ["review_intent", "review_mode"]);
+    refused(
+      { ...review, PA_DECISION_LIVE: "review_intent,cite_check" },
+      "PA_DECISION_LIVE names 'cite_check', which is none of review_intent, review_mode, review_answer",
+    );
+  });
+
+  it("is never sent anything where no model reads requests: the review is off, or has no model", () => {
+    const named: Env = { PA_DECISION_MODEL: "decider" };
+    assert.equal(settings(named).githubReview.decisionModel, "");
+    assert.equal(settings({ ...review, ...named, PERSONAL_AGENT_MODEL: "" }).githubReview.decisionModel, "");
+    assert.equal(
+      settings({ ...review, ...named, PA_REVIEW_INTENT_MODEL: "small" }).githubReview.decisionModel,
+      "decider",
+    );
+  });
+});
+
 describe("the assistant's settings", () => {
   const ASSISTANT_ON: Env = { ASSISTANT_ENABLED: "1", TEAMS_ASSISTANT_UNDERSTANDING: "on" };
 

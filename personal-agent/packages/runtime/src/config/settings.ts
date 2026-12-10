@@ -8,10 +8,12 @@ import {
   DEFAULT_MESSAGE_LIMIT,
   DEFAULT_MESSAGE_WINDOW_SECONDS,
   DEFAULT_GROUP_CONTEXT,
+  DECISION_SCENARIOS,
   decimalBigInt,
   LIMIT_ENV_PREFIX,
   parseLimits,
   type AssistantSettings,
+  type DecisionScenario,
   type ExchangeSettings,
   type GithubReviewSettings,
   type GroupContextSettings,
@@ -157,15 +159,31 @@ function githubReviewSettings(read: EnvReader, publicBaseUrl: string): GithubRev
       `${read.source("PA_GITHUB_REVIEW_ENABLED")} needs ${read.source("PA_GITHUB_REVIEW_OWNERS")} (the GitHub owners whose pull requests are taken)`,
     );
   }
+  const intentModel = enabled ? read.text("PA_REVIEW_INTENT_MODEL") || read.text("PERSONAL_AGENT_MODEL") : "";
   return {
     enabled,
     owners,
-    intentModel: enabled ? read.text("PA_REVIEW_INTENT_MODEL") || read.text("PERSONAL_AGENT_MODEL") : "",
+    intentModel,
+    decisionModel: intentModel ? read.text("PA_DECISION_MODEL") : "",
+    decisionLive: decisionLive(read),
     credentialUrl: enabled
       ? withoutTrailingSlash(read.raw("PA_GITHUB_CREDENTIAL_URL", `${publicBaseUrl}/oauth/external-credentials`))
       : "",
     clientId: read.text("PA_GITHUB_CLIENT_ID", GITHUB_CLI_CLIENT_ID) || GITHUB_CLI_CLIENT_ID,
   };
+}
+
+/** PA_DECISION_LIVE: scenario names, each one the decision model can decide; a name it does not know stops the worker. */
+function decisionLive(read: EnvReader): DecisionScenario[] {
+  const names = read.list("PA_DECISION_LIVE", true);
+  const known: readonly string[] = DECISION_SCENARIOS;
+  const unknown = names.find((name) => !known.includes(name));
+  if (unknown !== undefined) {
+    throw new ConfigError(
+      `${read.source("PA_DECISION_LIVE")} names ${pyRepr(unknown)}, which is none of ${DECISION_SCENARIOS.join(", ")}`,
+    );
+  }
+  return DECISION_SCENARIOS.filter((scenario) => names.includes(scenario));
 }
 
 function assistantSettings(read: EnvReader): AssistantSettings {

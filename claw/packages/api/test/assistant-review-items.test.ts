@@ -12,6 +12,8 @@
  *   V5  the hourly limits are asked before any session is made, and say how many more fit; two creates at once cannot both take the last
  *   V6  a review counts toward the user's limit of unfinished items, and says that is what was met
  *   V7  GitHub is asked before a session is made: a refusal, or an outage, makes nothing
+ *   V7b GitHub refusing the reviewer's own GitHub connection (401, 403) is `reviewer_credential_refused` with the reviewer named, not an
+ *       outage; only GitHub failing (5xx, a timeout) or its rate limit is `pr_check_unavailable`, and another refusal of the request is `pr_check_failed`
  *   S1  stop denies what the session holds, in the same transaction; a merge being made, or made, refuses the stop and changes nothing
  *   S2  the assistant's work_stop passes those two refusals on as they are
  *   S3  a merge being made without a confirmation (the write lock is held) refuses the stop too; after the stop the tools see it
@@ -540,6 +542,58 @@ describe("assistant review items", { skip }, () => {
     const outage = await start("alice", { prs: [PR(9)] });
     assert.deepEqual([outage.status, outage.body.error], [503, "pr_check_unavailable"]);
     await nothingMade();
+  });
+
+  test("V7b GitHub refusing the reviewer's own GitHub connection is reviewer_credential_refused, not an outage; only GitHub failing is pr_check_unavailable", async () => {
+    const answer = (githubStatus?: number) => ({
+      isError: true,
+      body: { status: "refused", reason: "github_error", message: `GitHub answered ${githubStatus}: x`, ...(githubStatus === undefined ? {} : { github_status: githubStatus }) },
+    });
+    // A review asked of someone else: whoever asked is told whose connection it is, and that asking again will not help.
+    for (const status of [401, 403]) {
+      checkAnswer = () => answer(status);
+      const r = await start("alice", { prs: [PR(9)], acting_as: "bob", acting_as_name: "Bob B" });
+      assert.deepEqual([r.status, r.body.error, r.body.data], [
+        403, "reviewer_credential_refused",
+        { pr: PR(9), reason: "github_error", github_status: status, reviewer: { user_id: "bob", name: "Bob B" } },
+      ]);
+      assert.equal(r.body.message, `AMD-AGI/PrimusClaw#9: GitHub refused Bob B's GitHub connection (HTTP ${status}) when the pull request was read with it. This is not an outage, `
+        + "and asking again will not help: Bob B has to reconnect GitHub, and authorize AMD-AGI on GitHub's page, first");
+    }
+    // A review of one's own: the person is the reviewer, and is given the steps that mend it.
+    checkAnswer = () => answer(403);
+    const own = await start("alice", { prs: [PR(9)] });
+    assert.deepEqual([own.status, own.body.error, own.body.data.reviewer, own.body.data.github_status], [403, "reviewer_credential_refused", { user_id: "alice", name: "alice" }, 403]);
+    assert.equal(own.body.message, "AMD-AGI/PrimusClaw#9: GitHub refused your GitHub connection (HTTP 403) when the pull request was read with it. This is not an outage, and asking again will not help until it is mended. "
+      + "Tell the user to mend it this way: 1. Reconnect GitHub: send /github bind to the assistant in a one-to-one chat (if it says GitHub is already connected, send /github unbind first, "
+      + "then /github bind; /github unbind also turns auto-merge off, so if it was on, send /github auto-merge on once GitHub is connected again) and approve the code on GitHub's page; the page names the application \"GitHub CLI\", which is expected. "
+      + "2. On that GitHub page, if AMD-AGI is listed under organization SSO, click Authorize next to it. "
+      + "Only when GitHub answered 403 because of organization SSO does this also work without reconnecting: on github.com open Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access and grant AMD-AGI. A 401 means the connection was revoked or has run out: only reconnecting mends it. "
+      + "A personal access token is not what this uses: name no other application, page or setting.");
+    // A restart reads the pull request the same way.
+    checkAnswer = () => ({ isError: false, body: { status: "ok", title: "t", head_sha: "a".repeat(40) } });
+    const item = await one("alice");
+    checkAnswer = () => answer(401);
+    const alice = { userId: "alice", userName: "Name alice", platformKey: "pk-alice", virtualKey: "vk-alice", roles: ["default"] };
+    await assert.rejects(ri.restartReview(alice, "identity_token", item.item_id, ri.parseRestartRequest({})),
+      (err: unknown) => err instanceof ri.ReviewItemRefused && [err.status, err.code, err.data.github_status].join() === "403,reviewer_credential_refused,401");
+    assert.equal((await w.item(item.item_id)).board_state, "in_progress", "the review that was running is left as it was");
+    // GitHub failing is an outage, which passes; so is a check that could not even be made (no status at all).
+    for (const status of [500, 502, 503, 0, undefined]) {
+      checkAnswer = () => answer(status);
+      const outage = await start("alice", { prs: [PR(9)], acting_as: "bob" });
+      assert.deepEqual([outage.status, outage.body.error, outage.body.data.reason], [503, "pr_check_unavailable", "github_error"], String(status));
+    }
+    // GitHub's rate limit passes by itself, and is told as that, whichever status says it: never as the reviewer's connection refused.
+    for (const status of [429, 403]) {
+      checkAnswer = () => ({ isError: true, body: { status: "refused", reason: "github_rate_limited", message: `GitHub answered ${status}: rate limit`, github_status: status } });
+      const limited = await start("alice", { prs: [PR(9)], acting_as: "bob" });
+      assert.deepEqual([limited.status, limited.body.error, limited.body.data.reason], [503, "pr_check_unavailable", "github_rate_limited"], String(status));
+    }
+    // Any other refusal of the request is GitHub's answer, not an outage: asking again changes nothing.
+    checkAnswer = () => answer(422);
+    const other = await start("alice", { prs: [PR(9)], acting_as: "bob" });
+    assert.deepEqual([other.status, other.body.error, other.body.data.reason], [422, "pr_check_failed", "github_error"]);
   });
 
   test("S1 stop denies what the session holds in the same transaction; a merge being made or made refuses it and changes nothing", async () => {
@@ -1254,7 +1308,7 @@ describe("assistant review items", { skip }, () => {
     const codes = writeRefusalCodes();
     assert.ok(codes.length >= 60 && ["credential_expired", "github_error", "delegation_off", "ci_not_green", "internal_error"].every((x) => codes.includes(x)), codes.join(","));
     for (const code of codes) {
-      for (const tool of ["gh_review_submit", "gh_pr_merge"]) {
+      for (const tool of ["gh_review_submit", "gh_pr_merge", "gh_ci_approve"]) {
         for (const reviewOnly of [false, true]) {
           const f = { ...base, reviewOnly, unchanged: { headSha: "a".repeat(40), at: 1 }, turns: 1, writes: [wr(tool, "refused", code)] };
           assert.equal(ri.unchangedReview(f as never), false, `${tool} ${code}`);
@@ -2415,8 +2469,10 @@ describe("assistant review items", { skip }, () => {
     for (const [tool, result, detail] of [
       // (already_merged ends the item, which is done after it: asked last, below; so does a session out of GitHub requests, which did
       // not review and is told to whoever asked: BU2)
-      ...writeRefusalCodes().filter((code) => code !== "already_merged" && code !== ri.BUDGET_REFUSAL).flatMap((code) => [["gh_review_submit", "refused", code], ["gh_pr_merge", "refused", code]]),
-      ["gh_review_submit", "started", ""], ["gh_pr_merge", "started", ""],
+      ...writeRefusalCodes().filter((code) => code !== "already_merged" && code !== ri.BUDGET_REFUSAL).flatMap((code) => [["gh_review_submit", "refused", code], ["gh_pr_merge", "refused", code], ["gh_ci_approve", "refused", code]]),
+      ["gh_review_submit", "started", ""], ["gh_pr_merge", "started", ""], ["gh_ci_approve", "started", ""],
+      // (CI started and nothing posted after it is a write made: the requester is not told "no new commits", and the reviewer is asked)
+      ["gh_ci_approve", "ok", "approved"],
     ] as Array<[string, string, string]>) {
       await w.q("UPDATE claw_github_audit SET tool = $2, result = $3, detail = $4 WHERE id = $1", [write, tool, result, detail]);
       assert.equal((await w.q(UNCHANGED_HEAD_SQL, [sid, "bob"])).length, 0, `${tool} ${result} ${detail}: not unchanged`);
@@ -3398,6 +3454,13 @@ describe("assistant review items", { skip }, () => {
     for (const m of src.matchAll(/const tool = (?:\w+ \? )?"([a-z_]+)"(?: : "([a-z_]+)")?/g)) { tools.add(m[1]!); if (m[2]) tools.add(m[2]); }
     assert.ok(tools.has("gh_thread_resolve") && tools.has("gh_pr_follow") && tools.has("gh_review_submit"), [...tools].join(","));
     assert.deepEqual([...tools].sort(), Object.keys(ri.REVIEW_TOOL_EFFECTS).sort());
+    // What a review "tried" is read off one list of the write tools, which is the `write_flag` class and nothing else.
+    const { REVIEW_WRITE_TOOLS } = await import("../src/github-review/store.js");
+    assert.deepEqual([...REVIEW_WRITE_TOOLS].sort(), Object.entries(ri.REVIEW_TOOL_EFFECTS).filter(([, e]) => e === "write_flag").map(([t]) => t).sort());
+    // (and the one place that spells the list out, the re-run proof's "tried no write at all", spells exactly it)
+    const proof = readFileSync(join(import.meta.dirname, "../src/github-review/acting-session.ts"), "utf8");
+    const spelled = /AND a\.tool IN \(([^)]*)\)\)\s*AND NOT EXISTS \(SELECT 1 FROM claw_github_confirmations/.exec(proof)?.[1] ?? "";
+    assert.deepEqual(spelled.split(",").map((t) => t.trim().replace(/'/g, "")).sort(), [...REVIEW_WRITE_TOOLS].sort());
     // Each class that changes GitHub, written as the review tools write it, against the same budget refusal: never "not reviewed".
     await w.user("alice");
     await w.user("bob");
@@ -3416,7 +3479,7 @@ describe("assistant review items", { skip }, () => {
       // (a review or a merge sent and then refused for anything at all, a 5xx included, has had its effect)
       if (effect === "write_flag") cases.push([tool, () => row(tool, "refused", "github_error", true), { resolved: 0, wrote: true }]);
     }
-    assert.equal(cases.length, 3);
+    assert.equal(cases.length, 4, "a review, a merge, the start of held CI and a thread resolved");
     for (const [tool, write, expected] of cases) {
       const id = await write();
       assert.deepEqual(await effects(), expected, tool);

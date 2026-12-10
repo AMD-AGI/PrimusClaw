@@ -166,10 +166,20 @@ func main() {
 			"so endpoints and the gateway drop the replica before the listener closes")
 	flag.DurationVar(&routerCfg.ShutdownTimeout, "shutdown-timeout", router.DefaultShutdownTimeout,
 		"After the shutdown delay, how long in-flight Router requests may run before they are closed")
+	flag.DurationVar(&routerCfg.MaxCreateWait, "max-create-wait", router.DefaultMaxCreateWait,
+		"The longest the Router holds one synchronous sandbox create open while the sandbox is placed; "+
+			"a create whose agent-sandbox.io/pending-timeout needs longer is refused. "+
+			"At least 10m: a synchronous create is held open that long whatever it sets. "+
+			"Keep it within the timeout of the ingress in front of the Router")
 	flag.DurationVar(&stopGrace, "shutdown-stop-grace", defaultStopGrace,
 		"After the Router has drained, how long the Workload Manager and controllers may take to stop. "+
 			"terminationGracePeriodSeconds must cover preStop + shutdown-delay + shutdown-timeout + this")
 	flag.Parse()
+
+	if err := router.CheckMaxCreateWait(routerCfg.MaxCreateWait); err != nil {
+		log.Error("invalid --max-create-wait", "error", err.Error())
+		os.Exit(1)
+	}
 
 	// Said out loud, because the environment variable never failed at all: a
 	// deployment that set it has been reading a lifetime nothing enforces.
@@ -370,14 +380,26 @@ func main() {
 		}
 		st = crStore
 	}
-	workloads := workloadmanager.NewSafeWorkloadCreator(dynamicClient, mgr.GetClient())
+	direct, err := directBackend(os.Getenv(envSandboxBackend))
+	if err != nil {
+		log.Error("sandbox backend config is invalid", "error", err)
+		os.Exit(1)
+	}
+	var workloads *workloadmanager.SafeWorkloadCreator
+	if direct {
+		log.Info("sandbox backend is direct: E2B creates Sandbox CRs, SaFE Workloads are not used")
+	} else {
+		workloads = workloadmanager.NewSafeWorkloadCreator(dynamicClient, mgr.GetClient())
+	}
 	attester, err := identity.AttesterFromEnv()
 	if err != nil {
 		log.Error("identity attestation config is invalid", "error", err)
 		os.Exit(1)
 	}
-	wireWorkloadAssertion(workloads, attester)
-	st = workloadmanager.NewWorkloadSessionStore(st, workloads)
+	if workloads != nil {
+		wireWorkloadAssertion(workloads, attester)
+		st = workloadmanager.NewWorkloadSessionStore(st, workloads)
+	}
 	defer st.Close()
 
 	wmSandboxReconciler := &workloadmanager.SandboxReconciler{
@@ -427,19 +449,28 @@ func main() {
 		log.Error("router init failed", "error", err)
 		os.Exit(1)
 	}
+	podFinder := workloadmanager.NewPodAddressFinder(mgr.GetClient())
 	if err := routerServer.ConfigureDataPlane(
 		os.Getenv(router.EnvClusterID),
 		os.Getenv(router.EnvClusterRoutes),
 		os.Getenv(router.EnvUpstreamPublicKey),
-		workloadmanager.NewPodAddressFinder(mgr.GetClient()).PodAddress,
+		podFinder.PodAddress,
 	); err != nil {
 		log.Error("dataplane route config failed", "error", err)
 		os.Exit(1)
 	}
-	workloads.SetRemoteClusters(routerServer.RemoteClusterIDs())
-	routerServer.WithWorkloadLocator(workloads.Locate)
-	routerServer.WithEgress(workloads, router.ParseEgressHosts(os.Getenv(router.EnvEgressLLMHosts)))
-	apiServer.WithEgress(routerServer, workloads.Locate)
+	var admitNamespace func(string) bool
+	if wmCfg.Namespaces != nil {
+		admitNamespace = wmCfg.Namespaces.Filter
+	}
+	routerServer.WithLocalSandboxes(localSandboxes(podFinder, st, admitNamespace))
+	routerServer.WithEnvDPods(envdPods(podFinder))
+	if workloads != nil {
+		workloads.SetRemoteClusters(routerServer.RemoteClusterIDs())
+		routerServer.WithWorkloadLocator(workloads.Locate)
+		routerServer.WithEgress(workloads, router.ParseEgressHosts(os.Getenv(router.EnvEgressLLMHosts)))
+		apiServer.WithEgress(routerServer, workloads.Locate)
+	}
 	if err := routerServer.ConfigureUpstreamOnly(os.Getenv(router.EnvUpstreamOnly)); err != nil {
 		log.Error("dataplane upstream-only config failed", "error", err)
 		os.Exit(1)
@@ -461,6 +492,7 @@ func main() {
 			Namespace:        grant.Namespace(wmCfg.Namespace),
 			LabelKeyPrefixes: labelKeyPrefixes(os.Getenv("E2B_LABEL_KEY_PREFIXES")),
 			Egress:           routerServer,
+			Metrics:          routerServer,
 		}
 		if idClient != nil {
 			opts.Identity = idClient
@@ -614,6 +646,21 @@ func labelKeyPrefixes(raw string) []string {
 	return out
 }
 
+// envSandboxBackend selects where E2B sandboxes run: "safe" (default) creates
+// SaFE Workloads, "direct" creates Sandbox CRs in this cluster.
+const envSandboxBackend = "SANDBOX_BACKEND"
+
+// directBackend reports whether raw selects the direct Sandbox CR backend.
+func directBackend(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "safe":
+		return false, nil
+	case "direct":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s=%q: want safe or direct", envSandboxBackend, raw)
+}
+
 // transientPolicyError reports whether an owner policy error may clear on retry.
 // A rejected policy, such as an invalid quota or a name conflict, is not retried.
 func transientPolicyError(err error) bool {
@@ -691,4 +738,68 @@ func startGrants(ctx context.Context, cl ctrlclient.Client, reader ctrlclient.Re
 	go svc.Run(ctx, 30*time.Second)
 	log.Info("grant service started", "namespace", ns)
 	return svc, nil
+}
+
+// localSandboxes lists the sandboxes whose envd Pod runs in this cluster: the
+// Sandbox CRs of the session store whose Pod, PodName or else SandboxName, is
+// running and ready, then the sandbox Workload Pods in the namespaces admit
+// accepts.
+func localSandboxes(f *workloadmanager.PodAddressFinder, st store.Store, admit func(string) bool) router.LocalSandboxLister {
+	return func(ctx context.Context) ([]router.LocalSandbox, error) {
+		var out []router.LocalSandbox
+		seen := map[string]bool{}
+		if st != nil {
+			infos, err := st.ListAllSandboxes(ctx, 0)
+			if err != nil {
+				return nil, err
+			}
+			for _, info := range infos {
+				if info.SessionID == "" || info.PodIP == "" || seen[info.SessionID] {
+					continue
+				}
+				pod := info.PodName
+				if pod == "" {
+					pod = info.SandboxName
+				}
+				if pod == "" {
+					continue
+				}
+				ready, err := f.PodReady(ctx, info.Namespace, pod)
+				if err != nil {
+					return nil, err
+				}
+				if !ready {
+					continue
+				}
+				seen[info.SessionID] = true
+				out = append(out, router.LocalSandbox{ID: info.SessionID, Namespace: info.Namespace, Pod: pod, PodIP: info.PodIP, Port: info.PodPort, UserID: info.UserID})
+			}
+		}
+		pods, err := f.SandboxPods(ctx, admit)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range pods {
+			if seen[p.SessionID] {
+				continue
+			}
+			out = append(out, router.LocalSandbox{ID: p.SessionID, Namespace: p.Namespace, Pod: p.PodName, PodIP: p.PodIP, Port: p.Port, UserID: p.UserID})
+		}
+		return out, nil
+	}
+}
+
+// envdPods lists every envd Pod of a sandbox Workload in this cluster.
+func envdPods(f *workloadmanager.PodAddressFinder) router.EnvDPodsFunc {
+	return func(ctx context.Context, namespace, sandboxID string) ([]router.EnvDPod, error) {
+		pods, err := f.EnvDPods(ctx, namespace, sandboxID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]router.EnvDPod, 0, len(pods))
+		for _, p := range pods {
+			out = append(out, router.EnvDPod{Name: p.PodName, IP: p.PodIP, Port: p.Port})
+		}
+		return out, nil
+	}
 }

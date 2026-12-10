@@ -15,7 +15,7 @@ import {
   TASK_LOCK_NAK_BASE_MS,
   TASK_LOCK_NAK_CEILING_NS,
 } from "@claw/protocol";
-import { readIntSetting, isSensitiveKey, type IntSettingBounds } from "@claw/utils";
+import { readDecisionConfig, readIntSetting, isSensitiveKey, type IntSettingBounds } from "@claw/utils";
 
 // Re-exported so the budget and the poison threshold derived from it stay
 // reachable from one import, the way they were when this file owned both.
@@ -120,6 +120,12 @@ export const ANTHROPIC_API_KEY = env("ANTHROPIC_AUTH_TOKEN") || env("ANTHROPIC_A
 export const OPENAI_BASE_URL = env("OPENAI_BASE_URL") || env("ANTHROPIC_BASE_URL");
 export const OPENAI_API_KEY = env("OPENAI_API_KEY") || env("ANTHROPIC_AUTH_TOKEN");
 export const DEFAULT_MODEL = env("DEFAULT_MODEL", "claude-sonnet-4-20250514");
+
+// --- Decision models (@claw/utils, decision/) ---
+// DECISION_MODEL (blank: off) and DECISION_LIVE (the scenarios whose decision is used; the others shadow), read the same
+// way by the API. An entry that names no scenario is left out and reported at start-up.
+export const DECISION_CONFIG = readDecisionConfig(process.env);
+settingProblems.push(...DECISION_CONFIG.problems);
 
 // --- LLM API style (Brain's own inference calls; see packages/brain/src/llm/) ---
 export type LlmApiStyle = "anthropic" | "openai";

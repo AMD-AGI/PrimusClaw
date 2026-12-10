@@ -74,10 +74,7 @@ func newForwardPairFor(t *testing.T, caller, session string) *forwardPair {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sm, err := NewSessionManager(execStore, "http://127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sm := NewSessionManager(execStore)
 	p.exec = &Server{
 		cfg:            Config{EnableAuth: true, Identity: identity.NewClient(execID.URL, "agent-sandbox", "secret", "")},
 		store:          execStore,
@@ -250,10 +247,7 @@ func TestForwardedMissDoesNotSendHopTokenToWM(t *testing.T) {
 	}))
 	t.Cleanup(wm.Close)
 	emptyStore := store.NewMemoryStore()
-	sm, err := NewSessionManager(emptyStore, wm.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sm := NewSessionManager(emptyStore)
 	p.exec.store = emptyStore
 	p.exec.sessionManager = sm
 
@@ -556,6 +550,38 @@ func TestE2BMetricsLogsAndExtensionRoutesReachTheGate(t *testing.T) {
 		s.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "invalid_key") {
 			t.Fatalf("%s=%d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// TestE2BAliasesReachWMAsStandardRoutes checks each compatibility alias is
+// forwarded to the Workload Manager as its standard E2B route with the body.
+func TestE2BAliasesReachWMAsStandardRoutes(t *testing.T) {
+	var got []string
+	wm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = append(got, r.Method+" "+r.URL.Path+" "+string(body))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer wm.Close()
+	s := &Server{store: store.NewMemoryStore(), cfg: Config{WorkloadManagerURL: wm.URL}}
+	s.setupRoutes()
+	for _, tc := range []struct{ method, path, want string }{
+		{http.MethodPatch, "/sandboxes/sbx-1", "POST /sandboxes/sbx-1/timeout"},
+		{http.MethodPatch, "/v2/sandboxes/sbx-1", "POST /sandboxes/sbx-1/timeout"},
+		{http.MethodPost, "/v2/sandboxes/sbx-1/timeout", "POST /sandboxes/sbx-1/timeout"},
+		{http.MethodGet, "/v2/sandboxes/sbx-1", "GET /sandboxes/sbx-1"},
+		{http.MethodDelete, "/v2/sandboxes/sbx-1", "DELETE /sandboxes/sbx-1"},
+		{http.MethodGet, "/v2/sandboxes/sbx-1/metrics", "GET /sandboxes/sbx-1/metrics"},
+		{http.MethodPost, "/v2/sandboxes/sbx-1/connect", "POST /v2/sandboxes/sbx-1/connect"},
+	} {
+		got = nil
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"timeout":60}`))
+		req.Header.Set("X-API-Key", "e2b_k")
+		rec := httptest.NewRecorder()
+		s.engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent || len(got) != 1 || got[0] != tc.want+` {"timeout":60}` {
+			t.Fatalf("%s %s: code=%d forwarded=%q", tc.method, tc.path, rec.Code, got)
 		}
 	}
 }

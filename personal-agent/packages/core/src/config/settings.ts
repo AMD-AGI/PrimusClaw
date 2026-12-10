@@ -99,6 +99,13 @@ export interface ModelSettings {
   readonly review: string;
 }
 
+/**
+ * The readings a decision model can take over from the model that reads a request (PA_DECISION_LIVE names them): which
+ * review request a message makes, a 1:1 message about the confirmation setting, and whether a 1:1 message answers what waits.
+ */
+export const DECISION_SCENARIOS = ["review_intent", "review_mode", "review_answer"] as const;
+export type DecisionScenario = (typeof DECISION_SCENARIOS)[number];
+
 /** Reviewing and merging a pull request for a colleague. */
 export interface GithubReviewSettings {
   /** PA_GITHUB_REVIEW_ENABLED (needs the exchange). */
@@ -107,6 +114,16 @@ export interface GithubReviewSettings {
   readonly owners: readonly string[];
   /** PA_REVIEW_INTENT_MODEL (else PERSONAL_AGENT_MODEL) when on; "" requests are read by the rules alone. */
   readonly intentModel: string;
+  /**
+   * PA_DECISION_MODEL when `intentModel` is set: the decision model that classifies a request, a setting message and an
+   * answer beside it. "" sends nothing to one and changes nothing.
+   */
+  readonly decisionModel?: string;
+  /**
+   * PA_DECISION_LIVE: the readings the decision model decides. Any other reading is still sent to it, to be compared with
+   * the model above, which decides it.
+   */
+  readonly decisionLive?: readonly DecisionScenario[];
   /** PA_GITHUB_CREDENTIAL_URL (default PUBLIC_BASE_URL/oauth/external-credentials) when on. */
   readonly credentialUrl: string;
   /** PA_GITHUB_CLIENT_ID: the OAuth client of the device flow (default: the GitHub CLI's public client). */

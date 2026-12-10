@@ -20,7 +20,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { metrics } from "../src/infra/metrics.js";
+import { DECISION_SCENARIOS, type DecisionCallRecord, type DecisionPath } from "@claw/utils";
+import { metrics, registry } from "../src/infra/metrics.js";
 
 const CHECKPOINT_WRITE_KINDS = ["turn", "sigterm", "post_sync"] as const;
 const CHECKPOINT_WRITE_RESULTS = ["success", "failure"] as const;
@@ -169,4 +170,27 @@ test("resume_notice_filtered_total: counter helper callable (NP1-2)", () => {
   // agent-loop-filter.test.ts via filterResumeNotices, which calls
   // this helper whenever a pass drops a notice.
   assert.doesNotThrow(() => metrics.onResumeNoticeFiltered());
+});
+
+const DECISION_PATHS = ["decision", "legacy"] as const satisfies readonly DecisionPath[];
+const DECISION_OUTCOMES = [
+  "ok", "timeout", "auth", "rate_limit", "upstream", "format",
+] as const satisfies readonly DecisionCallRecord["outcome"][];
+
+test("decision metrics: scenario × path × outcome enum closed at 2 × 2 × 6, shadow agreement both ways", () => {
+  for (const scenario of DECISION_SCENARIOS) {
+    for (const path of DECISION_PATHS) {
+      for (const outcome of DECISION_OUTCOMES) {
+        assert.doesNotThrow(() => metrics.decision.onCall({
+          scenario, model: "decision-model", path, outcome, seconds: 0.25, inputTokens: 10, outputTokens: 2,
+        }));
+      }
+    }
+    for (const agreed of [true, false]) assert.doesNotThrow(() => metrics.decision.onShadowCompared(scenario, "decision-model", agreed));
+  }
+  for (const name of [
+    "claw_decision_calls_total", "claw_decision_duration_seconds", "claw_decision_tokens_total", "claw_decision_shadow_total",
+  ]) {
+    assert.ok(registry.getSingleMetric(name), `${name} is not on the brain registry -- it landed in prom-client's global default registry`);
+  }
 });

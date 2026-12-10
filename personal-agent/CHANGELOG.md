@@ -15,6 +15,45 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.15.7
+
+A patch release over [0.15.6](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.6). A reviewer whose GitHub connection GitHub refused is no longer reported as an outage: the person who asked is told whose connection was refused and that asking again will not help, and the reviewer is sent the fixed steps to mend it, in English and Chinese, once a day (#1037). A decision model can read a review request, a 1:1 message about the confirmation setting and an answer to what waits beside the model that reads them, off by default and in shadow first (#1042). The image carries the patched Debian packages of CVE-2026-53613 and CVE-2026-136270 (#1034) and the lock file takes fast-xml-parser 5.12.1 (#990). What the packages export only grows (the names #1042 adds are listed in its entry), the store is unchanged, and there are two new settings: `PA_DECISION_MODEL` (empty, the default: nothing is sent to a decision model and the worker behaves as before) and `PA_DECISION_LIVE` (read at start-up whatever `PA_DECISION_MODEL` is: a name in it that is not one of `review_intent`, `review_mode` and `review_answer` stops the worker).
+
+**Connector:** nothing is needed. **Claw:** the refused-connection text needs `claw-v0.7.1`, the first Claw that answers `403 reviewer_credential_refused`; an older Claw answers `503 pr_check_unavailable` for it and the worker reads that as before. This worker against `claw-v0.7.0` or older shows no new text. A Claw of 0.7.1 or later with a worker older than 0.15.7 shows the asker "PrimusClaw did not accept the request" for a refused connection, so roll the worker with it. The decision model needs nothing of Claw or the connector, and a gateway that serves System One requests.
+
+**Incompatible:** none.
+
+### Added
+
+- `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent`: a decision model can read a review request, a 1:1 message about the confirmation
+  setting and an answer to what waits, beside the model that reads them (`PA_REVIEW_INTENT_MODEL`), with the asker's own key at the LLM gateway's
+  System One route (`<llm-proxy>/v1/systemone`). Two new settings: `PA_DECISION_MODEL` (empty, the default: nothing is sent to one and nothing changes)
+  and `PA_DECISION_LIVE` (the readings it decides, `review_intent`, `review_mode`, `review_answer`; one not listed is still sent to it, in the
+  background, and compared with the model's, which decides it). A request is read as two yes/no questions (does it ask for a review, does it explicitly
+  ask to merge) and, where the code finds exactly one person in the message (mentioned, or written by a name of the chat's member list), a choice of
+  who; the code finds the pull requests and the model, and one more question for each pull request (up to ten) says whether the request is
+  about it or it is only named in passing. A probability too near the middle, a failed call, or a request that names no one, several people or more than ten pull requests is
+  read by the model as before, and a merge needs a higher probability than a review. Each call logs its model, outcome, latency,
+  tokens and number of questions, as the model's calls do now, and the log counts how often the two readings agree. The exports only grow: the
+  optional fifth parameter `facts` of `IntentReader.read` and the new types `RequestFacts` and `ListedPerson`, `DECISION_SCENARIOS` and
+  `DecisionScenario`, `modelWritten`, `pullsWritten`, the optional fields `decisionModel` and `decisionLive` of `GithubReviewSettings`, and in runtime `SystemOneClient`,
+  `DecisionIntentReader`, `intentReaderOf` and `DECISION_MS`. Needs nothing of Claw or the connector, and a gateway that serves System One requests.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: a reviewer whose GitHub connection GitHub refused (a 401 or 403 on every read of their pull requests, for example an
+  organization that has not authorized the "GitHub CLI" device-flow application) was reported to the person who asked for a review as "temporarily
+  unavailable", and a model asked how to mend it wrote steps of its own. Claw's pull request check now answers `403 reviewer_credential_refused`
+  (`data.github_status`, `data.reviewer`) for such a connection instead of `503 pr_check_unavailable`; the worker tells the asker whose connection was refused
+  and that asking again will not help, and sends the reviewer, in their own chat once a day, the fixed steps in English and Chinese: send `/github bind`
+  (after `/github unbind` when it says GitHub is already connected), then authorize the organization on GitHub's page (or under Settings > Applications >
+  Authorized OAuth Apps > GitHub CLI > Organization access). Needs `claw-v0.7.1` for Claw to answer with the new code; an older Claw is read as before. (#1037)
+
+### Changed
+
+- The `personal-agent-teams` image installs the patched Debian packages of util-linux 2.38.1-5+deb12u4 and its libraries (CVE-2026-53613) and libc6
+  2.36-9+deb12u15 (CVE-2026-136270) even when the pinned base image does not carry them yet (#1034), and the lock file takes fast-xml-parser 5.12.1 (#990).
+
 ## 0.15.6
 
 A patch release over [0.15.5](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.5). A reply no longer shows twice in a Teams chat when Claw refuses a `say` of the assistant and the assistant then writes the message again: the words of the refused `say` are given up while they wait for Teams' one request a second, and a reply that does not start with the words already streamed is no longer sent as the stream's final, which Teams refuses (#1007). What the packages export only grows (in `@primusclaw/personal-agent`: the new type `StreamUpdateOptions`, which is `UpdateOptions` plus the optional `beforeSend: AbortSignal`, and the optional second parameter of `inform` and `emit` of `LiveStream` and of `ReceiptStream`, which is now typed `StreamUpdateOptions` instead of `UpdateOptions`, so a call or an implementation that uses `UpdateOptions` still type-checks and a surface that does not read `beforeSend` sends the update as before; the runtime, teams and ingress packages export exactly what they did), the store is unchanged, and no environment variable is new.

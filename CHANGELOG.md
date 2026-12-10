@@ -126,6 +126,35 @@ release version, and its `appVersion` stays `latest`.
   the request's `resources` (`image` included) or `input`. Stored at
   admission in a new column, `claw_app_runs.manifest_digest`, which the API adds at start (`ADD COLUMN IF NOT EXISTS`, no
   backfill); a run admitted before it has the digest computed from its stored manifest when read. See `claw/docs/run-api.md`.
+- Claw: the deep GitHub review can approve a large pull request, which it could only comment on before. Every changed file needed its own
+  `coverage` entry and any skipped one refused an approval, so a pull request of 380 files (#979) was commented, and one of 600 or more
+  files has a list longer than even the 32768-token retry of #1026 can carry. A `coverage` entry of `gh_review_submit` may now be `{group,
+  status, note}` instead of `{path, status}`: `group` is a glob over the path from the repository root (`*`, `**`, `?`) or a directory, and
+  `note` (required) says how the files were covered. Only tests, documentation, generated, vendored and lock files may be grouped, with at
+  most 50 groups in a review (the risk rules' own `isTest` and `isDoc`, and fixed lists of generated and vendored paths, in `coverage.ts`);
+  every other changed file, source code, configuration and CI included, still needs an entry of its own, and so does anything that decides
+  who controls the repository or is released, and every manifest (workflows, an action's definition wherever it is, CODEOWNERS, review and agent instructions, Dockerfiles,
+  Makefiles, `package.json`), whatever its name looks like. A group that matches one of those (a file moved into a test directory from
+  source code counts as the source file), or no file at all, is refused as `coverage_group_refused` with the files named, and covers
+  nothing. A reviewed group lets an approval through and a skipped one stops it, as a skipped file does, and an entry that cannot be read is
+  never taken as reviewed by a group; the posted review lists its groups under "Reviewed as groups". A new tool, `gh_review_add_coverage`,
+  takes `coverage` (at most 300 entries a call) and inline `comments` and `non_blocking` notes (under a review name, `review`) ahead of the
+  final `gh_review_submit`, so that no call has to carry the whole review; the review carries the comments when `gh_review_submit` is given
+  the same name as `staged_review` (`restart_coverage` and `restart_comments` take entries back). `gh_review_submit` uses what was sent
+  ahead with what it is given and checks all of it again. What is kept is per review run (one session's review of one head commit),
+  idempotent (an entry sent again changes nothing), kept whole or not at all, and not read after 7 days. `gh_pr_get` counts the files a
+  group could take in `coverage.groupable`, and the deep review instructions say to group tests and documents and to send a change of about
+  50 files or more in batches. Schema: one new table, `claw_github_review_drafts`, created by `initDb` while the review is enabled. The
+  review tools gain a sixth tool (`gh_review_add_coverage`) and `coverage` entries gain `group`; a review that sends one `coverage` entry
+  per file in one call works as before. A held approval of a deep review now also records the digest of the change its coverage was checked
+  against (in the held review's JSON, no schema change), and its confirmation is posted only against that change: if the same head commit
+  comes with another diff by then (the base branch changed), the confirmation is `stale` (`coverage_stale`) and nothing is posted; a held
+  review of an earlier release has no digest and is posted as before. The hidden run marker of a posted review is now a digest of the
+  review's own words and inline comments instead of the whole body as posted (which also carries the notes the finding check kept and what
+  coverage says), so a retry finds its review however those differ by then; the digest of the whole body that earlier releases wrote is
+  still looked for, and a posted review carries a second hidden line (`claw-review:asked`) with the digest of its comments as they were
+  asked for, so that a retry finds it however the diff has moved their quoted lines since. Needs no setting, no Helm value and no newer
+  Brain.
 - Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
   (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
   attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files
@@ -184,8 +213,8 @@ release version, and its `appVersion` stays `latest`.
   deletes a Workload still present within an hour of its sandbox's end. Apply
   `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before upgrading the control plane. See `sandbox/docs/E2B.md`.
   The E2B routes follow the E2B API: create metadata is free-form (a key outside `agent-sandbox.io/`, `claw.io/` and
-  `hyperloom.` was `403 metadata_not_allowed`, and an unprefixed platform name was `403 metadata_reserved`; a prefixed
-  platform key is now dropped), `GET /sandboxes/{id}/metrics` returns `200` with an empty array instead of `501`, the Router
+  `hyperloom.` was `403 metadata_not_allowed`, and an unprefixed platform name was `403 metadata_reserved`; it is now
+  ordinary metadata), `GET /sandboxes/{id}/metrics` returns `200` with an empty array instead of `501`, the Router
   serves the metrics and logs routes, and connect and timeout of a pending sandbox return `404`.
   **Incompatible:** `DELETE /sandboxes/{id}` of an ended sandbox returned `204`; it now returns `404 sandbox_not_found`, as
   the E2B API does for a sandbox that is gone.
@@ -217,6 +246,18 @@ release version, and its `appVersion` stays `latest`.
   hold a value for a variable the plugin declares secret (`422 app_manifest_invalid`, at launch and when the plugin is written; of two `PUT`, `PATCH` or in-place upsert writes made at once to one version that each change
   one of the manifest and the declaration, the second is `409 conflict`). See
   `claw/docs/plugins.md`, "Secret variables".
+- Agent Sandbox: per-sandbox resource metrics. envd samples its container's CPU, working set memory, workspace disk and
+  each GPU it can see (busy percent and VRAM) every 5 seconds, keeps one hour, and serves them on `GET /api/metrics`.
+  `GET /sandboxes/{id}/metrics` returns those samples in the E2B shape, with `gpus` added, instead of an empty array,
+  and the E2B batch route `GET /sandboxes/metrics?sandbox_ids=` returns the newest sample of each named running sandbox
+  the key may read; an envd of an earlier release still answers an empty array. A multi-node sandbox's samples add up
+  the samples of the Pods that could be read, by the Router of the cluster the Pods run in, with `podCount` and
+  `podsReported` on each sample and each GPU naming its `pod`. The Router reads envd metrics with a sealed token that
+  has no file roots, and envd answers `GET /api/metrics` to such a token. The Router exports the newest sample of each
+  sandbox in its cluster on `/metrics`, one series per sandbox Pod (`sandbox_cpu_used_percent`,
+  `sandbox_memory_used_bytes`, `sandbox_gpu_busy_percent` and others, labelled by `sandbox_id`, `namespace`, `pod` and
+  `user_id`, and `sandbox_usage_list_failed`) for the Sandbox CRs of its session store whose Pod is running and ready
+  and the sandbox Workload Pods, in its admitted namespaces, whose Workload id label equals their session id.
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node
@@ -418,6 +459,45 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Sandbox: the E2B API is the only sandbox create and delete path. `controlplane.config.sandboxBackend`
+  (`SANDBOX_BACKEND`) selects where an E2B sandbox runs: `safe` (default) creates a SaFE Workload, `direct` creates
+  a Sandbox CR in the workspace namespace from the template in this cluster without SaFE, shut down at the timeout
+  counted from the time its pod runs; a create that needs SaFE (`topology`, a sealed
+  template, a privileged sandbox, `image` or `resources`) returns `400 safe_backend_required` on `direct`. The
+  `/v1/templates`, `/v1/code-interpreter/sessions` list, `/v1/sandbox/sessions/{id}/policy` and `logs`, owner
+  policy and invocation routes are unchanged. See `sandbox/docs/E2B.md`.
+  **Incompatible:** `POST /v1/code-interpreter`, `POST /v1/code-interpreter/stream`, and `GET` and `DELETE` of
+  `/v1/code-interpreter/sessions/{id}` and its `/recover` are removed; create and delete a sandbox with
+  `POST /sandboxes` and `DELETE /sandboxes/{id}`.
+  **Incompatible:** an invocation under `/v1/namespaces/{ns}/code-interpreters/{name}/invocations/*` without
+  `x-session-id` returns `400`; it no longer creates a sandbox. A session the store does not hold returns `404`
+  without a Workload Manager recovery call.
+  **Incompatible:** an E2B create that sets a platform metadata key (`agent-sandbox.io/node-name`, `owner-user-id`,
+  `same-node`, `preferred-node`, `nodes`, `signing-public-key`, `cluster-kind`, `ssh-key-sealed`) returns
+  `403 metadata_reserved`; the key was dropped. A grant-key create of a template its role does not hold (a template
+  of another role, a user template or an unknown name) returns `403 template_not_allowed`; it was
+  `404 template_not_found`.
+  **Incompatible:** `POST /sandboxes/{id}/connect` no longer returns `sshPrivateKey`; the create and a replay of its
+  idempotency key return it.
+- Sandbox: `/ext/v1/templates` serves template management (create, stream create, list, get, update and delete) with
+  the caller authentication of `/v1`. The public Ingress publishes it; it requires `router.config.enableAuth` and
+  `router.config.namespaceSelector`. Claw reads the admin template list from it.
+- Sandbox: `/ext/v1/files` serves the workspace file API (upload, download, listing and delete) on the E2B data
+  plane, with the `E2b-Sandbox-Id` and `X-Access-Token` headers. The public Ingress publishes it.
+  **Incompatible:** the E2B data plane no longer serves `/api/files`; it returns `404 not_found`. The public Ingress
+  does not list `/api/files`, and `router.publicIngress.paths` refuses it.
+- Sandbox: the Router forwards the E2B compatibility aliases as their standard routes: `PATCH /sandboxes/{id}`,
+  `PATCH /v2/sandboxes/{id}` and `POST /v2/sandboxes/{id}/timeout` as `POST /sandboxes/{id}/timeout`, and
+  `GET`/`DELETE /v2/sandboxes/{id}` and `GET /v2/sandboxes/{id}/metrics` as the same routes under `/sandboxes`.
+  The Workload Manager serves only the standard routes.
+- Sandbox: a `system-admin-readonly` identity key lists every sandbox with the metadata filter
+  `agent-sandbox.io/scope=all`, as a `system-admin` key does. Other operations of that key are unchanged.
+- Claw: `GET /v1/admin/sandbox/sessions` reads `GET /ext/v1/sandboxes` with the admin's SaFE key and
+  `agent-sandbox.io/scope=all`, and keeps the `{ totalCount, items }` answer and its `offset`, `limit`, `sortBy`,
+  `order` and filter parameters. `sessionId` and `sandboxName` are the sandbox ID, `namespace` is the workspace,
+  `expiresAt` is the sandbox `endAt`, and `userId` and `userName` are the owner user ID. `truncated` is true when
+  more than 10 pages of 1000 sandboxes exist; the answer then covers only those pages. An admin session without a SaFE key gets
+  `503 router_credentials_unavailable`.
 - Sandbox: the `sandbox-pod-guardrails` exemption for `NET_ADMIN` and `NET_RAW` on the init container
   `egress-sidecar` requires `egress-sidecar.namespaces` and `egress-sidecar.images` in the parameter
   ConfigMap; a container name alone does not unlock them. `install.sh` takes
@@ -665,6 +745,39 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw and personal agent: a reviewer whose GitHub connection GitHub refused (a 401 or 403 on every read of their pull requests, for
+  example an organization that has not authorized the "GitHub CLI" device-flow application) was told to the person who asked for a review
+  that GitHub or the identity service was "temporarily unavailable", and a model asked how to mend it wrote steps of its own (an
+  application that does not exist, a token page that does not apply). Claw's pull request check (`POST /v1/assistant/reviews` and a
+  restart) now answers `403 reviewer_credential_refused`, with `data.github_status` and `data.reviewer` (`user_id`, `name`), for a
+  `github_error` of GitHub status 401 or 403, instead of `503 pr_check_unavailable`; that code is kept for GitHub failing (a 5xx, a timeout),
+  GitHub's rate limit (a 429, or a 403 that says the limit is spent: it passes) and the identity service not answering, and any other 4xx
+  `github_error` is `422 pr_check_failed`. The GitHub tools of a router turn, when they read with
+  the connection made with `/github bind`, answer a 401 or 403 with fixed steps instead of a guess (a `GH_TOKEN` of the user's keeps its words).
+  The personal agent tells the asker whose connection was refused and that asking again will not help, and sends the reviewer, in their own
+  chat once a day, the fixed steps in English and Chinese: send `/github bind` (after `/github unbind` when it says GitHub is already
+  connected), authorize the organization on GitHub's page (or under Settings > Applications > Authorized OAuth Apps > GitHub CLI >
+  Organization access). A client that matches Claw's error codes sees a new one for a refusal it saw as `pr_check_unavailable`; an
+  older personal agent says "PrimusClaw did not accept the request" for it, and an older Claw is read as before. Needs no newer peer.
+- Claw: a review asked of someone else could not approve or merge a pull request whose CI had never started. A pull request from a fork, or
+  from a contributor without write access, has its workflow runs held by GitHub (`action_required`) until someone with write access approves
+  them, and until then no check of theirs reports on its head: where nothing else reports, the approval was refused `ci_not_green` ("no check has
+  reported") however long the review waited, and the review ended with a comment and nobody to start the CI. The person who must approve the runs is the one whose
+  account reviews, not the one who asked and not the author, and the review had no way to do it. There is a fifth review tool,
+  `gh_ci_approve`, which approves the held workflow runs (`pull_request` event) of the pull request's pinned head (its commit, branch and repository: another
+  pull request can share the commit, and one that shares the whole head, to another base branch, is left to a person) with the acting user's own GitHub
+  credential, the one the review and the merge use; the identity provider is asked for no other. Starting CI runs the pull request's code,
+  so it is gated like an approval: the session has read that head (and, on the sandbox path, run the second pass), the acting user has write
+  permission, the change is whole and touches no workflow, local action (its `action.yml` wherever it is), CI script, CODEOWNERS or review
+  configuration file (a person approves those on GitHub, in every review mode), the head is read once more just before the write, where
+  GitHub would merge the pull request by itself when the runs pass (auto-merge, the merge queue) a review-only session may not start them
+  and an assistant's review needs the acting user's confirmation first, and the reviewer's `risk_judgement` is not one the acting user's
+  review mode holds (refused, not held for a confirmation). A run GitHub refuses does not stop the others; an answer that does not say whether a run was approved (no answer, a 5xx) stops there and is said as unconfirmed, never as a refusal. A review item counts a `gh_ci_approve` call as a write tried, as it does a review or a merge: a re-review of an unchanged head that started CI and posted nothing is not told as "no new commits", and the reviewer is asked. It is audited as `gh_ci_approve`, counts once with the review and the merge of the same head
+  against the hourly write limits, and is a dry run when writes are off. `gh_pr_get` says how many runs are held
+  (`checks.awaiting_approval`, a count: a workflow's name is the author's text), and the refusal of an approval for want of any check says
+  what to do. The deep review's default instructions (step 10) tell the model; the earlier review instructions are unchanged. CI is not
+  green when the tool answers, so the review posts a comment-only review and is asked for again once it is. No schema, setting or Helm
+  value changes. GitHub documents the `repo` scope for the endpoint and the identity provider here accepts a bound token with `public_repo` or `repo`: a token GitHub refuses is relayed as `github_error` with GitHub's status, and a person approves on GitHub. No peer version is needed: Brain offers every tool of the `github_review` server.
 - Claw: a tool call longer than the turn's output budget failed the run after four identical attempts and eight minutes. Brain asks the
   model for at most 16384 tokens a turn, and the input of a `gh_review_submit` whose `coverage` names 380 changed files is about 18,500:
   the turn ended at `max_tokens` with the call still being written, the call was never closed, and Brain read it as an empty input
@@ -679,6 +792,25 @@ release version, and its `appVersion` stays `latest`.
   limit is now the larger of `STREAM_IDLE_TIMEOUT_MS` and `STREAM_FIRST_BYTE_TIMEOUT_MS` (600 s unless set); every other block keeps
   `STREAM_IDLE_TIMEOUT_MS`. A call that needs more than 32768 tokens still ends the turn: this does not shorten what a review has to say
   about a pull request with more than about 600 changed files. Needs no setting, no Helm value and no newer API.
+
+- Agent Sandbox: a synchronous create (`POST /sandboxes`, `POST /v2/sandboxes`) that waits for a sandbox on a cold node is no
+  longer cut by the Router after 10 minutes with `504 upstream_timeout`. The Router held every call to the Workload Manager for
+  at most 10 minutes, but a sandbox may stay pending for its pending timeout (the template's `pendingTimeoutSec`, or
+  `agent-sandbox.io/pending-timeout`, up to a day): the sandbox was still being placed when the caller was told the create
+  timed out, and repeating the create with the same idempotency key was cut at 10 minutes again. The Router now holds a
+  synchronous create open for its `agent-sandbox.io/pending-timeout` plus 60 seconds (never less than 10 minutes), and one that
+  sets none, whose template wait the Router does not see, or that carries an idempotency key (it may replay a sandbox still
+  being placed, whose wait is not the pending timeout the replay was sent with), up to the new `--max-create-wait` (chart value
+  `router.config.maxCreateWaitSeconds`, default 3600 seconds, the timeout of the chart's ingress). Every other call keeps its 10 minutes, an async create
+  (`agent-sandbox.io/async: "true"`) included. Incompatible for a synchronous create that sets a pending timeout above 3540
+  seconds (the maximum less 60 seconds): it is now refused at once with `400 invalid_sandbox`, which names the largest value that
+  fits, where before it was accepted and cut at 10 minutes. Lower the pending timeout, or create with
+  `agent-sandbox.io/async: "true"`. A template whose `pendingTimeoutSec` is above the maximum still ends at the maximum with `504`.
+  The Router now reads the body of an E2B create to find its metadata, so a body larger than 1 MiB is refused with
+  `413 invalid_sandbox`, and one that takes longer than 15 seconds to arrive with `408 request_timeout` (the Workload Manager
+  read a request for 15 seconds at most before). The control plane refuses to start with a `--max-create-wait` below 10 minutes
+  (600 seconds), since a synchronous create is held open for 10 minutes at the least. Needs nothing of Claw or the personal
+  agent. See `sandbox/docs/E2B.md`, "Synchronous create".
 
 - Connector: a terminal that began a turn and ended it while a heartbeat was looking at what holds the conversations stayed `working` on the
   phone (and what Claw sent to it waited for a turn that was not running) until the next heartbeat. The heartbeat described the conversation

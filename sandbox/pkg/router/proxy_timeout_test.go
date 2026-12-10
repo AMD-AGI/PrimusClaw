@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -31,20 +30,8 @@ func proxyToWMOnce(t *testing.T, wmURL, method, path string) *httptest.ResponseR
 // gone away: the sandbox is still being placed there. The gateway says so
 // instead of reporting the Workload Manager unreachable.
 func TestProxyToWMTimeoutSaysStillPending(t *testing.T) {
-	release := make(chan struct{})
-	wm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	t.Cleanup(wm.Close)
-	t.Cleanup(func() { close(release) })
-	prev := httpClient
-	httpClient = &http.Client{Timeout: 50 * time.Millisecond}
-	t.Cleanup(func() { httpClient = prev })
-
-	rec := proxyToWMOnce(t, wm.URL, http.MethodPost, "/v2/sandboxes")
+	out := callWM(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", `{}`}, http.StatusCreated, never)
+	rec := out.rec
 	if rec.Code != http.StatusGatewayTimeout {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -58,7 +45,8 @@ func TestProxyToWMTimeoutSaysStillPending(t *testing.T) {
 		t.Fatalf("body=%s", rec.Body.String())
 	}
 
-	rec = proxyToWMOnce(t, wm.URL, http.MethodGet, "/v1/templates")
+	out = callWM(t, Config{}, wmCall{http.MethodGet, "/v1/templates", ""}, http.StatusOK, never)
+	rec = out.rec
 	if rec.Code != http.StatusGatewayTimeout || strings.Contains(rec.Body.String(), "sandbox is still pending") ||
 		strings.Contains(rec.Body.String(), "unreachable") {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())

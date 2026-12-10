@@ -176,7 +176,7 @@ export async function proofForReviewAfterGreenCi(
                            AND EXISTS (SELECT 1 FROM claw_github_audit a WHERE a.session_id = s.session_id AND a.tool = 'gh_review_submit'
                                         AND a.result = 'refused' AND a.detail = 'ci_not_green'))
                        OR (NOT EXISTS (SELECT 1 FROM claw_github_audit a WHERE a.session_id = s.session_id
-                                        AND a.tool IN ('gh_review_submit', 'gh_pr_merge'))
+                                        AND a.tool IN ('gh_review_submit', 'gh_pr_merge', 'gh_ci_approve'))
                            AND NOT EXISTS (SELECT 1 FROM claw_github_confirmations c WHERE c.session_id = s.session_id)
                            AND EXISTS (SELECT 1 FROM (SELECT g.repo, g.pr, g.head_sha FROM claw_github_audit g
                                                        WHERE g.session_id = s.session_id AND g.tool = 'gh_pr_get' AND g.result = 'ok'

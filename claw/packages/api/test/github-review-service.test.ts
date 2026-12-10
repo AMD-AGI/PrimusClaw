@@ -8,7 +8,7 @@
  *
  * What each group proves:
  *   R  reading: what the model gets, and what it must not
- *   P  which pull requests at all (owner, public, open, not a draft)
+ *   P  which pull requests at all (owner, public, open, not a draft); and what GitHub's own refusal of the acting user's token looks like
  *   D  the acting user's delegation switch and permissions
  *   H  the head commit pin
  *   S  one review, once, on lines the diff shows
@@ -174,6 +174,23 @@ describe("P which pull requests", () => {
     assert.equal(posts().length + puts().length, 0, "nothing was written to GitHub");
     const rows = await e.db.query("SELECT tool, write FROM claw_github_audit WHERE tool = 'gh_pr_check'");
     assert.ok(rows.rows.length > 0 && rows.rows.every((r: any) => r.write === false), "each check is audited, and none counts as a write");
+  });
+
+  test("P6b the check says GitHub's own status when GitHub refuses it: a 401 or 403 of the acting user's token is github_error with that status, apart from a rate limit and a failure", async () => {
+    const ref = { owner: "AMD-AGI", repo: "demo", number: 7 };
+    // (what `assistant/review-items.ts` reads to tell the acting user's refused connection from an outage)
+    for (const [fail, code, status] of [
+      [{ status: 403, message: "Resource protected by organization SAML enforcement." }, "github_error", 403],
+      [{ status: 401, message: "Bad credentials" }, "github_error", 401],
+      [{ status: 502, message: "Bad Gateway" }, "github_error", 502],
+      [{ status: 403, message: "API rate limit exceeded" }, "github_rate_limited", 403],
+      [{ status: 429, message: "Too Many Requests" }, "github_rate_limited", 429],
+      [{ status: 404, message: "Not Found" }, "github_not_found", 404],
+    ] as const) {
+      e.gh.fail = { "/repos/AMD-AGI/demo/pulls/7": fail };
+      const out = await e.service.checkPullRequest(e.actor, ref);
+      assert.deepEqual([out.isError, reason(out), out.body.github_status], [true, code, status], `${status} ${fail.message}`);
+    }
   });
 
   test("P7 a review its requester stopped makes no approval and no merge: asked under the write lock, before anything is written", async () => {
@@ -360,7 +377,7 @@ describe("S reviews", () => {
       { path: "src/app.ts", line: 3, side: "RIGHT", body: "This drops the error." },
       { path: "src/app.ts", line: 2, side: "LEFT", body: "Why was this removed?" },
     ]);
-    assert.match(w[0]?.body.body, /^Looks fine\.\n\n---\nReviewed by Claw on behalf of bob \(requested by Alice A\), run [0-9a-f]{12}\n<!-- claw-review:run:[0-9a-f]{12}:COMMENT:[0-9a-f]{12} -->$/);
+    assert.match(w[0]?.body.body, /^Looks fine\.\n\n---\nReviewed by Claw on behalf of bob \(requested by Alice A\), run [0-9a-f]{12}\n<!-- claw-review:run:[0-9a-f]{12}:COMMENT:[0-9a-f]{12} -->\n<!-- claw-review:asked:[0-9a-f]{12}:COMMENT:[0-9a-f]{12} -->$/);
     assert.doesNotMatch(w[0]?.body.body, /[\u{1F300}-\u{1FAFF}]/u);
   });
 
@@ -427,7 +444,7 @@ describe("S2 one review is not another of the same kind", () => {
         assert.equal(posted() - before, 2, `${name} ${event}`);
         // What GitHub got for the second is what the model sent, in full.
         const last = e.gh.reviews[e.gh.reviews.length - 1] as any;
-        assert.match(String(last.body), /<!-- claw-review:run:[0-9a-f]{12}:[A-Z_]+:[0-9a-f]{12} -->$/, name);
+        assert.match(String(last.body), /<!-- claw-review:run:[0-9a-f]{12}:[A-Z_]+:[0-9a-f]{12} -->\n<!-- claw-review:asked:[0-9a-f]{12}:[A-Z_]+:[0-9a-f]{12} -->$/, name);
       }
     }
   });

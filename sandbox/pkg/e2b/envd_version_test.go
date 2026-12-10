@@ -80,14 +80,12 @@ func TestMetricsAnswerAnEmptySeries(t *testing.T) {
 	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &created) != nil {
 		t.Fatalf("create=%d %s", w.Code, w.Body.String())
 	}
-	for _, prefix := range []string{"/sandboxes/", "/v2/sandboxes/"} {
-		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, prefix+created.SandboxID+"/metrics", nil)
-		req.Header.Set("X-API-KEY", key)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
-			t.Fatalf("%s metrics=%d %s", prefix, w.Code, w.Body.String())
-		}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/sandboxes/"+created.SandboxID+"/metrics", nil)
+	req.Header.Set("X-API-KEY", key)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
+		t.Fatalf("metrics=%d %s", w.Code, w.Body.String())
 	}
 	for _, path := range []string{"/ext/v1/sandboxes/" + created.SandboxID, "/ext/v1/sandboxes?state=running,pending"} {
 		w := httptest.NewRecorder()

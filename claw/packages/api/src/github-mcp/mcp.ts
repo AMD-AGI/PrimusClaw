@@ -230,6 +230,7 @@ export async function registerGithubMcpRoutes(app: FastifyInstance, opts: Github
     const gh = new GithubClient({ token: cred.token, apiUrl: s.apiUrl, fetchImpl: opts.fetchImpl });
     const mcp = buildGithubToolServer({
       gh, fetchImpl: opts.fetchImpl, webHost: githubWebHost(s.apiUrl), onCall: cred.source === "binding" ? bindingAudit(q, claims, gh) : undefined,
+      binding: cred.source === "binding",
     });
     // Stateless, like the review tools: one server and transport per request.
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as unknown as () => string });

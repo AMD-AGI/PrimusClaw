@@ -253,16 +253,21 @@ export function applyFindingCheck(findings: Finding[], ids: string[], verdicts: 
   return out;
 }
 
+/** The outcome of a check that did not run: every finding is kept as written, and `error` says why. */
+export function unchangedOutcome(findings: Finding[], error: string): FindingCheckOutcome {
+  return {
+    ran: false, error,
+    blocking: findings.filter((f) => f.blocking), nonBlocking: findings.filter((f) => !f.blocking), demoted: [], withdrawn: [], doubted: [],
+  };
+}
+
 /** Runs the check with `complete` (one model call: prompt in, text out). Never throws: a failure keeps every finding as written. */
 export async function runFindingCheck(
   complete: (call: { system: string; prompt: string }, signal: AbortSignal) => Promise<string>,
   input: FindingCheckInput,
   timeoutMs: number = FINDING_CHECK_TIMEOUT_MS,
 ): Promise<FindingCheckOutcome> {
-  const unchanged = (error: string): FindingCheckOutcome => ({
-    ran: false, error,
-    blocking: input.findings.filter((f) => f.blocking), nonBlocking: input.findings.filter((f) => !f.blocking), demoted: [], withdrawn: [], doubted: [],
-  });
+  const unchanged = (error: string): FindingCheckOutcome => unchangedOutcome(input.findings, error);
   if (input.findings.length === 0) return { ...unchanged(""), ran: true, error: undefined };
   const { system, prompt, ids, unchecked } = buildFindingCheckPrompt(input);
   const ac = new AbortController();
