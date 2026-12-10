@@ -8,7 +8,7 @@
  *
  * What each group proves:
  *   R  reading: what the model gets, and what it must not
- *   P  which pull requests at all (owner, public, open, not a draft)
+ *   P  which pull requests at all (owner, public, open, not a draft); and what GitHub's own refusal of the acting user's token looks like
  *   D  the acting user's delegation switch and permissions
  *   H  the head commit pin
  *   S  one review, once, on lines the diff shows
@@ -174,6 +174,22 @@ describe("P which pull requests", () => {
     assert.equal(posts().length + puts().length, 0, "nothing was written to GitHub");
     const rows = await e.db.query("SELECT tool, write FROM claw_github_audit WHERE tool = 'gh_pr_check'");
     assert.ok(rows.rows.length > 0 && rows.rows.every((r: any) => r.write === false), "each check is audited, and none counts as a write");
+  });
+
+  test("P6b the check says GitHub's own status when GitHub refuses it: a 401 or 403 of the acting user's token is github_error with that status, apart from a rate limit and a failure", async () => {
+    const ref = { owner: "AMD-AGI", repo: "demo", number: 7 };
+    // (what `assistant/review-items.ts` reads to tell the acting user's refused connection from an outage)
+    for (const [fail, code, status] of [
+      [{ status: 403, message: "Resource protected by organization SAML enforcement." }, "github_error", 403],
+      [{ status: 401, message: "Bad credentials" }, "github_error", 401],
+      [{ status: 502, message: "Bad Gateway" }, "github_error", 502],
+      [{ status: 403, message: "API rate limit exceeded" }, "github_rate_limited", 403],
+      [{ status: 404, message: "Not Found" }, "github_not_found", 404],
+    ] as const) {
+      e.gh.fail = { "/repos/AMD-AGI/demo/pulls/7": fail };
+      const out = await e.service.checkPullRequest(e.actor, ref);
+      assert.deepEqual([out.isError, reason(out), out.body.github_status], [true, code, status], `${status} ${fail.message}`);
+    }
   });
 
   test("P7 a review its requester stopped makes no approval and no merge: asked under the write lock, before anything is written", async () => {

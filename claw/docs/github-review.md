@@ -103,7 +103,9 @@ Before anything is made: only an identity-provider token (`403 interactive_sign_
 one open review per pull request whoever asked (`409 review_in_progress`, or `review_in_progress_by_other` without the other
 person's item); the hourly limits below, counting the open reviews that have not written yet (`429 rate_limited` with how many
 more fit); and the pull request read with the acting user's account (`422 pr_check_failed` with the tool's refusal code,
-`503 pr_check_unavailable` for an outage).
+`403 reviewer_credential_refused` when GitHub refuses the acting user's own GitHub connection with a 401 or 403, with `data.github_status` and
+`data.reviewer` (`user_id`, `name`): asking again does not help until they reconnect, and for a review of one's own the message carries the
+steps, `503 pr_check_unavailable` for an outage: GitHub answering 5xx, a timeout, the identity service not answering).
 
 The item limits (the owner's unfinished items, and the review-agent limits below) do not refuse a review: an item over one is made
 and waits for a slot, answered with `queued: {reason}` (the limit's code, `too_many_active_items`, `too_many_requested_reviews` or

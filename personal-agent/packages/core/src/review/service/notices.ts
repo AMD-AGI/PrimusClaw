@@ -11,10 +11,11 @@
 import { errorKind } from "../../claw/errors.js";
 import type { WorkItem, PullRef } from "../../claw/model.js";
 import { errorName } from "../../errors.js";
+import { credentialRefusedNotice } from "../../locales/review-credential.js";
 import { reachWords } from "../../locales/review-github.js";
 import type { Conversation, ConversationRef, UserRef } from "../../ports/surface.js";
 import { shortName } from "../../review-text/pull-ref.js";
-import { shorts } from "../refusals.js";
+import { type CredentialRefused, shorts } from "../refusals.js";
 import { askerName, type ReviewTurn, reviewerName } from "../review-turn.js";
 import { prSummaryLine } from "../summary.js";
 import { personalChat, say } from "./chat.js";
@@ -239,5 +240,37 @@ export class Notices {
           ? `我已私信 TA 说明绑定方式；绑定后请${again}。`
           : `我没能私信 ${who}；请 ${who} 在 1:1 里给我发 \`/github bind\`，之后你${again}。`),
     );
+  }
+
+  /**
+   * GitHub refused the GitHub connection of the person whose account the review was to read (Claw: `reviewer_credential_refused`; the
+   * asker was told so): they are sent the fixed steps that mend it in their own chat, at most once a day, and what is left to tell the
+   * asker is said: that the steps went to them, or what they can do instead.
+   */
+  async credentialRefused(
+    via: ConversationRef,
+    group: boolean,
+    sender: UserRef,
+    actor: Actor,
+    pulls: readonly PullRef[],
+    refused: CredentialRefused,
+  ): Promise<string> {
+    const self = actor.userId === sender.id;
+    const notice = credentialRefusedNotice({
+      asker: self ? null : sender.name,
+      pulls: shorts(pulls),
+      status: refused.status,
+      org: refused.org,
+    });
+    const sent = await this.onceADay(actor, via, "credential_refused", (chat) => say(this.deps, chat, notice));
+    const again = group ? "再 @ 我一次" : "再发一次";
+    const reconnect = "`/github bind` 重新连接（如果我说已经连接，先发 `/github unbind`，再发 `/github bind`）";
+    if (self) {
+      if (sent) return `\n\n修复步骤${group ? "我已私信你" : "见上"}；处理好后请${again}。`;
+      return `\n\n我没能私信你；请在 1:1 里给我发 ${reconnect}，之后${again}。`;
+    }
+    const who = actor.name || "对方";
+    if (sent) return `\n\n我已私信 ${who} 说明修复步骤；TA 处理好后请${again}。`;
+    return `\n\n我没能私信 ${who}；请 ${who} 在 1:1 里给我发 ${reconnect}，之后你${again}。`;
   }
 }

@@ -689,6 +689,19 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw and personal agent: a reviewer whose GitHub connection GitHub refused (a 401 or 403 on every read of their pull requests, for
+  example an organization that has not authorized the "GitHub CLI" device-flow application) was told to the person who asked for a review
+  that GitHub or the identity service was "temporarily unavailable", and a model asked how to mend it wrote steps of its own (an
+  application that does not exist, a token page that does not apply). Claw's pull request check (`POST /v1/assistant/reviews` and a
+  restart) now answers `403 reviewer_credential_refused`, with `data.github_status` and `data.reviewer` (`user_id`, `name`), for a
+  `github_error` of GitHub status 401 or 403, instead of `503 pr_check_unavailable`; that code is kept for GitHub failing (a 5xx, a timeout) and the
+  identity service not answering, and any other 4xx of GitHub is `422 pr_check_failed`. The GitHub tools of a router turn, when they read with
+  the connection made with `/github bind`, answer a 401 or 403 with fixed steps instead of a guess (a `GH_TOKEN` of the user's keeps its words).
+  The personal agent tells the asker whose connection was refused and that asking again will not help, and sends the reviewer, in their own
+  chat once a day, the fixed steps in English and Chinese: send `/github bind` (after `/github unbind` when it says GitHub is already
+  connected), authorize the organization on GitHub's page (or under Settings > Applications > Authorized OAuth Apps > GitHub CLI >
+  Organization access). A client that matches Claw's error codes sees a new one for a refusal it saw as `pr_check_unavailable`; an
+  older personal agent says "PrimusClaw did not accept the request" for it, and an older Claw is read as before. Needs no newer peer.
 - Claw: a tool call longer than the turn's output budget failed the run after four identical attempts and eight minutes. Brain asks the
   model for at most 16384 tokens a turn, and the input of a `gh_review_submit` whose `coverage` names 380 changed files is about 18,500:
   the turn ended at `max_tokens` with the call still being written, the call was never closed, and Brain read it as an empty input

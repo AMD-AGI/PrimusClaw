@@ -8,6 +8,7 @@
  */
 
 import type { ReviewsRefused } from "../claw/errors.js";
+import { DEFAULT_ORG } from "../locales/review-credential.js";
 import type { PublicErrors } from "../public-error/public-errors.js";
 import { cpHead } from "../text/py-text.js";
 import { oneLine } from "../review-text/names.js";
@@ -58,6 +59,39 @@ export function serviceRefusal(code: string, undone: string): string {
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
 
+/** What Claw's `reviewer_credential_refused` says of the refusal: the status GitHub answered with, and the organization that owns the pull request. */
+export interface CredentialRefused {
+  readonly status: number | null;
+  readonly org: string;
+}
+
+/** The shape of a GitHub organization's login: only one that has it is put in the steps. */
+const ORG_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/u;
+
+export function credentialRefusedOf(data: Readonly<Record<string, unknown>>): CredentialRefused {
+  const pr = data.pr;
+  const owner =
+    typeof pr === "object" && pr !== null && !Array.isArray(pr)
+      ? (pr as Readonly<Record<string, unknown>>).owner
+      : undefined;
+  return {
+    status: isInt(data.github_status) ? data.github_status : null,
+    org: typeof owner === "string" && ORG_LOGIN.test(owner) ? owner : DEFAULT_ORG,
+  };
+}
+
+/**
+ * Claw would not read the pull request with the reviewer's GitHub connection because GitHub refused it: not an outage, so asking
+ * again does not help until the reviewer has reconnected. `self`: the asker is the reviewer.
+ */
+function credentialRefusedText(who: string, status: number | null, self: boolean): string {
+  const code = status === null ? "" : `（HTTP ${String(status)}）`;
+  const why = "这不是 GitHub 或身份服务的故障，重试没有用";
+  return self
+    ? `GitHub 拒绝了你连接的 GitHub 授权${code}，所以没有开始 review。${why}：要先重新连接 GitHub。`
+    : `GitHub 拒绝了 ${who} 连接的 GitHub 授权${code}，所以一个也没有开始 review。${why}：要等 ${who} 先重新连接 GitHub。`;
+}
+
 function activeItemsText(data: Readonly<Record<string, unknown>>, who: string): string {
   const cap = isInt(data.limit) ? `（${String(data.limit)} 个）` : "";
   if (data.scope === "reviewer") {
@@ -67,6 +101,12 @@ function activeItemsText(data: Readonly<Record<string, unknown>>, who: string): 
     return `你请 ${who} 做、还没结束的代审已经到上限${cap}，所以这次一个也没有开始。等其中一些结束或停掉一些后再发一次。`;
   }
   return `你进行中的任务已经到上限${cap}，所以没有开始 review。请先停掉或等一些任务结束后再发一次。`;
+}
+
+function rateLimitedText(data: Readonly<Record<string, unknown>>, who: string, count: number): string {
+  const whose = data.scope === "account" ? `${who} 的 GitHub 账号` : "整个平台";
+  const left = isInt(data.remaining) ? `只剩 ${String(data.remaining)} 次，` : "";
+  return `这一小时${whose}能代审的次数${left}不够这 ${String(count)} 个 PR（PrimusClaw 的代审限流），所以一个也没有开始。请少发几个，或稍后再试。`;
 }
 
 function modelsAllowedText(data: Readonly<Record<string, unknown>>): string {
@@ -84,21 +124,26 @@ function modelsAllowedText(data: Readonly<Record<string, unknown>>): string {
 }
 
 /** What the asker is told when Claw started none of the reviews. */
-export function batchRefusal(err: ReviewsRefused, who: string, count: number, errors: PublicErrors): string {
+export function batchRefusal(
+  err: ReviewsRefused,
+  who: string,
+  count: number,
+  errors: PublicErrors,
+  self = false,
+): string {
   const data = err.data;
   const reason = typeof data.reason === "string" ? data.reason : "";
   const reviewer = Object.hasOwn(REVIEWER_REASONS, reason) ? REVIEWER_REASONS[reason] : undefined;
   if (err.error === "pr_check_failed" && reviewer) return `${reviewer(who)}，所以没有开始 review。`;
   switch (err.error) {
-    case "rate_limited": {
-      const whose = data.scope === "account" ? `${who} 的 GitHub 账号` : "整个平台";
-      const left = isInt(data.remaining) ? `只剩 ${String(data.remaining)} 次，` : "";
-      return `这一小时${whose}能代审的次数${left}不够这 ${String(count)} 个 PR（PrimusClaw 的代审限流），所以一个也没有开始。请少发几个，或稍后再试。`;
-    }
+    case "rate_limited":
+      return rateLimitedText(data, who, count);
     case "too_many_active_items": // (a Claw that queues answers this only once its queue is full too)
       return activeItemsText(data, who);
     case "pr_check_unavailable":
       return "我暂时没法向 GitHub 确认这些 PR（GitHub 或身份服务暂时不可用），所以一个也没有开始。请稍后再试。";
+    case "reviewer_credential_refused":
+      return credentialRefusedText(who, credentialRefusedOf(data).status, self);
     case "model_not_allowed":
       return modelsAllowedText(data);
     case "model_unverifiable":
