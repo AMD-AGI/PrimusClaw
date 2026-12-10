@@ -18,8 +18,9 @@
  *
  * A pull request whose request does not fit the budget below is not cut down: a finding such as "the callers were not changed" has its
  * evidence in the files that would be cut, and a cut check can reject what a whole one would keep. Those pull requests are checked by the
- * language model instead. A call that fails leaves the findings as written, as a failed check of the language model does (the result
- * says the check did not run).
+ * language model instead, and so is one the endpoint refuses for its size after all (the size is estimated: the text of a pull request
+ * can be denser in tokens than any estimate). Any other call that fails leaves the findings as written, as a failed check of the
+ * language model does (the result says the check did not run).
  */
 
 import { DecisionError, type DecisionQuestion, type DecisionRequest, type DecisionResult } from "@claw/utils";
@@ -39,6 +40,12 @@ const BUDGET_TOKENS = 28_000;
  * this repository's diffs, 2.8 on a sample of Go source. Taken at the low end, so that an estimate is high.
  */
 const CHARS_PER_TOKEN = 2.8;
+
+/**
+ * A run of this many letters and digits is a hash, a key, an encoded blob or a long number, which that model counts at 1.1 to 1.4
+ * characters a token for hex and base64 and 1.0 for digits: such a run is counted a token a character.
+ */
+const DENSE_RUN = /[A-Za-z0-9]{16,}/g;
 
 /**
  * How long a call may take. The decision models answered in about a second for a request of the size the budget allows, and the slowest
@@ -138,19 +145,21 @@ export interface DecisionFindingCheck {
 }
 
 /**
- * The tokens of a request, estimated from its text (see {@link CHARS_PER_TOKEN}). A character outside ASCII is counted as a whole
- * token: Chinese text measured at about 0.6 of one, so a change in it is sized high too.
+ * The tokens of a request, estimated from its text (see {@link CHARS_PER_TOKEN} and {@link DENSE_RUN}). A character outside ASCII is
+ * counted as a whole token: Chinese text measured at about 0.6 of one, so a change in it is sized high too.
  */
 function estimatedTokens(state: string, questions: Record<string, DecisionQuestion>): number {
   let ascii = 0;
   let wide = 0;
+  let dense = 0;
   for (const text of [state, JSON.stringify(questions)]) {
     for (let i = 0; i < text.length; i++) {
       if (text.charCodeAt(i) < 0x80) ascii++;
       else wide++;
     }
+    for (const run of text.matchAll(DENSE_RUN)) dense += run[0].length;
   }
-  return Math.ceil(ascii / CHARS_PER_TOKEN) + wide;
+  return Math.ceil((ascii - dense) / CHARS_PER_TOKEN) + dense + wide;
 }
 
 /**
@@ -177,18 +186,27 @@ export function planDecisionFindingCheck(input: FindingCheckInput, salt?: string
   };
 }
 
+/** Why the decision model's check is left to the language model: it would withdraw most of the findings, or the endpoint refused its size. */
+export type DecisionFallback = "mostly_withdrawn" | "too_large";
+
 /**
- * Runs the check: the outcome, the findings as written when the call failed (the check did not run, and `error` names the failure),
- * or null when the decision model would withdraw more than half of the findings, which the caller makes again with the language model.
- * Never throws.
+ * The statuses of a request the endpoint refuses for its size: 413, and 422 from the decision models for one far past their limit. Whatever
+ * else an endpoint could not process under a 422, the language model can.
+ */
+const TOO_LARGE_STATUSES: ReadonlySet<number | undefined> = new Set([413, 422]);
+
+/**
+ * Runs the check: the outcome; the findings as written when the call failed (the check did not run, and `error` names the failure); or the
+ * reason the language model has to make the check instead (see {@link DecisionFallback}). Never throws.
  */
 export async function runDecisionFindingCheck(
   plan: DecisionFindingCheck, findings: Finding[], ask: (request: DecisionRequest) => Promise<DecisionResult>,
-): Promise<FindingCheckOutcome | null> {
+): Promise<FindingCheckOutcome | DecisionFallback> {
   try {
     const outcome = plan.read(await ask(plan.request));
-    return outcome.withdrawn.length * 2 > findings.length ? null : outcome;
+    return outcome.withdrawn.length * 2 > findings.length ? "mostly_withdrawn" : outcome;
   } catch (err) {
+    if (err instanceof DecisionError && err.reason === "upstream" && TOO_LARGE_STATUSES.has(err.status)) return "too_large";
     return unchangedOutcome(findings, err instanceof DecisionError ? `decision_${err.reason}` : "decision_error");
   }
 }

@@ -44,8 +44,12 @@ function answers(request: DecisionRequest, rules: Record<string, Rule> = {}): Re
 
 const result = (request: DecisionRequest, rules?: Record<string, Rule>): DecisionResult => ({ answers: answers(request, rules), inputTokens: 100, outputTokens: 10 });
 
-/** A diff of about `chars` characters of ASCII, or of Chinese when `wide`. */
-const diffOf = (chars: number, wide = false): string => `@@ -1,1 +1,2 @@\n${(wide ? "+这是一行中文字符串，用来测试。\n" : `+${"a".repeat(79)}\n`).repeat(Math.ceil(chars / (wide ? 16 : 81)))}`;
+/** A diff of about `chars` characters of code, or of Chinese when `wide`. */
+const CODE_LINE = "+  const result = await service.handle(request, options.timeout, options.retries);\n";
+const WIDE_LINE = "+这是一行中文字符串，用来测试。\n";
+const diffOf = (chars: number, wide = false): string => `@@ -1,1 +1,2 @@\n${(wide ? WIDE_LINE : CODE_LINE).repeat(Math.ceil(chars / (wide ? WIDE_LINE : CODE_LINE).length))}`;
+/** Text that is dense in tokens: lock file lines with a hash on each, and one long number. */
+const lockLines = (n: number): string => Array.from({ length: n }, (_, i) => `+      "integrity": "sha512-${"Ab3dE9fGh1Jk7LmN5pQr".repeat(4).slice(i % 7)}${"x9Y2".repeat(2)}==",\n`).join("");
 
 const FIVE = [B("src/app.ts", 2, "blocking one"), N("src/app.ts", 3, "note one"), N("src/app.ts", 3, "note two"), N("src/app.ts", null, "note three"), N("src/app.ts", 1, "note four")];
 
@@ -91,6 +95,11 @@ describe("D the decision check", () => {
     assert.equal(fits(diffOf(85_000)), false);
     assert.equal(fits(diffOf(20_000, true)), true, "Chinese text counts a token a character");
     assert.equal(fits(diffOf(30_000, true)), false);
+    // Text that is dense in tokens is sized as it is: a hash or a long number counts a token a character, where code counts about a third.
+    assert.equal(fits(`@@ -1 +1,300 @@\n${lockLines(300)}`), false);
+    assert.equal(fits(`@@ -1 +1,300 @@\n${lockLines(120)}`), true);
+    assert.equal(fits(`@@ -1 +1 @@\n+${"7".repeat(20_000)}`), true);
+    assert.equal(fits(`@@ -1 +1 @@\n+${"7".repeat(30_000)}`), false);
     // Questions count too: many findings fill what a small diff leaves.
     assert.equal(fits(diffOf(1_000), Array.from({ length: 30 }, (_, i) => N("src/app.ts", 1, `finding ${i}`))), true);
     assert.equal(fits(diffOf(1_000), Array.from({ length: 70 }, (_, i) => N("src/app.ts", 1, `finding ${i}`))), false);
@@ -165,25 +174,31 @@ describe("D the decision check", () => {
     const p = plan();
     for (const reason of ["timeout", "auth", "rate_limit", "upstream", "format"] as DecisionFailureReason[]) {
       const out = await runDecisionFindingCheck(p, FIVE, async () => { throw new DecisionError(reason, "failed"); });
-      assert.deepEqual([out?.ran, out?.error], [false, `decision_${reason}`]);
-      assert.deepEqual([out?.blocking, out?.nonBlocking, out?.withdrawn, out?.doubted], [[FIVE[0]], FIVE.slice(1), [], []]);
+      assert.deepEqual([out.ran, out.error], [false, `decision_${reason}`]);
+      assert.deepEqual([out.blocking, out.nonBlocking, out.withdrawn, out.doubted], [[FIVE[0]], FIVE.slice(1), [], []]);
     }
     const plain = await runDecisionFindingCheck(p, FIVE, async () => { throw new Error("boom"); });
-    assert.deepEqual([plain?.ran, plain?.error], [false, "decision_error"]);
+    assert.deepEqual([plain.ran, plain.error], [false, "decision_error"]);
+    // Refused for its size, which the estimate can miss: not a failure of the check, the language model makes it. Another status is a failure.
+    for (const status of [413, 422]) assert.equal(await runDecisionFindingCheck(p, FIVE, async () => { throw new DecisionError("upstream", "refused", status); }), "too_large", String(status));
+    for (const status of [400, 500, 504, undefined]) {
+      const out = await runDecisionFindingCheck(p, FIVE, async () => { throw new DecisionError("upstream", "failed", status); });
+      assert.deepEqual([out.ran, out.error], [false, "decision_upstream"], String(status));
+    }
   });
 
-  test("D8 more than half of the findings withdrawn is no outcome (the language model checks them); exactly half is", async () => {
+  test("D8 more than half of the findings withdrawn is left to the language model; exactly half is not", async () => {
     const p = plan();
     const withdrawing = (...ids: string[]) => async (request: DecisionRequest) => result(request, Object.fromEntries(ids.map((id) => [id, { verdict: ["wrong", 0.95] } satisfies Rule])));
-    assert.equal(await runDecisionFindingCheck(p, FIVE, withdrawing("n0", "n1", "n2")), null);
+    assert.equal(await runDecisionFindingCheck(p, FIVE, withdrawing("n0", "n1", "n2")), "mostly_withdrawn");
     assert.equal((await runDecisionFindingCheck(p, FIVE, withdrawing("n0", "n1")))?.withdrawn.length, 2);
     const four = FIVE.slice(0, 4);
     assert.equal((await runDecisionFindingCheck(plan(four), four, withdrawing("n0", "n1")))?.withdrawn.length, 2, "two of four is half, not more");
-    assert.equal(await runDecisionFindingCheck(plan(four), four, withdrawing("n0", "n1", "n2")), null);
+    assert.equal(await runDecisionFindingCheck(plan(four), four, withdrawing("n0", "n1", "n2")), "mostly_withdrawn");
     // Findings that are blocking count in the whole: one blocking and two notes withdrawn is two of three.
     const three = [B("src/app.ts", 2, "b"), N("src/app.ts", 3, "n"), N("src/app.ts", 4, "m")];
     const q = plan(three);
-    assert.equal(await runDecisionFindingCheck(q, three, withdrawing("n0", "n1")), null);
+    assert.equal(await runDecisionFindingCheck(q, three, withdrawing("n0", "n1")), "mostly_withdrawn");
     assert.equal((await runDecisionFindingCheck(q, three, withdrawing("n0")))?.withdrawn.length, 1);
     // A blocking finding the model doubts is not a withdrawal.
     assert.equal((await runDecisionFindingCheck(q, three, withdrawing("b0", "n0")))?.withdrawn.length, 1);
@@ -323,6 +338,22 @@ describe("S through gh_review_submit", () => {
     assert.deepEqual(logged.map((l) => [l.via, l.decision_fallback]), [["llm", "mostly_withdrawn"]]);
   });
 
+  test("S5b live: a request the endpoint refuses for its size is checked by the language model, which a failure of another kind is not", async () => {
+    for (const status of [413, 422]) {
+      const d = endpoint("live", {}, { status });
+      await start(d.decisions);
+      const o = await submit();
+      assert.equal(o.isError, false, o.text);
+      assert.equal(d.sent.length, 1);
+      assert.equal(llm.calls, 1);
+      assert.equal((o.body.finding_check as any).ran, true);
+      assert.equal((o.body.finding_check as any).error, undefined);
+      assert.deepEqual(logged.map((l) => [l.via, l.decision_fallback]), [["llm", "too_large"]]);
+      assert.deepEqual(d.calls, [{ path: "decision", outcome: "upstream" }]);
+      await e.close();
+    }
+  });
+
   test("S6 shadow: what is posted and what the result says are the same as with the decision models off, whatever the decision model answers", async () => {
     await start(undefined);
     const off = await submit();
@@ -360,13 +391,16 @@ describe("S through gh_review_submit", () => {
   });
 
   test("S8 shadow: a failed decision call, or a language model check that did not run, leaves nothing to compare", async () => {
-    const failing = endpoint("shadow", {}, { status: 503 });
-    await start(failing.decisions);
-    assert.equal((await submit()).isError, false);
-    await settle(() => failing.calls.length > 0);
-    assert.deepEqual(failing.calls.map((c) => c.outcome), ["upstream"]);
-    assert.deepEqual(failing.compared, []);
-    await e.close();
+    for (const status of [503, 413]) {
+      const failing = endpoint("shadow", {}, { status });
+      await start(failing.decisions);
+      assert.equal((await submit()).isError, false);
+      await settle(() => failing.calls.length > 0);
+      assert.deepEqual(failing.calls.map((c) => c.outcome), ["upstream"]);
+      assert.deepEqual(failing.compared, []);
+      assert.equal(llm.calls, 1);
+      await e.close();
+    }
 
     const d = endpoint("shadow");
     await start(d.decisions, () => { throw new Error("LLM 529: overloaded"); });

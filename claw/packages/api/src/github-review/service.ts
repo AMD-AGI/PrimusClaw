@@ -29,7 +29,7 @@ import { appOfRun, evaluateChecks, hasMergeQueueRule, requiredContextsFromBranch
 import { checkCoverage, coverageFiles, coverageText, type CoverageCheck } from "./coverage.js";
 import { commentableLines } from "./diff.js";
 import {
-  DECISION_FINDING_TIMEOUT_MS, planDecisionFindingCheck, runDecisionFindingCheck, sameFindingOutcome, type DecisionFindingCheck,
+  DECISION_FINDING_TIMEOUT_MS, planDecisionFindingCheck, runDecisionFindingCheck, sameFindingOutcome, type DecisionFallback, type DecisionFindingCheck,
 } from "./decision-finding-check.js";
 import { bodyWithNotes, runFindingCheck, type Finding, type FindingCheckInput, type FindingCheckOutcome } from "./finding-check.js";
 import { GithubClient, GithubError, GithubGraphqlError, parsePrRef, repoPath, type GithubAnswer, type PrRef } from "./github.js";
@@ -1939,22 +1939,35 @@ export class GithubReview {
       files: changed.map((f) => ({ path: f.path, previousPath: f.previousPath, patch: f.patch })),
       findings,
     };
-    const decisions = this.deps.decisions;
-    const mode = decisions?.runtime.mode("finding_check") ?? "off";
-    const plan = decisions && mode !== "off" ? planDecisionFindingCheck(input) : null;
-    const decision = decisions && plan ? { ...decisions, plan } : null;
-    const decided = decision && mode === "live" ? await this.decideFindings(ctx, decision, findings) : null;
-    const outcome = decided ?? await this.llmCheckFindings(ctx, input, complete, mode === "shadow" ? decision : null);
+    const { outcome, via, fallback } = await this.checkByModel(ctx, input, complete);
     (this.deps.logger ?? logger).info({
       session_id: ctx.actor.sessionId, ran: outcome.ran, error: outcome.error ?? null, findings: findings.length,
-      withdrawn: outcome.withdrawn.length, doubted: outcome.doubted.length,
-      via: decided ? "decision" : "llm", ...(mode === "live" && !decided ? { decision_fallback: plan ? "mostly_withdrawn" : "over_budget" } : {}),
+      withdrawn: outcome.withdrawn.length, doubted: outcome.doubted.length, via, ...(fallback ? { decision_fallback: fallback } : {}),
     }, "github_review.finding_check");
     return outcome;
   }
 
-  /** The check by the decision model; null when it would withdraw most of the findings and the language model checks them instead. */
-  private decideFindings(ctx: Ctx, { runtime, target, plan }: FindingDecision, findings: Finding[]): Promise<FindingCheckOutcome | null> {
+  /**
+   * Which model makes the check, by the mode of the scenario `finding_check` (decision-finding-check.ts). Off: the language model. Shadow: the
+   * language model, with the decision model asked beside it. Live: the decision model, and the language model when the request is over the
+   * budget or the decision model leaves it to it (`fallback` says why).
+   */
+  private async checkByModel(
+    ctx: Ctx, input: FindingCheckInput, complete: NonNullable<ReviewDeps["completeFindingCheck"]>,
+  ): Promise<{ outcome: FindingCheckOutcome; via: "decision" | "llm"; fallback?: "over_budget" | DecisionFallback }> {
+    const decisions = this.deps.decisions;
+    const mode = decisions?.runtime.mode("finding_check") ?? "off";
+    const plan = decisions && mode !== "off" ? planDecisionFindingCheck(input) : null;
+    const decision = decisions && plan ? { ...decisions, plan } : null;
+    const decided = mode === "live" && decision ? await this.decideFindings(ctx, decision, input.findings) : null;
+    if (decided && typeof decided !== "string") return { outcome: decided, via: "decision" };
+    const fallback = decided ?? (mode === "live" ? "over_budget" : undefined);
+    const outcome = await this.llmCheckFindings(ctx, input, complete, mode === "shadow" ? decision : null);
+    return { outcome, via: "llm", ...(fallback ? { fallback } : {}) };
+  }
+
+  /** The check by the decision model, or why the language model has to make it instead. */
+  private decideFindings(ctx: Ctx, { runtime, target, plan }: FindingDecision, findings: Finding[]): Promise<FindingCheckOutcome | DecisionFallback> {
     return runDecisionFindingCheck(plan, findings, (request) => runtime.ask("finding_check", target(ctx.actor.requesterUserId), request, { timeoutMs: DECISION_FINDING_TIMEOUT_MS }));
   }
 
