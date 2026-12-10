@@ -216,8 +216,8 @@ release version, and its `appVersion` stays `latest`.
   has no file roots, and envd answers `GET /api/metrics` to such a token. The Router exports the newest sample of each
   sandbox in its cluster on `/metrics`, one series per sandbox Pod (`sandbox_cpu_used_percent`,
   `sandbox_memory_used_bytes`, `sandbox_gpu_busy_percent` and others, labelled by `sandbox_id`, `namespace`, `pod` and
-  `user_id`, and `sandbox_usage_list_failed`) for the Sandbox CRs of its session store and the sandbox Workload Pods, in
-  its admitted namespaces, whose Workload id label equals their session id.
+  `user_id`, and `sandbox_usage_list_failed`) for the Sandbox CRs of its session store whose Pod is running and ready
+  and the sandbox Workload Pods, in its admitted namespaces, whose Workload id label equals their session id.
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node

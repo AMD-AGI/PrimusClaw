@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -62,6 +63,30 @@ func pickEnvDPod(pods []corev1.Pod) *corev1.Pod {
 		}
 	}
 	return first
+}
+
+// PodReady reports whether the Pod namespace/name is running and ready with an
+// IP and is not being deleted. A missing Pod is not ready.
+func (f *PodAddressFinder) PodReady(ctx context.Context, namespace, name string) (bool, error) {
+	if f == nil || f.client == nil {
+		return false, fmt.Errorf("pod address client is not configured")
+	}
+	var pod corev1.Pod
+	if err := f.client.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, &pod); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil || pod.Status.PodIP == "" {
+		return false, nil
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return c.Status == corev1.ConditionTrue, nil
+		}
+	}
+	return false, nil
 }
 
 // SandboxPod is one envd Pod of a running sandbox in this cluster.
