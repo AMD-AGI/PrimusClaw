@@ -79,7 +79,7 @@ review and the merge and who is the reviewer of record, and whose own standing a
    `config.acting_as` or when it is neither a boolean nor null (null and absent are false), and a stored value that is
    not a boolean reads as true.
 2. From then on every turn of that session is offered an MCP server named `github_review`
-   (reserved: a request cannot replace it) with five tools, hosted by the API at
+   (reserved: a request cannot replace it) with six tools, hosted by the API at
    `POST /v1/internal/github-review/mcp`. Brain calls it with a token signed by the API
    (`CLAW_GITHUB_REVIEW_MCP_SECRET`) that names the session, its owner and `acting_as`; the
    route checks the session row again on every call.

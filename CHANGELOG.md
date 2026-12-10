@@ -134,7 +134,7 @@ release version, and its `appVersion` stays `latest`.
   idempotent (an entry sent again changes nothing), kept whole or not at all, and not read after 7 days. `gh_pr_get` counts the files a
   group could take in `coverage.groupable`, and the deep review instructions say to group tests and documents and to send a change of about
   50 files or more in batches. Schema: one new table, `claw_github_review_drafts`, created by `initDb` while the review is enabled. The
-  review tools gain a fifth tool (`gh_review_add_coverage`) and `coverage` entries gain `group`; a review that sends one `coverage` entry
+  review tools gain a sixth tool (`gh_review_add_coverage`) and `coverage` entries gain `group`; a review that sends one `coverage` entry
   per file in one call works as before. A held approval of a deep review now also records the digest of the change its coverage was checked
   against (in the held review's JSON, no schema change), and its confirmation is posted only against that change: if the same head commit
   comes with another diff by then (the base branch changed), the confirmation is `stale` (`coverage_stale`) and nothing is posted; a held
