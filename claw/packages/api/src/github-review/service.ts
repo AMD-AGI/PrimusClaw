@@ -22,11 +22,16 @@
  */
 import { createHash } from "node:crypto";
 import pino from "pino";
-import { IdentityCredentialRefusedError, IdentityUnavailableError, type ResolveCredentialRequest, type ResolvedCredential } from "@claw/utils";
+import {
+  IdentityCredentialRefusedError, IdentityUnavailableError, type DecisionRuntime, type DecisionTarget, type ResolveCredentialRequest, type ResolvedCredential,
+} from "@claw/utils";
 import { appOfRun, evaluateChecks, hasMergeQueueRule, requiredContextsFromBranch, requiredContextsFromRules, type ChecksVerdict, suiteOfRun, withWorkflows } from "./checks.js";
 import { checkCoverage, coverageFiles, coverageText, type CoverageCheck } from "./coverage.js";
 import { commentableLines } from "./diff.js";
-import { bodyWithNotes, runFindingCheck, type Finding, type FindingCheckOutcome } from "./finding-check.js";
+import {
+  DECISION_FINDING_TIMEOUT_MS, planDecisionFindingCheck, runDecisionFindingCheck, sameFindingOutcome, type DecisionFindingCheck,
+} from "./decision-finding-check.js";
+import { bodyWithNotes, runFindingCheck, type Finding, type FindingCheckInput, type FindingCheckOutcome } from "./finding-check.js";
 import { GithubClient, GithubError, GithubGraphqlError, parsePrRef, repoPath, type GithubAnswer, type PrRef } from "./github.js";
 import { LEGACY_REPO_CONFIG_STEM, LEGACY_RUN_MARKER_PREFIX } from "./legacy-names.js";
 import { MAX_FILES_READ, REPO_CONFIG_PATH, assessRisk, type InstructionChanges, diffNotSent, normaliseJudgement, parseRepoConfig, type RepoConfig, type ReviewerJudgement, type RiskFile, type RiskResult } from "./risk.js";
@@ -136,7 +141,15 @@ export interface ReviewDeps {
    * of the person who asked for the review. Without it, or with `findingCheck` off, findings are posted as the reviewer wrote them.
    */
   completeFindingCheck?: (call: { system: string; prompt: string }, signal: AbortSignal, requesterUserId: string) => Promise<string>;
+  /**
+   * The decision models (decision-finding-check.ts) and the credentials a call is made with for the person who asked for the review.
+   * With the scenario `finding_check` off, or without this, the check is made as `completeFindingCheck` makes it.
+   */
+  decisions?: { runtime: DecisionRuntime; target: (requesterUserId: string) => DecisionTarget };
 }
+
+/** The decision models and the request they are asked for one review's findings (`ReviewDeps.decisions`). */
+type FindingDecision = NonNullable<ReviewDeps["decisions"]> & { plan: DecisionFindingCheck };
 
 /** What a re-review is given of the review before it: the head it read and its findings, each with the thread GitHub opened for it. */
 export interface ReviewContinuation {
@@ -1921,16 +1934,47 @@ export class GithubReview {
     if (!ctx.settings.findingCheck || !complete || findings.length === 0) {
       return { ran: false, error: findings.length ? "off" : undefined, blocking: findings.filter((f) => f.blocking), nonBlocking: notes, demoted: [], withdrawn: [], doubted: [] };
     }
-    const outcome = await runFindingCheck((call, signal) => complete(call, signal, ctx.actor.requesterUserId), {
+    const input: FindingCheckInput = {
       intent: `${clip(pr.title, 300)}\n\n${clip(pr.body, 8000)}`.trim(),
       files: changed.map((f) => ({ path: f.path, previousPath: f.previousPath, patch: f.patch })),
       findings,
-    });
+    };
+    const decisions = this.deps.decisions;
+    const mode = decisions?.runtime.mode("finding_check") ?? "off";
+    const plan = decisions && mode !== "off" ? planDecisionFindingCheck(input) : null;
+    const decision = decisions && plan ? { ...decisions, plan } : null;
+    const decided = decision && mode === "live" ? await this.decideFindings(ctx, decision, findings) : null;
+    const outcome = decided ?? await this.llmCheckFindings(ctx, input, complete, mode === "shadow" ? decision : null);
     (this.deps.logger ?? logger).info({
       session_id: ctx.actor.sessionId, ran: outcome.ran, error: outcome.error ?? null, findings: findings.length,
       withdrawn: outcome.withdrawn.length, doubted: outcome.doubted.length,
+      via: decided ? "decision" : "llm", ...(mode === "live" && !decided ? { decision_fallback: plan ? "mostly_withdrawn" : "over_budget" } : {}),
     }, "github_review.finding_check");
     return outcome;
+  }
+
+  /** The check by the decision model; null when it would withdraw most of the findings and the language model checks them instead. */
+  private decideFindings(ctx: Ctx, { runtime, target, plan }: FindingDecision, findings: Finding[]): Promise<FindingCheckOutcome | null> {
+    return runDecisionFindingCheck(plan, findings, (request) => runtime.ask("finding_check", target(ctx.actor.requesterUserId), request, { timeoutMs: DECISION_FINDING_TIMEOUT_MS }));
+  }
+
+  /**
+   * The check by the language model. With a `shadow` decision the decision model is asked beside it and only compared: the call starts now and
+   * is never waited for, and is left out when the language model's check did not run, which leaves nothing to compare with.
+   */
+  private llmCheckFindings(
+    ctx: Ctx, input: FindingCheckInput, complete: NonNullable<ReviewDeps["completeFindingCheck"]>, shadow: FindingDecision | null,
+  ): Promise<FindingCheckOutcome> {
+    const checked = runFindingCheck((call, signal) => complete(call, signal, ctx.actor.requesterUserId), input);
+    if (shadow) {
+      const { runtime, target, plan } = shadow;
+      const ran = checked.then((o) => { if (!o.ran) throw new Error("the language model's check did not run"); return o; });
+      runtime.shadow(
+        "finding_check", target(ctx.actor.requesterUserId), plan.request, ran,
+        (answered, existing) => sameFindingOutcome(plan.read(answered), existing), { timeoutMs: DECISION_FINDING_TIMEOUT_MS },
+      );
+    }
+    return checked;
   }
 
   /** The notes with their line taken from the code they quote, where the diff shows it (relocate.ts); the rest as given. */

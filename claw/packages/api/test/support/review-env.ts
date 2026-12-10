@@ -107,7 +107,7 @@ export async function reviewEnv(
   over: {
     actor?: Partial<ReviewActor>; cred?: Partial<ResolvedCredential>; reviewed?: boolean; approved?: boolean;
     /** What a review item adds to the service (`continuationOf`, `recordPosted`, `sessionStopped`). */
-    deps?: Pick<ReviewDeps, "continuationOf" | "recordPosted" | "sessionStopped" | "completeFindingCheck">;
+    deps?: Pick<ReviewDeps, "continuationOf" | "recordPosted" | "sessionStopped" | "completeFindingCheck" | "decisions" | "logger">;
     /**
      * `auto` (the default): a review submitted without `coverage` is given one that reviewed every changed file of the fake pull request,
      * so a test about another gate is not refused for coverage. `strict` passes the arguments as the test wrote them.
