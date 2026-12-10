@@ -268,12 +268,27 @@ func (c *K8sSandboxCreator) CreateSandbox(
 	user *UserIdentity,
 	overrides *SandboxOverrides,
 ) (*SandboxResult, error) {
-	// Look up CodeInterpreter
+	return c.CreateSandboxIn(ctx, ciName, namespace, namespace, sessionID, user, overrides)
+}
+
+// CreateSandboxIn creates a Sandbox in sandboxNamespace from the CodeInterpreter
+// ciName in templateNamespace and waits for its Pod, as CreateSandbox does.
+// A WarmPool is used only when both namespaces are the same.
+func (c *K8sSandboxCreator) CreateSandboxIn(
+	ctx context.Context,
+	ciName string,
+	templateNamespace string,
+	sandboxNamespace string,
+	sessionID string,
+	user *UserIdentity,
+	overrides *SandboxOverrides,
+) (*SandboxResult, error) {
+	namespace := sandboxNamespace
 	ci := &runtimev1alpha1.CodeInterpreter{}
 	if err := c.client.Get(ctx,
-		types.NamespacedName{Name: ciName, Namespace: namespace}, ci); err != nil {
+		types.NamespacedName{Name: ciName, Namespace: templateNamespace}, ci); err != nil {
 		if k8serrors.IsNotFound(err) {
-			return nil, fmt.Errorf("%w: CodeInterpreter %q not found in namespace %q", ErrTemplateNotFound, ciName, namespace)
+			return nil, fmt.Errorf("%w: CodeInterpreter %q not found in namespace %q", ErrTemplateNotFound, ciName, templateNamespace)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
 	}
@@ -288,7 +303,7 @@ func (c *K8sSandboxCreator) CreateSandbox(
 
 	var result *SandboxResult
 	var err error
-	if ci.Spec.WarmPoolSize != nil && *ci.Spec.WarmPoolSize > 0 {
+	if ci.Spec.WarmPoolSize != nil && *ci.Spec.WarmPoolSize > 0 && templateNamespace == sandboxNamespace {
 		result, err = c.createViaClaim(ctx, ci, sandboxName, sessionID, user, overrides)
 	} else {
 		result, err = c.createDirect(ctx, ci, sandboxName, namespace, sessionID, user, overrides)

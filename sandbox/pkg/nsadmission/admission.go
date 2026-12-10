@@ -18,12 +18,12 @@
 // 403 says the sandbox may exist but this deployment will not serve it, which
 // such clients treat as "unknown" and leave alone.
 //
-// On the Router's /v1/namespaces/:namespace routes, every request is judged by
-// the URL namespace before any session lookup or proxying, and a request with
-// a session ID is judged again by the namespace the session's sandbox actually
-// lives in, after the lookup and before anything reaches the sandbox; the URL
-// namespace is not compared with it, because existing clients name a default
-// namespace in the URL whatever namespace the session lives in. The Workload
+// On the Router's /v1/namespaces/:namespace routes, a request without a
+// session ID is judged by the URL namespace before anything else. A request
+// with a session ID is judged by the namespace the session's sandbox actually
+// lives in, after the lookup and before anything reaches the sandbox; its URL
+// namespace is not judged, because existing clients name a default namespace
+// in the URL whatever namespace the session lives in. The Workload
 // Manager applies the check to template create/get/update/delete, to the
 // routes keyed by session ID (get and patch a session's policy, read its
 // logs), judged by the namespace the session lives in, and filters the session

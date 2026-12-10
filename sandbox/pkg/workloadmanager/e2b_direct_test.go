@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -56,7 +57,7 @@ func TestE2BCreateWithoutSafeBuildsSandboxFromTemplate(t *testing.T) {
 	var created []*sandboxv1alpha1.Sandbox
 	s, st := directServer(t, &created)
 	_, err := s.Create(context.Background(), e2b.CreateRequest{
-		SandboxID: "sbx-direct1", TemplateID: "tmpl", Namespace: "agent-sandbox-system",
+		SandboxID: "sbx-direct1", TemplateID: "tmpl", Namespace: "agent-sandbox-system", Workspace: "lab",
 		Timeout: 30 * time.Minute, UserID: "u1", UserName: "user one",
 		Env:    map[string]string{"FOO": "bar"},
 		Labels: map[string]string{"team": "primus-claw"},
@@ -68,6 +69,9 @@ func TestE2BCreateWithoutSafeBuildsSandboxFromTemplate(t *testing.T) {
 		t.Fatalf("created %d Sandboxes, want 1", len(created))
 	}
 	sb := created[0]
+	if sb.Namespace != "lab" {
+		t.Fatalf("sandbox namespace = %q, want the workspace namespace", sb.Namespace)
+	}
 	if got := sb.Annotations[sessionIDAnnotationKey]; got != "sbx-direct1" {
 		t.Fatalf("session-id annotation = %q, want the E2B sandbox id", got)
 	}
@@ -103,7 +107,7 @@ func TestE2BCreateWithoutSafeRefusesSafeOnlyFields(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var created []*sandboxv1alpha1.Sandbox
 			s, _ := directServer(t, &created)
-			req.SandboxID, req.TemplateID, req.Namespace = "sbx-direct2", "tmpl", "agent-sandbox-system"
+			req.SandboxID, req.TemplateID, req.Namespace, req.Workspace = "sbx-direct2", "tmpl", "agent-sandbox-system", "lab"
 			_, err := s.Create(context.Background(), req)
 			var op *grant.OpError
 			if !errors.As(err, &op) || op.Status != http.StatusBadRequest || op.Reason != "safe_backend_required" {
@@ -113,5 +117,92 @@ func TestE2BCreateWithoutSafeRefusesSafeOnlyFields(t *testing.T) {
 				t.Fatal("a refused create reached the cluster")
 			}
 		})
+	}
+}
+
+// runningDirectServer returns a Server without the SaFE Workload client whose
+// Kubernetes client starts a running, ready Pod for each Sandbox it creates.
+func runningDirectServer(t *testing.T) (*Server, store.Store, ctrlclient.Client) {
+	t.Helper()
+	ci := &runtimev1alpha1.CodeInterpreter{
+		ObjectMeta: metav1.ObjectMeta{Name: "tmpl", Namespace: "agent-sandbox-system"},
+		Spec: runtimev1alpha1.CodeInterpreterSpec{
+			AuthMode: runtimev1alpha1.AuthModeNone,
+			Template: &runtimev1alpha1.CodeInterpreterSandboxTemplate{FromImage: "python:3.11"},
+		},
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(policyRollbackScheme(t)).
+		WithObjects(ci).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, cl ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+				if err := cl.Create(ctx, obj, opts...); err != nil {
+					return err
+				}
+				sb, ok := obj.(*sandboxv1alpha1.Sandbox)
+				if !ok {
+					return nil
+				}
+				return cl.Create(ctx, &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: sb.Name, Namespace: sb.Namespace,
+						Labels: map[string]string{sandboxNameLabelKey: sb.Name},
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning, PodIP: "10.0.0.9",
+						ContainerStatuses: []corev1.ContainerStatus{{Name: "main", Ready: true}},
+					},
+				})
+			},
+		}).
+		Build()
+	st := store.NewMemoryStore()
+	return New(DefaultConfig(), st).WithK8s(&K8sSandboxCreator{client: c}), st, c
+}
+
+func TestE2BCreateWithoutSafeShutsDownAtTheRunningExpiry(t *testing.T) {
+	s, st, c := runningDirectServer(t)
+	ctx := context.Background()
+	res, err := s.Create(ctx, e2b.CreateRequest{
+		SandboxID: "sbx-direct3", TemplateID: "tmpl", Namespace: "agent-sandbox-system", Workspace: "lab",
+		Timeout: 5 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if res.Namespace != "lab" {
+		t.Fatalf("result namespace = %q, want the workspace namespace", res.Namespace)
+	}
+	info, err := st.GetSandboxBySessionID(ctx, "sbx-direct3")
+	if err != nil {
+		t.Fatalf("session record: %v", err)
+	}
+	if info.Namespace != "lab" {
+		t.Fatalf("session namespace = %q, want the workspace namespace", info.Namespace)
+	}
+	sb := &sandboxv1alpha1.Sandbox{}
+	if err := c.Get(ctx, ctrlclient.ObjectKey{Namespace: "lab", Name: res.SandboxName}, sb); err != nil {
+		t.Fatalf("get sandbox: %v", err)
+	}
+	if sb.Spec.ShutdownTime == nil {
+		t.Fatal("sandbox has no shutdown time")
+	}
+	if gap := info.ExpiresAt.Sub(sb.Spec.ShutdownTime.Time); gap > time.Second || gap < -time.Second {
+		t.Fatalf("shutdown time %v is %v before the session expiry %v", sb.Spec.ShutdownTime.Time, gap, info.ExpiresAt)
+	}
+}
+
+func TestE2BCreateWithoutSafeRequiresAWorkspace(t *testing.T) {
+	var created []*sandboxv1alpha1.Sandbox
+	s, _ := directServer(t, &created)
+	_, err := s.Create(context.Background(), e2b.CreateRequest{
+		SandboxID: "sbx-direct4", TemplateID: "tmpl", Namespace: "agent-sandbox-system",
+	})
+	var op *grant.OpError
+	if !errors.As(err, &op) || op.Status != http.StatusBadRequest || op.Reason != "workspace_required" {
+		t.Fatalf("err = %v, want 400 workspace_required", err)
+	}
+	if len(created) != 0 {
+		t.Fatal("a refused create reached the cluster")
 	}
 }

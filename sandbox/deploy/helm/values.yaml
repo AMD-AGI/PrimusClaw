@@ -51,7 +51,8 @@ controlplane:
     # Empty refuses every label.* key.
     e2bLabelKeyPrefixes: ""
     # Where E2B sandboxes run (SANDBOX_BACKEND): "safe" creates SaFE Workloads;
-    # "direct" creates Sandbox CRs from the template in this cluster without SaFE.
+    # "direct" creates Sandbox CRs in the workspace namespace from the template in
+    # this cluster without SaFE.
     sandboxBackend: "safe"
     # Extra CA anchors for sandboxes whose egress sits behind a TLS-intercepting
     # proxy, supplied per environment instead of baked into an image.

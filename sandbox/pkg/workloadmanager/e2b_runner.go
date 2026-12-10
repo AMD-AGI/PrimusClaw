@@ -101,6 +101,9 @@ func (s *Server) Create(ctx context.Context, req e2b.CreateRequest) (e2b.CreateR
 		podIP = result.PodIP
 		sandboxName = result.SandboxName
 		sandboxKind = result.Kind
+		if result.Namespace != "" {
+			namespace = result.Namespace
+		}
 		if result.PodPort > 0 {
 			port = result.PodPort
 		}
@@ -109,6 +112,14 @@ func (s *Server) Create(ctx context.Context, req e2b.CreateRequest) (e2b.CreateR
 
 	// The lifetime counts from the time the sandbox is running, not from the create.
 	running := time.Now()
+	if s.workloads == nil && s.k8s != nil {
+		if err := s.k8s.SetShutdownTime(ctx, namespace, sandboxName, running.Add(ttl)); err != nil {
+			_ = s.deleteSandboxAndSession(context.WithoutCancel(ctx), &store.SandboxInfo{
+				Kind: sandboxKind, SessionID: req.SandboxID, SandboxName: sandboxName, Namespace: namespace,
+			}, "e2b-create-failed")
+			return e2b.CreateResult{}, err
+		}
+	}
 	info := &store.SandboxInfo{
 		Kind:         sandboxKind,
 		SessionID:    req.SandboxID,
@@ -170,12 +181,16 @@ func safeOnlyField(req e2b.CreateRequest) string {
 	return ""
 }
 
-// createDirect builds a Sandbox CR from the template of req when no SaFE
-// Workload client is configured. The session-id annotation is the E2B sandbox
-// id. Priority and node labels are not applied.
+// createDirect builds a Sandbox CR in the workspace namespace of req from the
+// template in req.Namespace when no SaFE Workload client is configured. The
+// session-id annotation is the E2B sandbox id. Priority and node labels are
+// not applied.
 func (s *Server) createDirect(ctx context.Context, req e2b.CreateRequest, ttl time.Duration) (*SandboxResult, error) {
 	if field := safeOnlyField(req); field != "" {
 		return nil, grant.Op(http.StatusBadRequest, "safe_backend_required", field+" needs the SaFE Workload backend")
+	}
+	if req.Workspace == "" {
+		return nil, grant.Op(http.StatusBadRequest, "workspace_required", "the direct backend runs a sandbox in its workspace namespace")
 	}
 	overrides := &SandboxOverrides{
 		Environment:        req.Env,
@@ -183,7 +198,7 @@ func (s *Server) createDirect(ctx context.Context, req e2b.CreateRequest, ttl ti
 		MaxSessionDuration: ttl.String(),
 	}
 	user := &UserIdentity{UserID: req.UserID, UserName: req.UserName}
-	result, err := s.k8s.CreateSandbox(ctx, req.TemplateID, req.Namespace, req.SandboxID, user, overrides)
+	result, err := s.k8s.CreateSandboxIn(ctx, req.TemplateID, req.Namespace, req.Workspace, req.SandboxID, user, overrides)
 	status := "success"
 	if err != nil {
 		status = "failed"
