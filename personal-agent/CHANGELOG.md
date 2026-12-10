@@ -15,7 +15,13 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
-## Unreleased
+## 0.15.7
+
+A patch release over [0.15.6](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.6). A reviewer whose GitHub connection GitHub refused is no longer reported as an outage: the person who asked is told whose connection was refused and that asking again will not help, and the reviewer is sent the fixed steps to mend it, in English and Chinese, once a day (#1037). A decision model can read a review request, a 1:1 message about the confirmation setting and an answer to what waits beside the model that reads them, off by default and in shadow first (#1042). The image carries the patched Debian packages of CVE-2026-53613 and CVE-2026-136270 (#1034) and the lock file takes fast-xml-parser 5.12.1 (#990). What the packages export only grows (the names #1042 adds are listed in its entry), the store is unchanged, and there are two new settings: `PA_DECISION_MODEL` (empty, the default: nothing is sent to a decision model and the worker behaves as before) and `PA_DECISION_LIVE` (read at start-up whatever `PA_DECISION_MODEL` is: a name in it that is not one of `review_intent`, `review_mode` and `review_answer` stops the worker).
+
+**Connector:** nothing is needed. **Claw:** the refused-connection text needs `claw-v0.7.1`, the first Claw that answers `403 reviewer_credential_refused`; an older Claw answers `503 pr_check_unavailable` for it and the worker reads that as before. This worker against `claw-v0.7.0` or older shows no new text. A Claw of 0.7.1 or later with a worker older than 0.15.7 shows the asker "PrimusClaw did not accept the request" for a refused connection, so roll the worker with it. The decision model needs nothing of Claw or the connector, and a gateway that serves System One requests.
+
+**Incompatible:** none.
 
 ### Added
 
@@ -32,6 +38,21 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   optional fifth parameter `facts` of `IntentReader.read` and the new types `RequestFacts` and `ListedPerson`, `DECISION_SCENARIOS` and
   `DecisionScenario`, `modelWritten`, `pullsWritten`, the optional fields `decisionModel` and `decisionLive` of `GithubReviewSettings`, and in runtime `SystemOneClient`,
   `DecisionIntentReader`, `intentReaderOf` and `DECISION_MS`. Needs nothing of Claw or the connector, and a gateway that serves System One requests.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: a reviewer whose GitHub connection GitHub refused (a 401 or 403 on every read of their pull requests, for example an
+  organization that has not authorized the "GitHub CLI" device-flow application) was reported to the person who asked for a review as "temporarily
+  unavailable", and a model asked how to mend it wrote steps of its own. Claw's pull request check now answers `403 reviewer_credential_refused`
+  (`data.github_status`, `data.reviewer`) for such a connection instead of `503 pr_check_unavailable`; the worker tells the asker whose connection was refused
+  and that asking again will not help, and sends the reviewer, in their own chat once a day, the fixed steps in English and Chinese: send `/github bind`
+  (after `/github unbind` when it says GitHub is already connected), then authorize the organization on GitHub's page (or under Settings > Applications >
+  Authorized OAuth Apps > GitHub CLI > Organization access). Needs `claw-v0.7.1` for Claw to answer with the new code; an older Claw is read as before. (#1037)
+
+### Changed
+
+- The `personal-agent-teams` image installs the patched Debian packages of util-linux 2.38.1-5+deb12u4 and its libraries (CVE-2026-53613) and libc6
+  2.36-9+deb12u15 (CVE-2026-136270) even when the pinned base image does not carry them yet (#1034), and the lock file takes fast-xml-parser 5.12.1 (#990).
 
 ## 0.15.6
 
