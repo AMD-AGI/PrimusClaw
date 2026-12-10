@@ -253,7 +253,11 @@ A person who is not signed in gets the sign-in card and the message goes on by i
 in a group chat, and nothing without a forwarded file. Every Graph request is a GET. The sign-in
 goes through the Azure Bot's OAuth connection (provider "Azure Active Directory v2", an app registration of its own; the
 bot's managed identity does not change): the worker asks the Bot Framework token service for the person's token each time
-it needs one and never stores it. The Teams ingress passes the two sign-in invokes (`signin/verifyState`,
+it needs one and never stores it. The connection must grant the delegated scopes `Chat.Read`, `Files.Read.All` and
+`User.Read` (with `openid`, `profile` and `offline_access`). `User.Read` is what `/graph signin` checks a held token with
+(`GET /me`): a token Graph answers 403 there is "signed in, but missing a permission", and the person is told to ask for
+`User.Read` to be granted. At most 1000 people can have a forwarded message waiting for their sign-in at once; one more
+is told so and their message goes on without its files. The Teams ingress passes the two sign-in invokes (`signin/verifyState`,
 `signin/tokenExchange`) to the worker. The app package needs the token service in its `validDomains`
 (`token.botframework.com`).
 

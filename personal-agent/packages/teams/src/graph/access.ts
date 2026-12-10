@@ -51,7 +51,10 @@ const CARD_COOLDOWN_MS = 10_000;
 /** A finished sign-in is confirmed once: Teams may send its invoke more than once (a client each). */
 const CONFIRM_ONCE_MS = 60_000;
 const BOT_PREFIX = /^28:/u;
-/** A message that waits for its sender's sign-in is kept this long, and for at most this many people at once (in memory only). */
+/**
+ * A message that waits for its sender's sign-in is kept this long, and for at most this many people at once (in memory only).
+ * At that many a new sender is told and refused: no message whose card promised to go on with it is dropped for them.
+ */
 const HOLD_MS = 10 * 60_000;
 const MAX_HELD = 1000;
 
@@ -238,7 +241,17 @@ export class GraphAccess implements DelegatedAccess {
     if (resolved.kind === "files") return { owner, info: resolved.info };
     const unsigned = { owner, info: this.parts.files.unsigned(refs) };
     if (this.resuming.has(who.channelUserId)) return unsigned; // (the sign-in just done did not hold: told, not asked for again)
-    this.hold(who, body);
+    if (!this.hold(who, body)) {
+      // (as many people wait as are kept: this one is told, and the message goes on without its files; no card, as it could not be held)
+      this.logger.warn("a message could not be held for a sign-in: too many wait");
+      try {
+        await this.say(body, who, (said) => said.holdFull);
+      } catch (error) {
+        if (!isUndelivered(error)) throw error;
+        this.logger.warn("the notice that the message could not be held was not delivered", { error: error.name });
+      }
+      return unsigned;
+    }
     try {
       // (a refused sign-in the service could not clear stays there: its card is not held back by the cooldown of one posted a moment ago)
       await this.offerCard(body, who, true, true, resolved.stays);
@@ -257,13 +270,20 @@ export class GraphAccess implements DelegatedAccess {
     return "waiting";
   }
 
-  private hold(who: Who, body: JsonObject): void {
-    this.held.delete(who.channelUserId); // (re-inserted below: the Map keeps the oldest first)
-    this.held.set(who.channelUserId, { body, at: this.parts.clock.monotonicMs() });
-    if (this.held.size > MAX_HELD) {
-      const [oldest] = this.held.keys();
-      if (oldest !== undefined) this.held.delete(oldest);
+  /**
+   * Holds `body` for `who`, replacing the message they already wait with. False when as many people wait as `MAX_HELD` and this
+   * one is not among them: nobody's message is dropped for them, except the oldest one, once it waited too long to be read anyway.
+   */
+  private hold(who: Who, body: JsonObject): boolean {
+    const now = this.parts.clock.monotonicMs();
+    if (!this.held.has(who.channelUserId) && this.held.size >= MAX_HELD) {
+      const [oldest] = this.held.entries(); // (the Map keeps the oldest first)
+      if (oldest === undefined || now - oldest[1].at < HOLD_MS) return false;
+      this.held.delete(oldest[0]);
     }
+    this.held.delete(who.channelUserId); // (re-inserted below: the Map keeps the oldest first)
+    this.held.set(who.channelUserId, { body, at: now });
+    return true;
   }
 
   /**
@@ -333,7 +353,9 @@ export class GraphAccess implements DelegatedAccess {
     } catch (error) {
       if (!(error instanceof TokenServiceError || error instanceof GraphError)) throw error;
       this.logger.warn("the sign-in could not be offered", { error: errorName(error), status: error.status });
-      await this.say(body, who, (said) => said.signInStatusUnknown);
+      // (Graph answered 403 to the token on /me: signed in, but the connection did not grant User.Read; not "could not reach")
+      const missing = error instanceof GraphError && error.status === 403;
+      await this.say(body, who, (said) => (missing ? said.signInMissingPermission : said.signInStatusUnknown));
     }
   }
 

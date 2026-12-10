@@ -29,6 +29,12 @@ export const graphText = defineCatalog({
       "I could not sign you out just now. Send /graph signout again; you can also remove my access in the app " +
       "permissions of your Microsoft account.",
     signInStatusUnknown: "I could not reach Microsoft's sign-in service just now. Try again in a minute.",
+    signInMissingPermission:
+      "You are signed in with Microsoft, but the sign-in lacks a permission I need (User.Read), so I cannot use it. " +
+      "Tell whoever runs me: the Microsoft connection has to grant User.Read.",
+    holdFull:
+      "Too many people are waiting to sign in with Microsoft just now, so I could not keep your forwarded message until " +
+      "you sign in. I went on without its files: try again in a few minutes.",
     inOneToOne: "Microsoft sign-in is done in a 1:1 chat with me: open one and send /graph signin.",
     unlinkSignedOut: " Your Microsoft sign-in was cleared too.",
     unlinkNotSignedOut: " I could not clear your Microsoft sign-in; send /graph signout to try again.",
@@ -49,6 +55,9 @@ export const graphText = defineCatalog({
     signOutFailed:
       "我刚才没能帮你退出登录。再发一次 /graph signout；你也可以在 Microsoft 账号的应用权限里移除我的访问。",
     signInStatusUnknown: "我刚才连不上 Microsoft 的登录服务。请一分钟后再试。",
+    signInMissingPermission:
+      "你已用 Microsoft 登录，但这次登录缺少我需要的权限（User.Read），我没法使用它。请告诉负责运行我的人：Microsoft 连接需要授予 User.Read。",
+    holdFull: "现在等待 Microsoft 登录的人太多，我没能保留你转发的消息等你登录。我已先不带文件处理它：请几分钟后再试。",
     inOneToOne: "Microsoft 登录在和我的 1:1 聊天里完成：打开一个聊天，发 /graph signin。",
     unlinkSignedOut: " 你的 Microsoft 登录也已清除。",
     unlinkNotSignedOut: " 我没能清除你的 Microsoft 登录；发 /graph signout 重试。",

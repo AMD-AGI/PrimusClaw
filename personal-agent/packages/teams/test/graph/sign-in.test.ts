@@ -88,6 +88,25 @@ test("Graph that cannot be reached when the sign-in is checked is 'could not loo
   assert.deepEqual(r.outbox.texts, ["I could not reach Microsoft's sign-in service just now. Try again in a minute."]);
 });
 
+test("a token Graph answers 403 on GET /me (the connection did not grant User.Read) is 'signed in but missing a permission': said so, no card, the sign-in left alone", async () => {
+  const r = rig();
+  r.fake.signedIn.set(TEAMS_USER, "graph-token-0");
+  r.graphApi.valid.add("graph-token-0"); // (Graph knows the token; it is /me the connection's permissions do not cover)
+  r.graphApi.meStatus = 403;
+  await r.handle(dm("/graph signin"));
+  assert.equal(r.outbox.cards.length, 0);
+  assert.equal(r.fake.signedIn.has(TEAMS_USER), true); // (not cleared: signing in again would not give the permission)
+  assert.equal(r.outbox.texts.length, 1);
+  assert.match(r.outbox.texts[0] ?? "", /signed in with Microsoft, but .*User\.Read/u);
+  assert.ok(!/could not reach/u.test(r.outbox.texts[0] ?? ""));
+  const zh = rig();
+  zh.fake.signedIn.set(TEAMS_USER, "graph-token-0");
+  zh.graphApi.valid.add("graph-token-0");
+  zh.graphApi.meStatus = 403;
+  await zh.handle(dm("/graph signin", { locale: "zh-CN" }));
+  assert.match(zh.outbox.texts[0] ?? "", /已用 Microsoft 登录，但.*User\.Read/u);
+});
+
 test("a second request inside the cooldown does not post a second card", async () => {
   const r = rig();
   await r.handle(dm("/graph signin", { id: "m1" }));

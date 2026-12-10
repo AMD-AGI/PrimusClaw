@@ -45,7 +45,7 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   message as a file, through the same type allowlist and 25 MB cap as any sent file; one that is refused is said not to be passed on, with the reason
   (`[file not passed on: name, reason]`). A person who is not signed in gets the sign-in card, and the message goes on by itself once they have signed in
   (held in memory only, the newest one, for ten minutes; `/graph signout` and `/unlink` drop it, and a restart of the worker loses it: the card says to forward it again). Every Graph request is a GET, nothing is read in a group
-  chat, and the token is asked for at the token service at each use. `/graph signin` says "already signed in" only when Graph accepts the token the service holds (`GET /me`); one Graph refuses is cleared and a new sign-in card is posted. `graph_file_read` and `graph_access_denied` record the outcomes with ids and a reason.
+  chat, and the token is asked for at the token service at each use. `/graph signin` says "already signed in" only when Graph accepts the token the service holds (`GET /me`, which needs the connection to grant `User.Read` besides `Chat.Read` and `Files.Read.All`; a 403 there is said as a missing permission); one Graph refuses is cleared and a new sign-in card is posted. At most 1000 messages wait for a sign-in; a sender beyond that is told and their message goes on without its files. `graph_file_read` and `graph_access_denied` record the outcomes with ids and a reason.
   Needs nothing of Claw or the connector.
   A channel adapter can offer such a sign-in through the new optional `Surface.delegated` (`DelegatedAccess`), and `ConnectContext` gives a surface
   `securityEvent`. Needs nothing of Claw or the connector.

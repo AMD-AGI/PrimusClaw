@@ -373,6 +373,60 @@ test("only the newest message that waits for a person's sign-in is read; one hel
   assert.equal(late.routed.length, 0);
 });
 
+test("at the cap of waiting messages a new sender is told and refused, and no message whose card promised to go on is dropped", async () => {
+  const r = rig();
+  const CAP = 1000; // (MAX_HELD in graph/access.ts)
+  const from = (i: number) => ({ id: `29:user-${String(i)}`, name: "Person", aadObjectId: `aad-${String(i)}` });
+  const forward = (i: number, id: string) => dm("", { id, from: from(i), attachments: [forwardedFile()] });
+  for (let i = 0; i < CAP; i++) await r.handle(forward(i, `held-${String(i)}`));
+  assert.equal(r.routed.length, 0);
+  assert.equal(r.outbox.cards.length, CAP);
+
+  await r.handle(forward(CAP, "one-too-many"));
+  // (the new sender is told, gets no card, and the message goes on without its files)
+  assert.equal(r.outbox.cards.length, CAP);
+  assert.match(r.outbox.texts.at(-1) ?? "", /Too many people are waiting to sign in with Microsoft/u);
+  assert.deepEqual(
+    r.routed.map((e) => e.id),
+    ["one-too-many"],
+  );
+  assert.deepEqual(message(r).files, []);
+  assert.deepEqual(
+    message(r).forwards?.map((f) => f.text),
+    ["the plan\n[file not passed on: you are not signed in to Microsoft: send /graph signin]"],
+  );
+
+  // (the first person's message is still held: their sign-in reads it)
+  r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
+  r.graphApi.files.set(DOC_LINK, { bytes: BYTES });
+  r.graphApi.valid.add(ISSUED);
+  r.fake.codes.set("123456", "29:user-0");
+  await r.handle({ ...signInInvoke("signin/verifyState", { state: "123456" }), from: from(0) });
+  assert.deepEqual(
+    r.routed.map((e) => e.id),
+    ["one-too-many", "held-0"],
+  );
+  assert.deepEqual(
+    message(r, 1).files.map((f) => f.name),
+    ["plan.docx"],
+  );
+
+  // (a person who already waits replaces their own message at the cap; the refused one is held once there is room)
+  await r.handle(forward(1, "held-1-again"));
+  assert.equal(r.outbox.cards.length, CAP); // (no new card: the cooldown of their own card holds)
+  await r.handle(forward(CAP, "now-fits"));
+  assert.equal(r.outbox.cards.length, CAP + 1);
+  assert.equal(r.routed.length, 2);
+  // (full again: refused; a message held too long makes room, being gone anyway)
+  await r.handle(forward(CAP + 1, "full-again"));
+  assert.equal(r.routed.length, 3);
+  assert.equal(r.outbox.cards.length, CAP + 1);
+  await r.clock.advance(10 * 60_000 + 1);
+  await r.handle(forward(CAP + 2, "late-comer"));
+  assert.equal(r.routed.length, 3);
+  assert.equal(r.outbox.cards.length, CAP + 2);
+});
+
 test("a sign-in after the held message was dropped for waiting too long says so: it does not say the message is being read", async () => {
   const r = rig();
   r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
