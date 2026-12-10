@@ -205,11 +205,18 @@ test("the steps say the same in both languages, and give no application, page or
       "AMD-AGI",
       "Authorize",
       "Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access",
-      "`/github auto-merge on`",
     ]) {
       assert.ok(steps.includes(must), `${lang}: ${must}`);
     }
-    for (const never of ["Clawy", "Configure SSO", "Tokens", "Personal access tokens (classic)"]) {
+    // (nor a setting that is not what mends this: auto-merge is a standing permission for colleagues, which these steps do not ask for)
+    for (const never of [
+      "Clawy",
+      "Configure SSO",
+      "Tokens",
+      "Personal access tokens (classic)",
+      "auto-merge",
+      "自动合入",
+    ]) {
       assert.ok(!steps.includes(never), `${lang}: ${never}`);
     }
   }

@@ -34,8 +34,7 @@ export const credentialRefusedText = defineCatalog({
       'and approve the code on GitHub\'s page. The page names the application "GitHub CLI"; that is expected.\n' +
       `2. On that GitHub page, if ${p.org} is listed under organization SSO, click Authorize next to ${p.org}.\n\n` +
       `Or, without reconnecting: on github.com open Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access and grant ${p.org}.\n\n` +
-      "A personal access token does not work for this: only the connection made with `/github bind` is used. " +
-      "Afterwards `/github status` shows whether auto-merge is still on; if it is off, send `/github auto-merge on`.",
+      "A personal access token does not work for this: only the connection made with `/github bind` is used.",
   },
   zh: {
     asked: (p) =>
@@ -50,8 +49,7 @@ export const credentialRefusedText = defineCatalog({
       "页面上的应用名是 “GitHub CLI”，这是正常的。\n" +
       `2. 在那个 GitHub 页面上，如果组织 SSO 下列出了 ${p.org}，点 ${p.org} 旁边的 Authorize。\n\n` +
       `或者不重新连接：在 github.com 打开 Settings > Applications > Authorized OAuth Apps > GitHub CLI > Organization access，给 ${p.org} 授权（Grant）。\n\n` +
-      "个人访问令牌（PAT）在这里不起作用：只使用 `/github bind` 建立的连接。" +
-      "之后 `/github status` 会显示自动合入是否仍开着；如果关了，请再发 `/github auto-merge on`。",
+      "个人访问令牌（PAT）在这里不起作用：只使用 `/github bind` 建立的连接。",
   },
 });
 
