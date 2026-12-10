@@ -208,15 +208,14 @@ test("the steps say the same in both languages, and give no application, page or
     ]) {
       assert.ok(steps.includes(must), `${lang}: ${must}`);
     }
-    // (nor a setting that is not what mends this: auto-merge is a standing permission for colleagues, which these steps do not ask for)
-    for (const never of [
-      "Clawy",
-      "Configure SSO",
-      "Tokens",
-      "Personal access tokens (classic)",
-      "auto-merge",
-      "自动合入",
-    ]) {
+    // (auto-merge is a standing permission for colleagues: named only as what `/github unbind` turns off, never as a step on its own)
+    const unbindLine = steps.split("\n").find((line) => line.includes("`/github unbind` "));
+    assert.ok(
+      unbindLine?.includes("`/github auto-merge on`"),
+      `${lang}: unbind says auto-merge must be turned on again`,
+    );
+    assert.equal(steps.split("`/github auto-merge on`").length, 2, `${lang}: auto-merge is named once`);
+    for (const never of ["Clawy", "Configure SSO", "Tokens", "Personal access tokens (classic)"]) {
       assert.ok(!steps.includes(never), `${lang}: ${never}`);
     }
   }
