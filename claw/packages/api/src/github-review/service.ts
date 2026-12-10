@@ -29,7 +29,7 @@ import { commentableLines } from "./diff.js";
 import { bodyWithNotes, runFindingCheck, type Finding, type FindingCheckOutcome } from "./finding-check.js";
 import { GithubClient, GithubError, GithubGraphqlError, parsePrRef, repoPath, type GithubAnswer, type PrRef } from "./github.js";
 import { LEGACY_REPO_CONFIG_STEM, LEGACY_RUN_MARKER_PREFIX } from "./legacy-names.js";
-import { MAX_FILES_READ, REPO_CONFIG_PATH, assessRisk, type InstructionChanges, diffNotSent, normaliseJudgement, parseRepoConfig, type RepoConfig, type ReviewerJudgement, type RiskFile, type RiskResult } from "./risk.js";
+import { MAX_FILES_READ, REPO_CONFIG_PATH, assessRisk, controlPathsChanged, type InstructionChanges, diffNotSent, normaliseJudgement, parseRepoConfig, type RepoConfig, type ReviewerJudgement, type RiskFile, type RiskResult } from "./risk.js";
 import { PAGE_MAX_CHARS, SECTIONS, conversationText, diffRanges, diffText, filesText, fitPage, isSection, type Comment, type Section } from "./pages.js";
 import { isReviewInstructionPath, selectReviewInstructions } from "./repo-skill.js";
 import { chooseReviewPath, reviewPathAdvice } from "./review-path.js";
@@ -198,6 +198,8 @@ interface PrInfo {
   merged: boolean;
   headSha: string;
   headRef: string;
+  /** The repository the head branch is in (`owner/name`, lower case): another repository for a fork's pull request; empty when GitHub did not say (a deleted fork). */
+  headRepo: string;
   baseRef: string;
   /** The base branch's tip when the pull request was read. */
   baseSha: string;
@@ -283,6 +285,9 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 const FILE_PAGE = 100;
 /** Pages of a head commit's check runs read (100 each); more than that is `truncated`, and not green. */
 const MAX_CHECK_RUN_PAGES = 5;
+/** The most pages of workflow runs held for approval that are read, 100 each, and the most runs one `gh_ci_approve` call approves. */
+const MAX_HELD_RUN_PAGES = 3;
+const MAX_CI_APPROVALS = 30;
 const MAX_REVIEW_COMMENTS = 30;
 const MAX_COMMENT_CHARS = 4000;
 const MAX_REVIEW_NOTES = 30;
@@ -503,6 +508,9 @@ export class GithubReview {
     const scope = continuation ? await this.continuationScope(ctx, ref, repo, pr, change, continuation) : null;
     const shown = scope && scope.scope !== "full" ? scope.files : change.files;
     const state = await this.readState(ctx, ref, pr, repo);
+    // CI that is not green may not have started at all: GitHub holds a fork's or an outside contributor's workflow runs until someone with write
+    // access approves them, and until then no check reports on the head. Said here so that the model does not wait for what cannot come.
+    const held = state.checks.green ? [] : await this.heldRunsOrNone(ctx, ref, pr);
     // At the base commit the head was compared with (instructionChanges), not wherever the branch is by now.
     const selected = await selectReviewInstructions(ctx.client, ref, pr.baseRef, pr.baseSha, ctx.settings.deepReview);
     // The deep review is also given the checks for the languages the change touches (review-rules.ts), whoever wrote the instructions.
@@ -534,6 +542,7 @@ export class GithubReview {
       checks: {
         // (the names are in `reasons`; the lists themselves stay out of the overview, whose room the diff needs)
         green: state.checks.green, reasons: state.checks.reasons, ...overviewChecks(state.checks.summary),
+        ...(held.length ? { awaiting_approval: held.length, awaiting_approval_note: awaitingApprovalNote(held.length) } : {}),
         ...(state.checks.summary.advisoryFailed.length ? {
           advisoryFailed: state.checks.summary.advisoryFailed,
           note: "advisoryFailed are checks the base branch does not require: they do not stop an approval or a merge, as on GitHub. Name them in the review body as not required; they are not findings by themselves.",
@@ -837,6 +846,190 @@ export class GithubReview {
       status: result.status, head_sha: headSha, ...result.detail, ...this.checkSummary(checked, coverage),
       ...(moved.length ? { moved_comments: moved } : {}), ...(repeated.length ? { said_in_body_as_still_open: repeated } : {}),
     };
+  }
+
+  /**
+   * `gh_ci_approve`: start the CI GitHub holds for approval on the pinned head, with the acting user's own account. A pull request from a
+   * fork or from an outside contributor has its workflow runs held until someone with write access approves them, and until then no
+   * check reports on the head, so no approval or merge can pass the CI gate. Whoever asked for the review is not the one GitHub asks:
+   * the person whose account reviews is, as it is for the review and the merge, so the account that wrote the pull request needs no
+   * write permission and this one needs it (GitHub refuses the approval otherwise).
+   *
+   * Approving runs the pull request's own code on the repository's CI, so it is gated like an approval of the pull request. The session
+   * has read this very head (and, on the sandbox path, run the second pass); the acting user has write permission; the change is whole
+   * (its file list was not cut) and touches none of the files that decide what CI is and with what rights it runs (`controlPathsChanged`:
+   * workflows, local actions, CI scripts, an action's definition anywhere), which a person reads on GitHub; and the approval is not one
+   * their review mode holds (the reviewer's `risk_judgement`, as `gh_review_submit` takes it). Where GitHub would merge the pull request by
+   * itself when the runs pass (auto-merge, the merge queue) it is also what an approval is there: refused for a session that asked for a
+   * review only, and held for the acting user as the assistant's reviews hold a merge. The head is read once more just before the write.
+   * A held one is refused, not asked: the person approves the runs on GitHub. Only the runs of this head that GitHub holds, and only of
+   * the `pull_request` event, are approved.
+   */
+  approveCi(actor: ReviewActor, args: Record<string, unknown>): Promise<ToolOutcome> {
+    return this.run(actor, "gh_ci_approve", args, async (ctx, ref) => {
+      const headSha = this.pinned(args.head_sha);
+      return ok(await this.oneAtATime(ctx, ref, () => this.approveHeldRuns(ctx, ref, headSha, args)), (t) => ctx.client.redact(t));
+    });
+  }
+
+  private async approveHeldRuns(ctx: Ctx, ref: PrRef, headSha: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const { repo, pr } = await this.load(ctx, ref);
+    this.requireOpen(pr);
+    this.requireHead(pr, headSha);
+    ctx.acc.headSha = pr.headSha;
+    if (!repo.push) {
+      throw new Refusal("no_write_permission", `${ctx.cred.login} has no write permission on ${repo.fullName}, and GitHub lets only an account with write permission approve workflow runs`);
+    }
+    // The same two steps an approval is made after: this head was read by this session, and the second pass ran where the path asks for one.
+    const facts = await headReviewFacts(this.deps.db, ctx.actor.sessionId, `${ref.owner}/${ref.repo}`, ref.number, headSha);
+    if (!facts.read) {
+      throw new Refusal("head_not_read", `this session has not read head ${headSha} of this pull request: call gh_pr_get with the pull request, review it as its review_instructions say, then try again. Nothing was started.`);
+    }
+    await this.requireSecondPass(ctx, ref, headSha);
+    const change = await this.collectChange(ctx, ref, pr);
+    const risk = await this.holdFor(ctx, ref, pr, assessRisk(this.riskInput(pr, repo, change, this.flags(args), this.judgement(ctx, args))));
+    ctx.acc.riskReasons = this.auditedReasons(risk);
+    const control = controlPathsChanged(change.files);
+    if (!change.complete || control.length > 0) {
+      throw new Refusal("ci_change_needs_person", control.length > 0
+        ? "this pull request changes files that decide what CI runs and with what rights (workflows, local actions and their definitions, CI scripts, CODEOWNERS or the review configuration), so its CI is not started for it here: nothing was started. Say that a person with write access has to read that change and approve the workflow runs on the pull request's page on GitHub."
+        : "the pull request's file list was cut, so it cannot be told that it leaves CI alone: nothing was started. Say that a person with write access has to approve the workflow runs on the pull request's page on GitHub.",
+      control.length > 0 ? { control_files: control.slice(0, 10) } : {});
+    }
+    if (risk.level === "high") {
+      throw new Refusal("ci_approval_held", `starting this pull request's CI is held for ${ctx.cred.login}: ${risk.reasons.join("; ")}. Nothing was started. Say that a person with write access has to approve the workflow runs on the pull request's page on GitHub, and why, in the words of the reasons.`,
+        { reasons: risk.reasons });
+    }
+    const held = await this.heldWorkflowRuns(ctx, ref, pr);
+    if (held.length === 0) {
+      return { status: "nothing_to_approve", head_sha: headSha, note: "GitHub holds no workflow run of this head for approval, so there is nothing to start: whatever has not reported has not been started by the repository's own workflows (or is still queued). Do not call this again for this head." };
+    }
+    await this.requireSoleOpenPull(ctx, ref, pr);
+    // The last reads before the write, so that what the gates judged is what is started: the head is still the pinned one, and GitHub would
+    // not merge the pull request by itself when the runs pass (auto-merge on, or a place in the merge queue), which is a merge the session
+    // may not make (review only) or one the acting user has to confirm (a review the assistant started): the same two refusals an approval has.
+    const state = await this.readMergeFacts(ctx, ref);
+    if (state.headOid && state.headOid !== headSha) {
+      throw new Refusal("head_moved", "the pull request has new commits since gh_pr_get; read it again and review the new head. Nothing was started.", { current_head_sha: state.headOid });
+    }
+    if (mergesByItself(state)) {
+      if (ctx.actor.reviewOnly) {
+        throw new Refusal("review_only", "this session was asked for a review only, and auto-merge is on for this pull request (or it is in the merge queue), so starting its CI could merge it: nothing was started. Say that a person has to approve the workflow runs on the pull request's page on GitHub.");
+      }
+      const merging = this.confirmedMergesOnly(ctx, risk);
+      if (merging.level === "high") {
+        throw new Refusal("ci_approval_held", `GitHub would merge this pull request by itself once its CI passes (auto-merge is on, or it is in the merge queue), and that merge is held for ${ctx.cred.login}: ${merging.reasons.join("; ")}. Nothing was started. Say that a person with write access has to approve the workflow runs on the pull request's page on GitHub.`, { reasons: merging.reasons });
+      }
+    }
+    const batch = held.slice(0, MAX_CI_APPROVALS);
+    if (!ctx.settings.writesEnabled) {
+      ctx.acc.dryRun = true;
+      return { status: "dry_run", head_sha: headSha, would_approve_runs: batch.length, note: "writes are switched off in this deployment; nothing was started" };
+    }
+    await this.limits(ctx, headSha);
+    ctx.acc.write = true;
+    const approved: number[] = [];
+    const failed: Array<{ run_id: number; github_status: number }> = [];
+    const unconfirmed: number[] = [];
+    let first: GithubError | null = null;
+    let limited: GithubError | null = null;
+    for (const id of batch) {
+      try {
+        await ctx.client.request("POST", repoPath(ref, `/actions/runs/${id}/approve`));
+        approved.push(id);
+      } catch (err) {
+        if (!(err instanceof GithubError)) throw err;
+        // No answer (a timeout, a dropped connection) or an error of GitHub's own: whether this run was approved is not known, and a write is
+        // never tried again blindly. The rest would meet the same, so none is tried.
+        if (err.status === 0 || err.status >= 500) {
+          unconfirmed.push(id);
+          failed.push({ run_id: id, github_status: err.status });
+          break;
+        }
+        failed.push({ run_id: id, github_status: err.status });
+        first ??= err;
+        // A rate limit would refuse the rest as well; a refusal of one run (it ended, or was approved meanwhile) does not.
+        if (err.rateLimited) {
+          limited = err;
+          break;
+        }
+      }
+    }
+    if (approved.length === 0 && unconfirmed.length > 0) {
+      throw new Refusal("ci_approval_unconfirmed", "GitHub did not say whether the workflow run was approved (no answer, or an error of its own), so it is not known that CI started: look at the pull request's checks before anything else is tried, and do not call this again blindly. Say that it is not known whether CI was started.", { unconfirmed_runs: unconfirmed, failed_runs: failed });
+    }
+    // What ended the loop, when it ended it, is what a caller has to know (a rate limit says when to come back); else the first refusal.
+    const why = limited ?? first;
+    if (approved.length === 0 && why) {
+      // GitHub's own refusal, in GitHub's words and with the codes `errorOutcome` gives it, with every run it was given for named.
+      const code = why.rateLimited ? "github_rate_limited" : why.status === 404 ? "github_not_found" : "github_error";
+      throw new Refusal(code, why.message, {
+        github_status: why.status, github_request_id: why.requestId, failed_runs: failed,
+        ...(why.retryAfterSeconds ? { retry_after_seconds: why.retryAfterSeconds } : {}),
+      });
+    }
+    return {
+      status: "approved", head_sha: headSha, approved_runs: approved.length, run_ids: approved,
+      ...(failed.length ? { failed_runs: failed } : {}),
+      ...(unconfirmed.length ? { unconfirmed_runs: unconfirmed } : {}),
+      ...(held.length > batch.length ? { not_approved_runs: held.length - batch.length } : {}),
+      note: "GitHub is starting this head's workflow runs with the acting user's approval. They take minutes: do not wait for them or look again in this session. "
+        + "CI is not green yet, so an approval of the pull request is refused (ci_not_green): post a comment-only review, and say that CI was started and that the review has to be asked for again once CI is green.",
+    };
+  }
+
+  /**
+   * A fork's held runs say nothing of which pull request they are for (`pull_requests` is empty), so two open pull requests from one head
+   * branch (to two base branches) have runs that cannot be told apart, and approving one's would start the other's, which this session did not
+   * read as its own. A head that is the head of another open pull request is left to a person.
+   */
+  private async requireSoleOpenPull(ctx: Ctx, ref: PrRef, pr: PrInfo): Promise<void> {
+    const [owner] = pr.headRepo.split("/");
+    const open = (await ctx.client.get<Array<{ number?: unknown } | null>>(repoPath(ref, "/pulls"), { head: `${owner}:${pr.headRef}`, state: "open", per_page: 5 })).json;
+    const others = (Array.isArray(open) ? open : []).filter((p) => p?.number !== ref.number);
+    if (others.length > 0) {
+      throw new Refusal("ci_ambiguous_pull_request", "another open pull request has this very head branch and commit (to another base branch), and the workflow runs GitHub holds for the two cannot be told apart, so starting them could start the other pull request's: nothing was started. Say that a person with write access has to approve the workflow runs on the pull request's page on GitHub.");
+    }
+  }
+
+  /**
+   * The workflow runs of this pull request's head that GitHub holds until someone with write access approves them (a pull request from a
+   * fork, or from an outside contributor, as the repository's setting says): conclusion `action_required` on a run of the `pull_request`
+   * event, whose approval is `POST /actions/runs/{id}/approve`. Only runs of this pull request: of this very commit, of the branch and the
+   * repository the pull request's head is in (another pull request can have the same commit, from another fork or branch, and runs of its
+   * own), and, where GitHub names the pull requests of a run (it does not for a fork's), among them. A run that cannot be told to be this
+   * pull request's is not named.
+   */
+  private async heldWorkflowRuns(ctx: Ctx, ref: PrRef, pr: PrInfo): Promise<number[]> {
+    const ids: number[] = [];
+    for (let page = 1; page <= MAX_HELD_RUN_PAGES; page++) {
+      const got = (await ctx.client.get<{ workflow_runs?: unknown }>(repoPath(ref, "/actions/runs"), { head_sha: pr.headSha, status: "action_required", per_page: 100, page })).json;
+      const list = Array.isArray(got?.workflow_runs) ? got.workflow_runs : [];
+      for (const w of list as Array<{
+        id?: unknown; head_sha?: unknown; head_branch?: unknown; head_repository?: { full_name?: unknown } | null; pull_requests?: unknown;
+        event?: unknown; status?: unknown; conclusion?: unknown;
+      } | null>) {
+        if (typeof w?.id !== "number" || !Number.isSafeInteger(w.id) || w.id < 1 || ids.includes(w.id)) continue;
+        if (String(w.head_sha ?? "").toLowerCase() !== pr.headSha || w.event !== "pull_request") continue;
+        if (w.conclusion !== "action_required" && w.status !== "action_required") continue;
+        if (!pr.headRepo || String(w.head_repository?.full_name ?? "").toLowerCase() !== pr.headRepo || w.head_branch !== pr.headRef) continue;
+        if (Array.isArray(w.pull_requests) && w.pull_requests.length > 0
+          && !w.pull_requests.some((p) => (p as { number?: unknown } | null)?.number === ref.number)) continue;
+        ids.push(w.id);
+      }
+      if (list.length < 100) break;
+    }
+    return ids;
+  }
+
+  /** `heldWorkflowRuns` for the overview, which a read GitHub refused must not fail: what cannot be read is not said. A rate limit is not swallowed. */
+  private async heldRunsOrNone(ctx: Ctx, ref: PrRef, pr: PrInfo): Promise<number[]> {
+    try {
+      return await this.heldWorkflowRuns(ctx, ref, pr);
+    } catch (err) {
+      if (err instanceof GithubError && !err.rateLimited) return [];
+      throw err;
+    }
   }
 
   /** `gh_pr_merge`: merge what this session approved, if every gate is open; a merge a person confirmed approves first when needed. */
@@ -1546,7 +1739,7 @@ export class GithubReview {
     const base = (p.base ?? {}) as { ref?: string; repo?: { full_name?: string } | null };
     const pr: PrInfo = {
       number: ref.number, title: String(p.title ?? ""), body: String(p.body ?? ""), state: String(p.state ?? ""),
-      draft: p.draft === true, merged: p.merged === true, headSha: String(head.sha ?? "").toLowerCase(), headRef: String(head.ref ?? ""),
+      draft: p.draft === true, merged: p.merged === true, headSha: String(head.sha ?? "").toLowerCase(), headRef: String(head.ref ?? ""), headRepo: String(head.repo?.full_name ?? "").toLowerCase(),
       baseRef: String(base.ref ?? ""), baseSha: String((base as { sha?: string }).sha ?? "").toLowerCase(), authorLogin: String((p.user as { login?: string } | undefined)?.login ?? ""),
       authorAssociation: String(p.author_association ?? ""),
       fork: !head.repo || !base.repo || String(head.repo.full_name).toLowerCase() !== String(base.repo.full_name).toLowerCase(),
@@ -2395,7 +2588,11 @@ export class GithubReview {
 
   private requireGreen(state: PullState, headSha: string): void {
     if (state.headOid && state.headOid !== headSha) throw new Refusal("head_moved", "the pull request changed while it was being read");
-    if (!state.checks.green) throw new Refusal("ci_not_green", `CI is not green on the head commit: ${state.checks.reasons.join("; ")}`, { checks: state.checks.summary });
+    if (!state.checks.green) {
+      // No check at all may be CI that never started (GitHub holds an outside contributor's workflow runs for approval), not CI that is slow.
+      const silent = state.checks.summary.total === 0 ? NO_CHECK_HINT : "";
+      throw new Refusal("ci_not_green", `CI is not green on the head commit: ${state.checks.reasons.join("; ")}${silent}`, { checks: state.checks.summary });
+    }
     if (!state.threadsComplete) throw new Refusal("threads_unreadable", "the pull request has more review threads than could be read");
     if (state.unresolvedThreads > 0) throw new Refusal("threads_unresolved", `${state.unresolvedThreads} review thread(s) are not resolved`, { unresolved_threads: state.unresolvedThreads });
   }
@@ -2408,6 +2605,17 @@ export class GithubReview {
 export function mergeStateOpen(state: Pick<PullState, "mergeStateStatus" | "checks">): boolean {
   if (state.mergeStateStatus === "CLEAN") return true;
   return state.mergeStateStatus === "UNSTABLE" && state.checks.green && state.checks.summary.advisoryFailed.length > 0;
+}
+
+/** Added to the refusal of an approval when no check has reported on the head: GitHub may be holding its workflow runs for approval. */
+const NO_CHECK_HINT = "; if the pull request comes from a fork or an outside contributor, GitHub may be holding its workflow runs until someone with write access approves them "
+  + "(gh_pr_get's `checks.awaiting_approval` says how many), and gh_ci_approve starts them with the acting user's account";
+
+/** What the overview says of workflow runs GitHub holds for approval (`checks.awaiting_approval`). */
+function awaitingApprovalNote(runs: number): string {
+  return `GitHub holds ${runs} workflow run(s) of this head until someone with write access approves them (a pull request from a fork or an outside contributor), `
+    + "so their checks have not reported and CI cannot turn green by itself. Once you have read the whole change and found nothing that must be fixed, gh_ci_approve starts them "
+    + "with the acting user's own account; it refuses a change to workflows, local actions or CI scripts, which a person approves on GitHub.";
 }
 
 /** The counts of a checks verdict as the pull request's overview shows them (the name lists left out). */

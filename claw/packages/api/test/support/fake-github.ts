@@ -48,8 +48,19 @@ export class FakeGithub {
     { filename: "src/app.ts", status: "modified", additions: 3, deletions: 1, patch: "@@ -1,4 +1,6 @@\n a\n-b\n+b2\n+c\n+d\n e\n f" },
   ];
   checkRuns: Array<{ name: string; status: string; conclusion: string | null; id?: number; app?: { id?: number; slug?: string }; check_suite?: { id: number } }> = [{ name: "test", status: "completed", conclusion: "success" }];
-  /** `GET /actions/runs?head_sha=`: the workflow runs on a commit, each naming its check suite and its workflow. */
-  workflowRuns: Array<{ id: number; workflow_id: number; check_suite_id: number; head_sha?: string }> = [];
+  /**
+   * `GET /actions/runs?head_sha=`: the workflow runs on a commit, each naming its check suite and its workflow. A run GitHub holds until
+   * someone with write access approves it has `conclusion: "action_required"` (and the `event` of a pull request); `?status=` matches a run's
+   * status or its conclusion, as GitHub's does. `POST /actions/runs/{id}/approve` starts a held run.
+   */
+  workflowRuns: Array<{
+    id: number; workflow_id: number; check_suite_id: number; head_sha?: string; head_branch?: string; head_repository?: { full_name: string } | null;
+    /** Empty for a fork's pull request, as GitHub gives it. */
+    pull_requests?: Array<{ number: number }>;
+    name?: string; event?: string; status?: string; conclusion?: string | null;
+  }> = [];
+  /** GitHub answers with the runs of other commits as well (a test of what is approved when the filter is not kept). */
+  workflowRunsIgnoreHead = false;
   statuses: Array<{ context: string; state: string }> = [];
   rules: unknown = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }];
   rulesStatus = 200;
@@ -82,7 +93,9 @@ export class FakeGithub {
   /** Runs after a review is posted, so a test can make an approval turn the merge state CLEAN. */
   onReview: (review: Record<string, any>) => void = () => {};
   /** Errors by path prefix, for a test of how failures read. */
-  fail: Record<string, { status: number; message: string; method?: string }> = {};
+  fail: Record<string, { status: number; message: string; method?: string; headers?: Record<string, string> }> = {};
+  /** Requests that get no answer at all (the connection drops), by path prefix and method. */
+  networkFail: Array<{ prefix: string; method?: string }> = [];
   /** Hold every request until released, for a test of concurrency. */
   gate: Promise<void> | null = null;
 
@@ -102,6 +115,10 @@ export class FakeGithub {
 
   /** The mutations that put a pull request in the merge queue, among the GraphQL calls. */
   get enqueues(): Call[] { return this.calls.filter((c) => c.path === "/graphql" && /enqueuePullRequest/.test(String(c.body?.query ?? ""))); }
+  /** Other open pull requests by their head (`owner:branch`), as `GET /pulls?head=` lists them. */
+  otherPulls: Array<{ number: number; head: string }> = [];
+  /** The workflow runs approved, in order (`POST /actions/runs/{id}/approve`). */
+  get approvals(): Call[] { return this.calls.filter((c) => c.method === "POST" && /\/actions\/runs\/\d+\/approve$/.test(c.path)); }
   /** Every request that changes something: a review, a merge, or a pull request put in the merge queue (the other GraphQL calls only read). */
   get writes(): Call[] { return this.calls.filter((c) => (c.method !== "GET" && c.path !== "/graphql") || this.enqueues.includes(c) || this.resolves.includes(c)); }
   count(pattern: RegExp, method?: string): number {
@@ -120,8 +137,9 @@ export class FakeGithub {
     if (this.gate) await this.gate;
     const json = (status: number, body: unknown, extra: Record<string, string> = {}): Response =>
       new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "x-github-request-id": `REQ-${this.calls.length}`, ...extra } });
+    if (this.networkFail.some((f) => call.path.startsWith(f.prefix) && (!f.method || f.method === method))) throw new TypeError("fetch failed");
     for (const [prefix, f] of Object.entries(this.fail)) {
-      if (call.path.startsWith(prefix) && (!f.method || f.method === method)) return json(f.status, { message: f.message });
+      if (call.path.startsWith(prefix) && (!f.method || f.method === method)) return json(f.status, { message: f.message }, f.headers ?? {});
     }
     const p = call.path;
     if (p === "/graphql" && this.enqueues.includes(call)) {
@@ -161,6 +179,12 @@ export class FakeGithub {
       return json(200, { data: { repository: { ...repository, pullRequest: pull } } });
     }
     if (/^\/repos\/[^/]+\/[^/]+$/.test(p)) return json(200, this.repo);
+    if (/^\/repos\/[^/]+\/[^/]+\/pulls$/.test(p) && method === "GET") {
+      const h = call.query.head ?? "";
+      const head = this.pr.head as { ref?: string; repo?: { full_name?: string } | null };
+      const own = h === `${String(head.repo?.full_name ?? "").split("/")[0]}:${head.ref}` ? [this.pr] : [];
+      return json(200, [...own, ...this.otherPulls.filter((o) => o.head === h && (call.query.state ?? "open") === "open")].map((o) => ({ number: o.number })));
+    }
     if (/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(p)) return json(200, this.pr);
     if (/\/pulls\/\d+\/files$/.test(p)) {
       const per = Number(call.query.per_page ?? 30);
@@ -173,8 +197,20 @@ export class FakeGithub {
       return json(200, { total_count: this.checkRuns.length, check_runs: this.checkRuns.slice((page - 1) * per, page * per) });
     }
     if (/^\/repos\/[^/]+\/[^/]+\/actions\/runs$/.test(p)) {
-      const runs = this.workflowRuns.filter((w) => w.head_sha === undefined || w.head_sha === call.query.head_sha);
-      return json(200, { total_count: runs.length, workflow_runs: runs });
+      const wanted = call.query.status;
+      const runs = this.workflowRuns
+        .filter((w) => this.workflowRunsIgnoreHead || w.head_sha === undefined || w.head_sha === call.query.head_sha)
+        .filter((w) => wanted === undefined || w.status === wanted || w.conclusion === wanted);
+      const per = Number(call.query.per_page ?? 30);
+      const page = Number(call.query.page ?? 1);
+      return json(200, { total_count: runs.length, workflow_runs: runs.slice((page - 1) * per, page * per) });
+    }
+    const approve = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/approve$/.exec(p);
+    if (approve && method === "POST") {
+      const run = this.workflowRuns.find((w) => String(w.id) === approve[1]);
+      if (!run || run.conclusion !== "action_required") return json(404, { message: "Not Found" });
+      Object.assign(run, { status: "queued", conclusion: null });
+      return json(201, {});
     }
     if (/\/commits\/[0-9a-f]{40}\/status$/.test(p)) return json(200, { total_count: this.statuses.length, state: "success", statuses: this.statuses });
     if (/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+$/.test(p)) return this.branchStatus === 200 ? json(200, this.branch) : json(this.branchStatus, { message: "nope" });

@@ -79,7 +79,7 @@ review and the merge and who is the reviewer of record, and whose own standing a
    `config.acting_as` or when it is neither a boolean nor null (null and absent are false), and a stored value that is
    not a boolean reads as true.
 2. From then on every turn of that session is offered an MCP server named `github_review`
-   (reserved: a request cannot replace it) with four tools, hosted by the API at
+   (reserved: a request cannot replace it) with five tools, hosted by the API at
    `POST /v1/internal/github-review/mcp`. Brain calls it with a token signed by the API
    (`CLAW_GITHUB_REVIEW_MCP_SECRET`) that names the session, its owner and `acting_as`; the
    route checks the session row again on every call.
@@ -408,6 +408,7 @@ A review asked of someone else meets the assistant in three places:
 | `gh_pr_risk` | Whether an approval or a merge would be held, and why, for the `risk_judgement` and `risk_flags` (`security_finding`, `review_skipped`) the model passes (see High risk): the judgement decides, except for the hard holds, and none holds. |
 | `gh_review_submit` | One review on the pinned head commit (the model may pass the same `risk_flags` as to `gh_pr_risk`, and they count for an `APPROVE`), with inline comments that must sit on lines the diff shows. `COMMENT`, `REQUEST_CHANGES` or `APPROVE`. A body footer says `Reviewed by <agent name> on behalf of <login> (requested by <name>), run <id>` (the agent name is `CLAW_GITHUB_REVIEW_AGENT_NAME`, default `Claw`) and a hidden marker (the run, the event and a digest of the text and inline comments) keeps a retry of the same review from posting twice, while a different review of the same kind on the same commit is posted. An `APPROVE` the model judges high, without a judgement, or with a hard hold is held until the acting user confirms (below). |
 | `gh_pr_merge` | Approves when needed and merges, if every gate is open. On a base branch that is merged through a merge queue it puts the pull request in the queue instead of merging it (`queued`, below). A merge the model judges high, without a judgement, or with a hard hold is held until the acting user confirms. |
+| `gh_ci_approve` | Starts the CI GitHub holds for approval on the pinned head, with the acting user's own account (see "CI held for approval"): `POST /actions/runs/{id}/approve` for each workflow run of that pull request's head (its commit, branch and repository) that is `action_required`, of the `pull_request` event. Takes the `head_sha` and the same `risk_judgement` and `risk_flags` as `gh_review_submit`. |
 
 ## Gates (all enforced inside the tools)
 
@@ -491,6 +492,36 @@ A review asked of someone else meets the assistant in three places:
   green on the head commit (`ci_not_green`) and no review thread is open (`threads_unresolved`);
   an approval that is held (see "High risk": the model's `risk_judgement` and `risk_flags`, or a hard
   hold) is then held for the acting user (`confirmation_required`, `kind: "review"`). `COMMENT` and `REQUEST_CHANGES` are not held to that.
+- **CI held for approval.** A pull request from a fork, or from a contributor without write access (the repository's setting says
+  which: first-time contributors only, or all outside contributors), has its workflow runs held by GitHub (`conclusion:
+  action_required`) until someone with write access approves them, and until then no check of theirs reports on its head (on a pull request with no other check: `gh_review_submit`
+  with `APPROVE` answers `ci_not_green`, "no check has reported", however long it is waited for), and `gh_pr_get` says how many runs
+  are held (`checks.awaiting_approval`, a count: a workflow's name is the author's text). The one who must approve them is the person
+  whose account reviews, not the one who asked and not the author, so `gh_ci_approve` approves with the acting user's credential, as
+  the review and the merge are made, and the identity provider is asked for no other. GitHub documents the `repo` scope for the endpoint, and the identity provider here accepts a bound token with `public_repo` or `repo`: a token GitHub refuses it for is relayed (`github_error`, with GitHub's status and words) and a person approves on GitHub.
+  Approving runs the pull request's own code on the repository's CI, so it has the gates of an approval, and is
+  refused, not held for a confirmation, where the approval would be held: this session has read this head (`head_not_read`, and on
+  the sandbox path the second pass); the acting user has write permission (`no_write_permission`); the pull request is open, not a
+  draft and still at the pinned head (read once more just before the write: `head_moved`); the file list is whole and touches none of
+  the files that decide what CI runs and with what rights, the workflows, local actions and scripts under `.github/`, an action's
+  `action.yml` or `action.yaml` wherever it is (a workflow names a local action by any path), CI configuration of other systems,
+  CODEOWNERS and the review configuration (`ci_change_needs_person`, in every review mode: a person reads those and approves on
+  GitHub; the code such a file runs, a script or a test, is part of the change the review reads and judges); where GitHub would merge
+  the pull request by itself when the runs pass (auto-merge is on, or it is in the merge queue) the start is what an approval is
+  there, refused for a session that asked for a review only (`review_only`) and held for the acting user, as the assistant's reviews
+  hold a merge (`ci_approval_held`); and the reviewer's
+  `risk_judgement` is not one the acting user's review mode holds (`ci_approval_held`: under `high_risk_confirm` a missing or `high`
+  judgement, a flag or a hard hold; under `fully_auto` only what the repository itself requires, and an earlier hold of the head that
+  still waits for the acting user or that they refused). Only runs of this pull request are approved: of the `pull_request` event, of this head commit, of the repository and the branch the
+  pull request's head is in (another pull request can have the same commit, from another fork or branch, and runs of its own), and,
+  where GitHub names the pull requests of a run (it does not for a fork's), among them; a run that cannot be told to be this one's is
+  not approved, and a head that is also the head of another open pull request (to another base branch), whose held runs a fork's cannot be told
+  apart from this one's, is left to a person (`ci_ambiguous_pull_request`). 30 at most in a call (`not_approved_runs` counts the rest); a run GitHub refuses is named in `failed_runs` and does not stop the others,
+  and a rate limit does; an answer that does not say whether a run was approved (no answer at all, or an error of GitHub's own) stops there, is
+  said as unconfirmed (`unconfirmed_runs`, or `ci_approval_unconfirmed` when nothing was approved) and is not tried again. It counts against the hourly write limits once, with the review and the merge of the same session and head,
+  and is a dry run (`dry_run`) with `CLAW_GITHUB_WRITES_ENABLED` off. It does not wait for CI: the review that started it posts a
+  comment-only review and says CI was started, and the review is asked for again once CI is green. The default review instructions
+  of the deep review tell the model this (step 10).
 - **When an own review does not approve.** A review the owner's assistant started for their own account that posts no approval tells
   the owner why and what is next, in their language: its blocking findings, the checks that were not green, or the other refusal. When
   CI alone held the approval back (no inline finding, the approval refused `ci_not_green` on the same head), the item waits for CI on
@@ -498,7 +529,7 @@ A review asked of someone else meets the assistant in three places:
   approval then goes on to the merge's confirmation card), and stops waiting on a new head or after 24 hours, saying so. A waiting
   review holds no slot. `再审 #N` / `review again #N` restarts it.
 - **A re-review with no new commits.** A review whose turn read a head the same acting account had already reviewed, and posted,
-  merged and held nothing (it has nothing new to say), is not reported as stuck and does not ask the reviewer anything. Whoever
+  merged, held and started no CI (it has nothing new to say), is not reported as stuck and does not ask the reviewer anything. Whoever
   asked for it (the owner, or the person who asked someone else for it) is told why; the item then waits for CI on that head the
   same way, runs the review once more when it is green (a review asked of someone else still passes the reviewer's say and turn
   budget first), and ends with nothing new to post if that turn posts nothing either.
@@ -980,7 +1011,7 @@ answer `reviews_unreadable`).
 
 ## What it does not do
 
-It does not edit or push code, request reviewers, resolve another person's thread, re-run CI,
-update a branch, use auto-merge, merge with admin rights or change a rule. It reviews only
+It does not edit or push code, request reviewers, resolve another person's thread, re-run CI (it starts only the CI GitHub holds
+for approval, `gh_ci_approve`), update a branch, use auto-merge, merge with admin rights or change a rule. It reviews only
 public repositories of the configured owners. The risk rules are evidence for the reviewing model and a few hard holds, not a
 security scan.
