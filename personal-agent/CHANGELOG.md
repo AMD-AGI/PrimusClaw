@@ -32,6 +32,22 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   optional fifth parameter `facts` of `IntentReader.read` and the new types `RequestFacts` and `ListedPerson`, `DECISION_SCENARIOS` and
   `DecisionScenario`, `modelWritten`, `pullsWritten`, the optional fields `decisionModel` and `decisionLive` of `GithubReviewSettings`, and in runtime `SystemOneClient`,
   `DecisionIntentReader`, `intentReaderOf` and `DECISION_MS`. Needs nothing of Claw or the connector, and a gateway that serves System One requests.
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent-teams`: a person can sign in with their Microsoft account in
+  their 1:1 chat with the bot (`/graph signin`, which posts Teams' own sign-in card) and sign out again (`/graph signout`; `/unlink` clears it too and says
+  whether it did). The sign-in goes through the Azure Bot's OAuth connection and the Bot Framework token service: the worker asks the service for the person's
+  token each time it needs one and keeps none, and the bot's own identity does not change. Off by default: nothing is asked, posted or said until
+  `TEAMS_GRAPH_ENABLED` is on (it needs `OUTBOUND_MODE=direct` and `TEAMS_GRAPH_CONNECTION`; `TEAMS_TOKEN_SERVICE_URL` defaults to the public token service).
+  Three security events are added, with ids and an outcome and never a token or a name: `graph_signin` (recorded here), `graph_file_read` and
+  `graph_access_denied` (for the reads that come with later changes). With it on, `/help` in a 1:1 chat says how to revoke the sign-in.
+  This change is the sign-in alone: nothing is read with it yet.
+  A channel adapter can offer such a sign-in through the new optional `Surface.delegated` (`DelegatedAccess`), and `ConnectContext` gives a surface
+  `securityEvent`. Needs nothing of Claw or the connector.
+
+### Changed
+
+- `@primusclaw/personal-agent-teams-ingress`: the invokes `signin/verifyState` and `signin/tokenExchange` are queued for the worker and answered with an empty
+  200, where they were answered with the empty compose-extension result and not queued. Teams sends them only after a sign-in card, which the bot posts only
+  with `TEAMS_GRAPH_ENABLED` on; a worker with it off reads and drops them. Deploy the ingress with or before the worker that turns the sign-in on.
 
 ## 0.15.6
 

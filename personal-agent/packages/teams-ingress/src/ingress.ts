@@ -14,7 +14,8 @@
  * - `message` and lifecycle activities are queued and answered out of band.
  * - `adaptiveCard/action` is queued too, and answered at once with a static placeholder card that the worker replaces
  *   via updateActivity (and, because a phone does not redraw that edit, whose outcome it also posts as a new message).
- * - Feedback invokes (`message/submitAction`) are queued and acknowledged with an empty HTTP 200. A card or a
+ * - Feedback invokes (`message/submitAction`) and the sign-in invokes (`signin/verifyState`, `signin/tokenExchange`) are queued
+ *   and acknowledged with an empty HTTP 200. A card or a
  *   composeExtension result in the body shows "Unable to reach app".
  * - The remaining invokes (message extension search, link unfurling, dialogs) cannot be deferred, because Teams is
  *   holding a spinner and there is no "update later". They are answered with an empty result rather than a hang.
@@ -80,8 +81,13 @@ import {
 
 // Invokes that can be deferred behind a placeholder card.
 const DEFERRABLE_INVOKES: ReadonlySet<string> = new Set(["adaptiveCard/action"]);
-// Invokes that are queued and acknowledged with an empty HTTP 200.
-const ACK_ONLY_INVOKES: ReadonlySet<string> = new Set(["message/submitAction"]);
+// Invokes that are queued and acknowledged with an empty HTTP 200. The two sign-in invokes (a magic code, a single sign-in
+// token) are the worker's to finish at the token service: this holds no token and reads none.
+const ACK_ONLY_INVOKES: ReadonlySet<string> = new Set([
+  "message/submitAction",
+  "signin/verifyState",
+  "signin/tokenExchange",
+]);
 
 // How long a message waits for the start-up prefetch to finish opening the sender before opening one itself.
 export const PREFETCH_WAIT_SECONDS = 3.0;

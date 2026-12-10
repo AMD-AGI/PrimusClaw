@@ -391,3 +391,60 @@ describe("the activity a security event belongs to (Python guardrails.audit)", (
     assert.equal(logged(handling("act-context-7"), { activity_id: null }), PY.nullInsideContext);
   });
 });
+
+describe("the Microsoft Graph events", () => {
+  const GRAPH_EVENTS = ["graph_signin", "graph_file_read", "graph_access_denied"] as const;
+
+  it("are in the closed list, all at info: a refused read is the person's own limit, not an alert", () => {
+    assert.deepEqual(
+      GRAPH_EVENTS.map((name) => [name, SECURITY_EVENTS[name]]),
+      [
+        ["graph_signin", "info"],
+        ["graph_file_read", "info"],
+        ["graph_access_denied", "info"],
+      ],
+    );
+  });
+
+  it("carry ids, an outcome, a reason and a status, and drop anything else a careless caller adds", () => {
+    const { lines, log } = capture();
+    for (const event of GRAPH_EVENTS) {
+      log.event(event, {
+        aad_object_id: AAD,
+        activity_id: "1793695000001",
+        outcome: "failure",
+        reason: "no_access",
+        status: 403,
+        count: 1,
+        token: JWT,
+        file_name: "plan.docx",
+        text: MESSAGE,
+      });
+    }
+    assert.equal(lines.length, 3);
+    for (const line of lines) {
+      const body = JSON.parse(line.message) as Record<string, unknown>;
+      assert.deepEqual(Object.keys(body), [
+        "event",
+        "aad_object_id",
+        "activity_id",
+        "outcome",
+        "reason",
+        "status",
+        "count",
+        "dropped",
+      ]);
+      assert.deepEqual(body["dropped"], ["<unknown_field>"]);
+      for (const secret of [JWT, "plan.docx", MESSAGE]) assert.ok(!line.message.includes(secret), secret);
+    }
+  });
+
+  it("take the reasons the Graph paths give, and refuse a reason that is not one of them", () => {
+    for (const reason of ["not_signed_in", "no_access", "too_large", "type_not_allowed", "token_service", "rejected"]) {
+      assert.equal(SECURITY_FIELD_CATEGORIES["reason"]?.has(reason), true, reason);
+    }
+    const { lines, log } = capture();
+    log.event("graph_file_read", { reason: `no access to ${AAD}` });
+    assert.deepEqual((JSON.parse(lines[0]?.message ?? "{}") as { dropped?: string[] }).dropped, ["reason"]);
+  });
+});

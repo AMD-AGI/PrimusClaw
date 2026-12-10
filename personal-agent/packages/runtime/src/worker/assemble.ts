@@ -220,10 +220,9 @@ export async function assembleWorker(
   const prepared = adapter.prepare(env);
   const parts = await assemblyBase(env, prepared, deps);
   const opened = parts.configured.open({ ...deps, random: cryptoRandom });
-  const surface = opened.surface;
   const bound = workerServices({
     ...parts,
-    surface,
+    surface: opened.surface,
     logger: deps.logger,
     restoreRef: (stored) => parts.shape.restoreRef(stored),
     typedEvent: (conversation, messageId, text) => opened.typedEvent(conversation, messageId, text),
@@ -232,7 +231,7 @@ export async function assembleWorker(
     ...deps,
     registerIntegrations: options.registerIntegrations,
   });
-  const base: AssemblyBase = { ...parts, ...deps, ...resolved, surface, random: cryptoRandom, env };
+  const base: AssemblyBase = { ...parts, ...deps, ...resolved, surface: opened.surface, random: cryptoRandom, env };
   const features = buildFeatures(base);
   bound.bind(features.router);
   const connected = opened.connect({
@@ -242,6 +241,7 @@ export async function assembleWorker(
     exchange: resolved.exchange,
     gate: features.gate,
     metrics: parts.metrics,
+    securityEvent: (name, fields) => parts.securityLog.event(name, fields),
     clock: deps.clock,
     logger: deps.logger,
   });

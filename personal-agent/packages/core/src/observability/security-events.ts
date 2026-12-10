@@ -17,6 +17,9 @@ export const SECURITY_EVENTS = {
   rate_limited: "warn",
   key_unlinked: "info",
   on_behalf_message: "info",
+  graph_signin: "info",
+  graph_file_read: "info",
+  graph_access_denied: "info",
 } as const;
 export type SecurityEventName = keyof typeof SECURITY_EVENTS;
 
