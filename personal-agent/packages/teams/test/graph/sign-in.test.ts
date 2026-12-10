@@ -203,6 +203,19 @@ test("single sign-in the service cannot exchange: a failure is recorded and a ca
   assert.equal((r.outbox.cards[0]?.["buttons"] as unknown[]).length, 1);
 });
 
+test("a sign-in Graph refused and /graph signin cleared is confirmed again when the person signs in anew a moment later", async () => {
+  const r = rig();
+  const signedIn = "You are signed in with Microsoft. To sign out, send /graph signout.";
+  r.fake.codes.set("123456", TEAMS_USER);
+  await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
+  r.fake.signedIn.set(TEAMS_USER, "graph-token-stale"); // (Graph stops taking it)
+  await r.handle(dm("/graph signin"));
+  assert.equal(r.fake.signedIn.has(TEAMS_USER), false);
+  r.fake.codes.set("654321", TEAMS_USER);
+  await r.handle({ ...signInInvoke("signin/verifyState", { state: "654321" }), id: "1793695000009" });
+  assert.equal(r.outbox.texts.filter((t) => t === signedIn).length, 2);
+});
+
 test("the same sign-in invoke twice (Teams sends one per client) is one confirmation, and the second is not a failure", async () => {
   const r = rig();
   r.fake.exchangeable.set("sso-jwt", TEAMS_USER);

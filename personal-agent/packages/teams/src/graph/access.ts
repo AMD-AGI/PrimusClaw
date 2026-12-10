@@ -345,6 +345,7 @@ export class GraphAccess implements DelegatedAccess {
       if (held !== undefined) {
         try {
           await this.parts.service.signOut(who);
+          this.confirmed.delete(who.channelUserId);
         } catch {
           stays = true;
         }
