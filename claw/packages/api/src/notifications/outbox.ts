@@ -83,6 +83,16 @@ export const QUARANTINE_AFTER_REFUSING_MINUTES = 60;
 /** Longer than the slowest group of sequential sends in one claimed batch. */
 const CLAIM_LEASE_SECONDS = 120;
 const CLAIM_BATCH = 10;
+/**
+ * How long a row that replaces or amends an earlier message of its turn (`replaces`, `amends`: the answer that takes the place of the
+ * server's "on it") waits while that message is not yet taken. Two replicas send one subscription's rows side by side (see the top of
+ * this file), so an answer written 1.2 s after its "on it" was sent while the receiver was still taking the "on it": the receiver knew
+ * no message to put it in place of, showed it as a message of its own, and then showed the "on it" after it (release gate, claw 0.7.0
+ * post gate: "on it" claimed 05:24:10.720 and taken at 12.166, the answer claimed 11.935 and taken at 12.030). Longer than the slowest
+ * first delivery measured (2.7 s); a message still not taken by then is sent past, as before.
+ */
+export const REPLACED_WAIT_MS = 3_000;
+const REPLACED_POLL_MS = 100;
 const SUMMARY_MAX = 500;
 
 // The payloads are the HTTP API's contract, defined in @claw/protocol (`claw-api/notifications.ts`) so that the receivers of these
@@ -383,6 +393,9 @@ export interface DeliveryDeps {
   resolve?: Resolver;
   allowedHosts?: Set<string>;
   now?: () => number;
+  /** How long a row that replaces or amends an earlier message waits for that message's delivery (`REPLACED_WAIT_MS`). */
+  replacedWaitMs?: number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 interface Claimed {
@@ -558,6 +571,26 @@ async function recordFailure(row: Claimed, status: string): Promise<void> {
   }
 }
 
+/**
+ * Whether an earlier message of this row's turn, which the row replaces or amends, is not yet taken by the same receiver: claimed by
+ * a replica and being sent, due, or waiting out a retry. Not when it was taken, dropped (a quarantined row is dropped too, `quarantine`), when it is held for a person
+ * (`last_status` on a row not yet tried, `enqueue`), or when no row of it was ever written for this receiver.
+ */
+async function earlierMessagePending(row: Claimed): Promise<boolean> {
+  const p = row.payload as { replaces?: unknown; amends?: unknown };
+  const earlier = [p.replaces, p.amends].filter((v): v is string => typeof v === "string" && v !== "" && v !== row.event_id);
+  if (!earlier.length) return false;
+  const found = await db.query(
+    `SELECT 1 FROM claw_notification_outbox
+      WHERE subscription_id = $1 AND event_id = ANY($2::text[])
+        AND delivered_at IS NULL AND dropped_at IS NULL
+        AND NOT (attempts = 0 AND last_status IS NOT NULL)
+      LIMIT 1`,
+    [row.subscription_id, earlier],
+  );
+  return (found.rowCount ?? 0) > 0;
+}
+
 /** Deliver every row that is due. Returns counts, for tests and logs. */
 export async function deliverDue(deps: DeliveryDeps = {}): Promise<{ delivered: number; failed: number }> {
   const transport = deps.transport ?? httpTransport;
@@ -582,6 +615,17 @@ export async function deliverDue(deps: DeliveryDeps = {}): Promise<{ delivered: 
       metrics.onNotificationDelivery("dropped_subscription_gone");
       return;
     }
+    // A row that takes the place of (or adds to) an earlier message waits for that message to be taken, so the receiver has the
+    // message to put it in place of; bounded, so a receiver that never takes the earlier one does not hold this one up.
+    const waitMs = deps.replacedWaitMs ?? REPLACED_WAIT_MS;
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    let waited = 0;
+    while (waited < waitMs && await earlierMessagePending(row).catch(() => false)) {
+      const step = Math.min(REPLACED_POLL_MS, waitMs - waited);
+      await sleep(step);
+      waited += step;
+    }
+    if (waited > 0) logger.info({ eventId: row.event_id, subscriptionId: row.subscription_id, waitedMs: waited, gaveUp: waited >= waitMs }, "notification.waited_for_earlier_message");
     let status = "";
     try {
       const target = await guardWebhookUrl(sub.url, allowed, deps.resolve);
