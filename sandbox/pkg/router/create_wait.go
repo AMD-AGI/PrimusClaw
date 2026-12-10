@@ -58,21 +58,6 @@ func (s *Server) maxCreateWait() time.Duration {
 	return DefaultMaxCreateWait
 }
 
-// waitsForPlacement reports whether r is a create that holds its call open
-// until the sandbox runs, as far as the request path and method say: an E2B
-// create (a replay of its idempotency key included), or a code-interpreter
-// create, which waits for its Pod inside the Workload Manager.
-func waitsForPlacement(r *http.Request) bool {
-	if r.Method != http.MethodPost {
-		return false
-	}
-	switch strings.TrimRight(r.URL.Path, "/") {
-	case "/v1/code-interpreter", "/v1/code-interpreter/stream":
-		return true
-	}
-	return isE2BCreate(r)
-}
-
 // isE2BCreate reports whether r is POST /sandboxes or POST /v2/sandboxes.
 func isE2BCreate(r *http.Request) bool {
 	if r.Method != http.MethodPost {
@@ -112,13 +97,10 @@ type refusal struct {
 // before the sandbox runs and is bounded like any other call.
 func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
 	r := c.Request
-	if !waitsForPlacement(r) {
+	if !isE2BCreate(r) {
 		return wmCallTimeout, nil
 	}
 	ceiling := s.maxCreateWait()
-	if !isE2BCreate(r) {
-		return ceiling, nil
-	}
 	metadata, refused := peekCreateMetadata(c)
 	if refused != nil {
 		return 0, refused

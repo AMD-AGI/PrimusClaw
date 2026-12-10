@@ -226,16 +226,6 @@ func TestSyncCreateIsHeldOpenForItsPendingWait(t *testing.T) {
 			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("3540"))}, answer: never,
 			wantStatus: http.StatusGatewayTimeout, wantWaited: time.Hour,
 		},
-		{
-			name: "code-interpreter create",
-			call: wmCall{http.MethodPost, "/v1/code-interpreter", `{"name":"tpl"}`}, answer: 20 * time.Minute,
-			wantStatus: http.StatusCreated, wantWaited: 20 * time.Minute,
-		},
-		{
-			name: "code-interpreter stream create",
-			call: wmCall{http.MethodPost, "/v1/code-interpreter/stream", `{"name":"tpl"}`}, answer: never,
-			wantStatus: http.StatusGatewayTimeout, wantWaited: time.Hour,
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

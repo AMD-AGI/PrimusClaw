@@ -742,8 +742,7 @@ release version, and its `appVersion` stays `latest`.
   synchronous create open for its `agent-sandbox.io/pending-timeout` plus 60 seconds (never less than 10 minutes), and one that
   sets none, whose template wait the Router does not see, or that carries an idempotency key (it may replay a sandbox still
   being placed, whose wait is not the pending timeout the replay was sent with), up to the new `--max-create-wait` (chart value
-  `router.config.maxCreateWaitSeconds`, default 3600 seconds, the timeout of the chart's ingress); `POST /v1/code-interpreter`
-  and `/v1/code-interpreter/stream` wait up to that maximum as well. Every other call keeps its 10 minutes, an async create
+  `router.config.maxCreateWaitSeconds`, default 3600 seconds, the timeout of the chart's ingress). Every other call keeps its 10 minutes, an async create
   (`agent-sandbox.io/async: "true"`) included. Incompatible for a synchronous create that sets a pending timeout above 3540
   seconds (the maximum less 60 seconds): it is now refused at once with `400 invalid_sandbox`, which names the largest value that
   fits, where before it was accepted and cut at 10 minutes. Lower the pending timeout, or create with
