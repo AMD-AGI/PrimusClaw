@@ -195,14 +195,14 @@ function forwardsRead(activity: Activity): Read[] {
         continue;
       }
       taken.add(same);
+      // (the reading that has words is the one the other's images and files are added to; known when neither has)
+      const base = plainText(known) || !plainText(html) ? known : html;
       found[same] = {
         ...known,
         senderId: known.senderId || html.senderId,
         sender: known.sender || html.sender,
         time: known.time || html.time,
-        ...(plainText(known) || known.images.length
-          ? withMediaOf(known, html)
-          : { text: html.text, images: html.images, files: html.files }),
+        ...withMediaOf(base, base === known ? html : known),
       };
     }
   }

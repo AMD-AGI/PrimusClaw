@@ -502,6 +502,19 @@ test("a file said by both the reference and the blockquote of one message is sai
   assert.equal(forwards[0]?.text, `hi\n${FILE_UNNAMED}\n${fileNamed("b.md")}`);
 });
 
+test("a reference that shows only a file or an image, and a blockquote of the same message that shows the words: both come", () => {
+  const same = { ...BOB, messageId: "1727881360458" };
+  const img = `<img itemtype="http://schema.skype.com/AMSImage" src="${ASM}" itemid="${IMG_ID}">`;
+  const file = teamsDm("", forwardHtml("<p>hi</p>", same), {
+    attachments: [reference({ html: '<attachment id="f1" name="plan.pdf"></attachment>' })],
+  });
+  assert.equal(eventOf(file).forwards?.[0]?.text, `hi\n${fileNamed("plan.pdf")}`);
+  const image = teamsDm("", forwardHtml("<p>hi</p>", same), { attachments: [reference({ html: img })] });
+  const event = eventOf(image);
+  assert.equal(event.forwards?.[0]?.text, "hi\n[image-1]");
+  assert.deepEqual(event.files, [{ name: "", type: "", handle: { kind: "pasted", url: CONNECTOR_IMG, index: 1 } }]);
+});
+
 test("a client that also writes the forwarded words into the plain text: the file marker does not keep them as the person's", () => {
   const html = `<p>please look</p>${forwardHtml(`<p>${DOC_WORDS}</p><attachment id="f1"></attachment>`, BOB)}`;
   assert.equal(eventOf(teamsDm(`please look ${DOC_WORDS}`, html)).text, "please look");
