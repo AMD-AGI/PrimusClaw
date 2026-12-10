@@ -31,11 +31,12 @@ import {
 import { identityClient } from "../auth/identity.js";
 import { getUser } from "../auth/middleware.js";
 import { getAuthMethod } from "../auth/request-credential.js";
-import { CLAW_ASSISTANT_REVIEW_MODEL, CLAW_GITHUB_REVIEW_ENABLED, MEMORY_LLM_MODEL } from "../config.js";
+import { CLAW_GITHUB_REVIEW_ENABLED } from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
-import { callLlmText } from "../llm/client.js";
+import { decisionTarget, decisions } from "../llm/decision.js";
 import { parseActingAs } from "./acting-as.js";
 import { classifyAttendedCaller } from "./attended.js";
+import { completeFindingCheck } from "./finding-check-llm.js";
 import { mergeRulesOf, reviewTargetOf } from "./review-target.js";
 import { SECTIONS } from "./pages.js";
 import { GithubReview, type ReviewActor, type ToolOutcome } from "./service.js";
@@ -201,10 +202,10 @@ function newGithubReview(settings: () => GithubReviewSettings, database: Queryab
   return new GithubReview({
     settings, db: database, sessionStopped: reviewSessionStopped,
     ...reviewItemServiceDeps(),
-    // The independent finding check runs on the review's own model, on behalf of the person who asked for the review.
-    completeFindingCheck: (call, signal, requesterUserId) => callLlmText(requesterUserId, call.prompt, {
-      system: call.system, model: CLAW_ASSISTANT_REVIEW_MODEL || MEMORY_LLM_MODEL, maxTokens: 16_000, signal,
-    }),
+    // The independent finding check runs on the review's own model, on behalf of the person who asked for the review, and on a decision model
+    // where DECISION_MODEL and DECISION_LIVE say so (decision-finding-check.ts).
+    completeFindingCheck,
+    decisions: { runtime: decisions, target: decisionTarget },
     resolveCredential: async (req) => {
       const client = identityClient();
       if (!client) throw new IdentityUnavailableError("credential", "not_configured");
