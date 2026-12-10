@@ -10,6 +10,7 @@
 import { markedText } from "../../inbound-text/marked-text.js";
 import { quoteBlock } from "../../inbound-text/quote-block.js";
 import { reviewRequestText as t } from "../../locales/review-request.js";
+import type { RequestFacts } from "../../ports/github.js";
 import type { InboundMessage, UserRef } from "../../ports/surface.js";
 import {
   type BareGroup,
@@ -20,11 +21,12 @@ import {
 } from "../../review-text/bare-numbers.js";
 import { checkIntent } from "../intent-check.js";
 import { type Mention, namedWithin } from "../../review-text/names.js";
-import { MARK_CLOSE, MARK_OPEN, pullsIn, keyOf, type PullKey } from "../../review-text/pull-ref.js";
+import { MARK_CLOSE, MARK_OPEN, pullsIn, keyOf, shortName, type PullKey } from "../../review-text/pull-ref.js";
 import { asksReviewOnly, saysReviewAndMerge } from "../../review-text/asks.js";
 import { parseReviewAsk, type ReviewAsk } from "../request-parse.js";
 import { bareName, unique } from "../../review-text/text/unicode.js";
 import type { ReviewDeps } from "./deps.js";
+import type { ReviewerReader } from "./reviewer.js";
 
 /** A message as the request is read from it. */
 export interface Asking {
@@ -55,7 +57,10 @@ export class RequestReader {
   /** A repository name GitHub answered for (lower case) -> its "owner/name". */
   private readonly reposSeen = new Map<string, string>();
 
-  constructor(private readonly deps: ReviewDeps) {}
+  constructor(
+    private readonly deps: ReviewDeps,
+    private readonly reviewers: ReviewerReader,
+  ) {}
 
   private marked(asking: Asking): { text: string; mentions: readonly Mention[] } {
     const { message } = asking;
@@ -191,7 +196,12 @@ export class RequestReader {
       id: m.channelUserId || m.userId || m.name,
       name: m.name,
     }));
-    const raw = await this.deps.intent.read(key, full, listed, asking.channel);
+    const asked = { conversation: asking.message.conversation, group: asking.group };
+    const facts: RequestFacts = {
+      pulls: found.map(shortName),
+      people: () => this.reviewers.candidates(asked, text, mentions),
+    };
+    const raw = await this.deps.intent.read(key, full, listed, asking.channel, facts);
     if (raw === undefined) return rules();
     const verdict = checkIntent(raw, text, mentions, found, !asking.group, this.deps.botName);
     if (verdict.kind === "unreadable") {

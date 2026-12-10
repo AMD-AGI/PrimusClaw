@@ -11,6 +11,7 @@ import {
   answerPrompt,
   intentPrompt,
   modePrompt,
+  type Clock,
   type IntentReader,
   type ListedMention,
   type Logger,
@@ -20,14 +21,31 @@ import {
 } from "@primusclaw/personal-agent";
 import { z } from "zod";
 
+import { systemClock } from "../system-clock.js";
 import type { FetchLike } from "./api.js";
+import type { CallStats } from "./system-one.js";
 
 /** Past this the rules read the request instead. */
 export const INTENT_MS = 10_000;
 
 const completion = z.object({
   choices: z.array(z.object({ message: z.object({ content: z.unknown() }).loose() }).loose()).min(1),
+  // (what a call cost, for the log only: an answer without it, or with it in another shape, is read all the same)
+  usage: z
+    .object({ prompt_tokens: z.number().optional(), completion_tokens: z.number().optional() })
+    .loose()
+    .optional()
+    .catch(undefined),
 });
+
+/** What a call to the model came to: whether it answered in time (and what), and what it cost. */
+interface Call {
+  readonly answered: boolean;
+  readonly text: unknown;
+  readonly input: number;
+  readonly output: number;
+}
+const NO_ANSWER: Call = { answered: false, text: undefined, input: 0, output: 0 };
 
 export interface IntentReaderOptions {
   readonly baseUrl: string;
@@ -37,6 +55,9 @@ export interface IntentReaderOptions {
   readonly logger: Logger;
   readonly fetch?: FetchLike;
   readonly timeoutMs?: number;
+  /** Told what each call took and cost, to set beside a decision model's (`logCall`); not told, nothing is measured. */
+  readonly observe?: (call: CallStats) => void;
+  readonly clock?: Clock;
 }
 
 /** The JSON object in what the model wrote; `{ intent: null }` when there is none. */
@@ -58,10 +79,12 @@ export function readingOf(content: unknown): Record<string, unknown> {
 export class GatewayIntentReader implements IntentReader {
   private readonly url: string;
   private readonly fetchImpl: FetchLike;
+  private readonly clock: Clock;
 
   constructor(private readonly options: IntentReaderOptions) {
     this.url = `${pyRstrip(options.baseUrl, "/")}/chat/completions`;
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    this.clock = options.clock ?? systemClock;
   }
 
   read(
@@ -70,11 +93,14 @@ export class GatewayIntentReader implements IntentReader {
     mentions: readonly ListedMention[],
     channel: string,
   ): Promise<Record<string, unknown> | undefined> {
-    return this.complete(key, intentPrompt(channel, this.options.botName), { message: text, mentions });
+    return this.complete("review_intent", key, intentPrompt(channel, this.options.botName), {
+      message: text,
+      mentions,
+    });
   }
 
   readMode(key: string, text: string, channel: string): Promise<Record<string, unknown> | undefined> {
-    return this.complete(key, modePrompt(channel, this.options.botName), { message: text });
+    return this.complete("review_mode", key, modePrompt(channel, this.options.botName), { message: text });
   }
 
   readAnswer(
@@ -83,13 +109,34 @@ export class GatewayIntentReader implements IntentReader {
     pending: readonly Readonly<Record<string, string>>[],
     channel: string,
   ): Promise<Record<string, unknown> | undefined> {
-    return this.complete(key, answerPrompt(channel, this.options.botName), {
+    return this.complete("review_answer", key, answerPrompt(channel, this.options.botName), {
       message: text,
       waiting_for_this_person: pending,
     });
   }
 
-  private async complete(key: string, system: string, payload: unknown): Promise<Record<string, unknown> | undefined> {
+  private async complete(
+    scenario: string,
+    key: string,
+    system: string,
+    payload: unknown,
+  ): Promise<Record<string, unknown> | undefined> {
+    const started = this.clock.monotonicMs();
+    const call = await this.call(key, system, payload);
+    this.options.observe?.({
+      source: "model",
+      scenario,
+      model: this.options.model,
+      outcome: call.answered ? "ok" : "failed",
+      latencyMs: this.clock.monotonicMs() - started,
+      inputTokens: call.input,
+      outputTokens: call.output,
+      questions: 0,
+    });
+    return call.answered ? readingOf(call.text) : undefined;
+  }
+
+  private async call(key: string, system: string, payload: unknown): Promise<Call> {
     const body = {
       model: this.options.model,
       temperature: 0,
@@ -99,7 +146,6 @@ export class GatewayIntentReader implements IntentReader {
         { role: "user", content: pyJsonDumps(payload) },
       ],
     };
-    let content: unknown;
     try {
       const response = await this.fetchImpl(this.url, {
         method: "POST",
@@ -111,17 +157,21 @@ export class GatewayIntentReader implements IntentReader {
         this.options.logger.info("the request could not be read by the model; the rules read it", {
           status: response.status,
         });
-        return undefined;
+        return NO_ANSWER;
       }
       const parsed = completion.safeParse(await response.json());
       if (!parsed.success) throw new TypeError("not a completion");
-      content = parsed.data.choices[0]?.message.content;
+      return {
+        answered: true,
+        text: parsed.data.choices[0]?.message.content,
+        input: parsed.data.usage?.prompt_tokens ?? 0,
+        output: parsed.data.usage?.completion_tokens ?? 0,
+      };
     } catch (error) {
       this.options.logger.info("the request could not be read by the model; the rules read it", {
         error: errorName(error),
       });
-      return undefined;
+      return NO_ANSWER;
     }
-    return readingOf(content);
   }
 }

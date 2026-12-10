@@ -17,6 +17,7 @@ import {
   ReviewHandoffAction,
   routedReviewTurns,
   type Guardrails,
+  type GithubReviewSettings,
   type JsonObject,
   type PostWorkCard,
   type PublicErrors,
@@ -27,10 +28,10 @@ import {
   type SubscriptionKeeper,
 } from "@primusclaw/personal-agent";
 import {
-  GatewayIntentReader,
   GithubApi,
   GithubDeviceFlow,
   IdentityCredentialClient,
+  intentReaderOf,
   PublicPullReader,
 } from "@primusclaw/personal-agent-runtime";
 
@@ -126,15 +127,13 @@ function reviewDeps(base: AssemblyBase, inputs: ReviewInputs, host: ReviewHost):
     }),
     device: new GithubDeviceFlow({ clientId: review.clientId, clock, fetch }),
     pulls: new PublicPullReader(new GithubApi({ fetch }), logger),
-    intent: review.intentModel
-      ? new GatewayIntentReader({
-          baseUrl: `${settings.safeApiUrl}/llm-proxy/v1`,
-          model: review.intentModel,
-          botName: settings.botName,
-          logger,
-          fetch,
-        })
-      : undefined,
+    intent: intentReaderOf({
+      review,
+      baseUrl: `${settings.safeApiUrl}/llm-proxy/v1`,
+      botName: settings.botName,
+      logger,
+      fetch,
+    }),
     surface: base.surface,
     exchange: base.exchange,
     clock,
@@ -178,9 +177,16 @@ export function reviewParts(
   });
   base.logger.info("github review: on", {
     owners: settings(base).owners.join(","),
-    requests: settings(base).intentModel ? "model then rules" : "rules",
+    requests: requestsRead(settings(base)),
   });
   return { service, handoff };
+}
+
+/** How requests are read, for the start-up line: by rules alone, by a model then rules, with a decision model beside it. */
+function requestsRead(review: GithubReviewSettings): string {
+  if (!review.intentModel) return "rules";
+  if (!review.decisionModel) return "model then rules";
+  return `model then rules, decision model on: ${(review.decisionLive ?? []).join(",") || "none live"}`;
 }
 
 function settings(base: AssemblyBase) {

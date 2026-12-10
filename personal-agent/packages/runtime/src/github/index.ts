@@ -6,5 +6,12 @@ export { GITHUB_API, GithubApi, GithubApiError, type GithubApiOptions, type Gith
 export { AppTokenSource, FallbackTokenSource, GithubAuthError, appJwt, type AppTokenOptions } from "./app-token.js";
 export { IdentityCredentialClient, type CredentialClientOptions } from "./credential-client.js";
 export { GithubDeviceFlow, MAX_DEVICE_WAIT_SECONDS, type DeviceFlowOptions } from "./device-flow.js";
+export {
+  DecisionIntentReader,
+  intentReaderOf,
+  type DecisionReaderOptions,
+  type IntentReaderConfig,
+} from "./decision-reader.js";
 export { GatewayIntentReader, INTENT_MS, type IntentReaderOptions } from "./intent-reader.js";
 export { PULL_READ_MS, PublicPullReader } from "./pull-reader.js";
+export { DECISION_MS, SystemOneClient, type SystemOneOptions } from "./system-one.js";

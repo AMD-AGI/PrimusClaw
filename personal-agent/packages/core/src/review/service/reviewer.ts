@@ -9,6 +9,7 @@
  */
 
 import { errorName } from "../../errors.js";
+import type { ListedPerson } from "../../ports/github.js";
 import type { ConversationRef, RosterMember } from "../../ports/surface.js";
 import { pyStrip } from "../../text/py-text.js";
 import {
@@ -21,8 +22,9 @@ import {
   namedIn,
   tokens,
   withoutMarkers,
+  writtenIn,
 } from "../../review-text/names.js";
-import { prShortPattern, prUrlPattern } from "../../review-text/pull-ref.js";
+import { MARK_CLOSE, MARK_OPEN, prShortPattern, prUrlPattern } from "../../review-text/pull-ref.js";
 import { modelFieldPattern } from "../../review-text/asks.js";
 import type { ReviewAsk } from "../request-parse.js";
 import { bareName } from "../../review-text/text/unicode.js";
@@ -38,6 +40,36 @@ export interface Actor {
   readonly userId: string;
   readonly name: string;
   readonly channelUserId: string;
+}
+
+/** A name the text writes: the members found at those words, and the words as the text has them. */
+interface Written {
+  readonly ids: ReadonlyMap<string, string>;
+  readonly written: string;
+}
+
+/** The words the places `at` ("word:letter") stand on, as the text has them: the first run of neighbouring words. */
+function firstRun(words: readonly string[], at: ReadonlySet<string>): string {
+  const spans = new Map<number, [number, number]>();
+  for (const place of at) {
+    const [word = "", letter = ""] = place.split(":");
+    const span = spans.get(Number(word));
+    spans.set(
+      Number(word),
+      span === undefined
+        ? [Number(letter), Number(letter)]
+        : [Math.min(span[0], Number(letter)), Math.max(span[1], Number(letter))],
+    );
+  }
+  const run: string[] = [];
+  let last = 0;
+  for (const word of [...spans.keys()].sort((a, b) => a - b)) {
+    if (run.length > 0 && word !== last + 1) break;
+    const [from = 0, to = 0] = spans.get(word) ?? [];
+    run.push((words[word] ?? "").slice(from, to + 1));
+    last = word;
+  }
+  return run.join(" ");
 }
 
 /** Who was named could not be settled; `text` is what the asker is told. */
@@ -150,17 +182,11 @@ export class ReviewerReader {
   }
 
   /**
-   * (channel id -> name of everyone the message may name, how many people it names). Everyone it mentions is one, and so
-   * is every member whose name it writes as words of its own; members found at the very same words are one name written
-   * (one that fits several people: the reviewer's own check asks which), and a member also mentioned is that mention.
+   * The members of the chat whose names the text writes, one entry for each distinct way it writes a name: the places in its
+   * words, the members found at those very words (one name written that fits several people has several), and the words as
+   * they stand. A name found inside a longer one ("Lin Mei" inside "Zhang Lin Mei") is part of that one, not a second.
    */
-  async peopleNamed(
-    asked: Asked,
-    markedText: string,
-    ask: ReviewAsk,
-  ): Promise<{ people: Map<string, string>; count: number }> {
-    const people = new Map(ask.mentions.map((m) => [mentionId(m), m.name] as const));
-    let groups: Set<string>[] = [...people.keys()].map((id) => new Set([id]));
+  private async namesWritten(asked: Asked, markedText: string): Promise<Written[]> {
     const stripped = withoutMarkers(markedText)
       .replace(prUrlPattern(), " ")
       .replace(prShortPattern(), " ")
@@ -176,12 +202,25 @@ export class ReviewerReader {
       entry.ids.set(member.channelUserId, member.name);
       found.set(key, entry);
     }
-    // A name found inside a longer one ("Lin Mei" inside "Zhang Lin Mei") is part of that one, not a second person.
     const all = [...found.values()];
-    const kept = all.filter(
-      (e) => !all.some((o) => o !== e && o.at.size > e.at.size && [...e.at].every((p) => o.at.has(p))),
-    );
-    for (const named of kept) {
+    return all
+      .filter((e) => !all.some((o) => o !== e && o.at.size > e.at.size && [...e.at].every((p) => o.at.has(p))))
+      .map((e) => ({ ids: e.ids, written: firstRun(words, e.at) }));
+  }
+
+  /**
+   * (channel id -> name of everyone the message may name, how many people it names). Everyone it mentions is one, and so
+   * is every member whose name it writes as words of its own; members found at the very same words are one name written
+   * (one that fits several people: the reviewer's own check asks which), and a member also mentioned is that mention.
+   */
+  async peopleNamed(
+    asked: Asked,
+    markedText: string,
+    ask: ReviewAsk,
+  ): Promise<{ people: Map<string, string>; count: number }> {
+    const people = new Map(ask.mentions.map((m) => [mentionId(m), m.name] as const));
+    let groups: Set<string>[] = [...people.keys()].map((id) => new Set([id]));
+    for (const named of await this.namesWritten(asked, markedText)) {
       for (const [id, name] of named.ids) if (!people.has(id)) people.set(id, name);
       const ids = new Set(named.ids.keys());
       const joined = groups.filter((g) => [...g].some((i) => ids.has(i)));
@@ -191,6 +230,32 @@ export class ReviewerReader {
       ];
     }
     return { people, count: groups.length };
+  }
+
+  /**
+   * The people a request names, for a reader that chooses among them: those the text mentions and the members whose names it
+   * writes (a member also mentioned is that mention), each as a reading must give them. undefined when a name written fits
+   * several members or does not stand in the text as a reading must give it: the reader that reads the whole request is asked.
+   */
+  async candidates(
+    asked: Asked,
+    markedText: string,
+    mentions: readonly Mention[],
+  ): Promise<ListedPerson[] | undefined> {
+    const people = new Map<string, ListedPerson>();
+    mentions.forEach((m, i) => {
+      const id = mentionId(m);
+      const marker = `${MARK_OPEN}${String(i)}${MARK_CLOSE}`;
+      const kept = people.get(id);
+      people.set(id, { reviewer: id, name: m.name, marker: kept === undefined ? marker : `${kept.marker} ${marker}` });
+    });
+    for (const named of await this.namesWritten(asked, markedText)) {
+      const [first, ...more] = named.ids;
+      if (first === undefined || more.length > 0 || !writtenIn(named.written, markedText)) return undefined;
+      const [id, name] = first;
+      if (!people.has(id)) people.set(id, { reviewer: named.written, name, marker: "" });
+    }
+    return [...people.values()];
   }
 
   /** The names of the people a message names, as the asker is told them. */
