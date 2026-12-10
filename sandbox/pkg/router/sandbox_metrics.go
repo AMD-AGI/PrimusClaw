@@ -33,8 +33,11 @@ const (
 	usageCacheTTL = 15 * time.Second
 	// usageCollectTimeout bounds one collection, under the Prometheus scrape timeout.
 	usageCollectTimeout = 8 * time.Second
-	// usageFetchTimeout bounds the read of one sandbox.
+	// usageFetchTimeout bounds the read of one envd Pod.
 	usageFetchTimeout = 3 * time.Second
+	// staleSampleAge is how much older than the newest Pod sample a Pod's newest
+	// sample may be and still add up into the latest sandbox sample.
+	staleSampleAge = 2 * metricsSampleInterval
 	// usageFetchConcurrency is the number of sandboxes read at once.
 	usageFetchConcurrency = 16
 )
@@ -123,7 +126,8 @@ func (s *Server) readEnvdMetrics(ctx context.Context, sandboxID, rawQuery string
 }
 
 // localMetrics reads GET /api/metrics?rawQuery from every envd Pod of a
-// sandbox in this cluster and merges the Pods' samples into the sandbox's.
+// sandbox in this cluster and merges the samples of the Pods it could read
+// into the sandbox's. It fails only when no Pod could be read.
 func (s *Server) localMetrics(ctx context.Context, namespace, sandboxID, rawQuery string) ([]e2b.SandboxMetric, error) {
 	if s.jwt == nil {
 		return nil, fmt.Errorf("%w: sandbox authentication unavailable", e2b.ErrMetricsUnavailable)
@@ -149,6 +153,8 @@ func (s *Server) localMetrics(ctx context.Context, namespace, sandboxID, rawQuer
 			if rawQuery != "" {
 				target += "?" + rawQuery
 			}
+			ctx, cancel := context.WithTimeout(ctx, usageFetchTimeout)
+			defer cancel()
 			resp, err := envdDo(ctx, target, token, sandboxID)
 			if err != nil {
 				errs[i] = fmt.Errorf("%w: %v", e2b.ErrMetricsUnavailable, err)
@@ -159,10 +165,15 @@ func (s *Server) localMetrics(ctx context.Context, namespace, sandboxID, rawQuer
 		}(i, pod)
 	}
 	wg.Wait()
-	for _, err := range errs {
+	failed := 0
+	for i, err := range errs {
 		if err != nil {
-			return nil, err
+			failed++
+			log.Warn("sandbox metrics: envd Pod read failed", "sandbox", sandboxID, "pod", pods[i].Name, "error", err)
 		}
+	}
+	if failed == len(pods) {
+		return nil, errs[0]
 	}
 	if len(pods) > 1 {
 		for i, pod := range pods {
@@ -205,67 +216,73 @@ func (s *Server) metricsPods(ctx context.Context, namespace, sandboxID string) (
 	return []EnvDPod{{Name: info.PodName, IP: info.PodIP, Port: port}}, nil
 }
 
-// mergeMetrics merges the samples of a sandbox's Pods. One Pod's series is
-// returned as it is. Otherwise samples are grouped by sample interval and a
-// group is kept only when every Pod with samples has one in it; latest
-// combines each Pod's newest sample instead.
+// mergeMetrics merges the samples of a sandbox's Pods, one series per Pod. One
+// Pod's series is returned as it is. Otherwise samples are grouped by sample
+// interval, each group of the Pods with a sample in it adding up into one
+// sample; latest adds up each Pod's newest sample that is not stale.
 func mergeMetrics(series [][]e2b.SandboxMetric, latest bool) []e2b.SandboxMetric {
-	var withData [][]e2b.SandboxMetric
-	for _, points := range series {
-		if len(points) > 0 {
-			withData = append(withData, points)
-		}
+	if len(series) == 1 && series[0] != nil {
+		return series[0]
 	}
-	switch {
-	case len(withData) == 0:
-		return []e2b.SandboxMetric{}
-	case len(withData) == 1:
-		return withData[0]
-	case latest:
-		newest := make([]e2b.SandboxMetric, len(withData))
-		for i, points := range withData {
-			newest[i] = points[len(points)-1]
+	if latest {
+		var newest []e2b.SandboxMetric
+		var at int64
+		for _, points := range series {
+			if len(points) > 0 {
+				p := points[len(points)-1]
+				newest = append(newest, p)
+				at = max(at, p.TimestampUnix)
+			}
 		}
-		return []e2b.SandboxMetric{combineSamples(newest)}
+		if len(newest) == 0 {
+			return []e2b.SandboxMetric{}
+		}
+		fresh := make([]e2b.SandboxMetric, 0, len(newest))
+		for _, p := range newest {
+			if at-p.TimestampUnix <= int64(staleSampleAge/time.Second) {
+				fresh = append(fresh, p)
+			}
+		}
+		return []e2b.SandboxMetric{combineSamples(fresh, len(series))}
 	}
 	step := int64(metricsSampleInterval / time.Second)
 	buckets := map[int64][]e2b.SandboxMetric{}
-	for i, points := range withData {
+	for i, points := range series {
 		for _, p := range points {
 			key := p.TimestampUnix - p.TimestampUnix%step
 			group := buckets[key]
-			if len(group) < i+1 {
-				group = append(group, make([]e2b.SandboxMetric, i+1-len(group))...)
+			if group == nil {
+				group = make([]e2b.SandboxMetric, len(series))
+				buckets[key] = group
 			}
 			group[i] = p
-			buckets[key] = group
 		}
 	}
 	keys := make([]int64, 0, len(buckets))
-	for k, group := range buckets {
-		complete := len(group) == len(withData)
-		for _, p := range group {
-			complete = complete && p.TimestampUnix != 0
-		}
-		if complete {
-			keys = append(keys, k)
-		}
+	for k := range buckets {
+		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
 	out := make([]e2b.SandboxMetric, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, combineSamples(buckets[k]))
+		var present []e2b.SandboxMetric
+		for _, p := range buckets[k] {
+			if p.TimestampUnix != 0 {
+				present = append(present, p)
+			}
+		}
+		out = append(out, combineSamples(present, len(series)))
 	}
 	return out
 }
 
-// combineSamples sums the samples of a sandbox's Pods into one: counts and
-// bytes add up, CPU percent is weighted by CPU count, GPUs are renumbered in
-// Pod order, and the time is the newest sample's.
-func combineSamples(points []e2b.SandboxMetric) e2b.SandboxMetric {
-	var out e2b.SandboxMetric
+// combineSamples adds up the samples present of a sandbox with podCount Pods
+// into one: counts and bytes add up, CPU percent is weighted by CPU count,
+// GPUs are renumbered in Pod order, and the time is the newest sample's.
+func combineSamples(present []e2b.SandboxMetric, podCount int) e2b.SandboxMetric {
+	out := e2b.SandboxMetric{PodCount: podCount, PodsReported: len(present)}
 	weighted := 0.0
-	for _, p := range points {
+	for _, p := range present {
 		if p.TimestampUnix > out.TimestampUnix {
 			out.TimestampUnix, out.Timestamp = p.TimestampUnix, p.Timestamp
 		}
@@ -312,7 +329,7 @@ type sandboxUsage struct {
 var (
 	usageLabels       = []string{"sandbox_id", "namespace", "pod", "user_id"}
 	usageGPULabels    = []string{"sandbox_id", "namespace", "pod", "user_id", "gpu"}
-	descCPUUsedPct    = prometheus.NewDesc("sandbox_cpu_used_percent", "CPU used by the sandbox container, as a percent of its CPU limit.", usageLabels, nil)
+	descCPUUsedPct    = prometheus.NewDesc("sandbox_cpu_used_percent", "CPU used by the sandbox container, as a percent of its CPU limit rounded up to whole CPUs.", usageLabels, nil)
 	descCPUCount      = prometheus.NewDesc("sandbox_cpu_count", "CPU limit of the sandbox container, rounded up.", usageLabels, nil)
 	descMemUsed       = prometheus.NewDesc("sandbox_memory_used_bytes", "Working set memory of the sandbox container.", usageLabels, nil)
 	descMemTotal      = prometheus.NewDesc("sandbox_memory_limit_bytes", "Memory limit of the sandbox container.", usageLabels, nil)

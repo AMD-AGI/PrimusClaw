@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,6 +24,46 @@ func (fakeMetrics) SandboxMetrics(_ context.Context, _ string, _, _ int64) ([]Sa
 
 func (fakeMetrics) LatestSandboxMetric(_ context.Context, _ string) (SandboxMetric, bool, error) {
 	return SandboxMetric{TimestampUnix: 2, CPUCount: 2, MemCache: 7}, true, nil
+}
+
+// hungMetrics answers no sample until the read is cancelled or 5 seconds pass.
+type hungMetrics struct{ fakeMetrics }
+
+func (hungMetrics) LatestSandboxMetric(ctx context.Context, _ string) (SandboxMetric, bool, error) {
+	select {
+	case <-ctx.Done():
+		return SandboxMetric{}, false, ctx.Err()
+	case <-time.After(5 * time.Second):
+		return SandboxMetric{CPUCount: 2}, true, nil
+	}
+}
+
+// TestBatchMetricsDeadline checks that a batch call answers within its
+// deadline and leaves out the sandboxes it could not read in time.
+func TestBatchMetricsDeadline(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc, _, keys := testPlane(t, 600, []int32{1}, 2)
+	svc.metrics = hungMetrics{}
+	defer func(d time.Duration) { batchMetricsTimeout = d }(batchMetricsTimeout)
+	batchMetricsTimeout = 200 * time.Millisecond
+	r := gin.New()
+	NewHandler(svc).Mount(r)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v2/sandboxes", strings.NewReader(`{"templateID":"ar-01ja-runner-g1","timeout":30}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-API-KEY", keys["measurement"])
+	r.ServeHTTP(w, req)
+	var created struct {
+		SandboxID string `json:"sandboxID"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.SandboxID == "" {
+		t.Fatalf("create=%d %s", w.Code, w.Body.String())
+	}
+	began := time.Now()
+	got, err := svc.BatchMetrics(context.Background(), keys["measurement"], []string{created.SandboxID})
+	if took := time.Since(began); err != nil || len(got) != 0 || took > 2*time.Second {
+		t.Fatalf("batch=%v err=%v took=%s, want an empty answer within the deadline", got, err, took)
+	}
 }
 
 // TestBatchMetrics checks the sandbox_ids validation and that only running

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -22,8 +23,13 @@ const (
 	batchMetricsConcurrency = 10
 )
 
+// batchMetricsTimeout bounds one batch metrics call.
+var batchMetricsTimeout = 15 * time.Second
+
 // SandboxMetric is one resource sample of a sandbox in the E2B metrics shape.
-// GPUs extends the E2B shape with the sandbox's GPUs.
+// GPUs extends the E2B shape with the sandbox's GPUs. PodCount and
+// PodsReported extend it for a multi-node sandbox: the number of its envd Pods
+// and the number whose samples the sample adds up.
 type SandboxMetric struct {
 	Timestamp     string      `json:"timestamp"`
 	TimestampUnix int64       `json:"timestampUnix"`
@@ -35,6 +41,8 @@ type SandboxMetric struct {
 	DiskUsed      int64       `json:"diskUsed"`
 	DiskTotal     int64       `json:"diskTotal"`
 	GPUs          []GPUMetric `json:"gpus,omitempty"`
+	PodCount      int         `json:"podCount,omitempty"`
+	PodsReported  int         `json:"podsReported,omitempty"`
 }
 
 // GPUMetric is the usage of one GPU of a sandbox.
@@ -80,7 +88,8 @@ func (s *Service) Metrics(ctx context.Context, apiKey, sandboxID string, start, 
 
 // BatchMetrics returns the newest resource sample of each named running
 // sandbox the key may read, by sandbox id. A sandbox the key cannot read, that
-// is not running, or whose sample cannot be read is left out.
+// is not running, or whose sample cannot be read within batchMetricsTimeout
+// is left out.
 func (s *Service) BatchMetrics(ctx context.Context, apiKey string, sandboxIDs []string) (map[string]SandboxMetric, error) {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
@@ -90,6 +99,8 @@ func (s *Service) BatchMetrics(ctx context.Context, apiKey string, sandboxIDs []
 	if s.metrics == nil {
 		return out, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, batchMetricsTimeout)
+	defer cancel()
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
