@@ -3,7 +3,7 @@
 
 /**
  * The System One client: what goes on the wire, and every way a call can end. Each failure has its own reason and the
- * retry rule is pinned from both sides: a 5xx and a lost connection are tried once more, nothing else is.
+ * retry rule is pinned from both sides: a 502, a 503 and a connection lost before any answer are tried once more, nothing else is.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -111,17 +111,49 @@ test("a rate limit is rate_limit and is not retried", async () => {
   assert.deepEqual([err.reason, err.status, fake.calls.length], ["rate_limit", 429, 1]);
 });
 
-test("a 5xx is tried once more, and a good second answer is returned", async () => {
-  const fake = scripted(() => json(503, {}), () => json(200, goodBody()));
-  const result = await call(fake.fetch);
-  assert.equal(fake.calls.length, 2);
-  assert.equal(result.inputTokens, 120);
+test("a 502 or a 503 is tried once more, and a good second answer is returned", async () => {
+  for (const status of [502, 503]) {
+    const fake = scripted(() => json(status, {}), () => json(200, goodBody()));
+    const result = await call(fake.fetch);
+    assert.deepEqual([status, fake.calls.length, result.inputTokens], [status, 2, 120]);
+  }
 });
 
-test("a 5xx twice is upstream after exactly two attempts", async () => {
-  const fake = scripted(() => json(500, {}), () => json(502, {}), () => json(200, goodBody()));
+test("a 502 or a 503 twice is upstream after exactly two attempts, with the second one's status", async () => {
+  const fake = scripted(() => json(502, {}), () => json(503, {}), () => json(200, goodBody()));
   const err = await failure(call(fake.fetch));
-  assert.deepEqual([err.reason, err.status, fake.calls.length], ["upstream", 502, 2]);
+  assert.deepEqual([err.reason, err.status, fake.calls.length], ["upstream", 503, 2]);
+});
+
+test("a 504 and every other 5xx are upstream and are not retried: the backend may still be computing", async () => {
+  for (const status of [500, 501, 504, 599]) {
+    const fake = scripted(() => json(status, {}), () => json(200, goodBody()));
+    const err = await failure(call(fake.fetch));
+    assert.deepEqual([status, err.reason, err.status, fake.calls.length], [status, "upstream", status, 1]);
+  }
+});
+
+test("the body of an answer that is not used is released unread", { timeout: 5000 }, async () => {
+  const withWatchedBody = (status: number) => {
+    const seen = { read: false, released: false };
+    const body = new ReadableStream<Uint8Array>({ pull() { seen.read = true; }, cancel() { seen.released = true; } }, { highWaterMark: 0 });
+    return { seen, response: new Response(body, { status }) };
+  };
+  const retried = withWatchedBody(503);
+  await call(scripted(() => retried.response, () => json(200, goodBody())).fetch);
+  assert.deepEqual(retried.seen, { read: false, released: true }, "a 503 that is retried");
+  for (const status of [504, 422]) {
+    const refused = withWatchedBody(status);
+    await failure(call(scripted(() => refused.response).fetch));
+    assert.deepEqual(refused.seen, { read: false, released: true }, `a ${status} that is returned`);
+  }
+});
+
+test("an answer whose body fails to arrive is upstream and is not retried: the backend did answer", async () => {
+  const broken = () => new Response(new ReadableStream({ start(controller) { controller.error(new TypeError("terminated")); } }), { status: 200 });
+  const fake = scripted(broken, () => json(200, goodBody()));
+  const err = await failure(call(fake.fetch));
+  assert.deepEqual([err.reason, fake.calls.length], ["upstream", 1]);
 });
 
 test("a lost connection is tried once more, and twice is upstream", async () => {

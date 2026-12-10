@@ -16,6 +16,14 @@ const MAX_RESPONSE_BYTES = 1024 * 1024;
 
 const ATTEMPTS = 2;
 
+/**
+ * The statuses that are tried once more. A 502 or a 503 comes from a gateway that had no backend to hand the request to, and
+ * a connection that failed before any answer never delivered it. A 504 or a timeout is the other case: the backend may still
+ * be computing the first request, so a second adds load to it; nothing else is retried either, since a 4xx, another 5xx or a
+ * malformed answer would be met the same way again.
+ */
+const RETRY_STATUSES: ReadonlySet<number> = new Set([502, 503]);
+
 export interface SystemOneCall {
   target: DecisionTarget;
   model: string;
@@ -36,25 +44,27 @@ export function systemOneUrl(baseUrl: string): string {
   return `${base.endsWith("/v1") ? base : `${base}/v1`}/systemone`;
 }
 
-interface HttpAnswer {
-  status: number;
-  /** Null when the body was larger than {@link MAX_RESPONSE_BYTES}. */
-  body: string | null;
+/** The body of an answer that will not be read: released, so that the connection can be reused. */
+async function discard(resp: Response): Promise<void> {
+  await resp.body?.cancel().catch(() => undefined);
 }
 
 /**
- * `send` once, and once more after a 5xx or a failure to get an answer at all. A timeout, a 4xx and a malformed answer are
- * not retried: a second attempt would wait as long again, or be refused the same way.
+ * `send` once, and once more after a 502, a 503 or a failure to get any answer at all (see {@link RETRY_STATUSES}). The
+ * answer to a retry is the answer: a second 502 is returned as it is.
  */
-async function sendWithRetry(send: () => Promise<HttpAnswer>, deadline: AbortSignal): Promise<HttpAnswer> {
+async function sendWithRetry(send: () => Promise<Response>, deadline: AbortSignal): Promise<Response> {
   for (let attempt = 1; ; attempt++) {
     const last = attempt === ATTEMPTS;
+    let resp: Response;
     try {
-      const answer = await send();
-      if (answer.status < 500 || last) return answer;
+      resp = await send();
     } catch (err) {
       if (last || deadline.aborted) throw err;
+      continue;
     }
+    if (last || !RETRY_STATUSES.has(resp.status)) return resp;
+    await discard(resp);
   }
 }
 
@@ -75,9 +85,10 @@ function refusal(status: number): DecisionError {
 
 /**
  * Ask the decision model and return its checked answers. Rejects only with a {@link DecisionError}: no credentials or a
- * refusal (`auth`), a rate limit, a 5xx or an unreachable upstream after one retry (`upstream`), the deadline (`timeout`),
- * or an answer that does not fit the questions (`format`). The error carries a status at most, never what the upstream said:
- * a validation error from the server may quote the state.
+ * refusal (`auth`), a rate limit, any other failing status or an unreachable upstream (`upstream`; one retry first for a 502,
+ * a 503 or no answer at all), the deadline (`timeout`), or an answer that does not fit the questions (`format`). The error
+ * carries a status at most, never what the upstream said: the body of a failing answer is not read, and a validation error
+ * from the server may quote the state.
  */
 export async function callSystemOne(call: SystemOneCall): Promise<DecisionResult> {
   const { target, model, request } = call;
@@ -95,13 +106,12 @@ export async function callSystemOne(call: SystemOneCall): Promise<DecisionResult
       redirect: "error",
       signal: controller.signal,
     };
-    const post = async (): Promise<HttpAnswer> => {
-      const resp = await (call.fetch ?? fetch)(url, init);
-      return { status: resp.status, body: await readCapped(resp, MAX_RESPONSE_BYTES) };
-    };
-    const answer = await sendWithRetry(post, controller.signal);
-    if (answer.status < 200 || answer.status > 299) throw refusal(answer.status);
-    return readDecisionResult(request.questions, parse(answer.body));
+    const resp = await sendWithRetry(() => (call.fetch ?? fetch)(url, init), controller.signal);
+    if (!resp.ok) {
+      await discard(resp);
+      throw refusal(resp.status);
+    }
+    return readDecisionResult(request.questions, parse(await readCapped(resp, MAX_RESPONSE_BYTES)));
   } catch (err) {
     if (timedOut) throw new DecisionError("timeout", "the call did not finish in time");
     throw err instanceof DecisionError ? err : new DecisionError("upstream", "the upstream could not be reached");
