@@ -43,7 +43,7 @@ export function getCachedUserLlmKey(userId: string): CachedLlmKey | undefined {
   return userLlmKeyCache.get(userId);
 }
 
-function resolveKey(userId: string | null): { apiKey: string; baseUrl: string; source: "user" | "env" } {
+export function resolveKey(userId: string | null): { apiKey: string; baseUrl: string; source: "user" | "env" } {
   if (userId) {
     const cached = userLlmKeyCache.get(userId);
     if (cached?.virtualKey) {

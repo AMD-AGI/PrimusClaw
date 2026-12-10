@@ -1,0 +1,182 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The System One client: what goes on the wire, and every way a call can end. Each failure has its own reason and the
+ * retry rule is pinned from both sides: a 5xx and a lost connection are tried once more, nothing else is.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { callSystemOne, systemOneUrl, DECISION_TIMEOUT_MS } from "../src/decision/client.js";
+import { DecisionError } from "../src/decision/types.js";
+import { QUESTIONS, REQUEST, TARGET, goodBody, hangsUntilAborted, json, scripted, until } from "./decision-fake.js";
+
+const call = (fetch: typeof globalThis.fetch, extra: { timeoutMs?: number } = {}) =>
+  callSystemOne({ target: TARGET, model: "decision-model", request: REQUEST, fetch, ...extra });
+
+async function failure(promise: Promise<unknown>): Promise<DecisionError> {
+  const err = await promise.then(() => null, (e: unknown) => e);
+  assert.ok(err instanceof DecisionError, `expected a DecisionError, got ${String(err)}`);
+  return err;
+}
+
+function without(path: string[], value?: unknown): Record<string, unknown> {
+  const body = goodBody() as Record<string, any>;
+  let at = body;
+  for (const key of path.slice(0, -1)) at = at[key];
+  const last = path[path.length - 1] as string;
+  if (value === undefined) delete at[last];
+  else at[last] = value;
+  return body;
+}
+
+test("the endpoint is built from a base with or without its /v1", () => {
+  assert.equal(systemOneUrl("https://example.invalid"), "https://example.invalid/v1/systemone");
+  assert.equal(systemOneUrl("https://example.invalid/"), "https://example.invalid/v1/systemone");
+  assert.equal(systemOneUrl("https://example.invalid/v1"), "https://example.invalid/v1/systemone");
+  assert.equal(systemOneUrl("https://example.invalid/v1///"), "https://example.invalid/v1/systemone");
+  assert.equal(systemOneUrl("https://example.invalid/api/v1/llm-proxy"), "https://example.invalid/api/v1/llm-proxy/v1/systemone");
+  assert.equal(systemOneUrl("https://example.invalid/v10"), "https://example.invalid/v10/v1/systemone");
+});
+
+test("the request is the model, the state and the questions, with the caller's key", async () => {
+  const fake = scripted(() => json(200, goodBody()));
+  await call(fake.fetch);
+  assert.equal(fake.calls.length, 1);
+  const [{ url, init }] = fake.calls as [{ url: string; init: RequestInit }];
+  assert.equal(url, "https://example.invalid/v1/systemone");
+  assert.equal(init.method, "POST");
+  assert.equal(init.redirect, "error", "a credential is not handed to the host a redirect names");
+  assert.deepEqual(init.headers, { "Content-Type": "application/json", Authorization: "Bearer EXAMPLE-KEY" });
+  assert.deepEqual(JSON.parse(String(init.body)), { model: "decision-model", state: REQUEST.state, questions: QUESTIONS });
+});
+
+test("a good answer is returned for every question, with its token counts", async () => {
+  const result = await call(scripted(() => json(200, goodBody())).fetch);
+  assert.deepEqual(result, {
+    answers: {
+      merge: { type: "noul", yes: 0.9 },
+      team: { type: "choice", choice: "engineering", probabilities: { billing: 0.2, engineering: 0.8 } },
+      severity: { type: "score", score: 1.2, probabilities: { "0": 0.1, "1": 0.6, "2": 0.3 } },
+    },
+    inputTokens: 120,
+    outputTokens: 3,
+  });
+});
+
+test("a response without usage still answers, with zero tokens", async () => {
+  const result = await call(scripted(() => json(200, without(["usage"]))).fetch);
+  assert.deepEqual([result.inputTokens, result.outputTokens], [0, 0]);
+});
+
+test("a call that does not finish in time fails with timeout and is not tried again", { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const fake = scripted(hangsUntilAborted);
+  const pending = failure(call(fake.fetch));
+  t.mock.timers.tick(DECISION_TIMEOUT_MS);
+  const err = await pending;
+  assert.equal(err.reason, "timeout");
+  assert.equal(fake.calls.length, 1);
+});
+
+test("the deadline covers the retry too: a slow second attempt does not get a second deadline", { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const fake = scripted(() => json(503, {}), hangsUntilAborted);
+  const pending = failure(call(fake.fetch, { timeoutMs: 1000 }));
+  await until(() => fake.calls.length === 2);
+  t.mock.timers.tick(1000);
+  assert.equal((await pending).reason, "timeout");
+});
+
+test("a refused credential is auth, with its status, and is not retried", async () => {
+  for (const status of [401, 403]) {
+    const fake = scripted(() => json(status, { error: "no" }));
+    const err = await failure(call(fake.fetch));
+    assert.deepEqual([err.reason, err.status, fake.calls.length], ["auth", status, 1]);
+  }
+});
+
+test("no key or no base is auth, and nothing is sent", async () => {
+  for (const target of [{ ...TARGET, apiKey: "" }, { ...TARGET, baseUrl: "" }]) {
+    const fake = scripted(() => json(200, goodBody()));
+    const err = await failure(callSystemOne({ target, model: "decision-model", request: REQUEST, fetch: fake.fetch }));
+    assert.equal(err.reason, "auth");
+    assert.equal(fake.calls.length, 0);
+  }
+});
+
+test("a rate limit is rate_limit and is not retried", async () => {
+  const fake = scripted(() => json(429, {}), () => json(200, goodBody()));
+  const err = await failure(call(fake.fetch));
+  assert.deepEqual([err.reason, err.status, fake.calls.length], ["rate_limit", 429, 1]);
+});
+
+test("a 5xx is tried once more, and a good second answer is returned", async () => {
+  const fake = scripted(() => json(503, {}), () => json(200, goodBody()));
+  const result = await call(fake.fetch);
+  assert.equal(fake.calls.length, 2);
+  assert.equal(result.inputTokens, 120);
+});
+
+test("a 5xx twice is upstream after exactly two attempts", async () => {
+  const fake = scripted(() => json(500, {}), () => json(502, {}), () => json(200, goodBody()));
+  const err = await failure(call(fake.fetch));
+  assert.deepEqual([err.reason, err.status, fake.calls.length], ["upstream", 502, 2]);
+});
+
+test("a lost connection is tried once more, and twice is upstream", async () => {
+  const lost = (): never => { throw new TypeError("fetch failed"); };
+  const recovered = scripted(lost, () => json(200, goodBody()));
+  assert.equal((await call(recovered.fetch)).inputTokens, 120);
+  assert.equal(recovered.calls.length, 2);
+
+  const gone = scripted(lost, lost, () => json(200, goodBody()));
+  const err = await failure(call(gone.fetch));
+  assert.deepEqual([err.reason, gone.calls.length], ["upstream", 2]);
+});
+
+test("another 4xx is upstream and is not retried", async () => {
+  for (const status of [400, 404, 422]) {
+    const fake = scripted(() => json(status, {}), () => json(200, goodBody()));
+    const err = await failure(call(fake.fetch));
+    assert.deepEqual([err.reason, err.status, fake.calls.length], ["upstream", status, 1]);
+  }
+});
+
+test("an answer that does not fit its question is format, and is not retried", async () => {
+  const wrong: Record<string, Record<string, unknown>> = {
+    "a question with no answer": without(["answers", "team"]),
+    "no answers at all": without(["answers"]),
+    "a noul above 1": without(["answers", "merge", "noul"], 1.2),
+    "a noul that is not a number": without(["answers", "merge", "noul"], "0.9"),
+    "a choice that was not offered": without(["answers", "team", "choice"], "sales"),
+    "a probability for an option not asked": without(["answers", "team", "probabilities"], { billing: 0.2, engineering: 0.7, sales: 0.1 }),
+    "a probability below 0": without(["answers", "team", "probabilities"], { billing: -0.2, engineering: 1.2 }),
+    "probabilities that sum to more than 1": without(["answers", "team", "probabilities"], { billing: 0.6, engineering: 0.8 }),
+    "probabilities that sum to less than 1": without(["answers", "team", "probabilities"], { billing: 0.2, engineering: 0.3 }),
+    "no probabilities": without(["answers", "team", "probabilities"]),
+    "a score above the top level": without(["answers", "severity", "score"], 2.5),
+    "score probabilities for a level that is not there": without(["answers", "severity", "probabilities"], { "0": 0.5, "1": 0.2, "3": 0.3 }),
+    "an answer of another type": without(["answers", "merge"], { type: "choice", choice: "engineering", probabilities: { engineering: 1 } }),
+  };
+  for (const [what, body] of Object.entries(wrong)) {
+    const fake = scripted(() => json(200, body), () => json(200, goodBody()));
+    const err = await failure(call(fake.fetch));
+    assert.deepEqual([what, err.reason, fake.calls.length], [what, "format", 1]);
+  }
+});
+
+test("an answer that is not JSON, not an object or too large is format", async () => {
+  for (const body of ["not json", "[]", "null", "x".repeat(1024 * 1024 + 1)]) {
+    const err = await failure(call(scripted(() => json(200, body)).fetch));
+    assert.equal(err.reason, "format", `${body.slice(0, 8)}: ${err.message}`);
+  }
+});
+
+test("the error carries a status at most: what the upstream said, which may quote the state, is not in it", async () => {
+  const echoed = "SECRET-STATE-TEXT";
+  for (const step of [() => json(422, { detail: [{ input: echoed }] }), () => json(200, `{"answers": "${echoed}"`)]) {
+    const err = await failure(call(scripted(step).fetch));
+    assert.ok(!JSON.stringify([err.message, err.status, err.reason]).includes(echoed));
+  }
+});
