@@ -195,3 +195,18 @@ test("the existing path's time and tokens are recorded on the decision calls' di
     { scenario: "finding_check", model: "legacy-model", path: "legacy", outcome: "ok", seconds: 0.02, inputTokens: 0, outputTokens: 0 },
   ]);
 });
+
+test("the existing path's model name is a bounded label: shortened, and at most 8 different ones before `other`", () => {
+  const { runtime, calls } = harness(SHADOW, scripted().fetch);
+  for (let n = 1; n <= 9; n++) runtime.recordLegacy("cite_check", `legacy-model-${n}`, { ms: 10 });
+  runtime.recordLegacy("cite_check", "legacy-model-3", { ms: 10 });
+  runtime.recordLegacy("cite_check", "x".repeat(100), { ms: 10 });
+  assert.deepEqual(
+    calls.map((c) => c.model),
+    [..."12345678".split("").map((n) => `legacy-model-${n}`), "other", "legacy-model-3", "other"],
+    "a name already seen keeps its own series after the limit, a new one past it is other",
+  );
+  const { runtime: fresh, calls: freshCalls } = harness(SHADOW, scripted().fetch);
+  fresh.recordLegacy("cite_check", "x".repeat(100), { ms: 10 });
+  assert.equal(freshCalls[0]?.model, "x".repeat(64));
+});

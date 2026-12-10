@@ -29,7 +29,7 @@ export type DecisionQuestion =
 export interface DecisionRequest {
   /** What the questions are about: text, or JSON the model reads as text. */
   state: string | Readonly<Record<string, unknown>> | readonly unknown[];
-  /** Keyed by an id the caller chooses; the id names the answer. Never put text of the state in it. */
+  /** Keyed by an id the caller chooses; the id names the answer. */
   questions: Readonly<Record<string, DecisionQuestion>>;
 }
 

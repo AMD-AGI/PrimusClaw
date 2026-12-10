@@ -13,7 +13,7 @@ export type DecisionPath = "decision" | "legacy";
 
 export interface DecisionCallRecord {
   scenario: DecisionScenario;
-  /** A model name from configuration, so a label of it stays bounded. */
+  /** A configured model name: the decision model's, or the existing path's as `recordLegacy` bounds it. */
   model: string;
   path: DecisionPath;
   outcome: "ok" | DecisionFailureReason;
@@ -63,6 +63,15 @@ interface CallReport {
   status?: number;
 }
 
+/** The longest model name that is passed on as a label. */
+const MAX_MODEL_LABEL_CHARS = 64;
+
+/**
+ * How many different models `recordLegacy` names before it counts any further one as `other`: the name becomes a label,
+ * so a caller that passed something other than a configured model name could otherwise make a series for each value.
+ */
+const MAX_LEGACY_MODELS = 8;
+
 /** A value that goes into a metric: never negative or not a number, whatever the caller measured. */
 function counted(n: number | undefined): number {
   return n !== undefined && Number.isFinite(n) && n > 0 ? n : 0;
@@ -73,6 +82,7 @@ export class DecisionRuntime {
   private readonly metrics: DecisionMetrics;
   private readonly logger: DecisionLogger;
   private readonly fetchImpl?: typeof fetch;
+  private readonly legacyModels = new Set<string>();
 
   constructor(deps: DecisionRuntimeDeps) {
     this.config = deps.config;
@@ -148,14 +158,22 @@ export class DecisionRuntime {
 
   /**
    * Record what the existing path took for one judgement, on the dimensions of {@link ask}'s calls, so that the speed and
-   * the cost of the two can be compared. `model` is the existing path's, a name from configuration. Nothing is recorded
-   * while the scenario is `off`.
+   * the cost of the two can be compared. `model` is the existing path's, a name from configuration: it is shortened to
+   * {@link MAX_MODEL_LABEL_CHARS} characters, and past {@link MAX_LEGACY_MODELS} different names the rest are `other`.
+   * Nothing is recorded while the scenario is `off`.
    */
   recordLegacy(scenario: DecisionScenario, model: string, usage: LegacyUsage): void {
     if (this.mode(scenario) === "off") return;
     this.metrics.onCall({
-      scenario, model, path: "legacy", outcome: "ok", seconds: counted(usage.ms) / 1000,
+      scenario, model: this.legacyLabel(model), path: "legacy", outcome: "ok", seconds: counted(usage.ms) / 1000,
       inputTokens: counted(usage.inputTokens), outputTokens: counted(usage.outputTokens),
     });
+  }
+
+  private legacyLabel(model: string): string {
+    const name = model.slice(0, MAX_MODEL_LABEL_CHARS);
+    if (!this.legacyModels.has(name) && this.legacyModels.size >= MAX_LEGACY_MODELS) return "other";
+    this.legacyModels.add(name);
+    return name;
   }
 }

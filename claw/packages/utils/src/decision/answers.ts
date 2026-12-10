@@ -5,10 +5,11 @@ import { isPlainObject } from "../tool-input.js";
 import { DecisionError, type DecisionAnswer, type DecisionQuestion, type DecisionRequest, type DecisionResult } from "./types.js";
 
 /**
- * How far from 1 the probabilities of one answer may sum. The gateway's two models returned 1.000000 on every answer
- * measured, so this only absorbs rounding; a larger gap means the answer is not about the question that was asked.
+ * How far an answer's own numbers may disagree: the probabilities from summing to 1, a score from the mean level they give.
+ * The gateway's two models agreed to 1e-15 on every answer measured, so this only absorbs rounding; a larger gap means the
+ * answer is not about the question that was asked.
  */
-const PROBABILITY_SUM_TOLERANCE = 0.01;
+const TOLERANCE = 0.01;
 
 function bad(what: string): DecisionError {
   return new DecisionError("format", `the answer is malformed: ${what}`);
@@ -24,34 +25,38 @@ function numberUpTo(value: unknown, what: string, max: number): number {
   return value;
 }
 
-/** One probability per option or level, each in [0, 1], summing to 1. A key that is not a name asked about is refused. */
+/** One probability for every option or level asked about and for nothing else, each in [0, 1], summing to 1. */
 function probabilities(value: unknown, names: ReadonlySet<string>, what: string): Record<string, number> {
   const given = objectOf(value, `${what} probabilities`);
+  const keys = Object.keys(given);
+  if (keys.length !== names.size || !keys.every((key) => names.has(key))) throw bad(`${what} probabilities are not for the options asked`);
   const out: Record<string, number> = {};
   let sum = 0;
-  for (const [name, p] of Object.entries(given)) {
-    if (!names.has(name)) throw bad(`${what} has a probability for something that was not asked`);
-    out[name] = numberUpTo(p, `${what} probability`, 1);
+  for (const name of keys) {
+    out[name] = numberUpTo(given[name], `${what} probability`, 1);
     sum += out[name];
   }
-  if (Math.abs(sum - 1) > PROBABILITY_SUM_TOLERANCE) throw bad(`${what} probabilities do not sum to 1`);
+  if (Math.abs(sum - 1) > TOLERANCE) throw bad(`${what} probabilities do not sum to 1`);
   return out;
 }
 
 function answerTo(question: DecisionQuestion, given: Record<string, unknown>, what: string): DecisionAnswer {
+  if (given.type !== question.type) throw bad(`${what} is not of its question's type`);
   if (question.type === "noul") return { type: "noul", yes: numberUpTo(given.noul, what, 1) };
   if (question.type === "choice") {
     const options = new Set(Object.keys(question.criteria));
     const { choice } = given;
     if (typeof choice !== "string" || !options.has(choice)) throw bad(`${what} chose something that was not offered`);
-    return { type: "choice", choice, probabilities: probabilities(given.probabilities, options, what) };
+    const p = probabilities(given.probabilities, options, what);
+    if (Object.values(p).some((other) => other > p[choice])) throw bad(`${what} chose an option that is not the most probable`);
+    return { type: "choice", choice, probabilities: p };
   }
   const levels = new Set(question.criteria.map((_, level) => String(level)));
-  return {
-    type: "score",
-    score: numberUpTo(given.score, what, question.criteria.length - 1),
-    probabilities: probabilities(given.probabilities, levels, what),
-  };
+  const p = probabilities(given.probabilities, levels, what);
+  const score = numberUpTo(given.score, what, question.criteria.length - 1);
+  const mean = Object.entries(p).reduce((sum, [level, probability]) => sum + Number(level) * probability, 0);
+  if (Math.abs(score - mean) > TOLERANCE) throw bad(`${what} score is not the mean level of its probabilities`);
+  return { type: "score", score, probabilities: p };
 }
 
 function tokens(usage: unknown, key: string): number {
@@ -61,17 +66,19 @@ function tokens(usage: unknown, key: string): number {
 
 /**
  * The answers of a decision response, each checked against its question: present, of the question's type, a choice among
- * the options offered, every probability in [0, 1] and summing to 1. Anything else is a `format` failure, because an answer
- * that cannot be trusted is no answer. Token counts are only reported, so a missing count is 0 rather than a failure.
+ * the options offered and the most probable of them, every option or level given a probability in [0, 1] and the
+ * probabilities summing to 1, a score matching them. Anything else is a `format` failure, because an answer that cannot
+ * be trusted is no answer. Questions are named by their position in the request, never by their id, which the caller
+ * chose. Token counts are only reported, so a missing count is 0 rather than a failure.
  */
 export function readDecisionResult(questions: DecisionRequest["questions"], body: unknown): DecisionResult {
   const root = objectOf(body, "the response");
   const given = objectOf(root.answers, "answers");
   const answers: Record<string, DecisionAnswer> = {};
-  for (const [id, question] of Object.entries(questions)) {
-    const what = `answer ${id}`;
+  Object.entries(questions).forEach(([id, question], position) => {
+    const what = `answer ${position + 1}`;
     if (!Object.hasOwn(given, id)) throw bad(`${what} is missing`);
     answers[id] = answerTo(question, objectOf(given[id], what), what);
-  }
+  });
   return { answers, inputTokens: tokens(root.usage, "input_tokens"), outputTokens: tokens(root.usage, "output_tokens") };
 }

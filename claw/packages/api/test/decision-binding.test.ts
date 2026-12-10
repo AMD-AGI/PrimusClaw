@@ -38,7 +38,7 @@ test("DECISION_LIVE names the live scenarios, the rest shadow, and a misspelt en
   assert.equal(decisions.mode("finding_check"), "live");
   assert.equal(decisions.mode("cite_check"), "shadow");
   assert.deepEqual(envSettingProblems().filter((p) => p.startsWith("DECISION_LIVE")), [
-    'DECISION_LIVE entry "finding_chek" is not a decision scenario; left out',
+    "DECISION_LIVE entry 2 is not a decision scenario (cite_check, finding_check); left out",
   ]);
 });
 

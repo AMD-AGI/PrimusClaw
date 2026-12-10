@@ -38,12 +38,14 @@ test("the model name is the trimmed setting", () => {
   assert.equal(readDecisionConfig({ DECISION_MODEL: "  decision-model " }).model, "decision-model");
 });
 
-test("an entry that names no scenario is left out and reported, and never makes another scenario live", () => {
+test("an entry that names no scenario is left out and reported without being echoed, and never makes another scenario live", () => {
   const config = readDecisionConfig({ DECISION_MODEL: "decision-model", DECISION_LIVE: "cite_chek,Finding_Check,finding_check" });
   assert.deepEqual([...config.live], ["finding_check"]);
   assert.deepEqual(config.problems, [
-    'DECISION_LIVE entry "cite_chek" is not a decision scenario; left out',
-    'DECISION_LIVE entry "Finding_Check" is not a decision scenario; left out',
+    "DECISION_LIVE entry 1 is not a decision scenario (cite_check, finding_check); left out",
+    "DECISION_LIVE entry 2 is not a decision scenario (cite_check, finding_check); left out",
   ]);
+  const secret = readDecisionConfig({ DECISION_LIVE: "EXAMPLE-KEY-NOT-A-SCENARIO" });
+  assert.ok(!JSON.stringify(secret.problems).includes("EXAMPLE-KEY"));
   assert.deepEqual(readDecisionConfig({ DECISION_MODEL: "decision-model" }).problems, []);
 });

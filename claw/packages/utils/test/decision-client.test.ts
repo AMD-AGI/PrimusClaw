@@ -151,6 +151,13 @@ test("an answer that does not fit its question is format, and is not retried", a
     "a noul that is not a number": without(["answers", "merge", "noul"], "0.9"),
     "a choice that was not offered": without(["answers", "team", "choice"], "sales"),
     "a probability for an option not asked": without(["answers", "team", "probabilities"], { billing: 0.2, engineering: 0.7, sales: 0.1 }),
+    "an option left without a probability": without(["answers", "team", "probabilities"], { engineering: 1 }),
+    "the chosen option left without a probability": without(["answers", "team", "probabilities"], { billing: 1 }),
+    "a choice that is not the most probable option": without(["answers", "team", "choice"], "billing"),
+    "a score level left without a probability": without(["answers", "severity", "probabilities"], { "0": 0.4, "1": 0.6 }),
+    "a score that is not the mean of its probabilities": without(["answers", "severity", "score"], 0.2),
+    "an answer with no type": without(["answers", "merge", "type"]),
+    "an answer of the wrong type": without(["answers", "merge", "type"], "score"),
     "a probability below 0": without(["answers", "team", "probabilities"], { billing: -0.2, engineering: 1.2 }),
     "probabilities that sum to more than 1": without(["answers", "team", "probabilities"], { billing: 0.6, engineering: 0.8 }),
     "probabilities that sum to less than 1": without(["answers", "team", "probabilities"], { billing: 0.2, engineering: 0.3 }),
@@ -170,6 +177,16 @@ test("an answer that is not JSON, not an object or too large is format", async (
   for (const body of ["not json", "[]", "null", "x".repeat(1024 * 1024 + 1)]) {
     const err = await failure(call(scripted(() => json(200, body)).fetch));
     assert.equal(err.reason, "format", `${body.slice(0, 8)}: ${err.message}`);
+  }
+});
+
+test("an answer is named by its position, never by the id the caller chose", async () => {
+  const request = { state: "a state", questions: { "ID-WITH-TEXT-OF-THE-STATE": { type: "noul", instructions: "Is it so?" } } } as const;
+  for (const body of [{ answers: {} }, { answers: { "ID-WITH-TEXT-OF-THE-STATE": { type: "noul", noul: 7 } } }]) {
+    const err = await failure(callSystemOne({ target: TARGET, model: "decision-model", request, fetch: scripted(() => json(200, body)).fetch }));
+    assert.equal(err.reason, "format");
+    assert.ok(!err.message.includes("ID-WITH-TEXT"), err.message);
+    assert.match(err.message, /answer 1 /);
   }
 });
 

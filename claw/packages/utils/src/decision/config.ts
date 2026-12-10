@@ -30,10 +30,12 @@ function isScenario(name: string): name is DecisionScenario {
 export function readDecisionConfig(env: Readonly<Record<string, string | undefined>> = process.env): DecisionConfig {
   const live = new Set<DecisionScenario>();
   const problems: string[] = [];
-  for (const name of (env.DECISION_LIVE ?? "").split(",").map((n) => n.trim()).filter(Boolean)) {
+  const entries = (env.DECISION_LIVE ?? "").split(",").map((n) => n.trim()).filter(Boolean);
+  entries.forEach((name, position) => {
     if (isScenario(name)) live.add(name);
-    else problems.push(`DECISION_LIVE entry ${JSON.stringify(name.slice(0, 64))} is not a decision scenario; left out`);
-  }
+    // Not echoed: a setting that is wrong may be a value that belongs elsewhere, a key for one.
+    else problems.push(`DECISION_LIVE entry ${position + 1} is not a decision scenario (${SCENARIOS.join(", ")}); left out`);
+  });
   return { model: (env.DECISION_MODEL ?? "").trim(), live, problems };
 }
 
