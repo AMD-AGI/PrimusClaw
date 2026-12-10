@@ -562,12 +562,44 @@ func pendingWait(template time.Duration, raw string) (time.Duration, error) {
 	if raw == "" {
 		return template, nil
 	}
-	sec, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || sec <= 0 || sec > maxPendingTimeoutSec {
+	sec, ok := parsePendingSeconds(raw)
+	if !ok {
 		return 0, grant.Op(http.StatusBadRequest, "invalid_sandbox",
 			pendingTimeoutMetadata+" must be a whole number of seconds from 1 to "+strconv.FormatInt(maxPendingTimeoutSec, 10))
 	}
 	return time.Duration(sec) * time.Second, nil
+}
+
+// parsePendingSeconds reads a pending-timeout value: whole seconds from 1 to
+// maxPendingTimeoutSec, spaces around it allowed.
+func parsePendingSeconds(raw string) (int64, bool) {
+	sec, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	return sec, err == nil && sec > 0 && sec <= maxPendingTimeoutSec
+}
+
+// RequestedPendingWait is the pending wait a create asks for in its
+// agent-sandbox.io/pending-timeout metadata. ok is false when the create sets
+// none, or a value pendingWait refuses with 400: the template wait, which this
+// does not know, then applies, or the create is refused.
+//
+// It exists for the Router, which holds a synchronous create open and has
+// only the request, not the template, to size that wait from.
+func RequestedPendingWait(metadata map[string]string) (wait time.Duration, ok bool) {
+	sec, ok := parsePendingSeconds(metadata[pendingTimeoutMetadata])
+	if !ok {
+		return 0, false
+	}
+	return time.Duration(sec) * time.Second, true
+}
+
+// HasIdempotencyKey reports whether a create carries an idempotency key: in the
+// Idempotency-Key header, or the agent-sandbox.io/idempotency-key metadata, the
+// two places Create takes one from.
+//
+// It exists for the Router, which holds a create that may replay a sandbox
+// still being placed, and cannot tell a replay from a first create.
+func HasIdempotencyKey(header string, metadata map[string]string) bool {
+	return strings.TrimSpace(header) != "" || metadata[idempotencyMetadataKey] != ""
 }
 
 func resolvedFrom(id, alias string, gpus int32, body specBody) resolvedTemplate {

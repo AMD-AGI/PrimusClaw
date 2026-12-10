@@ -313,6 +313,7 @@ spec:
             - --metrics-bind-address=:{{ .Values.controlplane.ports.managerMetrics }}
             - --health-probe-bind-address=:{{ .Values.controlplane.ports.managerHealth }}
             - --max-concurrent-requests={{ .Values.router.config.maxConcurrentRequests }}
+            - --max-create-wait={{ int .Values.router.config.maxCreateWaitSeconds }}s
             - --gc-interval={{ .Values.workloadmanager.config.gcInterval }}
             - --default-ttl={{ .Values.workloadmanager.config.defaultTTL }}
             - --leader-elect={{ ternary "true" "false" .Values.controlplane.config.leaderElect }}

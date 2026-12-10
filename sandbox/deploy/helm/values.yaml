@@ -181,6 +181,16 @@ security:
 router:
   config:
     maxConcurrentRequests: 1000
+    # The longest, in seconds, the Router holds one synchronous sandbox create
+    # (POST /sandboxes, POST /v2/sandboxes) open while the sandbox is placed, and
+    # so the longest agent-sandbox.io/pending-timeout (less 60 s) a create can ask
+    # for; a longer one is refused with 400 invalid_sandbox. A create that sets
+    # none is held open this long, and its template's pendingTimeoutSec ends the
+    # wait earlier. Keep it within the timeout of the ingress in front of the Router
+    # (3600 s in the ingress annotations of this chart): the ingress cuts the call
+    # first when it is shorter. At least 600: a synchronous create is held open
+    # for 10 minutes at the least, and the control plane refuses to start with less.
+    maxCreateWaitSeconds: 3600
     # false leaves the Router and Workload Manager with NO auth middleware at
     # all — not a weaker check, none. Set true in production; it requires
     # controlplane.config.identity.introspectUrl and its client Secret; the
