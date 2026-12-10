@@ -15,6 +15,24 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## Unreleased
+
+### Added
+
+- `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent`: a decision model can read a review request, a 1:1 message about the confirmation
+  setting and an answer to what waits, beside the model that reads them (`PA_REVIEW_INTENT_MODEL`), with the asker's own key at the LLM gateway's
+  System One route (`<llm-proxy>/v1/systemone`). Two new settings: `PA_DECISION_MODEL` (empty, the default: nothing is sent to one and nothing changes)
+  and `PA_DECISION_LIVE` (the readings it decides, `review_intent`, `review_mode`, `review_answer`; one not listed is still sent to it, in the
+  background, and compared with the model's, which decides it). A request is read as two yes/no questions (does it ask for a review, does it explicitly
+  ask to merge) and, where the code finds exactly one person in the message (mentioned, or written by a name of the chat's member list), a choice of
+  who; the code finds the pull requests and the model, and one more question for each pull request (up to ten) says whether the request is
+  about it or it is only named in passing. A probability too near the middle, a failed call, or a request that names no one, several people or more than ten pull requests is
+  read by the model as before, and a merge needs a higher probability than a review. Each call logs its model, outcome, latency,
+  tokens and number of questions, as the model's calls do now, and the log counts how often the two readings agree. The exports only grow: the
+  optional fifth parameter `facts` of `IntentReader.read` and the new types `RequestFacts` and `ListedPerson`, `DECISION_SCENARIOS` and
+  `DecisionScenario`, `modelWritten`, `pullsWritten`, the optional fields `decisionModel` and `decisionLive` of `GithubReviewSettings`, and in runtime `SystemOneClient`,
+  `DecisionIntentReader`, `intentReaderOf` and `DECISION_MS`. Needs nothing of Claw or the connector, and a gateway that serves System One requests.
+
 ## 0.15.6
 
 A patch release over [0.15.5](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.5). A reply no longer shows twice in a Teams chat when Claw refuses a `say` of the assistant and the assistant then writes the message again: the words of the refused `say` are given up while they wait for Teams' one request a second, and a reply that does not start with the words already streamed is no longer sent as the stream's final, which Teams refuses (#1007). What the packages export only grows (in `@primusclaw/personal-agent`: the new type `StreamUpdateOptions`, which is `UpdateOptions` plus the optional `beforeSend: AbortSignal`, and the optional second parameter of `inform` and `emit` of `LiveStream` and of `ReceiptStream`, which is now typed `StreamUpdateOptions` instead of `UpdateOptions`, so a call or an implementation that uses `UpdateOptions` still type-checks and a surface that does not read `beforeSend` sends the update as before; the runtime, teams and ingress packages export exactly what they did), the store is unchanged, and no environment variable is new.

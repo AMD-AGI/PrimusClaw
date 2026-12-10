@@ -110,11 +110,36 @@ export interface ListedMention {
   readonly name: string;
 }
 
+/** A person a request may name as its reviewer, as a reader that chooses among them is offered them. */
+export interface ListedPerson {
+  /** What a reading's `reviewer` says for them: a mention's id, or the words the message writes their name in. */
+  readonly reviewer: string;
+  /** Their display name. */
+  readonly name: string;
+  /** The markers of the mentions of them in the text; "" when the message writes their name instead. */
+  readonly marker: string;
+}
+
+/**
+ * What the code has already read from a request without a model, for a reader that classifies it instead of extracting from
+ * it. `pulls`: every pull request the message and what it quotes name, each as owner/repo#N. `model`: from the asker's own
+ * words, never a quote's. `people`: everyone the message
+ * names, the people it mentions and the members of the chat whose names it writes; undefined when they cannot be told
+ * apart (the same words fit several members, or a name read does not stand in the text as the reading must give it).
+ */
+export interface RequestFacts {
+  readonly pulls: readonly string[];
+  /** The model the asker's own text writes with `model:` ("" none; undefined: it seems to name one in a way the code cannot read). */
+  readonly model: string | undefined;
+  people(): Promise<readonly ListedPerson[] | undefined>;
+}
+
 /**
  * One small model call that says what a message asks for, with the asker's own key. undefined for anything but an answer in
  * time (no model, the gateway refused or was slow): the rules read it instead. `{ intent: null }` when it answered something
  * that is not a JSON object. `channel` is the full name of the chat app the message came through (`SurfaceCaps.name`),
- * which the model is told.
+ * which the model is told. `facts`: what the code read from the request itself, for a reader that only classifies; one that
+ * reads the whole request ignores it.
  */
 export interface IntentReader {
   read(
@@ -122,6 +147,7 @@ export interface IntentReader {
     text: string,
     mentions: readonly ListedMention[],
     channel: string,
+    facts?: RequestFacts,
   ): Promise<Record<string, unknown> | undefined>;
   readMode(key: string, text: string, channel: string): Promise<Record<string, unknown> | undefined>;
   readAnswer(

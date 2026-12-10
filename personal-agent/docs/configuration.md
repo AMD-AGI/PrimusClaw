@@ -196,8 +196,22 @@ The worker identity signs with the `BOT_ASSERTION_*` key, issuer and tenant, but
 | `PA_GITHUB_REVIEW_ENABLED`        | off                                          | Review a colleague's pull request on their behalf. Needs the exchange.                                                                                                                                                                                         |
 | `PA_GITHUB_REVIEW_OWNERS`         | —                                            | Required when on: the GitHub owners whose pull requests are taken.                                                                                                                                                                                             |
 | `PA_REVIEW_INTENT_MODEL`          | `PERSONAL_AGENT_MODEL`                       | The model that reads a review request; empty reads it by rules alone.                                                                                                                                                                                          |
+| `PA_DECISION_MODEL`               | empty                                        | A decision model on the LLM gateway that also reads a request, a setting message and an answer (see below). Empty: nothing is sent to one. Acts where `PA_REVIEW_INTENT_MODEL` reads requests.                                                                 |
+| `PA_DECISION_LIVE`                | empty                                        | The readings the decision model decides, comma separated: `review_intent`, `review_mode`, `review_answer`. A reading not listed stays with the model and is compared. Another name stops the worker.                                                           |
 | `PA_GITHUB_CREDENTIAL_URL`        | `PUBLIC_BASE_URL/oauth/external-credentials` |                                                                                                                                                                                                                                                                |
 | `PA_GITHUB_CLIENT_ID`             | the GitHub CLI's public OAuth client         | The OAuth client of the device flow that connects a GitHub account.                                                                                                                                                                                            |
+
+The decision model reads with probabilities: it answers yes/no and choice questions (System One requests) and writes no text.
+What it reads is held to the message as the other model's reading is: the code finds the pull requests the message names, and the
+decision model says for each one (up to ten) whether the request is about it or it is only named in passing; the reviewer is a
+person the message mentions or whose name it writes in the chat's member list; the model is one the message writes with
+`model:`. What it is not sure of is left to the other model: a probability too near the middle, a failed call (a timeout,
+`401`, `429`, a `5xx`, an answer in no format), a request that names no one or several people, a request with more than ten
+pull requests, or a model the code cannot read. A merge is read from a higher probability than a review: when it is not sure that a merge is asked for, the request is a
+review only. A reading that `PA_DECISION_LIVE` does not name is still sent to the decision model, in the background, and
+compared with the other model's; the log counts how often the two agree. Every call logs its model, outcome, latency, tokens
+and number of questions, and the other model's calls the same fields; no log line carries a message. The thresholds are
+placeholders in the code (`decision-reader.ts`) until they are calibrated on labelled messages.
 
 ## Limits
 
