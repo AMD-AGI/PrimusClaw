@@ -9,60 +9,10 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { InboundEvent } from "@primusclaw/personal-agent";
 
-import { inboundHandler } from "../../src/assembly/inbound.js";
 import { UndeliverableError } from "../../src/connector/errors.js";
-import { GraphAccess } from "../../src/graph/access.js";
 import { OAUTH_CARD } from "../../src/graph/card.js";
-import { TokenService } from "../../src/graph/token-service.js";
-import { AckRegistry } from "../../src/messenger/acks.js";
-import { FakeClock } from "../../../../test-support/index.js";
-import {
-  AAD,
-  binding,
-  CONNECTION,
-  dm,
-  FakeBotToken,
-  FakeTokenService,
-  grp,
-  RecordingOutbox,
-  signInInvoke,
-  TEAMS_USER,
-  type RecordedEvent,
-} from "./support.js";
-
-function rig(options: { graph?: boolean } = {}) {
-  const clock = new FakeClock();
-  const fake = new FakeTokenService();
-  const outbox = new RecordingOutbox();
-  const events: RecordedEvent[] = [];
-  const routed: InboundEvent[] = [];
-  const processed = new Set<string>();
-  const service = new TokenService({
-    url: "https://token.botframework.com",
-    connection: CONNECTION,
-    bot: new FakeBotToken(),
-    fetch: (url, init) => fake.fetch(url, init),
-    clock,
-  });
-  const graph = new GraphAccess({ connection: CONNECTION, service, outbox, clock });
-  graph.attach(binding(events));
-  const handle = inboundHandler({
-    acks: new AckRegistry(clock),
-    route: (event) => {
-      routed.push(event);
-      return Promise.resolve();
-    },
-    botName: "PrimusClaw Assistant",
-    ...(options.graph === false ? {} : { graph }),
-    processed: (id) => processed.has(id),
-    markProcessed: (id) => {
-      processed.add(id);
-    },
-  });
-  return { clock, fake, outbox, events, routed, handle, graph, processed };
-}
+import { AAD, CONNECTION, dm, grp, rig, signInInvoke, TEAMS_USER } from "./support.js";
 
 test("/graph signin, not signed in: one sign-in card with the service's link, and nothing routed", async () => {
   const r = rig();
@@ -105,9 +55,37 @@ test("the sign-in state names the connection, the bot and the chat; every call c
 test("/graph signin when already signed in says so and posts no card", async () => {
   const r = rig();
   r.fake.signedIn.set(TEAMS_USER, "graph-token-0");
+  r.graphApi.valid.add("graph-token-0"); // (Graph accepts it)
   await r.handle(dm("/graph signin"));
   assert.deepEqual(r.outbox.texts, ["You are signed in with Microsoft. To sign out, send /graph signout."]);
   assert.equal(r.outbox.cards.length, 0);
+});
+
+test("a sign-in the service holds but Graph refuses is not 'already signed in': it is cleared and a new card is posted", async () => {
+  const r = rig();
+  r.fake.signedIn.set(TEAMS_USER, "graph-token-stale"); // (Graph does not accept it)
+  await r.handle(dm("/graph signin"));
+  assert.equal(r.outbox.cards.length, 1);
+  assert.equal(r.fake.signedIn.has(TEAMS_USER), false);
+  assert.ok(!r.outbox.texts.includes("You are signed in with Microsoft. To sign out, send /graph signout."));
+});
+
+test("when the service cannot clear that sign-in either, the card is posted all the same: signing in again replaces it", async () => {
+  const r = rig();
+  r.fake.signedIn.set(TEAMS_USER, "graph-token-stale");
+  r.fake.failSignOut = true;
+  await r.handle(dm("/graph signin"));
+  assert.equal(r.outbox.cards.length, 1);
+});
+
+test("Graph that cannot be reached when the sign-in is checked is 'could not look': neither signed in nor a card", async () => {
+  const r = rig();
+  r.fake.signedIn.set(TEAMS_USER, "graph-token-0");
+  r.graphApi.valid.add("graph-token-0");
+  r.graphApi.meStatus = 503;
+  await r.handle(dm("/graph signin"));
+  assert.equal(r.outbox.cards.length, 0);
+  assert.deepEqual(r.outbox.texts, ["I could not reach Microsoft's sign-in service just now. Try again in a minute."]);
 });
 
 test("a second request inside the cooldown does not post a second card", async () => {
@@ -284,6 +262,7 @@ test("with the sign-in off, /graph and the sign-in invokes are not the worker's:
 test("the token is asked for at the service at each use and never kept: two lookups are two calls", async () => {
   const r = rig();
   r.fake.signedIn.set(TEAMS_USER, "graph-token-0");
+  r.graphApi.valid.add("graph-token-0");
   await r.handle(dm("/graph signin", { id: "a" }));
   await r.handle(dm("/graph signin", { id: "b" }));
   assert.equal(r.fake.seen.filter((s) => s.path === "/api/usertoken/GetToken").length, 2);

@@ -13,7 +13,10 @@
  * Both are read; one message said both ways is one message. An image in a forwarded message (`<img>`, Teams' stored
  * image `.../v1/objects/<id>/views/imgo`) is fetched as a pasted image is, from the Bot Connector the activity came
  * through (`<serviceUrl>v3/attachments/<id>/views/original`), unless the message already carries it as an image
- * attachment; an image with no such id is said to be not passed on.
+ * attachment; an image with no such id is said to be not passed on. A file in a forwarded message (the `<attachment id="...">`
+ * Teams leaves where its card stood) is read only for a person who signed in with Microsoft (`graph`): the words then name
+ * the file, which the fetcher reads with the person's own access, or say why it was not passed on. Without `graph` the
+ * placeholder says nothing, as it always did.
  */
 import {
   isPySpace,
@@ -25,9 +28,16 @@ import {
   type InboundForward,
   type Logger,
 } from "@primusclaw/personal-agent";
-import type { TeamsFileHandle } from "../../inbound/attachments.js";
+import type { GraphOwner, TeamsFileHandle } from "../../inbound/attachments.js";
 import { cutForwards, FORWARD_ITEMTYPE } from "./markup.js";
-import { htmlForward, IMAGE_MARKER, imageMarker, type HtmlForward, type HtmlImage } from "./quotes-html.js";
+import {
+  htmlForward,
+  IMAGE_MARKER,
+  imageMarker,
+  type HtmlFile,
+  type HtmlForward,
+  type HtmlImage,
+} from "./quotes-html.js";
 import { kindsOf } from "./quotes.js";
 import { attachmentsOf, isFields, type Activity, type Fields } from "./schema.js";
 
@@ -42,6 +52,8 @@ type Source = InboundForward["source"];
 
 interface Read extends HtmlForward {
   readonly source: Source;
+  /** The chat the original was written in (a reference's `originalConversationId`); "" when the reading does not say. */
+  readonly chatId: string;
 }
 
 function str(value: unknown): string {
@@ -63,7 +75,9 @@ function htmlForwards(activity: Activity): Read[][] {
   const found: Read[][] = [];
   for (const markup of markups) {
     if (!FORWARD_ITEMTYPE.test(markup)) continue;
-    found.push(cutForwards(markup).cut.map(([attrs, inner]) => ({ ...htmlForward(attrs, inner), source: "html" })));
+    found.push(
+      cutForwards(markup).cut.map(([attrs, inner]) => ({ ...htmlForward(attrs, inner), source: "html", chatId: "" })),
+    );
   }
   return found;
 }
@@ -108,6 +122,8 @@ function referenceForwards(activity: Activity): Read[] {
       time: str(content["originalSentDateTime"]),
       text: html.text,
       images: html.images,
+      files: html.files,
+      chatId: str(content["originalConversationId"]),
       source: "reference",
     });
   }
@@ -126,6 +142,12 @@ function sameForward(known: Read, other: Read): boolean {
 /** The same image as Teams names it: its stored id, else its address, else nothing to match it by. */
 function imageKey(image: HtmlImage): string {
   return objectIdOf(image) || image.src;
+}
+
+/** `known`'s files and those only `other` (another reading of the same message) names, each placeholder id once. */
+function withFilesOf(known: readonly HtmlFile[], other: readonly HtmlFile[]): readonly HtmlFile[] {
+  const have = new Set(known.map((file) => file.id));
+  return [...known, ...other.filter((file) => !have.has(file.id))];
 }
 
 /**
@@ -172,6 +194,8 @@ function forwardsRead(activity: Activity): Read[] {
         senderId: known.senderId || html.senderId,
         sender: known.sender || html.sender,
         time: known.time || html.time,
+        chatId: known.chatId || html.chatId,
+        files: withFilesOf(known.files, html.files),
         ...(plainText(known) || known.images.length
           ? withImagesOf(known, html)
           : { text: html.text, images: html.images }),
@@ -216,6 +240,56 @@ function tidy(text: string): string {
     .trim();
 }
 
+/** A forwarded message that carried files, as far as the activity says: where the original is, and its placeholders' ids. */
+export interface ForwardedFileRef {
+  /** The chat the original was written in; "" when the activity does not say. */
+  readonly chatId: string;
+  /** The original's id; "" when the activity does not say. */
+  readonly messageId: string;
+  readonly ids: readonly string[];
+}
+
+/** The forwarded messages of the activity that carried files, in order (the placeholders are what `forwardsOf` is given the answer for). */
+export function forwardedFileRefs(activity: Activity): ForwardedFileRef[] {
+  return forwardsRead(activity)
+    .filter((read) => read.files.length > 0)
+    .map((read) => ({ chatId: read.chatId, messageId: read.messageId, ids: read.files.map((file) => file.id) }));
+}
+
+/** What reading one placeholder gave: the file, by its name and the address its owner's service knows it by; or why not. */
+export type GraphFileInfo =
+  | { readonly kind: "file"; readonly name: string; readonly url: string }
+  | { readonly kind: "refused"; readonly name: string; readonly reason: string };
+
+/** The answer for the placeholders of one activity (`graph/files.ts`): whose files they are, and each placeholder's. */
+export interface GraphFileSet {
+  readonly owner: GraphOwner;
+  readonly info: ReadonlyMap<string, GraphFileInfo>;
+}
+
+/** A file's name as it stands in words: one line, no square bracket (it must not end the `[...]` that holds it), at most 100 characters. */
+function shownName(name: string): string {
+  const flat = Array.from(name, (ch) => {
+    const code = ch.codePointAt(0) ?? 0;
+    return code <= 0x1f || code === 0x7f || ch === "[" || ch === "]" ? " " : ch;
+  });
+  return squashSpaces(flat.join("")).slice(0, 100);
+}
+
+function notPassedOn(name: string, reason: string): string {
+  return `[file not passed on: ${name === "" ? "" : `${shownName(name)}, `}${reason}]`;
+}
+
+/** The words for one placeholder; a file the person can read is added to `files` (the fetcher reads it as they do). */
+function graphFileWords(id: string, graph: GraphFileSet, files: InboundFile[]): string {
+  const info = graph.info.get(id);
+  if (info === undefined) return notPassedOn("", "it was not read");
+  if (info.kind === "refused") return notPassedOn(info.name, info.reason);
+  const handle: TeamsFileHandle = { kind: "graph", url: info.url, index: files.length + 1, owner: graph.owner };
+  files.push({ name: info.name, type: "", handle: { ...handle } });
+  return `[file: ${shownName(info.name)}]`;
+}
+
 /** The forwarded messages for core, and the message's files with the images they showed added. */
 export interface ForwardsAndFiles {
   readonly forwards: InboundForward[];
@@ -227,7 +301,12 @@ export interface ForwardsAndFiles {
  * image (once, and not when an attachment already carries it), and the forwarded messages with their image markers
  * made words: `[image-<n>]` for file n, `[image not passed on]` for one that has no Teams id to fetch it by.
  */
-export function forwardsOf(activity: Activity, files: readonly InboundFile[], logger?: Logger): ForwardsAndFiles {
+export function forwardsOf(
+  activity: Activity,
+  files: readonly InboundFile[],
+  logger?: Logger,
+  graph?: GraphFileSet,
+): ForwardsAndFiles {
   const read = forwardsRead(activity);
   const all = [...files];
   if (read.length === 0) return { forwards: [], files: all };
@@ -253,10 +332,13 @@ export function forwardsOf(activity: Activity, files: readonly InboundFile[], lo
       }
       return `[image-${String(place)}]`;
     });
+    const fileWords = graph === undefined ? [] : forward.files.map((file) => graphFileWords(file.id, graph, all));
     return {
       messageId: forward.messageId,
       author: forward.sender,
-      text: tidy(forward.text.replace(IMAGE_MARKER, (_, at: string) => words[Number(at)] ?? "")),
+      text: tidy(
+        [forward.text.replace(IMAGE_MARKER, (_, at: string) => words[Number(at)] ?? ""), ...fileWords].join("\n"),
+      ),
       sentAt: forward.time,
       source: forward.source,
     };
@@ -265,6 +347,7 @@ export function forwardsOf(activity: Activity, files: readonly InboundFile[], lo
     count: forwards.length,
     sources: [...new Set(read.map((f) => f.source))].sort().join("+"),
     images: read.reduce((n, f) => n + f.images.length, 0),
+    ...(graph === undefined ? {} : { files: read.reduce((n, f) => n + f.files.length, 0) }),
     attachmentTypes: kindsOf(activity.attachments, "contentType").join(","),
   });
   return { forwards, files: all };
@@ -279,6 +362,9 @@ export function forwardsInText(activity: Activity): boolean {
   return FORWARD_ITEMTYPE.test(pyStr(activity.text));
 }
 
+/** What `forwardsOf` says in a forwarded text for an image or a file: no words of the message's own. */
+const MEDIA_WORDS = /\[(?:image(?:-[0-9]+| not passed on)|file(?:: | not passed on: )[^\]\n]*)\]/gu;
+
 /** The ` <address>` a forwarded text says after a link's words (quotes-html). */
 const LINK_ADDRESS = / <https?:\/\/[^\s<>]+>/gu;
 
@@ -290,10 +376,8 @@ const LINK_ADDRESS = / <https?:\/\/[^\s<>]+>/gu;
  * ("who said LGTM on this?" with "LGTM" forwarded), or one written anywhere else, stays theirs; `text` is untouched then.
  */
 export function ownWords(text: string, forwards: readonly InboundForward[], keepSome = false): string {
-  // (a forwarded message with no text, an image alone, leaves nothing in `text`)
-  const said = forwards
-    .map((f) => squashSpaces(f.text.replace(/\[image(?:-[0-9]+| not passed on)\]/gu, "")))
-    .filter(Boolean);
+  // (a forwarded message with no text, an image or a file alone, leaves nothing in `text`)
+  const said = forwards.map((f) => squashSpaces(f.text.replace(MEDIA_WORDS, ""))).filter(Boolean);
   if (said.length === 0) return text;
   let own = squashSpaces(text);
   for (const one of [...said].reverse()) {

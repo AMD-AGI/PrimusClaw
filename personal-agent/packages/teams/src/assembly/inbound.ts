@@ -73,8 +73,37 @@ export function inboundHandler(parts: InboundParts): (body: JsonObject) => Promi
     }
     const value = event.value;
     if (value === undefined || (await graphCommand(parts, value, body, logger))) return;
-    await undeliveredIsFinal(() => parts.route(value), logger, value.id, parts.markProcessed);
+    const read = await withForwardedFiles(parts, value, body, logger);
+    if (read !== undefined) await undeliveredIsFinal(() => parts.route(read), logger, read.id, parts.markProcessed);
   };
+}
+
+/**
+ * The message as the router reads it: with the sign-in on, the files of the messages a person forwarded in their 1:1 chat are
+ * read as them first (`GraphAccess.forwardedFiles`). Undefined: the message waits for their sign-in (its card is posted, or the
+ * reply was not delivered), and the router is not given it yet; it is handled again once they have signed in.
+ */
+async function withForwardedFiles(
+  parts: InboundParts,
+  value: TeamsInboundEvent,
+  body: JsonObject,
+  logger: Logger,
+): Promise<TeamsInboundEvent | undefined> {
+  const graph = parts.graph;
+  const refs = graph === undefined || value.type !== "message" ? [] : graph.fileRefs(body);
+  if (graph === undefined || refs.length === 0 || (value.id && parts.processed?.(value.id) === true)) return value;
+  let set: Awaited<ReturnType<GraphAccess["forwardedFiles"]>> | undefined;
+  await undeliveredIsFinal(
+    async () => {
+      set = await graph.forwardedFiles(body, refs);
+    },
+    logger,
+    value.id,
+    parts.markProcessed,
+  );
+  if (set === undefined || set === "waiting") return undefined;
+  const read = toInboundEvent(body, { botName: parts.botName, logger, graph: set });
+  return read.ok ? read.value : undefined;
 }
 
 /** What the worker answers itself and never routes: a delivery ack, the delivery probe, a sign-in invoke (true: it was one). */

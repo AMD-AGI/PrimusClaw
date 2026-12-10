@@ -13,7 +13,14 @@ export const graphText = defineCatalog({
     cardText:
       "Sign in with your Microsoft account. Your sign-in stays with Microsoft's sign-in service: " +
       "I ask it for your token only when I need it. To sign out, send /graph signout.",
+    cardTextFile:
+      "To read the files you forwarded, sign in with your Microsoft account. I read the forwarded message and its " +
+      "files as you, and nothing else. I carry on with your message once you have signed in; if I am restarted before " +
+      "then, forward it again.",
     signInButton: "Sign in",
+    signedInReading: "You are signed in with Microsoft. I am reading what you forwarded now.",
+    signedInExpired:
+      "You are signed in with Microsoft. The message you forwarded waited more than ten minutes and is gone: forward it again.",
     alreadySignedIn: "You are signed in with Microsoft. To sign out, send /graph signout.",
     signedIn: "You are signed in with Microsoft. To sign out, send /graph signout.",
     signInFailed: "The Microsoft sign-in did not complete. Send /graph signin to try again.",
@@ -30,7 +37,11 @@ export const graphText = defineCatalog({
     cardText:
       "请用你的 Microsoft 账号登录。你的登录凭据留在 Microsoft 的登录服务里：我只在需要时才向它取。" +
       "要退出登录，发 /graph signout。",
+    cardTextFile:
+      "要读取你转发的文件，请用 Microsoft 账号登录。我以你的身份读取转发的那条消息和它的文件，不读别的。登录后我会接着处理你的消息；如果这期间我重启了，请再转发一次。",
     signInButton: "登录",
+    signedInReading: "你已用 Microsoft 登录。我现在读取你转发的内容。",
+    signedInExpired: "你已用 Microsoft 登录。你转发的那条消息等了超过十分钟，已经丢弃：请再转发一次。",
     alreadySignedIn: "你已用 Microsoft 登录。要退出登录，发 /graph signout。",
     signedIn: "你已用 Microsoft 登录。要退出登录，发 /graph signout。",
     signInFailed: "Microsoft 登录没有完成。发 /graph signin 重试。",
@@ -50,12 +61,12 @@ export const graphText = defineCatalog({
  */
 export const GRAPH_HELP_LINES: Readonly<Record<"en" | "zh", readonly string[]>> = {
   en: [
-    "You can sign in with your Microsoft account (/graph signin).",
+    "You can sign in with your Microsoft account (/graph signin). Then I can read, as you, the files in messages you forward me.",
     "I get your sign-in from Microsoft's sign-in service each time I need it and do not store it.",
     "To revoke it, send /graph signout (/unlink clears it too), or remove my access in your Microsoft account's app permissions.",
   ],
   zh: [
-    "你可以用 Microsoft 账号登录（/graph signin）。",
+    "你可以用 Microsoft 账号登录（/graph signin）。登录后，我可以以你的身份读取你转发给我的消息里的文件。",
     "每次需要时我才向 Microsoft 的登录服务取你的登录凭据，不保存。",
     "要撤销：发 /graph signout（/unlink 也会清除），或在 Microsoft 账号的应用权限里移除我的访问。",
   ],

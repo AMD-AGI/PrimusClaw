@@ -23,7 +23,7 @@ import {
   type UserRef,
 } from "@primusclaw/personal-agent";
 import { cardDataOf, cardKindOf, cardVerb, isCardClick } from "./actions.js";
-import { forwardsInText, forwardsOf, logUnreadKinds, ownWords } from "./forwards.js";
+import { forwardsInText, forwardsOf, logUnreadKinds, ownWords, type GraphFileSet } from "./forwards.js";
 import { clientPlatform, conversationId, conversationKind, isPersonal, senderOf, tenantOf } from "./identity.js";
 import { inboundLinksOf } from "./links.js";
 import {
@@ -50,6 +50,8 @@ export interface ToEventOptions {
   /** The bot's display name, for "@<name> ..." (the deployment's `Settings.botName`; default `BOT_NAME`). */
   readonly botName?: string;
   readonly logger?: Logger;
+  /** What the person's Microsoft sign-in found for the files of the forwarded messages (`graph/files.ts`); none: they are not read. */
+  readonly graph?: GraphFileSet;
 }
 
 /**
@@ -96,7 +98,7 @@ function messageOf(activity: Activity, sender: UserRef, options: ToEventOptions)
   const personal = isPersonal(activity);
   const found = quotesOf(activity);
   const attached = inboundFiles(activity);
-  const forwarded = forwardsOf(activity, attached.files, logger);
+  const forwarded = forwardsOf(activity, attached.files, logger, options.graph);
   logPlaceholderQuotes(activity, found, logger);
   logUnreadKinds(activity, logger);
   const bot = partOf(activity, "recipient");

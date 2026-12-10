@@ -19,6 +19,7 @@ import {
   type Result,
 } from "@primusclaw/personal-agent";
 import { DEFAULT_CONNECTOR_HOSTS, type ServiceUrlPolicy } from "../connector/hosts.js";
+import type { GraphFileTransport, GraphHandle } from "../graph/files.js";
 import { teamsFileHandle, type TeamsFileHandle } from "./attachments.js";
 import { download, NotFetched, type FetchLike } from "./download.js";
 import { safeName } from "./names.js";
@@ -46,6 +47,8 @@ export interface TeamsFileFetcherOptions {
    */
   readonly plainPrefix?: string;
   readonly maxFileBytes?: number;
+  /** Reads the files of forwarded messages as their owners (TEAMS_GRAPH_ENABLED); without it a `graph` file is refused. */
+  readonly graph?: GraphFileTransport | undefined;
   readonly logger?: Logger;
 }
 
@@ -72,6 +75,7 @@ export class TeamsFileFetcher {
   private readonly hosts: ServiceUrlPolicy;
   private readonly plainPrefix: string;
   private readonly maxFileBytes: number;
+  private readonly graph: GraphFileTransport | undefined;
   private readonly logger: Logger;
 
   constructor(options: TeamsFileFetcherOptions) {
@@ -81,6 +85,7 @@ export class TeamsFileFetcher {
     this.hosts = options.hosts ?? DEFAULT_CONNECTOR_HOSTS;
     this.plainPrefix = options.plainPrefix ?? "";
     this.maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES;
+    this.graph = options.graph;
     this.logger = options.logger ?? silentLogger;
   }
 
@@ -121,25 +126,39 @@ export class TeamsFileFetcher {
     if (why) return why; // never fetched
     const handle = teamsFileHandle.safeParse(file.handle);
     if (!handle.success) return "it is not a file this worker can fetch";
+    const via = this.viaGraph(handle.data);
     try {
-      const got = await download(handle.data.url, await this.headers(handle.data), {
+      const target =
+        via === undefined
+          ? { url: handle.data.url, headers: await this.headers(handle.data) }
+          : await via.graph.request(via.handle);
+      const got = await download(target.url, target.headers, {
         fetch: this.fetchImpl,
         clock: this.clock,
         logger: this.logger,
         maxBytes: this.maxFileBytes,
+        ...(via === undefined ? {} : { source: "Microsoft Graph" }),
       });
       if (handle.data.kind === "pasted" && !PASTED_IMAGE_TYPES.includes(imageType(got.bytes))) {
         return "it is not a PNG, JPEG, GIF or WebP image";
       }
+      if (via !== undefined) via.graph.read(via.handle);
       return { name: safeName(file.name, got.bytes, index), mediaType: got.mediaType, bytes: got.bytes };
     } catch (error) {
-      if (error instanceof NotFetched) return error.message;
-      throw error;
+      if (!(error instanceof NotFetched)) throw error;
+      return via === undefined ? error.message : await via.graph.explain(via.handle, error);
     }
+  }
+
+  /** A file read through Graph, when the worker reads those and the handle says whose access reads it. */
+  private viaGraph(handle: TeamsFileHandle): { graph: GraphFileTransport; handle: GraphHandle } | undefined {
+    if (handle.kind !== "graph" || this.graph === undefined || handle.owner === undefined) return undefined;
+    return { graph: this.graph, handle: { url: handle.url, owner: handle.owner } };
   }
 
   /** The request headers for `handle`; throws NotFetched when the file may not be fetched at all. */
   private async headers(handle: TeamsFileHandle): Promise<Record<string, string>> {
+    if (handle.kind === "graph") throw new NotFetched("it is not a file this worker can fetch"); // (read through Graph or not at all)
     if (handle.kind === "download") {
       const plain = this.plainPrefix !== "" && handle.url.startsWith(this.plainPrefix);
       if (!handle.url.startsWith("https://") && !plain) throw new NotFetched("its link is not https");

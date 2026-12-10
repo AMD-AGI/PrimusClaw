@@ -77,7 +77,10 @@ test("help in a 1:1 chat says the sign-in exists, that it is not stored, and how
   link(w, ALICE.id, "ak-alice");
   await w.router.handle(message("/help"));
   const help = said(w).at(-1) ?? "";
-  assert.match(help, /You can sign in with your Microsoft account \(\/graph signin\)\./u);
+  assert.match(
+    help,
+    /You can sign in with your Microsoft account \(\/graph signin\)\. Then I can read, as you, the files in messages you forward me\./u,
+  );
   assert.match(help, /do not store it\./u);
   assert.match(help, /To revoke it, send \/graph signout \(\/unlink clears it too\)/u);
 });

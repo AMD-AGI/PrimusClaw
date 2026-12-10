@@ -41,6 +41,9 @@ import { streamsIn, type Style } from "../config/style.js";
 import { gateEntryFromEnv, LOOPBACK, type GateEntry } from "../gate/entry-env.js";
 import { gateRoutes } from "../gate/routes.js";
 import { GraphAccess } from "../graph/access.js";
+import { GraphClient } from "../graph/client.js";
+import { LateEvents } from "../graph/events.js";
+import { GraphFiles } from "../graph/files.js";
 import { TokenService } from "../graph/token-service.js";
 import { TeamsFileFetcher } from "../inbound/fetcher.js";
 import { AckRegistry } from "../messenger/acks.js";
@@ -170,9 +173,17 @@ export function graphOf(teams: TeamsSettings, outbound: Outbound, deps: SurfaceD
     fetch: (url, init) => deps.fetch(url, init),
     clock: deps.clock,
   });
+  const events = new LateEvents();
+  const client = new GraphClient({
+    fetch: (url, init) => deps.fetch(url, init),
+    clock: deps.clock,
+    logger: deps.logger,
+  });
   return new GraphAccess({
     connection: graph.connection,
     service,
+    files: new GraphFiles({ service, client, events }),
+    events,
     outbox: outbound.outbox,
     clock: deps.clock,
     logger: deps.logger,
@@ -202,6 +213,7 @@ function surfaceOf(
       tokens: outbound.tokens,
       hosts: outbound.policy,
       plainPrefix: gate?.filesPrefix ?? "",
+      graph: graph?.files,
       logger: deps.logger,
     }),
     ...(graph === undefined ? {} : { delegated: graph }),
@@ -223,10 +235,6 @@ function connect(
   context: ConnectContext,
 ) {
   const { botName, acks, inbound, gate, probe, graph } = parts;
-  graph?.attach({
-    securityEvent: context.securityEvent,
-    langOf: (userId, locale) => langOf(context.store, userId, locale),
-  });
   const handle = inboundHandler({
     acks,
     route: context.route,
@@ -240,6 +248,13 @@ function connect(
       context.store.idempotency.markProcessed(activityId);
     },
   });
+  graph?.attach(
+    {
+      securityEvent: context.securityEvent,
+      langOf: (userId, locale) => langOf(context.store, userId, locale),
+    },
+    handle,
+  );
   const source =
     inbound === undefined
       ? undefined
