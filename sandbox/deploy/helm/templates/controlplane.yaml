@@ -414,6 +414,10 @@ spec:
             - name: E2B_LABEL_KEY_PREFIXES
               value: {{ .Values.controlplane.config.e2bLabelKeyPrefixes | quote }}
             {{- end }}
+            {{- if .Values.controlplane.config.sandboxBackend }}
+            - name: SANDBOX_BACKEND
+              value: {{ .Values.controlplane.config.sandboxBackend | quote }}
+            {{- end }}
             {{- with .Values.controlplane.config.identity }}
             {{- if and .tokenUrl (not .introspectUrl) }}
             {{- fail "controlplane.config.identity.tokenUrl requires controlplane.config.identity.introspectUrl" }}

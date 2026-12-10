@@ -37,7 +37,7 @@ export E2B_API_URL=https://<safe-host>
 Set `egressControl: true` in the template spec. A template name is unique across users and cannot start with `e2b-`.
 
 ```bash
-curl -s -X POST "$E2B_API_URL/v1/templates" \
+curl -s -X POST "$E2B_API_URL/ext/v1/templates" \
   -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
   -d '{
     "name": "my-egress",
@@ -119,13 +119,13 @@ A TCP connect to a rejected host can still succeed, because the transparent prox
 
 ## Change an existing template
 
-A user template is updated with `PUT /v1/templates/<control-plane-namespace>/<name>`. The spec is replaced as a whole, so read the template first, change `egressControl`, and send the complete spec.
+A user template is updated with `PUT /ext/v1/templates/<control-plane-namespace>/<name>`. The spec is replaced as a whole, so read the template first, change `egressControl`, and send the complete spec.
 
 ```bash
-curl -s "$E2B_API_URL/v1/templates/<control-plane-namespace>/my-egress" \
+curl -s "$E2B_API_URL/ext/v1/templates/<control-plane-namespace>/my-egress" \
   -H "X-API-Key: $E2B_API_KEY"
 
-curl -s -X PUT "$E2B_API_URL/v1/templates/<control-plane-namespace>/my-egress" \
+curl -s -X PUT "$E2B_API_URL/ext/v1/templates/<control-plane-namespace>/my-egress" \
   -H "X-API-Key: $E2B_API_KEY" -H "Content-Type: application/json" \
   -d '{
     "spec": {

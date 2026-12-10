@@ -91,8 +91,12 @@ func TestE2BGateChecksTokenAndSealedPath(t *testing.T) {
 		t.Fatalf("execute=%d %s", execute.code, execute.body)
 	}
 	file := gateRequest(t, front.URL+"/api/files?path=/out/a", token)
-	if file.code != http.StatusForbidden {
+	if file.code != http.StatusNotFound {
 		t.Fatalf("file=%d %s", file.code, file.body)
+	}
+	file = gateRequest(t, front.URL+"/ext/v1/files?path=/out/a", token)
+	if file.code != http.StatusForbidden {
+		t.Fatalf("ext file=%d %s", file.code, file.body)
 	}
 	file = gateRequest(t, front.URL+"/files?path=/out/a", token)
 	if file.code != http.StatusOK || file.body != "from-envd" {
@@ -276,4 +280,87 @@ func claimList(value any) string {
 	}
 	text, _ := items[0].(string)
 	return text
+}
+
+func TestRewriteExtFiles(t *testing.T) {
+	cases := map[string]string{
+		"/ext/v1/files":           "/api/files",
+		"/ext/v1/files?path=/tmp": "/api/files?path=/tmp",
+		"/ext/v1/files/a/b.txt":   "/api/files/a/b.txt",
+		"/ext/v1/files/a%2Fb":     "/api/files/a%2Fb",
+		"/ext/v1/filesx":          "/ext/v1/filesx",
+		"/files?path=/tmp":        "/files?path=/tmp",
+		"/ext/v1/sandboxes/sbx-1": "/ext/v1/sandboxes/sbx-1",
+	}
+	for in, want := range cases {
+		r := httptest.NewRequest(http.MethodGet, in, nil)
+		rewriteExtFiles(r)
+		if r.URL.RequestURI() != want || r.RequestURI != want && in != want {
+			t.Errorf("%s: got %s (RequestURI %s), want %s", in, r.URL.RequestURI(), r.RequestURI, want)
+		}
+	}
+}
+
+func TestE2BGateServesFilesUnderExt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var gotURI string
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotURI = r.URL.RequestURI()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+	host, portStr, err := net.SplitHostPort(up.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&runtimev1alpha1.SandboxGrant{}).Build()
+	token := "sat_open"
+	g := &runtimev1alpha1.SandboxGrant{ObjectMeta: metav1.ObjectMeta{Name: "gr-open", Namespace: "ns"}}
+	if err := cl.Create(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+	g.Status.Sandboxes = []runtimev1alpha1.GrantSandboxRef{{
+		ID: "sbx-1", Role: "dev", State: runtimev1alpha1.SandboxRunning, AccessTokenHash: grant.HashKey(token),
+	}}
+	if err := cl.Status().Update(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+	st := store.NewMemoryStore()
+	if err := st.StoreSandbox(context.Background(), &store.SandboxInfo{
+		SessionID: "sbx-1", PodIP: host, PodPort: port, Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewJWTManager(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{store: st, grants: grant.New(grant.Options{Client: cl, Namespace: "ns", Now: time.Now}), jwt: mgr}
+	srv.engine = gin.New()
+	srv.engine.Use(srv.e2bAccessGate)
+	front := httptest.NewServer(srv.engine)
+	defer front.Close()
+
+	if r := gateRequest(t, front.URL+"/ext/v1/files/a.txt?x=1", token); r.code != http.StatusOK || gotURI != "/api/files/a.txt?x=1" {
+		t.Fatalf("ext files=%d %s uri=%q", r.code, r.body, gotURI)
+	}
+	before := hits.Load()
+	for _, path := range []string{"/api/files?path=.", "/api/files/a.txt"} {
+		if r := gateRequest(t, front.URL+path, token); r.code != http.StatusNotFound {
+			t.Fatalf("%s=%d %s", path, r.code, r.body)
+		}
+	}
+	if hits.Load() != before {
+		t.Fatal("a request to /api/files reached envd")
+	}
 }

@@ -79,6 +79,18 @@
 # zlib1g 1:1.2.13.dfsg-1, which the 2026-11-30 entries cover), so moving the pin
 # would close nothing. The entry is pushed out by one week, with the reason
 # unchanged: the runtime images we build name the libpam packages themselves.
+#
+# 2026-12-10: CVE-2026-53613 in util-linux 2.38.1-5+deb12u3 (bsdutils, libblkid1,
+# libmount1, libsmartcols1, libuuid1, mount, util-linux, util-linux-extra) and
+# CVE-2026-136270 in libc6 and libc-bin 2.36-9+deb12u14 of node:26-bookworm-slim.
+# Debian published 2.38.1-5+deb12u4 and 2.36-9+deb12u15; the tag's current digest
+# (sha256:4a580776..., read from var/lib/dpkg/status of its linux/amd64 layer)
+# still carries the old builds, so the pin stays and the entries below hold the
+# gate until the publisher rebuilds. claw/Dockerfile and personal-agent/Dockerfile
+# name these packages in their runtime apt step. Delete the entries when a
+# rebuilt digest is pinned. The same digest still carries libzstd1
+# 1.5.4+dfsg2-5 and zlib1g 1:1.2.13.dfsg-1, so the CVE-2026-124851 and
+# CVE-2026-85091 entries, expired on 2026-12-07, are pushed out to the same day.
 vulnerabilities:
   - id: CVE-2025-6020
     statement: >-
@@ -91,10 +103,22 @@ vulnerabilities:
       libzstd1 1.5.4+dfsg2-5+deb12u1 is published; the base image has not been
       rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
       install the patched package themselves.
-    expired_at: 2026-12-07
+    expired_at: 2026-12-17
   - id: CVE-2026-85091
     statement: >-
       zlib1g 1:1.2.13.dfsg-1+deb12u1 is published; the base image has not been
       rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
       install the patched package themselves.
-    expired_at: 2026-12-07
+    expired_at: 2026-12-17
+  - id: CVE-2026-53613
+    statement: >-
+      util-linux 2.38.1-5+deb12u4 is published; the base image has not been
+      rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
+      install the patched packages themselves.
+    expired_at: 2026-12-17
+  - id: CVE-2026-136270
+    statement: >-
+      libc6 2.36-9+deb12u15 is published; the base image has not been rebuilt
+      with it, and claw/Dockerfile and personal-agent/Dockerfile install the
+      patched packages themselves.
+    expired_at: 2026-12-17

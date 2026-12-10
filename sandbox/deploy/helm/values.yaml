@@ -53,6 +53,10 @@ controlplane:
     # entry + "/". List the exact keys a deployment needs.
     # Empty refuses every label.* key.
     e2bLabelKeyPrefixes: ""
+    # Where E2B sandboxes run (SANDBOX_BACKEND): "safe" creates SaFE Workloads;
+    # "direct" creates Sandbox CRs in the workspace namespace from the template in
+    # this cluster without SaFE.
+    sandboxBackend: "safe"
     # Extra CA anchors for sandboxes whose egress sits behind a TLS-intercepting
     # proxy, supplied per environment instead of baked into an image.
     # sandboxExtraCAConfigMap names a ConfigMap whose keys are PEM certificates;
@@ -235,7 +239,7 @@ router:
   # Public E2B routes on an existing host. Rendered with the release, so a
   # helm upgrade publishes them. Paths are absolute: E2B does not use a prefix.
   # Each path must be one of the defaults below or a path under one.
-  # /v1/templates requires router.config.enableAuth and
+  # /ext/v1/templates and /v1/templates require router.config.enableAuth and
   # router.config.namespaceSelector. Through it an authenticated non-admin
   # creates private templates for its SaFE workspaces, stored in the release
   # namespace, which must therefore match the selector; host-level fields and
@@ -250,9 +254,10 @@ router:
       - /v2/sandboxes
       - /ext/v1/sandboxes
       - /files
-      - /api/files
+      - /ext/v1/files
       - /process.Process
       - /filesystem.Filesystem
+      - /ext/v1/templates
       - /v1/templates
     annotations:
       higress.io/route-priority: "100"

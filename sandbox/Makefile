@@ -77,6 +77,16 @@ test-e2e:
 	fi
 	go test -tags e2e -count=1 -timeout 30m ./test/e2e/...
 
+# ─── Hyperloom sandbox contract (requires passwordless sudo) ──────────────────
+#
+# Runs the Hyperloom contract suite against the E2B control plane and Router
+# served by test/e2bcontract, with each sandbox a local envd. Needs a Hyperloom
+# checkout and a Python carrying the suite's dependencies, e.g.:
+#     make e2b-contract HYPERLOOM_DIR=../../Hyperloom PYTHON=/path/to/venv/bin/python
+.PHONY: e2b-contract
+e2b-contract:
+	HYPERLOOM_DIR="$(HYPERLOOM_DIR)" PYTHON="$(or $(PYTHON),python3)" bash hack/run-hyperloom-contract.sh
+
 # ─── Code generation ───────────────────────────────────────────────────────────
 
 .PHONY: gen-client

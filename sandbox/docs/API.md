@@ -16,13 +16,13 @@ All traffic enters through the **Router** gateway under `/v1`. Two planes:
 
 The public Ingress forwards these path prefixes to the Router unchanged:
 
-| Path prefix              | Purpose                          |
-| ------------------------ | -------------------------------- |
-| `/v1/templates`          | Template management              |
-| `/sandboxes`, `/v2/sandboxes` | E2B control plane ([E2B.md](E2B.md)) |
-| `/files`, `/api/files`, `/process.Process`, `/filesystem.Filesystem` | E2B data plane |
+| Path prefix                                                          | Purpose                              |
+| -------------------------------------------------------------------- | ------------------------------------ |
+| `/ext/v1/templates`                                                  | Template management                  |
+| `/sandboxes`, `/v2/sandboxes`                                        | E2B control plane ([E2B.md](E2B.md)) |
+| `/files`, `/ext/v1/files`, `/process.Process`, `/filesystem.Filesystem` | E2B data plane                    |
 
-The other routes in this document (`/v1/code-interpreter`, `/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are reached through the in-cluster Service.
+The other routes in this document (`/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are reached through the in-cluster Service.
 
 ## Authentication
 
@@ -37,16 +37,17 @@ An identity provider that cannot answer returns `503` (`caller_auth_unavailable`
 ## Typical Flow
 
 ```
-1. POST   /v1/templates                              create a template (one-time)
-2. POST   /v1/code-interpreter                        create a sandbox -> sessionId
-3. <Sandbox API> + x-session-id                       execute / files / etc.
-4. DELETE /v1/code-interpreter/sessions/{sessionId}   delete the sandbox
-
-The `sessionId` is `<namespace>/<name>`. In a path it is either two segments
-(`/sessions/{namespace}/{name}`) or one percent-encoded segment
-(`/sessions/{namespace}%2F{name}`). A legacy opaque id (`sess_...`) is also
-accepted as one segment.
+1. POST   /ext/v1/templates                              create a template (one-time)
+2. POST   /sandboxes                                  create a sandbox (E2B API) -> sandboxID
+3. <Sandbox API> + x-session-id: <sandboxID>          execute / files / etc.
+4. DELETE /sandboxes/{sandboxID}                      delete the sandbox
 ```
+
+Sandboxes are created and deleted only through the E2B API ([E2B.md](E2B.md)).
+The session id of a sandbox is its E2B `sandboxID`. In a `/v1/sandbox/sessions`
+path it is one segment; a `<namespace>/<name>` id is either two segments
+(`/sessions/{namespace}/{name}`) or one percent-encoded segment
+(`/sessions/{namespace}%2F{name}`).
 
 ---
 
@@ -54,25 +55,20 @@ accepted as one segment.
 
 Source: `pkg/router/server.go`
 
-| Method | Path                                      | Description                              |
-| ------ | ----------------------------------------- | ---------------------------------------- |
-| GET    | `/health`, `/v1/health`                   | Health check                             |
-| POST   | `/v1/templates`                           | Create a template                        |
-| POST   | `/v1/templates/stream`                    | Create a template (SSE)                  |
-| GET    | `/v1/templates`                           | List templates (filter / page / sort)    |
-| GET    | `/v1/templates/{namespace}/{name}`        | Get a template                           |
-| PUT    | `/v1/templates/{namespace}/{name}`        | Update a template (full spec replace)    |
-| DELETE | `/v1/templates/{namespace}/{name}`        | Delete a template (cascades WarmPool)    |
-| POST   | `/v1/code-interpreter`                    | Create a sandbox (returns `sessionId`)   |
-| POST   | `/v1/code-interpreter/stream`             | Create a sandbox (SSE)                   |
-| GET    | `/v1/code-interpreter/sessions`           | List sandboxes (filter / page / sort)    |
-| GET    | `/v1/code-interpreter/sessions/{id}`      | Get a sandbox                            |
-| DELETE | `/v1/code-interpreter/sessions/{id}`      | Delete a sandbox                         |
-| GET    | `/v1/sandbox/sessions/{id}/policy`        | Get egress policy                        |
-| PATCH  | `/v1/sandbox/sessions/{id}/policy`        | Update egress policy                     |
-| GET    | `/v1/sandbox/sessions/{id}/logs`          | Get session logs                         |
+| Method | Path                                   | Description                           |
+| ------ | -------------------------------------- | ------------------------------------- |
+| GET    | `/health`, `/v1/health`                | Health check                          |
+| POST   | `/ext/v1/templates`                    | Create a template                     |
+| POST   | `/ext/v1/templates/stream`             | Create a template (SSE)               |
+| GET    | `/ext/v1/templates`                    | List templates (filter / page / sort) |
+| GET    | `/ext/v1/templates/{namespace}/{name}` | Get a template                        |
+| PUT    | `/ext/v1/templates/{namespace}/{name}` | Update a template (full spec replace) |
+| DELETE | `/ext/v1/templates/{namespace}/{name}` | Delete a template (cascades WarmPool) |
+| GET    | `/v1/sandbox/sessions/{id}/policy`     | Get egress policy                     |
+| PATCH  | `/v1/sandbox/sessions/{id}/policy`     | Update egress policy                  |
+| GET    | `/v1/sandbox/sessions/{id}/logs`       | Get session logs                      |
 
-`{id}` is the `sessionId` (`<namespace>/<name>`, see Typical Flow).
+`{id}` is the session id (see Typical Flow).
 
 Any caller may create a private template and update or delete its own private templates. Changing the `public` flag, changing a public template, and changing another user's template require the `system-admin` role. A create with `"public": true` from a caller other than `system-admin` stores a private template. A caller reads its own templates and public templates; reading another user's private template returns 403.
 
@@ -84,12 +80,12 @@ A template created with `workspace` is stored in the control-plane namespace wit
 - updates a workspace template only while it belongs to that workspace. Deleting is not limited;
 - cannot send `dockerfile` or set these spec fields on create or update (400 `template_field_not_allowed`): volumes other than `emptyDir`, `environment[].valueFrom`, `template.sidecars`, `template.imagePullSecrets`, `template.runtimeClassName`, `template.labels`, `template.annotations`, an `authMode` other than `envd`, a `runtimePolicy` other than `agent-default`, `allowedInternalHosts`, and `warmPoolSize` above 0 on a template in the control-plane namespace.
 
-`GET /v1/templates?workspace=<name>` lists the templates of one workspace.
+`GET /ext/v1/templates?workspace=<name>` lists the templates of one workspace.
 
 ### Create a template (minimal)
 
 ```http
-POST /v1/templates
+POST /ext/v1/templates
 Content-Type: application/json
 
 { "name": "python-311-runc", "namespace": "default",
@@ -134,7 +130,7 @@ export KEY=ak-xxxx
 `steps` run at Pod startup before EnvD. Each step has a `type` (`run`, `env` or `workdir`) and `args`. `environment` and `resources` follow the Kubernetes container fields.
 
 ```bash
-curl -s -X POST $BASE/v1/templates \
+curl -s -X POST $BASE/ext/v1/templates \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{
     "name": "python-data",
@@ -163,7 +159,7 @@ A successful create returns `201` with the stored template (`metadata`, `spec`, 
 **GPU template**
 
 ```bash
-curl -s -X POST $BASE/v1/templates \
+curl -s -X POST $BASE/ext/v1/templates \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{
     "name": "rocm-gpu",
@@ -180,7 +176,7 @@ curl -s -X POST $BASE/v1/templates \
 A template with `workspace` is stored in the control-plane namespace and can be used by E2B creates in that workspace (see [E2B.md](E2B.md#user-templates)). Its name does not start with `e2b-`.
 
 ```bash
-curl -s -X POST $BASE/v1/templates \
+curl -s -X POST $BASE/ext/v1/templates \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{
     "name": "my-python",
@@ -192,7 +188,7 @@ curl -s -X POST $BASE/v1/templates \
 **Public template (system-admin)**
 
 ```bash
-curl -s -X POST $BASE/v1/templates \
+curl -s -X POST $BASE/ext/v1/templates \
   -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{
     "name": "python-shared",
@@ -207,7 +203,7 @@ curl -s -X POST $BASE/v1/templates \
 When the control plane has an image builder configured, it builds the image from `dockerfile` and uses the result as `template.fromImage`; a build failure returns `422` with the build error. Without a builder, `dockerfile` is ignored and the template uses `spec.template.fromImage`.
 
 ```bash
-curl -s -X POST $BASE/v1/templates \
+curl -s -X POST $BASE/ext/v1/templates \
   -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{
     "name": "python-custom",
@@ -222,7 +218,7 @@ curl -s -X POST $BASE/v1/templates \
 With `warmPoolSize` above 0 the create waits up to 3 minutes for the first warm pod and validates the template. `201` carries the template with `build_status`, `build_duration` and `build_log`; a failing build returns `422` with the same fields and an `error`. The template is stored before the warm pod starts, so it remains after a `422`; a create with the same name returns `409` until the template is deleted. A template in the control-plane namespace or with a workspace sets no `warmPoolSize` above 0 unless the caller is `system-admin`.
 
 ```bash
-curl -s -X POST $BASE/v1/templates \
+curl -s -X POST $BASE/ext/v1/templates \
   -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{
     "name": "python-warm",
@@ -231,7 +227,7 @@ curl -s -X POST $BASE/v1/templates \
   }'
 ```
 
-`POST /v1/templates/stream` takes the same body and streams the build progress as SSE.
+`POST /ext/v1/templates/stream` takes the same body and streams the build progress as SSE.
 
 **Create errors**
 
@@ -248,21 +244,21 @@ curl -s -X POST $BASE/v1/templates \
 
 ```bash
 # List: own and public templates, newest first
-curl -s -H "Authorization: Bearer $KEY" "$BASE/v1/templates?limit=20&sortBy=name&order=asc"
+curl -s -H "Authorization: Bearer $KEY" "$BASE/ext/v1/templates?limit=20&sortBy=name&order=asc"
 
 # List the templates of one workspace
-curl -s -H "Authorization: Bearer $KEY" "$BASE/v1/templates?workspace=<workspace-id>"
+curl -s -H "Authorization: Bearer $KEY" "$BASE/ext/v1/templates?workspace=<workspace-id>"
 
 # Get one template
-curl -s -H "Authorization: Bearer $KEY" $BASE/v1/templates/default/python-data
+curl -s -H "Authorization: Bearer $KEY" $BASE/ext/v1/templates/default/python-data
 
 # Update: the spec is replaced as a whole
-curl -s -X PUT $BASE/v1/templates/default/python-data \
+curl -s -X PUT $BASE/ext/v1/templates/default/python-data \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"spec": {"template": {"fromImage": "python:3.12-slim"}}}'
 
 # Delete
-curl -s -X DELETE -H "Authorization: Bearer $KEY" $BASE/v1/templates/default/python-data
+curl -s -X DELETE -H "Authorization: Bearer $KEY" $BASE/ext/v1/templates/default/python-data
 ```
 
 List query parameters:
@@ -282,29 +278,6 @@ List query parameters:
 
 The list response is `{"totalCount": <n>, "items": [...]}`. Update returns `200` with the template, and delete returns `204`; a get, update or delete of a missing template returns `404`. `PUT` accepts `"public": true|false` from a `system-admin` to change visibility.
 
-### Create a sandbox
-
-```http
-POST /v1/code-interpreter
-Content-Type: application/json
-
-{ "name": "python-311-runc", "namespace": "default" }
-```
-
-Returns:
-
-```json
-{ "sessionId": "default/python-311-runc-a3f8k2m1",
-  "sandboxName": "python-311-runc-a3f8k2m1",
-  "namespace": "default",
-  "entryPoints": { "default": "http://...svc.cluster.local:8080" } }
-```
-
-With caller authentication, only `system-admin` creates a sandbox in the control-plane namespace, which is also the namespace used when `namespace` is omitted; other callers get 403 `control_plane_namespace`.
-
-`sessionId` is returned only once — save it. CPU/memory/GPU come from the
-template; no runtime override.
-
 ---
 
 ## Sandbox API
@@ -319,10 +292,9 @@ Below, `{base}` denotes that prefix; `{endpoint}` is one of the routes below.
 Methods supported: `GET, POST, DELETE, PUT, PATCH`.
 
 Headers: credentials (Cookie or `Authorization: Bearer ak-...`) plus
-`x-session-id`. If `x-session-id` is omitted, a `POST` auto-creates a sandbox
-(and returns the new id in the `x-session-id` response header); non-`POST`
-requests without a valid session return `404`. The Router caps concurrency at
-1000 (`429` when exceeded).
+`x-session-id` set to the sandbox id. A request without `x-session-id` returns
+`400`; a session that does not exist returns `404`. The Router caps concurrency
+at 1000 (`429` when exceeded).
 
 Endpoints (source: `pkg/envd/server.go`):
 

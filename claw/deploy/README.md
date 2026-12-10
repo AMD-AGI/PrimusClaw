@@ -109,7 +109,12 @@ Before upgrading Claw:
    (`controlplane.config.e2bLabelKeyPrefixes`) to include `primus-claw/` and
    `team`. Teardown lists a session's sandboxes by the `primus-claw/session-id`,
    `primus-claw/message-id`, `primus-claw/component` and
-   `primus-claw/mn-backend` labels.
+   `primus-claw/mn-backend` labels. The control plane puts only labels under
+   these prefixes on the sandbox pods: without them a Hands pod carries neither
+   `primus-claw/component` nor `team`, so the Hands NetworkPolicies
+   (`networkPolicy.sandboxEgress` / `sandboxIngress`, selecting
+   `primus-claw/component: hands`) do not select it, and
+   `sandbox-pod-guardrails` may not treat it as a sandbox pod.
 3. Register the E2B templates Claw uses and set them in `values.<ns>.env`:
    `E2B_HANDS_TEMPLATE`, `E2B_REVIEW_TEMPLATE`, `E2B_CLUSTER_TEMPLATES`
    and `E2B_HANDS_ENV_NAMES` (`brain.e2b.*`). These, `E2B_API_URL` and

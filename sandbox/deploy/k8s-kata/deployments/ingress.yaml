@@ -43,14 +43,14 @@ spec:
             name: agent-sandbox-router
             port:
               number: 8080
-        path: /sandbox/(v1/code-interpreter.*)
+        path: /sandbox/(v1/sandbox/.*)
         pathType: Prefix
       - backend:
           service:
             name: agent-sandbox-router
             port:
               number: 8080
-        path: /sandbox/(v1/sandbox/.*)
+        path: /sandbox/(ext/v1/templates.*)
         pathType: Prefix
       - backend:
           service:

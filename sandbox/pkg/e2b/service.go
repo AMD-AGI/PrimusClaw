@@ -117,6 +117,7 @@ type caller struct {
 	userID  string
 	groups  []string
 	admin   bool
+	reader  bool
 	token   identity.Token
 }
 
@@ -159,6 +160,7 @@ func (s *Service) lookup(ctx context.Context, apiKey string, write bool) (caller
 		userID:  token.Subject,
 		groups:  token.Groups,
 		admin:   admin,
+		reader:  admin || platformRole == identity.RoleSystemAdminReadonly,
 		token:   token,
 	}, nil
 }
@@ -235,7 +237,8 @@ type SandboxResponse struct {
 	EndReason string `json:"endReason,omitempty"`
 	// EndPod is the pod an ended async sandbox ended with, when known.
 	EndPod *runtimev1alpha1.EndedPod `json:"endPod,omitempty"`
-	// SSHPrivateKey is the OpenSSH key of a cluster sandbox, returned by create and connect only.
+	// SSHPrivateKey is the OpenSSH key of a cluster sandbox, returned only by a
+	// create and by a replay of its Idempotency-Key.
 	SSHPrivateKey string `json:"sshPrivateKey,omitempty"`
 	// Cluster lists the pods of a running cluster sandbox.
 	Cluster *ClusterInfo `json:"cluster,omitempty"`
@@ -305,11 +308,19 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 
 // createTarget resolves the template of a create and the workspace it runs in.
 // An identity key falls back to a user template, which runs in its own
-// workspace and accepts env vars only from a system-admin.
+// workspace and accepts env vars only from a system-admin. A grant key uses
+// only the templates of its grant: any other name is 403 template_not_allowed.
 func (s *Service) createTarget(ctx context.Context, who caller, snap grant.Snapshot, body CreateBody) (resolvedTemplate, string, error) {
 	tpl, err := resolveTemplate(snap, who.role, body.TemplateID)
-	if who.owner && grant.IsReason(err, "template_not_found") {
+	switch {
+	case who.owner && grant.IsReason(err, "template_not_found"):
 		tpl, err = s.resolveUserTemplate(ctx, who, body.TemplateID)
+	case who.owner && grant.IsReason(err, "template_not_allowed"):
+		if user, userErr := s.resolveUserTemplate(ctx, who, body.TemplateID); userErr == nil {
+			tpl, err = user, nil
+		}
+	case !who.owner && grant.IsReason(err, "template_not_found"):
+		err = grant.Op(http.StatusForbidden, "template_not_allowed", body.TemplateID+" is not a template of role "+who.role)
 	}
 	if err != nil {
 		return resolvedTemplate{}, "", err
@@ -346,7 +357,9 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err != nil {
 		return SandboxResponse{}, 0, err
 	}
-	body.Metadata = callerMetadata(body.Metadata)
+	if err := checkCallerMetadata(body.Metadata); err != nil {
+		return SandboxResponse{}, 0, err
+	}
 	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)
 	if err != nil {
 		return SandboxResponse{}, 0, err
@@ -960,8 +973,8 @@ func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1
 
 // List returns the sandboxes of this key's role in the states of the filter:
 // running or paused (see listStates). Ended sandboxes are not listed.
-// A system-admin identity key lists every sandbox only with metadata scope=all;
-// other keys ignore that filter.
+// A system-admin or system-admin-readonly identity key lists every sandbox only
+// with metadata scope=all; other keys ignore that filter.
 func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int) (ListResponse, error) {
 	return s.list(ctx, apiKey, metadataQuery, state, nextToken, limit, false)
 }
@@ -983,7 +996,7 @@ func (s *Service) list(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	if err != nil {
 		return ListResponse{}, err
 	}
-	all := who.owner && who.admin && want[scopeMetadata] == scopeAll
+	all := who.owner && who.reader && want[scopeMetadata] == scopeAll
 	delete(want, scopeMetadata)
 	offset, err := decodeOffset(nextToken)
 	if err != nil {
@@ -1132,11 +1145,7 @@ func (s *Service) Connect(ctx context.Context, apiKey, sandboxID string) (Sandbo
 	if err != nil {
 		return SandboxResponse{}, err
 	}
-	resp := createdResponse(ref, token)
-	if resp.SSHPrivateKey, err = s.sshKey(ref); err != nil {
-		return SandboxResponse{}, err
-	}
-	return resp, nil
+	return createdResponse(ref, token), nil
 }
 
 func (s *Service) addAccessToken(ctx context.Context, grantID, sandboxID string) (string, error) {

@@ -181,14 +181,14 @@ export async function e2bListByLabels(
       signal: AbortSignal.timeout(30_000),
     });
     const text = await resp.text().catch(() => "");
-    if (resp.status !== 200) throw new Error(`sandbox list failed: HTTP ${resp.status} ${text.slice(0, 300)}`);
+    if (resp.status !== 200) throw new Error(`sandbox list failed: HTTP ${resp.status} ${e2bRedactBody(text).slice(0, 300)}`);
     let rows: unknown;
     try {
       rows = JSON.parse(text);
     } catch {
       rows = undefined;
     }
-    if (!Array.isArray(rows)) throw new Error(`sandbox list is not a list: ${text.slice(0, 300)}`);
+    if (!Array.isArray(rows)) throw new Error(`sandbox list is not a list: ${e2bRedactBody(text).slice(0, 300)}`);
     for (const row of rows) {
       const r = row && typeof row === "object" ? row as Record<string, unknown> : {};
       if (typeof r.sandboxID !== "string" || !r.sandboxID) continue;
@@ -276,9 +276,25 @@ export function e2bQuotaExceeded(resp: E2bResponse): boolean {
   return resp.status === 429 && e2bReason(resp) === "grant_quota_exceeded";
 }
 
-/** The control plane's reason and message of a refused request, as one line. */
+/** An armored private key block, to its END line or, when cut, to the end of the text. */
+const PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+/** A JSON `sshPrivateKey` string value, quoted or escaped inside another string, closed or cut. */
+const SSH_PRIVATE_KEY_FIELD_RE = /(\\*")sshPrivateKey\1(\s*:\s*)\1(?:[^"\\]|\\.)*?(?:\1|$)/g;
+
+/**
+ * A control-plane body with every private key masked: armored key blocks and the
+ * `sshPrivateKey` field a cluster create answers with. Apply before a body is cut,
+ * folded or put into an error or a log line.
+ */
+export function e2bRedactBody(text: string): string {
+  return text
+    .replace(PEM_PRIVATE_KEY_RE, "<redacted private key>")
+    .replace(SSH_PRIVATE_KEY_FIELD_RE, (_, q: string, sep: string) => `${q}sshPrivateKey${q}${sep}${q}<redacted>${q}`);
+}
+
+/** The control plane's reason and message of a refused request, as one line, private keys masked. */
 export function e2bErrorText(resp: E2bResponse): string {
   const reason = typeof resp.body.reason === "string" ? resp.body.reason : "";
   const message = typeof resp.body.message === "string" ? resp.body.message : resp.text;
-  return [reason, message].filter(Boolean).join(": ").replace(/\s+/g, " ").slice(0, 500);
+  return e2bRedactBody([reason, message].filter(Boolean).join(": ")).replace(/\s+/g, " ").slice(0, 500);
 }

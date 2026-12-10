@@ -370,14 +370,26 @@ func main() {
 		}
 		st = crStore
 	}
-	workloads := workloadmanager.NewSafeWorkloadCreator(dynamicClient, mgr.GetClient())
+	direct, err := directBackend(os.Getenv(envSandboxBackend))
+	if err != nil {
+		log.Error("sandbox backend config is invalid", "error", err)
+		os.Exit(1)
+	}
+	var workloads *workloadmanager.SafeWorkloadCreator
+	if direct {
+		log.Info("sandbox backend is direct: E2B creates Sandbox CRs, SaFE Workloads are not used")
+	} else {
+		workloads = workloadmanager.NewSafeWorkloadCreator(dynamicClient, mgr.GetClient())
+	}
 	attester, err := identity.AttesterFromEnv()
 	if err != nil {
 		log.Error("identity attestation config is invalid", "error", err)
 		os.Exit(1)
 	}
-	wireWorkloadAssertion(workloads, attester)
-	st = workloadmanager.NewWorkloadSessionStore(st, workloads)
+	if workloads != nil {
+		wireWorkloadAssertion(workloads, attester)
+		st = workloadmanager.NewWorkloadSessionStore(st, workloads)
+	}
 	defer st.Close()
 
 	wmSandboxReconciler := &workloadmanager.SandboxReconciler{
@@ -436,10 +448,12 @@ func main() {
 		log.Error("dataplane route config failed", "error", err)
 		os.Exit(1)
 	}
-	workloads.SetRemoteClusters(routerServer.RemoteClusterIDs())
-	routerServer.WithWorkloadLocator(workloads.Locate)
-	routerServer.WithEgress(workloads, router.ParseEgressHosts(os.Getenv(router.EnvEgressLLMHosts)))
-	apiServer.WithEgress(routerServer, workloads.Locate)
+	if workloads != nil {
+		workloads.SetRemoteClusters(routerServer.RemoteClusterIDs())
+		routerServer.WithWorkloadLocator(workloads.Locate)
+		routerServer.WithEgress(workloads, router.ParseEgressHosts(os.Getenv(router.EnvEgressLLMHosts)))
+		apiServer.WithEgress(routerServer, workloads.Locate)
+	}
 	if err := routerServer.ConfigureUpstreamOnly(os.Getenv(router.EnvUpstreamOnly)); err != nil {
 		log.Error("dataplane upstream-only config failed", "error", err)
 		os.Exit(1)
@@ -612,6 +626,21 @@ func labelKeyPrefixes(raw string) []string {
 		}
 	}
 	return out
+}
+
+// envSandboxBackend selects where E2B sandboxes run: "safe" (default) creates
+// SaFE Workloads, "direct" creates Sandbox CRs in this cluster.
+const envSandboxBackend = "SANDBOX_BACKEND"
+
+// directBackend reports whether raw selects the direct Sandbox CR backend.
+func directBackend(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "safe":
+		return false, nil
+	case "direct":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s=%q: want safe or direct", envSandboxBackend, raw)
 }
 
 // transientPolicyError reports whether an owner policy error may clear on retry.
