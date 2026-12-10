@@ -43,6 +43,8 @@ const ITEMID = new RegExp(`(?<!${WORD})${caseless("itemid")}${SPACE}*=${SPACE}*[
 const MARK_OPEN = "\uE010";
 const MARK_CLOSE = "\uE011";
 const MARKS = /[\uE010\uE011]/gu;
+/** Square brackets: a file's name must not end the `[...]` words that say it was not passed on. */
+const BRACKETS = /[[\]]/gu;
 
 /** An image a forwarded message shows (`<img>`), read where it stands in the text. */
 export interface HtmlImage {
@@ -63,6 +65,24 @@ export function imageMarker(index: number): string {
 
 export const IMAGE_MARKER = /\uE010img([0-9]+)\uE011/gu;
 
+/**
+ * A file a forwarded message carries: the `<attachment id="...">` placeholder Teams leaves in the message's HTML where
+ * the file card stood. The file itself is not in the forward (no address, no bytes), so it is only named.
+ */
+export interface HtmlFile {
+  /** The `id` of the placeholder (Teams' id of the attachment), "" when it has none. */
+  readonly id: string;
+  /** The `name` the placeholder gives (one line, no brackets), "" when it gives none. */
+  readonly name: string;
+}
+
+/** Where a file stands in a text read with images (`readImages`): a marker the caller replaces with words about it. */
+export function fileMarker(index: number): string {
+  return `${MARK_OPEN}file${String(index)}${MARK_CLOSE}`;
+}
+
+export const FILE_MARKER = /\uE010file([0-9]+)\uE011/gu;
+
 /** The `itemtype` of an emoji's `<img>`, the whole value. */
 const EMOJI_ITEMTYPE = /^https?:\/\/schema\.skype\.com\/Emoji$/iu;
 
@@ -74,6 +94,8 @@ class ReplyReader {
   readonly everything: string[] = [];
   /** The images read, in order, when the reader reads them (`readImages`); else an `<img>` says nothing. */
   readonly images: HtmlImage[] | undefined;
+  /** The files read, in order, when the reader reads images: the `<attachment>` placeholders of a forwarded message. */
+  readonly files: HtmlFile[] = [];
   private field: Field | "" = "";
   private depth = 0;
   /**
@@ -94,8 +116,11 @@ class ReplyReader {
     for (const token of tokens) {
       if (token.kind === "data") this.data(token.text);
       else if (token.kind === "end") this.end(token.tag);
-      else if (token.selfClosing) this.breakAt(token.tag);
-      else this.start(token.tag, token.attrs);
+      else {
+        this.file(token.tag, token.attrs);
+        if (token.selfClosing) this.breakAt(token.tag);
+        else this.start(token.tag, token.attrs);
+      }
     }
     return this;
   }
@@ -136,6 +161,14 @@ class ReplyReader {
     this.say(imageMarker(this.images.length - 1));
   }
 
+  /** A file placeholder (`<attachment id="...">`, also self-closed) is a marker (when images are read), never dropped. */
+  private file(tag: string, attrs: Parameters<typeof attrValue>[0]): void {
+    if (tag !== "attachment" || this.images === undefined) return;
+    const name = squashSpaces(pyStr(attrValue(attrs, "name")).replace(MARKS, "").replace(BRACKETS, " "));
+    this.files.push({ id: pyStr(attrValue(attrs, "id")), name });
+    this.say(fileMarker(this.files.length - 1));
+  }
+
   private end(tag: string): void {
     this.breakAt(tag);
     if (VOID.has(tag)) return;
@@ -170,9 +203,10 @@ export interface HtmlForward {
   readonly senderId: string;
   readonly sender: string;
   readonly time: string;
-  /** The text, each image in it an `imageMarker(i)` of `images[i]`. */
+  /** The text, each image in it an `imageMarker(i)` of `images[i]`, each file a `fileMarker(i)` of `files[i]`. */
   readonly text: string;
   readonly images: readonly HtmlImage[];
+  readonly files: readonly HtmlFile[];
 }
 
 /**
@@ -189,6 +223,7 @@ export function htmlForward(attrs: string, inner: string): HtmlForward {
     time: quote.time,
     text: quote.text,
     images: reader.images ?? [],
+    files: reader.files,
   };
 }
 

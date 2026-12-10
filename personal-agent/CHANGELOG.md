@@ -15,6 +15,18 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- `@primusclaw/personal-agent-teams`: a file in a message forwarded into a Teams chat (the `<attachment id="...">` Teams leaves where the file card
+  stood, in the Forward blockquote or in the original of a forward reference) was dropped without a word, so the assistant answered as if the forwarded
+  message ended before the file ("the document for the questions:" and nothing after it). The forwarded text now has a line in its place,
+  `[file not passed on: <name>. Ask the person to drag the file into the chat or send its link]` (without the name when the placeholder has no
+  `name`), the way an image that cannot be fetched is already said to be `[image not passed on]`, and the "forwarded messages read" log line counts
+  them (`files`). The file itself is not fetched: the placeholder carries no address to fetch it by. A link in a forwarded message (a SharePoint link
+  included) comes with the message, as before. Needs nothing of Claw or the connector.
+
 ## 0.15.6
 
 A patch release over [0.15.5](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.5). A reply no longer shows twice in a Teams chat when Claw refuses a `say` of the assistant and the assistant then writes the message again: the words of the refused `say` are given up while they wait for Teams' one request a second, and a reply that does not start with the words already streamed is no longer sent as the stream's final, which Teams refuses (#1007). What the packages export only grows (in `@primusclaw/personal-agent`: the new type `StreamUpdateOptions`, which is `UpdateOptions` plus the optional `beforeSend: AbortSignal`, and the optional second parameter of `inform` and `emit` of `LiveStream` and of `ReceiptStream`, which is now typed `StreamUpdateOptions` instead of `UpdateOptions`, so a call or an implementation that uses `UpdateOptions` still type-checks and a surface that does not read `beforeSend` sends the update as before; the runtime, teams and ingress packages export exactly what they did), the store is unchanged, and no environment variable is new.

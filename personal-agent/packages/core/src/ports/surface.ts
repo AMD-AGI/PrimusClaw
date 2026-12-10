@@ -112,7 +112,9 @@ export interface InboundForward {
   readonly author: string;
   /**
    * What it says. An image it showed stands where it stood: `[image-<n>]` when it is file n of the message's files (the
-   * name it is passed on under starts so), `[image not passed on]` when it could not be.
+   * name it is passed on under starts so), `[image not passed on]` when it could not be. A file it carried that the
+   * adapter cannot fetch stands there too, as `[file not passed on: <name>. Ask the person to drag the file into the chat
+   * or send its link]` (without `: <name>` when the channel gave no name).
    */
   readonly text: string;
   /** When it was written, as the channel said it ("" when not said). */

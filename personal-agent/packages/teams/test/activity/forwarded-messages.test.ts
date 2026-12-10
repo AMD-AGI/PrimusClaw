@@ -436,21 +436,110 @@ test("in a group the forwarded authors and texts are masked as a quote's are", (
   assert.ok(!block.includes("ghp_"), block);
 });
 
+const ASK = "Ask the person to drag the file into the chat or send its link]";
+const FILE_UNNAMED = `[file not passed on. ${ASK}`;
+const fileNamed = (name: string): string => `[file not passed on: ${name}. ${ASK}`;
+const DOC_WORDS = "The document with the specific questions:";
+
+test("a file card in a forwarded message (Forward blockquote) is said to be not passed on, not dropped", () => {
+  const card = '<attachment id="f1b2c3"></attachment>';
+  const a = teamsDm("please check", `<p>please check</p>${forwardHtml(`<p>${DOC_WORDS}</p>${card}`, BOB)}`);
+  const event = eventOf(a);
+  assert.equal(event.text, "please check");
+  assert.equal(event.forwards?.[0]?.text, `${DOC_WORDS}\n${FILE_UNNAMED}`);
+  assert.deepEqual(event.files, []);
+  assert.deepEqual(event.unreadableFiles, []);
+  // (what the model reads: the marker is a line of the forwarded message, after its words)
+  assert.ok(blockOf(a).endsWith(`Forwarded message from Bob Marsh (${WHEN}):\n> ${DOC_WORDS}\n> ${FILE_UNNAMED}`));
+  // (a placeholder written self-closed is the same card)
+  const closed = eventOf(teamsDm("", forwardHtml(`<p>${DOC_WORDS}</p><attachment id="f1b2c3"/>`, BOB)));
+  assert.equal(closed.forwards?.[0]?.text, `${DOC_WORDS}\n${FILE_UNNAMED}`);
+});
+
+test("a file card with a name: the marker names the file, and a name cannot break the marker", () => {
+  const html = forwardHtml(
+    '<p>two files</p><attachment id="f1" name="ccs300-note.md"></attachment><attachment id="f2" name="a] [b\nc.md"></attachment>',
+    BOB,
+  );
+  const event = eventOf(teamsDm("", html));
+  assert.equal(event.forwards?.[0]?.text, `two files\n${fileNamed("ccs300-note.md")}${fileNamed("a b c.md")}`);
+});
+
+test("a forwarded message that is only a file card is that marker, not a message without text", () => {
+  const a = teamsDm("", forwardHtml('<attachment id="f1" name="plan.pdf"></attachment>', BOB));
+  assert.equal(eventOf(a).forwards?.[0]?.text, fileNamed("plan.pdf"));
+  assert.ok(!blockOf(a).includes("not available"));
+});
+
+test("Graph's forward reference: a file card in the original is said to be not passed on, the forward's own placeholder is not", () => {
+  const html = `<p>${DOC_WORDS}</p><attachment id="f1" name="note.md"></attachment>`;
+  const a = teamsDm('please check <attachment id="1727881360458"></attachment>', null, {
+    attachments: [reference({ html })],
+  });
+  const event = eventOf(a);
+  assert.equal(event.text, "please check"); // (the placeholder of the forwarded message is not the person's words)
+  assert.deepEqual(event.unreadableFiles, []);
+  assert.equal(event.forwards?.[0]?.source, "reference");
+  assert.equal(event.forwards[0].text, `${DOC_WORDS}\n${fileNamed("note.md")}`);
+});
+
+test("a file said by both the reference and the blockquote of one message is said once; one only the blockquote shows comes too", () => {
+  const same = { ...BOB, messageId: "1727881360458" };
+  const a = teamsDm(
+    "",
+    forwardHtml('<p>hi</p><attachment id="f1"></attachment><attachment id="f2" name="b.md"></attachment>', same),
+    {
+      attachments: [reference({ html: '<p>hi</p><attachment id="f1"></attachment>' })],
+    },
+  );
+  const forwards = eventOf(a).forwards ?? [];
+  assert.equal(forwards.length, 1);
+  assert.equal(forwards[0]?.text, `hi\n${FILE_UNNAMED}\n${fileNamed("b.md")}`);
+});
+
+test("a client that also writes the forwarded words into the plain text: the file marker does not keep them as the person's", () => {
+  const html = `<p>please look</p>${forwardHtml(`<p>${DOC_WORDS}</p><attachment id="f1"></attachment>`, BOB)}`;
+  assert.equal(eventOf(teamsDm(`please look ${DOC_WORDS}`, html)).text, "please look");
+});
+
+test("a SharePoint link in a forwarded message stays a link in the forwarded text, with or without a file card", () => {
+  const url = "https://contoso.sharepoint.com/:w:/r/sites/team/Shared%20Documents/spec.docx?d=w1&csf=1&e=abc";
+  const link = `<a href="${url.replaceAll("&", "&amp;")}">spec.docx</a>`;
+  for (const card of ["", '<attachment id="f1"></attachment>']) {
+    const event = eventOf(teamsDm("", forwardHtml(`<p>The doc: ${link}</p>${card}`, BOB)));
+    assert.deepEqual(event.links, []);
+    assert.equal(event.forwards?.[0]?.text, `The doc: spec.docx <${url}>${card ? `\n${FILE_UNNAMED}` : ""}`);
+  }
+});
+
 test("the log says a forward's shape (how many, read how, images) and never what it said", () => {
   const { logger, lines } = recordingLogger();
   const img = `<img itemtype="http://schema.skype.com/AMSImage" src="${ASM}" itemid="${IMG_ID}">`;
   eventOf(
-    teamsDm("secret words", forwardHtml(`<p>private plan ${img}</p>`, BOB), { attachments: [reference({})] }),
+    teamsDm(
+      "secret words",
+      forwardHtml(`<p>private plan ${img}</p><attachment id="f1" name="secret.md"></attachment>`, BOB),
+      {
+        attachments: [reference({})],
+      },
+    ),
     logger,
   );
   assert.deepEqual(lines, [
     [
       "info",
       "forwarded messages read",
-      { count: 2, sources: "html+reference", images: 1, attachmentTypes: "text/html,forwardedMessageReference" },
+      {
+        count: 2,
+        sources: "html+reference",
+        images: 1,
+        files: 1,
+        attachmentTypes: "text/html,forwardedMessageReference",
+      },
     ],
   ]);
   assert.ok(!JSON.stringify(lines).includes("private") && !JSON.stringify(lines).includes("Bob"));
+  assert.ok(!JSON.stringify(lines).includes("secret.md"));
 });
 
 test("an attachment of a kind no reader reads is logged by its kind, never its content", () => {
