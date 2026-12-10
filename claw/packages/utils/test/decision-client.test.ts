@@ -7,6 +7,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
 import { callSystemOne, systemOneUrl, DECISION_TIMEOUT_MS } from "../src/decision/client.js";
 import { DecisionError } from "../src/decision/types.js";
 import { QUESTIONS, REQUEST, TARGET, goodBody, hangsUntilAborted, json, scripted, until } from "./decision-fake.js";
@@ -46,7 +47,7 @@ test("the request is the model, the state and the questions, with the caller's k
   const [{ url, init }] = fake.calls as [{ url: string; init: RequestInit }];
   assert.equal(url, "https://example.invalid/v1/systemone");
   assert.equal(init.method, "POST");
-  assert.equal(init.redirect, "error", "a credential is not handed to the host a redirect names");
+  assert.equal(init.redirect, "manual", "a credential is not handed to the host a redirect names");
   assert.deepEqual(init.headers, { "Content-Type": "application/json", Authorization: "Bearer EXAMPLE-KEY" });
   assert.deepEqual(JSON.parse(String(init.body)), { model: "decision-model", state: REQUEST.state, questions: QUESTIONS });
 });
@@ -165,6 +166,34 @@ test("a lost connection is tried once more, and twice is upstream", async () => 
   const gone = scripted(lost, lost, () => json(200, goodBody()));
   const err = await failure(call(gone.fetch));
   assert.deepEqual([err.reason, gone.calls.length], ["upstream", 2]);
+});
+
+function listen(handler: Parameters<typeof createServer>[1]): Promise<{ server: Server; url: string }> {
+  return new Promise((resolve) => {
+    const server = createServer(handler);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      resolve({ server, url: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}` });
+    });
+  });
+}
+
+test("a redirect is upstream: it is not followed with the credential and the request is not sent again", { timeout: 5000 }, async () => {
+  let elsewhere = 0;
+  let asked = 0;
+  const other = await listen((_req, res) => { elsewhere++; res.writeHead(200).end("{}"); });
+  const origin = await listen((req, res) => {
+    asked++;
+    req.resume();
+    res.writeHead(307, { Location: `${other.url}/v1/systemone` }).end();
+  });
+  try {
+    const err = await failure(callSystemOne({ target: { ...TARGET, baseUrl: origin.url }, model: "decision-model", request: REQUEST }));
+    assert.deepEqual([err.reason, err.status, asked, elsewhere], ["upstream", 307, 1, 0]);
+  } finally {
+    origin.server.close();
+    other.server.close();
+  }
 });
 
 test("another 4xx is upstream and is not retried", async () => {

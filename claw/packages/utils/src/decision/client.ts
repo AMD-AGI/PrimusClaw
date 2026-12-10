@@ -102,8 +102,9 @@ export async function callSystemOne(call: SystemOneCall): Promise<DecisionResult
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${target.apiKey}` },
       body: JSON.stringify({ model, state: request.state, questions: request.questions }),
-      // The request carries a credential: a redirect is a misconfiguration to report, not another host to hand it to.
-      redirect: "error",
+      // The request carries a credential: a redirect is a misconfiguration to report, not another host to hand it to. Handed
+      // back as the 3xx it is (an `error` redirect would reject like a lost connection and be sent again).
+      redirect: "manual",
       signal: controller.signal,
     };
     const resp = await sendWithRetry(() => (call.fetch ?? fetch)(url, init), controller.signal);
