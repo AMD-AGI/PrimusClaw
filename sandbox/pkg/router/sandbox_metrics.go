@@ -47,10 +47,37 @@ type LocalSandbox struct {
 // LocalSandboxLister lists the running sandboxes whose envd Pod is in this cluster.
 type LocalSandboxLister func(ctx context.Context) ([]LocalSandbox, error)
 
+// metricsReadPolicy is the policy of every token the Router signs to read
+// envd metrics: sealed with no file roots, so the token can execute nothing
+// and open no file.
+var metricsReadPolicy = e2b.RequestPolicy{Sealed: true}
+
 // SandboxMetrics reads the resource samples of a sandbox within [start, end]
 // in Unix seconds from its envd, in this cluster or through the data-plane hop.
 // An envd without the endpoint answers an empty series.
 func (s *Server) SandboxMetrics(ctx context.Context, sandboxID string, start, end int64) ([]e2b.SandboxMetric, error) {
+	q := url.Values{}
+	if start > 0 {
+		q.Set("start", strconv.FormatInt(start, 10))
+	}
+	if end > 0 {
+		q.Set("end", strconv.FormatInt(end, 10))
+	}
+	return s.readEnvdMetrics(ctx, sandboxID, q.Encode())
+}
+
+// LatestSandboxMetric reads the newest resource sample of a sandbox. ok is
+// false when its envd has no sample or no metrics endpoint.
+func (s *Server) LatestSandboxMetric(ctx context.Context, sandboxID string) (e2b.SandboxMetric, bool, error) {
+	points, err := s.readEnvdMetrics(ctx, sandboxID, "latest=true")
+	if err != nil || len(points) == 0 {
+		return e2b.SandboxMetric{}, false, err
+	}
+	return points[len(points)-1], true, nil
+}
+
+// readEnvdMetrics sends GET /api/metrics?rawQuery to the sandbox's envd.
+func (s *Server) readEnvdMetrics(ctx context.Context, sandboxID, rawQuery string) ([]e2b.SandboxMetric, error) {
 	var cluster, namespace string
 	if s.locator != nil {
 		c, ns, _, err := s.locator(ctx, sandboxID)
@@ -59,16 +86,9 @@ func (s *Server) SandboxMetrics(ctx context.Context, sandboxID string, start, en
 		}
 		cluster, namespace = c, ns
 	}
-	q := url.Values{}
-	if start > 0 {
-		q.Set("start", strconv.FormatInt(start, 10))
-	}
-	if end > 0 {
-		q.Set("end", strconv.FormatInt(end, 10))
-	}
 	ctx, cancel := context.WithTimeout(ctx, metricsQueryTimeout)
 	defer cancel()
-	resp, err := s.envdGet(ctx, sandboxID, cluster, namespace, s.egressPolicy(ctx, sandboxID), envdMetricsPath, q.Encode())
+	resp, err := s.envdGet(ctx, sandboxID, cluster, namespace, metricsReadPolicy, envdMetricsPath, rawQuery)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", e2b.ErrMetricsUnavailable, err)
 	}
@@ -76,9 +96,10 @@ func (s *Server) SandboxMetrics(ctx context.Context, sandboxID string, start, en
 	return decodeEnvdMetrics(resp)
 }
 
-// decodeEnvdMetrics decodes an envd metrics answer. 404 is an envd without the endpoint.
+// decodeEnvdMetrics decodes an envd metrics answer. 404, and the 403 an envd of
+// an earlier release gives a sealed token, are an envd without the endpoint.
 func decodeEnvdMetrics(resp *http.Response) ([]e2b.SandboxMetric, error) {
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
 		return []e2b.SandboxMetric{}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -109,17 +130,19 @@ var (
 	descGPUVRAMUsed   = prometheus.NewDesc("sandbox_gpu_vram_used_bytes", "VRAM used on one sandbox GPU.", usageGPULabels, nil)
 	descGPUVRAMTotal  = prometheus.NewDesc("sandbox_gpu_vram_total_bytes", "VRAM of one sandbox GPU.", usageGPULabels, nil)
 	descUsageFailures = prometheus.NewDesc("sandbox_usage_read_failures", "Local sandboxes whose usage could not be read in the last collection.", nil, nil)
+	descListFailed    = prometheus.NewDesc("sandbox_usage_list_failed", "1 when the last collection could not list the local sandboxes, else 0.", nil, nil)
 )
 
 // usageCollector exports the newest sample of each local sandbox. Series of a
 // sandbox that is gone disappear with it.
 type usageCollector struct {
-	mu       sync.Mutex
-	server   *Server
-	list     LocalSandboxLister
-	cached   []sandboxUsage
-	failures int
-	at       time.Time
+	mu         sync.Mutex
+	server     *Server
+	list       LocalSandboxLister
+	cached     []sandboxUsage
+	failures   int
+	listFailed bool
+	at         time.Time
 }
 
 // localUsage is registered once; WithLocalSandboxes points it at a Router.
@@ -134,7 +157,7 @@ func (s *Server) WithLocalSandboxes(list LocalSandboxLister) *Server {
 	localUsage.mu.Lock()
 	defer localUsage.mu.Unlock()
 	localUsage.server, localUsage.list = s, list
-	localUsage.cached, localUsage.failures, localUsage.at = nil, 0, time.Time{}
+	localUsage.cached, localUsage.failures, localUsage.listFailed, localUsage.at = nil, 0, false, time.Time{}
 	return s
 }
 
@@ -149,7 +172,7 @@ func (c *usageCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 	if time.Since(c.at) >= usageCacheTTL {
-		c.cached, c.failures = c.server.collectUsage(c.list)
+		c.cached, c.failures, c.listFailed = c.server.collectUsage(c.list)
 		c.at = time.Now()
 	}
 	for _, u := range c.cached {
@@ -168,17 +191,22 @@ func (c *usageCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 	ch <- prometheus.MustNewConstMetric(descUsageFailures, prometheus.GaugeValue, float64(c.failures))
+	listFailed := 0.0
+	if c.listFailed {
+		listFailed = 1
+	}
+	ch <- prometheus.MustNewConstMetric(descListFailed, prometheus.GaugeValue, listFailed)
 }
 
-// collectUsage reads the newest sample of every local sandbox and counts the
-// sandboxes that could not be read.
-func (s *Server) collectUsage(list LocalSandboxLister) ([]sandboxUsage, int) {
+// collectUsage reads the newest sample of every local sandbox, counts the
+// sandboxes that could not be read and reports whether listing failed.
+func (s *Server) collectUsage(list LocalSandboxLister) ([]sandboxUsage, int, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), usageCollectTimeout)
 	defer cancel()
 	sandboxes, err := list(ctx)
 	if err != nil {
 		log.Warn("sandbox usage: listing local sandboxes failed", "error", err)
-		return nil, 0
+		return nil, 0, true
 	}
 	var (
 		mu       sync.Mutex
@@ -207,7 +235,7 @@ func (s *Server) collectUsage(list LocalSandboxLister) ([]sandboxUsage, int) {
 		}(sb)
 	}
 	wg.Wait()
-	return out, failures
+	return out, failures, false
 }
 
 // latestUsage reads the newest sample of sb from its envd Pod. ok is false
@@ -216,7 +244,7 @@ func (s *Server) latestUsage(ctx context.Context, sb LocalSandbox) (e2b.SandboxM
 	if s.jwt == nil {
 		return e2b.SandboxMetric{}, false, errors.New("sandbox authentication unavailable")
 	}
-	token, err := s.jwt.GenerateScopedToken(sb.ID, e2b.RequestPolicy{})
+	token, err := s.jwt.GenerateScopedToken(sb.ID, metricsReadPolicy)
 	if err != nil {
 		return e2b.SandboxMetric{}, false, err
 	}

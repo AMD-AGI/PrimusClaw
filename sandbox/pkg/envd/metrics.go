@@ -21,6 +21,8 @@ import (
 )
 
 const (
+	// metricsPath is the route of the resource samples.
+	metricsPath = "/api/metrics"
 	// metricsInterval is the time between two resource samples.
 	metricsInterval = 5 * time.Second
 	// metricsCapacity is the number of samples kept: one hour at metricsInterval.
@@ -107,7 +109,7 @@ func (m *metricsSampler) sample() {
 		pct = float64(usage-prev.usage) / float64(elapsed) / float64(cpuCount) * 100
 		pct = math.Min(math.Round(pct*100)/100, 100)
 	}
-	memUsed, memTotal := m.src.memory()
+	memUsed, memTotal, memCache := m.src.memory()
 	diskUsed, diskTotal := diskUsage(m.src.workspace)
 	point := e2bapi.SandboxMetric{
 		Timestamp:     now.UTC().Format(time.RFC3339),
@@ -116,6 +118,7 @@ func (m *metricsSampler) sample() {
 		CPUUsedPct:    pct,
 		MemUsed:       memUsed,
 		MemTotal:      memTotal,
+		MemCache:      memCache,
 		DiskUsed:      diskUsed,
 		DiskTotal:     diskTotal,
 		GPUs:          m.src.gpus(),
@@ -223,21 +226,25 @@ func (src metricsSource) cpuCount() int {
 	return runtime.NumCPU()
 }
 
-// memory returns the working set (usage minus inactive file cache) and the
-// memory limit, or the node memory when the container has no limit. Without
-// a cgroup usage file, the node's used memory is reported.
-func (src metricsSource) memory() (used, total int64) {
+// memory returns the working set (usage minus inactive file cache), the
+// memory limit, or the node memory when the container has no limit, and the
+// page cache. Without a cgroup usage file, the node's memory is reported.
+func (src metricsSource) memory() (used, total, cache int64) {
 	var ok bool
 	if src.cgroupV2() {
+		stat := filepath.Join(src.cgroupRoot, "memory.stat")
 		used, ok = readInt(filepath.Join(src.cgroupRoot, "memory.current"))
-		inactive, _ := readKeyed(filepath.Join(src.cgroupRoot, "memory.stat"), "inactive_file")
+		inactive, _ := readKeyed(stat, "inactive_file")
 		used -= inactive
+		cache, _ = readKeyed(stat, "file")
 		total, _ = readInt(filepath.Join(src.cgroupRoot, "memory.max"))
 	} else {
 		dir := filepath.Join(src.cgroupRoot, "memory")
+		stat := filepath.Join(dir, "memory.stat")
 		used, ok = readInt(filepath.Join(dir, "memory.usage_in_bytes"))
-		inactive, _ := readKeyed(filepath.Join(dir, "memory.stat"), "total_inactive_file")
+		inactive, _ := readKeyed(stat, "total_inactive_file")
 		used -= inactive
+		cache, _ = readKeyed(stat, "total_cache")
 		total, _ = readInt(filepath.Join(dir, "memory.limit_in_bytes"))
 	}
 	if used < 0 {
@@ -252,8 +259,11 @@ func (src metricsSource) memory() (used, total int64) {
 		if kb, found := readKeyed(src.meminfo, "MemAvailable:"); found {
 			used = max(total-kb*1024, 0)
 		}
+		if kb, found := readKeyed(src.meminfo, "Cached:"); found {
+			cache = kb * 1024
+		}
 	}
-	return used, total
+	return used, total, cache
 }
 
 // gpus returns the usage of each GPU render node visible in the container.

@@ -174,7 +174,7 @@ func (s *Server) locateEgress(ctx context.Context, sessionID string) (cluster, n
 func (s *Server) envdEgress(ctx context.Context, sessionID, cluster, namespace string, policy e2b.EgressPolicy) (e2b.EgressState, error) {
 	ctx, cancel := context.WithTimeout(ctx, egressQueryTimeout)
 	defer cancel()
-	resp, err := s.envdGet(ctx, sessionID, cluster, namespace, policy, envdEgressPath, "")
+	resp, err := s.envdGet(ctx, sessionID, cluster, namespace, e2b.RequestPolicy{Egress: policy}, envdEgressPath, "")
 	if err != nil {
 		return e2b.EgressState{}, err
 	}
@@ -199,7 +199,7 @@ func (s *Server) envdEgress(ctx context.Context, sessionID, cluster, namespace s
 // envdGet sends GET path?rawQuery to the session's envd with a token carrying
 // policy, directly in this cluster or through the data-plane hop. The caller
 // closes the response body.
-func (s *Server) envdGet(ctx context.Context, sessionID, cluster, namespace string, policy e2b.EgressPolicy, path, rawQuery string) (*http.Response, error) {
+func (s *Server) envdGet(ctx context.Context, sessionID, cluster, namespace string, policy e2b.RequestPolicy, path, rawQuery string) (*http.Response, error) {
 	if s.jwt == nil {
 		return nil, errors.New("sandbox authentication unavailable")
 	}
@@ -209,7 +209,7 @@ func (s *Server) envdGet(ctx context.Context, sessionID, cluster, namespace stri
 		if err != nil {
 			return nil, err
 		}
-		if token, err = s.jwt.generateHopToken(sessionID, cluster, namespace, false, nil, nil, policy); err != nil {
+		if token, err = s.jwt.generateHopToken(sessionID, cluster, namespace, policy.Sealed, policy.Inputs, policy.Outputs, policy.Egress); err != nil {
 			return nil, err
 		}
 		target = u.String()
@@ -222,7 +222,7 @@ func (s *Server) envdGet(ctx context.Context, sessionID, cluster, namespace stri
 		if port == 0 {
 			port = 8080
 		}
-		if token, err = s.jwt.GenerateScopedToken(sessionID, e2b.RequestPolicy{Egress: policy}); err != nil {
+		if token, err = s.jwt.GenerateScopedToken(sessionID, policy); err != nil {
 			return nil, err
 		}
 		target = "http://" + net.JoinHostPort(info.PodIP, strconv.Itoa(port)) + path

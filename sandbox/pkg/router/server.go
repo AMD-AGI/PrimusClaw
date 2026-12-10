@@ -292,6 +292,7 @@ func (s *Server) setupRoutes() {
 	s.engine.DELETE("/sandboxes/:sandboxID", s.proxyE2B)
 	s.engine.POST("/sandboxes/:sandboxID/connect", s.proxyE2B)
 	s.engine.POST("/sandboxes/:sandboxID/timeout", s.proxyE2B)
+	s.engine.GET("/sandboxes/metrics", s.proxyE2B)
 	s.engine.GET("/sandboxes/:sandboxID/metrics", s.proxyE2B)
 	s.engine.GET("/sandboxes/:sandboxID/logs", s.proxyE2B)
 	s.engine.POST("/v2/sandboxes", s.proxyE2B)

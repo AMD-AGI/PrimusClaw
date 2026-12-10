@@ -72,21 +72,25 @@ type SandboxPod struct {
 	UserID    string
 }
 
-// SandboxPods lists the envd Pod of each running sandbox in this cluster: the
-// running Pods that carry the session id annotation, one per session.
-func (f *PodAddressFinder) SandboxPods(ctx context.Context) ([]SandboxPod, error) {
+// SandboxPods lists the envd Pod of each running sandbox Workload in this
+// cluster: running Pods in an admitted namespace whose Workload id label equals
+// their session id annotation, one per session. A nil admit admits every namespace.
+func (f *PodAddressFinder) SandboxPods(ctx context.Context, admit func(namespace string) bool) ([]SandboxPod, error) {
 	if f == nil || f.client == nil {
 		return nil, fmt.Errorf("pod address client is not configured")
 	}
 	var pods corev1.PodList
-	if err := f.client.List(ctx, &pods); err != nil {
+	if err := f.client.List(ctx, &pods, ctrlclient.HasLabels{safeWorkloadIDLabel}); err != nil {
 		return nil, err
 	}
 	bySession := map[string][]corev1.Pod{}
 	var order []string
 	for _, pod := range pods.Items {
 		id := pod.Annotations[sessionIDAnnotationKey]
-		if id == "" || pod.Status.Phase != corev1.PodRunning {
+		if id == "" || id != pod.Labels[safeWorkloadIDLabel] || pod.Status.Phase != corev1.PodRunning {
+			continue
+		}
+		if admit != nil && !admit(pod.Namespace) {
 			continue
 		}
 		if _, seen := bySession[id]; !seen {

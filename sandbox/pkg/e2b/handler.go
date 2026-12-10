@@ -32,6 +32,7 @@ func NewHandler(svc *Service) *Handler {
 func (h *Handler) Mount(r gin.IRoutes) {
 	r.POST("/sandboxes", h.create)
 	r.GET("/sandboxes", h.list)
+	r.GET("/sandboxes/metrics", h.batchMetrics)
 	r.GET("/sandboxes/:sandboxID/metrics", h.metrics)
 	r.GET("/sandboxes/:sandboxID/logs", h.logs)
 	r.GET("/sandboxes/:sandboxID", h.get)
@@ -197,6 +198,26 @@ func (h *Handler) metrics(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, points)
+}
+
+// batchMetrics answers the newest sample of each sandbox named by the
+// sandbox_ids query that the key may read.
+func (h *Handler) batchMetrics(c *gin.Context) {
+	key, ok := apiKey(c)
+	if !ok {
+		return
+	}
+	ids, err := parseSandboxIDs(c.Query("sandbox_ids"))
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	points, err := h.svc.BatchMetrics(c.Request.Context(), key, ids)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"sandboxes": points})
 }
 
 // parseUnixQuery parses an optional non-negative Unix seconds query value.

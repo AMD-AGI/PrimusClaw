@@ -213,7 +213,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/gpu/status", s.handleGPUStatus)
 
 	// Resource usage samples
-	mux.HandleFunc("/api/metrics", s.handleMetrics)
+	mux.HandleFunc(metricsPath, s.handleMetrics)
 
 	mux.HandleFunc("/egress", s.handleEgress)
 
@@ -226,12 +226,14 @@ func (s *Server) Handler() http.Handler {
 	return root
 }
 
-// sealedLegacyMiddleware rejects EnvD's legacy API for a sealed token.
-// Sealed callers must use the E2B handlers, which enforce the file policy.
+// sealedLegacyMiddleware rejects EnvD's legacy API for a sealed token, except
+// the metrics read. Sealed callers must use the E2B handlers, which enforce the
+// file policy.
 func (s *Server) sealedLegacyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		policy, verified := e2bapi.PolicyFrom(r.Context())
-		if verified && policy.Sealed && strings.HasPrefix(r.URL.Path, "/api/") {
+		metricsRead := r.Method == http.MethodGet && r.URL.Path == metricsPath
+		if verified && policy.Sealed && strings.HasPrefix(r.URL.Path, "/api/") && !metricsRead {
 			httpError(w, "sealed_denied: legacy API is not available", http.StatusForbidden)
 			return
 		}

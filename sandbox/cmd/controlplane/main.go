@@ -449,7 +449,11 @@ func main() {
 		log.Error("dataplane route config failed", "error", err)
 		os.Exit(1)
 	}
-	routerServer.WithLocalSandboxes(localSandboxes(podFinder))
+	var admitNamespace func(string) bool
+	if wmCfg.Namespaces != nil {
+		admitNamespace = wmCfg.Namespaces.Filter
+	}
+	routerServer.WithLocalSandboxes(localSandboxes(podFinder, st, admitNamespace))
 	if workloads != nil {
 		workloads.SetRemoteClusters(routerServer.RemoteClusterIDs())
 		routerServer.WithWorkloadLocator(workloads.Locate)
@@ -725,15 +729,35 @@ func startGrants(ctx context.Context, cl ctrlclient.Client, reader ctrlclient.Re
 	return svc, nil
 }
 
-// localSandboxes lists the sandboxes whose envd Pod runs in this cluster.
-func localSandboxes(f *workloadmanager.PodAddressFinder) router.LocalSandboxLister {
+// localSandboxes lists the sandboxes whose envd Pod runs in this cluster: the
+// Sandbox CRs of the session store, then the sandbox Workload Pods in the
+// namespaces admit accepts.
+func localSandboxes(f *workloadmanager.PodAddressFinder, st store.Store, admit func(string) bool) router.LocalSandboxLister {
 	return func(ctx context.Context) ([]router.LocalSandbox, error) {
-		pods, err := f.SandboxPods(ctx)
+		var out []router.LocalSandbox
+		seen := map[string]bool{}
+		if st != nil {
+			infos, err := st.ListAllSandboxes(ctx, 0)
+			if err != nil {
+				return nil, err
+			}
+			for _, info := range infos {
+				if info.SessionID == "" || info.PodIP == "" || seen[info.SessionID] {
+					continue
+				}
+				seen[info.SessionID] = true
+				out = append(out, router.LocalSandbox{ID: info.SessionID, Namespace: info.Namespace, PodIP: info.PodIP, Port: info.PodPort, UserID: info.UserID})
+			}
+		}
+		pods, err := f.SandboxPods(ctx, admit)
 		if err != nil {
 			return nil, err
 		}
-		out := make([]router.LocalSandbox, 0, len(pods))
 		for _, p := range pods {
+			if seen[p.SessionID] {
+				continue
+			}
+			seen[p.SessionID] = true
 			out = append(out, router.LocalSandbox{ID: p.SessionID, Namespace: p.Namespace, PodIP: p.PodIP, Port: p.Port, UserID: p.UserID})
 		}
 		return out, nil
