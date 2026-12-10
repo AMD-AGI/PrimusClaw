@@ -14,6 +14,7 @@ import { forwardBlock, FORWARD_CHARS, FORWARD_COUNT, type InboundForward } from 
 import { FakeClock } from "../../../../test-support/clock.js";
 import { TeamsFileFetcher } from "../../src/inbound/fetcher.js";
 import { type Activity } from "../../src/activity/inbound/index.js";
+import { ownWords } from "../../src/activity/inbound/forwards.js";
 import { eventOf, grp, htmlAttachment, mask, recordingLogger, WHEN, WHEN_MS } from "./fixtures.js";
 
 const SERVICE = "https://smba.trafficmanager.net/amer/";
@@ -360,6 +361,57 @@ test("a client that also writes the forwarded text into the plain text: it is no
     `<p>please look</p>${forwardHtml("<p>The deploy failed on node 3</p>", BOB)}`,
   );
   assert.equal(eventOf(a).text, "please look");
+});
+
+test("a forwarded text that says [file: ...] is read as any other text when no file is read (the default): its copy in the plain text is cut as it always was", () => {
+  // (what origin/main gave: only an image's words are taken out of a forward's text before its copy is looked for)
+  for (const words of [
+    "[file: plan.docx]",
+    "[file not passed on: plan.docx, it was not read]",
+    "see [file: plan.docx] now",
+  ]) {
+    const a = teamsDm(`please look ${words}`, `<p>please look</p>${forwardHtml(`<p>${words}</p>`, BOB)}`);
+    const event = eventOf(a);
+    assert.equal(event.forwards?.[0]?.text, words);
+    assert.equal(event.text, "please look", words);
+  }
+});
+
+test("ownWords with no file words added (the default) takes out an image's words only, whatever else a forwarded text says", () => {
+  const forward = (text: string): InboundForward => ({
+    messageId: "m",
+    author: "Bob",
+    text,
+    sentAt: "",
+    source: "html",
+  });
+  // [text, forwarded text, the person's words], each as origin/main answered
+  const cases: [string, string, string][] = [
+    ["look [file: a.pdf]", "[file: a.pdf]", "look"],
+    ["look [file not passed on: it was not read]", "[file not passed on: it was not read]", "look"],
+    ["look see [file: a.pdf]", "see [file: a.pdf]", "look"],
+    ["look [image-1]", "[image-1]", "look [image-1]"],
+    ["look hello [image-1]", "hello [image-1]", "look hello [image-1]"],
+    ["look hello", "hello [image-1]", "look"],
+    ["look [file: a.pdf]", "hello", "look [file: a.pdf]"],
+  ];
+  for (const [text, forwarded, own] of cases) {
+    assert.equal(ownWords(text, [forward(forwarded)]), own, `${text} / ${forwarded}`);
+  }
+});
+
+test("ownWords takes a file's words out of a forwarded text only when they were added to it", () => {
+  const forward = (text: string): InboundForward => ({
+    messageId: "m",
+    author: "Bob",
+    text,
+    sentAt: "",
+    source: "html",
+  });
+  const added = forward("the plan\n[file: a.pdf]");
+  const typed = forward("the plan\n[file: a.pdf]");
+  assert.equal(ownWords("look the plan", [added], false, new Set([added])), "look");
+  assert.equal(ownWords("look the plan", [typed]), "look the plan");
 });
 
 test("the person's own words keep their line breaks and indents when a forward written after them is cut", () => {

@@ -22,9 +22,20 @@ const OCTET_STREAM = "application/octet-stream";
 /** The `fetch` the fetcher uses (the global one in production; a fake in tests). */
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
-/** Why one file was not fetched, in words for the user. */
+/** Why one file was not fetched, in words for the user; `status` is what the server answered (0: it did not, or the body was refused). */
 export class NotFetched extends Error {
   override name = "NotFetched";
+  constructor(
+    message: string,
+    readonly status = 0,
+  ) {
+    super(message);
+  }
+}
+
+/** The body went past the size limit (`DownloadOptions.maxBytes`): the download was abandoned. */
+export class TooLarge extends NotFetched {
+  override name = "TooLarge";
 }
 
 class TooManyRedirects extends Error {
@@ -41,6 +52,8 @@ export interface DownloadOptions {
   readonly clock: Clock;
   readonly logger: Logger;
   readonly maxBytes: number;
+  /** Who is asked, as the reason names it when it answers with a status ("Teams" by default). */
+  readonly source?: string;
 }
 
 /** An idle timeout: aborts its signal when `arm` has not been called for FETCH_TIMEOUT_MS. */
@@ -133,7 +146,7 @@ async function readBounded(response: Response, maxBytes: number, dog: Watchdog):
       dog.arm();
       size += value.byteLength;
       if (size > maxBytes) {
-        throw new NotFetched(`it is larger than ${String(Math.floor(maxBytes / (1024 * 1024)))} MB`);
+        throw new TooLarge(`it is larger than ${String(Math.floor(maxBytes / (1024 * 1024)))} MB`);
       }
       chunks.push(value);
     }
@@ -168,7 +181,7 @@ export async function download(
     if (response.status !== 200) {
       discard(response);
       options.logger.warn("an attachment could not be fetched", { status: response.status });
-      throw new NotFetched(`Teams answered ${String(response.status)}`);
+      throw new NotFetched(`${options.source ?? "Teams"} answered ${String(response.status)}`, response.status);
     }
     const bytes = await readBounded(response, options.maxBytes, dog);
     return { bytes, mediaType: mediaTypeOf(response) };
