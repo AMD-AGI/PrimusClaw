@@ -67,7 +67,7 @@ function rig(options: RigOptions = {}) {
 }
 
 const LIVE: readonly DecisionScenario[] = ["review_intent", "review_mode", "review_answer"];
-const CONFIDENT: Script = { asks_review: 0.99, asks_merge: 0.99, reviewer: ["person_1", 0.95] };
+const CONFIDENT: Script = { asks_review: 0.99, asks_merge: 0.99, pull_1: 0.99, reviewer: ["person_1", 0.95] };
 const intentOf = (r: ReturnType<typeof rig>, text = TEXT, f: RequestFacts | undefined = facts([MEI])) =>
   r.reader.read("key-EXAMPLE", text, MENTIONS, "Chat App", f);
 
@@ -76,9 +76,9 @@ test("live: a confident reading is the decision model's, and the model that writ
   assert.deepEqual(await intentOf(r), { intent: "review_merge", reviewer: "29:mei", prs: [PR], model: "" });
   assert.deepEqual(r.written, []);
   const [asked] = r.decisions;
-  assert.equal(r.decisions.length, 1); // (one request: three questions about one text)
+  assert.equal(r.decisions.length, 1); // (one request: the questions about one text)
   assert.equal(asked?.state, TEXT);
-  assert.deepEqual(Object.keys(asked.questions), ["asks_review", "asks_merge", "reviewer"]);
+  assert.deepEqual(Object.keys(asked.questions), ["asks_review", "asks_merge", "pull_1", "reviewer"]);
   assert.deepEqual(asked.questions.reviewer?.criteria, {
     person_1: "⟦0⟧, Mei Lin",
     none: "nobody is named to do it",
@@ -137,6 +137,58 @@ for (const [name, review, outcome] of [
   });
 }
 
+const CONFIDENT_ENTRIES = (count: number) => [
+  ...Object.entries(CONFIDENT),
+  ...Array.from({ length: count }, (_, i) => [`pull_${String(i + 1)}`, 0.99] as const),
+];
+const PRS = [PR, "AMD-AGI/Hyperloom#13", "AMD-AGI/Hyperloom#14"];
+
+test("live: the pull requests are those of the message the request is about, each asked of the decision model", async () => {
+  const r = rig({ live: LIVE, script: { ...CONFIDENT, pull_1: 0.99, pull_2: 0.02, pull_3: 0.95 } });
+  const reading = await intentOf(r, TEXT, facts([MEI], PRS));
+  assert.deepEqual(reading?.prs, [PR, "AMD-AGI/Hyperloom#14"]); // (#13 is named in passing)
+  assert.deepEqual(r.written, []);
+  const asked = r.decisions[0]?.questions;
+  assert.deepEqual(Object.keys(asked ?? {}), ["asks_review", "asks_merge", "pull_1", "pull_2", "pull_3", "reviewer"]);
+  assert.ok(
+    asked?.pull_2?.instructions?.startsWith("Is AMD-AGI/Hyperloom#13 a pull request the sender wants reviewed?"),
+  );
+});
+
+for (const [name, about, outcome] of [
+  ["sure", 0.9, "decided"],
+  ["not quite sure it is", 0.89, "other"],
+  ["in the middle", 0.5, "other"],
+  ["not quite sure it is not", 0.11, "other"],
+  ["sure it is not", 0.1, "decided"],
+] as const) {
+  test(`live: a pull request is the request's only where the model is sure, and left out only where it is sure (${name})`, async () => {
+    const r = rig({ live: LIVE, script: { ...CONFIDENT, pull_1: 0.99, pull_2: about } });
+    const reading = await intentOf(r, TEXT, facts([MEI], [PR, PRS[1] ?? ""]));
+    assert.deepEqual(r.written, outcome === "decided" ? [] : ["intent"]);
+    if (outcome === "decided") assert.deepEqual(reading?.prs, about === 0.9 ? [PR, PRS[1]] : [PR]);
+  });
+}
+
+test("live: a request none of whose pull requests is clearly the one it is about is left to the other model", async () => {
+  const r = rig({ live: LIVE, script: { ...CONFIDENT, pull_1: 0.02 } });
+  assert.deepEqual(await intentOf(r), WRITTEN);
+  assert.deepEqual(r.written, ["intent"]);
+});
+
+test("live: more pull requests than the limit are left to the other model, a message that is no request is not", async () => {
+  const many = Array.from({ length: 11 }, (_, i) => `AMD-AGI/Hyperloom#${String(i + 20)}`);
+  const request = rig({ live: LIVE, script: CONFIDENT });
+  assert.deepEqual(await intentOf(request, TEXT, facts([MEI], many)), WRITTEN);
+  assert.deepEqual(request.written, ["intent"]);
+  assert.deepEqual(Object.keys(request.decisions[0]?.questions ?? {}), ["asks_review", "asks_merge", "reviewer"]);
+  const chat = rig({ live: LIVE, script: { asks_review: 0 } });
+  assert.deepEqual(await intentOf(chat, TEXT, facts([MEI], many)), { intent: "none" });
+  assert.deepEqual(chat.written, []);
+  const ten = rig({ live: LIVE, script: Object.fromEntries(CONFIDENT_ENTRIES(10)) });
+  assert.deepEqual((await intentOf(ten, TEXT, facts([MEI], many.slice(0, 10))))?.prs, many.slice(0, 10));
+});
+
 test("live: a reviewer chosen with too little probability is left to the model that writes JSON", async () => {
   const unsure = rig({ live: LIVE, script: { ...CONFIDENT, reviewer: ["person_1", 0.79] } });
   assert.deepEqual(await intentOf(unsure), WRITTEN);
@@ -152,7 +204,7 @@ test("live: it is the model that writes JSON that reads when the code found no o
     const r = rig({ live: LIVE, script: CONFIDENT });
     assert.deepEqual(await intentOf(r, TEXT, facts(people)), WRITTEN);
     assert.deepEqual(r.written, ["intent"]);
-    assert.deepEqual(Object.keys(r.decisions[0]?.questions ?? {}), ["asks_review", "asks_merge"]);
+    assert.deepEqual(Object.keys(r.decisions[0]?.questions ?? {}), ["asks_review", "asks_merge", "pull_1"]);
   }
   const unread = rig({ live: LIVE, script: CONFIDENT });
   assert.deepEqual(await intentOf(unread, TEXT, facts(undefined)), WRITTEN); // (the same words fit several members)
@@ -308,6 +360,32 @@ test("shadow: a decision that fails, or cannot be made, changes nothing the pers
   assert.ok(![...down.logger.lines, ...names.logger.lines].some((l) => l.message.includes("compared")));
 });
 
+test("shadow: a model that writes JSON that fails fails for the person as it did, and no comparison is made", async () => {
+  const r = rig({ script: CONFIDENT });
+  const failing: IntentReader = {
+    read: () => Promise.reject(new Error("gateway down")),
+    readMode: () => Promise.resolve(undefined),
+    readAnswer: () => Promise.resolve(undefined),
+  };
+  const reader = new DecisionIntentReader({
+    client: new SystemOneClient({
+      baseUrl: "https://llm.example.invalid/v1",
+      model: "decider",
+      logger: r.logger,
+      fetch: () => Promise.resolve(Response.json({ answers: answersOf({ state: "", questions: {} }, {}) })),
+    }),
+    current: failing,
+    live: new Set(),
+    logger: r.logger,
+  });
+  await assert.rejects(reader.read("k", TEXT, MENTIONS, "Chat App"), /gateway down/);
+  await until(() => r.logger.lines.some((l) => l.level === "warn"));
+  assert.deepEqual(
+    r.logger.lines.filter((l) => l.level === "warn").map((l) => [l.message, l.fields.scenario, l.fields.error]),
+    [["a decision model's reading could not be compared", "review_intent", "Error"]],
+  );
+});
+
 test("shadow: with no reading from the model that writes JSON there is nothing to compare", async () => {
   const r = rig({ script: CONFIDENT, written: undefined });
   assert.equal(await intentOf(r), undefined);
@@ -386,7 +464,7 @@ test("with PA_DECISION_MODEL every reading is asked of the decision model too, a
   );
   assert.deepEqual(
     [byModel("decision")?.model, byModel("decision")?.questions, byModel("decision")?.scenario],
-    ["decider", 3, "review_intent"],
+    ["decider", 4, "review_intent"],
   );
   for (const call of calls) assert.ok(typeof call.latency_ms === "number" && typeof call.input_tokens === "number");
 });

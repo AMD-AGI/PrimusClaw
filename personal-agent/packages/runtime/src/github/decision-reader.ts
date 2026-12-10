@@ -59,6 +59,11 @@ export const REVIEW_NO = 0.1;
 export const MERGE_YES = 0.97;
 /** The least probability the reviewer chosen may have. */
 export const REVIEWER_MIN = 0.8;
+/** A pull request the message names is one the request is about at or above this probability, and is not at or below `PULL_NO`. */
+export const PULL_YES = 0.9;
+export const PULL_NO = 0.1;
+/** More pull requests than this are left to the other model, which reads them as it always has. */
+export const MAX_PULLS = 10;
 /** The least probability the setting chosen may have. */
 export const MODE_MIN = 0.8;
 /** An answer makes the rules read a message loosely, so it needs more than the other side does. */
@@ -70,6 +75,7 @@ type Decide = () => Promise<Reading | undefined>;
 
 const NONE = "none";
 const optionOf = (index: number): string => `person_${String(index + 1)}`;
+const pullIdOf = (index: number): string => `pull_${String(index + 1)}`;
 
 const ASKS_REVIEW: NoulQuestion = {
   type: "noul",
@@ -119,6 +125,17 @@ const IS_ANSWER: NoulQuestion = {
     "chat, or a pull request that is not listed is not an answer.",
 };
 
+/** Whether a pull request the message names is one the request is about, or only named in passing. */
+function pullQuestion(pull: string): NoulQuestion {
+  return {
+    type: "noul",
+    instructions:
+      `Is ${pull} a pull request the sender wants reviewed? It is when the sender asks for it, or, when the sender names ` +
+      "none of their own, when it is the one the quoted message is about. It is not when it is only mentioned in passing, as " +
+      "news, or as something that comes before or after.",
+  };
+}
+
 /** A person as the choice offers them. */
 function optionText(person: ListedPerson): string {
   const name = displayName(person.name) || "?";
@@ -127,12 +144,16 @@ function optionText(person: ListedPerson): string {
     : `${name}, written in the message as "${displayName(person.reviewer)}"`;
 }
 
-/** The questions a request raises; who reviews is asked only when the code found exactly one person to choose. */
-function intentQuestions(people: readonly ListedPerson[]): Questions {
+/**
+ * The questions a request raises: whether it asks for a review and a merge; which of the pull requests the code found are
+ * what it is about (each is asked, up to `MAX_PULLS`); and, only when the code found exactly one person to choose, who.
+ */
+function intentQuestions(people: readonly ListedPerson[], pulls: readonly string[]): Questions {
   const questions = new Map<string, NoulQuestion | ChoiceQuestion>([
     ["asks_review", ASKS_REVIEW],
     ["asks_merge", ASKS_MERGE],
   ]);
+  if (pulls.length <= MAX_PULLS) pulls.forEach((pull, i) => questions.set(pullIdOf(i), pullQuestion(pull)));
   if (people.length > 0) {
     const options = [
       ...people.map((p, i) => [optionOf(i), optionText(p)] as const),
@@ -143,10 +164,25 @@ function intentQuestions(people: readonly ListedPerson[]): Questions {
   return questions;
 }
 
+/** The pull requests the request is about, among those the message names; undefined when one is not clearly so or not. */
+function pullsOf(decided: Decided, pulls: readonly string[]): string[] | undefined {
+  const about = pulls.map((_, i) => decided.yes(pullIdOf(i)));
+  if (about.some((p) => p > PULL_NO && p < PULL_YES)) return undefined;
+  const chosen = pulls.filter((_, i) => (about[i] ?? 0) >= PULL_YES);
+  return chosen.length > 0 ? chosen : undefined;
+}
+
+/** Who reviews: the one person the code found or "", as the reading says it; undefined when the choice is not clear. */
+function reviewerOf(decided: Decided, person: ListedPerson | undefined): string | undefined {
+  const reviewer = decided.pick("reviewer");
+  if (reviewer.p < REVIEWER_MIN) return undefined;
+  return reviewer.option === optionOf(0) ? person?.reviewer : "";
+}
+
 /**
  * The reading the answers make, in the shape of the JSON the other model writes; undefined when the other model must read
- * it. `people` is what the code found (one person is asked about, none or several are not) and `model` what it read
- * ("" none; undefined: the text seems to name one in a way the code cannot read).
+ * it. `people` is what the code found (one person is asked about, none or several are not), `pulls` the pull requests it
+ * found, and `model` what it read ("" none; undefined: the text seems to name one in a way the code cannot read).
  */
 function intentReading(
   decided: Decided,
@@ -157,15 +193,11 @@ function intentReading(
   const review = decided.yes("asks_review");
   if (review <= REVIEW_NO) return { intent: "none" };
   if (review < REVIEW_YES || people?.length !== 1 || model === undefined) return undefined;
-  const reviewer = decided.pick("reviewer");
-  if (reviewer.p < REVIEWER_MIN) return undefined;
+  const reviewer = reviewerOf(decided, people[0]);
+  const prs = pullsOf(decided, pulls);
+  if (reviewer === undefined || prs === undefined) return undefined;
   const merge = decided.yes("asks_merge") >= MERGE_YES;
-  return {
-    intent: merge ? "review_merge" : "review",
-    reviewer: reviewer.option === optionOf(0) ? (people[0]?.reviewer ?? "") : "",
-    prs: pulls,
-    model,
-  };
+  return { intent: merge ? "review_merge" : "review", reviewer, prs, model };
 }
 
 /** A hint of a model written in a way `modelFieldPattern` does not read ("用 X", a word "model"). */
@@ -233,7 +265,7 @@ export class DecisionIntentReader implements IntentReader {
         if (facts === undefined) return undefined;
         const people = await facts.people();
         const one = people?.length === 1 ? people : [];
-        return this.classify(key, "review_intent", text, intentQuestions(one), (decided) =>
+        return this.classify(key, "review_intent", text, intentQuestions(one, facts.pulls), (decided) =>
           intentReading(decided, people, facts.pulls, modelOf(text)),
         );
       },

@@ -25,8 +25,9 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
   and `PA_DECISION_LIVE` (the readings it decides, `review_intent`, `review_mode`, `review_answer`; one not listed is still sent to it, in the
   background, and compared with the model's, which decides it). A request is read as two yes/no questions (does it ask for a review, does it explicitly
   ask to merge) and, where the code finds exactly one person in the message (mentioned, or written by a name of the chat's member list), a choice of
-  who; the pull requests and the model are the ones the code reads. A probability too near the middle, a failed call, or a request that names no one or
-  several people is read by the model as before, and a merge needs a higher probability than a review. Each call logs its model, outcome, latency,
+  who; the code finds the pull requests and the model, and one more question for each pull request (up to ten) says whether the request is
+  about it or it is only named in passing. A probability too near the middle, a failed call, or a request that names no one, several people or more than ten pull requests is
+  read by the model as before, and a merge needs a higher probability than a review. Each call logs its model, outcome, latency,
   tokens and number of questions, as the model's calls do now, and the log counts how often the two readings agree. The exports only grow: the
   optional fifth parameter `facts` of `IntentReader.read` and the new types `RequestFacts` and `ListedPerson`, `DECISION_SCENARIOS` and
   `DecisionScenario`, the optional fields `decisionModel` and `decisionLive` of `GithubReviewSettings`, and in runtime `SystemOneClient`,

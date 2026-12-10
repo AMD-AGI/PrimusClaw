@@ -8,7 +8,9 @@ import { own } from "@primusclaw/personal-agent";
 export type Script = Readonly<Record<string, number | readonly [string, number]>>;
 export interface Asked {
   readonly state: string;
-  readonly questions: Readonly<Record<string, { type: string; criteria?: Record<string, string> }>>;
+  readonly questions: Readonly<
+    Record<string, { type: string; instructions?: string; criteria?: Record<string, string> }>
+  >;
 }
 
 export function answersOf(asked: Asked, script: Script): Record<string, unknown> {

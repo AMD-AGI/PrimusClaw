@@ -34,7 +34,7 @@ const WEILEI: RosterMember = {
   email: "weilei@example.com",
   userPrincipalName: "weilei@example.com",
 };
-const SURE: Script = { asks_review: 0.99, asks_merge: 0.99, reviewer: ["person_1", 0.95] };
+const SURE: Script = { asks_review: 0.99, asks_merge: 0.99, pull_1: 0.99, reviewer: ["person_1", 0.95] };
 
 interface Rig {
   readonly world: ReviewWorld;
@@ -124,6 +124,15 @@ for (const [name, merge, reviewOnly] of [
   });
 }
 
+test("a pull request named in passing is not reviewed: the decision model says which the request is about", async () => {
+  const r = rig({ ...SURE, pull_2: 0.01 }, true);
+  const other = "AMD-AGI/Hyperloom#10";
+  assert.equal(await ask(r.world, `请 weilei 帮我 review 合入 ${PR}，${other} 已经合了`), true);
+  assert.deepEqual(started(r.world), [["u-wl", false, 12]]); // (the words alone read both pull requests)
+  assert.deepEqual(r.written, []);
+  assert.deepEqual(Object.keys(r.decisions[0]?.questions ?? {}).slice(2, 4), ["pull_1", "pull_2"]);
+});
+
 test("a decision model that cannot be reached leaves the request to the model that writes JSON", async () => {
   const r = rig(SURE, true, { down: true });
   await ask(r.world, `请 weilei 帮我 review 合入 ${PR}`);
@@ -137,7 +146,7 @@ test("a name that fits several members is left to the model that writes JSON, wh
   assert.deepEqual(r.world.started, []);
   assert.deepEqual(r.written, ["intent"]);
   assert.ok(saidIn(r.world.surface, CONV).includes("有不止一位叫「Carol」的成员"), saidIn(r.world.surface, CONV));
-  assert.deepEqual(Object.keys(r.decisions[0]?.questions ?? {}), ["asks_review", "asks_merge"]);
+  assert.deepEqual(Object.keys(r.decisions[0]?.questions ?? {}), ["asks_review", "asks_merge", "pull_1"]);
 });
 
 test("a message that is not a request is chat, with no model to write JSON asked", async () => {
