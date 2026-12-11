@@ -56,7 +56,6 @@ function sizesFor(c: string, run: number): readonly number[] {
   return run >= 2 ? [2] : [];
 }
 
-/** The reader of one line: `i` walks the text, plain characters collect in `buf` until a fragment flushes them. */
 /** Whether a URL in the text (bare or in `<...>`) becomes a link; off only within {@link withoutBareLinks}. */
 let bareLinks = true;
 
@@ -71,6 +70,7 @@ export function withoutBareLinks<T>(convert: () => T): T {
   }
 }
 
+/** The reader of one line: `i` walks the text, plain characters collect in `buf` until a fragment flushes them. */
 class InlineReader {
   private readonly spans: CodeSpans;
   private readonly out: Frag[] = [];

@@ -54,11 +54,21 @@ it("a notice is shown with its title, source, body, fields and https links, ever
   );
 });
 
-it("a notice reaches a person who may be reached at once", async () => {
+it("a notice reaches a person who may be reached at once, as rich text whose written URLs stay text", async () => {
   const w = world({ now: at(12) });
   const out = await w.proactive.handle(ALICE, w.reference, notice());
   assert.equal(out, "delivered");
   assert.ok(sentTexts(w.surface.outbox).some((t) => t.startsWith("**CI failed on \\#672**")));
+  const bodies = w.surface.outbox.flatMap((r) => (r.op === "send" || r.op === "post" ? [r.message.body] : []));
+  assert.deepEqual(
+    bodies.map((b) => (b.type === "rich" ? b.bareLinks : b.type)),
+    [false],
+  );
+});
+
+it("an ampersand and a quote are shown without a backslash", () => {
+  const md = serviceNoticeMarkdown(notice({ title: 'Lint & test "retry"', body: "", fields: [], links: [] }));
+  assert.equal(md.split("\n\n")[0], '**Lint & test "retry"**');
 });
 
 it("in quiet hours it is held; when released it is sent and Claw is told, a failure to tell it failing nothing", async () => {

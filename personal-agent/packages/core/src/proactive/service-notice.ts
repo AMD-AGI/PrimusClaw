@@ -9,8 +9,11 @@
  */
 import type { JsonObject } from "../json.js";
 
-/** The characters Markdown gives a meaning to, each shown as itself. */
-const MARKDOWN_SPECIAL = /[\\`*_{}[\]()#+\-.!|<>~&"]/g;
+/**
+ * The characters Markdown gives a meaning to, each shown as itself. Not `&` or `"`: the Teams converter decodes no entities
+ * and escapes both in its HTML, and would show a backslash before them.
+ */
+const MARKDOWN_SPECIAL = /[\\`*_{}[\]()#+\-.!|<>~]/g;
 
 function literal(text: string): string {
   return text
