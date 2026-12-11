@@ -747,6 +747,17 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Agent Sandbox: a download or other streamed response from a sandbox that broke part-way reached the client as a complete response.
+  When the Router lost the upstream body after it had started the response (a hop's idle timeout cut it, the sandbox ended, the
+  connection was reset), `httputil.ReverseProxy` aborts the handler with `http.ErrAbortHandler` so that the client sees the failure,
+  but the Router's recovery middleware (`gin.RecoveryWithWriter`) took that panic for a dead client, logged it and let the handler
+  return. `net/http` then sent the end of the chunked response, or the end of the HTTP/2 stream, and a file read from `/files`,
+  which carries no `Content-Length`, ended in a clean EOF and a truncated file that nothing could tell from a whole one. The Router
+  now passes `http.ErrAbortHandler` on to `net/http` after logging it, so the connection is closed (or the HTTP/2 stream reset) and
+  the client's read fails; any other panic is handled as before. On a cross-cluster path both Routers, the managing one and the
+  cluster's, need the fix. The log line and its masking of `X-Access-Token` are unchanged. Needs no setting, no Helm value and
+  nothing of Claw or the personal agent.
+
 - Claw and personal agent: a reviewer whose GitHub connection GitHub refused (a 401 or 403 on every read of their pull requests, for
   example an organization that has not authorized the "GitHub CLI" device-flow application) was told to the person who asked for a review
   that GitHub or the identity service was "temporarily unavailable", and a model asked how to mend it wrote steps of its own (an
