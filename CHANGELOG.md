@@ -256,8 +256,11 @@ release version, and its `appVersion` stays `latest`.
   candidate` for a sandbox idle for its template's `sessionTimeout` (default 30 minutes, `SANDBOX_IDLE_TIMEOUT`; `0s`
   turns it off for the template) in 3 consecutive sweeps. Any activity signal of any Pod, a Pod that cannot be read or
   an envd without the endpoint keeps the sandbox busy; sandboxes with `primus-claw/` metadata are not judged. A template
-  spec may set `sessionTimeout` at its top. Metrics `sandbox_idle_seconds`, `sandbox_idle_candidates`,
-  `sandbox_idle_candidates_total` and `sandbox_idle_read_failures`.
+  spec may set `sessionTimeout` at its top. The observer logs each candidate with every Pod's signals, a candidate
+  that turns busy again with the busy signal, a candidate that cannot be read, a candidate that ends with the grant end
+  reason, and one summary per sweep. Metrics `sandbox_idle_seconds`, `sandbox_idle_candidates`,
+  `sandbox_idle_candidates_total`, `sandbox_idle_candidates_resumed_total` and `sandbox_idle_candidates_ended_total`
+  (by `reason`), and `sandbox_idle_read_failures`.
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node

@@ -66,6 +66,18 @@ type Sandbox struct {
 	State      string
 	RunningAt  time.Time
 	Metadata   map[string]string
+	// EndReason and EndedAt are set once the sandbox has ended.
+	EndReason string
+	EndedAt   time.Time
+}
+
+// candidate is a sandbox the observer reported idle.
+type candidate struct {
+	userID, templateID string
+	// since is when it became a candidate, and idleFor its idle time then.
+	since      time.Time
+	idleFor    time.Duration
+	unreadable bool
 }
 
 // Lister lists the recorded sandboxes.
@@ -96,6 +108,7 @@ type Observer struct {
 	started  time.Time
 	mu       sync.Mutex
 	streak   map[string]int
+	current  map[string]*candidate
 }
 
 // New returns an observer. leader reports whether this replica may sweep.
@@ -109,7 +122,7 @@ func New(cfg Config, list Lister, activity ActivityReader, timeout TimeoutLookup
 	if cfg.ConfirmSweeps <= 0 {
 		cfg.ConfirmSweeps = DefaultConfirmSweeps
 	}
-	return &Observer{cfg: cfg, list: list, activity: activity, timeout: timeout, leader: leader, now: time.Now, started: time.Now(), streak: map[string]int{}}
+	return &Observer{cfg: cfg, list: list, activity: activity, timeout: timeout, leader: leader, now: time.Now, started: time.Now(), streak: map[string]int{}, current: map[string]*candidate{}}
 }
 
 // Run sweeps every interval until ctx is done.
@@ -180,7 +193,9 @@ func managed(metadata map[string]string) bool {
 }
 
 // Sweep judges every running sandbox once, reports the candidates and
-// returns their ids.
+// returns their ids. It logs a sandbox when it becomes a candidate, when a
+// candidate turns busy again, when a candidate cannot be read, and when a
+// candidate ends, and one summary line per sweep.
 func (o *Observer) Sweep(ctx context.Context) []string {
 	if o.leader != nil && !o.leader() {
 		o.reset()
@@ -194,17 +209,29 @@ func (o *Observer) Sweep(ctx context.Context) []string {
 	type result struct {
 		sb      Sandbox
 		timeout time.Duration
+		reports []e2b.SandboxActivity
 		verdict Verdict
 		err     error
 	}
 	var (
-		mu      sync.Mutex
-		results []result
-		wg      sync.WaitGroup
-		slots   = make(chan struct{}, readConcurrency)
+		mu       sync.Mutex
+		results  []result
+		optedOut int
+		wg       sync.WaitGroup
+		slots    = make(chan struct{}, readConcurrency)
 	)
+	byID := make(map[string]Sandbox, len(sandboxes))
+	running, skippedManaged := 0, 0
 	for _, sb := range sandboxes {
-		if sb.State != runtimev1alpha1.SandboxRunning || sb.RunningAt.IsZero() || managed(sb.Metadata) {
+		if prev, ok := byID[sb.ID]; !ok || prev.State != runtimev1alpha1.SandboxRunning {
+			byID[sb.ID] = sb
+		}
+		if sb.State != runtimev1alpha1.SandboxRunning || sb.RunningAt.IsZero() {
+			continue
+		}
+		running++
+		if managed(sb.Metadata) {
+			skippedManaged++
 			continue
 		}
 		wg.Add(1)
@@ -217,21 +244,21 @@ func (o *Observer) Sweep(ctx context.Context) []string {
 			case err != nil:
 				r.err = fmt.Errorf("template idle timeout: %w", err)
 			case d != nil && *d == 0:
+				mu.Lock()
+				optedOut++
+				mu.Unlock()
 				return
 			case d != nil:
 				r.timeout = *d
 			}
 			if r.err == nil {
-				reports, err := o.activity(ctx, sb.ID)
-				if err != nil {
-					r.err = err
-				} else {
-					now := o.now()
+				r.reports, r.err = o.activity(ctx, sb.ID)
+				if r.err == nil {
 					floor := sb.RunningAt
 					if o.started.After(floor) {
 						floor = o.started
 					}
-					r.verdict = judge(reports, floor, now, r.timeout)
+					r.verdict = judge(r.reports, floor, o.now(), r.timeout)
 				}
 			}
 			mu.Lock()
@@ -241,47 +268,141 @@ func (o *Observer) Sweep(ctx context.Context) []string {
 	}
 	wg.Wait()
 
+	now := o.now()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	next := map[string]int{}
+	judged := map[string]bool{}
+	busy := map[string]int{}
 	idleSeconds.Reset()
 	var candidates []string
-	failures := 0
+	failures, idle, added, resumed, ended := 0, 0, 0, 0, 0
 	for _, r := range results {
+		id := r.sb.ID
+		judged[id] = true
+		c := o.current[id]
 		if r.err != nil {
 			failures++
-			log.Debug("idle observer: sandbox counted busy", "sandbox", r.sb.ID, "error", r.err)
+			if c != nil {
+				next[id] = o.streak[id]
+				candidates = append(candidates, id)
+				if !c.unreadable {
+					c.unreadable = true
+					log.Info("idle candidate unreadable", "sandbox", id, "user", c.userID, "template", c.templateID,
+						"candidateFor", now.Sub(c.since).Truncate(time.Second), "error", r.err)
+				}
+			}
 			continue
 		}
-		idleSeconds.WithLabelValues(r.sb.ID, r.sb.UserID, r.sb.TemplateID).Set(r.verdict.IdleFor.Seconds())
+		idleSeconds.WithLabelValues(id, r.sb.UserID, r.sb.TemplateID).Set(r.verdict.IdleFor.Seconds())
 		if !r.verdict.Idle {
+			busy[r.verdict.Busy]++
+			if c != nil {
+				resumed++
+				resumedTotal.WithLabelValues(r.verdict.Busy).Inc()
+				log.Info("idle candidate resumed", "sandbox", id, "user", c.userID, "template", c.templateID,
+					"reason", r.verdict.Busy, "candidateFor", now.Sub(c.since).Truncate(time.Second),
+					"idleFor", r.verdict.IdleFor.Truncate(time.Second), "pods", podSignals(r.reports))
+				delete(o.current, id)
+			}
 			continue
 		}
-		n := o.streak[r.sb.ID] + 1
-		next[r.sb.ID] = n
+		idle++
+		n := o.streak[id] + 1
+		next[id] = n
 		if n < o.cfg.ConfirmSweeps {
 			continue
 		}
-		candidates = append(candidates, r.sb.ID)
-		if n == o.cfg.ConfirmSweeps {
-			candidatesTotal.Inc()
-			log.Info("idle reclaim candidate (observe only, not reclaimed)",
-				"sandbox", r.sb.ID, "user", r.sb.UserID, "template", r.sb.TemplateID,
-				"idleFor", r.verdict.IdleFor.Truncate(time.Second), "idleTimeout", r.timeout)
+		candidates = append(candidates, id)
+		if c != nil {
+			c.unreadable = false
+			continue
 		}
+		added++
+		o.current[id] = &candidate{userID: r.sb.UserID, templateID: r.sb.TemplateID, since: now, idleFor: r.verdict.IdleFor}
+		candidatesTotal.Inc()
+		log.Info("idle reclaim candidate (observe only, not reclaimed)",
+			"sandbox", id, "user", r.sb.UserID, "template", r.sb.TemplateID,
+			"idleFor", r.verdict.IdleFor.Truncate(time.Second), "idleTimeout", r.timeout, "pods", podSignals(r.reports))
+	}
+	for id, c := range o.current {
+		if judged[id] {
+			continue
+		}
+		reason, endedAt := "gone", time.Time{}
+		if sb, ok := byID[id]; ok {
+			switch {
+			case sb.State == runtimev1alpha1.SandboxRunning:
+				reason = "not_judged"
+			case sb.EndReason != "":
+				reason, endedAt = sb.EndReason, sb.EndedAt
+			default:
+				reason, endedAt = sb.State, sb.EndedAt
+			}
+		}
+		end, endedAtText := now, "unknown"
+		if !endedAt.IsZero() {
+			end, endedAtText = endedAt, endedAt.UTC().Format(time.RFC3339)
+		}
+		candidateFor := max(end.Sub(c.since), 0)
+		ended++
+		endedTotal.WithLabelValues(reason).Inc()
+		log.Info("idle candidate ended", "sandbox", id, "user", c.userID, "template", c.templateID,
+			"reason", reason, "endedAt", endedAtText, "candidateFor", candidateFor.Truncate(time.Second),
+			"idleFor", (c.idleFor + candidateFor).Truncate(time.Second))
+		delete(o.current, id)
 	}
 	o.streak = next
 	candidatesGauge.Set(float64(len(candidates)))
 	readFailures.Set(float64(failures))
+	log.Info("idle sweep", "running", running, "judged", len(results), "idle", idle, "candidates", len(candidates),
+		"new", added, "resumed", resumed, "ended", ended, "readFailures", failures, "busy", countsString(busy),
+		"skippedManaged", skippedManaged, "skippedOptedOut", optedOut)
 	sort.Strings(candidates)
 	return candidates
 }
 
-// reset forgets every streak and clears the exported series.
+// podSignals formats each Pod's activity report as ages before its report time.
+func podSignals(reports []e2b.SandboxActivity) string {
+	parts := make([]string, 0, len(reports))
+	for _, r := range reports {
+		ago := func(at int64) string {
+			if at <= 0 {
+				return "never"
+			}
+			return (time.Duration(r.Now-at) * time.Second).String()
+		}
+		pod := r.Pod
+		if pod == "" {
+			pod = "-"
+		}
+		parts = append(parts, fmt.Sprintf("pod=%s envdUp=%s lastRequest=%s lastTmux=%s lastResource=%s inflight=%d userProcesses=%d tmuxPanes=%d tmuxBusy=%d processes=%d",
+			pod, ago(r.StartedAt), ago(r.LastRequest), ago(r.LastTmuxActivity), ago(r.LastResourceActivity),
+			r.InflightRequests, r.UserProcessCount, r.TmuxPanes, r.TmuxBusyPanes, r.ProcessCount))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// countsString formats counts as sorted "key=n" pairs.
+func countsString(counts map[string]int) string {
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, counts[k]))
+	}
+	return strings.Join(parts, ",")
+}
+
+// reset forgets every streak and candidate and clears the exported series.
 func (o *Observer) reset() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.streak = map[string]int{}
+	o.current = map[string]*candidate{}
 	idleSeconds.Reset()
 	candidatesGauge.Set(0)
 	readFailures.Set(0)
@@ -300,6 +421,14 @@ var (
 		Name: "sandbox_idle_candidates_total",
 		Help: "Sandboxes that became idle reclaim candidates.",
 	})
+	resumedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "sandbox_idle_candidates_resumed_total",
+		Help: "Idle reclaim candidates that turned busy again, by the signal that made them busy.",
+	}, []string{"reason"})
+	endedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "sandbox_idle_candidates_ended_total",
+		Help: "Idle reclaim candidates that stopped running, by end reason.",
+	}, []string{"reason"})
 	readFailures = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "sandbox_idle_read_failures",
 		Help: "Running sandboxes whose activity could not be read in the last idle sweep.",
@@ -307,5 +436,5 @@ var (
 )
 
 func init() {
-	prometheus.MustRegister(idleSeconds, candidatesGauge, candidatesTotal, readFailures)
+	prometheus.MustRegister(idleSeconds, candidatesGauge, candidatesTotal, resumedTotal, endedTotal, readFailures)
 }

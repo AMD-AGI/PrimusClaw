@@ -345,7 +345,19 @@ A sandbox is busy while any of its Pods reports:
 
 A sandbox is also busy when a Pod cannot be read, its envd has no `GET /api/activity`, it started running less than the idle duration ago, or the controlplane started less than the idle duration ago. Sandboxes with `primus-claw/` metadata are not judged. A process that waits without CPU, GPU or network use is not activity; set `sessionTimeout: "0s"` on the template of such sandboxes.
 
-The Router exports `sandbox_idle_seconds` (per sandbox, labelled by `sandbox_id`, `user_id` and `template`), `sandbox_idle_candidates`, `sandbox_idle_candidates_total` and `sandbox_idle_read_failures` on `/metrics`.
+Log lines of the observer:
+
+| Message                          | When                                                              | Fields beyond `sandbox`, `user`, `template`                          |
+| -------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `idle reclaim candidate`         | a sandbox becomes a candidate                                     | `idleFor`, `idleTimeout`, `pods` (each Pod's signal ages and counts) |
+| `idle candidate resumed`         | a candidate turns busy again                                      | `reason` (the busy signal), `candidateFor`, `idleFor`, `pods`        |
+| `idle candidate unreadable`      | a candidate cannot be read, once until it is read again           | `candidateFor`, `error`                                              |
+| `idle candidate ended`           | a candidate is no longer running                                  | `reason` (the grant end reason such as `killed`, `missing` or `reclaimed`; `gone` when the grant no longer records it), `endedAt`, `candidateFor`, `idleFor` |
+| `idle sweep`                     | every sweep                                                       | counts of running, judged, idle, candidate, new, resumed, ended, unreadable and skipped sandboxes, and `busy` by signal |
+
+Candidates are kept in memory: after a controlplane restart or leader change, a candidate is reported again once it has been observed idle for its idle duration.
+
+The Router exports `sandbox_idle_seconds` (per sandbox, labelled by `sandbox_id`, `user_id` and `template`), `sandbox_idle_candidates`, `sandbox_idle_candidates_total`, `sandbox_idle_candidates_resumed_total` (by `reason`), `sandbox_idle_candidates_ended_total` (by `reason`) and `sandbox_idle_read_failures` on `/metrics`.
 
 ## Privileged sandboxes
 

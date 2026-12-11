@@ -139,6 +139,80 @@ func TestSweepConfirmsAndSkips(t *testing.T) {
 	}
 }
 
+// TestCandidateLifecycle checks that a candidate stays one while unreadable,
+// is dropped when it turns busy again or ends, and that an ended candidate
+// keeps the end reason the grant records.
+func TestCandidateLifecycle(t *testing.T) {
+	ranAt := time.Unix(0, 0)
+	sandboxes := map[string]Sandbox{}
+	for _, id := range []string{"resumes", "killed", "gone", "flaky"} {
+		sandboxes[id] = Sandbox{ID: id, State: runtimev1alpha1.SandboxRunning, RunningAt: ranAt}
+	}
+	var mu sync.Mutex
+	busy, unreadable := map[string]bool{}, map[string]bool{}
+	list := func(context.Context) ([]Sandbox, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []Sandbox
+		for _, sb := range sandboxes {
+			out = append(out, sb)
+		}
+		return out, nil
+	}
+	activity := func(_ context.Context, id string) ([]e2b.SandboxActivity, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if unreadable[id] {
+			return nil, errors.New("envd down")
+		}
+		r := quiet()
+		if busy[id] {
+			r.LastRequest = r.Now
+		}
+		return []e2b.SandboxActivity{r}, nil
+	}
+	o := New(Config{ConfirmSweeps: 1}, list, activity, func(context.Context, string, string) (*time.Duration, error) { return nil, nil }, nil)
+	o.started = ranAt
+	o.now = func() time.Time { return time.Unix(10_000, 0) }
+	ctx := context.Background()
+
+	if got := o.Sweep(ctx); !reflect.DeepEqual(got, []string{"flaky", "gone", "killed", "resumes"}) {
+		t.Fatalf("candidates = %v", got)
+	}
+	mu.Lock()
+	busy["resumes"] = true
+	unreadable["flaky"] = true
+	sandboxes["killed"] = Sandbox{ID: "killed", State: runtimev1alpha1.SandboxEnded, EndReason: "killed", EndedAt: time.Unix(9_990, 0)}
+	delete(sandboxes, "gone")
+	mu.Unlock()
+	if got := o.Sweep(ctx); !reflect.DeepEqual(got, []string{"flaky"}) {
+		t.Fatalf("candidates after changes = %v, want only the unreadable one kept", got)
+	}
+	if c := o.current["flaky"]; c == nil || !c.unreadable || len(o.current) != 1 {
+		t.Fatalf("current = %+v", o.current)
+	}
+	mu.Lock()
+	unreadable["flaky"] = false
+	mu.Unlock()
+	if got := o.Sweep(ctx); !reflect.DeepEqual(got, []string{"flaky"}) || o.current["flaky"].unreadable {
+		t.Fatalf("readable again: candidates = %v", got)
+	}
+}
+
+// TestPodSignals checks the per-Pod signal line of a candidate log.
+func TestPodSignals(t *testing.T) {
+	r := quiet()
+	r.Pod, r.LastRequest, r.ProcessCount = "pod-a", 3940, 2
+	want := "pod=pod-a envdUp=1h5m0s lastRequest=1m0s lastTmux=never lastResource=never inflight=0 userProcesses=0 tmuxPanes=0 tmuxBusy=0 processes=2; " +
+		"pod=- envdUp=1h5m0s lastRequest=never lastTmux=never lastResource=never inflight=0 userProcesses=0 tmuxPanes=0 tmuxBusy=0 processes=0"
+	if got := podSignals([]e2b.SandboxActivity{r, quiet()}); got != want {
+		t.Fatalf("podSignals =\n%s\nwant\n%s", got, want)
+	}
+	if got := countsString(map[string]int{"user_processes": 1, "recent_activity": 3}); got != "recent_activity=3,user_processes=1" {
+		t.Fatalf("countsString = %q", got)
+	}
+}
+
 // TestSweepResetsOnBusyAndLeadership checks that one busy sweep restarts the
 // confirmation and that a replica without the lease reports nothing.
 func TestSweepResetsOnBusyAndLeadership(t *testing.T) {

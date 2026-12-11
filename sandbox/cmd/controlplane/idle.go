@@ -57,6 +57,8 @@ func grantSandboxes(grants *grant.Service) idle.Lister {
 				State:      sb.Ref.State,
 				RunningAt:  sb.Ref.RunningAt.Time,
 				Metadata:   sb.Ref.Metadata,
+				EndReason:  sb.Ref.EndReason,
+				EndedAt:    sb.Ref.EndedAt.Time,
 			})
 		}
 		return out, nil
