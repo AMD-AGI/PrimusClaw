@@ -415,9 +415,9 @@ func main() {
 		k8s.WithReconciler(wmSandboxReconciler)
 	}
 
-	// Session idle-GC is not wired: LastActivity is not refreshed for GC. Brain
-	// reclaims Claw sandboxes (GET /api/jobs + idle window); the idle observer
-	// judges the other E2B sandboxes from envd's activity reports.
+	// Sandbox idle-GC is not wired: Brain reclaim (GET /api/jobs + idle window)
+	// owns sandbox lifetime. LastActivity is not refreshed for GC. The idle
+	// observer judges the other E2B sandboxes from envd's activity reports.
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		log.Error("unable to set up health check", "error", err)
