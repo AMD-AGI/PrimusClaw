@@ -414,6 +414,10 @@ func codeInterpreter(grantID, name string, base *templateSpec, gpus int32, names
 		},
 		Spec: runtimev1alpha1.CodeInterpreterSpec{Template: tmpl},
 	}
+	if base.sessionTimeout != nil {
+		d := *base.sessionTimeout
+		ci.Spec.SessionTimeout = &d
+	}
 	if len(grantID) <= 63 {
 		ci.Labels = map[string]string{grantIDKey: grantID}
 	}
@@ -576,28 +580,35 @@ func ownedByGrant(ci *runtimev1alpha1.CodeInterpreter, grantID string) bool {
 }
 
 // templateSpec is a template spec as the grant stores it: the CodeInterpreter
-// template, and the /dev/shm size the spec asks for in gpu.sharedMemory (nil
-// when it asks for none).
+// template, the /dev/shm size the spec asks for in gpu.sharedMemory (nil
+// when it asks for none), and the idle duration in sessionTimeout (nil when
+// unset, zero to turn idle reclaim off).
 type templateSpec struct {
-	template     *runtimev1alpha1.CodeInterpreterSandboxTemplate
-	sharedMemory *resource.Quantity
+	template       *runtimev1alpha1.CodeInterpreterSandboxTemplate
+	sharedMemory   *resource.Quantity
+	sessionTimeout *metav1.Duration
 }
 
 // templateFromSpec reads a template spec. It is either the template itself
 // (fromImage at the top) or {"template": {...}}; in both forms a GPU template
-// may add {"gpu": {"sharedMemory": "<quantity>"}} at the top. The card count is
-// never read from the spec.
+// may add {"gpu": {"sharedMemory": "<quantity>"}} at the top, and any template
+// may add {"sessionTimeout": "<duration>"}. The card count is never read from
+// the spec.
 func templateFromSpec(spec string) (*templateSpec, bool, error) {
 	if spec == "" {
 		return nil, false, nil
 	}
 	var body struct {
-		FromImage string                                          `json:"fromImage"`
-		Template  *runtimev1alpha1.CodeInterpreterSandboxTemplate `json:"template"`
-		GPU       json.RawMessage                                 `json:"gpu"`
+		FromImage      string                                          `json:"fromImage"`
+		Template       *runtimev1alpha1.CodeInterpreterSandboxTemplate `json:"template"`
+		GPU            json.RawMessage                                 `json:"gpu"`
+		SessionTimeout *metav1.Duration                                `json:"sessionTimeout"`
 	}
 	if err := json.Unmarshal([]byte(spec), &body); err != nil {
 		return nil, false, err
+	}
+	if body.SessionTimeout != nil && body.SessionTimeout.Duration < 0 {
+		return nil, false, fmt.Errorf("sessionTimeout must not be negative")
 	}
 	var tmpl *runtimev1alpha1.CodeInterpreterSandboxTemplate
 	switch {
@@ -616,7 +627,7 @@ func templateFromSpec(spec string) (*templateSpec, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	return &templateSpec{template: tmpl, sharedMemory: shm}, true, nil
+	return &templateSpec{template: tmpl, sharedMemory: shm, sessionTimeout: body.SessionTimeout}, true, nil
 }
 
 // sharedMemoryOf reads the spec's gpu object. Only sharedMemory is used.

@@ -114,6 +114,7 @@ A template fixes:
 - `priority`: the SaFE Workload priority of its sandboxes and the highest one a create may ask for, `0`, `1` or `2` (see [Metadata keys](#metadata-keys));
 - `cluster`: a sandbox of one or more pods grouped in roles (see [Cluster templates](#cluster-templates)).
 - `egressControl`: whether the outbound traffic of its sandboxes can be switched at run time (see [Egress control](#egress-control)).
+- `sessionTimeout`: how long its sandboxes may stay idle, a duration such as `"45m"`; `"0s"` turns idle observation off (see [Idle sandboxes](#idle-sandboxes)).
 
 Sealed rules:
 
@@ -325,6 +326,38 @@ curl -s -X PUT -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: applicati
 ```
 
 A write on any replica validates, applies and registers the new policy, then stores it in the ConfigMap, so a rejected policy is not stored and returns the error. An invalid stored document is not rewritten by the API; fix the ConfigMap first. The last template cannot be removed. Every replica watches the named ConfigMap (with a 15s backup resync) and applies it in memory; the leader re-registers the stored templates on every Sync so drifted CodeInterpreters converge. The list response reports `inSync: false` and the last `error` while the answering replica has not applied the stored policy, or while the leader has not registered its templates; a rejected policy is tried again every 5 minutes.
+
+## Idle sandboxes
+
+The controlplane observes idle sandboxes and reclaims none. Its leader replica sweeps the running E2B sandboxes every minute, reads `GET /api/activity` from every envd Pod of each, and logs `idle reclaim candidate` for a sandbox idle for its template's `sessionTimeout` in 3 consecutive sweeps.
+
+| Setting                | Default   | Meaning                                                                      |
+| ---------------------- | --------- | ---------------------------------------------------------------------------- |
+| `SANDBOX_IDLE_RECLAIM` | `observe` | `observe` logs and counts candidates; `off` runs no observer                 |
+| `SANDBOX_IDLE_TIMEOUT` | `30m`     | idle duration of a template without `sessionTimeout`                         |
+
+A sandbox is busy while any of its Pods reports:
+
+- an API request in flight, or one in the idle duration (activity, metrics, jobs and egress reads do not count);
+- a tracked user process, or lost process tracking;
+- a pane of envd's tmux server running something other than a shell, tmux output in the idle duration, or a tmux server that cannot be inspected;
+- a 5-second sample in the idle duration with CPU above 0.1 cores, any GPU above 5% busy, or network above 50 KiB/s.
+
+A sandbox is also busy when a Pod cannot be read, its envd has no `GET /api/activity`, it started running less than the idle duration ago, or the controlplane started less than the idle duration ago. Sandboxes with `primus-claw/` metadata are not judged. A process that waits without CPU, GPU or network use is not activity; set `sessionTimeout: "0s"` on the template of such sandboxes.
+
+Log lines of the observer:
+
+| Message                          | When                                                              | Fields beyond `sandbox`, `user`, `template`                          |
+| -------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `idle reclaim candidate`         | a sandbox becomes a candidate                                     | `idleFor`, `idleTimeout`, `pods` (each Pod's signal ages and counts) |
+| `idle candidate resumed`         | a candidate turns busy again                                      | `reason` (the busy signal), `candidateFor`, `idleFor`, `pods`        |
+| `idle candidate unreadable`      | a candidate cannot be read, once until it is read again           | `candidateFor`, `error`                                              |
+| `idle candidate ended`           | a candidate is no longer running                                  | `reason` (the grant end reason such as `killed`, `missing` or `reclaimed`; `gone` when the grant no longer records it), `endedAt`, `candidateFor`, `idleFor` |
+| `idle sweep`                     | every sweep                                                       | counts of running, judged, idle, candidate, new, resumed, ended, unreadable and skipped sandboxes, and `busy` by signal |
+
+Candidates are kept in memory: after a controlplane restart or leader change, a candidate is reported again once it has been observed idle for its idle duration.
+
+The Router exports `sandbox_idle_seconds` (per sandbox, labelled by `sandbox_id`, `user_id` and `template`), `sandbox_idle_candidates`, `sandbox_idle_candidates_total`, `sandbox_idle_candidates_resumed_total` (by `reason`), `sandbox_idle_candidates_ended_total` (by `reason`) and `sandbox_idle_read_failures` on `/metrics`.
 
 ## Privileged sandboxes
 
