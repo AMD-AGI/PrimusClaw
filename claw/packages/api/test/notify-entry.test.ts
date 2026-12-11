@@ -169,6 +169,29 @@ describe("the notification entry", { skip }, () => {
       }
     });
 
+    test("with introspection on, one token reused is asked again on each call: no cached or stale answer passes", async () => {
+      process.env.CLAW_IDENTITY_TOKEN_INTROSPECT = "true";
+      const before = fake.introspect;
+      const token = mint();
+      try {
+        fake.introspect = () => ({ body: { active: true, sub: "notify-svc", token_type: "client_token" } });
+        assert.equal((await post(notice(), token)).status, 201, "active");
+        fake.introspect = () => ({ body: { active: false } });
+        const inactive = await post(notice(), token);
+        assert.equal(inactive.status, 401, "disabled since the last call");
+        assert.equal(inactive.body.error, "invalid_token");
+        fake.introspect = () => ({ body: { active: true, sub: "notify-svc", token_type: "client_token" } });
+        assert.equal((await post(notice(), token)).status, 201, "active again");
+        fake.introspect = () => ({ status: 503, body: { error: "unavailable" } });
+        const down = await post(notice(), token);
+        assert.equal(down.status, 503, "a provider that is down is not answered from the cache");
+        assert.equal(down.body.error, "authentication_service_unavailable");
+      } finally {
+        fake.introspect = before;
+        delete process.env.CLAW_IDENTITY_TOKEN_INTROSPECT;
+      }
+    });
+
     test("a caller list that cannot be read admits nobody", async () => {
       process.env.CLAW_NOTIFY_CALLERS = "[{\"client_id\": \"notify-svc\"}]";
       const res = await post(notice());

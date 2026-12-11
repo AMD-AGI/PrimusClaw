@@ -132,10 +132,10 @@ export async function verifyNotifyCaller(req: FastifyRequest, pathname: string):
     if (claims.gid !== undefined || claims.bid !== undefined) {
       return reject("group_claims", refuse(403, "not_a_service_token", "the access token carries a person's group claims; the entry takes a service's own token"));
     }
-    // With introspection on, the provider's word is asked on every call (a client disabled since the token was issued is
-    // refused at once); a provider that cannot answer is a 503, below.
+    // With introspection on, the provider's word is asked on every call, never a cached or stale answer (a client disabled
+    // since the token was issued is refused at once); a provider that cannot answer is a 503, below.
     if (identityTokenSettings().introspect) {
-      const answer = await identity.introspect(token, { tokenTypeHint: "access_token" });
+      const answer = await identity.introspect(token, { tokenTypeHint: "access_token", maxAgeMs: 0, allowStale: false });
       if (!answer.active || (answer.sub !== undefined && answer.sub !== clientId)) {
         return reject("inactive", refuse(401, "invalid_token", "the access token is no longer active"));
       }
