@@ -192,8 +192,8 @@ func (s *Server) proxyExtTemplatesToWM(c *gin.Context) {
 // - Control-plane routes (session list, templates, policy) are reverse-proxied to Workload Manager.
 func (s *Server) setupRoutes() {
 	s.engine = gin.New()
-	// The default recovery dumps request headers and masks only Authorization.
-	s.engine.Use(gin.RecoveryWithWriter(cmdlog.RedactingWriter(gin.DefaultErrorWriter)))
+	// Recovers panics, and lets an aborted response abort the client's too.
+	s.engine.Use(routerRecovery(gin.DefaultErrorWriter))
 	s.engine.Use(metricsMiddleware())
 	// E2B data plane. Runs before other routes and only when both headers are set.
 	s.engine.Use(s.e2bAccessGate)
