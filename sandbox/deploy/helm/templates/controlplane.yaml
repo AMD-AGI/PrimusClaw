@@ -361,7 +361,8 @@ spec:
                   key: public.pem
             {{- end }}
             {{- $upstreamIngress := .Values.router.upstreamIngress }}
-            {{- $upstreamOnlyOn := or (and (kindIs "bool" $upstreamOnly) $upstreamOnly) (and (kindIs "string" $upstreamOnly) (eq $upstreamOnly "true")) }}
+            {{- /* The spellings strconv.ParseBool reads as true, as the Router does. */}}
+            {{- $upstreamOnlyOn := has ($upstreamOnly | toString) (list "1" "t" "T" "true" "TRUE" "True") }}
             {{- if and $upstreamOnlyOn $upstreamIngress.enabled $upstreamIngress.host }}
             - name: SANDBOX_MANAGING_URL
               value: {{ printf "https://%s" $upstreamIngress.host | quote }}

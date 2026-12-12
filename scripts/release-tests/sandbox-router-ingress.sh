@@ -255,6 +255,14 @@ render "$tmp/upstream-selector.yaml" "${upstream[@]}" \
 check "$tmp/upstream-selector.yaml" upstream-invocations
 check "$tmp/upstream-selector.yaml" managing-url=
 
+# Every spelling the Router reads as true turns the managing URL on.
+for spelling in True 1; do
+  render "$tmp/upstream-only-$spelling.yaml" "${upstream[@]}" --set-string "router.config.upstreamOnly=$spelling"
+  check "$tmp/upstream-only-$spelling.yaml" managing-url=https://sandbox.example.com
+done
+render "$tmp/upstream-only-false.yaml" "${upstream[@]}" --set-string router.config.upstreamOnly=false
+check "$tmp/upstream-only-false.yaml" managing-url=
+
 render "$tmp/ingress.yaml" \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled \
   --set router.ingress.enabled=true \
