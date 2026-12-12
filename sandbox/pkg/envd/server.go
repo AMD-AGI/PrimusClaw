@@ -60,6 +60,7 @@ type Server struct {
 	drainTimeout  time.Duration
 	jobs          *jobRegistry
 	metrics       *metricsSampler
+	activity      *activityTracker
 	podUID        string
 	instanceID    string
 }
@@ -115,6 +116,7 @@ func New(cfg Config) (*Server, error) {
 		drainTimeout:  cfg.ShutdownDrainTimeout,
 		jobs:          newJobRegistry(),
 		metrics:       newMetricsSampler(defaultMetricsSource(cfg.Workspace)),
+		activity:      newActivityTracker(),
 		podUID:        strings.TrimSpace(os.Getenv("POD_UID")),
 		instanceID:    newEnvDInstanceID(),
 	}
@@ -214,26 +216,27 @@ func (s *Server) Handler() http.Handler {
 
 	// Resource usage samples
 	mux.HandleFunc(metricsPath, s.handleMetrics)
+	mux.HandleFunc(activityPath, s.handleActivity)
 
 	mux.HandleFunc("/egress", s.handleEgress)
 
-	// Middleware chain (outer runs first): JWT auth → egress policy → session capture → handler.
+	// Middleware chain (outer runs first): JWT auth → egress policy → session capture → activity → handler.
 	// The health check is public, so it stays outside: a bearer it carries was
 	// never verified, and must not become the token envd sends to WM.
 	root := http.NewServeMux()
 	root.HandleFunc("/health", s.handleHealth)
-	root.Handle("/", s.jwtMiddleware(s.egressMiddleware(s.sealedLegacyMiddleware(s.sessionCaptureMiddleware(mux)))))
+	root.Handle("/", s.jwtMiddleware(s.egressMiddleware(s.sealedLegacyMiddleware(s.sessionCaptureMiddleware(s.activityMiddleware(mux))))))
 	return root
 }
 
 // sealedLegacyMiddleware rejects EnvD's legacy API for a sealed token, except
-// the metrics read. Sealed callers must use the E2B handlers, which enforce the
-// file policy.
+// the metrics and activity reads. Sealed callers must use the E2B handlers,
+// which enforce the file policy.
 func (s *Server) sealedLegacyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		policy, verified := e2bapi.PolicyFrom(r.Context())
-		metricsRead := r.Method == http.MethodGet && r.URL.Path == metricsPath
-		if verified && policy.Sealed && strings.HasPrefix(r.URL.Path, "/api/") && !metricsRead {
+		monitorRead := r.Method == http.MethodGet && (r.URL.Path == metricsPath || r.URL.Path == activityPath)
+		if verified && policy.Sealed && strings.HasPrefix(r.URL.Path, "/api/") && !monitorRead {
 			httpError(w, "sealed_denied: legacy API is not available", http.StatusForbidden)
 			return
 		}

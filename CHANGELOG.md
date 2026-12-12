@@ -260,6 +260,20 @@ release version, and its `appVersion` stays `latest`.
   `sandbox_memory_used_bytes`, `sandbox_gpu_busy_percent` and others, labelled by `sandbox_id`, `namespace`, `pod` and
   `user_id`, and `sandbox_usage_list_failed`) for the Sandbox CRs of its session store whose Pod is running and ready
   and the sandbox Workload Pods, in its admitted namespaces, whose Workload id label equals their session id.
+- Agent Sandbox: idle sandbox observation (observe only; no sandbox is reclaimed). envd serves `GET /api/activity` to
+  the Router's sealed token: the time of the last API request other than monitor reads, the requests in flight, the
+  tracked user processes and `trackingLost`, the panes of its tmux server that run something other than a shell and
+  their last output, and the last 5-second sample with CPU above 0.1 cores, any GPU above 5% busy or network above
+  50 KiB/s. The leader controlplane, with `SANDBOX_IDLE_RECLAIM` `observe` (the default; `off` stops it), reads every
+  envd Pod of each running E2B sandbox each minute, across clusters through the data-plane hop, and logs `idle reclaim
+  candidate` for a sandbox idle for its template's `sessionTimeout` (default 30 minutes, `SANDBOX_IDLE_TIMEOUT`; `0s`
+  turns it off for the template) in 3 consecutive sweeps. Any activity signal of any Pod, a Pod that cannot be read or
+  an envd without the endpoint keeps the sandbox busy; sandboxes with `primus-claw/` metadata are not judged. A template
+  spec may set `sessionTimeout` at its top. The observer logs each candidate with every Pod's signals, a candidate
+  that turns busy again with the busy signal, a candidate that cannot be read, a candidate that ends with the grant end
+  reason, and one summary per sweep. Metrics `sandbox_idle_seconds`, `sandbox_idle_candidates`,
+  `sandbox_idle_candidates_total`, `sandbox_idle_candidates_resumed_total` and `sandbox_idle_candidates_ended_total`
+  (by `reason`), and `sandbox_idle_read_failures`.
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node

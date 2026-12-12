@@ -210,6 +210,16 @@ func (s *Server) handleDataPlaneHop(c *gin.Context) {
 		c.JSON(http.StatusOK, points)
 		return
 	}
+	if c.Request.Method == http.MethodGet && suffix == envdActivityPath {
+		reports, err := s.localActivity(c.Request.Context(), ref.Namespace, sandboxID)
+		if err != nil {
+			log.Warn("dataplane: sandbox activity read failed", "sandbox", sandboxID, "error", err)
+			writeGate(c, http.StatusBadGateway, "sandbox_unavailable", sandboxID)
+			return
+		}
+		c.JSON(http.StatusOK, reports)
+		return
+	}
 	info, err := s.localSandbox(c.Request.Context(), ref.Namespace, sandboxID)
 	if err != nil || info == nil || info.PodIP == "" {
 		writeGate(c, http.StatusBadGateway, "sandbox_unavailable", sandboxID)
@@ -252,10 +262,10 @@ func (s *Server) handleLocalEnvD(c *gin.Context) {
 }
 
 // hopSealedAllows applies the sealed allow-list carried by a verified hop token
-// to the envd path; the egress status and metrics reads are always allowed. A
-// denied request is answered with 403.
+// to the envd path; the egress status, metrics and activity reads are always
+// allowed. A denied request is answered with 403.
 func hopSealedAllows(c *gin.Context, path string, ref runtimev1alpha1.GrantSandboxRef) bool {
-	if c.Request.Method == http.MethodGet && (path == envdEgressPath || path == envdMetricsPath) {
+	if c.Request.Method == http.MethodGet && (path == envdEgressPath || path == envdMetricsPath || path == envdActivityPath) {
 		return true
 	}
 	rawPath := path
