@@ -221,12 +221,45 @@ func TestDataPlaneTicketRefusesSandboxOfManagingCluster(t *testing.T) {
 	}
 	managing.engine = gin.New()
 	managing.engine.POST(dataPlaneTicketRoute, managing.handleDataPlaneTicket)
-	req := httptest.NewRequest(http.MethodPost, "/ext/v1/sandboxes/sbx-1/dataplane-token", nil)
+	req := httptest.NewRequest(http.MethodPost, dataPlaneTicketRoute, strings.NewReader(`{"sandboxID":"sbx-1"}`))
 	req.Header.Set("X-Access-Token", "sat-local")
 	rec := httptest.NewRecorder()
 	managing.engine.ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "sandbox_not_remote") {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTicketRequestURLIgnoresSandboxID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var gotPath, gotBody string
+	managing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"code":404,"reason":"sandbox_not_found","message":"sandbox_not_found: x"}`))
+	}))
+	defer managing.Close()
+	cluster := &Server{store: store.NewMemoryStore(), jwt: mustJWT(t)}
+	if err := cluster.ConfigureDataPlane("cluster-b", "", string(mustPEM(t, mustJWT(t))), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := cluster.ConfigureManagingURL(managing.URL); err != nil {
+		t.Fatal(err)
+	}
+	cluster.engine = gin.New()
+	cluster.engine.Use(cluster.e2bAccessGate)
+	req := httptest.NewRequest(http.MethodGet, "/files?path=/a", nil)
+	req.Header.Set("E2b-Sandbox-Id", "../../v1/health?x=")
+	req.Header.Set("X-Access-Token", "sat-local")
+	rec := httptest.NewRecorder()
+	cluster.engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "sandbox_not_found") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotPath != dataPlaneTicketRoute || !strings.Contains(gotBody, `"sandboxID":"../../v1/health?x="`) {
+		t.Fatalf("path=%s body=%s", gotPath, gotBody)
 	}
 }
 

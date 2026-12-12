@@ -4,6 +4,7 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,8 @@ const (
 	EnvManagingURL = "SANDBOX_MANAGING_URL"
 
 	// dataPlaneTicketRoute is the managing Router route that signs a ticket.
-	dataPlaneTicketRoute = "/ext/v1/sandboxes/:sandboxID/dataplane-token"
+	// The sandbox id travels in the body, so the request URL is constant.
+	dataPlaneTicketRoute = "/ext/v1/sandboxes/dataplane-token"
 
 	// ticketCacheTTL is how long a cluster Router serves a sandbox and access
 	// token pair from one ticket. It is shorter than the ticket validity.
@@ -38,7 +40,13 @@ const (
 	ticketCacheLimit     = 4096
 	ticketRequestTimeout = 10 * time.Second
 	ticketResponseLimit  = 64 << 10
+	ticketRequestLimit   = 4 << 10
 )
+
+// ticketRequest is the body of a ticket request.
+type ticketRequest struct {
+	SandboxID string `json:"sandboxID"`
+}
 
 var ticketHTTPClient = &http.Client{Timeout: ticketRequestTimeout}
 
@@ -87,7 +95,12 @@ func (s *Server) handleDataPlaneTicket(c *gin.Context) {
 		writeGate(c, http.StatusServiceUnavailable, "sandbox_unavailable", "grant service is not configured")
 		return
 	}
-	sandboxID := c.Param("sandboxID")
+	var in ticketRequest
+	if err := json.NewDecoder(io.LimitReader(c.Request.Body, ticketRequestLimit)).Decode(&in); err != nil || in.SandboxID == "" {
+		writeGate(c, http.StatusBadRequest, "invalid_request", "sandboxID is required")
+		return
+	}
+	sandboxID := in.SandboxID
 	ref, err := s.grants.LookupAccess(c.Request.Context(), sandboxID, c.GetHeader("X-Access-Token"))
 	if err != nil {
 		writeGateErr(c, err)
@@ -164,11 +177,15 @@ func (s *Server) dataPlaneTicket(ctx context.Context, sandboxID, token string) (
 // managing Router is returned with its status, reason and message.
 func (s *Server) requestTicket(ctx context.Context, sandboxID, token string) (raw, cluster string, terr *ticketError) {
 	unreachable := &ticketError{http.StatusBadGateway, "sandbox_unavailable", "managing router unreachable"}
-	target := s.dp.managing + strings.Replace(dataPlaneTicketRoute, ":sandboxID", url.PathEscape(sandboxID), 1)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
+	payload, err := json.Marshal(ticketRequest{SandboxID: sandboxID})
 	if err != nil {
 		return "", "", unreachable
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.dp.managing+dataPlaneTicketRoute, bytes.NewReader(payload))
+	if err != nil {
+		return "", "", unreachable
+	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Access-Token", token)
 	resp, err := ticketHTTPClient.Do(req)
 	if err != nil {
