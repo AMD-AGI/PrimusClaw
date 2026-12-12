@@ -5,7 +5,6 @@ package router
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -197,15 +196,9 @@ func TestSyncCreateIsHeldOpenForItsPendingWait(t *testing.T) {
 			wantStatus: http.StatusCreated, wantWaited: 11 * time.Minute,
 		},
 		{
-			name: "no pending timeout, the template wait is not the Router's to know: held to the maximum",
+			name: "no pending timeout, the template wait is not the Router's to know: held to the bound",
 			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(nil)}, answer: never,
-			wantStatus: http.StatusGatewayTimeout, wantWaited: time.Hour,
-		},
-		{
-			name: "the maximum is configurable",
-			cfg:  Config{MaxCreateWait: 30 * time.Minute},
-			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(nil)}, answer: never,
-			wantStatus: http.StatusGatewayTimeout, wantWaited: 30 * time.Minute,
+			wantStatus: http.StatusGatewayTimeout, wantWaited: maxCreateWait,
 		},
 		{
 			name: "pending timeout 1500 s, answered after 1559 s",
@@ -223,9 +216,14 @@ func TestSyncCreateIsHeldOpenForItsPendingWait(t *testing.T) {
 			wantStatus: http.StatusGatewayTimeout, wantWaited: 10 * time.Minute,
 		},
 		{
-			name: "the longest pending timeout that fits",
-			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("3540"))}, answer: never,
-			wantStatus: http.StatusGatewayTimeout, wantWaited: time.Hour,
+			name: "pending timeout 3599 s, the Hyperloom value: the wait is the pending timeout plus a minute",
+			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("3599"))}, answer: never,
+			wantStatus: http.StatusGatewayTimeout, wantWaited: 3659 * time.Second,
+		},
+		{
+			name: "the longest pending timeout a caller can ask for",
+			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("86400"))}, answer: never,
+			wantStatus: http.StatusGatewayTimeout, wantWaited: maxCreateWait,
 		},
 	}
 	for _, tc := range cases {
@@ -242,40 +240,32 @@ func TestSyncCreateIsHeldOpenForItsPendingWait(t *testing.T) {
 	}
 }
 
-// A create asks for a pending timeout one synchronous call cannot wait for: it
-// is refused at once, before anything is created, and the answer says what to
-// ask for instead.
-func TestSyncCreateRefusedWhenItsPendingTimeoutCannotBeWaitedFor(t *testing.T) {
+// A create is never refused for its pending timeout: it is held open for that
+// timeout plus the margin, so a caller that sends 3600 s gets the answer the
+// Workload Manager gives at 3600 s.
+func TestSyncCreateIsHeldForItsPendingTimeoutPlusTheMargin(t *testing.T) {
 	cases := []struct {
-		name string
-		cfg  Config
-		sec  string
-		want string // the largest pending timeout the message names
+		name       string
+		sec        string
+		wantWaited time.Duration
 	}{
-		{name: "one second too long", sec: "3541", want: "at most 3540 seconds"},
-		{name: "a day", sec: "86400", want: "at most 3540 seconds"},
-		{name: "configured maximum", cfg: Config{MaxCreateWait: 30 * time.Minute}, sec: "1741", want: "at most 1740 seconds"},
+		{name: "an hour less a second", sec: "3599", wantWaited: 3659 * time.Second},
+		{name: "an hour", sec: "3600", wantWaited: 3660 * time.Second},
+		{name: "two hours", sec: "7200", wantWaited: 7260 * time.Second},
+		{name: "a day", sec: "86400", wantWaited: maxCreateWait},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out := callWM(t, tc.cfg, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout(tc.sec))},
+			out := callWM(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout(tc.sec))},
+				http.StatusCreated, never)
+			if out.rec.Code != http.StatusGatewayTimeout || len(out.calls) != 1 || out.waited != tc.wantWaited {
+				t.Fatalf("status=%d calls=%d waited=%s, want waited=%s; body=%s",
+					out.rec.Code, len(out.calls), out.waited, tc.wantWaited, out.rec.Body.String())
+			}
+			out = callWM(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout(tc.sec))},
 				http.StatusCreated, time.Second)
-			if out.rec.Code != http.StatusBadRequest || len(out.calls) != 0 || out.waited != 0 {
-				t.Fatalf("status=%d calls=%d waited=%s body=%s", out.rec.Code, len(out.calls), out.waited, out.rec.Body.String())
-			}
-			var body struct {
-				Code    int    `json:"code"`
-				Reason  string `json:"reason"`
-				Message string `json:"message"`
-			}
-			if err := json.Unmarshal(out.rec.Body.Bytes(), &body); err != nil {
-				t.Fatal(err)
-			}
-			if body.Code != http.StatusBadRequest || body.Reason != "invalid_sandbox" ||
-				!strings.Contains(body.Message, "agent-sandbox.io/pending-timeout is "+tc.sec+" seconds") ||
-				!strings.Contains(body.Message, tc.want) ||
-				!strings.Contains(body.Message, "agent-sandbox.io/async=true") {
-				t.Fatalf("body=%s", out.rec.Body.String())
+			if out.rec.Code != http.StatusCreated || len(out.calls) != 1 {
+				t.Fatalf("status=%d calls=%d body=%s", out.rec.Code, len(out.calls), out.rec.Body.String())
 			}
 		})
 	}
@@ -426,8 +416,8 @@ func TestInvalidPendingTimeoutIsLeftToTheWorkloadManager(t *testing.T) {
 // The Workload Manager reads the create body with a JSON decoder, which takes the
 // first value of the body and leaves what follows it alone. The Router reads
 // the same body for the same metadata: a body with bytes after its JSON object
-// gets the wait its pending timeout asks for, and is refused when the pending
-// timeout is too long, as the same body without them.
+// gets the wait its pending timeout asks for, held for the pending timeout
+// plus the margin however long it is, as the same body without them.
 func TestCreateBodyWithTrailingBytesIsReadLikeTheWorkloadManagerReadsIt(t *testing.T) {
 	for name, trailing := range map[string]string{
 		"a newline":        "\n",
@@ -445,10 +435,11 @@ func TestCreateBodyWithTrailingBytesIsReadLikeTheWorkloadManagerReadsIt(t *testi
 			if len(held.calls) != 1 || !strings.HasSuffix(string(held.calls[0].Body), trailing) {
 				t.Fatalf("the Workload Manager was not sent the body as it came: %+v", held.calls)
 			}
-			refused := callWM(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("7200")) + trailing},
-				http.StatusCreated, time.Second)
-			if refused.rec.Code != http.StatusBadRequest || len(refused.calls) != 0 {
-				t.Fatalf("status=%d calls=%d body=%s", refused.rec.Code, len(refused.calls), refused.rec.Body.String())
+			long := callWM(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("7200")) + trailing},
+				http.StatusCreated, never)
+			if long.rec.Code != http.StatusGatewayTimeout || long.waited != 7260*time.Second || len(long.calls) != 1 {
+				t.Fatalf("status=%d waited=%s calls=%d body=%s",
+					long.rec.Code, long.waited, len(long.calls), long.rec.Body.String())
 			}
 		})
 	}
@@ -477,38 +468,32 @@ func TestCreateWithAnIdempotencyKeyIsHeldUpToTheMaximum(t *testing.T) {
 		{
 			name: "key header, a short pending timeout",
 			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("30"))}, header: keyHeader,
-			wantWaited: time.Hour,
+			wantWaited: maxCreateWait,
 		},
 		{
 			name: "key header, a pending timeout of 1500 s",
 			call: wmCall{http.MethodPost, "/sandboxes", createBody(pendingTimeout("1500"))}, header: keyHeader,
-			wantWaited: time.Hour,
+			wantWaited: maxCreateWait,
 		},
 		{
 			name: "key header, no pending timeout",
 			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(nil)}, header: keyHeader,
-			wantWaited: time.Hour,
+			wantWaited: maxCreateWait,
 		},
 		{
 			name: "key header, no body",
 			call: wmCall{http.MethodPost, "/v2/sandboxes", ""}, header: keyHeader,
-			wantWaited: time.Hour,
+			wantWaited: maxCreateWait,
 		},
 		{
 			name:       "key in the metadata, a pending timeout of 1500 s",
 			call:       wmCall{http.MethodPost, "/v2/sandboxes", keyMetadata(pendingTimeout("1500"))},
-			wantWaited: time.Hour,
+			wantWaited: maxCreateWait,
 		},
 		{
 			name:       "key in the metadata, a short pending timeout",
 			call:       wmCall{http.MethodPost, "/v2/sandboxes", keyMetadata(pendingTimeout("30"))},
-			wantWaited: time.Hour,
-		},
-		{
-			name: "the maximum is the configured one",
-			cfg:  Config{MaxCreateWait: 30 * time.Minute},
-			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("30"))}, header: keyHeader,
-			wantWaited: 30 * time.Minute,
+			wantWaited: maxCreateWait,
 		},
 		{
 			name:       "an empty key header is no key",
@@ -556,74 +541,5 @@ func TestCreateWithAnIdempotencyKeyIsHeldUpToTheMaximum(t *testing.T) {
 		keyHeader, http.StatusCreated, 25*time.Minute)
 	if out.rec.Code != http.StatusCreated || out.waited != 25*time.Minute || !strings.Contains(out.rec.Body.String(), "sbx-stub") {
 		t.Fatalf("status=%d waited=%s body=%s", out.rec.Code, out.waited, out.rec.Body.String())
-	}
-}
-
-// A key does not excuse a pending timeout no synchronous create can wait for:
-// the Router cannot tell a replay from a first create, and the first would be cut
-// with its sandbox still being placed.
-func TestCreateWithAnIdempotencyKeyIsStillRefusedForATooLongPendingTimeout(t *testing.T) {
-	out := callWMHeader(t, Config{}, wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("3541"))},
-		http.Header{"Idempotency-Key": {"key-1"}}, http.StatusCreated, time.Second)
-	if out.rec.Code != http.StatusBadRequest || len(out.calls) != 0 ||
-		!strings.Contains(out.rec.Body.String(), "at most 3540 seconds") {
-		t.Fatalf("status=%d calls=%d body=%s", out.rec.Code, len(out.calls), out.rec.Body.String())
-	}
-}
-
-// A synchronous create is held open for 10 minutes at the least, and
-// MaxCreateWait is the most: a maximum below the 10 minutes is refused, so that
-// the wait the documentation promises holds for every value that is accepted.
-func TestCheckMaxCreateWaitRefusesAMaximumBelowTheLeastACreateIsHeld(t *testing.T) {
-	tests := []struct {
-		name    string
-		d       time.Duration
-		wantErr bool
-	}{
-		{name: "negative", d: -time.Second, wantErr: true},
-		{name: "zero", d: 0, wantErr: true},
-		{name: "one second", d: time.Second, wantErr: true},
-		{name: "five minutes", d: 5 * time.Minute, wantErr: true},
-		{name: "one nanosecond under ten minutes", d: 10*time.Minute - time.Nanosecond, wantErr: true},
-		{name: "ten minutes", d: 10 * time.Minute},
-		{name: "one nanosecond over ten minutes", d: 10*time.Minute + time.Nanosecond},
-		{name: "half an hour", d: 30 * time.Minute},
-		{name: "the default", d: DefaultMaxCreateWait},
-		{name: "a day", d: 24 * time.Hour},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			err := CheckMaxCreateWait(tc.d)
-			if tc.wantErr && err == nil {
-				t.Fatalf("CheckMaxCreateWait(%s) accepted a maximum below %s", tc.d, MinMaxCreateWait)
-			}
-			if !tc.wantErr && err != nil {
-				t.Fatalf("CheckMaxCreateWait(%s) = %v, want nil", tc.d, err)
-			}
-			if err != nil && !strings.Contains(err.Error(), tc.d.String()) {
-				t.Errorf("the error does not name the value %s: %v", tc.d, err)
-			}
-		})
-	}
-	if MinMaxCreateWait != wmCallTimeout {
-		t.Errorf("MinMaxCreateWait = %s, want wmCallTimeout %s: the least a create is held open", MinMaxCreateWait, wmCallTimeout)
-	}
-}
-
-// The Router refuses to be built with a maximum below the least a create is
-// held, rather than serving creates it cuts before the documented 10 minutes.
-// The check runs before the store and the clientset are used.
-func TestNewRefusesAMaxCreateWaitBelowTheLeastACreateIsHeld(t *testing.T) {
-	for _, d := range []time.Duration{-time.Minute, 5 * time.Minute, 10*time.Minute - time.Second} {
-		cfg := DefaultConfig()
-		cfg.MaxCreateWait = d
-		s, err := New(context.Background(), cfg, nil, nil)
-		if err == nil || s != nil {
-			t.Fatalf("New with MaxCreateWait %s = (%v, %v), want a refusal", d, s, err)
-		}
-		// Not another failure of New: the one the check names.
-		if want := CheckMaxCreateWait(d); want == nil || err.Error() != want.Error() {
-			t.Errorf("New with MaxCreateWait %s: %v, want %v", d, err, want)
-		}
 	}
 }
