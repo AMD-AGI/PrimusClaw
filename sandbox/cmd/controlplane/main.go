@@ -416,7 +416,8 @@ func main() {
 	}
 
 	// Sandbox idle-GC is not wired: Brain reclaim (GET /api/jobs + idle window)
-	// owns sandbox lifetime. LastActivity is not refreshed for GC.
+	// owns sandbox lifetime. LastActivity is not refreshed for GC. The idle
+	// observer judges the other E2B sandboxes from envd's activity reports.
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		log.Error("unable to set up health check", "error", err)
@@ -509,6 +510,9 @@ func main() {
 		grants.SetPromoter(plane)
 		apiServer.WithE2B(plane)
 		apiServer.WithTemplateMembership(membership)
+		if observer := newIdleObserver(grants, routerServer.SandboxActivity, mgr.GetClient(), leaderCheck(mgr.Elected())); observer != nil {
+			go observer.Run(ctx)
+		}
 	}
 
 	// Sandbox health watcher — exposes pod health as Prometheus metrics

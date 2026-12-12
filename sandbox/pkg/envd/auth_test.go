@@ -90,7 +90,7 @@ func TestSealedLegacyMiddlewareRejectsAPIRoutes(t *testing.T) {
 }
 
 // TestSealedLegacyMiddlewareAllowsMetricsRead checks that a sealed token reads
-// the metrics samples and still reaches no other legacy route.
+// the metrics samples and activity report and still reaches no other legacy route.
 func TestSealedLegacyMiddlewareAllowsMetricsRead(t *testing.T) {
 	handler := (&Server{}).sealedLegacyMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -101,6 +101,8 @@ func TestSealedLegacyMiddlewareAllowsMetricsRead(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/metrics", http.StatusNoContent},
 		{http.MethodPost, "/api/metrics", http.StatusForbidden},
+		{http.MethodGet, "/api/activity", http.StatusNoContent},
+		{http.MethodPost, "/api/activity", http.StatusForbidden},
 		{http.MethodPost, "/api/execute", http.StatusForbidden},
 		{http.MethodGet, "/api/metrics/../files", http.StatusForbidden},
 	} {
