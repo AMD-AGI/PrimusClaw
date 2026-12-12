@@ -215,6 +215,12 @@ router:
     # Secret in the release namespace whose public.pem is the managing Router's
     # public key, set on a remote cluster only (SANDBOX_UPSTREAM_PUBLIC_KEY).
     upstreamPublicKeySecret: ""
+    # Base URL of the managing Router, set on a remote cluster only
+    # (SANDBOX_MANAGING_URL). With it the cluster Router serves the E2B data
+    # plane of its own sandboxes to clients in this cluster: the managing
+    # Router checks the access token, the traffic stays in this cluster. It
+    # requires clusterId and upstreamPublicKeySecret. Empty is off.
+    managingUrl: ""
     # Label selector (kubectl -l syntax) of the namespaces the Router and the
     # Workload Manager serve, e.g. "example.com/sandbox=enabled". A request for
     # a namespace that does not match gets 403 namespace_not_admitted (not 404,

@@ -361,6 +361,10 @@ spec:
                   name: {{ . | quote }}
                   key: public.pem
             {{- end }}
+            {{- with .Values.router.config.managingUrl }}
+            - name: SANDBOX_MANAGING_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: RBAC_SUBJECT_PREFIX
               value: {{ .Values.controlplane.config.rbac.subjectPrefix | quote }}
             - name: ENABLE_WORKSPACE_SAR

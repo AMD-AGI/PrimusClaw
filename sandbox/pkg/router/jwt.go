@@ -36,6 +36,10 @@ const (
 	// EnvD rejects this audience, so a hop token cannot be replayed at a sandbox.
 	hopAudience   = "agent-sandbox-dataplane"
 	hopExpiration = time.Minute
+	// ticketAudience is a data-plane ticket the managing Router signs for the
+	// cluster Router of a sandbox after it checked an E2B access token. The hop
+	// receiver and EnvD reject this audience.
+	ticketAudience = "agent-sandbox-ticket"
 	// invokeAudience is a /v1 invocation forwarded by the managing Router to the cluster Router.
 	invokeAudience = "agent-sandbox-invoke"
 
@@ -184,6 +188,17 @@ func (jm *JWTManager) GenerateHopToken(sandboxID, cluster string) (string, error
 // egress policy travel in the token so the cluster Router can use them. A
 // client header cannot.
 func (jm *JWTManager) generateHopToken(sandboxID, cluster, namespace string, sealed bool, inputs, outputs []string, egress e2b.EgressPolicy) (string, error) {
+	return jm.signSandboxToken(hopAudience, sandboxID, cluster, namespace, sealed, inputs, outputs, egress)
+}
+
+// generateTicket signs a short-lived ticket with the claims of a hop token. The
+// cluster Router of the sandbox serves the E2B data plane with it.
+func (jm *JWTManager) generateTicket(sandboxID, cluster, namespace string, sealed bool, inputs, outputs []string, egress e2b.EgressPolicy) (string, error) {
+	return jm.signSandboxToken(ticketAudience, sandboxID, cluster, namespace, sealed, inputs, outputs, egress)
+}
+
+// signSandboxToken signs a token for one sandbox on one cluster under audience.
+func (jm *JWTManager) signSandboxToken(audience, sandboxID, cluster, namespace string, sealed bool, inputs, outputs []string, egress e2b.EgressPolicy) (string, error) {
 	if sandboxID == "" || cluster == "" {
 		return "", fmt.Errorf("sandbox id and cluster are required")
 	}
@@ -198,7 +213,7 @@ func (jm *JWTManager) generateHopToken(sandboxID, cluster, namespace string, sea
 		claims["outputs"] = strings.Join(outputs, "\n")
 	}
 	setEgressClaims(claims, egress)
-	return jm.signRouterToken(hopAudience, hopExpiration, claims)
+	return jm.signRouterToken(audience, hopExpiration, claims)
 }
 
 // generateInvokeToken signs a short-lived token that authorizes one /v1 invocation

@@ -62,6 +62,23 @@ The public Ingress forwards these path prefixes to the Router as they are, with 
 
 Other `/v1` routes (`/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
 
+### Data plane inside the sandbox cluster
+
+A client Pod in the same cluster as its sandboxes can send the data plane to the Router Service of that cluster. The control plane stays on `https://<safe-host>`.
+
+```bash
+export E2B_API_URL=https://<safe-host>
+export E2B_SANDBOX_URL=http://agent-sandbox-router.agent-sandbox-system.svc:8080
+```
+
+The cluster Router sends the access token to the managing Router, which checks it and returns a ticket valid for that sandbox. File and process traffic then stays inside the cluster. The cluster Router is configured with `SANDBOX_MANAGING_URL=https://<safe-host>` (`router.config.managingUrl`).
+
+| Case                              | Response                  |
+| --------------------------------- | ------------------------- |
+| Sandbox runs on another cluster   | `421 wrong_cluster`       |
+| Managing Router cannot be reached | `502 sandbox_unavailable` |
+| Access token no longer valid      | Refused within 30 seconds |
+
 ### Compatibility aliases
 
 The Router forwards these routes as the standard route on the right, with the same body and response. New callers use the standard route.

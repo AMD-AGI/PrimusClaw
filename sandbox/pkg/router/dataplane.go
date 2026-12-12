@@ -49,6 +49,9 @@ type dataPlane struct {
 	// upstreamOnly limits /v1 to invocations forwarded by the managing Router and
 	// refuses the E2B control plane. /v1/health stays open.
 	upstreamOnly bool
+	// managing is the managing Router base URL that signs data-plane tickets.
+	// Empty keeps the E2B data plane on the grant records of this cluster.
+	managing string
 }
 
 // ConfigureDataPlane installs the cluster table and the key that verifies hop tokens.
@@ -200,6 +203,13 @@ func (s *Server) handleDataPlaneHop(c *gin.Context) {
 	if !hopSealedAllows(c, suffix, ref) {
 		return
 	}
+	s.serveLocalSandbox(c, sandboxID, suffix, ref)
+}
+
+// serveLocalSandbox serves an authorized data-plane request for a sandbox of
+// this cluster. suffix is the envd path. The metrics and activity reads are
+// answered by this Router; every other path is proxied to envd.
+func (s *Server) serveLocalSandbox(c *gin.Context, sandboxID, suffix string, ref runtimev1alpha1.GrantSandboxRef) {
 	if c.Request.Method == http.MethodGet && suffix == envdMetricsPath {
 		points, err := s.localMetrics(c.Request.Context(), ref.Namespace, sandboxID, c.Request.URL.RawQuery)
 		if err != nil {
@@ -268,6 +278,12 @@ func hopSealedAllows(c *gin.Context, path string, ref runtimev1alpha1.GrantSandb
 	if c.Request.Method == http.MethodGet && (path == envdEgressPath || path == envdMetricsPath || path == envdActivityPath) {
 		return true
 	}
+	return sealedAllows(c, path, ref)
+}
+
+// sealedAllows applies the sealed allow-list of ref to the envd path of the
+// request. A denied request is answered with 403.
+func sealedAllows(c *gin.Context, path string, ref runtimev1alpha1.GrantSandboxRef) bool {
 	rawPath := path
 	if c.Request.URL.RawQuery != "" {
 		rawPath += "?" + c.Request.URL.RawQuery
@@ -309,10 +325,16 @@ func (s *Server) localSandbox(ctx context.Context, namespace, sandboxID string) 
 // An empty sandboxID accepts the id carried in the token, which is how an envd
 // path with no id in the URL is routed.
 func verifyHopToken(pub *rsa.PublicKey, raw, sandboxID, cluster string) (runtimev1alpha1.GrantSandboxRef, e2b.EgressPolicy, error) {
+	return verifySandboxToken(pub, raw, hopAudience, sandboxID, cluster)
+}
+
+// verifySandboxToken checks a token the managing Router signed for one sandbox
+// under audience and returns the sandbox and the egress policy it carries.
+func verifySandboxToken(pub *rsa.PublicKey, raw, audience, sandboxID, cluster string) (runtimev1alpha1.GrantSandboxRef, e2b.EgressPolicy, error) {
 	if pub == nil || raw == "" {
 		return runtimev1alpha1.GrantSandboxRef{}, e2b.EgressPolicy{}, errors.New("missing hop token")
 	}
-	claims, err := parseRouterToken(pub, raw, hopAudience)
+	claims, err := parseRouterToken(pub, raw, audience)
 	if err != nil {
 		return runtimev1alpha1.GrantSandboxRef{}, e2b.EgressPolicy{}, errors.New("invalid hop token")
 	}

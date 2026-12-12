@@ -476,6 +476,10 @@ func main() {
 		log.Error("dataplane upstream-only config failed", "error", err)
 		os.Exit(1)
 	}
+	if err := routerServer.ConfigureManagingURL(os.Getenv(router.EnvManagingURL)); err != nil {
+		log.Error("dataplane managing URL config failed", "error", err)
+		os.Exit(1)
+	}
 
 	grants, err := startGrants(ctx, mgr.GetClient(), mgr.GetAPIReader(), clientset, callerIdentity, membership, reviewOwner, apiServer, st, workloads, wmCfg.Namespace)
 	if err != nil {
