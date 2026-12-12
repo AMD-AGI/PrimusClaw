@@ -24,6 +24,9 @@ import (
 )
 
 const (
+	// EnvIdentityIntrospectURL is the identity introspection endpoint. Its
+	// origin is the managing URL of an upstream-only Router without EnvManagingURL.
+	EnvIdentityIntrospectURL = "IDENTITY_INTROSPECT_URL"
 	// EnvManagingURL is the managing Router base URL, set on a cluster Router
 	// that serves the E2B data plane of its own sandboxes. The cluster Router
 	// sends each access token there and receives a data-plane ticket.
@@ -82,6 +85,20 @@ func (s *Server) ConfigureManagingURL(raw string) error {
 	s.dp.managing = base
 	log.Info("dataplane local E2B access enabled", "managing_url", base, "cluster_id", s.dp.clusterID)
 	return nil
+}
+
+// DefaultManagingURL returns the managing Router base URL of an upstream-only
+// cluster Router: the origin of the identity introspection endpoint, which the
+// managing cluster serves. It is empty for any other Router or endpoint.
+func (s *Server) DefaultManagingURL(introspectURL string) string {
+	if !s.dp.upstreamOnly || s.dp.upstream == nil || s.dp.clusterID == "" {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(introspectURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // handleDataPlaneTicket checks an E2B access token on the managing Router and
