@@ -56,7 +56,9 @@ flowchart LR
 - With upstream-only and the upstream Ingress, the chart sets
   `SANDBOX_MANAGING_URL=https://<UPSTREAM_INGRESS_HOST>`. The remote Router then
   serves the E2B data plane of its own sandboxes to clients in its cluster
-  (see [E2B.md](E2B.md#data-plane-inside-the-sandbox-cluster)).
+  (see [E2B.md](E2B.md#data-plane-inside-the-sandbox-cluster)). Without
+  `SANDBOX_MANAGING_URL`, an upstream-only Router uses the scheme and host of
+  `IDENTITY_INTROSPECT_URL`.
 
 `install.sh` does not reuse the values of an existing release. Pass every
 variable again on a re-run. On a control plane that is already Ready,

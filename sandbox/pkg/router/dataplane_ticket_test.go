@@ -313,3 +313,34 @@ func TestConfigureManagingURL(t *testing.T) {
 		t.Fatalf("managing=%q err=%v", s.dp.managing, err)
 	}
 }
+
+func TestDefaultManagingURL(t *testing.T) {
+	const introspect = "https://g.example/oauth/introspect"
+	s := &Server{}
+	if got := s.DefaultManagingURL(introspect); got != "" {
+		t.Fatalf("a Router without the cluster id and upstream key got %q", got)
+	}
+	if err := s.ConfigureDataPlane("cluster-b", "", string(mustPEM(t, mustJWT(t))), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.DefaultManagingURL(introspect); got != "" {
+		t.Fatalf("a Router that is not upstream-only got %q", got)
+	}
+	if err := s.ConfigureUpstreamOnly("true"); err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]string{
+		introspect: "https://g.example",
+		" http://g.example:8080/oauth/introspect ": "http://g.example:8080",
+		"":                                 "",
+		"g.example/oauth/introspect":       "",
+		"ftp://g.example/oauth/introspect": "",
+	} {
+		if got := s.DefaultManagingURL(raw); got != want {
+			t.Fatalf("DefaultManagingURL(%q)=%q, want %q", raw, got, want)
+		}
+	}
+	if err := s.ConfigureManagingURL(s.DefaultManagingURL(introspect)); err != nil || s.dp.managing != "https://g.example" {
+		t.Fatalf("managing=%q err=%v", s.dp.managing, err)
+	}
+}
