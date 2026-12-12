@@ -100,6 +100,9 @@ type Server struct {
 	egressHosts []string
 	egressMu    sync.Mutex
 	egressCache map[string]cachedEgress
+	// tickets caches verified data-plane tickets by sandbox id and access token hash.
+	ticketMu sync.Mutex
+	tickets  map[string]cachedTicket
 
 	// Readiness edge tracking, so the log records transitions rather than every
 	// probe. Guarded because readiness is served concurrently.
@@ -312,6 +315,9 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID", s.proxyE2B)
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
 	s.engine.PUT("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
+	// Data-plane ticket for the cluster Router of a sandbox. The caller holds
+	// the sandbox access token, not an API key.
+	s.engine.POST(dataPlaneTicketRoute, s.handleDataPlaneTicket)
 }
 
 // namespaceAdmissionMiddleware rejects a request without a session ID whose
