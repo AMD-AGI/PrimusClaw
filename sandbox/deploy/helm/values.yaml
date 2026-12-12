@@ -205,14 +205,6 @@ router:
     # Secret in the release namespace whose public.pem is the managing Router's
     # public key, set on a remote cluster only (SANDBOX_UPSTREAM_PUBLIC_KEY).
     upstreamPublicKeySecret: ""
-    # Base URL of the managing Router on a remote cluster (SANDBOX_MANAGING_URL).
-    # With it the cluster Router serves the E2B data plane of its own sandboxes
-    # to clients in this cluster: the managing Router checks the access token,
-    # the traffic stays in this cluster. Empty derives it: an upstream-only
-    # Router with router.upstreamIngress enabled uses https://<upstreamIngress.host>;
-    # any other Router leaves it unset. Set it only when the managing Router
-    # is reached at another URL. It requires clusterId and upstreamPublicKeySecret.
-    managingUrl: ""
     # Label selector (kubectl -l syntax) of the namespaces the Router and the
     # Workload Manager serve, e.g. "example.com/sandbox=enabled". A request for
     # a namespace that does not match gets 403 namespace_not_admitted (not 404,
@@ -285,6 +277,10 @@ router:
   # router.config.upstreamPublicKeySecret. invocations also routes
   # /v1/namespaces/ for code interpreter invocations; it requires
   # router.config.upstreamOnly or router.config.namespaceSelector.
+  # An upstream-only Router with this Ingress also serves the E2B data plane of
+  # its own sandboxes to clients in its cluster: it asks the managing Router at
+  # https://<host> to check the access token (SANDBOX_MANAGING_URL), and the
+  # traffic stays in the cluster.
   upstreamIngress:
     enabled: false
     name: agent-sandbox-upstream

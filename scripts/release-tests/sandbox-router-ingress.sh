@@ -13,7 +13,7 @@
 #   - workspace SAR renders create on subjectaccessreviews, and defaults do not;
 #   - the multi-cluster values render their env vars, and defaults do not;
 #   - an upstream-only Router behind the upstream Ingress gets the managing URL
-#     of that Ingress's host, and an explicit managing URL replaces it;
+#     of that Ingress's host, and no other Router gets one;
 #   - the upstream Ingress renders the hop path, and the invocations path only
 #     with upstream-only or a selector; it refuses to render without its inputs;
 #   - an enabled Ingress without a selector refuses to render.
@@ -254,10 +254,6 @@ render "$tmp/upstream-selector.yaml" "${upstream[@]}" \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled
 check "$tmp/upstream-selector.yaml" upstream-invocations
 check "$tmp/upstream-selector.yaml" managing-url=
-
-render "$tmp/managing-explicit.yaml" "${upstream[@]}" --set router.config.upstreamOnly=true \
-  --set-string router.config.managingUrl=https://managing.example.com/base
-check "$tmp/managing-explicit.yaml" managing-url=https://managing.example.com/base
 
 render "$tmp/ingress.yaml" \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled \

@@ -71,7 +71,7 @@ export E2B_API_URL=https://<safe-host>
 export E2B_SANDBOX_URL=http://agent-sandbox-router.agent-sandbox-system.svc:8080
 ```
 
-The cluster Router sends the access token to the managing Router, which checks it and returns a ticket valid for that sandbox. File and process traffic then stays inside the cluster. An upstream-only cluster Router behind the upstream Ingress serves this with no further setting; `router.config.managingUrl` names the managing Router when it is not `https://<upstream Ingress host>`.
+The cluster Router sends the access token to the managing Router, which checks it and returns a ticket valid for that sandbox. File and process traffic then stays inside the cluster. An upstream-only cluster Router behind the upstream Ingress serves this with no further setting.
 
 | Case                              | Response                  |
 | --------------------------------- | ------------------------- |
