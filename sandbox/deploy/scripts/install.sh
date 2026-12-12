@@ -52,7 +52,6 @@
 #   SANDBOX_UPSTREAM_KEY_SECRET=              # remote cluster: Secret holding public.pem; defaults to envd-router-upstream
 #                                             # when SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG is set
 #   SANDBOX_UPSTREAM_ONLY=                    # remote cluster: true limits /v1 to invocations forwarded by the managing Router
-#   SANDBOX_MANAGING_URL=                     # remote cluster: managing Router base URL; serves the E2B data plane of this cluster's sandboxes locally
 #   UPSTREAM_INGRESS_HOST=                    # remote cluster: managing host the upstream Ingress serves (class INGRESS_CLASS)
 #   UPSTREAM_INGRESS_INVOCATIONS=false        # true also routes /v1/namespaces/; requires SANDBOX_UPSTREAM_ONLY=true
 #   ALLOW_INSECURE_NO_AUTH=false              # true = install WITHOUT auth (dev clusters only)
@@ -1017,7 +1016,6 @@ fi
 [[ -n "${CONTROLPLANE_CA_CONFIGMAP}" ]] && HELM_ARGS+=( --set-string "controlplane.caBundleConfigMap=${CONTROLPLANE_CA_CONFIGMAP}" )
 [[ -n "${SANDBOX_UPSTREAM_KEY_SECRET}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamPublicKeySecret=${SANDBOX_UPSTREAM_KEY_SECRET}" )
 [[ -n "${SANDBOX_UPSTREAM_ONLY}" ]] && HELM_ARGS+=( --set-string "router.config.upstreamOnly=${SANDBOX_UPSTREAM_ONLY}" )
-[[ -n "${SANDBOX_MANAGING_URL:-}" ]] && HELM_ARGS+=( --set-string "router.config.managingUrl=${SANDBOX_MANAGING_URL}" )
 if [[ -n "${UPSTREAM_INGRESS_HOST}" ]]; then
     HELM_ARGS+=(
         --set "router.upstreamIngress.enabled=true"

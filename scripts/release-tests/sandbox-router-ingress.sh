@@ -12,6 +12,8 @@
 #   - a namespace selector renders the env var and get/list/watch on namespaces;
 #   - workspace SAR renders create on subjectaccessreviews, and defaults do not;
 #   - the multi-cluster values render their env vars, and defaults do not;
+#   - an upstream-only Router behind the upstream Ingress gets the managing URL
+#     of that Ingress's host, and no other Router gets one;
 #   - the upstream Ingress renders the hop path, and the invocations path only
 #     with upstream-only or a selector; it refuses to render without its inputs;
 #   - an enabled Ingress without a selector refuses to render.
@@ -93,7 +95,7 @@ if case == "defaults":
         fail("default values set NAMESPACE_SELECTOR")
     if sar_rules():
         fail("default values granted subjectaccessreviews")
-    for name in ("SANDBOX_CLUSTER_ID", "SANDBOX_CLUSTER_ROUTES", "SANDBOX_UPSTREAM_PUBLIC_KEY"):
+    for name in ("SANDBOX_CLUSTER_ID", "SANDBOX_CLUSTER_ROUTES", "SANDBOX_UPSTREAM_PUBLIC_KEY", "SANDBOX_MANAGING_URL"):
         if name in env_of_controlplane():
             fail(f"default values set {name}")
 
@@ -135,6 +137,12 @@ elif case in ("upstream", "upstream-invocations"):
         backend = p["backend"]["service"]
         if backend["name"] != svcs[0]["metadata"]["name"] or backend["port"]["number"] != svcs[0]["spec"]["ports"][0]["port"]:
             fail(f"backend {backend} is not the chart's router Service")
+
+elif case.startswith("managing-url="):
+    want = case.split("=", 1)[1] or None
+    got = env_of_controlplane().get("SANDBOX_MANAGING_URL")
+    if got != want:
+        fail(f"SANDBOX_MANAGING_URL={got!r}, want {want!r}")
 
 elif case == "sar":
     rules = sar_rules()
@@ -233,16 +241,27 @@ upstream=(--set-string router.config.clusterId=test-cluster
   --set-string router.upstreamIngress.host=sandbox.example.com)
 render "$tmp/upstream.yaml" "${upstream[@]}"
 check "$tmp/upstream.yaml" upstream
+check "$tmp/upstream.yaml" managing-url=
 
 render "$tmp/upstream-invocations.yaml" "${upstream[@]}" \
   --set router.upstreamIngress.invocations=true --set router.config.upstreamOnly=true
 check "$tmp/upstream-invocations.yaml" upstream-invocations
+check "$tmp/upstream-invocations.yaml" managing-url=https://sandbox.example.com
 
 render "$tmp/upstream-selector.yaml" "${upstream[@]}" \
   --set router.upstreamIngress.invocations=true --set router.config.enableAuth=true \
   --set-string controlplane.config.identity.introspectUrl=https://identity.example/oauth/introspect \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled
 check "$tmp/upstream-selector.yaml" upstream-invocations
+check "$tmp/upstream-selector.yaml" managing-url=
+
+# Every spelling the Router reads as true turns the managing URL on.
+for spelling in True 1; do
+  render "$tmp/upstream-only-$spelling.yaml" "${upstream[@]}" --set-string "router.config.upstreamOnly=$spelling"
+  check "$tmp/upstream-only-$spelling.yaml" managing-url=https://sandbox.example.com
+done
+render "$tmp/upstream-only-false.yaml" "${upstream[@]}" --set-string router.config.upstreamOnly=false
+check "$tmp/upstream-only-false.yaml" managing-url=
 
 render "$tmp/ingress.yaml" \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled \

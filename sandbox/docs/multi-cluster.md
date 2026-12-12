@@ -43,7 +43,7 @@ flowchart LR
 | Managing | `SANDBOX_CLUSTER_ROUTES` | `router.config.clusterRoutes` | `SANDBOX_CLUSTER_ROUTES` |
 | Remote | `SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG` or `SANDBOX_UPSTREAM_KEY_SECRET` | `router.config.upstreamPublicKeySecret` | `SANDBOX_UPSTREAM_PUBLIC_KEY` |
 | Remote | `SANDBOX_UPSTREAM_ONLY` | `router.config.upstreamOnly` | `SANDBOX_UPSTREAM_ONLY` |
-| Remote | `UPSTREAM_INGRESS_HOST`, `UPSTREAM_INGRESS_INVOCATIONS` | `router.upstreamIngress` | - |
+| Remote | `UPSTREAM_INGRESS_HOST`, `UPSTREAM_INGRESS_INVOCATIONS` | `router.upstreamIngress` | `SANDBOX_MANAGING_URL`, with upstream-only |
 
 - `SANDBOX_CLUSTER_ID` is the SaFE cluster id of the control plane's own
   cluster. A route whose id equals it is served locally.
@@ -53,6 +53,10 @@ flowchart LR
   `public.pem`. Setting it enables the hop receiver.
 - `SANDBOX_UPSTREAM_ONLY=true` limits `/v1` to invocations forwarded by the
   managing Router.
+- With upstream-only and the upstream Ingress, the chart sets
+  `SANDBOX_MANAGING_URL=https://<UPSTREAM_INGRESS_HOST>`. The remote Router then
+  serves the E2B data plane of its own sandboxes to clients in its cluster
+  (see [E2B.md](E2B.md#data-plane-inside-the-sandbox-cluster)).
 
 `install.sh` does not reuse the values of an existing release. Pass every
 variable again on a re-run. On a control plane that is already Ready,

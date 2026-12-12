@@ -360,9 +360,12 @@ spec:
                   name: {{ . | quote }}
                   key: public.pem
             {{- end }}
-            {{- with .Values.router.config.managingUrl }}
+            {{- $upstreamIngress := .Values.router.upstreamIngress }}
+            {{- /* The spellings strconv.ParseBool reads as true, as the Router does. */}}
+            {{- $upstreamOnlyOn := has ($upstreamOnly | toString) (list "1" "t" "T" "true" "TRUE" "True") }}
+            {{- if and $upstreamOnlyOn $upstreamIngress.enabled $upstreamIngress.host }}
             - name: SANDBOX_MANAGING_URL
-              value: {{ . | quote }}
+              value: {{ printf "https://%s" $upstreamIngress.host | quote }}
             {{- end }}
             - name: RBAC_SUBJECT_PREFIX
               value: {{ .Values.controlplane.config.rbac.subjectPrefix | quote }}
