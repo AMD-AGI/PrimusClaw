@@ -9,6 +9,7 @@ import {
   pyStr,
   pyStrOf,
   pyTruthy,
+  serviceNoticeStatePath,
   type ClawCredential,
   type ClawMergeConfirmationsPort,
   type ClawNotificationsPort,
@@ -18,6 +19,7 @@ import {
   type GithubConnection,
   type JsonObject,
   type MemoryState,
+  type ServiceNoticeReleaseState,
   type TriggerInput,
 } from "@primusclaw/personal-agent";
 import { dataOrSelf } from "./assistant.js";
@@ -161,6 +163,15 @@ export class HttpNotifications implements ClawNotificationsPort {
 
   async delete(key: ClawCredential, subscriptionId: string): Promise<void> {
     await this.http.json({ method: "DELETE", path: `/v1/notification-subscriptions/${segment(subscriptionId)}`, key });
+  }
+
+  async reportNoticeState(
+    key: ClawCredential,
+    notificationId: string,
+    state: ServiceNoticeReleaseState,
+  ): Promise<void> {
+    const path = serviceNoticeStatePath(segment(notificationId));
+    await this.http.json({ method: "POST", path, key, body: { state } });
   }
 }
 

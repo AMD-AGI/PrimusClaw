@@ -34,6 +34,7 @@ function prefs(extra: Partial<Prefs> = {}): Prefs {
     lang: "",
     langSet: false,
     remoteWindow: "",
+    mutedSources: [],
     ...extra,
   };
 }

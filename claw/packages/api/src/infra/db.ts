@@ -7,6 +7,8 @@ import { ensureAssistantSchema, ensureModelChoiceSchema } from "../assistant/sch
 import { sealPlaintextSessionCredentials } from "../auth/sealed-session-credentials.js";
 import { ensureA2aPushSchema } from "../notifications/a2a-push-schema.js";
 import { ensureNotificationSchema } from "../notifications/schema.js";
+import { ensureServiceNoticeSchema } from "../notifications/service-notices.js";
+import { notifyEntryEnabled } from "../auth/notify-caller.js";
 import { ensureRemoteAgentSchema } from "../remote-agents/schema.js";
 import { ensureGithubReviewSchema } from "../github-review/store.js";
 import { lockBoundedMigrationClient, type MigrationLockPolicy } from "./migration-guard.js";
@@ -2848,6 +2850,8 @@ export async function initDb(): Promise<void> {
 
     // Off by default: a deployment that has not opted in gets no new tables.
     if (CLAW_NOTIFICATIONS_ENABLED) await ensureNotificationSchema(client);
+    // The notification entry's notices and their recipients (`notifications/service-notices.ts`): only once it is switched on.
+    if (notifyEntryEnabled()) await ensureServiceNoticeSchema(client);
     if (CLAW_REMOTE_AGENTS_ENABLED) await ensureRemoteAgentSchema(client);
     if (CLAW_ASSISTANT_ENABLED) await ensureAssistantSchema(client);
     // Model choice for the assistant's items (`assistant/model-choice.ts`): its tables only once it is switched on.

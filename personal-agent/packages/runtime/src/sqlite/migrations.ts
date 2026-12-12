@@ -38,6 +38,7 @@ export const ADDED_COLUMNS: readonly (readonly [string, readonly (readonly [stri
       ["lang", "TEXT NOT NULL DEFAULT ''"],
       ["lang_set", "INTEGER NOT NULL DEFAULT 0"],
       ["remote_window", "TEXT NOT NULL DEFAULT ''"],
+      ["muted_sources", "TEXT NOT NULL DEFAULT '[]'"], // a JSON list of source names
     ],
   ],
   [

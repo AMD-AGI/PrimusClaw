@@ -12,7 +12,7 @@
  */
 import type { JsonObject } from "../json.js";
 import { remoteNoticeOf } from "../assistant/events.js";
-import { ASSISTANT_SAID_TYPES, ITEM_SOURCE } from "../subscriptions/event-types.js";
+import { ASSISTANT_SAID_TYPES, ITEM_SOURCE, SERVICE_NOTICE } from "../subscriptions/event-types.js";
 import { redactText } from "../security/redact.js";
 import { Deliveries } from "./deliver.js";
 import type { ProactiveDeps } from "./deps.js";
@@ -21,7 +21,8 @@ import { approvalExpiry, muted, type Muted } from "./quiet.js";
 
 export { EXPIRES_KEY, REMOTE_SAID, finishedAt };
 
-export type Outcome = "delivered" | "held" | "dropped" | "retry";
+/** `muted`: a platform service's notice from a source the person muted (`/mute`), not shown. */
+export type Outcome = "delivered" | "held" | "muted" | "dropped" | "retry";
 
 /** The turn deadline plus slack: a turn older than this died with its worker. */
 export const TURN_RUNNING_MAX_SECONDS = 30 * 60 + 120;
@@ -43,6 +44,12 @@ export class Proactive {
 
   muted(userId: string): Muted | undefined {
     return muted(this.deps.store.prefs.getPrefs(userId), this.deps.store.now());
+  }
+
+  /** A platform service's notice from a source the person muted (`/mute`). */
+  sourceMuted(userId: string, event: JsonObject): boolean {
+    const source = event["source"];
+    return typeof source === "string" && this.deps.store.prefs.getPrefs(userId).mutedSources.includes(source);
   }
 
   /** The person wrote (or pressed a button) within the reply window: what the assistant says now is a reply. */
@@ -78,6 +85,10 @@ export class Proactive {
     if (typeof type === "string" && ASSISTANT_SAID_TYPES.includes(type)) {
       if (this.shownInChat(userId, event, now)) return "dropped";
       return this.answerOrHold(userId, reference, event);
+    }
+    // (a platform service's notice is no run's: nothing in the chat answered it already)
+    if (type === SERVICE_NOTICE) {
+      return this.sourceMuted(userId, event) ? "muted" : this.pushOrHold(userId, reference, event);
     }
     if (type === "approval.requested") {
       const approval = this.approval(event, now);

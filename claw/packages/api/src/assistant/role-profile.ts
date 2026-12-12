@@ -49,6 +49,7 @@ import { startWorkerRun } from "./run-started.js";
 import { githubEventsEnabled } from "./github-events.js";
 import { jobHttpSources, jobWatchesEnabled } from "./job-watch.js";
 import { renderRouterProactiveSection, ROUTER_PROACTIVE_PROMPT_VERSION } from "./proactive-prompt.js";
+import { noticesReadOn, renderRouterNoticesSection, ROUTER_NOTICES_PROMPT_VERSION } from "./notices-read.js";
 import { renderRouterWritingSection, ROUTER_WRITING_PROMPT_VERSION } from "./writing-prompt.js";
 import { devenvToolsOn } from "./devenv-tools.js";
 import { addTerminalFacts, seatDispatchOn, seatsOn } from "./seats.js";
@@ -453,6 +454,8 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
     const proactiveSection = renderRouterProactiveSection(proactive);
     if (proactiveSection) withSystemAppend(task, proactiveSection);
     if (proactive.schedules) state.push(await renderScheduleState(role.userId, commands));
+    const notices = noticesReadOn();
+    if (notices) withSystemAppend(task, renderRouterNoticesSection());
     const choice = modelChoiceOn();
     if (choice) {
       // The allow-list with its labels and the user's own defaults, so that "the fast one" becomes a name the tools take. In the
@@ -484,6 +487,7 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
       ...(skills ? { userSkills: ROUTER_SKILLS_PROMPT_VERSION, userSkillsListed: skills.list !== null, ...(skills.named.length ? { userSkillsNamed: skills.named } : {}) } : {}),
       ...(choice ? { models: ROUTER_MODEL_PROMPT_VERSION } : {}),
       ...(proactiveSection ? { proactive: ROUTER_PROACTIVE_PROMPT_VERSION } : {}),
+      ...(notices ? { notices: ROUTER_NOTICES_PROMPT_VERSION } : {}),
       ...(devenv ? { devenv: ROUTER_DEVENV_PROMPT_VERSION } : {}),
       ...(devenv && seatsOn(role.userId) ? { seats: ROUTER_SEATS_PROMPT_VERSION } : {}),
       ...(devenv && seatDispatchOn(role.userId) ? { dispatch: ROUTER_DISPATCH_PROMPT_VERSION } : {}),

@@ -30,9 +30,9 @@ import { db, type Querier } from "../infra/db.js";
 import { metrics, type NotificationOutboxHealth } from "../infra/metrics.js";
 import { redactPublicJson } from "../events/redaction.js";
 import { approvalTarget, redactCommandSecrets } from "./approval-target.js";
-import type { NotificationEventType, NotificationPayload, OutboundPayload } from "@claw/protocol";
+import { SERVICE_NOTICE_EVENT_TYPE, type NotificationEventType, type NotificationPayload, type OutboundPayload } from "@claw/protocol";
 import { EVENT_ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signPayload } from "./signing.js";
-import { httpTransport, type Transport } from "./transport.js";
+import { answerOf, httpTransport, type Transport } from "./transport.js";
 import { routeToSurface } from "./surfaces.js";
 import { guardWebhookUrl, parseAllowedHosts, type Resolver } from "./url-guard.js";
 
@@ -365,6 +365,8 @@ export interface DeliveredRow {
   eventId: string;
   subscriptionId: string;
   payload: OutboundPayload;
+  /** What the receiver said it did (`{"status": ...}` in its 2xx body), read only for a `service.notice`; absent when it said nothing. */
+  receiverStatus?: string;
 }
 
 const deliveredHooks = new Map<string, Array<(row: DeliveredRow) => Promise<void>>>();
@@ -380,9 +382,11 @@ export function onDelivered(types: readonly string[], hook: (row: DeliveredRow) 
   for (const type of types) deliveredHooks.set(type, [...(deliveredHooks.get(type) ?? []), hook]);
 }
 
-async function runDeliveredHooks(row: Claimed): Promise<void> {
+async function runDeliveredHooks(row: Claimed, receiverStatus: string | undefined): Promise<void> {
   for (const hook of deliveredHooks.get(row.payload.type) ?? []) {
-    await hook({ eventId: row.event_id, subscriptionId: row.subscription_id, payload: row.payload }).catch((err) => {
+    const delivered: DeliveredRow = { eventId: row.event_id, subscriptionId: row.subscription_id, payload: row.payload };
+    if (receiverStatus !== undefined) delivered.receiverStatus = receiverStatus;
+    await hook(delivered).catch((err) => {
       logger.error({ err, eventId: row.event_id, type: row.payload.type }, "notification.delivered_hook_failed");
     });
   }
@@ -634,7 +638,7 @@ export async function deliverDue(deps: DeliveryDeps = {}): Promise<{ delivered: 
       } else {
         const body = JSON.stringify(row.payload);
         const ts = nowSeconds();
-        const code = await transport({
+        const answer = answerOf(await transport({
           target,
           body,
           headers: {
@@ -642,11 +646,14 @@ export async function deliverDue(deps: DeliveryDeps = {}): Promise<{ delivered: 
             [SIGNATURE_HEADER]: signPayload(decryptUserEnvValue(sub.secret_enc), ts, body),
             [EVENT_ID_HEADER]: row.event_id,
           },
-        });
+          // What became of a service's notice is reported back to its caller (`service-notices.ts`): held, muted or delivered.
+          ...(row.payload.type === SERVICE_NOTICE_EVENT_TYPE ? { readStatus: true } : {}),
+        }));
+        const code = answer.code;
         if (code >= 200 && code < 300) {
           // Before the row is marked: a crash in between repeats the send, which the
           // receiver's dedup absorbs, instead of leaving a delivered event unrecorded.
-          await runDeliveredHooks(row);
+          await runDeliveredHooks(row, answer.status);
           await db.query(
             `UPDATE claw_notification_outbox SET delivered_at = NOW(), last_status = $2 WHERE id = $1`,
             [row.id, String(code)],

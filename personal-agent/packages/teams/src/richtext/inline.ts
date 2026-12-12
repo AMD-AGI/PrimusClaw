@@ -56,6 +56,20 @@ function sizesFor(c: string, run: number): readonly number[] {
   return run >= 2 ? [2] : [];
 }
 
+/** Whether a URL in the text (bare or in `<...>`) becomes a link; off only within {@link withoutBareLinks}. */
+let bareLinks = true;
+
+/** Runs `convert` with only `[label](url)` links read as links. */
+export function withoutBareLinks<T>(convert: () => T): T {
+  const before = bareLinks;
+  bareLinks = false;
+  try {
+    return convert();
+  } finally {
+    bareLinks = before;
+  }
+}
+
 /** The reader of one line: `i` walks the text, plain characters collect in `buf` until a fragment flushes them. */
 class InlineReader {
   private readonly spans: CodeSpans;
@@ -102,6 +116,7 @@ class InlineReader {
       this.bracketLink(c === "!");
       return true;
     }
+    if (!bareLinks) return false;
     if (c === "<") return this.autolink();
     if (c === "h" || c === "H") return this.bareUrl();
     return false;

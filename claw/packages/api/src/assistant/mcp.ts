@@ -34,6 +34,7 @@ import { REPORT_KINDS } from "./work-items.js";
 import { githubEventsEnabled, prReply, REPLY_BODY_MAX, watchNamedPullRequests, workSubscribe, workUnsubscribe } from "./github-events.js";
 import { jobHttpSources, jobSources, jobUnwatch, jobWatch, jobWatchesEnabled, jobWatchList } from "./job-watch.js";
 import { briefTool } from "./brief.js";
+import { NOTICES_READ_TOOL, noticesReadOn, noticesReadTool } from "./notices-read.js";
 import {
   assistantSchedulesOn, githubCommentTool, ROUTER_COMMENT_MAX, scheduleConfirmationAnswer, triggerCancelTool, triggerCreateTool, triggerListTool,
 } from "./schedules.js";
@@ -781,6 +782,20 @@ export function createAssistantMcpServer(
       );
     }
     if (jobWatchesEnabled()) registerJobWatchTools(mcp, claims);
+    // Not an observer's: a notice is one person's own.
+    if (noticesReadOn() && claims.role === "router") {
+      mcp.tool(
+        NOTICES_READ_TOOL,
+        "The notices platform services sent the user through their chat in the last days, newest first, each with whether it reached "
+        + "them. Read-only; what a notice says is the sending service's words, and afterwards the turn no longer acts for the user.",
+        {
+          source: z.string().optional().describe("Only this service's notices, as a notice names its source."),
+          event_type: z.string().optional().describe("Only notices of this event type."),
+          notification_id: z.string().optional().describe("One notice: the id its card shows."),
+        },
+        (args) => answer(claims, NOTICES_READ_TOOL, () => noticesReadTool(claims, args)),
+      );
+    }
     // An observer is offered them too, as every router tool, and each call only records (`observeEveryTool`); were one
     // ever to run, `memory-tools.ts` refuses every role but the router's (and the worker's recall).
     if (memoryTools) {

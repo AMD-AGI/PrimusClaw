@@ -277,8 +277,11 @@ export type ButtonStyle = "default" | "positive" | "destructive";
 export type OutBody =
   /** Plain text, sent as markdown. */
   | { readonly type: "text"; readonly text: string }
-  /** Markdown the channel renders richly (Teams: converted to its HTML subset); `lead` bolds a first label line. */
-  | { readonly type: "rich"; readonly markdown: string; readonly lead: boolean }
+  /**
+   * Markdown the channel renders richly (Teams: converted to its HTML subset); `lead` bolds a first label line. With
+   * `bareLinks: false` only a `[label](url)` link is a link: a URL written in the text stays text.
+   */
+  | { readonly type: "rich"; readonly markdown: string; readonly lead: boolean; readonly bareLinks?: boolean }
   /** A view the channel renders (Teams: an Adaptive Card). `fallbackText` is what a client that cannot show it shows. */
   | { readonly type: "view"; readonly view: View; readonly fallbackText: string };
 

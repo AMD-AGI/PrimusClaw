@@ -6,7 +6,12 @@ import { it } from "node:test";
 
 import { SeededRandom } from "../../../../test-support/random.js";
 import { silentLogger, type LogFields, type Logger } from "../../src/ports/logger.js";
-import { APPROVALS_TYPES_VERSION, ASSISTANT_TYPES_VERSION, wantedTypes } from "../../src/subscriptions/event-types.js";
+import {
+  APPROVALS_TYPES_VERSION,
+  ASSISTANT_TYPES_VERSION,
+  SERVICE_NOTICE_TYPES_VERSION,
+  wantedTypes,
+} from "../../src/subscriptions/event-types.js";
 import {
   RETRY_SECONDS,
   Subscriptions,
@@ -134,9 +139,10 @@ it("with the assistant on the subscription asks for the assistants events and th
     "assistant.say",
     "work_item.needs_you",
     "approval.requested",
+    "service.notice",
   ]);
   assert.deepEqual(claw.of("ak-alice").at(0)?.sources, ["trigger", "long_run", "assistant_item"]);
-  assert.equal(store.subs.get("aad-a")?.typesVersion, APPROVALS_TYPES_VERSION);
+  assert.equal(store.subs.get("aad-a")?.typesVersion, SERVICE_NOTICE_TYPES_VERSION);
   assert.ok(subs.hasAssistantTypes("aad-a"));
 });
 
@@ -207,7 +213,7 @@ it("the subscription names the worker's surface, teams unless the worker says, a
   slack.store.now += UPGRADE_RETRY_SECONDS + 1;
   await slack.subs.ensure("aad-a");
   assert.equal(row.surface, "slack");
-  assert.equal(slack.store.subs.get("aad-a")?.typesVersion, APPROVALS_TYPES_VERSION);
+  assert.equal(slack.store.subs.get("aad-a")?.typesVersion, SERVICE_NOTICE_TYPES_VERSION);
 });
 
 it("a worker with the assistant off still names its surface", async () => {
@@ -302,6 +308,6 @@ it("off means no assistant types and a refusal other than 400 is not a ladder st
 });
 
 it("the ladder has no repeated rung", () => {
-  assert.equal(wantedTypes(false).length, 2);
-  assert.equal(wantedTypes(true).length, 4);
+  assert.equal(wantedTypes(false).length, 3);
+  assert.equal(wantedTypes(true).length, 6);
 });
