@@ -52,7 +52,8 @@
 #   SANDBOX_UPSTREAM_KEY_SECRET=              # remote cluster: Secret holding public.pem; defaults to envd-router-upstream
 #                                             # when SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG is set
 #   SANDBOX_UPSTREAM_ONLY=                    # remote cluster: true limits /v1 to invocations forwarded by the managing Router
-#   SANDBOX_MANAGING_URL=                     # remote cluster: managing Router base URL; serves the E2B data plane of this cluster's sandboxes locally
+#   SANDBOX_MANAGING_URL=                     # remote cluster: managing Router base URL when it is not https://<UPSTREAM_INGRESS_HOST>;
+#                                             # unset derives it for SANDBOX_UPSTREAM_ONLY=true with UPSTREAM_INGRESS_HOST
 #   UPSTREAM_INGRESS_HOST=                    # remote cluster: managing host the upstream Ingress serves (class INGRESS_CLASS)
 #   UPSTREAM_INGRESS_INVOCATIONS=false        # true also routes /v1/namespaces/; requires SANDBOX_UPSTREAM_ONLY=true
 #   ALLOW_INSECURE_NO_AUTH=false              # true = install WITHOUT auth (dev clusters only)

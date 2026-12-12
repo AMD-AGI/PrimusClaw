@@ -360,7 +360,13 @@ spec:
                   name: {{ . | quote }}
                   key: public.pem
             {{- end }}
-            {{- with .Values.router.config.managingUrl }}
+            {{- $managingUrl := .Values.router.config.managingUrl }}
+            {{- $upstreamIngress := .Values.router.upstreamIngress }}
+            {{- $upstreamOnlyOn := or (and (kindIs "bool" $upstreamOnly) $upstreamOnly) (and (kindIs "string" $upstreamOnly) (eq $upstreamOnly "true")) }}
+            {{- if and (not $managingUrl) $upstreamOnlyOn $upstreamIngress.enabled $upstreamIngress.host }}
+            {{- $managingUrl = printf "https://%s" $upstreamIngress.host }}
+            {{- end }}
+            {{- with $managingUrl }}
             - name: SANDBOX_MANAGING_URL
               value: {{ . | quote }}
             {{- end }}
