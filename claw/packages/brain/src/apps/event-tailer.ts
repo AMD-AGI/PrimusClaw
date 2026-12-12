@@ -49,6 +49,11 @@ export type AppEventMessage = {
   type: "appEvent";
   app_task_id: string;
   /**
+   * The same id as `app_task_id`, under the name the task event stream
+   * (`GET /v1/tasks/{id}/events`) routes on. It is not part of the event's identity.
+   */
+  task_id: string;
+  /**
    * Producer epoch of the run: 0 until the events' ids start again (see tailOnce). An event's
    * identity downstream (stream msgID, stored row, live stream) is (app_task_id, epoch, event.id).
    */
@@ -326,7 +331,10 @@ export async function tailOnce(
     const batch: Array<{ index: number; p: Promise<void> }> = [];
     while (upto < plan.length && batch.length < PUBLISH_CONCURRENCY) {
       const event = plan[upto]!.event;
-      if (event) batch.push({ index: upto, p: deps.publish(record.session_id, { type: "appEvent", app_task_id: record.run_id, epoch, event: event.body }) });
+      if (event) {
+        const message: AppEventMessage = { type: "appEvent", app_task_id: record.run_id, task_id: record.run_id, epoch, event: event.body };
+        batch.push({ index: upto, p: deps.publish(record.session_id, message) });
+      }
       upto++;
     }
     const settled = await Promise.allSettled(batch.map((b) => b.p));

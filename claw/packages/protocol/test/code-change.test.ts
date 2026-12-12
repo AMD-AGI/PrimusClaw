@@ -399,6 +399,19 @@ test("the manifest digest is stable across key order and moves with any artifact
   assert.equal(digestOf({}), `sha256:${hex("{}")}`);
 });
 
+test("canonicalJson is RFC 8785: its number and string forms and its key order (UTF-16 code units)", () => {
+  // Number forms of RFC 8785 section 3.2.2.3 and Appendix B.
+  for (const [n, text] of [[1.0, "1"], [1.5e-7, "1.5e-7"], [1e21, "1e+21"], [1e-7, "1e-7"], [-0, "0"], [333333333.33333329, "333333333.3333333"], [9007199254740992, "9007199254740992"]] as const) {
+    assert.equal(canonicalJson(n), text, String(n));
+  }
+  // Non-ASCII is not escaped; control characters are, in lowercase hex.
+  assert.equal(canonicalJson("\u20ac\u2028\u000f\"\\"), '"\u20ac\u2028\\u000f\\"\\\\"');
+  // The example of section 3.2.3: a non-BMP key sorts by its surrogates, before U+FB33.
+  const keys = { "\u20ac": "Euro Sign", "\r": "Carriage Return", "\ufb33": "Hebrew Letter Dalet With Dagesh", "1": "One", "\ud83d\ude00": "Emoji: Grinning Face", "\u0080": "Control", "\u00f6": "Latin Small Letter O With Diaeresis" };
+  const order = ["\r", "1", "\u0080", "\u00f6", "\u20ac", "\ud83d\ude00", "\ufb33"] as const;
+  assert.equal(canonicalJson(keys), `{${order.map((k) => `${JSON.stringify(k)}:${JSON.stringify(keys[k])}`).join(",")}}`);
+});
+
 test("artifact names are the contract's own", () => {
   assert.equal(artifactNameError("patch.diff", "patch"), null);
   assert.equal(artifactNameError("result.json", "result"), null);

@@ -115,6 +115,19 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: an app run's events (`appEvent`) also carry `task_id`, equal to `app_task_id`, so `GET /v1/tasks/{id}/events`
+  streams them for the run; before, that stream dropped them. Additive: the event's identity stays
+  `(app_task_id, epoch, event.id)`, and a Brain older than this release sends events without it. See
+  `claw/docs/run-api.md`, "Events of an app run". The stream of every task outside a DAG, not only an app run, now
+  includes events that name the task itself (its `exec_complete` among them); before, it forwarded none. A reader that
+  stops reading has its stream closed once 4 MiB is queued for it, and reconnects to a new snapshot.
+- Claw: `app.manifest_digest` on `GET /v1/tasks/{id}` and `GET /v1/runs`, the `sha256:` digest of the manifest an app run
+  was admitted with (overrides applied, secrets as the run's placeholder), canonicalized per RFC 8785. The stored manifest's
+  `container.image` is now the image the run runs (`resources.image` when given), so the digest covers it; it does not
+  cover the rest of the request's `resources` (`gpus`, `cpu`, `memory_gi`, `workspace`, `sandbox_workspace`, `grant`) or
+  `input`. Stored at
+  admission in a new column, `claw_app_runs.manifest_digest`, which the API adds at start (`ADD COLUMN IF NOT EXISTS`, no
+  backfill); a run admitted before it has the digest computed from its stored manifest when read. See `claw/docs/run-api.md`.
 - Claw: the deep GitHub review can approve a large pull request, which it could only comment on before. Every changed file needed its own
   `coverage` entry and any skipped one refused an approval, so a pull request of 380 files (#979) was commented, and one of 600 or more
   files has a list longer than even the 32768-token retry of #1026 can carry. A `coverage` entry of `gh_review_submit` may now be `{group,
