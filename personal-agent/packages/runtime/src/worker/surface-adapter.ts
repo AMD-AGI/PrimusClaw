@@ -23,10 +23,12 @@ import type {
   GroupContext,
   InboundEvent,
   Logger,
+  LogValue,
   MessageId,
   MetricsPort,
   Random,
   SecretName,
+  SecurityEventName,
   Settings,
   Surface,
   TokenExchange,
@@ -97,6 +99,8 @@ export interface ConnectContext {
   /** What a test entry reads: the subscriptions, and the Claw sessions this worker made. */
   readonly gate: Features["gate"];
   readonly metrics: MetricsPort;
+  /** Records a security event (`SecurityLog.event`: ids and categories only, checked field by field). */
+  readonly securityEvent: (name: SecurityEventName, fields: Readonly<Record<string, LogValue>>) => void;
   readonly clock: Clock;
   readonly logger: Logger;
 }

@@ -38,6 +38,29 @@ A patch release over [0.15.6](https://github.com/AMD-AGI/PrimusClaw/releases/tag
   optional fifth parameter `facts` of `IntentReader.read` and the new types `RequestFacts` and `ListedPerson`, `DECISION_SCENARIOS` and
   `DecisionScenario`, `modelWritten`, `pullsWritten`, the optional fields `decisionModel` and `decisionLive` of `GithubReviewSettings`, and in runtime `SystemOneClient`,
   `DecisionIntentReader`, `intentReaderOf` and `DECISION_MS`. Needs nothing of Claw or the connector, and a gateway that serves System One requests.
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent-teams`: a person can sign in with their Microsoft account in
+  their 1:1 chat with the bot (`/graph signin`, which posts Teams' own sign-in card) and sign out again (`/graph signout`; `/unlink` clears it too and says
+  whether it did). The sign-in goes through the Azure Bot's OAuth connection and the Bot Framework token service: the worker asks the service for the person's
+  token each time it needs one and keeps none, and the bot's own identity does not change. Off by default: nothing is asked, posted or said until
+  `TEAMS_GRAPH_ENABLED` is on (it needs `OUTBOUND_MODE=direct` and `TEAMS_GRAPH_CONNECTION`; `TEAMS_TOKEN_SERVICE_URL` defaults to the public token service).
+  Three security events are added, with ids and an outcome and never a token or a name: `graph_signin` (recorded here), `graph_file_read` and
+  `graph_access_denied` (for the reads that come with later changes). With it on, `/help` in a 1:1 chat says how to revoke the sign-in.
+- `@primusclaw/personal-agent-teams`: with the sign-in on, a file in a message the person forwards to the bot in their 1:1 chat is read as them. The
+  `<attachment id>` Teams leaves in the forward (until now dropped without a word) is matched, through Graph (the original message, `Chat.Read`), to the
+  file it stood for, and the file is read through the shares API (`Files.Read.All`): the forwarded text names it (`[file: name]`) and it comes with the
+  message as a file, through the same type allowlist and 25 MB cap as any sent file; one that is refused is said not to be passed on, with the reason
+  (`[file not passed on: name, reason]`). A person who is not signed in gets the sign-in card, and the message goes on by itself once they have signed in
+  (held in memory only, up to five of one person's, in the order they came, for ten minutes; `/graph signout` and `/unlink` drop it, and a restart of the worker loses it: the card says to forward it again). Every Graph request is a GET, nothing is read in a group
+  chat, and the token is asked for at the token service at each use. `/graph signin` says "already signed in" only when Graph accepts the token the service holds (`GET /me`, which needs the connection to grant `User.Read` besides `Chat.Read` and `Files.Read.All`; a 403 there is said as a missing permission); one Graph refuses is cleared and a new sign-in card is posted. At most 1000 people have messages waiting for a sign-in, and at most five messages one person; a sender or a sixth message beyond that is told and goes on without its files. `graph_file_read` and `graph_access_denied` record the outcomes with ids and a reason.
+  Needs nothing of Claw or the connector.
+  A channel adapter can offer such a sign-in through the new optional `Surface.delegated` (`DelegatedAccess`), and `ConnectContext` gives a surface
+  `securityEvent`. Needs nothing of Claw or the connector.
+
+### Changed
+
+- `@primusclaw/personal-agent-teams-ingress`: the invokes `signin/verifyState` and `signin/tokenExchange` are queued for the worker and answered with an empty
+  200, where they were answered with the empty compose-extension result and not queued. Teams sends them only after a sign-in card, which the bot posts only
+  with `TEAMS_GRAPH_ENABLED` on; a worker with it off reads and drops them. Deploy the ingress with or before the worker that turns the sign-in on.
 
 ### Fixed
 

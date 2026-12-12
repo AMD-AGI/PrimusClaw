@@ -476,9 +476,20 @@ export interface RosterMember {
   readonly userPrincipalName: string;
 }
 
+/**
+ * What a channel does with a person's own sign-in at its platform (Teams: Microsoft Graph, signed in through the Bot Framework
+ * token service). The channel keeps the sign-in at its token service and hands it out per use; core only revokes it.
+ */
+export interface DelegatedAccess {
+  /** Clear the person's sign-in. True: it is cleared (or there was none); false: it could not be reached just now. */
+  signOut(user: UserRef): Promise<boolean>;
+}
+
 /** The channel. */
 export interface Surface {
   readonly caps: SurfaceCaps;
+  /** Absent: this channel has no sign-in of its own for a person (and nothing says or clears one). */
+  readonly delegated?: DelegatedAccess | undefined;
   conversation(ref: ConversationRef): Conversation;
   fetchFile(file: InboundFile): Promise<Result<FetchedFile, FileRefused>>;
   /**

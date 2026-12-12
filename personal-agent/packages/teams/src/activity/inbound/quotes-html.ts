@@ -63,6 +63,19 @@ export function imageMarker(index: number): string {
 
 export const IMAGE_MARKER = /\uE010img([0-9]+)\uE011/gu;
 
+/**
+ * A file a forwarded message carries: the `<attachment id="...">` Teams leaves in the message's HTML where the file card
+ * stood. It names the file by its attachment id only (no address, no name, no bytes): what the id stands for is read from the
+ * original message (`graph/files.ts`) when the person has signed in.
+ */
+export interface HtmlFile {
+  /** The `id` of the placeholder (Teams' id of the attachment). */
+  readonly id: string;
+}
+
+/** What an attachment id of a placeholder may be: Teams' own ids are GUIDs; anything with other characters is not read. */
+const ATTACHMENT_ID = /^[A-Za-z0-9._~-]{1,200}$/u;
+
 /** The `itemtype` of an emoji's `<img>`, the whole value. */
 const EMOJI_ITEMTYPE = /^https?:\/\/schema\.skype\.com\/Emoji$/iu;
 
@@ -74,6 +87,8 @@ class ReplyReader {
   readonly everything: string[] = [];
   /** The images read, in order, when the reader reads them (`readImages`); else an `<img>` says nothing. */
   readonly images: HtmlImage[] | undefined;
+  /** The file placeholders read, in order, when the reader reads a forwarded message (`readImages`). */
+  readonly files: HtmlFile[] = [];
   private field: Field | "" = "";
   private depth = 0;
   /**
@@ -94,8 +109,13 @@ class ReplyReader {
     for (const token of tokens) {
       if (token.kind === "data") this.data(token.text);
       else if (token.kind === "end") this.end(token.tag);
-      else if (token.selfClosing) this.breakAt(token.tag);
-      else this.start(token.tag, token.attrs);
+      else if (token.selfClosing) {
+        this.file(token.tag, token.attrs);
+        this.breakAt(token.tag);
+      } else {
+        this.file(token.tag, token.attrs);
+        this.start(token.tag, token.attrs);
+      }
     }
     return this;
   }
@@ -136,6 +156,13 @@ class ReplyReader {
     this.say(imageMarker(this.images.length - 1));
   }
 
+  /** A file placeholder (`<attachment id="...">`, also self-closed) of a forwarded message: its id is kept; it says nothing in the text. */
+  private file(tag: string, attrs: Parameters<typeof attrValue>[0]): void {
+    if (tag !== "attachment" || this.images === undefined) return;
+    const id = pyStr(attrValue(attrs, "id"));
+    if (ATTACHMENT_ID.test(id) && !this.files.some((file) => file.id === id)) this.files.push({ id });
+  }
+
   private end(tag: string): void {
     this.breakAt(tag);
     if (VOID.has(tag)) return;
@@ -173,6 +200,8 @@ export interface HtmlForward {
   /** The text, each image in it an `imageMarker(i)` of `images[i]`. */
   readonly text: string;
   readonly images: readonly HtmlImage[];
+  /** The files it carried, by the id of their placeholder (in order, each once). */
+  readonly files: readonly HtmlFile[];
 }
 
 /**
@@ -189,6 +218,7 @@ export function htmlForward(attrs: string, inner: string): HtmlForward {
     time: quote.time,
     text: quote.text,
     images: reader.images ?? [],
+    files: reader.files,
   };
 }
 

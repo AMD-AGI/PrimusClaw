@@ -34,12 +34,12 @@ Where each group is read:
 
 Switches keep the readings of the worker they were ported from, so there are four kinds:
 
-| Kind          | Reading                                                                                                                     | Settings                                                                                                                                                                                                                                                                         |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| strict        | `1`, `true`, `yes`, `on` or `0`, `false`, `no`, `off` (any case); empty takes the default; any other word stops the worker. | `PA_ASSISTANT_UNDERSTANDING`, `PA_DIRECT_CHAT`, and the reply-style switches `TEAMS_AI_LABEL`, `TEAMS_STREAM_TEXT`, `TEAMS_ASSISTANT_RECEIPT`, `TEAMS_ASSISTANT_PROGRESS`, `TEAMS_ASSISTANT_STREAM_SAY`, `TEAMS_OWN_THUMBS_MOBILE`, `TEAMS_SUGGESTED_REPLIES`, `TEAMS_CITATIONS` |
-| lenient       | On for `1`, `true`, `yes`, `on` (any case); **anything else, a typo included, is off**.                                     | `ASSISTANT_ENABLED`, `PA_EXCHANGE_ENABLED`, `PA_EXCHANGE_FOR_CHAT`, `PA_GITHUB_REVIEW_ENABLED`, `PA_CLAW_EVENTS_GONE`                                                                                                                                                            |
-| exactly `1`   | On only for `1`; **anything else, `true` included, is off**.                                                                | `PROACTIVE_ENABLED`, `ASSISTANT_SCHEDULES_ENABLED`, `ASSISTANT_JOB_WATCH_ENABLED`, `BRIEF_ENABLED`, `REMOTE_AGENTS_ENABLED`                                                                                                                                                      |
-| on unless off | Off for `0`, `false`, `no`, `off` (any case); **anything else, a typo included, is on**.                                    | `REMOTE_PUSH_ENABLED`                                                                                                                                                                                                                                                            |
+| Kind          | Reading                                                                                                                     | Settings                                                                                                                                                                                                                                                                                                |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| strict        | `1`, `true`, `yes`, `on` or `0`, `false`, `no`, `off` (any case); empty takes the default; any other word stops the worker. | `PA_ASSISTANT_UNDERSTANDING`, `PA_DIRECT_CHAT`, and the reply-style switches `TEAMS_AI_LABEL`, `TEAMS_STREAM_TEXT`, `TEAMS_ASSISTANT_RECEIPT`, `TEAMS_ASSISTANT_PROGRESS`, `TEAMS_ASSISTANT_STREAM_SAY`, `TEAMS_OWN_THUMBS_MOBILE`, `TEAMS_SUGGESTED_REPLIES`, `TEAMS_CITATIONS`, `TEAMS_GRAPH_ENABLED` |
+| lenient       | On for `1`, `true`, `yes`, `on` (any case); **anything else, a typo included, is off**.                                     | `ASSISTANT_ENABLED`, `PA_EXCHANGE_ENABLED`, `PA_EXCHANGE_FOR_CHAT`, `PA_GITHUB_REVIEW_ENABLED`, `PA_CLAW_EVENTS_GONE`                                                                                                                                                                                   |
+| exactly `1`   | On only for `1`; **anything else, `true` included, is off**.                                                                | `PROACTIVE_ENABLED`, `ASSISTANT_SCHEDULES_ENABLED`, `ASSISTANT_JOB_WATCH_ENABLED`, `BRIEF_ENABLED`, `REMOTE_AGENTS_ENABLED`                                                                                                                                                                             |
+| on unless off | Off for `0`, `false`, `no`, `off` (any case); **anything else, a typo included, is on**.                                    | `REMOTE_PUSH_ENABLED`                                                                                                                                                                                                                                                                                   |
 
 `REMOTE_WINDOW_DEFAULT` is `chat` for `chat` and `card` for anything else. Lists are comma separated; people are named
 by their Microsoft Entra object id, in any case.
@@ -242,6 +242,30 @@ placeholders in the code (`decision-reader.ts`) until they are calibrated on lab
 | `TEAMS_OWN_THUMBS_MOBILE`    | on                   | On mobile clients, the worker's own feedback buttons under an answer.                 |
 | `TEAMS_SUGGESTED_REPLIES`    | on                   | Suggested replies.                                                                    |
 | `TEAMS_CITATIONS`            | off                  | Citations.                                                                            |
+
+## Microsoft Graph sign-in in Teams
+
+Off by default. With `TEAMS_GRAPH_ENABLED` on, a person can sign in with their Microsoft account (`/graph signin` in a 1:1
+chat); `/graph signout`, and `/unlink`, revoke it. With it, a file in a message the person forwards to the bot in that chat is read
+as them: the worker asks Graph for the original message (the delegated permission `Chat.Read`) and reads the file through
+the shares API (`Files.Read.All`), then hands it on through the same file type allowlist and size cap as any file sent in a chat.
+A person who is not signed in gets the sign-in card and the message goes on by itself once they have signed in. Nothing is read
+in a group chat, and nothing without a forwarded file. Every Graph request is a GET. The sign-in
+goes through the Azure Bot's OAuth connection (provider "Azure Active Directory v2", an app registration of its own; the
+bot's managed identity does not change): the worker asks the Bot Framework token service for the person's token each time
+it needs one and never stores it. The connection must grant the delegated scopes `Chat.Read`, `Files.Read.All` and
+`User.Read` (with `openid`, `profile` and `offline_access`). `User.Read` is what `/graph signin` checks a held token with
+(`GET /me`): a token Graph answers 403 there is "signed in, but missing a permission", and the person is told to ask for
+`User.Read` to be granted. At most 1000 people can have forwarded messages waiting for their sign-in at once, and at most five messages one
+person; one more person, or a sixth message, is told so and the message goes on without its files. The Teams ingress passes the two sign-in invokes (`signin/verifyState`,
+`signin/tokenExchange`) to the worker. The app package needs the token service in its `validDomains`
+(`token.botframework.com`).
+
+| Setting                   | Default                          | Meaning                                                                                                                     |
+| ------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `TEAMS_GRAPH_ENABLED`     | off                              | Offer the sign-in. Needs `OUTBOUND_MODE=direct` (the sign-in is fetched with the bot's own token); strict switch.           |
+| `TEAMS_GRAPH_CONNECTION`  | none (required when it is on)    | The name of the Azure Bot's OAuth connection.                                                                               |
+| `TEAMS_TOKEN_SERVICE_URL` | `https://token.botframework.com` | The token service's address: `https` on a Bot Framework host (a regional endpoint, say); the bot's token goes nowhere else. |
 
 ## Feedback reports
 

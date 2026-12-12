@@ -11,8 +11,14 @@
 import type { InboundEvent, Logger } from "@primusclaw/personal-agent";
 import { silentLogger } from "@primusclaw/personal-agent";
 
-import { applyGroupChange, toInboundEvent, type GroupContextChanges } from "../activity/inbound/index.js";
+import {
+  applyGroupChange,
+  toInboundEvent,
+  type GroupContextChanges,
+  type TeamsInboundEvent,
+} from "../activity/inbound/index.js";
 import type { JsonObject } from "../cards/json.js";
+import type { GraphAccess } from "../graph/access.js";
 import type { AckRegistry } from "../messenger/acks.js";
 import { isUndelivered } from "../connector/errors.js";
 import { DeliveryProbe } from "../probe/probe.js";
@@ -28,6 +34,10 @@ export interface InboundParts {
   readonly groupContext?: GroupContextChanges;
   /** Answers the delivery probe (`primusclaw.probe`); none: a probe is dropped unanswered. */
   readonly probe?: DeliveryProbe;
+  /** The Microsoft sign-in (TEAMS_GRAPH_ENABLED): its invokes and `/graph` messages are its own, read before the router. None: they are not. */
+  readonly graph?: GraphAccess;
+  /** Whether an activity was processed already (the router asks the store itself; a message the worker answers without it is asked here). */
+  readonly processed?: (activityId: string) => boolean;
   /**
    * Marks an activity processed: the router does it only after its handler succeeded, so a message completed after a reply
    * that was not confirmed as delivered is marked here, and a second copy of the activity (the ingress may queue one twice) is dropped.
@@ -51,15 +61,7 @@ function text(value: unknown): string {
 export function inboundHandler(parts: InboundParts): (body: JsonObject) => Promise<void> {
   const logger = parts.logger ?? silentLogger;
   return async (body) => {
-    if (body["type"] === DELIVERED) {
-      const activityId = text(body["activity_id"]);
-      parts.acks.resolve(text(body["ack"]), activityId || undefined);
-      return;
-    }
-    if (DeliveryProbe.is(body)) {
-      await parts.probe?.answer(body);
-      return;
-    }
+    if (await answeredHere(parts, body, logger)) return;
     if (body["type"] !== "message" && body["type"] !== "invoke") {
       if (parts.groupContext !== undefined) applyGroupChange(body, parts.groupContext, (a) => editedText(a, parts));
       return;
@@ -69,17 +71,92 @@ export function inboundHandler(parts: InboundParts): (body: JsonObject) => Promi
       logger.warn("an inbound activity was not read", { why: event.error.kind });
       return;
     }
-    if (event.value === undefined) return;
-    try {
-      await parts.route(event.value);
-    } catch (error) {
-      if (!isUndelivered(error)) throw error;
-      logger.warn("a reply to an inbound message was not delivered; the message is completed, not redelivered", {
-        error: error.name,
-      });
-      if (event.value.id) parts.markProcessed?.(event.value.id);
-    }
+    const value = event.value;
+    if (value === undefined || (await graphCommand(parts, value, body, logger))) return;
+    const read = await withForwardedFiles(parts, value, body, logger);
+    if (read !== undefined) await undeliveredIsFinal(() => parts.route(read), logger, read.id, parts.markProcessed);
   };
+}
+
+/**
+ * The message as the router reads it: with the sign-in on, the files of the messages a person forwarded in their 1:1 chat are
+ * read as them first (`GraphAccess.forwardedFiles`). Undefined: the message waits for their sign-in (its card is posted, or the
+ * reply was not delivered), and the router is not given it yet; it is handled again once they have signed in.
+ */
+async function withForwardedFiles(
+  parts: InboundParts,
+  value: TeamsInboundEvent,
+  body: JsonObject,
+  logger: Logger,
+): Promise<TeamsInboundEvent | undefined> {
+  const graph = parts.graph;
+  const refs = graph === undefined || value.type !== "message" ? [] : graph.fileRefs(body);
+  if (graph === undefined || refs.length === 0 || (value.id && parts.processed?.(value.id) === true)) return value;
+  let set: Awaited<ReturnType<GraphAccess["forwardedFiles"]>> | undefined;
+  await undeliveredIsFinal(
+    async () => {
+      set = await graph.forwardedFiles(body, refs);
+    },
+    logger,
+    value.id,
+    parts.markProcessed,
+  );
+  if (set === undefined || set === "waiting") return undefined;
+  const read = toInboundEvent(body, { botName: parts.botName, logger, graph: set });
+  return read.ok ? read.value : undefined;
+}
+
+/** What the worker answers itself and never routes: a delivery ack, the delivery probe, a sign-in invoke (true: it was one). */
+async function answeredHere(parts: InboundParts, body: JsonObject, logger: Logger): Promise<boolean> {
+  if (body["type"] === DELIVERED) {
+    const activityId = text(body["activity_id"]);
+    parts.acks.resolve(text(body["ack"]), activityId || undefined);
+    return true;
+  }
+  if (DeliveryProbe.is(body)) {
+    await parts.probe?.answer(body);
+    return true;
+  }
+  const graph = parts.graph;
+  if (graph?.takesInvoke(body) !== true) return false;
+  await undeliveredIsFinal(() => graph.onInvoke(body), logger, undefined);
+  return true;
+}
+
+/** `/graph` said to the bot: answered by the sign-in (once per activity), not by the router (true: it was one). */
+async function graphCommand(
+  parts: InboundParts,
+  value: TeamsInboundEvent,
+  body: JsonObject,
+  logger: Logger,
+): Promise<boolean> {
+  const graph = parts.graph;
+  if (graph === undefined || value.type !== "message" || !graph.isCommand(value)) return false;
+  if (value.id && parts.processed?.(value.id) === true) return true;
+  await undeliveredIsFinal(() => graph.onCommand(value, body), logger, undefined);
+  if (value.id) parts.markProcessed?.(value.id);
+  return true;
+}
+
+/**
+ * `work`, whose reply that was not confirmed as delivered ends it without failing the message (see `inboundHandler`): logged, and
+ * the activity marked processed when it has an id and the caller can mark it.
+ */
+async function undeliveredIsFinal(
+  work: () => Promise<void>,
+  logger: Logger,
+  activityId: string | undefined,
+  mark?: (activityId: string) => void,
+): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    if (!isUndelivered(error)) throw error;
+    logger.warn("a reply to an inbound message was not delivered; the message is completed, not redelivered", {
+      error: error.name,
+    });
+    if (activityId) mark?.(activityId);
+  }
 }
 
 /** An edited group message's words as a message's are read (the bot's mention taken out); undefined: not a person's. */

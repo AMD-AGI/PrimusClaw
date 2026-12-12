@@ -250,6 +250,25 @@ test("test_feedback_invoke_that_cannot_be_queued_is_a_500_not_a_card", async () 
   assert.equal(reply.body.length, 0);
 });
 
+for (const name of ["signin/verifyState", "signin/tokenExchange"]) {
+  test(`test_${name.replace("/", "_")}_invoke_is_queued_and_answered_with_an_empty_200`, async () => {
+    // The worker finishes the sign-in at the token service; the ingress holds no token and reads none, and Teams wants a bare 200.
+    const w = wired();
+    const invoke = {
+      type: "invoke",
+      name,
+      id: "s1",
+      serviceUrl: SERVICE_URL,
+      conversation: CONVERSATION,
+      value: { state: "123456" },
+    };
+    const reply = await post(w.ingress, invoke);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.body.length, 0);
+    assert.deepEqual(bodyOf(nth(w.bus.sent, 0).message), invoke);
+  });
+}
+
 const CARD_ACTION = {
   type: "invoke",
   name: "adaptiveCard/action",
@@ -306,7 +325,6 @@ test("test_other_invokes_get_the_empty_compose_result_and_are_not_queued", async
     "task/fetch",
     "task/submit",
     "message/fetchTask",
-    "signin/verifyState",
     "",
   ]) {
     await t.test(name || "(empty)", async () => {

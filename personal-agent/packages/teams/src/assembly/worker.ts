@@ -8,6 +8,7 @@
  * consumer, and the release gate's test entry (its routes on the loopback instead of the queue).
  */
 import {
+  langOf,
   NOTE,
   redactText,
   type ConversationKind,
@@ -39,6 +40,11 @@ import type { ConnectorStats } from "../connector/outbox.js";
 import { streamsIn, type Style } from "../config/style.js";
 import { gateEntryFromEnv, LOOPBACK, type GateEntry } from "../gate/entry-env.js";
 import { gateRoutes } from "../gate/routes.js";
+import { GraphAccess } from "../graph/access.js";
+import { GraphClient } from "../graph/client.js";
+import { LateEvents } from "../graph/events.js";
+import { GraphFiles } from "../graph/files.js";
+import { TokenService } from "../graph/token-service.js";
 import { TeamsFileFetcher } from "../inbound/fetcher.js";
 import { AckRegistry } from "../messenger/acks.js";
 import { teamsVersion } from "../observability/build-info.js";
@@ -54,6 +60,7 @@ import {
   directOutbound,
   gateOutbound,
   queueOutbound,
+  StartupError,
   workerCredential,
   type Outbound,
 } from "./outbound.js";
@@ -150,7 +157,46 @@ export function transport(
   };
 }
 
-function surfaceOf(teams: TeamsSettings, outbound: Outbound, gate: GateEntry | undefined, deps: SurfaceDeps) {
+/**
+ * The Microsoft sign-in (TEAMS_GRAPH_ENABLED), undefined when it is off: the token service is asked with the bot's own token, which
+ * only direct mode holds (the settings refuse the sign-in in any other).
+ */
+export function graphOf(teams: TeamsSettings, outbound: Outbound, deps: SurfaceDeps): GraphAccess | undefined {
+  const { graph } = teams;
+  if (graph === undefined) return undefined;
+  if (outbound.tokens === undefined)
+    throw new StartupError("TEAMS_GRAPH_ENABLED needs the bot's token (OUTBOUND_MODE=direct)");
+  const service = new TokenService({
+    url: graph.tokenServiceUrl,
+    connection: graph.connection,
+    bot: outbound.tokens,
+    fetch: (url, init) => deps.fetch(url, init),
+    clock: deps.clock,
+  });
+  const events = new LateEvents();
+  const client = new GraphClient({
+    fetch: (url, init) => deps.fetch(url, init),
+    clock: deps.clock,
+    logger: deps.logger,
+  });
+  return new GraphAccess({
+    connection: graph.connection,
+    service,
+    files: new GraphFiles({ service, client, events }),
+    events,
+    outbox: outbound.outbox,
+    clock: deps.clock,
+    logger: deps.logger,
+  });
+}
+
+function surfaceOf(
+  teams: TeamsSettings,
+  outbound: Outbound,
+  gate: GateEntry | undefined,
+  deps: SurfaceDeps,
+  graph: GraphAccess | undefined,
+) {
   const acks = new AckRegistry(deps.clock, deps.logger);
   const surface = new TeamsSurface({
     mode: teams.outboundMode === "direct" || gate !== undefined ? "direct" : "queue",
@@ -167,8 +213,10 @@ function surfaceOf(teams: TeamsSettings, outbound: Outbound, gate: GateEntry | u
       tokens: outbound.tokens,
       hosts: outbound.policy,
       plainPrefix: gate?.filesPrefix ?? "",
+      graph: graph?.files,
       logger: deps.logger,
     }),
+    ...(graph === undefined ? {} : { delegated: graph }),
     logger: deps.logger,
   });
   return { acks, surface };
@@ -182,10 +230,11 @@ function connect(
     readonly inbound: BusClient | undefined;
     readonly gate: GateEntry | undefined;
     readonly probe: DeliveryProbe;
+    readonly graph: GraphAccess | undefined;
   },
   context: ConnectContext,
 ) {
-  const { botName, acks, inbound, gate, probe } = parts;
+  const { botName, acks, inbound, gate, probe, graph } = parts;
   const handle = inboundHandler({
     acks,
     route: context.route,
@@ -193,10 +242,19 @@ function connect(
     logger: context.logger,
     groupContext: context.groupContext,
     probe,
+    ...(graph === undefined ? {} : { graph }),
+    processed: (activityId) => context.store.idempotency.seen(activityId),
     markProcessed: (activityId) => {
       context.store.idempotency.markProcessed(activityId);
     },
   });
+  graph?.attach(
+    {
+      securityEvent: context.securityEvent,
+      langOf: (userId, locale) => langOf(context.store, userId, locale),
+    },
+    handle,
+  );
   const source =
     inbound === undefined
       ? undefined
@@ -241,7 +299,8 @@ function opened(teams: TeamsSettings, botName: string, gate: GateEntry | undefin
       metrics?.outboundUndelivered?.();
     },
   });
-  const { acks, surface } = surfaceOf(teams, outbound, gate, deps);
+  const graph = graphOf(teams, outbound, deps);
+  const { acks, surface } = surfaceOf(teams, outbound, gate, deps, graph);
   let probe: DeliveryProbe | undefined;
   return {
     surface,
@@ -261,7 +320,7 @@ function opened(teams: TeamsSettings, botName: string, gate: GateEntry | undefin
           },
         },
       });
-      return connect(teams, { botName, acks, inbound, gate, probe }, context);
+      return connect(teams, { botName, acks, inbound, gate, probe, graph }, context);
     },
     closes: [() => probe?.close(), () => outbound.close(), () => inbound?.close()],
   };
