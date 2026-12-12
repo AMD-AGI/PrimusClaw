@@ -748,6 +748,18 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Agent Sandbox: a synchronous create (`POST /sandboxes`, `POST /v2/sandboxes`) is no longer refused with `400 invalid_sandbox` for a
+  `agent-sandbox.io/pending-timeout` of 3541 seconds or more. The refusal added with the synchronous create wait (#1027) rejected every
+  create that sets such a pending timeout under the default `--max-create-wait` of 3600 seconds, among them the 3599 and 3600 that
+  Hyperloom always sends. The Router now holds a synchronous create open for its pending timeout plus 60 seconds whatever the value, and one
+  that sets none or carries an idempotency key for one day plus 60 seconds (the control plane ends every wait at the pending timeout of its
+  sandbox, so this is reached only when it does not answer). `--max-create-wait` and the chart value `router.config.maxCreateWaitSeconds`
+  are gone: the flag is accepted and ignored, and the control plane no longer refuses to start with a value below 10 minutes. The ingress in
+  front of the Router still cuts a call open longer than its own timeout, now 3720 seconds in the chart (`publicIngress`, `upstreamIngress`
+  and `deploy/scripts/install.sh`, 3600 before), which fits the 3599 and 3600 of Hyperloom: an existing release keeps its annotations until
+  they are set again, and for a pending timeout above 3660 seconds they need the pending timeout plus 60 seconds to get `503 pending_timeout`
+  and not the ingress's `504`. Needs nothing of Claw or the personal agent. See `sandbox/docs/E2B.md`, "Synchronous create".
+
 - Agent Sandbox: a download or other streamed response from a sandbox that broke part-way reached the client as a complete response.
   When the Router lost the upstream body after it had started the response (a hop's idle timeout cut it, the sandbox ended, the
   connection was reset), `httputil.ReverseProxy` aborts the handler with `http.ErrAbortHandler` so that the client sees the failure,

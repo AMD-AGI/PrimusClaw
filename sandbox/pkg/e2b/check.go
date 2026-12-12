@@ -33,6 +33,9 @@ const (
 	defaultListLimit           = 100
 )
 
+// MaxPendingWait is the longest pending wait a caller can ask for.
+const MaxPendingWait = time.Duration(maxPendingTimeoutSec) * time.Second
+
 // envdVersion is the envd version reported on create and connect. It is the
 // version the EnvD of this tree serves, so the SDK enables exactly the features
 // EnvD implements (envdversion.Gates).
