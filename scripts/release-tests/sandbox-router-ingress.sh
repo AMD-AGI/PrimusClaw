@@ -144,6 +144,13 @@ elif case.startswith("managing-url="):
     if got != want:
         fail(f"SANDBOX_MANAGING_URL={got!r}, want {want!r}")
 
+elif case.startswith("identity-urls="):
+    want = [v or None for v in case.split("=", 1)[1].split(",")]
+    env = env_of_controlplane()
+    got = [env.get("IDENTITY_INTROSPECT_URL"), env.get("IDENTITY_TOKEN_URL")]
+    if got != want:
+        fail(f"identity endpoints {got!r}, want {want!r}")
+
 elif case == "sar":
     rules = sar_rules()
     if len(rules) != 1 or rules[0]["apiGroups"] != ["authorization.k8s.io"] or rules[0]["verbs"] != ["create"]:
@@ -262,6 +269,17 @@ for spelling in True 1; do
 done
 render "$tmp/upstream-only-false.yaml" "${upstream[@]}" --set-string router.config.upstreamOnly=false
 check "$tmp/upstream-only-false.yaml" managing-url=
+
+# With auth on, the identity endpoints left empty are those of the managing host.
+check "$tmp/upstream-invocations.yaml" identity-urls=,
+render "$tmp/upstream-identity.yaml" "${upstream[@]}" --set router.config.upstreamOnly=true \
+  --set router.config.enableAuth=true
+check "$tmp/upstream-identity.yaml" identity-urls=https://sandbox.example.com/oauth/introspect,https://sandbox.example.com/oauth/token
+render "$tmp/upstream-identity-set.yaml" "${upstream[@]}" --set router.config.upstreamOnly=true \
+  --set router.config.enableAuth=true \
+  --set-string controlplane.config.identity.introspectUrl=https://identity.example/oauth/introspect \
+  --set-string controlplane.config.identity.tokenUrl=https://identity.example/oauth/token
+check "$tmp/upstream-identity-set.yaml" identity-urls=https://identity.example/oauth/introspect,https://identity.example/oauth/token
 
 render "$tmp/ingress.yaml" \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled \

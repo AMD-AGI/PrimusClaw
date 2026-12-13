@@ -90,3 +90,38 @@ func TestAttesterFromEnv(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestEndpointsFromManagingURL(t *testing.T) {
+	for _, name := range []string{"IDENTITY_INTROSPECT_URL", "IDENTITY_TOKEN_URL", "IDENTITY_CLIENT_ID", "IDENTITY_CLIENT_SECRET", "IDENTITY_AUDIENCE"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("SANDBOX_MANAGING_URL", " https://g.example/ ")
+	client, err := FromEnv()
+	attester, attErr := AttesterFromEnv()
+	if err != nil || attErr != nil || client != nil || attester != nil {
+		t.Fatalf("without credentials: %+v %v %+v %v", client, err, attester, attErr)
+	}
+	t.Setenv("IDENTITY_CLIENT_ID", "svc-1")
+	t.Setenv("IDENTITY_CLIENT_SECRET", "secret")
+	if client, err = FromEnv(); err != nil || client == nil || client.url != "https://g.example/oauth/introspect" {
+		t.Fatalf("introspect: %+v %v", client, err)
+	}
+	if attester, err = AttesterFromEnv(); err != nil || attester == nil || attester.endpoint != "https://g.example/oauth/token" {
+		t.Fatalf("token: %+v %v", attester, err)
+	}
+	t.Setenv("IDENTITY_INTROSPECT_URL", "http://identity.test/introspect")
+	t.Setenv("IDENTITY_TOKEN_URL", "http://identity.test/token")
+	client, _ = FromEnv()
+	attester, _ = AttesterFromEnv()
+	if client.url != "http://identity.test/introspect" || attester.endpoint != "http://identity.test/token" {
+		t.Fatalf("explicit endpoints: %q %q", client.url, attester.endpoint)
+	}
+	t.Setenv("SANDBOX_MANAGING_URL", "")
+	t.Setenv("IDENTITY_INTROSPECT_URL", "")
+	t.Setenv("IDENTITY_TOKEN_URL", "")
+	client, _ = FromEnv()
+	attester, _ = AttesterFromEnv()
+	if client != nil || attester != nil {
+		t.Fatalf("without a managing URL: %+v %+v", client, attester)
+	}
+}

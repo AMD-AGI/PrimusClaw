@@ -382,6 +382,8 @@ grep -qF -- '--set-string router.upstreamIngress.host=sandbox.example.com' "$cap
 grep -qF -- '--set-string router.upstreamIngress.className=higress' "$capture"
 grep -qF -- '--set router.upstreamIngress.invocations=true' "$capture"
 grep -qF -- '--set-string controlplane.config.identity.clientSecret=agent-sandbox-identity-client-managing' "$capture"
+grep -qF -- '--set controlplane.config.identity.introspectUrl=https://identity.example/oauth/introspect' "$capture"
+grep -qF -- '--set controlplane.config.identity.tokenUrl=https://sandbox.example.com/oauth/token' "$capture"
 grep -q 'create secret generic envd-router-upstream --from-file=public.pem=' "$tmp/kubectl.log"
 grep -- '--kubeconfig=' "$tmp/kubectl.log" | grep -qE 'private|-o (yaml|json)( |$)' && {
   echo "installer read or wrote the managing Router's private key" >&2

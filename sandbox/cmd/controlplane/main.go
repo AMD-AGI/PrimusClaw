@@ -471,11 +471,7 @@ func main() {
 		log.Error("dataplane upstream-only config failed", "error", err)
 		os.Exit(1)
 	}
-	managingURL := os.Getenv(router.EnvManagingURL)
-	if strings.TrimSpace(managingURL) == "" {
-		managingURL = routerServer.DefaultManagingURL(os.Getenv(router.EnvIdentityIntrospectURL))
-	}
-	if err := routerServer.ConfigureManagingURL(managingURL); err != nil {
+	if err := routerServer.ConfigureManagingURL(os.Getenv(router.EnvManagingURL)); err != nil {
 		log.Error("dataplane managing URL config failed", "error", err)
 		os.Exit(1)
 	}

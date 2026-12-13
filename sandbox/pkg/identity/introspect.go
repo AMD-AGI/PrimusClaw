@@ -92,10 +92,26 @@ func NewClient(endpoint, clientID, clientSecret, audience string) *Client {
 	}
 }
 
+// endpointFromEnv returns the identity endpoint named by env. When env is unset
+// and the client credentials are set, the endpoint is path on the managing
+// cluster, whose base URL is SANDBOX_MANAGING_URL.
+func endpointFromEnv(env, path string) string {
+	if endpoint := strings.TrimSpace(os.Getenv(env)); endpoint != "" {
+		return endpoint
+	}
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("SANDBOX_MANAGING_URL")), "/")
+	if base == "" || strings.TrimSpace(os.Getenv("IDENTITY_CLIENT_ID")) == "" ||
+		strings.TrimSpace(os.Getenv("IDENTITY_CLIENT_SECRET")) == "" {
+		return ""
+	}
+	return base + path
+}
+
 // FromEnv reads IDENTITY_INTROSPECT_URL, IDENTITY_CLIENT_ID, IDENTITY_CLIENT_SECRET, and
-// IDENTITY_AUDIENCE. It returns nil when the URL is unset.
+// IDENTITY_AUDIENCE. Without the URL it uses /oauth/introspect under
+// SANDBOX_MANAGING_URL. It returns nil when neither gives an endpoint.
 func FromEnv() (*Client, error) {
-	endpoint := strings.TrimSpace(os.Getenv("IDENTITY_INTROSPECT_URL"))
+	endpoint := endpointFromEnv("IDENTITY_INTROSPECT_URL", "/oauth/introspect")
 	if endpoint == "" {
 		return nil, nil
 	}
