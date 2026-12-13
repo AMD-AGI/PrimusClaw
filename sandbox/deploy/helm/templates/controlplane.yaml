@@ -9,12 +9,12 @@
 {{- if and (has (.Values.router.config.upstreamOnly | toString) (list "1" "t" "T" "true" "TRUE" "True")) $upstreamIngress.enabled $upstreamIngress.host }}
 {{- $managingUrl = printf "https://%s" $upstreamIngress.host }}
 {{- end }}
-{{- /* Identity endpoints: the chart value or, with auth on, the endpoint of the managing cluster. */}}
+{{- /* Identity endpoints: the chart values or, with auth on and both empty, those of the managing cluster. */}}
 {{- $introspectUrl := .Values.controlplane.config.identity.introspectUrl }}
 {{- $tokenUrl := .Values.controlplane.config.identity.tokenUrl }}
-{{- if and .Values.router.config.enableAuth $managingUrl }}
-{{- $introspectUrl = $introspectUrl | default (printf "%s/oauth/introspect" $managingUrl) }}
-{{- $tokenUrl = $tokenUrl | default (printf "%s/oauth/token" $managingUrl) }}
+{{- if and .Values.router.config.enableAuth $managingUrl (not $introspectUrl) (not $tokenUrl) }}
+{{- $introspectUrl = printf "%s/oauth/introspect" $managingUrl }}
+{{- $tokenUrl = printf "%s/oauth/token" $managingUrl }}
 {{- end }}
 {{- with .Values.router.config.namespaceSelector }}
 {{- if not (trim .) }}

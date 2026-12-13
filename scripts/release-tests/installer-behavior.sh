@@ -383,12 +383,36 @@ grep -qF -- '--set-string router.upstreamIngress.className=higress' "$capture"
 grep -qF -- '--set router.upstreamIngress.invocations=true' "$capture"
 grep -qF -- '--set-string controlplane.config.identity.clientSecret=agent-sandbox-identity-client-managing' "$capture"
 grep -qF -- '--set controlplane.config.identity.introspectUrl=https://identity.example/oauth/introspect' "$capture"
-grep -qF -- '--set controlplane.config.identity.tokenUrl=https://sandbox.example.com/oauth/token' "$capture"
+grep -qF -- 'controlplane.config.identity.tokenUrl=' "$capture" && {
+  echo "installer set a token endpoint next to an introspection endpoint that names another host" >&2
+  exit 1
+}
 grep -q 'create secret generic envd-router-upstream --from-file=public.pem=' "$tmp/kubectl.log"
 grep -- '--kubeconfig=' "$tmp/kubectl.log" | grep -qE 'private|-o (yaml|json)( |$)' && {
   echo "installer read or wrote the managing Router's private key" >&2
   exit 1
 }
+
+# Remote cluster without identity endpoints: both are those of the managing host.
+rm -f "$capture"
+if ! env PATH="$tmp/bin:$PATH" \
+  HELM_CAPTURE="$capture" \
+  HELM_VALUES_CAPTURE="$values_capture" \
+  MOCK_HELM_APPLIED="$tmp/helm.applied" \
+  IDENTITY_CLIENT_SECRET_NAME=agent-sandbox-identity-client-managing \
+  SANDBOX_CLUSTER_ID=test-cluster \
+  SANDBOX_UPSTREAM_KEY_SECRET=envd-router-upstream \
+  SANDBOX_UPSTREAM_ONLY=true \
+  UPSTREAM_INGRESS_HOST=sandbox.example.com \
+  MOCK_READY=true \
+  AUTO_INSTALL_HELM=false \
+  NAMESPACE=release-test \
+  bash "$repo_root/sandbox/deploy/scripts/install.sh" >"$output" 2>&1; then
+  command cat "$output" >&2
+  exit 1
+fi
+grep -qF -- '--set controlplane.config.identity.introspectUrl=https://sandbox.example.com/oauth/introspect' "$capture"
+grep -qF -- '--set controlplane.config.identity.tokenUrl=https://sandbox.example.com/oauth/token' "$capture"
 
 # Managing control plane: the routes reach the values file with their commas.
 rm -f "$capture"

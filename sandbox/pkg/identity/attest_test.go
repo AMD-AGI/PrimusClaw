@@ -116,8 +116,20 @@ func TestEndpointsFromManagingURL(t *testing.T) {
 	if client.url != "http://identity.test/introspect" || attester.endpoint != "http://identity.test/token" {
 		t.Fatalf("explicit endpoints: %q %q", client.url, attester.endpoint)
 	}
-	t.Setenv("SANDBOX_MANAGING_URL", "")
+	t.Setenv("IDENTITY_TOKEN_URL", "")
+	client, _ = FromEnv()
+	attester, _ = AttesterFromEnv()
+	if client.url != "http://identity.test/introspect" || attester != nil {
+		t.Fatalf("introspect endpoint alone: %q %+v", client.url, attester)
+	}
 	t.Setenv("IDENTITY_INTROSPECT_URL", "")
+	t.Setenv("IDENTITY_TOKEN_URL", "http://identity.test/token")
+	client, _ = FromEnv()
+	attester, _ = AttesterFromEnv()
+	if client != nil || attester.endpoint != "http://identity.test/token" {
+		t.Fatalf("token endpoint alone: %+v %q", client, attester.endpoint)
+	}
+	t.Setenv("SANDBOX_MANAGING_URL", "")
 	t.Setenv("IDENTITY_TOKEN_URL", "")
 	client, _ = FromEnv()
 	attester, _ = AttesterFromEnv()

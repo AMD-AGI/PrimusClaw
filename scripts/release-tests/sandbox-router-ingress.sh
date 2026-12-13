@@ -270,7 +270,7 @@ done
 render "$tmp/upstream-only-false.yaml" "${upstream[@]}" --set-string router.config.upstreamOnly=false
 check "$tmp/upstream-only-false.yaml" managing-url=
 
-# With auth on, the identity endpoints left empty are those of the managing host.
+# With auth on, identity endpoints that are both empty are those of the managing host.
 check "$tmp/upstream-invocations.yaml" identity-urls=,
 render "$tmp/upstream-identity.yaml" "${upstream[@]}" --set router.config.upstreamOnly=true \
   --set router.config.enableAuth=true
@@ -280,6 +280,10 @@ render "$tmp/upstream-identity-set.yaml" "${upstream[@]}" --set router.config.up
   --set-string controlplane.config.identity.introspectUrl=https://identity.example/oauth/introspect \
   --set-string controlplane.config.identity.tokenUrl=https://identity.example/oauth/token
 check "$tmp/upstream-identity-set.yaml" identity-urls=https://identity.example/oauth/introspect,https://identity.example/oauth/token
+render "$tmp/upstream-identity-introspect.yaml" "${upstream[@]}" --set router.config.upstreamOnly=true \
+  --set router.config.enableAuth=true \
+  --set-string controlplane.config.identity.introspectUrl=https://identity.example/oauth/introspect
+check "$tmp/upstream-identity-introspect.yaml" identity-urls=https://identity.example/oauth/introspect,
 
 render "$tmp/ingress.yaml" \
   --set-string router.config.namespaceSelector=example.com/sandbox=enabled \

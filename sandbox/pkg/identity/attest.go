@@ -53,7 +53,7 @@ func NewAttester(endpoint, clientID, clientSecret, audience, detailType string) 
 }
 
 // AttesterFromEnv reads IDENTITY_TOKEN_URL, IDENTITY_CLIENT_ID, IDENTITY_CLIENT_SECRET,
-// IDENTITY_ASSERTION_AUDIENCE, and IDENTITY_ASSERTION_DETAIL_TYPE. Without the URL it uses
+// IDENTITY_ASSERTION_AUDIENCE, and IDENTITY_ASSERTION_DETAIL_TYPE. Without both identity URLs it uses
 // /oauth/token under SANDBOX_MANAGING_URL. It returns nil when neither gives an endpoint.
 func AttesterFromEnv() (*Attester, error) {
 	endpoint := endpointFromEnv("IDENTITY_TOKEN_URL", "/oauth/token")
