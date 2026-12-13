@@ -5,7 +5,6 @@ package main
 
 import (
 	"os"
-	"strings"
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -54,10 +53,9 @@ func wireWorkloadAssertion(workloads *workloadmanager.SafeWorkloadCreator, attes
 		log.Info("workload assertion enabled")
 		return
 	}
-	if attester != nil {
-		workloads.SetIdentityAttester(attester)
-	}
-	if strings.TrimSpace(os.Getenv("IDENTITY_TOKEN_URL")) == "" {
+	if attester == nil {
 		log.Warn("IDENTITY_TOKEN_URL is unset; workload assertion stays off until ENABLE_WORKLOAD_ASSERTION=true")
+		return
 	}
+	workloads.SetIdentityAttester(attester)
 }

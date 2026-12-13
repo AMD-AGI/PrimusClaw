@@ -87,6 +87,10 @@ controlplane:
     # The policy role must match the role of existing owner records.
     # A quota field left out keeps the built-in value; one left out of an owners
     # entry comes from the default or admin quota of that user.
+    # On an upstream-only Router behind router.upstreamIngress with
+    # router.config.enableAuth, introspectUrl and tokenUrl that are both empty
+    # are https://<router.upstreamIngress.host>/oauth/introspect and
+    # https://<router.upstreamIngress.host>/oauth/token.
     identity:
       introspectUrl: ""
       # tokenUrl is the identity provider token endpoint. An identity-key sandbox
