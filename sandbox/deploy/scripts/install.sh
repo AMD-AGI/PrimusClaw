@@ -127,6 +127,8 @@ ROUTER_INGRESS_ANNOTATIONS=(
     'higress\.io/proxy-buffering=off'
     'nginx\.ingress\.kubernetes\.io/proxy-body-size=0'
     'nginx\.ingress\.kubernetes\.io/proxy-buffering=off'
+    'nginx\.ingress\.kubernetes\.io/proxy-read-timeout=86460'
+    'nginx\.ingress\.kubernetes\.io/proxy-send-timeout=86460'
 )
 AUTO_INSTALL_HELM="${AUTO_INSTALL_HELM:-true}"
 HELM_VERSION="${HELM_VERSION:-v3.14.0}"
@@ -541,6 +543,9 @@ router_ingress_enabled() {
 # router.publicIngress. It reports success only when that Ingress serves the host.
 apply_router_ingress() {
     if [[ -z "${INGRESS_HOST}" ]]; then
+        if [[ -n "${UPSTREAM_INGRESS_HOST}" && "${INGRESS_CLASS}" == "higress" ]]; then
+            apply_router_idle_timeout
+        fi
         log "public Ingress is unchanged (INGRESS_HOST unset)"
         return 0
     fi
@@ -574,8 +579,9 @@ keep_helm_public_ingress() {
     log "keeping Helm-managed public Ingress https://${INGRESS_HOST}"
 }
 
-# Disables the Higress stream idle timeout on the router Ingress routes, so the
-# call lifetime is bounded by the clients and the Router, not by the gateway.
+# Disables the Higress stream idle timeout on the public, router and upstream
+# Ingress routes, so the call lifetime is bounded by the clients and the Router,
+# not by the gateway. Nginx classes get explicit timeouts from the chart.
 apply_router_idle_timeout() {
     dns_name_ok "${HIGRESS_NAMESPACE}" label \
         || err "HIGRESS_NAMESPACE must be a DNS label, got ${HIGRESS_NAMESPACE}"
@@ -596,8 +602,12 @@ spec:
       higress: ${HIGRESS_NAMESPACE}-higress-gateway
   configPatches:
 EOF
-    local routes=( agent-sandbox-public ) route
-    router_ingress_enabled && routes+=( agent-sandbox-router )
+    local routes=() route
+    if [[ -n "${INGRESS_HOST}" ]]; then
+        routes+=( agent-sandbox-public )
+        router_ingress_enabled && routes+=( agent-sandbox-router )
+    fi
+    [[ -n "${UPSTREAM_INGRESS_HOST}" ]] && routes+=( agent-sandbox-upstream )
     for route in "${routes[@]}"; do
         cat >>"${manifest}" <<EOF
   - applyTo: HTTP_ROUTE

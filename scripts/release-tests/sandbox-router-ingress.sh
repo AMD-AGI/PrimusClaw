@@ -123,6 +123,12 @@ elif case in ("upstream", "upstream-invocations"):
         for key, value in (("proxy-body-size", "0"), ("proxy-buffering", "off")):
             if notes.get(prefix + key) != value:
                 fail(f"upstream Ingress annotation {prefix + key}={notes.get(prefix + key)!r}, want {value!r}")
+    # nginx treats an unset timeout as 60 s, so the chart sets one day plus 60 s for it; Higress sets none.
+    for key in ("proxy-read-timeout", "proxy-send-timeout"):
+        if notes.get("nginx.ingress.kubernetes.io/" + key) != "86460":
+            fail(f"upstream Ingress annotation nginx {key}={notes.get('nginx.ingress.kubernetes.io/' + key)!r}, want '86460'")
+        if "higress.io/" + key in notes:
+            fail(f"upstream Ingress sets the Higress {key}")
     rules = ing["spec"]["rules"]
     if len(rules) != 1 or rules[0].get("host") != "sandbox.example.com":
         fail(f"expected one rule for the managing host: {rules}")
