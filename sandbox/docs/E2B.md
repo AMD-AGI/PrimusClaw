@@ -512,6 +512,7 @@ sbx = Sandbox.create(
 
 With `agent-sandbox.io/async: "true"` the create returns `202 Accepted` once the quota is charged. The body carries `sandboxID`, `templateID`, `envdAccessToken`, `metadata` and `state: "pending"`. The control plane keeps placing the sandbox with the same pending timeout; a sandbox that fails or is not running in time is ended.
 
+- The Python E2B SDK (`Sandbox.create`) parses only a `201` body, so it raises `Body of the request is None` on the `202`. Read the answer from the raw response instead: `post_v2_sandboxes.sync_detailed(...)` returns the status code and `json.loads(res.content)["sandboxID"]`, or send `POST /v2/sandboxes` directly. The JavaScript SDK parses the `202` body.
 - A replay of the idempotency key returns `202` with `state: "pending"` while the sandbox is pending, `201` once it runs, and `410 idempotency_key_spent` after it ended.
 - `DELETE /sandboxes/{id}` of a pending sandbox ends it as `killed` and removes its Workload.
 - The placement is cancelled on the control-plane replica that runs it. With several replicas, a `DELETE` served by another replica ends the sandbox; a Workload the placement submits afterwards is deleted when the placement finds the sandbox ended, or by the leftover sweep.
