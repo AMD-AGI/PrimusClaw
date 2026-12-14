@@ -34,14 +34,19 @@ export interface RenderContext {
  * escapes, which can make a secret recognisable only afterwards, so then the escapes are resolved first and the answer is
  * masked again. Markup that still holds a secret shape is never sent: the masked markdown goes out instead.
  */
-export function richActivity(markdown: string, lead: boolean, masker: Masker | undefined): JsonObject {
-  if (masker === undefined) return richTextActivity(markdown, { lead });
+export function richActivity(
+  markdown: string,
+  lead: boolean,
+  masker: Masker | undefined,
+  bareLinks: boolean = true,
+): JsonObject {
+  if (masker === undefined) return richTextActivity(markdown, { lead, bareLinks });
   let first: string | undefined;
   for (const candidate of [markdown, unescapeMarkdown(markdown)]) {
     const masked = masker.text(candidate);
     const text = masked.hit ? `${masked.text}\n\n${masker.note}` : masked.text;
     first ??= text;
-    const activity = richTextActivity(text, { lead });
+    const activity = richTextActivity(text, { lead, bareLinks });
     const html = activity["text"];
     if (activity["textFormat"] !== "xml" || typeof html !== "string" || !masker.text(html).hit) return activity;
   }
@@ -56,7 +61,7 @@ function bodyActivity(message: OutMessage, context: RenderContext): JsonObject {
       // only adds a "\n" next to a "\n", and every credential shape the masking knows reads any run of whitespace alike)
       return textActivity(withLineBreaks(body.text));
     case "rich":
-      return richActivity(body.markdown, body.lead, context.masker);
+      return richActivity(body.markdown, body.lead, context.masker, body.bareLinks ?? true);
     case "view":
       return renderView(context.renderers, body.view);
   }

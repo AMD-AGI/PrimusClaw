@@ -11,7 +11,7 @@ import { it } from "node:test";
 import { ALICE, AssistantWorld, BOB, CAROL, DAVE } from "../../../../test-support/assistant/assistant-world.js";
 import {
   APPROVAL_SOURCES,
-  APPROVALS_TYPES_VERSION,
+  SERVICE_NOTICE_TYPES_VERSION,
   ASSISTANT_TYPES_VERSION,
 } from "../../src/subscriptions/event-types.js";
 import { UPGRADE_RETRY_SECONDS } from "../../src/subscriptions/subscriptions.js";
@@ -23,6 +23,7 @@ const APPROVAL_SUBSCRIPTION_TYPES = [
   "assistant.say",
   "work_item.needs_you",
   "approval.requested",
+  "service.notice",
 ];
 
 function rowOf(w: AssistantWorld, key: string) {
@@ -48,7 +49,7 @@ it("every listed person gets the assistants events and its approvals without wri
   ] as const) {
     const row = rowOf(w, key);
     assert.deepEqual([row.event_types, row.sources], [APPROVAL_SUBSCRIPTION_TYPES, APPROVAL_SOURCES]);
-    assert.equal(w.store.notifySubs.notifyTypesVersion(aad), APPROVALS_TYPES_VERSION);
+    assert.equal(w.store.notifySubs.notifyTypesVersion(aad), SERVICE_NOTICE_TYPES_VERSION);
     assert.equal(w.chat.on(aad), true);
   }
   assert.deepEqual(rowOf(w, "ak-dave").event_types, ["run.completed", "run.failed"]);
@@ -69,5 +70,5 @@ it("a claw without the work items source keeps the person on the assistant and i
   w.advance(UPGRADE_RETRY_SECONDS + 1);
   await w.subs?.ensureAll();
   assert.deepEqual([row.event_types, row.sources], [APPROVAL_SUBSCRIPTION_TYPES, APPROVAL_SOURCES]);
-  assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), APPROVALS_TYPES_VERSION);
+  assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), SERVICE_NOTICE_TYPES_VERSION);
 });

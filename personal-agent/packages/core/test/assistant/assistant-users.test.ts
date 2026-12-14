@@ -13,7 +13,7 @@ import { workItem } from "../../../../test-support/assistant/work-items.js";
 import { modelOf, viewsOf } from "../../../../test-support/assistant/view-of.js";
 import { openTestStore } from "../../../../test-support/store.js";
 import { SayPlanner, type SayStore } from "../../src/assistant/say.js";
-import { APPROVALS_TYPES_VERSION } from "../../src/subscriptions/event-types.js";
+import { APPROVALS_TYPES_VERSION, SERVICE_NOTICE_TYPES_VERSION } from "../../src/subscriptions/event-types.js";
 import { clicksWorld } from "./clicks-world.js";
 
 const APPROVAL_SUBSCRIPTION_TYPES = [
@@ -22,6 +22,7 @@ const APPROVAL_SUBSCRIPTION_TYPES = [
   "assistant.say",
   "work_item.needs_you",
   "approval.requested",
+  "service.notice",
 ];
 
 function typesOf(w: AssistantWorld): Record<string, string[]> {
@@ -43,7 +44,7 @@ it("with a list only the people listed talk to the assistant and the others keep
   assert.deepEqual(typesOf(w), { "ak-alice": APPROVAL_SUBSCRIPTION_TYPES, "ak-bob": ["run.completed", "run.failed"] });
   assert.deepEqual(
     [w.store.notifySubs.notifyTypesVersion(ALICE), w.store.notifySubs.notifyTypesVersion(BOB)],
-    [APPROVALS_TYPES_VERSION, 0],
+    [SERVICE_NOTICE_TYPES_VERSION, 0],
   );
   assert.deepEqual([w.chat.on(ALICE), w.chat.on(BOB)], [true, false]);
 });
