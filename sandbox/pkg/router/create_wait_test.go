@@ -448,12 +448,10 @@ func TestCreateBodyWithTrailingBytesIsReadLikeTheWorkloadManagerReadsIt(t *testi
 }
 
 // A create that carries an idempotency key may be the replay of one whose
-// sandbox is still being placed, and a replay waits for that sandbox, not for
-// the pending timeout it was sent with: the replay may set another, or none, and
-// the Workload Manager does not compare it. Such a create is held open up to the
-// maximum, whatever its own pending timeout is. The Workload Manager ends the
-// wait itself at the sandbox's pending timeout, so a first create is not
-// kept longer than it would be.
+// sandbox is still being placed. The Router cannot see the original's pending
+// timeout, so the replay is held for the default, or for its own pending
+// timeout plus the margin when that is longer. A replay of a longer original
+// is cut unless it repeats that pending timeout.
 func TestCreateWithAnIdempotencyKeyIsHeldUpToTheMaximum(t *testing.T) {
 	keyHeader := http.Header{"Idempotency-Key": {"key-1"}}
 	keyMetadata := func(md map[string]string) string {
@@ -476,6 +474,11 @@ func TestCreateWithAnIdempotencyKeyIsHeldUpToTheMaximum(t *testing.T) {
 			name: "key header, a pending timeout of 1500 s",
 			call: wmCall{http.MethodPost, "/sandboxes", createBody(pendingTimeout("1500"))}, header: keyHeader,
 			wantWaited: defaultCreateWait,
+		},
+		{
+			name: "key header, a pending timeout longer than the default: the replay's own value sizes the wait",
+			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("7200"))}, header: keyHeader,
+			wantWaited: 7260 * time.Second,
 		},
 		{
 			name: "key header, no pending timeout",

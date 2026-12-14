@@ -793,8 +793,9 @@ release version, and its `appVersion` stays `latest`.
   `agent-sandbox.io/pending-timeout` of 3541 seconds or more. The refusal added with the synchronous create wait (#1027) rejected every
   create that sets such a pending timeout under the default `--max-create-wait` of 3600 seconds, among them the 3599 and 3600 that
   Hyperloom always sends. The Router now holds a synchronous create open for its pending timeout plus 60 seconds whatever the value, and one
-  that sets none or carries an idempotency key for one hour plus 60 seconds, or its pending timeout plus 60 seconds when that is longer (the
-  control plane ends every wait at the pending timeout of its sandbox, so this is reached only when it does not answer).
+  that sets none for one hour plus 60 seconds. A template whose pending timeout is above one hour, or a keyed replay of a longer
+  original, is cut there unless the create sets that pending timeout; a keyed create is held for its own pending timeout plus 60 seconds when
+  that is longer.
   `--max-create-wait` and the chart value `router.config.maxCreateWaitSeconds` are gone: the flag is accepted and ignored, and the control
   plane no longer refuses to start with a value below 10 minutes. The Higress ingress in front of the Router sets no timeout of its own: the
   chart drops the `higress.io/timeout`, `proxy-read-timeout` and `proxy-send-timeout` annotations (3720 seconds before), and
