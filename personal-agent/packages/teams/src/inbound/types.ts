@@ -5,8 +5,9 @@
  * Which files a message may bring: the allowlist of sent-file types, a sent file's type (Teams' `fileType`, else the
  * extension of its name), why a file is refused for its type, and what a pasted image's bytes say it is.
  *
- * A pasted image is never judged by a type it claims: its bytes are checked once fetched (`imageType`), and only PNG,
- * JPEG, GIF and WebP are taken.
+ * A pasted image is never judged by a type it claims: its bytes are checked once fetched (`imageType`), only PNG,
+ * JPEG, GIF and WebP are taken, and the media type it goes on with is the one its bytes say (`imageMediaType`), since
+ * the Bot Connector's answer for a stored image names none (it comes as `application/octet-stream`).
  */
 import { pyStrip, type InboundFile } from "@primusclaw/personal-agent";
 
@@ -35,8 +36,13 @@ export const ALLOWED_FILE_TYPES: ReadonlySet<string> = new Set([
   ...["zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z"],
 ]);
 
-/** What a pasted image's bytes must be (`imageType`). */
-export const PASTED_IMAGE_TYPES: readonly string[] = ["png", "jpg", "gif", "webp"];
+/** The media type of each image type `imageType` tells: all a pasted image may be. */
+const IMAGE_MEDIA_TYPES: ReadonlyMap<string, string> = new Map([
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["gif", "image/gif"],
+  ["webp", "image/webp"],
+]);
 
 const SNIFF: readonly (readonly [readonly number[], string])[] = [
   [[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "png"],
@@ -56,6 +62,11 @@ export function imageType(bytes: Uint8Array): string {
   const found = SNIFF.find(([magic]) => startsWith(bytes, magic));
   if (found !== undefined) return found[1];
   return startsWith(bytes, RIFF) && startsWith(bytes, WEBP, 8) ? "webp" : "";
+}
+
+/** The media type the bytes say ("image/png", "image/jpeg", "image/gif", "image/webp"), or "" when they are none of those. */
+export function imageMediaType(bytes: Uint8Array): string {
+  return IMAGE_MEDIA_TYPES.get(imageType(bytes)) ?? "";
 }
 
 /** Whether a file is an image pasted into the message (fetched with the bot's token), not a sent file. */

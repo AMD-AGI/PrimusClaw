@@ -33,10 +33,15 @@ export const PROMPT_IMAGES_MAX = 4;
 
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const IMAGE_NAME = /\.(png|jpe?g|gif|webp)$/i;
+/** The type a file goes up with when its channel knows none: it says nothing about the file, so the name decides. */
+const GENERIC_TYPE = "application/octet-stream";
 
-/** Whether the router is shown this file as a picture: an image type, by the type the channel gave or else by its name. */
+/**
+ * Whether the router is shown this file as a picture: an image type, by the type the channel gave or else by its name, when it gave
+ * none or only the generic one. Any other type decides, whatever the name says; Brain reads the bytes before it shows anything.
+ */
 export function isImageFile(f: ChannelFile): boolean {
-  return f.media_type ? IMAGE_TYPES.has(f.media_type) : IMAGE_NAME.test(f.path);
+  return f.media_type && f.media_type !== GENERIC_TYPE ? IMAGE_TYPES.has(f.media_type) : IMAGE_NAME.test(f.path);
 }
 
 /** The images of the message, as the request names them for Brain (`prompt_images`): paths below the session, in order. */
