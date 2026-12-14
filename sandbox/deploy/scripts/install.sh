@@ -53,6 +53,8 @@
 #                                             # when SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG is set
 #   SANDBOX_UPSTREAM_ONLY=                    # remote cluster: true limits /v1 to invocations forwarded by the managing Router
 #   UPSTREAM_INGRESS_HOST=                    # remote cluster: managing host the upstream Ingress serves (class INGRESS_CLASS)
+#                                             # with SANDBOX_UPSTREAM_ONLY=true and neither IDENTITY_INTROSPECT_URL nor
+#                                             # IDENTITY_TOKEN_URL set, they are https://<host>/oauth/introspect and /oauth/token
 #   UPSTREAM_INGRESS_INVOCATIONS=false        # true also routes /v1/namespaces/; requires SANDBOX_UPSTREAM_ONLY=true
 #   ALLOW_INSECURE_NO_AUTH=false              # true = install WITHOUT auth (dev clusters only)
 #   EGRESS_ENABLED=true                       # enable EnvD egress enforcement
@@ -123,13 +125,13 @@ ROUTER_INGRESS_ANNOTATIONS=(
     'higress\.io/ignore-path-case=false'
     'higress\.io/proxy-body-size=0'
     'higress\.io/proxy-buffering=off'
-    'higress\.io/proxy-read-timeout=3600'
-    'higress\.io/proxy-send-timeout=3600'
-    'higress\.io/timeout=3600'
+    'higress\.io/proxy-read-timeout=3720'
+    'higress\.io/proxy-send-timeout=3720'
+    'higress\.io/timeout=3720'
     'nginx\.ingress\.kubernetes\.io/proxy-body-size=0'
     'nginx\.ingress\.kubernetes\.io/proxy-buffering=off'
-    'nginx\.ingress\.kubernetes\.io/proxy-read-timeout=3600'
-    'nginx\.ingress\.kubernetes\.io/proxy-send-timeout=3600'
+    'nginx\.ingress\.kubernetes\.io/proxy-read-timeout=3720'
+    'nginx\.ingress\.kubernetes\.io/proxy-send-timeout=3720'
 )
 AUTO_INSTALL_HELM="${AUTO_INSTALL_HELM:-true}"
 HELM_VERSION="${HELM_VERSION:-v3.14.0}"
@@ -203,6 +205,13 @@ if [[ "${SANDBOX_UPSTREAM_ONLY}" == "true" ]] && [[ -z "${SANDBOX_CLUSTER_ID}" |
 fi
 if [[ "${UPSTREAM_INGRESS_INVOCATIONS}" == "true" && "${SANDBOX_UPSTREAM_ONLY}" != "true" ]]; then
     err "UPSTREAM_INGRESS_INVOCATIONS=true requires SANDBOX_UPSTREAM_ONLY=true: /v1/namespaces/ would otherwise expose every namespace"
+fi
+# A remote cluster with authentication and no identity endpoint reads both
+# from the managing host.
+if [[ "${SANDBOX_UPSTREAM_ONLY}" == "true" && -n "${UPSTREAM_INGRESS_HOST}" && "${ALLOW_INSECURE_NO_AUTH:-false}" != "true" \
+      && -z "${IDENTITY_INTROSPECT_URL:-}" && -z "${IDENTITY_TOKEN_URL:-}" ]]; then
+    IDENTITY_INTROSPECT_URL="https://${UPSTREAM_INGRESS_HOST}/oauth/introspect"
+    IDENTITY_TOKEN_URL="https://${UPSTREAM_INGRESS_HOST}/oauth/token"
 fi
 if [[ -n "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" && ! -r "${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG}" ]]; then
     err "SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG=${SANDBOX_UPSTREAM_KEY_SRC_KUBECONFIG} not readable"

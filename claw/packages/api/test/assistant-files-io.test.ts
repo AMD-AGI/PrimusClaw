@@ -10,6 +10,8 @@
  *       CONTEXT_FILES_MAX, each once
  *   F2  the router turn answering the message is told what came and shown the pictures itself (`prompt_images`, images only, below
  *       `.uploads/`); a turn a report started has none
+ *   F2b a file a channel uploaded as plain `application/octet-stream` (Teams' Bot Connector answers a forwarded image so) is shown as a
+ *       picture by its image name; any other type decides whatever the name says, and a name that is no image is not shown
  *   F3  work_create copies every file into the new worker's session before its first message is queued, and the message says where they
  *       are (each path quoted: it ends in the person's file name); a file the store refused is named back to the router and not promised
  *       to the worker
@@ -147,6 +149,24 @@ describe("assistant files in, results out", { skip }, () => {
     await w.mod.role.applySessionRoleToTask(bare, alice.routerSid);
     assert.equal(bare.prompt_images, undefined);
     assert.ok(!String(bare.prompt).includes("Files the user sent"));
+  });
+
+  test("F2b a file typed only application/octet-stream is a picture by its name", async () => {
+    const turn = await turnWith({ files: [
+      { path: "image-1.png", name: "image-1.png", media_type: "application/octet-stream", size: 24_082 },
+      { path: "scan.JPEG", name: "scan.JPEG", media_type: "application/octet-stream" },
+      { path: "blob", name: "blob", media_type: "application/octet-stream" },
+      { path: "data.bin", name: "data.bin", media_type: "application/octet-stream" },
+      { path: "report.png", name: "report.png", media_type: "application/pdf" },
+      { path: "plain.png", name: "plain.png" },
+    ] });
+    const task: Record<string, unknown> = { task_id: turn.task_id, message_id: turn.mid, prompt: "what is in this picture?" };
+    await w.mod.role.applySessionRoleToTask(task, alice.routerSid);
+    assert.deepEqual(task.prompt_images, [".uploads/image-1.png", ".uploads/scan.JPEG", ".uploads/plain.png"],
+      "the octet-stream pictures and the untyped one, not a name that is no image, nor a name the type contradicts");
+    const prompt = String(task.prompt);
+    assert.ok(/"image-1\.png".*shown to you with this message/.test(prompt));
+    assert.ok(!/"report\.png".*shown to you/.test(prompt) && !/"blob".*shown to you/.test(prompt));
   });
 
   test("F3 work_create hands every file to the new worker before its message is queued", async () => {

@@ -60,14 +60,6 @@ type Config struct {
 	// the remaining connections are closed. Zero means DefaultShutdownTimeout.
 	// terminationGracePeriodSeconds must cover preStop + ShutdownDelay + this.
 	ShutdownTimeout time.Duration
-	// MaxCreateWait is the longest the Router holds one synchronous sandbox
-	// create open while the Workload Manager places the sandbox. A create that
-	// asks for a longer pending timeout is refused with 400 invalid_sandbox.
-	// Zero means DefaultMaxCreateWait. At least MinMaxCreateWait: New refuses a
-	// smaller one, because a synchronous create is held open for 10 minutes at
-	// the least. Keep it within the timeout of the ingress in front of the
-	// Router, which cuts the call first when it is shorter.
-	MaxCreateWait time.Duration
 }
 
 // DefaultShutdownTimeout is used when Config.ShutdownTimeout is zero.
@@ -108,6 +100,9 @@ type Server struct {
 	egressHosts []string
 	egressMu    sync.Mutex
 	egressCache map[string]cachedEgress
+	// tickets caches verified data-plane tickets by sandbox id and access token hash.
+	ticketMu sync.Mutex
+	tickets  map[string]cachedTicket
 
 	// Readiness edge tracking, so the log records transitions rather than every
 	// probe. Guarded because readiness is served concurrently.
@@ -139,13 +134,6 @@ func New(
 		cfg:   cfg,
 		store: st,
 	}
-	// Zero is the default; a negative or a short maximum is not made into it.
-	if cfg.MaxCreateWait != 0 {
-		if err := CheckMaxCreateWait(cfg.MaxCreateWait); err != nil {
-			return nil, err
-		}
-	}
-
 	s.sessionManager = NewSessionManager(st)
 
 	// Initialize JWT manager — reconcile the RSA key pair with the Router
@@ -327,6 +315,9 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID", s.proxyE2B)
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
 	s.engine.PUT("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
+	// Data-plane ticket for the cluster Router of a sandbox. The caller holds
+	// the sandbox access token, not an API key.
+	s.engine.POST(dataPlaneTicketRoute, s.handleDataPlaneTicket)
 }
 
 // namespaceAdmissionMiddleware rejects a request without a session ID whose

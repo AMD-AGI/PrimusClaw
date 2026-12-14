@@ -22,10 +22,6 @@ import (
 )
 
 const (
-	// DefaultMaxCreateWait is Config.MaxCreateWait when it is zero: the 3600 s
-	// the chart's ingress annotations keep a call open.
-	DefaultMaxCreateWait = time.Hour
-
 	// wmCallTimeout is how long the Router waits for the Workload Manager to
 	// answer any call that is not a create waiting for a sandbox to run.
 	wmCallTimeout = 10 * time.Minute
@@ -50,31 +46,11 @@ const (
 // so that a test can shorten it.
 var createBodyReadTimeout = 15 * time.Second
 
-// MinMaxCreateWait is the least Config.MaxCreateWait the Router accepts. A
-// synchronous create is held open for at least wmCallTimeout, the wait of any
-// other call, and MaxCreateWait is the most it is held open: a smaller maximum
-// would cut a create before the call that has no pending wait of its own.
-const MinMaxCreateWait = wmCallTimeout
-
-// CheckMaxCreateWait reports why d cannot be the longest the Router holds a
-// synchronous create open: a maximum below MinMaxCreateWait. Zero and a
-// negative duration are below it too, so a flag set to 0 is refused instead of
-// being replaced by the default behind the operator's back.
-func CheckMaxCreateWait(d time.Duration) error {
-	if d < MinMaxCreateWait {
-		return fmt.Errorf("the maximum create wait is %s, below the %s that is the least a synchronous create "+
-			"is held open (the wait of any other call to the Workload Manager)", d, MinMaxCreateWait)
-	}
-	return nil
-}
-
-// maxCreateWait is the longest one synchronous create is held open.
-func (s *Server) maxCreateWait() time.Duration {
-	if s.cfg.MaxCreateWait > 0 {
-		return s.cfg.MaxCreateWait
-	}
-	return DefaultMaxCreateWait
-}
+// maxCreateWait is the longest one synchronous create is held open: the largest
+// pending wait a caller can ask for plus createWaitMargin. It is a bound for a
+// Workload Manager that never answers, not a setting: the Workload Manager ends
+// every wait at the pending timeout of its sandbox, which is never longer.
+const maxCreateWait = e2b.MaxPendingWait + createWaitMargin
 
 // isE2BCreate reports whether r is POST /sandboxes or POST /v2/sandboxes.
 func isE2BCreate(r *http.Request) bool {
@@ -106,7 +82,7 @@ type refusal struct {
 // An E2B create that sets agent-sandbox.io/pending-timeout is held open for that
 // wait plus createWaitMargin, and never less than wmCallTimeout. A create that
 // sets none takes its wait from the template, which the Router does not see, so
-// it is held open up to MaxCreateWait; the Workload Manager ends the wait itself
+// it is held open up to maxCreateWait; the Workload Manager ends the wait itself
 // at the template's pending timeout. So is a create that carries an idempotency
 // key: it may replay a create whose sandbox is still being placed, which waits
 // for that sandbox and not for the pending timeout the replay was sent with (the
@@ -118,7 +94,6 @@ func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
 	if !isE2BCreate(r) {
 		return wmCallTimeout, nil
 	}
-	ceiling := s.maxCreateWait()
 	metadata, refused := peekCreateMetadata(c)
 	if refused != nil {
 		return 0, refused
@@ -127,22 +102,10 @@ func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
 		return wmCallTimeout, nil
 	}
 	pending, ok := e2b.RequestedPendingWait(metadata)
-	if ok && pending+createWaitMargin > ceiling {
-		return 0, &refusal{http.StatusBadRequest, "invalid_sandbox", fmt.Sprintf(
-			"agent-sandbox.io/pending-timeout is %d seconds, longer than one synchronous create can wait: "+
-				"this Router holds a create open for at most %d seconds, of which %d are kept for the answer, "+
-				"so the pending timeout can be at most %d seconds. Lower it, or create with agent-sandbox.io/async=true "+
-				"and read the sandbox on /ext/v1/sandboxes/{id}",
-			int64(pending/time.Second), int64(ceiling/time.Second), int64(createWaitMargin/time.Second),
-			int64(max(ceiling-createWaitMargin, 0)/time.Second))}
-	}
-	// The pending timeout above is refused when it is too long whatever else the
-	// create carries: the Router cannot tell a replay from a first create, and a
-	// first create would be cut with its sandbox still being placed.
 	if !ok || e2b.HasIdempotencyKey(c.GetHeader("Idempotency-Key"), metadata) {
-		return ceiling, nil
+		return maxCreateWait, nil
 	}
-	return min(max(wmCallTimeout, pending+createWaitMargin), ceiling), nil
+	return max(wmCallTimeout, pending+createWaitMargin), nil
 }
 
 // peekCreateMetadata returns the metadata of the E2B create body of c, nil when

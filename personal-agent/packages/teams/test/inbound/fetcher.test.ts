@@ -211,6 +211,27 @@ test("a pasted image must be an image", async () => {
   assert.deepEqual(second.failed, []);
 });
 
+const WEBP = new Uint8Array([...bytes("RIFF"), 0, 0, 0, 0, ...bytes("WEBPVP8 ")]);
+const pastedTypes: readonly (readonly [string, Uint8Array, Record<string, string>, string, string])[] = [
+  ["octet-stream", PNG, { "content-type": "application/octet-stream" }, "image-1.png", "image/png"],
+  ["no content type", PNG, {}, "image-1.png", "image/png"],
+  ["a bare image/", PNG, { "content-type": "image/" }, "image-1.png", "image/png"],
+  ["a type that is not an image", PNG, { "content-type": "text/html; charset=utf-8" }, "image-1.png", "image/png"],
+  ["another image type", PNG, { "content-type": "image/jpeg" }, "image-1.png", "image/png"],
+  ["a jpeg", new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), { "content-type": "image/*" }, "image-1.jpg", "image/jpeg"],
+  ["a gif", bytes("GIF89a...."), { "content-type": "application/octet-stream" }, "image-1.gif", "image/gif"],
+  ["a webp", WEBP, { "content-type": "application/octet-stream" }, "image-1.webp", "image/webp"],
+];
+
+for (const [label, body, headers, name, mediaType] of pastedTypes) {
+  test(`a pasted image goes on with the media type its bytes say: ${label}`, async () => {
+    const { files } = fetcher(() => ({ body, headers }));
+    const { fetched, failed } = await files.fetchAll([pasted()]);
+    assert.deepEqual(failed, []);
+    assert.deepEqual(fetched, [{ name, bytes: body, mediaType }]);
+  });
+}
+
 test("the media type is the content type without its parameters", async () => {
   const { files } = fetcher((url) =>
     url.pathname === "/a"
