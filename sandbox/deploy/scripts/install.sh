@@ -125,13 +125,8 @@ ROUTER_INGRESS_ANNOTATIONS=(
     'higress\.io/ignore-path-case=false'
     'higress\.io/proxy-body-size=0'
     'higress\.io/proxy-buffering=off'
-    'higress\.io/proxy-read-timeout=3720'
-    'higress\.io/proxy-send-timeout=3720'
-    'higress\.io/timeout=3720'
     'nginx\.ingress\.kubernetes\.io/proxy-body-size=0'
     'nginx\.ingress\.kubernetes\.io/proxy-buffering=off'
-    'nginx\.ingress\.kubernetes\.io/proxy-read-timeout=3720'
-    'nginx\.ingress\.kubernetes\.io/proxy-send-timeout=3720'
 )
 AUTO_INSTALL_HELM="${AUTO_INSTALL_HELM:-true}"
 HELM_VERSION="${HELM_VERSION:-v3.14.0}"
@@ -579,8 +574,8 @@ keep_helm_public_ingress() {
     log "keeping Helm-managed public Ingress https://${INGRESS_HOST}"
 }
 
-# Raises the Higress stream idle timeout on the router Ingress routes to 1800 s,
-# so a create that waits on an image pull is not cut by the gateway default.
+# Disables the Higress stream idle timeout on the router Ingress routes, so the
+# call lifetime is bounded by the clients and the Router, not by the gateway.
 apply_router_idle_timeout() {
     dns_name_ok "${HIGRESS_NAMESPACE}" label \
         || err "HIGRESS_NAMESPACE must be a DNS label, got ${HIGRESS_NAMESPACE}"
@@ -616,7 +611,7 @@ EOF
       operation: MERGE
       value:
         route:
-          idle_timeout: 1800s
+          idle_timeout: 0s
 EOF
     done
     if [[ "${DRY_RUN}" == "true" ]]; then
@@ -626,7 +621,7 @@ EOF
         kubectl apply -f "${manifest}"
     fi
     rm -f "${manifest}"
-    ok "router idle timeout 1800s (${HIGRESS_NAMESPACE}/agent-sandbox-public-idle-timeout)"
+    ok "router idle timeout disabled (${HIGRESS_NAMESPACE}/agent-sandbox-public-idle-timeout)"
 }
 
 # ensure_identity_client registers the control plane as a service client of the identity provider through its admin

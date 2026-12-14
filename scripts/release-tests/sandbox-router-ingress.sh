@@ -120,8 +120,7 @@ elif case in ("upstream", "upstream-invocations"):
     # Hops stream file bodies and long execs whichever class serves the Ingress.
     notes = ing["metadata"].get("annotations") or {}
     for prefix in ("higress.io/", "nginx.ingress.kubernetes.io/"):
-        for key, value in (("proxy-body-size", "0"), ("proxy-buffering", "off"),
-                           ("proxy-read-timeout", "3720"), ("proxy-send-timeout", "3720")):
+        for key, value in (("proxy-body-size", "0"), ("proxy-buffering", "off")):
             if notes.get(prefix + key) != value:
                 fail(f"upstream Ingress annotation {prefix + key}={notes.get(prefix + key)!r}, want {value!r}")
     rules = ing["spec"]["rules"]

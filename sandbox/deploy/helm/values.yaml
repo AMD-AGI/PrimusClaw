@@ -268,13 +268,8 @@ router:
       higress.io/ignore-path-case: "false"
       higress.io/proxy-body-size: "0"
       higress.io/proxy-buffering: "off"
-      higress.io/proxy-read-timeout: "3720"
-      higress.io/proxy-send-timeout: "3720"
-      higress.io/timeout: "3720"
       nginx.ingress.kubernetes.io/proxy-body-size: "0"
       nginx.ingress.kubernetes.io/proxy-buffering: "off"
-      nginx.ingress.kubernetes.io/proxy-read-timeout: "3720"
-      nginx.ingress.kubernetes.io/proxy-send-timeout: "3720"
   # Ingress on a remote cluster for the hops of the managing Router. host is
   # the managing host, which the managing ingress keeps when it forwards
   # /<clusterId>/ here. It requires router.config.clusterId and
@@ -294,13 +289,8 @@ router:
     annotations:
       higress.io/proxy-body-size: "0"
       higress.io/proxy-buffering: "off"
-      higress.io/proxy-read-timeout: "3720"
-      higress.io/proxy-send-timeout: "3720"
-      higress.io/timeout: "3720"
       nginx.ingress.kubernetes.io/proxy-body-size: "0"
       nginx.ingress.kubernetes.io/proxy-buffering: "off"
-      nginx.ingress.kubernetes.io/proxy-read-timeout: "3720"
-      nginx.ingress.kubernetes.io/proxy-send-timeout: "3720"
   extraEnv: []
 
 # ── Workload Manager (merged into controlplane; only config/extraEnv are consumed) ──
