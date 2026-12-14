@@ -2,6 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 {{- if .Values.controlplane.enabled }}
+{{- /* Managing Router base URL of an upstream-only Router behind the upstream Ingress. */}}
+{{- $managingUrl := "" }}
+{{- $upstreamIngress := .Values.router.upstreamIngress }}
+{{- /* The spellings strconv.ParseBool reads as true, as the Router does. */}}
+{{- if and (has (.Values.router.config.upstreamOnly | toString) (list "1" "t" "T" "true" "TRUE" "True")) $upstreamIngress.enabled $upstreamIngress.host }}
+{{- $managingUrl = printf "https://%s" $upstreamIngress.host }}
+{{- end }}
+{{- /* Identity endpoints: the chart values or, with auth on and both empty, those of the managing cluster. */}}
+{{- $introspectUrl := .Values.controlplane.config.identity.introspectUrl }}
+{{- $tokenUrl := .Values.controlplane.config.identity.tokenUrl }}
+{{- if and .Values.router.config.enableAuth $managingUrl (not $introspectUrl) (not $tokenUrl) }}
+{{- $introspectUrl = printf "%s/oauth/introspect" $managingUrl }}
+{{- $tokenUrl = printf "%s/oauth/token" $managingUrl }}
+{{- end }}
 {{- with .Values.router.config.namespaceSelector }}
 {{- if not (trim .) }}
 {{- fail "router.config.namespaceSelector is only whitespace: leave it empty to serve every namespace, or set a label selector" }}
@@ -27,7 +41,7 @@ rules:
     resources: ["secrets"]
     verbs: ["get", "create", "update", "patch"]
   {{- with .Values.controlplane.config.identity }}
-  {{- if and .introspectUrl .ownerPolicyConfigMap }}
+  {{- if and $introspectUrl .ownerPolicyConfigMap }}
   # The owner policy admin API reads, watches and rewrites the policy ConfigMap.
   - apiGroups: [""]
     resources: ["configmaps"]
@@ -313,7 +327,6 @@ spec:
             - --metrics-bind-address=:{{ .Values.controlplane.ports.managerMetrics }}
             - --health-probe-bind-address=:{{ .Values.controlplane.ports.managerHealth }}
             - --max-concurrent-requests={{ .Values.router.config.maxConcurrentRequests }}
-            - --max-create-wait={{ int .Values.router.config.maxCreateWaitSeconds }}s
             - --gc-interval={{ .Values.workloadmanager.config.gcInterval }}
             - --default-ttl={{ .Values.workloadmanager.config.defaultTTL }}
             - --leader-elect={{ ternary "true" "false" .Values.controlplane.config.leaderElect }}
@@ -325,11 +338,11 @@ spec:
             {{- if and .Values.controlplane.config.rbac.workspaceSAR (not (.Values.controlplane.config.rbac.subjectPrefix | trim)) }}
             {{- fail "controlplane.config.rbac.workspaceSAR requires controlplane.config.rbac.subjectPrefix" }}
             {{- end }}
-            {{- if and .Values.controlplane.config.identity.attestWorkloads (not (and .Values.controlplane.config.identity.introspectUrl .Values.controlplane.config.identity.tokenUrl)) }}
+            {{- if and .Values.controlplane.config.identity.attestWorkloads (not (and $introspectUrl $tokenUrl)) }}
             {{- fail "controlplane.config.identity.attestWorkloads requires controlplane.config.identity.introspectUrl and controlplane.config.identity.tokenUrl" }}
             {{- end }}
             {{- if .Values.router.config.enableAuth }}
-            {{- if not .Values.controlplane.config.identity.introspectUrl }}
+            {{- if not $introspectUrl }}
             {{- fail "router.config.enableAuth requires controlplane.config.identity.introspectUrl" }}
             {{- end }}
             - --enable-auth=true
@@ -360,6 +373,10 @@ spec:
                 secretKeyRef:
                   name: {{ . | quote }}
                   key: public.pem
+            {{- end }}
+            {{- with $managingUrl }}
+            - name: SANDBOX_MANAGING_URL
+              value: {{ . | quote }}
             {{- end }}
             - name: RBAC_SUBJECT_PREFIX
               value: {{ .Values.controlplane.config.rbac.subjectPrefix | quote }}
@@ -420,10 +437,10 @@ spec:
               value: {{ .Values.controlplane.config.sandboxBackend | quote }}
             {{- end }}
             {{- with .Values.controlplane.config.identity }}
-            {{- if and .tokenUrl (not .introspectUrl) }}
+            {{- if and $tokenUrl (not $introspectUrl) }}
             {{- fail "controlplane.config.identity.tokenUrl requires controlplane.config.identity.introspectUrl" }}
             {{- end }}
-            {{- if .introspectUrl }}
+            {{- if $introspectUrl }}
             - name: IDENTITY_CLIENT_ID
               valueFrom:
                 secretKeyRef:
@@ -435,9 +452,9 @@ spec:
                   name: {{ .clientSecret | quote }}
                   key: client_secret
             - name: IDENTITY_INTROSPECT_URL
-              value: {{ .introspectUrl | quote }}
+              value: {{ $introspectUrl | quote }}
             {{- end }}
-            {{- if and .introspectUrl .ownerPolicyConfigMap }}
+            {{- if and $introspectUrl .ownerPolicyConfigMap }}
             - name: E2B_OWNER_POLICY
               valueFrom:
                 configMapKeyRef:
@@ -446,9 +463,9 @@ spec:
             - name: E2B_OWNER_POLICY_CONFIGMAP
               value: {{ .ownerPolicyConfigMap | quote }}
             {{- end }}
-            {{- if and .introspectUrl .tokenUrl }}
+            {{- if and $introspectUrl $tokenUrl }}
             - name: IDENTITY_TOKEN_URL
-              value: {{ .tokenUrl | quote }}
+              value: {{ $tokenUrl | quote }}
             - name: IDENTITY_ASSERTION_AUDIENCE
               value: {{ .assertionAudience | quote }}
             - name: IDENTITY_ASSERTION_DETAIL_TYPE
