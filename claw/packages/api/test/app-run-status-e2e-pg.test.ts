@@ -439,6 +439,26 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     workloads.get(r.app.sandbox.workload_id)!.stopped = true;
   });
 
+  test("cleanup from the row on both routes: null while finishing, then confirmed or unconfirmed; the outcome the same in each case", async () => {
+    const taskId = await createRun(manifest());
+    const steps = ["drain_events", "revoke_grant", "unregister_mcp", "stop_sandbox"];
+    const exited = { at: new Date().toISOString(), cause: "exit", final: true, returncode: 0 };
+    const success = { cause: "exited", returncode: 0, final: true, error: null };
+    const cases: Array<[string, Record<string, unknown>, string | null, unknown]> = [
+      ["finishing", { ...exited, finish_done: steps.slice(0, 3), finish_abandoned: [] }, null, null],
+      ["ended", { ...exited, finish_done: steps, finish_abandoned: [] }, "confirmed", success],
+      ["ended", { ...exited, finish_done: steps, finish_abandoned: ["stop_sandbox"] }, "unconfirmed", success],
+      ["ended", { ...exited, finish_done: steps }, "unconfirmed", success],
+      ["ended", exited, "unconfirmed", success],
+    ];
+    for (const [state, lastExit, cleanup, outcome] of cases) {
+      await q("UPDATE claw_app_runs SET state = $2, last_exit = $3::jsonb WHERE task_id = $1", [taskId, state, JSON.stringify(lastExit)]);
+      const { app: shown } = await readBoth(taskId);
+      assert.equal(shown.cleanup, cleanup, JSON.stringify(lastExit));
+      assert.deepEqual(shown.outcome, outcome, JSON.stringify(lastExit));
+    }
+  });
+
   test("cause restarts_exhausted: the application exited without final and no restart was left", async () => {
     const r = await runToEnd(manifest({}, { returncode: 7, error: "worker died" }));
     assert.equal(r.result.kind === "ended" && r.result.outcome.reason, "app run ended: restarts exhausted");
