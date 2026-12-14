@@ -748,6 +748,14 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw and personal agent: an image in a forwarded Teams message was uploaded to the assistant's session and named in the message, but the
+  router was never shown it, and answered that it could not open the image. The Bot Connector, which a forwarded image is fetched from,
+  names no image type, so the file went up as `application/octet-stream`; Claw showed the router only a file whose type is an image type,
+  or whose type is missing and whose name is an image name. The personal agent now sends a pasted image with the media type its bytes say
+  (`image/png`, `image/jpeg`, `image/gif` or `image/webp`; it already refused any other bytes), and Claw takes the generic
+  `application/octet-stream` as no type, so such a file is shown by its image name (a pasted image with no name is called `image-<n>.<ext>`
+  from its bytes). Any other type still decides whatever the name says, and Brain still reads the bytes before it shows an image. A personal agent
+  older than this fix is mended by Claw alone. Needs no newer peer.
 - Agent Sandbox: a synchronous create (`POST /sandboxes`, `POST /v2/sandboxes`) is no longer refused with `400 invalid_sandbox` for a
   `agent-sandbox.io/pending-timeout` of 3541 seconds or more. The refusal added with the synchronous create wait (#1027) rejected every
   create that sets such a pending timeout under the default `--max-create-wait` of 3600 seconds, among them the 3599 and 3600 that

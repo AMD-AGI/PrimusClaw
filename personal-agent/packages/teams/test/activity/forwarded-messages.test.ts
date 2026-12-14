@@ -264,12 +264,13 @@ test("an image in a forwarded message comes as a file, fetched from the Bot Conn
   const event = eventOf(a);
   assert.deepEqual(event.files, [{ name: "", type: "", handle: { kind: "pasted", url: CONNECTOR_IMG, index: 1 } }]);
   assert.equal(event.forwards?.[0]?.text, "see this [image-1] on node 3");
-  // the address is one the bot's token may go to, and the image is named as the marker says
+  // the address is one the bot's token may go to, and the image is named as the marker says; the Bot Connector gives a stored image
+  // no image type (measured: `application/octet-stream`), so the type it goes on with is the one its bytes say
   const fetcher = new TeamsFileFetcher({
     fetch: (url) =>
       Promise.resolve(
         url === CONNECTOR_IMG
-          ? new Response(PNG, { headers: { "content-type": "image/png" } })
+          ? new Response(PNG, { headers: { "content-type": "application/octet-stream" } })
           : new Response(null, { status: 404 }),
       ),
     clock: new FakeClock(),
@@ -277,7 +278,7 @@ test("an image in a forwarded message comes as a file, fetched from the Bot Conn
   });
   const { fetched, failed } = await fetcher.fetchAll(event.files);
   assert.deepEqual(failed, []);
-  assert.equal(fetched[0]?.name, "image-1.png");
+  assert.deepEqual(fetched, [{ name: "image-1.png", mediaType: "image/png", bytes: PNG }]);
 });
 
 test("an image the message already carries as an attachment is not added twice; the marker names that file", () => {
