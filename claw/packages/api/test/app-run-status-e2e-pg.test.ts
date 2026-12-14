@@ -66,6 +66,8 @@ interface SafeScript {
   create: "ok" | "rejected" | "5xx" | "rejected_once";
   /** What a read of a created sandbox answers until `release`. */
   poll: "pending" | "running" | "unschedulable" | "admin_failed";
+  /** `fail`: every kill answers 503 and leaves the sandbox running. */
+  stop?: "fail";
 }
 let script: SafeScript = { create: "ok", poll: "running" };
 let released = false;
@@ -154,7 +156,10 @@ function startFakeSafe(): Promise<{ url: string; server: Server }> {
       const id = decodeURIComponent(one[1]!);
       const w = workloads.get(id);
       if (!w) return send(404, { code: 404, message: "not found" });
-      if (req.method === "DELETE") { w.stopped = true; res.writeHead(204); return res.end(); }
+      if (req.method === "DELETE") {
+        if (script.stop === "fail") return send(503, { code: 503, message: "unavailable" });
+        w.stopped = true; res.writeHead(204); return res.end();
+      }
       return send(200, detailOf(id, w));
     }
     return send(200, {});
@@ -418,6 +423,20 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     const r = await runToEnd(manifest());
     assert.deepEqual(r.app.outcome, { cause: "exited", returncode: 0, final: true, error: null });
     assert.equal(r.app.sandbox.state, "ended");
+    assert.equal(r.app.cleanup, "confirmed");
+  });
+
+  test("cleanup unconfirmed: every kill of the sandbox failed, so the stop was given up on; the outcome is the application's", async () => {
+    script = { create: "ok", poll: "running", stop: "fail" };
+    const r = await runToEnd(manifest());
+    assert.equal(r.result.kind, "ended");
+    assert.deepEqual(r.app.outcome, { cause: "exited", returncode: 0, final: true, error: null });
+    assert.equal(r.app.cleanup, "unconfirmed");
+    const row = (await q("SELECT last_exit FROM claw_app_runs WHERE task_id = $1", [r.taskId])).rows[0] as Json;
+    assert.deepEqual(row.last_exit.finish_abandoned, ["stop_sandbox"]);
+    assert.ok(row.last_exit.finish_done.includes("stop_sandbox"));
+    assert.equal(workloads.get(r.app.sandbox.workload_id)?.stopped, false, "the sandbox is still up, as the answer says it may be");
+    workloads.get(r.app.sandbox.workload_id)!.stopped = true;
   });
 
   test("cause restarts_exhausted: the application exited without final and no restart was left", async () => {
@@ -578,7 +597,9 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     assert.deepEqual({ state: row.state, restarts: row.restarts, last_exit: row.last_exit }, { state: "provisioning", restarts: 0, last_exit: null });
     const after = (await readBoth(taskId)).app;
     assert.match(after.manifest_digest, /^sha256:[0-9a-f]{64}$/);
-    assert.deepEqual(after, { sandbox: queued, restarts: 0, crash_restarts: 0, platform_losses: 0, last_exit: null, outcome: null, manifest_digest: after.manifest_digest },
+    assert.deepEqual(after, {
+      sandbox: queued, restarts: 0, crash_restarts: 0, platform_losses: 0, last_exit: null, outcome: null, manifest_digest: after.manifest_digest, cleanup: null,
+    },
       "the stop alone changes nothing a caller sees");
     const outcome = await runner.finishNow(cause);
     assert.equal(outcome.success, false);
@@ -588,6 +609,7 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     assert.equal(end.sandbox.state, "ended");
     assert.equal(end.sandbox.workload_id, queued.workload_id);
     assert.ok([...workloads].some(([id, w]) => id === queued.workload_id && w.stopped), "the queued workload was stopped");
+    assert.equal(end.cleanup, "confirmed");
     return end;
   }
 
@@ -691,6 +713,7 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
         outcome: { cause: "exited", returncode: 0, final: true, error: null },
         // Without the sandbox columns the digest is computed from the stored manifest, and is the one admission stored.
         manifest_digest: stored.manifest_digest,
+        cleanup: "confirmed",
       }, "read from the run's state");
       assert.ok(Number.isFinite(Date.parse(done.last_exit.at)));
       assert.match(done.sandbox.workload_id, SANDBOX_ID);

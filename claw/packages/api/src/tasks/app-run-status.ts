@@ -22,7 +22,8 @@
  *     "platform_losses": int,
  *     "last_exit": null | { "returncode": int | null, "at": ISO time, "cause": AppRunExitCause },
  *     "outcome": null | { "cause": AppRunCause, "returncode": int | null, "final": bool, "error": string | null },
- *     "manifest_digest": "sha256:<hex>" | null
+ *     "manifest_digest": "sha256:<hex>" | null,
+ *     "cleanup": null | "confirmed" | "unconfirmed"
  *   }
  *
  * `restarts` and `last_exit` are there while the run is alive: an application that
@@ -141,6 +142,28 @@ export interface AppRunStatus {
    * digest of its stored manifest. Null only when no manifest can be read.
    */
   manifest_digest: string | null;
+  /**
+   * Whether the run's sandboxes were seen stopped as it ended; null until it has.
+   * Independent of {@link outcome}. See {@link appRunCleanupOf}.
+   */
+  cleanup: AppRunCleanup | null;
+}
+
+export type AppRunCleanup = "confirmed" | "unconfirmed";
+
+/**
+ * `confirmed` only when the Brain's `stop_sandbox` finishing step finished: every live
+ * sandbox of the run (none, for a run that never got one) was stopped. `unconfirmed`
+ * for every other ended run: the step was given up on after its last attempt, or the
+ * row does not say (ended by a Brain that did not record abandoned steps, or closed
+ * without the finishing steps). Null while the run has not ended.
+ */
+export function appRunCleanupOf(state: string, lastExit: Record<string, unknown> | null): AppRunCleanup | null {
+  if (state !== "ended") return null;
+  const done = lastExit?.finish_done;
+  const abandoned = lastExit?.finish_abandoned;
+  if (!Array.isArray(done) || !done.includes("stop_sandbox") || !Array.isArray(abandoned)) return "unconfirmed";
+  return abandoned.includes("stop_sandbox") ? "unconfirmed" : "confirmed";
 }
 
 /**
@@ -313,6 +336,7 @@ export function appRunStatusOf(row: StatusRow): AppRunStatus {
     last_exit: appRunLastExitOf(row.last_exit, counted),
     outcome: appRunOutcomeOf(row.state, row.last_exit),
     manifest_digest: manifestDigestOf(row),
+    cleanup: appRunCleanupOf(row.state, row.last_exit),
   };
 }
 

@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  APP_RUN_CAUSES, APP_RUN_EXIT_CAUSES, appRunCauseOf, appRunErrorText, appRunLastExitOf, appRunOutcomeOf, appRunStatusOf,
+  APP_RUN_CAUSES, APP_RUN_EXIT_CAUSES, appRunCauseOf, appRunCleanupOf, appRunErrorText, appRunLastExitOf, appRunOutcomeOf, appRunStatusOf,
 } from "../src/tasks/app-run-status.js";
 import { appRunMaxRuntimeSec } from "../src/tasks/app-run.js";
 import { APP_MAX_STOP_GRACE_SEC, appStopGraceSec, digestOf, type AppManifestV1 } from "@claw/protocol";
@@ -125,7 +125,7 @@ test("status: restarts and last_exit beside the sandbox, from the row; restarts 
   const s = appRunStatusOf({ ...row, restarts: "3", last_exit: exit({ cause: "exit", returncode: 13 }) });
   assert.deepEqual({ restarts: s.restarts, crash_restarts: s.crash_restarts, platform_losses: s.platform_losses, last_exit: s.last_exit, outcome: s.outcome },
     { restarts: 3, crash_restarts: 3, platform_losses: 0, last_exit: { returncode: 13, at: AT, cause: "exited" }, outcome: null });
-  assert.deepEqual(Object.keys(s), ["sandbox", "restarts", "crash_restarts", "platform_losses", "last_exit", "outcome", "manifest_digest"]);
+  assert.deepEqual(Object.keys(s), ["sandbox", "restarts", "crash_restarts", "platform_losses", "last_exit", "outcome", "manifest_digest", "cleanup"]);
   const counts = (r: Record<string, unknown>) => {
     const v = appRunStatusOf({ ...row, ...r } as never);
     return [v.restarts, v.crash_restarts, v.platform_losses];
@@ -144,6 +144,26 @@ test("manifest_digest: the stored one; a row from before the column digests its 
   assert.match(digestOf(manifest), /^sha256:[0-9a-f]{64}$/);
   assert.equal(appRunStatusOf({ ...row, manifest_digest: null, manifest_undigested: null }).manifest_digest, null);
   assert.equal(appRunStatusOf(row).manifest_digest, null);
+});
+
+test("cleanup: null until ended; confirmed only when stop_sandbox finished and the row records what was abandoned", () => {
+  const steps = ["drain_events", "revoke_grant", "unregister_mcp", "stop_sandbox"];
+  const ended = (over: Record<string, unknown>) => exit({ cause: "exit", final: true, returncode: 0, ...over });
+  assert.equal(appRunCleanupOf("finishing", ended({ finish_done: steps, finish_abandoned: [] })), null);
+  assert.equal(appRunCleanupOf("running", null), null);
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_abandoned: [] })), "confirmed");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_abandoned: ["revoke_grant"] })), "confirmed",
+    "another step given up on does not unconfirm the stop");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_abandoned: ["stop_sandbox"] })), "unconfirmed");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps })), "unconfirmed", "an older Brain: abandoned steps not recorded");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: ["drain_events"], finish_abandoned: [] })), "unconfirmed");
+  assert.equal(appRunCleanupOf("ended", exit({ cause: "start_failed", error: "no platform key" })), "unconfirmed", "closed without finishing");
+  assert.equal(appRunCleanupOf("ended", null), "unconfirmed");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: "stop_sandbox", finish_abandoned: [] })), "unconfirmed");
+  const row = { task_id: "t", restarts: 0, sandbox_workload_id: "w", sandbox_state: "ended", sandbox_since: AT };
+  assert.equal(appRunStatusOf({ ...row, state: "ended", last_exit: ended({ finish_done: steps, finish_abandoned: [] }) }).cleanup, "confirmed");
+  assert.equal(appRunStatusOf({ ...row, state: "ended", last_exit: ended({ finish_done: steps, finish_abandoned: ["stop_sandbox"] }) }).outcome?.cause,
+    "exited", "the outcome does not depend on it");
 });
 
 test("status: crash_restarts from the row's restarts, platform_losses from last_exit, restarts their total", () => {

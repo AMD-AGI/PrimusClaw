@@ -183,7 +183,8 @@ read it from the same place and answer the same block.
       "final": true,
       "error": "Traceback (most recent call last): ... RuntimeError: dataset not found"
     },
-    "manifest_digest": "sha256:9f2c4e0b7a1d3c5e8f6a2b4d0c9e7f1a3b5d7c9e1f3a5b7d9c1e3f5a7b9d1c3e"
+    "manifest_digest": "sha256:9f2c4e0b7a1d3c5e8f6a2b4d0c9e7f1a3b5d7c9e1f3a5b7d9c1e3f5a7b9d1c3e",
+    "cleanup": "confirmed"
   }
 }
 ```
@@ -290,6 +291,14 @@ its `input`. It is set at
 admission and never changes. For a run admitted before this field existed it is
 computed from the stored manifest when read; it is `null` only when no manifest can be
 read.
+
+`cleanup` says whether the run's sandboxes were seen stopped as it ended. It is `null`
+until the run has ended (also while it is finishing). Then it is `confirmed` only when
+the run's worker stopped every live sandbox of the run, which is also the case for a run
+that never got one. It is `unconfirmed` for every other ended run: the stop was given up
+on after its retries, or the run's record does not say, as for a run ended by a worker
+from before this field existed or closed without its finishing steps. It does not change
+`outcome`. A caller that lost a cancel's answer reads it again from either route.
 
 An app run's time limit is the smaller of the manifest's `limits.max_runtime_sec` and
 the request's `resources.grant.max_runtime_sec`, counted from the run's creation (queue
