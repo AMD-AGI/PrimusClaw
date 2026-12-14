@@ -16,7 +16,7 @@ import {
   APP_RUN_CAUSES, APP_RUN_EXIT_CAUSES, appRunCauseOf, appRunErrorText, appRunLastExitOf, appRunOutcomeOf, appRunStatusOf,
 } from "../src/tasks/app-run-status.js";
 import { appRunMaxRuntimeSec } from "../src/tasks/app-run.js";
-import { APP_MAX_STOP_GRACE_SEC, appStopGraceSec, type AppManifestV1 } from "@claw/protocol";
+import { APP_MAX_STOP_GRACE_SEC, appStopGraceSec, digestOf, type AppManifestV1 } from "@claw/protocol";
 
 const AT = "2026-11-21T00:00:00.000Z";
 const exit = (over: Record<string, unknown>) => ({ at: AT, final: false, ...over });
@@ -125,13 +125,25 @@ test("status: restarts and last_exit beside the sandbox, from the row; restarts 
   const s = appRunStatusOf({ ...row, restarts: "3", last_exit: exit({ cause: "exit", returncode: 13 }) });
   assert.deepEqual({ restarts: s.restarts, crash_restarts: s.crash_restarts, platform_losses: s.platform_losses, last_exit: s.last_exit, outcome: s.outcome },
     { restarts: 3, crash_restarts: 3, platform_losses: 0, last_exit: { returncode: 13, at: AT, cause: "exited" }, outcome: null });
-  assert.deepEqual(Object.keys(s), ["sandbox", "restarts", "crash_restarts", "platform_losses", "last_exit", "outcome"]);
+  assert.deepEqual(Object.keys(s), ["sandbox", "restarts", "crash_restarts", "platform_losses", "last_exit", "outcome", "manifest_digest"]);
   const counts = (r: Record<string, unknown>) => {
     const v = appRunStatusOf({ ...row, ...r } as never);
     return [v.restarts, v.crash_restarts, v.platform_losses];
   };
   assert.deepEqual(counts({ restarts: null, last_exit: null }), [0, 0, 0]);
   assert.deepEqual(counts({ restarts: -1, last_exit: null }), [0, 0, 0]);
+});
+
+test("manifest_digest: the stored one; a row from before the column digests its manifest; null with neither", () => {
+  const row = { task_id: "t", state: "running", restarts: 0, last_exit: null, sandbox_workload_id: "w", sandbox_state: "running", sandbox_since: AT };
+  const manifest = { schema: "claw.app-manifest/v1", env: { B: "2", A: "1" } };
+  assert.equal(appRunStatusOf({ ...row, manifest_digest: "sha256:stored", manifest_undigested: null }).manifest_digest, "sha256:stored");
+  assert.equal(appRunStatusOf({ ...row, manifest_digest: null, manifest_undigested: manifest }).manifest_digest, digestOf(manifest));
+  assert.equal(appRunStatusOf({ ...row, manifest_digest: null, manifest_undigested: { env: { A: "1", B: "2" }, schema: "claw.app-manifest/v1" } }).manifest_digest,
+    digestOf(manifest), "key order does not change it");
+  assert.match(digestOf(manifest), /^sha256:[0-9a-f]{64}$/);
+  assert.equal(appRunStatusOf({ ...row, manifest_digest: null, manifest_undigested: null }).manifest_digest, null);
+  assert.equal(appRunStatusOf(row).manifest_digest, null);
 });
 
 test("status: crash_restarts from the row's restarts, platform_losses from last_exit, restarts their total", () => {
