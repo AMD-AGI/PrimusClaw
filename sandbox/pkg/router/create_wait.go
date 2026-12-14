@@ -46,11 +46,13 @@ const (
 // so that a test can shorten it.
 var createBodyReadTimeout = 15 * time.Second
 
-// maxCreateWait is the longest one synchronous create is held open: the largest
-// pending wait a caller can ask for plus createWaitMargin. It is a bound for a
-// Workload Manager that never answers, not a setting: the Workload Manager ends
-// every wait at the pending timeout of its sandbox, which is never longer.
-const maxCreateWait = e2b.MaxPendingWait + createWaitMargin
+// defaultCreateWait is how long a synchronous create is held open when the
+// caller gives no pending timeout to size the wait from, or sends an
+// idempotency key: one hour plus createWaitMargin. It is a bound for a Workload
+// Manager that never answers, not a setting: the Workload Manager ends every
+// wait at the pending timeout of its sandbox. A create that sets a pending
+// timeout is held for that timeout plus createWaitMargin, whatever its length.
+const defaultCreateWait = time.Hour + createWaitMargin
 
 // isE2BCreate reports whether r is POST /sandboxes or POST /v2/sandboxes.
 func isE2BCreate(r *http.Request) bool {
@@ -82,8 +84,8 @@ type refusal struct {
 // An E2B create that sets agent-sandbox.io/pending-timeout is held open for that
 // wait plus createWaitMargin, and never less than wmCallTimeout. A create that
 // sets none takes its wait from the template, which the Router does not see, so
-// it is held open up to maxCreateWait; the Workload Manager ends the wait itself
-// at the template's pending timeout. So is a create that carries an idempotency
+// it is held open up to defaultCreateWait; the Workload Manager ends the wait
+// itself at the template's pending timeout. So is a create that carries an idempotency
 // key: it may replay a create whose sandbox is still being placed, which waits
 // for that sandbox and not for the pending timeout the replay was sent with (the
 // Workload Manager does not compare the two), and the Router cannot tell a
@@ -102,8 +104,11 @@ func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
 		return wmCallTimeout, nil
 	}
 	pending, ok := e2b.RequestedPendingWait(metadata)
-	if !ok || e2b.HasIdempotencyKey(c.GetHeader("Idempotency-Key"), metadata) {
-		return maxCreateWait, nil
+	if !ok {
+		return defaultCreateWait, nil
+	}
+	if e2b.HasIdempotencyKey(c.GetHeader("Idempotency-Key"), metadata) {
+		return max(defaultCreateWait, pending+createWaitMargin), nil
 	}
 	return max(wmCallTimeout, pending+createWaitMargin), nil
 }

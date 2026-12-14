@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 )
 
 // stubScheme routes the Router's Workload Manager calls to stubWM, which
@@ -198,7 +200,7 @@ func TestSyncCreateIsHeldOpenForItsPendingWait(t *testing.T) {
 		{
 			name: "no pending timeout, the template wait is not the Router's to know: held to the bound",
 			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(nil)}, answer: never,
-			wantStatus: http.StatusGatewayTimeout, wantWaited: maxCreateWait,
+			wantStatus: http.StatusGatewayTimeout, wantWaited: defaultCreateWait,
 		},
 		{
 			name: "pending timeout 1500 s, answered after 1559 s",
@@ -223,7 +225,7 @@ func TestSyncCreateIsHeldOpenForItsPendingWait(t *testing.T) {
 		{
 			name: "the longest pending timeout a caller can ask for",
 			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("86400"))}, answer: never,
-			wantStatus: http.StatusGatewayTimeout, wantWaited: maxCreateWait,
+			wantStatus: http.StatusGatewayTimeout, wantWaited: e2b.MaxPendingWait + createWaitMargin,
 		},
 	}
 	for _, tc := range cases {
@@ -252,7 +254,7 @@ func TestSyncCreateIsHeldForItsPendingTimeoutPlusTheMargin(t *testing.T) {
 		{name: "an hour less a second", sec: "3599", wantWaited: 3659 * time.Second},
 		{name: "an hour", sec: "3600", wantWaited: 3660 * time.Second},
 		{name: "two hours", sec: "7200", wantWaited: 7260 * time.Second},
-		{name: "a day", sec: "86400", wantWaited: maxCreateWait},
+		{name: "a day", sec: "86400", wantWaited: e2b.MaxPendingWait + createWaitMargin},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -468,32 +470,32 @@ func TestCreateWithAnIdempotencyKeyIsHeldUpToTheMaximum(t *testing.T) {
 		{
 			name: "key header, a short pending timeout",
 			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(pendingTimeout("30"))}, header: keyHeader,
-			wantWaited: maxCreateWait,
+			wantWaited: defaultCreateWait,
 		},
 		{
 			name: "key header, a pending timeout of 1500 s",
 			call: wmCall{http.MethodPost, "/sandboxes", createBody(pendingTimeout("1500"))}, header: keyHeader,
-			wantWaited: maxCreateWait,
+			wantWaited: defaultCreateWait,
 		},
 		{
 			name: "key header, no pending timeout",
 			call: wmCall{http.MethodPost, "/v2/sandboxes", createBody(nil)}, header: keyHeader,
-			wantWaited: maxCreateWait,
+			wantWaited: defaultCreateWait,
 		},
 		{
 			name: "key header, no body",
 			call: wmCall{http.MethodPost, "/v2/sandboxes", ""}, header: keyHeader,
-			wantWaited: maxCreateWait,
+			wantWaited: defaultCreateWait,
 		},
 		{
 			name:       "key in the metadata, a pending timeout of 1500 s",
 			call:       wmCall{http.MethodPost, "/v2/sandboxes", keyMetadata(pendingTimeout("1500"))},
-			wantWaited: maxCreateWait,
+			wantWaited: defaultCreateWait,
 		},
 		{
 			name:       "key in the metadata, a short pending timeout",
 			call:       wmCall{http.MethodPost, "/v2/sandboxes", keyMetadata(pendingTimeout("30"))},
-			wantWaited: maxCreateWait,
+			wantWaited: defaultCreateWait,
 		},
 		{
 			name:       "an empty key header is no key",
