@@ -46,6 +46,9 @@ import { assertAssistantTokenKey } from "./assistant/token.js";
 import { registerTriggerMcpRoutes } from "./triggers/mcp.js";
 import { assertTriggerToolsConfig } from "./triggers/token.js";
 import { registerNotificationSubscriptionRoutes } from "./routes/notification-subscriptions.js";
+import { registerNotificationEntryRoutes } from "./routes/notifications.js";
+import { notifyEntryEnabled } from "./auth/notify-caller.js";
+import { registerServiceNoticeDeliveryHook, startServiceNoticeSweeper } from "./notifications/service-notices.js";
 import { registerRemoteAgentRoutes } from "./routes/remote-agents.js";
 import {
   deliverNotificationsOnRequest, registerNotificationMetrics, startNotificationWorker, stopNotificationDelivery,
@@ -424,6 +427,8 @@ async function main() {
   await registerPluginRoutes(app);
   await registerUserEnvVarRoutes(app);
   await registerNotificationSubscriptionRoutes(app);
+  // Off unless CLAW_NOTIFICATIONS_ENABLED and CLAW_NOTIFY_ENTRY_ENABLED: the module registers nothing otherwise.
+  await registerNotificationEntryRoutes(app);
   // Off unless CLAW_REMOTE_AGENTS_ENABLED: the module registers nothing otherwise.
   await registerRemoteAgentRoutes(app, { closing: shutdown.closing, crossReplicaWake: true, background });
   // Off unless CLAW_ASSISTANT_ENABLED: the module registers nothing otherwise.
@@ -465,6 +470,8 @@ async function main() {
   if (CLAW_NOTIFICATIONS_ENABLED && CLAW_ASSISTANT_ENABLED) registerAssistantDeliveryHook();
   // A work item's request that a channel took is the item's needs-you message (`assistant/holds.ts`).
   if (CLAW_NOTIFICATIONS_ENABLED && CLAW_ASSISTANT_ENABLED) registerHoldDeliveryHook();
+  // What a person's chat app said it did with a service's notice (`notifications/service-notices.ts`).
+  if (notifyEntryEnabled()) registerServiceNoticeDeliveryHook();
 
   // Daily maintenance crons (every 24h, first run 1 min after startup).
   // Skill cleanups gated by the skill switches — when both are OFF, old data
@@ -525,6 +532,8 @@ async function main() {
     // Outbound notification delivery (HMAC-signed webhooks from the outbox).
     // Gated: with the flag off no table exists and nothing polls.
     notification_worker: () => startNotificationWorker(),
+    // Deletes services' notices past their retention (CLAW_NOTIFY_RETENTION_DAYS); nothing unless the entry is on.
+    service_notice_sweeper: () => startServiceNoticeSweeper(),
     a2a_push_worker: () => startA2aPushWorker(),
     // Reads the pull requests work items watch and hands what is new to their workers; does nothing unless both switches are on.
     github_event_watch: () => startGithubEventWatch(),
@@ -544,6 +553,7 @@ async function main() {
     skillEvolution: CLAW_SKILL_AUTO_EVOLUTION_ENABLED,
     triggers: CLAW_TRIGGERS_ENABLED,
     notifications: CLAW_NOTIFICATIONS_ENABLED,
+    notifyEntry: notifyEntryEnabled(),
     a2aPush: a2aPushEnabled(),
     maintenance: CLAW_USER_SKILLS_ENABLED || CLAW_SKILL_AUTO_EVOLUTION_ENABLED || SESSION_AUTO_ARCHIVE_DAYS > 0
       || SESSION_RETENTION_DAYS > 0 || SESSION_PURGE_DAYS > 0,

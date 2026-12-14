@@ -37,8 +37,8 @@ import { startAdmissionCluster, type AdmissionCluster } from "./support/admissio
 // Before anything imports config.ts, which reads it once: B6 needs the remote-agent routes, and B5 imports the database module.
 process.env.CLAW_REMOTE_AGENTS_ENABLED = "true";
 
-const ALL_ON: ApiBackgroundFlags = { skillEvolution: true, triggers: true, notifications: true, a2aPush: true, maintenance: true };
-const ALL_OFF: ApiBackgroundFlags = { skillEvolution: false, triggers: false, notifications: false, a2aPush: false, maintenance: false };
+const ALL_ON: ApiBackgroundFlags = { skillEvolution: true, triggers: true, notifications: true, notifyEntry: true, a2aPush: true, maintenance: true };
+const ALL_OFF: ApiBackgroundFlags = { skillEvolution: false, triggers: false, notifications: false, notifyEntry: false, a2aPush: false, maintenance: false };
 
 /** Ports that record which loop was started, in order. */
 function recordingPorts(): { ports: ApiBackgroundPorts; calls: ApiBackgroundLoopName[] } {
@@ -91,13 +91,13 @@ describe("B2 off starts no loop of index.ts", () => {
 test("B3 on: a loop its own flag keeps off is not started, and logs what it always logged", async () => {
   const logged: string[] = [];
   const calls = await runIndexLoops(true, ALL_OFF, { info: (_obj, msg) => { logged.push(msg); } });
-  const gated: ApiBackgroundLoopName[] = ["evolve_worker", "trigger_scheduler", "notification_worker", "a2a_push_worker", "maintenance_cron"];
+  const gated: ApiBackgroundLoopName[] = ["evolve_worker", "trigger_scheduler", "notification_worker", "service_notice_sweeper", "a2a_push_worker", "maintenance_cron"];
   assert.deepEqual(calls, API_BACKGROUND_LOOPS.filter((n) => !gated.includes(n)));
   assert.deepEqual(logged, ["evolve_worker.skipped_flag_off", "maintenance_cron.skipped_all_flags_off"]);
   // Each flag gates its own loop and nothing else.
   for (const [flag, loop] of [
     ["skillEvolution", "evolve_worker"], ["triggers", "trigger_scheduler"], ["notifications", "notification_worker"],
-    ["a2aPush", "a2a_push_worker"], ["maintenance", "maintenance_cron"],
+    ["notifyEntry", "service_notice_sweeper"], ["a2aPush", "a2a_push_worker"], ["maintenance", "maintenance_cron"],
   ] as const) {
     const one = await runIndexLoops(true, { ...ALL_OFF, [flag]: true });
     assert.ok(one.includes(loop), `${flag} starts ${loop}`);

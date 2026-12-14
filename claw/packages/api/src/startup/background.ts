@@ -55,6 +55,8 @@ export const API_BACKGROUND_LOOPS = [
   "trigger_scheduler",
   // `notifications/outbox.ts`: the outbox poll (CLAW_NOTIFICATIONS_ENABLED).
   "notification_worker",
+  // `notifications/service-notices.ts`: notices past their retention (CLAW_NOTIFY_ENTRY_ENABLED).
+  "service_notice_sweeper",
   // `routes/a2a-push.ts`: A2A push-notification delivery.
   "a2a_push_worker",
   // `assistant/github-events.ts`: the pull requests work items watch.
@@ -159,6 +161,7 @@ export interface ApiBackgroundFlags {
   skillEvolution: boolean;
   triggers: boolean;
   notifications: boolean;
+  notifyEntry: boolean;
   a2aPush: boolean;
   maintenance: boolean;
 }
@@ -172,6 +175,7 @@ export function apiBackgroundLoops(
     evolve_worker: flags.skillEvolution,
     trigger_scheduler: flags.triggers,
     notification_worker: flags.notifications,
+    service_notice_sweeper: flags.notifyEntry,
     a2a_push_worker: flags.a2aPush,
     maintenance_cron: flags.maintenance,
   };

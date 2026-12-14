@@ -57,6 +57,24 @@ export type Resolver = (host: string) => Promise<Array<{ address: string; family
 
 export const defaultResolver: Resolver = (host) => lookup(host, { all: true });
 
+/**
+ * A link a notice carries, which a channel shows only as a button that opens it: never fetched by the server, so its address
+ * is not the question and its host is not resolved. What is checked is what the person's browser would be sent to: a URL that
+ * parses, https, no credentials in it. Returns the URL as written back by the parser, or the reason it is refused.
+ */
+export function guardLinkUrl(raw: string): { ok: true; url: string } | { ok: false; reason: string } {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { ok: false, reason: "invalid_url" };
+  }
+  if (url.protocol !== "https:") return { ok: false, reason: "https_required" };
+  if (url.username || url.password) return { ok: false, reason: "credentials_in_url" };
+  if (!url.hostname) return { ok: false, reason: "invalid_url" };
+  return { ok: true, url: url.toString() };
+}
+
 export async function guardWebhookUrl(
   raw: string,
   allowedHosts: Set<string>,

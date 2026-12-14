@@ -49,7 +49,7 @@ import { decryptUserEnvValue, encryptUserEnvValue } from "../crypto/user-env.js"
 import { sanitizeSessionEvent } from "../events/store.js";
 import { MAX_DELIVERY_ATTEMPTS } from "../notifications/a2a-push-schema.js";
 import { storableJson } from "../notifications/storable-json.js";
-import { httpTransport, type Transport } from "../notifications/transport.js";
+import { answerOf, httpTransport, type Transport } from "../notifications/transport.js";
 import { defaultResolver, guardWebhookUrl, type Resolver } from "../notifications/url-guard.js";
 import { a2aPushAllowedHosts, a2aPushAllowedHostsOnly, a2aPushEnabled } from "./a2a-flags.js";
 import { loadLatestRunOfSession, loadRun, loadRunEvents, loadRunOfSessionMessage } from "./a2a-store.js";
@@ -666,9 +666,9 @@ async function sendOne(row: Claimed, deps: DeliveryDeps, deadline: number): Prom
         headers.authorization = `${config.auth_scheme} ${decryptUserEnvValue(config.auth_credentials_enc)}`;
       }
       const timeoutMs = Math.min(WEBHOOK_TIMEOUT_MS, left());
-      const code = await within((deps.transport ?? httpTransport)({
+      const { code } = answerOf(await within((deps.transport ?? httpTransport)({
         target, headers, body: JSON.stringify(row.payload), timeoutMs,
-      }), timeoutMs);
+      }), timeoutMs));
       if (code >= 200 && code < 300) {
         // Not closed: another claim has the row (this answer came back after the lease); it answers for it.
         if (!await closeRow(row, "delivered_at", String(code))) return false;

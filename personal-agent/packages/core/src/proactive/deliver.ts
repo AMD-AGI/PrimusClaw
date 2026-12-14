@@ -18,7 +18,7 @@ import { answerLang, pickLang } from "../language/detect.js";
 import type { Lang } from "../locales/lang.js";
 import { proactiveLines } from "../locales/proactive-lines.js";
 import type { Conversation, OutMessage, View } from "../ports/surface.js";
-import { ITEM_SOURCE, ASSISTANT_SAID_TYPES } from "../subscriptions/event-types.js";
+import { ITEM_SOURCE, ASSISTANT_SAID_TYPES, SERVICE_NOTICE } from "../subscriptions/event-types.js";
 import { clip } from "../text/plain.js";
 import { clientLocaleOf, noRequestScope } from "../ports/request-scope.js";
 import { pyRstrip, pyStrip } from "../text/py-text.js";
@@ -26,6 +26,7 @@ import { replyParts } from "../turn/answer-parts.js";
 import type { ProactiveDeps, RemoteAskRequest } from "./deps.js";
 import { EXPIRES_KEY, REMOTE_SAID, finishedAt, turnAckOf, type AnsweredInChat } from "./events.js";
 import { remoteAskExpiry, zoneOf } from "./quiet.js";
+import { serviceNoticeMarkdown } from "./service-notice.js";
 import { noteCard } from "../remote/views.js";
 import { parseOptions } from "../remote/options.js";
 import { SHOWN_WHOLE } from "../remote/terminal-asks.js";
@@ -128,6 +129,12 @@ export class Deliveries {
       for (const part of this.deps.remote.saidParts(str(event["label"]) || "A remote agent", str(event["text"]))) {
         await conversation.send({ body: { type: "rich", markdown: part, lead: false }, aiGenerated: true });
       }
+      return true;
+    }
+    if (type === SERVICE_NOTICE) {
+      await conversation.send({
+        body: { type: "rich", markdown: serviceNoticeMarkdown(event), lead: false, bareLinks: false },
+      });
       return true;
     }
     if (await this.answerLostTurn(userId, conversation, event)) {

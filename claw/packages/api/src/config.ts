@@ -579,6 +579,29 @@ export const NOTIFY_WEBHOOK_ALLOWED_HOSTS = env("NOTIFY_WEBHOOK_ALLOWED_HOSTS");
 // even though they resolve to a private address. The only hosts where http is
 // accepted.
 export const MCP_SERVER_ALLOWED_HOSTS = env("MCP_SERVER_ALLOWED_HOSTS");
+// The entry through which a platform service notifies named people (`routes/notifications.ts`). Needs
+// CLAW_NOTIFICATIONS_ENABLED and the identity client as well; off, the routes do not exist.
+export const CLAW_NOTIFY_ENTRY_ENABLED = envBool("CLAW_NOTIFY_ENTRY_ENABLED", false);
+
+/** The entry's callers, limits and retention, read on every call (`notifications/service-notices.ts`). */
+export function serviceNoticeSettings(): {
+  audience: string; callers: string; retentionDays: number; callsPerMinute: number; perSourcePerHour: number; allSourcesPerHour: number;
+} {
+  // Read per call, so not through `envInt`, which records a refused value each time it is read: a bad value is the default.
+  const int = (key: string, fallback: number, bounds: IntSettingBounds): number => {
+    const setting = readIntSetting(process.env[key], { wholeNumbersOnly: true, ...bounds });
+    return setting && !("problem" in setting) ? setting.value : fallback;
+  };
+  return {
+    audience: env("CLAW_NOTIFY_CALLER_AUDIENCE", "claw-api"),
+    // JSON: [{"client_id": "...", "sources": ["..."]}]. Blank or malformed: no caller is accepted.
+    callers: env("CLAW_NOTIFY_CALLERS"),
+    retentionDays: int("CLAW_NOTIFY_RETENTION_DAYS", 7, { min: 2, max: 90 }),
+    callsPerMinute: int("CLAW_NOTIFY_CALLS_PER_MINUTE", 60, { min: 1, max: 100_000 }),
+    perSourcePerHour: int("CLAW_NOTIFY_RECIPIENT_PER_SOURCE_PER_HOUR", 20, { min: 1, max: 100_000 }),
+    allSourcesPerHour: int("CLAW_NOTIFY_RECIPIENT_PER_HOUR", 60, { min: 1, max: 100_000 }),
+  };
+}
 // A run that is not trigger-started is announced only once it ran this long.
 export const NOTIFY_MIN_RUN_SECONDS = envInt("NOTIFY_MIN_RUN_SECONDS", 60);
 // Prefix of the `link` field in a notification, relative to the web UI origin.

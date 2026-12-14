@@ -53,6 +53,7 @@ const DEFAULT_PREFS: Prefs = {
   lang: "",
   langSet: false,
   remoteWindow: "",
+  mutedSources: [],
 };
 
 /** The columns a single preference is written to. */
@@ -65,14 +66,25 @@ type PrefColumn =
   | "brief_trigger_id"
   | "lang"
   | "lang_set"
-  | "remote_window";
+  | "remote_window"
+  | "muted_sources";
+
+/** The muted sources as stored; what is not a list of names reads as none. */
+function sourcesOf(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 export class SqlitePrefsRepository implements PrefsRepository {
   constructor(private readonly ctx: StoreContext) {}
 
   getPrefs(userId: string): Prefs {
     const row = this.ctx.db.get(
-      "SELECT timezone, quiet_enabled, quiet_start, quiet_end, paused_until, brief_trigger_id, lang, lang_set, remote_window " +
+      "SELECT timezone, quiet_enabled, quiet_start, quiet_end, paused_until, brief_trigger_id, lang, lang_set, remote_window, muted_sources " +
         "FROM user_prefs WHERE aad_id = ?",
       userId,
     );
@@ -87,6 +99,7 @@ export class SqlitePrefsRepository implements PrefsRepository {
       lang: col.str(row, "lang"),
       langSet: col.bool(row, "lang_set"),
       remoteWindow: col.str(row, "remote_window"),
+      mutedSources: sourcesOf(col.str(row, "muted_sources")),
     };
   }
 
@@ -114,6 +127,10 @@ export class SqlitePrefsRepository implements PrefsRepository {
 
   setRemoteWindowPref(userId: string, window: string): void {
     if (window === "card" || window === "chat") this.setPref(userId, "remote_window", window);
+  }
+
+  setMutedSources(userId: string, sources: readonly string[]): void {
+    this.setPref(userId, "muted_sources", JSON.stringify([...new Set(sources)].sort()));
   }
 
   setBriefTrigger(userId: string, triggerId: string | null): void {
