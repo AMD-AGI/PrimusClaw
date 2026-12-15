@@ -882,29 +882,44 @@ func pendingWorkloadError(head, phase, text string) error {
 	return fmt.Errorf("%s: phase %s: %s", head, phase, text)
 }
 
-// nodeFromUsage reads the first admin node recorded on a Workload: from
-// status.nodeUsage, else from status.pods.
+// nodeFromUsage reads the admin node of a Workload: the first node of
+// status.nodeUsage, else the node of its live pod in status.pods.
 func nodeFromUsage(obj *unstructured.Unstructured) string {
-	if node := firstNestedString(obj, "nodeUsage", "node"); node != "" {
-		return node
-	}
-	return firstNestedString(obj, "pods", "adminNodeName")
-}
-
-// firstNestedString returns the first non-empty key among the items of status.<list>.
-func firstNestedString(obj *unstructured.Unstructured, list, key string) string {
-	items, found, err := unstructured.NestedSlice(obj.Object, "status", list)
-	if err != nil || !found {
-		return ""
-	}
-	for _, item := range items {
+	usage, _, _ := unstructured.NestedSlice(obj.Object, "status", "nodeUsage")
+	for _, item := range usage {
 		raw, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if value, _, _ := unstructured.NestedString(raw, key); value != "" {
-			return value
+		node, _, _ := unstructured.NestedString(raw, "node")
+		if node != "" {
+			return node
 		}
+	}
+	return nodeFromPods(obj)
+}
+
+// nodeFromPods reads the node of the first live pod in status.pods: a pod with
+// an IP whose phase is not finished. A cluster Workload reports the node
+// clusterAddress does.
+func nodeFromPods(obj *unstructured.Unstructured) string {
+	if roles, ok := clusterRoles(obj); ok {
+		_, node, _ := clusterAddress(obj, roles)
+		return node
+	}
+	pods, _, _ := unstructured.NestedSlice(obj.Object, "status", "pods")
+	for _, item := range pods {
+		pod, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		ip, _ := pod["podIP"].(string)
+		phase, _ := pod["phase"].(string)
+		if ip == "" || phase == "Failed" || phase == "Succeeded" {
+			continue
+		}
+		node, _ := pod["adminNodeName"].(string)
+		return node
 	}
 	return ""
 }
