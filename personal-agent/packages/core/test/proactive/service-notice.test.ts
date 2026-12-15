@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import type { JsonObject } from "../../src/json.js";
+import type { Prefs } from "../../src/ports/store/people.js";
 import { serviceNoticeMarkdown } from "../../src/proactive/service-notice.js";
 import { wantedTypes, SERVICE_NOTICE_TYPES_VERSION } from "../../src/subscriptions/event-types.js";
 import { sentTexts } from "../../../../test-support/assistant/proactive-chat.js";
@@ -129,6 +130,14 @@ it("a notice from a source the person muted is answered muted and not shown; ano
     await w.proactive.handle(ALICE, w.reference, notice({ event_id: "ev-n3", source: "dispatron", title: "other" })),
     "delivered",
   );
+});
+
+it("a preferences store that has no muted sources mutes nothing", async () => {
+  const w = world({ now: at(12) });
+  const getPrefs = w.store.prefs.getPrefs.bind(w.store.prefs);
+  w.store.prefs.getPrefs = (userId) =>
+    Object.fromEntries(Object.entries(getPrefs(userId)).filter(([key]) => key !== "mutedSources")) as unknown as Prefs;
+  assert.equal(await w.proactive.handle(ALICE, w.reference, notice()), "delivered");
 });
 
 it("a source muted while its notice was held is not shown on release, and Claw is told it was muted", async () => {
