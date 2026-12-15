@@ -781,6 +781,25 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Connector and Claw: the card for a subagent's permission prompt was withdrawn within a moment of the main conversation's next prompt or
+  turn end (a message from another session, a scheduled task, a background agent reporting back, the end of a turn) and rewritten to say it
+  had been answered in the terminal, while the prompt was still on the terminal screen, so nothing could answer it from the phone. In one
+  connector's audit 13 of 15 subagent requests ended that way, each within 100 ms of a main-conversation prompt. The connector now records
+  which agent asked (Claude Code's `agent_id`), and the main conversation's `UserPromptSubmit`, `Stop` and `StopFailure` settle only the main
+  conversation's own requests; a subagent's request is settled by its own call's result (`PostToolUse`, `PostToolUseFailure` of that
+  agent), by its own `SubagentStop`, by the end of the conversation, or after the hour. `SubagentStop` is a new approval hook: a connector
+  that installed the approval hooks earlier adds it on its next start (`hooks install --approvals` does it at once). Who ended a request now
+  says what is known: `terminal` only when the call's own result (or Claude Code stopping the hook) showed that the terminal answered it;
+  `moved_on` (new in `permission_resolved.by`) when the agent's turn went on without such a sign, and `session_end` when the conversation
+  ended. Claw marks the card "answered in the terminal" for the first only, and "no longer waiting" for the others. A connector that
+  reports `moved_on` needs this Claw for the card to be marked (an older Claw leaves such a card as it was), so Claw goes first. Codex
+  and Cursor requests are not told apart by agent: a Codex request ended by a new prompt or a turn's end now also reads "no longer
+  waiting", and Cursor's are unchanged.
+- Claw: a conversation open in a terminal whose owner has no assistant to tell was retried at every sweep for as long as it waited (one owner
+  logged 926 `terminal_wait_notice told=false` lines in 9.5 minutes, from every replica). A notice that cannot be told is now tried again
+  after 30 seconds, then after twice as long each time, at most every 15 minutes, kept on the row so that every replica keeps it; it is
+  told as before once the owner has an assistant. Two columns are added to `claw_remote_terminal_waits` (`attempts`, `retry_after`) when
+  the API starts.
 - Claw and personal agent: an image in a forwarded Teams message was uploaded to the assistant's session and named in the message, but the
   router was never shown it, and answered that it could not open the image. The Bot Connector, which a forwarded image is fetched from,
   names no image type, so the file went up as `application/octet-stream`; Claw showed the router only a file whose type is an image type,

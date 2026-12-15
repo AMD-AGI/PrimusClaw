@@ -16,8 +16,16 @@
  * Claude Code does not tell a waiting hook that the terminal answered first (it lets it run on, and ignores what it prints
  * later); it sends SIGTERM only when the answer interrupts the turn. So the same program also runs, without holding anything
  * up (`async`), on the events that follow an answer (`PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`,
- * `SessionEnd`): the first of those for the same call settles the request as answered at the terminal, the card is withdrawn
- * (`permission_resolved` by `terminal`) and the waiting hook is let go.
+ * `StopFailure`, `SubagentStop`, `SessionEnd`): the first of those for the same call settles the request, the card is withdrawn
+ * (`permission_resolved`) and the waiting hook is let go.
+ *
+ * Whose request it is matters. A subagent's hooks carry its `agent_id` (the main conversation's carry none), and a subagent that
+ * runs in the background keeps its own permission dialog on screen across any number of the main conversation's turns. So a request
+ * is settled only by an event of the agent that asked: the main conversation's new prompt or turn end settles the main
+ * conversation's requests and leaves a subagent's alone; a subagent's request is settled by its own call's result, by its own
+ * `SubagentStop`, or by the end of the conversation. Who ended a request says what is known: `terminal` only when the call's own
+ * result (or the hook being stopped) shows the terminal answered it; `moved_on` when the agent's turn went on without any
+ * such sign; `session_end` when the conversation ended. Claw tells the owner "answered in the terminal" for the first only.
  *
  * OpenAI Codex (the `codex` TUI, measured on 0.153.4) has the same `PermissionRequest` hook, for a command, a patch and an MCP
  * tool, but runs it before it shows its own prompt, not alongside it: while the hook waits, the terminal shows only that a hook
@@ -421,6 +429,11 @@ interface Pending {
   input: string;
   /** Cursor: the call's id, which its after-hooks name. */
   toolUseId: string | null;
+  /**
+   * Claude Code: the subagent that asked (its `agent_id`), null for the main conversation. Its events name the agent too, so a
+   * request is settled only by an event of the same agent ({@link ApprovalBroker.settled}).
+   */
+  agentId: string | null;
   mapping: Mapping;
   cards: Card[];
   reply: (r: ConnectorReply) => void;
@@ -432,6 +445,15 @@ const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (isObject(x) 
 
 /** The tools whose input Claude Code changes between the request and the result (answers added, plan injected): matched by name. */
 const MATCH_BY_NAME = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
+/**
+ * Who ended a request that nobody answered at the phone, when the connector does not know that the terminal did: the agent's turn
+ * went on (a new prompt, its end, its subagent's stop). Claw says "no longer waiting" for it, never "answered in the terminal".
+ */
+const SETTLED_MOVED_ON = "moved_on";
+
+/** The subagent a Claude Code hook event is about (`agent_id`); null for the main conversation, whose hooks carry none. */
+const agentIdOf = (raw: Record<string, unknown>): string | null => (typeof raw.agent_id === "string" && raw.agent_id !== "" ? raw.agent_id : null);
 
 /**
  * Holds the requests the hooks are waiting on, one card (or one per question) each, and settles each exactly once: by the
@@ -486,7 +508,9 @@ export class ApprovalBroker {
       once({ v: 1, decision: null, why: "no_card_shape" });
       return () => {};
     }
-    return this.put({ agent, configDir, ref: e.session_id, cwd: e.cwd, tool: e.tool_name, input: canon(e.tool_input), toolUseId: null, mapping, waitMs: this.d.ttlMs }, once, () => done);
+    // A subagent is told apart by its `agent_id` for Claude Code only (the one agent whose hooks are measured to carry it).
+    const agentId = agent === "claude" && e.agent_id ? e.agent_id : null;
+    return this.put({ agent, configDir, ref: e.session_id, cwd: e.cwd, tool: e.tool_name, input: canon(e.tool_input), toolUseId: null, agentId, mapping, waitMs: this.d.ttlMs }, once, () => done);
   }
 
   /**
@@ -507,12 +531,12 @@ export class ApprovalBroker {
     const waitMs = holdMs >= CURSOR_HOLD_MIN_S * 1000 && holdMs <= CURSOR_HOLD_MAX_S * 1000
       ? Math.min(Math.round(holdMs), this.d.ttlMs)
       : Math.min(CURSOR_HOLD_DEFAULT_S * 1000, this.d.ttlMs);
-    return this.put({ agent: "cursor", configDir, ref: e.ref, cwd: e.cwd, tool, input, toolUseId: e.toolUseId, mapping, waitMs }, once, () => done);
+    return this.put({ agent: "cursor", configDir, ref: e.ref, cwd: e.cwd, tool, input, toolUseId: e.toolUseId, agentId: null, mapping, waitMs }, once, () => done);
   }
 
   /** Open (or find) the conversation's Claw session, put the request's cards on it and wait for them to be settled. */
   private async put(
-    q: { agent: HookAgent; configDir: string; ref: string; cwd: string; tool: string; input: string; toolUseId: string | null; mapping: Mapping; waitMs: number },
+    q: { agent: HookAgent; configDir: string; ref: string; cwd: string; tool: string; input: string; toolUseId: string | null; agentId: string | null; mapping: Mapping; waitMs: number },
     once: (r: ConnectorReply) => void, isDone: () => boolean,
   ): Promise<() => void> {
     const { mapping } = q;
@@ -529,7 +553,7 @@ export class ApprovalBroker {
     const sid = opened.sessionId;
     this.started(sid, q.ref, title, q.agent, q.cwd);
     const p: Pending = {
-      id: randomUUID(), ref: q.ref, sessionId: sid, tool: q.tool, input: q.input, toolUseId: q.toolUseId, mapping,
+      id: randomUUID(), ref: q.ref, sessionId: sid, tool: q.tool, input: q.input, toolUseId: q.toolUseId, agentId: q.agentId, mapping,
       cards: mapping.cards.map((spec) => ({ actionId: randomUUID(), spec, chosen: null })),
       reply: once,
       timer: setTimeout(() => this.settle(p, null, "timeout"), q.waitMs),
@@ -548,7 +572,7 @@ export class ApprovalBroker {
         ...(c.spec.questionCount ? { question_index: c.spec.questionIndex, question_count: c.spec.questionCount } : {}),
       });
     }
-    this.d.audit("approval_requested", { session_id: sid, ref: q.ref, agent: q.agent, tool: q.tool, actions: p.cards.map((c) => c.actionId) });
+    this.d.audit("approval_requested", { session_id: sid, ref: q.ref, agent: q.agent, tool: q.tool, ...(q.agentId ? { agent_id: q.agentId } : {}), actions: p.cards.map((c) => c.actionId) });
     // The hook went away (SIGTERM: the terminal's answer interrupted the turn): settled as answered there.
     return () => this.settle(p, null, "terminal");
   }
@@ -582,8 +606,11 @@ export class ApprovalBroker {
   }
 
   /**
-   * An event that follows an answer in the terminal. A tool's result settles the waiting request for the same call; a new
-   * prompt, a turn's end or the session's end settles every request of that conversation.
+   * An event that follows an answer in the terminal. It settles only the requests of the agent it is about: a subagent's events name
+   * it (`agent_id`), the main conversation's do not, and a request is the main conversation's or one subagent's. A tool's result
+   * settles the waiting request for the same call (answered at the terminal); a new prompt or a turn's end settles that agent's
+   * requests (its turn went on, so none of them waits any more); a subagent's stop settles that subagent's; the session's end
+   * settles every request of the conversation.
    */
   settled(raw: Record<string, unknown>, from: { agent?: HookAgent; configDir?: string; tty?: unknown } = {}): void {
     if (!isObject(raw)) return;
@@ -592,13 +619,22 @@ export class ApprovalBroker {
     const ref = raw.session_id;
     const event = raw.hook_event_name;
     const mine = [...this.pending.values()].filter((p) => p.ref === ref);
+    // Whose event it is (Claude Code only, as for the request: put()). Null is the main conversation, and then only its own requests count.
+    const who = (from.agent ?? "claude") === "claude" ? agentIdOf(raw) : null;
+    const own = mine.filter((p) => p.agentId === who);
     if (event === "PostToolUse" || event === "PostToolUseFailure" || event === "PermissionDenied") {
       const tool = typeof raw.tool_name === "string" ? raw.tool_name : "";
       const input = canon(raw.tool_input);
-      const hit = mine.find((p) => p.tool === tool && p.input === input) ?? (MATCH_BY_NAME.has(tool) ? mine.find((p) => p.tool === tool) : undefined);
-      if (hit) this.settle(hit, null, "terminal");
-    } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure" || event === "SessionEnd") {
-      for (const p of mine) this.settle(p, null, "terminal");
+      const hit = own.find((p) => p.tool === tool && p.input === input) ?? (MATCH_BY_NAME.has(tool) ? own.find((p) => p.tool === tool) : undefined);
+      // The call ran (or failed after it started): someone allowed it at the terminal. A denial is the auto mode classifier's, not an answer.
+      if (hit) this.settle(hit, null, event === "PermissionDenied" ? SETTLED_MOVED_ON : "terminal");
+    } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure") {
+      for (const p of own) this.settle(p, null, SETTLED_MOVED_ON);
+    } else if (event === "SubagentStop") {
+      // Only a subagent's own request: the event of a stop that names none settles nothing.
+      if (who !== null) for (const p of own) this.settle(p, null, SETTLED_MOVED_ON);
+    } else if (event === "SessionEnd") {
+      for (const p of mine) this.settle(p, null, "session_end");
     }
     if (event === "Stop" || event === "StopFailure" || event === "SessionEnd") {
       try { this.d.terminalEnded?.({ agent: from.agent ?? "claude", configDir: from.configDir ?? "", ref, event }); } catch { /* a report of the end never costs the hook its answer */ }

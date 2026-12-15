@@ -290,6 +290,11 @@ export async function ensureRemoteAgentSchema(client: pg.PoolClient): Promise<vo
       PRIMARY KEY (connector_id, agent_id, ref)
     )
   `);
+  // A notice that could not be told (nobody to say it through, or the store failed) is tried again no sooner than `retry_after`, after
+  // `attempts` failures: each wait doubles (`terminal-waits.ts`), so a conversation nobody can be told about is not retried every sweep.
+  await client.query(`ALTER TABLE claw_remote_terminal_waits
+    ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ`);
   // Whether each connector's events get through, as it reports and as Claw answered it, and what its owner was told (`delivery-health.ts`).
   await client.query(`
     CREATE TABLE IF NOT EXISTS claw_remote_delivery_health (
