@@ -388,6 +388,10 @@ roots = ["~/work"]
 # tmux_cli = "tmux"             # the tmux command used to type (default: tmux, from PATH)
 ```
 
+`terminal_answer = false`, a line of its own at the top of `agents.toml` (before the first `[[agents]]`), keeps the connector from
+pressing a key on a permission prompt left on a terminal's screen when its card is answered on the phone (see "Questions asked in a
+terminal"); it is on by default and needs `terminal_input` too.
+
 Each entry also says, for a conversation a terminal holds open, what Claude Code says that terminal is doing (`activity`:
 `working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed" or
 "permission prompt", and `waiting_on`, the tool calls it has no result for as a phone card would say them, such as
@@ -658,6 +662,24 @@ directory only you can enter).
   session nobody watches that stopped at one is not left waiting for a terminal nobody looks at. Claude Code blocks a safety-check
   dialog itself after about two minutes ("to avoid holding up an unattended session"), so that card is worth answering at once;
   it is withdrawn when the turn ends. Codex's bypass mode (approval policy `never`) is still left alone.
+- **The prompt still on the terminal's screen.** Claude Code takes the hook's decision and closes its own dialog. When a card is answered
+  on the phone and the dialog is still on the screen a moment later (a subagent's prompt, a hard prompt bypass mode keeps), and the
+  terminal is a tmux pane, the connector presses the one key of the option you chose, then reads the screen again to see that the prompt
+  went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure). It
+  does so only for a `Bash` command, only for *Yes* (once, also when you chose *Always allow this session*) or *No*, only in a pane that
+  tmux proves runs the process that asked (found through the hook's own process, not the session registry), and only when the screen
+  shows the permission prompt for exactly that request: its title (a subagent's names its agent), the whole command and nothing else of
+  its own, the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number.
+  Competing requests are counted by the pane the key would go to, not by conversation (after `/clear` or `/resume` a different session
+  shows its prompts in the same pane): a newer ask that may run in that pane, another conversation being the last to have asked there,
+  or an identical command pending, opening, just answered, or dropped (timed out, hook gone, session closed, or answered here with its
+  prompt left on the screen) with no sign yet that its prompt is gone (its call's result, its agent's stop or next prompt, the session's end, or a read of the pane with no dialog on it) for
+  any conversation that may be in it, presses nothing. Known limit: what the connector remembers of dropped requests lives in its memory, so
+  a connector restart forgets it, and a prompt left on a screen across a restart is not counted as a competitor afterwards.
+  Any doubt presses nothing and says so (answer it at the terminal); a prompt that went by itself is not mentioned. Every key pressed is
+  in the audit log (`terminal_answer_send` before it, `terminal_answer` after, with the request, the answer and the result, never the
+  command). It types nothing else, ever. On by default; `terminal_answer = false` at the top of `agents.toml` turns it off, and so does
+  `terminal_input = false` on the agent that reads that Claude config directory.
 - **Nothing is approved unseen.** A card carries the request whole (credentials masked). One too long for that (over 12 KB
   as JSON) is shown cut and offers only the options that turn it down; it is approved at the terminal.
 - **Which conversations.** Only sessions with a person at the terminal. The folder must be inside the roots of the agent that

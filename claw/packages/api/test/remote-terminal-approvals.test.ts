@@ -19,6 +19,9 @@
  *      as resolved so the channel marks it; one asked and answered in one batch is never put to the user; a closed session closes it
  *   T4b a request the agent moved on from (`moved_on`: a new prompt, a turn's end, a subagent's stop) is marked no longer waiting, never
  *      answered in the terminal
+ *   T4c what the connector did about the prompt left on the terminal's screen after a card was answered on the phone (`terminal_prompt`:
+ *      answered, still showing, unsure, send failed) is said beside the card as a line; a prompt that went by itself, or a result nobody
+ *      says, is not; never in place of the message that tells of the wait; nothing with the owner's approvals off
  *   T5 one conversation asking many times in a minute: the first five are put one by one, then one message says how many wait, once
  *   T6 new terminal sessions are limited per minute on their own
  *   T7 a terminal's request goes whole on its card (kind, input, which question): one too large keeps only the options that refuse,
@@ -263,6 +266,42 @@ describe("approvals from terminals", { skip }, () => {
     assert.deepEqual([got[1].remote.kind, got[1].remote.resolved], ["resolved", { action_id: "act-1", by: "moved_on" }]);
     assert.equal(got[1].text, "（这个请求不再等待回答）");
     assert.doesNotMatch(JSON.stringify(got[1]), /已在终端里回答/);
+  });
+
+  test("T4c what the connector did about the prompt left on the terminal's screen is said beside the card; a prompt that went by itself is not", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe(alice.userId);
+    const cid = await machine("alice", "laptop");
+    const sid = (await open("alice", cid, "conv-1")).body.data.session_id as string;
+    await events("alice", cid, sid, [started, ask("act-1")]);
+    const item = await remoteItem(sid);
+    const before = (await pushed(item.item_id)).length;
+    const prompt = (data: Recorded): [string, Recorded] => ["terminal_prompt", { actionId: "act-1", answer: "allow", ...data }];
+    // Answered on the phone, then the connector pressed the key of the option on the terminal's own prompt.
+    await events("alice", cid, sid, [resolved("act-1", "phone", "o0"), prompt({ result: "answered", option: "Yes" })]);
+    let got = await pushed(item.item_id);
+    assert.equal(got.length, before + 1, JSON.stringify(got.map((g) => g.text)));
+    assert.equal(got.at(-1)!.text, "（已替你在终端屏幕上按了「Yes」，提示已消失）");
+    assert.equal(got.at(-1)!.remote.kind, "needs_you");
+    assert.equal(got.at(-1)!.remote.ask, undefined, "a line, not a card");
+    await events("alice", cid, sid, [prompt({ result: "still_showing", option: "No", answer: "deny" })]);
+    await events("alice", cid, sid, [prompt({ result: "unsure", why: "other_text" })]);
+    await events("alice", cid, sid, [prompt({ result: "send_failed" })]);
+    got = await pushed(item.item_id);
+    assert.deepEqual(got.slice(before + 1).map((g) => g.text), [
+      "（我在终端屏幕上按了「No」，但提示还在：请到终端里回答）",
+      "（终端屏幕上还有这个请求的提示，但我没法确认就是它，没有按任何键：请到终端里回答）",
+      "（终端屏幕上的提示还在，我没能按键：请到终端里回答）",
+    ]);
+    // A result it does not say (the prompt went by itself, nothing matched, an event of a later connector) is no message.
+    for (const result of ["cleared", "unrelated", "no_such_result", ""]) await events("alice", cid, sid, [prompt({ result })]);
+    assert.equal((await pushed(item.item_id)).length, got.length);
+    // None of them takes the place of the message that tells of the item's wait.
+    assert.equal(await filed(item.item_id), 1);
+    // With the owner's approvals off nothing is said.
+    await call("alice", "PUT", "/v1/remote-agents/approvals", { enabled: false });
+    await events("alice", cid, sid, [prompt({ result: "answered", option: "Yes" })]);
+    assert.equal((await pushed(item.item_id)).length, got.length);
   });
 
   test("T7 a terminal's request goes whole: its kind, what it would do, and which question of several it is", async () => {
