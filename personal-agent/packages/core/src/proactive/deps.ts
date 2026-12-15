@@ -5,6 +5,7 @@
 import type { RequestScope } from "../ports/request-scope.js";
 import type { DirectChat } from "../direct-chat/direct-chat.js";
 import type { JsonObject } from "../json.js";
+import type { ServiceNoticeReleaseState } from "../protocol.js";
 import type { ClawWorkItemsPort } from "../ports/claw/index.js";
 import type { Clock } from "../ports/clock.js";
 import type { Logger } from "../ports/logger.js";
@@ -89,6 +90,15 @@ export interface ProactiveDeps {
   readonly replyWindowSeconds: number;
   readonly clock: Clock;
   readonly logger: Logger;
+  /**
+   * Tell Claw that a service's notice this chat held was sent since (or muted meanwhile), with the person's own Claw key.
+   * Absent: not told (Claw keeps the person's state as held).
+   */
+  readonly reportNoticeState?: (
+    userId: string,
+    notificationId: string,
+    state: ServiceNoticeReleaseState,
+  ) => Promise<void>;
   /** A run's event as a card may show it (`publicRunEvent` bound to the public-error service): internal errors withheld. */
   readonly publicEvent: (event: JsonObject) => JsonObject;
   /** The bot's display name in this deployment (`Settings.botName`). */

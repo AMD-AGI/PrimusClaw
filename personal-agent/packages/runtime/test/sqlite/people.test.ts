@@ -31,6 +31,7 @@ test("preferences default, and each setting changes only itself", () => {
     lang: "",
     langSet: false,
     remoteWindow: "",
+    mutedSources: [],
   });
   prefs.setQuiet("aad-a", ["23:00", "07:30"]);
   prefs.setTimezone("aad-a", "Europe/Berlin");
@@ -38,6 +39,7 @@ test("preferences default, and each setting changes only itself", () => {
   prefs.setBriefTrigger("aad-a", "t-1");
   prefs.setRemoteWindowPref("aad-a", "card");
   prefs.setRemoteWindowPref("aad-a", "nonsense");
+  prefs.setMutedSources("aad-a", ["pulse", "dispatron", "pulse"]);
   assert.deepEqual(prefs.getPrefs("aad-a"), {
     timezone: "Europe/Berlin",
     quietEnabled: true,
@@ -48,11 +50,14 @@ test("preferences default, and each setting changes only itself", () => {
     lang: "",
     langSet: false,
     remoteWindow: "card",
+    mutedSources: ["dispatron", "pulse"],
   });
   prefs.setQuiet("aad-a", null);
   prefs.setPausedUntil("aad-a", null);
   assert.equal(prefs.getPrefs("aad-a").quietEnabled, false);
   assert.equal(prefs.getPrefs("aad-a").pausedUntil, null);
+  prefs.setMutedSources("aad-a", []);
+  assert.deepEqual(prefs.getPrefs("aad-a").mutedSources, []);
   assert.equal(prefs.getTimezone("aad-a"), "Europe/Berlin");
   prefs.setLang("aad-b", "zh");
   assert.equal(prefs.getTimezone("aad-b"), DEFAULT_TIMEZONE);

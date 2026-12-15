@@ -10,15 +10,18 @@
  * `packages/api/src/assistant/holds.ts` and `packages/api/src/routes/notification-subscriptions.ts`.
  */
 import { ASSISTANT_EVENT_TYPES, type AssistantEventPayload, type AssistantItemSnapshot } from "./assistant-events.js";
+import { SERVICE_NOTICE_EVENT_TYPE, type ServiceNoticePayload } from "./service-notices.js";
 
 export const NOTIFICATION_RUN_EVENT_TYPES = ["run.completed", "run.failed", "approval.requested"] as const;
 export type NotificationEventType = (typeof NOTIFICATION_RUN_EVENT_TYPES)[number];
 
 /**
  * Every type a subscription may list. A new subscription gets `run.completed` and `run.failed` unless it names its own;
- * `approval.requested` and the assistant's events have to be asked for.
+ * `approval.requested`, the assistant's events and `service.notice` have to be asked for.
  */
-export const NOTIFICATION_SUBSCRIPTION_EVENT_TYPES = [...NOTIFICATION_RUN_EVENT_TYPES, ...ASSISTANT_EVENT_TYPES] as const;
+export const NOTIFICATION_SUBSCRIPTION_EVENT_TYPES = [
+  ...NOTIFICATION_RUN_EVENT_TYPES, ...ASSISTANT_EVENT_TYPES, SERVICE_NOTICE_EVENT_TYPE,
+] as const;
 
 /**
  * What started a run, which narrows run events (`trigger`, `long_run`), and `assistant_item`: an `approval.requested`
@@ -102,4 +105,4 @@ export interface HeldQuestion {
 }
 
 /** Everything a subscription can be posted. */
-export type OutboundPayload = NotificationPayload | AssistantEventPayload;
+export type OutboundPayload = NotificationPayload | AssistantEventPayload | ServiceNoticePayload;

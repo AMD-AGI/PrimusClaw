@@ -20,9 +20,12 @@ export type DecisionScenario = (typeof DECISION_SCENARIOS)[number];
 /** `off`: nothing is asked. `shadow`: asked beside the existing path, only compared. `live`: the answer is used. */
 export type DecisionMode = "off" | "shadow" | "live";
 
-/** The gateway refuses a choice whose option has no description, so a description is required. */
+/**
+ * The gateway refuses a choice whose option has no description, so a description is required, and refuses `criteria` on a
+ * yes/no question, so what yes and no mean goes in its instructions.
+ */
 export type DecisionQuestion =
-  | { type: "noul"; instructions: string; criteria?: { true?: string; false?: string } }
+  | { type: "noul"; instructions: string }
   | { type: "choice"; instructions?: string; criteria: Readonly<Record<string, string>> }
   | { type: "score"; instructions?: string; criteria: readonly string[] };
 

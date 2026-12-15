@@ -5,7 +5,12 @@
  * Which event types and sources a person's subscription asks for, best first (teams_agent/subscriptions.py `_wanted`), and the
  * `types_version` each is recorded as.
  */
-import { ASSISTANT_EVENT_TYPES, NOTIFICATION_RUN_EVENT_TYPES, NOTIFICATION_SOURCES } from "../protocol.js";
+import {
+  ASSISTANT_EVENT_TYPES,
+  NOTIFICATION_RUN_EVENT_TYPES,
+  NOTIFICATION_SOURCES,
+  SERVICE_NOTICE_EVENT_TYPE,
+} from "../protocol.js";
 
 /** The event types Claw gives a subscription that asks for none in particular. */
 export const SUBSCRIPTION_BASE_TYPES: readonly string[] = NOTIFICATION_RUN_EVENT_TYPES.filter((t) =>
@@ -28,6 +33,10 @@ export const ASSISTANT_SUBSCRIPTION_TYPES: readonly string[] = [...SUBSCRIPTION_
 export const ASSISTANT_TYPES_VERSION = 1;
 /** `types_version` of a subscription that also has the approvals of work items. */
 export const APPROVALS_TYPES_VERSION = 2;
+/** `types_version` of a subscription that also has the notices platform services send the person (`service.notice`). */
+export const SERVICE_NOTICE_TYPES_VERSION = 3;
+/** A notice a platform service sent the person through Claw. */
+export const SERVICE_NOTICE = SERVICE_NOTICE_EVENT_TYPE;
 
 /** One rung of what a subscription asks for: its types, its sources (undefined: whatever it has) and the version recorded. */
 export interface WantedTypes {
@@ -47,11 +56,22 @@ function same(a: WantedTypes, b: WantedTypes): boolean {
 
 /**
  * What a subscription asks for with the assistant on, best first; the next is taken when Claw refuses one (400): a Claw from before
- * the work items' approvals, or before `assistant.action` (asked only for people whose every message the assistant understands).
+ * the services' notices, before the work items' approvals, or before `assistant.action` (asked only for people whose every message
+ * the assistant understands).
  */
 export function wantedTypes(understood: boolean): WantedTypes[] {
   const action = understood ? [ASSISTANT_ACTION] : [];
   const ladder: WantedTypes[] = [
+    {
+      types: [...ASSISTANT_SUBSCRIPTION_TYPES, ...action, APPROVAL_EVENT, SERVICE_NOTICE],
+      sources: APPROVAL_SOURCES,
+      version: SERVICE_NOTICE_TYPES_VERSION,
+    },
+    {
+      types: [...ASSISTANT_SUBSCRIPTION_TYPES, APPROVAL_EVENT, SERVICE_NOTICE],
+      sources: APPROVAL_SOURCES,
+      version: SERVICE_NOTICE_TYPES_VERSION,
+    },
     {
       types: [...ASSISTANT_SUBSCRIPTION_TYPES, ...action, APPROVAL_EVENT],
       sources: APPROVAL_SOURCES,

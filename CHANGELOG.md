@@ -115,6 +115,80 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Connector and Claw: answering an approval card on the phone also answers the permission prompt still on the terminal's screen. Claude
+  Code takes the approval hook's decision and closes its own dialog; when the dialog is still there a moment after the card was answered (a
+  subagent's prompt, a hard prompt bypass mode keeps) and the terminal is a tmux pane, the connector presses the one key of the option the
+  person chose and reads the screen again, and the chat says what it did beside the card (`terminal_prompt`, new: pressed and gone,
+  pressed and still there, unsure, could not press; a prompt that went by itself is not mentioned). It acts only for a `Bash` command and
+  *Yes* (once) or *No*, in a pane tmux proves runs the process that asked (found through the approval hook's own pid, which now goes
+  with the question, not through the session registry), and only when the screen shows the permission prompt for exactly that request
+  (its title, the whole command and nothing else of its own, the same on two reads, an option whose words are `Yes` or start with `No`,
+  pressed by its number, and no other request that may be in that pane, of any conversation, is pending, opening, just answered, dropped with its prompt
+  possibly still on the screen (timed out, hook gone, session closed, or answered with its prompt left there), or asked since, and the request's conversation is still the last to have asked there); any doubt presses nothing and says so (what the connector remembers of dropped requests is kept in its memory: a restart forgets it). Every key pressed is audited (`terminal_answer_send`, `terminal_answer`).
+  On by default; `terminal_answer = false` in `agents.toml`, or `terminal_input = false` on the agent, turns it off. An older Claw keeps
+  the new event and says nothing; an older connector never sends it.
+- Claw: a notification entry for platform services, off by default (`CLAW_NOTIFY_ENTRY_ENABLED`, with
+  `CLAW_NOTIFICATIONS_ENABLED`). `POST /v1/notifications` takes one notice (source, event type, title, body, fields,
+  https links) for up to 100 named people and `GET /v1/notifications/{id}` reads each recipient's state (`pending`,
+  `delivered`, `held`, `muted`, `unreachable`, `rate_limited`, `failed`). A caller is a service's own identity-provider
+  access token for `CLAW_NOTIFY_CALLER_AUDIENCE` with scope `claw.notify` (`sub` equal to `client_id`, no `act`), listed with
+  the sources it may send in `CLAW_NOTIFY_CALLERS`; the token works on these routes only. A token with `gid` or `bid` is
+  refused, and with `CLAW_IDENTITY_TOKEN_INTROSPECT` on each call asks the provider, which must know the token as an active
+  `client_token`. Notices go through the outbox as
+  the new event type `service.notice`, to subscriptions that list it, and the outbox reads the receiver's small
+  `{"status"}` answer for that type. Limits per caller and source (`CLAW_NOTIFY_CALLS_PER_MINUTE`) and per person
+  (`CLAW_NOTIFY_RECIPIENT_PER_SOURCE_PER_HOUR`, `CLAW_NOTIFY_RECIPIENT_PER_HOUR`); `dedupe_key` per caller and source, kept
+  `CLAW_NOTIFY_RETENTION_DAYS` (7). New tables `claw_service_notices` and `claw_service_notice_recipients`, created only with
+  the entry on, and the `service_notice_sweeper` background loop. The router gains `notifications_read`, which reads a
+  person's own notices back as quoted data and marks the turn (prompt section `router-notices-v1`). A person's chat app that
+  held a notice reports it later with the person's own key (`POST /v1/notifications/{id}/recipients/me/state`, `delivered`
+  or `muted`, only from `held`). Personal-agent subscribes to `service.notice` (subscription types version 3; a Claw that
+  does not know it keeps version 2), shows a notice as a plain card with every character literal and only its own https
+  links as links (a rich message may now say `bareLinks: false`, and Teams then links no URL written in its text), holds it through quiet
+  hours and a pause and reports it when released, and answers `muted` for a source the person muted (new `user_prefs`
+  column `muted_sources`; the command to set it is not in this change).
+- Claw: an app run's events (`appEvent`) also carry `task_id`, equal to `app_task_id`, so `GET /v1/tasks/{id}/events`
+  streams them for the run; before, that stream dropped them. Additive: the event's identity stays
+  `(app_task_id, epoch, event.id)`, and a Brain older than this release sends events without it. See
+  `claw/docs/run-api.md`, "Events of an app run". The stream of every task outside a DAG, not only an app run, now
+  includes events that name the task itself (its `exec_complete` among them); before, it forwarded none. A reader that
+  stops reading has its stream closed once 4 MiB is queued for it, and reconnects to a new snapshot.
+- Claw: `app.manifest_digest` on `GET /v1/tasks/{id}` and `GET /v1/runs`, the `sha256:` digest of the manifest an app run
+  was admitted with (overrides applied, secrets as the run's placeholder), canonicalized per RFC 8785. The stored manifest's
+  `container.image` is now the image the run runs (`resources.image` when given), so the digest covers it; it does not
+  cover the rest of the request's `resources` (`gpus`, `cpu`, `memory_gi`, `workspace`, `sandbox_workspace`, `grant`) or
+  `input`. Stored at
+  admission in a new column, `claw_app_runs.manifest_digest`, which the API adds at start (`ADD COLUMN IF NOT EXISTS`, no
+  backfill); a run admitted before it has the digest computed from its stored manifest when read. See `claw/docs/run-api.md`.
+- Claw: the deep GitHub review can approve a large pull request, which it could only comment on before. Every changed file needed its own
+  `coverage` entry and any skipped one refused an approval, so a pull request of 380 files (#979) was commented, and one of 600 or more
+  files has a list longer than even the 32768-token retry of #1026 can carry. A `coverage` entry of `gh_review_submit` may now be `{group,
+  status, note}` instead of `{path, status}`: `group` is a glob over the path from the repository root (`*`, `**`, `?`) or a directory, and
+  `note` (required) says how the files were covered. Only tests, documentation, generated, vendored and lock files may be grouped, with at
+  most 50 groups in a review (the risk rules' own `isTest` and `isDoc`, and fixed lists of generated and vendored paths, in `coverage.ts`);
+  every other changed file, source code, configuration and CI included, still needs an entry of its own, and so does anything that decides
+  who controls the repository or is released, and every manifest (workflows, an action's definition wherever it is, CODEOWNERS, review and agent instructions, Dockerfiles,
+  Makefiles, `package.json`), whatever its name looks like. A group that matches one of those (a file moved into a test directory from
+  source code counts as the source file), or no file at all, is refused as `coverage_group_refused` with the files named, and covers
+  nothing. A reviewed group lets an approval through and a skipped one stops it, as a skipped file does, and an entry that cannot be read is
+  never taken as reviewed by a group; the posted review lists its groups under "Reviewed as groups". A new tool, `gh_review_add_coverage`,
+  takes `coverage` (at most 300 entries a call) and inline `comments` and `non_blocking` notes (under a review name, `review`) ahead of the
+  final `gh_review_submit`, so that no call has to carry the whole review; the review carries the comments when `gh_review_submit` is given
+  the same name as `staged_review` (`restart_coverage` and `restart_comments` take entries back). `gh_review_submit` uses what was sent
+  ahead with what it is given and checks all of it again. What is kept is per review run (one session's review of one head commit),
+  idempotent (an entry sent again changes nothing), kept whole or not at all, and not read after 7 days. `gh_pr_get` counts the files a
+  group could take in `coverage.groupable`, and the deep review instructions say to group tests and documents and to send a change of about
+  50 files or more in batches. Schema: one new table, `claw_github_review_drafts`, created by `initDb` while the review is enabled. The
+  review tools gain a sixth tool (`gh_review_add_coverage`) and `coverage` entries gain `group`; a review that sends one `coverage` entry
+  per file in one call works as before. A held approval of a deep review now also records the digest of the change its coverage was checked
+  against (in the held review's JSON, no schema change), and its confirmation is posted only against that change: if the same head commit
+  comes with another diff by then (the base branch changed), the confirmation is `stale` (`coverage_stale`) and nothing is posted; a held
+  review of an earlier release has no digest and is posted as before. The hidden run marker of a posted review is now a digest of the
+  review's own words and inline comments instead of the whole body as posted (which also carries the notes the finding check kept and what
+  coverage says), so a retry finds its review however those differ by then; the digest of the whole body that earlier releases wrote is
+  still looked for, and a posted review carries a second hidden line (`claw-review:asked`) with the digest of its comments as they were
+  asked for, so that a retry finds it however the diff has moved their quoted lines since. Needs no setting, no Helm value and no newer
+  Brain.
 - Claw: code changes, `POST /v1/code-changes`. A change names a repository at a full commit id, a brief, input files
   (each with its sha256) and the paths it may change (`[]` is a review that changes nothing, `"/"` is every path). Each
   attempt is a session bound to the repository with one run: Brain checks the commit out detached, places the input files
@@ -216,8 +290,22 @@ release version, and its `appVersion` stays `latest`.
   has no file roots, and envd answers `GET /api/metrics` to such a token. The Router exports the newest sample of each
   sandbox in its cluster on `/metrics`, one series per sandbox Pod (`sandbox_cpu_used_percent`,
   `sandbox_memory_used_bytes`, `sandbox_gpu_busy_percent` and others, labelled by `sandbox_id`, `namespace`, `pod` and
-  `user_id`, and `sandbox_usage_list_failed`) for the Sandbox CRs of its session store and the sandbox Workload Pods, in
-  its admitted namespaces, whose Workload id label equals their session id.
+  `user_id`, and `sandbox_usage_list_failed`) for the Sandbox CRs of its session store whose Pod is running and ready
+  and the sandbox Workload Pods, in its admitted namespaces, whose Workload id label equals their session id.
+- Agent Sandbox: idle sandbox observation (observe only; no sandbox is reclaimed). envd serves `GET /api/activity` to
+  the Router's sealed token: the time of the last API request other than monitor reads, the requests in flight, the
+  tracked user processes and `trackingLost`, the panes of its tmux server that run something other than a shell and
+  their last output, and the last 5-second sample with CPU above 0.1 cores, any GPU above 5% busy or network above
+  50 KiB/s. The leader controlplane, with `SANDBOX_IDLE_RECLAIM` `observe` (the default; `off` stops it), reads every
+  envd Pod of each running E2B sandbox each minute, across clusters through the data-plane hop, and logs `idle reclaim
+  candidate` for a sandbox idle for its template's `sessionTimeout` (default 30 minutes, `SANDBOX_IDLE_TIMEOUT`; `0s`
+  turns it off for the template) in 3 consecutive sweeps. Any activity signal of any Pod, a Pod that cannot be read or
+  an envd without the endpoint keeps the sandbox busy; sandboxes with `primus-claw/` metadata are not judged. A template
+  spec may set `sessionTimeout` at its top. The observer logs each candidate with every Pod's signals, a candidate
+  that turns busy again with the busy signal, a candidate that cannot be read, a candidate that ends with the grant end
+  reason, and one summary per sweep. Metrics `sandbox_idle_seconds`, `sandbox_idle_candidates`,
+  `sandbox_idle_candidates_total`, `sandbox_idle_candidates_resumed_total` and `sandbox_idle_candidates_ended_total`
+  (by `reason`), and `sandbox_idle_read_failures`.
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node
@@ -705,6 +793,56 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Connector and Claw: the card for a subagent's permission prompt was withdrawn within a moment of the main conversation's next prompt or
+  turn end (a message from another session, a scheduled task, a background agent reporting back, the end of a turn) and rewritten to say it
+  had been answered in the terminal, while the prompt was still on the terminal screen, so nothing could answer it from the phone. In one
+  connector's audit 13 of 15 subagent requests ended that way, each within 100 ms of a main-conversation prompt. The connector now records
+  which agent asked (Claude Code's `agent_id`), and the main conversation's `UserPromptSubmit`, `Stop` and `StopFailure` settle only the main
+  conversation's own requests; a subagent's request is settled by its own call's result (`PostToolUse`, `PostToolUseFailure` of that
+  agent), by its own `SubagentStop`, by the end of the conversation, or after the hour. `SubagentStop` is a new approval hook: a connector
+  that installed the approval hooks earlier adds it on its next start (`hooks install --approvals` does it at once). Who ended a request now
+  says what is known: `terminal` only when the call's own result (or Claude Code stopping the hook) showed that the terminal answered it;
+  `moved_on` (new in `permission_resolved.by`) when the agent's turn went on without such a sign, and `session_end` when the conversation
+  ended. Claw marks the card "answered in the terminal" for the first only, and "no longer waiting" for the others. A connector that
+  reports `moved_on` needs this Claw for the card to be marked (an older Claw leaves such a card as it was), so Claw goes first. Codex
+  and Cursor requests are not told apart by agent: a Codex request ended by a new prompt or a turn's end now also reads "no longer
+  waiting", and Cursor's are unchanged.
+- Claw: a conversation open in a terminal whose owner has no assistant to tell was retried at every sweep for as long as it waited (one owner
+  logged 926 `terminal_wait_notice told=false` lines in 9.5 minutes, from every replica). A notice that cannot be told is now tried again
+  after 30 seconds, then after twice as long each time, at most every 15 minutes, kept on the row so that every replica keeps it; it is
+  told as before once the owner has an assistant. Two columns are added to `claw_remote_terminal_waits` (`attempts`, `retry_after`) when
+  the API starts.
+- Claw and personal agent: an image in a forwarded Teams message was uploaded to the assistant's session and named in the message, but the
+  router was never shown it, and answered that it could not open the image. The Bot Connector, which a forwarded image is fetched from,
+  names no image type, so the file went up as `application/octet-stream`; Claw showed the router only a file whose type is an image type,
+  or whose type is missing and whose name is an image name. The personal agent now sends a pasted image with the media type its bytes say
+  (`image/png`, `image/jpeg`, `image/gif` or `image/webp`; it already refused any other bytes), and Claw takes the generic
+  `application/octet-stream` as no type, so such a file is shown by its image name (a pasted image with no name is called `image-<n>.<ext>`
+  from its bytes). Any other type still decides whatever the name says, and Brain still reads the bytes before it shows an image. A personal agent
+  older than this fix is mended by Claw alone. Needs no newer peer.
+- Agent Sandbox: a synchronous create (`POST /sandboxes`, `POST /v2/sandboxes`) is no longer refused with `400 invalid_sandbox` for a
+  `agent-sandbox.io/pending-timeout` of 3541 seconds or more. The refusal added with the synchronous create wait (#1027) rejected every
+  create that sets such a pending timeout under the default `--max-create-wait` of 3600 seconds, among them the 3599 and 3600 that
+  Hyperloom always sends. The Router now holds a synchronous create open for its pending timeout plus 60 seconds whatever the value, and one
+  that sets none or carries an idempotency key for one day plus 60 seconds (the control plane ends every wait at the pending timeout of its
+  sandbox, so this is reached only when it does not answer). `--max-create-wait` and the chart value `router.config.maxCreateWaitSeconds`
+  are gone: the flag is accepted and ignored, and the control plane no longer refuses to start with a value below 10 minutes. The ingress in
+  front of the Router still cuts a call open longer than its own timeout, now 3720 seconds in the chart (`publicIngress`, `upstreamIngress`
+  and `deploy/scripts/install.sh`, 3600 before), which fits the 3599 and 3600 of Hyperloom: an existing release keeps its annotations until
+  they are set again, and for a pending timeout above 3660 seconds they need the pending timeout plus 60 seconds to get `503 pending_timeout`
+  and not the ingress's `504`. Needs nothing of Claw or the personal agent. See `sandbox/docs/E2B.md`, "Synchronous create".
+
+- Agent Sandbox: a download or other streamed response from a sandbox that broke part-way reached the client as a complete response.
+  When the Router lost the upstream body after it had started the response (a hop's idle timeout cut it, the sandbox ended, the
+  connection was reset), `httputil.ReverseProxy` aborts the handler with `http.ErrAbortHandler` so that the client sees the failure,
+  but the Router's recovery middleware (`gin.RecoveryWithWriter`) took that panic for a dead client, logged it and let the handler
+  return. `net/http` then sent the end of the chunked response, or the end of the HTTP/2 stream, and a file read from `/files`,
+  which carries no `Content-Length`, ended in a clean EOF and a truncated file that nothing could tell from a whole one. The Router
+  now passes `http.ErrAbortHandler` on to `net/http` after logging it, so the connection is closed (or the HTTP/2 stream reset) and
+  the client's read fails; any other panic is handled as before. On a cross-cluster path both Routers, the managing one and the
+  cluster's, need the fix. The log line and its masking of `X-Access-Token` are unchanged. Needs no setting, no Helm value and
+  nothing of Claw or the personal agent.
+
 - Claw and personal agent: a reviewer whose GitHub connection GitHub refused (a 401 or 403 on every read of their pull requests, for
   example an organization that has not authorized the "GitHub CLI" device-flow application) was told to the person who asked for a review
   that GitHub or the identity service was "temporarily unavailable", and a model asked how to mend it wrote steps of its own (an
@@ -752,6 +890,25 @@ release version, and its `appVersion` stays `latest`.
   limit is now the larger of `STREAM_IDLE_TIMEOUT_MS` and `STREAM_FIRST_BYTE_TIMEOUT_MS` (600 s unless set); every other block keeps
   `STREAM_IDLE_TIMEOUT_MS`. A call that needs more than 32768 tokens still ends the turn: this does not shorten what a review has to say
   about a pull request with more than about 600 changed files. Needs no setting, no Helm value and no newer API.
+
+- Agent Sandbox: a synchronous create (`POST /sandboxes`, `POST /v2/sandboxes`) that waits for a sandbox on a cold node is no
+  longer cut by the Router after 10 minutes with `504 upstream_timeout`. The Router held every call to the Workload Manager for
+  at most 10 minutes, but a sandbox may stay pending for its pending timeout (the template's `pendingTimeoutSec`, or
+  `agent-sandbox.io/pending-timeout`, up to a day): the sandbox was still being placed when the caller was told the create
+  timed out, and repeating the create with the same idempotency key was cut at 10 minutes again. The Router now holds a
+  synchronous create open for its `agent-sandbox.io/pending-timeout` plus 60 seconds (never less than 10 minutes), and one that
+  sets none, whose template wait the Router does not see, or that carries an idempotency key (it may replay a sandbox still
+  being placed, whose wait is not the pending timeout the replay was sent with), up to the new `--max-create-wait` (chart value
+  `router.config.maxCreateWaitSeconds`, default 3600 seconds, the timeout of the chart's ingress). Every other call keeps its 10 minutes, an async create
+  (`agent-sandbox.io/async: "true"`) included. Incompatible for a synchronous create that sets a pending timeout above 3540
+  seconds (the maximum less 60 seconds): it is now refused at once with `400 invalid_sandbox`, which names the largest value that
+  fits, where before it was accepted and cut at 10 minutes. Lower the pending timeout, or create with
+  `agent-sandbox.io/async: "true"`. A template whose `pendingTimeoutSec` is above the maximum still ends at the maximum with `504`.
+  The Router now reads the body of an E2B create to find its metadata, so a body larger than 1 MiB is refused with
+  `413 invalid_sandbox`, and one that takes longer than 15 seconds to arrive with `408 request_timeout` (the Workload Manager
+  read a request for 15 seconds at most before). The control plane refuses to start with a `--max-create-wait` below 10 minutes
+  (600 seconds), since a synchronous create is held open for 10 minutes at the least. Needs nothing of Claw or the personal
+  agent. See `sandbox/docs/E2B.md`, "Synchronous create".
 
 - Connector: a terminal that began a turn and ended it while a heartbeat was looking at what holds the conversations stayed `working` on the
   phone (and what Claw sent to it waited for a turn that was not running) until the next heartbeat. The heartbeat described the conversation

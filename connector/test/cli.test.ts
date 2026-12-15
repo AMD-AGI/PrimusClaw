@@ -836,7 +836,7 @@ describe("init and hooks: the Claude Code session hooks", () => {
       assert.match(a.text(), /installed the approval hooks in .*settings\.json: questions Claude Code asks in a terminal also go to your chat/);
       assert.doesNotMatch(a.text(), /Add them\?|run: claw-connector hooks/, "no question and no command");
       assert.equal(sessionCmds(d).length, 2);
-      assert.equal(approvalCmds(d).length, 7, "PermissionRequest, PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop, StopFailure, SessionEnd");
+      assert.equal(approvalCmds(d).length, 8, "PermissionRequest, PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop, StopFailure, SubagentStop, SessionEnd");
       assert.ok(approvalCmds(d).every((c) => c.includes(`--socket '${path.join(a.c.dirs.state, "approvals.sock")}'`)), "they talk to this connector's socket");
       assert.ok(hookCommands(d).includes("mine.sh"), "the user's own hook is still there");
       assert.equal(JSON.parse(fs.readFileSync(settings(d), "utf8")).model, "opus");
@@ -864,7 +864,7 @@ describe("init and hooks: the Claude Code session hooks", () => {
     assert.match(a.text(), /session hooks are already in/);
     assert.match(a.text(), /installed the approval hooks/);
     assert.equal(sessionCmds(dir).length, 2);
-    assert.equal(approvalCmds(dir).length, 7);
+    assert.equal(approvalCmds(dir).length, 8);
     assert.ok(hookCommands(dir).includes("mine.sh"));
   });
 
@@ -876,7 +876,7 @@ describe("init and hooks: the Claude Code session hooks", () => {
     assert.match(a.text(), /installed the Claude Code session hooks/);
     assert.match(a.text(), /installed the approval hooks/);
     assert.equal(sessionCmds(dir).length, 2);
-    assert.equal(approvalCmds(dir).length, 7);
+    assert.equal(approvalCmds(dir).length, 8);
     const only = tmpdir();
     const onlyDir = claudeDir(only);
     const o = ctx(only, { hookScript: stand(), approvalHookScript: standApproval(), ask: async () => assert.fail("--hooks must not ask") });
@@ -1005,6 +1005,6 @@ describe("init and hooks: the Claude Code session hooks", () => {
     const m = ctx(fresh, { hookScript: stand(), approvalHookScript: standApproval(), env: { PATH: bin, CLAUDE_CONFIG_DIR: path.join(fresh, "claude-config") } });
     assert.equal(await main(["hooks", "install"], m.c), EXIT.ok, m.errText());
     assert.equal(sessionCmds(path.join(fresh, "claude-config")).length, 2);
-    assert.equal(approvalCmds(path.join(fresh, "claude-config")).length, 7);
+    assert.equal(approvalCmds(path.join(fresh, "claude-config")).length, 8);
   });
 });

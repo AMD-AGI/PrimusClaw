@@ -202,3 +202,85 @@ test("what a chat said is never logged: only how many messages went into a turn"
     ],
   );
 });
+
+// --- the deployment's defaults: 30 messages, 4 hours (pinned with literals, not with DEFAULT_GROUP_CONTEXT) ---------------------
+
+test("with the defaults a chat keeps its newest 30 messages: the 30th still fits, the 31st drops the first", () => {
+  const { context } = setup();
+  for (let n = 1; n <= 30; n += 1) context.record(said(`m${String(n)}`));
+  assert.equal(context.count("g-1"), 30);
+  assert.equal(lines(context.background("g-1"))[0]?.split(": ")[1], "m1");
+  context.record(said("m31"));
+  const kept = lines(context.background("g-1")).map((l) => l.split(": ")[1]);
+  assert.equal(kept.length, 30);
+  assert.equal(kept[0], "m2");
+  assert.equal(kept.at(-1), "m31");
+  assert.equal(context.count("g-1"), 30);
+});
+
+test("with the defaults a message 4 hours old is shown, one 4 hours and a millisecond old is gone, and a sweep drops the chat", async () => {
+  const { context, clock } = setup();
+  context.record(said("old"));
+  await clock.advance(14_400_000 - 1); // (4 hours less a millisecond)
+  assert.equal(context.count("g-1"), 1);
+  await clock.advance(1); // (4 hours)
+  assert.equal(context.count("g-1"), 1);
+  await clock.advance(1); // (4 hours and a millisecond)
+  assert.equal(context.count("g-1"), 0);
+  assert.equal(context.background("g-1"), "");
+  assert.equal(context.size, 1); // (kept until the sweep: the timer's job)
+  context.sweep();
+  assert.equal(context.size, 0);
+});
+
+test("the age drop and the count drop work together: what aged out is gone, and of what is inside the window the newest 30 stay", async () => {
+  const { context, clock } = setup();
+  const names = (chat: string): (string | undefined)[] => lines(context.background(chat)).map((l) => l.split(": ")[1]);
+  for (let n = 1; n <= 10; n += 1) context.record(said(`old${String(n)}`, { chat: "g-1" }));
+  for (let n = 1; n <= 10; n += 1) context.record(said(`old${String(n)}`, { chat: "g-2" }));
+  await clock.advance(14_400_001); // (the ten of each chat are now 4 hours and a millisecond old)
+  for (let n = 1; n <= 35; n += 1) {
+    context.record(said(`new${String(n)}`, { chat: "g-1" })); // (35 inside the window: the count binds)
+    if (n <= 20) context.record(said(`new${String(n)}`, { chat: "g-2" })); // (20 inside the window: the age binds)
+    await clock.advance(60_000);
+  }
+  const first = names("g-1");
+  assert.equal(first.length, 30);
+  assert.equal(first[0], "new6");
+  assert.equal(first.at(-1), "new35");
+  const second = names("g-2");
+  assert.equal(second.length, 20); // (not 30: the old ten are not in it, though the count would have let them in)
+  assert.equal(second[0], "new1");
+  assert.equal(second.at(-1), "new20");
+});
+
+test("what a chat said stays in memory: the store is only asked whether the chat turned it off, and never written to", async () => {
+  const { store, clock } = setup();
+  const asked: string[] = [];
+  const written: string[] = [];
+  const context = new GroupContext({
+    settings: { ...DEFAULT_GROUP_CONTEXT, granted: true },
+    clock,
+    mask: (t) => t,
+    off: {
+      contextOff: (chat) => {
+        asked.push(chat);
+        return store.groupContext.contextOff(chat);
+      },
+      setContextOff: (chat, off) => {
+        written.push(`${chat}:${String(off)}`);
+        store.groupContext.setContextOff(chat, off);
+      },
+    },
+    log: new RecordingLogger(),
+  });
+  for (let n = 1; n <= 31; n += 1) context.record(said(`m${String(n)}`));
+  context.edit("g-1", "m-none", "edited");
+  context.background("g-1");
+  await clock.advance(14_400_001);
+  context.sweep();
+  assert.ok(asked.length > 0);
+  assert.deepEqual(written, []); // (only /context off writes: the switch, never a message)
+  context.turnOff("g-1");
+  assert.deepEqual(written, ["g-1:true"]);
+});

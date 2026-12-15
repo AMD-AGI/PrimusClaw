@@ -13,7 +13,7 @@ import { parseWorkItem } from "../../src/assistant/item-of.js";
 import { ClawError } from "../../src/claw/errors.js";
 import type { WorkItem } from "../../src/claw/model.js";
 import {
-  APPROVALS_TYPES_VERSION,
+  SERVICE_NOTICE_TYPES_VERSION,
   ASSISTANT_SUBSCRIPTION_TYPES,
   ASSISTANT_TYPES_VERSION,
 } from "../../src/subscriptions/event-types.js";
@@ -152,7 +152,7 @@ it("a user whose platform id is not known stays on sessions until it is", async 
   assert.equal(w.store.links.needsClawUserId(ALICE), true);
   assert.equal(
     w.store.notifySubs.notifyTypesVersion(ALICE),
-    APPROVALS_TYPES_VERSION,
+    SERVICE_NOTICE_TYPES_VERSION,
     "(the subscription alone is not enough)",
   );
   w.clawIds.set("ak-alice", "u-alice"); // SaFE answers: the next message fills the id in, and goes to the assistant

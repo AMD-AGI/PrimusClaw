@@ -107,7 +107,7 @@ export async function reviewEnv(
   over: {
     actor?: Partial<ReviewActor>; cred?: Partial<ResolvedCredential>; reviewed?: boolean; approved?: boolean;
     /** What a review item adds to the service (`continuationOf`, `recordPosted`, `sessionStopped`). */
-    deps?: Pick<ReviewDeps, "continuationOf" | "recordPosted" | "sessionStopped" | "completeFindingCheck">;
+    deps?: Pick<ReviewDeps, "continuationOf" | "recordPosted" | "sessionStopped" | "completeFindingCheck" | "decisions" | "logger">;
     /**
      * `auto` (the default): a review submitted without `coverage` is given one that reviewed every changed file of the fake pull request,
      * so a test about another gate is not refused for coverage. `strict` passes the arguments as the test wrote them.
@@ -116,7 +116,7 @@ export async function reviewEnv(
   } = {},
 ): Promise<ReviewEnv> {
   const pg = (shared ??= new PGlite());
-  await pg.exec("DROP TABLE IF EXISTS claw_github_audit, claw_github_confirmations, claw_github_review_settings, claw_github_write_locks, claw_sessions, claw_session_events");
+  await pg.exec("DROP TABLE IF EXISTS claw_github_audit, claw_github_confirmations, claw_github_review_settings, claw_github_write_locks, claw_github_review_drafts, claw_sessions, claw_session_events");
   await pg.exec("CREATE TABLE claw_sessions (session_id TEXT PRIMARY KEY, user_id TEXT, config JSONB DEFAULT '{}'::jsonb, deleted_at TIMESTAMPTZ)");
   // The columns of infra/db.ts that the review reads: a session's sub-agent runs (`subagentEnd`), as the event consumer stores them.
   await pg.exec(`CREATE TABLE claw_session_events (id SERIAL PRIMARY KEY, event_id TEXT NOT NULL, session_id TEXT NOT NULL, UNIQUE (event_id, session_id),

@@ -71,6 +71,11 @@ func (s *Server) e2bAccessGate(c *gin.Context) {
 		return
 	}
 	rewriteExtFiles(c.Request)
+	if s.dp.managing != "" {
+		s.serveTicketAccess(c, sandboxID, token)
+		c.Abort()
+		return
+	}
 	if s.grants == nil {
 		writeGate(c, http.StatusServiceUnavailable, "sandbox_unavailable", "grant service is not configured")
 		c.Abort()
@@ -87,16 +92,7 @@ func (s *Server) e2bAccessGate(c *gin.Context) {
 		c.Abort()
 		return
 	}
-	rawPath := c.Request.URL.Path
-	if c.Request.URL.RawQuery != "" {
-		rawPath += "?" + c.Request.URL.RawQuery
-	}
-	if !e2b.SealedAllows(c.Request.Method, rawPath, ref.Sealed, ref.Inputs, ref.Outputs) {
-		writeGate(c, http.StatusForbidden, "sealed_denied", "path is outside the sealed allow-list")
-		c.Abort()
-		return
-	}
-	if ref.Sealed && e2b.FilesystemRPC(c.Request.URL.Path) && !sealedFilesystemCall(c, c.Request.URL.Path, ref) {
+	if !sealedAllows(c, c.Request.URL.Path, ref) {
 		c.Abort()
 		return
 	}

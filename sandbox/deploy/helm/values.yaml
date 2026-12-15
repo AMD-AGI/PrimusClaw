@@ -87,6 +87,10 @@ controlplane:
     # The policy role must match the role of existing owner records.
     # A quota field left out keeps the built-in value; one left out of an owners
     # entry comes from the default or admin quota of that user.
+    # On an upstream-only Router behind router.upstreamIngress with
+    # router.config.enableAuth, introspectUrl and tokenUrl that are both empty
+    # are https://<router.upstreamIngress.host>/oauth/introspect and
+    # https://<router.upstreamIngress.host>/oauth/token.
     identity:
       introspectUrl: ""
       # tokenUrl is the identity provider token endpoint. An identity-key sandbox
@@ -264,19 +268,23 @@ router:
       higress.io/ignore-path-case: "false"
       higress.io/proxy-body-size: "0"
       higress.io/proxy-buffering: "off"
-      higress.io/proxy-read-timeout: "3600"
-      higress.io/proxy-send-timeout: "3600"
-      higress.io/timeout: "3600"
+      higress.io/proxy-read-timeout: "3720"
+      higress.io/proxy-send-timeout: "3720"
+      higress.io/timeout: "3720"
       nginx.ingress.kubernetes.io/proxy-body-size: "0"
       nginx.ingress.kubernetes.io/proxy-buffering: "off"
-      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-      nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "3720"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "3720"
   # Ingress on a remote cluster for the hops of the managing Router. host is
   # the managing host, which the managing ingress keeps when it forwards
   # /<clusterId>/ here. It requires router.config.clusterId and
   # router.config.upstreamPublicKeySecret. invocations also routes
   # /v1/namespaces/ for code interpreter invocations; it requires
   # router.config.upstreamOnly or router.config.namespaceSelector.
+  # An upstream-only Router with this Ingress also serves the E2B data plane of
+  # its own sandboxes to clients in its cluster: it asks the managing Router at
+  # https://<host> to check the access token (SANDBOX_MANAGING_URL), and the
+  # traffic stays in the cluster.
   upstreamIngress:
     enabled: false
     name: agent-sandbox-upstream
@@ -286,13 +294,13 @@ router:
     annotations:
       higress.io/proxy-body-size: "0"
       higress.io/proxy-buffering: "off"
-      higress.io/proxy-read-timeout: "3600"
-      higress.io/proxy-send-timeout: "3600"
-      higress.io/timeout: "3600"
+      higress.io/proxy-read-timeout: "3720"
+      higress.io/proxy-send-timeout: "3720"
+      higress.io/timeout: "3720"
       nginx.ingress.kubernetes.io/proxy-body-size: "0"
       nginx.ingress.kubernetes.io/proxy-buffering: "off"
-      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-      nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "3720"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "3720"
   extraEnv: []
 
 # ── Workload Manager (merged into controlplane; only config/extraEnv are consumed) ──

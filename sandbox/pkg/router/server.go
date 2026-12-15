@@ -100,6 +100,9 @@ type Server struct {
 	egressHosts []string
 	egressMu    sync.Mutex
 	egressCache map[string]cachedEgress
+	// tickets caches verified data-plane tickets by sandbox id and access token hash.
+	ticketMu sync.Mutex
+	tickets  map[string]cachedTicket
 
 	// Readiness edge tracking, so the log records transitions rather than every
 	// probe. Guarded because readiness is served concurrently.
@@ -131,7 +134,6 @@ func New(
 		cfg:   cfg,
 		store: st,
 	}
-
 	s.sessionManager = NewSessionManager(st)
 
 	// Initialize JWT manager — reconcile the RSA key pair with the Router
@@ -178,8 +180,8 @@ func (s *Server) proxyExtTemplatesToWM(c *gin.Context) {
 // - Control-plane routes (session list, templates, policy) are reverse-proxied to Workload Manager.
 func (s *Server) setupRoutes() {
 	s.engine = gin.New()
-	// The default recovery dumps request headers and masks only Authorization.
-	s.engine.Use(gin.RecoveryWithWriter(cmdlog.RedactingWriter(gin.DefaultErrorWriter)))
+	// Recovers panics, and lets an aborted response abort the client's too.
+	s.engine.Use(routerRecovery(gin.DefaultErrorWriter))
 	s.engine.Use(metricsMiddleware())
 	// E2B data plane. Runs before other routes and only when both headers are set.
 	s.engine.Use(s.e2bAccessGate)
@@ -313,6 +315,9 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID", s.proxyE2B)
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
 	s.engine.PUT("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
+	// Data-plane ticket for the cluster Router of a sandbox. The caller holds
+	// the sandbox access token, not an API key.
+	s.engine.POST(dataPlaneTicketRoute, s.handleDataPlaneTicket)
 }
 
 // namespaceAdmissionMiddleware rejects a request without a session ID whose

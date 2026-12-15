@@ -10,7 +10,11 @@ import { it } from "node:test";
 
 import { ALICE, AssistantWorld, BOB } from "../../../../test-support/assistant/assistant-world.js";
 import { ClawError } from "../../src/claw/errors.js";
-import { APPROVAL_SOURCES, APPROVALS_TYPES_VERSION } from "../../src/subscriptions/event-types.js";
+import {
+  APPROVAL_SOURCES,
+  APPROVALS_TYPES_VERSION,
+  SERVICE_NOTICE_TYPES_VERSION,
+} from "../../src/subscriptions/event-types.js";
 import { RETRY_SECONDS, UPGRADE_RETRY_SECONDS } from "../../src/subscriptions/subscriptions.js";
 import type { FakeClawSubscriptions } from "../../../../test-support/assistant/subscription-fakes.js";
 
@@ -20,6 +24,7 @@ const APPROVAL_SUBSCRIPTION_TYPES = [
   "assistant.say",
   "work_item.needs_you",
   "approval.requested",
+  "service.notice",
 ];
 
 /** Claw answers `list` (or `updateTypes`) with `error` while the switch returned is on; the call is still counted. */
@@ -60,7 +65,7 @@ it("a subscription made before gets one patch and keeps its secret", async () =>
   await w.say("hello");
   const row = aliceRow(w);
   assert.deepEqual([row.event_types, row.sources], [APPROVAL_SUBSCRIPTION_TYPES, APPROVAL_SOURCES]);
-  assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), APPROVALS_TYPES_VERSION);
+  assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), SERVICE_NOTICE_TYPES_VERSION);
   assert.deepEqual(w.store.notifySubs.getNotifySub(ALICE), made);
   assert.equal(w.store.notifySubs.notifySubByRoute(made.route)?.secret, row.secret);
   assert.deepEqual(w.heard(), ["hello"], "the very message that found it behind");
@@ -91,7 +96,7 @@ it("a subscription claw no longer knows is made again at once", async () => {
   w.advance(UPGRADE_RETRY_SECONDS + 1);
   await w.say("one"); // looked at: gone; made again, with the types, and that very message goes to the assistant
   assert.notEqual(w.store.notifySubs.getNotifySub(ALICE)?.route, oldRoute);
-  assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), APPROVALS_TYPES_VERSION);
+  assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), SERVICE_NOTICE_TYPES_VERSION);
   assert.deepEqual(w.heard(), ["one"]);
   assert.equal(w.subsClaw.rows.size, 1);
 });
@@ -162,7 +167,7 @@ it("claw not answering the look does not take the user off the assistant", async
   w.advance(UPGRADE_RETRY_SECONDS + 1);
   await w.say("hello");
   assert.deepEqual(w.heard(), ["hello"]);
-  assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), APPROVALS_TYPES_VERSION);
+  assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), SERVICE_NOTICE_TYPES_VERSION);
 });
 
 for (const fault of ["no notifications on Claw (404)", "Claw refuses the types (400)"]) {
@@ -183,9 +188,27 @@ for (const fault of ["no notifications on Claw (404)", "Claw refuses the types (
     w.advance(UPGRADE_RETRY_SECONDS + 1);
     await w.say("two");
     assert.deepEqual(w.heard(), ["two"]);
-    assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), APPROVALS_TYPES_VERSION);
+    // (the Claw rolled back does not know the services' notices either: it takes the rung below)
+    assert.equal(
+      w.store.notifySubs.notifyTypesVersion(ALICE),
+      fault.startsWith("no") ? SERVICE_NOTICE_TYPES_VERSION : APPROVALS_TYPES_VERSION,
+    );
   });
 }
+
+it("a Claw that does not know the services' notices refuses that rung, and the subscription takes the one below", async () => {
+  const w = await AssistantWorld.start({ assistant: false });
+  w.subsClaw.knownTypes.delete("service.notice");
+  w.turn(true);
+  w.advance(UPGRADE_RETRY_SECONDS + 1);
+  await w.say("hello");
+  assert.deepEqual(
+    aliceRow(w).event_types,
+    APPROVAL_SUBSCRIPTION_TYPES.filter((t) => t !== "service.notice"),
+  );
+  assert.equal(w.store.notifySubs.notifyTypesVersion(ALICE), APPROVALS_TYPES_VERSION);
+  assert.deepEqual(w.heard(), ["hello"]);
+});
 
 it("lazy creation for a user linked before", async () => {
   const w = await AssistantWorld.start({ assistant: false, link: false });

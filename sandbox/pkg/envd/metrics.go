@@ -29,6 +29,12 @@ const (
 	metricsCapacity = 720
 	// unlimitedMemory is the cgroup v1 limit value above which memory is unbounded.
 	unlimitedMemory = int64(1) << 60
+	// activeCPUCores is the CPU use, in cores, above which a sample is active.
+	activeCPUCores = 0.1
+	// activeGPUBusyPct is the busy percent of any GPU above which a sample is active.
+	activeGPUBusyPct = 5
+	// activeNetBytesPerSec is the network rate above which a sample is active.
+	activeNetBytesPerSec = 50 * 1024
 )
 
 // metricsSource holds the filesystem roots the sampler reads.
@@ -37,6 +43,7 @@ type metricsSource struct {
 	drmRoot    string
 	devDRI     string
 	meminfo    string
+	netDev     string
 	workspace  string
 }
 
@@ -47,6 +54,7 @@ func defaultMetricsSource(workspace string) metricsSource {
 		drmRoot:    "/sys/class/drm",
 		devDRI:     "/dev/dri",
 		meminfo:    "/proc/meminfo",
+		netDev:     "/proc/net/dev",
 		workspace:  workspace,
 	}
 }
@@ -57,15 +65,23 @@ type cpuReading struct {
 	at    time.Time
 }
 
+// netReading is a cumulative network byte counter and the time it was read.
+type netReading struct {
+	bytes int64
+	at    time.Time
+}
+
 // metricsSampler samples container resource usage and keeps the recent samples.
 type metricsSampler struct {
-	src  metricsSource
-	now  func() time.Time
-	mu   sync.Mutex
-	ring []e2bapi.SandboxMetric
-	next int
-	full bool
-	last *cpuReading
+	src        metricsSource
+	now        func() time.Time
+	mu         sync.Mutex
+	ring       []e2bapi.SandboxMetric
+	next       int
+	full       bool
+	last       *cpuReading
+	lastNet    *netReading
+	lastActive time.Time
 }
 
 // newMetricsSampler returns a sampler over src with an empty history.
@@ -93,21 +109,39 @@ func (m *metricsSampler) sample() {
 	now := m.now()
 	cpuCount := m.src.cpuCount()
 	usage, cpuOK := m.src.cpuUsage()
+	netBytes, netOK := m.src.netBytes()
 	m.mu.Lock()
-	prev := m.last
+	prev, prevNet := m.last, m.lastNet
+	m.last, m.lastNet = nil, nil
 	if cpuOK {
 		m.last = &cpuReading{usage: usage, at: now}
-	} else {
-		m.last = nil
+	}
+	if netOK {
+		m.lastNet = &netReading{bytes: netBytes, at: now}
 	}
 	m.mu.Unlock()
+	if netOK && prevNet != nil {
+		if elapsed := now.Sub(prevNet.at).Seconds(); elapsed > 0 && float64(netBytes-prevNet.bytes)/elapsed > activeNetBytesPerSec {
+			m.markActive(now)
+		}
+	}
 	if prev == nil || !cpuOK {
 		return
 	}
 	pct := 0.0
 	if elapsed := now.Sub(prev.at); elapsed > 0 && cpuCount > 0 && usage >= prev.usage {
-		pct = float64(usage-prev.usage) / float64(elapsed) / float64(cpuCount) * 100
+		cores := float64(usage-prev.usage) / float64(elapsed)
+		if cores > activeCPUCores {
+			m.markActive(now)
+		}
+		pct = cores / float64(cpuCount) * 100
 		pct = math.Min(math.Round(pct*100)/100, 100)
+	}
+	gpus := m.src.gpus()
+	for _, g := range gpus {
+		if g.BusyPct > activeGPUBusyPct {
+			m.markActive(now)
+		}
 	}
 	memUsed, memTotal, memCache := m.src.memory()
 	diskUsed, diskTotal := diskUsage(m.src.workspace)
@@ -121,7 +155,7 @@ func (m *metricsSampler) sample() {
 		MemCache:      memCache,
 		DiskUsed:      diskUsed,
 		DiskTotal:     diskTotal,
-		GPUs:          m.src.gpus(),
+		GPUs:          gpus,
 	}
 	m.mu.Lock()
 	m.ring[m.next] = point
@@ -130,6 +164,20 @@ func (m *metricsSampler) sample() {
 		m.full = true
 	}
 	m.mu.Unlock()
+}
+
+// markActive records at as the time of the last active sample.
+func (m *metricsSampler) markActive(at time.Time) {
+	m.mu.Lock()
+	m.lastActive = at
+	m.mu.Unlock()
+}
+
+// lastActiveAt returns the time of the last active sample, zero when none.
+func (m *metricsSampler) lastActiveAt() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastActive
 }
 
 // samples returns the stored samples whose time is within [start, end], oldest
@@ -291,6 +339,34 @@ func (src metricsSource) gpus() []e2bapi.GPUMetric {
 		out = append(out, e2bapi.GPUMetric{Index: i, BusyPct: float64(busy), VRAMUsed: used, VRAMTotal: total})
 	}
 	return out
+}
+
+// netBytes returns the bytes received and sent on every interface but loopback.
+func (src metricsSource) netBytes() (int64, bool) {
+	f, err := os.Open(src.netDev)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	var total int64
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		name, counters, found := strings.Cut(sc.Text(), ":")
+		if !found || strings.TrimSpace(name) == "lo" {
+			continue
+		}
+		fields := strings.Fields(counters)
+		if len(fields) < 9 {
+			continue
+		}
+		rx, rxErr := strconv.ParseInt(fields[0], 10, 64)
+		tx, txErr := strconv.ParseInt(fields[8], 10, 64)
+		if rxErr != nil || txErr != nil {
+			continue
+		}
+		total += rx + tx
+	}
+	return total, true
 }
 
 // readString returns the trimmed content of path, or "" when it cannot be read.

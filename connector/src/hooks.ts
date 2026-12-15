@@ -293,8 +293,8 @@ export { TERMINALS_DIR };
 /**
  * The approval hooks, installed only when asked for (`hooks install --approvals`): `PermissionRequest` hands a question the
  * terminal is asking to the connector and waits for the owner's answer (Claude Code shows its own dialog meanwhile, so the hook
- * may wait as long as the question is open); the others run in the background (`async`) and only tell the connector that the
- * terminal answered. `SessionEnd` cannot run in the background and has about a second, which is plenty for one local write.
+ * may wait as long as the question is open); the others run in the background (`async`) and only tell the connector what the
+ * terminal did since (an answer, a new prompt, the end of a turn, of a subagent). `SessionEnd` cannot run in the background and has about a second, which is plenty for one local write.
  */
 export const APPROVAL_HOOKED = [
   { event: "PermissionRequest", arg: "ask", timeout: 3600, async: false },
@@ -304,6 +304,8 @@ export const APPROVAL_HOOKED = [
   { event: "Stop", arg: "settled", timeout: 5, async: true },
   // A turn that ended on an API error (Claude Code runs it instead of `Stop`): told to the owner like a finished one.
   { event: "StopFailure", arg: "settled", timeout: 5, async: true },
+  // A subagent finished (`Stop` is the main conversation's only): the permission request it left on the phone is over (approvals.ts).
+  { event: "SubagentStop", arg: "settled", timeout: 5, async: true },
   { event: "SessionEnd", arg: "settled", timeout: 1, async: false },
 ] as const;
 

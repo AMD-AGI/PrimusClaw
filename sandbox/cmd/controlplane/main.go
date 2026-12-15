@@ -135,6 +135,7 @@ func main() {
 	var deprecatedSessionTimeout time.Duration
 	var namespaceSelector string
 	var deprecatedEnableIdleGC bool
+	var deprecatedMaxCreateWait time.Duration
 
 	routerPort = 8080
 	wmPort = 8081
@@ -166,6 +167,10 @@ func main() {
 			"so endpoints and the gateway drop the replica before the listener closes")
 	flag.DurationVar(&routerCfg.ShutdownTimeout, "shutdown-timeout", router.DefaultShutdownTimeout,
 		"After the shutdown delay, how long in-flight Router requests may run before they are closed")
+	// The wait of a synchronous create follows its pending timeout. The flag is
+	// kept so that a deployment that still passes it does not CrashLoop on flag.Parse.
+	flag.DurationVar(&deprecatedMaxCreateWait, "max-create-wait", 0,
+		"Deprecated and ignored: a synchronous create is held open for its pending timeout plus 60s")
 	flag.DurationVar(&stopGrace, "shutdown-stop-grace", defaultStopGrace,
 		"After the Router has drained, how long the Workload Manager and controllers may take to stop. "+
 			"terminationGracePeriodSeconds must cover preStop + shutdown-delay + shutdown-timeout + this")
@@ -406,7 +411,8 @@ func main() {
 	}
 
 	// Sandbox idle-GC is not wired: Brain reclaim (GET /api/jobs + idle window)
-	// owns sandbox lifetime. LastActivity is not refreshed for GC.
+	// owns sandbox lifetime. LastActivity is not refreshed for GC. The idle
+	// observer judges the other E2B sandboxes from envd's activity reports.
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		log.Error("unable to set up health check", "error", err)
@@ -465,6 +471,10 @@ func main() {
 		log.Error("dataplane upstream-only config failed", "error", err)
 		os.Exit(1)
 	}
+	if err := routerServer.ConfigureManagingURL(os.Getenv(router.EnvManagingURL)); err != nil {
+		log.Error("dataplane managing URL config failed", "error", err)
+		os.Exit(1)
+	}
 
 	grants, err := startGrants(ctx, mgr.GetClient(), mgr.GetAPIReader(), clientset, callerIdentity, membership, reviewOwner, apiServer, st, workloads, wmCfg.Namespace)
 	if err != nil {
@@ -499,6 +509,9 @@ func main() {
 		grants.SetPromoter(plane)
 		apiServer.WithE2B(plane)
 		apiServer.WithTemplateMembership(membership)
+		if observer := newIdleObserver(grants, routerServer.SandboxActivity, mgr.GetClient(), leaderCheck(mgr.Elected())); observer != nil {
+			go observer.Run(ctx)
+		}
 	}
 
 	// Sandbox health watcher — exposes pod health as Prometheus metrics
@@ -731,8 +744,9 @@ func startGrants(ctx context.Context, cl ctrlclient.Client, reader ctrlclient.Re
 }
 
 // localSandboxes lists the sandboxes whose envd Pod runs in this cluster: the
-// Sandbox CRs of the session store, then the sandbox Workload Pods in the
-// namespaces admit accepts.
+// Sandbox CRs of the session store whose Pod, PodName or else SandboxName, is
+// running and ready, then the sandbox Workload Pods in the namespaces admit
+// accepts.
 func localSandboxes(f *workloadmanager.PodAddressFinder, st store.Store, admit func(string) bool) router.LocalSandboxLister {
 	return func(ctx context.Context) ([]router.LocalSandbox, error) {
 		var out []router.LocalSandbox
@@ -746,8 +760,22 @@ func localSandboxes(f *workloadmanager.PodAddressFinder, st store.Store, admit f
 				if info.SessionID == "" || info.PodIP == "" || seen[info.SessionID] {
 					continue
 				}
+				pod := info.PodName
+				if pod == "" {
+					pod = info.SandboxName
+				}
+				if pod == "" {
+					continue
+				}
+				ready, err := f.PodReady(ctx, info.Namespace, pod)
+				if err != nil {
+					return nil, err
+				}
+				if !ready {
+					continue
+				}
 				seen[info.SessionID] = true
-				out = append(out, router.LocalSandbox{ID: info.SessionID, Namespace: info.Namespace, Pod: info.PodName, PodIP: info.PodIP, Port: info.PodPort, UserID: info.UserID})
+				out = append(out, router.LocalSandbox{ID: info.SessionID, Namespace: info.Namespace, Pod: pod, PodIP: info.PodIP, Port: info.PodPort, UserID: info.UserID})
 			}
 		}
 		pods, err := f.SandboxPods(ctx, admit)

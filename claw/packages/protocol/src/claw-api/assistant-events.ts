@@ -207,8 +207,8 @@ export interface AssistantRemoteNotice {
   tool?: "claude" | "codex" | "cursor";
   ask?: AssistantRemoteAsk;
   /**
-   * With `kind: "resolved"`: which request, and who ended it (`terminal`, or `timeout`, `park_expired`, `session_end`, `connector_restart`
-   * when nobody did).
+   * With `kind: "resolved"`: which request, and who ended it (`terminal`, or `timeout`, `park_expired`, `session_end`, `connector_restart`,
+   * `moved_on` (the agent went on without a sign that anyone answered: a new prompt, a turn's end, a subagent's stop) when nobody did).
    */
   resolved?: { action_id: string; by: string };
   /** A task the assistant handed to a seat: its item number (`#N`). Absent for a session's own message. */

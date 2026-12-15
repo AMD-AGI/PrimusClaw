@@ -4,8 +4,9 @@
 /**
  * Fetches the files `inboundFiles` found: a pasted image from the Bot Connector with the bot's token (and only from a
  * Bot Connector host), a sent file's download link without one (https only). Files off the allowlist are never fetched,
- * a pasted image whose bytes are no PNG, JPEG, GIF or WebP is not passed on, and each fetched file gets a name that is
- * one safe path component. File names, URLs and bytes are never logged.
+ * a pasted image whose bytes are no PNG, JPEG, GIF or WebP is not passed on (one that is goes on with the media type its
+ * bytes say), and each fetched file gets a name that is one safe path component. File names, URLs and bytes are never
+ * logged.
  */
 import {
   err,
@@ -23,7 +24,7 @@ import type { GraphFileTransport, GraphHandle } from "../graph/files.js";
 import { teamsFileHandle, type TeamsFileHandle } from "./attachments.js";
 import { download, NotFetched, type FetchLike } from "./download.js";
 import { safeName } from "./names.js";
-import { imageType, PASTED_IMAGE_TYPES, refusedType } from "./types.js";
+import { imageMediaType, refusedType } from "./types.js";
 
 /** Per message; the rest are named back to the user. */
 export const MAX_FILES = 10;
@@ -139,11 +140,14 @@ export class TeamsFileFetcher {
         maxBytes: this.maxFileBytes,
         ...(via === undefined ? {} : { source: "Microsoft Graph" }),
       });
-      if (handle.data.kind === "pasted" && !PASTED_IMAGE_TYPES.includes(imageType(got.bytes))) {
-        return "it is not a PNG, JPEG, GIF or WebP image";
+      let mediaType = got.mediaType;
+      if (handle.data.kind === "pasted") {
+        // the bytes say what the image is: the Bot Connector's answer for a stored image names no image type
+        mediaType = imageMediaType(got.bytes);
+        if (mediaType === "") return "it is not a PNG, JPEG, GIF or WebP image";
       }
       if (via !== undefined) via.graph.read(via.handle);
-      return { name: safeName(file.name, got.bytes, index), mediaType: got.mediaType, bytes: got.bytes };
+      return { name: safeName(file.name, got.bytes, index), mediaType, bytes: got.bytes };
     } catch (error) {
       if (!(error instanceof NotFetched)) throw error;
       return via === undefined ? error.message : await via.graph.explain(via.handle, error);

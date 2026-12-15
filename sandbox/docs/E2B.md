@@ -62,6 +62,23 @@ The public Ingress forwards these path prefixes to the Router as they are, with 
 
 Other `/v1` routes (`/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
 
+### Data plane inside the sandbox cluster
+
+A client Pod in the same cluster as its sandboxes can send the data plane to the Router Service of that cluster. The control plane stays on `https://<safe-host>`.
+
+```bash
+export E2B_API_URL=https://<safe-host>
+export E2B_SANDBOX_URL=http://agent-sandbox-router.agent-sandbox-system.svc:8080
+```
+
+The cluster Router sends the access token to the managing Router, which checks it and returns a ticket valid for that sandbox. File and process traffic then stays inside the cluster. An upstream-only cluster Router behind the upstream Ingress serves this with no further setting.
+
+| Case                              | Response                  |
+| --------------------------------- | ------------------------- |
+| Sandbox runs on another cluster   | `421 wrong_cluster`       |
+| Managing Router cannot be reached | `502 sandbox_unavailable` |
+| Access token no longer valid      | Refused within 30 seconds |
+
 ### Compatibility aliases
 
 The Router forwards these routes as the standard route on the right, with the same body and response. New callers use the standard route.
@@ -114,6 +131,7 @@ A template fixes:
 - `priority`: the SaFE Workload priority of its sandboxes and the highest one a create may ask for, `0`, `1` or `2` (see [Metadata keys](#metadata-keys));
 - `cluster`: a sandbox of one or more pods grouped in roles (see [Cluster templates](#cluster-templates)).
 - `egressControl`: whether the outbound traffic of its sandboxes can be switched at run time (see [Egress control](#egress-control)).
+- `sessionTimeout`: how long its sandboxes may stay idle, a duration such as `"45m"`; `"0s"` turns idle observation off (see [Idle sandboxes](#idle-sandboxes)).
 
 Sealed rules:
 
@@ -326,6 +344,38 @@ curl -s -X PUT -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: applicati
 
 A write on any replica validates, applies and registers the new policy, then stores it in the ConfigMap, so a rejected policy is not stored and returns the error. An invalid stored document is not rewritten by the API; fix the ConfigMap first. The last template cannot be removed. Every replica watches the named ConfigMap (with a 15s backup resync) and applies it in memory; the leader re-registers the stored templates on every Sync so drifted CodeInterpreters converge. The list response reports `inSync: false` and the last `error` while the answering replica has not applied the stored policy, or while the leader has not registered its templates; a rejected policy is tried again every 5 minutes.
 
+## Idle sandboxes
+
+The controlplane observes idle sandboxes and reclaims none. Its leader replica sweeps the running E2B sandboxes every minute, reads `GET /api/activity` from every envd Pod of each, and logs `idle reclaim candidate` for a sandbox idle for its template's `sessionTimeout` in 3 consecutive sweeps.
+
+| Setting                | Default   | Meaning                                                                      |
+| ---------------------- | --------- | ---------------------------------------------------------------------------- |
+| `SANDBOX_IDLE_RECLAIM` | `observe` | `observe` logs and counts candidates; `off` runs no observer                 |
+| `SANDBOX_IDLE_TIMEOUT` | `30m`     | idle duration of a template without `sessionTimeout`                         |
+
+A sandbox is busy while any of its Pods reports:
+
+- an API request in flight, or one in the idle duration (activity, metrics, jobs and egress reads do not count);
+- a tracked user process, or lost process tracking;
+- a pane of envd's tmux server running something other than a shell, tmux output in the idle duration, or a tmux server that cannot be inspected;
+- a 5-second sample in the idle duration with CPU above 0.1 cores, any GPU above 5% busy, or network above 50 KiB/s.
+
+A sandbox is also busy when a Pod cannot be read, its envd has no `GET /api/activity`, it started running less than the idle duration ago, or the controlplane started less than the idle duration ago. Sandboxes with `primus-claw/` metadata are not judged. A process that waits without CPU, GPU or network use is not activity; set `sessionTimeout: "0s"` on the template of such sandboxes.
+
+Log lines of the observer:
+
+| Message                          | When                                                              | Fields beyond `sandbox`, `user`, `template`                          |
+| -------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `idle reclaim candidate`         | a sandbox becomes a candidate                                     | `idleFor`, `idleTimeout`, `pods` (each Pod's signal ages and counts) |
+| `idle candidate resumed`         | a candidate turns busy again                                      | `reason` (the busy signal), `candidateFor`, `idleFor`, `pods`        |
+| `idle candidate unreadable`      | a candidate cannot be read, once until it is read again           | `candidateFor`, `error`                                              |
+| `idle candidate ended`           | a candidate is no longer running                                  | `reason` (the grant end reason such as `killed`, `missing` or `reclaimed`; `gone` when the grant no longer records it), `endedAt`, `candidateFor`, `idleFor` |
+| `idle sweep`                     | every sweep                                                       | counts of running, judged, idle, candidate, new, resumed, ended, unreadable and skipped sandboxes, and `busy` by signal |
+
+Candidates are kept in memory: after a controlplane restart or leader change, a candidate is reported again once it has been observed idle for its idle duration.
+
+The Router exports `sandbox_idle_seconds` (per sandbox, labelled by `sandbox_id`, `user_id` and `template`), `sandbox_idle_candidates`, `sandbox_idle_candidates_total`, `sandbox_idle_candidates_resumed_total` (by `reason`), `sandbox_idle_candidates_ended_total` (by `reason`) and `sandbox_idle_read_failures` on `/metrics`.
+
 ## Privileged sandboxes
 
 A create requests a privileged sandbox with metadata `agent-sandbox.io/privileged: "true"`, or with `"privileged": true` in the REST body. Both have the same effect.
@@ -376,7 +426,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
-- The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
+- The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. A synchronous create can ask for at most the Router's maximum wait less 60 seconds (see [Synchronous create](#synchronous-create)). The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
 - A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
 - An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
@@ -424,10 +474,45 @@ A value below that is invalid, reserved or not allowed is not applied; the key i
 - A sealed template applies no `label.*`, `node-labels` or `priority` metadata; its sandboxes take the template `priority`, else `1`.
 - `agent-sandbox.io/cluster-kind` and `agent-sandbox.io/ssh-key-sealed` are written by the control plane; a create that sets them returns `403 metadata_reserved`. `cluster-kind` is returned in `metadata`; `ssh-key-sealed` is never returned.
 
+### Synchronous create
+
+A create without `agent-sandbox.io/async: "true"` returns `201` once the sandbox runs, so the call stays open while the sandbox is placed. A node that has to start first, a GPU queue or an image pull can take longer than ten minutes. The Router holds the call open for as long as the create's pending wait needs, and no longer:
+
+| The create sets                                | The Router waits for the answer                                                                                                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent-sandbox.io/pending-timeout`             | the pending timeout plus 60 seconds, which the control plane needs to end a sandbox that is not running and answer `503 pending_timeout`; at least 10 minutes             |
+| no pending timeout                             | up to the bound below. The Router does not see the template, whose `pendingTimeoutSec` (else 15 minutes) ends the wait in the control plane                                |
+| an idempotency key (the `Idempotency-Key` header, or the metadata key `agent-sandbox.io/idempotency-key`), on a synchronous create, whatever its pending timeout | up to the bound below: the create may replay a sandbox still being placed, which waits for that sandbox and not for the pending timeout the replay carries |
+| `agent-sandbox.io/async: "true"`               | 10 minutes, as for any other call: the call returns before the sandbox runs, with or without a key                                                                        |
+
+The bound is one day plus 60 seconds: the largest `pending-timeout` a caller can ask for, plus the 60 seconds. The control plane ends every wait at the pending timeout of its sandbox, so the Router reaches the bound only when the control plane does not answer. There is no setting for it. The flag `--max-create-wait` is accepted and ignored. Every other call to the control plane is cut after 10 minutes with `504 upstream_timeout`.
+
+- The ingress in front of the Router cuts a call that is open longer than its own timeout (3720 seconds in the ingress annotations of the chart, which fits a `pending-timeout` up to 3660 seconds), before the Router does. A create whose `pending-timeout` plus 60 seconds is above that timeout can end with the ingress's `504` instead of `503 pending_timeout`: raise the timeout of the ingress to the largest `pending-timeout` plus 60 seconds in use, or create with `agent-sandbox.io/async: "true"`. The sandbox is still placed and ended at its pending timeout; read it on the [extension routes](#extension-routes).
+- The Router reads the body of an E2B create to find its metadata: a body larger than 1 MiB is refused with `413 invalid_sandbox`, and one that takes longer than 15 seconds to arrive with `408 request_timeout`.
+- A template whose `pendingTimeoutSec` is above one day is not refused: the Router does not read the template, so the call ends at the bound with `504 upstream_timeout` while the sandbox is still being placed. Set `pending-timeout` to a value that fits, which also replaces the template wait.
+- A `504 upstream_timeout` on a create, or a client that gave up (for instance the SDK's own `request_timeout`), does not stop the placement. Repeat the same create with the same idempotency key (the `Idempotency-Key` header, or the metadata key `agent-sandbox.io/idempotency-key`): the replay, which carries a key and so is held open up to the bound whatever `pending-timeout` it sets (the control plane does not compare it with the first create's), waits for the sandbox being placed and returns it with `201`, or `410 idempotency_key_spent` with the end reason if it ended. Do not create another. A pending sandbox is not in `GET /sandboxes`; `GET /ext/v1/sandboxes/{id}` reports it.
+
+The E2B Python SDK (2.67.1) cannot read the `202` reply of an async create, so a caller that uses the SDK creates synchronously. It sets `pending-timeout` and an SDK `request_timeout` of at least that plus 60 seconds (the SDK's default is 60 seconds), and an idempotency key it can repeat:
+
+```python
+from e2b import Sandbox
+
+sbx = Sandbox.create(
+    "<template-id>",
+    timeout=1800,
+    metadata={
+        "agent-sandbox.io/pending-timeout": "1800",
+        "agent-sandbox.io/idempotency-key": "<key of a-z, 0-9 and ->",
+    },
+    request_timeout=1860,
+)
+```
+
 ### Async create
 
 With `agent-sandbox.io/async: "true"` the create returns `202 Accepted` once the quota is charged. The body carries `sandboxID`, `templateID`, `envdAccessToken`, `metadata` and `state: "pending"`. The control plane keeps placing the sandbox with the same pending timeout; a sandbox that fails or is not running in time is ended.
 
+- The Python E2B SDK (`Sandbox.create`) parses only a `201` body, so it raises `Body of the request is None` on the `202`. Read the answer from the raw response instead: `post_v2_sandboxes.sync_detailed(...)` returns the status code and `json.loads(res.content)["sandboxID"]`, or send `POST /v2/sandboxes` directly. The JavaScript SDK parses the `202` body.
 - A replay of the idempotency key returns `202` with `state: "pending"` while the sandbox is pending, `201` once it runs, and `410 idempotency_key_spent` after it ended.
 - `DELETE /sandboxes/{id}` of a pending sandbox ends it as `killed` and removes its Workload.
 - The placement is cancelled on the control-plane replica that runs it. With several replicas, a `DELETE` served by another replica ends the sandbox; a Workload the placement submits afterwards is deleted when the placement finds the sandbox ended, or by the leftover sweep.
@@ -621,7 +706,9 @@ from e2b import Sandbox
 | 403    | `metadata_reserved`     | Create metadata sets a key the control plane writes |
 | 400    | `safe_backend_required` | The create needs the SaFE backend and the direct backend serves it |
 | 403    | `env_not_allowed`       | Environment variable is not accepted              |
-| 400    | `invalid_sandbox`       | A create field or metadata value is malformed     |
+| 400    | `invalid_sandbox`       | A create field or metadata value is malformed |
+| 408    | `request_timeout`       | The body of a create took longer than 15 seconds to arrive |
+| 413    | `invalid_sandbox`       | The body of a create is larger than 1 MiB         |
 | 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
@@ -635,6 +722,6 @@ from e2b import Sandbox
 | 503    | `owner_policy_not_applied` | Owner policy is missing or not applied yet     |
 | 503    | `pending_timeout`       | Sandbox was not running within the pending timeout |
 | 503    | `identity_unavailable`  | Identity or the user record cannot be read        |
-| 504    | `upstream_timeout`      | The gateway stopped waiting; a create is still pending in the control plane, so list the sandboxes before creating another |
+| 504    | `upstream_timeout`      | The gateway stopped waiting; a create is still pending in the control plane, so repeat it with the same idempotency key, or read it on `GET /ext/v1/sandboxes`, before creating another |
 
-A create that waits for a free GPU stays pending until the Workload is scheduled; a larger `request_timeout` keeps the call open while it waits.
+A create that waits for a free GPU stays pending until the Workload is scheduled; a larger `request_timeout` keeps the call open while it waits, up to the limits of a [synchronous create](#synchronous-create).

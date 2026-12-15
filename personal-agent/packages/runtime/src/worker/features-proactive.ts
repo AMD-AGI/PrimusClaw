@@ -14,6 +14,7 @@ import type {
   PublicErrors,
   Router,
   RunFollowUps,
+  ServiceNoticeReleaseState,
 } from "@primusclaw/personal-agent";
 import {
   clientLocaleOf,
@@ -106,6 +107,10 @@ export function proactiveParts(
     publicEvent: (event: JsonObject) =>
       publicRunEvent(event, errors, (text) => looksLikeServiceError(text) || looksInternal(text)),
     botName: settings.botName,
+    reportNoticeState: async (userId: string, notificationId: string, state: ServiceNoticeReleaseState) => {
+      const key = store.links.getKey(userId);
+      if (key !== null) await claw.notifications.reportNoticeState?.(key, notificationId, state);
+    },
     ...(router === undefined ? {} : { identityAfterRefusal: identityAfterRefusal(base, router) }),
   };
   // (`showsAttached` stays false: the Python worker's /claw-events path runs its own Proactive, on which it is never set)

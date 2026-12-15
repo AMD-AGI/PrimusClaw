@@ -83,6 +83,8 @@ const CASES: Readonly<Record<string, Drive>> = {
   "assistant.observe:messageId": (c, id) => c.assistant.observe("k", "group:teams:19:c@thread.v2", "Alice: hi", id),
   "notifications.updateTypes:subscriptionId": (c, id) => c.notifications.updateTypes("k", id, []),
   "notifications.delete:subscriptionId": (c, id) => c.notifications.delete("k", id),
+  "notifications.reportNoticeState:notificationId": (c, id) =>
+    c.notifications.reportNoticeState?.("k", id, "delivered") ?? Promise.reject(new Error("not sent")),
   "triggers.update:triggerId": (c, id) =>
     c.triggers.update("k", id, { name: "n", prompt: "p", schedule: "0 9 * * *", timezone: "UTC" }),
   "triggers.delete:triggerId": (c, id) => c.triggers.delete("k", id),

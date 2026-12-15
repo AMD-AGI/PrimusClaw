@@ -7,3 +7,4 @@ export type { RunFollowUps } from "./deps.js";
 export { Proactive } from "./proactive.js";
 export { Release } from "./release.js";
 export { SaidMessages } from "./said-memory.js";
+export { serviceNoticeMarkdown } from "./service-notice.js";

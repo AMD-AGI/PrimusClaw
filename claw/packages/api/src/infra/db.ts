@@ -7,6 +7,8 @@ import { ensureAssistantSchema, ensureModelChoiceSchema } from "../assistant/sch
 import { sealPlaintextSessionCredentials } from "../auth/sealed-session-credentials.js";
 import { ensureA2aPushSchema } from "../notifications/a2a-push-schema.js";
 import { ensureNotificationSchema } from "../notifications/schema.js";
+import { ensureServiceNoticeSchema } from "../notifications/service-notices.js";
+import { notifyEntryEnabled } from "../auth/notify-caller.js";
 import { ensureRemoteAgentSchema } from "../remote-agents/schema.js";
 import { ensureGithubReviewSchema } from "../github-review/store.js";
 import { lockBoundedMigrationClient, type MigrationLockPolicy } from "./migration-guard.js";
@@ -2602,6 +2604,11 @@ export async function initDb(): Promise<void> {
     await client.query("ALTER TABLE claw_app_runs ADD COLUMN IF NOT EXISTS override_secrets_enc TEXT").catch((err: unknown) => {
       logger.warn({ column: "override_secrets_enc", err: err instanceof Error ? err.message : String(err) }, "db.app_runs_alter_failed");
     });
+    // `digestOf` the run's `manifest` as admitted (protocol/src/code-change.ts). Null for a run admitted before it, which is read
+    // as the digest of its stored manifest (tasks/app-run-status.ts).
+    await client.query("ALTER TABLE claw_app_runs ADD COLUMN IF NOT EXISTS manifest_digest TEXT").catch((err: unknown) => {
+      logger.warn({ column: "manifest_digest", err: err instanceof Error ? err.message : String(err) }, "db.app_runs_alter_failed");
+    });
     // The run's sandbox as callers read it (`pending` / `running` / `ended`) and when it
     // entered that state; maintained by every write that moves the run's state
     // (tasks/app-run-status.ts). A row written before these is read from its state.
@@ -2848,6 +2855,8 @@ export async function initDb(): Promise<void> {
 
     // Off by default: a deployment that has not opted in gets no new tables.
     if (CLAW_NOTIFICATIONS_ENABLED) await ensureNotificationSchema(client);
+    // The notification entry's notices and their recipients (`notifications/service-notices.ts`): only once it is switched on.
+    if (notifyEntryEnabled()) await ensureServiceNoticeSchema(client);
     if (CLAW_REMOTE_AGENTS_ENABLED) await ensureRemoteAgentSchema(client);
     if (CLAW_ASSISTANT_ENABLED) await ensureAssistantSchema(client);
     // Model choice for the assistant's items (`assistant/model-choice.ts`): its tables only once it is switched on.

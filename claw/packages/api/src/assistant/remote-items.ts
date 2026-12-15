@@ -36,7 +36,7 @@ import { randomUUID } from "node:crypto";
 import pino from "pino";
 import { storableJsonText } from "@claw/utils";
 import {
-  REMOTE_AGENT_LIMITS, REMOTE_COMMANDS, REMOTE_EVENT_PERMISSION_PARKED, REMOTE_EVENT_PERMISSION_REQUEST, REMOTE_EVENT_PERMISSION_RESOLVED,
+  REMOTE_AGENT_LIMITS, REMOTE_COMMANDS, REMOTE_EVENT_PERMISSION_PARKED, REMOTE_EVENT_PERMISSION_REQUEST, REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_TERMINAL_PROMPT,
   REMOTE_EVENT_SESSION_CLOSED, REMOTE_EVENT_TERMINAL_TURN_END, REMOTE_EVENT_USER_PROMPT, REMOTE_ORIGIN_TERMINAL_HOOK, TERMINAL_ASKS, type TerminalAsks,
 } from "@claw/protocol";
 import { CLAW_ASSISTANT_ENABLED, CLAW_REMOTE_AGENTS_ENABLED } from "../config.js";
@@ -57,7 +57,7 @@ export const REMOTE_EVENT_COMMAND_REJECTED = "command_rejected";
 /** The events that move a remote item. */
 const MOVING = [
   REMOTE_EVENT_TURN_END, REMOTE_EVENT_PERMISSION_REQUEST, REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_SESSION_CLOSED,
-  REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TERMINAL_TURN_END,
+  REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TERMINAL_TURN_END, REMOTE_EVENT_TERMINAL_PROMPT,
 ];
 /**
  * Why a connector refuses a prompt before it is queued (`connector/src/session.ts` `enqueuePrompt`): that prompt never gets a
@@ -947,6 +947,19 @@ export function terminalAttachCommand(ref: string | null | undefined): string | 
 }
 
 /** Said instead of each request once more of one conversation's wait than are put one by one in a minute. */
+/**
+ * What the connector did about the permission prompt still on the terminal's screen after a card was answered on the phone
+ * (`terminal_prompt`), in a line; null for a result it does not say. Only the words of the option it pressed (`Yes`, `No`) are quoted.
+ */
+export function terminalPromptNotice(result: string, option: string, zh: boolean): string | null {
+  const key = option ? (zh ? `「${option}」` : `"${option}"`) : zh ? "那个选项" : "that option";
+  if (result === "answered") return zh ? `（已替你在终端屏幕上按了${key}，提示已消失）` : `(I also pressed ${key} on the prompt the terminal showed, and it is gone)`;
+  if (result === "still_showing") return zh ? `（我在终端屏幕上按了${key}，但提示还在：请到终端里回答）` : `(I pressed ${key} on the prompt the terminal showed, but it is still there: answer it in the terminal)`;
+  if (result === "unsure") return zh ? "（终端屏幕上还有这个请求的提示，但我没法确认就是它，没有按任何键：请到终端里回答）" : "(The terminal still shows a prompt for this request, but I could not be sure it is the one, so I pressed nothing: answer it in the terminal)";
+  if (result === "send_failed") return zh ? "（终端屏幕上的提示还在，我没能按键：请到终端里回答）" : "(The prompt is still on the terminal and I could not press a key: answer it in the terminal)";
+  return null;
+}
+
 export function terminalBusyNotice(p: Pick<RemoteParams, "machine" | "agent_id" | "tool" | "lang" | "title" | "cwd">, waiting: number): string {
   const agent = remoteAgentName(p);
   const where = [flat(p.title, 80), cwdTail(String(p.cwd ?? ""))].filter(Boolean).join(p.lang === "zh" ? "，" : ", ");
@@ -1084,7 +1097,7 @@ async function applySession(owner: string, sessionId: string): Promise<Notice[] 
       const said = await applyTerminal(events, p, board, write, !muted && await approvalsEnabled(owner, q), item.seq, attach);
       // A message filed under the item is the one that told the user of its current wait (one per `attention_seq`): the last request
       // said in this pass. The others (an earlier request of the same pass, a card marked resolved) are said without it.
-      const filed = said.map((n) => !n.resolved).lastIndexOf(true);
+      const filed = said.map((n) => !n.resolved && !n.note).lastIndexOf(true);
       const tool = terminalToolOf(p.tool);
       for (const [i, n] of said.entries()) {
         notices.push({
@@ -1303,10 +1316,16 @@ interface TerminalSaid {
   end?: "done" | "error";
   /** That end, as a channel's card shows it. */
   endCard?: AssistantTerminalEnd;
+  /** A line that follows a card (what became of the prompt on the terminal's screen): never the message that tells of the item's wait. */
+  note?: boolean;
 }
 
-/** Who ended a request when the person did not answer it on the phone: their terminal, or nobody (it stopped waiting). */
-const ENDED_ELSEWHERE = new Set(["terminal", "timeout", "session_end", "connector_restart"]);
+/**
+ * Who ended a request when the person did not answer it on the phone: their terminal (`terminal`: the connector saw it answered there),
+ * or nobody (it stopped waiting: `timeout`, the conversation or the connector ended, or the agent moved on without a sign of an answer,
+ * `moved_on`: a new prompt, the end of a turn, a subagent that stopped). Only the first is said to have been answered in the terminal.
+ */
+const ENDED_ELSEWHERE = new Set(["terminal", "timeout", "session_end", "connector_restart", "moved_on"]);
 /** How many requests put to the user as cards a terminal's item remembers, to say their end. */
 const CARDED_KEPT = 50;
 
@@ -1384,12 +1403,17 @@ async function applyTerminal(
       if (p.waiting.length || board === "done") continue;
       board = "done";
       const summary = by === "terminal" ? (zh ? "已在终端里回答" : "answered in the terminal")
-        : ["timeout", "session_end", "connector_restart"].includes(by) ? (zh ? "不再等待" : "no longer waiting")
+        : ["timeout", "session_end", "connector_restart", "moved_on"].includes(by) ? (zh ? "不再等待" : "no longer waiting")
           : (zh ? "已回答" : "answered");
       await write(
         `board_state = 'done', outcome = 'answered', last_report_kind = 'answer', summary = $2, pending_question = NULL, closed_at = NOW()`,
         [summary], { kind: "answer", summary, result: { by: by || null, remote_event_id: e.id } },
       );
+    } else if (e.type === REMOTE_EVENT_TERMINAL_PROMPT) {
+      // The card was answered on the phone, and the connector looked at the permission prompt on the terminal's screen: what it did, said
+      // once, beside the card (a prompt that simply went by itself is no event).
+      const text = enabled ? terminalPromptNotice(flat(e.data.result, 20), flat(e.data.option, 40), zh) : null;
+      if (text) said.push({ key: `prompt:${e.id}`, text, note: true });
     } else if (e.type === REMOTE_EVENT_TERMINAL_TURN_END) {
       // A turn ended while nobody was at that terminal (its connector waited a minute without input to say so). The item is done
       // with it, and the user is told once (at most every TERMINAL_END_GAP_MS for one conversation), unless pushes are off or muted.

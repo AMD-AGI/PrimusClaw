@@ -165,6 +165,16 @@ export const PERMISSION_PARK_MAX_MS = 24 * 3600_000;
  */
 export const REMOTE_EVENT_TERMINAL_TURN_END = "terminal_turn_end";
 /**
+ * On a terminal conversation's approval session (`origin: "terminal_hook"`): what became of the permission prompt that was still on the
+ * terminal's screen after its card was answered on the phone, when the connector looked at it (`terminal-answer.ts`). `{actionId, answer:
+ * "allow" | "deny", result, option?, why?}`, said only when there is news: `answered` (the connector pressed the option's key, `option`
+ * is the option's words, and the prompt went), `still_showing` (it pressed it and the prompt stayed), `unsure` (a prompt for this
+ * request is on the screen but the connector could not be sure enough to press anything: `why`) and `send_failed`. A prompt that went by
+ * itself after the answer, which is the usual case, is not an event. Claw says it to the person beside the card; an older Claw keeps the
+ * event and says nothing.
+ */
+export const REMOTE_EVENT_TERMINAL_PROMPT = "terminal_prompt";
+/**
  * What the person sent a session (a `prompt` command), written by Claw itself when it queues the prompt: `{text, cmd_id, cmd_seq,
  * client, by: "claw"}` with a negative `seq`. An agent's events carry only its own side, so without it a window opened on the
  * session elsewhere (another device, the web page beside a Teams chat) shows answers to questions it cannot see. A connector may
