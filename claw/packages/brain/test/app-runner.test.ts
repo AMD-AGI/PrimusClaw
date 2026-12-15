@@ -616,6 +616,52 @@ test("E5 the grant is revoked once, at finishing, before the sandbox stops; a fa
   assert.equal(r.done, true);
   assert.equal(calls, 5);
   assert.deepEqual(h.world.stopped, [wl]);
+  assert.deepEqual(h.world.rec.last_exit?.finish_abandoned, ["revoke_grant"], "the row says which step was given up on");
+  assert.ok(h.world.rec.last_exit?.finish_done?.includes("stop_sandbox"));
+});
+
+test("E5b finish_abandoned: written empty beside finish_done when every step finished; a stop given up on is named", async () => {
+  const ok = harness();
+  ok.world.appExits(await toRunning(ok), finalExit(0));
+  await until(ok, "ended");
+  assert.deepEqual(ok.world.rec.last_exit?.finish_abandoned, []);
+  assert.ok(ok.world.rec.last_exit?.finish_done?.includes("stop_sandbox"));
+
+  const h = harness();
+  const wl = await toRunning(h);
+  h.world.sandbox.stop = async () => { throw new Error("control plane down"); };
+  h.world.appExits(wl, finalExit(0));
+  await h.runner.reconcile(); // -> finishing
+  for (let i = 0; i < 4; i++) await assert.rejects(() => h.runner.reconcile(), /control plane down/);
+  assert.equal(h.world.rec.state, "finishing");
+  const r = await h.runner.reconcile();
+  assert.equal(r.done, true);
+  assert.equal(h.world.rec.state, "ended");
+  assert.deepEqual(h.world.rec.last_exit?.finish_abandoned, ["stop_sandbox"]);
+  assert.equal(h.world.rec.last_exit?.final, true, "the application's result is kept");
+});
+
+test("E5c a takeover keeps the steps the last holder gave up on", async () => {
+  let calls = 0;
+  const grant: AppGrantRunHooks = { env: async () => ({}), revoke: async () => { calls++; throw new Error("auth down"); }, extend: noopAppGrant.extend };
+  const h = harness({ grant });
+  h.world.appExits(await toRunning(h), finalExit(0));
+  await h.runner.reconcile(); // -> finishing
+  for (let i = 0; i < 4; i++) await assert.rejects(() => h.runner.reconcile(), /auth down/);
+  // The fifth attempt gives up on the revoke; the holder then stops before the sandbox step.
+  h.world.sandbox.stop = async () => { throw new Error("control plane down"); };
+  await assert.rejects(() => h.runner.reconcile(), /control plane down/);
+  assert.deepEqual(h.world.rec.last_exit?.finish_abandoned, ["revoke_grant"]);
+  assert.equal(calls, 5);
+  const next = h.newRunner();
+  const stops: string[] = [];
+  h.world.sandbox.stop = async (inst) => { stops.push(inst.id); };
+  let r = await next.reconcile();
+  for (let i = 0; i < 4 && !r.done; i++) r = await next.reconcile();
+  assert.equal(r.done, true);
+  assert.equal(calls, 5, "the revoke is not tried again");
+  assert.ok(stops.length > 0);
+  assert.deepEqual(h.world.rec.last_exit?.finish_abandoned, ["revoke_grant"]);
 });
 
 test("E6 the MCP token and the keys never appear in a log line, a command, or the stored last_exit", async () => {
