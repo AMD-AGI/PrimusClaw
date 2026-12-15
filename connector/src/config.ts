@@ -62,6 +62,11 @@ export interface ConnectorConfig {
   identityUrl: string | null;
   name: string;
   allowUnsafeModes: boolean;
+  /**
+   * Whether answering a card on the phone also answers the permission prompt still on the terminal's screen (terminal-answer.ts): on
+   * unless `terminal_answer = false`. It needs the agent's `terminal_input` too, and never types into anything but a tmux pane.
+   */
+  terminalAnswer: boolean;
   /** Text filters: an agent message chunk matching one is not uploaded (known adapter warnings). */
   dropMessagePatterns: RegExp[];
   agents: AgentConfig[];
@@ -154,6 +159,8 @@ export function parseConfig(text: string, defaults: { hostname?: string } = {}):
   }
   const allowUnsafeModes = doc.allow_unsafe_modes === true;
   if (doc.allow_unsafe_modes !== undefined && typeof doc.allow_unsafe_modes !== "boolean") problems.push("allow_unsafe_modes must be true or false");
+  if (doc.terminal_answer !== undefined && typeof doc.terminal_answer !== "boolean") problems.push("terminal_answer must be true or false");
+  const terminalAnswer = doc.terminal_answer !== false;
   const server = typeof doc.server === "string" && doc.server.trim() ? doc.server.trim().replace(/\/+$/, "") : null;
   const identityUrl = typeof doc.identity_url === "string" && doc.identity_url.trim() ? doc.identity_url.trim().replace(/\/+$/, "") : null;
   const name = typeof doc.name === "string" && doc.name.trim() ? doc.name.trim().slice(0, 64) : (defaults.hostname ?? os.hostname()).slice(0, 64);
@@ -269,7 +276,7 @@ export function parseConfig(text: string, defaults: { hostname?: string } = {}):
   if (Array.isArray(rawAgents)) agents.push(...existingSessionAgents(rawAgents, agents, problems, derivedTyping));
 
   if (problems.length) throw new ConfigError(problems);
-  return { server, identityUrl, name, allowUnsafeModes, dropMessagePatterns, agents };
+  return { server, identityUrl, name, allowUnsafeModes, terminalAnswer, dropMessagePatterns, agents };
 }
 
 /** What a derived agent's id ends in: `<id of the claude agent>-sessions`. */

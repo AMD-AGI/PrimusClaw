@@ -120,7 +120,9 @@ async function main(): Promise<void> {
       clearTimeout(connectTimer);
       const msg = agent === "cursor"
         ? { v: 1, type: mode, agent, dir, event, ...(mode === "ask" && Number.isFinite(holdS) && holdS > 0 ? { hold_ms: Math.round(holdS * 1000) } : {}) }
-        : { v: 1, type: mode, dir, ...(agent === "codex" ? { agent } : {}), ...(endTty ? { tty: endTty } : {}), event };
+        // (a Claude Code question also names this process: the connector finds the terminal pane that runs it, to answer the prompt on its
+        // screen when the card is answered, terminal-answer.ts)
+        : { v: 1, type: mode, dir, ...(agent === "codex" ? { agent } : {}), ...(endTty ? { tty: endTty } : {}), ...(mode === "ask" && agent === "claude" ? { pid: process.pid } : {}), event };
       sock.write(`${JSON.stringify(msg)}\n`);
       if (mode === "settled") sock.end();
       // Someone typed in the terminal: the question is theirs there. Closing the socket withdraws the card.

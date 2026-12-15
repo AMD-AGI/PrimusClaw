@@ -115,6 +115,18 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Connector and Claw: answering an approval card on the phone also answers the permission prompt still on the terminal's screen. Claude
+  Code takes the approval hook's decision and closes its own dialog; when the dialog is still there a moment after the card was answered (a
+  subagent's prompt, a hard prompt bypass mode keeps) and the terminal is a tmux pane, the connector presses the one key of the option the
+  person chose and reads the screen again, and the chat says what it did beside the card (`terminal_prompt`, new: pressed and gone,
+  pressed and still there, unsure, could not press; a prompt that went by itself is not mentioned). It acts only for a `Bash` command and
+  *Yes* (once) or *No*, in a pane tmux proves runs the process that asked (found through the approval hook's own pid, which now goes
+  with the question, not through the session registry), and only when the screen shows the permission prompt for exactly that request
+  (its title, the whole command and nothing else of its own, the same on two reads, an option whose words are `Yes` or start with `No`,
+  pressed by its number, and no other request that may be in that pane, of any conversation, is pending, opening, just answered, dropped with its prompt
+  possibly still on the screen (timed out, hook gone, session closed, or answered with its prompt left there), or asked since, and the request's conversation is still the last to have asked there); any doubt presses nothing and says so (what the connector remembers of dropped requests is kept in its memory: a restart forgets it). Every key pressed is audited (`terminal_answer_send`, `terminal_answer`).
+  On by default; `terminal_answer = false` in `agents.toml`, or `terminal_input = false` on the agent, turns it off. An older Claw keeps
+  the new event and says nothing; an older connector never sends it.
 - Claw: a notification entry for platform services, off by default (`CLAW_NOTIFY_ENTRY_ENABLED`, with
   `CLAW_NOTIFICATIONS_ENABLED`). `POST /v1/notifications` takes one notice (source, event type, title, body, fields,
   https links) for up to 100 named people and `GET /v1/notifications/{id}` reads each recipient's state (`pending`,
