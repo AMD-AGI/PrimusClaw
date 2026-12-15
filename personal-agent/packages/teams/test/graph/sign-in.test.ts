@@ -203,6 +203,22 @@ test("single sign-in the service cannot exchange: a failure is recorded and a ca
   assert.equal((r.outbox.cards[0]?.["buttons"] as unknown[]).length, 1);
 });
 
+test("single sign-in the service cannot exchange, for the card /graph signin just posted: the card without single sign-in is posted inside the cooldown", async () => {
+  const r = rig();
+  await r.handle(dm("/graph signin", { id: "m1" }));
+  assert.equal(r.outbox.cards.length, 1);
+  assert.notEqual(r.outbox.cards[0]?.["tokenExchangeResource"], undefined); // (the card Teams answers with signin/tokenExchange)
+  // (Teams sends the exchange for that card a moment later, well inside the cooldown of the card just posted)
+  await r.handle(signInInvoke("signin/tokenExchange", { id: "exchange-id", connectionName: CONNECTION, token: "bad" }));
+  assert.equal(r.events[0]?.fields["outcome"], "failure");
+  assert.equal(r.outbox.cards.length, 2);
+  assert.equal(r.outbox.cards[1]?.["tokenExchangeResource"], undefined);
+  assert.equal((r.outbox.cards[1]?.["buttons"] as unknown[]).length, 1);
+  // (the fallback card is not a way around the cooldown for anything else: a second /graph signin a moment later gets none)
+  await r.handle(dm("/graph signin", { id: "m2" }));
+  assert.equal(r.outbox.cards.length, 2);
+});
+
 test("a sign-in Graph refused and /graph signin cleared is confirmed again when the person signs in anew a moment later", async () => {
   const r = rig();
   const signedIn = "You are signed in with Microsoft. To sign out, send /graph signout.";

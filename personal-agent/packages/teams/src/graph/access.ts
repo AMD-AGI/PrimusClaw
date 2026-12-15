@@ -201,7 +201,9 @@ export class GraphAccess implements DelegatedAccess {
       await this.confirm(body, who, waiting);
       await this.continueHeld(who, waiting);
     } else if (exchange && reason === "rejected") {
-      await this.offerCard(body, who, false); // (single sign-in did not work: the button way is still open)
+      // (single sign-in did not work: the button way is still open. The card whose exchange this answers was posted a moment ago and
+      // started the cooldown, so this one is not held back by it: nobody else would answer the invoke)
+      await this.offerCard(body, who, false, false, true);
     } else {
       await this.say(body, who, (said) => (reason === "token_service" ? said.signInStatusUnknown : said.signInFailed));
     }
@@ -399,7 +401,8 @@ export class GraphAccess implements DelegatedAccess {
 
   /**
    * The sign-in card (with single sign-in when the connection has it and `withExchange`). One card per person per cooldown,
-   * unless `again`: a refused sign-in that stays at the service is replaced only by a new one.
+   * unless `again`: a refused sign-in that stays at the service is replaced only by a new one, and the card without single
+   * sign-in that answers an exchange the service could not make comes right after the card that asked for it.
    */
   private async offerCard(
     body: JsonObject,
