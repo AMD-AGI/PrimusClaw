@@ -25,6 +25,11 @@
  * (`claw_remote_terminal_waits`: since when the sweep first saw it wait, and whether it was told), so the minute is counted from the
  * sweep's own sight, never from a time a connector wrote; and it is told only on a report made after the minute (and the connector's
  * own lag, `TERMINAL_REPORT_LAG_MS`) that still says it waits.
+ *
+ * A notice that cannot be told (the owner has no assistant to say it through, or the store failed) is put back and tried again, but not
+ * at the next sweep: each failure doubles the wait (`TERMINAL_WAIT_RETRY_MS`, up to `TERMINAL_WAIT_RETRY_MAX_MS`), kept on the row
+ * (`attempts`, `retry_after`) so that every replica keeps it. An owner who has no assistant is not retried every few seconds for as
+ * long as their terminal waits.
  */
 import pino from "pino";
 import { inertMd } from "../assistant/inert-md.js";
@@ -46,6 +51,13 @@ export const TERMINAL_WAIT_SWEEP_MS = 15 * 1000;
  * just before the minute is never told on an older report.
  */
 export const TERMINAL_REPORT_LAG_MS = 15 * 1000;
+
+/**
+ * How long after a notice could not be told it is tried again: this long after the first failure, twice as long after the second, and
+ * so on up to {@link TERMINAL_WAIT_RETRY_MAX_MS}. A failure that persists (no assistant yet) costs a few attempts an hour, not one a sweep.
+ */
+export const TERMINAL_WAIT_RETRY_MS = 30 * 1000;
+export const TERMINAL_WAIT_RETRY_MAX_MS = 15 * 60 * 1000;
 
 /** Same namespace as the presence sweep's lock, a scope of its own. */
 const LOCK_NS = 7_001;
@@ -185,7 +197,8 @@ export async function sweepTerminalWaits(onlineWindowMs: number, noticeAfterMs: 
     // told on a report that predates their answer.
     const candidates = (await q(
       `SELECT connector_id::text AS connector_id, agent_id, ref, since FROM claw_remote_terminal_waits
-        WHERE told_at IS NULL AND since <= NOW() - make_interval(secs => $1::float8)`,
+        WHERE told_at IS NULL AND since <= NOW() - make_interval(secs => $1::float8)
+          AND (retry_after IS NULL OR retry_after <= NOW())`,
       [noticeAfterMs / 1000],
     )).rows as Array<{ connector_id: string; agent_id: string; ref: string; since: Date }>;
     const confirmed = candidates.filter((d) => {
@@ -245,15 +258,20 @@ export const terminalWaitPorts: {
 
 /**
  * One sweep and its notices. A notice that fails to be stored, or that had nobody to say it through (the owner has no assistant
- * yet: it is made on their first message), is put back (not told) for the next sweep, as long as that conversation still waits; its key
- * (the episode's) makes a second attempt say nothing twice.
+ * yet: it is made on their first message), is put back (not told) and tried again after a wait that doubles with each failure, as long
+ * as that conversation still waits; its key (the episode's) makes a second attempt say nothing twice.
  */
 export async function runTerminalWaitSweep(onlineWindowMs: number, noticeAfterMs: number = TERMINAL_WAIT_NOTICE_MS): Promise<TerminalWaitSweep> {
   const out = await sweepTerminalWaits(onlineWindowMs, noticeAfterMs);
-  // (the row, if it is still there, is this episode or a newer one not yet told: either way it is not told)
+  // Put back only the episode this notice was for (its `since`, to the millisecond a Date keeps): the wait may have ended and begun again
+  // while the notice was being told, and the new episode is not to inherit this one's failures. Not tried again at the next sweep: after
+  // the wait that doubles with each failure (`attempts` before this one counts the earlier failures).
   const putBack = (n: TerminalWaitNotice) => db.query(
-    "UPDATE claw_remote_terminal_waits SET told_at = NULL WHERE connector_id = $1 AND agent_id = $2 AND ref = $3",
-    [n.connectorId, n.agentId, n.ref],
+    `UPDATE claw_remote_terminal_waits
+        SET told_at = NULL, attempts = attempts + 1,
+            retry_after = NOW() + make_interval(secs => LEAST($4::float8 * power(2, LEAST(attempts, 30)), $5::float8))
+      WHERE connector_id = $1 AND agent_id = $2 AND ref = $3 AND date_trunc('milliseconds', since) = $6::timestamptz`,
+    [n.connectorId, n.agentId, n.ref, TERMINAL_WAIT_RETRY_MS / 1000, TERMINAL_WAIT_RETRY_MAX_MS / 1000, n.since],
   ).catch((e) => logger.warn({ err: (e as Error)?.message, connectorId: n.connectorId }, "remote_agents.terminal_wait_requeue_failed"));
   for (const n of out.notices) {
     try {

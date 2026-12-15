@@ -115,6 +115,18 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Connector and Claw: answering an approval card on the phone also answers the permission prompt still on the terminal's screen. Claude
+  Code takes the approval hook's decision and closes its own dialog; when the dialog is still there a moment after the card was answered (a
+  subagent's prompt, a hard prompt bypass mode keeps) and the terminal is a tmux pane, the connector presses the one key of the option the
+  person chose and reads the screen again, and the chat says what it did beside the card (`terminal_prompt`, new: pressed and gone,
+  pressed and still there, unsure, could not press; a prompt that went by itself is not mentioned). It acts only for a `Bash` command and
+  *Yes* (once) or *No*, in a pane tmux proves runs the process that asked (found through the approval hook's own pid, which now goes
+  with the question, not through the session registry), and only when the screen shows the permission prompt for exactly that request
+  (its title, the whole command and nothing else of its own, the same on two reads, an option whose words are `Yes` or start with `No`,
+  pressed by its number, and no other request that may be in that pane, of any conversation, is pending, opening, just answered, dropped with its prompt
+  possibly still on the screen (timed out, hook gone, session closed, or answered with its prompt left there), or asked since, and the request's conversation is still the last to have asked there); any doubt presses nothing and says so (what the connector remembers of dropped requests is kept in its memory: a restart forgets it). Every key pressed is audited (`terminal_answer_send`, `terminal_answer`).
+  On by default; `terminal_answer = false` in `agents.toml`, or `terminal_input = false` on the agent, turns it off. An older Claw keeps
+  the new event and says nothing; an older connector never sends it.
 - Claw: a notification entry for platform services, off by default (`CLAW_NOTIFY_ENTRY_ENABLED`, with
   `CLAW_NOTIFICATIONS_ENABLED`). `POST /v1/notifications` takes one notice (source, event type, title, body, fields,
   https links) for up to 100 named people and `GET /v1/notifications/{id}` reads each recipient's state (`pending`,
@@ -785,6 +797,25 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Connector and Claw: the card for a subagent's permission prompt was withdrawn within a moment of the main conversation's next prompt or
+  turn end (a message from another session, a scheduled task, a background agent reporting back, the end of a turn) and rewritten to say it
+  had been answered in the terminal, while the prompt was still on the terminal screen, so nothing could answer it from the phone. In one
+  connector's audit 13 of 15 subagent requests ended that way, each within 100 ms of a main-conversation prompt. The connector now records
+  which agent asked (Claude Code's `agent_id`), and the main conversation's `UserPromptSubmit`, `Stop` and `StopFailure` settle only the main
+  conversation's own requests; a subagent's request is settled by its own call's result (`PostToolUse`, `PostToolUseFailure` of that
+  agent), by its own `SubagentStop`, by the end of the conversation, or after the hour. `SubagentStop` is a new approval hook: a connector
+  that installed the approval hooks earlier adds it on its next start (`hooks install --approvals` does it at once). Who ended a request now
+  says what is known: `terminal` only when the call's own result (or Claude Code stopping the hook) showed that the terminal answered it;
+  `moved_on` (new in `permission_resolved.by`) when the agent's turn went on without such a sign, and `session_end` when the conversation
+  ended. Claw marks the card "answered in the terminal" for the first only, and "no longer waiting" for the others. A connector that
+  reports `moved_on` needs this Claw for the card to be marked (an older Claw leaves such a card as it was), so Claw goes first. Codex
+  and Cursor requests are not told apart by agent: a Codex request ended by a new prompt or a turn's end now also reads "no longer
+  waiting", and Cursor's are unchanged.
+- Claw: a conversation open in a terminal whose owner has no assistant to tell was retried at every sweep for as long as it waited (one owner
+  logged 926 `terminal_wait_notice told=false` lines in 9.5 minutes, from every replica). A notice that cannot be told is now tried again
+  after 30 seconds, then after twice as long each time, at most every 15 minutes, kept on the row so that every replica keeps it; it is
+  told as before once the owner has an assistant. Two columns are added to `claw_remote_terminal_waits` (`attempts`, `retry_after`) when
+  the API starts.
 - Claw and personal agent: an image in a forwarded Teams message was uploaded to the assistant's session and named in the message, but the
   router was never shown it, and answered that it could not open the image. The Bot Connector, which a forwarded image is fetched from,
   names no image type, so the file went up as `application/octet-stream`; Claw showed the router only a file whose type is an image type,
