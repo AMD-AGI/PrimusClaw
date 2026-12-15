@@ -297,6 +297,11 @@ export class GraphAccess implements DelegatedAccess {
   private hold(who: Who, body: JsonObject): HeldMessage | "all" | "own" {
     const now = this.parts.clock.monotonicMs();
     const waiting = this.held.get(who.channelUserId) ?? [];
+    // (a redelivery of an activity that already waits is that message, not a second one: it is not read twice, and its copies do not
+    // fill the five places of the person)
+    const id = text(body["id"]);
+    const same = id === "" ? undefined : waiting.find((held) => text(held.body["id"]) === id);
+    if (same !== undefined) return same;
     const [first] = waiting;
     const mine =
       waiting.length >= MAX_HELD_EACH && first !== undefined && now - first.at >= HOLD_MS ? waiting.slice(1) : waiting;

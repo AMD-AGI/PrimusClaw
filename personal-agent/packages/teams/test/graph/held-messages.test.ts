@@ -116,6 +116,25 @@ test("a person's sixth waiting message is told and refused in their language, an
   );
 });
 
+test("a redelivery of a message that waits is that message: it is read once after the sign-in, and its copies do not fill the five places", async () => {
+  const r = rig();
+  r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
+  r.graphApi.files.set(DOC_LINK, { bytes: BYTES });
+  r.graphApi.valid.add(ISSUED);
+  for (let i = 0; i < 6; i++) await r.handle(FORWARD("same"));
+  assert.equal(r.routed.length, 0); // (held every time: none is refused as the sixth)
+  assert.ok(!r.outbox.texts.some((text) => /already waiting/u.test(text))); // (nobody is told the places are full)
+  assert.equal(r.outbox.cards.length, 1);
+  await r.handle(FORWARD("other"));
+  assert.equal(r.routed.length, 0);
+  r.fake.codes.set("123456", TEAMS_USER);
+  await r.handle(signInInvoke("signin/verifyState", { state: "123456" }));
+  assert.deepEqual(
+    r.routed.map((e) => e.id),
+    ["same", "other"],
+  );
+});
+
 test("a held message the card could not be offered for is taken back, and the messages held before it still wait", async () => {
   const r = rig();
   r.graphApi.messages.set(`${CHAT}/${ORIGINAL}`, { attachments: [referenceAttachment(ATT, "plan.docx")] });
