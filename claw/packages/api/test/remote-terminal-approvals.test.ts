@@ -17,6 +17,8 @@
  *      the item waits on them; answered at the terminal the item is done (answered in the terminal) and nothing more is said; the next
  *      request reopens it and is said again; a card answered at the terminal, or still waiting when the conversation ends, is said
  *      as resolved so the channel marks it; one asked and answered in one batch is never put to the user; a closed session closes it
+ *   T4b a request the agent moved on from (`moved_on`: a new prompt, a turn's end, a subagent's stop) is marked no longer waiting, never
+ *      answered in the terminal
  *   T5 one conversation asking many times in a minute: the first five are put one by one, then one message says how many wait, once
  *   T6 new terminal sessions are limited per minute on their own
  *   T7 a terminal's request goes whole on its card (kind, input, which question): one too large keeps only the options that refuse,
@@ -242,6 +244,25 @@ describe("approvals from terminals", { skip }, () => {
     got = await pushed(item.item_id);
     assert.equal(got.length, 5, JSON.stringify(got.map((g) => g.text)));
     assert.deepEqual([got[4].remote.kind, got[4].remote.resolved], ["resolved", { action_id: "act-4", by: "session_end" }]);
+  });
+
+  test("T4b a request the agent moved on from, with no sign that anyone answered it, is no longer waiting: never said to be answered in the terminal", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe(alice.userId);
+    const cid = await machine("alice", "laptop");
+    const sid = (await open("alice", cid, "conv-1")).body.data.session_id as string;
+    await events("alice", cid, sid, [started, ask("act-1")]);
+    const item = await remoteItem(sid);
+    assert.equal((await pushed(item.item_id)).length, 1);
+    // The connector saw a new prompt, a turn's end or a subagent's stop, not the call's own result: `moved_on`.
+    await events("alice", cid, sid, [resolved("act-1", "moved_on")]);
+    const done = await remoteItem(sid);
+    assert.deepEqual([done.board_state, done.outcome, done.summary], ["done", "answered", "不再等待"]);
+    const got = await pushed(item.item_id);
+    assert.equal(got.length, 2, JSON.stringify(got));
+    assert.deepEqual([got[1].remote.kind, got[1].remote.resolved], ["resolved", { action_id: "act-1", by: "moved_on" }]);
+    assert.equal(got[1].text, "（这个请求不再等待回答）");
+    assert.doesNotMatch(JSON.stringify(got[1]), /已在终端里回答/);
   });
 
   test("T7 a terminal's request goes whole: its kind, what it would do, and which question of several it is", async () => {

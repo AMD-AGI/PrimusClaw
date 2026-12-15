@@ -628,16 +628,24 @@ claw-connector hooks uninstall --approvals    # "hooks install --approvals" puts
 The card names the tool that asked and the machine, as in "Claude Code in a terminal on dev-pod (fix CI, work/claw) is waiting
 for you" (or Codex, or Cursor, for their hooks below).
 
-This adds a `PermissionRequest` hook, plus `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `StopFailure` (all
-run in the background) and `SessionEnd`, to the Claude config directory's user-level `settings.json`, merged the same way as the session
+This adds a `PermissionRequest` hook, plus `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `StopFailure`,
+`SubagentStop` (all run in the background) and `SessionEnd`, to the Claude config directory's user-level `settings.json`, merged the same way as the session
 hooks above (marked `--managed-by claw-connector`, nothing else in the file is touched). They run `approval-hook.js` from this
 installation, which talks to the running connector over a socket in its state directory (`approvals.sock`, 0600, in a
 directory only you can enter).
 
 - **The terminal keeps asking.** Claude Code shows its own dialog while the hook waits (measured on 2.1.322). The first answer,
-  in the terminal or in the chat, decides; the other is withdrawn (the card says it was answered in the terminal). A
+  in the terminal or in the chat, decides; the other is withdrawn. The card says it was answered in the terminal only when
+  the connector saw the call's own result (or Claude Code stopping the hook); when the agent's turn merely went on (a new prompt,
+  the turn's end) or the conversation ended, it says the request is no longer waiting. A
   connector that is not running, not connected, paused, or a question no card can carry (a multi-select question, more than
   four answers) leaves the question to the terminal at once.
+- **Subagents.** A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
+  subagent in its hooks (`agent_id`), and a subagent running in the background keeps its dialog on screen across the main
+  conversation's turns. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
+  or the end of the main conversation's turn withdraws only the main conversation's own cards, never a subagent's. A
+  subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, by the end of the conversation, or
+  after the hour. A connector that installed the approval hooks earlier adds the `SubagentStop` hook itself on its next start.
 - **What a card offers.** A command, an edit or another tool: *Yes*, *No*, *No, and stop*, and, when Claude Code suggests an
   allow rule for it, *Always allow this session: <rule>* (never written to a settings file; a rule too long to name is not offered).
   A plan: *Approve (ask before each edit)*, which also sets the session back to the mode that asks, or *Keep planning*. A

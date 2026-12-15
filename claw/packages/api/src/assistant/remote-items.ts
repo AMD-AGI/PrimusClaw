@@ -1305,8 +1305,12 @@ interface TerminalSaid {
   endCard?: AssistantTerminalEnd;
 }
 
-/** Who ended a request when the person did not answer it on the phone: their terminal, or nobody (it stopped waiting). */
-const ENDED_ELSEWHERE = new Set(["terminal", "timeout", "session_end", "connector_restart"]);
+/**
+ * Who ended a request when the person did not answer it on the phone: their terminal (`terminal`: the connector saw it answered there),
+ * or nobody (it stopped waiting: `timeout`, the conversation or the connector ended, or the agent moved on without a sign of an answer,
+ * `moved_on`: a new prompt, the end of a turn, a subagent that stopped). Only the first is said to have been answered in the terminal.
+ */
+const ENDED_ELSEWHERE = new Set(["terminal", "timeout", "session_end", "connector_restart", "moved_on"]);
 /** How many requests put to the user as cards a terminal's item remembers, to say their end. */
 const CARDED_KEPT = 50;
 
@@ -1384,7 +1388,7 @@ async function applyTerminal(
       if (p.waiting.length || board === "done") continue;
       board = "done";
       const summary = by === "terminal" ? (zh ? "已在终端里回答" : "answered in the terminal")
-        : ["timeout", "session_end", "connector_restart"].includes(by) ? (zh ? "不再等待" : "no longer waiting")
+        : ["timeout", "session_end", "connector_restart", "moved_on"].includes(by) ? (zh ? "不再等待" : "no longer waiting")
           : (zh ? "已回答" : "answered");
       await write(
         `board_state = 'done', outcome = 'answered', last_report_kind = 'answer', summary = $2, pending_question = NULL, closed_at = NOW()`,

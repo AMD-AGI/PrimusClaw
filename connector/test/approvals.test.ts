@@ -272,6 +272,176 @@ describe("the broker: each request settled exactly once", () => {
   });
 });
 
+/**
+ * What Claude Code hands the other hooks (docs, hooks reference): the common fields on every event, `agent_id` and `agent_type` besides
+ * when the hook fires inside a subagent, `tool_use_id` on a tool's result (a PermissionRequest has none), and on a turn's end the
+ * background work still running.
+ */
+const SUB = { agent_id: "a32a496646d794afb", agent_type: "general-purpose" };
+const OTHER_SUB = { agent_id: "b11111111111111aa", agent_type: "Explore" };
+const common = (event: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  session_id: REF, transcript_path: "/x/y.jsonl", cwd: "/work/proj", permission_mode: "bypassPermissions", hook_event_name: event, ...extra,
+});
+const RM = { command: 'rm -rf "$(cat /tmp/testdir)" /tmp/tmp.woNOpMrw7X', description: "clean up" };
+/** The main conversation's new prompt (here a message from another session), its turn's end, and the end of a turn on an API error. */
+const prompt = () => common("UserPromptSubmit", { prompt: "Another Claude session sent a message: <agent-message from=a8a7c6a9>done</agent-message>" });
+const stop = () => common("Stop", { stop_hook_active: false, last_assistant_message: "Working on it.", background_tasks: [{ id: "a32a4966", type: "subagent", status: "running", agent_type: "general-purpose" }], session_crons: [] });
+const stopFailure = () => common("StopFailure", { error: "rate_limit" });
+/** The result of a call: by the main conversation, or by a subagent (its hook carries who it is). */
+const post = (event: "PostToolUse" | "PostToolUseFailure", tool: string, input: Record<string, unknown>, who: Record<string, unknown> = {}) =>
+  common(event, { tool_name: tool, tool_input: input, tool_use_id: "toolu_01ABC", ...(event === "PostToolUse" ? { tool_response: { stdout: "" } } : { error: "Exit code 1" }), ...who });
+const subagentStop = (who: Record<string, unknown> = SUB) =>
+  common("SubagentStop", { stop_hook_active: false, agent_transcript_path: "/x/subagents/agent-a32a.jsonl", last_assistant_message: "Done.", background_tasks: [], session_crons: [], ...who });
+
+describe("a subagent's request is the subagent's: the main conversation's events do not settle it", () => {
+  /** A subagent's Bash request (a background agent's permission dialog) and the main conversation's own, on one conversation. */
+  async function both() {
+    const r = rig();
+    await r.ask(req("Bash", RM, SUB));
+    await r.ask(req("Bash", { command: "make deploy" }));
+    return r;
+  }
+  const withdrawn = (r: ReturnType<typeof rig>) => r.emitted.filter((e) => e.type === "permission_resolved").map((e) => e.data.by);
+
+  test("the request records who asked, on the audit line and nowhere else on the card", async () => {
+    const r = await both();
+    const requested = r.audited.filter((a) => a.event === "approval_requested").map((a) => a.detail.agent_id);
+    assert.deepEqual(requested, [SUB.agent_id, undefined]);
+    // The card shows the subagent as before (the title), and carries no extra field for it.
+    assert.equal(r.cards()[0]!.data.tool, "Subagent general-purpose: Run: " + RM.command);
+    assert.ok(!("agent_id" in r.cards()[0]!.data));
+  });
+
+  test("(a) a new prompt of the main conversation settles its own request and leaves the subagent's on the phone", async () => {
+    const r = await both();
+    r.broker.settled(prompt());
+    assert.equal(r.replies.length, 1, "only the main conversation's own request");
+    assert.deepEqual(r.replies[0], { v: 1, decision: null, why: "moved_on" });
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(withdrawn(r), ["moved_on"]);
+    // The subagent's card is still answerable from the phone, and its answer reaches the hook.
+    assert.equal(r.broker.decide(String(r.cards()[0]!.data.actionId), "allow", null), true);
+    assert.deepEqual(r.replies[1], { v: 1, decision: { behavior: "allow" } });
+  });
+
+  test("(a) the main conversation's turn end (Stop, or StopFailure) leaves the subagent's request too, whatever came before", async () => {
+    const r = rig();
+    await r.ask(req("Bash", RM, SUB));
+    for (const e of [stop(), prompt(), stopFailure(), stop(), prompt()]) r.broker.settled(e);
+    assert.equal(r.replies.length, 0);
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(withdrawn(r), []);
+    assert.equal(r.audited.filter((a) => a.event === "approval_withdrawn").length, 0);
+  });
+
+  test("(b) the subagent's own call result settles it: the terminal answered, and only that call's", async () => {
+    const r = await both();
+    // The main conversation's result for the same call is another agent's: nothing is settled.
+    r.broker.settled(post("PostToolUse", "Bash", RM));
+    assert.equal(r.replies.length, 0);
+    // Another call of the subagent, another subagent's call of the same command: nothing.
+    r.broker.settled(post("PostToolUse", "Bash", { command: "ls" }, SUB));
+    r.broker.settled(post("PostToolUse", "Bash", RM, OTHER_SUB));
+    assert.equal(r.replies.length, 0);
+    r.broker.settled(post("PostToolUse", "Bash", { description: RM.description, command: RM.command }, SUB));
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "terminal" }]);
+    assert.deepEqual(withdrawn(r), ["terminal"]);
+    assert.equal(r.broker.size, 1, "the main conversation's request is untouched");
+  });
+
+  test("(b) a failed call of the subagent settles it the same way", async () => {
+    const r = await both();
+    r.broker.settled(post("PostToolUseFailure", "Bash", RM, SUB));
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "terminal" }]);
+    assert.equal(r.broker.size, 1);
+  });
+
+  test("(b) the subagent's own SubagentStop settles it (not that the terminal answered: it is no longer waiting); another's does not", async () => {
+    const r = await both();
+    r.broker.settled(subagentStop(OTHER_SUB));
+    r.broker.settled(subagentStop({}));
+    assert.equal(r.replies.length, 0, "another subagent's stop, and one that names none, settle nothing");
+    r.broker.settled(subagentStop());
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "moved_on" }]);
+    assert.deepEqual(withdrawn(r), ["moved_on"]);
+    assert.equal(r.broker.size, 1, "the main conversation's request is not a subagent's to settle");
+  });
+
+  test("(b) the end of the conversation settles both, as the session ending (nobody answered, nobody moved on)", async () => {
+    const r = await both();
+    r.broker.settled(common("SessionEnd", { reason: "other" }));
+    assert.equal(r.broker.size, 0);
+    assert.deepEqual(withdrawn(r), ["session_end", "session_end"]);
+    assert.equal(r.emitted.filter((e) => e.type === "session_closed").length, 1);
+  });
+
+  test("(b) the hook going away (Claude Code stopped it) and the hour's end still settle a subagent's request", async () => {
+    const r = rig({ ttlMs: 30 });
+    const gone = await r.ask(req("Bash", RM, SUB));
+    gone();
+    assert.equal(r.replies[0]!.why, "terminal");
+    await r.ask(req("Bash", { command: "later" }, SUB));
+    await new Promise((res) => setTimeout(res, 80));
+    assert.equal(r.replies[1]!.why, "timeout");
+  });
+
+  test("(c) the main conversation's request settles as before: its own result, its prompt, its turn's end", async () => {
+    const r = rig();
+    await r.ask(req("Bash", { command: "make deploy" }));
+    // A subagent's result for the same call is another agent's.
+    r.broker.settled(post("PostToolUse", "Bash", { command: "make deploy" }, SUB));
+    r.broker.settled(subagentStop());
+    assert.equal(r.replies.length, 0);
+    r.broker.settled(post("PostToolUse", "Bash", { command: "make deploy" }));
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "terminal" }]);
+    for (const [i, e] of [prompt(), stop(), stopFailure()].entries()) {
+      await r.ask(req("Bash", { command: `again ${i}` }));
+      r.broker.settled(e);
+      assert.equal(r.broker.size, 0, String(e.hook_event_name));
+      assert.deepEqual(r.replies.at(-1), { v: 1, decision: null, why: "moved_on" });
+    }
+    assert.equal(r.broker.size, 0);
+  });
+
+  test("(c) a question or a plan of a subagent is matched by tool name among that subagent's own", async () => {
+    const r = rig();
+    await r.ask(req("AskUserQuestion", { questions: [QUESTION] }, SUB));
+    r.broker.settled(post("PostToolUse", "AskUserQuestion", { questions: [QUESTION], answers: { "Which color?": "Red" } }));
+    assert.equal(r.replies.length, 0, "the main conversation's question result is not the subagent's");
+    r.broker.settled(post("PostToolUse", "AskUserQuestion", { questions: [QUESTION], answers: { "Which color?": "Red" } }, SUB));
+    assert.equal(r.replies[0]!.why, "terminal");
+  });
+
+  test("(d) the card is told it was answered in the terminal only when the connector saw it; otherwise it is no longer waiting", async () => {
+    const who = async (ev: Record<string, unknown>, sub = false) => {
+      const r = rig();
+      await r.ask(req("Bash", RM, sub ? SUB : {}));
+      r.broker.settled(ev);
+      assert.equal(r.broker.size, 0);
+      return r.emitted.find((e) => e.type === "permission_resolved")!.data.by;
+    };
+    // Known: the call's own result (it ran, or failed after it started).
+    assert.equal(await who(post("PostToolUse", "Bash", RM)), "terminal");
+    assert.equal(await who(post("PostToolUseFailure", "Bash", RM, SUB), true), "terminal");
+    // Not known: the agent's turn went on, its subagent stopped, the auto mode classifier refused the call, the conversation ended.
+    assert.equal(await who(prompt()), "moved_on");
+    assert.equal(await who(stop()), "moved_on");
+    assert.equal(await who(stopFailure()), "moved_on");
+    assert.equal(await who(subagentStop(), true), "moved_on");
+    assert.equal(await who(common("PermissionDenied", { tool_name: "Bash", tool_input: RM, tool_use_id: "t", reason: "[x]" })), "moved_on");
+    assert.equal(await who(common("SessionEnd")), "session_end");
+    assert.equal(await who(common("SessionEnd"), true), "session_end");
+  });
+
+  test("an agent that is not Claude Code is not told apart by agent_id: its turn's end settles every request as it did", async () => {
+    const r = rig();
+    const replies: ConnectorReply[] = [];
+    await r.broker.ask(req("Bash", { command: "ls" }, SUB), "/c", (x) => replies.push(x), "codex");
+    r.broker.settled(stop(), { agent: "codex" });
+    assert.deepEqual(replies, [{ v: 1, decision: null, why: "moved_on" }]);
+  });
+});
+
 /** Run the hook program as Claude Code does: JSON on stdin, decision (if any) on stdout. */
 function runHook(mode: "ask" | "settled", socket: string, stdin: Record<string, unknown>, env: Record<string, string> = TERMINAL_ENV) {
   const child = spawn(process.execPath, ["--import", "tsx", HOOK, mode, "--dir", "/cfg", "--socket", socket, "--managed-by", "claw-connector"], {
@@ -318,6 +488,27 @@ describe("the hook program over the real socket", () => {
       assert.equal(code, 0);
       assert.equal(out, "");
       assert.equal(r.emitted.at(-1)!.data.by, "terminal");
+    } finally { await close(); }
+  });
+
+  test("a subagent's request waits through the main conversation's prompt and turn end, and is let go by its own SubagentStop", async () => {
+    const state = tmpdir("cc-appr-");
+    const r = rig();
+    const close = await serveApprovals(state, r.broker, (m) => String(m.dir), () => {});
+    try {
+      const h = runHook("ask", approvalSocketFile(state), req("Bash", RM, SUB));
+      await until(() => r.cards().length === 1);
+      // The events a background subagent's dialog outlives, through the real hook program as Claude Code runs it.
+      assert.equal((await runHook("settled", approvalSocketFile(state), prompt()).exited).code, 0);
+      assert.equal((await runHook("settled", approvalSocketFile(state), stop()).exited).code, 0);
+      assert.equal(r.broker.size, 1, "still waiting");
+      assert.equal(r.emitted.filter((e) => e.type === "permission_resolved").length, 0);
+      assert.equal((await runHook("settled", approvalSocketFile(state), subagentStop()).exited).code, 0);
+      const { code, out } = await h.exited;
+      assert.equal(code, 0);
+      assert.equal(out, "");
+      assert.equal(r.emitted.at(-1)!.data.by, "moved_on");
+      assert.equal(r.broker.size, 0);
     } finally { await close(); }
   });
 
@@ -376,6 +567,9 @@ describe("installing the approval hooks", () => {
       assert.match(ours[0].command, new RegExp(`approval-hook\\.js' ${h.arg} --dir '${dir}' --socket '${SOCK}' --managed-by claw-connector$`));
     }
     assert.deepEqual(doc.hooks.PermissionRequest[0], { matcher: "Bash", hooks: [mine] });
+    // A subagent's end is told too, in the background like the other events that follow an answer.
+    assert.deepEqual(APPROVAL_HOOKED.filter((h) => h.event === "SubagentStop").map((h) => [h.arg, h.async]), [["settled", true]]);
+    assert.equal(doc.hooks.SubagentStop.length, 1);
     assert.equal(approvalHooksStatus(dir).installed, true);
     assert.equal(hooksStatus(dir).installed, true);
 
@@ -388,6 +582,25 @@ describe("installing the approval hooks", () => {
     for (const h of HOOKED) assert.equal((after.hooks[h.event] as any[]).length, 1);
     uninstallHooks(dir);
     assert.deepEqual(read(dir).hooks, { PermissionRequest: [{ matcher: "Bash", hooks: [mine] }] });
+  });
+
+  test("approval hooks installed before the SubagentStop hook existed get it on the next install, the rest unchanged", () => {
+    const dir = tmpdir("cc-claude-");
+    installApprovalHooks(dir, NODE, SCRIPT, SOCK);
+    const doc = read(dir);
+    delete doc.hooks.SubagentStop;
+    fs.writeFileSync(settingsFile(dir), JSON.stringify(doc, null, 2));
+    const old = approvalHooksStatus(dir);
+    assert.equal(old.installed, false, "a missing hook is not 'installed'");
+    assert.ok(!old.events.includes("SubagentStop"));
+    assert.equal(installApprovalHooks(dir, NODE, SCRIPT, SOCK).changed, true);
+    const after = read(dir);
+    assert.equal(after.hooks.SubagentStop.length, 1);
+    for (const h of APPROVAL_HOOKED) assert.equal((after.hooks[h.event] as any[]).flatMap((g) => g.hooks).length, 1, h.event);
+    assert.equal(approvalHooksStatus(dir).installed, true);
+    // And the uninstall takes it out with the others.
+    uninstallApprovalHooks(dir);
+    assert.equal(read(dir).hooks, undefined);
   });
 
   test("a settings file that is not JSON is left as it is", () => {

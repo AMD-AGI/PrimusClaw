@@ -10,7 +10,8 @@
  *   `approval-hook.js ask|settled --agent cursor --hold <seconds> --dir <Cursor config dir> --socket <connector socket> --managed-by claw-connector`
  *
  * `ask` (the `PermissionRequest` hook) hands the request to the running connector and prints the owner's decision, if one
- * comes; `settled` (the events that follow an answer, run in the background) only tells the connector. On the end of a turn
+ * comes; `settled` (the events that follow an answer: a call's result, a new prompt, the end of a turn, of a subagent or of the
+ * session; run in the background) only tells the connector, event as Claude Code sent it, `agent_id` of a subagent included. On the end of a turn
  * (`Stop`, `StopFailure`) it also names the terminal the session runs in (`tty`), whose last input tells the connector whether
  * anyone is at it. Only a session with a
  * person at its terminal is handed on (approval-skip.ts): not `claude -p`, not one the connector itself runs (it already asks

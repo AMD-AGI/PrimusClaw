@@ -257,7 +257,7 @@ describe("claw-connector pair", () => {
         assert.deepEqual(order, ["hooks, then started"]);
         const cmds = commands(cc);
         assert.equal(cmds.filter((c) => c.includes("terminal-hook.js")).length, 2);
-        assert.equal(cmds.filter((c) => c.includes("approval-hook.js") && c.includes(path.join(a.c.dirs.state, "approvals.sock"))).length, 7);
+        assert.equal(cmds.filter((c) => c.includes("approval-hook.js") && c.includes(path.join(a.c.dirs.state, "approvals.sock"))).length, 8);
         assert.equal(JSON.parse(fs.readFileSync(path.join(cc, "settings.json"), "utf8")).model, "opus");
         assert.match(a.text(), /paired "box"[\s\S]*installed the approval hooks[\s\S]*is coming online/);
         assert.doesNotMatch(a.text(), /Add them\?|run: claw-connector hooks/);
@@ -308,7 +308,7 @@ describe("claw-connector pair", () => {
       assert.doesNotMatch(a.text(), /not installed/);
       const cmds = commands(cc);
       assert.equal(cmds.filter((c) => c.includes("terminal-hook.js")).length, 2);
-      assert.equal(cmds.filter((c) => c.includes("approval-hook.js")).length, 7);
+      assert.equal(cmds.filter((c) => c.includes("approval-hook.js")).length, 8);
       assert.match(a.text(), /installed the approval hooks/);
     });
 
@@ -324,7 +324,7 @@ describe("claw-connector pair", () => {
       const fc = path.join(forced, ".claude");
       const b = ctx(forced, { fetch: granted(), cwd: tmpdir("w-"), env: { PATH: "", CLAUDE_CONFIG_DIR: fc }, ...scripts(), ask: async () => assert.fail("--hooks must not ask") });
       assert.equal(await main(["pair", "ABCD-EFGH-JKMN", "--server", "https://claw.example/api", "--no-start", "--hooks"], b.c), EXIT.ok, b.errText());
-      assert.equal(commands(fc).filter((c) => c.includes("approval-hook.js")).length, 7);
+      assert.equal(commands(fc).filter((c) => c.includes("approval-hook.js")).length, 8);
     });
 
     test("paired again on a machine that has the hooks: nothing asked, nothing changed", async () => {

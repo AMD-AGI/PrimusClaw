@@ -11,12 +11,13 @@
  *   T2  answered at the terminal within the minute (the person is there): never told
  *   T3  working, idle, a conversation nobody holds open, a machine offline or revoked, a ref that is not one: nothing
  *   T4  a new wait after the first ended is a new episode, told again once; still waiting is never told twice
- *   T5  a notice that could not be stored is tried again by the next sweep, and said once
+ *   T5  a notice that could not be stored is tried again after its wait, and said once
  *   T6  only one replica sweeps at a time
  *   T7  told only on a report made after the minute that still says it waits: one answered just before the minute, whose last report
  *       predates the answer, is not told on that report
  *   T8  a told wait is never told again while it still waits, even when a heartbeat in between could not see it (every entry
- *       `unknown`, or this one); a list that knows its conversations and lacks it, or an agent gone from the report, ends it *   T9  an owner with no assistant yet is told once they have one, if it still waits
+ *       `unknown`, or this one); a list that knows its conversations and lacks it, or an agent gone from the report, ends it
+ *   T9  an owner with no assistant yet is told once they have one, if it still waits
  *   T10 a wait whose request the terminal's hook already put to the owner as a card (a terminal-hook session of that machine and
  *       conversation with a request not yet answered) is not told again; one whose request was answered is told as before
  *   T11 the agent a claude agent derives for the conversations already on the machine ("<name> (existing sessions)") is said by
@@ -24,6 +25,9 @@
  *   T12 the tool call the connector says a terminal waits on (`waiting_on`) is in the notice, read through the sweep's SQL; one that
  *       says none (a connector older than 0.3.8, or no unanswered call found) is told by its reason alone, with the terminal to open and
  *       the command that attaches the chat to it, not by the conversation's name alone
+ *   T13 a notice nobody can be told (the owner has no assistant) is not tried again at every sweep: it waits 30 s, then twice as long
+ *       after each failure up to 15 minutes, kept on the row, so every replica keeps it
+ *   T14 the failure of a notice that comes late, after its wait ended and a new one began, backs off nothing of the new one
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -94,6 +98,8 @@ describe("conversations open in a terminal that wait for their person", { skip }
     "UPDATE claw_remote_agents SET updated_at = NOW() - make_interval(secs => $2::float8) WHERE connector_id = $1", [cid, ms / 1000],
   );
   const sweep = () => waits.runTerminalWaitSweep(WINDOW_MS, MINUTE);
+  /** As if the wait before a failed notice is tried again had passed. */
+  const retryNow = (cid: string) => w.q("UPDATE claw_remote_terminal_waits SET retry_after = NULL WHERE connector_id = $1", [cid]);
   const says = async (userId: string) => (await w.q("SELECT text FROM claw_assistant_says WHERE user_id = $1 ORDER BY created_at", [userId])).map((r) => String(r.text));
 
   test("T1 waiting a minute is told once, to its owner, with what it waits for", async () => {
@@ -184,6 +190,7 @@ describe("conversations open in a terminal that wait for their person", { skip }
     try {
       await sweep();
       assert.deepEqual(await says("alice"), []);
+      await retryNow(cid);
       await sweep();
       await sweep();
     } finally {
@@ -290,9 +297,81 @@ describe("conversations open in a terminal that wait for their person", { skip }
     assert.equal((await w.q("SELECT told_at FROM claw_remote_terminal_waits WHERE connector_id = $1", [cid]))[0].told_at, null, "not told");
     const carol = await w.user("carol");
     await said(carol, "我的开发环境有哪些");
+    await retryNow(cid);
     await sweep();
     await sweep();
     assert.equal((await says("carol")).length, 1);
+  });
+
+  test("T13 a notice nobody can be told is not tried again at every sweep: the wait doubles with each failure, up to a cap", async () => {
+    const cid = await machine("carol", "carol-box");
+    await terminal(cid, "carol", [conv("c-1", "waiting")]);
+    await sweep();
+    await waitedFor(cid, "c-1", 2 * MINUTE);
+    const real = waits.terminalWaitPorts.tell;
+    let calls = 0;
+    waits.terminalWaitPorts.tell = async (n) => { calls += 1; return real(n); };
+    const row = async () => (await w.q(
+      "SELECT attempts, EXTRACT(EPOCH FROM retry_after - NOW())::float8 AS ahead, told_at FROM claw_remote_terminal_waits WHERE connector_id = $1", [cid],
+    ))[0];
+    try {
+      assert.equal((await sweep()).notices.length, 1, "due, and tried once: carol has no assistant to say it through");
+      for (let i = 0; i < 5; i++) assert.equal((await sweep()).notices.length, 0, "the sweeps after it leave it alone");
+      assert.equal(calls, 1);
+      let r = await row();
+      assert.deepEqual([r.attempts, r.told_at], [1, null], "put back, not told");
+      assert.ok(r.ahead > 25 && r.ahead <= 30, `the first wait is 30 s: ${r.ahead}`);
+      // As if that wait had passed: tried again, and the wait after it is twice as long.
+      await retryNow(cid);
+      await sweep();
+      assert.equal(calls, 2);
+      r = await row();
+      assert.equal(r.attempts, 2);
+      assert.ok(r.ahead > 55 && r.ahead <= 60, `the second wait is 60 s: ${r.ahead}`);
+      // One that has failed for long is tried at most every 15 minutes.
+      await w.q("UPDATE claw_remote_terminal_waits SET attempts = 40, retry_after = NULL WHERE connector_id = $1", [cid]);
+      await sweep();
+      r = await row();
+      assert.equal(r.attempts, 41);
+      assert.ok(r.ahead > 895 && r.ahead <= 900, `capped at 15 minutes: ${r.ahead}`);
+      // Once its owner has an assistant it is told, once, when its wait is over.
+      const carol = await w.user("carol");
+      await said(carol, "我的开发环境有哪些");
+      await sweep();
+      assert.equal(calls, 3, "not before its wait is over");
+      await retryNow(cid);
+      await sweep();
+      await sweep();
+      assert.equal(calls, 4, "told once, then it is over");
+    } finally {
+      waits.terminalWaitPorts.tell = real;
+    }
+    assert.equal((await says("carol")).length, 1);
+  });
+
+  test("T14 a failure of an earlier wait's notice, coming late, does not back off the wait that replaced it", async () => {
+    const cid = await machine("carol", "carol-box");
+    await terminal(cid, "carol", [conv("c-1", "waiting")]);
+    await sweep();
+    await waitedFor(cid, "c-1", 2 * MINUTE);
+    const first = (await w.q("SELECT since FROM claw_remote_terminal_waits WHERE connector_id = $1", [cid]))[0].since;
+    const real = waits.terminalWaitPorts.tell;
+    // While the notice is told, the conversation stops waiting and waits again: a new episode, whose notice is not due yet.
+    waits.terminalWaitPorts.tell = async () => {
+      await terminal(cid, "carol", [conv("c-1", "working")]);
+      await sweep();
+      await terminal(cid, "carol", [conv("c-1", "waiting")]);
+      await sweep();
+      return false;
+    };
+    try {
+      assert.equal((await sweep()).notices.length, 1, "the first episode's notice, which then fails");
+    } finally {
+      waits.terminalWaitPorts.tell = real;
+    }
+    const row = (await w.q("SELECT since, attempts, retry_after, told_at FROM claw_remote_terminal_waits WHERE connector_id = $1", [cid]))[0];
+    assert.notEqual(new Date(row.since).getTime(), new Date(first).getTime(), "it is the new episode that is there");
+    assert.deepEqual([row.attempts, row.retry_after, row.told_at], [0, null, null], "and it carries nothing of the first one's failure");
   });
 
   test("T10 a wait already put to the owner as a card by the terminal's hook is not told again", async () => {
