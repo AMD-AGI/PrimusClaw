@@ -26,6 +26,8 @@ import { Outbox, type OutEvent } from "./outbox.js";
 import { failureKind, PoisonFinder } from "./poison.js";
 import { ApprovalBroker, type HookAgent, serveApprovals, TURN_END_AWAY_MS } from "./approvals.js";
 import { cursorConfigDir } from "./cursor-approvals.js";
+import { ScreenAnswerer, type AnswerJob } from "./terminal-answer.js";
+import { findPane, tmuxRunner } from "./terminal-input.js";
 import {
   childrenFile, identityFile, identityKeepFile, logDir, outboxDir, uploadsDir, pauseFile, pidFile, quarantineFile, sessionsFile, type Dirs,
 } from "./paths.js";
@@ -471,6 +473,7 @@ export class Connector {
       emit: (sid, type, data, after, at) => this.emit(sid, type, data, after, at),
     };
     this.manager = new SessionManager(env);
+    const screenAnswerer = new ScreenAnswerer({ audit: (event, detail) => d.audit.record(event, detail) });
     this.approvals = new ApprovalBroker({
       openSession: (p) => this.openTerminalSession(p),
       emit: (sid, type, data) => this.emit(sid, type, data),
@@ -480,8 +483,27 @@ export class Connector {
       awayMs: this.timing.turnEndAwayMs,
       // A turn or a conversation ended in a terminal: what the phone is shown of its conversation may have changed.
       terminalEnded: (e) => this.terminalEnded(e.agent, e.configDir),
+      // A card answered on the phone also answers the prompt still on the terminal's screen, unless `terminal_answer = false`.
+      ...(d.config.terminalAnswer === false ? {} : {
+        screenAnswer: {
+          pane: (p: { configDir: string; pid: number }) => this.answerPane(p.configDir, p.pid),
+          answer: (job: AnswerJob) => screenAnswerer.answer(job),
+        },
+      }),
     });
     this.manager.approvals = this.approvals;
+  }
+
+  /**
+   * The tmux pane of the Claude Code process that asked (the approval hook's `pid`), proven by that pane's tmux server, with the tmux
+   * command of the agent that reads that Claude config directory; not when no such agent types into terminals (`terminal_input = false`).
+   */
+  private answerPane(configDir: string, pid: number): AnswerJob["pane"] {
+    const dir = path.resolve(configDir);
+    const agent = this.d.config.agents.find((a) => a.attach?.tmux && path.resolve(a.env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude")) === dir);
+    const cli = agent?.attach?.tmux;
+    if (!cli) return Promise.resolve({ ok: false, why: "no agent that types into terminals reads that Claude config directory (terminal_input = false)" });
+    return findPane(pid, cli).then((found) => (found.ok ? { ok: true as const, pane: found.pane, tmux: tmuxRunner(cli, found.pane.socket) } : found));
   }
 
   /**
