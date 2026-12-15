@@ -126,7 +126,7 @@ release version, and its `appVersion` stays `latest`.
   pressed by its number, and no other request that may be in that pane, of any conversation, is pending, opening, just answered, dropped with its prompt
   possibly still on the screen (timed out, hook gone, session closed, or answered with its prompt left there), or asked since, and the request's conversation is still the last to have asked there); any doubt presses nothing and says so (what the connector remembers of dropped requests is kept in its memory: a restart forgets it). Every key pressed is audited (`terminal_answer_send`, `terminal_answer`).
   On by default; `terminal_answer = false` in `agents.toml`, or `terminal_input = false` on the agent, turns it off. An older Claw keeps
-  the new event and says nothing; an older connector never sends it.
+  the new event and says nothing; an older connector never sends it. Needs `claw-v0.7.2` for Claw to say what the connector did. Release 0.3.13.
 - Claw: a notification entry for platform services, off by default (`CLAW_NOTIFY_ENTRY_ENABLED`, with
   `CLAW_NOTIFICATIONS_ENABLED`). `POST /v1/notifications` takes one notice (source, event type, title, body, fields,
   https links) for up to 100 named people and `GET /v1/notifications/{id}` reads each recipient's state (`pending`,
@@ -806,7 +806,7 @@ release version, and its `appVersion` stays `latest`.
   ended. Claw marks the card "answered in the terminal" for the first only, and "no longer waiting" for the others. A connector that
   reports `moved_on` needs this Claw for the card to be marked (an older Claw leaves such a card as it was), so Claw goes first. Codex
   and Cursor requests are not told apart by agent: a Codex request ended by a new prompt or a turn's end now also reads "no longer
-  waiting", and Cursor's are unchanged.
+  waiting", and Cursor's are unchanged. Needs `claw-v0.7.2` for the card to be marked (an older Claw leaves it as it was). Release 0.3.13.
 - Claw: a conversation open in a terminal whose owner has no assistant to tell was retried at every sweep for as long as it waited (one owner
   logged 926 `terminal_wait_notice told=false` lines in 9.5 minutes, from every replica). A notice that cannot be told is now tried again
   after 30 seconds, then after twice as long each time, at most every 15 minutes, kept on the row so that every replica keeps it; it is
