@@ -797,6 +797,12 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Sandbox: under `llm-only`, TCP from a sandbox to its own pod IP was redirected to the transparent proxy, which accepted the connection
+  and then dropped it, and other packets to the pod IP were rejected; only 127.0.0.0/8 was exempt. A program that listens on the pod IP
+  and connects to itself there could not start: `ray start --head` waits for its GCS at the pod IP and fails after about 13 minutes with
+  "Timed out while waiting for GCS to become available". The nat and filter chains now also let through packets to the sandbox's own
+  addresses (`-m addrtype --dst-type LOCAL`), which never leave its network namespace. Takes effect for sandboxes whose network is cut after
+  envd is updated. See `sandbox/docs/egress-control.md`.
 - Connector and Claw: the card for a subagent's permission prompt was withdrawn within a moment of the main conversation's next prompt or
   turn end (a message from another session, a scheduled task, a background agent reporting back, the end of a turn) and rewritten to say it
   had been answered in the terminal, while the prompt was still on the terminal screen, so nothing could answer it from the phone. In one
