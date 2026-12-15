@@ -51,6 +51,47 @@ func TestWaitRunningRemoteClusterSkipsPodIP(t *testing.T) {
 	}
 }
 
+// TestRemoteClusterNodeFromPods checks a remote Workload that records its pods
+// in status.pods and has no status.nodeUsage reports the node of its pod.
+func TestRemoteClusterNodeFromPods(t *testing.T) {
+	const name = "sbx-remote-pods"
+	dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
+		workloadGVR: "WorkloadList",
+	})
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "amd.com/v1",
+		"kind":       "Workload",
+		"metadata": map[string]any{
+			"name":        name,
+			"labels":      map[string]any{safeClusterIDLabel: "cluster-a"},
+			"annotations": map[string]any{preferredNodesAnnotation: "node-a"},
+		},
+		"spec": map[string]any{"workspace": "ws-a"},
+		"status": map[string]any{
+			"phase": "Running",
+			"pods": []any{
+				map[string]any{"podId": "p-0", "phase": "Running"},
+				map[string]any{"podId": "p-1", "podIP": "10.0.0.2", "adminNodeName": "node-a", "phase": "Running"},
+			},
+		},
+	}}
+	if _, err := dc.Resource(workloadGVR).Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	creator := NewSafeWorkloadCreator(dc, nil)
+	creator.SetRemoteClusters([]string{"cluster-a"})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ip, node, cluster, err := creator.waitRunning(ctx, name, "ws-a")
+	if err != nil || ip != "" || node != "node-a" || cluster != "cluster-a" {
+		t.Fatalf("waitRunning: ip=%q node=%q cluster=%q err=%v", ip, node, cluster, err)
+	}
+	result, phase, err := creator.Observe(context.Background(), name)
+	if err != nil || phase != e2b.WorkloadRunning || result.NodeName != "node-a" || result.PreferredNodes != "node-a" {
+		t.Fatalf("Observe: result=%+v phase=%q err=%v", result, phase, err)
+	}
+}
+
 // TestObserveRemoteClusterWaitsForRolePods checks a cluster Workload on a remote cluster runs
 // only once every role has as many live pods as replicas.
 func TestObserveRemoteClusterWaitsForRolePods(t *testing.T) {

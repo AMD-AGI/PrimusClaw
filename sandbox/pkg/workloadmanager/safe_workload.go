@@ -882,20 +882,28 @@ func pendingWorkloadError(head, phase, text string) error {
 	return fmt.Errorf("%s: phase %s: %s", head, phase, text)
 }
 
-// nodeFromUsage reads the first admin node recorded on an offloaded Workload.
+// nodeFromUsage reads the first admin node recorded on a Workload: from
+// status.nodeUsage, else from status.pods.
 func nodeFromUsage(obj *unstructured.Unstructured) string {
-	usage, found, err := unstructured.NestedSlice(obj.Object, "status", "nodeUsage")
+	if node := firstNestedString(obj, "nodeUsage", "node"); node != "" {
+		return node
+	}
+	return firstNestedString(obj, "pods", "adminNodeName")
+}
+
+// firstNestedString returns the first non-empty key among the items of status.<list>.
+func firstNestedString(obj *unstructured.Unstructured, list, key string) string {
+	items, found, err := unstructured.NestedSlice(obj.Object, "status", list)
 	if err != nil || !found {
 		return ""
 	}
-	for _, item := range usage {
+	for _, item := range items {
 		raw, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		node, _, _ := unstructured.NestedString(raw, "node")
-		if node != "" {
-			return node
+		if value, _, _ := unstructured.NestedString(raw, key); value != "" {
+			return value
 		}
 	}
 	return ""
