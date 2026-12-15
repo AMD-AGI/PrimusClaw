@@ -263,14 +263,15 @@ export const terminalWaitPorts: {
  */
 export async function runTerminalWaitSweep(onlineWindowMs: number, noticeAfterMs: number = TERMINAL_WAIT_NOTICE_MS): Promise<TerminalWaitSweep> {
   const out = await sweepTerminalWaits(onlineWindowMs, noticeAfterMs);
-  // (the row, if it is still there, is this episode or a newer one not yet told: either way it is not told). Not tried again at the next
-  // sweep: after the wait that doubles with each failure (`attempts` before this one counts the earlier failures).
+  // Put back only the episode this notice was for (its `since`, to the millisecond a Date keeps): the wait may have ended and begun again
+  // while the notice was being told, and the new episode is not to inherit this one's failures. Not tried again at the next sweep: after
+  // the wait that doubles with each failure (`attempts` before this one counts the earlier failures).
   const putBack = (n: TerminalWaitNotice) => db.query(
     `UPDATE claw_remote_terminal_waits
         SET told_at = NULL, attempts = attempts + 1,
             retry_after = NOW() + make_interval(secs => LEAST($4::float8 * power(2, LEAST(attempts, 30)), $5::float8))
-      WHERE connector_id = $1 AND agent_id = $2 AND ref = $3`,
-    [n.connectorId, n.agentId, n.ref, TERMINAL_WAIT_RETRY_MS / 1000, TERMINAL_WAIT_RETRY_MAX_MS / 1000],
+      WHERE connector_id = $1 AND agent_id = $2 AND ref = $3 AND date_trunc('milliseconds', since) = $6::timestamptz`,
+    [n.connectorId, n.agentId, n.ref, TERMINAL_WAIT_RETRY_MS / 1000, TERMINAL_WAIT_RETRY_MAX_MS / 1000, n.since],
   ).catch((e) => logger.warn({ err: (e as Error)?.message, connectorId: n.connectorId }, "remote_agents.terminal_wait_requeue_failed"));
   for (const n of out.notices) {
     try {

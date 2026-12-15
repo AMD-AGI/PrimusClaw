@@ -27,6 +27,7 @@
  *       the command that attaches the chat to it, not by the conversation's name alone
  *   T13 a notice nobody can be told (the owner has no assistant) is not tried again at every sweep: it waits 30 s, then twice as long
  *       after each failure up to 15 minutes, kept on the row, so every replica keeps it
+ *   T14 the failure of a notice that comes late, after its wait ended and a new one began, backs off nothing of the new one
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -346,6 +347,31 @@ describe("conversations open in a terminal that wait for their person", { skip }
       waits.terminalWaitPorts.tell = real;
     }
     assert.equal((await says("carol")).length, 1);
+  });
+
+  test("T14 a failure of an earlier wait's notice, coming late, does not back off the wait that replaced it", async () => {
+    const cid = await machine("carol", "carol-box");
+    await terminal(cid, "carol", [conv("c-1", "waiting")]);
+    await sweep();
+    await waitedFor(cid, "c-1", 2 * MINUTE);
+    const first = (await w.q("SELECT since FROM claw_remote_terminal_waits WHERE connector_id = $1", [cid]))[0].since;
+    const real = waits.terminalWaitPorts.tell;
+    // While the notice is told, the conversation stops waiting and waits again: a new episode, whose notice is not due yet.
+    waits.terminalWaitPorts.tell = async () => {
+      await terminal(cid, "carol", [conv("c-1", "working")]);
+      await sweep();
+      await terminal(cid, "carol", [conv("c-1", "waiting")]);
+      await sweep();
+      return false;
+    };
+    try {
+      assert.equal((await sweep()).notices.length, 1, "the first episode's notice, which then fails");
+    } finally {
+      waits.terminalWaitPorts.tell = real;
+    }
+    const row = (await w.q("SELECT since, attempts, retry_after, told_at FROM claw_remote_terminal_waits WHERE connector_id = $1", [cid]))[0];
+    assert.notEqual(new Date(row.since).getTime(), new Date(first).getTime(), "it is the new episode that is there");
+    assert.deepEqual([row.attempts, row.retry_after, row.told_at], [0, null, null], "and it carries nothing of the first one's failure");
   });
 
   test("T10 a wait already put to the owner as a card by the terminal's hook is not told again", async () => {
