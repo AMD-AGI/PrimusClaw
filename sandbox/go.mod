@@ -6,7 +6,7 @@ go 1.26.0
 // The `go` directive above is only a language-version floor and does not pin
 // what actually compiles the code; without this, a build on go1.26.0 picks up
 // 21 reachable stdlib advisories that govulncheck then reports.
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/coreos/go-iptables v0.8.0
@@ -21,8 +21,8 @@ require (
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	google.golang.org/protobuf v1.36.12
