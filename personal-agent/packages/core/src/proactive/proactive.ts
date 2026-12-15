@@ -49,7 +49,7 @@ export class Proactive {
   /** A platform service's notice from a source the person muted (`/mute`). */
   sourceMuted(userId: string, event: JsonObject): boolean {
     const source = event["source"];
-    return typeof source === "string" && this.deps.store.prefs.getPrefs(userId).mutedSources.includes(source);
+    return typeof source === "string" && (this.deps.store.prefs.getPrefs(userId).mutedSources ?? []).includes(source);
   }
 
   /** The person wrote (or pressed a button) within the reply window: what the assistant says now is a reply. */

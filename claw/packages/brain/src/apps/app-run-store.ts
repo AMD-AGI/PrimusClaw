@@ -44,6 +44,12 @@ export interface AppLastExit {
    */
   finish_done?: string[];
   /**
+   * The steps of {@link finish_done} that were given up on after their last attempt
+   * failed, rather than finished. Written with `finish_done`, empty when none was, so
+   * a row without it was ended by something that did not record it.
+   */
+  finish_abandoned?: string[];
+  /**
    * The execution copy was signed again. The application is stopped so the next
    * start injects the new keys. Cleared once the process is gone.
    */

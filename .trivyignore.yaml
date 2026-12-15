@@ -91,13 +91,21 @@
 # rebuilt digest is pinned. The same digest still carries libzstd1
 # 1.5.4+dfsg2-5 and zlib1g 1:1.2.13.dfsg-1, so the CVE-2026-124851 and
 # CVE-2026-85091 entries, expired on 2026-12-07, are pushed out to the same day.
+# 2026-12-15: the CVE-2025-6020 entry expired on 2026-12-11 (the 2026-12-10 note
+# moved the other entries and left this one), and the gate turned red on its own.
+# The tag's current digest (sha256:4a580776..., published 2026-12-09) was read from
+# var/lib/dpkg/status of its linux/amd64 layer: it still carries libpam
+# 1.5.2-6+deb12u2 (and the old util-linux, libc6, libzstd1 and zlib1g the entries
+# below cover), so moving the pin would close nothing. The entry is pushed out to
+# the same day as the others, with the reason unchanged: the runtime images we
+# build name the libpam packages themselves.
 vulnerabilities:
   - id: CVE-2025-6020
     statement: >-
       libpam 1.5.2-6+deb12u3 is published; the base image has not been rebuilt
       with it, and claw/Dockerfile and personal-agent/Dockerfile install the
       patched packages themselves.
-    expired_at: 2026-12-11
+    expired_at: 2026-12-17
   - id: CVE-2026-124851
     statement: >-
       libzstd1 1.5.4+dfsg2-5+deb12u1 is published; the base image has not been

@@ -19,8 +19,8 @@ export interface Prefs {
   readonly langSet: boolean;
   /** 'card' | 'chat' as the person set it (`/agent mode`); '' not said. */
   readonly remoteWindow: string;
-  /** The platform services whose notices (`service.notice`) the person muted (`/mute`), by their source name. */
-  readonly mutedSources: readonly string[];
+  /** The platform services whose notices (`service.notice`) the person muted (`/mute`), by their source name; absent: none. */
+  readonly mutedSources?: readonly string[];
 }
 
 export interface ConversationRefRepository {
@@ -41,8 +41,8 @@ export interface PrefsRepository {
   /** Ignored unless `window` is 'card' or 'chat'. */
   setRemoteWindowPref(userId: string, window: string): void;
   setBriefTrigger(userId: string, triggerId: string | null): void;
-  /** The sources whose notices the person muted, all of them (an empty list: none). */
-  setMutedSources(userId: string, sources: readonly string[]): void;
+  /** The sources whose notices the person muted, all of them (an empty list: none). A store without it mutes nothing. */
+  setMutedSources?(userId: string, sources: readonly string[]): void;
   /** `said` false (`/lang auto`): `lang` is only a starting point that `learnLang` changes again. */
   setLang(userId: string, lang: string, said?: boolean): void;
   /** The language a message was written in: kept unless the person said which. */
