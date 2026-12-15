@@ -17,11 +17,11 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 
 ## 0.15.8
 
-A patch release over [0.15.7](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.7). An image in a forwarded Teams message is passed on with the media type its bytes say, so that the assistant's router is shown it instead of answering that it cannot open it (#1058). The worker takes the notices that platform services send a person through Claw (`service.notice`): it subscribes to them, shows each as a plain card in which every word is the service's own and only its https links are links, holds it through quiet hours and a pause, tells Claw when it was sent, and does not show one from a source the person muted (#1029). Claw sends such notices only once its notification entry is turned on, which it is not by default, so nothing new reaches a person until then. What the packages export only grows (the names are listed in the entry of #1029), the store gains one column, `user_prefs.muted_sources`, which the worker adds when it starts, and there are no new settings.
+A patch release over [0.15.7](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.7). An image in a forwarded Teams message is passed on with the media type its bytes say, so that the assistant's router is shown it instead of answering that it cannot open it (#1058). The worker takes the notices that platform services send a person through Claw (`service.notice`): it subscribes to them, shows each as a plain card in which every word is the service's own and only its https links are links, holds it through quiet hours and a pause, tells Claw when it was sent, and does not show one from a source the person muted (#1029). Claw sends such notices only once its notification entry is turned on, which it is not by default, so nothing new reaches a person until then. What the packages export only grows (the names are listed in the entry of #1029, whose store members #1068 made optional), the store gains one column, `user_prefs.muted_sources`, which the worker adds when it starts, and there are no new settings.
 
 **Connector:** nothing is needed. **Claw:** the notice subscription needs `claw-v0.7.2`, the first Claw that knows `service.notice`; an older Claw keeps the earlier subscription (types version 2) and the worker reads it as before. The image fix needs nothing of Claw: this worker passes the image type itself, and `claw-v0.7.2` also shows such an image sent by an older worker.
 
-**Incompatible:** none. An implementation of the preferences store outside this repository has the two new members of #1029 to add (`setMutedSources` of `PrefsRepository` and the field `mutedSources` of `Prefs`); `reportNoticeState` of the Claw notifications port is optional.
+**Incompatible:** none. The new members of the exported store and Claw ports are optional, so an implementation outside this repository keeps compiling and a store without them mutes nothing (#1068).
 
 ### Added
 
@@ -34,7 +34,7 @@ A patch release over [0.15.7](https://github.com/AMD-AGI/PrimusClaw/releases/tag
   from `held` only); a notice from a source the person muted is answered `muted` and not shown. The store gains the column `user_prefs.muted_sources`
   (a JSON list, `'[]'` by default), added when the worker starts; the command that sets it is not in this change, so the list stays empty. The exports only
   grow: `serviceNoticeMarkdown`, the optional `bareLinks` of a rich message body, the optional `reportNoticeState` of `ClawNotificationsPort`, and the
-  new members `mutedSources` of `Prefs` and `setMutedSources` of `PrefsRepository`. Needs `claw-v0.7.2` for Claw to send such a notice; nothing of the connector. (#1029)
+  optional members `mutedSources` of `Prefs` and `setMutedSources` of `PrefsRepository` (made optional by #1068: a store without them mutes nothing). Needs `claw-v0.7.2` for Claw to send such a notice; nothing of the connector. (#1029)
 
 ### Fixed
 
@@ -47,6 +47,7 @@ A patch release over [0.15.7](https://github.com/AMD-AGI/PrimusClaw/releases/tag
 ### Changed
 
 - A test pins the limits of a group's recent messages, 30 messages and 4 hours (#1046). No code changed.
+- The members `mutedSources` of `Prefs` and `setMutedSources` of `PrefsRepository`, added by #1029, are optional, and the one reader takes an absent list as none, so that the exports of #1029 only grow (#1068).
 
 ## 0.15.7
 
