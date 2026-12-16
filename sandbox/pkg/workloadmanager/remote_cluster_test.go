@@ -51,6 +51,82 @@ func TestWaitRunningRemoteClusterSkipsPodIP(t *testing.T) {
 	}
 }
 
+// TestNodeFromUsage checks which node a Workload reports: status.nodeUsage
+// first, else its live pod in status.pods, by role order for a cluster Workload.
+func TestNodeFromUsage(t *testing.T) {
+	failed := map[string]any{"podId": "p-0", "podIP": "10.0.0.1", "adminNodeName": "node-x", "phase": "Failed"}
+	noIP := map[string]any{"podId": "p-1", "adminNodeName": "node-x", "phase": "Pending"}
+	live := map[string]any{"podId": "p-2", "podIP": "10.0.0.2", "adminNodeName": "node-y", "phase": "Running"}
+	worker := map[string]any{"podId": "w-0", "podIP": "10.0.0.3", "adminNodeName": "node-w", "phase": "Running", "resourceId": float64(1)}
+	roles := map[string]any{clusterRolesAnnotation: `[{"name":"router","replicas":1},{"name":"prefill","replicas":1}]`}
+	cases := []struct {
+		name        string
+		annotations map[string]any
+		status      map[string]any
+		want        string
+	}{
+		{"node usage first", nil, map[string]any{"nodeUsage": []any{map[string]any{"node": "node-u"}}, "pods": []any{live}}, "node-u"},
+		{"live pod", nil, map[string]any{"pods": []any{live}}, "node-y"},
+		{"finished pod and pod without an IP are skipped", nil, map[string]any{"pods": []any{failed, noIP, live}}, "node-y"},
+		{"no live pod", nil, map[string]any{"pods": []any{failed, noIP}}, ""},
+		{"cluster reports the first role", roles, map[string]any{"pods": []any{worker, failed, live}}, "node-y"},
+		{"cluster with a role short of pods", roles, map[string]any{"pods": []any{worker}}, ""},
+	}
+	for _, tc := range cases {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "sbx-node"},
+			"status":   tc.status,
+		}}
+		if tc.annotations != nil {
+			_ = unstructured.SetNestedMap(obj.Object, tc.annotations, "metadata", "annotations")
+		}
+		if got := nodeFromUsage(obj); got != tc.want {
+			t.Errorf("%s: node=%q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestRemoteClusterNodeFromPods checks a remote Workload that records its pods
+// in status.pods and has no status.nodeUsage reports the node of its live pod.
+func TestRemoteClusterNodeFromPods(t *testing.T) {
+	const name = "sbx-remote-pods"
+	dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
+		workloadGVR: "WorkloadList",
+	})
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "amd.com/v1",
+		"kind":       "Workload",
+		"metadata": map[string]any{
+			"name":        name,
+			"labels":      map[string]any{safeClusterIDLabel: "cluster-a"},
+			"annotations": map[string]any{preferredNodesAnnotation: "node-a"},
+		},
+		"spec": map[string]any{"workspace": "ws-a"},
+		"status": map[string]any{
+			"phase": "Running",
+			"pods": []any{
+				map[string]any{"podId": "p-0", "podIP": "10.0.0.1", "adminNodeName": "node-x", "phase": "Failed"},
+				map[string]any{"podId": "p-1", "podIP": "10.0.0.2", "adminNodeName": "node-a", "phase": "Running"},
+			},
+		},
+	}}
+	if _, err := dc.Resource(workloadGVR).Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	creator := NewSafeWorkloadCreator(dc, nil)
+	creator.SetRemoteClusters([]string{"cluster-a"})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ip, node, cluster, err := creator.waitRunning(ctx, name, "ws-a")
+	if err != nil || ip != "" || node != "node-a" || cluster != "cluster-a" {
+		t.Fatalf("waitRunning: ip=%q node=%q cluster=%q err=%v", ip, node, cluster, err)
+	}
+	result, phase, err := creator.Observe(context.Background(), name)
+	if err != nil || phase != e2b.WorkloadRunning || result.NodeName != "node-a" || result.PreferredNodes != "node-a" {
+		t.Fatalf("Observe: result=%+v phase=%q err=%v", result, phase, err)
+	}
+}
+
 // TestObserveRemoteClusterWaitsForRolePods checks a cluster Workload on a remote cluster runs
 // only once every role has as many live pods as replicas.
 func TestObserveRemoteClusterWaitsForRolePods(t *testing.T) {

@@ -15,6 +15,40 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.15.8
+
+A patch release over [0.15.7](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.7). An image in a forwarded Teams message is passed on with the media type its bytes say, so that the assistant's router is shown it instead of answering that it cannot open it (#1058). The worker takes the notices that platform services send a person through Claw (`service.notice`): it subscribes to them, shows each as a plain card in which every word is the service's own and only its https links are links, holds it through quiet hours and a pause, tells Claw when it was sent, and does not show one from a source the person muted (#1029). Claw sends such notices only once its notification entry is turned on, which it is not by default, so nothing new reaches a person until then. What the packages export only grows (the names are listed in the entry of #1029, whose store members #1068 made optional), the store gains one column, `user_prefs.muted_sources`, which the worker adds when it starts, and there are no new settings.
+
+**Connector:** nothing is needed. **Claw:** the notice subscription needs `claw-v0.7.2`, the first Claw that knows `service.notice`; an older Claw keeps the earlier subscription (types version 2) and the worker reads it as before. The image fix needs nothing of Claw: this worker passes the image type itself, and `claw-v0.7.2` also shows such an image sent by an older worker.
+
+**Incompatible:** none. The new members of the exported store and Claw ports are optional, so an implementation outside this repository keeps compiling and a store without them mutes nothing (#1068).
+
+### Added
+
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent-teams`: the notices platform services send a person through Claw
+  (`service.notice`). The worker subscribes to them (subscription types version 3; a Claw that does not know the type keeps version 2) and shows a notice
+  as a plain card: its title, its source, its body, its fields as lines and its links, every character literal so that nothing a service says formats the
+  message, adds a link or passes for something this chat said; a link is shown only when it is https, and a URL written in the text stays text (a rich
+  message may now say `bareLinks: false`, and Teams then links no URL written in its text). A notice that arrives in quiet hours or during a pause is held
+  and sent when they end, and Claw is told that it was sent, or that the person muted its source meanwhile (`POST /v1/notifications/{id}/recipients/me/state`,
+  from `held` only); a notice from a source the person muted is answered `muted` and not shown. The store gains the column `user_prefs.muted_sources`
+  (a JSON list, `'[]'` by default), added when the worker starts; the command that sets it is not in this change, so the list stays empty. The exports only
+  grow: `serviceNoticeMarkdown`, the optional `bareLinks` of a rich message body, the optional `reportNoticeState` of `ClawNotificationsPort`, and the
+  optional members `mutedSources` of `Prefs` and `setMutedSources` of `PrefsRepository` (made optional by #1068: a store without them mutes nothing). Needs `claw-v0.7.2` for Claw to send such a notice; nothing of the connector. (#1029)
+
+### Fixed
+
+- `@primusclaw/personal-agent-teams`: an image in a forwarded Teams message was uploaded to the assistant's session and named in the message, but the router
+  was never shown it, and answered that it could not open the image. The Bot Connector, which a forwarded image is fetched from, names no image type, so the
+  file went up as `application/octet-stream`, which Claw did not take for an image. The worker now sends a pasted image with the media type its bytes say
+  (`image/png`, `image/jpeg`, `image/gif` or `image/webp`; it already refused any other bytes). Needs no newer Claw; `claw-v0.7.2` also takes
+  `application/octet-stream` as no type and shows such a file by its image name, which mends a worker older than this fix. (#1058)
+
+### Changed
+
+- A test pins the limits of a group's recent messages, 30 messages and 4 hours (#1046). No code changed.
+- The members `mutedSources` of `Prefs` and `setMutedSources` of `PrefsRepository`, added by #1029, are optional, and the one reader takes an absent list as none, so that the exports of #1029 only grow (#1068).
+
 ## 0.15.7
 
 A patch release over [0.15.6](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.6). A reviewer whose GitHub connection GitHub refused is no longer reported as an outage: the person who asked is told whose connection was refused and that asking again will not help, and the reviewer is sent the fixed steps to mend it, in English and Chinese, once a day (#1037). A decision model can read a review request, a 1:1 message about the confirmation setting and an answer to what waits beside the model that reads them, off by default and in shadow first (#1042). The image carries the patched Debian packages of CVE-2026-53613 and CVE-2026-136270 (#1034) and the lock file takes fast-xml-parser 5.12.1 (#990). What the packages export only grows (the names #1042 adds are listed in its entry), the store is unchanged, and there are two new settings: `PA_DECISION_MODEL` (empty, the default: nothing is sent to a decision model and the worker behaves as before) and `PA_DECISION_LIVE` (read at start-up whatever `PA_DECISION_MODEL` is: a name in it that is not one of `review_intent`, `review_mode` and `review_answer` stops the worker).

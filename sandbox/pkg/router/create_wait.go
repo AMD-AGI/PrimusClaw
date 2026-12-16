@@ -46,11 +46,13 @@ const (
 // so that a test can shorten it.
 var createBodyReadTimeout = 15 * time.Second
 
-// maxCreateWait is the longest one synchronous create is held open: the largest
-// pending wait a caller can ask for plus createWaitMargin. It is a bound for a
-// Workload Manager that never answers, not a setting: the Workload Manager ends
-// every wait at the pending timeout of its sandbox, which is never longer.
-const maxCreateWait = e2b.MaxPendingWait + createWaitMargin
+// defaultCreateWait is how long the Router holds a synchronous create that sets
+// no pending timeout: one hour plus createWaitMargin. The Router does not see
+// the template, so a template whose pending timeout is longer than one hour is
+// cut here unless the create sets one. It is also the floor for a create that
+// carries an idempotency key. A create that sets a pending timeout is held for
+// that timeout plus createWaitMargin, whatever its length.
+const defaultCreateWait = time.Hour + createWaitMargin
 
 // isE2BCreate reports whether r is POST /sandboxes or POST /v2/sandboxes.
 func isE2BCreate(r *http.Request) bool {
@@ -81,14 +83,19 @@ type refusal struct {
 // sandbox still being placed with a client that has been told it timed out.
 // An E2B create that sets agent-sandbox.io/pending-timeout is held open for that
 // wait plus createWaitMargin, and never less than wmCallTimeout. A create that
-// sets none takes its wait from the template, which the Router does not see, so
-// it is held open up to maxCreateWait; the Workload Manager ends the wait itself
-// at the template's pending timeout. So is a create that carries an idempotency
-// key: it may replay a create whose sandbox is still being placed, which waits
-// for that sandbox and not for the pending timeout the replay was sent with (the
-// Workload Manager does not compare the two), and the Router cannot tell a
-// replay from a first create. A create with agent-sandbox.io/async=true answers
-// before the sandbox runs and is bounded like any other call.
+// sets none is held open up to defaultCreateWait. The template's pending
+// timeout, which the Router does not see, ends the wait in the control plane
+// when it is shorter; when it is longer the Router answers 504 while the
+// sandbox is still being placed, and the create has to set a pending timeout.
+// A create that carries an idempotency key may replay a sandbox still being
+// placed. The control plane waits for that sandbox and does not compare the
+// replay's pending timeout with the original's, and the Router cannot tell a
+// replay from a first create, so it cannot size the wait from the original.
+// The replay is held for defaultCreateWait, or for its own pending timeout plus
+// createWaitMargin when that is longer. A replay of a sandbox whose pending
+// timeout is longer than that is cut unless the replay repeats it. A create
+// with agent-sandbox.io/async=true answers before the sandbox runs and is
+// bounded like any other call.
 func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
 	r := c.Request
 	if !isE2BCreate(r) {
@@ -102,8 +109,11 @@ func (s *Server) wmWait(c *gin.Context) (time.Duration, *refusal) {
 		return wmCallTimeout, nil
 	}
 	pending, ok := e2b.RequestedPendingWait(metadata)
-	if !ok || e2b.HasIdempotencyKey(c.GetHeader("Idempotency-Key"), metadata) {
-		return maxCreateWait, nil
+	if !ok {
+		return defaultCreateWait, nil
+	}
+	if e2b.HasIdempotencyKey(c.GetHeader("Idempotency-Key"), metadata) {
+		return max(defaultCreateWait, pending+createWaitMargin), nil
 	}
 	return max(wmCallTimeout, pending+createWaitMargin), nil
 }

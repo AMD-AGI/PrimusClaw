@@ -126,7 +126,7 @@ release version, and its `appVersion` stays `latest`.
   pressed by its number, and no other request that may be in that pane, of any conversation, is pending, opening, just answered, dropped with its prompt
   possibly still on the screen (timed out, hook gone, session closed, or answered with its prompt left there), or asked since, and the request's conversation is still the last to have asked there); any doubt presses nothing and says so (what the connector remembers of dropped requests is kept in its memory: a restart forgets it). Every key pressed is audited (`terminal_answer_send`, `terminal_answer`).
   On by default; `terminal_answer = false` in `agents.toml`, or `terminal_input = false` on the agent, turns it off. An older Claw keeps
-  the new event and says nothing; an older connector never sends it.
+  the new event and says nothing; an older connector never sends it. Needs `claw-v0.7.2` for Claw to say what the connector did. Release 0.3.13.
 - Claw: a notification entry for platform services, off by default (`CLAW_NOTIFY_ENTRY_ENABLED`, with
   `CLAW_NOTIFICATIONS_ENABLED`). `POST /v1/notifications` takes one notice (source, event type, title, body, fields,
   https links) for up to 100 named people and `GET /v1/notifications/{id}` reads each recipient's state (`pending`,
@@ -811,7 +811,7 @@ release version, and its `appVersion` stays `latest`.
   ended. Claw marks the card "answered in the terminal" for the first only, and "no longer waiting" for the others. A connector that
   reports `moved_on` needs this Claw for the card to be marked (an older Claw leaves such a card as it was), so Claw goes first. Codex
   and Cursor requests are not told apart by agent: a Codex request ended by a new prompt or a turn's end now also reads "no longer
-  waiting", and Cursor's are unchanged.
+  waiting", and Cursor's are unchanged. Needs `claw-v0.7.2` for the card to be marked (an older Claw leaves it as it was). Release 0.3.13.
 - Claw: a conversation open in a terminal whose owner has no assistant to tell was retried at every sweep for as long as it waited (one owner
   logged 926 `terminal_wait_notice told=false` lines in 9.5 minutes, from every replica). A notice that cannot be told is now tried again
   after 30 seconds, then after twice as long each time, at most every 15 minutes, kept on the row so that every replica keeps it; it is
@@ -829,13 +829,16 @@ release version, and its `appVersion` stays `latest`.
   `agent-sandbox.io/pending-timeout` of 3541 seconds or more. The refusal added with the synchronous create wait (#1027) rejected every
   create that sets such a pending timeout under the default `--max-create-wait` of 3600 seconds, among them the 3599 and 3600 that
   Hyperloom always sends. The Router now holds a synchronous create open for its pending timeout plus 60 seconds whatever the value, and one
-  that sets none or carries an idempotency key for one day plus 60 seconds (the control plane ends every wait at the pending timeout of its
-  sandbox, so this is reached only when it does not answer). `--max-create-wait` and the chart value `router.config.maxCreateWaitSeconds`
-  are gone: the flag is accepted and ignored, and the control plane no longer refuses to start with a value below 10 minutes. The ingress in
-  front of the Router still cuts a call open longer than its own timeout, now 3720 seconds in the chart (`publicIngress`, `upstreamIngress`
-  and `deploy/scripts/install.sh`, 3600 before), which fits the 3599 and 3600 of Hyperloom: an existing release keeps its annotations until
-  they are set again, and for a pending timeout above 3660 seconds they need the pending timeout plus 60 seconds to get `503 pending_timeout`
-  and not the ingress's `504`. Needs nothing of Claw or the personal agent. See `sandbox/docs/E2B.md`, "Synchronous create".
+  that sets none for one hour plus 60 seconds. A template whose pending timeout is above one hour, or a keyed replay of a longer
+  original, is cut there unless the create sets that pending timeout; a keyed create is held for its own pending timeout plus 60 seconds when
+  that is longer.
+  `--max-create-wait` and the chart value `router.config.maxCreateWaitSeconds` are gone: the flag is accepted and ignored, and the control
+  plane no longer refuses to start with a value below 10 minutes. The Higress ingress in front of the Router sets no timeout of its own: the
+  chart drops the `higress.io/timeout`, `proxy-read-timeout` and `proxy-send-timeout` annotations (3720 seconds before), and
+  `deploy/scripts/install.sh` disables the stream idle timeout of the gateway on the public, router and upstream routes (1800 seconds before).
+  On nginx the chart sets `proxy-read-timeout` and `proxy-send-timeout` to 86460 seconds, since nginx applies 60 seconds when they are unset.
+  An existing release keeps its annotations until the chart is upgraded, and a client sets its own timeout on a synchronous create. Needs
+  nothing of Claw or the personal agent. See `sandbox/docs/E2B.md`, "Synchronous create".
 
 - Agent Sandbox: a download or other streamed response from a sandbox that broke part-way reached the client as a complete response.
   When the Router lost the upstream body after it had started the response (a hop's idle timeout cut it, the sandbox ended, the
