@@ -117,6 +117,15 @@ const c8 = path.join(root, "node_modules", ".bin", "c8");
 const TESTS = ["packages/*/test/**/*.test.ts", "test-support/**/*.test.ts", "test/**/*.test.ts"];
 
 /**
+ * How many c8 reports run at once, and the heap each may use, in MiB. Every report reads and merges the whole of
+ * `temp`; with the four packages at once, one report filled node's default heap (about 4 GiB on a 16 GiB CI runner,
+ * "JavaScript heap out of memory") on a suite of 6317 tests, where 6217 had passed. Two at a time with up to 6 GiB
+ * each stay within the runner's memory. Neither changes what a report counts or what the floors check.
+ */
+const REPORT_PARALLEL = 2;
+const REPORT_HEAP_MB = 6144;
+
+/**
  * Runs the suite with V8 coverage written to `temp`. Not under the c8 wrapper: c8 converts the whole of `temp` to a
  * report once its child exits, even with `--reporter=none`, which took about 35 s in CI for a report nobody reads;
  * the per-package reports below are the ones the gate reads.
@@ -130,7 +139,9 @@ function runTests(args: readonly string[]): number {
 /** One c8 run with its output held back, so runs side by side still print one package after another. */
 function runCaptured(args: readonly string[]): Promise<{ readonly status: number; readonly output: string }> {
   return new Promise((resolve) => {
-    const child = spawn(c8, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    const nodeOptions = [process.env.NODE_OPTIONS, `--max-old-space-size=${String(REPORT_HEAP_MB)}`];
+    const env = { ...process.env, NODE_OPTIONS: nodeOptions.filter(Boolean).join(" ") };
+    const child = spawn(c8, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"], env });
     const chunks: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -187,7 +198,7 @@ function reportedFiles(summary: string): string[] {
 
 /**
  * One package's report and floor. Each c8 report reads and merges the whole of `temp` on one core (about 33 s each in
- * CI), so the packages run side by side; what each prints is held and printed in package order.
+ * CI), so `REPORT_PARALLEL` of them run side by side; what each prints is held and printed in package order.
  */
 async function checkPackage(pkg: string, floor: number): Promise<{ readonly ok: boolean; readonly output: string }> {
   const src = path.join("packages", pkg, "src");
@@ -241,7 +252,8 @@ async function main(argv: readonly string[]): Promise<number> {
     console.error(`coverage: the test run failed (exit ${String(tests)})`);
     return tests;
   }
-  const results = await inPool(packages, availableParallelism(), ([pkg, floor]) => checkPackage(pkg, floor));
+  const parallel = Math.min(availableParallelism(), REPORT_PARALLEL);
+  const results = await inPool(packages, parallel, ([pkg, floor]) => checkPackage(pkg, floor));
   for (const { output } of results) console.log(output);
   rmSync(temp, { recursive: true, force: true });
   return results.every(({ ok }) => ok) ? 0 : 1;
