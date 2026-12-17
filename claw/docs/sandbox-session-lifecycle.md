@@ -286,6 +286,48 @@ GET /v1/sessions/:id/changes?repo=<path>&file=<path>
   `404 repo_not_found` / `file_not_found`. What is passed to git is the listing's own string, single-quoted, after
   `--`. A file named like an option, a glob or shell text is diffed as a name.
 
+## Reading a session's files while its workspace is saved
+
+A turn ends on the session (`exec_complete`) before Brain uploads its `/workspace` to the object store, so for as long as
+the upload takes (a second or two for a small workspace, up to an hour for one that cloned a large repository) the session is
+idle and its files in the store trail it. Both file routes say so instead of passing a half-saved tree off as the
+session's files:
+
+```
+GET /v1/sessions/:id/files
+-> 200 { ok, data: [ { path, size, last_modified } ], saving }
+        saving: null                            no save is running
+                { message_id, since }           the turn `message_id` ended at `since` and its save is still running
+                (absent)                        the save state could not be read: not the same answer as null
+
+GET /v1/sessions/:id/files/<path>        (and <path>/stream)
+-> 200   the file (Range supported), or a folder as a zip
+-> 409 { ok: false, error: "workspace_saving", retryable: true, retry_after_seconds: 2, saving: { message_id, since } }
+         with the header `Retry-After: 2`: the file is not in the store, and the last turn's save is still running
+-> 404 { ok: false, error: "file not found" }
+         the file is not in the store and no save is running (it finished, none followed the turn, or the one that did
+         is older than two hours, which is a save whose Brain died with it)
+-> 500   the save state could not be read; the answer to "is it there?" is not known, so it is not a 404
+```
+
+- **A client that needs a file the last turn wrote asks again on `409 workspace_saving`**, after `Retry-After` seconds
+  (2), for as long as the answer stays 409. The answer changes when the save ends, however it ends, to 200 if the file
+  was uploaded and to 404 if it was not, and a 404 after that is final. The same wait is readable from the listing's `saving`.
+- **Do not delete the session while its save runs.** The delete removes the session's prefix and destroys the sandbox the
+  save uploads from, so what had not been uploaded is lost: a result that was read with a 404 and followed by a delete is
+  a result that never arrived. Wait for `saving` to go null, or for the file to be served, first.
+- A file that is already in the store, from this turn or an earlier one, is served while a later save runs; the
+  409 is for a file that is not there. The listing's `saving` is what says that the copy served may be about to be
+  replaced. A folder path is zipped from what has been uploaded so far, as it was; `POST /v1/sessions/:id/zip-tasks` for a
+  folder with nothing in it yet is still `404 no files found`.
+- **Brain stops the save of a session that is deleted while it runs.** The delete marks the session on every Brain
+  replica and destroys its sandbox a moment later; a save that began before the mark has its uploads fail with the
+  sandbox gone. After a failed round of uploads Brain asks whether the session was deleted, and if so stops at once, logs
+  `s3.sync_stopped_session_deleted` at info level, and reports the save finished with nothing kept
+  (`workspaceSave` outcome `empty`), instead of repeating the round twice more and logging `s3.sync.exhausted` at error
+  level; the session's events get no `workspace_sync_empty` or `workspace_sync_partial` for it. A save that fails before
+  its first round of uploads (the sandbox does not answer the probe or the listing) is reported as failed, as it was.
+
 ## Interactive terminal claim
 
 A shell opened in a browser terminal is not on the EnvD jobs roster, and the sandbox a plain chat turn used is stopped when that turn's run ends. Left alone, a terminal opened after a turn finds no sandbox, and one started for it is reclaimed within moments.

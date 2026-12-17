@@ -798,6 +798,19 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw: `GET /v1/sessions/{id}/files/{path}` answered `404 file not found` for a file the session's last turn had not finished saving. A
+  turn ends on the session before Brain uploads its `/workspace`, so a client that read a result at the turn's end (a Dispatron digest
+  worker did, 0.7 s after it, and then deleted the session) was told the file had never been written and lost it. While that save is
+  running, a file that is not in the store is now `409` with `Retry-After: 2` and
+  `{"ok": false, "error": "workspace_saving", "retryable": true, "retry_after_seconds": 2, "saving": {"message_id", "since"}}`; it is `404`
+  once the save has finished, or when no save follows the turn. A file that is in the store is served as before, and a save state that
+  cannot be read is a `500`, not a `404`. A client that reads every 4xx from this route as final has to treat `409 workspace_saving` as
+  "ask again" (a missing file during a save used to be a 404). Needs a Brain from `claw-v0.1.2` to say that a save follows the turn.
+  The contract is in `claw/docs/sandbox-session-lifecycle.md`.
+- Claw: Brain's end-of-turn workspace save of a session that is deleted while it runs repeated its failed upload round twice more and
+  ended in `s3.sync.exhausted` at error level. After a round fails it now asks whether the session was deleted, and if so stops at once,
+  logs `s3.sync_stopped_session_deleted` at info level and reports the save finished with nothing kept. A deleted session no longer gets
+  the `workspace_sync_empty` status ("no files under /workspace at sync time") either.
 - Claw: a run whose model declined the request (the upstream ended the turn with `stop_reason: "refusal"` and no content) was counted as an
   empty turn: Brain asked the model again, was refused again, and failed the task with `agent_error` and the English sentence "The model
   ended its turn without any text or tool call twice in a row". The turn is now recognised as the model declining: it is not asked again,
