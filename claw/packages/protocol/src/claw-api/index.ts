@@ -10,4 +10,5 @@ export * from "./notifications.js";
 export * from "./service-notices.js";
 export * from "./session-events.js";
 export * from "./model-key.js";
+export * from "./model-refused.js";
 export * from "./platform-key.js";
