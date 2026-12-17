@@ -13,7 +13,7 @@ import {
   type HandsRecoveryAllowance,
   type RecreateHandsResult,
 } from "../agent/index.js";
-import type { TurnPool } from "../agent/agent-loop.js";
+import { ModelRefusedError, type TurnPool } from "../agent/agent-loop.js";
 import { EmitStoodDownError, type NatsEmitter } from "../events/emitter.js";
 import {
   HandsClient, isHandsNetworkError,
@@ -90,7 +90,7 @@ import {
   AgentDoneDeliveryError, AgentDoneRejectedError, postAgentDone, postAppFinishDone, postAppFinishHandOver, postRunLease, postTaskRunning, sandboxForLease,
   type LeaseRenewal, type RunAttemptToken,
 } from "./callback.js";
-import { modelKeyFailureCode, modelKeyRefusalOf, modelKeyRefusalOfCode, TURN_FAILURE_REASON_FIELD, taskSubject, type RunTimeReport, RUN_FAILURE_MESSAGE_FIELD, RUN_FAILURE_REASON_FIELD, WORKSPACE_SAVE_EVENT, WORKSPACE_SAVE_ID_FIELD, WORKSPACE_SAVE_PENDING, WORKSPACE_SAVE_PENDING_FIELD, type WorkspaceSaveFinishedEvent, type WorkspaceSaveOutcome } from "@claw/protocol";
+import { MODEL_REFUSED, modelKeyFailureCode, modelKeyRefusalOf, modelKeyRefusalOfCode, TURN_FAILURE_REASON_FIELD, taskSubject, type RunTimeReport, RUN_FAILURE_MESSAGE_FIELD, RUN_FAILURE_REASON_FIELD, WORKSPACE_SAVE_EVENT, WORKSPACE_SAVE_ID_FIELD, WORKSPACE_SAVE_PENDING, WORKSPACE_SAVE_PENDING_FIELD, type WorkspaceSaveFinishedEvent, type WorkspaceSaveOutcome } from "@claw/protocol";
 import { randomUUID } from "node:crypto";
 import { declareFinalReport } from "../delivery/doorbell-delivery.js";
 import { settleClaimedRun } from "../clients/run-claim.js";
@@ -867,6 +867,17 @@ function classifyTaskFailure(rawMsg: string, err?: unknown, ctx: FailureContext 
     return {
       reason: "infra_transient",
       userText: "Claw's internal messaging was briefly unavailable and the run could not continue. Please retry.",
+    };
+  }
+
+  // The model itself declined (`ModelRefusedError`, from the agent loop): the user is told so, in their language, and not the loop's
+  // English sentence. By the class, ahead of the patterns below, which read words of messages and this one is not an API failure.
+  if (err instanceof ModelRefusedError) {
+    return {
+      reason: MODEL_REFUSED,
+      userText: writesChinese(ctx.prompt)
+        ? "模型拒绝了这个请求，没有给出回答。请换一种说法，或把任务拆小后再试。"
+        : "The model declined this request and gave no answer. Try rephrasing it, or split the task into smaller steps.",
     };
   }
 
@@ -4763,7 +4774,8 @@ class TaskRunner {
     // an operator record of what this brain did before it died, not of what the
     // run had done in total. The reported figures further down are the latter.
     const failedCkpt = this.latestCheckpointState;
-    logger.error({
+    // A model that declined the request is an outcome of the request, not a fault of Claw's: warn, not error.
+    logger[err instanceof ModelRefusedError ? "warn" : "error"]({
       err,
       sessionId: this.sessionId,
       workloadId: this.handsWorkloadId,
@@ -4860,7 +4872,9 @@ class TaskRunner {
       );
     }
     // What happened, for a person, beside the code: the platform's account of a sandbox it did not provide, or what to do about a key.
-    const failureMessage = sandboxFailureMessage ?? (keyRefused ? finalText : undefined);
+    // The model declining is likewise told by its code and the sentence the user got, not by the loop's raw message.
+    const modelRefused = taskFailure.reason === MODEL_REFUSED;
+    const failureMessage = sandboxFailureMessage ?? (keyRefused || modelRefused ? finalText : undefined);
     // Partial progress fields. agentLoop's `result` is unavailable on the
     // failure path, so we fall back to the latest checkpoint state captured
     // by onCheckpoint (same source the interrupt path already trusts), and
@@ -4947,7 +4961,7 @@ class TaskRunner {
           toolStats: partialToolStats,
           elapsedMs: elapsedMsAtFailure,
           abortReason: "error",
-          failureReason: sandboxReason || (keyRefused ? taskFailure.reason : rawMsg.slice(0, 500)),
+          failureReason: sandboxReason || (keyRefused || modelRefused ? taskFailure.reason : rawMsg.slice(0, 500)),
           ...(failureMessage ? { failureMessage } : {}),
           ...(err instanceof AppRunFailedError && err.captures ? { captures: err.captures } : {}),
         }),
