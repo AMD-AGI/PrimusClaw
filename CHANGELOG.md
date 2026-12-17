@@ -162,8 +162,9 @@ release version, and its `appVersion` stays `latest`.
   backfill); a run admitted before it has the digest computed from its stored manifest when read. See `claw/docs/run-api.md`.
 - Claw: `app.cleanup` on `GET /v1/tasks/{id}` and `GET /v1/runs`: `null` until an app run has ended, then `confirmed` when
   its worker stopped every live sandbox of the run, `unconfirmed` otherwise (the stop was given up on after its retries, or
-  the run's record does not say). The Brain now records the finishing steps it gave up on as `last_exit.finish_abandoned`
-  beside `finish_done`; a run ended by an older Brain reads `unconfirmed`. No schema change. See `claw/docs/run-api.md`.
+  the run's record does not say). The Brain now records the finishing steps that finished, not given up on, as
+  `last_exit.finish_confirmed` beside `finish_done`; a run ended by an older Brain, or taken over by one while finishing,
+  reads `unconfirmed`. No schema change. See `claw/docs/run-api.md`.
 - Claw: the deep GitHub review can approve a large pull request, which it could only comment on before. Every changed file needed its own
   `coverage` entry and any skipped one refused an approval, so a pull request of 380 files (#979) was commented, and one of 600 or more
   files has a list longer than even the 32768-token retry of #1026 can carry. A `coverage` entry of `gh_review_submit` may now be `{group,

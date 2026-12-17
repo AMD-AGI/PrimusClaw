@@ -296,8 +296,9 @@ read.
 until the run has ended (also while it is finishing). Then it is `confirmed` only when
 the run's worker stopped every live sandbox of the run, which is also the case for a run
 that never got one. It is `unconfirmed` for every other ended run: the stop was given up
-on after its retries, or the run's record does not say, as for a run ended by a worker
-from before this field existed or closed without its finishing steps. It does not change
+on after its retries, or the run's record does not say, as for a run ended (or taken over
+while finishing) by a worker from before this field existed, or closed without its
+finishing steps. It does not change
 `outcome`. A caller that lost a cancel's answer reads it again from either route.
 
 An app run's time limit is the smaller of the manifest's `limits.max_runtime_sec` and

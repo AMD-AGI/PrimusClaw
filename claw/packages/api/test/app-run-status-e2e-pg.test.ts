@@ -433,8 +433,8 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     assert.deepEqual(r.app.outcome, { cause: "exited", returncode: 0, final: true, error: null });
     assert.equal(r.app.cleanup, "unconfirmed");
     const row = (await q("SELECT last_exit FROM claw_app_runs WHERE task_id = $1", [r.taskId])).rows[0] as Json;
-    assert.deepEqual(row.last_exit.finish_abandoned, ["stop_sandbox"]);
     assert.ok(row.last_exit.finish_done.includes("stop_sandbox"));
+    assert.ok(!row.last_exit.finish_confirmed.includes("stop_sandbox"));
     assert.equal(workloads.get(r.app.sandbox.workload_id)?.stopped, false, "the sandbox is still up, as the answer says it may be");
     workloads.get(r.app.sandbox.workload_id)!.stopped = true;
   });
@@ -445,9 +445,9 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
     const exited = { at: new Date().toISOString(), cause: "exit", final: true, returncode: 0 };
     const success = { cause: "exited", returncode: 0, final: true, error: null };
     const cases: Array<[string, Record<string, unknown>, string | null, unknown]> = [
-      ["finishing", { ...exited, finish_done: steps.slice(0, 3), finish_abandoned: [] }, null, null],
-      ["ended", { ...exited, finish_done: steps, finish_abandoned: [] }, "confirmed", success],
-      ["ended", { ...exited, finish_done: steps, finish_abandoned: ["stop_sandbox"] }, "unconfirmed", success],
+      ["finishing", { ...exited, finish_done: steps.slice(0, 3), finish_confirmed: steps.slice(0, 3) }, null, null],
+      ["ended", { ...exited, finish_done: steps, finish_confirmed: steps }, "confirmed", success],
+      ["ended", { ...exited, finish_done: steps, finish_confirmed: steps.slice(0, 3) }, "unconfirmed", success],
       ["ended", { ...exited, finish_done: steps }, "unconfirmed", success],
       ["ended", exited, "unconfirmed", success],
     ];
@@ -457,6 +457,39 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
       assert.equal(shown.cleanup, cleanup, JSON.stringify(lastExit));
       assert.deepEqual(shown.outcome, outcome, JSON.stringify(lastExit));
     }
+  });
+
+  test("cleanup unconfirmed when an earlier Brain takes a finishing run over and gives up on the stop", async () => {
+    script = { create: "ok", poll: "pending", stop: "fail" };
+    const taskId = await createRun(manifest());
+    const first = runnerFor(taskId, { USER_DATA_PATH: fresh() });
+    const stop = new AbortController();
+    const running = first.runner.run(stop.signal, { reclaimOnAbort: () => true });
+    await until("a queued workload", async () => (await readRun(taskId)).app.sandbox.workload_id !== "");
+    stop.abort();
+    assert.equal((await running).kind, "aborted");
+    // Cancelled while queued; this Brain finishes every step but the stop, whose kills keep failing.
+    await q(
+      `UPDATE claw_app_runs SET state = 'finishing', last_exit = jsonb_build_object('at', to_jsonb(NOW()), 'cause', 'cancelled', 'final', false)
+        WHERE task_id = $1`,
+      [taskId],
+    );
+    const { runner } = runnerFor(taskId, { USER_DATA_PATH: fresh() });
+    for (let i = 0; i < 2; i++) await assert.rejects(() => runner.reconcile(), /503/);
+    const held = ((await q("SELECT last_exit FROM claw_app_runs WHERE task_id = $1", [taskId])).rows[0] as Json).last_exit;
+    assert.ok(held.finish_done.length > 0 && !held.finish_done.includes("stop_sandbox"), JSON.stringify(held));
+    // An earlier Brain takes the run over: it keeps last_exit's other keys as they are, marks the stop
+    // done after giving up on it, and ends the run.
+    await q(
+      `UPDATE claw_app_runs SET state = 'ended',
+              last_exit = jsonb_set(last_exit, '{finish_done}', (last_exit->'finish_done') || '["stop_sandbox"]'::jsonb)
+        WHERE task_id = $1`,
+      [taskId],
+    );
+    const { app: shown } = await readBoth(taskId);
+    assert.equal(shown.cleanup, "unconfirmed");
+    assert.deepEqual(shown.outcome, { cause: "cancelled", returncode: null, final: false, error: null });
+    workloads.get(shown.sandbox.workload_id)!.stopped = true;
   });
 
   test("cause restarts_exhausted: the application exited without final and no restart was left", async () => {

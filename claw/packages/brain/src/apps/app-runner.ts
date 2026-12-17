@@ -404,7 +404,7 @@ export class AppRunner {
   private roots: UserDataRoots | null = null;
   private readonly finishAttempts = new Map<string, number>();
   private readonly finishDone = new Set<string>();
-  private readonly finishAbandoned = new Set<string>();
+  private readonly finishConfirmed = new Set<string>();
   /** Set when the signal given to `run` fires; cleared by `finishNow`, which ends the run on purpose. */
   private halted = false;
   /**
@@ -1460,12 +1460,12 @@ export class AppRunner {
     if (exit.kind === "unreadable") throw new Error("exit.json could not be read");
     if (exit.kind !== "exit" || !exit.final) return undefined;
     const done = this.rec.last_exit?.finish_done;
-    const abandoned = this.rec.last_exit?.finish_abandoned;
+    const confirmed = this.rec.last_exit?.finish_confirmed;
     await this.move({
       last_exit: {
         ...this.exitRecord(exit, "exit"),
         ...(done ? { finish_done: done } : {}),
-        ...(abandoned ? { finish_abandoned: abandoned } : {}),
+        ...(confirmed ? { finish_confirmed: confirmed } : {}),
       },
     });
     return undefined;
@@ -1475,16 +1475,16 @@ export class AppRunner {
     return new Set([...(this.rec.last_exit?.finish_done ?? []), ...this.finishDone]);
   }
 
-  private abandonedSteps(): Set<string> {
-    return new Set([...(this.rec.last_exit?.finish_abandoned ?? []), ...this.finishAbandoned]);
+  private confirmedSteps(): Set<string> {
+    return new Set([...(this.rec.last_exit?.finish_confirmed ?? []), ...this.finishConfirmed]);
   }
 
-  /** Record finished (and abandoned) steps on the row; a no-op when the row already has them all. */
+  /** Record done (and, of those, finished) steps on the row; a no-op when the row already has them all. */
   private async persistDone(): Promise<void> {
     const have = new Set(this.rec.last_exit?.finish_done ?? []);
     if ([...this.finishDone].every((n) => have.has(n))) return;
     const last = this.rec.last_exit ?? { at: this.iso(), cause: "exit" as const, final: false };
-    await this.move({ last_exit: { ...last, finish_done: [...this.doneSteps()], finish_abandoned: [...this.abandonedSteps()] } });
+    await this.move({ last_exit: { ...last, finish_done: [...this.doneSteps()], finish_confirmed: [...this.confirmedSteps()] } });
   }
 
   /**
@@ -1515,6 +1515,7 @@ export class AppRunner {
     try {
       if ((await fn()) === STEP_PENDING) return false;
       this.finishDone.add(name);
+      this.finishConfirmed.add(name);
     } catch (err) {
       if (err instanceof RunnerHalted || (err instanceof AppRunWriteRefused)) throw err;
       const attempts = (this.finishAttempts.get(name) ?? 0) + 1;
@@ -1523,7 +1524,6 @@ export class AppRunner {
       if (attempts < FINISH_STEP_ATTEMPTS) throw err;
       logger.error({ runId: this.runId, step: name }, "app_run.finish_step_abandoned");
       this.finishDone.add(name);
-      this.finishAbandoned.add(name);
     }
     await this.persistDone();
     return true;
