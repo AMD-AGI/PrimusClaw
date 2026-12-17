@@ -4079,7 +4079,9 @@ class TaskRunner {
             syncOk = !r.exhausted && !r.empty;
             saveOutcome = r.empty ? "empty" : r.exhausted ? "partial" : "synced";
             syncedGit = r.git;
-            if (r.empty) {
+            // A session deleted before or during the save (`sessionDeleted`, which also sets
+            // `empty`) has nobody to tell, and "no files under /workspace" is untrue of it.
+            if (r.empty && !r.sessionDeleted) {
               await this.onEvent({
                 type: "sandboxStatus",
                 status: "workspace_sync_empty",

@@ -432,6 +432,40 @@ test("the turn ends on the session before the workspace is saved, and the task i
   assert.deepEqual(r.verdicts, ["ack"]);
 });
 
+test("a save that ends because its session was deleted tells the user nothing and still says it is over", async () => {
+  // The session is gone: "no files under /workspace at sync time" would be untrue of it, and no one reads it. What the
+  // file listing is told is unchanged: the save is over, and there was nothing to keep.
+  const r = await runScenario({
+    engineBehavior: withSandbox,
+    sideEffects: {
+      syncWorkspaceToS3: (async () => (
+        { uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true, sessionDeleted: true }
+      )) as never,
+    },
+  });
+  const statuses = r.events.filter((e) => e.type === "sandboxStatus").map((e) => e.status);
+  assert.ok(!statuses.includes("workspace_sync_empty"), `told the user: ${statuses.join(", ")}`);
+  assert.ok(!statuses.includes("workspace_sync_partial"), `told the user: ${statuses.join(", ")}`);
+  assert.ok(!statuses.includes("workspace_sync_failed"), `told the user: ${statuses.join(", ")}`);
+  const saves = r.events.filter((e) => e.type === "workspaceSave").map((e) => [e.phase, e.outcome, e.save_id]);
+  assert.deepEqual(saves, [["finished", "empty", r.completion?.workspace_save_id]]);
+  assert.equal(r.completion?.failed, false);
+  assert.deepEqual(r.verdicts, ["ack"]);
+});
+
+test("a save of a workspace with no files, in a session still there, still says so", async () => {
+  // The nearest case the one above must leave alone.
+  const r = await runScenario({
+    engineBehavior: withSandbox,
+    sideEffects: {
+      syncWorkspaceToS3: (async () => ({ uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true })) as never,
+    },
+  });
+  const empty = r.events.filter((e) => e.type === "sandboxStatus" && e.status === "workspace_sync_empty");
+  assert.equal(empty.length, 1);
+  assert.equal(empty[0].reason, "empty_workspace");
+});
+
 test("a save that could not be done still says it is over", async () => {
   // Otherwise the file listing reads "saving" until the event goes stale, for a
   // save nobody is doing.
