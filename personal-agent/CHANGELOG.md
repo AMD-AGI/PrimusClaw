@@ -15,6 +15,19 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.15.9
+
+A patch release over [0.15.8](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.8). The `personal-agent-teams` image now carries the patched `login` and `passwd` packages for CVE-2026-150246, which the pinned `node:26-bookworm-slim` base still ships in its vulnerable build (#1073). Nothing in the four npm packages or the Function package changes but their version.
+
+**Connector:** nothing is needed. **Claw:** nothing is needed beyond 0.15.8's own (the notice subscription needs `claw-v0.7.2`; an older Claw keeps the earlier subscription).
+
+**Incompatible:** none.
+
+### Changed
+
+- The `personal-agent-teams` image installs the patched Debian packages `login` and `passwd` 1:4.13.1+dfsg1-0+deb12u1 (CVE-2026-150246, Debian source package `shadow`, DLA-4990-1) even when the pinned base image does not carry them yet: the base's current digest still has 1:4.13+dfsg1-1+deb12u2, and the image scan fails on it. They are the only binary packages of `shadow` in the image. Nothing else in the image changed (#1073).
+- The repository's coverage report (`personal-agent/scripts/coverage.ts`) runs two c8 reports at a time, each with a 6 GiB heap, so that the suite's report no longer runs out of memory on a CI runner. It is not part of the published packages or the image (#1070).
+
 ## 0.15.8
 
 A patch release over [0.15.7](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.7). An image in a forwarded Teams message is passed on with the media type its bytes say, so that the assistant's router is shown it instead of answering that it cannot open it (#1058). The worker takes the notices that platform services send a person through Claw (`service.notice`): it subscribes to them, shows each as a plain card in which every word is the service's own and only its https links are links, holds it through quiet hours and a pause, tells Claw when it was sent, and does not show one from a source the person muted (#1029). Claw sends such notices only once its notification entry is turned on, which it is not by default, so nothing new reaches a person until then. What the packages export only grows (the names are listed in the entry of #1029, whose store members #1068 made optional), the store gains one column, `user_prefs.muted_sources`, which the worker adds when it starts, and there are no new settings.
