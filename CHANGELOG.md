@@ -798,6 +798,13 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw: a run whose model declined the request (the upstream ended the turn with `stop_reason: "refusal"` and no content) was counted as an
+  empty turn: Brain asked the model again, was refused again, and failed the task with `agent_error` and the English sentence "The model
+  ended its turn without any text or tool call twice in a row". The turn is now recognised as the model declining: it is not asked again,
+  the run ends failed with `failure_reason: "model_refused"` (and is not redelivered), and the user is told in their language, English or
+  Chinese, that the model declined this request. `failure_message` carries that sentence; the `task.failed` log line is a warning for it, no
+  longer an error. The assistant tells a router turn that ended this way as declined, by the code. A genuinely empty turn that is not a
+  refusal behaves as before. See `claw/docs/run-api.md`.
 - Connector and Claw: the card for a subagent's permission prompt was withdrawn within a moment of the main conversation's next prompt or
   turn end (a message from another session, a scheduled task, a background agent reporting back, the end of a turn) and rewritten to say it
   had been answered in the terminal, while the prompt was still on the terminal screen, so nothing could answer it from the phone. In one
