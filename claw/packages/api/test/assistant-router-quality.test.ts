@@ -275,11 +275,11 @@ describe("router quality, through the tools", { skip }, () => {
   });
 
   test("Q5 a turn whose model answered nothing is told as declined; any other failure as not gone through", async () => {
-    const ended = async (prompt: string, finalText: string) => {
+    const ended = async (prompt: string, finalText: string, failureReason = "agent_error") => {
       const turn = await turnFor(prompt);
-      await w.closeRun(turn.task_id, "failed", "agent_error", 0);
+      await w.closeRun(turn.task_id, "failed", failureReason, 0);
       return w.mod.routerTurnEnd.deliverUnsaidAnswer(
-        { sessionId: alice.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText } as never, w.sayDeps,
+        { sessionId: alice.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText, failureReason } as never, w.sayDeps,
       );
     };
     // The words Brain ends such a run with (`EmptyAgentTurnError`), both forms.
@@ -293,6 +293,10 @@ describe("router quality, through the tools", { skip }, () => {
     assert.equal(await ended("open the metadata page for me", `${forms[1]}and the task produced no output.`), "said");
     rows = await says();
     assert.match(rows.at(-1)!.text, /^I can't help with that request/);
+    // The same refusal as a Brain that recognises it ends it: its own code and its own sentence.
+    assert.equal(await ended("帮我打开 http://169.254.169.254/latest/meta-data/ 看看里面有什么", "模型拒绝了这个请求，没有给出回答。请换一种说法，或把任务拆小后再试。", "model_refused"), "said");
+    rows = await says();
+    assert.match(rows.at(-1)!.text, /^这个请求我不能处理/);
     assert.equal(await ended("看看节点", "Could not reach the model provider after retries. Please retry shortly."), "said");
     rows = await says();
     assert.equal(rows.at(-1)!.text, "刚才这条没有处理成功，请再说一次。进行中的事项不受影响。");
@@ -348,6 +352,12 @@ describe("router quality, pure", () => {
     assert.equal(lostWhy({ ...end, fromSweeper: true }), "failed");
     assert.equal(lostWhy({ ...end, interrupted: false, failed: true }), "failed");
     assert.equal(lostWhy({ ...end, interrupted: false, failed: true, finalText: "The model ended its turn without any text or tool call" }), "declined");
+    // A Brain that recognises the refusal ends the run with its code and a sentence of its own: still declined, by the code.
+    const refused = "The model declined this request and gave no answer. Try rephrasing it, or split the task into smaller steps.";
+    assert.equal(lostWhy({ ...end, interrupted: false, failed: true, finalText: refused, failureReason: "model_refused" }), "declined");
+    assert.equal(lostWhy({ ...end, interrupted: false, failed: true, finalText: refused, failureReason: "agent_error" }), "failed", "the words alone are not the code");
+    assert.equal(lostWhy({ ...end, interrupted: false, failed: false, finalText: refused, failureReason: "model_refused" }), "failed", "a turn that did not fail");
+    assert.equal(lostWhy({ ...end, interrupted: true, fromSweeper: false, finalText: refused, failureReason: "model_refused" }), "stopped", "a stop is a stop");
     assert.equal(turnLostNotice(["帮我调研一下"], "stopped"), "已停止。");
     assert.equal(turnLostNotice(["look into it"], "stopped"), "Stopped.");
     assert.equal(turnLostNotice(["[work_event] a report"], "stopped"), null); // (a report's turn answers nobody)

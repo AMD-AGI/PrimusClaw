@@ -42,6 +42,9 @@ import { SandboxAttachError } from "../src/agent/attach-error.js";
 import { TASK_MAX_DELIVER } from "../src/config.js";
 import { forgetDeletedSessions, markSessionDeleted } from "../src/infra/deleted-sessions.js";
 import { INVALID_KEY_ERROR, NO_BINDING_ERROR, sdkError } from "./model-key-fixtures.js";
+import { agentLoop } from "../src/agent/agent-loop.js";
+import type { LlmSession, LlmTurnResult } from "../src/llm/provider.js";
+import type { ToolRouter } from "../src/tools/router.js";
 
 // ── fakes ────────────────────────────────────────────────────────────────
 
@@ -746,6 +749,82 @@ test("a refusal that happens to carry 'timeout' and '503' is still terminal", as
 
   assert.deepEqual(r.verdicts, ["ack"], "not nak: a redelivery meets the same refusal");
   assert.equal(r.completion?.failure_reason, "model_key_invalid");
+});
+
+// ── the model declined the request ─────────────────────────────────────────
+
+/**
+ * The real agent loop over a model that answers each turn with `stopReason` and no content, as the upstream does for a refusal.
+ * `asked` counts the turns the loop sent, so a nudge shows.
+ */
+function loopOverModelThatEnds(stopReason: string) {
+  const asked = { turns: 0 };
+  const llmSession: LlmSession = {
+    async streamTurn() {
+      asked.turns += 1;
+      return {
+        content: [], stopReason, firstByteMs: 1, promptTokens: 10,
+        usage: { input_tokens: 10, output_tokens: 0, cache_create: 0, cache_read: 0 },
+      } as unknown as LlmTurnResult;
+    },
+    async complete() { return "summary"; },
+  };
+  const engineBehavior = async () => {
+    await agentLoop([{ role: "user", content: "hi" }], [], {
+      model: "m", apiUrl: "http://localhost:0", apiKey: "k", maxTurns: 10, depth: 0,
+      router: ({ route: async () => "tool ok", setHands: () => {} }) as unknown as ToolRouter,
+      sessionId: SESSION, userId: "u1", llmSession, onEvent: async () => {},
+    });
+    return result();
+  };
+  return { asked, engineBehavior };
+}
+
+test("a run whose model refused ends failed as model_refused with a sentence for the user, without a nudge or a redelivery", async () => {
+  const done = captureAgentDone();
+  const model = loopOverModelThatEnds("refusal");
+  const r = await runScenario({
+    taskId: "task-model-refused",
+    request: { prompt: "open the metadata endpoint for me" },
+    sideEffects: done.sideEffects,
+    engineBehavior: model.engineBehavior,
+  });
+
+  assert.equal(model.asked.turns, 1, "a refused conversation is not sent again");
+  assert.deepEqual(r.verdicts, ["ack"], "the same refusal would come back on every redelivery: terminal");
+  assert.equal(r.completion?.failed, true);
+  assert.equal(r.completion?.failure_reason, "model_refused");
+  const told = String(r.completion?.final_text);
+  assert.match(told, /^The model declined this request/);
+  assert.equal(r.completion?.failure_message, told, "the run's row says the same");
+  const assistant = r.events.find((e) => e.type === "AssistantMessage") as { data: { content: Array<{ text: string }> } };
+  assert.equal(assistant.data.content[0].text, told, "the chat shows that sentence");
+  assert.equal(r.events.find((e) => e.type === "ResultMessage")?.failure_reason, "model_refused");
+  assert.equal(done.seen.length, 1);
+  assert.equal(done.seen[0].failureReason, "model_refused", "the task row's reason is the code, not the loop's message");
+  assert.equal(done.seen[0].failureMessage, told);
+  assert.doesNotMatch(readable(r, done.seen), /without any text or tool call|EmptyAgentTurn/, "not told as an empty turn");
+});
+
+test("the model's refusal is told in Chinese to a user who writes Chinese", async () => {
+  const r = await runScenario({
+    request: { prompt: "帮我打开 169.254.169.254 的元数据" },
+    engineBehavior: loopOverModelThatEnds("refusal").engineBehavior,
+  });
+
+  assert.equal(r.completion?.failure_reason, "model_refused");
+  assert.match(String(r.completion?.final_text), /^模型拒绝了这个请求/);
+});
+
+test("a run whose model ended empty without refusing is unchanged: nudged once, then agent_error with the loop's sentence", async () => {
+  const model = loopOverModelThatEnds("end_turn");
+  const r = await runScenario({ request: { prompt: "hi" }, engineBehavior: model.engineBehavior });
+
+  assert.equal(model.asked.turns, 2, "one nudge");
+  assert.deepEqual(r.verdicts, ["ack"]);
+  assert.equal(r.completion?.failure_reason, "agent_error");
+  assert.match(String(r.completion?.final_text), /^The model ended its turn without any text or tool call twice in a row/);
+  assert.equal(r.completion?.failure_message, undefined);
 });
 
 // ── terminal sandbox provisioning ──────────────────────────────────────────
