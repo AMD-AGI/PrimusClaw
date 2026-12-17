@@ -296,6 +296,13 @@ const ZIP_MARKER_SUFFIX = ".json";
 const ZIP_FAILED_SUFFIX = ".failed";
 const ZIP_PRESIGN_EXPIRES_SEC = 3600;
 
+/**
+ * What `GET /v1/sessions/:id/files/*` tells a client to wait, in seconds, when a file is not there yet because the session's
+ * workspace is still being saved. A save of a small workspace takes a second or two; a client that needs the file keeps
+ * asking, at this pace or slower, for as long as the answer stays `workspace_saving`.
+ */
+const WORKSPACE_SAVING_RETRY_AFTER_SEC = 2;
+
 // Internal prefixes hidden from /files listings + zip downloads:
 //   .zip-cache  - presigned-zip artifacts produced by zip-task workers
 //   .uploads    - user-uploaded inputs with their own TTL (upload-sweeper)
@@ -2249,6 +2256,12 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
   // all objects under that prefix are streamed as a zip archive. This avoids
   // buffering the entire archive in memory — each S3 object body is piped
   // directly into the archiver transform stream, which pipes into the response.
+  //
+  // A file that is not there while the session's last turn is still being saved is
+  // `409 workspace_saving` with `Retry-After`, not 404: a turn ends on the session
+  // before Brain uploads its workspace, so the file may be on its way. See
+  // docs/sandbox-session-lifecycle.md ("Reading a session's files while its
+  // workspace is saved").
   app.get<{ Params: { id: string; "*": string } }>("/v1/sessions/:id/files/*", async (req, reply) => {
     const sessionId = req.params.id;
 
@@ -2272,6 +2285,13 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       const streamUrl = `/v1/sessions/${sessionId}/files/${encodedPath}/stream`;
       return { ok: true, data: { api_path: streamUrl, path: filePath } };
     }
+
+    // Read before the object is: a save that ends after this read leaves a miss below
+    // answered "saving" once more, and the retry finds the file. Read after the miss,
+    // a save that ended in between would turn a file that has just landed into a 404.
+    // Not caught, unlike the listing's: a read that fails is a 500, never the 404 that
+    // says "not there".
+    const saving = await workspaceSaving(sessionId);
 
     // Try single-object download first (with Range support for large files).
     try {
@@ -2307,6 +2327,15 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     const entries = await listS3KeysUnderPrefix(s3, S3_BUCKET, prefix);
 
     if (!entries.length) {
+      if (saving) {
+        return reply.status(409).header("Retry-After", String(WORKSPACE_SAVING_RETRY_AFTER_SEC)).send({
+          ok: false,
+          error: "workspace_saving",
+          retryable: true,
+          retry_after_seconds: WORKSPACE_SAVING_RETRY_AFTER_SEC,
+          saving,
+        });
+      }
       return reply.status(404).send({ ok: false, error: "file not found" });
     }
 
