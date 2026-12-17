@@ -155,15 +155,14 @@ export type AppRunCleanup = "confirmed" | "unconfirmed";
  * `confirmed` only when the Brain's `stop_sandbox` finishing step finished: every live
  * sandbox of the run (none, for a run that never got one) was stopped. `unconfirmed`
  * for every other ended run: the step was given up on after its last attempt, or the
- * row does not say (ended by a Brain that did not record abandoned steps, or closed
- * without the finishing steps). Null while the run has not ended.
+ * row does not say (ended or taken over by a Brain that does not record finished steps
+ * in `finish_confirmed`, or closed without the finishing steps). Null while the run has
+ * not ended.
  */
 export function appRunCleanupOf(state: string, lastExit: Record<string, unknown> | null): AppRunCleanup | null {
   if (state !== "ended") return null;
-  const done = lastExit?.finish_done;
-  const abandoned = lastExit?.finish_abandoned;
-  if (!Array.isArray(done) || !done.includes("stop_sandbox") || !Array.isArray(abandoned)) return "unconfirmed";
-  return abandoned.includes("stop_sandbox") ? "unconfirmed" : "confirmed";
+  const confirmed = lastExit?.finish_confirmed;
+  return Array.isArray(confirmed) && confirmed.includes("stop_sandbox") ? "confirmed" : "unconfirmed";
 }
 
 /**

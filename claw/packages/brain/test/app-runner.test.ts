@@ -616,16 +616,19 @@ test("E5 the grant is revoked once, at finishing, before the sandbox stops; a fa
   assert.equal(r.done, true);
   assert.equal(calls, 5);
   assert.deepEqual(h.world.stopped, [wl]);
-  assert.deepEqual(h.world.rec.last_exit?.finish_abandoned, ["revoke_grant"], "the row says which step was given up on");
-  assert.ok(h.world.rec.last_exit?.finish_done?.includes("stop_sandbox"));
+  const last = h.world.rec.last_exit;
+  assert.deepEqual([...(last?.finish_confirmed ?? [])].sort(), ["drain_events", "stop_sandbox", "unregister_mcp"],
+    "the step given up on is done but not confirmed");
+  assert.ok(last?.finish_done?.includes("revoke_grant"));
 });
 
-test("E5b finish_abandoned: written empty beside finish_done when every step finished; a stop given up on is named", async () => {
+test("E5b finish_confirmed: every step when all finished; a stop given up on is done but not confirmed", async () => {
   const ok = harness();
   ok.world.appExits(await toRunning(ok), finalExit(0));
   await until(ok, "ended");
-  assert.deepEqual(ok.world.rec.last_exit?.finish_abandoned, []);
-  assert.ok(ok.world.rec.last_exit?.finish_done?.includes("stop_sandbox"));
+  const steps = ["drain_events", "revoke_grant", "stop_sandbox", "unregister_mcp"];
+  assert.deepEqual([...(ok.world.rec.last_exit?.finish_confirmed ?? [])].sort(), steps);
+  assert.deepEqual([...(ok.world.rec.last_exit?.finish_done ?? [])].sort(), steps);
 
   const h = harness();
   const wl = await toRunning(h);
@@ -637,11 +640,12 @@ test("E5b finish_abandoned: written empty beside finish_done when every step fin
   const r = await h.runner.reconcile();
   assert.equal(r.done, true);
   assert.equal(h.world.rec.state, "ended");
-  assert.deepEqual(h.world.rec.last_exit?.finish_abandoned, ["stop_sandbox"]);
+  assert.ok(h.world.rec.last_exit?.finish_done?.includes("stop_sandbox"));
+  assert.ok(!h.world.rec.last_exit?.finish_confirmed?.includes("stop_sandbox"));
   assert.equal(h.world.rec.last_exit?.final, true, "the application's result is kept");
 });
 
-test("E5c a takeover keeps the steps the last holder gave up on", async () => {
+test("E5c a takeover keeps the steps the last holder confirmed, and adds the ones it finishes", async () => {
   let calls = 0;
   const grant: AppGrantRunHooks = { env: async () => ({}), revoke: async () => { calls++; throw new Error("auth down"); }, extend: noopAppGrant.extend };
   const h = harness({ grant });
@@ -651,7 +655,7 @@ test("E5c a takeover keeps the steps the last holder gave up on", async () => {
   // The fifth attempt gives up on the revoke; the holder then stops before the sandbox step.
   h.world.sandbox.stop = async () => { throw new Error("control plane down"); };
   await assert.rejects(() => h.runner.reconcile(), /control plane down/);
-  assert.deepEqual(h.world.rec.last_exit?.finish_abandoned, ["revoke_grant"]);
+  assert.deepEqual([...(h.world.rec.last_exit?.finish_confirmed ?? [])].sort(), ["drain_events", "unregister_mcp"]);
   assert.equal(calls, 5);
   const next = h.newRunner();
   const stops: string[] = [];
@@ -661,7 +665,7 @@ test("E5c a takeover keeps the steps the last holder gave up on", async () => {
   assert.equal(r.done, true);
   assert.equal(calls, 5, "the revoke is not tried again");
   assert.ok(stops.length > 0);
-  assert.deepEqual(h.world.rec.last_exit?.finish_abandoned, ["revoke_grant"]);
+  assert.deepEqual([...(h.world.rec.last_exit?.finish_confirmed ?? [])].sort(), ["drain_events", "stop_sandbox", "unregister_mcp"]);
 });
 
 test("E6 the MCP token and the keys never appear in a log line, a command, or the stored last_exit", async () => {
@@ -860,6 +864,21 @@ test("R5d a deleted session's run whose sandbox is gone makes no sandbox to read
   const created = [...world.created];
   await runner.finishNow("cancelled");
   assert.deepEqual(world.created, created, "no reader sandbox");
+  assert.equal(world.rec.state, "ended");
+});
+
+test("R5f the application's final exit, adopted during the stop, keeps the steps already done and confirmed", async () => {
+  const { world, runner, runThenCancel } = deletedSessionRun(true);
+  await runThenCancel();
+  const wl = world.rec.sandbox_workload_id!;
+  world.onTerm = () => world.appExits(wl, finalExit(0, { stop_reason: "drained" }));
+  const before = world.patches.length;
+  await runner.finishNow("cancelled");
+  const adopted = world.patches.slice(before).map((p) => p.patch.last_exit).find((e) => e?.cause === "exit" && e.final === true);
+  assert.ok(adopted, "the application's final exit was adopted");
+  assert.equal(adopted.stop_reason, "drained");
+  assert.deepEqual(adopted.finish_done, ["revoke_grant"], "the revoke went first, and the adopted exit still says so");
+  assert.deepEqual(adopted.finish_confirmed, ["revoke_grant"]);
   assert.equal(world.rec.state, "ended");
 });
 
