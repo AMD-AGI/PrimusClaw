@@ -31,6 +31,7 @@ import { basename, dirname, join } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
+import fs from "node:fs";
 
 /**
  * The bucket: keys only, which is all a prune reads. Lists and deletes are
@@ -82,6 +83,7 @@ process.env.S3_BUCKET = "claw";
 const {
   syncWorkspaceToS3, syncWorkspaceFromS3, syncLeftSnapshot, WorkspaceRestoreIncomplete,
 } = await import("../src/workspace/s3-uploader.js");
+const { forgetDeletedSessions, markSessionDeleted } = await import("../src/infra/deleted-sessions.js");
 const {
   finishedOutput, invalidateSyncManifest, parseDigestListing, parseStatListing, planUploadDelta, SYNC_STATE_DIR,
   RESTORE_HOLD_PATH,
@@ -112,6 +114,8 @@ class Sandbox {
   /** When set, `write` refuses, the way Hands' does: as text, not by throwing. */
   writeRefused = false;
   uploadDelayMs = 0;
+  /** Runs inside every `upload_to_s3` call, before it answers: what happens elsewhere while an upload is in flight. */
+  onUpload: (() => void) | undefined;
   /** When set, `download_from_s3` fails every file. */
   failDownloads = false;
   /** When set, `download_from_s3` throws this, as a call Hands refused outright (a 413) does. */
@@ -199,6 +203,7 @@ class Sandbox {
       if (tool === "upload_to_s3") {
         const files = args.files as Array<{ local_path: string }>;
         this.batches.push(files.map((f) => f.local_path));
+        this.onUpload?.();
         this.inFlight++;
         this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
         if (this.uploadDelayMs) await new Promise((r) => setTimeout(r, this.uploadDelayMs));
@@ -435,6 +440,82 @@ test("D6 a failed upload is not recorded: the next sync sends it again", async (
   sb.resetUploads();
   await sb.sync();
   assert.deepEqual(sb.uploaded, [], "and once it landed, it is recorded");
+});
+
+/** Every line the process writes to stdout or stderr while `fn` runs (pino writes straight to the file descriptor). */
+async function logLinesDuring(fn: () => Promise<unknown>): Promise<string[]> {
+  const lines: string[] = [];
+  const realWriteSync = fs.writeSync;
+  const realWrite = fs.write;
+  fs.writeSync = ((fd: number, data: unknown, ...rest: unknown[]) => {
+    if (fd === 1 || fd === 2) lines.push(String(data));
+    return (realWriteSync as (...a: unknown[]) => number)(fd, data, ...rest);
+  }) as typeof fs.writeSync;
+  fs.write = ((fd: number, data: unknown, ...rest: unknown[]) => {
+    if (fd === 1 || fd === 2) lines.push(String(data));
+    return (realWrite as (...a: unknown[]) => void)(fd, data, ...rest);
+  }) as typeof fs.write;
+  try {
+    await fn();
+    // pino may still be flushing the last lines.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } finally {
+    fs.writeSync = realWriteSync;
+    fs.write = realWrite;
+  }
+  return lines.join("").split("\n");
+}
+
+test("D6a a session deleted while its uploads are failing ends the sync at that round as deleted, not as exhausted", async () => {
+  // Seen on a dispatron digest session: its worker read the result, deleted the session, and the sandbox was destroyed
+  // under a save that had just begun. Round 1 failed (sandbox unreachable), rounds 2 and 3 too ("session not found"),
+  // and the sync ended in `s3.sync.exhausted`, at error level, for a session nobody would ever read.
+  const sb = threeFiles();
+  for (const f of ["a.txt", "dir/b.txt", "dir/c.txt"]) sb.failPaths.add(`/workspace/${f}`);
+  sb.onUpload = () => markSessionDeleted("sess-1");
+  try {
+    const lines = await logLinesDuring(async () => {
+      const r = await sb.sync();
+      assert.deepEqual(r, {
+        uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true, sessionDeleted: true,
+      });
+    });
+    assert.equal(sb.batches.length, 1, "the round that failed was the last: no second and third attempt at a sandbox that is gone");
+    assert.ok(lines.some((l) => l.includes('"s3.sync_stopped_session_deleted"')), "the stop is logged");
+    assert.ok(!lines.some((l) => l.includes('"s3.sync.exhausted"')), "and is not the error a lost upload is");
+    assert.ok(!lines.some((l) => l.includes('"level":50')), "nothing at error level");
+  } finally {
+    forgetDeletedSessions();
+  }
+});
+
+test("D6b a session nobody deleted still uses all its rounds and ends exhausted", async () => {
+  // The nearest case the stop above must leave alone: the same failing uploads, with the session alive.
+  const sb = threeFiles();
+  for (const f of ["a.txt", "dir/b.txt", "dir/c.txt"]) sb.failPaths.add(`/workspace/${f}`);
+
+  const r = await sb.sync();
+
+  assert.equal(r.exhausted, true);
+  assert.equal(r.sessionDeleted, undefined);
+  assert.equal(r.failedCount, 3);
+  assert.equal(sb.batches.length, 3, "three rounds, as before");
+});
+
+test("D6c a session deleted during the last round ends deleted, not exhausted", async () => {
+  // The last round has no round after it to stop, and its failure is the one that used to be reported as exhausted.
+  const sb = threeFiles();
+  sb.failPaths.add("/workspace/dir/b.txt");
+  let uploads = 0;
+  sb.onUpload = () => { if (++uploads === 3) markSessionDeleted("sess-1"); };
+  try {
+    const r = await sb.sync();
+    assert.equal(r.sessionDeleted, true);
+    assert.equal(r.exhausted, false);
+    assert.equal(sb.batches.length, 3);
+  } finally {
+    forgetDeletedSessions();
+  }
 });
 
 test("D7 a sandbox without a manifest (a rebuilt one) uploads everything", async () => {

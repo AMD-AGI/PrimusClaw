@@ -38,7 +38,7 @@ test("a flush for a deleted session does not reach S3", async () => {
 
   const result = await syncWorkspaceToS3(unusableHands(), "sess-gone", "user-1");
   assert.deepEqual(result, {
-    uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true,
+    uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true, sessionDeleted: true,
   });
 });
 
