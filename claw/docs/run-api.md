@@ -148,6 +148,12 @@ session stream carries the same code as `failure_reason`, so a chat client can s
 not tried again, neither by the agent loop nor by a redelivery. A refusal of the deployment's own key (a run whose request
 carries no key of the user's), which is not the user's to cure, is `agent_error` as before.
 
+A run whose model declined the request (the upstream ended a turn with `stop_reason: "refusal"` and nothing to show or run) records
+`model_refused`. Its `failure_message` is the sentence the user was told, in their language: that the model declined this request.
+The failed turn's `ResultMessage` on the session stream carries the same code as `failure_reason`. Such a run is not asked again
+(the same conversation meets the same refusal) and not redelivered. A turn that ends with no text and no tool call without a refusal
+is still `agent_error`, after one nudge.
+
 `exit_code` is `null` when no exit code was ever reported -- most often because the
 run's worker went away with its node. Null means unknown; it is not a success and not
 a failure, and callers must not read it as `0`. `signal` is `""` unless the exit code

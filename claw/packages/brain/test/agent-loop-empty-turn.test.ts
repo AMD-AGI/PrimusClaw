@@ -14,11 +14,13 @@ import assert from "node:assert/strict";
 import type { Message, ToolSchema } from "@claw/protocol";
 import type { LlmSession, LlmTurnResult } from "../src/llm/provider.js";
 import type { ToolRouter } from "../src/tools/router.js";
-import { agentLoop, EmptyAgentTurnError, type LoopOptions } from "../src/agent/agent-loop.js";
+import { agentLoop, EmptyAgentTurnError, ModelRefusedError, type LoopOptions } from "../src/agent/agent-loop.js";
 import { isRetryable } from "../src/infra/retry.js";
 
 const usage = { input_tokens: 10, output_tokens: 1, cache_create: 0, cache_read: 0 };
 const empty = { content: [], stopReason: "end_turn" };
+/** The upstream's own refusal as measured in production: HTTP 200, stop_reason "refusal" and no content block. */
+const refusal = { content: [], stopReason: "refusal" };
 const say = (text: string) => ({ content: [{ type: "text", text }], stopReason: "end_turn" });
 
 /** A session that answers with `turns` in order and records what it was sent. */
@@ -161,4 +163,69 @@ test("an empty last turn after a report, or in a sub-agent, still ends normally"
   const subResult = await agentLoop(prompt, [] as ToolSchema[],
     { ...options(sub.session, [], 1), maxTurns: 1 });
   assert.equal(subResult.finalText, "");
+});
+
+// A refusal is the model's answer, not silence: asking again gets the same one.
+
+test("a refusal fails a silent top-level run as the model declining, with no nudge", async () => {
+  const { session, sent } = scripted([refusal]);
+  const events: Array<Record<string, unknown>> = [];
+  await assert.rejects(
+    agentLoop(prompt, [] as ToolSchema[], options(session, events)),
+    (err: unknown) => err instanceof ModelRefusedError && !(err instanceof EmptyAgentTurnError),
+  );
+  assert.equal(sent.length, 1, "the refused turn was not asked again");
+  assert.equal(isRetryable(new ModelRefusedError()), false, "a redelivery meets the same refusal");
+  assert.equal(events.filter((e) => e.type === "ResultMessage").length, 0, "no success result for a run that was refused");
+});
+
+test("a refusal after a silent end_turn is still the model declining, not an empty turn", async () => {
+  const { session, sent } = scripted([empty, refusal]);
+  await assert.rejects(
+    agentLoop(prompt, [] as ToolSchema[], options(session, [])),
+    (err: unknown) => err instanceof ModelRefusedError,
+  );
+  assert.equal(sent.length, 2, "the empty turn was nudged once, the refusal was not");
+});
+
+test("a refusal on the last allowed turn is the model declining, not the cap's empty-turn failure", async () => {
+  const { session, sent } = scripted([refusal]);
+  await assert.rejects(
+    agentLoop(prompt, [] as ToolSchema[], { ...options(session, []), maxTurns: 1 }),
+    (err: unknown) => err instanceof ModelRefusedError,
+  );
+  assert.equal(sent.length, 1);
+});
+
+test("a refusal that carries text is the answer the model gave, as before", async () => {
+  const { session, sent } = scripted([{ content: [{ type: "text", text: "I can't help with that." }], stopReason: "refusal" }]);
+  const result = await agentLoop(prompt, [] as ToolSchema[], options(session, []));
+  assert.equal(result.finalText, "I can't help with that.");
+  assert.equal(sent.length, 1);
+});
+
+test("a refusal after the run reported something, or in a sub-agent, is not nudged and ends as before", async () => {
+  const reported = scripted([
+    { content: [{ type: "text", text: "report: all green" },
+      { type: "tool_use", id: "t1", name: "bash", input: { command: "true" } }], stopReason: "tool_use" },
+    refusal,
+  ]);
+  const result = await agentLoop(prompt, [] as ToolSchema[], options(reported.session, []));
+  assert.equal(result.finalText, "report: all green");
+  assert.equal(reported.sent.length, 2, "no nudge was sent after the refusal");
+
+  // The sub-agent's caller judges its empty answer; nothing is asked of a model that refused.
+  const sub = scripted([refusal]);
+  const subResult = await agentLoop(prompt, [] as ToolSchema[], options(sub.session, [], 1));
+  assert.equal(subResult.finalText, "");
+  assert.equal(sub.sent.length, 1);
+});
+
+test("a silent end_turn is still the empty-turn failure, not a refusal", async () => {
+  // Pins the other side: only stop_reason "refusal" is the model declining.
+  const { session } = scripted([empty, empty]);
+  await assert.rejects(
+    agentLoop(prompt, [] as ToolSchema[], options(session, [])),
+    (err: unknown) => err instanceof EmptyAgentTurnError && !(err instanceof ModelRefusedError),
+  );
 });

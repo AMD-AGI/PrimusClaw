@@ -297,6 +297,21 @@ export class EmptyAgentTurnError extends Error {
     this.name = "EmptyAgentTurnError";
   }
 }
+
+/**
+ * A top-level run whose model declined: the upstream ended a turn with stop_reason "refusal" and gave nothing to show or run.
+ *
+ * That is the model's answer, not silence. The same conversation sent again gets the same refusal (measured: the nudge after an
+ * empty refusal was refused again, in under 0.6 s), so it is not nudged and not redelivered, and the task is told to the user as
+ * the model declining rather than as an empty turn (the failure code is `MODEL_REFUSED`, `@claw/protocol`). Like `EmptyAgentTurnError`,
+ * the message avoids every phrase `isRetryable` reads.
+ */
+export class ModelRefusedError extends Error {
+  constructor() {
+    super("The model declined this request: its turn ended with stop_reason=refusal and no output.");
+    this.name = "ModelRefusedError";
+  }
+}
 const RESUME_NOTICE_KEEP_RECENT = 3;
 
 export function filterResumeNotices(messages: Message[]): Message[] {
@@ -2063,6 +2078,13 @@ class AgentLoopRunner {
       // back to the agent that asked, which can judge it; a run that reported
       // something before keeps ending the way it always did.
       const failsWhenSilent = this.depth === 0 && !this.textParts.some((t) => t.trim() !== "");
+      // A refusal is the model's answer, and asking again gets the same one: it is neither nudged nor an empty turn. Where silence fails
+      // the run, this does too, under its own code; a sub-agent, or a run that already reported something, ends as a second silence did.
+      const refused = stopReason === "refusal";
+      if (refused && failsWhenSilent) {
+        logger.warn({ turn, sessionId: this.sessionId, stopReason, routedModel }, "agent-loop.model_refused");
+        throw new ModelRefusedError();
+      }
       // The nudge is only an answer if the model is asked again. On the last
       // allowed turn it never is: the loop would end on the cap with the same
       // empty result the nudge exists to prevent.
@@ -2072,7 +2094,7 @@ class AgentLoopRunner {
         logger.warn({ turn, sessionId: this.sessionId, stopReason }, "agent-loop.empty_turn_failed");
         throw new EmptyAgentTurnError(true);
       }
-      if (!this.emptyTurnNudged) {
+      if (!this.emptyTurnNudged && !refused) {
         this.emptyTurnNudged = true;
         logger.warn({ turn, sessionId: this.sessionId, stopReason, depth: this.depth }, "agent-loop.empty_turn_nudge");
         // The empty assistant turn itself is not kept: an assistant message
