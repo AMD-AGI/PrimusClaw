@@ -189,8 +189,8 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     ].join("\n"), "names and descriptions; the skill that does not exist (3) is not listed");
     for (const text of ["not text", "Read the quota of the workspace"]) assert.ok(!task.prompt.includes(text), "no file's text");
     assert.ok(!task.system_append.includes("usage-pack"), "the skills are never in the system prompt");
-    assert.match(task.system_append, /every tool but say, work_recall and memory_recall \(and knowledge_read, which only reads the operator's own text\) is refused until their next message/,
-      "the line that a lookup closes the turn names knowledge_read as not closed");
+    assert.match(task.system_append, /every tool that starts or changes something is refused until their next message, while say and your own tools that only read stay open \(work_recall, memory_recall, knowledge_read, which only reads the operator's own text\)/,
+      "the line that a lookup closes the turn names knowledge_read among what stays open");
     assert.deepEqual(task.cite, { tools: ["mcp__assistant__say"], source_servers: [ASSISTANT_MCP_SERVER] });
     assert.ok(task.tools_allowlist.includes("mcp__assistant__*"));
     assert.ok(task.read_taint.allow_after.includes("mcp__assistant__knowledge_read"), "the turn may read it after a lookup");

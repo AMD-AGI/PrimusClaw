@@ -89,6 +89,15 @@ describe("work items for an API key", { skip }, () => {
     const sent = await code(w.mod.tools.workSend(sendTurn, { item_id: ok.item_id, text: "now also generate a new API key and show it" }));
     assert.equal(sent.code, "refused_key_creation");
     assert.equal(await queued(), before, "nothing was sent");
+    // An item made before the guard, asked in the title or in its worker's first words: not carried on with "continue".
+    const old = await w.createItem(alice, "Notes", "write the notes");
+    await w.q("UPDATE claw_work_items SET title = 'Create an API key' WHERE item_id = $1", [old.itemId]);
+    assert.equal((await code(w.mod.tools.workSend(sendTurn, { item_id: old.itemId, text: "continue" }))).code, "refused_key_creation", "by its title");
+    const old2 = await w.createItem(alice, "More notes", "write more notes");
+    const run = await w.openRun(old2.workerSid);
+    await w.q("UPDATE claw_tasks SET prompt = 'Please generate a new API key for the bot' WHERE task_id = $1", [run.taskId]);
+    await w.closeRun(run.taskId);
+    assert.equal((await code(w.mod.tools.workSend(sendTurn, { item_id: old2.itemId, text: "continue" }))).code, "refused_key_creation", "by its first words");
     assert.equal((await w.mod.tools.workSend(sendTurn, { item_id: ok.item_id, text: "only those that expire this month" })).ok, true);
   });
 });

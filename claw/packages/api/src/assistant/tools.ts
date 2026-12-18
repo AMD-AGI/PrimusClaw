@@ -599,7 +599,8 @@ export async function workSend(
     const { userId } = await assertLiveRun(query, claims);
     const item = found(await resolveWorkItem(query, userId, args.item_id, { forUpdate: true }));
     // A review's session takes input only from the person (`acting-turns.ts`), and a review changes by its parameters.
-    const kind = (await query("SELECT kind FROM claw_work_items WHERE item_id = $1", [item.item_id])).rows[0]?.kind;
+    const own = (await query("SELECT kind, title FROM claw_work_items WHERE item_id = $1", [item.item_id])).rows[0] as { kind?: string; title?: string } | undefined;
+    const kind = own?.kind;
     if (kind === "review") {
       throw new ToolRefused("review_item", "a review takes no instructions: use review_restart to change how it runs, or work_stop to stop it");
     }
@@ -607,6 +608,12 @@ export async function workSend(
     if (kind === "remote") {
       throw new ToolRefused("remote_item", "this item is an agent on the user's machine: send it another instruction with devenv_send, target = its session");
     }
+    // An item made before a request for an API key was refused (`one-time-key.ts`) is not carried on with a generic instruction: what it
+    // was asked for, its title and the first words its worker was given, is read as well.
+    const asked = (await query(
+      "SELECT COALESCE(prompt, input->>'prompt', '') AS prompt FROM claw_tasks WHERE session_id = $1 ORDER BY created_at LIMIT 1", [item.worker_session_id],
+    )).rows[0]?.prompt;
+    if (asksForOneTimeKey(`${String(own?.title ?? "")}\n${String(asked ?? "").slice(0, 20_000)}`)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
     // The same words already sent to this item in this router turn are a replayed call. Asked of the item's own log,
     // not of the queue: the queue's key is gone once the message has been handed to a run.
     const replayed = await query(
