@@ -346,7 +346,7 @@ func (o *Observer) Sweep(ctx context.Context) []string {
 		}
 		candidateFor := max(end.Sub(c.since), 0)
 		ended++
-		endedTotal.WithLabelValues(reason).Inc()
+		endedTotal.WithLabelValues(endReasonLabel(reason)).Inc()
 		log.Info("idle candidate ended", "sandbox", id, "user", c.userID, "template", c.templateID,
 			"reason", reason, "endedAt", endedAtText, "candidateFor", candidateFor.Truncate(time.Second),
 			"idleFor", (c.idleFor + candidateFor).Truncate(time.Second))
@@ -360,6 +360,24 @@ func (o *Observer) Sweep(ctx context.Context) []string {
 		"skippedManaged", skippedManaged, "skippedOptedOut", optedOut)
 	sort.Strings(candidates)
 	return candidates
+}
+
+// endReasonCodes are the end reason codes kept as metric labels.
+var endReasonCodes = map[string]bool{
+	"killed": true, "missing": true, "reclaimed": true, "create_failed": true,
+	"pending_timeout": true, "sandbox_create_failed": true, "sandbox_refused": true,
+	"workload_finished": true, "gone": true, "not_judged": true,
+}
+
+// endReasonLabel returns the bounded metric label of an end reason: its code
+// before the first colon when the code is known, otherwise "other".
+func endReasonLabel(reason string) string {
+	code, _, _ := strings.Cut(reason, ":")
+	code = strings.TrimSpace(code)
+	if endReasonCodes[code] {
+		return code
+	}
+	return "other"
 }
 
 // podSignals formats each Pod's activity report as ages before its report time.
