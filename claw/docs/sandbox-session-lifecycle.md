@@ -221,19 +221,21 @@ On failure: session terminal ack, a stable `failure_reason`, stop the sandbox Wo
 The failed event Brain publishes for such a sandbox (`sandboxStatus`, `status: failed`, from the keepalive: a pinged sandbox, an idle
 sandbox found by the expiry probe or by the background probe) always carries a boolean `disrupted`, and `false` is written out.
 `reason: sandbox_container_failed` covers both a pod the platform took away and a container that failed by itself, and `disrupted`
-tells them apart:
+says whether SaFE's record shows the first:
 
 - `true`: SaFE's record of the workload says the platform took the pod (its node lost, a preemption, a drain, a node-pressure
   eviction that names no container of the pod).
-- `false`: the container failed on its own (OOM, a non-zero exit, an eviction for what the pod itself used: past its
-  ephemeral-storage limit, or a container using more than it requested). Also `false` for a verdict that is not read from a
-  workload (`sandbox_instance_replaced`).
+- `false`: SaFE's record does not say the platform took the pod. That is the container's own failure (OOM, a non-zero exit, an
+  eviction for what the pod itself used: past its ephemeral-storage limit, or a container using more than it requested), or a
+  record that says nothing either way (no terminal condition, and the sandbox was not ended as `workload_finished`). Also `false`
+  for a verdict that is not read from a workload (`sandbox_instance_replaced`). So `false` alone does not mean the application
+  failed.
 
 It is the reading the sandbox state's `disrupted` and the app runner use, `workloadDisrupted()`: the terminal condition's message
 (or, for a sandbox the control plane ended as `workload_finished`, its end reason), never the workload's top-level message, which
 the scheduler writes and never clears. The field states a platform fact; what to make of it is each consumer's decision. A consumer
-tells an event from a Claw before the field existed (no `disrupted`) from one that says the platform did not take the sandbox by the
-field being there. The failed event of a sandbox that never became usable (the create path, `task.ended_without_sandbox`) does not
+tells an event from a Claw before the field existed (no `disrupted`) from one whose SaFE record does not say the platform took the
+sandbox by the field being there. The failed event of a sandbox that never became usable (the create path, `task.ended_without_sandbox`) does not
 carry it.
 
 ## Platform mapping (container terminal)
