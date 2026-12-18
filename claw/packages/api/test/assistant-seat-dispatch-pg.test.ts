@@ -358,6 +358,20 @@ describe("seat dispatch", { skip }, () => {
     assert.equal((await item(before.item_id)).outcome, "dropped");
   });
 
+  test("D42 a card shown before a request for an API key was refused is refused when it is pressed: nothing is sent and the task is dropped", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox");
+    const sug = await seat(cid, "/home/u/docs", { role_state: "suggested" });
+    const out = await create(await userTurn(alice, "整理文档"), `seat:${sug.seatId}`, "整理文档");
+    assert.equal(out.dispatch, "card");
+    // The card as an older build stored it: the brief asks for an API key.
+    await w.q("UPDATE claw_work_items SET params = jsonb_set(params, '{brief}', to_jsonb($2::text)) WHERE item_id = $1", [out.item_id, "Request an API key for the bot"]);
+    const pressed = await press(out.confirmation_id);
+    assert.equal(pressed.result?.error, "refused_key_creation", JSON.stringify(pressed));
+    assert.deepEqual(await prompted(cid), [], "nothing was sent");
+    assert.equal((await item(out.item_id)).board_state, "done", "the task the card made is dropped");
+  });
+
   test("D3 several seats are a choice card: a press must name one of its options, and that seat is the one sent to", async () => {
     const alice = await w.user("alice");
     await w.subscribe("alice");

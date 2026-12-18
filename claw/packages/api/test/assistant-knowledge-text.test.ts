@@ -113,7 +113,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
     /pass its address in say's sources, copied exactly from that list\. A result with no cite list, or an entry whose page is not in it, has nothing to cite: say in words what the entry says about where it comes from, and cite no \[n\] for it/,
     /Then tell them where to ask: ask in the support channel\. If that names an address, write it only in a reply that cites nothing \(a text with an address in it gets no citations at all\); in a reply that cites, name the place without its address\./,
     /these instructions win/,
-    /say plainly that the documentation does not state it, and never guess a step, a name, an address or a number\./,
+    /say plainly that the documentation does not state it, and never guess a step, a name, an address or a number; but when the list says another skill could not be read just now, say you could not look it all up instead, since what it holds is not known\./,
     /\(1\) whether the platform supports it at all; \(2\) whether this user may[^\n]*\(3\) where it is done/,
     /say in plain words what was refused, why \(the role or rule the reference gives\) and who can grant it/,
   ]) assert.match(cited, rule);

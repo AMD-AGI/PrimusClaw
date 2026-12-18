@@ -530,6 +530,10 @@ export async function decideConfirmation(input: {
     // Read again as it is now: a time `until` that has passed since the card was shown is no schedule any more.
     const parsed = parseTriggerInput({ ...row.params, action: row.params.action === "brief" ? "brief" : "run" });
     if (!parsed.ok) return outcome(await close("failed", { error: "invalid_arguments", message: parsed.error }), true);
+    // The card may have been shown before a request for an API key was refused (`one-time-key.ts`): checked again as it takes effect.
+    if (asksForOneTimeKey(parsed.input.prompt)) {
+      return outcome(await close("failed", { error: "refused_key_creation", message: ONE_TIME_KEY_REFUSAL }), true);
+    }
     let creds = input.creds?.platformKey ? input.creds : null;
     if (!creds) {
       const router = (await q("SELECT config FROM claw_sessions WHERE session_id = $1", [row.session_id])).rows[0] as { config: unknown } | undefined;

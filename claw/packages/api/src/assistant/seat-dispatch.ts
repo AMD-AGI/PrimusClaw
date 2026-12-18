@@ -694,6 +694,12 @@ export async function seatDispatchDecided(
     if (ownTask) await dropErrand(q, itemId, item.params.lang === "zh" ? "你没有让它交出去" : "the user did not send it");
     return { result: { ok: true, item_id: itemId, dropped: ownTask } };
   }
+  // A card shown before a request for an API key was refused (`one-time-key.ts`) is checked again as it takes effect: the task or the
+  // instruction it holds is not sent, and the task the card made is dropped.
+  if (asksForOneTimeKey(`${String(item.params.brief ?? "")}\n${followup ?? ""}`)) {
+    if (ownTask) await dropErrand(q, itemId, item.params.lang === "zh" ? "任务要求创建 API key，没有交出去" : "the task asked for an API key to be created, so it was not sent");
+    return { result: { ok: false, error: "refused_key_creation", message: ONE_TIME_KEY_REFUSAL } };
+  }
   // An ended task's card is for the task as it was shown: one opened again, queued or running since is not reopened a second time.
   if (reopen && (Number(item.generation) !== Number(reopen.generation) || item.params.queued
     || (item.board_state !== "done" && Array.isArray(item.params.open_cmd_seqs) && item.params.open_cmd_seqs.length > 0))) {
