@@ -64,7 +64,7 @@ import { applyRouterTurnSpeed, streamTextOn } from "./router-speed.js";
 import { routerCite } from "./citations.js";
 import { routerSkillParts } from "./skill-tools.js";
 import { routerKnowledgeParts } from "./knowledge.js";
-import { knowledgeHelp } from "./knowledge-setting.js";
+import { knowledgeHelp, knowledgeOn } from "./knowledge-setting.js";
 import { renderNowState, routerClock } from "./now.js";
 import { lastServedModel, renderOwnModelState, routerTurnModel } from "./own-model.js";
 import { applyWorkerResearch, assistantResearchOn, RESEARCH_PROMPT_VERSION, ROUTER_RESEARCH_PROMPT } from "./research.js";
@@ -372,6 +372,7 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
     withSystemAppend(task, renderRouterPrompt(
       {
         servers: read?.servers ?? [], github: lookups.githubTools, cite: cite !== null, githubBinding: readGithubMcpSettings().binding,
+        knowledge: knowledgeOn(),
         where: surface.where, ...(told.assistantName ? { name: told.assistantName } : {}),
       },
       { discipline },

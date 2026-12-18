@@ -125,5 +125,10 @@ test("KT4 the section tells the router the rules; the read section hands what th
   assert.match(system, /Secrets never go through this chat\. A key, token or password that a system shows only once, when it is created \(an API key\), is not created for the user: do not start a work item for it, and do not call a tool that creates one \(apikey_create\)/);
   assert.match(system, /Never state or quote the value of an environment variable, a secret or a credential that a lookup or an item returned \(a workload's environment/);
   assert.match(system, /The one change you never start is creating an API key/);
+  // A lookup closes every tool of the assistant's but three; where the turn has knowledge_read, the line says it is not closed (the
+  // section tells the router it may follow a lookup, and the line before it said every tool but three was refused).
+  const closes = /every tool but say, work_recall and memory_recall( \(and knowledge_read, which only reads the operator's own text\))? is refused until their next message/;
+  assert.equal(closes.exec(system)?.[1], undefined);
+  assert.equal(closes.exec(prompts.renderRouterPrompt({ servers: ["safe"], github: [], knowledge: true }))?.[1], " (and knowledge_read, which only reads the operator's own text)");
   assert.match(system, /A refusal of the user's own request for want of their permission is not one of these: it is the answer to what they asked/);
 });
