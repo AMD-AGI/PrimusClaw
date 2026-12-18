@@ -310,7 +310,7 @@ release version, and its `appVersion` stays `latest`.
   that turns busy again with the busy signal, a candidate that cannot be read, a candidate that ends with the grant end
   reason, and one summary per sweep. Metrics `sandbox_idle_seconds`, `sandbox_idle_candidates`,
   `sandbox_idle_candidates_total`, `sandbox_idle_candidates_resumed_total` and `sandbox_idle_candidates_ended_total`
-  (by `reason`), and `sandbox_idle_read_failures`.
+  (by the end reason code, `other` for an unknown one), and `sandbox_idle_read_failures`.
 - Agent Sandbox: a template can name the nodes its sandboxes prefer, `preferredNodes` (at most 8 distinct node names,
   DNS-1123 subdomains; checked by the template API, when a grant or owner policy is applied, and by the CRD). A sandbox
   Workload gets them as SaFE `specified-nodes`, next to `excluded-nodes` from `agent-sandbox.io/avoid-nodes`, and the node
