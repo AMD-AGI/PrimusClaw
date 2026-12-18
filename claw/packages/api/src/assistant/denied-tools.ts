@@ -10,8 +10,11 @@
  * platform's own page for it. Which tool that is comes from the catalog (`mcp-tool-catalog.ts`: `safe.apikey_create`); the denial is
  * kept here, as the assistant's own rule, and not in the catalog, which describes the servers.
  *
- * Only an assistant session is held to it: the user's own sessions, a review's, a script's and any other run keep their tools. And it
- * is the tool that is refused, never a reading of the user's words: a task that merely mentions an API key is an ordinary task.
+ * Only an assistant session is held to it: the user's own sessions, a review's, a script's and any other run keep their tools. A scheduled
+ * task the router sets up (`trigger_create`) is one of those: it runs as a session of the user's own, which they confirmed on a card, and
+ * its end notice carries a link and never the run's text, so nothing it makes reaches a conversation; the router's prompt asks it not to
+ * schedule one. And it is the tool that is refused, never a reading of the user's words: a task that merely mentions an API key is an
+ * ordinary task. The tool is named by the SaFE server's key `safe`, as the tool catalog and every list of the assistant's tools name it.
  */
 
 /** What a call of a denied tool is answered with: where the user does it, and that a key never goes into a chat. */

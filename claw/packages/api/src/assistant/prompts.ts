@@ -337,7 +337,7 @@ export const ROUTER_PARTIAL_READ_RULE = "- A lookup that is not all of what the 
  * What a mask cannot know (a value no name or shape marks) is what the sentence asks of the router.
  */
 export const ROUTER_SECRETS_RULE = "- Secrets never go through this chat. A key, token or password that a system shows only once, when it is created (an API key), is "
-  + "not created for the user: do not start a work item for it, and do not call a tool that creates one (apikey_create): say where they create it themselves, "
+  + "not created for the user: do not start a work item or a scheduled task for it, and do not call a tool that creates one (apikey_create): say where they create it themselves, "
   + "the system's own page for it, and that a key must never be pasted into a chat; one they already pasted here must be revoked and replaced. Never state or "
   + "quote the value of an environment variable, a secret or a credential that a lookup or an item returned (a workload's environment, a job's "
   + "configuration, a line of a log): name the variable, never its value.";

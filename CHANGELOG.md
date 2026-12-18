@@ -548,7 +548,9 @@ release version, and its `appVersion` stays `latest`.
   Kept where the effect happens, too: the tool that makes an API key (`apikey_create` of the SaFE server) is one no assistant session has, the router's
   or the workers it starts (new `ExecuteRequest.tools_denied`: exact tool names with the text a call is answered with, which Brain
   enforces where it enforces `tools_allowlist`: the model is not offered the tool, and a call of it is refused with where the user
-  creates a key themselves); nothing reads the user's words for it. The router's `workload_get` is masked by Brain as its
+  creates a key themselves); nothing reads the user's words for it. It names the SaFE server by the key `safe`, as the tool catalog does, and a
+  scheduled task the router sets up is not one of these sessions: it runs as a session of the user's own, and its end notice carries a link, never
+  the run's text. The router's `workload_get` is masked by Brain as its
   log reads are (`log_reads`: a value after a credential's name, or shaped like one, such as a variable named like a credential), so a
   workload's credential-named environment values never reach the model.
 - Sandbox: the E2B API is the only sandbox create and delete path. `controlplane.config.sandboxBackend`
