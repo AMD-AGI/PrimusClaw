@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const { parseKnowledgeSkills, KNOWLEDGE_SKILLS_MAX } = await import("../src/assistant/knowledge-setting.js");
-const { docSources, docTitle, knowledgePages, DOC_SOURCES_MAX, DOC_URL_MAX } = await import("../src/assistant/knowledge.js");
+const { describeFault, docSources, docTitle, knowledgePages, DOC_SOURCES_MAX, DOC_URL_MAX } = await import("../src/assistant/knowledge.js");
 const prompts = await import("../src/assistant/prompts.js");
 
 const DOCS = "https://docs.example.com/guide/";
@@ -68,6 +68,17 @@ test("KT2 a Doc line names pages: https, under the prefix, once each, and nothin
   const room = DOC_URL_MAX - `${DOCS}`.length;
   assert.deepEqual(docSources(`Doc: ${DOCS}${"a".repeat(room)}\nDoc: ${DOCS}${"b".repeat(room + 1)}`, DOCS).map((s) => s.url.length), [DOC_URL_MAX]);
   assert.ok(Date.now() - started < 1500, `${Date.now() - started} ms`);
+});
+
+test("KT5 what is logged of a fault is the class of the error and nothing a service chose", () => {
+  class StoreError extends Error {}
+  const evil = Object.assign(new StoreError("secret-bucket-detail"), { code: "EXAMPLE_CODE_FROM_THE_STORE", name: "EvilName", $metadata: { requestId: "r-1" } });
+  assert.deepEqual(describeFault(evil), { errorClass: "StoreError" });
+  assert.deepEqual(describeFault(new Error("x")), { errorClass: "Error" });
+  assert.deepEqual(describeFault("a string"), { errorClass: "String" });
+  assert.deepEqual(describeFault(null), { errorClass: "unknown" });
+  assert.deepEqual(describeFault(undefined), { errorClass: "unknown" });
+  assert.deepEqual(describeFault({ constructor: { name: "bad name\n{\"x\":1}" } }), { errorClass: "unknown" });
 });
 
 test("KT2b a page's title is the last part of its path as words, else its host", () => {

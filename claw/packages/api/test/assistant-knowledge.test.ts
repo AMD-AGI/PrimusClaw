@@ -491,11 +491,20 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     await pack(1, "usage-pack", "d", { "SKILL.md": INDEX });
     knowledge.resetKnowledgeCache();
     storeDown = true;
-    await asRouter(alice, async (c) => {
-      const r = await call(c, { skill: "usage-pack" });
-      assert.deepEqual([r.isError, r.body.error], [true, "knowledge_unavailable"]);
-      assert.ok(!r.text.includes("secret-bucket-detail") && !r.text.includes("ECONNREFUSED"), r.text);
-    });
+    knowledge.logCapture.lines = [];
+    try {
+      await asRouter(alice, async (c) => {
+        const r = await call(c, { skill: "usage-pack" });
+        assert.deepEqual([r.isError, r.body.error], [true, "knowledge_unavailable"]);
+        assert.ok(!r.text.includes("secret-bucket-detail") && !r.text.includes("ECONNREFUSED"), r.text);
+      });
+      const logged = knowledge.logCapture.lines.join("");
+      assert.ok(logged.includes("assistant.knowledge_read_failed"), "the failure is logged");
+      assert.ok(logged.includes('"errorClass":"Error"'), "by the class of the error");
+      for (const said of ["secret-bucket-detail", "ECONNREFUSED"]) assert.ok(!logged.includes(said), `what the store said (${said}) is not in the log`);
+    } finally {
+      knowledge.logCapture.lines = null;
+    }
     storeDown = false;
 
     // A turn that has ended reads nothing; the tool is the router's whoever calls it in process.

@@ -38,7 +38,9 @@ import { knowledgeOn, KNOWLEDGE_SETTING, type KnowledgeSetting } from "./knowled
 import type { AssistantTokenClaims } from "./token.js";
 import { assertLiveRun, ToolRefused } from "./tools.js";
 
-const logger = pino({ name: "assistant-knowledge" });
+/** The log lines this module writes, kept while a test sets `lines` (what a store answered must never be among them). */
+export const logCapture: { lines: string[] | null } = { lines: null };
+const logger = pino({ name: "assistant-knowledge" }, { write: (line: string) => { logCapture.lines?.push(line); process.stdout.write(line); } });
 
 // ---- what the router is given of the skills -------------------------------------------------------------------------------
 
@@ -114,6 +116,15 @@ interface Readable {
 }
 
 /**
+ * What is logged of a fault of the store or the database: the class of the error and nothing else. Its message, its code and its
+ * fields are what the service answered (an S3-compatible store chooses them), and a log is no place for them.
+ */
+export function describeFault(err: unknown): { errorClass: string } {
+  const name = (err as { constructor?: { name?: unknown } } | null | undefined)?.constructor?.name;
+  return { errorClass: typeof name === "string" && /^[A-Za-z0-9_]{1,60}$/.test(name) ? name : "unknown" };
+}
+
+/**
  * The configured skills that can be read now, in the setting's order, each name once, and whether any could not be looked at (a fault,
  * not a missing skill).
  */
@@ -125,7 +136,7 @@ async function readableSkills(): Promise<{ skills: Readable[]; faulted: boolean 
       return h ? { setting, held: h } : null;
     } catch (err) {
       faulted = true;
-      logger.error({ toolId: setting.toolId, code: (err as { code?: string })?.code ?? "", errorClass: (err as Error)?.constructor?.name }, "assistant.knowledge_skill_unreadable");
+      logger.error({ toolId: setting.toolId, ...describeFault(err) }, "assistant.knowledge_skill_unreadable");
       return null;
     }
   }));
@@ -407,7 +418,7 @@ export async function knowledgeRead(
   } catch (err) {
     if (err instanceof ToolRefused) throw err;
     // Where it failed (the marketplace's store), never what it said.
-    logger.error({ sid: claims.sid, skill: meta.name, code: (err as { code?: string })?.code ?? "", errorClass: (err as Error)?.constructor?.name }, "assistant.knowledge_read_failed");
+    logger.error({ sid: claims.sid, skill: meta.name, ...describeFault(err) }, "assistant.knowledge_read_failed");
     throw new ToolRefused("knowledge_unavailable", `that file could not be read just now: ${COULD_NOT_LOOK_UP}`);
   }
   // A page after the first is of the text the first came from, named by its revision: when the file has changed since, the pages would not
