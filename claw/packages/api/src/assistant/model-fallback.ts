@@ -247,9 +247,14 @@ export async function rerunOnFallback(end: FailedTurn, deps: SayDeps = {}): Prom
   const router = whose.kind === "router"
     ? end.sessionId
     : ((await db.query("SELECT session_id FROM claw_assistants WHERE user_id = $1", [whose.ownerId])).rows[0] as { session_id: string } | undefined)?.session_id;
-  // The router's reminder is said once to a user who was told, and again to one who never got it; an item's is its own.
+  // The router's reminder is said once to a user who was told, and again to one who never got it; an item's is its own. When the check
+  // could not be made (a database fault after the re-run was committed, which a redelivered completion cannot redo), the first
+  // reminder's own key is tried: stored once, so the user is never left with the fallback's answer and no reminder, and never told twice.
   const noticeKey = whose.kind === "router"
-    ? await freshReminderKey(whose.ownerId, refusal).catch((err) => { logger.warn({ err, sessionId: end.sessionId }, "assistant.model_fallback_reminder_check_failed"); return null; })
+    ? await freshReminderKey(whose.ownerId, refusal).catch((err) => {
+      logger.warn({ errorClass: (err as Error)?.constructor?.name, sessionId: end.sessionId }, "assistant.model_fallback_reminder_check_failed");
+      return reminderKey(whose, refusal, end.sessionId, messageId);
+    })
     : reminderKey(whose, refusal, end.sessionId, messageId);
   if (router && noticeKey) {
     await recordSystemNotice({
