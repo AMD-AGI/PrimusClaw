@@ -117,14 +117,16 @@ release version, and its `appVersion` stays `latest`.
 
 - Claw: the session's `sandboxStatus` event with `status: "failed"` that Brain publishes when a sandbox workload ends after it was
   usable (a pinged sandbox, or an idle one found by the expiry or the background probe) always carries a new boolean, `disrupted`:
-  `true` when SaFE says the platform took the pod away (node lost, preemption, drain, a node-pressure eviction), `false` when the
-  container failed on its own (OOM, a non-zero exit, an eviction for what the pod itself used) and for a verdict not read from a
-  workload (`sandbox_instance_replaced`). `reason: "sandbox_container_failed"` covers both, so the code alone could not tell a node the
-  platform took back from the application's own failure. The field is the reading the sandbox state's `disrupted` and the app runner
-  already use (the terminal condition's message or the workload's end reason, never the top-level message), and `false` is written out,
-  so a consumer tells an event from before this change (no field) from one that says the platform did not take the sandbox. The failed
-  event of a sandbox that never became usable does not carry it. An added field on an existing event, so an older reader ignores it; an
-  older Claw omits it. No peer version is needed. See `claw/docs/sandbox-session-lifecycle.md`.
+  `true` when SaFE says the platform took the pod away (node lost, preemption, drain, a node-pressure eviction), `false` when SaFE's
+  record does not say so: the container's own failure (OOM, a non-zero exit, an eviction for what the pod itself used), a record
+  that says nothing either way (no terminal condition, not ended as `workload_finished`), and a verdict not read from a workload
+  (`sandbox_instance_replaced`); `false` alone does not mean the application failed. `reason: "sandbox_container_failed"` covers
+  both, so the code alone could not tell a node the platform took back from the application's own failure. The field is the reading
+  the sandbox state's `disrupted` and the app runner already use (the terminal condition's message or the workload's end reason,
+  never the top-level message), and `false` is written out, so a consumer tells an event from before this change (no field) from one
+  whose SaFE record does not say the platform took the sandbox. The failed event of a sandbox that never became usable does not
+  carry it. An added field on an existing event, so an older reader ignores it; an older Claw omits it. No peer version is needed.
+  See `claw/docs/sandbox-session-lifecycle.md`.
 - Connector and Claw: answering an approval card on the phone also answers the permission prompt still on the terminal's screen. Claude
   Code takes the approval hook's decision and closes its own dialog; when the dialog is still there a moment after the card was answered (a
   subagent's prompt, a hard prompt bypass mode keeps) and the terminal is a tmux pane, the connector presses the one key of the option the

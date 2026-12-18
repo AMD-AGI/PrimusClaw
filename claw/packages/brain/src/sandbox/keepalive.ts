@@ -2568,11 +2568,13 @@ async function persistJobsIdentity(
 interface TerminalVerdict {
   reason: string;
   /**
-   * The platform took the pod away (SaFE's workload record: node lost,
-   * preemption, drain, a node-pressure eviction), not the container's own
-   * failure (OOM, a non-zero exit, an eviction for what the pod used). The
-   * provider's `SandboxStatus.disrupted`, which is `workloadDisrupted()` on the
-   * workload's terminal condition and never on the top-level message.
+   * SaFE's workload record says the platform took the pod away (node lost,
+   * preemption, drain, a node-pressure eviction). `false` when the record does
+   * not say so: the container's own failure (OOM, a non-zero exit, an eviction
+   * for what the pod used), or a record that says nothing either way (no
+   * terminal condition, not ended as `workload_finished`). The provider's
+   * `SandboxStatus.disrupted`, which is `workloadDisrupted()` on the workload's
+   * terminal condition and never on the top-level message.
    */
   disrupted: boolean;
 }
@@ -2580,8 +2582,8 @@ interface TerminalVerdict {
 /**
  * Publish a sandbox-failed event after a successful terminal CAS. `disrupted` is
  * always on the event, `false` written out: a consumer tells an event from before
- * the field existed from one that says the platform did not take the sandbox by
- * the field being there.
+ * the field existed from one whose SaFE record does not say the platform took
+ * the sandbox by the field being there.
  */
 async function emitTerminalFailureEvent(
   deps: KeepaliveDeps,
