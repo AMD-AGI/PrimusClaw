@@ -145,6 +145,7 @@ function registerKnowledgeRead(mcp: McpServer, claims: AssistantTokenClaims): vo
       path: z.string().optional().describe("One file of the skill, as its index or its list of files names it, such as references/quota.md; left out for the index."),
       // A number, or one written as text ("2"): `knowledge.ts` reads either and refuses anything else in words the model can act on.
       page: z.union([z.number(), z.string()]).optional().describe("The page to read, from 1; the result says how many there are."),
+      revision: z.string().optional().describe("With a page after the first: the revision the result of the first page named, so that the pages are of one text."),
     },
     async (args) => {
       let sources: Parameters<typeof knowledgeMeta>[0] = [];

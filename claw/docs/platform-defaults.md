@@ -200,7 +200,9 @@ the skills are listed, by name and description, with each message. The tool answ
 to answer from it, which file holds which topic) without a path, and one file the index or the file list names with one; a file is read
 in pages of about 12,000 characters (counted as the answer's JSON spells them, which is what Brain keeps whole). So a question costs the
 index and one file. A held copy is reused while the tool's row (version, last update, location) is the same, and the row is looked at
-again once a minute; no viewer check is made, since only the operator's setting names the tool. The files are read only from the tool's
+again once a minute; no viewer check is made, since only the operator's setting names the tool. Name only a tool whose owner you trust as you
+trust the defaults file above, which mounts a tool the same way: its owner can change its description and its files, every router turn is
+given them, and a line in them that asks for a tool call or a message is not followed (the turn's own rules hold). The files are read only from the tool's
 own directory of the bucket (`plugins/<id>/`, where an upload puts every version's files), never from where the tool's configuration
 says if that lies elsewhere (the owner of a tool can write it): a tool whose configuration points outside it, such as a new version made
 by copying another tool's configuration, is not read and is logged (`platform_skill.not_read`), so upload a skill again rather than copying one.

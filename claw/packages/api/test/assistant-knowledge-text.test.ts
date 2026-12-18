@@ -42,6 +42,8 @@ test("KT2 a Doc line names pages: https, under the prefix, once each, and nothin
     `Doc: (${DOCS}e/), ${DOCS}f/.`,
     `Doc: https://evil.example/guide/x/ http://docs.example.com/guide/plain/ https://docs.example.com/guidebook/x/ ${DOCS}../up/`,
     `Doc: ${DOCS}g/?access_token=x ${DOCS}h/?sig=x https://user:pw@docs.example.com/guide/i/`,
+    `Doc: ${DOCS}%2e%2e%2fprivate/ ${DOCS}a%2Fb/ ${DOCS}c%5Cd/ ${DOCS}%2E%2E/x/ ${DOCS}n%00ul/`,
+    `Doc: ${DOCS}%E9%85%8D%E9%A2%9D/`,
     `Doc: not an address, ${DOCS}j/`,
     `see Doc: ${DOCS}mid-line/`,
     `- Doc: ${DOCS}bullet/`,
@@ -51,7 +53,7 @@ test("KT2 a Doc line names pages: https, under the prefix, once each, and nothin
     `Doc: ${DOCS}crlf/\r`,
   ].join("\n");
   assert.deepEqual(docSources(text, DOCS).map((s) => s.url), [
-    `${DOCS}a/`, `${DOCS}b.html`, `${DOCS}c/`, `${DOCS}d/`, `${DOCS}e/`, `${DOCS}f/`, `${DOCS}j/`, `${DOCS}crlf/`,
+    `${DOCS}a/`, `${DOCS}b.html`, `${DOCS}c/`, `${DOCS}d/`, `${DOCS}e/`, `${DOCS}f/`, `${DOCS}%E9%85%8D%E9%A2%9D/`, `${DOCS}j/`, `${DOCS}crlf/`,
   ]);
   assert.ok(docSources(text, DOCS).every((s) => s.kind === "doc"));
   assert.deepEqual(docSources(text, null), [], "a skill with no prefix cites nothing");
