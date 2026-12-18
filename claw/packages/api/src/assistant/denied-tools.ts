@@ -24,8 +24,8 @@ export const ASSISTANT_DENIED_TOOLS: Readonly<Record<string, string>> = {
   mcp__safe__apikey_create: API_KEY_CREATE_REFUSAL,
 };
 
-/** The `tools_denied` of an assistant turn: these, and what the request already denied (the request's own wins for a name it gives). */
+/** The `tools_denied` of an assistant turn: what the request already denied, and these, which a request cannot change for a name it gives. */
 export function withAssistantDeniedTools(existing: unknown): Record<string, string> {
   const own = existing && typeof existing === "object" && !Array.isArray(existing) ? existing as Record<string, string> : {};
-  return { ...ASSISTANT_DENIED_TOOLS, ...own };
+  return { ...own, ...ASSISTANT_DENIED_TOOLS };
 }

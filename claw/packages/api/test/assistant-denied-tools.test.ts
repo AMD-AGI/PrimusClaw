@@ -7,7 +7,7 @@
  * Skipped without DATABASE_URL, and a skip is not a pass. Brain's side is `brain/test/tools-denied.test.ts`.
  *
  *   DT1 a router turn and a worker turn are denied the tool that makes an API key, with the text a call is answered with (the
- *       console, never a chat); what the request already denied is kept, and its own text for the same tool wins
+ *       console, never a chat); what the request already denied is kept, and cannot change or empty the assistant's own denial
  *   DT2 a session that is no assistant's is given no denial
  *   DT3 nothing reads the user's words for it: a task that mentions an API key (a bug in code that reads one, a header, a request to
  *       make one) is an ordinary item, and an item whose title or words mention one can be sent more
@@ -28,7 +28,9 @@ test("DT0 the denial is the tool that makes a key, by its full name, with a text
   assert.deepEqual(withAssistantDeniedTools(undefined), ASSISTANT_DENIED_TOOLS);
   assert.deepEqual(withAssistantDeniedTools(["mcp__x__y"]), ASSISTANT_DENIED_TOOLS, "a list is not the map");
   assert.deepEqual(withAssistantDeniedTools({ mcp__x__y: "no" }), { ...ASSISTANT_DENIED_TOOLS, mcp__x__y: "no" });
-  assert.equal(withAssistantDeniedTools({ mcp__safe__apikey_create: "its own text" }).mcp__safe__apikey_create, "its own text");
+  // What a request already denies is kept, but it cannot change or empty the assistant's own denial of a tool.
+  assert.equal(withAssistantDeniedTools({ mcp__safe__apikey_create: "its own text" }).mcp__safe__apikey_create, API_KEY_CREATE_REFUSAL);
+  assert.equal(withAssistantDeniedTools({ mcp__safe__apikey_create: "" }).mcp__safe__apikey_create, API_KEY_CREATE_REFUSAL);
 });
 
 describe("assistant: tools no assistant session has", { skip }, () => {
@@ -56,13 +58,13 @@ describe("assistant: tools no assistant session has", { skip }, () => {
     assert.deepEqual(worker.tools_denied, ASSISTANT_DENIED_TOOLS, "the worker is denied it too: it is the worker that would make the key");
     await w.closeRun(run.taskId);
 
-    // What the request already denied is kept, and its own text for the same tool wins.
+    // What the request already denied is kept; for the assistant's own tool its text stays, whatever the request gave.
     const run2 = await w.openRun(item.workerSid);
     const other: Record<string, any> = {
       task_id: run2.taskId, message_id: run2.messageId, prompt: "x", tools_denied: { mcp__other__thing: "no", mcp__safe__apikey_create: "its own text" },
     };
     await w.mod.role.applySessionRoleToTask(other, item.workerSid);
-    assert.deepEqual(other.tools_denied, { mcp__safe__apikey_create: "its own text", mcp__other__thing: "no" });
+    assert.deepEqual(other.tools_denied, { mcp__other__thing: "no", mcp__safe__apikey_create: API_KEY_CREATE_REFUSAL });
   });
 
   test("DT2 a session that is no assistant's is given no denial", async () => {

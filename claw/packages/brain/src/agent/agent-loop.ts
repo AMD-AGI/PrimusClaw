@@ -2575,11 +2575,14 @@ class AgentLoopRunner {
       }
     logger.info({ turn, sessionId: this.sessionId, toolName, input: logInput }, "tool.call");
 
+      // Outside the run's tool allowlist: answered here, before a hook, an
+      // approver or a sandbox probe can be reached on its behalf. Asked before
+      // the journal is: a tool the run has not got (or is denied) is not given
+      // back by a result an earlier attempt, made before the run had that rule,
+      // recorded for it.
+      if (await this.refuseUnlisted(toolName, toolId, resultByToolId)) return;
       // A call of a turn being finished from its journal (`PendingTurn`).
       if (this.answerFromJournal(toolId, toolName, resultByToolId)) return;
-      // Outside the run's tool allowlist: answered here, before a hook, an
-      // approver or a sandbox probe can be reached on its behalf.
-      if (await this.refuseUnlisted(toolName, toolId, resultByToolId)) return;
 
       // Emit `start` synchronously with full argumentsDetail. The web client's
       // event reducer only creates the tool card on
@@ -3037,8 +3040,8 @@ class AgentLoopRunner {
     // open a sandbox for the sub-agent before anything else could object. It
     // counts as no started call, so it is turned away ahead of the increment
     // below, which only a call that really begins may make.
-    if (this.answerFromJournal(tc.id as string, "task", resultByToolId)) return;
     if (await this.refuseUnlisted("task", tc.id as string, resultByToolId)) return;
+    if (this.answerFromJournal(tc.id as string, "task", resultByToolId)) return;
     // FIRST, before any await. A sibling in the same `Promise.all` batch must
     // be visible to a check made while this one is still suspended -- see
     // `toolsStarted`.
