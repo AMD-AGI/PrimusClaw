@@ -42,14 +42,20 @@ const logger = pino({ name: "assistant-knowledge" });
 
 // ---- what the router is given of the skills -------------------------------------------------------------------------------
 
-/** How long a held skill is trusted before its row is looked at again; settable so that a test needs no wait. */
-export const knowledgeCache = { ttlMs: 60_000 };
+/**
+ * How long a held skill is trusted before its row is looked at again, and how long what is held of its files is kept whatever the row
+ * says (the object a marketplace update writes changes before its row does, and a failed row write leaves the row as it was); settable
+ * so that a test needs no wait.
+ */
+export const knowledgeCache = { ttlMs: 60_000, maxAgeMs: 5 * 60_000 };
 /** The files of one skill a process holds the text of, and the most characters of them (a file is at most `PLATFORM_SKILL_FILE_MAX_BYTES`). */
 const HELD_TEXTS_MAX = 24;
 const HELD_CHARS_MAX = 2 * 1024 * 1024;
 
 interface Held {
   meta: PlatformSkillMeta;
+  /** When its files were first listed or read: what is held is dropped after `knowledgeCache.maxAgeMs`. */
+  since: number;
   checkedAt: number;
   files: string[] | null;
   texts: Map<string, string>;
@@ -70,12 +76,12 @@ async function skillNow(toolId: number): Promise<Held | null> {
     held.delete(toolId);
     return null;
   }
-  if (have && have.meta.fingerprint === meta.fingerprint) {
+  if (have && have.meta.fingerprint === meta.fingerprint && Date.now() - have.since < knowledgeCache.maxAgeMs) {
     have.meta = meta;
     have.checkedAt = Date.now();
     return have;
   }
-  const fresh: Held = { meta, checkedAt: Date.now(), files: null, texts: new Map() };
+  const fresh: Held = { meta, since: Date.now(), checkedAt: Date.now(), files: null, texts: new Map() };
   held.set(toolId, fresh);
   return fresh;
 }
@@ -335,9 +341,12 @@ function cleanPath(v: unknown): string {
   return parts.join("/");
 }
 
-/** A short name for the revision of the skill a page was read from (its row's fingerprint): a later page is read from the same one or not at all. */
-function revisionOf(meta: PlatformSkillMeta): string {
-  return createHash("sha256").update(meta.fingerprint).digest("hex").slice(0, 10);
+/**
+ * A short name for the text a page was cut from (a hash of the whole file): a later page is of the same text or is refused. Of the text
+ * and not of the tool's row, which an update writes after the object it changes.
+ */
+function revisionOf(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 10);
 }
 
 export interface KnowledgeRead {
@@ -380,15 +389,9 @@ export async function knowledgeRead(
   const pick = named ? skills.find((s) => s.held.meta.name.toLowerCase() === named) : skills.length === 1 ? skills[0] : undefined;
   if (!pick) throw new ToolRefused("invalid_arguments", `skill is one of: ${skills.map((s) => s.held.meta.name).join(", ")}`);
   const { meta } = pick.held;
-  const revision = revisionOf(meta);
-  // A page after the first is of the revision the first came from, named with it: when the skill has been changed since, the pages would
-  // not add up, and a page asked for with no revision cannot be told from one of another text.
   const given = typeof args.revision === "string" ? args.revision.trim() : "";
   if (page > 1 && !given) {
     throw new ToolRefused("invalid_arguments", "a page after the first is asked for with the revision the first page named (its result's more says how)");
-  }
-  if (given && given !== revision) {
-    throw new ToolRefused("revision_changed", "the skill was changed since the page you read: read this file again from page 1");
   }
   let files: string[];
   let text: string;
@@ -405,6 +408,12 @@ export async function knowledgeRead(
     // Where it failed (the marketplace's store), never what it said.
     logger.error({ sid: claims.sid, skill: meta.name, code: (err as { code?: string })?.code ?? "", errorClass: (err as Error)?.constructor?.name }, "assistant.knowledge_read_failed");
     throw new ToolRefused("knowledge_unavailable", `that file could not be read just now: ${COULD_NOT_LOOK_UP}`);
+  }
+  // A page after the first is of the text the first came from, named by its revision: when the file has changed since, the pages would not
+  // add up.
+  const revision = revisionOf(text);
+  if (given && given !== revision) {
+    throw new ToolRefused("revision_changed", "the file was changed since the page you read: read it again from page 1");
   }
   const pages = knowledgePages(text);
   if (page > pages.length) throw new ToolRefused("invalid_arguments", `there ${pages.length === 1 ? "is 1 page" : `are ${pages.length} pages`}`);

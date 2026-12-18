@@ -124,6 +124,7 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     storeDown = false;
     knowledge.resetKnowledgeCache();
     knowledge.knowledgeCache.ttlMs = 60_000;
+    knowledge.knowledgeCache.maxAgeMs = 5 * 60_000;
     alice = await w.user("alice");
     await pack(1, "usage-pack", "Answers how-to questions about the example platform.", {
       "SKILL.md": INDEX, "references/quota.md": QUOTA, "references/keys.md": KEYS, "references/logo.png": "not text",
@@ -411,6 +412,31 @@ describe("assistant: platform knowledge skills", { skip }, () => {
       assert.match(again.body.content, /^# changed/);
       const fresh = await call(c, { skill: "usage-pack", path: "references/long.md", page: 2, revision: again.body.revision });
       assert.equal(fresh.isError, false);
+    });
+  });
+
+  test("KN3e the revision is of the text, not of the tool's row: an object changed before its row, or with its row write failed, is never paged as one text", async () => {
+    const before = `# long\n${"步骤。".repeat(9000)}\n`;
+    const after = `# long\n${"另外。".repeat(9000)}\n`;
+    await pack(1, "usage-pack", "d", { "SKILL.md": INDEX, "references/long.md": before });
+    await asRouter(alice, async (c) => {
+      const first = await call(c, { skill: "usage-pack", path: "references/long.md" });
+      // The object is overwritten and the tool's row is not (an update writes the object first; here its row write never comes).
+      store.set("plugins/1/v1/skills/usage-pack/references/long.md", after);
+      knowledge.knowledgeCache.ttlMs = 0;
+      // What is held is kept for a while whatever the row says, and is the text the first page came from: the pages still add up.
+      const held = await call(c, { skill: "usage-pack", path: "references/long.md", page: 2, revision: first.body.revision });
+      assert.equal(held.isError, false);
+      assert.equal(first.body.content + held.body.content, before.slice(0, first.body.content.length + held.body.content.length));
+      // Past that time the file is read again: the new text, whose revision is not the first page's, so its page 2 is refused.
+      knowledge.knowledgeCache.maxAgeMs = 0;
+      const stale = await call(c, { skill: "usage-pack", path: "references/long.md", page: 2, revision: first.body.revision });
+      assert.deepEqual([stale.isError, stale.body.error], [true, "revision_changed"]);
+      const again = await call(c, { skill: "usage-pack", path: "references/long.md" });
+      assert.notEqual(again.body.revision, first.body.revision);
+      assert.match(again.body.content, /^# long\n另外/);
+      const next = await call(c, { skill: "usage-pack", path: "references/long.md", page: 2, revision: again.body.revision });
+      assert.equal(again.body.content + next.body.content, after.slice(0, again.body.content.length + next.body.content.length));
     });
   });
 
