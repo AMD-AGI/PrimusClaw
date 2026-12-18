@@ -682,9 +682,9 @@ export async function seatDispatchDecided(
   const params = (row.params ?? {}) as Row;
   const itemId = String(params.item_id ?? "");
   const item = (await q(
-    "SELECT item_id, seq, generation, board_state, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2 AND kind = 'remote' FOR UPDATE",
+    "SELECT item_id, seq, generation, board_state, title, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2 AND kind = 'remote' FOR UPDATE",
     [itemId, userId],
-  )).rows[0] as { item_id: string; seq: number; generation: number; board_state: string; params: ErrandParams } | undefined;
+  )).rows[0] as { item_id: string; seq: number; generation: number; board_state: string; title: string; params: ErrandParams } | undefined;
   const followup = typeof params.followup === "string" ? params.followup : null;
   const reopen = params.reopen && typeof params.reopen === "object" ? params.reopen as { generation?: unknown; new_session?: unknown } : null;
   if (!item || (item.board_state === "done" && !reopen)) return { result: { ok: false, error: "item_closed", message: "that task was stopped or closed" } };
@@ -696,7 +696,7 @@ export async function seatDispatchDecided(
   }
   // A card shown before a request for an API key was refused (`one-time-key.ts`) is checked again as it takes effect: the task or the
   // instruction it holds is not sent, and the task the card made is dropped.
-  if (asksForOneTimeKey(`${String(item.params.brief ?? "")}\n${followup ?? ""}`)) {
+  if (asksForOneTimeKey(`${String(item.title ?? "")}\n${String(item.params.brief ?? "")}\n${followup ?? ""}`)) {
     if (ownTask) await dropErrand(q, itemId, item.params.lang === "zh" ? "任务要求创建 API key，没有交出去" : "the task asked for an API key to be created, so it was not sent");
     return { result: { ok: false, error: "refused_key_creation", message: ONE_TIME_KEY_REFUSAL } };
   }

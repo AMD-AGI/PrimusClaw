@@ -373,6 +373,11 @@ describe("seat dispatch", { skip }, () => {
     const it = await item(toSandbox.item_id);
     assert.deepEqual([it.kind, it.board_state, it.outcome], ["remote", "done", "dropped"], "not made a worker's task, and dropped");
     assert.equal((await w.q("SELECT COUNT(*)::int AS n FROM claw_sessions"))[0].n, sessionsBefore, "no worker session was made");
+    // The title alone (the task keeps it for the worker, and the card shows it).
+    const byTitle = await create(await userTurn(alice, "第三个"), [`seat:${a.seatId}`, "sandbox"], "修 CI 标题");
+    await w.q("UPDATE claw_work_items SET title = 'Create an API key' WHERE item_id = $1", [String(byTitle.item_id)]);
+    assert.equal((await press(byTitle.confirmation_id, "allow", "sandbox")).result?.error, "refused_key_creation");
+    assert.equal((await item(byTitle.item_id)).kind, "remote", "not made a worker's task");
     // A seat picked: nothing is typed into its terminal.
     const toSeat = await create(await userTurn(alice, "再修一个"), [`seat:${a.seatId}`, "sandbox"], "修 CI 席位");
     await asOlderBuild(toSeat.item_id);
