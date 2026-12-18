@@ -35,9 +35,6 @@ func (s *Server) Create(ctx context.Context, req e2b.CreateRequest) (e2b.CreateR
 	if req.SandboxID == "" || req.Namespace == "" || req.TemplateID == "" {
 		return e2b.CreateResult{}, fmt.Errorf("sandbox id, template, and namespace are required")
 	}
-	if len(req.Mounts) > 0 && s.workloads == nil {
-		return e2b.CreateResult{}, fmt.Errorf("%w: mounts need SaFE workloads", e2b.ErrCreateRefused)
-	}
 	now := time.Now()
 	ttl := s.cfg.DefaultTTL
 	if req.Timeout > 0 {
@@ -176,6 +173,8 @@ func safeOnlyField(req e2b.CreateRequest) string {
 		return "a sealed template"
 	case req.Privileged:
 		return "a privileged sandbox"
+	case len(req.Mounts) > 0:
+		return "mounts"
 	case req.Image != "":
 		return "image"
 	case req.CPU != "" || req.Memory != "" || req.EphemeralStorage != "" ||

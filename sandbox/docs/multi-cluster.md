@@ -128,6 +128,11 @@ Run these steps against the remote cluster.
      skips the policy. After removing the policy (see the header of
      `sandbox-pod-guardrails.yaml`), run the installer with
      `INSTALL_SANDBOX_GUARDRAILS=false`; otherwise it creates the policy again.
+   - A sandbox mounts a host directory only under the roots the parameter
+     ConfigMap lists for its namespace. This covers the `hostpath` volumes of
+     the workspace and the directories a create names with `mounts`
+     (see [E2B.md](./E2B.md#mounts)): list the directory of each `hostpath`
+     volume the workspace mounts into sandboxes.
 
    After the rollout, the control plane log reports the hop receiver:
 
