@@ -24,6 +24,8 @@
  *   F4  the completion handler runs it and then records no failure of the refused turn; a second failure is reported as it is
  *   F5  a router turn refused for an invalid bound key (the upstream's 401) runs again once on the fallback too; the user is told the key
  *       is invalid and where to upload a valid one, and a re-run refused the same way says so instead of asking them to say it again
+ *   F7  the reminder to bind the key is said once per user and kind of refusal, with the deployment's steps: every refused router turn of
+ *       the user is run again, an item's notice is its own, and another user or another kind of refusal is told
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -73,6 +75,8 @@ describe("assistant model choice", { skip }, () => {
       CLAW_ASSISTANT_REVIEW_MODEL: OPUS,
       CLAW_FALLBACK_MODEL: GLM,
       CLAW_ASSISTANT_KEY_BINDING_URL: "https://console.example.com/llm-gateway",
+      CLAW_ASSISTANT_KEY_BINDING_STEPS: "1. Open the page below.\n2. Upload your APIM key.",
+      CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH: "1. 打开下面的页面。\n2. 上传你的 APIM Key。",
       DEFAULT_MODEL: SONNET,
       CLAW_ASSISTANT_TOOLS: "on",
       CLAW_GITHUB_REVIEW_ENABLED: "true",
@@ -561,7 +565,7 @@ describe("assistant model choice", { skip }, () => {
       const says = await w.q("SELECT text FROM claw_assistant_says WHERE user_id = 'alice' ORDER BY created_at");
       assert.equal(says.length, 1, says.map((s) => s.text).join(" | "));
       assert.equal(says[0].text,
-        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理。重新上传有效的 APIM Key 后即可使用 默认模型：\nhttps://console.example.com/llm-gateway`,
+        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
         "the router runs on the deployment's model, which its session does not name");
       const [queued] = await w.pending(alice.routerSid);
       assert.equal(queued?.content, "为什么没有回答我？", "the user's message, queued again");
@@ -582,6 +586,54 @@ describe("assistant model choice", { skip }, () => {
       Object.assign(tombstoneReader, originalTombstone);
       resetDeletedSessionCache();
     }
+  });
+
+  test("F7 the reminder to bind the key is said once per user and kind of refusal; every refused turn is run again, and an item's notice is its own", async () => {
+    const refuse = async (u: { routerSid: string; userId: string }, content: string, finalText: string) => {
+      const turn = await userTurn(u, content);
+      await w.closeRun(turn.task_id, "failed", "agent_error", 0);
+      return fb.rerunOnFallback({ sessionId: u.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText }, w.sayDeps);
+    };
+    const said = async (userId: string): Promise<string[]> =>
+      (await w.q("SELECT text FROM claw_assistant_says WHERE user_id = $1 ORDER BY created_at", [userId])).map((r) => String(r.text));
+    const reruns = async (sid: string): Promise<number> =>
+      (await w.q("SELECT COUNT(*)::int AS n FROM claw_assistant_model_fallbacks WHERE session_id = $1", [sid]))[0].n;
+
+    // The first message of a user with no binding: run again on the fallback, and told, once, with the steps.
+    assert.equal(await refuse(alice, "为什么没有回答我？", APIM_401), "rerun");
+    const first = await said("alice");
+    assert.deepEqual(first, [
+      `你的 key 还没有绑定 APIM Key，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
+    ]);
+    // The second and third messages are run again as the first was, and are told nothing more.
+    assert.equal(await refuse(alice, "再问一次", APIM_403), "rerun");
+    assert.equal(await refuse(alice, "and in English?", APIM_401), "rerun");
+    assert.deepEqual(await said("alice"), first, "said once, whatever the language of the later messages");
+    assert.equal(await reruns(alice.routerSid), 3, "every refused turn was run again");
+    assert.equal((await w.pending(alice.routerSid)).length, 3, "and its message queued");
+
+    // Another kind of refusal is a reminder of its own, once: the key they bound later is invalid.
+    assert.equal(await refuse(alice, "还是不行", APIM_401_INVALID), "rerun");
+    assert.equal(await refuse(alice, "once more", APIM_401_INVALID), "rerun");
+    const afterInvalid = await said("alice");
+    assert.equal(afterInvalid.length, 2);
+    assert.equal(afterInvalid[1], `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`);
+
+    // Another user is told, in their language, with the plain steps.
+    assert.equal(await refuse(bob, "why is nothing answering?", APIM_401), "rerun");
+    assert.deepEqual(await said("bob"), [
+      `Your key has no APIM key bound, so the default model could not answer; ${GLM} handled this message instead, and its answers may differ. Bind it once; this reminder is not repeated.\nTo bind it:\n1. Open the page below.\n2. Upload your APIM key.\nhttps://console.example.com/llm-gateway`,
+    ]);
+
+    // An item is told of its own: the user who was reminded is told of each item that runs again on another model.
+    const made = await w.createItem(alice, "an opus task", "build the thing");
+    const run = await w.openRun(made.workerSid);
+    await w.q("UPDATE claw_tasks SET prompt = 'build the thing' WHERE task_id = $1", [run.taskId]);
+    await w.closeRun(run.taskId, "failed", "agent_error", 0);
+    assert.equal(await fb.rerunOnFallback({ sessionId: made.workerSid, runIds: [run.taskId], messageId: run.messageId, failed: true, interrupted: false, finalText: APIM_403 }, w.sayDeps), "rerun");
+    const afterItem = await said("alice");
+    assert.equal(afterItem.length, 3);
+    assert.match(afterItem[2], new RegExp(`^#${made.seq} was refused on ${SONNET}`));
   });
 
   test("F6 a turn Brain ended with the refusal's code, its text the sentence the user was told, runs again and is told as F5 is", async () => {
@@ -605,7 +657,7 @@ describe("assistant model choice", { skip }, () => {
       const says = await w.q("SELECT text FROM claw_assistant_says WHERE user_id = 'alice' ORDER BY created_at");
       assert.equal(says.length, 1, says.map((s) => s.text).join(" | "));
       assert.equal(says[0].text,
-        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理。重新上传有效的 APIM Key 后即可使用 默认模型：\nhttps://console.example.com/llm-gateway`,
+        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
         "the router runs on the deployment's model, which its session does not name");
       const [queued] = await w.pending(alice.routerSid);
       assert.equal(queued?.content, "为什么没有回答我？", "the user's message, queued again");

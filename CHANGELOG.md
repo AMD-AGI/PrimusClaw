@@ -524,6 +524,12 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: a user whose key has no model binding (or whose bound key is refused), and whose router turn is therefore run again on the fallback
+  model, is reminded to bind it once per user and kind of refusal, not under every message they send; their later turns are still run
+  again on the fallback, with nothing added. The reminder now says that the fallback's answers may differ and that binding is done once, and gives the
+  steps the deployment writes (new settings `CLAW_ASSISTANT_KEY_BINDING_STEPS`, and `CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH` for a user answered
+  in Chinese, at most 600 characters each; without them the reminder gives the address as before). A work item that runs again on the
+  fallback is still told of per item, as before. Needs no peer version.
 - Sandbox: the E2B API is the only sandbox create and delete path. `controlplane.config.sandboxBackend`
   (`SANDBOX_BACKEND`) selects where an E2B sandbox runs: `safe` (default) creates a SaFE Workload, `direct` creates
   a Sandbox CR in the workspace namespace from the template in this cluster without SaFE, shut down at the timeout

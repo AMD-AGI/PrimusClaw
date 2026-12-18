@@ -14,7 +14,9 @@
  * fallback: its failure is reported as any other. A task or review item moves to the fallback model for good (its session's model and
  * `params.model`, with `params.model_asked` the one refused); the router's model is the deployment's, so only the turn run again takes
  * the fallback (`rerunModelOf`, read when that turn's request is finished). The user is told once, in the language of the turn, which
- * model ran instead and where to bind the key (`CLAW_ASSISTANT_KEY_BINDING_URL`).
+ * model ran instead and where to bind the key (`CLAW_ASSISTANT_KEY_BINDING_URL`). A user's router turns are run again every time their key
+ * is refused, but the reminder to bind it is said once per user and kind of refusal, with the steps the deployment gives
+ * (`CLAW_ASSISTANT_KEY_BINDING_STEPS`): not under every message they send.
  *
  * Which turns are run again:
  *  - a worker's, with the words of its run (the brief or the instruction it was given);
@@ -28,7 +30,7 @@
  * Only with model choice on (`modelChoiceOn`) and a fallback model on the allow-list; otherwise this asks nothing of the database.
  */
 import pino from "pino";
-import { CLAW_ASSISTANT_KEY_BINDING_URL } from "../config.js";
+import { CLAW_ASSISTANT_KEY_BINDING_STEPS, CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH, CLAW_ASSISTANT_KEY_BINDING_URL } from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { queuedMessageId } from "../tasks/chat-run.js";
 import { detectLanguage } from "./language.js";
@@ -66,7 +68,7 @@ export interface FailedTurn {
   failureReason?: string;
 }
 
-type Whose =
+export type Whose =
   | { kind: "router"; ownerId: string }
   | { kind: "task" | "review"; ownerId: string; itemId: string; seq: number };
 
@@ -80,9 +82,35 @@ async function whoseSession(sessionId: string): Promise<Whose | null> {
   return { kind: item.kind, ownerId: item.user_id, itemId: item.item_id, seq: Number(item.seq) };
 }
 
-function notice(whose: Whose, refusal: KeyRefusal, from: string | null, to: string, words: string): string {
+/** What the operator gave for binding the key, for a reply in Chinese or not (`CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH` first for one): at most 600 characters. */
+export const BINDING_STEPS_MAX = 600;
+function bindingSteps(zh: boolean, plain: string, chinese: string): string {
+  const text = (zh && chinese.trim() ? chinese : plain).trim();
+  return Array.from(text).slice(0, BINDING_STEPS_MAX).join("");
+}
+
+export interface BindingText {
+  /** Where the key is bound (`CLAW_ASSISTANT_KEY_BINDING_URL`). */
+  url: string;
+  /** The steps (`CLAW_ASSISTANT_KEY_BINDING_STEPS`), and the ones for a reply in Chinese. */
+  steps: string;
+  stepsZh: string;
+}
+
+const bindingNow = (): BindingText => ({
+  url: CLAW_ASSISTANT_KEY_BINDING_URL, steps: CLAW_ASSISTANT_KEY_BINDING_STEPS, stepsZh: CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH,
+});
+
+/**
+ * What the user is told of a turn run again on the fallback model, in the language of what they wrote. The router's is a reminder, said
+ * once (`reminderKey`): why the key was refused, which model answered instead and that its answers may differ, that binding is done once
+ * and that this reminder is not repeated, then the steps the deployment gives and the address, or the address alone. An item's says which item runs
+ * again on which model, and where to bind.
+ */
+export function notice(whose: Whose, refusal: KeyRefusal, from: string | null, to: string, words: string, binding: BindingText = bindingNow()): string {
   const zh = detectLanguage(words) === "Chinese";
-  const url = CLAW_ASSISTANT_KEY_BINDING_URL;
+  const { url } = binding;
+  const steps = bindingSteps(zh, binding.steps, binding.stepsZh);
   const was = from ?? (zh ? "默认模型" : "the default model");
   const invalid = refusal === "invalid";
   const why = invalid
@@ -92,13 +120,25 @@ function notice(whose: Whose, refusal: KeyRefusal, from: string | null, to: stri
     ? (zh ? "重新上传有效的 APIM Key 后" : "Upload a valid APIM key")
     : (zh ? "上传 APIM Key 后" : "Upload an APIM key");
   if (whose.kind === "router") {
+    const where = steps
+      ? `\n${zh ? "绑定步骤：" : "To bind it:"}\n${steps}${url ? `\n${url}` : ""}`
+      : url ? `\n${zh ? `${cure}即可使用 ${was}：` : `${cure} to use ${was}:`}\n${url}` : "";
     return zh
-      ? `${why}，用不了 ${was}，这条消息改用 ${to} 处理。${url ? `${cure}即可使用 ${was}：\n${url}` : ""}`
-      : `${why[0].toUpperCase()}${why.slice(1)}, so ${was} could not answer; ${to} handled this message instead.${url ? ` ${cure} to use ${was}:\n${url}` : ""}`;
+      ? `${why}，用不了 ${was}，这条消息改用 ${to} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。${where}`
+      : `${why[0].toUpperCase()}${why.slice(1)}, so ${was} could not answer; ${to} handled this message instead, and its answers may differ. Bind it once; this reminder is not repeated.${where}`;
   }
   return zh
     ? `#${whose.seq} 用 ${was} 时被拒：${why}。已改用 ${to} 重新运行。${url ? `${cure}再说一次即可改回 ${was}：\n${url}` : ""}`
     : `#${whose.seq} was refused on ${was}: ${why}. It runs again on ${to}.${url ? ` ${cure}, then ask again to use ${was}:\n${url}` : ""}`;
+}
+
+/**
+ * The key of the router's reminder: one per kind of refusal for the user (a notice is stored once per user and key, and the say that
+ * holds it stays), so that the second message of a user without a binding is answered on the fallback with nothing added, and a user
+ * who bound a key that is then refused as invalid is told that once, too. An item's notice is its own, per run.
+ */
+export function reminderKey(whose: Whose, refusal: KeyRefusal, sessionId: string, messageId: string): string {
+  return whose.kind === "router" ? `model_fallback_reminder:${refusal}` : `model_fallback:${sessionId}:${messageId}`;
 }
 
 /**
@@ -176,7 +216,7 @@ export async function rerunOnFallback(end: FailedTurn, deps: SayDeps = {}): Prom
     : ((await db.query("SELECT session_id FROM claw_assistants WHERE user_id = $1", [whose.ownerId])).rows[0] as { session_id: string } | undefined)?.session_id;
   if (router) {
     await recordSystemNotice({
-      userId: whose.ownerId, sessionId: router, text: notice(whose, refusal, run.model, to, queued.words), key: `model_fallback:${end.sessionId}:${messageId}`,
+      userId: whose.ownerId, sessionId: router, text: notice(whose, refusal, run.model, to, queued.words), key: reminderKey(whose, refusal, end.sessionId, messageId),
       // A router turn's notice goes back to the surface of the message it was answering; a worker's is not the person's turn.
       ...(whose.kind === "router" && messageId ? { sourceTurn: messageId } : {}),
     }, deps).catch((err) => logger.warn({ err, sessionId: end.sessionId }, "assistant.model_fallback_notice_failed"));
