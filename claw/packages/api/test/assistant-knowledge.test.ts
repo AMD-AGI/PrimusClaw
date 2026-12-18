@@ -311,6 +311,26 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     });
   });
 
+  test("KN4b what a process holds of one skill is bounded: the oldest files go first and the one just read stays", async () => {
+    const big = `${"y".repeat(400_000)}\n`;
+    const files: Record<string, string> = { "SKILL.md": INDEX };
+    for (let i = 0; i < 6; i++) files[`references/big-${i}.md`] = `${i}${big}`;
+    for (let i = 0; i < 30; i++) files[`references/small-${String(i).padStart(2, "0")}.md`] = `small ${i}\n`;
+    await pack(1, "usage-pack", "d", files);
+    await asRouter(alice, async (c) => {
+      const read = async (path: string): Promise<string> => (await call(c, { skill: "usage-pack", path })).body.content;
+      for (let i = 0; i < 6; i++) assert.equal((await read(`references/big-${i}.md`)).slice(0, 2), `${i}y`);
+      // 2.4 million characters read, at most 2 million held: the oldest was let go, so asking for the first again reads it again.
+      const before = got.length;
+      assert.equal((await read("references/big-5.md")).slice(0, 2), "5y");
+      assert.equal(got.length, before, "the newest is held");
+      assert.equal((await read("references/big-0.md")).slice(0, 2), "0y");
+      assert.equal(got.length, before + 1, "the oldest was let go and is read again");
+      // More than 24 small files: the count is bounded too, and every one is still read right.
+      for (let i = 0; i < 30; i++) assert.equal(await read(`references/small-${String(i).padStart(2, "0")}.md`), `small ${i}\n`);
+    });
+  });
+
   test("KN3 what is refused, and what the router is told", async () => {
     await asRouter(alice, async (c) => {
       const refused = async (args: Record<string, unknown>): Promise<[boolean, string]> => {

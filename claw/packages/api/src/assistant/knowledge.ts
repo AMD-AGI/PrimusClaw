@@ -37,8 +37,9 @@ const logger = pino({ name: "assistant-knowledge" });
 
 /** How long a held skill is trusted before its row is looked at again; settable so that a test needs no wait. */
 export const knowledgeCache = { ttlMs: 60_000 };
-/** The files of one skill a process holds the text of. */
+/** The files of one skill a process holds the text of, and the most characters of them (a file is at most `PLATFORM_SKILL_FILE_MAX_BYTES`). */
 const HELD_TEXTS_MAX = 24;
+const HELD_CHARS_MAX = 2 * 1024 * 1024;
 
 interface Held {
   meta: PlatformSkillMeta;
@@ -82,7 +83,14 @@ async function textOf(h: Held, path: string): Promise<string> {
   if (have !== undefined) return have;
   const text = await platformSkillFile(h.meta, path);
   h.texts.set(path, text);
-  while (h.texts.size > HELD_TEXTS_MAX) h.texts.delete(h.texts.keys().next().value as string);
+  // The oldest out first, while there are too many or too much: the one just read stays.
+  let chars = 0;
+  for (const t of h.texts.values()) chars += t.length;
+  for (const old of [...h.texts.keys()]) {
+    if (h.texts.size <= 1 || (h.texts.size <= HELD_TEXTS_MAX && chars <= HELD_CHARS_MAX)) break;
+    chars -= h.texts.get(old)?.length ?? 0;
+    h.texts.delete(old);
+  }
   return text;
 }
 
