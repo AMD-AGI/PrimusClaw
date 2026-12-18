@@ -74,6 +74,19 @@ export function routerReadsByServer(catalog: Catalog = TOOL_CATALOG): Record<str
 }
 
 /**
+ * Per server, the reads the catalog keeps from a router turn (`notForRouter`), sorted: they are read by a worker, and the router is
+ * told so (`renderRouterAbilities`), because a read it has no tool for was answered "I cannot read it". Servers with none are left out.
+ */
+export function routerExcludedReads(catalog: Catalog = TOOL_CATALOG): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [server, c] of Object.entries(catalog)) {
+    const kept = Object.keys(c.notForRouter ?? {}).filter((t) => classOf(server, t, catalog) === "read").sort();
+    if (kept.length) out[server] = kept;
+  }
+  return out;
+}
+
+/**
  * The approval fields a server's spec should carry: hold every tool, and release the reads and the releasable writes. A tool
  * the server adds later is held until the catalog classifies it, so a write can never run unheld because a list fell behind.
  */

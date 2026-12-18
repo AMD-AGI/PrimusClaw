@@ -30,6 +30,7 @@ export const SOURCE_KINDS: ReadonlyMap<string, string> = new Map([
   ["github_check", "GitHub check"],
   ["github_file", "GitHub file"],
   ["board", "Agent Board"],
+  ["doc", "Documentation"],
 ]);
 
 // What makes a link where it stands, as CommonMark with GitHub's autolinks reads a text (the same rule as Claw's

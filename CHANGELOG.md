@@ -115,6 +115,19 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: the assistant's router can read a platform knowledge skill and cite it, off by default. `CLAW_ASSISTANT_KNOWLEDGE_SKILLS`
+  names marketplace skill ids, each optionally with the https prefix its documentation pages have (`12=https://docs.example.com/guide/`),
+  and `CLAW_ASSISTANT_KNOWLEDGE_HELP` says where to send a question the knowledge does not answer. With a skill named, the router gains
+  `knowledge_read(skill?, path?, page?)` (the skill's `SKILL.md` index, then one file it lists, in pages of about 12,000 characters; read-only,
+  so it may follow a lookup), the skills are listed with each message, and a new prompt section (`router-knowledge-v1`) has it answer a
+  question about using the platform from the matching entry only, say the documentation does not state what no entry states (and where to
+  ask), answer "can I do X" as supported / permitted / where it is done, and say what was refused, why and who can grant it. The `Doc:`
+  lines of the text a read returned are that call's sources, a new source kind `doc` (`CITE_SOURCE_KINDS`, `AssistantSaySource.kind`) that
+  `say` cites as it cites GitHub pages, produced by the tool and only under the prefix the setting gave; the API's own `assistant` server is
+  now one whose `_meta["claw/sources"]` Brain believes (by name and path), and Brain keeps a whole page of `knowledge_read` where it cuts
+  any other tool's result to its head and its tail. The API and Brain of one release are needed together for citations; an older Brain
+  keeps no `doc` source and cuts the page. The personal agent shows the new kind as "Documentation" (an older one as "Source"). See
+  `claw/docs/platform-defaults.md`.
 - Claw: the session's `sandboxStatus` event with `status: "failed"` that Brain publishes when a sandbox workload ends after it was
   usable (a pinged sandbox, or an idle one found by the expiry or the background probe) always carries a new boolean, `disrupted`:
   `true` when SaFE says the platform took the pod away (node lost, preemption, drain, a node-pressure eviction), `false` when SaFE's
@@ -524,6 +537,12 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: the assistant's router prompt, `router-read-v19`. A read the tool catalog keeps from the router (`notForRouter`: the user's API keys
+  and secrets by name, a bulk export) is handed to a work item with `work_create` instead of being answered "I cannot read it"; an API
+  key is never created for the user through the chat or an item (a key is shown once, and the conversation, which a group may read, would
+  hold it): the router says where they create it themselves and that a key must never be pasted into a chat; and the value of an environment
+  variable, a secret or a credential that a read returned (a workload's environment) is never quoted, only its name. A refusal of the
+  user's own request for want of their permission is no longer grouped with the system's own failures that the router never gives as a limit.
 - Sandbox: the E2B API is the only sandbox create and delete path. `controlplane.config.sandboxBackend`
   (`SANDBOX_BACKEND`) selects where an E2B sandbox runs: `safe` (default) creates a SaFE Workload, `direct` creates
   a Sandbox CR in the workspace namespace from the template in this cluster without SaFE, shut down at the timeout

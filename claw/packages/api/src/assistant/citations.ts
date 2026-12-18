@@ -24,10 +24,11 @@
  * The text is never changed: it may already be on the user's screen (`stream_tool_text`).
  */
 import {
-  CITE_DROPPED_META, CITE_MAX_PER_CALL, CITE_SOURCES_META, GITHUB_MCP_SERVER, citeableUrl, isCiteSourceKind, type CitedSource,
+  ASSISTANT_MCP_SERVER, CITE_DROPPED_META, CITE_MAX_PER_CALL, CITE_SOURCES_META, GITHUB_MCP_SERVER, citeableUrl, isCiteSourceKind, type CitedSource,
 } from "@claw/protocol";
 import { CLAW_ASSISTANT_CITATIONS, CLAW_ASSISTANT_CITE_LINK_SERVERS, CLAW_ASSISTANT_ENABLED } from "../config.js";
 import { redactPublicJson } from "../events/redaction.js";
+import { knowledgeOn } from "./knowledge-setting.js";
 import { TOOL_NAME_PREFIX, TURN_STATE_HEADER, WORK_EVENT_PREFIX } from "./prompts.js";
 
 /** The longest title a cited source is shown with, in code points. */
@@ -136,14 +137,16 @@ export function citeLinkServers(raw: string = CLAW_ASSISTANT_CITE_LINK_SERVERS):
  */
 export function routerCite(
   githubServers: Record<string, unknown>, prompt: string, on: boolean = assistantCitationsOn(),
-  readServers: readonly string[] = [], linkServers: Record<string, string> = citeLinkServers(),
+  readServers: readonly string[] = [], linkServers: Record<string, string> = citeLinkServers(), knowledge: boolean = knowledgeOn(),
 ): { tools: string[]; source_servers: string[]; user_urls?: string[]; link_servers?: Record<string, string> } | null {
   if (!on) return null;
   const userUrls = userAddresses(prompt);
   const links = Object.fromEntries(readServers.filter((s) => Object.hasOwn(linkServers, s)).map((s) => [s, linkServers[s]]));
   return {
     tools: [`${TOOL_NAME_PREFIX}say`],
-    source_servers: Object.hasOwn(githubServers, GITHUB_MCP_SERVER) ? [GITHUB_MCP_SERVER] : [],
+    // The user's GitHub, and the assistant's own server where the turn reads platform knowledge: the documentation pages of what its
+    // `knowledge_read` returned (`knowledge.ts`).
+    source_servers: [...(Object.hasOwn(githubServers, GITHUB_MCP_SERVER) ? [GITHUB_MCP_SERVER] : []), ...(knowledge ? [ASSISTANT_MCP_SERVER] : [])],
     ...(userUrls.length ? { user_urls: userUrls } : {}),
     ...(Object.keys(links).length ? { link_servers: links } : {}),
   };

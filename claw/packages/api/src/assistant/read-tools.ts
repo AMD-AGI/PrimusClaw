@@ -31,6 +31,7 @@ import { githubMcpServers } from "../github-mcp/mcp.js";
 import { resolveTaskPlugin } from "../marketplace/plugins.js";
 import { verifyTriggerToken } from "../triggers/token.js";
 import { chatSurface, type ChatSurface } from "./chat-surface.js";
+import { knowledgeOn } from "./knowledge-setting.js";
 import { routerReadsByServer } from "./tool-classes.js";
 
 /**
@@ -88,14 +89,17 @@ export function readToolPatterns(server: string): string[] {
  * skill_read, skill_list and skill_draft are the router's only while personal skills are on (`mcp.ts`); off, they are in neither list
  * below. seat_roster is the router's only where seats are on for anyone (`seats.ts`): it reads only what Claw computed or the user
  * confirmed, so it may follow a read and is no source of the rule. notifications_read is the router's only where the notification
- * entry is on (`notices-read.ts`); it marks the turn itself, so it may follow a read.
+ * entry is on (`notices-read.ts`); it marks the turn itself, so it may follow a read. knowledge_read is the router's only where the
+ * operator named a platform knowledge skill (`knowledge-setting.ts`): it reads the operator's own text, so it may follow a read.
  */
 function withUserSkills(tools: string[]): readonly string[] {
   const seats = CLAW_REMOTE_AGENTS_ENABLED && CLAW_ASSISTANT_ENABLED && (CLAW_DEVENV_SEATS || CLAW_DEVENV_SEATS_USERS.size > 0);
   const notices = notifyEntryEnabled();
+  const knowledge = knowledgeOn();
   return (CLAW_USER_SKILLS_ENABLED ? tools : tools.filter((t) => t !== "skill_read" && t !== "skill_list" && t !== "skill_draft"))
     .filter((t) => seats || t !== "seat_roster")
-    .filter((t) => notices || t !== "notifications_read");
+    .filter((t) => notices || t !== "notifications_read")
+    .filter((t) => knowledge || t !== "knowledge_read");
 }
 
 /**
@@ -112,14 +116,14 @@ function withUserSkills(tools: string[]): readonly string[] {
  * the assistant itself can do (`capabilities.ts`). `pr_state` only reads where a
  * pull request stands (`review-tools.ts`). `skill_read` reads one of the user's own personal skills (`skill-tools.ts`), and `skill_list` lists
  * them; `skill_draft` only shows the user a draft of one, saved when they press Save, so like a drafted comment it may follow the reads it
- * is written from (`skill-writes.ts`).
+ * is written from (`skill-writes.ts`). `knowledge_read` reads a platform knowledge skill the operator named (`knowledge.ts`).
  *
  * None of them is a source of the rule (`read_taint.sources` is the lookups alone): what they read is the user's or Claw's own, so
  * reading it never stops the turn from acting. `skill_read` above all: a router that read a skill must still start the work it
  * describes. With CLAW_USER_SKILLS_ENABLED off the router has no skill_read, and the list is the one it was before it had one.
  */
 export const AFTER_READ_TOOLS: readonly string[] = withUserSkills([
-  "say", "work_recall", "memory_recall", "skill_read", "skill_list", "skill_draft", "devenv_list", "devenv_pair", "seat_roster", "claw_self_status", "claw_capabilities", "deliver_text", "github_comment", "brief", "notifications_read", "trigger_list", "job_watch_list", "pr_state",
+  "say", "work_recall", "memory_recall", "skill_read", "skill_list", "skill_draft", "knowledge_read", "devenv_list", "devenv_pair", "seat_roster", "claw_self_status", "claw_capabilities", "deliver_text", "github_comment", "brief", "notifications_read", "trigger_list", "job_watch_list", "pr_state",
 ]);
 
 /** The tool a router turn speaks with (`router-turn-end.ts`, `saidOnlyBeforeLookups`). */
@@ -130,7 +134,7 @@ export const ROUTER_SPEAK_TOOL = "say";
  * not derived from AFTER_READ_TOOLS, which also holds what speaks or drafts after a read (`deliver_text`, `github_comment`).
  */
 export const ROUTER_ASSISTANT_READS: readonly string[] = withUserSkills([
-  "work_recall", "memory_recall", "skill_read", "skill_list", "devenv_list", "seat_roster", "claw_self_status", "claw_capabilities", "brief", "notifications_read", "trigger_list", "job_watch_list", "pr_state",
+  "work_recall", "memory_recall", "skill_read", "skill_list", "knowledge_read", "devenv_list", "seat_roster", "claw_self_status", "claw_capabilities", "brief", "notifications_read", "trigger_list", "job_watch_list", "pr_state",
 ]);
 
 /**

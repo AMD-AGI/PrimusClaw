@@ -291,6 +291,27 @@ test("the list reads of the API's github server are kept whole up to their own b
   for (const [tool, text, whole] of cases) assert.equal(truncateToolResult(text, tool) === text, whole, `${tool} ${text.length}`);
 });
 
+test("a page of knowledge_read is kept whole up to its own bound; the same text from any other tool at the generic cap", async () => {
+  const { KNOWLEDGE_READ, KNOWLEDGE_READ_MAX_CHARS, fitsAsList } = await import("../src/agent/agent-loop.js");
+  const { KNOWLEDGE_PAGE_CHARS } = await import("@claw/protocol");
+  assert.equal(KNOWLEDGE_READ, "mcp__assistant__knowledge_read");
+  // What the tool answers: a page of at most KNOWLEDGE_PAGE_CHARS as the JSON spells it, with the file list beside it.
+  const page = JSON.stringify({ ok: true, content: "p".repeat(KNOWLEDGE_PAGE_CHARS), files: ["f".repeat(80)] });
+  assert.ok(page.length > 6000 && page.length <= KNOWLEDGE_READ_MAX_CHARS, `${page.length}`);
+  // [tool, text, kept whole]
+  const cases: Array<[string, string, boolean]> = [
+    [KNOWLEDGE_READ, page, true],
+    [KNOWLEDGE_READ, "k".repeat(KNOWLEDGE_READ_MAX_CHARS), true],
+    [KNOWLEDGE_READ, "k".repeat(KNOWLEDGE_READ_MAX_CHARS + 1), false],
+    ["mcp__assistant__skill_read", page, false],
+    ["mcp__other__knowledge_read", page, false],
+    ["bash", page, false],
+  ];
+  for (const [tool, text, whole] of cases) assert.equal(truncateToolResult(text, tool) === text, whole, `${tool} ${text.length}`);
+  // Never fitted as a list, whose cut would hide an entry of the page: head and tail past its bound, as the GitHub reads.
+  assert.equal(fitsAsList(KNOWLEDGE_READ), false);
+});
+
 test("a call whose tool answered its own error is recorded as failed (status error, is_error) on its result event; one that worked is not", async () => {
   const session = scriptedSession([
     { content: [toolUse("t1", "mcp__github__issue_search", { query: "repo:o/r is:pr" }), toolUse("t2", "mcp__github__pr_list", { repo: "o/r" })], stopReason: "tool_use" },

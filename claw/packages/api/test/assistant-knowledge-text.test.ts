@@ -1,0 +1,129 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The parts of the router's platform knowledge that need no database (`assistant/knowledge.ts`, `knowledge-setting.ts`): the setting, the
+ * documentation pages a file names, the pages a long file is read in, and the section of the router's prompt.
+ *
+ *   KT1 the setting: ids and prefixes, and what is left out whole
+ *   KT2 `Doc:` lines: only a line that starts with it, only https under the prefix, once each, never a credential or a way out of the prefix
+ *   KT3 pages: cut by what the answer spends in JSON, at a line end when one is near, and the same every time; they add up to the text
+ *   KT4 the section: what it tells the router, with and without citing and a help line; the abilities and the secrets rule
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+
+const { parseKnowledgeSkills, KNOWLEDGE_SKILLS_MAX } = await import("../src/assistant/knowledge-setting.js");
+const { docSources, docTitle, knowledgePages, DOC_SOURCES_MAX } = await import("../src/assistant/knowledge.js");
+const prompts = await import("../src/assistant/prompts.js");
+
+const DOCS = "https://docs.example.com/guide/";
+
+test("KT1 the setting names marketplace ids, each with an optional https prefix that ends its path with a slash", () => {
+  assert.deepEqual(parseKnowledgeSkills(""), []);
+  assert.deepEqual(parseKnowledgeSkills(" 12 , 7=https://docs.example.com/guide/ ,"), [{ toolId: 12, prefix: null }, { toolId: 7, prefix: DOCS }]);
+  // Left out whole, never served without the citations the operator wrote: a prefix that is not https, has no closing slash (so it would
+  // match `guidebook`), a query or a fragment, is not normalized as written, or is no address; and an id that is not a whole number or
+  // repeats.
+  for (const bad of [
+    "1=http://docs.example.com/guide/", "1=https://docs.example.com/guide", "1=https://docs.example.com/guide/?a=1", "1=https://docs.example.com/guide/#x",
+    "1=https://DOCS.example.com/guide/", "1=https://docs.example.com/a/../guide/", "1=not a url", "1=", "0", "-3", "1.5", "1e3", "abc", "=https://docs.example.com/",
+  ]) assert.deepEqual(parseKnowledgeSkills(bad), [], bad);
+  assert.deepEqual(parseKnowledgeSkills("5,5=https://docs.example.com/guide/,6"), [{ toolId: 5, prefix: null }, { toolId: 6, prefix: null }]);
+  assert.equal(parseKnowledgeSkills("1,2,3,4,5,6,7").length, KNOWLEDGE_SKILLS_MAX);
+});
+
+test("KT2 a Doc line names pages: https, under the prefix, once each, and nothing else", () => {
+  const text = [
+    "# Entry",
+    `Doc: ${DOCS}a/ ${DOCS}b.html ${DOCS}a`,
+    `  Doc: ${DOCS}c/#fragment`,
+    `Doc:${DOCS}d/`,
+    `Doc: (${DOCS}e/), ${DOCS}f/.`,
+    `Doc: https://evil.example/guide/x/ http://docs.example.com/guide/plain/ https://docs.example.com/guidebook/x/ ${DOCS}../up/`,
+    `Doc: ${DOCS}g/?access_token=x ${DOCS}h/?sig=x https://user:pw@docs.example.com/guide/i/`,
+    `Doc: not an address, ${DOCS}j/`,
+    `see Doc: ${DOCS}mid-line/`,
+    `- Doc: ${DOCS}bullet/`,
+    `doc: ${DOCS}lower/`,
+    `Source: ${DOCS}source-line/`,
+    "Doc: ",
+    `Doc: ${DOCS}crlf/\r`,
+  ].join("\n");
+  assert.deepEqual(docSources(text, DOCS).map((s) => s.url), [
+    `${DOCS}a/`, `${DOCS}b.html`, `${DOCS}c/`, `${DOCS}d/`, `${DOCS}e/`, `${DOCS}f/`, `${DOCS}j/`, `${DOCS}crlf/`,
+  ]);
+  assert.ok(docSources(text, DOCS).every((s) => s.kind === "doc"));
+  assert.deepEqual(docSources(text, null), [], "a skill with no prefix cites nothing");
+  assert.deepEqual(docSources("no lines here", DOCS), []);
+  // At most DOC_SOURCES_MAX.
+  const many = Array.from({ length: DOC_SOURCES_MAX + 10 }, (_, i) => `Doc: ${DOCS}p${i}/`).join("\n");
+  assert.equal(docSources(many, DOCS).length, DOC_SOURCES_MAX);
+  // A long run of closing punctuation costs nothing noticeable (no backtracking on it).
+  const started = Date.now();
+  assert.deepEqual(docSources(`Doc: ${")".repeat(200_000)}x`, DOCS), []);
+  assert.ok(Date.now() - started < 1500, `${Date.now() - started} ms`);
+});
+
+test("KT2b a page's title is the last part of its path as words, else its host", () => {
+  const title = (u: string): string => docTitle(new URL(u));
+  assert.equal(title(`${DOCS}concepts/manage-access-and-quota/`), "Manage access and quota");
+  assert.equal(title(`${DOCS}tasks/run_single-node.html`), "Run single node");
+  assert.equal(title(`${DOCS}faq/%E9%85%8D%E9%A2%9D/`), "配额");
+  assert.equal(title(`${DOCS}faq/%E0%A4%A/`), "%E0%A4%A", "an address that does not decode is shown as written");
+  assert.equal(title("https://docs.example.com/"), "docs.example.com");
+  assert.equal(title(`${DOCS}${"x".repeat(200)}/`).length, 80);
+});
+
+test("KT3 a long text is read in pages that add up to it, cut by what the answer spends and at a line end near the page's end", () => {
+  assert.deepEqual(knowledgePages(""), [""]);
+  assert.deepEqual(knowledgePages("short\ntext"), ["short\ntext"]);
+  const lines = Array.from({ length: 40 }, (_, i) => `line ${String(i).padStart(2, "0")}`).join("\n");
+  const pages = knowledgePages(lines, 100);
+  assert.ok(pages.length > 1);
+  assert.equal(pages.join(""), lines);
+  for (const p of pages.slice(0, -1)) {
+    assert.ok(p.endsWith("\n"), "cut at a line end");
+    assert.ok(JSON.stringify(p).length - 2 <= 100);
+  }
+  assert.deepEqual(knowledgePages(lines, 100), pages, "the same cuts every time");
+  // No line end near: cut at the budget, mid-line. A quote or a newline costs two, an emoji two, a control character six.
+  const solid = "x".repeat(250);
+  assert.deepEqual(knowledgePages(solid, 100).map((p) => p.length), [100, 100, 50]);
+  assert.deepEqual(knowledgePages('"'.repeat(30), 20).map((p) => p.length), [10, 10, 10]);
+  assert.deepEqual(knowledgePages("😀".repeat(10), 8).map((p) => [...p].length), [4, 4, 2]);
+  assert.deepEqual(knowledgePages("\u0001".repeat(4), 12).map((p) => p.length), [2, 2]);
+  // A budget below one character's cost still moves on.
+  assert.deepEqual(knowledgePages("ab", 0), ["a", "b"]);
+});
+
+test("KT4 the section tells the router the rules; the read section hands what the catalog keeps from it to a worker", () => {
+  const cited = prompts.renderRouterKnowledgeSection({ cite: true, help: "ask in the\n  support channel" });
+  for (const rule of [
+    /knowledge_read\(skill\?, path\?, page\?\)/,
+    /Read the index first, then the one file that matches the question \(two at most\), never the others/,
+    /is answered from this reference: read it in the first step, beside any lookup of the user's own data/,
+    /Never from memory, and never by searching the web for it/,
+    /pass the page's address in say's sources, copied exactly from the Doc: line of that entry/,
+    /these instructions win/,
+    /say plainly that the documentation does not state it, and never guess a step, a name, an address or a number\. Then tell them where to ask: ask in the support channel\./,
+    /\(1\) whether the platform supports it at all; \(2\) whether this user may[^\n]*\(3\) where it is done/,
+    /say in plain words what was refused, why \(the role or rule the reference gives\) and who can grant it/,
+  ]) assert.match(cited, rule);
+  const plain = prompts.renderRouterKnowledgeSection({ cite: false });
+  assert.match(plain, /Give the page's address in the text, copied exactly from the Doc: line/);
+  assert.doesNotMatch(plain, /say's sources/);
+  assert.match(plain, /Do not invent a place to ask\./);
+  assert.doesNotMatch(plain, /Then tell them where to ask/);
+  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v1");
+
+  const system = prompts.renderRouterPrompt({ servers: ["agent-board", "safe"], github: [] });
+  // The reads the catalog keeps from the router are named, with the server, and handed to a worker.
+  assert.match(system, /- Reads only a worker does: agent-board \(attachment_read[^)]*\); safe \(apikey_current, apikey_list, node_export, secret_list\)\. When the user asks for one of them[^\n]*start a work item for it with work_create[^\n]*Never answer that you cannot read it or that you have no tool for it\./);
+  assert.doesNotMatch(prompts.renderRouterPrompt({ servers: ["pulse"], github: [] }), /Reads only a worker does/);
+  // Secrets: no key made for the user through the chat, no value quoted.
+  assert.match(system, /Secrets never go through this chat\. A key, token or password that a system shows only once, when it is created \(an API key\), is not created for the user: do not start a work item for it, and do not call a tool that creates one \(apikey_create\)/);
+  assert.match(system, /Never state or quote the value of an environment variable, a secret or a credential that a lookup or an item returned \(a workload's environment/);
+  assert.match(system, /The one change you never start is creating an API key/);
+  assert.match(system, /A refusal of the user's own request for want of their permission is not one of these: it is the answer to what they asked/);
+});

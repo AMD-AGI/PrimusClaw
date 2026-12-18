@@ -49,6 +49,19 @@ it("each cited source is a source card with the assistants own summary", () => {
   ]);
 });
 
+it("a documentation page of a knowledge skill is shown as documentation, and a kind this version does not know as a source", () => {
+  // `kind: "doc"` is what Claw's router gives a page the platform's knowledge named (`CiteSourceKind` of @claw/protocol); a kind a newer
+  // Claw adds is still a card, with the generic label.
+  const DOC = "https://docs.example.com/guide/concepts/manage-access-and-quota/";
+  assert.deepEqual(
+    citationsFromSources("a [1] b [2]", [
+      { n: 1, url: DOC, title: "Manage access and quota", kind: "doc" },
+      { n: 2, url: PR, title: "later", kind: "wiki_page" },
+    ]),
+    [claim(1, DOC, "Manage access and quota", "Documentation · docs.example.com"), claim(2, PR, "later", "Source · github.com")],
+  );
+});
+
 it("a source the text does not cite or that is not well formed is left out", () => {
   const text = "a [1] b [2] c d [4] e [5] f [6] g [7] h [8] i [9]";
   const sources = [

@@ -986,6 +986,14 @@ export const CLAW_ASSISTANT_CITATIONS = envBool("CLAW_ASSISTANT_CITATIONS", fals
 // with the prefix those pages' addresses have: `agent-board=https://host/board/`, comma-separated. A router turn that has such a
 // server may cite the issues and boards it read there (`ExecuteRequest.cite.link_servers`). Empty (the default): none.
 export const CLAW_ASSISTANT_CITE_LINK_SERVERS = env("CLAW_ASSISTANT_CITE_LINK_SERVERS");
+// The platform knowledge skills a router turn reads (`assistant/knowledge.ts`): marketplace tool ids (type skill, the ids the platform
+// defaults file names too), comma-separated, each optionally with the https address prefix its documentation pages have:
+// `12=https://docs.example.com/guide/`. A page a `Doc:` line of a file it read names is a source only under that prefix, so an id with
+// none is read and cites nothing. At most 5. Empty (the default): the router has no such tool.
+export const CLAW_ASSISTANT_KNOWLEDGE_SKILLS = env("CLAW_ASSISTANT_KNOWLEDGE_SKILLS");
+// Where a question the knowledge skills do not answer is sent, in the operator's words (a channel, a page, a team): the router says it
+// in that answer. Empty (the default): it names none and invents none.
+export const CLAW_ASSISTANT_KNOWLEDGE_HELP = env("CLAW_ASSISTANT_KNOWLEDGE_HELP");
 // `true` makes a research report a background work item whose citations are checked before it is delivered (`assistant/research.ts`):
 // the router hands "research X / a comparison report on X" to a worker, the worker researches with web_search and web_fetch and
 // delivers a Markdown report with numbered citations through deliver_text, and Brain opens every cited source and marks each

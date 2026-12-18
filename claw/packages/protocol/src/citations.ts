@@ -17,11 +17,21 @@ export const CITE_SOURCES_META = "claw/sources";
 export const CITE_DROPPED_META = "claw/sources_dropped";
 
 /**
- * What a source is: a web page a search found or a fetch read, an object of the user's GitHub, or a page of a board a link server
- * of the run listed (`ExecuteRequest.cite.link_servers`: an issue, a comment or a board on the agent board).
+ * What a source is: a web page a search found or a fetch read, an object of the user's GitHub, a page of a board a link server
+ * of the run listed (`ExecuteRequest.cite.link_servers`: an issue, a comment or a board on the agent board), or a documentation
+ * page a knowledge skill's file names (`doc`: `knowledge_read` of the assistant's own server, `KNOWLEDGE_READ_TOOL`).
  */
-export const CITE_SOURCE_KINDS = ["web", "github_pr", "github_issue", "github_repo", "github_check", "github_file", "board"] as const;
+export const CITE_SOURCE_KINDS = ["web", "github_pr", "github_issue", "github_repo", "github_check", "github_file", "board", "doc"] as const;
 export type CiteSourceKind = (typeof CITE_SOURCE_KINDS)[number];
+
+/**
+ * The router's tool that reads a platform knowledge skill (`api/src/assistant/knowledge.ts`), as the assistant's MCP server names it.
+ * Its result carries the documentation pages of what it returned as sources (`CITE_SOURCES_META`, kind `doc`), and Brain keeps a
+ * whole page of it (`KNOWLEDGE_PAGE_CHARS`) where any other tool's result is cut to its head and its tail.
+ */
+export const KNOWLEDGE_READ_TOOL = "knowledge_read";
+/** The most characters of a knowledge skill's file one `knowledge_read` returns; a longer file is read in pages. */
+export const KNOWLEDGE_PAGE_CHARS = 12_000;
 
 /** The most sources one call cites; the rest are dropped as `over_cap`. */
 export const CITE_MAX_PER_CALL = 8;

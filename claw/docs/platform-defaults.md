@@ -184,6 +184,32 @@ A failed or unreadable default never blocks the chat, but it is never silent: it
 is logged at error level, emits an error event (`platform_defaults`) and
 increments a counter.
 
+## A knowledge skill for the assistant's router
+
+The assistant's router has no sandbox and no `load_skill`, and a turn of it is never given the defaults above. A deployment that
+wants it to answer questions about using the platform from the platform's own documentation names a **knowledge skill** (an ordinary
+marketplace skill, which the defaults file can give to workers as well) in the API's settings:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` | unset | Marketplace tool ids (type `skill`), comma-separated, at most 5, each optionally with the https prefix its documentation pages have: `12=https://docs.example.com/guide/`. A page is a source only under that prefix (it must end with `/`, so `guide/` never matches `guidebook`); an id without one is read and cites nothing. An entry that does not parse is left out whole and logged. Unset: the router has no such tool. |
+| `CLAW_ASSISTANT_KNOWLEDGE_HELP` | unset | Where to send a question the skill does not answer, in the operator's words (a channel, a page, a team): one line, at most 300 characters. Unset: the router names none and invents none. |
+
+With it set, a router turn is given the tool `knowledge_read(skill?, path?, page?)` and a prompt section (`router-knowledge-v1`), and
+the skills are listed, by name and description, with each message. The tool answers the skill's `SKILL.md` (its index: what it covers, how
+to answer from it, which file holds which topic) without a path, and one file the index or the file list names with one; a file is read
+in pages of about 12,000 characters (counted as the answer's JSON spells them, which is what Brain keeps whole). So a question costs the
+index and one file. A held copy is reused while the tool's row (version, last update, location) is the same, and the row is looked at
+again once a minute; no viewer check is made, since only the operator's setting names the tool.
+
+Citations: an entry of a reference file names the documentation page it comes from on a line that starts with `Doc:`, followed by one or
+more addresses, white space apart. The pages on the `Doc:` lines of the text a read **returned** are that call's sources (kind `doc`,
+titled from the last part of the address), and the router's `say` cites them as `[n]` as it cites GitHub pages. They are produced by the
+tool from the operator's own file, never from the model's words, and an address that is not https, is not under the prefix, carries a
+credential, or leaves the prefix with `..` is not one. An entry with no `Doc:` line has no page to cite. The file a skill is made of is
+otherwise free: the router follows its answering rules except where they disagree with its own instructions about how a reply is written
+(the router never writes an address into the text of a cited reply).
+
 ## Metrics
 
 | Metric | Meaning |

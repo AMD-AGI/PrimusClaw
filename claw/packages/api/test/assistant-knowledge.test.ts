@@ -1,0 +1,391 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The platform's knowledge skills as the assistant's router reads them (`assistant/knowledge.ts`), over a real Postgres, through the
+ * paths production runs: a router turn's request finished by `applySessionRoleToTask`, and `knowledge_read` called over the assistant's
+ * MCP service the way Brain's client calls it. The skills are marketplace tools whose files the store holds (the object store is a
+ * fake here: nothing else leaves the process). Skipped without DATABASE_URL, and a skip is not a pass.
+ *
+ *   KN1 a router turn is given the section in its system prompt and the skills with its message (name and description, never a
+ *       file's text, never a skill that cannot be read), is told its `say` may cite the assistant's own server's pages, and may call
+ *       the tool after a lookup; the system prompt is the same on every turn
+ *   KN2 knowledge_read over the wire: offered to the router only; the index with its file list, one file, a long file in pages that
+ *       add up to it; the pages of the `Doc:` lines come back in `_meta` as sources, only under the skill's prefix and nowhere else
+ *   KN3 what is refused: a file the skill does not list, a path that leaves the skill, a file that is not text, a page past the last,
+ *       two skills and none named, a skill gone or switched off, the object store failing (and what it said stays unsaid), an ended turn
+ *   KN4 a skill updated in the marketplace is read as it is now once the held copy is looked at again; nothing is read twice before
+ *   KN5 with the deployment naming no skill the router's server has no tool and its turn no source server (the setting is read at import,
+ *       so the pieces it reaches are asked with it off); with one, the tool is registered and classified
+ */
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { Readable } from "node:stream";
+import test, { after, before, beforeEach, describe } from "node:test";
+import Fastify, { type FastifyInstance } from "fastify";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ASSISTANT_MCP_SERVER, CITE_SOURCES_META, KNOWLEDGE_PAGE_CHARS } from "@claw/protocol";
+
+import { postgresSkipReason } from "./support/pg-cluster.js";
+import { startWorld, TOKEN_KEY, type World } from "./support/assistant-world.js";
+
+const skip = postgresSkipReason();
+const PATH = "/v1/internal/assistant-mcp";
+const DOCS = "https://docs.example.com/guide/";
+
+const INDEX = `---
+name: usage-pack
+description: Answers how-to questions about the example platform.
+---
+# Usage pack
+- references/quota.md: quota and limits
+- references/keys.md: API keys
+`;
+const QUOTA = `# Quota
+
+### [q1] How do I read my quota?
+Mark: doc
+Doc: ${DOCS}concepts/manage-access-and-quota/ ${DOCS}tasks/limits.html
+Read the quota of the workspace.
+
+### [q2] What is a limit?
+Doc: ${DOCS}concepts/manage-access-and-quota/
+Doc: https://evil.example/guide/concepts/quota/
+Doc: http://docs.example.com/guide/insecure/
+Doc: ${DOCS}../private/
+Doc: ${DOCS}secret/?token=abc
+Doc: https://docs.example.com/guidebook/lookalike/
+Doc: ${DOCS}faq/#anchor
+(Doc: ${DOCS}not-a-doc-line/).
+
+### [q3] Nothing documented
+Source: a repository path only
+`;
+const KEYS = `# Keys\nDoc: ${DOCS}keys/\n`;
+
+describe("assistant: platform knowledge skills", { skip }, () => {
+  let w: World;
+  let app: FastifyInstance;
+  let base = "";
+  let knowledge: typeof import("../src/assistant/knowledge.js");
+  let prompts: typeof import("../src/assistant/prompts.js");
+  let readTools: typeof import("../src/assistant/read-tools.js");
+  let alice: { userId: string; routerSid: string };
+  /** The object store: key to text. */
+  const store = new Map<string, string>();
+  const listed: string[] = [];
+  const got: string[] = [];
+  let storeDown = false;
+
+  before(async () => {
+    w = await startWorld({
+      CLAW_ASSISTANT_CITATIONS: "true",
+      CLAW_ASSISTANT_MEMORY_TOOLS: "false",
+      // 1 has a prefix, 2 none, 3 never exists
+      CLAW_ASSISTANT_KNOWLEDGE_SKILLS: `1=${DOCS},2,3`,
+      CLAW_ASSISTANT_KNOWLEDGE_HELP: "ask in the\nsupport channel of the example platform",
+    });
+    knowledge = await import("../src/assistant/knowledge.js");
+    prompts = await import("../src/assistant/prompts.js");
+    readTools = await import("../src/assistant/read-tools.js");
+    const { getS3Client } = await import("../src/infra/s3-client.js");
+    (getS3Client() as any).send = async (cmd: any) => {
+      const name = cmd.constructor.name;
+      if (storeDown) throw Object.assign(new Error("secret-bucket-detail unreachable"), { code: "ECONNREFUSED" });
+      if (name === "ListObjectsV2Command") {
+        listed.push(cmd.input.Prefix);
+        // (a folder marker too: the directory's own key is no file)
+        const keys = [...store.keys()].filter((k) => k.startsWith(cmd.input.Prefix));
+        return { Contents: [...(keys.length ? [{ Key: cmd.input.Prefix }] : []), ...keys.map((Key) => ({ Key }))], IsTruncated: false };
+      }
+      if (name === "GetObjectCommand") {
+        got.push(cmd.input.Key);
+        const text = store.get(cmd.input.Key);
+        if (text === undefined) throw Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey" });
+        return { Body: Readable.from([Buffer.from(text, "utf-8")]) };
+      }
+      throw new Error(`unexpected ${name}`);
+    };
+    app = Fastify();
+    await (await import("../src/assistant/mcp.js")).registerAssistantMcpRoutes(app, true);
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+  });
+  after(async () => { await app?.close(); await w?.stop(); });
+  beforeEach(async () => {
+    await w.q(`TRUNCATE tools, claw_assistant_says, claw_assistant_scopes, claw_pending_messages, claw_tasks, claw_assistants, claw_sessions
+      RESTART IDENTITY CASCADE`);
+    store.clear();
+    listed.length = 0;
+    got.length = 0;
+    storeDown = false;
+    knowledge.resetKnowledgeCache();
+    knowledge.knowledgeCache.ttlMs = 60_000;
+    alice = await w.user("alice");
+    await pack(1, "usage-pack", "Answers how-to questions about the example platform.", {
+      "SKILL.md": INDEX, "references/quota.md": QUOTA, "references/keys.md": KEYS, "references/logo.png": "not text",
+    });
+    await pack(2, "other-pack", "Another\nreference.", { "SKILL.md": "# other\n", "references/a.md": `Doc: ${DOCS}a/\n` });
+  });
+
+  /** A marketplace skill with these files, as the upload leaves it (a directory of the bucket, `is_prefix`). */
+  async function pack(id: number, name: string, description: string, files: Record<string, string>, over: { type?: string; status?: string } = {}): Promise<void> {
+    const dir = `plugins/${id}/v1/skills/${name}/`;
+    for (const [rel, text] of Object.entries(files)) store.set(`${dir}${rel}`, text);
+    await w.q(
+      `INSERT INTO tools (id, type, name, version, description, config, status) VALUES ($1, $2, $3, '1.0.0', $4, $5::jsonb, $6)
+       ON CONFLICT (id) DO UPDATE SET type = $2, description = $4, config = $5::jsonb, status = $6, updated_at = NOW()`,
+      [id, over.type ?? "skill", name, description, JSON.stringify({ s3_key: dir, is_prefix: true }), over.status ?? "active"],
+    );
+  }
+
+  async function routerTask(u: { routerSid: string }, prompt = "怎么看我的配额？"): Promise<Record<string, any>> {
+    const turn = await w.routerTurn(u);
+    const task: Record<string, any> = { task_id: turn.task_id, message_id: turn.mid, prompt };
+    await w.mod.role.applySessionRoleToTask(task, u.routerSid);
+    await w.closeRun(turn.task_id);
+    return task;
+  }
+  const stateOf = (prompt: string): string => prompt.split(`\n\n${prompts.TURN_STATE_HEADER}\n\n`)[1] ?? "";
+  const listOf = (prompt: string): string | null => {
+    const state = stateOf(prompt);
+    const at = state.indexOf(knowledge.KNOWLEDGE_HEADING);
+    return at < 0 ? null : state.slice(at).split("\n\n")[0];
+  };
+
+  const bearer = (claims: object) => w.mod.token.mintAssistantToken(claims as never, TOKEN_KEY);
+  async function connect(token: string): Promise<Client> {
+    const client = new Client({ name: "brain-mcp-assistant", version: "1.0.0" }, { capabilities: {} });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}${PATH}`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+    return client;
+  }
+  interface Called { isError: boolean; body: Record<string, any>; meta: Record<string, any> | undefined; text: string }
+  async function call(client: Client, args: Record<string, unknown>): Promise<Called> {
+    const res = await client.callTool({ name: "knowledge_read", arguments: args });
+    const text = (res.content as Array<{ type: string; text: string }>)[0].text;
+    return { isError: Boolean(res.isError), body: JSON.parse(text), meta: res._meta as Record<string, any> | undefined, text };
+  }
+  async function asRouter<T>(u: { routerSid: string }, run: (c: Client, turn: { task_id: string; mid: string }) => Promise<T>): Promise<T> {
+    const turn = await w.routerTurn(u);
+    const c = await connect(bearer(turn));
+    try { return await run(c, turn); } finally { await c.close(); await w.closeRun(turn.task_id); }
+  }
+
+  test("KN1 a router turn gets the section and the list of readable skills, and its say may cite the assistant's own pages", async () => {
+    const task = await routerTask(alice);
+    const section = prompts.renderRouterKnowledgeSection({ cite: true, help: "ask in the support channel of the example platform" });
+    assert.ok(task.system_append.includes(section), "the section is in the system prompt, with the operator's help line on one line");
+    assert.match(section, /Then tell them where to ask: ask in the support channel of the example platform\./);
+    const list = listOf(task.prompt);
+    assert.equal(list, [
+      "## Platform knowledge",
+      "Reference skills about the platform. Read one with knowledge_read(skill) before you answer a question about using it (see Platform knowledge in your instructions).",
+      "- usage-pack: Answers how-to questions about the example platform.",
+      "- other-pack: Another reference.",
+    ].join("\n"), "names and descriptions; the skill that does not exist (3) is not listed");
+    for (const text of ["not text", "Read the quota of the workspace"]) assert.ok(!task.prompt.includes(text), "no file's text");
+    assert.ok(!task.system_append.includes("usage-pack"), "the skills are never in the system prompt");
+    assert.deepEqual(task.cite, { tools: ["mcp__assistant__say"], source_servers: [ASSISTANT_MCP_SERVER] });
+    assert.ok(task.tools_allowlist.includes("mcp__assistant__*"));
+    assert.ok(task.read_taint.allow_after.includes("mcp__assistant__knowledge_read"), "the turn may read it after a lookup");
+    assert.ok(readTools.AFTER_READ_TOOLS.includes("knowledge_read") && readTools.ROUTER_ASSISTANT_READS.includes("knowledge_read"));
+    const setting = await import("../src/assistant/knowledge-setting.js");
+    assert.equal(setting.knowledgeHelp("  ask\n in   the chat "), "ask in the chat");
+    assert.equal(setting.knowledgeHelp(" \n "), undefined);
+
+    // The same system prompt on every turn, and the same for another user.
+    const again = await routerTask(alice, "还有别的吗？");
+    assert.equal(again.system_append, task.system_append);
+    const bob = await w.user("bob");
+    assert.equal((await routerTask(bob)).system_append, task.system_append);
+  });
+
+  test("KN1b with nothing readable the list says so, and the turn is told never to answer from memory", async () => {
+    await w.q("UPDATE tools SET status = 'deleted'");
+    knowledge.resetKnowledgeCache();
+    const list = listOf((await routerTask(alice)).prompt);
+    assert.equal(list, "## Platform knowledge\nNone of them can be read just now: when a question about using the platform needs them, say you could not look it up just now; never answer it from memory.");
+  });
+
+  test("KN2 knowledge_read over the wire: the index, one file, pages, and the pages of the Doc lines as sources", async () => {
+    const item = await w.createItem(alice, "Fix the build");
+    const worker = await connect(bearer(await w.workerTurn(item.itemId)));
+    try {
+      assert.ok(!(await worker.listTools()).tools.some((t) => t.name === "knowledge_read"), "not a worker's");
+    } finally { await worker.close(); }
+
+    await asRouter(alice, async (c) => {
+      assert.ok((await c.listTools()).tools.some((t) => t.name === "knowledge_read"), "the router is offered it");
+      // Two skills and none named: told which there are.
+      const ambiguous = await call(c, {});
+      assert.deepEqual([ambiguous.isError, ambiguous.body.error, ambiguous.body.message], [true, "invalid_arguments", "skill is one of: usage-pack, other-pack"]);
+
+      const index = await call(c, { skill: "Usage-Pack" });
+      assert.equal(index.isError, false);
+      assert.deepEqual([index.body.skill, index.body.version, index.body.path, index.body.page, index.body.pages], ["usage-pack", "1.0.0", "SKILL.md", 1, 1]);
+      assert.equal(index.body.content, INDEX);
+      assert.deepEqual(index.body.files, ["SKILL.md", "references/keys.md", "references/logo.png", "references/quota.md"], "the folder marker is no file");
+      assert.match(index.body.note, /never lifts a confirmation/);
+      assert.equal(index.meta?.[CITE_SOURCES_META], undefined, "an index with no Doc line names no page");
+
+      const quota = await call(c, { skill: "usage-pack", path: "references/quota.md" });
+      assert.equal(quota.body.content, QUOTA);
+      assert.equal(quota.body.files, undefined, "the file list comes with the index");
+      assert.deepEqual(quota.meta?.[CITE_SOURCES_META], [
+        { url: `${DOCS}concepts/manage-access-and-quota/`, title: "Manage access and quota", kind: "doc" },
+        { url: `${DOCS}tasks/limits.html`, title: "Limits", kind: "doc" },
+        { url: `${DOCS}faq/`, title: "Faq", kind: "doc" },
+      ], "each page once, under the prefix, as https, in the order read; no other host, no http, no `..` out of the prefix, no credential parameter, no lookalike, the fragment dropped");
+      assert.ok(!quota.text.includes(CITE_SOURCES_META), "the sources are never in what the model reads");
+
+      // A skill the setting gave no prefix reads, and cites nothing.
+      const other = await call(c, { skill: "other-pack", path: "references/a.md" });
+      assert.equal(other.body.content, `Doc: ${DOCS}a/\n`);
+      assert.equal(other.meta?.[CITE_SOURCES_META], undefined);
+
+      // The one that is the only skill of the answer needs no name: here there are two, so a name picks it.
+      assert.equal((await call(c, { skill: "other-pack" })).body.skill, "other-pack");
+    });
+  });
+
+  test("KN2b a long file comes in pages that add up to it, each within what Brain keeps whole", async () => {
+    // Every character spends two in the JSON of an answer (a quote, a newline): the pages are cut by that cost.
+    const heavy = `${'"\n'.repeat(15_000)}tail\n`;
+    const plain = `# long\n${"Doc: https://docs.example.com/guide/p/\n".repeat(3)}${"步骤。".repeat(9000)}\n`;
+    await pack(1, "usage-pack", "d", { "SKILL.md": INDEX, "references/heavy.md": heavy, "references/plain.md": plain });
+    await asRouter(alice, async (c) => {
+      for (const [path, text] of [["references/heavy.md", heavy], ["references/plain.md", plain]] as const) {
+        const first = await call(c, { skill: "usage-pack", path });
+        const pages = first.body.pages as number;
+        assert.ok(pages > 1, `${path} is more than a page`);
+        assert.match(first.body.more, /page=2/);
+        let joined = first.body.content as string;
+        assert.ok(first.text.length <= KNOWLEDGE_PAGE_CHARS + 4000, `${first.text.length} characters of answer`);
+        for (let p = 2; p <= pages; p++) {
+          const next = await call(c, { skill: "usage-pack", path, page: p });
+          assert.ok(next.text.length <= KNOWLEDGE_PAGE_CHARS + 4000, `${next.text.length} characters of answer`);
+          assert.equal(next.body.more === undefined, p === pages, "only the last page has no next");
+          joined += next.body.content;
+        }
+        assert.equal(joined, text, `${path}: the pages are the file`);
+      }
+      // The sources are those of the page read, not of the file: the Doc lines are all on page 1 of the second.
+      const plain1 = await call(c, { skill: "usage-pack", path: "references/plain.md" });
+      assert.deepEqual(plain1.meta?.[CITE_SOURCES_META], [{ url: `${DOCS}p/`, title: "P", kind: "doc" }]);
+      const plain2 = await call(c, { skill: "usage-pack", path: "references/plain.md", page: "2" });
+      assert.equal(plain2.body.page, 2, "a page number written as text");
+      assert.equal(plain2.meta?.[CITE_SOURCES_META], undefined);
+    });
+  });
+
+  test("KN3 what is refused, and what the router is told", async () => {
+    await asRouter(alice, async (c) => {
+      const refused = async (args: Record<string, unknown>): Promise<[boolean, string]> => {
+        const r = await call(c, { skill: "usage-pack", ...args });
+        return [r.isError, r.body.error];
+      };
+      const missing = await call(c, { skill: "usage-pack", path: "references/nope.md" });
+      assert.deepEqual([missing.isError, missing.body.error], [true, "not_found"]);
+      assert.equal(missing.body.message, "the skill has no file references/nope.md; its files: SKILL.md, references/keys.md, references/logo.png, references/quota.md");
+      for (const path of ["../other/SKILL.md", "references/../../x.md", "references/./quota.md", "a\\b.md", "references/quota.md\0"]) {
+        assert.deepEqual(await refused({ path }), [true, "invalid_arguments"], JSON.stringify(path));
+      }
+      assert.deepEqual(await refused({ path: "references/logo.png" }), [true, "not_text"]);
+      assert.deepEqual(await refused({ page: 2 }), [true, "invalid_arguments"]);
+      assert.deepEqual(await refused({ page: 0 }), [true, "invalid_arguments"]);
+      assert.deepEqual(await refused({ page: "two" }), [true, "invalid_arguments"]);
+      const unknown = await call(c, { skill: "nope" });
+      assert.deepEqual([unknown.isError, unknown.body.error], [true, "invalid_arguments"]);
+      assert.equal(got.some((k) => k.includes("..")), false, "nothing outside the skill was asked of the store");
+    });
+
+    // A skill that is gone, one that is not a skill, and one switched off: not read, and the others still are.
+    await pack(2, "other-pack", "d", { "SKILL.md": "x" }, { status: "inactive" });
+    knowledge.resetKnowledgeCache();
+    await asRouter(alice, async (c) => {
+      assert.equal((await call(c, { path: "SKILL.md" })).body.skill, "usage-pack", "one skill left, so no name is needed");
+      assert.deepEqual([(await call(c, { skill: "other-pack" })).body.error], ["invalid_arguments"]);
+    });
+    await pack(1, "usage-pack", "d", { "SKILL.md": INDEX }, { type: "mcp" });
+    knowledge.resetKnowledgeCache();
+    await asRouter(alice, async (c) => {
+      const r = await call(c, {});
+      assert.deepEqual([r.isError, r.body.error], [true, "knowledge_unavailable"]);
+      assert.match(r.body.message, /say you could not look it up, and never answer from memory/);
+    });
+
+    // The object store failing: the router is told it could not look it up, and none of what the store said.
+    await pack(1, "usage-pack", "d", { "SKILL.md": INDEX });
+    knowledge.resetKnowledgeCache();
+    storeDown = true;
+    await asRouter(alice, async (c) => {
+      const r = await call(c, { skill: "usage-pack" });
+      assert.deepEqual([r.isError, r.body.error], [true, "knowledge_unavailable"]);
+      assert.ok(!r.text.includes("secret-bucket-detail") && !r.text.includes("ECONNREFUSED"), r.text);
+    });
+    storeDown = false;
+
+    // A turn that has ended reads nothing; the tool is the router's whoever calls it in process.
+    knowledge.resetKnowledgeCache();
+    const turn = await w.routerTurn(alice);
+    const c = await connect(bearer(turn));
+    try {
+      assert.equal((await call(c, { skill: "usage-pack" })).body.ok, true);
+      await w.closeRun(turn.task_id);
+      const r = await call(c, { skill: "usage-pack" });
+      assert.deepEqual([r.isError, r.body.error], [true, "turn_not_live"]);
+    } finally { await c.close(); }
+    const item = await w.createItem(alice, "Fix the build");
+    const worker = await w.workerTurn(item.itemId);
+    await assert.rejects(knowledge.knowledgeRead(worker as never, {}), /for the router, not the worker/);
+    await assert.rejects(knowledge.knowledgeRead({ ...worker, role: "observer" } as never, {}), /for the router, not the observer/);
+  });
+
+  test("KN4 a skill updated in the marketplace is read as it is now once its row is looked at again; until then nothing is read twice", async () => {
+    await asRouter(alice, async (c) => {
+      assert.equal((await call(c, { skill: "usage-pack" })).body.content, INDEX);
+      const reads = got.length;
+      const lists = listed.length;
+      assert.equal((await call(c, { skill: "usage-pack" })).body.content, INDEX);
+      assert.equal((await call(c, { skill: "usage-pack", path: "references/keys.md" })).body.content, KEYS);
+      assert.equal((await call(c, { skill: "usage-pack", path: "references/keys.md" })).body.content, KEYS);
+      assert.deepEqual([got.length - reads, listed.length - lists], [1, 0], "the index and the list were held; the other file was read once");
+    });
+
+    // An update: new text, and the row changes (as an owner's update does).
+    store.set("plugins/1/v1/skills/usage-pack/SKILL.md", `${INDEX}- references/new.md: new\n`);
+    store.set("plugins/1/v1/skills/usage-pack/references/new.md", "# new\n");
+    await w.q("UPDATE tools SET updated_at = NOW() + interval '1 minute' WHERE id = 1");
+    await asRouter(alice, async (c) => {
+      // Held for a minute still.
+      assert.equal((await call(c, { skill: "usage-pack" })).body.content, INDEX);
+      knowledge.knowledgeCache.ttlMs = 0;
+      const now = await call(c, { skill: "usage-pack" });
+      assert.equal(now.body.content, `${INDEX}- references/new.md: new\n`);
+      assert.ok((now.body.files as string[]).includes("references/new.md"));
+      assert.equal((await call(c, { skill: "usage-pack", path: "references/new.md" })).body.content, "# new\n");
+    });
+  });
+
+  test("KN5 with the deployment naming no skill the router's server has no tool and its turn no source server", async () => {
+    // The setting is read once, when the modules load: the pieces it reaches are asked with it off, by their own switch.
+    const setting = await import("../src/assistant/knowledge-setting.js");
+    assert.deepEqual(setting.parseKnowledgeSkills(""), []);
+    const { routerCite } = await import("../src/assistant/citations.js");
+    assert.deepEqual(routerCite({}, "hi", true, [], {}, false), { tools: ["mcp__assistant__say"], source_servers: [] });
+    assert.deepEqual(routerCite({}, "hi", true, [], {}, true), { tools: ["mcp__assistant__say"], source_servers: ["assistant"] });
+    const { createAssistantMcpServer } = await import("../src/assistant/mcp.js");
+    const names: string[] = [];
+    createAssistantMcpServer({ sid: "s", mid: "m", task_id: "t", exp: 0, role: "router" }, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, names, null, false, false);
+    assert.ok(!names.includes("knowledge_read"), "with the deployment naming none the tool is not registered");
+    const withIt: string[] = [];
+    createAssistantMcpServer({ sid: "s", mid: "m", task_id: "t", exp: 0, role: "router" }, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, withIt, null, false, true);
+    assert.ok(withIt.includes("knowledge_read"));
+    const { TOOL_EFFECTS } = await import("../src/assistant/capabilities.js");
+    assert.equal(TOOL_EFFECTS.knowledge_read, "reads");
+    for (const name of withIt) assert.ok(Object.hasOwn(TOOL_EFFECTS, name), `${name} is classified`);
+  });
+});
