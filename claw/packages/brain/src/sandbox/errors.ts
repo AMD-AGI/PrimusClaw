@@ -492,11 +492,19 @@ export class SandboxGoneError extends Error {
 export class SandboxRuntimeTerminalError extends SandboxGoneError {
   readonly sandboxTerminal = true;
   readonly reason: string;
+  /**
+   * The platform took the pod away (`SandboxStatus.disrupted`, i.e.
+   * {@link workloadDisrupted} on the workload the status was read from). False
+   * when the container failed on its own, and for a terminal verdict that is not
+   * read from a workload (a replaced instance).
+   */
+  readonly disrupted: boolean;
 
-  constructor(reason: string, message: string) {
+  constructor(reason: string, message: string, disrupted = false) {
     super(message);
     this.name = "SandboxRuntimeTerminalError";
     this.reason = reason;
+    this.disrupted = disrupted;
   }
 }
 

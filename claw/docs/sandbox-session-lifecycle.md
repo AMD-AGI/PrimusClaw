@@ -136,7 +136,7 @@ Brain owns sandbox lifetime. Sandbox controlplane idle-GC is not available (not 
 When the **sandbox** Workload reaches a terminal phase (Failed / Stopped / Succeeded / Terminated / Cancelled, including OOM, non-zero container exit, platform `timeout`), the **sandbox is failed**, not idle-reclaimed:
 
 - Brain raises `SandboxProvisionTerminalError` (or the keepalive probe takes the same failure path after `terminal`).
-- It emits `sandboxStatus` (`status: failed` plus a stable `reason`).
+- It emits `sandboxStatus` (`status: failed` plus a stable `reason`; the event Brain publishes for a sandbox that ended after it was usable also carries `disrupted`, see "Container exit is failure").
 - Session `exec_complete` carries `failed: true` and `failure_reason`, and the chat stream gets readable failure text.
 
 That terminal phase is the sandbox Pod / codeinterpreter, not InferaDeployment or RayJob. The create-wait path already does this. A container fault after Running takes the same path and does not enter QUIESCED.
@@ -204,7 +204,8 @@ EnvD exiting stops `codeinterpreter`. That is an abnormal sandbox death and fail
 | jobs non-empty, Running | keep the sandbox |
 | launch script exited, Infera/RayJob still running | same as jobs empty; not kept alive |
 | work only on `/api/session` or other non-execute APIs | same as jobs empty; not kept alive |
-| Pod/container Failed, OOMKilled, non-zero exit | **failure to the frontend** (`sandbox_container_failed`) |
+| Pod/container Failed, OOMKilled, non-zero exit | **failure to the frontend** (`sandbox_container_failed`, `disrupted: false`) |
+| The platform took the pod away: node lost, preemption, drain, a node-pressure eviction | **failure to the frontend** (`disrupted: true`; the `reason` is whatever the workload's words give, often `sandbox_container_failed` too) |
 | The sandbox `timeout` stops a still-running sandbox Workload | **failure to the frontend** (`sandbox_timed_out`) |
 | EnvD jobs API unreachable | unknown, wait (and only if already Running) |
 | `GET /api/jobs` is 404 / 405 / 501 | no Brain idle reclaim; workload timeout stops the sandbox |
@@ -216,6 +217,24 @@ EnvD exiting stops `codeinterpreter`. That is an abnormal sandbox death and fail
 | Admitted but no node takes the pod for `SANDBOX_UNSCHEDULABLE_TIMEOUT_SECONDS` | **failure to the frontend** (`sandbox_unschedulable`) |
 
 On failure: session terminal ack, a stable `failure_reason`, stop the sandbox Workload, clear `hands.<sid>`. Do not enter QUIESCED.
+
+The failed event Brain publishes for such a sandbox (`sandboxStatus`, `status: failed`, from the keepalive: a pinged sandbox, an idle
+sandbox found by the expiry probe or by the background probe) always carries a boolean `disrupted`, and `false` is written out.
+`reason: sandbox_container_failed` covers both a pod the platform took away and a container that failed by itself, and `disrupted`
+tells them apart:
+
+- `true`: SaFE's record of the workload says the platform took the pod (its node lost, a preemption, a drain, a node-pressure
+  eviction that names no container of the pod).
+- `false`: the container failed on its own (OOM, a non-zero exit, an eviction for what the pod itself used: past its
+  ephemeral-storage limit, or a container using more than it requested). Also `false` for a verdict that is not read from a
+  workload (`sandbox_instance_replaced`).
+
+It is the reading the sandbox state's `disrupted` and the app runner use, `workloadDisrupted()`: the terminal condition's message
+(or, for a sandbox the control plane ended as `workload_finished`, its end reason), never the workload's top-level message, which
+the scheduler writes and never clears. The field states a platform fact; what to make of it is each consumer's decision. A consumer
+tells an event from a Claw before the field existed (no `disrupted`) from one that says the platform did not take the sandbox by the
+field being there. The failed event of a sandbox that never became usable (the create path, `task.ended_without_sandbox`) does not
+carry it.
 
 ## Platform mapping (container terminal)
 
