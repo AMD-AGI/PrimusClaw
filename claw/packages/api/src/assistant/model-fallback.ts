@@ -37,7 +37,8 @@ import { detectLanguage } from "./language.js";
 import { drainSessionIfIdle, queueServerMessage, type QueuedServerMessage } from "./messages.js";
 import { fallbackModel, modelChoiceOn } from "./model-choice.js";
 import { keyRefusalOf, keyRefusalOfEnd, type KeyRefusal } from "./key-refusal.js";
-import { recordSystemNotice, type SayDeps } from "./outbound.js";
+import { recordSystemNotice, UNSENT_SAY_HOURS, type SayDeps } from "./outbound.js";
+import { deterministicEventId } from "../notifications/outbox.js";
 import { queueReviewFirstTurnAgain } from "./review-items.js";
 import { redactStoredText } from "@claw/utils";
 
@@ -133,12 +134,37 @@ export function notice(whose: Whose, refusal: KeyRefusal, from: string | null, t
 }
 
 /**
- * The key of the router's reminder: one per kind of refusal for the user (a notice is stored once per user and key, and the say that
- * holds it stays), so that the second message of a user without a binding is answered on the fallback with nothing added, and a user
- * who bound a key that is then refused as invalid is told that once, too. An item's notice is its own, per run.
+ * The key of a notice: the router's reminder is one per kind of refusal for the user (a notice is stored once per user and key, and
+ * the say that holds it stays), so that the second message of a user without a binding is answered on the fallback with nothing added,
+ * and a user who bound a key that is then refused as invalid is told that once, too (`freshReminderKey` says when it is said again). An
+ * item's notice is its own, per run.
  */
-export function reminderKey(whose: Whose, refusal: KeyRefusal, sessionId: string, messageId: string): string {
-  return whose.kind === "router" ? `model_fallback_reminder:${refusal}` : `model_fallback:${sessionId}:${messageId}`;
+export function reminderKey(whose: Whose, refusal: KeyRefusal, sessionId: string, messageId: string, generation = 0): string {
+  return whose.kind === "router" ? `model_fallback_reminder:${refusal}${generation ? `:${generation}` : ""}` : `model_fallback:${sessionId}:${messageId}`;
+}
+
+/** How many times a reminder that never reached the user is said again. */
+export const REMINDER_GENERATIONS_MAX = 5;
+
+/**
+ * The key to store the router's reminder under for this user and kind of refusal, or null when they are told: a reminder that was
+ * delivered, or that was stored lately enough for a subscription that comes to still be handed it (`UNSENT_SAY_HOURS`, as the delivery
+ * retries last). A reminder stored longer ago that reached nobody is said again, under the next generation's key, so that "once" is
+ * once told and not once stored: a user with no channel for a day does not go without it for good.
+ */
+export async function freshReminderKey(userId: string, refusal: KeyRefusal, q: Querier = (t, p) => db.query(t, p)): Promise<string | null> {
+  const whose: Whose = { kind: "router", ownerId: userId };
+  for (let generation = 0; generation < REMINDER_GENERATIONS_MAX; generation += 1) {
+    const key = reminderKey(whose, refusal, "", "", generation);
+    const said = (await q(
+      `SELECT delivered_at IS NOT NULL AS delivered, created_at > NOW() - make_interval(hours => $2) AS recent
+         FROM claw_assistant_says WHERE say_id = $1`,
+      [deterministicEventId("assistant.notice", userId, key), UNSENT_SAY_HOURS],
+    )).rows[0] as { delivered: boolean; recent: boolean } | undefined;
+    if (!said) return key;
+    if (said.delivered || said.recent) return null;
+  }
+  return null;
 }
 
 /**
@@ -214,9 +240,13 @@ export async function rerunOnFallback(end: FailedTurn, deps: SayDeps = {}): Prom
   const router = whose.kind === "router"
     ? end.sessionId
     : ((await db.query("SELECT session_id FROM claw_assistants WHERE user_id = $1", [whose.ownerId])).rows[0] as { session_id: string } | undefined)?.session_id;
-  if (router) {
+  // The router's reminder is said once to a user who was told, and again to one who never got it; an item's is its own.
+  const noticeKey = whose.kind === "router"
+    ? await freshReminderKey(whose.ownerId, refusal).catch((err) => { logger.warn({ err, sessionId: end.sessionId }, "assistant.model_fallback_reminder_check_failed"); return null; })
+    : reminderKey(whose, refusal, end.sessionId, messageId);
+  if (router && noticeKey) {
     await recordSystemNotice({
-      userId: whose.ownerId, sessionId: router, text: notice(whose, refusal, run.model, to, queued.words), key: reminderKey(whose, refusal, end.sessionId, messageId),
+      userId: whose.ownerId, sessionId: router, text: notice(whose, refusal, run.model, to, queued.words), key: noticeKey,
       // A router turn's notice goes back to the surface of the message it was answering; a worker's is not the person's turn.
       ...(whose.kind === "router" && messageId ? { sourceTurn: messageId } : {}),
     }, deps).catch((err) => logger.warn({ err, sessionId: end.sessionId }, "assistant.model_fallback_notice_failed"));

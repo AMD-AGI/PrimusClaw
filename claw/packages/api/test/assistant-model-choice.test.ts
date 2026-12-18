@@ -625,6 +625,19 @@ describe("assistant model choice", { skip }, () => {
       `Your key has no APIM key bound, so the default model could not answer; ${GLM} handled this message instead, and its answers may differ. Bind it once; this reminder is not repeated.\nTo bind it:\n1. Open the page below.\n2. Upload your APIM key.\nhttps://console.example.com/llm-gateway`,
     ]);
 
+    // Once told is once delivered, or once within the day a subscription can still be handed it: a reminder stored more than a day ago
+    // that reached nobody is said again (and once), and one that was delivered never is.
+    assert.equal(await refuse(bob, "second", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 1, "stored lately, not delivered: not said again");
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '25 hours' WHERE user_id = 'bob'");
+    assert.equal(await refuse(bob, "third", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 2, "stored over a day ago and never delivered: said again");
+    assert.equal(await refuse(bob, "fourth", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 2, "and then once");
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '40 days', delivered_at = NOW() - interval '40 days' WHERE user_id = 'bob'");
+    assert.equal(await refuse(bob, "fifth", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 2, "delivered long ago: never again");
+
     // An item is told of its own: the user who was reminded is told of each item that runs again on another model.
     const made = await w.createItem(alice, "an opus task", "build the thing");
     const run = await w.openRun(made.workerSid);

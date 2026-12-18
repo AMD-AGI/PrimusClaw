@@ -60,4 +60,9 @@ test("KB3 the router's notice is one per user and kind of refusal, whatever the 
   assert.notEqual(reminderKey(ITEM, "missing", "s1", "m1"), reminderKey(ITEM, "missing", "s1", "m2"));
   assert.notEqual(reminderKey(ITEM, "missing", "s1", "m1"), reminderKey(ITEM, "missing", "s2", "m1"));
   assert.notEqual(reminderKey(ITEM, "missing", "s1", "m1"), reminderKey(ROUTER, "missing", "s1", "m1"));
+  // A reminder that reached nobody for a day is said again under the next generation's key (`freshReminderKey`); the first is the plain one.
+  assert.equal(reminderKey(ROUTER, "missing", "s1", "m1", 0), reminderKey(ROUTER, "missing", "s1", "m1"));
+  assert.notEqual(reminderKey(ROUTER, "missing", "s1", "m1", 1), reminderKey(ROUTER, "missing", "s1", "m1", 0));
+  assert.notEqual(reminderKey(ROUTER, "missing", "s1", "m1", 1), reminderKey(ROUTER, "missing", "s1", "m1", 2));
+  assert.equal(reminderKey(ITEM, "missing", "s1", "m1", 3), reminderKey(ITEM, "missing", "s1", "m1"), "an item's notice has no generations");
 });
