@@ -16,7 +16,7 @@
  * at send time and the bearer expires, and the item list must be the one of that moment.
  */
 import pino from "pino";
-import { REMOTE_AGENT_TIMING } from "@claw/protocol";
+import { ASSISTANT_MCP_PATH, REMOTE_AGENT_TIMING } from "@claw/protocol";
 import {
   ASSISTANT_DEPLOYMENT_MODEL, CLAW_AGENT_GUIDELINE_ENABLED, CLAW_ASSISTANT_DECISION_WAIT_SEC, CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_ROUTER_MAX_TURNS,
   CLAW_ASSISTANT_TOKEN_KEY, CLAW_ASSISTANT_TOOLS, CLAW_ASSISTANT_WORKER_MODEL, CLAW_REMOTE_AGENTS_ENABLED, INTERNAL_BACKEND_URL,
@@ -29,10 +29,10 @@ import { replyLanguageFor, withReplyLanguage, type ChosenLanguage } from "./lang
 import { memoryTurnRecallOn, reviewMemoryBlock, routerMemoryParts, routerTurnRecall, workerMemoryBlock } from "./memory-tools.js";
 import {
   ASSISTANT_MCP_SERVER, confirmationRef, OBSERVER_PROMPT_VERSION, ROUTER_MEMORY_PROMPT_VERSION, ROUTER_MODEL_PROMPT_VERSION, ROUTER_PROMPT_VERSION,
-  ROUTER_CITE_PROMPT_VERSION, ROUTER_READ_PROMPT_VERSION, ROUTER_SKILLS_PROMPT_VERSION, ROUTER_REVIEW_PROMPT, TOOL_NAME_PREFIX, ROUTER_REVIEW_PROMPT_VERSION, WORKER_PROMPT_VERSION, WORK_EVENT_PREFIX, ROUTER_DISCIPLINE_PROMPT_VERSION, WORKER_DISCIPLINE_PROMPT_VERSION, renderModelChoice,
+  ROUTER_CITE_PROMPT_VERSION, ROUTER_KNOWLEDGE_PROMPT_VERSION, ROUTER_READ_PROMPT_VERSION, ROUTER_SKILLS_PROMPT_VERSION, ROUTER_REVIEW_PROMPT, TOOL_NAME_PREFIX, ROUTER_REVIEW_PROMPT_VERSION, WORKER_PROMPT_VERSION, WORK_EVENT_PREFIX, ROUTER_DISCIPLINE_PROMPT_VERSION, WORKER_DISCIPLINE_PROMPT_VERSION, renderModelChoice,
   renderObserverSystem, renderReviewState, renderRouterItems, renderRouterPrompt, renderWorkerSystem, withTurnState,
   ROUTER_DEVENV_PROMPT_VERSION, ROUTER_DISPATCH_PROMPT_VERSION, ROUTER_SEATS_PROMPT_VERSION, renderAttachedState, renderRouterDevenvSection,
-  renderRouterDispatchSection, renderRouterSeatsSection,
+  renderRouterDispatchSection, renderRouterKnowledgeSection, renderRouterSeatsSection,
   type AskedOfOtherLine, type ManifestItem,
 } from "./prompts.js";
 import { allowedModels, modelChoiceOn, platformModel, readModelPrefs } from "./model-choice.js";
@@ -63,14 +63,16 @@ import { disciplineOn } from "./discipline.js";
 import { applyRouterTurnSpeed, streamTextOn } from "./router-speed.js";
 import { routerCite } from "./citations.js";
 import { routerSkillParts } from "./skill-tools.js";
+import { routerKnowledgeParts } from "./knowledge.js";
+import { withAssistantDeniedTools } from "./denied-tools.js";
+import { knowledgeHelp, knowledgeOn } from "./knowledge-setting.js";
 import { renderNowState, routerClock } from "./now.js";
 import { lastServedModel, renderOwnModelState, routerTurnModel } from "./own-model.js";
 import { applyWorkerResearch, assistantResearchOn, RESEARCH_PROMPT_VERSION, ROUTER_RESEARCH_PROMPT } from "./research.js";
 
 const logger = pino({ name: "assistant-role" });
 
-export { ASSISTANT_MCP_SERVER };
-export const ASSISTANT_MCP_PATH = "/v1/internal/assistant-mcp";
+export { ASSISTANT_MCP_PATH, ASSISTANT_MCP_SERVER };
 /** Every tool of the assistant MCP service, as Brain names them. */
 export const ASSISTANT_TOOLS_PATTERN = `mcp__${ASSISTANT_MCP_SERVER}__*`;
 
@@ -354,7 +356,8 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
     task.read_taint = {
       sources: lookups.allowlist, allow_after: AFTER_READ_TOOLS.map((t) => `${TOOL_NAME_PREFIX}${t}`), clean_failures: lookups.cleanFailures,
     };
-    // Its say may cite what the lookups returned (`citations.ts`): Brain keeps their sources and hands say the ones it names.
+    // Its say may cite what the lookups returned (`citations.ts`): Brain keeps their sources and hands say the ones it names. Where the
+    // deployment names platform knowledge, the pages of what knowledge_read returned are among them (`knowledge.ts`).
     const cite = routerCite(lookups.githubServers, stringField(task, "prompt"), undefined, read?.servers ?? []);
     if (cite) task.cite = cite;
     else delete task.cite;
@@ -370,6 +373,7 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
     withSystemAppend(task, renderRouterPrompt(
       {
         servers: read?.servers ?? [], github: lookups.githubTools, cite: cite !== null, githubBinding: readGithubMcpSettings().binding,
+        knowledge: knowledgeOn(),
         where: surface.where, ...(told.assistantName ? { name: told.assistantName } : {}),
       },
       { discipline },
@@ -434,6 +438,13 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
       // A skill the message names, whole, and the drafts waiting for the user's answer.
       state.push(...skills.extra);
     }
+    // The platform's knowledge skills (`knowledge.ts`): what knowledge_read and the rules for a question about using the platform are in
+    // the system prompt, the same on every turn of the deployment; the skills themselves are listed with the message.
+    const knowledge = await routerKnowledgeParts();
+    if (knowledge) {
+      withSystemAppend(task, renderRouterKnowledgeSection({ cite: cite !== null, help: knowledgeHelp() }));
+      state.push(knowledge.list);
+    }
     const devenv = devenvToolsOn();
     if (devenv) withSystemAppend(task, renderRouterDevenvSection({ actions: CLAW_ASSISTANT_TOOLS, send: true }));
     // Seats (`seats.ts`), for the users who have them: what each folder on their machines is for, as they confirmed it.
@@ -484,6 +495,7 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
     logger.info({
       sessionId, taskId, prompt: CLAW_ASSISTANT_TOOLS ? ROUTER_REVIEW_PROMPT_VERSION : ROUTER_PROMPT_VERSION, base: ROUTER_PROMPT_VERSION,
       ...(memory ? { memory: ROUTER_MEMORY_PROMPT_VERSION } : {}), ...(recall ? { turnRecall: recall.ids } : {}),
+      ...(knowledge ? { knowledge: ROUTER_KNOWLEDGE_PROMPT_VERSION, knowledgeListed: knowledge.listed } : {}),
       ...(skills ? { userSkills: ROUTER_SKILLS_PROMPT_VERSION, userSkillsListed: skills.list !== null, ...(skills.named.length ? { userSkillsNamed: skills.named } : {}) } : {}),
       ...(choice ? { models: ROUTER_MODEL_PROMPT_VERSION } : {}),
       ...(proactiveSection ? { proactive: ROUTER_PROACTIVE_PROMPT_VERSION } : {}),
@@ -521,6 +533,8 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
     }, "assistant.worker_turn");
   }
 
+  // The tools no assistant session has, the router's and its workers' alike (`denied-tools.ts`): Brain does not offer them and refuses a call.
+  task.tools_denied = withAssistantDeniedTools(task.tools_denied);
   // Replaces a server of the same name that the request carried: the user's own session config must not
   // be able to point the assistant at another address.
   task.mcp_servers = {

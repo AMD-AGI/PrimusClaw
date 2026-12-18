@@ -7,7 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import { HandsClient } from "../clients/hands.js";
 import { fitShellSchemas, ToolRouter } from "../tools/router.js";
-import { filterToolSchemas, forgetEarlierReads, parseReadTaint, parseToolAllowlist, readTaintSources } from "../tools/allowlist.js";
+import {
+  filterToolSchemas, forgetEarlierReads, parseReadTaint, parseToolAllowlist, parseToolsDenied, readTaintSources, withDeniedTools,
+} from "../tools/allowlist.js";
 import { parseCite } from "../tools/citations.js";
 import { parseCiteCheck } from "../tools/cite-check.js";
 import { bindCiteRevise, parseCiteRevise } from "../tools/cite-revise.js";
@@ -349,9 +351,13 @@ export class AgentEngine {
     // the prompt (is `load_skill` among them?), the router and the schemas the model is offered.
     // No field, or an empty one, is no restriction.
     // A requested review (`sandbox_profile`) is held to its fixed list whatever the request lists (`review-profile.ts`).
-    const toolAllowlist = isReviewProfile(request)
-      ? reviewProfileAllowlist(parseToolAllowlist(request.tools_allowlist))
-      : parseToolAllowlist(request.tools_allowlist);
+    // With the tools the run is never given (`tools_denied`) taken out, whatever the list allows.
+    const toolAllowlist = withDeniedTools(
+      isReviewProfile(request)
+        ? reviewProfileAllowlist(parseToolAllowlist(request.tools_allowlist))
+        : parseToolAllowlist(request.tools_allowlist),
+      parseToolsDenied(request.tools_denied),
+    );
     // A run whose list leaves `load_skill` out (any list written before the tool existed) is not offered
     // it, and the router refuses it. Its prompt must not send the model there: it gets the skill hint
     // from before the tool, which reads SKILL.md with `read`.

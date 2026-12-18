@@ -253,9 +253,27 @@ describe("assistant router read tools", { skip }, () => {
         mcp__safe__node_pod_logs: "tail_lines", mcp__safe__node_reboot_logs: "limit", mcp__safe__cluster_logs: "tail_lines",
         // Counts nothing; masked, since a container's termination message can be the end of its log.
         mcp__safe__workload_pod_containers: "",
+        // A workload's record, whose environment is the job owner's: credential-shaped values masked before the router reads it.
+        mcp__safe__workload_get: "",
       },
       lines: 40, chars: 6000,
     });
+    // What Brain does with such an answer (`log_reads`): a credential-named variable's value is masked, in the map form and in the list
+    // form, and the rest of the record is left whole (a JSON answer is not cut).
+    const { parseLogReads } = await import("../../brain/src/tools/log-reads.js");
+    const reads = parseLogReads(task.log_reads)!;
+    assert.ok(reads.has("mcp__safe__workload_get"));
+    const record = JSON.stringify({
+      workloadId: "job-a1b2c", image: "registry.example.com/team/image:1",
+      env: { HF_TOKEN: "hf_EXAMPLEvalue1234567890", DATABASE_PASSWORD: "hunter2hunter2", NCCL_DEBUG: "INFO" },
+      containers: [{ env: [{ name: "API_KEY", value: "EXAMPLEvalue1234567890" }, { name: "OTHER", value: "visible" }] }],
+    });
+    assert.deepEqual(JSON.parse(reads.filter(record)), {
+      workloadId: "job-a1b2c", image: "registry.example.com/team/image:1",
+      env: { HF_TOKEN: "<redacted>", DATABASE_PASSWORD: "<redacted>", NCCL_DEBUG: "INFO" },
+      containers: [{ env: [{ name: "API_KEY", value: "<redacted>" }, { name: "OTHER", value: "visible" }] }],
+    });
+    assert.equal(reads.bound("mcp__safe__workload_get", { id: "x" }).id, "x", "it counts nothing: called as the model asked");
     const { ROUTER_READ_TOOLS, ROUTER_LOG_READS } = await import("../src/assistant/read-tools.js");
     for (const [server, tools] of Object.entries(ROUTER_LOG_READS)) {
       for (const t of Object.keys(tools)) assert.ok(ROUTER_READ_TOOLS[server]?.includes(t), `${server}.${t}: a log read is a router read`);

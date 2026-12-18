@@ -115,6 +115,21 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: the assistant's router can read a platform knowledge skill and cite it, off by default. `CLAW_ASSISTANT_KNOWLEDGE_SKILLS`
+  names marketplace skill ids, each optionally with the https prefix its documentation pages have (`12=https://docs.example.com/guide/`),
+  and `CLAW_ASSISTANT_KNOWLEDGE_HELP` says where to send a question the knowledge does not answer. With a skill named, the router gains
+  `knowledge_read(skill?, path?, page?)` (the skill's `SKILL.md` index, then one file it lists, in pages of about 12,000 characters; read-only,
+  so it may follow a lookup), the skills are listed with each message, and a new prompt section (`router-knowledge-v1`) has it answer a
+  question about using the platform from the matching entry only, say the documentation does not state what no entry states (and where to
+  ask), answer "can I do X" as supported / permitted / where it is done, and say what was refused, why and who can grant it. The `Doc:`
+  lines of the text a read returned are that call's sources, a new source kind `doc` (`CITE_SOURCE_KINDS`, `AssistantSaySource.kind`) that
+  `say` cites as it cites GitHub pages, produced by the tool and only under the prefix the setting gave (the answer lists them as `cite`,
+  at most 12 a read, so the router cites only what can be cited); the skill's files are read only
+  from the tool's own directory of the bucket (`plugins/<id>/`), never from a location its owner wrote elsewhere; the API's own `assistant` server is
+  now one whose `_meta["claw/sources"]` Brain believes (by name and path), and Brain keeps a whole page of `knowledge_read` where it cuts
+  any other tool's result to its head and its tail. The API and Brain of one release are needed together for citations; an older Brain
+  keeps no `doc` source and cuts the page. The personal agent shows the new kind as "Documentation" (an older one as "Source"). See
+  `claw/docs/platform-defaults.md`.
 - Claw: the session's `sandboxStatus` event with `status: "failed"` that Brain publishes when a sandbox workload ends after it was
   usable (a pinged sandbox, or an idle one found by the expiry or the background probe) always carries a new boolean, `disrupted`:
   `true` when SaFE says the platform took the pod away (node lost, preemption, drain, a node-pressure eviction), `false` when SaFE's
@@ -524,6 +539,20 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: the assistant's router prompt, `router-read-v19`. A read the tool catalog keeps from the router (`notForRouter`: the user's API keys
+  and secrets by name, a bulk export) is handed to a work item with `work_create` instead of being answered "I cannot read it"; an API
+  key is never created for the user through the chat or an item (a key is shown once, and the conversation, which a group may read, would
+  hold it): the router says where they create it themselves and that a key must never be pasted into a chat; and the value of an environment
+  variable, a secret or a credential that a read returned (a workload's environment) is never quoted, only its name. A refusal of the
+  user's own request for want of their permission is no longer grouped with the system's own failures that the router never gives as a limit.
+  Kept where the effect happens, too: the tool that makes an API key (`apikey_create` of the SaFE server) is one no assistant session has, the router's
+  or the workers it starts (new `ExecuteRequest.tools_denied`: exact tool names with the text a call is answered with, which Brain
+  enforces where it enforces `tools_allowlist`: the model is not offered the tool, and a call of it is refused with where the user
+  creates a key themselves); nothing reads the user's words for it. It names the SaFE server by the key `safe`, as the tool catalog does, and a
+  scheduled task the router sets up is not one of these sessions: it runs as a session of the user's own, and its end notice carries a link, never
+  the run's text. The router's `workload_get` is masked by Brain as its
+  log reads are (`log_reads`: a value after a credential's name, or shaped like one, such as a variable named like a credential), so a
+  workload's credential-named environment values never reach the model.
 - Claw: a user whose key has no model binding (or whose bound key is refused), and whose router turn is therefore run again on the fallback
   model, is reminded to bind it once per user and kind of refusal, not under every message they send (once told, as the silent sweep
   counts it: a reminder that was delivered, queued for a channel and not yet attempted, shown in the assistant's session where no channel

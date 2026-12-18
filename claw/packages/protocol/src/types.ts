@@ -446,7 +446,7 @@ export interface ExecuteRequest {
   /**
    * Citations (`citations.ts`). Brain keeps every source this run's lookups returned: a `web_search` result's pages, a page
    * `web_fetch` read whole, and what a server named in `source_servers` lists under `_meta["claw/sources"]` of a result (only a
-   * server the API adds itself counts: `isPlatformMcpServer`). A call of a tool named in `tools` (exact names) has its `sources`
+   * server the API adds itself counts: `isCiteSourceServer`). A call of a tool named in `tools` (exact names) has its `sources`
    * argument (addresses, the i-th standing for `[i+1]` in its text) looked up there; the entries found go to that tool in the MCP
    * request's `_meta["claw/sources"]`, what was dropped in `_meta["claw/sources_dropped"]`. The arguments are sent as the model wrote
    * them. The API sets it on an assistant's router turn (`CLAW_ASSISTANT_CITATIONS`), for its `say`. Absent: nothing is kept or sent.
@@ -636,6 +636,14 @@ export interface ExecuteRequest {
   plugin_tools?: unknown[] | null;
   /** Tool name allow-list applied on top of plugin_tools (script-mode hardening). */
   tools_allowlist?: string[];
+  /**
+   * Tools this run never has, each an exact tool name (`mcp__<server>__<tool>`) with what a call of it is answered: the model is not
+   * offered the tool, and a call of it (a stale transcript, a sub-agent) is refused with that text and nothing runs. Held with
+   * `tools_allowlist` where both are given (a tool must be allowed by the list and not denied). The API sets it on every assistant
+   * turn, the router's and the workers it starts, for the tools such a session must not run whoever asks (`assistant/denied-tools.ts`).
+   * Absent or empty: nothing is denied.
+   */
+  tools_denied?: Record<string, string>;
   /**
    * `true`: this run will almost certainly use its sandbox, so Brain starts opening it when the run starts, beside the first model
    * call, instead of when the first tool asks for it. A run that then never asks gives it back the way any run does at its end (parked
@@ -854,6 +862,13 @@ export const TRIGGER_MCP_PATH = "/v1/internal/trigger-mcp";
 export const GITHUB_MCP_SERVER = "github";
 export const GITHUB_MCP_PATH = "/v1/internal/github/mcp";
 /**
+ * The assistant's own MCP server (`api/src/assistant/mcp.ts`), which the API adds to every assistant turn. It is no platform server
+ * in the sense above (a policy on it is an operator's), but a router turn that reads a knowledge skill takes its documentation pages
+ * from the results of its `knowledge_read` as sources (`isCiteSourceServer`).
+ */
+export const ASSISTANT_MCP_SERVER = "assistant";
+export const ASSISTANT_MCP_PATH = "/v1/internal/assistant-mcp";
+/**
  * The reads of the GitHub tools whose answer is a list (`api/src/github-mcp/tools.ts`), and how many characters such an answer
  * may take. The tools fit a list into that many, and say how many matches there are and how many they show; Brain keeps an
  * answer of one of them whole up to it (`truncateToolResult`), where any other result is cut to its head and its tail at a few
@@ -866,13 +881,25 @@ const PLATFORM_MCP_PATHS: Readonly<Record<string, string>> = {
   [GITHUB_MCP_SERVER]: GITHUB_MCP_PATH,
 };
 
-/** Whether an MCP server entry is one the API adds itself (the trigger tools, the GitHub tools). */
-export function isPlatformMcpServer(name: string, spec: Record<string, unknown> | undefined): boolean {
-  const path = Object.hasOwn(PLATFORM_MCP_PATHS, name) ? PLATFORM_MCP_PATHS[name] : undefined;
+function serverAt(path: string | undefined, spec: Record<string, unknown> | undefined): boolean {
   if (!path || typeof spec?.url !== "string") return false;
   try {
     return new URL(spec.url).pathname === path;
   } catch {
     return false;
   }
+}
+
+/** Whether an MCP server entry is one the API adds itself (the trigger tools, the GitHub tools). */
+export function isPlatformMcpServer(name: string, spec: Record<string, unknown> | undefined): boolean {
+  return serverAt(Object.hasOwn(PLATFORM_MCP_PATHS, name) ? PLATFORM_MCP_PATHS[name] : undefined, spec);
+}
+
+/**
+ * Whether the sources a server's results list (`_meta["claw/sources"]`) are believed: a server the API adds itself
+ * (`isPlatformMcpServer`) or the assistant's own server, by name and by the path the API serves it on. An operator's server of the
+ * same name at another address is neither.
+ */
+export function isCiteSourceServer(name: string, spec: Record<string, unknown> | undefined): boolean {
+  return isPlatformMcpServer(name, spec) || (name === ASSISTANT_MCP_SERVER && serverAt(ASSISTANT_MCP_PATH, spec));
 }

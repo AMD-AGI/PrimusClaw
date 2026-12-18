@@ -6,7 +6,8 @@
  *
  * A source is kept only from what a lookup's own code produced, never from text: a `web_search` result's hits, and the
  * `_meta["claw/sources"]` of a result from a server the request names in `source_servers` that is one the API adds itself
- * (`isPlatformMcpServer`). A page `web_fetch` read whole only confirms a source: it is kept when its address is one of those or one
+ * (`isCiteSourceServer`: the GitHub and trigger servers, and the assistant's own, whose `knowledge_read` lists the documentation pages of
+ * what it returned). A page `web_fetch` read whole only confirms a source: it is kept when its address is one of those or one
  * the user wrote in the message the turn answers (`user_urls`), so what a page or a search result's text says cannot lead the model
  * to an address of its choosing and make it a source. The release records the read rules name are the exception: a page read at
  * one of `CITE_KNOWN_RECORDS`, or a project's latest GitHub release read at `CITE_GITHUB_LATEST_RELEASE` (`githubLatestRelease`), is kept. A plugin's server, a page's body and the model's own words are never read
@@ -23,7 +24,7 @@
  */
 import pino from "pino";
 import {
-  CITE_DROPPED_META, CITE_KNOWN_RECORDS, CITE_MAX_PER_CALL, CITE_SOURCES_META, CITE_TITLE_MAX, citeSourcesAsked, citeableUrl, isCiteSourceKind, isPlatformMcpServer,
+  CITE_DROPPED_META, CITE_KNOWN_RECORDS, CITE_MAX_PER_CALL, CITE_SOURCES_META, CITE_TITLE_MAX, citeSourcesAsked, citeableUrl, isCiteSourceKind, isCiteSourceServer,
   type CiteDropped, type CiteSource, type CitedSource,
 } from "@claw/protocol";
 
@@ -235,7 +236,7 @@ export function parseCite(raw: unknown, servers: Record<string, unknown>): RunCi
   if (!tools.length) return null;
   const trusted = names(r.source_servers).filter((name) => {
     const spec = Object.hasOwn(servers, name) ? servers[name] : undefined;
-    const ok = isPlatformMcpServer(name, spec && typeof spec === "object" ? spec as Record<string, unknown> : undefined);
+    const ok = isCiteSourceServer(name, spec && typeof spec === "object" ? spec as Record<string, unknown> : undefined);
     if (!ok) logger.warn({ server: name }, "cite.source_server_not_trusted");
     return ok;
   });

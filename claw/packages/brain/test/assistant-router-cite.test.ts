@@ -9,6 +9,9 @@
  *   RC1 say's request `_meta` carries the pull request only, as the GitHub server gave it, numbered as the model placed it; the
  *       other two are dropped and counted; the model's arguments reach say as it wrote them
  *   RC2 without `cite`, say is sent nothing beside its arguments
+ *   RC3 the assistant's own server's knowledge_read lists a documentation page as a source: a page of it reaches the model whole (past
+ *       the generic cap on a tool's result), and the say naming that page is sent it, and one the page's text only mentions is dropped
+ *   RC4 the same read, from a run whose request does not name the assistant server as a source server: nothing is kept
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -17,11 +20,15 @@ import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { CITE_DROPPED_META, CITE_SOURCES_META, GITHUB_MCP_PATH } from "@claw/protocol";
+import { ASSISTANT_MCP_PATH, CITE_DROPPED_META, CITE_SOURCES_META, GITHUB_MCP_PATH, KNOWLEDGE_PAGE_CHARS } from "@claw/protocol";
 import { startWorld, fakeHands, baseRequest, type Turn } from "./support/platform-defaults-world.js";
 import { uniqueSession } from "./support/plugin-world.js";
 
 const PR = "https://github.com/AMD-AGI/PrimusClaw/pull/309";
+const DOC = "https://docs.example.com/guide/concepts/manage-access-and-quota/";
+const MENTIONED = "https://docs.example.com/guide/concepts/mentioned-only/";
+/** A page of a knowledge file as the tool answers it: longer than the generic cap on a tool's result, within its own bound. */
+const PAGE = `Doc: ${DOC}\nsee also ${MENTIONED}\n${"q".repeat(KNOWLEDGE_PAGE_CHARS - 200)}`;
 
 /** The three servers a router turn talks to, each at its own path, and what say was sent. */
 async function startServers() {
@@ -43,6 +50,10 @@ async function startServers() {
         said.push({ args, meta: extra._meta });
         return { content: [{ type: "text" as const, text: "{\"ok\":true}" }] };
       });
+      mcp.tool("knowledge_read", "a page of a knowledge file", async () => ({
+        content: [{ type: "text" as const, text: JSON.stringify({ ok: true, page: 1, pages: 1, content: PAGE }) }],
+        _meta: { [CITE_SOURCES_META]: [{ url: DOC, title: "Manage access and quota", kind: "doc" }] },
+      }));
     }
     return mcp;
   };
@@ -121,4 +132,41 @@ test("RC2 without cite, say is sent nothing beside its arguments", async () => {
   const said = await run(routerRequest({ cite: undefined }), SCRIPT);
   assert.equal(said.length, 1);
   assert.equal((said[0].meta as Record<string, unknown> | undefined)?.[CITE_SOURCES_META], undefined);
+});
+
+const KNOWLEDGE_SCRIPT: Turn[] = [
+  { tool: "mcp__assistant__knowledge_read", input: { path: "references/quota.md" } },
+  { tool: "mcp__assistant__say", input: { text: "Quota is read in the console [1], and is not in [2].", sources: [DOC, MENTIONED] } },
+  { text: "done" },
+];
+
+test("RC3 a knowledge page reaches the model whole, and the say naming its documentation page is sent it", async () => {
+  const request = routerRequest({
+    cite: { tools: ["mcp__assistant__say"], source_servers: ["assistant"] },
+    // The assistant's own server is at the API's own path, as the API writes it into every turn.
+    mcp_servers: { assistant: { type: "http", url: `${servers.base}${ASSISTANT_MCP_PATH}`, token: "bearer" } },
+    read_taint: { sources: ["mcp__github__pr_get"], allow_after: ["mcp__assistant__say", "mcp__assistant__knowledge_read"], clean_failures: [] },
+  });
+  const sent = world.llmBodies.length;
+  const said = await run(request, KNOWLEDGE_SCRIPT);
+  assert.equal(said.length, 1);
+  const meta = said[0].meta as Record<string, unknown>;
+  assert.deepEqual(meta[CITE_SOURCES_META], [{ n: 1, url: DOC, title: "Manage access and quota", kind: "doc" }]);
+  assert.deepEqual(meta[CITE_DROPPED_META], { not_in_turn: 1, invalid: 0, over_cap: 0 });
+  // The model's second request carries the result of its read: the whole page, not its head and its tail.
+  const second = world.llmBodies[sent + 1];
+  assert.ok(second.includes("q".repeat(KNOWLEDGE_PAGE_CHARS - 200)), "the page is whole");
+  assert.ok(!second.includes("chars truncated for context efficiency"), "no cut notice");
+});
+
+test("RC4 a run that does not name the assistant server as a source server keeps nothing of the page", async () => {
+  const request = routerRequest({
+    cite: { tools: ["mcp__assistant__say"], source_servers: [] },
+    mcp_servers: { assistant: { type: "http", url: `${servers.base}${ASSISTANT_MCP_PATH}`, token: "bearer" } },
+    read_taint: { sources: ["mcp__github__pr_get"], allow_after: ["mcp__assistant__say", "mcp__assistant__knowledge_read"], clean_failures: [] },
+  });
+  const said = await run(request, KNOWLEDGE_SCRIPT);
+  const meta = said[0].meta as Record<string, unknown>;
+  assert.deepEqual(meta[CITE_SOURCES_META], []);
+  assert.deepEqual(meta[CITE_DROPPED_META], { not_in_turn: 2, invalid: 0, over_cap: 0 });
 });

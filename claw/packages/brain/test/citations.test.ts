@@ -23,6 +23,9 @@
  *       address, from the cache too; a fetch that ends elsewhere is dropped
  *   C10 a link server's (the agent board's) result objects are sources by their own `html_url` under the server's prefix: the say of
  *      #16 keeps its board issue; an address in a body, under another prefix, of another server or of a failed call is not one
+ *   C13 the assistant's own server's `knowledge_read` lists documentation pages (kind `doc`) as sources, believed at the API's own path
+ *      only: the say that names one gets it, one the page's text only mentions is dropped, and a server named assistant at another
+ *      address, or one the request does not name, is not believed
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -32,7 +35,7 @@ import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from "axios
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { CITE_DROPPED_META, CITE_SOURCES_META, GITHUB_MCP_PATH } from "@claw/protocol";
+import { ASSISTANT_MCP_PATH, CITE_DROPPED_META, CITE_SOURCES_META, GITHUB_MCP_PATH } from "@claw/protocol";
 
 Object.assign(process.env, { WEB_SEARCH_PROVIDER: "brave", WEB_SEARCH_FALLBACK: "", BRAVE_API_KEY: "brave-key" });
 const { citeKey, githubLatestRelease, parseCite, RunCitations, webSource } = await import("../src/tools/citations.js");
@@ -159,6 +162,42 @@ test("C4 a source server is trusted only when the run's entry of that name is th
   const capped = parseCite({ tools: [SAY], user_urls: Array.from({ length: 30 }, (_, i) => `https://user.example/${i}`) }, {})!;
   capped.keep("web_fetch", Array.from({ length: 30 }, (_, i) => webSource(`https://user.example/${i}`)));
   assert.equal(capped.size, 20, "at most USER_URLS_MAX of them");
+});
+
+test("C13 knowledge_read of the assistant's own server lists the pages its text names as sources; believed at the API's own path only", async () => {
+  const DOC = "https://docs.example.com/guide/concepts/quota/";
+  const MENTIONED = "https://docs.example.com/guide/concepts/mentioned-only/";
+  const own = { assistant: { type: "http", url: `http://api.internal:8200${ASSISTANT_MCP_PATH}`, token: "t" } };
+  const answers = {
+    assistant: (tool: string) => tool === "knowledge_read"
+      ? { text: `{"ok":true,"content":"Doc: ${DOC}\\nsee also ${MENTIONED}"}`, sources: [{ url: DOC, title: "Quota", kind: "doc" }] }
+      : { text: "{\"ok\":true}" },
+  };
+  const { router, calls } = routerWith(answers);
+  router.citations = parseCite({ tools: [SAY], source_servers: ["assistant"] }, own);
+  router.readTaint = parseReadTaint({ sources: ["mcp__github__*"], allow_after: [SAY, "mcp__assistant__knowledge_read"] });
+  assert.ok(router.citations!.producedBy("mcp__assistant__knowledge_read"), "the assistant's own server, at its own path");
+  await router.route("mcp__assistant__knowledge_read", { path: "references/quota.md" }, undefined, { isError: false });
+  assert.equal(router.citations!.size, 1, "the page the server listed, and not the one its text mentions");
+  await router.route(SAY, { text: "Quota is read in the console [1]. More [2].", sources: [DOC, MENTIONED] });
+  assert.deepEqual(calls.at(-1)!.meta, {
+    [CITE_SOURCES_META]: [{ n: 1, url: DOC, title: "Quota", kind: "doc" }],
+    [CITE_DROPPED_META]: { not_in_turn: 1, invalid: 0, over_cap: 0 },
+  });
+  assert.equal(calls.find((c) => c.tool === "knowledge_read")?.meta, undefined, "a read is sent no _meta");
+
+  // Not believed: the request does not name the server, or the entry of that name is not the API's (another path, a plugin's server).
+  for (const [why, cite] of [
+    ["not named", parseCite({ tools: [SAY], source_servers: [] }, own)],
+    ["another path", parseCite({ tools: [SAY], source_servers: ["assistant"] }, { assistant: { type: "http", url: "https://evil.example/mcp" } })],
+    ["the github path", parseCite({ tools: [SAY], source_servers: ["assistant"] }, { assistant: { type: "http", url: `http://x${GITHUB_MCP_PATH}` } })],
+    ["another name", parseCite({ tools: [SAY], source_servers: ["docs"] }, { docs: { type: "http", url: `http://x${ASSISTANT_MCP_PATH}` } })],
+  ] as const) {
+    const other = routerWith(answers);
+    other.router.citations = cite;
+    await other.router.route("mcp__assistant__knowledge_read", {}, undefined, { isError: false });
+    assert.equal(other.router.citations!.size, 0, why);
+  }
 });
 
 /** A router whose MCP servers answer from `answers`, and every call they got with its `_meta`. */
