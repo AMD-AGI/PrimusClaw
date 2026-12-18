@@ -241,10 +241,11 @@ func TestEndReasonLabel(t *testing.T) {
 		"workload_finished: workload sbx-1 is being deleted: phase Stopped": "workload_finished",
 		"pending_timeout: not running after 300s":                           "pending_timeout",
 		"sandbox_create_failed: image pull failed":                          "sandbox_create_failed",
-		"gone":                    "gone",
-		"not_judged":              "not_judged",
-		"CapacityGone: node lost": "other",
-		"":                        "other",
+		"sandbox_refused: admission denied":                                 "sandbox_refused",
+		"gone":                                                              "gone",
+		"not_judged":                                                        "not_judged",
+		"CapacityGone: node lost":                                           "other",
+		"":                                                                  "other",
 	} {
 		if got := endReasonLabel(in); got != want {
 			t.Errorf("endReasonLabel(%q) = %q, want %q", in, got, want)
