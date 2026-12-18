@@ -415,6 +415,17 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     });
   });
 
+  test("KN3f what is held is dropped after maxAgeMs even when the row was looked at a moment before: the older limit decides", async () => {
+    await asRouter(alice, async (c) => {
+      assert.equal((await call(c, { skill: "usage-pack" })).body.content, INDEX);
+      const reads = got.length;
+      // The row was looked at just now (ttl not reached), but the files were held for longer than maxAgeMs.
+      knowledge.knowledgeCache.maxAgeMs = 0;
+      assert.equal((await call(c, { skill: "usage-pack" })).body.content, INDEX);
+      assert.equal(got.length, reads + 1, "read again though the row was looked at within the minute");
+    });
+  });
+
   test("KN3e the revision is of the text, not of the tool's row: an object changed before its row, or with its row write failed, is never paged as one text", async () => {
     const before = `# long\n${"步骤。".repeat(9000)}\n`;
     const after = `# long\n${"另外。".repeat(9000)}\n`;

@@ -70,7 +70,8 @@ export function resetKnowledgeCache(): void {
 /** The skill as it is now, with what is held of it while its row is unchanged; null when it cannot be read (gone, off, no files). */
 async function skillNow(toolId: number): Promise<Held | null> {
   const have = held.get(toolId);
-  if (have && Date.now() - have.checkedAt < knowledgeCache.ttlMs) return have;
+  // Held for at most `maxAgeMs` in all, and not looked at again within `ttlMs`: the older limit is the one that decides.
+  if (have && Date.now() - have.since < knowledgeCache.maxAgeMs && Date.now() - have.checkedAt < knowledgeCache.ttlMs) return have;
   const meta = await platformSkillMeta(toolId);
   if (!meta) {
     held.delete(toolId);

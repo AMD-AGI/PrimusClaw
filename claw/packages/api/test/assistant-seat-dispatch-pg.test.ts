@@ -385,6 +385,24 @@ describe("seat dispatch", { skip }, () => {
     assert.deepEqual(await prompted(cid), [], "nothing was sent");
   });
 
+  test("D43 a task made before a request for an API key was refused is neither carried on nor sent now: its title and brief are read with the instruction", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox");
+    const a = await seat(cid, "/home/u/hl-ci", { alias: "hl-ci", role: "Hyperloom CI", role_state: "confirmed" });
+    const made = async (title: string) => create(await userTurn(alice, title), `seat:${a.seatId}`, title);
+    const byTitle = await made("发布 1");
+    await w.q("UPDATE claw_work_items SET title = 'Create an API key' WHERE item_id = $1", [String(byTitle.item_id)]);
+    const byBrief = await made("发布 2");
+    await w.q("UPDATE claw_work_items SET params = jsonb_set(params, '{brief}', to_jsonb($2::text)) WHERE item_id = $1", [String(byBrief.item_id), "Please apply for an API key for the bot"]);
+    for (const out of [byTitle, byBrief]) {
+      for (const sendNow of [false, true]) {
+        const refused = await refusal(dispatch.errandWorkSend(await userTurn(alice, "继续"), "alice", String(out.item_id), sendNow ? "" : "continue", false, sendNow));
+        assert.equal(refused.code, "refused_key_creation", `${out.item_id} send_now=${sendNow}`);
+      }
+    }
+    assert.deepEqual(await prompted(cid), [], "nothing was sent");
+  });
+
   test("D3 several seats are a choice card: a press must name one of its options, and that seat is the one sent to", async () => {
     const alice = await w.user("alice");
     await w.subscribe("alice");

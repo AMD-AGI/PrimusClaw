@@ -945,6 +945,11 @@ async function releaseTurnSend(q: Querier, itemId: string, task: string, key: st
 export async function errandWorkSend(
   claims: AssistantTokenClaims, userId: string, itemId: string, text: string, newSession: boolean, sendNow = false,
 ): Promise<Record<string, unknown>> {
+  // A task made before a request for an API key was refused (`one-time-key.ts`) is not carried on, nor sent now: what it was asked for,
+  // its title and its brief, is read with the new instruction (`work_send` and `send_now` alike).
+  const own = (await db.query("SELECT title, params->>'brief' AS brief FROM claw_work_items WHERE item_id = $1 AND user_id = $2", [itemId, userId])).rows[0] as
+    { title?: string; brief?: string | null } | undefined;
+  if (own && asksForOneTimeKey(`${String(own.title ?? "")}\n${String(own.brief ?? "")}\n${text}`)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
   // Two calls to one task at once wait for each other. The same words in one turn: the second finds the first's claim (it went) or
   // none (it went nowhere, and the second tries for itself), so neither is told "already sent" of words that were not. Other words:
   // the second finds the task the first opened again and follows it up, rather than opening it again over the first's instruction.
