@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 )
@@ -196,6 +198,58 @@ func TestCandidateLifecycle(t *testing.T) {
 	mu.Unlock()
 	if got := o.Sweep(ctx); !reflect.DeepEqual(got, []string{"flaky"}) || o.current["flaky"].unreadable {
 		t.Fatalf("readable again: candidates = %v", got)
+	}
+}
+
+// TestEndedMetricIsBounded checks that an ended candidate is counted under the
+// bounded end reason label, not under the full end reason text.
+func TestEndedMetricIsBounded(t *testing.T) {
+	ranAt := time.Unix(0, 0)
+	sandboxes := map[string]Sandbox{"done": {ID: "done", State: runtimev1alpha1.SandboxRunning, RunningAt: ranAt}}
+	list := func(context.Context) ([]Sandbox, error) {
+		var out []Sandbox
+		for _, sb := range sandboxes {
+			out = append(out, sb)
+		}
+		return out, nil
+	}
+	activity := func(context.Context, string) ([]e2b.SandboxActivity, error) {
+		return []e2b.SandboxActivity{quiet()}, nil
+	}
+	o := New(Config{ConfirmSweeps: 1}, list, activity, func(context.Context, string, string) (*time.Duration, error) { return nil, nil }, nil)
+	o.started = ranAt
+	o.now = func() time.Time { return time.Unix(10_000, 0) }
+	ctx := context.Background()
+
+	o.Sweep(ctx)
+	before := testutil.ToFloat64(endedTotal.WithLabelValues("workload_finished"))
+	sandboxes["done"] = Sandbox{ID: "done", State: runtimev1alpha1.SandboxEnded,
+		EndReason: "workload_finished: workload sbx-done is being deleted: phase Stopped", EndedAt: time.Unix(9_990, 0)}
+	o.Sweep(ctx)
+	if got := testutil.ToFloat64(endedTotal.WithLabelValues("workload_finished")) - before; got != 1 {
+		t.Fatalf("workload_finished ended count increased by %v, want 1", got)
+	}
+}
+
+// TestEndReasonLabel checks that end reasons are reduced to a bounded set of labels.
+func TestEndReasonLabel(t *testing.T) {
+	for in, want := range map[string]string{
+		"killed":        "killed",
+		"missing":       "missing",
+		"reclaimed":     "reclaimed",
+		"create_failed": "create_failed",
+		"workload_finished: workload sbx-1 is being deleted: phase Stopped": "workload_finished",
+		"pending_timeout: not running after 300s":                           "pending_timeout",
+		"sandbox_create_failed: image pull failed":                          "sandbox_create_failed",
+		"sandbox_refused: admission denied":                                 "sandbox_refused",
+		"gone":                                                              "gone",
+		"not_judged":                                                        "not_judged",
+		"CapacityGone: node lost":                                           "other",
+		"":                                                                  "other",
+	} {
+		if got := endReasonLabel(in); got != want {
+			t.Errorf("endReasonLabel(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
