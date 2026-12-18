@@ -293,7 +293,8 @@ test("the list reads of the API's github server are kept whole up to their own b
 
 test("a page of knowledge_read is kept whole up to its own bound; the same text from any other tool at the generic cap", async () => {
   const { KNOWLEDGE_READ, KNOWLEDGE_READ_MAX_CHARS, fitsAsList } = await import("../src/agent/agent-loop.js");
-  const { KNOWLEDGE_PAGE_CHARS } = await import("@claw/protocol");
+  const { KNOWLEDGE_ENVELOPE_MAX_CHARS, KNOWLEDGE_PAGE_CHARS } = await import("@claw/protocol");
+  assert.equal(KNOWLEDGE_READ_MAX_CHARS, KNOWLEDGE_PAGE_CHARS + KNOWLEDGE_ENVELOPE_MAX_CHARS, "a page and the rest of an answer at its bound, as the API bounds them");
   assert.equal(KNOWLEDGE_READ, "mcp__assistant__knowledge_read");
   // What the tool answers: a page of at most KNOWLEDGE_PAGE_CHARS as the JSON spells it, with the file list beside it.
   const page = JSON.stringify({ ok: true, content: "p".repeat(KNOWLEDGE_PAGE_CHARS), files: ["f".repeat(80)] });

@@ -32,6 +32,12 @@ export type CiteSourceKind = (typeof CITE_SOURCE_KINDS)[number];
 export const KNOWLEDGE_READ_TOOL = "knowledge_read";
 /** The most characters of a knowledge skill's file one `knowledge_read` returns; a longer file is read in pages. */
 export const KNOWLEDGE_PAGE_CHARS = 12_000;
+/**
+ * What the rest of a `knowledge_read` answer may take, in the characters of its JSON: the skill's name, version and path, the file list
+ * (at most 30 paths, each at most 80 characters as JSON spells it), the addresses it may cite (at most 12 of at most 200 characters), the
+ * note and the revision. Brain keeps a page and this whole (`KNOWLEDGE_PAGE_CHARS` + this); the API bounds each part to it.
+ */
+export const KNOWLEDGE_ENVELOPE_MAX_CHARS = 8_000;
 
 /** The most sources one call cites; the rest are dropped as `over_cap`. */
 export const CITE_MAX_PER_CALL = 8;

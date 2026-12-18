@@ -27,7 +27,7 @@ import test, { after, before, beforeEach, describe } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ASSISTANT_MCP_SERVER, CITE_SOURCES_META, KNOWLEDGE_PAGE_CHARS } from "@claw/protocol";
+import { ASSISTANT_MCP_SERVER, CITE_SOURCES_META, KNOWLEDGE_ENVELOPE_MAX_CHARS, KNOWLEDGE_PAGE_CHARS } from "@claw/protocol";
 
 import { postgresSkipReason } from "./support/pg-cluster.js";
 import { startWorld, TOKEN_KEY, type World } from "./support/assistant-world.js";
@@ -269,10 +269,10 @@ describe("assistant: platform knowledge skills", { skip }, () => {
         assert.ok(pages > 1, `${path} is more than a page`);
         assert.match(first.body.more, /page=2/);
         let joined = first.body.content as string;
-        assert.ok(first.text.length <= KNOWLEDGE_PAGE_CHARS + 6000, `${first.text.length} characters of answer`);
+        assert.ok(first.text.length <= KNOWLEDGE_PAGE_CHARS + KNOWLEDGE_ENVELOPE_MAX_CHARS, `${first.text.length} characters of answer`);
         for (let p = 2; p <= pages; p++) {
           const next = await call(c, { skill: "usage-pack", path, page: p, revision: first.body.revision });
-          assert.ok(next.text.length <= KNOWLEDGE_PAGE_CHARS + 6000, `${next.text.length} characters of answer`);
+          assert.ok(next.text.length <= KNOWLEDGE_PAGE_CHARS + KNOWLEDGE_ENVELOPE_MAX_CHARS, `${next.text.length} characters of answer`);
           assert.equal(next.body.more === undefined, p === pages, "only the last page has no next");
           joined += next.body.content;
         }
@@ -287,28 +287,49 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     });
   });
 
-  test("KN2c the worst answer is within what Brain keeps whole: a full page, the longest file list and the longest cite list", async () => {
-    // The index of a skill with 40 files of 77-character paths (30 are listed) and 14 Doc lines of 200-character addresses (12 are
-    // sources), on a page whose other lines cost four a pair (a quote and a newline): the file list and the cite list at their bounds, in one page.
+  test("KN2c the worst answer is within what Brain keeps whole: a full page, every part of the rest at its bound", async () => {
+    const keep = KNOWLEDGE_PAGE_CHARS + KNOWLEDGE_ENVELOPE_MAX_CHARS;
+    // Every part made of the characters that cost most in JSON: a quote spends two. A name and a version at their bounds, file paths
+    // at 79 of 80 (40 are listed 30), 14 Doc lines of 200-character addresses (12 are sources), a path asked for at its bound.
     store.clear();
+    await w.q(`UPDATE tools SET name = $1, version = $2 WHERE id = 1`, ['"'.repeat(40), '"'.repeat(20)]);
     const files: Record<string, string> = {};
-    for (let i = 0; i < 39; i++) files[`references/${String(i).padStart(2, "0")}-${"x".repeat(60)}.md`] = "x";
+    for (let i = 0; i < 39; i++) files[`references/${String(i).padStart(2, "0")}-${'"'.repeat(31)}.md`] = "x";
+    // Paths of 57 characters that spell 97 in JSON: under 80 characters long, over 80 as the answer spells them, and not listed.
+    for (let i = 0; i < 5; i++) files[`references/z${i}-${'"'.repeat(40)}.md`] = "x";
     const address = (i: number): string => {
       const head = `${DOCS}p${String(i).padStart(2, "0")}/`;
       return head + "a".repeat(200 - head.length);
     };
     const docLines = Array.from({ length: 14 }, (_, i) => `Doc: ${address(i)}`).join("\n");
-    await pack(1, "usage-pack", "d", { ...files, "SKILL.md": `${docLines}\n${'"\n'.repeat(2_250)}` });
-    await asRouter(alice, async (c) => {
-      const r = await call(c, { skill: "usage-pack" });
-      assert.equal(r.body.pages, 1, "the page holds it whole");
-      assert.equal(r.body.files.length, 30);
-      assert.equal(r.body.files_not_listed, 10);
-      assert.equal(r.body.cite.length, 12, "at most 12 pages");
-      assert.ok(r.body.cite.every((u: string) => u.length <= 200));
-      assert.ok(r.text.length <= KNOWLEDGE_PAGE_CHARS + 6000, `${r.text.length} characters of answer`);
-      assert.equal((r.meta?.[CITE_SOURCES_META] as unknown[]).length, 12, "the sources are the pages it lists");
+    const longPath = `references/${'"'.repeat(93)}.md`;
+    await pack(1, "unused", "d", {
+      ...files, "SKILL.md": `${docLines}\n${'"\n'.repeat(2_250)}`,
+      [longPath]: `${docLines}\n${'"\n'.repeat(8_000)}`,
     });
+    await w.q(`UPDATE tools SET name = $1, version = $2 WHERE id = 1`, ['"'.repeat(40), '"'.repeat(20)]);
+    knowledge.resetKnowledgeCache();
+    await asRouter(alice, async (c) => {
+      const index = await call(c, { skill: '"'.repeat(40) });
+      assert.equal(index.body.pages, 1, "the page holds it whole");
+      assert.equal(index.body.files.length, 30);
+      assert.equal(index.body.files_not_listed, 16, "40 of the quoted paths and 5 and the index: 16 of 45 files are not listed");
+      assert.ok(index.body.files.every((f: string) => !f.includes('"'.repeat(40))), "a path that is too long as JSON spells it is not listed");
+      assert.equal(index.body.cite.length, 12, "at most 12 pages");
+      assert.ok(index.body.cite.every((u: string) => u.length <= 200));
+      assert.equal(index.body.version, '"'.repeat(20));
+      assert.ok(index.text.length <= keep, `${index.text.length} characters of answer, ${keep} kept`);
+      assert.equal((index.meta?.[CITE_SOURCES_META] as unknown[]).length, 12, "the sources are the pages it lists");
+      // The same, on the first of several pages of a file whose path is as long as a path may be: echoed in path and in more.
+      const long = await call(c, { skill: '"'.repeat(40), path: longPath });
+      assert.ok(long.body.pages > 1 && long.body.more.includes(JSON.stringify(longPath)));
+      assert.ok(long.text.length <= keep, `${long.text.length} characters of answer, ${keep} kept`);
+      // One character more and the path is refused, as a name too long is not offered and a path too long is not listed.
+      assert.equal((await call(c, { skill: '"'.repeat(40), path: `references/${'"'.repeat(94)}.md` })).body.error, "invalid_arguments");
+    });
+    await w.q(`UPDATE tools SET name = $1 WHERE id = 1`, ['"'.repeat(41)]);
+    knowledge.resetKnowledgeCache();
+    assert.ok(!(listOf((await routerTask(alice)).prompt) ?? "").includes('"'.repeat(41)), "a name past its bound is not offered");
   });
 
   test("KN4b what a process holds of one skill is bounded: the oldest files go first and the one just read stays", async () => {
