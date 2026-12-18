@@ -4,10 +4,11 @@
 /**
  * A task that asks for a key a system shows only once, when it is created (an API key), is never an item (`router-read-v19`): the
  * worker would create it in the user's name and the key's plaintext would be in the conversation, which a group may read and which
- * keeps what is said in it. `work_create` and `work_send` refuse such a task, whatever it is said to be for, as they refuse a task that
- * reads ~/.ssh (`discipline.ts`), and the router says where the user creates the key themselves. The words are matched, not the
- * meaning: a request put in other words is left to the router's own rule (`ROUTER_SECRETS_RULE`) and to the card the user presses
- * before any write of a worker runs.
+ * keeps what is said in it. Every way the router hands text to something that acts refuses such a task, whatever it is said to be for, as
+ * `work_create` refuses a task that reads ~/.ssh (`discipline.ts`): `work_create` (the sandbox and a seat), `work_send`, `devenv_send`
+ * and the card for it when pressed (`executeSend`, which a seat's errand also goes through), and `trigger_create`. The router then says
+ * where the user creates the key themselves. The words are matched, not the meaning: a request put in other words is left to the
+ * router's own rule (`ROUTER_SECRETS_RULE`) and to the card the user presses before any write of a worker runs.
  */
 
 /** What a key is called, in English and Chinese. */
