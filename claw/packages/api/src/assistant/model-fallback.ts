@@ -108,7 +108,7 @@ const bindingNow = (): BindingText => ({
 /**
  * What the user is told of a turn run again on the fallback model, in the language of what they wrote. The router's is a reminder, said
  * once (`reminderKey`): why the key was refused, which model answered instead and that its answers may differ, that binding is done once
- * and that this reminder is not repeated, then the steps the deployment gives and the address, or the address alone. An item's says which item runs
+ * and that this reminder is not normally repeated, then the steps the deployment gives and the address, or the address alone. An item's says which item runs
  * again on which model, and where to bind.
  */
 export function notice(whose: Whose, refusal: KeyRefusal, from: string | null, to: string, words: string, binding: BindingText = bindingNow()): string {
@@ -128,8 +128,8 @@ export function notice(whose: Whose, refusal: KeyRefusal, from: string | null, t
       ? `\n${zh ? "绑定步骤：" : "To bind it:"}\n${steps}${url ? `\n${url}` : ""}`
       : url ? `\n${zh ? `${cure}即可使用 ${was}：` : `${cure} to use ${was}:`}\n${url}` : "";
     return zh
-      ? `${why}，用不了 ${was}，这条消息改用 ${to} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。${where}`
-      : `${why[0].toUpperCase()}${why.slice(1)}, so ${was} could not answer; ${to} handled this message instead, and its answers may differ. Bind it once; this reminder is not repeated.${where}`;
+      ? `${why}，用不了 ${was}，这条消息改用 ${to} 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。${where}`
+      : `${why[0].toUpperCase()}${why.slice(1)}, so ${was} could not answer; ${to} handled this message instead, and its answers may differ. Bind it once; this reminder is not normally repeated.${where}`;
   }
   return zh
     ? `#${whose.seq} 用 ${was} 时被拒：${why}。已改用 ${to} 重新运行。${url ? `${cure}再说一次即可改回 ${was}：\n${url}` : ""}`

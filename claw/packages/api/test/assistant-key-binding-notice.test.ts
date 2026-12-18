@@ -24,16 +24,16 @@ const none = { url: "", steps: "", stepsZh: "" };
 test("KB1 the router's reminder says why, which model answered and that binding is done once, then how", () => {
   const en = (b: object, refusal: "missing" | "invalid" = "missing", from: string | null = "model-a") => notice(ROUTER, refusal, from, "model-b", "hello", { ...none, ...b });
   const zh = (b: object, refusal: "missing" | "invalid" = "missing", from: string | null = "model-a") => notice(ROUTER, refusal, from, "model-b", "你好", { ...none, ...b });
-  const lead = "Your key has no APIM key bound, so model-a could not answer; model-b handled this message instead, and its answers may differ. Bind it once; this reminder is not repeated.";
+  const lead = "Your key has no APIM key bound, so model-a could not answer; model-b handled this message instead, and its answers may differ. Bind it once; this reminder is not normally repeated.";
   assert.equal(en({}), lead, "no address and no steps: nothing to say how");
   assert.equal(en({ url: URL_ }), `${lead}\nUpload an APIM key to use model-a:\n${URL_}`, "the address alone, as before");
   assert.equal(en({ steps: "1. Install the suite.\n2. Paste the key." }), `${lead}\nTo bind it:\n1. Install the suite.\n2. Paste the key.`);
   assert.equal(en({ url: URL_, steps: "1. Install the suite." }), `${lead}\nTo bind it:\n1. Install the suite.\n${URL_}`);
-  assert.equal(en({ url: URL_ }, "invalid"), "The APIM key bound to your key is invalid or expired, so model-a could not answer; model-b handled this message instead, and its answers may differ. Bind it once; this reminder is not repeated."
+  assert.equal(en({ url: URL_ }, "invalid"), "The APIM key bound to your key is invalid or expired, so model-a could not answer; model-b handled this message instead, and its answers may differ. Bind it once; this reminder is not normally repeated."
     + `\nUpload a valid APIM key to use model-a:\n${URL_}`);
   assert.match(en({}, "missing", null), /so the default model could not answer/);
 
-  const zhLead = "你的 key 还没有绑定 APIM Key，用不了 model-a，这条消息改用 model-b 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。";
+  const zhLead = "你的 key 还没有绑定 APIM Key，用不了 model-a，这条消息改用 model-b 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。";
   assert.equal(zh({}), zhLead);
   assert.equal(zh({ url: URL_ }), `${zhLead}\n上传 APIM Key 后即可使用 model-a：\n${URL_}`);
   assert.equal(zh({ url: URL_, steps: "1. Install the suite." }), `${zhLead}\n绑定步骤：\n1. Install the suite.\n${URL_}`, "no Chinese steps written: the plain ones");

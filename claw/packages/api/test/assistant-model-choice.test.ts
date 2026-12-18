@@ -567,7 +567,7 @@ describe("assistant model choice", { skip }, () => {
       const says = await w.q("SELECT text FROM claw_assistant_says WHERE user_id = 'alice' ORDER BY created_at");
       assert.equal(says.length, 1, says.map((s) => s.text).join(" | "));
       assert.equal(says[0].text,
-        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
+        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
         "the router runs on the deployment's model, which its session does not name");
       const [queued] = await w.pending(alice.routerSid);
       assert.equal(queued?.content, "为什么没有回答我？", "the user's message, queued again");
@@ -605,7 +605,7 @@ describe("assistant model choice", { skip }, () => {
     assert.equal(await refuse(alice, "为什么没有回答我？", APIM_401), "rerun");
     const first = await said("alice");
     assert.deepEqual(first, [
-      `你的 key 还没有绑定 APIM Key，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
+      `你的 key 还没有绑定 APIM Key，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
     ]);
     // The second and third messages are run again as the first was, and are told nothing more.
     assert.equal(await refuse(alice, "再问一次", APIM_403), "rerun");
@@ -619,12 +619,12 @@ describe("assistant model choice", { skip }, () => {
     assert.equal(await refuse(alice, "once more", APIM_401_INVALID), "rerun");
     const afterInvalid = await said("alice");
     assert.equal(afterInvalid.length, 2);
-    assert.equal(afterInvalid[1], `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`);
+    assert.equal(afterInvalid[1], `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`);
 
     // Another user is told, in their language, with the plain steps.
     assert.equal(await refuse(bob, "why is nothing answering?", APIM_401), "rerun");
     assert.deepEqual(await said("bob"), [
-      `Your key has no APIM key bound, so the default model could not answer; ${GLM} handled this message instead, and its answers may differ. Bind it once; this reminder is not repeated.\nTo bind it:\n1. Open the page below.\n2. Upload your APIM key.\nhttps://console.example.com/llm-gateway`,
+      `Your key has no APIM key bound, so the default model could not answer; ${GLM} handled this message instead, and its answers may differ. Bind it once; this reminder is not normally repeated.\nTo bind it:\n1. Open the page below.\n2. Upload your APIM key.\nhttps://console.example.com/llm-gateway`,
     ]);
 
     // Once told is once delivered, or once within the day a subscription can still be handed it: a reminder stored more than a day ago
@@ -719,7 +719,7 @@ describe("assistant model choice", { skip }, () => {
       const says = await w.q("SELECT text FROM claw_assistant_says WHERE user_id = 'alice' ORDER BY created_at");
       assert.equal(says.length, 1, says.map((s) => s.text).join(" | "));
       assert.equal(says[0].text,
-        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
+        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
         "the router runs on the deployment's model, which its session does not name");
       const [queued] = await w.pending(alice.routerSid);
       assert.equal(queued?.content, "为什么没有回答我？", "the user's message, queued again");
