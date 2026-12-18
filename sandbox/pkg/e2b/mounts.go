@@ -50,8 +50,9 @@ type Mount struct {
 // createMounts returns the directories a create mounts, ordered by path, from
 // the body field mounts or the mountsMetadata key. It answers 400 invalid_sandbox when both
 // are set, when an entry is malformed, when there are more than
-// maxCreateMounts, when a path is runtimeDir or lies under it, and when one
-// path equals or contains another.
+// maxCreateMounts, when a path is runtimeDir or lies under it, when a path is
+// a system directory, lies under one or contains one
+// (grant.SystemPathOverlapping), and when one path equals or contains another.
 func createMounts(body CreateBody) ([]Mount, error) {
 	requested := body.Mounts
 	if raw := body.Metadata[mountsMetadata]; raw != "" {
@@ -77,6 +78,9 @@ func createMounts(body CreateBody) ([]Mount, error) {
 		}
 		if m.Path == runtimeDir || strings.HasPrefix(m.Path, runtimeDir+"/") {
 			return nil, invalidMounts("mount path " + m.Path + " is the sandbox runtime's directory " + runtimeDir + " or lies under it")
+		}
+		if s := grant.SystemPathOverlapping(m.Path); s != "" {
+			return nil, invalidMounts("mount path " + m.Path + " is the system directory " + s + ", lies under it or contains it")
 		}
 		if m.Mode != "" && m.Mode != mountModeReadOnly && m.Mode != mountModeReadWrite {
 			return nil, invalidMounts("mount mode " + strconv.Quote(m.Mode) + " of " + m.Path + " is neither ro nor rw")

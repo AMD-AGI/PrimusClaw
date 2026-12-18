@@ -76,6 +76,12 @@ func TestCreateMounts(t *testing.T) {
 		{Mounts: many},
 		{Mounts: []CreateMount{{Path: "/shared/bin"}}},
 		{Mounts: []CreateMount{{Path: "/shared/bin/tools", Mode: "rw"}}},
+		{Mounts: []CreateMount{{Path: "/etc"}}},
+		{Mounts: []CreateMount{{Path: "/etc/ssl"}}},
+		{Mounts: []CreateMount{{Path: "/var", Mode: "rw"}}},
+		{Mounts: []CreateMount{{Path: "/var/lib/kubelet"}}},
+		{Mounts: []CreateMount{{Path: "/root/x", Mode: "rw"}}},
+		{Metadata: map[string]string{mountsMetadata: "/shared/a,/tmp/t:rw"}},
 		{Metadata: map[string]string{mountsMetadata: "/shared/a:rw:ro"}},
 		{Metadata: map[string]string{mountsMetadata: "/shared/a,,/shared/b"}},
 		{Metadata: map[string]string{mountsMetadata: "/shared/a;/shared/b"}},
@@ -83,8 +89,9 @@ func TestCreateMounts(t *testing.T) {
 		_, err := createMounts(body)
 		wantOp(t, err, http.StatusBadRequest, "invalid_sandbox")
 	}
-	// The directory above the runtime's own and a sibling of it are mounted.
-	for _, dir := range []string{"/shared", "/shared/binaries"} {
+	// The directory above the runtime's own and a sibling of it are mounted, and so is a
+	// directory whose name starts with a system directory's.
+	for _, dir := range []string{"/shared", "/shared/binaries", "/etcd", "/variable/lib"} {
 		if _, err := createMounts(CreateBody{Mounts: []CreateMount{{Path: dir}}}); err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
