@@ -496,7 +496,7 @@ export class ToolRouter {
     // First, before any branch below can reach a sandbox, a server or a peer:
     // the schemas the model was given are advice, and this is the enforcement.
     if (this.toolAllowlist && !this.toolAllowlist.allows(name)) {
-      return refuse(outcome, toolNotAllowedMessage(name));
+      return refuse(outcome, this.toolAllowlist.notAllowedMessage?.(name) ?? toolNotAllowedMessage(name));
     }
     // A research report is checked against its own sources before it is delivered, and only the checked text goes on
     // (`cite-check.ts`); the model is told what the check found before what the tool answered.

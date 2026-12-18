@@ -3018,7 +3018,7 @@ class AgentLoopRunner {
   ): Promise<boolean> {
     const allowlist = this.opts.toolAllowlist;
     if (!allowlist || allowlist.allows(toolName)) return false;
-    const reason = toolNotAllowedMessage(toolName);
+    const reason = allowlist.notAllowedMessage?.(toolName) ?? toolNotAllowedMessage(toolName);
     this.totalToolCalls++;
     this.errorCount++;
     this.toolCallsByName[toolName] = (this.toolCallsByName[toolName] || 0) + 1;

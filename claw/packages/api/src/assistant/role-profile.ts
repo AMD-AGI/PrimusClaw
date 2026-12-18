@@ -64,6 +64,7 @@ import { applyRouterTurnSpeed, streamTextOn } from "./router-speed.js";
 import { routerCite } from "./citations.js";
 import { routerSkillParts } from "./skill-tools.js";
 import { routerKnowledgeParts } from "./knowledge.js";
+import { withAssistantDeniedTools } from "./denied-tools.js";
 import { knowledgeHelp, knowledgeOn } from "./knowledge-setting.js";
 import { renderNowState, routerClock } from "./now.js";
 import { lastServedModel, renderOwnModelState, routerTurnModel } from "./own-model.js";
@@ -532,6 +533,8 @@ export async function applySessionRoleToTask(task: Record<string, unknown>, sess
     }, "assistant.worker_turn");
   }
 
+  // The tools no assistant session has, the router's and its workers' alike (`denied-tools.ts`): Brain does not offer them and refuses a call.
+  task.tools_denied = withAssistantDeniedTools(task.tools_denied);
   // Replaces a server of the same name that the request carried: the user's own session config must not
   // be able to point the assistant at another address.
   task.mcp_servers = {

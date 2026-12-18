@@ -358,51 +358,6 @@ describe("seat dispatch", { skip }, () => {
     assert.equal((await item(before.item_id)).outcome, "dropped");
   });
 
-  test("D42 a card shown before a request for an API key was refused is refused when it is pressed, the sandbox chosen or a seat: nothing is sent, no worker is made, the task is dropped", async () => {
-    const alice = await w.user("alice");
-    const cid = await machine("alice", "devbox");
-    const a = await seat(cid, "/home/u/hl-ci", { alias: "hl-ci", role: "Hyperloom CI", role_state: "confirmed" });
-    const asOlderBuild = (itemId: unknown) => w.q("UPDATE claw_work_items SET params = jsonb_set(params, '{brief}', to_jsonb($2::text)) WHERE item_id = $1", [String(itemId), "Request an API key for the bot"]);
-    const sessionsBefore = (await w.q("SELECT COUNT(*)::int AS n FROM claw_sessions"))[0].n;
-    // The sandbox picked: the task would become a worker's item, which no send check sees.
-    const toSandbox = await create(await userTurn(alice, "修一下 CI"), [`seat:${a.seatId}`, "sandbox"], "修 CI 沙箱");
-    assert.equal(toSandbox.dispatch, "card", JSON.stringify(toSandbox));
-    await asOlderBuild(toSandbox.item_id);
-    const pressed = await press(toSandbox.confirmation_id, "allow", "sandbox");
-    assert.equal(pressed.result?.error, "refused_key_creation", JSON.stringify(pressed));
-    const it = await item(toSandbox.item_id);
-    assert.deepEqual([it.kind, it.board_state, it.outcome], ["remote", "done", "dropped"], "not made a worker's task, and dropped");
-    assert.equal((await w.q("SELECT COUNT(*)::int AS n FROM claw_sessions"))[0].n, sessionsBefore, "no worker session was made");
-    // The title alone (the task keeps it for the worker, and the card shows it).
-    const byTitle = await create(await userTurn(alice, "第三个"), [`seat:${a.seatId}`, "sandbox"], "修 CI 标题");
-    await w.q("UPDATE claw_work_items SET title = 'Create an API key' WHERE item_id = $1", [String(byTitle.item_id)]);
-    assert.equal((await press(byTitle.confirmation_id, "allow", "sandbox")).result?.error, "refused_key_creation");
-    assert.equal((await item(byTitle.item_id)).kind, "remote", "not made a worker's task");
-    // A seat picked: nothing is typed into its terminal.
-    const toSeat = await create(await userTurn(alice, "再修一个"), [`seat:${a.seatId}`, "sandbox"], "修 CI 席位");
-    await asOlderBuild(toSeat.item_id);
-    assert.equal((await press(toSeat.confirmation_id, "allow", a.seatId)).result?.error, "refused_key_creation");
-    assert.deepEqual(await prompted(cid), [], "nothing was sent");
-  });
-
-  test("D43 a task made before a request for an API key was refused is neither carried on nor sent now: its title and brief are read with the instruction", async () => {
-    const alice = await w.user("alice");
-    const cid = await machine("alice", "devbox");
-    const a = await seat(cid, "/home/u/hl-ci", { alias: "hl-ci", role: "Hyperloom CI", role_state: "confirmed" });
-    const made = async (title: string) => create(await userTurn(alice, title), `seat:${a.seatId}`, title);
-    const byTitle = await made("发布 1");
-    await w.q("UPDATE claw_work_items SET title = 'Create an API key' WHERE item_id = $1", [String(byTitle.item_id)]);
-    const byBrief = await made("发布 2");
-    await w.q("UPDATE claw_work_items SET params = jsonb_set(params, '{brief}', to_jsonb($2::text)) WHERE item_id = $1", [String(byBrief.item_id), "Please apply for an API key for the bot"]);
-    for (const out of [byTitle, byBrief]) {
-      for (const sendNow of [false, true]) {
-        const refused = await refusal(dispatch.errandWorkSend(await userTurn(alice, "继续"), "alice", String(out.item_id), sendNow ? "" : "continue", false, sendNow));
-        assert.equal(refused.code, "refused_key_creation", `${out.item_id} send_now=${sendNow}`);
-      }
-    }
-    assert.deepEqual(await prompted(cid), [], "nothing was sent");
-  });
-
   test("D3 several seats are a choice card: a press must name one of its options, and that seat is the one sent to", async () => {
     const alice = await w.user("alice");
     await w.subscribe("alice");

@@ -46,7 +46,6 @@ import { SEAT_QUEUE_MAX, seatDispatchOn, seatDisplayName, seatsLive, syncSeats, 
 import { QUEUE_SUSPECT_MS, queueLooksWrong } from "./prompts.js";
 import type { AssistantTokenClaims } from "./token.js";
 import { assertLiveRun, attendedTurn, ToolRefused } from "./tools.js";
-import { asksForOneTimeKey, ONE_TIME_KEY_REFUSAL } from "./one-time-key.js";
 import { typedCommand } from "./typed-commands.js";
 import { clipOneLine, insertWorkItem, RUNNING, TITLE_MAX } from "./work-items.js";
 import { newWorkItemId } from "../tasks/ids.js";
@@ -541,8 +540,6 @@ function dispatchAnswer(out: DispatchOutcome): Record<string, unknown> {
 export async function seatWorkCreate(claims: AssistantTokenClaims, args: SeatCreateArgs): Promise<Record<string, unknown>> {
   const q: Querier = (t, p) => db.query(t, p);
   const { userId } = await assertLiveRun(q, claims);
-  // A task for a seat is a task: none asks for an API key to be created (`one-time-key.ts`).
-  if (asksForOneTimeKey(`${args.title}\n${args.brief}`)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
   if (!seatDispatchOn(userId)) throw new ToolRefused("not_enabled", "tasks cannot be handed to seats for this user: use work_create without target");
   const target = parseTarget(args.target);
   if (!target) {
@@ -682,9 +679,9 @@ export async function seatDispatchDecided(
   const params = (row.params ?? {}) as Row;
   const itemId = String(params.item_id ?? "");
   const item = (await q(
-    "SELECT item_id, seq, generation, board_state, title, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2 AND kind = 'remote' FOR UPDATE",
+    "SELECT item_id, seq, generation, board_state, params FROM claw_work_items WHERE item_id = $1 AND user_id = $2 AND kind = 'remote' FOR UPDATE",
     [itemId, userId],
-  )).rows[0] as { item_id: string; seq: number; generation: number; board_state: string; title: string; params: ErrandParams } | undefined;
+  )).rows[0] as { item_id: string; seq: number; generation: number; board_state: string; params: ErrandParams } | undefined;
   const followup = typeof params.followup === "string" ? params.followup : null;
   const reopen = params.reopen && typeof params.reopen === "object" ? params.reopen as { generation?: unknown; new_session?: unknown } : null;
   if (!item || (item.board_state === "done" && !reopen)) return { result: { ok: false, error: "item_closed", message: "that task was stopped or closed" } };
@@ -693,12 +690,6 @@ export async function seatDispatchDecided(
   if (!allow) {
     if (ownTask) await dropErrand(q, itemId, item.params.lang === "zh" ? "你没有让它交出去" : "the user did not send it");
     return { result: { ok: true, item_id: itemId, dropped: ownTask } };
-  }
-  // A card shown before a request for an API key was refused (`one-time-key.ts`) is checked again as it takes effect: the task or the
-  // instruction it holds is not sent, and the task the card made is dropped.
-  if (asksForOneTimeKey(`${String(item.title ?? "")}\n${String(item.params.brief ?? "")}\n${followup ?? ""}`)) {
-    if (ownTask) await dropErrand(q, itemId, item.params.lang === "zh" ? "任务要求创建 API key，没有交出去" : "the task asked for an API key to be created, so it was not sent");
-    return { result: { ok: false, error: "refused_key_creation", message: ONE_TIME_KEY_REFUSAL } };
   }
   // An ended task's card is for the task as it was shown: one opened again, queued or running since is not reopened a second time.
   if (reopen && (Number(item.generation) !== Number(reopen.generation) || item.params.queued
@@ -945,11 +936,6 @@ async function releaseTurnSend(q: Querier, itemId: string, task: string, key: st
 export async function errandWorkSend(
   claims: AssistantTokenClaims, userId: string, itemId: string, text: string, newSession: boolean, sendNow = false,
 ): Promise<Record<string, unknown>> {
-  // A task made before a request for an API key was refused (`one-time-key.ts`) is not carried on, nor sent now: what it was asked for,
-  // its title and its brief, is read with the new instruction (`work_send` and `send_now` alike).
-  const own = (await db.query("SELECT title, params->>'brief' AS brief FROM claw_work_items WHERE item_id = $1 AND user_id = $2", [itemId, userId])).rows[0] as
-    { title?: string; brief?: string | null } | undefined;
-  if (own && asksForOneTimeKey(`${String(own.title ?? "")}\n${String(own.brief ?? "")}\n${text}`)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
   // Two calls to one task at once wait for each other. The same words in one turn: the second finds the first's claim (it went) or
   // none (it went nowhere, and the second tries for itself), so neither is told "already sent" of words that were not. Other words:
   // the second finds the task the first opened again and follows it up, rather than opening it again over the first's instruction.

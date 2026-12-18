@@ -39,7 +39,6 @@ import { markUntrustedRead, turnMessage } from "./inbound.js";
 import { ERRAND_CLIENT, inRemoteSessionOrder, langOf, noteErrandPrompt, noteRemotePrompt, remoteEventMark, remoteWorkerSessionId, type RemoteLang } from "./remote-items.js";
 import type { AssistantTokenClaims } from "./token.js";
 import { assertLiveRun, attendedTurn, ToolRefused } from "./tools.js";
-import { asksForOneTimeKey, ONE_TIME_KEY_REFUSAL } from "./one-time-key.js";
 import { typedCommand } from "./typed-commands.js";
 import { inertMd } from "./inert-md.js";
 
@@ -1318,9 +1317,6 @@ export async function executeSend(
    */
   opts: { errandItemId?: string; parkPermissions?: boolean; queueBehind?: boolean } = {},
 ): Promise<SendOutcome> {
-  // The instruction of a card the person pressed and of a task for a seat alike: none asks for an API key to be created, whose plaintext
-  // the agent's own session and the conversation would hold (`one-time-key.ts`).
-  if (asksForOneTimeKey(text)) return { ok: false, error: "refused_key_creation", message: ONE_TIME_KEY_REFUSAL };
   let plan = asked;
   {
     const prior = await priorSend(userId, plan, cmdId, opts.errandItemId);
@@ -1461,8 +1457,6 @@ export async function devenvSend(claims: AssistantTokenClaims, args: DevenvSendA
   const text = typeof args.text === "string" ? args.text.trim() : "";
   if (!text) throw new ToolRefused("invalid_arguments", "devenv_send needs text: the instruction as the user said it");
   if (Array.from(text).length > SEND_TEXT_MAX) throw new ToolRefused("invalid_arguments", `the instruction is at most ${SEND_TEXT_MAX} characters`);
-  // No card is put to the user for it (`executeSend` refuses it again when a card is pressed).
-  if (asksForOneTimeKey(text)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
   const q: Querier = (t, p) => db.query(t, p);
   const { userId } = await assertLiveRun(q, claims);
   const message = await turnMessage(q, claims.sid, claims.mid);

@@ -637,6 +637,14 @@ export interface ExecuteRequest {
   /** Tool name allow-list applied on top of plugin_tools (script-mode hardening). */
   tools_allowlist?: string[];
   /**
+   * Tools this run never has, each an exact tool name (`mcp__<server>__<tool>`) with what a call of it is answered: the model is not
+   * offered the tool, and a call of it (a stale transcript, a sub-agent) is refused with that text and nothing runs. Held with
+   * `tools_allowlist` where both are given (a tool must be allowed by the list and not denied). The API sets it on every assistant
+   * turn, the router's and the workers it starts, for the tools such a session must not run whoever asks (`assistant/denied-tools.ts`).
+   * Absent or empty: nothing is denied.
+   */
+  tools_denied?: Record<string, string>;
+  /**
    * `true`: this run will almost certainly use its sandbox, so Brain starts opening it when the run starts, beside the first model
    * call, instead of when the first tool asks for it. A run that then never asks gives it back the way any run does at its end (parked
    * for the session's next message, or reclaimed if it was still being created). Brain ignores it where it opens the sandbox up front

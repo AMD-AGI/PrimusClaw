@@ -39,7 +39,6 @@ import { assistantPluginId } from "./read-tools.js";
 import { requestedItemOf, requesterViewOf, routerView, type RequesterView } from "./requester-view.js";
 import { parseReport } from "./report.js";
 import { disciplineAnywhere, disciplineOn, readyWithoutRefs, secretReadRefusal, secretReadTarget } from "./discipline.js";
-import { asksForOneTimeKey, ONE_TIME_KEY_REFUSAL } from "./one-time-key.js";
 import { resolveUserLlmKey } from "../llm/key-source.js";
 import {
   assertAllowedModel, isAllowedModel, modelAnswer, modelChoiceOn, ModelChoiceRefused, modelParams, resolveItemModel, writeModelPrefs, type ResolvedModel,
@@ -482,8 +481,6 @@ export async function workCreate(
   const created = await inTransaction(async (query) => {
     const q = { query };
     const { userId } = await assertLiveRun(query, claims);
-    // Nor one that would create an API key, whose plaintext would be in the conversation (`one-time-key.ts`), whoever's router it is.
-    if (asksForOneTimeKey(`${title}\n${brief}`)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
     // A task that would read the user's keys or credentials is never an item, whatever it is said to be for (`discipline.ts`).
     if (disciplineOn(userId)) {
       const secret = secretReadTarget(`${title}\n${brief}`);
@@ -572,7 +569,6 @@ export async function workSend(
   // send_now: a task of a seat that waits for its terminal, typed into it now because the user said not to wait; no text of its own.
   const sendNow = args.send_now === true;
   if (!text && !sendNow) throw new ToolRefused("invalid_arguments", "work_send needs text");
-  if (asksForOneTimeKey(text)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
   // A task handed to one of the user's seats: sent to it under the same say as handing it over (`seat-dispatch.ts`).
   {
     const owner = await assistantUser(claims.sid);
@@ -599,8 +595,7 @@ export async function workSend(
     const { userId } = await assertLiveRun(query, claims);
     const item = found(await resolveWorkItem(query, userId, args.item_id, { forUpdate: true }));
     // A review's session takes input only from the person (`acting-turns.ts`), and a review changes by its parameters.
-    const own = (await query("SELECT kind, title FROM claw_work_items WHERE item_id = $1", [item.item_id])).rows[0] as { kind?: string; title?: string } | undefined;
-    const kind = own?.kind;
+    const kind = (await query("SELECT kind FROM claw_work_items WHERE item_id = $1", [item.item_id])).rows[0]?.kind;
     if (kind === "review") {
       throw new ToolRefused("review_item", "a review takes no instructions: use review_restart to change how it runs, or work_stop to stop it");
     }
@@ -608,12 +603,6 @@ export async function workSend(
     if (kind === "remote") {
       throw new ToolRefused("remote_item", "this item is an agent on the user's machine: send it another instruction with devenv_send, target = its session");
     }
-    // An item made before a request for an API key was refused (`one-time-key.ts`) is not carried on with a generic instruction: what it
-    // was asked for, its title and the first words its worker was given, is read as well.
-    const asked = (await query(
-      "SELECT COALESCE(prompt, input->>'prompt', '') AS prompt FROM claw_tasks WHERE session_id = $1 ORDER BY created_at LIMIT 1", [item.worker_session_id],
-    )).rows[0]?.prompt;
-    if (asksForOneTimeKey(`${String(own?.title ?? "")}\n${String(asked ?? "").slice(0, 20_000)}`)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
     // The same words already sent to this item in this router turn are a replayed call. Asked of the item's own log,
     // not of the queue: the queue's key is gone once the message has been handed to a run.
     const replayed = await query(

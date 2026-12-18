@@ -58,7 +58,6 @@ import { assertLiveRun } from "./tools.js";
 import { CITE_MAX_PER_CALL, KNOWLEDGE_PAGE_CHARS, KNOWLEDGE_READ_TOOL, citeSourcesAsked } from "@claw/protocol";
 import { knowledgeMeta, knowledgeRead } from "./knowledge.js";
 import { knowledgeOn } from "./knowledge-setting.js";
-import { asksForOneTimeKey, ONE_TIME_KEY_REFUSAL } from "./one-time-key.js";
 
 /** `sources` given as one string that is a JSON-encoded list: that list (`citeSourcesAsked`); any other value as it came. */
 function encodedList(v: unknown): unknown {
@@ -369,8 +368,6 @@ function registerJobWatchTools(mcp: McpServer, claims: AssistantTokenClaims): vo
 async function workCreateWatching(
   claims: AssistantTokenClaims, args: { title: string; brief: string; repo?: unknown; model?: string; target?: unknown; new_session?: boolean },
 ): Promise<Record<string, unknown>> {
-  // Before either path: a task for a seat is a task too (`one-time-key.ts`).
-  if (asksForOneTimeKey(`${args.title}\n${args.brief}`)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
   // A task for one of the user's seats (`seat-dispatch.ts`); a target that names none is refused there too.
   if (args.target !== undefined) {
     const target = parseTarget(args.target);

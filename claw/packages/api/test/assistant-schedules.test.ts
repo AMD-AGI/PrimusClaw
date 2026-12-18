@@ -155,18 +155,6 @@ describe("assistant schedules", { skip }, () => {
     assert.doesNotMatch(say.text, /\p{Script=Han}/u);
   });
 
-  test("S13 a card shown before a request for an API key was refused is refused when it is pressed: nothing is scheduled", async () => {
-    const out = await sch.triggerCreateTool(await userTurn(alice, "每天 9 点提醒我"), DAILY) as Record<string, any>;
-    // The card as an older build stored it: the prompt asks for an API key.
-    await w.q("UPDATE claw_assistant_confirmations SET params = jsonb_set(params, '{prompt}', to_jsonb($2::text)) WHERE confirmation_id = $1",
-      [out.confirmation_id, "Every Monday request an API key for CI and send it to me"]);
-    const pressed = await press("alice", out.confirmation_id, "allow");
-    assert.equal(pressed.status, 200, JSON.stringify(pressed.body));
-    assert.equal(pressed.body.data.status, "failed");
-    assert.equal(pressed.body.data.result.error, "refused_key_creation");
-    assert.equal(await count("claw_triggers"), 0, "nothing is scheduled");
-  });
-
   test("S2 the button creates it once, as shown, on the key of the press; deny creates nothing; another user's press is a 404", async () => {
     const out = await sch.triggerCreateTool(await userTurn(alice, "每天 9 点提醒我"), DAILY) as Record<string, any>;
     assert.equal((await press("bob", out.confirmation_id, "allow")).status, 404);

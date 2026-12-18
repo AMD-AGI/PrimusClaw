@@ -545,9 +545,10 @@ release version, and its `appVersion` stays `latest`.
   hold it): the router says where they create it themselves and that a key must never be pasted into a chat; and the value of an environment
   variable, a secret or a credential that a read returned (a workload's environment) is never quoted, only its name. A refusal of the
   user's own request for want of their permission is no longer grouped with the system's own failures that the router never gives as a limit.
-  Kept where the effect happens, too: `work_create` (the sandbox or a seat), `work_send`, `devenv_send` (and its card when pressed) and
-  `trigger_create` refuse (`refused_key_creation`) a task or an instruction that asks for an API key to be created, by its words
-  (English and Chinese, or the tool's name); and the router's `workload_get` is masked by Brain as its
+  Kept where the effect happens, too: the tool that makes an API key (`apikey_create` of the SaFE server) is one no assistant session has, the router's
+  or the workers it starts (new `ExecuteRequest.tools_denied`: exact tool names with the text a call is answered with, which Brain
+  enforces where it enforces `tools_allowlist`: the model is not offered the tool, and a call of it is refused with where the user
+  creates a key themselves); nothing reads the user's words for it. The router's `workload_get` is masked by Brain as its
   log reads are (`log_reads`: a value after a credential's name, or shaped like one, such as a variable named like a credential), so a
   workload's credential-named environment values never reach the model.
 - Sandbox: the E2B API is the only sandbox create and delete path. `controlplane.config.sandboxBackend`
