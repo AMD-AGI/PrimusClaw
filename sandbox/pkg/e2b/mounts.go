@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -46,8 +47,8 @@ type Mount struct {
 	ReadWrite bool   `json:"readWrite,omitempty"`
 }
 
-// createMounts returns the directories a create mounts, from the body field
-// mounts or the mountsMetadata key. It answers 400 invalid_sandbox when both
+// createMounts returns the directories a create mounts, ordered by path, from
+// the body field mounts or the mountsMetadata key. It answers 400 invalid_sandbox when both
 // are set, when an entry is malformed, when there are more than
 // maxCreateMounts, when a path is runtimeDir or lies under it, and when one
 // path equals or contains another.
@@ -87,12 +88,21 @@ func createMounts(body CreateBody) ([]Mount, error) {
 		}
 		out = append(out, Mount{Path: m.Path, ReadWrite: m.Mode == mountModeReadWrite})
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
 }
 
 // pathsOverlap reports whether two clean absolute paths are equal or one contains the other.
 func pathsOverlap(a, b string) bool {
-	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+	return a == b || pathUnder(a, b) || pathUnder(b, a)
+}
+
+// pathUnder reports whether the clean absolute path p lies under dir. The root contains every other path.
+func pathUnder(p, dir string) bool {
+	if dir == "/" {
+		return p != "/"
+	}
+	return strings.HasPrefix(p, dir+"/")
 }
 
 // invalidMounts is the 400 error of a malformed mount list.

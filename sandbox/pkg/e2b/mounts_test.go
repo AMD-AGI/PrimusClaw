@@ -93,6 +93,37 @@ func TestCreateMounts(t *testing.T) {
 	if _, err := createMounts(CreateBody{Mounts: []CreateMount{{Path: "/shared/a"}, {Path: "/shared/a-b", Mode: "rw"}}}); err != nil {
 		t.Fatalf("siblings: %v", err)
 	}
+	// The mounts are ordered by path, whatever the order of the request.
+	for _, body := range []CreateBody{
+		{Mounts: []CreateMount{{Path: "/shared/tickets/t-1", Mode: "rw"}, {Path: "/shared/models"}}},
+		{Metadata: map[string]string{mountsMetadata: "/shared/tickets/t-1:rw,/shared/models"}},
+	} {
+		if got, err := createMounts(body); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%+v: mounts = %+v, err = %v", body, got, err)
+		}
+	}
+}
+
+// TestPathsOverlap checks equal paths and a path under another overlap, the
+// root contains every path, and siblings do not overlap.
+func TestPathsOverlap(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"/a", "/a", true},
+		{"/a", "/a/b", true},
+		{"/", "/a", true},
+		{"/", "/a/b", true},
+		{"/", "/", true},
+		{"/a", "/b", false},
+		{"/a", "/a-b", false},
+		{"/a/b", "/a/c", false},
+	} {
+		if pathsOverlap(c.a, c.b) != c.want || pathsOverlap(c.b, c.a) != c.want {
+			t.Fatalf("pathsOverlap(%q, %q) != %v", c.a, c.b, c.want)
+		}
+	}
 }
 
 // TestIdentityKeyCreateWithMounts checks that an identity key mounts
@@ -135,6 +166,11 @@ func TestIdentityKeyCreateWithMounts(t *testing.T) {
 	again, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl", Mounts: mounts, Metadata: md})
 	if err != nil || again.SandboxID != first.SandboxID {
 		t.Fatalf("replay with the same mounts: id=%s err=%v", again.SandboxID, err)
+	}
+	reordered := []CreateMount{mounts[1], mounts[0]}
+	again, _, err = plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl", Mounts: reordered, Metadata: md})
+	if err != nil || again.SandboxID != first.SandboxID {
+		t.Fatalf("replay with the same mounts in another order: id=%s err=%v", again.SandboxID, err)
 	}
 	for _, other := range []CreateBody{
 		{TemplateID: "off-tpl", Metadata: md},
