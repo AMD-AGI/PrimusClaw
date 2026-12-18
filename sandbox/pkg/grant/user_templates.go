@@ -33,6 +33,8 @@ type UserTemplate struct {
 	UserID    string
 	Public    bool
 	GPUs      int32
+	// StorageOff reports a template that sets workspaceStorage off.
+	StorageOff bool
 }
 
 // TemplateNotFound is the 404 error for a template id that names no usable template.
@@ -56,10 +58,11 @@ func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, 
 		return UserTemplate{}, TemplateNotFound(name)
 	}
 	out := UserTemplate{
-		Name:      ci.Name,
-		Workspace: workspace,
-		UserID:    ci.Labels[TemplateUserLabel],
-		Public:    ci.Labels[TemplatePublicLabel] == "true",
+		Name:       ci.Name,
+		Workspace:  workspace,
+		UserID:     ci.Labels[TemplateUserLabel],
+		Public:     ci.Labels[TemplatePublicLabel] == "true",
+		StorageOff: ci.Spec.Template.WorkspaceStorageMode() == runtimev1alpha1.WorkspaceStorageOff,
 	}
 	if ci.Spec.GPU != nil && ci.Spec.GPU.Count > 0 {
 		out.GPUs = int32(ci.Spec.GPU.Count)

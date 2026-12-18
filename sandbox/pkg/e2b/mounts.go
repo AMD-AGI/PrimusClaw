@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+package e2b
+
+import (
+	"net/http"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
+)
+
+// mountsMetadata lists directories of the workspace a create mounts, as
+// path:mode entries separated by commas. It has the effect of the body field mounts.
+const mountsMetadata = metadataPrefix + "mounts"
+
+// Mount modes of a create. An empty mode is mountModeReadOnly.
+const (
+	mountModeReadOnly  = "ro"
+	mountModeReadWrite = "rw"
+)
+
+// maxCreateMounts is the number of directories one create may mount.
+const maxCreateMounts = 8
+
+// mountPathPattern is an absolute path of segments made of letters, digits, '.', '_' and '-'.
+var mountPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
+
+// CreateMount is one directory of the workspace mounted into the sandbox at the same path.
+type CreateMount struct {
+	Path string `json:"path"`
+	// Mode is "ro" or "rw"; empty is "ro".
+	Mode string `json:"mode,omitempty"`
+}
+
+// Mount is one admitted directory of a create.
+type Mount struct {
+	Path      string `json:"path"`
+	ReadWrite bool   `json:"readWrite,omitempty"`
+}
+
+// createMounts returns the directories a create mounts, from the body field
+// mounts or the mountsMetadata key. It answers 400 invalid_sandbox when both
+// are set, when an entry is malformed, when there are more than
+// maxCreateMounts, and when one path equals or contains another.
+func createMounts(body CreateBody) ([]Mount, error) {
+	requested := body.Mounts
+	if raw := body.Metadata[mountsMetadata]; raw != "" {
+		if len(requested) > 0 {
+			return nil, invalidMounts("set mounts in the body or in metadata " + mountsMetadata + ", not both")
+		}
+		for _, entry := range strings.Split(raw, ",") {
+			dir, mode, _ := strings.Cut(strings.TrimSpace(entry), ":")
+			requested = append(requested, CreateMount{Path: dir, Mode: mode})
+		}
+	}
+	if len(requested) == 0 {
+		return nil, nil
+	}
+	if len(requested) > maxCreateMounts {
+		return nil, invalidMounts("at most " + strconv.Itoa(maxCreateMounts) + " mounts, got " + strconv.Itoa(len(requested)))
+	}
+	out := make([]Mount, 0, len(requested))
+	for _, m := range requested {
+		if !mountPathPattern.MatchString(m.Path) || path.Clean(m.Path) != m.Path {
+			return nil, invalidMounts("mount path " + strconv.Quote(m.Path) +
+				" must be a clean absolute path of letters, digits, '.', '_', '-' and '/'")
+		}
+		if m.Mode != "" && m.Mode != mountModeReadOnly && m.Mode != mountModeReadWrite {
+			return nil, invalidMounts("mount mode " + strconv.Quote(m.Mode) + " of " + m.Path + " is neither ro nor rw")
+		}
+		for _, other := range out {
+			if m.Path == other.Path || strings.HasPrefix(m.Path, other.Path+"/") || strings.HasPrefix(other.Path, m.Path+"/") {
+				return nil, invalidMounts("mounts " + other.Path + " and " + m.Path + " overlap")
+			}
+		}
+		out = append(out, Mount{Path: m.Path, ReadWrite: m.Mode == mountModeReadWrite})
+	}
+	return out, nil
+}
+
+// invalidMounts is the 400 error of a malformed mount list.
+func invalidMounts(message string) error {
+	return grant.Op(http.StatusBadRequest, "invalid_sandbox", message)
+}
+
+// checkMounts refuses mounts with 403 mounts_not_allowed for a grant key, and
+// for a template that is not a user template with workspaceStorage off.
+func checkMounts(who caller, tpl resolvedTemplate) error {
+	switch {
+	case !who.owner:
+		return grant.Op(http.StatusForbidden, "mounts_not_allowed", "a grant key may not request mounts; use a SaFE API key")
+	case !tpl.User:
+		return grant.Op(http.StatusForbidden, "mounts_not_allowed", "template "+tpl.ID+" is not a user template")
+	case !tpl.StorageOff:
+		return grant.Op(http.StatusForbidden, "mounts_not_allowed", "template "+tpl.ID+" does not set workspaceStorage off")
+	}
+	return nil
+}
+
+// formatMounts renders mounts as the mountsMetadata value.
+func formatMounts(mounts []Mount) string {
+	entries := make([]string, 0, len(mounts))
+	for _, m := range mounts {
+		mode := mountModeReadOnly
+		if m.ReadWrite {
+			mode = mountModeReadWrite
+		}
+		entries = append(entries, m.Path+":"+mode)
+	}
+	return strings.Join(entries, ",")
+}

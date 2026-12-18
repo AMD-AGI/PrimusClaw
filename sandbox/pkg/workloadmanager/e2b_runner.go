@@ -35,6 +35,9 @@ func (s *Server) Create(ctx context.Context, req e2b.CreateRequest) (e2b.CreateR
 	if req.SandboxID == "" || req.Namespace == "" || req.TemplateID == "" {
 		return e2b.CreateResult{}, fmt.Errorf("sandbox id, template, and namespace are required")
 	}
+	if len(req.Mounts) > 0 && s.workloads == nil {
+		return e2b.CreateResult{}, fmt.Errorf("%w: mounts need SaFE workloads", e2b.ErrCreateRefused)
+	}
 	now := time.Now()
 	ttl := s.cfg.DefaultTTL
 	if req.Timeout > 0 {

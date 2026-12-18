@@ -115,6 +115,14 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Agent Sandbox: a create can mount directories of its workspace into the sandbox, each read-only or read-write, with `mounts`
+  in the REST body (`[{"path": "/shared/models", "mode": "ro"}, {"path": "/shared/tickets/t-1", "mode": "rw"}]`) or metadata
+  `agent-sandbox.io/mounts` (`/shared/models:ro,/shared/tickets/t-1:rw`). It needs a SaFE API key and a user template with
+  `workspaceStorage: "off"` (`403 mounts_not_allowed` otherwise); at most 8 clean absolute paths, none inside another
+  (`400 invalid_sandbox`). SaFE admits only directories under a `hostpath` volume the workspace mounts into sandboxes
+  (`422 sandbox_refused` otherwise). The read-write paths reach SaFE as the Workload annotation
+  `primus-safe.workload.hostpath.readwrite`, which needs a SaFE that reads it (AMD-AGI/Primus-SaFE#1122): an earlier one mounts
+  every path read-only.
 - Claw: the session's `sandboxStatus` event with `status: "failed"` that Brain publishes when a sandbox workload ends after it was
   usable (a pinged sandbox, or an idle one found by the expiry or the background probe) always carries a new boolean, `disrupted`:
   `true` when SaFE says the platform took the pod away (node lost, preemption, drain, a node-pressure eviction), `false` when SaFE's

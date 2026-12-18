@@ -5,6 +5,7 @@ package workloadmanager
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -684,6 +685,77 @@ func TestWorkloadObjectCarriesTheWorkspaceStorageMode(t *testing.T) {
 	ci.Spec.Template.WorkspaceStorage = "readonly"
 	if _, err := workloadObject(sandboxID, req, ci); err == nil || !strings.Contains(err.Error(), "none of on, off and readOnly") {
 		t.Fatalf("misspelt mode: err=%v", err)
+	}
+}
+
+// The mounts of a create become the Workload's host paths, and the read-write
+// ones are listed in SaFE's annotation. A create with read-only mounts only
+// sets no annotation, and mounts on a template whose workspace storage is not
+// off, or that has hostPath volumes of its own, are refused.
+func TestWorkloadObjectCarriesTheMountsOfACreate(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "dc-dev-cpu", Role: "e2b", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "gr-1", OwnerKey: true,
+		Mounts: []e2b.Mount{{Path: "/shared/models"}, {Path: "/shared/tickets/t-1", ReadWrite: true}}}
+	storageOff := func() *runtimev1alpha1.CodeInterpreter {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+		return ci
+	}
+	obj, err := workloadObject(sandboxID, req, storageOff())
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "hostpath")
+	if !reflect.DeepEqual(paths, []string{"/shared/models", "/shared/tickets/t-1"}) {
+		t.Fatalf("hostpath = %v", paths)
+	}
+	annotations := obj.GetAnnotations()
+	if annotations[hostPathReadWriteAnnotation] != `["/shared/tickets/t-1"]` || annotations[useWorkspaceStorageAnnotation] != "false" {
+		t.Fatalf("annotations = %v", annotations)
+	}
+	if hostPathReadWriteAnnotation != "primus-safe.workload.hostpath.readwrite" {
+		t.Fatalf("the read-write annotation is SaFE's name and must match it: %s", hostPathReadWriteAnnotation)
+	}
+
+	readOnly := req
+	readOnly.Mounts = []e2b.Mount{{Path: "/shared/models"}}
+	obj, err = workloadObject(sandboxID, readOnly, storageOff())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := obj.GetAnnotations()[hostPathReadWriteAnnotation]; found {
+		t.Fatalf("read-only mounts set %s", hostPathReadWriteAnnotation)
+	}
+
+	for _, mode := range []runtimev1alpha1.WorkspaceStorageMode{"", runtimev1alpha1.WorkspaceStorageOn, runtimev1alpha1.WorkspaceStorageReadOnly} {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = mode
+		if _, err := workloadObject(sandboxID, req, ci); err == nil || !strings.Contains(err.Error(), "mounts need a template with workspaceStorage off") {
+			t.Fatalf("storage %q: err=%v", mode, err)
+		}
+	}
+	withVolume := storageOff()
+	withVolume.Spec.Template.Volumes = []corev1.Volume{{Name: "template-mount-0",
+		VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/shared/team/jit-cache"}}}}
+	if _, err := workloadObject(sandboxID, req, withVolume); err == nil || !strings.Contains(err.Error(), "no hostPath volumes") {
+		t.Fatalf("template with a hostPath volume: err=%v", err)
+	}
+}
+
+// SaFE's admission denial of a Workload is a refusal only for a create with mounts.
+func TestMountsRefused(t *testing.T) {
+	gr := schema.GroupResource{Group: "amd.com", Resource: "workloads"}
+	denied := apierrors.NewForbidden(gr, "sbx-1", errors.New("the hostpath is not declared by workspace lab"))
+	withMounts := e2b.CreateRequest{Mounts: []e2b.Mount{{Path: "/etc", ReadWrite: true}}}
+	if !mountsRefused(withMounts, denied) || !mountsRefused(withMounts, apierrors.NewBadRequest("overlap")) {
+		t.Fatal("a denied Workload with mounts is not a refusal")
+	}
+	if mountsRefused(e2b.CreateRequest{}, denied) {
+		t.Fatal("a denied Workload without mounts is a refusal")
+	}
+	if mountsRefused(withMounts, apierrors.NewServiceUnavailable("down")) || mountsRefused(withMounts, errors.New("timeout")) {
+		t.Fatal("an unavailable API server is a refusal")
 	}
 }
 

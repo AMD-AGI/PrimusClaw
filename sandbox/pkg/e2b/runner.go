@@ -74,6 +74,8 @@ type CreateRequest struct {
 	Cluster *ClusterPlan
 	// SSHAuthorizedKey is the authorized_keys line the cluster SSH roles trust.
 	SSHAuthorizedKey string
+	// Mounts are directories of the workspace mounted into the sandbox at the same path.
+	Mounts []Mount
 }
 
 // CreateResult is the running sandbox address.

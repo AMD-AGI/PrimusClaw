@@ -427,7 +427,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. A synchronous create can ask for at most the Router's maximum wait less 60 seconds (see [Synchronous create](#synchronous-create)). The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
-- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
+- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, mounts and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
 - An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
@@ -455,6 +455,36 @@ The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets in `s
 
 - A malformed value (not a quantity, zero or negative, a GPU count that is not a whole number) returns `400 invalid_sandbox`.
 - Any override on a template without `overrides`, on a sealed template, or outside what `overrides` allows returns `403 override_not_allowed`.
+
+### Mounts
+
+A create mounts directories of its workspace into the sandbox with `mounts` in the REST body, or with metadata `agent-sandbox.io/mounts`. Both have the same effect; a create sets one of them.
+
+```json
+{
+  "templateID": "<template-id>",
+  "mounts": [
+    { "path": "/shared/models", "mode": "ro" },
+    { "path": "/shared/tickets/t-1", "mode": "rw" }
+  ]
+}
+```
+
+```python
+sbx = Sandbox.create(
+    "<template-id>",
+    metadata={"agent-sandbox.io/mounts": "/shared/models:ro,/shared/tickets/t-1:rw"},
+    request_timeout=900,
+)
+```
+
+- Each directory is mounted at the same path as on the node. `mode` is `ro` (the default) or `rw`. The metadata value is a comma-separated list of `path` or `path:mode`.
+- A path is absolute and clean, and its segments use letters, digits, `.`, `_` and `-`. A create mounts at most 8 directories, and no path may equal or contain another. Otherwise the create returns `400 invalid_sandbox`.
+- Only a SaFE API key may request mounts, on a user template with `workspaceStorage: "off"`. A grant key, a template of a grant or of the owner policy, and a user template with any other `workspaceStorage` get `403 mounts_not_allowed`.
+- Every path must be a directory a `hostpath` volume of the workspace mounts into sandboxes, or a directory under one, and a `rw` path must be under a volume that is not read-only. SaFE checks this when it admits the Workload; a create it refuses returns `422 sandbox_refused` with SaFE's reason. A `rw` mount is not available in an external workspace.
+- The control plane passes the paths to SaFE as the Workload `hostpath` list and the `rw` paths as the annotation `primus-safe.workload.hostpath.readwrite`. SaFE mounts the volume's directory and reaches each path through `subPath`.
+- The sandbox detail and list report the mounts of a sandbox as metadata `agent-sandbox.io/mounts`, in the `path:mode` form.
+- The directories are not created, sized or cleaned up by the platform, and sandboxes of one caller that mount the same directory share it.
 
 ### Metadata keys
 

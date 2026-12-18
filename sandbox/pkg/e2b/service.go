@@ -184,6 +184,8 @@ type CreateBody struct {
 	Topology *CreateTopology `json:"topology,omitempty"`
 	// Privileged requests a privileged sandbox, as metadata agent-sandbox.io/privileged "true" does.
 	Privileged bool `json:"privileged"`
+	// Mounts are directories of the workspace mounted into the sandbox, as metadata agent-sandbox.io/mounts lists them.
+	Mounts []CreateMount `json:"mounts,omitempty"`
 }
 
 // wantsPrivileged reports whether the create body requests a privileged sandbox.
@@ -302,12 +304,13 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 		return resolvedTemplate{}, grant.TemplateNotFound(id)
 	}
 	return resolvedTemplate{
-		ID:        ut.Name,
-		Alias:     ut.Name,
-		GPUs:      ut.GPUs,
-		Pending:   defaultPendingWait,
-		Workspace: ut.Workspace,
-		User:      true,
+		ID:         ut.Name,
+		Alias:      ut.Name,
+		GPUs:       ut.GPUs,
+		Pending:    defaultPendingWait,
+		Workspace:  ut.Workspace,
+		User:       true,
+		StorageOff: ut.StorageOff,
 	}, nil
 }
 
@@ -444,6 +447,7 @@ type createPlan struct {
 	tpl        resolvedTemplate
 	workspace  string
 	privileged bool
+	mounts     []Mount
 	cluster    *ClusterPlan
 	overrides  overrideValues
 	extras     workloadExtras
@@ -497,6 +501,14 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 			return deny(err)
 		}
 	}
+	if plan.mounts, err = createMounts(body); err != nil {
+		return deny(err)
+	}
+	if len(plan.mounts) > 0 {
+		if err := checkMounts(who, plan.tpl); err != nil {
+			return deny(err)
+		}
+	}
 	if plan.cluster, err = planCluster(plan.tpl, body); err != nil {
 		return deny(err)
 	}
@@ -545,12 +557,15 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 	return plan, nil
 }
 
-// createKeys copies the caller metadata and adds the signing key of a sealed
-// template and the cluster kind and sealed SSH key of a cluster.
+// createKeys copies the caller metadata and adds the mounts of the create, the
+// signing key of a sealed template and the cluster kind and sealed SSH key of a cluster.
 func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata map[string]string) (createKeys, error) {
 	out := createKeys{metadata: make(map[string]string, len(callerMetadata)+1)}
 	for key, value := range callerMetadata {
 		out.metadata[key] = value
+	}
+	if len(plan.mounts) > 0 {
+		out.metadata[mountsMetadata] = formatMounts(plan.mounts)
 	}
 	if plan.tpl.Sealed {
 		publicKey, key, err := newSigningIdentity()
@@ -611,6 +626,7 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		Cluster:               p.cluster,
 		SSHAuthorizedKey:      keys.sshAuthorized,
 		Privileged:            p.privileged,
+		Mounts:                p.mounts,
 	}
 }
 
