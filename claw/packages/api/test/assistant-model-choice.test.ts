@@ -26,6 +26,8 @@
  *       is invalid and where to upload a valid one, and a re-run refused the same way says so instead of asking them to say it again
  *   F7  the reminder to bind the key is said once per user and kind of refusal, with the deployment's steps: every refused router turn of
  *       the user is run again, an item's notice is its own, and another user or another kind of refusal is told
+ *   F8  "told" is the silent sweep's: for a user with a channel, a reminder shown in their session but never delivered (its outbox
+ *       row dropped) is said again after a day; one still being retried is not; for a user no channel takes, the session counts
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -662,6 +664,38 @@ describe("assistant model choice", { skip }, () => {
     const afterItem = await said("alice");
     assert.equal(afterItem.length, routerSays + 1);
     assert.match(afterItem[routerSays], new RegExp(`^#${made.seq} was refused on ${SONNET}`));
+  });
+
+  test("F8 a user with a channel whose reminder was shown in the session but never delivered is told again; the session counts only where no channel takes it", async () => {
+    const carol = await w.user("carol");
+    await w.subscribe("carol");
+    const refuse = async (content: string) => {
+      const turn = await userTurn(carol, content);
+      await w.closeRun(turn.task_id, "failed", "agent_error", 0);
+      return fb.rerunOnFallback({ sessionId: carol.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText: APIM_401 }, w.sayDeps);
+    };
+    const reminders = async (): Promise<number> => (await w.q("SELECT COUNT(*)::int AS n FROM claw_assistant_says WHERE user_id = 'carol'"))[0].n;
+    assert.equal(await refuse("one"), "rerun");
+    assert.equal(await reminders(), 1);
+    const [row] = await w.q("SELECT say_id::text AS say_id, session_id FROM claw_assistant_says WHERE user_id = 'carol'");
+    assert.ok(row.session_id, "it was shown in the assistant's session, as every reminder is");
+    assert.equal((await w.q("SELECT COUNT(*)::int AS n FROM claw_notification_outbox WHERE event_id = $1", [row.say_id]))[0].n, 1, "and queued for the channel");
+    // A day on, the channel's delivery still being retried: told.
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '25 hours' WHERE user_id = 'carol'");
+    assert.equal(await refuse("two"), "rerun");
+    assert.equal(await reminders(), 1, "queued for the channel and not given up: told");
+    // The delivery given up, though the session showed it: the channel never got it, so it is said again (once).
+    await w.q("UPDATE claw_notification_outbox SET dropped_at = NOW() WHERE event_id = $1", [row.say_id]);
+    assert.equal(await refuse("three"), "rerun");
+    assert.equal(await reminders(), 2, "shown in the session, but their channel takes the say and never got it: said again");
+    assert.equal(await refuse("four"), "rerun");
+    assert.equal(await reminders(), 2, "and then once");
+    // A user no channel takes is told by the session.
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '25 hours' WHERE user_id = 'carol'");
+    await w.q("UPDATE claw_notification_outbox SET dropped_at = NOW() WHERE dropped_at IS NULL");
+    await w.q("UPDATE claw_notification_subscriptions SET enabled = FALSE WHERE owner_user_id = 'carol'");
+    assert.equal(await refuse("five"), "rerun");
+    assert.equal(await reminders(), 2, "no channel takes it, and the session showed it: told");
   });
 
   test("F6 a turn Brain ended with the refusal's code, its text the sentence the user was told, runs again and is told as F5 is", async () => {

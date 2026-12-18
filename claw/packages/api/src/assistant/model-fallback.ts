@@ -30,7 +30,9 @@
  * Only with model choice on (`modelChoiceOn`) and a fallback model on the allow-list; otherwise this asks nothing of the database.
  */
 import pino from "pino";
-import { CLAW_ASSISTANT_KEY_BINDING_STEPS, CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH, CLAW_ASSISTANT_KEY_BINDING_URL } from "../config.js";
+import {
+  CLAW_ASSISTANT_KEY_BINDING_STEPS, CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH, CLAW_ASSISTANT_KEY_BINDING_URL, CLAW_NOTIFICATIONS_ENABLED,
+} from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { queuedMessageId } from "../tasks/chat-run.js";
 import { detectLanguage } from "./language.js";
@@ -38,6 +40,7 @@ import { drainSessionIfIdle, queueServerMessage, type QueuedServerMessage } from
 import { fallbackModel, modelChoiceOn } from "./model-choice.js";
 import { keyRefusalOf, keyRefusalOfEnd, type KeyRefusal } from "./key-refusal.js";
 import { recordSystemNotice, UNSENT_SAY_HOURS, type SayDeps } from "./outbound.js";
+import { told } from "./silent-sweep.js";
 import { deterministicEventId } from "../notifications/outbox.js";
 import { queueReviewFirstTurnAgain } from "./review-items.js";
 import { redactStoredText } from "@claw/utils";
@@ -148,18 +151,21 @@ export const REMINDER_GENERATIONS_MAX = 5;
 
 /**
  * The key to store the router's reminder under for this user and kind of refusal, or null when they are told: a reminder that was
- * delivered to a channel or shown in their assistant's session (a user with no channel is told there, as the silent sweep counts it),
- * or that was stored lately enough for a subscription that comes to still be handed it (`UNSENT_SAY_HOURS`, as the delivery
+ * told as the silent sweep counts it (`told`: delivered; or still queued for a channel and being retried; or shown in their assistant's
+ * session when no channel of theirs takes it, so that a channel whose delivery failed is not told by the session), or that was stored
+ * lately enough for a subscription that comes to still be handed it (`UNSENT_SAY_HOURS`, as the delivery
  * retries last). A reminder stored longer ago that reached nobody is said again, under the next generation's key, so that "once" is
  * once told and not once stored: a user with no channel for a day does not go without it for good.
  */
-export async function freshReminderKey(userId: string, refusal: KeyRefusal, q: Querier = (t, p) => db.query(t, p)): Promise<string | null> {
+export async function freshReminderKey(
+  userId: string, refusal: KeyRefusal, q: Querier = (t, p) => db.query(t, p), notifications: boolean = CLAW_NOTIFICATIONS_ENABLED,
+): Promise<string | null> {
   const whose: Whose = { kind: "router", ownerId: userId };
   for (let generation = 0; generation < REMINDER_GENERATIONS_MAX; generation += 1) {
     const key = reminderKey(whose, refusal, "", "", generation);
     const said = (await q(
-      `SELECT (delivered_at IS NOT NULL OR session_id IS NOT NULL) AS delivered, created_at > NOW() - make_interval(hours => $2) AS recent
-         FROM claw_assistant_says WHERE say_id = $1`,
+      `SELECT (${told(notifications)}) AS delivered, s.created_at > NOW() - make_interval(hours => $2) AS recent
+         FROM claw_assistant_says s WHERE s.say_id = $1`,
       [deterministicEventId("assistant.notice", userId, key), UNSENT_SAY_HOURS],
     )).rows[0] as { delivered: boolean; recent: boolean } | undefined;
     if (!said) return key;
