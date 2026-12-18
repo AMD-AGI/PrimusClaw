@@ -53,6 +53,9 @@ export const ROUTER_LOG_READS: Readonly<Record<string, Readonly<Record<string, s
   safe: {
     workload_logs: "limit", workload_events: "limit", workload_pod_logs: "tail_lines", node_pod_logs: "tail_lines",
     node_reboot_logs: "limit", cluster_logs: "tail_lines", workload_pod_containers: "",
+    // A workload's own record, whose environment a job's owner filled: credential-shaped values in it are masked before the router reads them,
+    // and the router's rule is that it names a variable and never states its value (`ROUTER_SECRETS_RULE`).
+    workload_get: "",
   },
 };
 /** The lines or entries a router turn's log read asks for: the end of a log, where a failure is. */

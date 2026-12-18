@@ -330,7 +330,10 @@ export const ROUTER_PARTIAL_READ_RULE = "- A lookup that is not all of what the 
 /**
  * What a router turn does about secrets (router-read-v19): a key a system shows only once, when it is created, is never made for the
  * user through the chat (a worker's report, and the conversation, would hold its plaintext, and a group's members read it), and the
- * value of an environment variable or a credential that a read returned is never quoted.
+ * value of an environment variable or a credential that a read returned is never quoted. The rule is also kept where the effect
+ * happens: `work_create` and `work_send` refuse a task that asks for such a key (`one-time-key.ts`), and a workload's record is masked
+ * like a log before the router reads it (`ROUTER_LOG_READS`: a value after a credential's name, a credential's shape). What a mask
+ * cannot know (a value no name or shape marks) is what the sentence asks of the router.
  */
 export const ROUTER_SECRETS_RULE = "- Secrets never go through this chat. A key, token or password that a system shows only once, when it is created (an API key), is "
   + "not created for the user: do not start a work item for it, and do not call a tool that creates one (apikey_create): say where they create it themselves, "
