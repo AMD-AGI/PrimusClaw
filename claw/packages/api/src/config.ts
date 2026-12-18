@@ -1054,6 +1054,12 @@ export const CLAW_ASSISTANT_REVIEW_MODEL = env("CLAW_ASSISTANT_REVIEW_MODEL");
 export const CLAW_FALLBACK_MODEL = env("CLAW_FALLBACK_MODEL");
 // Where a user binds the key the gateway asked for, named in the notice of a turn run again on the fallback model. Optional.
 export const CLAW_ASSISTANT_KEY_BINDING_URL = env("CLAW_ASSISTANT_KEY_BINDING_URL");
+// The steps to bind that key, in the operator's words (a page, a tool to install, a button), said once to a user whose router turn was run again
+// on the fallback model, before the address above (`assistant/model-fallback.ts`). One text for every language, and a second for a user answered in
+// Chinese: that one is used for them when it is set. At most 600 characters each, line breaks kept. Empty (the default): the notice says to upload
+// the key at the address, and nothing more.
+export const CLAW_ASSISTANT_KEY_BINDING_STEPS = env("CLAW_ASSISTANT_KEY_BINDING_STEPS");
+export const CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH = env("CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH");
 // The deployment's default model as Brain reads it (the same shared setting): what a turn runs on when nothing names one.
 export const ASSISTANT_DEPLOYMENT_MODEL = env("DEFAULT_MODEL");
 // The address Brain reaches this API at; the assistant MCP service is served under it.
