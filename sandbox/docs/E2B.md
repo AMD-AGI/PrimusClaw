@@ -374,7 +374,7 @@ Log lines of the observer:
 
 Candidates are kept in memory: after a controlplane restart or leader change, a candidate is reported again once it has been observed idle for its idle duration.
 
-The Router exports `sandbox_idle_seconds` (per sandbox, labelled by `sandbox_id`, `user_id` and `template`), `sandbox_idle_candidates`, `sandbox_idle_candidates_total`, `sandbox_idle_candidates_resumed_total` (by `reason`), `sandbox_idle_candidates_ended_total` (by `reason`) and `sandbox_idle_read_failures` on `/metrics`.
+The Router exports `sandbox_idle_seconds` (per sandbox, labelled by `sandbox_id`, `user_id` and `template`), `sandbox_idle_candidates`, `sandbox_idle_candidates_total`, `sandbox_idle_candidates_resumed_total` (by `reason`), `sandbox_idle_candidates_ended_total` (by the end reason code, `other` for an unknown one) and `sandbox_idle_read_failures` on `/metrics`.
 
 ## Privileged sandboxes
 
