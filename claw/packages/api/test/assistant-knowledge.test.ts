@@ -14,6 +14,8 @@
  *       add up to it; the pages of the `Doc:` lines come back in `_meta` as sources, only under the skill's prefix and nowhere else
  *   KN3 what is refused: a file the skill does not list, a path that leaves the skill, a file that is not text, a page past the last,
  *       two skills and none named, a skill gone or switched off, the object store failing (and what it said stays unsaid), an ended turn
+ *   KN3b a skill whose owner pointed its location at another tool's files, or at the bucket's root, is not read, and nothing outside
+ *       its own directory is asked of the store
  *   KN4 a skill updated in the marketplace is read as it is now once the held copy is looked at again; nothing is read twice before
  *   KN5 with the deployment naming no skill the router's server has no tool and its turn no source server (the setting is read at import,
  *       so the pieces it reaches are asked with it off); with one, the tool is registered and classified
@@ -340,6 +342,41 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     const worker = await w.workerTurn(item.itemId);
     await assert.rejects(knowledge.knowledgeRead(worker as never, {}), /for the router, not the worker/);
     await assert.rejects(knowledge.knowledgeRead({ ...worker, role: "observer" } as never, {}), /for the router, not the observer/);
+  });
+
+  test("KN3b a tool whose location lies outside its own directory of the bucket is not read, and the store is never asked for what is outside", async () => {
+    store.set("plugins/3/v1/skills/ok-pack/SKILL.md", "# ok\n");
+    const tool3 = (config: object) => w.q(
+      `INSERT INTO tools (id, type, name, version, description, config, status) VALUES (3, 'skill', 'tool-three', '1.0.0', 'three', $1::jsonb, 'active')
+       ON CONFLICT (id) DO UPDATE SET config = $1::jsonb, updated_at = NOW()`, [JSON.stringify(config)]);
+    const names = async (): Promise<string[]> => [...(listOf((await routerTask(alice)).prompt) ?? "").matchAll(/^- ([a-z-]+):/gm)].map((m) => m[1]);
+    // The control: the tool's own directory is read, and is the third of the setting's skills.
+    await tool3({ s3_key: "plugins/3/v1/skills/ok-pack/", is_prefix: true });
+    assert.deepEqual(await names(), ["usage-pack", "other-pack", "tool-three"]);
+    await asRouter(alice, async (c) => assert.equal((await call(c, { skill: "tool-three" })).body.content, "# ok\n"));
+    // An owner who writes another location: the bucket's root, another tool's directory, a way out of its own, a single object of another tool's.
+    for (const config of [
+      { s3_key: "plugins/", is_prefix: true },
+      { s3_key: "", is_prefix: true },
+      { s3_key: "plugins/1/v1/skills/usage-pack/", is_prefix: true },
+      { s3_key: "plugins/3/../1/v1/skills/usage-pack/", is_prefix: true },
+      { s3_key: "plugins/30/v1/skills/x/", is_prefix: true },
+      { s3_key: "plugins/1/v1/skills/usage-pack/SKILL.md", is_prefix: false },
+      { s3_key: "plugins/3/../1/v1/skills/usage-pack/SKILL.md", is_prefix: false },
+    ]) {
+      await tool3(config);
+      knowledge.resetKnowledgeCache();
+      listed.length = 0;
+      got.length = 0;
+      assert.deepEqual(await names(), ["usage-pack", "other-pack"], JSON.stringify(config));
+      await asRouter(alice, async (c) => {
+        const r = await call(c, { skill: "tool-three" });
+        assert.deepEqual([r.isError, r.body.error], [true, "invalid_arguments"], JSON.stringify(config));
+        assert.equal((await call(c, { skill: "usage-pack" })).body.content, INDEX, "the others are read as before");
+      });
+      assert.deepEqual(listed, ["plugins/1/v1/skills/usage-pack/"], `${JSON.stringify(config)}: only the skills' own directories were listed`);
+      assert.deepEqual(got, ["plugins/1/v1/skills/usage-pack/SKILL.md"], `${JSON.stringify(config)}: and only their own files read`);
+    }
   });
 
   test("KN4 a skill updated in the marketplace is read as it is now once its row is looked at again; until then nothing is read twice", async () => {

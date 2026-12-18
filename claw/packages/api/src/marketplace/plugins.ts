@@ -1420,6 +1420,12 @@ export interface PlatformSkillMeta {
 /**
  * The tool `toolId` as a reader of a skill needs it, or null when it is not an active, undeleted skill with files. No viewer check: the
  * caller names the tool, and only an operator's setting does (`CLAW_ASSISTANT_KNOWLEDGE_SKILLS`).
+ *
+ * Where the files are is the tool's own `config.s3_key`, which the tool's owner can write (`updateToolForUser`). So that the owner of the
+ * tool an operator named cannot point the reader at another tool's files (`plugins/` as a prefix lists the whole bucket, and the
+ * reader's check that a path is one the listing names would then hold for any of them), the location must lie in the tool's own
+ * directory of the bucket (`s3PluginsToolRootPrefix`, where an upload puts every version's files) and name no `..`. A tool whose
+ * location lies elsewhere, such as the new version of a tool whose configuration was copied from another's, is not read.
  */
 export async function platformSkillMeta(toolId: number): Promise<PlatformSkillMeta | null> {
   const row = await MarketplaceDb.toolGetById(toolId, false);
@@ -1427,6 +1433,10 @@ export async function platformSkillMeta(toolId: number): Promise<PlatformSkillMe
   const cfg = (typeof row.config === "object" && row.config ? row.config : {}) as JsonObject;
   const key = skillS3Key(cfg);
   if (!key) return null;
+  if (!key.startsWith(s3PluginsToolRootPrefix(Number(row.id))) || toPosixPath(key).split("/").includes("..")) {
+    logger.warn({ toolId: Number(row.id), reason: "location_outside_tool_directory" }, "platform_skill.not_read");
+    return null;
+  }
   const location = cfg.is_prefix ? { dir: s3PrefixDirectory(key) } : { key };
   const updated = row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at ?? "");
   return {

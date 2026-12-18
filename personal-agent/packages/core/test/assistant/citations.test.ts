@@ -58,7 +58,10 @@ it("a documentation page of a knowledge skill is shown as documentation, and a k
       { n: 1, url: DOC, title: "Manage access and quota", kind: "doc" },
       { n: 2, url: PR, title: "later", kind: "wiki_page" },
     ]),
-    [claim(1, DOC, "Manage access and quota", "Documentation · docs.example.com"), claim(2, PR, "later", "Source · github.com")],
+    [
+      claim(1, DOC, "Manage access and quota", "Documentation · docs.example.com"),
+      claim(2, PR, "later", "Source · github.com"),
+    ],
   );
 });
 

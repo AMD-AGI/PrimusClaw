@@ -200,7 +200,10 @@ the skills are listed, by name and description, with each message. The tool answ
 to answer from it, which file holds which topic) without a path, and one file the index or the file list names with one; a file is read
 in pages of about 12,000 characters (counted as the answer's JSON spells them, which is what Brain keeps whole). So a question costs the
 index and one file. A held copy is reused while the tool's row (version, last update, location) is the same, and the row is looked at
-again once a minute; no viewer check is made, since only the operator's setting names the tool.
+again once a minute; no viewer check is made, since only the operator's setting names the tool. The files are read only from the tool's
+own directory of the bucket (`plugins/<id>/`, where an upload puts every version's files), never from where the tool's configuration
+says if that lies elsewhere (the owner of a tool can write it): a tool whose configuration points outside it, such as a new version made
+by copying another tool's configuration, is not read and is logged (`platform_skill.not_read`), so upload a skill again rather than copying one.
 
 Citations: an entry of a reference file names the documentation page it comes from on a line that starts with `Doc:`, followed by one or
 more addresses, white space apart. The pages on the `Doc:` lines of the text a read **returned** are that call's sources (kind `doc`,
