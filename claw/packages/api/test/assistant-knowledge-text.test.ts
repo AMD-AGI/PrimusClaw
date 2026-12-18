@@ -116,7 +116,8 @@ test("KT4 the section tells the router the rules; the read section hands what th
     /say in plain words what was refused, why \(the role or rule the reference gives\) and who can grant it/,
   ]) assert.match(cited, rule);
   const plain = prompts.renderRouterKnowledgeSection({ cite: false });
-  assert.match(plain, /Give the page's address in the text, copied exactly from the Doc: line/);
+  assert.match(plain, /Give the page's address in the text, copied exactly from the cite list of the knowledge_read result[^\n]*; never one that is not in it\. An entry whose page is not in a cite list, or a result with none, has no address to give/);
+  assert.doesNotMatch(plain, /from the Doc: line of the entry you used/);
   assert.doesNotMatch(plain, /say's sources/);
   assert.match(plain, /Do not invent a place to ask\./);
   assert.doesNotMatch(plain, /Then tell them where to ask/);

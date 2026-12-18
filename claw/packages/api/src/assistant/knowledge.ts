@@ -99,7 +99,10 @@ interface Readable {
   held: Held;
 }
 
-/** The configured skills that can be read now, in the setting's order, and whether any could not be looked at (a fault, not a missing skill). */
+/**
+ * The configured skills that can be read now, in the setting's order, each name once, and whether any could not be looked at (a fault,
+ * not a missing skill).
+ */
 async function readableSkills(): Promise<{ skills: Readable[]; faulted: boolean }> {
   let faulted = false;
   const looked = await Promise.all(KNOWLEDGE_SETTING.map(async (setting): Promise<Readable | null> => {
@@ -112,7 +115,19 @@ async function readableSkills(): Promise<{ skills: Readable[]; faulted: boolean 
       return null;
     }
   }));
-  return { skills: looked.filter((r): r is Readable => r !== null), faulted };
+  // A name is how the router picks a skill: of two with one name (case aside) the first in the setting's order is read, the other is not.
+  const names = new Set<string>();
+  const skills = looked.filter((r): r is Readable => {
+    if (!r) return false;
+    const name = r.held.meta.name.toLowerCase();
+    if (names.has(name)) {
+      logger.warn({ toolId: r.setting.toolId }, "assistant.knowledge_skill_name_repeated");
+      return false;
+    }
+    names.add(name);
+    return true;
+  });
+  return { skills, faulted };
 }
 
 export const KNOWLEDGE_HEADING = "## Platform knowledge";

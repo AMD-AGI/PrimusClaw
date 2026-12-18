@@ -429,6 +429,55 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     }
   });
 
+  test("KN3c two skills with one name: the first of the setting is read, and the router is not offered the other", async () => {
+    store.set("plugins/3/v1/skills/dup/SKILL.md", "# the other one\n");
+    await w.q(`INSERT INTO tools (id, type, name, version, description, config, status) VALUES (3, 'skill', 'USAGE-pack', '1.0.0', 'same name', $1::jsonb, 'active')`,
+      [JSON.stringify({ s3_key: "plugins/3/v1/skills/dup/", is_prefix: true })]);
+    const list = listOf((await routerTask(alice)).prompt) ?? "";
+    assert.deepEqual([...list.matchAll(/^- (\S+):/gm)].map((m) => m[1]), ["usage-pack", "other-pack"], "the repeat is not listed");
+    await asRouter(alice, async (c) => assert.equal((await call(c, { skill: "usage-pack" })).body.content, INDEX, "the first is the one read"));
+  });
+
+  test("KN4c a file past the limit is refused before it is buffered: by the size the store gives, or as it is read", async () => {
+    const { getS3Client } = await import("../src/infra/s3-client.js");
+    const { PLATFORM_SKILL_FILE_MAX_BYTES } = await import("../src/marketplace/plugins.js");
+    const sent = getS3Client().send;
+    const chunk = Buffer.alloc(64 * 1024, 0x79);
+    let consumed = 0;
+    let destroyed = 0;
+    /** A body of 3 MB that counts what was taken of it, and whether it was let go: a reader that refuses stops long before its end. */
+    const endless = () => {
+      const stream = Readable.from((async function* () { for (let i = 0; i < 48; i++) { consumed += chunk.length; yield chunk; } })());
+      const destroy = stream.destroy.bind(stream);
+      stream.destroy = ((err?: Error) => { destroyed += 1; return destroy(err); }) as never;
+      return stream;
+    };
+    try {
+      for (const [why, declared] of [["the store says how big", PLATFORM_SKILL_FILE_MAX_BYTES + 1], ["the store says nothing", undefined]] as const) {
+        consumed = 0;
+        destroyed = 0;
+        knowledge.resetKnowledgeCache();
+        (getS3Client() as any).send = async (cmd: any) => {
+          if (cmd.constructor.name === "GetObjectCommand" && cmd.input.Key.endsWith("references/huge.md")) {
+            return { Body: endless(), ...(declared === undefined ? {} : { ContentLength: declared }) };
+          }
+          return sent.call(getS3Client(), cmd);
+        };
+        store.set("plugins/1/v1/skills/usage-pack/references/huge.md", "listed, never read");
+        await asRouter(alice, async (c) => {
+          const r = await call(c, { skill: "usage-pack", path: "references/huge.md" });
+          assert.deepEqual([r.isError, r.body.error], [true, "knowledge_unavailable"], why);
+          assert.equal((await call(c, { skill: "usage-pack" })).body.content, INDEX, "the others are read as before");
+        });
+        assert.ok(consumed <= PLATFORM_SKILL_FILE_MAX_BYTES + 2 * chunk.length, `${why}: ${consumed} bytes taken`);
+        if (declared !== undefined) assert.equal(consumed, 0, "refused before a byte of it was taken");
+        assert.equal(destroyed, 1, `${why}: the body was let go`);
+      }
+    } finally {
+      (getS3Client() as any).send = sent;
+    }
+  });
+
   test("KN4 a skill updated in the marketplace is read as it is now once its row is looked at again; until then nothing is read twice", async () => {
     await asRouter(alice, async (c) => {
       assert.equal((await call(c, { skill: "usage-pack" })).body.content, INDEX);

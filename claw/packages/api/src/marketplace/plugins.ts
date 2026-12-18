@@ -1456,6 +1456,28 @@ export async function platformSkillFiles(meta: PlatformSkillMeta): Promise<strin
     .sort();
 }
 
+/**
+ * One object of the bucket, at most `max` bytes: refused (null) as soon as the store says it is larger (`ContentLength`), or while it is
+ * read, when it has gone past `max`; the rest is never buffered, so a large object in a skill cannot cost the API its memory.
+ */
+async function s3DownloadBytesWithin(key: string, max: number): Promise<Buffer | null> {
+  const out = await getS3Client().send(new GetObjectCommand({ Bucket: S3_PLUGINS_BUCKET, Key: key }));
+  const body = out.Body as (AsyncIterable<Uint8Array> & { destroy?: () => void }) | undefined;
+  const refuse = (): null => {
+    try { body?.destroy?.(); } catch { /* already closed */ }
+    return null;
+  };
+  if (typeof out.ContentLength === "number" && out.ContentLength > max) return refuse();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const c of body ?? []) {
+    size += c.length;
+    if (size > max) return refuse();
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
+}
+
 /** The text of one file of the skill, a path `platformSkillFiles` listed. Refused when it is larger than `PLATFORM_SKILL_FILE_MAX_BYTES`. */
 export async function platformSkillFile(meta: PlatformSkillMeta, path: string): Promise<string> {
   if (!path || path.startsWith("/") || toPosixPath(path).split("/").includes("..")) throw new BadRequestError("invalid skill file path");
@@ -1466,8 +1488,8 @@ export async function platformSkillFile(meta: PlatformSkillMeta, path: string): 
   } else {
     key = `${meta.location.dir}${path}`;
   }
-  const data = await s3DownloadBytes(key);
-  if (data.length > PLATFORM_SKILL_FILE_MAX_BYTES) throw new BadRequestError("skill file too large");
+  const data = await s3DownloadBytesWithin(key, PLATFORM_SKILL_FILE_MAX_BYTES);
+  if (!data) throw new BadRequestError("skill file too large");
   return data.toString("utf-8");
 }
 

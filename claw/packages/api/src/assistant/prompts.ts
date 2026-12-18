@@ -440,8 +440,9 @@ export function renderRouterKnowledgeSection(o: RouterKnowledgeShown): string {
       + "Cite the page of each entry you used: put [1], [2] after the sentence it supports and pass its address in say's sources, copied exactly from that "
       + "list. A result with no cite list, or an entry whose page is not in it, has nothing to cite: say in words what the entry says about where it comes "
       + "from, and cite no [n] for it."
-    : "Give the page's address in the text, copied exactly from the Doc: line of the entry you used. An entry with no Doc: line has no documentation "
-      + "page: say that the documentation does not state it, and what the entry says about where it comes from.";
+    : "Give the page's address in the text, copied exactly from the cite list of the knowledge_read result (the pages the Doc: lines of that page of the "
+      + "file name); never one that is not in it. An entry whose page is not in a cite list, or a result with none, has no address to give: say in words "
+      + "what the entry says about where it comes from.";
   const ask = o.help
     ? `Then tell them where to ask: ${oneLine(o.help)}.${o.cite
       ? " If that names an address, write it only in a reply that cites nothing (a text with an address in it gets no citations at all); in a reply that cites, name the place without its address."
