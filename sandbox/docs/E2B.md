@@ -479,9 +479,10 @@ sbx = Sandbox.create(
 ```
 
 - Each directory is mounted at the same path as on the node. `mode` is `ro` (the default) or `rw`. The metadata value is a comma-separated list of `path` or `path:mode`.
-- A path is absolute and clean, and its segments use letters, digits, `.`, `_` and `-`. A create mounts at most 8 directories, and no path may equal or contain another. Otherwise the create returns `400 invalid_sandbox`.
+- A path is absolute and clean, and its segments use letters, digits, `.`, `_` and `-`. A create mounts at most 8 directories, no path may equal or contain another, and none may be `/shared/bin` (the directory of the sandbox runtime) or lie under it. Otherwise the create returns `400 invalid_sandbox`.
 - Only a SaFE API key may request mounts, on a user template with `workspaceStorage: "off"`. A grant key, a template of a grant or of the owner policy, and a user template with any other `workspaceStorage` get `403 mounts_not_allowed`.
 - Every path must be a directory a `hostpath` volume of the workspace mounts into sandboxes, or a directory under one, and a `rw` path must be under a volume that is not read-only. SaFE checks this when it admits the Workload; a create it refuses returns `422 sandbox_refused` with SaFE's reason. A `rw` mount is not available in an external workspace.
+- Paths are compared as written. A symbolic link inside the volume is followed when the directory is mounted, so a `rw` path that is a link to another directory of the volume writes that directory. Name directories whose path the caller controls.
 - The control plane passes the paths to SaFE as the Workload `hostpath` list and the `rw` paths as the annotation `primus-safe.workload.hostpath.readwrite`. SaFE mounts the volume's directory and reaches each path through `subPath`.
 - The sandbox detail and list report the mounts of a sandbox as metadata `agent-sandbox.io/mounts`, in the `path:mode` form.
 - The directories are not created, sized or cleaned up by the platform, and sandboxes of one caller that mount the same directory share it.

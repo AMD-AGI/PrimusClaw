@@ -745,17 +745,34 @@ func TestWorkloadObjectCarriesTheMountsOfACreate(t *testing.T) {
 
 // SaFE's admission denial of a Workload is a refusal only for a create with mounts.
 func TestMountsRefused(t *testing.T) {
-	gr := schema.GroupResource{Group: "amd.com", Resource: "workloads"}
-	denied := apierrors.NewForbidden(gr, "sbx-1", errors.New("the hostpath is not declared by workspace lab"))
+	// webhookDenial is the error of a create the admission webhook denied with the given code.
+	webhookDenial := func(code int32, reason metav1.StatusReason) error {
+		return &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: code, Reason: reason,
+			Message: `admission webhook "vworkload.kb.io" denied the request: the hostpath "/etc" of the sandbox is not declared by workspace lab`}}
+	}
 	withMounts := e2b.CreateRequest{Mounts: []e2b.Mount{{Path: "/etc", ReadWrite: true}}}
-	if !mountsRefused(withMounts, denied) || !mountsRefused(withMounts, apierrors.NewBadRequest("overlap")) {
-		t.Fatal("a denied Workload with mounts is not a refusal")
+	for _, denied := range []error{
+		webhookDenial(403, metav1.StatusReasonForbidden),
+		webhookDenial(400, metav1.StatusReasonBadRequest),
+		webhookDenial(422, metav1.StatusReasonInvalid),
+	} {
+		if !mountsRefused(withMounts, denied) {
+			t.Fatalf("a Workload with mounts the webhook denied is not a refusal: %v", denied)
+		}
+		if mountsRefused(e2b.CreateRequest{}, denied) {
+			t.Fatal("a denied Workload without mounts is a refusal")
+		}
 	}
-	if mountsRefused(e2b.CreateRequest{}, denied) {
-		t.Fatal("a denied Workload without mounts is a refusal")
-	}
-	if mountsRefused(withMounts, apierrors.NewServiceUnavailable("down")) || mountsRefused(withMounts, errors.New("timeout")) {
-		t.Fatal("an unavailable API server is a refusal")
+	gr := schema.GroupResource{Group: "amd.com", Resource: "workloads"}
+	for _, other := range []error{
+		apierrors.NewForbidden(gr, "sbx-1", errors.New(`User "system:serviceaccount:sandbox:controlplane" cannot create resource "workloads"`)),
+		apierrors.NewBadRequest("the object is malformed"),
+		apierrors.NewServiceUnavailable("down"),
+		errors.New("timeout"),
+	} {
+		if mountsRefused(withMounts, other) {
+			t.Fatalf("an error that is not an admission denial is a refusal: %v", other)
+		}
 	}
 }
 

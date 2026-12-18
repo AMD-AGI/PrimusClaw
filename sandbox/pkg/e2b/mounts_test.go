@@ -73,12 +73,20 @@ func TestCreateMounts(t *testing.T) {
 		{Mounts: []CreateMount{{Path: "/shared/a"}, {Path: "/shared/a/b", Mode: "rw"}}},
 		{Mounts: []CreateMount{{Path: "/shared/a/b", Mode: "rw"}, {Path: "/shared/a"}}},
 		{Mounts: many},
+		{Mounts: []CreateMount{{Path: "/shared/bin"}}},
+		{Mounts: []CreateMount{{Path: "/shared/bin/tools", Mode: "rw"}}},
 		{Metadata: map[string]string{mountsMetadata: "/shared/a:rw:ro"}},
 		{Metadata: map[string]string{mountsMetadata: "/shared/a,,/shared/b"}},
 		{Metadata: map[string]string{mountsMetadata: "/shared/a;/shared/b"}},
 	} {
 		_, err := createMounts(body)
 		wantOp(t, err, http.StatusBadRequest, "invalid_sandbox")
+	}
+	// The directory above the runtime's own and a sibling of it are mounted.
+	for _, dir := range []string{"/shared", "/shared/binaries"} {
+		if _, err := createMounts(CreateBody{Mounts: []CreateMount{{Path: dir}}}); err != nil {
+			t.Fatalf("%s: %v", dir, err)
+		}
 	}
 	// A sibling whose name starts with another path is not under it.
 	if _, err := createMounts(CreateBody{Mounts: []CreateMount{{Path: "/shared/a"}, {Path: "/shared/a-b", Mode: "rw"}}}); err != nil {

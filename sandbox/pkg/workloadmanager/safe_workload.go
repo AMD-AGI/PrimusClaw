@@ -1588,10 +1588,16 @@ func readWriteMounts(mounts []e2b.Mount) []string {
 	return out
 }
 
-// mountsRefused reports whether SaFE's admission denied the Workload of a
-// create with mounts, which answers a mount outside what the workspace declares.
+// mountsRefused reports whether SaFE's admission webhook denied the Workload
+// of a create with mounts, which answers a mount outside what the workspace
+// declares. An error of the API server itself (authorization, a malformed
+// object, unavailability) is not a refusal.
 func mountsRefused(req e2b.CreateRequest, err error) bool {
-	return len(req.Mounts) > 0 && (apierrors.IsForbidden(err) || apierrors.IsBadRequest(err) || apierrors.IsInvalid(err))
+	if len(req.Mounts) == 0 || !(apierrors.IsForbidden(err) || apierrors.IsBadRequest(err) || apierrors.IsInvalid(err)) {
+		return false
+	}
+	message := err.Error()
+	return strings.HasPrefix(message, "admission webhook ") && strings.Contains(message, " denied the request")
 }
 
 // templateHostPaths returns host paths SaFE mounts at the same path.

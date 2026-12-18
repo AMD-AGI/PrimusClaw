@@ -26,6 +26,10 @@ const (
 // maxCreateMounts is the number of directories one create may mount.
 const maxCreateMounts = 8
 
+// runtimeDir is the directory of the sandbox that holds the runtime's own
+// files. A create mounts neither it nor a directory under it.
+const runtimeDir = "/shared/bin"
+
 // mountPathPattern is an absolute path of segments made of letters, digits, '.', '_' and '-'.
 var mountPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 
@@ -45,7 +49,8 @@ type Mount struct {
 // createMounts returns the directories a create mounts, from the body field
 // mounts or the mountsMetadata key. It answers 400 invalid_sandbox when both
 // are set, when an entry is malformed, when there are more than
-// maxCreateMounts, and when one path equals or contains another.
+// maxCreateMounts, when a path is runtimeDir or lies under it, and when one
+// path equals or contains another.
 func createMounts(body CreateBody) ([]Mount, error) {
 	requested := body.Mounts
 	if raw := body.Metadata[mountsMetadata]; raw != "" {
@@ -68,6 +73,9 @@ func createMounts(body CreateBody) ([]Mount, error) {
 		if !mountPathPattern.MatchString(m.Path) || path.Clean(m.Path) != m.Path {
 			return nil, invalidMounts("mount path " + strconv.Quote(m.Path) +
 				" must be a clean absolute path of letters, digits, '.', '_', '-' and '/'")
+		}
+		if m.Path == runtimeDir || strings.HasPrefix(m.Path, runtimeDir+"/") {
+			return nil, invalidMounts("mount path " + m.Path + " is the sandbox runtime's directory " + runtimeDir + " or lies under it")
 		}
 		if m.Mode != "" && m.Mode != mountModeReadOnly && m.Mode != mountModeReadWrite {
 			return nil, invalidMounts("mount mode " + strconv.Quote(m.Mode) + " of " + m.Path + " is neither ro nor rw")
