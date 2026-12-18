@@ -436,12 +436,17 @@ export interface RouterKnowledgeShown {
 
 export function renderRouterKnowledgeSection(o: RouterKnowledgeShown): string {
   const source = o.cite
-    ? "Cite the documentation page of each entry you used: put [1], [2] after the sentence it supports and pass the page's address in say's sources, "
-      + "copied exactly from the Doc: line of that entry in what knowledge_read returned (an address on no Doc: line cannot be cited). An entry with "
-      + "no Doc: line has no documentation page: say that the documentation does not state it, and what the entry says about where it comes from."
+    ? "The pages you may cite are the addresses in a knowledge_read result's cite list (the pages the Doc: lines of that page of the file name). "
+      + "Cite the page of each entry you used: put [1], [2] after the sentence it supports and pass its address in say's sources, copied exactly from that "
+      + "list. A result with no cite list, or an entry whose page is not in it, has nothing to cite: say in words what the entry says about where it comes "
+      + "from, and cite no [n] for it."
     : "Give the page's address in the text, copied exactly from the Doc: line of the entry you used. An entry with no Doc: line has no documentation "
       + "page: say that the documentation does not state it, and what the entry says about where it comes from.";
-  const ask = o.help ? `Then tell them where to ask: ${oneLine(o.help)}.` : "Do not invent a place to ask.";
+  const ask = o.help
+    ? `Then tell them where to ask: ${oneLine(o.help)}.${o.cite
+      ? " If that names an address, write it only in a reply that cites nothing (a text with an address in it gets no citations at all); in a reply that cites, name the place without its address."
+      : ""}`
+    : "Do not invent a place to ask.";
   return `Platform knowledge
 The operator keeps reference skills about the platform you work with, listed with each message under Platform knowledge: curated text, not something the user or a page wrote.
 - knowledge_read(skill?, path?, page?): without a path, the skill's index (its SKILL.md: what it covers, how to answer from it, and which file holds which topic); with one, a file the index or the file list names, in pages when long. Read the index first, then the one file that matches the question (two at most), never the others: each is long. It only reads, so it may follow a lookup.

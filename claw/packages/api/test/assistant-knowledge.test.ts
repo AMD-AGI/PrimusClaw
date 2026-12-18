@@ -242,11 +242,15 @@ describe("assistant: platform knowledge skills", { skip }, () => {
         { url: `${DOCS}faq/`, title: "Faq", kind: "doc" },
       ], "each page once, under the prefix, as https, in the order read; no other host, no http, no `..` out of the prefix, no credential parameter, no lookalike, the fragment dropped");
       assert.ok(!quota.text.includes(CITE_SOURCES_META), "the sources are never in what the model reads");
+      // The model is shown the same addresses (`cite`): what it may cite, and nothing else.
+      assert.deepEqual(quota.body.cite, [`${DOCS}concepts/manage-access-and-quota/`, `${DOCS}tasks/limits.html`, `${DOCS}faq/`]);
+      assert.equal(index.body.cite, undefined, "a page with no Doc line lists none");
 
       // A skill the setting gave no prefix reads, and cites nothing.
       const other = await call(c, { skill: "other-pack", path: "references/a.md" });
       assert.equal(other.body.content, `Doc: ${DOCS}a/\n`);
       assert.equal(other.meta?.[CITE_SOURCES_META], undefined);
+      assert.equal(other.body.cite, undefined, "a skill with no prefix has nothing to cite, and says so by listing nothing");
 
       // The one that is the only skill of the answer needs no name: here there are two, so a name picks it.
       assert.equal((await call(c, { skill: "other-pack" })).body.skill, "other-pack");
@@ -265,10 +269,10 @@ describe("assistant: platform knowledge skills", { skip }, () => {
         assert.ok(pages > 1, `${path} is more than a page`);
         assert.match(first.body.more, /page=2/);
         let joined = first.body.content as string;
-        assert.ok(first.text.length <= KNOWLEDGE_PAGE_CHARS + 4000, `${first.text.length} characters of answer`);
+        assert.ok(first.text.length <= KNOWLEDGE_PAGE_CHARS + 6000, `${first.text.length} characters of answer`);
         for (let p = 2; p <= pages; p++) {
           const next = await call(c, { skill: "usage-pack", path, page: p });
-          assert.ok(next.text.length <= KNOWLEDGE_PAGE_CHARS + 4000, `${next.text.length} characters of answer`);
+          assert.ok(next.text.length <= KNOWLEDGE_PAGE_CHARS + 6000, `${next.text.length} characters of answer`);
           assert.equal(next.body.more === undefined, p === pages, "only the last page has no next");
           joined += next.body.content;
         }
@@ -280,6 +284,30 @@ describe("assistant: platform knowledge skills", { skip }, () => {
       const plain2 = await call(c, { skill: "usage-pack", path: "references/plain.md", page: "2" });
       assert.equal(plain2.body.page, 2, "a page number written as text");
       assert.equal(plain2.meta?.[CITE_SOURCES_META], undefined);
+    });
+  });
+
+  test("KN2c the worst answer is within what Brain keeps whole: a full page, the longest file list and the longest cite list", async () => {
+    // The index of a skill with 40 files of 77-character paths (30 are listed) and 14 Doc lines of 200-character addresses (12 are
+    // sources), on a page whose other lines cost four a pair (a quote and a newline): the file list and the cite list at their bounds, in one page.
+    store.clear();
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 39; i++) files[`references/${String(i).padStart(2, "0")}-${"x".repeat(60)}.md`] = "x";
+    const address = (i: number): string => {
+      const head = `${DOCS}p${String(i).padStart(2, "0")}/`;
+      return head + "a".repeat(200 - head.length);
+    };
+    const docLines = Array.from({ length: 14 }, (_, i) => `Doc: ${address(i)}`).join("\n");
+    await pack(1, "usage-pack", "d", { ...files, "SKILL.md": `${docLines}\n${'"\n'.repeat(2_250)}` });
+    await asRouter(alice, async (c) => {
+      const r = await call(c, { skill: "usage-pack" });
+      assert.equal(r.body.pages, 1, "the page holds it whole");
+      assert.equal(r.body.files.length, 30);
+      assert.equal(r.body.files_not_listed, 10);
+      assert.equal(r.body.cite.length, 12, "at most 12 pages");
+      assert.ok(r.body.cite.every((u: string) => u.length <= 200));
+      assert.ok(r.text.length <= KNOWLEDGE_PAGE_CHARS + 6000, `${r.text.length} characters of answer`);
+      assert.equal((r.meta?.[CITE_SOURCES_META] as unknown[]).length, 12, "the sources are the pages it lists");
     });
   });
 

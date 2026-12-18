@@ -207,9 +207,11 @@ by copying another tool's configuration, is not read and is logged (`platform_sk
 
 Citations: an entry of a reference file names the documentation page it comes from on a line that starts with `Doc:`, followed by one or
 more addresses, white space apart. The pages on the `Doc:` lines of the text a read **returned** are that call's sources (kind `doc`,
-titled from the last part of the address), and the router's `say` cites them as `[n]` as it cites GitHub pages. They are produced by the
-tool from the operator's own file, never from the model's words, and an address that is not https, is not under the prefix, carries a
-credential, or leaves the prefix with `..` is not one. An entry with no `Doc:` line has no page to cite. The file a skill is made of is
+titled from the last part of the address; at most 12 a read, each address at most 200 characters), and the router's `say` cites them as
+`[n]` as it cites GitHub pages. They are produced by the tool from the operator's own file, never from the model's words, and an address
+that is not https, is not under the prefix, carries a credential, or leaves the prefix with `..` is not one. The answer lists them as
+`cite` and the router is told it may cite only those: an entry with no `Doc:` line, a page outside the prefix and a skill with no prefix
+have nothing to cite, and the router says in words where the entry comes from. The file a skill is made of is
 otherwise free: the router follows its answering rules except where they disagree with its own instructions about how a reply is written
 (the router never writes an address into the text of a cited reply).
 

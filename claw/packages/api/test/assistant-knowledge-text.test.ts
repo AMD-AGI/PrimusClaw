@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const { parseKnowledgeSkills, KNOWLEDGE_SKILLS_MAX } = await import("../src/assistant/knowledge-setting.js");
-const { docSources, docTitle, knowledgePages, DOC_SOURCES_MAX } = await import("../src/assistant/knowledge.js");
+const { docSources, docTitle, knowledgePages, DOC_SOURCES_MAX, DOC_URL_MAX } = await import("../src/assistant/knowledge.js");
 const prompts = await import("../src/assistant/prompts.js");
 
 const DOCS = "https://docs.example.com/guide/";
@@ -62,6 +62,9 @@ test("KT2 a Doc line names pages: https, under the prefix, once each, and nothin
   // A long run of closing punctuation costs nothing noticeable (no backtracking on it).
   const started = Date.now();
   assert.deepEqual(docSources(`Doc: ${")".repeat(200_000)}x`, DOCS), []);
+  // An address longer than the router is shown (DOC_URL_MAX) is none; one of that length is.
+  const room = DOC_URL_MAX - `${DOCS}`.length;
+  assert.deepEqual(docSources(`Doc: ${DOCS}${"a".repeat(room)}\nDoc: ${DOCS}${"b".repeat(room + 1)}`, DOCS).map((s) => s.url.length), [DOC_URL_MAX]);
   assert.ok(Date.now() - started < 1500, `${Date.now() - started} ms`);
 });
 
@@ -104,9 +107,11 @@ test("KT4 the section tells the router the rules; the read section hands what th
     /Read the index first, then the one file that matches the question \(two at most\), never the others/,
     /is answered from this reference: read it in the first step, beside any lookup of the user's own data/,
     /Never from memory, and never by searching the web for it/,
-    /pass the page's address in say's sources, copied exactly from the Doc: line of that entry/,
+    /The pages you may cite are the addresses in a knowledge_read result's cite list/,
+    /pass its address in say's sources, copied exactly from that list\. A result with no cite list, or an entry whose page is not in it, has nothing to cite: say in words what the entry says about where it comes from, and cite no \[n\] for it/,
+    /Then tell them where to ask: ask in the support channel\. If that names an address, write it only in a reply that cites nothing \(a text with an address in it gets no citations at all\); in a reply that cites, name the place without its address\./,
     /these instructions win/,
-    /say plainly that the documentation does not state it, and never guess a step, a name, an address or a number\. Then tell them where to ask: ask in the support channel\./,
+    /say plainly that the documentation does not state it, and never guess a step, a name, an address or a number\./,
     /\(1\) whether the platform supports it at all; \(2\) whether this user may[^\n]*\(3\) where it is done/,
     /say in plain words what was refused, why \(the role or rule the reference gives\) and who can grant it/,
   ]) assert.match(cited, rule);
@@ -115,6 +120,8 @@ test("KT4 the section tells the router the rules; the read section hands what th
   assert.doesNotMatch(plain, /say's sources/);
   assert.match(plain, /Do not invent a place to ask\./);
   assert.doesNotMatch(plain, /Then tell them where to ask/);
+  // Without citing there is no rule about an address in the text: the help line is given as it is.
+  assert.match(prompts.renderRouterKnowledgeSection({ cite: false, help: "ask at the help page" }), /Then tell them where to ask: ask at the help page\.\n/);
   assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v1");
 
   const system = prompts.renderRouterPrompt({ servers: ["agent-board", "safe"], github: [] });

@@ -123,7 +123,8 @@ release version, and its `appVersion` stays `latest`.
   question about using the platform from the matching entry only, say the documentation does not state what no entry states (and where to
   ask), answer "can I do X" as supported / permitted / where it is done, and say what was refused, why and who can grant it. The `Doc:`
   lines of the text a read returned are that call's sources, a new source kind `doc` (`CITE_SOURCE_KINDS`, `AssistantSaySource.kind`) that
-  `say` cites as it cites GitHub pages, produced by the tool and only under the prefix the setting gave; the skill's files are read only
+  `say` cites as it cites GitHub pages, produced by the tool and only under the prefix the setting gave (the answer lists them as `cite`,
+  at most 12 a read, so the router cites only what can be cited); the skill's files are read only
   from the tool's own directory of the bucket (`plugins/<id>/`), never from a location its owner wrote elsewhere; the API's own `assistant` server is
   now one whose `_meta["claw/sources"]` Brain believes (by name and path), and Brain keeps a whole page of `knowledge_read` where it cuts
   any other tool's result to its head and its tail. The API and Brain of one release are needed together for citations; an older Brain

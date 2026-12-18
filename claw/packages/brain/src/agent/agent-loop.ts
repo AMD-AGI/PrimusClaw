@@ -647,11 +647,11 @@ export const GITHUB_LIST_READ_MAX_CHARS = GITHUB_LIST_MAX_CHARS + 1_000;
 /**
  * `knowledge_read` of the assistant's own server pages a knowledge skill's file itself (`KNOWLEDGE_PAGE_CHARS` counted as the JSON of
  * the answer spells them, the next page named in its answer), so a page is kept whole, with room for the rest of the answer (the file
- * list, at most about 2,700 characters). Under the generic cap, head and tail, a reference file lost its middle: the entry the question
+ * list, at most about 2,700 characters, and the addresses it may cite, at most about 2,500). Under the generic cap, head and tail, a reference file lost its middle: the entry the question
  * was about, with nothing to say what was missing.
  */
 export const KNOWLEDGE_READ = `mcp__${ASSISTANT_MCP_SERVER}__${KNOWLEDGE_READ_TOOL}`;
-export const KNOWLEDGE_READ_MAX_CHARS = KNOWLEDGE_PAGE_CHARS + 4_000;
+export const KNOWLEDGE_READ_MAX_CHARS = KNOWLEDGE_PAGE_CHARS + 6_000;
 
 /**
  * The MCP tools whose JSON lists are fitted (`list-fit.ts`) instead of cut head and tail: every server's but the API's GitHub lists and

@@ -478,8 +478,8 @@ function registerDeliverText(mcp: McpServer, claims: AssistantTokenClaims): void
 
 /** What `say`'s `sources` says to the model (`CLAW_ASSISTANT_CITATIONS`). */
 export const SAY_SOURCES_PARAM = `Only when the text cites a lookup of this turn as [1], [2]: the address each number stands for, in order (the first is [1]), `
-  + "copied exactly from what the lookup returned (a web_search result's url, a GitHub result's url, an agent board issue's or board's html_url, the Doc: address of an entry of a "
-  + "knowledge_read result, or the URL web_fetch read when a search or "
+  + "copied exactly from what the lookup returned (a web_search result's url, a GitHub result's url, an agent board issue's or board's html_url, an address of a "
+  + "knowledge_read result's cite list, or the URL web_fetch read when a search or "
   + `GitHub result or the user's message gave it). At most ${CITE_MAX_PER_CALL}. `
   + "An address no lookup of this turn returned is dropped. Write it after text.";
 
