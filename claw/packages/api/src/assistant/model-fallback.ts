@@ -151,7 +151,7 @@ export const REMINDER_GENERATIONS_MAX = 5;
 
 /**
  * The key to store the router's reminder under for this user and kind of refusal, or null when they are told: a reminder that was
- * told as the silent sweep counts it (`told`: delivered; or still queued for a channel and being retried; or shown in their assistant's
+ * told as the silent sweep counts it (`told`: delivered; or queued for a channel and not yet attempted; or shown in their assistant's
  * session when no channel of theirs takes it, so that a channel whose delivery failed is not told by the session), or that was stored
  * lately enough for a subscription that comes to still be handed it (`UNSENT_SAY_HOURS`, as the delivery
  * retries last). A reminder stored longer ago that reached nobody is said again, under the next generation's key, so that "once" is
