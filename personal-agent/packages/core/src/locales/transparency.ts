@@ -9,6 +9,7 @@
  * 30 days (the store's feedback retention); Claw keeps a session until its owner deletes it; database backups go back about a week.
  * A change to any of these is a change to this text.
  */
+import { GRAPH_HELP_LINES } from "./graph.js";
 import { toLang, type Lang } from "./lang.js";
 
 /** One text in each language. */
@@ -111,12 +112,20 @@ export function groupContextLines(lang: Lang, kept: GroupContextKept): readonly 
 /**
  * The section of help about answers and data, in `lang`; `remote`: remote agents are on in this chat; `groupContext`:
  * the deployment keeps a group's recent messages (absent: it does not, and a group's @mentions are all it sees);
- * `channel`: the chat app's full name (`SurfaceCaps.name`).
+ * `channel`: the chat app's full name (`SurfaceCaps.name`); `signIn`: the channel offers a sign-in the person can revoke
+ * (`Surface.delegated`), and the statement says what it is for and how to revoke it.
  */
-export function dataStatement(lang: string, remote = false, groupContext?: GroupContextKept, channel?: string): string {
+export function dataStatement(
+  lang: string,
+  remote = false,
+  groupContext?: GroupContextKept,
+  channel?: string,
+  signIn = false,
+): string {
   const chosen = toLang(lang);
   const lines = [...dataLines(channel)[chosen]];
   if (remote) lines.splice(3, 0, REMOTE_LINE[chosen]); // (after "where it goes")
   if (groupContext !== undefined) lines.splice(1, 1, SEES_LINE[chosen], ...groupContextLines(chosen, groupContext));
+  if (signIn) lines.push(...GRAPH_HELP_LINES[chosen]);
   return [`**${DATA_TITLE[chosen]}**`, ...lines.map((line) => `- ${line}`)].join("\n");
 }

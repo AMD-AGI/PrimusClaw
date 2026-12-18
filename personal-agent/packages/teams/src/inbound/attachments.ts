@@ -19,20 +19,36 @@ export const FILE_DOWNLOAD_INFO = "application/vnd.microsoft.teams.file.download
 /** Attachments that name no file: the HTML copy of the message, and a forwarded message (read as one, not as a file). */
 const NOT_FILES: ReadonlySet<string> = new Set(["text/html", "forwardedmessagereference"]);
 
-/** How a file is fetched: a pasted image from the Bot Connector with the bot's token, or a download link without one. */
-export type TeamsFileKind = "pasted" | "download";
+/**
+ * How a file is fetched: a pasted image from the Bot Connector with the bot's token, a download link without one, or a file of
+ * a forwarded message through Microsoft Graph with its owner's own access (`graph`).
+ */
+export type TeamsFileKind = "pasted" | "download" | "graph";
+
+/** Whose Microsoft access reads a `graph` file, and the activity it came with (ids only: for the token service and the security events). */
+export interface GraphOwner {
+  readonly channelUserId: string;
+  readonly channelId: string;
+  readonly aadId: string;
+  readonly activityId: string;
+}
 
 /** What `InboundFile.handle` holds for a Teams file: where it is, how to fetch it, its 1-based place among the files. */
 export interface TeamsFileHandle {
   readonly kind: TeamsFileKind;
   readonly url: string;
   readonly index: number;
+  /** A `graph` file's owner; absent for the others. */
+  readonly owner?: GraphOwner | undefined;
 }
 
 export const teamsFileHandle = z.object({
-  kind: z.enum(["pasted", "download"]),
+  kind: z.enum(["pasted", "download", "graph"]),
   url: z.string(),
   index: z.number().int().positive(),
+  owner: z
+    .object({ channelUserId: z.string(), channelId: z.string(), aadId: z.string(), activityId: z.string() })
+    .optional(),
 });
 
 /** The files of a message the worker can fetch, and the names of those it cannot. */

@@ -24,6 +24,11 @@
  *   F4  the completion handler runs it and then records no failure of the refused turn; a second failure is reported as it is
  *   F5  a router turn refused for an invalid bound key (the upstream's 401) runs again once on the fallback too; the user is told the key
  *       is invalid and where to upload a valid one, and a re-run refused the same way says so instead of asking them to say it again
+ *   F7  the reminder to bind the key is said once per user and kind of refusal, with the deployment's steps: every refused router turn of
+ *       the user is run again, an item's notice is its own, and another user or another kind of refusal is told
+ *   F8  "told" is the silent sweep's: for a user with a channel, a reminder shown in their session but never delivered (its outbox
+ *       row dropped) is said again after a day; one queued and not yet attempted is not; for a user no channel takes, the session counts
+ *   F9  when the check whether the user was told cannot be made, the reminder is tried under the first key, not skipped
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -73,6 +78,8 @@ describe("assistant model choice", { skip }, () => {
       CLAW_ASSISTANT_REVIEW_MODEL: OPUS,
       CLAW_FALLBACK_MODEL: GLM,
       CLAW_ASSISTANT_KEY_BINDING_URL: "https://console.example.com/llm-gateway",
+      CLAW_ASSISTANT_KEY_BINDING_STEPS: "1. Open the page below.\n2. Upload your APIM key.",
+      CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH: "1. 打开下面的页面。\n2. 上传你的 APIM Key。",
       DEFAULT_MODEL: SONNET,
       CLAW_ASSISTANT_TOOLS: "on",
       CLAW_GITHUB_REVIEW_ENABLED: "true",
@@ -561,7 +568,7 @@ describe("assistant model choice", { skip }, () => {
       const says = await w.q("SELECT text FROM claw_assistant_says WHERE user_id = 'alice' ORDER BY created_at");
       assert.equal(says.length, 1, says.map((s) => s.text).join(" | "));
       assert.equal(says[0].text,
-        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理。重新上传有效的 APIM Key 后即可使用 默认模型：\nhttps://console.example.com/llm-gateway`,
+        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
         "the router runs on the deployment's model, which its session does not name");
       const [queued] = await w.pending(alice.routerSid);
       assert.equal(queued?.content, "为什么没有回答我？", "the user's message, queued again");
@@ -581,6 +588,142 @@ describe("assistant model choice", { skip }, () => {
     } finally {
       Object.assign(tombstoneReader, originalTombstone);
       resetDeletedSessionCache();
+    }
+  });
+
+  test("F7 the reminder to bind the key is said once per user and kind of refusal; every refused turn is run again, and an item's notice is its own", async () => {
+    const refuse = async (u: { routerSid: string; userId: string }, content: string, finalText: string) => {
+      const turn = await userTurn(u, content);
+      await w.closeRun(turn.task_id, "failed", "agent_error", 0);
+      return fb.rerunOnFallback({ sessionId: u.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText }, w.sayDeps);
+    };
+    const said = async (userId: string): Promise<string[]> =>
+      (await w.q("SELECT text FROM claw_assistant_says WHERE user_id = $1 ORDER BY created_at", [userId])).map((r) => String(r.text));
+    const reruns = async (sid: string): Promise<number> =>
+      (await w.q("SELECT COUNT(*)::int AS n FROM claw_assistant_model_fallbacks WHERE session_id = $1", [sid]))[0].n;
+
+    // The first message of a user with no binding: run again on the fallback, and told, once, with the steps.
+    assert.equal(await refuse(alice, "为什么没有回答我？", APIM_401), "rerun");
+    const first = await said("alice");
+    assert.deepEqual(first, [
+      `你的 key 还没有绑定 APIM Key，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
+    ]);
+    // The second and third messages are run again as the first was, and are told nothing more.
+    assert.equal(await refuse(alice, "再问一次", APIM_403), "rerun");
+    assert.equal(await refuse(alice, "and in English?", APIM_401), "rerun");
+    assert.deepEqual(await said("alice"), first, "said once, whatever the language of the later messages");
+    assert.equal(await reruns(alice.routerSid), 3, "every refused turn was run again");
+    assert.equal((await w.pending(alice.routerSid)).length, 3, "and its message queued");
+
+    // Another kind of refusal is a reminder of its own, once: the key they bound later is invalid.
+    assert.equal(await refuse(alice, "还是不行", APIM_401_INVALID), "rerun");
+    assert.equal(await refuse(alice, "once more", APIM_401_INVALID), "rerun");
+    const afterInvalid = await said("alice");
+    assert.equal(afterInvalid.length, 2);
+    assert.equal(afterInvalid[1], `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`);
+
+    // Another user is told, in their language, with the plain steps.
+    assert.equal(await refuse(bob, "why is nothing answering?", APIM_401), "rerun");
+    assert.deepEqual(await said("bob"), [
+      `Your key has no APIM key bound, so the default model could not answer; ${GLM} handled this message instead, and its answers may differ. Bind it once; this reminder is not normally repeated.\nTo bind it:\n1. Open the page below.\n2. Upload your APIM key.\nhttps://console.example.com/llm-gateway`,
+    ]);
+
+    // Once told is once delivered, or once within the day a subscription can still be handed it: a reminder stored more than a day ago
+    // that reached nobody is said again (and once), and one that was delivered never is.
+    assert.equal(await refuse(bob, "second", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 1, "stored lately, not delivered: not said again");
+    // Shown in the session it was said to (the world's session publish does it): told, however old.
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '25 hours' WHERE user_id = 'bob'");
+    assert.equal(await refuse(bob, "third", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 1, "shown in the session a day ago: told");
+    // Shown nowhere and delivered to no one over a day ago: said again.
+    await w.q("UPDATE claw_assistant_says SET session_id = NULL WHERE user_id = 'bob'");
+    assert.equal(await refuse(bob, "third and a half", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 2, "stored over a day ago and never delivered or shown: said again");
+    assert.equal(await refuse(bob, "fourth", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 2, "and then once (the new one is recent, and shown in the session)");
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '40 days', delivered_at = NOW() - interval '40 days' WHERE user_id = 'bob'");
+    assert.equal(await refuse(bob, "fifth", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 2, "delivered long ago: never again");
+    // A user with no channel is told in their assistant's session: a say shown there is told, though nothing was delivered.
+    assert.equal(await refuse(alice, "为什么", APIM_401_INVALID), "rerun");
+    const aliceBefore = (await said("alice")).length;
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '30 hours', delivered_at = NULL, session_id = $1 WHERE user_id = 'alice'", [alice.routerSid]);
+    assert.equal(await refuse(alice, "再问", APIM_401_INVALID), "rerun");
+    assert.equal((await said("alice")).length, aliceBefore, "shown in the session a day ago: told, not said again");
+    await w.q("UPDATE claw_assistant_says SET session_id = NULL WHERE user_id = 'alice'");
+    assert.equal(await refuse(alice, "又问", APIM_401_INVALID), "rerun");
+    assert.ok((await said("alice")).length > aliceBefore, "shown nowhere and over a day old: said again");
+
+    // An item is told of its own: the user who was reminded is told of each item that runs again on another model.
+    const routerSays = (await said("alice")).length;
+    const made = await w.createItem(alice, "an opus task", "build the thing");
+    const run = await w.openRun(made.workerSid);
+    await w.q("UPDATE claw_tasks SET prompt = 'build the thing' WHERE task_id = $1", [run.taskId]);
+    await w.closeRun(run.taskId, "failed", "agent_error", 0);
+    assert.equal(await fb.rerunOnFallback({ sessionId: made.workerSid, runIds: [run.taskId], messageId: run.messageId, failed: true, interrupted: false, finalText: APIM_403 }, w.sayDeps), "rerun");
+    const afterItem = await said("alice");
+    assert.equal(afterItem.length, routerSays + 1);
+    assert.match(afterItem[routerSays], new RegExp(`^#${made.seq} was refused on ${SONNET}`));
+  });
+
+  test("F8 a user with a channel whose reminder was shown in the session but never delivered is told again; the session counts only where no channel takes it", async () => {
+    const carol = await w.user("carol");
+    await w.subscribe("carol");
+    const refuse = async (content: string) => {
+      const turn = await userTurn(carol, content);
+      await w.closeRun(turn.task_id, "failed", "agent_error", 0);
+      return fb.rerunOnFallback({ sessionId: carol.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText: APIM_401 }, w.sayDeps);
+    };
+    const reminders = async (): Promise<number> => (await w.q("SELECT COUNT(*)::int AS n FROM claw_assistant_says WHERE user_id = 'carol'"))[0].n;
+    assert.equal(await refuse("one"), "rerun");
+    assert.equal(await reminders(), 1);
+    const [row] = await w.q("SELECT say_id::text AS say_id, session_id FROM claw_assistant_says WHERE user_id = 'carol'");
+    assert.ok(row.session_id, "it was shown in the assistant's session, as every reminder is");
+    assert.equal((await w.q("SELECT COUNT(*)::int AS n FROM claw_notification_outbox WHERE event_id = $1", [row.say_id]))[0].n, 1, "and queued for the channel");
+    // A day on, the channel's delivery queued and not yet attempted: told.
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '25 hours' WHERE user_id = 'carol'");
+    assert.equal(await refuse("two"), "rerun");
+    assert.equal(await reminders(), 1, "queued for the channel and not yet attempted: told");
+    // The delivery given up, though the session showed it: the channel never got it, so it is said again (once).
+    await w.q("UPDATE claw_notification_outbox SET dropped_at = NOW() WHERE event_id = $1", [row.say_id]);
+    assert.equal(await refuse("three"), "rerun");
+    assert.equal(await reminders(), 2, "shown in the session, but their channel takes the say and never got it: said again");
+    assert.equal(await refuse("four"), "rerun");
+    assert.equal(await reminders(), 2, "and then once");
+    // A user no channel takes is told by the session.
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '25 hours' WHERE user_id = 'carol'");
+    await w.q("UPDATE claw_notification_outbox SET dropped_at = NOW() WHERE dropped_at IS NULL");
+    await w.q("UPDATE claw_notification_subscriptions SET enabled = FALSE WHERE owner_user_id = 'carol'");
+    assert.equal(await refuse("five"), "rerun");
+    assert.equal(await reminders(), 2, "no channel takes it, and the session showed it: told");
+  });
+
+  test("F9 when the check whether the user was told cannot be made, the reminder is tried under the first key and not skipped; it is stored once", async () => {
+    const dave = await w.user("dave");
+    const refuse = async (content: string) => {
+      const turn = await userTurn(dave, content);
+      await w.closeRun(turn.task_id, "failed", "agent_error", 0);
+      return fb.rerunOnFallback({ sessionId: dave.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText: APIM_401 }, w.sayDeps);
+    };
+    const reminders = async (): Promise<number> => (await w.q("SELECT COUNT(*)::int AS n FROM claw_assistant_says WHERE user_id = 'dave'"))[0].n;
+    // The check fails (the database does not answer it) after the re-run is committed: the reminder is still tried, under the first key.
+    const realQuery = w.h.app.db.db.query.bind(w.h.app.db.db);
+    let failed = 0;
+    (w.h.app.db.db as any).query = async (text: string, params?: unknown[]) => {
+      if (typeof text === "string" && text.includes("FROM claw_assistant_says s WHERE s.say_id = $1")) { failed += 1; throw new Error("the database did not answer"); }
+      return realQuery(text, params);
+    };
+    try {
+      assert.equal(await refuse("one"), "rerun");
+      assert.equal(failed, 1, "the check was tried and failed");
+      assert.equal(await reminders(), 1, "the reminder was stored, not skipped");
+      // Again with the check failing: the first key is stored already, so nothing is said twice.
+      assert.equal(await refuse("two"), "rerun");
+      assert.equal(failed, 2);
+      assert.equal(await reminders(), 1, "told once");
+    } finally {
+      (w.h.app.db.db as any).query = realQuery;
     }
   });
 
@@ -605,7 +748,7 @@ describe("assistant model choice", { skip }, () => {
       const says = await w.q("SELECT text FROM claw_assistant_says WHERE user_id = 'alice' ORDER BY created_at");
       assert.equal(says.length, 1, says.map((s) => s.text).join(" | "));
       assert.equal(says[0].text,
-        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理。重新上传有效的 APIM Key 后即可使用 默认模型：\nhttps://console.example.com/llm-gateway`,
+        `你绑定的 APIM Key 无效或已过期，用不了 默认模型，这条消息改用 ${GLM} 处理，回答质量可能有差别。绑定一次就好，这条提示一般不会重复。\n绑定步骤：\n1. 打开下面的页面。\n2. 上传你的 APIM Key。\nhttps://console.example.com/llm-gateway`,
         "the router runs on the deployment's model, which its session does not name");
       const [queued] = await w.pending(alice.routerSid);
       assert.equal(queued?.content, "为什么没有回答我？", "the user's message, queued again");

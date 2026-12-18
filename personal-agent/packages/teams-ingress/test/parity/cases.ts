@@ -53,6 +53,10 @@ export const EXPECTED: Readonly<Record<string, { fields: readonly string[]; why:
     fields: ["built", "logs", "sent", "status"],
     why: `${RULE}: an https URL without "//" names the host fetch() reaches (Python saw none)`,
   },
+  "other invoke signin/verifyState": {
+    fields: ["body", "built", "json", "logs", "sent"],
+    why: "a sign-in invoke is queued for the worker, which finishes the sign-in at the token service, and answered with an empty 200 (Python answered the empty compose result and queued nothing)",
+  },
   "token: malformed allow-list entries": {
     fields: ["logs"],
     why: "the worker's rule logs an ignored entry as one line with its fields as JSON",
