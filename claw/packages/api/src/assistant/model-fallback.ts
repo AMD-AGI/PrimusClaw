@@ -148,7 +148,8 @@ export const REMINDER_GENERATIONS_MAX = 5;
 
 /**
  * The key to store the router's reminder under for this user and kind of refusal, or null when they are told: a reminder that was
- * delivered, or that was stored lately enough for a subscription that comes to still be handed it (`UNSENT_SAY_HOURS`, as the delivery
+ * delivered to a channel or shown in their assistant's session (a user with no channel is told there, as the silent sweep counts it),
+ * or that was stored lately enough for a subscription that comes to still be handed it (`UNSENT_SAY_HOURS`, as the delivery
  * retries last). A reminder stored longer ago that reached nobody is said again, under the next generation's key, so that "once" is
  * once told and not once stored: a user with no channel for a day does not go without it for good.
  */
@@ -157,7 +158,7 @@ export async function freshReminderKey(userId: string, refusal: KeyRefusal, q: Q
   for (let generation = 0; generation < REMINDER_GENERATIONS_MAX; generation += 1) {
     const key = reminderKey(whose, refusal, "", "", generation);
     const said = (await q(
-      `SELECT delivered_at IS NOT NULL AS delivered, created_at > NOW() - make_interval(hours => $2) AS recent
+      `SELECT (delivered_at IS NOT NULL OR session_id IS NOT NULL) AS delivered, created_at > NOW() - make_interval(hours => $2) AS recent
          FROM claw_assistant_says WHERE say_id = $1`,
       [deterministicEventId("assistant.notice", userId, key), UNSENT_SAY_HOURS],
     )).rows[0] as { delivered: boolean; recent: boolean } | undefined;

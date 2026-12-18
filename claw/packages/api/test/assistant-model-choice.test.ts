@@ -629,24 +629,39 @@ describe("assistant model choice", { skip }, () => {
     // that reached nobody is said again (and once), and one that was delivered never is.
     assert.equal(await refuse(bob, "second", APIM_401), "rerun");
     assert.equal((await said("bob")).length, 1, "stored lately, not delivered: not said again");
+    // Shown in the session it was said to (the world's session publish does it): told, however old.
     await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '25 hours' WHERE user_id = 'bob'");
     assert.equal(await refuse(bob, "third", APIM_401), "rerun");
-    assert.equal((await said("bob")).length, 2, "stored over a day ago and never delivered: said again");
+    assert.equal((await said("bob")).length, 1, "shown in the session a day ago: told");
+    // Shown nowhere and delivered to no one over a day ago: said again.
+    await w.q("UPDATE claw_assistant_says SET session_id = NULL WHERE user_id = 'bob'");
+    assert.equal(await refuse(bob, "third and a half", APIM_401), "rerun");
+    assert.equal((await said("bob")).length, 2, "stored over a day ago and never delivered or shown: said again");
     assert.equal(await refuse(bob, "fourth", APIM_401), "rerun");
-    assert.equal((await said("bob")).length, 2, "and then once");
+    assert.equal((await said("bob")).length, 2, "and then once (the new one is recent, and shown in the session)");
     await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '40 days', delivered_at = NOW() - interval '40 days' WHERE user_id = 'bob'");
     assert.equal(await refuse(bob, "fifth", APIM_401), "rerun");
     assert.equal((await said("bob")).length, 2, "delivered long ago: never again");
+    // A user with no channel is told in their assistant's session: a say shown there is told, though nothing was delivered.
+    assert.equal(await refuse(alice, "为什么", APIM_401_INVALID), "rerun");
+    const aliceBefore = (await said("alice")).length;
+    await w.q("UPDATE claw_assistant_says SET created_at = NOW() - interval '30 hours', delivered_at = NULL, session_id = $1 WHERE user_id = 'alice'", [alice.routerSid]);
+    assert.equal(await refuse(alice, "再问", APIM_401_INVALID), "rerun");
+    assert.equal((await said("alice")).length, aliceBefore, "shown in the session a day ago: told, not said again");
+    await w.q("UPDATE claw_assistant_says SET session_id = NULL WHERE user_id = 'alice'");
+    assert.equal(await refuse(alice, "又问", APIM_401_INVALID), "rerun");
+    assert.ok((await said("alice")).length > aliceBefore, "shown nowhere and over a day old: said again");
 
     // An item is told of its own: the user who was reminded is told of each item that runs again on another model.
+    const routerSays = (await said("alice")).length;
     const made = await w.createItem(alice, "an opus task", "build the thing");
     const run = await w.openRun(made.workerSid);
     await w.q("UPDATE claw_tasks SET prompt = 'build the thing' WHERE task_id = $1", [run.taskId]);
     await w.closeRun(run.taskId, "failed", "agent_error", 0);
     assert.equal(await fb.rerunOnFallback({ sessionId: made.workerSid, runIds: [run.taskId], messageId: run.messageId, failed: true, interrupted: false, finalText: APIM_403 }, w.sayDeps), "rerun");
     const afterItem = await said("alice");
-    assert.equal(afterItem.length, 3);
-    assert.match(afterItem[2], new RegExp(`^#${made.seq} was refused on ${SONNET}`));
+    assert.equal(afterItem.length, routerSays + 1);
+    assert.match(afterItem[routerSays], new RegExp(`^#${made.seq} was refused on ${SONNET}`));
   });
 
   test("F6 a turn Brain ended with the refusal's code, its text the sentence the user was told, runs again and is told as F5 is", async () => {
