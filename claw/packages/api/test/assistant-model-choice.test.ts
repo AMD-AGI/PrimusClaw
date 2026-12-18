@@ -28,7 +28,7 @@
  *       the user is run again, an item's notice is its own, and another user or another kind of refusal is told
  *   F8  "told" is the silent sweep's: for a user with a channel, a reminder shown in their session but never delivered (its outbox
  *       row dropped) is said again after a day; one still being retried is not; for a user no channel takes, the session counts
- *   F9  when the check whether the user was told cannot be made, the first reminder's key is tried: the user is not left without one
+ *   F9  when the check whether the user was told cannot be made, the reminder is tried under the first key, not skipped
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -699,7 +699,7 @@ describe("assistant model choice", { skip }, () => {
     assert.equal(await reminders(), 2, "no channel takes it, and the session showed it: told");
   });
 
-  test("F9 when the check whether the user was told cannot be made, the first reminder's key is tried: told once, never left without", async () => {
+  test("F9 when the check whether the user was told cannot be made, the reminder is tried under the first key and not skipped; it is stored once", async () => {
     const dave = await w.user("dave");
     const refuse = async (content: string) => {
       const turn = await userTurn(dave, content);
@@ -707,7 +707,7 @@ describe("assistant model choice", { skip }, () => {
       return fb.rerunOnFallback({ sessionId: dave.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText: APIM_401 }, w.sayDeps);
     };
     const reminders = async (): Promise<number> => (await w.q("SELECT COUNT(*)::int AS n FROM claw_assistant_says WHERE user_id = 'dave'"))[0].n;
-    // The check fails (the database does not answer it) after the re-run is committed: the reminder is still stored, under the first key.
+    // The check fails (the database does not answer it) after the re-run is committed: the reminder is still tried, under the first key.
     const realQuery = w.h.app.db.db.query.bind(w.h.app.db.db);
     let failed = 0;
     (w.h.app.db.db as any).query = async (text: string, params?: unknown[]) => {
@@ -717,7 +717,7 @@ describe("assistant model choice", { skip }, () => {
     try {
       assert.equal(await refuse("one"), "rerun");
       assert.equal(failed, 1, "the check was tried and failed");
-      assert.equal(await reminders(), 1, "the user is not left with the fallback's answer and no reminder");
+      assert.equal(await reminders(), 1, "the reminder was stored, not skipped");
       // Again with the check failing: the first key is stored already, so nothing is said twice.
       assert.equal(await refuse("two"), "rerun");
       assert.equal(failed, 2);
