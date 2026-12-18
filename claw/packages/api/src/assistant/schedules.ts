@@ -48,6 +48,7 @@ import { toldRefs } from "./told.js";
 import { approvalCommand } from "./review-tools.js";
 import type { AssistantTokenClaims } from "./token.js";
 import { assertLiveRun, attendedTurn, ToolRefused } from "./tools.js";
+import { asksForOneTimeKey, ONE_TIME_KEY_REFUSAL } from "./one-time-key.js";
 import { typedCommand, typedCommandEither, type CommandLanguage } from "./typed-commands.js";
 
 const logger = pino({ name: "assistant-schedules" });
@@ -297,6 +298,8 @@ export async function triggerCreateTool(claims: AssistantTokenClaims, args: Reco
   // A run of the prompt, or (action brief) the user's brief said through their assistant: their own assistant, as this is its turn.
   const parsed = parseTriggerInput({ ...args, action: args.action ?? undefined });
   if (!parsed.ok) throw new ToolRefused("invalid_arguments", parsed.error);
+  // A scheduled run is a task too: none asks for an API key to be created, whose plaintext the run's session would hold (`one-time-key.ts`).
+  if (asksForOneTimeKey(parsed.input.prompt)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
   if (parsed.input.prompt.length > ROUTER_PROMPT_MAX) {
     throw new ToolRefused("prompt_too_long", `the prompt is at most ${ROUTER_PROMPT_MAX} characters, so the user can read all of it on the card: write it shorter`);
   }

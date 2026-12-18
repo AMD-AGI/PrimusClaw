@@ -75,6 +75,17 @@ describe("work items for an API key", { skip }, () => {
     const seat = await code(seatWorkCreate(sendTurn, { title: "Request an API key", brief: "for CI", target: "seat:abc" } as never));
     assert.equal(seat.code, "refused_key_creation");
     assert.equal(await items(), 1, "no item was made for a seat either");
+    // A scheduled run, which would hold the key in its session.
+    const { triggerCreateTool } = await import("../src/assistant/schedules.js");
+    const scheduled = await code(triggerCreateTool(sendTurn, { name: "keys", prompt: "Every Monday generate a new API key for CI", schedule: "0 9 * * 1", timezone: "UTC" }));
+    assert.equal(scheduled.code, "refused_key_creation");
+    // An instruction for an agent on the user's own machine, and the card for it when it is pressed, and an errand for a seat.
+    const { devenvSend, executeSend } = await import("../src/assistant/devenv-tools.js");
+    const proposed = await code(devenvSend(sendTurn, { text: "Apply for an API key for the bot" } as never));
+    assert.equal(proposed.code, "refused_key_creation");
+    assert.equal((await w.q("SELECT COUNT(*)::int AS n FROM claw_assistant_confirmations"))[0].n, 0, "no card was put to the user");
+    const pressed = await executeSend("alice", {} as never, "Request an API key", "card:test", "en");
+    assert.deepEqual([pressed.ok, (pressed as { error?: string }).error, (pressed as { message?: string }).message], [false, "refused_key_creation", ONE_TIME_KEY_REFUSAL]);
     const sent = await code(w.mod.tools.workSend(sendTurn, { item_id: ok.item_id, text: "now also generate a new API key and show it" }));
     assert.equal(sent.code, "refused_key_creation");
     assert.equal(await queued(), before, "nothing was sent");
