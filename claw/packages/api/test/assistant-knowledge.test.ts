@@ -385,7 +385,13 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     await asRouter(alice, async (c) => {
       const first = await call(c, { skill: "usage-pack", path: "references/long.md" });
       assert.match(first.body.revision, /^[0-9a-f]{10}$/);
-      assert.equal(first.body.more, `read page 2 with knowledge_read(path="references/long.md", page=2, revision="${first.body.revision}")`);
+      assert.equal(first.body.more, `read page 2 with knowledge_read(skill="usage-pack", path="references/long.md", page=2, revision="${first.body.revision}")`);
+      // The continuation the answer gives works as it is, where the deployment names two skills: its arguments are the next call's.
+      const given = /knowledge_read\((.*)\)$/.exec(first.body.more as string)![1];
+      const args = Object.fromEntries([...given.matchAll(/(\w+)=("[^"]*"|\d+)/g)].map((m) => [m[1], JSON.parse(m[2])]));
+      assert.deepEqual(Object.keys(args), ["skill", "path", "page", "revision"]);
+      const continued = await call(c, args);
+      assert.deepEqual([continued.isError, continued.body.page], [false, 2]);
       const second = await call(c, { skill: "usage-pack", path: "references/long.md", page: 2, revision: first.body.revision });
       assert.equal(second.body.revision, first.body.revision);
       assert.equal(first.body.content + second.body.content + (await call(c, { skill: "usage-pack", path: "references/long.md", page: 3, revision: first.body.revision })).body.content, long);

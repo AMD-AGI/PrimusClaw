@@ -417,7 +417,8 @@ export async function knowledgeRead(
     result: {
       ok: true, skill: meta.name, ...(jsonLength(meta.version) <= VERSION_MAX ? { version: meta.version } : {}), revision, path, page, pages: pages.length, content, note: KNOWLEDGE_NOTE,
       ...(sources.length ? { cite: sources.map((s) => s.url) } : {}),
-      ...(!last ? { more: `read page ${page + 1} with knowledge_read(path=${JSON.stringify(path)}, page=${page + 1}, revision=${JSON.stringify(revision)})` } : {}),
+      // With the skill named: where the deployment names several, a call without it is refused.
+      ...(!last ? { more: `read page ${page + 1} with knowledge_read(skill=${JSON.stringify(meta.name)}, path=${JSON.stringify(path)}, page=${page + 1}, revision=${JSON.stringify(revision)})` } : {}),
       ...(last && path === "SKILL.md" ? listed(files) : {}),
     },
     sources,
