@@ -58,6 +58,7 @@ import { assertLiveRun } from "./tools.js";
 import { CITE_MAX_PER_CALL, KNOWLEDGE_PAGE_CHARS, KNOWLEDGE_READ_TOOL, citeSourcesAsked } from "@claw/protocol";
 import { knowledgeMeta, knowledgeRead } from "./knowledge.js";
 import { knowledgeOn } from "./knowledge-setting.js";
+import { asksForOneTimeKey, ONE_TIME_KEY_REFUSAL } from "./one-time-key.js";
 
 /** `sources` given as one string that is a JSON-encoded list: that list (`citeSourcesAsked`); any other value as it came. */
 function encodedList(v: unknown): unknown {
@@ -145,7 +146,7 @@ function registerKnowledgeRead(mcp: McpServer, claims: AssistantTokenClaims): vo
       path: z.string().optional().describe("One file of the skill, as its index or its list of files names it, such as references/quota.md; left out for the index."),
       // A number, or one written as text ("2"): `knowledge.ts` reads either and refuses anything else in words the model can act on.
       page: z.union([z.number(), z.string()]).optional().describe("The page to read, from 1; the result says how many there are."),
-      revision: z.string().optional().describe("With a page after the first: the revision the result of the first page named, so that the pages are of one text."),
+      revision: z.string().optional().describe("Required with a page after the first: the revision the result of the first page named, so that the pages are of one text."),
     },
     async (args) => {
       let sources: Parameters<typeof knowledgeMeta>[0] = [];
@@ -368,6 +369,8 @@ function registerJobWatchTools(mcp: McpServer, claims: AssistantTokenClaims): vo
 async function workCreateWatching(
   claims: AssistantTokenClaims, args: { title: string; brief: string; repo?: unknown; model?: string; target?: unknown; new_session?: boolean },
 ): Promise<Record<string, unknown>> {
+  // Before either path: a task for a seat is a task too (`one-time-key.ts`).
+  if (asksForOneTimeKey(`${args.title}\n${args.brief}`)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
   // A task for one of the user's seats (`seat-dispatch.ts`); a target that names none is refused there too.
   if (args.target !== undefined) {
     const target = parseTarget(args.target);

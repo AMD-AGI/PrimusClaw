@@ -46,6 +46,7 @@ import { SEAT_QUEUE_MAX, seatDispatchOn, seatDisplayName, seatsLive, syncSeats, 
 import { QUEUE_SUSPECT_MS, queueLooksWrong } from "./prompts.js";
 import type { AssistantTokenClaims } from "./token.js";
 import { assertLiveRun, attendedTurn, ToolRefused } from "./tools.js";
+import { asksForOneTimeKey, ONE_TIME_KEY_REFUSAL } from "./one-time-key.js";
 import { typedCommand } from "./typed-commands.js";
 import { clipOneLine, insertWorkItem, RUNNING, TITLE_MAX } from "./work-items.js";
 import { newWorkItemId } from "../tasks/ids.js";
@@ -540,6 +541,8 @@ function dispatchAnswer(out: DispatchOutcome): Record<string, unknown> {
 export async function seatWorkCreate(claims: AssistantTokenClaims, args: SeatCreateArgs): Promise<Record<string, unknown>> {
   const q: Querier = (t, p) => db.query(t, p);
   const { userId } = await assertLiveRun(q, claims);
+  // A task for a seat is a task: none asks for an API key to be created (`one-time-key.ts`).
+  if (asksForOneTimeKey(`${args.title}\n${args.brief}`)) throw new ToolRefused("refused_key_creation", ONE_TIME_KEY_REFUSAL);
   if (!seatDispatchOn(userId)) throw new ToolRefused("not_enabled", "tasks cannot be handed to seats for this user: use work_create without target");
   const target = parseTarget(args.target);
   if (!target) {

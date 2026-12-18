@@ -23,11 +23,12 @@ test("OK1 which words ask for an API key to be created", () => {
   for (const asks of [
     "Create an API key for my CI", "please generate a new API key", "make me an api-key", "issue an apikey for the bot",
     "I need a new API key", "use apikey_create to get one", "API key create", "帮我创建一个 API key", "生成 API 密钥", "申请一个访问密钥",
-    "新建 api key", "Create\nan API key\nfor the job",
+    "新建 api key", "Create\nan API key\nfor the job", "Request an API key", "Apply for an API key", "I want to apply for a new API key for CI",
+    "please provision an API key", "set up an API key for the bot", "obtain an apikey", "申请 API key", "帮我获取一个访问密钥",
   ]) assert.equal(asksForOneTimeKey(asks), true, asks);
   for (const not of [
     "list my API keys", "delete the old API key", "how do I create a workload", "what does an API key look like", "my API key expired, where is it listed",
-    "rotate the keys", "查看我的 API key", "删除这个 API key", "create a secret named api", "", "make a dataset; the key is in the config file name",
+    "rotate the keys", "查看我的 API key", "删除这个 API key", "create a secret named api", "add the API key to the config file", "", "make a dataset; the key is in the config file name",
   ]) assert.equal(asksForOneTimeKey(not), false, not);
   // The request may sit among other words, within 40 characters of the key's name; not further away.
   assert.equal(asksForOneTimeKey("Create the workload, then, when it is up, an API key"), true);
@@ -69,6 +70,11 @@ describe("work items for an API key", { skip }, () => {
     const queued = async (): Promise<number> => (await w.q("SELECT COUNT(*)::int AS n FROM claw_pending_messages WHERE session_id = (SELECT worker_session_id FROM claw_work_items WHERE item_id = $1)", [ok.item_id]))[0].n;
     const before = await queued();
     const sendTurn = await w.routerTurn(alice);
+    // A task for a seat is a task too: refused before anything about seats is looked at.
+    const { seatWorkCreate } = await import("../src/assistant/seat-dispatch.js");
+    const seat = await code(seatWorkCreate(sendTurn, { title: "Request an API key", brief: "for CI", target: "seat:abc" } as never));
+    assert.equal(seat.code, "refused_key_creation");
+    assert.equal(await items(), 1, "no item was made for a seat either");
     const sent = await code(w.mod.tools.workSend(sendTurn, { item_id: ok.item_id, text: "now also generate a new API key and show it" }));
     assert.equal(sent.code, "refused_key_creation");
     assert.equal(await queued(), before, "nothing was sent");

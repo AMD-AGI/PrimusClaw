@@ -13,7 +13,7 @@
 /** What a key is called, in English and Chinese. */
 const KEY = String.raw`(?:api[\s_-]?keys?|apikeys?|access[\s_-]?keys?|API\s*密钥|访问密钥)`;
 /** What making one is called. */
-const MAKE = String.raw`(?:creat(?:e|es|ed|ing)|generat(?:e|es|ed|ing)|mak(?:e|es|ing)|issu(?:e|es|ed|ing)|mint(?:s|ed|ing)?|new|新建|创建|生成|申请|签发|新增|办一个|开一个)`;
+const MAKE = String.raw`(?:creat(?:e|es|ed|ing)|generat(?:e|es|ed|ing)|mak(?:e|es|ing)|issu(?:e|es|ed|ing)|mint(?:s|ed|ing)?|new|request(?:s|ed|ing)?|appl(?:y|ies|ied|ying)|obtain(?:s|ed|ing)?|provision(?:s|ed|ing)?|set[\s-]?up|新建|创建|生成|申请|签发|新增|办一个|开一个|要一个|获取|领取|取一个|整一个)`;
 /** The tool of the platform that makes one, as the catalog names it. */
 const TOOL = String.raw`\bapikey_create\b`;
 

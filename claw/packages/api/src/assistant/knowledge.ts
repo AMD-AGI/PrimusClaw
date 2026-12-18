@@ -356,8 +356,13 @@ export async function knowledgeRead(
   if (!pick) throw new ToolRefused("invalid_arguments", `skill is one of: ${skills.map((s) => s.held.meta.name).join(", ")}`);
   const { meta } = pick.held;
   const revision = revisionOf(meta);
-  // A page after the first is of the revision the first came from: when the skill has been changed since, the pages would not add up.
-  if (typeof args.revision === "string" && args.revision && args.revision !== revision) {
+  // A page after the first is of the revision the first came from, named with it: when the skill has been changed since, the pages would
+  // not add up, and a page asked for with no revision cannot be told from one of another text.
+  const given = typeof args.revision === "string" ? args.revision.trim() : "";
+  if (page > 1 && !given) {
+    throw new ToolRefused("invalid_arguments", "a page after the first is asked for with the revision the first page named (its result's more says how)");
+  }
+  if (given && given !== revision) {
     throw new ToolRefused("revision_changed", "the skill was changed since the page you read: read this file again from page 1");
   }
   let files: string[];

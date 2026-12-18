@@ -271,7 +271,7 @@ describe("assistant: platform knowledge skills", { skip }, () => {
         let joined = first.body.content as string;
         assert.ok(first.text.length <= KNOWLEDGE_PAGE_CHARS + 6000, `${first.text.length} characters of answer`);
         for (let p = 2; p <= pages; p++) {
-          const next = await call(c, { skill: "usage-pack", path, page: p });
+          const next = await call(c, { skill: "usage-pack", path, page: p, revision: first.body.revision });
           assert.ok(next.text.length <= KNOWLEDGE_PAGE_CHARS + 6000, `${next.text.length} characters of answer`);
           assert.equal(next.body.more === undefined, p === pages, "only the last page has no next");
           joined += next.body.content;
@@ -281,7 +281,7 @@ describe("assistant: platform knowledge skills", { skip }, () => {
       // The sources are those of the page read, not of the file: the Doc lines are all on page 1 of the second.
       const plain1 = await call(c, { skill: "usage-pack", path: "references/plain.md" });
       assert.deepEqual(plain1.meta?.[CITE_SOURCES_META], [{ url: `${DOCS}p/`, title: "P", kind: "doc" }]);
-      const plain2 = await call(c, { skill: "usage-pack", path: "references/plain.md", page: "2" });
+      const plain2 = await call(c, { skill: "usage-pack", path: "references/plain.md", page: "2", revision: plain1.body.revision });
       assert.equal(plain2.body.page, 2, "a page number written as text");
       assert.equal(plain2.meta?.[CITE_SOURCES_META], undefined);
     });
@@ -340,7 +340,12 @@ describe("assistant: platform knowledge skills", { skip }, () => {
       assert.equal(first.body.more, `read page 2 with knowledge_read(path="references/long.md", page=2, revision="${first.body.revision}")`);
       const second = await call(c, { skill: "usage-pack", path: "references/long.md", page: 2, revision: first.body.revision });
       assert.equal(second.body.revision, first.body.revision);
-      assert.equal(first.body.content + second.body.content + (await call(c, { skill: "usage-pack", path: "references/long.md", page: 3 })).body.content, long);
+      assert.equal(first.body.content + second.body.content + (await call(c, { skill: "usage-pack", path: "references/long.md", page: 3, revision: first.body.revision })).body.content, long);
+      // A page after the first with no revision cannot be told from one of another text: refused, whether or not the skill changed.
+      const bare = await call(c, { skill: "usage-pack", path: "references/long.md", page: 2 });
+      assert.deepEqual([bare.isError, bare.body.error], [true, "invalid_arguments"]);
+      assert.match(bare.body.message, /a page after the first is asked for with the revision the first page named/);
+      assert.equal((await call(c, { skill: "usage-pack", path: "references/long.md", page: 2, revision: "   " })).body.error, "invalid_arguments");
       // The skill changes (its row and its text): the page asked for with the old revision is refused, and the file read again is the new one.
       store.set("plugins/1/v1/skills/usage-pack/references/long.md", `# changed\n${"别的。".repeat(9000)}\n`);
       await w.q("UPDATE tools SET updated_at = NOW() + interval '1 minute' WHERE id = 1");
