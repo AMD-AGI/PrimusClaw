@@ -205,6 +205,33 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     assert.equal((await routerTask(bob)).system_append, task.system_append);
   });
 
+  test("KN1c a skill that could not be looked at, beside others that could: the list says so, and the others are read", async () => {
+    const { MarketplaceDb } = await import("../src/infra/db.js");
+    const get = MarketplaceDb.toolGetById.bind(MarketplaceDb);
+    MarketplaceDb.toolGetById = (async (id: number, includeDeleted?: boolean) => {
+      if (id === 2) throw Object.assign(new Error("the database did not answer"), { code: "57P01" });
+      return get(id, includeDeleted);
+    }) as never;
+    try {
+      knowledge.resetKnowledgeCache();
+      const list = listOf((await routerTask(alice)).prompt);
+      assert.equal(list, [
+        "## Platform knowledge",
+        "Reference skills about the platform. Read one with knowledge_read(skill) before you answer a question about using it (see Platform knowledge in your instructions).",
+        "- usage-pack: Answers how-to questions about the example platform.",
+        knowledge.KNOWLEDGE_MISSED,
+      ].join("\n"), "the skill that could not be looked at is not silently gone");
+      assert.match(knowledge.KNOWLEDGE_MISSED, /say you could not look it all up; never that the documentation does not state it/);
+      await asRouter(alice, async (c) => assert.equal((await call(c, { path: "SKILL.md" })).body.content, INDEX, "the other is read, with no name needed"));
+    } finally {
+      MarketplaceDb.toolGetById = get as never;
+    }
+    // A skill that is simply not there (deleted, off) is no fault: the list does not say another could not be read.
+    knowledge.resetKnowledgeCache();
+    await w.q("UPDATE tools SET status = 'deleted' WHERE id = 2");
+    assert.ok(!(listOf((await routerTask(alice)).prompt) ?? "").includes("could not be read just now"));
+  });
+
   test("KN1b with nothing readable the list says so, and the turn is told never to answer from memory", async () => {
     await w.q("UPDATE tools SET status = 'deleted'");
     knowledge.resetKnowledgeCache();

@@ -146,6 +146,9 @@ export const KNOWLEDGE_HEADING = "## Platform knowledge";
 const KNOWLEDGE_INTRO = "Reference skills about the platform. Read one with knowledge_read(skill) before you answer a question about using it "
   + "(see Platform knowledge in your instructions).";
 export const KNOWLEDGE_DESCRIPTION_MAX = 240;
+/** What the list says when a skill the operator named could not be looked at just now, beside the ones that could. */
+export const KNOWLEDGE_MISSED = "Another could not be read just now: when what you read here does not answer the question, say you could not look it all up; "
+  + "never that the documentation does not state it.";
 
 const oneLine = (text: string, max: number): string => {
   const chars = Array.from(text.replace(/\s+/g, " ").trim());
@@ -155,11 +158,13 @@ const oneLine = (text: string, max: number): string => {
 /**
  * The router's list of the platform's knowledge skills for this turn (`list`), with the message: each skill that can be read, by name
  * and description. Null where the router has none (not configured). When none can be read just now the list says so, so that a question
- * about using the platform is told as not looked up, never answered from memory. A fault costs the turn its list, never the turn.
+ * about using the platform is told as not looked up, never answered from memory, and when only some can be read the list says that
+ * another could not, so that what they do not hold is not told as missing from the documentation. A fault costs the turn its list,
+ * never the turn.
  */
 export async function routerKnowledgeParts(): Promise<{ list: string; listed: number } | null> {
   if (!knowledgeOn()) return null;
-  const { skills } = await readableSkills();
+  const { skills, faulted } = await readableSkills();
   if (!skills.length) {
     return {
       list: `${KNOWLEDGE_HEADING}\nNone of them can be read just now: when a question about using the platform needs them, say you could not look it up just now; never answer it from memory.`,
@@ -167,7 +172,9 @@ export async function routerKnowledgeParts(): Promise<{ list: string; listed: nu
     };
   }
   const lines = skills.map((s) => `- ${oneLine(s.held.meta.name, 80)}: ${oneLine(s.held.meta.description, KNOWLEDGE_DESCRIPTION_MAX) || "(no description)"}`);
-  return { list: [KNOWLEDGE_HEADING, KNOWLEDGE_INTRO, ...lines].join("\n"), listed: skills.length };
+  // A skill that could not be looked at is not one the platform has none of: what the others do not hold may be in it.
+  const missed = faulted ? [KNOWLEDGE_MISSED] : [];
+  return { list: [KNOWLEDGE_HEADING, KNOWLEDGE_INTRO, ...lines, ...missed].join("\n"), listed: skills.length };
 }
 
 // ---- the documentation pages a read names ---------------------------------------------------------------------------------
