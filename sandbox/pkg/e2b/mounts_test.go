@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -151,6 +152,51 @@ func TestIdentityKeyCreateWithMounts(t *testing.T) {
 	}
 	if got := runner.created[len(runner.created)-1].Mounts; !reflect.DeepEqual(got, want) {
 		t.Fatalf("runner mounts from metadata = %+v", got)
+	}
+}
+
+// TestMountsAgainstTheTemplate checks that a create with mounts is refused
+// before it starts on a user template with hostPath volumes (403
+// mounts_not_allowed), and for a mount that overlaps a layer or a volume mount
+// of its template (400 invalid_sandbox).
+func TestMountsAgainstTheTemplate(t *testing.T) {
+	ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2"}}}
+	plane, runner, cl := ownerPlane(t, ids, samplePolicy())
+	ctx := context.Background()
+	put := func(name string, tmpl runtimev1alpha1.CodeInterpreterSandboxTemplate) {
+		t.Helper()
+		tmpl.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+		ci := &runtimev1alpha1.CodeInterpreter{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "agent-sandbox-system",
+				Labels: map[string]string{grant.TemplateWorkspaceLabel: "lab", grant.TemplateUserLabel: "u-2"}},
+			Spec: runtimev1alpha1.CodeInterpreterSpec{Template: &tmpl},
+		}
+		if err := cl.Create(ctx, ci); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("hostpath-tpl", runtimev1alpha1.CodeInterpreterSandboxTemplate{
+		Volumes: []corev1.Volume{{Name: "cache", VolumeSource: corev1.VolumeSource{
+			HostPath: &corev1.HostPathVolumeSource{Path: "/shared/team/cache"}}}},
+		VolumeMounts: []runtimev1alpha1.CodeInterpreterVolumeMount{{Name: "cache", MountPath: "/shared/team/cache"}},
+	})
+	put("layer-tpl", runtimev1alpha1.CodeInterpreterSandboxTemplate{
+		Volumes:      []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+		VolumeMounts: []runtimev1alpha1.CodeInterpreterVolumeMount{{Name: "scratch", MountPath: "/data/scratch"}},
+		Layers:       []runtimev1alpha1.SandboxLayer{{Image: "example@sha256:0", From: "/opt/tools", Mount: "/data/tools"}},
+	})
+
+	_, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "hostpath-tpl", Mounts: []CreateMount{{Path: "/shared/models"}}})
+	wantOp(t, err, http.StatusForbidden, "mounts_not_allowed")
+	for _, dir := range []string{"/data/tools", "/data/tools/bin", "/data", "/data/scratch"} {
+		_, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "layer-tpl", Mounts: []CreateMount{{Path: dir, Mode: "rw"}}})
+		wantOp(t, err, http.StatusBadRequest, "invalid_sandbox")
+	}
+	if len(runner.created) != 0 {
+		t.Fatalf("refused creates started %d sandboxes", len(runner.created))
+	}
+	if _, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "layer-tpl", Mounts: []CreateMount{{Path: "/data/tools-2"}}}); err != nil {
+		t.Fatalf("a mount beside the template's: %v", err)
 	}
 }
 

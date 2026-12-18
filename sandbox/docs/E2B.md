@@ -479,8 +479,8 @@ sbx = Sandbox.create(
 ```
 
 - Each directory is mounted at the same path as on the node. `mode` is `ro` (the default) or `rw`. The metadata value is a comma-separated list of `path` or `path:mode`.
-- A path is absolute and clean, and its segments use letters, digits, `.`, `_` and `-`. A create mounts at most 8 directories, no path may equal or contain another, and none may be `/shared/bin` (the directory of the sandbox runtime) or lie under it. Otherwise the create returns `400 invalid_sandbox`.
-- Only a SaFE API key may request mounts, on a user template with `workspaceStorage: "off"`. A grant key, a template of a grant or of the owner policy, and a user template with any other `workspaceStorage` get `403 mounts_not_allowed`.
+- A path is absolute and clean, and its segments use letters, digits, `.`, `_` and `-`. A create mounts at most 8 directories, no path may equal or contain another, and none may be `/shared/bin` (the directory of the sandbox runtime) or lie under it. A mount may not equal, contain or lie under a path the template mounts (a volume mount or a layer). Otherwise the create returns `400 invalid_sandbox`.
+- Only a SaFE API key may request mounts, on a user template with `workspaceStorage: "off"` and without hostPath volumes. A grant key, a template of a grant or of the owner policy, and a user template with any other `workspaceStorage` or with a hostPath volume get `403 mounts_not_allowed`.
 - Every path must be a directory a `hostpath` volume of the workspace mounts into sandboxes, or a directory under one, and a `rw` path must be under a volume that is not read-only. SaFE checks this when it admits the Workload; a create it refuses returns `422 sandbox_refused` with SaFE's reason. A `rw` mount is not available in an external workspace.
 - Paths are compared as written. A symbolic link inside the volume is followed when the directory is mounted, so a `rw` path that is a link to another directory of the volume writes that directory. Name directories whose path the caller controls.
 - The control plane passes the paths to SaFE as the Workload `hostpath` list and the `rw` paths as the annotation `primus-safe.workload.hostpath.readwrite`. SaFE mounts the volume's directory and reaches each path through `subPath`.
@@ -791,7 +791,7 @@ from e2b import Sandbox
 | 408    | `request_timeout`       | The body of a create took longer than 15 seconds to arrive |
 | 413    | `invalid_sandbox`       | The body of a create is larger than 1 MiB         |
 | 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |
-| 403    | `mounts_not_allowed`    | The create sets mounts with a grant key, or on a template that is not a user template with `workspaceStorage: "off"` |
+| 403    | `mounts_not_allowed`    | The create sets mounts with a grant key, or on a template that is not a user template with `workspaceStorage: "off"` and without hostPath volumes |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
 | 404    | `template_not_found`    | No template the caller may use has this id        |

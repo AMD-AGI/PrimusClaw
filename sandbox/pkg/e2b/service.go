@@ -311,6 +311,8 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 		Workspace:  ut.Workspace,
 		User:       true,
 		StorageOff: ut.StorageOff,
+		HostPaths:  ut.HostPaths,
+		MountPaths: ut.MountPaths,
 	}, nil
 }
 
@@ -505,7 +507,7 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		return deny(err)
 	}
 	if len(plan.mounts) > 0 {
-		if err := checkMounts(who, plan.tpl); err != nil {
+		if err := checkMounts(who, plan.tpl, plan.mounts); err != nil {
 			return deny(err)
 		}
 	}

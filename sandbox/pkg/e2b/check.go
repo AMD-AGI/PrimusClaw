@@ -491,6 +491,10 @@ type resolvedTemplate struct {
 	User bool
 	// StorageOff marks a user template that sets workspaceStorage off.
 	StorageOff bool
+	// HostPaths marks a user template with a hostPath volume.
+	HostPaths bool
+	// MountPaths are the paths a user template mounts into the sandbox.
+	MountPaths []string
 	// Overrides is what a create may replace; nil allows nothing.
 	Overrides *grant.TemplateOverrides
 	// Cluster is the multi-pod layout of a cluster template; nil for one pod.

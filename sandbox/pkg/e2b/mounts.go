@@ -81,7 +81,7 @@ func createMounts(body CreateBody) ([]Mount, error) {
 			return nil, invalidMounts("mount mode " + strconv.Quote(m.Mode) + " of " + m.Path + " is neither ro nor rw")
 		}
 		for _, other := range out {
-			if m.Path == other.Path || strings.HasPrefix(m.Path, other.Path+"/") || strings.HasPrefix(other.Path, m.Path+"/") {
+			if pathsOverlap(m.Path, other.Path) {
 				return nil, invalidMounts("mounts " + other.Path + " and " + m.Path + " overlap")
 			}
 		}
@@ -90,14 +90,21 @@ func createMounts(body CreateBody) ([]Mount, error) {
 	return out, nil
 }
 
+// pathsOverlap reports whether two clean absolute paths are equal or one contains the other.
+func pathsOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
 // invalidMounts is the 400 error of a malformed mount list.
 func invalidMounts(message string) error {
 	return grant.Op(http.StatusBadRequest, "invalid_sandbox", message)
 }
 
 // checkMounts refuses mounts with 403 mounts_not_allowed for a grant key, and
-// for a template that is not a user template with workspaceStorage off.
-func checkMounts(who caller, tpl resolvedTemplate) error {
+// for a template that is not a user template with workspaceStorage off and
+// without hostPath volumes. A mount that equals, contains or lies under a
+// path the template mounts is 400 invalid_sandbox.
+func checkMounts(who caller, tpl resolvedTemplate, mounts []Mount) error {
 	switch {
 	case !who.owner:
 		return grant.Op(http.StatusForbidden, "mounts_not_allowed", "a grant key may not request mounts; use a SaFE API key")
@@ -105,6 +112,15 @@ func checkMounts(who caller, tpl resolvedTemplate) error {
 		return grant.Op(http.StatusForbidden, "mounts_not_allowed", "template "+tpl.ID+" is not a user template")
 	case !tpl.StorageOff:
 		return grant.Op(http.StatusForbidden, "mounts_not_allowed", "template "+tpl.ID+" does not set workspaceStorage off")
+	case tpl.HostPaths:
+		return grant.Op(http.StatusForbidden, "mounts_not_allowed", "template "+tpl.ID+" has hostPath volumes")
+	}
+	for _, m := range mounts {
+		for _, taken := range tpl.MountPaths {
+			if taken != "" && pathsOverlap(m.Path, path.Clean(taken)) {
+				return invalidMounts("mount " + m.Path + " overlaps the mount " + taken + " of template " + tpl.ID)
+			}
+		}
 	}
 	return nil
 }
