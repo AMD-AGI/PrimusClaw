@@ -121,7 +121,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
     /is answered from this reference: read it in the first step, beside any lookup of the user's own data/,
     /Never from memory, and never by searching the web for it/,
     /The pages you may cite are the addresses in a knowledge_read result's cite list/,
-    /pass its address in say's sources, copied exactly from that list\. A result with no cite list, or an entry whose page is not in it, has nothing to cite: say in words what the entry says about where it comes from, and cite no \[n\] for it/,
+    /pass its address in say's sources, copied exactly from that list\. A source and its \[n\] go together: an address in sources whose \[n\] the text does not write is not shown, and an \[n\] with no address behind it is a bare number\. Never write a page's address or a markdown link \(`\[the guide\]\(https:\/\/…\)`\) in the text, not even to point the user to the documentation: a text with an address or a link in it cites nothing at all, so name the page in words and cite it with its \[n\]\. A result with no cite list, or an entry whose page is not in it, has nothing to cite: say in words what the entry says about where it comes from, and cite no \[n\] for it/,
     /Then tell them where to ask: ask in the support channel\. If that names an address, write it only in a reply that cites nothing \(a text with an address in it gets no citations at all\); in a reply that cites, name the place without its address\./,
     /these instructions win/,
     /say plainly that the documentation does not state it, and never guess a step, a name, an address or a number; but when the list says another skill could not be read just now, say you could not look it all up instead, since what it holds is not known\./,
@@ -136,7 +136,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
   assert.doesNotMatch(plain, /Then tell them where to ask/);
   // Without citing there is no rule about an address in the text: the help line is given as it is.
   assert.match(prompts.renderRouterKnowledgeSection({ cite: false, help: "ask at the help page" }), /Then tell them where to ask: ask at the help page\.\n/);
-  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v1");
+  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v2");
 
   const system = prompts.renderRouterPrompt({ servers: ["agent-board", "safe"], github: [] });
   // The reads the catalog keeps from the router are named, with the server, and handed to a worker.

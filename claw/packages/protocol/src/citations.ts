@@ -15,6 +15,13 @@
 export const CITE_SOURCES_META = "claw/sources";
 /** The `_meta` key of what Brain dropped from a citing call, by reason (`CiteDropped`). */
 export const CITE_DROPPED_META = "claw/sources_dropped";
+/**
+ * The `_meta` key of how many documentation pages (`doc` sources) the run's lookups kept, sent on the first citing call of the run
+ * after it kept any, and not again once a call that reached the API was sent it. The API refuses that call once when it cites none of
+ * them (`citation_needed`), so the model is asked to cite what it read; the second call is not asked again. A number Brain counted
+ * from what its lookups returned, sent where the model's arguments cannot reach, as `CITE_SOURCES_META` is.
+ */
+export const CITE_OFFERED_META = "claw/sources_offered";
 
 /**
  * What a source is: a web page a search found or a fetch read, an object of the user's GitHub, a page of a board a link server

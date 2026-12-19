@@ -24,7 +24,8 @@
  * The text is never changed: it may already be on the user's screen (`stream_tool_text`).
  */
 import {
-  ASSISTANT_MCP_SERVER, CITE_DROPPED_META, CITE_MAX_PER_CALL, CITE_SOURCES_META, GITHUB_MCP_SERVER, citeableUrl, isCiteSourceKind, type CitedSource,
+  ASSISTANT_MCP_SERVER, CITE_DROPPED_META, CITE_MAX_PER_CALL, CITE_OFFERED_META, CITE_SOURCES_META, GITHUB_MCP_SERVER, citeableUrl, isCiteSourceKind,
+  type CitedSource,
 } from "@claw/protocol";
 import { CLAW_ASSISTANT_CITATIONS, CLAW_ASSISTANT_CITE_LINK_SERVERS, CLAW_ASSISTANT_ENABLED } from "../config.js";
 import { redactPublicJson } from "../events/redaction.js";
@@ -214,9 +215,22 @@ const ESCAPED = /\\([!-/:-@[-`{-~])/g;
  * What makes a link where it stands, as CommonMark with GitHub's autolinks reads a text: an inline link or image (a `]` right before
  * `(`: `[1] (2 days ago)` is text), an autolink or an HTML tag (`<` before a letter, `/`, `!` or `?`: `p99 < 10ms` is text), an
  * address (`://`, `www.`, `mailto:`), an e-mail address (a local part right before `@` and a dotted domain after it: a mention
- * `@alice.smith` is text). A link reference definition makes one too (`definesLink`).
+ * `@alice.smith` is text). A link reference definition makes one too (`definesLink`). A placeholder is none (`PLACEHOLDER`).
  */
 const LINK_MAKING = /\]\(|<[a-z/!?]|:\/\/|www\.|(?:mailto|xmpp):|[a-z0-9._+-]@[a-z0-9_-]+\.[a-z0-9_-]/i;
+/**
+ * An angle-bracket placeholder, `<registry>`, `<id>`, `<Harbor 域名>`, as an answer about commands and paths writes them: a `<` and an
+ * ASCII letter, then letters, digits, spaces and `_+-`, then `>`, at most 60 characters, whose first word is not `a` or `area`
+ * (`LINKING_ELEMENT`). It can name no address: a link written in HTML or as an autolink needs a `=`, a `:`, an `@` or a `/` inside the
+ * brackets (`<a href=x>`, `<https://x>`, `<mailto:x>`, `<a@b.co>`, `</a>`), and none of them is in it, and with no `.` it cannot hold
+ * the `www.` that makes one either. An anchor with an attribute that has no value (`<a href>`, a link to the page it is on) is a link
+ * with no `=` in it, so the elements `a` and `area` are left out. It is taken out, with nothing put in its place, before
+ * `LINK_MAKING` reads the text, so what it was written between (`www<x>.evil.example`) is read as it would be without it, and nothing
+ * `LINK_MAKING` finds is hidden inside it.
+ */
+const PLACEHOLDER = /<[A-Za-z][\p{L}\p{N} _+-]{0,59}>/gu;
+/** The HTML elements that make a link, which a placeholder may not be named for: `<a href>` links to the page it is on. */
+const LINKING_ELEMENT = /^(?:a|area)(?: |$)/i;
 /** What may stand before a link reference definition's `[` on its line: indentation, a quote's `>`, a list item's marker. */
 const LINE_LEAD = new Set([" ", "\t", ">", "*", "+", "-", ".", ")", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
 
@@ -240,10 +254,14 @@ function definesLink(text: string): boolean {
   return false;
 }
 
-/** Whether the text can make a link (`LINK_MAKING`, `definesLink`), read as it is shown: with its backslash escapes resolved. */
+/**
+ * Whether the text can make a link (`LINK_MAKING`, `definesLink`), read as it is shown: with its backslash escapes resolved, and
+ * without its placeholders (`PLACEHOLDER`). The personal agent reads a text by the same rule (`makesLink` of its `citations.ts`).
+ */
 export function makesLink(text: string): boolean {
   const shown = text.replace(ESCAPED, "$1");
-  return LINK_MAKING.test(shown) || definesLink(shown);
+  const bare = shown.replace(PLACEHOLDER, (tag) => (LINKING_ELEMENT.test(tag.slice(1, -1)) ? tag : ""));
+  return LINK_MAKING.test(bare) || definesLink(shown);
 }
 
 /**
@@ -321,4 +339,34 @@ export function saySources(meta: unknown, text: string): SaySources {
   }
   sources.sort((a, b) => a.n - b.n);
   return { sources, counts };
+}
+
+/**
+ * How many documentation pages Brain says the run's lookups kept, when this call is the one it asked to cite them
+ * (`CITE_OFFERED_META`: the first citing call after a `knowledge_read`, once in the run); 0 for any other call. The number comes from
+ * the request's `_meta`, as the sources do, and not from the model's arguments.
+ */
+export function offeredPages(meta: unknown): number {
+  return meta && typeof meta === "object" ? count((meta as Record<string, unknown>)[CITE_OFFERED_META]) : 0;
+}
+
+/**
+ * What a say is told when it was asked to cite the documentation pages its turn read (`offeredPages`) and its message cites none:
+ * what to do, from why (an address or a link in the text makes every source of it void; the text writes no [n]; or no source was
+ * passed), and that an answer which uses none of the pages is not asked again on the second call (Brain asks once in a run). The
+ * router once answered with no source at all when told only to fix the sources (`CITATION_NEXT_STEP`), so it is told which step to
+ * take and that this one is not a reason to leave the answer without.
+ */
+export function citationNeeded(text: string, pages: number): string {
+  const linked = makesLink(text);
+  const writes = writtenNumbers(text).size > 0;
+  return `this turn read ${pages} documentation page${pages === 1 ? "" : "s"} of the platform's reference (the addresses in the cite lists of its knowledge_read results), and the message cites none of them. `
+    + "Cite the page of each entry the answer used: write [1], [2] right after the sentence it supports, and pass those pages' addresses in say's sources, copied exactly from a cite list "
+    + `(sources[0] is [1])${writes ? "" : "; the text writes no [n] now"}. `
+    + (linked
+      ? "The text can also make a link (an address, a markdown link or an HTML tag, in code too), and then none of its sources counts, because the user sees each [n] as the link to its source: "
+        + "name a page in words, and leave every address and link out of the text. "
+      : "")
+    + "Then call say again. If the answer used none of those pages (it says the documentation does not state it, or it answers only from the user's own data), call say again with the same text: "
+    + "that goes out as it is, and this is asked once.";
 }

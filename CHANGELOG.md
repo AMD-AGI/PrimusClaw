@@ -847,6 +847,22 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw and personal agent: an answer from the platform's knowledge skill reaches the user with its sources far more often. In the 12-19
+  evaluation after Claw 0.7.7, 14 of 40 usage answers carried no source: 3 wrote an angle-bracket placeholder (`<registry>/custom/<path>`)
+  in a code span, which the API read as an HTML tag and then dropped every source of the message; 2 wrote a markdown link to the
+  documentation in the text, which drops them all (one of them wrote no `[n]` either); 4 passed `sources` and wrote no `[n]`; 5 passed no
+  `sources` (3 had read a page, 2 had read none). Now (1) a placeholder, `<` and an ASCII letter, then letters, digits, spaces and `_+-`, then `>`, is no link in the
+  API's `makesLink` and in the personal agent's (it names no address: an HTML link or an autolink needs a `=`, `:`, `@` or `/` in the
+  brackets, and the name is not `a` or `area`), while an address, a markdown link, a closing tag and a tag with an attribute (`<a href>`
+  too) still make one and cite nothing; and (2) the first `say` after a router turn read documentation pages, when it cites none of
+  them (a GitHub source is not one), is refused once as `citation_needed`, told what to do (write `[n]` and pass the page in `sources`;
+  leave addresses and links out of the text), and the second `say` is not asked again, so an answer that uses none of the pages (it
+  says the documentation does not state it) costs one more model round and this check does not hold it a second time. Brain counts the
+  documentation pages its lookups kept and sends the count in the `say` request's `_meta["claw/sources_offered"]` (`CITE_OFFERED_META`),
+  once in a run, in the request's `_meta`, which is Brain's and not the model's; a call that threw before the API answered does not use
+  the ask up. A source is still only ever one a tool produced, and the text is never changed. The router's knowledge prompt is `router-knowledge-v2` (a source and its `[n]` go together; no address or link to the
+  documentation in the text). An older Brain sends no count and nothing is asked; an older API ignores it. The personal agent needs its
+  next release to show cards for a text with a placeholder in it. See `claw/docs/platform-defaults.md`.
 - Claw: `GET /v1/sessions/{id}/files/{path}` answered `404 file not found` for a file the session's last turn had not finished saving. A
   turn ends on the session before Brain uploads its `/workspace`, so a client that read a result at the turn's end (a Dispatron digest
   worker did, 0.7 s after it, and then deleted the session) was told the file had never been written and lost it. While that save is
