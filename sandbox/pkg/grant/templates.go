@@ -233,12 +233,21 @@ func checkMountPath(p string) error {
 			return fmt.Errorf("hostPath %q must not contain ':', ',', a blank or a control character", p)
 		}
 	}
-	for _, s := range systemPaths {
-		if pathWithin(s, p) || pathWithin(p, s) {
-			return fmt.Errorf("hostPath %q must not be, be under, or contain the system directory %s", p, s)
-		}
+	if s := SystemPathOverlapping(p); s != "" {
+		return fmt.Errorf("hostPath %q must not be, be under, or contain the system directory %s", p, s)
 	}
 	return nil
+}
+
+// SystemPathOverlapping returns the system directory (systemPaths) that the clean
+// absolute path p is, lies under, or contains, and "" when there is none.
+func SystemPathOverlapping(p string) string {
+	for _, s := range systemPaths {
+		if pathWithin(s, p) || pathWithin(p, s) {
+			return s
+		}
+	}
+	return ""
 }
 
 // validateTemplatePreferredNodes rejects a template whose preferredNodes are

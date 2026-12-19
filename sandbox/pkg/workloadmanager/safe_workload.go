@@ -61,6 +61,8 @@ const (
 	sandboxWorkloadKind = "Sandbox"
 	// privilegedWorkloadAnnotation "true" asks SaFE for a privileged sandbox container.
 	privilegedWorkloadAnnotation = "primus-safe.workload.privileged"
+	// hostPathReadWriteAnnotation lists, as a JSON array, the host paths SaFE mounts read-write.
+	hostPathReadWriteAnnotation = "primus-safe.workload.hostpath.readwrite"
 	// excludedNodesLabel and specifiedNodesLabel are the SaFE customer labels
 	// naming the nodes a Workload avoids and prefers, space-separated.
 	excludedNodesLabel  = "excluded-nodes"
@@ -237,6 +239,9 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	if err != nil {
 		if secretName != "" {
 			_ = c.deleteSigningSecret(context.WithoutCancel(ctx), secretName)
+		}
+		if mountsRefused(req, err) {
+			return nil, fmt.Errorf("%w: workload %s: %s", e2b.ErrCreateRefused, name, err.Error())
 		}
 		return nil, fmt.Errorf("create workload: %w", err)
 	}
@@ -1321,6 +1326,10 @@ func workloadObjectAnnotations(req e2b.CreateRequest, ci *runtimev1alpha1.CodeIn
 	if req.Privileged {
 		annotations[privilegedWorkloadAnnotation] = "true"
 	}
+	if readWrite := readWriteMounts(req.Mounts); len(readWrite) > 0 {
+		encoded, _ := json.Marshal(readWrite)
+		annotations[hostPathReadWriteAnnotation] = string(encoded)
+	}
 	// A preferred node list never leaves a sandbox pending when the nodes are
 	// full or not in the workspace.
 	if placed {
@@ -1335,16 +1344,27 @@ func workloadObjectAnnotations(req e2b.CreateRequest, ci *runtimev1alpha1.CodeIn
 	return annotations
 }
 
-// finishWorkloadObject adds the template host paths, workspace storage mode,
-// node placement, secrets, labels and annotations to spec and wraps it in a Workload.
+// finishWorkloadObject adds the template host paths, the mounts of the create,
+// workspace storage mode, node placement, secrets, labels and annotations to
+// spec and wraps it in a Workload.
 func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, spec map[string]any) (*unstructured.Unstructured, error) {
 	paths := templateHostPaths(ci.Spec.Template)
-	if len(paths) > 0 {
-		spec["hostpath"] = paths
-	}
 	storage := ci.Spec.Template.WorkspaceStorageMode()
 	if !storage.Valid() {
 		return nil, fmt.Errorf("template %s: workspaceStorage %q is none of on, off and readOnly", req.TemplateID, storage)
+	}
+	// The mounts of a create are the only host paths of its sandbox: SaFE
+	// admits a read-write host path only with the workspace's storage off.
+	if len(req.Mounts) > 0 {
+		if len(paths) > 0 || storage != runtimev1alpha1.WorkspaceStorageOff {
+			return nil, fmt.Errorf("template %s: mounts need a template with workspaceStorage off and no hostPath volumes", req.TemplateID)
+		}
+		for _, m := range req.Mounts {
+			paths = append(paths, m.Path)
+		}
+	}
+	if len(paths) > 0 {
+		spec["hostpath"] = paths
 	}
 	// A grant template's hostPath volumes are read-only views of the
 	// workspace's storage, which the grant service accepts only with the
@@ -1555,6 +1575,29 @@ func grantTemplate(ci *runtimev1alpha1.CodeInterpreter) bool {
 		id = ci.Annotations[grantIDLabel]
 	}
 	return id != "" && id != grant.OwnerTemplatesID
+}
+
+// readWriteMounts returns the paths of the mounts a create asks for read-write.
+func readWriteMounts(mounts []e2b.Mount) []string {
+	var out []string
+	for _, m := range mounts {
+		if m.ReadWrite {
+			out = append(out, m.Path)
+		}
+	}
+	return out
+}
+
+// mountsRefused reports whether SaFE's admission webhook denied the Workload
+// of a create with mounts, which answers a mount outside what the workspace
+// declares. An error of the API server itself (authorization, a malformed
+// object, unavailability) is not a refusal.
+func mountsRefused(req e2b.CreateRequest, err error) bool {
+	if len(req.Mounts) == 0 || !(apierrors.IsForbidden(err) || apierrors.IsBadRequest(err) || apierrors.IsInvalid(err)) {
+		return false
+	}
+	message := err.Error()
+	return strings.HasPrefix(message, "admission webhook ") && strings.Contains(message, " denied the request")
 }
 
 // templateHostPaths returns host paths SaFE mounts at the same path.

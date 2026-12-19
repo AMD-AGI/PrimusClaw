@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
+	"sigs.k8s.io/agent-sandbox/pkg/sandboxlayer"
 )
 
 // Labels on a CodeInterpreter that a user created through the template API.
@@ -33,6 +34,13 @@ type UserTemplate struct {
 	UserID    string
 	Public    bool
 	GPUs      int32
+	// StorageOff reports a template that sets workspaceStorage off.
+	StorageOff bool
+	// HostPaths reports a template with a hostPath volume.
+	HostPaths bool
+	// MountPaths are the paths the template mounts into the sandbox: its
+	// volume mounts and its layers.
+	MountPaths []string
 }
 
 // TemplateNotFound is the 404 error for a template id that names no usable template.
@@ -56,10 +64,20 @@ func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, 
 		return UserTemplate{}, TemplateNotFound(name)
 	}
 	out := UserTemplate{
-		Name:      ci.Name,
-		Workspace: workspace,
-		UserID:    ci.Labels[TemplateUserLabel],
-		Public:    ci.Labels[TemplatePublicLabel] == "true",
+		Name:       ci.Name,
+		Workspace:  workspace,
+		UserID:     ci.Labels[TemplateUserLabel],
+		Public:     ci.Labels[TemplatePublicLabel] == "true",
+		StorageOff: ci.Spec.Template.WorkspaceStorageMode() == runtimev1alpha1.WorkspaceStorageOff,
+		MountPaths: sandboxlayer.TemplateMounts(ci.Spec.Template),
+	}
+	if ci.Spec.Template != nil {
+		for _, vol := range ci.Spec.Template.Volumes {
+			out.HostPaths = out.HostPaths || vol.HostPath != nil
+		}
+		for _, layer := range ci.Spec.Template.Layers {
+			out.MountPaths = append(out.MountPaths, layer.Mount)
+		}
 	}
 	if ci.Spec.GPU != nil && ci.Spec.GPU.Count > 0 {
 		out.GPUs = int32(ci.Spec.GPU.Count)
