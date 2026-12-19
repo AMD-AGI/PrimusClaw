@@ -42,6 +42,9 @@ type BeginRequest struct {
 	// UserTemplate marks a template the caller verified as a usable user
 	// template; the grant template list is not consulted for it.
 	UserTemplate bool
+	// Account is what the other records of the account hold in flight and the
+	// quota of the account; nil charges against the caps of the grant only.
+	Account *AccountUsage
 }
 
 // Replay is returned when the idempotency key already names a sandbox.
@@ -66,6 +69,8 @@ type Snapshot struct {
 	Roles             map[string]runtimev1alpha1.GrantRole
 	Templates         []runtimev1alpha1.GrantTemplate
 	Attestation       string
+	// SandboxKey is what the grant is limited to when it is the record of a sandbox key.
+	SandboxKey *runtimev1alpha1.GrantSandboxKey
 }
 
 // RunningUpdate is the data-plane address recorded once a sandbox is up.
@@ -104,6 +109,7 @@ func (s *Service) Snapshot(ctx context.Context, grantID string) (Snapshot, error
 		Roles:             roles,
 		Templates:         templates,
 		Attestation:       g.Spec.Attestation,
+		SandboxKey:        g.Spec.SandboxKey.DeepCopy(),
 	}, nil
 }
 
@@ -554,6 +560,9 @@ func beginOne(g *runtimev1alpha1.SandboxGrant, req BeginRequest, now time.Time) 
 			fmtDetail("%d > %d", req.TimeoutSec, g.Spec.MaxSandboxSeconds))
 	}
 	if err := checkQuota(g, req.Role, limit, req.GPUs); err != nil {
+		return err
+	}
+	if err := checkAccountQuota(g, req.Account, req.GPUs); err != nil {
 		return err
 	}
 	usage := g.Status.Usage[req.Role]

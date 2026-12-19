@@ -290,7 +290,7 @@ func (s *Server) setupRoutes() {
 	// Workload Manager resolves the key. A missing key is rejected here.
 	// An upstream-only Router refuses these routes.
 	// SDK 2.51+ uses POST /v2/sandboxes and POST /v2/sandboxes/{id}/connect.
-	// /ext/v1/sandboxes holds the extension routes.
+	// /ext/v1/sandboxes holds the extension routes and /ext/v1/keys the sandbox keys.
 	s.engine.POST("/sandboxes", s.proxyE2B)
 	s.engine.GET("/sandboxes", s.proxyE2B)
 	s.engine.GET("/sandboxes/:sandboxID", s.proxyE2B)
@@ -315,6 +315,9 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID", s.proxyE2B)
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
 	s.engine.PUT("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
+	s.engine.POST("/ext/v1/keys", s.proxyE2B)
+	s.engine.GET("/ext/v1/keys", s.proxyE2B)
+	s.engine.DELETE("/ext/v1/keys/:keyID", s.proxyE2B)
 	// Data-plane ticket for the cluster Router of a sandbox. The caller holds
 	// the sandbox access token, not an API key.
 	s.engine.POST(dataPlaneTicketRoute, s.handleDataPlaneTicket)

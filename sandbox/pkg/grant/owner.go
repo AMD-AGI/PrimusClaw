@@ -396,13 +396,7 @@ func (s *Service) OwnerRecord(ctx context.Context, userID string) (string, error
 // A per-owner quota wins over the admin quota, which wins over the default.
 // Fields absent from the per-owner quota come from the admin or default quota.
 func (c *ownerConfig) spec(userID, userName string, admin bool, now time.Time) runtimev1alpha1.SandboxGrantSpec {
-	q := c.quota
-	if admin {
-		q = c.admin
-	}
-	if o, ok := c.owners[userID]; ok {
-		q = o.over(q)
-	}
+	q := c.quotaFor(userID, admin)
 	templates := make([]runtimev1alpha1.GrantTemplate, len(c.templates))
 	for i := range c.templates {
 		c.templates[i].DeepCopyInto(&templates[i])

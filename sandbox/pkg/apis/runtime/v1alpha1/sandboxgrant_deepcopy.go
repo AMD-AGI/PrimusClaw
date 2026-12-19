@@ -58,6 +58,23 @@ func (in *SandboxGrantSpec) DeepCopyInto(out *SandboxGrantSpec) {
 		}
 	}
 	in.ExpiresAt.DeepCopyInto(&out.ExpiresAt)
+	if in.SandboxKey != nil {
+		out.SandboxKey = in.SandboxKey.DeepCopy()
+	}
+}
+
+// DeepCopy returns a copy of the sandbox key limits.
+func (in *GrantSandboxKey) DeepCopy() *GrantSandboxKey {
+	if in == nil {
+		return nil
+	}
+	out := new(GrantSandboxKey)
+	*out = *in
+	if in.Mounts != nil {
+		out.Mounts = make([]GrantMount, len(in.Mounts))
+		copy(out.Mounts, in.Mounts)
+	}
+	return out
 }
 
 // DeepCopy returns a copy of the spec.

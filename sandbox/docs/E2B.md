@@ -11,7 +11,7 @@ The E2B fields and status codes keep their E2B meaning. Agent Sandbox extends th
 | Extension      | Where                                                                                        |
 | -------------- | -------------------------------------------------------------------------------------------- |
 | Metadata keys  | Keys under the `agent-sandbox.io/` prefix (see [Metadata keys](#metadata-keys))              |
-| Routes         | `/ext/v1/sandboxes` and `/ext/v1/files` (see [Extension routes](#extension-routes)), `/ext/v1/templates` (see [User templates](#user-templates)) |
+| Routes         | `/ext/v1/sandboxes` and `/ext/v1/files` (see [Extension routes](#extension-routes)), `/ext/v1/templates` (see [User templates](#user-templates)), `/ext/v1/keys` (see [Sandbox keys](#sandbox-keys)) |
 | Create fields  | `image`, `resources` (see [Image and resources](#image-and-resources)), `mounts` (see [Mounts](#mounts)), `topology` (see [Cluster create](#cluster-create)) |
 | Response field | `sshPrivateKey` (see [Cluster create](#cluster-create))                                      |
 
@@ -59,6 +59,7 @@ The public Ingress forwards these path prefixes to the Router as they are, with 
 | `/process.Process`       | Data plane process RPC                                               | `https://<safe-host>/process.Process/Start`         |
 | `/filesystem.Filesystem` | Data plane filesystem RPC                                            | `https://<safe-host>/filesystem.Filesystem/ListDir` |
 | `/ext/v1/templates`      | Template management (see [API.md](API.md#template-examples))         | `https://<safe-host>/ext/v1/templates`              |
+| `/ext/v1/keys`           | Sandbox keys (see [Sandbox keys](#sandbox-keys))                     | `https://<safe-host>/ext/v1/keys`                   |
 
 Other `/v1` routes (`/v1/namespaces/...`, `/v1/sandbox/...`, `/v1/admin/...`) are served by the Router Service inside the cluster only.
 
@@ -99,10 +100,82 @@ The Router forwards these routes as the standard route on the right, with the sa
 | ----------------------- | ------------------ | ---------------------------------------------------------- |
 | SaFE API key (`ak-...`) | SaFE console       | Owner quota of the caller; templates from the owner policy |
 | Grant key (`e2b_...`)   | Claw sandbox grant | Role quota and templates of the grant                      |
+| Sandbox key (`e2b_...`) | `POST /ext/v1/keys` with a SaFE API key | One workspace, the mounts and caps the key was issued with (see [Sandbox keys](#sandbox-keys)) |
 
 A key is sent as `X-API-Key` or as `Authorization: Bearer <key>`. On the E2B routes `X-API-Key` wins when both are present. On the `/v1` management routes the order is reversed: the bearer token wins and `X-API-Key` is the fallback. A grant key is refused on `/v1` and is never sent to the identity provider.
 
 A SaFE API key is checked with RFC 7662 token introspection at the identity provider. The first create or timeout call creates an owner record for the caller. Before that, list returns no sandboxes and get, connect, and kill return 404.
+
+A SaFE API key limited to scopes is accepted only when its scopes include `sandbox.api`; any other scoped key returns `401 invalid_key`. A key with `sandbox.api` does here everything its account may do, and SaFE, which reads `safe.api` and `safe.read`, allows it nothing. A key without scopes is accepted as before. The control plane sends `scoped_keys=true` at introspection and at the token exchange of the Workload assertion, so the identity provider reports a scoped key only when the introspection client holds `identity.scoped_keys`; without it every scoped key is inactive. Where Workloads carry an identity assertion, a create with a scoped key also needs an identity provider that takes `scoped_keys` at the token exchange.
+
+### Sandbox keys
+
+A sandbox key is a key an account issues for one task. It creates sandboxes as that account, in one workspace, and mounts only the directories it was issued with. It is meant to be handed to code that must not hold the account's SaFE API key, such as a process inside a sandbox.
+
+| Method | Path                     | Response                                                                 |
+| ------ | ------------------------ | ------------------------------------------------------------------------ |
+| POST   | `/ext/v1/keys`           | `201` with the key; `key` is in this answer only                         |
+| GET    | `/ext/v1/keys`           | `200` with a JSON array of the caller's keys, without `key`              |
+| DELETE | `/ext/v1/keys/{id}`      | `204`; the key is revoked and its sandboxes are ended; `404 key_not_found` for a key of another account |
+
+The three routes take a SaFE API key. A grant key and a sandbox key get `403 keys_not_allowed`.
+
+```bash
+curl -s -X POST "$E2B_API_URL/ext/v1/keys" -H "X-API-Key: $SAFE_API_KEY" -H 'Content-Type: application/json' -d '{
+  "name": "ticket-1",
+  "workspace": "<workspace>",
+  "ttlSeconds": 86400,
+  "maxSandboxes": 2,
+  "maxGpus": 0,
+  "mounts": [
+    { "path": "/shared/models", "mode": "ro" },
+    { "path": "/shared/tickets/t-1", "mode": "rw" }
+  ]
+}'
+```
+
+```json
+{
+  "id": "key-0123456789abcdef0123",
+  "key": "e2b_...",
+  "name": "ticket-1",
+  "workspace": "<workspace>",
+  "mounts": [
+    { "path": "/shared/models", "mode": "ro" },
+    { "path": "/shared/tickets/t-1", "mode": "rw" }
+  ],
+  "maxSandboxes": 2,
+  "maxGpus": 0,
+  "expiresAt": "2026-01-02T00:00:00Z",
+  "state": "active",
+  "sandboxes": 0
+}
+```
+
+| Field          | Meaning                                                                                              |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| `workspace`    | Required. The only workspace the key creates sandboxes in; the caller must be able to use it (`403 user_not_in_workspace`) |
+| `name`         | Optional label: 1 to 63 letters, digits, `.`, `_` and `-`                                             |
+| `ttlSeconds`   | Lifetime of the key, up to 30 days; absent is one day                                                |
+| `mounts`       | The only directories the key may mount, under the path rules of [Mounts](#mounts); `mode` is the most a create may ask for |
+| `maxSandboxes`, `maxGpus` | Sandboxes and GPUs the key holds at a time; each is at most the caller's quota, and absent is the caller's quota |
+| `state`        | `active`, `revoked` or `expired`                                                                     |
+| `sandboxes`    | Sandboxes the key holds at the time of the answer                                                    |
+
+A malformed request returns `400 invalid_key_request`. An account holds at most 256 usable keys (`429 key_limit_exceeded`).
+
+A create with a sandbox key:
+
+- runs in the workspace of the key. Metadata `agent-sandbox.io/workspace` is optional and must name it (`400 workspace_mismatch`).
+- takes a [user template](#user-templates) the issuing account may use (its own, or a public one) with `workspaceStorage: "off"` and without hostPath volumes, registered for the workspace of the key. Any other user template returns `403 template_not_allowed`, a template of another workspace `403 workspace_not_allowed`, and a template of the owner policy `404 template_not_found`.
+- mounts only paths the key lists, each exactly as listed: a directory below or above a listed path is refused, and `rw` needs a path listed `rw`. Anything else returns `403 mounts_not_allowed`.
+- cannot be privileged (`403 privileged_not_allowed`) and sets no env vars the template does not accept.
+- is checked against the account again: the SaFE API key that issued the sandbox key must still be active for the same account (`403 platform_key_rejected`) and the account must still be able to use the workspace (`403 user_not_in_workspace`). Deleting that API key, or removing the account from the workspace, stops every sandbox key issued with it from creating.
+- creates the Workload as the issuing account, with that account's identity assertion.
+
+A sandbox key lists, reads, connects to, extends and kills only the sandboxes it created. The issuing account does not see them in its own list; it reads their count on `GET /ext/v1/keys` and ends them with `DELETE /ext/v1/keys/{id}`. At `expiresAt` the key stops working and its sandboxes are ended; a revoked or expired key stays in the list until a day after its `expiresAt`. A sandbox key is refused on `/ext/v1/templates` and `/v1`, and SaFE does not accept it.
+
+The SaFE API key that issues a sandbox key is stored with the key record, encrypted with `GRANT_DATA_KEY`, as the platform key of a Claw grant is, and is removed when the sandbox key is revoked or expires. The `SandboxGrant` CRD in `deploy/crds/runtime/` carries the `sandboxKey` field the record uses; apply it before the control plane that issues keys.
 
 ## Workspace
 
@@ -430,6 +503,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, mounts (in any order) and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
 - An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
+- The sandboxes and GPUs of an account's [sandbox keys](#sandbox-keys) count against the quota of the account, together with its own: a create with the account's SaFE API key or with one of its sandbox keys returns `429 grant_quota_exceeded` once the total reaches the quota. The total is read before the create is charged, so creates that run at the same moment on different keys of one account can pass it by the number of those creates.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
 - A `system-admin` or `system-admin-readonly` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
 
@@ -482,7 +556,7 @@ sbx = Sandbox.create(
 
 - Each directory is mounted at the same path as on the node. `mode` is `ro` (the default) or `rw`. The metadata value is a comma-separated list of `path` or `path:mode`.
 - A path is absolute and clean, and its segments use letters, digits, `.`, `_` and `-`. A create mounts at most 8 directories, no path may equal or contain another, and none may be `/shared/bin` (the directory of the sandbox runtime), lie under it or contain it (`/shared`), or be a system directory of the node (`/etc`, `/usr`, `/var/lib`, `/run`, `/root`, `/tmp` and the like), lie under one or contain one. A mount may not equal, contain or lie under a path the template mounts (a volume mount or a layer). Otherwise the create returns `400 invalid_sandbox`.
-- Only a SaFE API key may request mounts, on a user template with `workspaceStorage: "off"` and without hostPath volumes. A grant key, a template of a grant or of the owner policy, and a user template with any other `workspaceStorage` or with a hostPath volume get `403 mounts_not_allowed`.
+- Only a SaFE API key, or a [sandbox key](#sandbox-keys) for the paths it lists, may request mounts, on a user template with `workspaceStorage: "off"` and without hostPath volumes. A grant key, a template of a grant or of the owner policy, and a user template with any other `workspaceStorage` or with a hostPath volume get `403 mounts_not_allowed`.
 - Every path must be a directory a `hostpath` volume of the workspace mounts into sandboxes, or a directory under one, and a `rw` path must be under a single such volume that is not read-only and has no `enableUserDir` or `subPath` (no other `hostpath` volume of the workspace, and none of another workspace of the cluster, contains that volume's directory or lies between it and the path). SaFE checks this when it admits the Workload; a create it refuses returns `422 sandbox_refused` with SaFE's reason. In an external workspace the same rules apply, and a path below a volume's directory is mounted only where SaFE runs with `external_execution.user_dir_mounts` on; without it a create names the volume's directory itself.
 - Paths are compared as written. A mount never leaves its volume. On the cluster's own nodes a symbolic link inside the volume is followed when the directory is mounted, as long as it leads to a directory of the same volume, so a workload that can write a directory above a mount path (every workload that mounts the whole volume can) decides which directory of the volume the sandbox gets there. Name paths whose parent directories only trusted workloads write, and no path inside a directory another sandbox mounts `rw`. On external nodes a path with a symbolic link on it is refused.
 - The control plane passes the paths to SaFE as the Workload `hostpath` list and the `rw` paths as the annotation `primus-safe.workload.hostpath.readwrite`. SaFE mounts the volume's directory and reaches each path through `subPath`; a `ro` path is mounted with `recursiveReadOnly: IfPossible`, so file systems mounted below it on the node are read-only too where the node's container runtime supports it.
@@ -793,7 +867,12 @@ from e2b import Sandbox
 | 408    | `request_timeout`       | The body of a create took longer than 15 seconds to arrive |
 | 413    | `invalid_sandbox`       | The body of a create is larger than 1 MiB         |
 | 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |
-| 403    | `mounts_not_allowed`    | The create sets mounts with a grant key, or on a template that is not a user template with `workspaceStorage: "off"` and without hostPath volumes |
+| 403    | `mounts_not_allowed`    | The create sets mounts with a grant key, with a sandbox key that does not list them, or on a template that is not a user template with `workspaceStorage: "off"` and without hostPath volumes |
+| 403    | `keys_not_allowed`      | A grant key or a sandbox key called `/ext/v1/keys` |
+| 400    | `invalid_key_request`   | A sandbox key request is malformed, or asks for more than the quota of the account |
+| 404    | `key_not_found`         | No sandbox key of the caller has this id          |
+| 429    | `key_limit_exceeded`    | The account holds 256 usable sandbox keys         |
+| 403    | `platform_key_rejected` | The SaFE API key that issued the sandbox key is no longer active |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
 | 404    | `template_not_found`    | No template the caller may use has this id        |

@@ -129,27 +129,34 @@ func (s *Service) ChecksGrantOwner() bool {
 // CheckGrantOwner confirms that the sealed platform key of a grant still belongs
 // to the grant owner and that the owner may use workspace. It returns the platform key.
 func (s *Service) CheckGrantOwner(ctx context.Context, grantID, workspace string) (string, error) {
+	key, _, err := s.grantOwner(ctx, grantID, workspace)
+	return key, err
+}
+
+// grantOwner opens the sealed platform key of a grant, introspects it as the grant owner and
+// checks that the owner may use workspace. It returns the platform key and its introspection.
+func (s *Service) grantOwner(ctx context.Context, grantID, workspace string) (string, identity.Token, error) {
 	g, err := s.get(ctx, grantID)
 	if err != nil {
-		return "", err
+		return "", identity.Token{}, err
 	}
 	if g.Spec.PlatformKeyCiphertext == "" {
-		return "", opErr(http.StatusForbidden, "platform_key_rejected", "grant holds no platform key")
+		return "", identity.Token{}, opErr(http.StatusForbidden, "platform_key_rejected", "grant holds no platform key")
 	}
 	if len(s.dataKey) == 0 {
-		return "", opErr(http.StatusServiceUnavailable, "grant_data_key_missing", "GRANT_DATA_KEY is not configured")
+		return "", identity.Token{}, opErr(http.StatusServiceUnavailable, "grant_data_key_missing", "GRANT_DATA_KEY is not configured")
 	}
 	plain, err := Open(s.dataKey, g.Spec.PlatformKeyCiphertext)
 	if err != nil {
-		return "", opWrap(http.StatusInternalServerError, "grant_unseal_failed", "platform key cannot be opened", err)
+		return "", identity.Token{}, opWrap(http.StatusInternalServerError, "grant_unseal_failed", "platform key cannot be opened", err)
 	}
 	key := string(plain)
 	tok, err := s.ownerToken(ctx, key, g.Spec.Owner.UserID)
 	if err != nil {
-		return "", err
+		return "", identity.Token{}, err
 	}
 	if err := s.checkWorkspaces(ctx, tok, []string{workspace}); err != nil {
-		return "", err
+		return "", identity.Token{}, err
 	}
-	return key, nil
+	return key, tok, nil
 }

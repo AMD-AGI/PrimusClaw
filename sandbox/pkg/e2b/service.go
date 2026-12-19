@@ -114,7 +114,8 @@ func IsGrantKey(key string) bool {
 }
 
 // caller is the grant and role an API key resolves to. groups are the
-// identity groups of an identity-key owner.
+// identity groups of an identity-key owner. key is set on a create with a
+// sandbox key, whose userID is the account that issued the key.
 type caller struct {
 	grantID string
 	role    string
@@ -124,6 +125,7 @@ type caller struct {
 	admin   bool
 	reader  bool
 	token   identity.Token
+	key     *runtimev1alpha1.GrantSandboxKey
 }
 
 // lookup resolves a grant key, or introspects any other key and returns the owner quota record.
@@ -320,7 +322,11 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 // An identity key falls back to a user template, which runs in its own
 // workspace and accepts env vars only from a system-admin. A grant key uses
 // only the templates of its grant: any other name is 403 template_not_allowed.
+// A sandbox key is resolved by keyTarget.
 func (s *Service) createTarget(ctx context.Context, who caller, snap grant.Snapshot, body CreateBody) (resolvedTemplate, string, error) {
+	if who.key != nil {
+		return s.keyTarget(ctx, who, snap, body)
+	}
 	tpl, err := resolveTemplate(snap, who.role, body.TemplateID)
 	switch {
 	case who.owner && grant.IsReason(err, "template_not_found"):
@@ -370,6 +376,9 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err := checkCallerMetadata(body.Metadata); err != nil {
 		return SandboxResponse{}, 0, err
 	}
+	if snap.SandboxKey != nil {
+		who.key, who.userID = snap.SandboxKey, snap.UserID
+	}
 	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)
 	if err != nil {
 		return SandboxResponse{}, 0, err
@@ -407,6 +416,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		Inputs:            tpl.Inputs,
 		Outputs:           tpl.Outputs,
 		UserTemplate:      tpl.User,
+		Account:           plan.account,
 	})
 	var replay *grant.Replay
 	if errors.As(err, &replay) {
@@ -457,6 +467,9 @@ type createPlan struct {
 	pending    time.Duration
 	subjectKey string
 	timeoutSec int64
+	// account is the usage and quota the create is also charged against; nil
+	// for a grant key that is not a sandbox key and for an unlimited account.
+	account *grant.AccountUsage
 }
 
 // workloadPriority is the create metadata priority when applied, lowered to the
@@ -532,10 +545,22 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		return deny(err)
 	}
 	// A grant key is not an identity subject. It is replaced only when the owner is rechecked.
-	if who.owner {
+	// A sandbox key always rechecks the account that issued it and creates as that account.
+	accountAdmin := who.admin
+	switch {
+	case who.owner:
 		plan.subjectKey = apiKey
-	} else if s.grants.ChecksGrantOwner() {
+	case who.key != nil:
+		if plan.subjectKey, accountAdmin, err = s.grants.CheckSandboxKeyOwner(ctx, grantID, plan.workspace); err != nil {
+			return deny(err)
+		}
+	case s.grants.ChecksGrantOwner():
 		if plan.subjectKey, err = s.grants.CheckGrantOwner(ctx, grantID, plan.workspace); err != nil {
+			return deny(err)
+		}
+	}
+	if who.owner || who.key != nil {
+		if plan.account, err = s.grants.AccountUsage(ctx, who.userID, accountAdmin, grantID); err != nil {
 			return deny(err)
 		}
 	}
@@ -611,7 +636,7 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		Workspace:             p.workspace,
 		GrantID:               snap.GrantID,
 		Attestation:           snap.Attestation,
-		OwnerKey:              who.owner,
+		OwnerKey:              who.owner || who.key != nil,
 		SubjectKey:            p.subjectKey,
 		Env:                   env,
 		SigningKeyPEM:         keys.signingKeyPEM,

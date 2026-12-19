@@ -89,6 +89,27 @@ type SandboxGrantSpec struct {
 	// platform key. Empty after revoke. The plaintext is never stored.
 	// +optional
 	PlatformKeyCiphertext string `json:"platformKeyCiphertext,omitempty"`
+	// SandboxKey marks the record of a sandbox key an account issued and holds
+	// what the key is limited to. Nil for every other grant.
+	// +optional
+	SandboxKey *GrantSandboxKey `json:"sandboxKey,omitempty"`
+}
+
+// GrantSandboxKey is what a sandbox key is limited to besides the caps of its
+// record: the workspace is the only entry of owner.workspaces.
+type GrantSandboxKey struct {
+	// Name is the label the issuer gave the key.
+	Name string `json:"name,omitempty"`
+	// Mounts are the only directories a create with the key may mount.
+	// +optional
+	Mounts []GrantMount `json:"mounts,omitempty"`
+}
+
+// GrantMount is one directory a sandbox key may mount.
+type GrantMount struct {
+	Path string `json:"path"`
+	// ReadWrite allows a read-write mount; a read-only mount is always allowed.
+	ReadWrite bool `json:"readWrite,omitempty"`
 }
 
 // GrantOwner is the user the grant spends as.
