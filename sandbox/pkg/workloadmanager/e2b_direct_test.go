@@ -99,6 +99,7 @@ func TestE2BCreateWithoutSafeRefusesSafeOnlyFields(t *testing.T) {
 		"cluster":    {Cluster: &e2b.ClusterPlan{}},
 		"sealed":     {SigningKeyPEM: "key"},
 		"privileged": {Privileged: true},
+		"docker":     {DockerInPod: true},
 		"image":      {Image: "example.invalid/x:1"},
 		"cpu":        {CPU: "2"},
 		"gpus":       {GPUs: &gpus},

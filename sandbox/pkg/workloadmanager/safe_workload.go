@@ -61,6 +61,12 @@ const (
 	sandboxWorkloadKind = "Sandbox"
 	// privilegedWorkloadAnnotation "true" asks SaFE for a privileged sandbox container.
 	privilegedWorkloadAnnotation = "primus-safe.workload.privileged"
+	// dockerInPodAnnotation "true" asks SaFE for a Docker endpoint in the sandbox.
+	dockerInPodAnnotation = "primus-safe.workload.docker.in.pod"
+	// dockerInPodAuthorizedAnnotation "true" marks a Workload whose owner holds the
+	// privileged verb, which the Docker daemon of Docker in Pod takes. SaFE admission
+	// checks the verb for the asserted user.
+	dockerInPodAuthorizedAnnotation = "primus-safe.workload.docker.in.pod.authorized"
 	// excludedNodesLabel and specifiedNodesLabel are the SaFE customer labels
 	// naming the nodes a Workload avoids and prefers, space-separated.
 	excludedNodesLabel  = "excluded-nodes"
@@ -206,6 +212,9 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 			return nil, fmt.Errorf("%w: CodeInterpreter %q not found in namespace %q", ErrTemplateNotFound, req.TemplateID, req.Namespace)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
+	}
+	if req.DockerInPod && ci.Spec.Template.EgressControl {
+		return nil, fmt.Errorf("%w: template %s has egress control, which Docker in Pod is not available with", e2b.ErrCreateRefused, req.TemplateID)
 	}
 	// SaFE copies the Workload name into the session-id annotation. EnvD accepts
 	// a token only when that annotation equals the E2B sandbox id.
@@ -1320,6 +1329,12 @@ func workloadObjectAnnotations(req e2b.CreateRequest, ci *runtimev1alpha1.CodeIn
 	}
 	if req.Privileged {
 		annotations[privilegedWorkloadAnnotation] = "true"
+	}
+	if req.DockerInPod {
+		annotations[dockerInPodAnnotation] = "true"
+		if req.DockerDaemonAllowed {
+			annotations[dockerInPodAuthorizedAnnotation] = "true"
+		}
 	}
 	// A preferred node list never leaves a sandbox pending when the nodes are
 	// full or not in the workspace.
