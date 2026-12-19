@@ -847,6 +847,10 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Sandbox: an E2B create that the backend answers with its own status and code returns that answer:
+  `400 safe_backend_required`, `400 workspace_required`, `403 namespace_not_admitted` and
+  `503 namespace_admission_unavailable` on the `direct` backend. They returned `500 sandbox_create_failed` with the
+  code in the message. The sandbox record still ends as `sandbox_create_failed: ...`. No peer version is needed.
 - Claw and personal agent: an answer from the platform's knowledge skill reaches the user with its sources far more often. In the 12-19
   evaluation after Claw 0.7.7, 14 of 40 usage answers carried no source: 3 wrote an angle-bracket placeholder (`<registry>/custom/<path>`)
   in a code span, which the API read as an HTML tag and then dropped every source of the message; 2 wrote a markdown link to the
