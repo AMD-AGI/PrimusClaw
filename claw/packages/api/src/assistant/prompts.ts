@@ -428,8 +428,12 @@ ${renderRouterAbilities(lookups.servers, lookups.github.length > 0)}${lookups.ci
  * do X" in three layers (supported, permitted, where it is done); a refusal said with its reason and who can grant it; no matching
  * entry said as "the documentation does not state it" with where to ask, never a guess (2026-12-18: 40 usage questions put to the
  * router of a deployment with no such reference: 3 answered fully right, 0 cited a page of the platform's documentation, none read one).
+ * router-knowledge-v2: v1 with a source and its [n] always together, and no address or markdown link to the documentation in the text, not
+ * even to point the user to it (2026-12-19, the 12-19 evaluation after Claw 0.7.7: 40 usage questions, 14 answers with no source on the
+ * message: 3 had a `<registry>` placeholder in the text, which the API read as HTML and dropped every source for; 2 had a
+ * `[the guide](https://…)` link in the text, which drops them all (one wrote no [n] either); 4 passed sources and wrote no [n]; 5 passed none).
  */
-export const ROUTER_KNOWLEDGE_PROMPT_VERSION = "router-knowledge-v1";
+export const ROUTER_KNOWLEDGE_PROMPT_VERSION = "router-knowledge-v2";
 
 export interface RouterKnowledgeShown {
   /** say cites its lookups (`citations.ts`): a page is cited as [n] with its address in say's sources, never written in the text. */
@@ -442,7 +446,10 @@ export function renderRouterKnowledgeSection(o: RouterKnowledgeShown): string {
   const source = o.cite
     ? "The pages you may cite are the addresses in a knowledge_read result's cite list (the pages the Doc: lines of that page of the file name). "
       + "Cite the page of each entry you used: put [1], [2] after the sentence it supports and pass its address in say's sources, copied exactly from that "
-      + "list. A result with no cite list, or an entry whose page is not in it, has nothing to cite: say in words what the entry says about where it comes "
+      + "list. A source and its [n] go together: an address in sources whose [n] the text does not write is not shown, and an [n] with no address behind it "
+      + "is a bare number. Never write a page's address or a markdown link (`[the guide](https://…)`) in the text, not even to point the user to the "
+      + "documentation: a text with an address or a link in it cites nothing at all, so name the page in words and cite it with its [n]. "
+      + "A result with no cite list, or an entry whose page is not in it, has nothing to cite: say in words what the entry says about where it comes "
       + "from, and cite no [n] for it."
     : "Give the page's address in the text, copied exactly from the cite list of the knowledge_read result (the pages the Doc: lines of that page of the "
       + "file name); never one that is not in it. An entry whose page is not in a cite list, or a result with none, has no address to give: say in words "

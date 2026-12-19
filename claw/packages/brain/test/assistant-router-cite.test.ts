@@ -12,6 +12,8 @@
  *   RC3 the assistant's own server's knowledge_read lists a documentation page as a source: a page of it reaches the model whole (past
  *       the generic cap on a tool's result), and the say naming that page is sent it, and one the page's text only mentions is dropped
  *   RC4 the same read, from a run whose request does not name the assistant server as a source server: nothing is kept
+ *   RC5 the first say after the read is sent how many pages the run kept, with no source of the model's or beside the ones it named,
+ *       and the second say of the run is not
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +22,7 @@ import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { ASSISTANT_MCP_PATH, CITE_DROPPED_META, CITE_SOURCES_META, GITHUB_MCP_PATH, KNOWLEDGE_PAGE_CHARS } from "@claw/protocol";
+import { ASSISTANT_MCP_PATH, CITE_DROPPED_META, CITE_OFFERED_META, CITE_SOURCES_META, GITHUB_MCP_PATH, KNOWLEDGE_PAGE_CHARS } from "@claw/protocol";
 import { startWorld, fakeHands, baseRequest, type Turn } from "./support/platform-defaults-world.js";
 import { uniqueSession } from "./support/plugin-world.js";
 
@@ -169,4 +171,41 @@ test("RC4 a run that does not name the assistant server as a source server keeps
   const meta = said[0].meta as Record<string, unknown>;
   assert.deepEqual(meta[CITE_SOURCES_META], []);
   assert.deepEqual(meta[CITE_DROPPED_META], { not_in_turn: 2, invalid: 0, over_cap: 0 });
+});
+
+test("RC5 the first say after a knowledge read is sent how many pages the run kept, alone or with its sources; the second say is not", async () => {
+  const request = () => routerRequest({
+    cite: { tools: ["mcp__assistant__say"], source_servers: ["assistant"] },
+    mcp_servers: { assistant: { type: "http", url: `${servers.base}${ASSISTANT_MCP_PATH}`, token: "bearer" } },
+    read_taint: { sources: ["mcp__github__pr_get"], allow_after: ["mcp__assistant__say", "mcp__assistant__knowledge_read"], clean_failures: [] },
+  });
+  const read: Turn = { tool: "mcp__assistant__knowledge_read", input: { path: "references/quota.md" } };
+
+  // A say with no source (the model passed none): the count alone; then the say that answers again is sent nothing.
+  const alone = await run(request(), [
+    { tool: "mcp__assistant__say", input: { text: "查一下。" } },
+    read,
+    { tool: "mcp__assistant__say", input: { text: "Quota is read in the console." } },
+    { tool: "mcp__assistant__say", input: { text: "Quota is read in the console [1].", sources: [DOC] } },
+    { text: "done" },
+  ]);
+  assert.equal(alone.length, 3);
+  const metas = alone.map((x) => (x.meta ?? {}) as Record<string, unknown>);
+  assert.equal(metas[0][CITE_OFFERED_META], undefined, "a say before any page was read is not asked about it");
+  assert.equal(metas[0][CITE_SOURCES_META], undefined);
+  assert.equal(metas[1][CITE_OFFERED_META], 1, "the model's second line: the page it read");
+  assert.equal(metas[1][CITE_SOURCES_META], undefined, "no source the model did not name");
+  assert.equal(metas[2][CITE_OFFERED_META], undefined, "asked once in the run");
+  assert.deepEqual(metas[2][CITE_SOURCES_META], [{ n: 1, url: DOC, title: "Manage access and quota", kind: "doc" }]);
+
+  // A say that names its source and is the first after the read: both in one request.
+  const named = await run(request(), [read, { tool: "mcp__assistant__say", input: { text: "Quota is read in the console [1].", sources: [DOC] } }, { text: "done" }]);
+  assert.equal(named.length, 1);
+  const meta = named[0].meta as Record<string, unknown>;
+  assert.equal(meta[CITE_OFFERED_META], 1);
+  assert.deepEqual(meta[CITE_SOURCES_META], [{ n: 1, url: DOC, title: "Manage access and quota", kind: "doc" }]);
+
+  // Without `cite` nothing is sent.
+  const off = await run(routerRequest({ cite: undefined, mcp_servers: { assistant: { type: "http", url: `${servers.base}${ASSISTANT_MCP_PATH}`, token: "bearer" } } }), [read, { tool: "mcp__assistant__say", input: { text: "x" } }, { text: "done" }]);
+  assert.equal((off[0].meta as Record<string, unknown> | undefined)?.[CITE_OFFERED_META], undefined);
 });
