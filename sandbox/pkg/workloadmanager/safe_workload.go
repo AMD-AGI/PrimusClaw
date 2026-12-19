@@ -213,14 +213,15 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
 	}
-	if req.DockerInPod && ci.Spec.Template.EgressControl {
+	if req.DockerInPod && ci.Spec.Template != nil && ci.Spec.Template.EgressControl {
 		return nil, fmt.Errorf("%w: template %s has egress control, which Docker in Pod is not available with", e2b.ErrCreateRefused, req.TemplateID)
 	}
 	// SaFE copies the Workload name into the session-id annotation. EnvD accepts
 	// a token only when that annotation equals the E2B sandbox id.
 	name := req.SandboxID
-	// SaFE admits a privileged Workload only on the claims of an identity assertion.
-	if c.attestWorkloads || req.OwnerKey || req.Privileged {
+	// SaFE admits a privileged Workload, and one marked for the Docker daemon, only on
+	// the claims of an identity assertion.
+	if c.attestWorkloads || req.OwnerKey || req.Privileged || req.DockerDaemonAllowed {
 		gpus := effectiveGPUs(req, ci)
 		if req.Cluster != nil {
 			gpus = int(req.Cluster.TotalGPUs())

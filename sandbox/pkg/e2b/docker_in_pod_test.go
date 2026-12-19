@@ -5,6 +5,8 @@ package e2b
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -112,6 +114,40 @@ func TestDockerInPodReviewErrorRefusesTheCreate(t *testing.T) {
 	}
 	if len(runner.created) != 0 {
 		t.Fatalf("runner calls = %d", len(runner.created))
+	}
+}
+
+// A create without Docker in Pod has the request digest of the fields it had
+// before the option existed; the digests of earlier sandboxes are stored.
+func TestRequestDigestWithoutDockerInPodIsUnchanged(t *testing.T) {
+	priority := int64(1)
+	full := CreateBody{
+		Image: "registry.example/runner:1", Resources: &CreateResources{CPU: "2"}, Privileged: true,
+		EnvVars: map[string]string{"B": "2", "A": "1"},
+	}
+	extras := workloadExtras{labels: map[string]string{"team": "a"}, nodeLabels: map[string]string{"zone": "z1"}, priority: &priority, async: true}
+	const fullJSON = `{"image":"registry.example/runner:1","resources":{"cpu":"2"},"labels":{"team":"a"},"nodeLabels":{"zone":"z1"},"priority":1,"async":true,"privileged":true,"envNames":["A","B"]}`
+	cases := map[string]struct {
+		body   CreateBody
+		extras workloadExtras
+		json   string
+	}{
+		"empty":        {json: `{}`},
+		"full":         {body: full, extras: extras, json: fullJSON},
+		"metadata off": {body: CreateBody{Metadata: map[string]string{dockerInPodMetadata: "false"}}, json: `{}`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			sum := sha256.Sum256([]byte(tc.json))
+			if got := requestDigest(tc.body, tc.extras); got != hex.EncodeToString(sum[:]) {
+				t.Fatalf("digest=%s, want the digest of %s", got, tc.json)
+			}
+		})
+	}
+	withDocker := full
+	withDocker.DockerInPod = true
+	if requestDigest(withDocker, extras) == requestDigest(full, extras) {
+		t.Fatal("Docker in Pod is not part of the digest")
 	}
 }
 
