@@ -219,7 +219,7 @@ elif case == "public":
     if len(ings) != 1:
         fail(f"expected the public Ingress, got {[d['metadata']['name'] for d in kind('Ingress')]}")
     paths = [p["path"] for p in ings[0]["spec"]["rules"][0]["http"]["paths"]]
-    want = ["/sandboxes", "/v2/sandboxes", "/ext/v1/sandboxes", "/files", "/ext/v1/files", "/process.Process", "/filesystem.Filesystem", "/ext/v1/templates", "/v1/templates"]
+    want = ["/sandboxes", "/v2/sandboxes", "/ext/v1/sandboxes", "/files", "/ext/v1/files", "/process.Process", "/filesystem.Filesystem", "/ext/v1/templates", "/v1/templates", "/ext/v1/keys"]
     if paths != want:
         fail(f"public paths {paths}")
     if ings[0]["spec"]["rules"][0]["host"] != "sandbox.example.com":

@@ -115,13 +115,19 @@ func invalidMounts(message string) error {
 	return grant.Op(http.StatusBadRequest, "invalid_sandbox", message)
 }
 
-// checkMounts refuses mounts with 403 mounts_not_allowed for a grant key, and
+// checkMounts refuses mounts with 403 mounts_not_allowed for a grant key, for
+// a sandbox key that does not hold them (keyAllowsMounts), and
 // for a template that is not a user template with workspaceStorage off and
 // without hostPath volumes. A mount that equals, contains or lies under a
 // path the template mounts is 400 invalid_sandbox.
 func checkMounts(who caller, tpl resolvedTemplate, mounts []Mount) error {
+	if who.key != nil {
+		if err := keyAllowsMounts(who.key, mounts); err != nil {
+			return err
+		}
+	}
 	switch {
-	case !who.owner:
+	case !who.owner && who.key == nil:
 		return grant.Op(http.StatusForbidden, "mounts_not_allowed", "a grant key may not request mounts; use a SaFE API key")
 	case !tpl.User:
 		return grant.Op(http.StatusForbidden, "mounts_not_allowed", "template "+tpl.ID+" is not a user template")

@@ -115,6 +115,18 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Agent Sandbox: an account issues sandbox keys with `POST /ext/v1/keys` (list with `GET`, revoke with `DELETE /ext/v1/keys/{id}`).
+  A sandbox key (`e2b_...`) creates sandboxes as the account in one workspace, on a user template with `workspaceStorage: "off"`,
+  and mounts only the paths it was issued with, each exactly as listed; it has its own sandbox and GPU caps and an expiry of up
+  to 30 days, and the sandboxes of an account and of its keys stay within the quota of the account together. Every create with
+  the key checks the SaFE API key that issued it and the account's access to the workspace again. The `SandboxGrant` CRD gains
+  `spec.sandboxKey`: apply `sandbox/deploy/crds/runtime/` before the new control plane, and add `/ext/v1/keys` to the paths
+  of the public Ingress.
+- Agent Sandbox: a SaFE API key limited to scopes is accepted when its scopes include `sandbox.api` and refused otherwise. The
+  control plane sends `scoped_keys=true` at introspection and at the Workload assertion exchange, which needs
+  `identity.scoped_keys` on its introspection client for scoped keys to be active; keys without scopes are unaffected. A scoped
+  key is the subject of the Workload assertion only at a primus-identity that takes `scoped_keys` at the token exchange; an
+  earlier one answers `invalid_grant`, and the create fails.
 - Agent Sandbox: a create can mount directories of its workspace into the sandbox, each read-only or read-write, with `mounts`
   in the REST body (`[{"path": "/shared/models", "mode": "ro"}, {"path": "/shared/tickets/t-1", "mode": "rw"}]`) or metadata
   `agent-sandbox.io/mounts` (`/shared/models:ro,/shared/tickets/t-1:rw`). It needs a SaFE API key and a user template with
