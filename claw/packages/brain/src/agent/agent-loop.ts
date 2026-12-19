@@ -28,7 +28,10 @@ import {
   type RecreateHandsResult,
 } from "./index.js";
 import type { Message, ReasoningEffort, ToolSchema, TokenUsage, EventCallback } from "@claw/protocol";
-import { GITHUB_LIST_MAX_CHARS, GITHUB_LIST_TOOLS, GITHUB_MCP_SERVER, modelKeyRefusalOf } from "@claw/protocol";
+import {
+  ASSISTANT_MCP_SERVER, GITHUB_LIST_MAX_CHARS, GITHUB_LIST_TOOLS, GITHUB_MCP_SERVER, KNOWLEDGE_ENVELOPE_MAX_CHARS, KNOWLEDGE_PAGE_CHARS,
+  KNOWLEDGE_READ_TOOL, modelKeyRefusalOf,
+} from "@claw/protocol";
 import type { RunIdentity } from "../tasks/run-identity.js";
 import { safePreview } from "@claw/utils";
 import {
@@ -643,16 +646,27 @@ const GITHUB_LIST_READS = new Set(GITHUB_LIST_TOOLS.map((t) => `mcp__${GITHUB_MC
 export const GITHUB_LIST_READ_MAX_CHARS = GITHUB_LIST_MAX_CHARS + 1_000;
 
 /**
+ * `knowledge_read` of the assistant's own server pages a knowledge skill's file itself (`KNOWLEDGE_PAGE_CHARS` counted as the JSON of
+ * the answer spells them, the next page named in its answer), so a page is kept whole, with room for the rest of the answer
+ * (`KNOWLEDGE_ENVELOPE_MAX_CHARS`: the file list, the addresses it may cite and the rest, each part bounded by the API). Under the generic
+ * cap, head and tail, a reference file lost its middle: the entry the question was about, with nothing to say what was missing.
+ */
+export const KNOWLEDGE_READ = `mcp__${ASSISTANT_MCP_SERVER}__${KNOWLEDGE_READ_TOOL}`;
+export const KNOWLEDGE_READ_MAX_CHARS = KNOWLEDGE_PAGE_CHARS + KNOWLEDGE_ENVELOPE_MAX_CHARS;
+
+/**
  * The MCP tools whose JSON lists are fitted (`list-fit.ts`) instead of cut head and tail: every server's but the API's GitHub lists and
  * review read, which fit their own answers (above).
  */
 export function fitsAsList(toolName: string | undefined): boolean {
-  return toolName !== undefined && toolName.startsWith("mcp__") && !GITHUB_LIST_READS.has(toolName) && toolName !== GITHUB_REVIEW_READ_TOOL;
+  return toolName !== undefined && toolName.startsWith("mcp__") && !GITHUB_LIST_READS.has(toolName)
+    && toolName !== GITHUB_REVIEW_READ_TOOL && toolName !== KNOWLEDGE_READ;
 }
 
 /** The generic cap, or a tool's own when it pages its answers itself. */
 export function resultCapFor(toolName: string | undefined): number {
   if (toolName === GITHUB_REVIEW_READ_TOOL) return GITHUB_REVIEW_READ_MAX_CHARS;
+  if (toolName === KNOWLEDGE_READ) return KNOWLEDGE_READ_MAX_CHARS;
   return toolName !== undefined && GITHUB_LIST_READS.has(toolName) ? GITHUB_LIST_READ_MAX_CHARS : TOOL_RESULT_MAX_CHARS;
 }
 
@@ -2561,11 +2575,14 @@ class AgentLoopRunner {
       }
     logger.info({ turn, sessionId: this.sessionId, toolName, input: logInput }, "tool.call");
 
+      // Outside the run's tool allowlist: answered here, before a hook, an
+      // approver or a sandbox probe can be reached on its behalf. Asked before
+      // the journal is: a tool the run has not got (or is denied) is not given
+      // back by a result an earlier attempt, made before the run had that rule,
+      // recorded for it.
+      if (await this.refuseUnlisted(toolName, toolId, resultByToolId)) return;
       // A call of a turn being finished from its journal (`PendingTurn`).
       if (this.answerFromJournal(toolId, toolName, resultByToolId)) return;
-      // Outside the run's tool allowlist: answered here, before a hook, an
-      // approver or a sandbox probe can be reached on its behalf.
-      if (await this.refuseUnlisted(toolName, toolId, resultByToolId)) return;
 
       // Emit `start` synchronously with full argumentsDetail. The web client's
       // event reducer only creates the tool card on
@@ -3004,7 +3021,7 @@ class AgentLoopRunner {
   ): Promise<boolean> {
     const allowlist = this.opts.toolAllowlist;
     if (!allowlist || allowlist.allows(toolName)) return false;
-    const reason = toolNotAllowedMessage(toolName);
+    const reason = allowlist.notAllowedMessage?.(toolName) ?? toolNotAllowedMessage(toolName);
     this.totalToolCalls++;
     this.errorCount++;
     this.toolCallsByName[toolName] = (this.toolCallsByName[toolName] || 0) + 1;
@@ -3023,8 +3040,8 @@ class AgentLoopRunner {
     // open a sandbox for the sub-agent before anything else could object. It
     // counts as no started call, so it is turned away ahead of the increment
     // below, which only a call that really begins may make.
-    if (this.answerFromJournal(tc.id as string, "task", resultByToolId)) return;
     if (await this.refuseUnlisted("task", tc.id as string, resultByToolId)) return;
+    if (this.answerFromJournal(tc.id as string, "task", resultByToolId)) return;
     // FIRST, before any await. A sibling in the same `Promise.all` batch must
     // be visible to a check made while this one is still suspended -- see
     // `toolsStarted`.

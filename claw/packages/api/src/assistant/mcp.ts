@@ -55,7 +55,9 @@ import { readSelfStatus, selfStatusOn } from "./self-status.js";
 import { CAPABILITIES_RULE, CAPABILITIES_TOOL, capabilityInputs, capabilityList, parseWebTools, WEB_TOOLS_HEADER, type WebTools } from "./capabilities.js";
 import { turnMessage } from "./inbound.js";
 import { assertLiveRun } from "./tools.js";
-import { CITE_MAX_PER_CALL, citeSourcesAsked } from "@claw/protocol";
+import { CITE_MAX_PER_CALL, KNOWLEDGE_PAGE_CHARS, KNOWLEDGE_READ_TOOL, citeSourcesAsked } from "@claw/protocol";
+import { knowledgeMeta, knowledgeRead } from "./knowledge.js";
+import { knowledgeOn } from "./knowledge-setting.js";
 
 /** `sources` given as one string that is a JSON-encoded list: that list (`citeSourcesAsked`); any other value as it came. */
 function encodedList(v: unknown): unknown {
@@ -125,6 +127,35 @@ function registerSkillRead(mcp: McpServer, claims: AssistantTokenClaims): void {
       path: z.string().optional().describe("One file of the skill, as its list of files names it."),
     },
     (args) => answer(claims, "skill_read", () => skillRead(claims, args)),
+  );
+}
+
+/**
+ * Reading the platform's knowledge skills (`knowledge.ts`): the router only. The documentation pages of what it returns go in the
+ * result's `_meta`, where only Brain reads them (`CITE_SOURCES_META`), never in what the model reads.
+ */
+function registerKnowledgeRead(mcp: McpServer, claims: AssistantTokenClaims): void {
+  mcp.tool(
+    KNOWLEDGE_READ_TOOL,
+    "Read the platform's own reference for questions about using it: one of the knowledge skills listed with the message. Without a path, "
+    + "its index (what it covers, how to answer from it, which file holds which topic); with path, one file the index lists. A long file "
+    + `comes in pages of about ${KNOWLEDGE_PAGE_CHARS} characters. Read-only, and it may be called after a lookup.`,
+    {
+      skill: z.string().optional().describe("The skill's name, as the list of platform knowledge gives it; left out when there is one."),
+      path: z.string().optional().describe("One file of the skill, as its index or its list of files names it, such as references/quota.md; left out for the index."),
+      // A number, or one written as text ("2"): `knowledge.ts` reads either and refuses anything else in words the model can act on.
+      page: z.union([z.number(), z.string()]).optional().describe("The page to read, from 1; the result says how many there are."),
+      revision: z.string().optional().describe("Required with a page after the first: the revision the result of the first page named, so that the pages are of one text."),
+    },
+    async (args) => {
+      let sources: Parameters<typeof knowledgeMeta>[0] = [];
+      const out = await answer(claims, KNOWLEDGE_READ_TOOL, async () => {
+        const read = await knowledgeRead(claims, args);
+        sources = read.sources;
+        return read.result;
+      });
+      return sources.length ? { ...out, _meta: knowledgeMeta(sources) } : out;
+    },
   );
 }
 
@@ -448,7 +479,8 @@ function registerDeliverText(mcp: McpServer, claims: AssistantTokenClaims): void
 
 /** What `say`'s `sources` says to the model (`CLAW_ASSISTANT_CITATIONS`). */
 export const SAY_SOURCES_PARAM = `Only when the text cites a lookup of this turn as [1], [2]: the address each number stands for, in order (the first is [1]), `
-  + "copied exactly from what the lookup returned (a web_search result's url, a GitHub result's url, an agent board issue's or board's html_url, or the URL web_fetch read when a search or "
+  + "copied exactly from what the lookup returned (a web_search result's url, a GitHub result's url, an agent board issue's or board's html_url, an address of a "
+  + "knowledge_read result's cite list, or the URL web_fetch read when a search or "
   + `GitHub result or the user's message gave it). At most ${CITE_MAX_PER_CALL}. `
   + "An address no lookup of this turn returned is dropped. Write it after text.";
 
@@ -485,6 +517,8 @@ export function createAssistantMcpServer(
   registered?: string[], web: WebTools | null = null,
   /** The turn's user may hand tasks to their seats (`seatDispatchOn`): `work_create` and `work_send` say how. */
   seatDispatch = false,
+  /** The deployment names platform knowledge skills (`knowledgeOn`): the router may read them. */
+  knowledge: boolean = knowledgeOn(),
 ): McpServer {
   const mcp = new McpServer({ name: "PrimusClawAssistant", version: "1.0.0" });
   // Every tool registered below, in order: the router's claw_capabilities reads it when it is called, once all are registered.
@@ -807,6 +841,8 @@ export function createAssistantMcpServer(
       registerSkillRead(mcp, claims);
       registerSkillWrites(mcp, claims, !reviewTools && !assistantSchedulesOn());
     }
+    // Not an observer's: it reads for an answer, and an observer answers nobody.
+    if (knowledge && claims.role === "router") registerKnowledgeRead(mcp, claims);
   } else {
     mcp.tool(
       "report",

@@ -123,6 +123,21 @@ release version, and its `appVersion` stays `latest`.
   (`422 sandbox_refused` otherwise). The read-write paths reach SaFE as the Workload annotation
   `primus-safe.workload.hostpath.readwrite`, which needs a SaFE that reads it (AMD-AGI/Primus-SaFE#1122): an earlier one mounts
   every path read-only.
+- Claw: the assistant's router can read a platform knowledge skill and cite it, off by default. `CLAW_ASSISTANT_KNOWLEDGE_SKILLS`
+  names marketplace skill ids, each optionally with the https prefix its documentation pages have (`12=https://docs.example.com/guide/`),
+  and `CLAW_ASSISTANT_KNOWLEDGE_HELP` says where to send a question the knowledge does not answer. With a skill named, the router gains
+  `knowledge_read(skill?, path?, page?)` (the skill's `SKILL.md` index, then one file it lists, in pages of about 12,000 characters; read-only,
+  so it may follow a lookup), the skills are listed with each message, and a new prompt section (`router-knowledge-v1`) has it answer a
+  question about using the platform from the matching entry only, say the documentation does not state what no entry states (and where to
+  ask), answer "can I do X" as supported / permitted / where it is done, and say what was refused, why and who can grant it. The `Doc:`
+  lines of the text a read returned are that call's sources, a new source kind `doc` (`CITE_SOURCE_KINDS`, `AssistantSaySource.kind`) that
+  `say` cites as it cites GitHub pages, produced by the tool and only under the prefix the setting gave (the answer lists them as `cite`,
+  at most 12 a read, so the router cites only what can be cited); the skill's files are read only
+  from the tool's own directory of the bucket (`plugins/<id>/`), never from a location its owner wrote elsewhere; the API's own `assistant` server is
+  now one whose `_meta["claw/sources"]` Brain believes (by name and path), and Brain keeps a whole page of `knowledge_read` where it cuts
+  any other tool's result to its head and its tail. The API and Brain of one release are needed together for citations; an older Brain
+  keeps no `doc` source and cuts the page. The personal agent shows the new kind as "Documentation" (an older one as "Source"). See
+  `claw/docs/platform-defaults.md`.
 - Claw: the session's `sandboxStatus` event with `status: "failed"` that Brain publishes when a sandbox workload ends after it was
   usable (a pinged sandbox, or an idle one found by the expiry or the background probe) always carries a new boolean, `disrupted`:
   `true` when SaFE says the platform took the pod away (node lost, preemption, drain, a node-pressure eviction), `false` when SaFE's
@@ -532,6 +547,28 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: the assistant's router prompt, `router-read-v19`. A read the tool catalog keeps from the router (`notForRouter`: the user's API keys
+  and secrets by name, a bulk export) is handed to a work item with `work_create` instead of being answered "I cannot read it"; an API
+  key is never created for the user through the chat or an item (a key is shown once, and the conversation, which a group may read, would
+  hold it): the router says where they create it themselves and that a key must never be pasted into a chat; and the value of an environment
+  variable, a secret or a credential that a read returned (a workload's environment) is never quoted, only its name. A refusal of the
+  user's own request for want of their permission is no longer grouped with the system's own failures that the router never gives as a limit.
+  Kept where the effect happens, too: the tool that makes an API key (`apikey_create` of the SaFE server) is one no assistant session has, the router's
+  or the workers it starts (new `ExecuteRequest.tools_denied`: exact tool names with the text a call is answered with, which Brain
+  enforces where it enforces `tools_allowlist`: the model is not offered the tool, and a call of it is refused with where the user
+  creates a key themselves); nothing reads the user's words for it. It names the SaFE server by the key `safe`, as the tool catalog does, and a
+  scheduled task the router sets up is not one of these sessions: it runs as a session of the user's own, and its end notice carries a link, never
+  the run's text. The router's `workload_get` is masked by Brain as its
+  log reads are (`log_reads`: a value after a credential's name, or shaped like one, such as a variable named like a credential), so a
+  workload's credential-named environment values never reach the model.
+- Claw: a user whose key has no model binding (or whose bound key is refused), and whose router turn is therefore run again on the fallback
+  model, is reminded to bind it once per user and kind of refusal, not under every message they send (once told, as the silent sweep
+  counts it: a reminder that was delivered, queued for a channel and not yet attempted, shown in the assistant's session where no channel
+  of the user's takes it, or stored within the day a subscription can still be handed it, is not said again; one that reached nobody for a
+  day, a channel's delivery given up included, is said again, once, at most five times); their later turns are still run again on the fallback, with nothing added. The reminder now says that the fallback's answers may differ and that binding is done once, and gives the
+  steps the deployment writes (new settings `CLAW_ASSISTANT_KEY_BINDING_STEPS`, and `CLAW_ASSISTANT_KEY_BINDING_STEPS_ZH` for a user answered
+  in Chinese, at most 600 characters each; without them the reminder gives the address as before). A work item that runs again on the
+  fallback is still told of per item, as before. Needs no peer version.
 - Sandbox: the E2B API is the only sandbox create and delete path. `controlplane.config.sandboxBackend`
   (`SANDBOX_BACKEND`) selects where an E2B sandbox runs: `safe` (default) creates a SaFE Workload, `direct` creates
   a Sandbox CR in the workspace namespace from the template in this cluster without SaFE, shut down at the timeout
@@ -818,6 +855,22 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw and personal agent: an answer from the platform's knowledge skill reaches the user with its sources far more often. In the 12-19
+  evaluation after Claw 0.7.7, 14 of 40 usage answers carried no source: 3 wrote an angle-bracket placeholder (`<registry>/custom/<path>`)
+  in a code span, which the API read as an HTML tag and then dropped every source of the message; 2 wrote a markdown link to the
+  documentation in the text, which drops them all (one of them wrote no `[n]` either); 4 passed `sources` and wrote no `[n]`; 5 passed no
+  `sources` (3 had read a page, 2 had read none). Now (1) a placeholder, `<` and an ASCII letter, then letters, digits, spaces and `_+-`, then `>`, is no link in the
+  API's `makesLink` and in the personal agent's (it names no address: an HTML link or an autolink needs a `=`, `:`, `@` or `/` in the
+  brackets, and the name is not `a` or `area`), while an address, a markdown link, a closing tag and a tag with an attribute (`<a href>`
+  too) still make one and cite nothing; and (2) the first `say` after a router turn read documentation pages, when it cites none of
+  them (a GitHub source is not one), is refused once as `citation_needed`, told what to do (write `[n]` and pass the page in `sources`;
+  leave addresses and links out of the text), and the second `say` is not asked again, so an answer that uses none of the pages (it
+  says the documentation does not state it) costs one more model round and this check does not hold it a second time. Brain counts the
+  documentation pages its lookups kept and sends the count in the `say` request's `_meta["claw/sources_offered"]` (`CITE_OFFERED_META`),
+  once in a run, in the request's `_meta`, which is Brain's and not the model's; a call that threw before the API answered does not use
+  the ask up. A source is still only ever one a tool produced, and the text is never changed. The router's knowledge prompt is `router-knowledge-v2` (a source and its `[n]` go together; no address or link to the
+  documentation in the text). An older Brain sends no count and nothing is asked; an older API ignores it. The personal agent needs its
+  next release to show cards for a text with a placeholder in it. See `claw/docs/platform-defaults.md`.
 - Claw: `GET /v1/sessions/{id}/files/{path}` answered `404 file not found` for a file the session's last turn had not finished saving. A
   turn ends on the session before Brain uploads its `/workspace`, so a client that read a result at the turn's end (a Dispatron digest
   worker did, 0.7 s after it, and then deleted the session) was told the file had never been written and lost it. While that save is

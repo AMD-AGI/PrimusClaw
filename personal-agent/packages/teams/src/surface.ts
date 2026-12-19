@@ -10,6 +10,7 @@ import type {
   Clock,
   Conversation,
   ConversationRef,
+  DelegatedAccess,
   FetchedFile,
   FileRefused,
   InboundFile,
@@ -48,6 +49,8 @@ export interface TeamsSurfaceParts {
   /** How a group chat's messages are masked (core's credential rules). */
   readonly masker: Masker;
   readonly files: FileFetcher;
+  /** The person's Microsoft sign-in (TEAMS_GRAPH_ENABLED); none: the surface has no sign-in to clear. */
+  readonly delegated?: DelegatedAccess;
   readonly ackTimeoutMs?: number;
   readonly logger?: Logger;
 }
@@ -71,11 +74,13 @@ export function rosterMember(member: ConnectorMember): RosterMember {
 
 export class TeamsSurface implements Surface {
   readonly caps: SurfaceCaps;
+  readonly delegated: DelegatedAccess | undefined;
   private readonly busy: BusyConversations;
   private readonly logger: Logger;
 
   constructor(private readonly parts: TeamsSurfaceParts) {
     this.caps = teamsCaps(parts.mode);
+    this.delegated = parts.delegated;
     this.busy = new BusyConversations(parts.clock);
     this.logger = parts.logger ?? silentLogger;
   }

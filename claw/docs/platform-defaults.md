@@ -184,6 +184,45 @@ A failed or unreadable default never blocks the chat, but it is never silent: it
 is logged at error level, emits an error event (`platform_defaults`) and
 increments a counter.
 
+## A knowledge skill for the assistant's router
+
+The assistant's router has no sandbox and no `load_skill`, and a turn of it is never given the defaults above. A deployment that
+wants it to answer questions about using the platform from the platform's own documentation names a **knowledge skill** (an ordinary
+marketplace skill, which the defaults file can give to workers as well) in the API's settings:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` | unset | Marketplace tool ids (type `skill`), comma-separated, at most 5, each optionally with the https prefix its documentation pages have: `12=https://docs.example.com/guide/`. A page is a source only under that prefix (it must end with `/`, so `guide/` never matches `guidebook`); an id without one is read and cites nothing. An entry that does not parse is left out whole and logged. Unset: the router has no such tool. |
+| `CLAW_ASSISTANT_KNOWLEDGE_HELP` | unset | Where to send a question the skill does not answer, in the operator's words (a channel, a page, a team): one line, at most 300 characters. Unset: the router names none and invents none. |
+
+With it set, a router turn is given the tool `knowledge_read(skill?, path?, page?)` and a prompt section (`router-knowledge-v2`), and
+the skills are listed, by name and description, with each message. The tool answers the skill's `SKILL.md` (its index: what it covers, how
+to answer from it, which file holds which topic) without a path, and one file the index or the file list names with one; a file is read
+in pages of about 12,000 characters (counted as the answer's JSON spells them, which is what Brain keeps whole). So a question costs the
+index and one file. A held copy is reused while the tool's row (version, last update, location) is the same, and the row is looked at
+again once a minute, and no copy is kept longer than five minutes whatever the row says (an update writes the object before its row); no viewer check is made, since only the operator's setting names the tool. Name only a tool whose owner you trust as you
+trust the defaults file above, which mounts a tool the same way: its owner can change its description and its files, every router turn is
+given them, and a line in them that asks for a tool call or a message is not followed (the turn's own rules hold). The files are read only from the tool's
+own directory of the bucket (`plugins/<id>/`, where an upload puts every version's files), never from where the tool's configuration
+says if that lies elsewhere (the owner of a tool can write it): a tool whose configuration points outside it, such as a new version made
+by copying another tool's configuration, is not read and is logged (`platform_skill.not_read`), so upload a skill again rather than copying one.
+
+Citations: an entry of a reference file names the documentation page it comes from on a line that starts with `Doc:`, followed by one or
+more addresses, white space apart. The pages on the `Doc:` lines of the text a read **returned** are that call's sources (kind `doc`,
+titled from the last part of the address; at most 12 a read, each address at most 200 characters), and the router's `say` cites them as
+`[n]` as it cites GitHub pages. They are produced by the tool from the operator's own file, never from the model's words, and an address
+that is not https, is not under the prefix, carries a credential, or leaves the prefix with `..` is not one. The answer lists them as
+`cite` and the router is told it may cite only those: an entry with no `Doc:` line, a page outside the prefix and a skill with no prefix
+have nothing to cite, and the router says in words where the entry comes from. The first `say` after a turn read pages with addresses, when it
+cites none of them (a source of another kind, such as a GitHub pull request, is not one), is refused once (`citation_needed`, with how to
+cite: an `[n]` in the text and its address in `sources`, and no address or link in the text), and the second `say` is not asked again, so an
+answer that uses none of the pages is delayed by one model round and this check does not hold it a second time; Brain counts the pages the
+run kept and sends the count in the `say` request's `_meta["claw/sources_offered"]` (the request's `_meta` is Brain's, not the model's),
+once in a run: a call that threw before the API answered does not use the ask up, the next one is sent it. An angle-bracket placeholder in the text (`<registry>`, `<id>`) is not a link and does not
+void the reply's sources; an address, a markdown link or an HTML tag with an attribute still does. The file a skill is made of is
+otherwise free: the router follows its answering rules except where they disagree with its own instructions about how a reply is written
+(the router never writes an address into the text of a cited reply).
+
 ## Metrics
 
 | Metric | Meaning |

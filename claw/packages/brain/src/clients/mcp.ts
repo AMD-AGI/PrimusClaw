@@ -8,7 +8,7 @@ import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolSchema } from "@claw/protocol";
 import { isIP } from "node:net";
-import { CITE_SOURCES_META } from "@claw/protocol";
+import { ASSISTANT_MCP_PATH, ASSISTANT_MCP_SERVER, CITE_SOURCES_META } from "@claw/protocol";
 import { redactSecrets } from "@claw/utils";
 import pino from "pino";
 import { Agent, fetch as undiciFetch } from "undici";
@@ -239,7 +239,7 @@ export const IDEMPOTENT_TIMEOUT_RESENDS = 1;
  * nothing: its tools keep the SDK's wait and are sent once, since a tool of someone else's that takes 30-60 s by design would otherwise
  * time out and run twice.
  */
-export const IDEMPOTENT_TRUSTED_SERVER = { name: "assistant", path: "/v1/internal/assistant-mcp" } as const;
+export const IDEMPOTENT_TRUSTED_SERVER = { name: ASSISTANT_MCP_SERVER, path: ASSISTANT_MCP_PATH } as const;
 
 /** The header Brain names its built-in web tools in, to Claw's assistant server only (`api/src/assistant/capabilities.ts`). */
 export const WEB_TOOLS_HEADER = "x-claw-web-tools";
