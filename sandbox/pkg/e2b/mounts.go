@@ -28,7 +28,8 @@ const (
 const maxCreateMounts = 8
 
 // runtimeDir is the directory of the sandbox that holds the runtime's own
-// files. A create mounts neither it nor a directory under it.
+// files. A create mounts neither it, a directory under it nor a directory
+// that contains it.
 const runtimeDir = "/shared/bin"
 
 // mountPathPattern is an absolute path of segments made of letters, digits, '.', '_' and '-'.
@@ -50,7 +51,7 @@ type Mount struct {
 // createMounts returns the directories a create mounts, ordered by path, from
 // the body field mounts or the mountsMetadata key. It answers 400 invalid_sandbox when both
 // are set, when an entry is malformed, when there are more than
-// maxCreateMounts, when a path is runtimeDir or lies under it, when a path is
+// maxCreateMounts, when a path is runtimeDir, lies under it or contains it, when a path is
 // a system directory, lies under one or contains one
 // (grant.SystemPathOverlapping), and when one path equals or contains another.
 func createMounts(body CreateBody) ([]Mount, error) {
@@ -76,8 +77,8 @@ func createMounts(body CreateBody) ([]Mount, error) {
 			return nil, invalidMounts("mount path " + strconv.Quote(m.Path) +
 				" must be a clean absolute path of letters, digits, '.', '_', '-' and '/'")
 		}
-		if m.Path == runtimeDir || strings.HasPrefix(m.Path, runtimeDir+"/") {
-			return nil, invalidMounts("mount path " + m.Path + " is the sandbox runtime's directory " + runtimeDir + " or lies under it")
+		if pathsOverlap(m.Path, runtimeDir) {
+			return nil, invalidMounts("mount path " + m.Path + " is the sandbox runtime's directory " + runtimeDir + ", lies under it or contains it")
 		}
 		if s := grant.SystemPathOverlapping(m.Path); s != "" {
 			return nil, invalidMounts("mount path " + m.Path + " is the system directory " + s + ", lies under it or contains it")
