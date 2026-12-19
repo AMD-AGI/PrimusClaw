@@ -460,6 +460,8 @@ The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets in `s
 
 A create mounts directories of its workspace into the sandbox with `mounts` in the REST body, or with metadata `agent-sandbox.io/mounts`. Both have the same effect; a create sets one of them.
 
+> **Mounts and the storage of the workspace exclude each other.** A create with mounts needs a template with `workspaceStorage: "off"`, so its sandbox mounts only the directories the create names and none of the volumes the workspace mounts by default. A template with `workspaceStorage` `on` or `readOnly` mounts the volumes of the workspace and accepts no mounts. Choose one per template.
+
 ```json
 {
   "templateID": "<template-id>",
