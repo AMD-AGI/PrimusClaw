@@ -707,6 +707,12 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 			pod = EndedPodOf(finished.Pods)
 		}
 		_ = s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error(), pod)
+		// A status and code the runner answers with are the create's answer; the
+		// sandbox record keeps the create failure.
+		var answered *grant.OpError
+		if !timedOut && errors.As(runErr, &answered) {
+			return CreateResult{}, answered
+		}
 		return CreateResult{}, failed
 	}
 	if timedOut {
