@@ -33,6 +33,11 @@ const (
 	maxBodyBytes    = 1 << 20
 	callTimeout     = 5 * time.Second
 	defaultAudience = "agent-sandbox"
+
+	// ScopeSandboxAPI is the scope an API key limited to scopes must carry to be active here.
+	ScopeSandboxAPI = "sandbox.api"
+	// tokenTypeAPIKey is the introspection token_type of an API key.
+	tokenTypeAPIKey = "api_key"
 )
 
 // ErrInactive means identity reported the key as not active, or active for another audience.
@@ -50,7 +55,9 @@ type Token struct {
 	// Groups are the platform groups of the subject.
 	Groups []string
 	// Teams are the team ids of the subject. They are never platform groups.
-	Teams   []string
+	Teams []string
+	// Scopes are the scopes the credential is limited to. Empty means it is not limited.
+	Scopes  []string
 	expires time.Time
 }
 
@@ -157,24 +164,28 @@ func (c *Client) Introspect(ctx context.Context, key string) (Token, error) {
 
 // introspection is the RFC 7662 answer with the members this client reads.
 type introspection struct {
-	Active   *bool           `json:"active"`
-	Sub      string          `json:"sub"`
-	Username string          `json:"username"`
-	Email    string          `json:"email"`
-	Roles    []string        `json:"roles"`
-	Groups   []string        `json:"groups"`
-	Teams    []string        `json:"teams"`
-	Audience json.RawMessage `json:"aud"`
-	ClientID string          `json:"client_id"`
-	Exp      json.Number     `json:"exp"`
-	Act      json.RawMessage `json:"act"`
+	Active   *bool    `json:"active"`
+	Sub      string   `json:"sub"`
+	Username string   `json:"username"`
+	Email    string   `json:"email"`
+	Roles    []string `json:"roles"`
+	Groups   []string `json:"groups"`
+	Teams    []string `json:"teams"`
+	// TokenType is the kind of credential and Scope its space-separated scopes.
+	TokenType string          `json:"token_type"`
+	Scope     string          `json:"scope"`
+	Audience  json.RawMessage `json:"aud"`
+	ClientID  string          `json:"client_id"`
+	Exp       json.Number     `json:"exp"`
+	Act       json.RawMessage `json:"act"`
 }
 
 // call performs one introspection request. The bool is false for a key that must be refused.
 func (c *Client) call(ctx context.Context, key string) (Token, bool, error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callTimeout)
 	defer cancel()
-	form := url.Values{"token": {key}}
+	// scoped_keys says this service limits an API key to the scopes of its answer.
+	form := url.Values{"token": {key}, "scoped_keys": {"true"}}
 	req, err := http.NewRequestWithContext(rctx, http.MethodPost, c.url, strings.NewReader(form.Encode()))
 	if err != nil {
 		return Token{}, false, c.fail("request", err)
@@ -212,7 +223,12 @@ func (c *Client) call(ctx context.Context, key string) (Token, bool, error) {
 		c.refuse(reason)
 		return Token{}, false, nil
 	}
-	tok := Token{Subject: out.Sub, Username: out.Username, Email: out.Email, Roles: out.Roles, Groups: out.Groups, Teams: out.Teams}
+	scopes := strings.Fields(out.Scope)
+	if out.TokenType == tokenTypeAPIKey && len(scopes) > 0 && !hasScope(scopes, ScopeSandboxAPI) {
+		c.refuse("key_scope")
+		return Token{}, false, nil
+	}
+	tok := Token{Subject: out.Sub, Username: out.Username, Email: out.Email, Roles: out.Roles, Groups: out.Groups, Teams: out.Teams, Scopes: scopes}
 	if out.Exp != "" {
 		if f, err := out.Exp.Float64(); err == nil && f > 0 {
 			tok.expires = time.Unix(int64(f), 0)
@@ -252,6 +268,16 @@ func (c *Client) forUs(out introspection) (bool, string) {
 		}
 	}
 	return false, "other_audience"
+}
+
+// hasScope reports whether scopes include scope.
+func hasScope(scopes []string, scope string) bool {
+	for _, s := range scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
 }
 
 func nonEmpty(in []string) []string {
