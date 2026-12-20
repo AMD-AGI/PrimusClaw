@@ -466,7 +466,7 @@ export class Connector {
         lookCapMs: this.timing.lookCapMs,
         onLateLook: () => this.requestHeartbeat(true),
         // A question left on a terminal's screen is reported as a wait only when no card of it is out (screen-wait.ts).
-        cardOut: (ref) => this.approvals.hasPending(ref),
+        cardOut: (ref) => this.approvals.cardOut(ref),
       });
       this.attach.set(a.id, support);
     }
@@ -482,6 +482,7 @@ export class Connector {
       emit: (sid, type, data) => this.emit(sid, type, data),
       audit: (event, detail) => d.audit.record(event, detail),
       ttlMs: this.timing.approvalTtlMs,
+      held: (sid, type) => this.outbox.holdsType(sid, type),
       attached: (ref) => this.manager.followsRef(ref),
       awayMs: this.timing.turnEndAwayMs,
       // A turn or a conversation ended in a terminal: what the phone is shown of its conversation may have changed.

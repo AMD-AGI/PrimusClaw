@@ -141,6 +141,28 @@ describe("when a pane is read and a question is told", () => {
     assert.deepEqual(st.reads, [1, 1]);
   });
 
+  test("with more panes than MAX_PANES the ones read longest ago go first: none waits for ever behind the others", async () => {
+    const { st, w, pass } = rig();
+    const pids = Array.from({ length: MAX_PANES + 5 }, (_, i) => 100 + i);
+    const panes = new Map(pids.map((pid) => [pid, REF] as [number, string]));
+    await w.look(panes);
+    assert.deepEqual(st.reads, pids.slice(0, MAX_PANES));
+    pass(LOOK_EVERY_MS);
+    st.reads.length = 0;
+    await w.look(panes);
+    assert.equal(st.reads.length, MAX_PANES);
+    assert.deepEqual(st.reads.slice(0, pids.length - MAX_PANES), pids.slice(MAX_PANES), "the ones never read go first");
+  });
+
+  test("the same question on the same pid of another conversation is a new one", async () => {
+    const { st, w, pass } = rig();
+    st.screens.set(1, DIALOG);
+    await w.look(new Map([[1, REF]]));
+    pass(SETTLE_MS);
+    await w.look(new Map([[1, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]]));
+    assert.equal(w.waiting(1), null, "not the earlier conversation's time");
+  });
+
   test("a process that is not named any more is forgotten, and at most MAX_PANES panes are read in one go", async () => {
     const { st, w } = rig();
     st.screens.set(1, DIALOG);

@@ -18,18 +18,19 @@
  * on the screen and nobody having answered. So the same program also runs, without holding anything
  * up (`async`), on the events that follow an answer (`PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`,
  * `StopFailure`, `SubagentStop`, `SessionEnd`): the first of those for the same call settles the request, the card is withdrawn
- * (`permission_resolved`) and the waiting hook is let go. A hook that is stopped is told by when it was stopped (hookGone): the
- * hook's `timeout` is longer than the card's time (hooks.ts), so the card's own timer ends it first, and a hook stopped at the end of
- * that time all the same (one installed with an earlier release's `timeout`) is a time-out and not an answer.
+ * (`permission_resolved`) and the waiting hook is let go. A hook that goes away says nothing of an answer (Claude Code stops it for
+ * its `timeout` as well, Codex's gives the question back to the terminal when someone types, and either may be killed): the
+ * hook's `timeout` is longer than the card's time (hooks.ts), so the card's own timer ends it first, and one that goes away at the end of
+ * that time all the same (an entry of an earlier release, equal to the card's time) is a time-out; any other is only "no longer waiting".
  *
  * Whose request it is matters. A subagent's hooks carry its `agent_id` (the main conversation's carry none), and a subagent that
  * runs in the background keeps its own permission dialog on screen across any number of the main conversation's turns. So a request
  * is settled only by an event of the agent that asked: the main conversation's new prompt or turn end settles the main
  * conversation's requests and leaves a subagent's alone; a subagent's request is settled by its own call's result, by its own
  * `SubagentStop`, or by the end of the conversation. Who ended a request says what is known: `terminal` only when the call's own
- * result (the call ran) or the hook being stopped before its time shows the terminal answered it; `timeout` when the time was
- * up; `moved_on` when the agent's turn went on without any such sign, or the call failed (a failure says no one answered); `session_end`
- * when the conversation ended. Claw tells the owner "answered in the terminal" for the first only.
+ * result shows that the call ran (someone allowed it at the terminal); `timeout` when the time was up; `moved_on` when it ended
+ * without such a sign: the agent's turn went on, the call failed (which shows neither that someone allowed it nor that no one did), the hook went away;
+ * `session_end` when the conversation ended. Claw tells the owner "answered in the terminal" for the first only.
  *
  * OpenAI Codex (the `codex` TUI, measured on 0.153.4) has the same `PermissionRequest` hook, for a command, a patch and an MCP
  * tool, but runs it before it shows its own prompt, not alongside it: while the hook waits, the terminal shows only that a hook
@@ -54,7 +55,7 @@ import {
 } from "./cursor-approvals.js";
 import { lastInputMs as ttyLastInputMs } from "./codex-terminal.js";
 import { boundedInput, type OfferedOption } from "./permissions.js";
-import { REMOTE_EVENT_TERMINAL_PROMPT, REMOTE_EVENT_TERMINAL_TURN_END, turnAsksPerson } from "./protocol.js";
+import { REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_TERMINAL_PROMPT, REMOTE_EVENT_TERMINAL_TURN_END, turnAsksPerson } from "./protocol.js";
 import { redactDeep } from "./redact.js";
 import { EDIT_TOOLS, oneLine, toolTitle } from "./tool-title.js";
 import { type AnswerJob, type AnswerResult, type PromptRequest, type ScreenAnswer } from "./terminal-answer.js";
@@ -348,6 +349,8 @@ export interface BrokerDeps {
   ttlMs: number;
   /** The clock, in milliseconds (default `performance.now`, which a change of the wall clock does not move): how long a request has waited. */
   now?: () => number;
+  /** Whether an event of this type of a Claw session still waits for Claw to acknowledge it (default: none does). */
+  held?: (sessionId: string, type: string) => boolean;
   /** Cursor's rules for a Cursor config directory and the conversation's workspace roots (default: read from their files). */
   cursorRules?: (configDir: string, workspaceRoots: string[]) => CursorRules;
   /**
@@ -682,22 +685,28 @@ export class ApprovalBroker {
   }
 
   /**
-   * The hook that waits for a request is gone. Claude Code stops a hook when the person's answer at the terminal interrupts the turn,
-   * and also when the hook's own `timeout` is up, which answers nothing and leaves the dialog on the screen. The two are told by when:
-   * a hook that had waited its whole time was stopped for it (`timeout`); one that goes sooner, by the answer. (The `timeout` the
-   * connector gives the hook is longer than the card's time, so on a current install the card's own timer ends it first and this is
-   * not reached; it is for a hook given the earlier release's `timeout`, equal to the card's time.) Either way its prompt may still be on
-   * the screen, for as long as nothing shows it gone.
+   * The hook that waits for a request is gone. That says nothing of an answer: Claude Code stops a hook when its `timeout` is up (which
+   * answers nothing and leaves the dialog on the screen) and when the person's answer interrupts the turn, Codex's hook gives the question
+   * back to the terminal when someone types there (and Codex shows its own prompt only then), and any of them may be killed. Only the time
+   * can be told: a hook that had waited its whole time was stopped for it (`timeout`). Any other is told as no longer waiting
+   * (`moved_on`); `terminal` is for a call that ran (`settled`). (The `timeout` the connector gives the hook is longer than the card's time,
+   * so on a current install the card's own timer ends it first and the time is not reached here; it is for a hook given the earlier
+   * release's `timeout`, equal to the card's time.) Either way its prompt may still be on the screen, for as long as nothing shows it gone.
    */
   private hookGone(p: Pending): void {
     const left = Math.min(HOOK_TIME_SLACK_MS, p.waitMs / 10);
-    this.settle(p, null, this.now() - p.askedAt >= p.waitMs - left ? "timeout" : "terminal", true, "hook_gone");
+    this.settle(p, null, this.now() - p.askedAt >= p.waitMs - left ? "timeout" : SETTLED_MOVED_ON, true, "hook_gone");
   }
 
-  /** Whether a request of this conversation (the main conversation's or a subagent's) is waiting on the phone: its card is out and not answered. */
-  hasPending(ref: string): boolean {
+  /**
+   * Whether a card of this conversation (a request of the main conversation's or a subagent's) is out: one still waits for an answer, or
+   * its end (`permission_resolved`) has not reached Claw yet. Until it has, Claw counts the card as unanswered, and a wait told then is
+   * skipped for good (terminal-waits.ts).
+   */
+  cardOut(ref: string): boolean {
     const want = ref.toLowerCase();
     for (const p of this.pending.values()) if (p.ref.toLowerCase() === want) return true;
+    for (const [r, sid] of this.sessions) if (r.toLowerCase() === want && this.d.held?.(sid, REMOTE_EVENT_PERMISSION_RESOLVED)) return true;
     return false;
   }
 
@@ -831,8 +840,9 @@ export class ApprovalBroker {
       const tool = typeof raw.tool_name === "string" ? raw.tool_name : "";
       const input = canon(raw.tool_input);
       const hit = own.find((p) => p.tool === tool && p.input === input) ?? (MATCH_BY_NAME.has(tool) ? own.find((p) => p.tool === tool) : undefined);
-      // The call ran: someone allowed it at the terminal. A call's failure or refusal says no one answered (the call may have failed without
-      // anyone being asked, or be refused by a rule or the auto mode classifier, and the event does not tell which), so only its success does.
+      // The call ran: someone allowed it at the terminal. A call's failure or refusal does not show that anyone answered (it may have been allowed
+      // there and failed after, or failed or been refused by a rule or the auto mode classifier without anyone being asked, and the event does not
+      // tell which), so only its success is told as an answer: the card says no more than that it no longer waits.
       if (hit) this.settle(hit, null, event === "PostToolUse" ? "terminal" : SETTLED_MOVED_ON);
       // (a call's result, when no pending request is its: that of one dropped earlier, whose prompt is gone with it)
       else this.forgetLingering((l) => l.ref === ref && l.agentId === who && l.tool === tool && l.input === input, true);
@@ -1021,7 +1031,7 @@ export class ApprovalBroker {
       const id = typeof raw.tool_use_id === "string" ? raw.tool_use_id : null;
       const hit = (id ? mine.find((p) => p.toolUseId === id) : undefined)
         ?? (event === "afterShellExecution" ? mine.find((p) => p.tool === "Shell" && p.input === canon(raw.command)) : undefined);
-      // (as for Claude Code: a failure, which Cursor also reports for a call it refused, is no sign that anyone answered)
+      // (as for Claude Code: a failure, which Cursor also reports for a call it refused, does not show that anyone answered)
       if (hit) this.settle(hit, null, event === "postToolUseFailure" ? SETTLED_MOVED_ON : "terminal");
     } else if (event === "beforeSubmitPrompt" || event === "stop" || event === "sessionEnd") {
       for (const p of mine) this.settle(p, null, "terminal");

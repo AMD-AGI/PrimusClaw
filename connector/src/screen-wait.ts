@@ -59,7 +59,7 @@ export async function lookAtPane(
 export const LOOK_EVERY_MS = 5_000;
 /** A question is told only once it has stood on the screen this long without a break (a person at the terminal answers in less). */
 export const SETTLE_MS = 10_000;
-/** At most this many panes are read in one go. */
+/** At most this many panes are read in one go; the ones read longest ago (or never) first, so that no pane waits for ever behind the others. */
 export const MAX_PANES = 8;
 /** A question seen last this long ago, and not read since, is not a wait any more (the pane could not be read: nothing is known of it). */
 export const STALE_MS = 60_000;
@@ -96,7 +96,9 @@ export class ScreenWatch {
   async look(panes: ReadonlyMap<number, string>): Promise<void> {
     for (const pid of [...this.seen.keys()]) if (!panes.has(pid)) this.seen.delete(pid);
     const now = this.d.now();
-    const due = [...panes].filter(([pid]) => { const s = this.seen.get(pid); return s === undefined || now - s.at >= LOOK_EVERY_MS; }).slice(0, MAX_PANES);
+    const due = [...panes].filter(([pid]) => { const s = this.seen.get(pid); return s === undefined || now - s.at >= LOOK_EVERY_MS; })
+      .sort(([a], [b]) => (this.seen.get(a)?.at ?? -Infinity) - (this.seen.get(b)?.at ?? -Infinity) || a - b)
+      .slice(0, MAX_PANES);
     await Promise.all(due.map(([pid, ref]) => this.read(pid, ref)));
     // (a read already under way, for a look that came while it was: waited for, not started again)
     await Promise.all([...panes.keys()].map((pid) => this.reading.get(pid)));
@@ -121,8 +123,8 @@ export class ScreenWatch {
         return;
       }
       const dialog: ScreenDialog | null = found.kind === "dialog" ? { summary: found.summary, permission: found.permission } : null;
-      // The same question unbroken keeps its time; another one (or none, then one) starts it again.
-      const same = prev?.dialog && dialog && prev.dialog.summary === dialog.summary && prev.dialog.permission === dialog.permission;
+      // The same question unbroken, of the same conversation, keeps its time; another one (or none, then one) starts it again.
+      const same = prev?.dialog && dialog && prev.ref === ref && prev.dialog.summary === dialog.summary && prev.dialog.permission === dialog.permission;
       this.seen.set(pid, { ref, at: now, good: now, dialog, since: same ? prev!.since : now });
     })().finally(() => { this.reading.delete(pid); });
     this.reading.set(pid, run);

@@ -642,12 +642,13 @@ directory only you can enter).
 
 - **The terminal keeps asking.** Claude Code shows its own dialog while the hook waits (measured on 2.1.322). The first answer,
   in the terminal or in the chat, decides; the other is withdrawn. The card says it was answered in the terminal only when
-  the connector saw the call run (its own result) or Claude Code stop the hook before its time was up (it does so when the answer
-  interrupts the turn); when the call failed, the agent's turn merely went on (a new prompt, the turn's end), the time ran out or the
-  conversation ended, it says the request is no longer waiting. The hook may wait a minute longer than the card does, so the
-  connector's own timer ends the card (a hook that Claude Code stops when its time is up answers nothing, and the dialog stays on the
-  screen); one that is stopped at the end of the card's time all the same, by an older entry in `settings.json` that the connector
-  has not rewritten yet, is a time-out as well and not an answer. A
+  the connector saw the call run (its own result). When the call failed (it may have been allowed and then failed, or never asked about:
+  the event does not say), the hook went away (Claude Code stops it when the person interrupts the turn and when its time is up, Codex's
+  gives the question back to the terminal when someone types), the agent's turn merely went on (a new prompt, the turn's end), the
+  time ran out or the conversation ended, it says the request is no longer waiting. The hook may wait a minute longer than the card
+  does, so the connector's own timer ends the card (a hook that Claude Code stops when its time is up answers nothing, and the dialog
+  stays on the screen); one that goes away at the end of the card's time all the same, by an older entry in `settings.json` that the
+  connector has not rewritten yet, is a time-out as well. A
   connector that is not running, not connected, paused, or a question no card can carry (a multi-select question, more than
   four answers) leaves the question to the terminal at once.
 - **Subagents.** A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
@@ -690,8 +691,9 @@ directory only you can enter).
   agent's turn went on, the hook was stopped), nothing in the chat says that the terminal still waits for you, and Claude Code does
   not say it either for a subagent's dialog or for a process whose registry row cannot be read. For a conversation open in a tmux pane
   (the same condition as typing into it, so `terminal_input = false` turns this off too) the connector reads the pane every few seconds
-  (`tmux capture-pane`, read only, never a key) and, once a question has stood on the screen for 10 seconds with no card of that
-  conversation waiting on the phone, reports the conversation as waiting (`activity: "waiting"`, `waiting_for` "permission prompt" or
+  (`tmux capture-pane`, read only, never a key; at most eight panes in one pass, the ones read longest ago first) and, once a question
+  has stood on the screen for 10 seconds with no card of that conversation waiting on the phone (nor the end of one still on its way to
+  Claw: until Claw has it, it counts the card as unanswered and would skip the wait for good), reports the conversation as waiting (`activity: "waiting"`, `waiting_for` "permission prompt" or
   "input needed", and as `waiting_on` the question in one line with credentials masked and paths cut to their last part, as when a
   message is queued behind it), until the question is gone. Claw then tells you once, after a minute, that the terminal waits for you.
   A registry row that already says it waits is Claude Code's own word, and its pane is not read.
