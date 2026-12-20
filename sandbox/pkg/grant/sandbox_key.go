@@ -234,6 +234,23 @@ func (s *Service) CheckSandboxKey(ctx context.Context, userID, id string) error 
 	return err
 }
 
+// FindSandboxKeySandbox returns the sandbox sandboxID when a sandbox key of userID holds it, with
+// the record of that key. A sandbox no key of userID holds is 404 sandbox_not_found.
+func (s *Service) FindSandboxKeySandbox(ctx context.Context, userID, sandboxID string) (OwnedSandbox, error) {
+	held, err := s.sandboxKeys(ctx, userID)
+	if err != nil {
+		return OwnedSandbox{}, err
+	}
+	for i := range held {
+		for _, ref := range held[i].Status.Sandboxes {
+			if ref.ID == sandboxID {
+				return OwnedSandbox{GrantID: held[i].Name, UserID: userID, MaxSandboxSeconds: held[i].Spec.MaxSandboxSeconds, Ref: ref}, nil
+			}
+		}
+	}
+	return OwnedSandbox{}, opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
+}
+
 // CheckSandboxKeyOwner confirms that the credential sealed in the record of a sandbox key is still
 // active for the account that issued the key and that the account may use workspace. It returns
 // the credential and whether the account is a system-admin.

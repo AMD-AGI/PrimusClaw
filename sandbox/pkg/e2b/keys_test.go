@@ -203,6 +203,33 @@ func TestSandboxKeySandboxes(t *testing.T) {
 		}
 	}
 
+	// The account ends a sandbox of its key with the standard kill, and does
+	// not read or connect to it; another account and another key do not end it.
+	third, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	if err != nil {
+		t.Fatalf("create a third sandbox: %v", err)
+	}
+	if _, err := plane.Get(ctx, "ak-bob", third.SandboxID); opReason(err) != "sandbox_not_found" {
+		t.Fatalf("get of a sandbox of the key by the account err = %v", err)
+	}
+	if _, err := plane.Connect(ctx, "ak-bob", third.SandboxID); opReason(err) != "sandbox_not_found" {
+		t.Fatalf("connect to a sandbox of the key by the account err = %v", err)
+	}
+	for _, apiKey := range []string{"ak-alice", other.Key} {
+		if err := plane.Kill(ctx, apiKey, third.SandboxID); opReason(err) != "sandbox_not_found" {
+			t.Fatalf("kill with %s err = %v", apiKey, err)
+		}
+	}
+	if err := plane.Kill(ctx, "ak-bob", third.SandboxID); err != nil {
+		t.Fatalf("kill of a sandbox of the key by the account: %v", err)
+	}
+	if !reflect.DeepEqual(runner.deleted, []string{first.SandboxID, third.SandboxID}) {
+		t.Fatalf("deleted = %v", runner.deleted)
+	}
+	if _, err := plane.Get(ctx, key.Key, third.SandboxID); opReason(err) != "sandbox_not_found" {
+		t.Fatalf("get of the killed sandbox with the key err = %v", err)
+	}
+
 	r := gin.New()
 	NewHandler(plane).Mount(r)
 	do := func(method, path, apiKey string) *httptest.ResponseRecorder {

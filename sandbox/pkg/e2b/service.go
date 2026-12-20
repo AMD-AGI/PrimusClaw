@@ -1137,13 +1137,20 @@ func listStates(raw string, pending bool) (map[string]bool, error) {
 // this process, records the manual stop reason on its Workload, then deletes
 // the Workload. An ended sandbox is not found; it
 // keeps its end reason and its Workload is deleted again, and the grant reaper
-// deletes what a failed delete left.
+// deletes what a failed delete left. An identity key also ends the sandboxes of
+// the sandbox keys of its account.
 func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
 		return err
 	}
 	grantID, ref, err := s.target(ctx, who, sandboxID)
+	if who.owner && !who.admin && grant.IsReason(err, "sandbox_not_found") {
+		// An account also ends the sandboxes of its sandbox keys.
+		var sb grant.OwnedSandbox
+		sb, err = s.grants.FindSandboxKeySandbox(ctx, who.userID, sandboxID)
+		grantID, ref = sb.GrantID, sb.Ref
+	}
 	if err != nil {
 		return err
 	}
