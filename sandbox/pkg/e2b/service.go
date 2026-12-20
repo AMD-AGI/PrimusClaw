@@ -184,11 +184,18 @@ type CreateBody struct {
 	Topology *CreateTopology `json:"topology,omitempty"`
 	// Privileged requests a privileged sandbox, as metadata agent-sandbox.io/privileged "true" does.
 	Privileged bool `json:"privileged"`
+	// DockerInPod requests a Docker endpoint in the sandbox, as metadata agent-sandbox.io/docker-in-pod "true" does.
+	DockerInPod bool `json:"dockerInPod"`
 }
 
 // wantsPrivileged reports whether the create body requests a privileged sandbox.
 func (b CreateBody) wantsPrivileged() bool {
 	return b.Privileged || b.Metadata[privilegedMetadata] == "true"
+}
+
+// wantsDockerInPod reports whether the create body requests a Docker endpoint in the sandbox.
+func (b CreateBody) wantsDockerInPod() bool {
+	return b.DockerInPod || b.Metadata[dockerInPodMetadata] == "true"
 }
 
 // checkPrivileged rejects a privileged sandbox for a grant key, and for an
@@ -444,6 +451,10 @@ type createPlan struct {
 	tpl        resolvedTemplate
 	workspace  string
 	privileged bool
+	// docker is the create's request for a Docker endpoint; dockerAuth is true
+	// when the caller holds the privileged verb the Docker daemon takes.
+	docker     bool
+	dockerAuth bool
 	cluster    *ClusterPlan
 	overrides  overrideValues
 	extras     workloadExtras
@@ -497,6 +508,7 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 			return deny(err)
 		}
 	}
+	plan.docker = body.wantsDockerInPod()
 	if plan.cluster, err = planCluster(plan.tpl, body); err != nil {
 		return deny(err)
 	}
@@ -541,6 +553,14 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 	if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
 		return deny(grant.Op(http.StatusForbidden, "timeout_not_allowed",
 			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(snap.MaxSandboxSeconds, 10)))
+	}
+	// Docker in Pod needs no permission where the workspace has external capacity.
+	// Elsewhere SaFE runs a Docker daemon for it, which takes the privileged verb:
+	// the Workload is marked when the caller holds it, and SaFE admission decides.
+	if plan.docker && who.owner {
+		if plan.dockerAuth, err = s.grants.HoldsPrivileged(ctx, who.token, plan.workspace); err != nil {
+			return deny(err)
+		}
 	}
 	return plan, nil
 }
@@ -611,6 +631,8 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		Cluster:               p.cluster,
 		SSHAuthorizedKey:      keys.sshAuthorized,
 		Privileged:            p.privileged,
+		DockerInPod:           p.docker,
+		DockerDaemonAllowed:   p.dockerAuth,
 	}
 }
 

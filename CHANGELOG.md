@@ -536,8 +536,20 @@ release version, and its `appVersion` stays `latest`.
   and ask assertions for `agent-sandbox-admission` with detail type `agent-sandbox-workload`. A client of that name
   already registered has its secret rotated. An existing Secret with a `client_id` is kept. The identity provider may
   run in another cluster. No peer version is needed.
+- Sandbox: an E2B create requests a Docker endpoint in the sandbox with `"dockerInPod": true` or metadata
+  `agent-sandbox.io/docker-in-pod: "true"`. The control plane writes the Workload annotation
+  `primus-safe.workload.docker.in.pod`, and `primus-safe.workload.docker.in.pod.authorized` when the caller is a SaFE
+  API key user who holds the `privileged` verb on the workspace. A template of several roles carries both on its one
+  Workload. The `direct` backend refuses the create with `safe_backend_required`, a template with `egressControl`
+  returns `422 sandbox_refused`, and a replay of an idempotency key must repeat the value. It needs a SaFE release
+  that serves these annotations; an older SaFE ignores them. See `sandbox/docs/E2B.md`.
 
 ### Changed
+
+- Sandbox: an E2B create whose SaFE Workload an admission webhook of the cluster denies with 400, 403 or 422 returns
+  `422 sandbox_refused` with the webhook's reason, and the sandbox of an asynchronous create ends with
+  `sandbox_refused: ...`; it was `500 sandbox_create_failed`. Any other failure to create the Workload, a webhook's
+  429 included, stays `500 sandbox_create_failed`. No peer version is needed.
 
 - Claw: the assistant's router prompt, `router-read-v19`. A read the tool catalog keeps from the router (`notForRouter`: the user's API keys
   and secrets by name, a bulk export) is handed to a work item with `work_create` instead of being answered "I cannot read it"; an API
