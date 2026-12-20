@@ -41,6 +41,7 @@ afterEach(() => {
   Object.assign(teardownPorts, originalPorts);
   dbStub?.restore();
   dbStub = null;
+  storeRules = "aws";
 });
 
 /** Every collaborator that leaves this process, succeeding, so a test can fail one. */
@@ -220,17 +221,31 @@ const originalSend = S3Client.prototype.send;
 after(() => { S3Client.prototype.send = originalSend; });
 
 /**
+ * How the fake store treats `StartAfter` when it meets a common prefix.
+ *
+ * `aws` is what the API reference says S3 does: a common prefix is left out of
+ * the result when it is not lexicographically greater than `StartAfter`, so
+ * starting after `p/` drops `p/` and everything rolled up into it. The other is
+ * what some S3-compatible stores have been reported to do: filter the keys by
+ * `StartAfter` first and roll up what is left, so starting after `p/` lists the
+ * keys under `p/` again, summarised as `p/`. A walk that pages with `StartAfter`
+ * has to be right on both, which is why the tests that cross a page boundary at
+ * a directory run on each.
+ */
+type StoreRules = "aws" | "rollup-first";
+let storeRules: StoreRules = "aws";
+
+/** Order two keys as S3 does, by their UTF-8 bytes; a JS string compare orders some Unicode keys differently. */
+const byBytes = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+/**
  * Answer one ListObjectsV2 request the way S3 does: everything under the
  * prefix without a delimiter, or the direct children -- objects and the
  * common prefixes that stand for the directories below -- with one. Paginated
- * by `MaxKeys` over the merged, sorted entries.
- *
- * `StartAfter` is exclusive and is applied to the keys before they are rolled
- * up into common prefixes, as S3 does: starting after `p/` still lists the keys
- * under `p/`, summarised as `p/` again, which is the case a walk that pages with
- * it has to get right. The continuation token is handed out and not honoured, so
- * a caller that follows it is re-reading its first page rather than being served
- * the next.
+ * by `MaxKeys` over the merged entries in UTF-8 byte order. `StartAfter` is
+ * exclusive; see {@link StoreRules} for what it does to a common prefix. The
+ * continuation token is handed out and not honoured, so a caller that follows
+ * it is re-reading its first page rather than being served the next.
  */
 function listLevel(
   objects: string[],
@@ -242,15 +257,20 @@ function listLevel(
   NextContinuationToken?: string;
 } {
   const { Prefix = "", Delimiter, MaxKeys = 1000, StartAfter } = input;
+  const after = (entry: string): boolean => StartAfter === undefined || byBytes(entry, StartAfter) > 0;
   const entries = new Map<string, "key" | "prefix">();
   for (const key of objects) {
     if (!key.startsWith(Prefix)) continue;
-    if (StartAfter !== undefined && key <= StartAfter) continue;
     const cut = Delimiter ? key.indexOf(Delimiter, Prefix.length) : -1;
-    if (cut >= 0) entries.set(key.slice(0, cut + Delimiter!.length), "prefix");
-    else entries.set(key, "key");
+    if (cut >= 0) {
+      const common = key.slice(0, cut + Delimiter!.length);
+      // `aws` filters the prefix itself; `rollup-first` filters the key under it.
+      if (storeRules === "aws" ? after(common) : after(key)) entries.set(common, "prefix");
+    } else if (after(key)) {
+      entries.set(key, "key");
+    }
   }
-  const sorted = [...entries.keys()].sort();
+  const sorted = [...entries.keys()].sort(byBytes);
   const page = sorted.slice(0, MaxKeys);
   const truncated = sorted.length > page.length;
   return {
@@ -736,60 +756,93 @@ test("a wide directory is paged with StartAfter, because the token hangs on its 
   assert.equal(s3.stalled, 0);
 });
 
-test("a page that ends on a directory resumes past it, and loses no object that sorts next to it", async () => {
-  // 99 files and then `b/` fill the first page, so the page's last entry is a
-  // common prefix. Resuming after `b/` would list its contents again, and
-  // resuming after `b0` -- the first name past the directory -- would skip an
-  // object called `b0`, which sorts there and is not under the directory. The
-  // walk has to reach it and the directory's own files, each exactly once.
-  const keys = [
+/** A directory of 99 files and a subdirectory `b/` fill one page, with `b0` and `c000` sorting just after it. */
+function pageEndingOnADirectory(): string[] {
+  return [
     ...flatKeys(WORKSPACE, 99).map((k) => k.replace("/f", "/a")),
     `${WORKSPACE}b/x`, `${WORKSPACE}b/y`,
     `${WORKSPACE}b0`,
     `${WORKSPACE}c000`,
   ];
-  const s3 = stubS3(keys);
+}
 
-  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc");
+for (const rules of ["aws", "rollup-first"] as const) {
+  test(`a page that ends on a directory resumes past it, and loses no object that sorts next to it (${rules})`, async () => {
+    // The first page's last entry is the common prefix `b/`. Resuming after
+    // `b/` lists its contents again on a store that rolls keys up after
+    // filtering them (rollup-first), and resuming after `b0` -- the first name
+    // past the directory -- would skip an object called `b0`, which sorts there
+    // and is not under the directory. The walk has to reach it and the
+    // directory's own files, each exactly once, on either kind of store.
+    storeRules = rules;
+    const keys = pageEndingOnADirectory();
+    const s3 = stubS3(keys);
 
-  assert.equal(outcome.failed, 0);
-  assert.equal(outcome.complete, true);
-  assert.deepEqual([...s3.deleted].sort(), [...keys].sort(), "every object is deleted");
-  assert.equal(s3.deleted.length, keys.length, "none of them twice");
-  assert.ok(s3.deleted.includes(`${WORKSPACE}b0`), "the sibling just past the directory is not skipped");
-});
+    const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc");
 
-test("objects under a directory that refuse to go do not make the walk list for ever", async () => {
-  // The page ends on the directory whose files cannot be deleted. The walk
-  // reports them as failed, which the cleanup records as a failure to retry,
-  // and goes on to what follows: asking again after the directory would list it
-  // again and hand the same refusals back.
+    assert.equal(outcome.failed, 0);
+    assert.equal(outcome.complete, true);
+    assert.deepEqual([...s3.deleted].sort(), [...keys].sort(), "every object is deleted");
+    assert.equal(s3.deleted.length, keys.length, "none of them twice");
+    assert.ok(s3.deleted.includes(`${WORKSPACE}b0`), "the sibling just past the directory is not skipped");
+  });
+
+  test(`objects under a directory that refuse to go do not make the walk list for ever (${rules})`, async () => {
+    // The page ends on the directory whose files cannot be deleted. The walk
+    // reports them as failed, which the cleanup records as a failure to retry,
+    // and goes on to what follows: asking again after the directory would list it
+    // again and hand the same refusals back.
+    storeRules = rules;
+    const keys = pageEndingOnADirectory();
+    let listings = 0;
+    const s3 = stubS3(
+      keys,
+      async () => {
+        listings += 1;
+        if (listings > 40) throw new Error("the walk is listing the same directory again and again");
+      },
+      async (key) => { if (key.startsWith(`${WORKSPACE}b/`)) throw new Error("AccessDenied"); },
+    );
+
+    const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc");
+
+    assert.equal(outcome.failed, 2, "the two that refused are reported, not hidden");
+    assert.equal(outcome.complete, true);
+    assert.deepEqual(
+      keys.filter((k) => !s3.deleted.includes(k)).sort(),
+      [`${WORKSPACE}b/x`, `${WORKSPACE}b/y`],
+      "everything else is gone",
+    );
+    assert.ok(listings < 10, `the walk listed ${listings} times for one wide directory and a refusal`);
+  });
+}
+
+test("a page's last entry is the one that sorts last by UTF-8 bytes, not by UTF-16", async () => {
+  // U+FFFD sorts after U+10000 in a JS string compare and before it in UTF-8,
+  // which is how S3 orders keys. The page ends on the object `m<U+10000>`, after
+  // the directory `m<U+FFFD>/`. A walk that took the directory for the last entry
+  // would resume before that object, list it again, and -- as it refuses to be
+  // deleted here -- count it as failed twice.
+  const supplementary = `${WORKSPACE}m\u{10000}`;
   const keys = [
-    ...flatKeys(WORKSPACE, 99).map((k) => k.replace("/f", "/a")),
-    `${WORKSPACE}b/x`, `${WORKSPACE}b/y`,
-    `${WORKSPACE}b0`,
-    `${WORKSPACE}c000`,
+    ...flatKeys(WORKSPACE, 98).map((k) => k.replace("/f", "/a")),
+    `${WORKSPACE}m�/x`,
+    supplementary,
+    `${WORKSPACE}z000`,
   ];
-  let listings = 0;
-  const s3 = stubS3(
-    keys,
-    async () => {
-      listings += 1;
-      if (listings > 40) throw new Error("the walk is listing the same directory again and again");
-    },
-    async (key) => { if (key.startsWith(`${WORKSPACE}b/`)) throw new Error("AccessDenied"); },
-  );
+  const s3 = stubS3(keys, undefined, async (key) => {
+    if (key === supplementary) throw new Error("AccessDenied");
+  });
 
   const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc");
 
-  assert.equal(outcome.failed, 2, "the two that refused are reported, not hidden");
+  assert.equal(outcome.failed, 1, "the object that refused is listed, and refused, once");
   assert.equal(outcome.complete, true);
   assert.deepEqual(
-    keys.filter((k) => !s3.deleted.includes(k)).sort(),
-    [`${WORKSPACE}b/x`, `${WORKSPACE}b/y`],
+    keys.filter((k) => !s3.deleted.includes(k)),
+    [supplementary],
     "everything else is gone",
   );
-  assert.ok(listings < 10, `the walk listed ${listings} times for one wide directory and a refusal`);
 });
 
 test("a listing that says there is more and does not move on is refused, not asked again", async () => {

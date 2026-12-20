@@ -286,15 +286,18 @@ function compareKeys(a: string, b: string): number {
  * After the last entry of the page, which is an object key or a common prefix --
  * whichever sorts later, since S3 returns the two kinds in separate lists.
  *
- * A key is itself the answer. A common prefix `p/` is not: keys under it sort
- * after `p/`, so starting after `p/` lists them again, summarised as the same
- * common prefix, and a walk that has deleted the page's directories and asks
- * again would be handed the last of them forever if any key survived. The answer
- * is the first position past everything under `p/`, which is `p/` followed by
- * the largest code point there is: a key under `p/` would need that character
- * in its name to sort after it, and a sibling like `p0`, which sorts just past
- * the directory, still follows it and is listed. (`p0` itself is no answer,
- * because `StartAfter` is exclusive and that would skip an object of that name.)
+ * A key is itself the answer. A common prefix `p/` is not quite one, because
+ * what starting after `p/` does depends on the store. S3 leaves a common prefix
+ * out of a result when it is not greater than `StartAfter`, so `p/` and
+ * everything rolled up into it are skipped. A store that filters the keys by
+ * `StartAfter` first and rolls up what is left lists the keys under `p/` again,
+ * summarised as `p/`, and a walk that had left any of them behind -- an object
+ * that refused to go -- would be handed the directory again. `p/` followed by
+ * the largest code point there is is the first position past everything under
+ * `p/` on both: a key under `p/` would need that character in its name to sort
+ * after it, and a sibling like `p0`, which sorts just past the directory, still
+ * follows it and is listed. (`p0` itself is no answer, because `StartAfter` is
+ * exclusive and that would skip an object of that name.)
  * A listing that still does not move on is refused by {@link deletePrefix}.
  */
 function resumeAfter(page: ListObjectsV2CommandOutput): string | undefined {
