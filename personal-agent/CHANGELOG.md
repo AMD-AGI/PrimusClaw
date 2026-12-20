@@ -21,7 +21,7 @@ A patch release over [0.15.9](https://github.com/AMD-AGI/PrimusClaw/releases/tag
 
 **Connector:** nothing is needed. **Claw:** nothing is needed to run this worker. The "Documentation" label is seen only for a `doc` source, which `claw-v0.7.7` is the first Claw to send (a worker of 0.15.9 shows it as "Source"). The placeholder rule is the one `claw-v0.7.8` applies in its API: that Claw is the first to send the sources of a message whose text holds a placeholder. The Microsoft sign-in needs nothing of Claw or the connector, and its ingress change is described under Changed.
 
-**Incompatible:** none. The exports only grow: the optional `Surface.delegated` (`DelegatedAccess`) and the optional `securityEvent` of `ConnectContext`.
+**Incompatible:** none. The exports only grow: the optional `Surface.delegated` (`DelegatedAccess`) and the new `securityEvent` member of `ConnectContext`, which the runtime gives a surface adapter (an adapter implements nothing new for it).
 
 ### Added
 
@@ -29,7 +29,7 @@ A patch release over [0.15.9](https://github.com/AMD-AGI/PrimusClaw/releases/tag
   their 1:1 chat with the bot (`/graph signin`, which posts Teams' own sign-in card) and sign out again (`/graph signout`; `/unlink` clears it too and says
   whether it did). The sign-in goes through the Azure Bot's OAuth connection and the Bot Framework token service: the worker asks the service for the person's
   token each time it needs one and keeps none, and the bot's own identity does not change. Off by default: nothing is asked, posted or said until
-  `TEAMS_GRAPH_ENABLED` is on (it needs `OUTBOUND_MODE=direct` and `TEAMS_GRAPH_CONNECTION`; `TEAMS_TOKEN_SERVICE_URL` defaults to the public token service).
+  `TEAMS_GRAPH_ENABLED` is on (it needs `OUTBOUND_MODE=direct` and `TEAMS_GRAPH_CONNECTION`; `TEAMS_TOKEN_SERVICE_URL`, when unset, defaults to the public token service).
   Three security events are added, with ids and an outcome and never a token or a name: `graph_signin` (recorded here), `graph_file_read` and
   `graph_access_denied` (for the reads that come with later changes). With it on, `/help` in a 1:1 chat says how to revoke the sign-in. (#1044)
 - `@primusclaw/personal-agent-teams`: with the sign-in on, a file in a message the person forwards to the bot in their 1:1 chat is read as them. The
