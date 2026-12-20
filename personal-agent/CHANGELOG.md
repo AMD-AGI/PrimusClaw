@@ -15,6 +15,17 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- `@primusclaw/personal-agent`: a permission request that an agent on the person's machine pushed (a terminal's question to approve a command, for one) and that quiet hours or a pause held back was dropped without a word when it had run out by the time the held notices were released: the person never learned that a terminal had waited on them. It is now told in one line, in the person's language, when the held notices are released: how many ran out, who asked last, and, for a terminal's, that the terminal may still be asking and is where to answer. A request still valid at that point is its card, as before. Needs nothing of Claw or the connector.
+- `@primusclaw/personal-agent`: while a message the person sent waits for a confirmation dialog on the terminal, the line that says so (in the live view and in the chat; the floating status keeps its short one) now says that a message cannot answer the dialog, how to answer it (the approval card if there is one, otherwise in the terminal) and that their message is sent once it is answered. It used to say only what the dialog asks. Needs nothing of Claw; the connector's `terminal_dialog` reason is what makes it appear.
+
+### Changed
+
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-runtime`: a person who writes to the assistant, or presses a button in their 1:1 chat, in quiet hours is in the conversation: the approvals held for them (a task's, a terminal's or another agent's permission request, and the end of such a request, so that a card is not left saying it waits) are delivered at once, and the release sweep does the same for one that is held while they are writing. Everything else held, and everything held under `/pause`, waits as before, and quiet hours are not changed otherwise: an approval that comes while the person is not writing is still held. `/quiet` says so. **Incompatible, in source only:** `HeldEventRepository` gets `takeHeldWhere` and `ProactiveHold` (the router's view of quiet hours, built by the runtime) gets `releaseApprovals`, both required, so code that implements either itself must add it; this repository has one implementation of each, in the runtime, and no plugin port of `src/plugins/` changes. Needs nothing of Claw or the connector.
+
 ## 0.15.10
 
 A patch release over [0.15.9](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.9). It carries three changes. A person can sign in with their Microsoft account in their 1:1 chat with the bot, and a file in a message they forward is read as them (#1044): **this release ships it disabled**, nothing is asked, posted or said until `TEAMS_GRAPH_ENABLED` is turned on, and no deployment needs to change anything. The source card of a documentation page that Claw's router cites from a platform knowledge skill is labelled "Documentation" instead of "Source" (#1082). A message whose text holds an angle-bracket placeholder such as `<registry>` shows the cards of its sources, where it showed none (#1084).
