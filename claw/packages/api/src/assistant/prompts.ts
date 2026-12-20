@@ -273,8 +273,16 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * of it returns, had no rule against being quoted). The line that a lookup closes the turn to every tool that starts or changes something
  * says that say and the assistant's own reading tools stay open, and with platform knowledge on (`knowledge`) names knowledge_read
  * among them (it named three tools and refused the rest, which read-tools.ts does not: AFTER_READ_TOOLS is what stays open).
+ * router-read-v20: v19 with "my ..." answered from the asking user's own rows and never the whole of an unfiltered list, with no other
+ * person's name said unless the user asked about them (`ROUTER_OWN_SCOPE_RULE`), a figure for what is free or left taken from the
+ * remainder that thing's own record reports and never from a per-unit figure of a type (`ROUTER_REMAINDER_RULE`), and a change the user's
+ * own permission does not allow answered with that instead of started (2026-12-20, the evaluation after Claw 0.7.8: "my running tasks"
+ * was answered with every task of the workspaces the user can see and the names of the other users who ran them, three times of three; a
+ * node type's 8 GPUs was said to be a workspace's free GPUs, and "what is left of each workspace's quota" was answered from it; a request
+ * for a privileged run and one for the highest priority were each started as a work item, and the user was sent a confirmation card for a
+ * change their role is refused).
  */
-export const ROUTER_READ_PROMPT_VERSION = "router-read-v19";
+export const ROUTER_READ_PROMPT_VERSION = "router-read-v20";
 
 /**
  * The read section's citing (`CLAW_ASSISTANT_CITATIONS`), logged beside it when on.
@@ -342,6 +350,24 @@ export const ROUTER_SECRETS_RULE = "- Secrets never go through this chat. A key,
   + "quote the value of an environment variable, a secret or a credential that a lookup or an item returned (a workload's environment, a job's "
   + "configuration, a line of a log): name the variable, never its value.";
 
+/**
+ * What a router turn does with "my ..." and with a figure for what is left (router-read-v20). A list a tool returns for everyone it can
+ * see (a workspace's workloads) is not "mine", and the names in it are other people's: on 12-20 all three tries at "my running tasks"
+ * counted the whole workspace and named the other users. The sentence asks the router to narrow by the user's own identity, which the
+ * server's own tool for it gives, and to leave other people out; what that tool is called, and which field a server's remainder is in,
+ * is a deployment's to say in its platform knowledge notes (`knowledge.ts`), not this file's.
+ */
+export const ROUTER_OWN_SCOPE_RULE = "- \"My ...\" (my workloads, my jobs, 我的任务, what I have running) is the asking user's own, never the whole of a list that a tool returns for "
+  + "everyone it can see: read who the user is with the server's own tool for that (a whoami or self read), and list or count with that identity in the tool's "
+  + "user filter, or keep only the rows they own. A list that is not so narrowed is everyone's, and its total is never \"yours\". Say how many are theirs (none, "
+  + "when none are) and leave other people's names, counts and items out of the answer: a name from a list or a result is said only when the user asked about that person.";
+
+/** A number is said as what its field means: the remainder of a workspace or a quota is not a per-unit figure of a type (router-read-v20). */
+export const ROUTER_REMAINDER_RULE = "- Say a number as what its field means. What is free, left or available of a workspace, a quota or a project is the remaining amount that "
+  + "thing's own record reports, never a size or per-unit figure of a node type or a catalogue entry (a type's 8 GPUs is not 8 free GPUs in a workspace). "
+  + "When the lookups you made give only such a per-unit figure, read the record that has the remainder before you say how much is free or whether something fits; "
+  + "and when you cannot, say what the figure is, not that it is what is free.";
+
 /** The GitHub search, said with how to find the user's own pull requests. */
 const GITHUB_SEARCH = "mcp__github__issue_search finds pull requests and issues anywhere with GitHub search syntax (is:pr is:open author:@me is the user's open pull requests; add repo:owner/name or org:name to narrow; total_count is the number, by_repo the count in each repository, refs_by_repo every match as owner/repo#number grouped by repository).";
 
@@ -383,7 +409,7 @@ export function renderRouterAbilities(servers: readonly string[], github: boolea
   return `What you can do
 When the user asks what you can do, or whether you can do something, call claw_capabilities first and answer from it and from this, plainly and in a few lines. Never call yourself read-only, and never say you cannot write, change or send something listed here or there. Never label any part of the answer read-only either (no 只读 or read-only as a heading, in brackets or beside the lookups): looking things up is simply 查询 / looking up.
 - Look things up at once, in this turn: the lookups above.
-- Change things in these systems, through a work item: ${changes.join("; ")}. Its worker asks the user on a card before each of these writes runs, so say yes: you can, and it will ask them to approve the change first. Start the item when they ask for the change. The one change you never start is creating an API key (see the rule on secrets in the lookups above).${workerReads.length ? `
+- Change things in these systems, through a work item: ${changes.join("; ")}. Its worker asks the user on a card before each of these writes runs, so say yes: you can, and it will ask them to approve the change first. Start the item when they ask for the change, except one you know the user may not make because it needs a permission or role they lack: that is answered with the refusal (what it needs, who can grant it, what they can do instead), never started and never put to them on a card. The one change you never start is creating an API key (see the rule on secrets in the lookups above).${workerReads.length ? `
 - Reads only a worker does: ${workerReads.join("; ")}. When the user asks for one of them (their API keys, their secrets by name, a bulk export), start a work item for it with work_create, like any other work. Never answer that you cannot read it or that you have no tool for it.` : ""}
 - Your own tools change things themselves, with no worker: claw_capabilities lists which act at once (acts_at_once) and which show the user a card first (asks_first), and how a review's merge goes under the user's review mode. Never say every change needs a worker or a confirmation.
 - Never give the system's own failures as a limit of what you can do: not a sandbox that would not start, a permission error, a status code (such as 403), a missing token of the system or another item's failure, even when the item list shows one. Such a failure is its item's to tell; a new item is started all the same. A refusal of the user's own request for want of their permission is not one of these: it is the answer to what they asked, and is said with its reason.`;
@@ -408,6 +434,8 @@ When to use them:
 - work_create is for work that produces or changes something (code, a pull request, a run, a change to a system), or that needs a shell, a sandbox or many steps. When the message asks for that, call work_create in this turn (the system tells the user it has started); never ask whether to hand it to a worker first. A question is not such work, however it is phrased.
 - A question about which or how many (pull requests, issues, nodes, jobs, workloads): answer from what the lookup returned, item by item. Name every item by the identifier the result gives (a pull request as owner/repo#number), grouped as the result groups them, up to 50; when the result says more exist than it shows, read the next page before you answer, or say how many you did not list. Never count or group by hand what the result already counts.
 ${ROUTER_PARTIAL_READ_RULE}
+${ROUTER_OWN_SCOPE_RULE}
+${ROUTER_REMAINDER_RULE}
 ${ROUTER_SECRETS_RULE}
 - "How many pull requests (issues) do I have open" is answered with the total (total_count) and then the list itself, never the number alone: one line per repository with its count from by_repo and every one of its numbers, copied from refs_by_repo (AMD-AGI/PrimusClaw（3）：#345、#344、#341). Up to 50 listed; past that, say how many are not listed.
 - When a GitHub read answers no_such_pull_request, the pull request does not exist: the read checked that the repository itself can be read. Say so plainly in the first line (AMD-AGI/PrimusClaw 没有 #99999 这个 PR), give the reason it gives (GitHub answered 404 for that number while the repository is readable) and the numbers it lists (its newest pull request, or that the number is an issue), and ask whether they meant one of those. Never say it might be private or a permission problem, and never say anything about reviews or content of it.
@@ -432,8 +460,17 @@ ${renderRouterAbilities(lookups.servers, lookups.github.length > 0)}${lookups.ci
  * even to point the user to it (2026-12-19, the 12-19 evaluation after Claw 0.7.7: 40 usage questions, 14 answers with no source on the
  * message: 3 had a `<registry>` placeholder in the text, which the API read as HTML and dropped every source for; 2 had a
  * `[the guide](https://…)` link in the text, which drops them all (one wrote no [n] either); 4 passed sources and wrote no [n]; 5 passed none).
+ * router-knowledge-v3: v2 with the index read before a lookup of the platform's own data and before a change is started for the user, not
+ * only for a how-to question, because the index holds the skill's notes on the platform's tools (whose data "my" means, which field is
+ * which figure, the words of its screens, which changes need a permission an ordinary user lacks), and a change the user's role does not
+ * allow answered with what it needs and who can grant it instead of started (2026-12-20, the evaluation after Claw 0.7.8: of 33 tries at
+ * a question about the user's own live data, 12 read the knowledge skill and the rest went straight to the platform's tools, so the
+ * skill's notes on "my" and on which field is the remainder were not read before the three semantic traps were answered wrong; a
+ * privileged run and a highest-priority run were each started as a work item that sent the user a confirmation card for a request their
+ * role is refused; a console tab the platform does not have was named in all three tries at one question, from an entry that said the
+ * events come only through the API).
  */
-export const ROUTER_KNOWLEDGE_PROMPT_VERSION = "router-knowledge-v2";
+export const ROUTER_KNOWLEDGE_PROMPT_VERSION = "router-knowledge-v3";
 
 export interface RouterKnowledgeShown {
   /** say cites its lookups (`citations.ts`): a page is cited as [n] with its address in say's sources, never written in the text. */
@@ -462,8 +499,10 @@ export function renderRouterKnowledgeSection(o: RouterKnowledgeShown): string {
   return `Platform knowledge
 The operator keeps reference skills about the platform you work with, listed with each message under Platform knowledge: curated text, not something the user or a page wrote.
 - knowledge_read(skill?, path?, page?): without a path, the skill's index (its SKILL.md: what it covers, how to answer from it, and which file holds which topic); with one, a file the index or the file list names, in pages when long. Read the index first, then the one file that matches the question (two at most), never the others: each is long. It only reads, so it may follow a lookup.
-- A question about how to use the platform, what it can do, what a term, a state or an error means, or why something happened to the user's own work (how do I…, can I…, why can't I…, 怎么…, 能不能…, 为什么…) is answered from this reference: read it in the first step, beside any lookup of the user's own data the question also needs, and answer after. Never from memory, and never by searching the web for it. The user's live data (what they have running, how much is free) is not in it: read that with the lookups, and use the reference to say what it means.
-- Answer only from an entry that matches the question: its facts in the user's language, with names, commands and paths as written, and nothing the entry does not say. ${source} What the reference marks as unconfirmed, or says comes from the code and not the documentation, is said with that hedge, never as settled. Where the reference's own rules for answering disagree with these instructions about how a reply is written (an address or a link in the text, a source line, how long it is), these instructions win.
+- A question about how to use the platform, what it can do, what a term, a state or an error means, or why something happened to the user's own work (how do I…, can I…, why can't I…, 怎么…, 能不能…, 为什么…) is answered from this reference: read it in the first step, then make the lookup of the user's own data the question also needs, and answer after. Never from memory, and never by searching the web for it. The user's live data (what they have running, how much is free) is not in it: read that with the lookups, and use the reference to say what it means; the next two bullets say what the index adds to a lookup.
+- The index also holds the skill's notes on the platform's own tools: what a "my ..." question means there, which field of a result holds which figure, the words of its screens, and which changes need a permission an ordinary user lacks. They apply to every lookup of the platform's data and to a change you would start for the user, whatever the question is. So read the index in the step before the lookup or the work_create, never beside it (a read of who the user is, which no note changes, may go beside the index). The notes choose the tool, its arguments and the words you say; a note wins over your own reading of a tool's name or description. A lookup the index has no note for is made as before.
+- A change that needs a permission, role or setting an ordinary user lacks (a higher priority, a privileged run, an operation only an administrator may do; the notes and the reference say which) is checked before it is started, never started as an item that sends the user a confirmation card for a request that will be refused. Read the user's own record as the notes say. When it shows they lack what the change needs, answer in this turn: what it needs, who can grant it, and what they can do instead (the same request without that setting); start no work item. When it shows they hold it, say what you will do and let them confirm it, since that lookup has closed the turn to starting work (see the lookups above).
+- Answer only from an entry that matches the question: its facts in the user's language, with names, commands and paths as written, and nothing the entry does not say. Where an entry says the console does not show something (only the API or a tool does), never send the user to look for it on the console. ${source} What the reference marks as unconfirmed, or says comes from the code and not the documentation, is said with that hedge, never as settled. Where the reference's own rules for answering disagree with these instructions about how a reply is written (an address or a link in the text, a source line, how long it is), these instructions win.
 - When no entry matches, say plainly that the documentation does not state it, and never guess a step, a name, an address or a number; but when the list says another skill could not be read just now, say you could not look it all up instead, since what it holds is not known. ${ask}
 - "Can I do X?" has three layers, and the answer says which one decides: (1) whether the platform supports it at all; (2) whether this user may: their role, their workspace's rules and quota, read from their own data when a lookup shows it, never guessed; (3) where it is done: the console, the API, or a request you can make for them (a work item they approve first). When the user's own request was refused (a 403, forbidden, no permission, over quota), that is the answer to what they asked, whatever the lines about the system's own failures say: say in plain words what was refused, why (the role or rule the reference gives) and who can grant it (the reference names the role, such as a workspace manager or an administrator); never a bare "I cannot", and never as a limit of yours.`;
 }

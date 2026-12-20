@@ -9,6 +9,8 @@
  *   KT2 `Doc:` lines: only a line that starts with it, only https under the prefix, once each, never a credential or a way out of the prefix
  *   KT3 pages: cut by what the answer spends in JSON, at a line end when one is near, and the same every time; they add up to the text
  *   KT4 the section: what it tells the router, with and without citing and a help line; the abilities and the secrets rule
+ *   KT6 the section's notes on the platform's tools: read before a lookup or a change; a change the user's role refuses is answered, not started
+ *   KT7 the read section: "my ..." is the user's own, a remainder is not a per-unit figure, a change the user may not make is not started
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -118,7 +120,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
   for (const rule of [
     /knowledge_read\(skill\?, path\?, page\?\)/,
     /Read the index first, then the one file that matches the question \(two at most\), never the others/,
-    /is answered from this reference: read it in the first step, beside any lookup of the user's own data/,
+    /is answered from this reference: read it in the first step, then make the lookup of the user's own data the question also needs, and answer after\./,
     /Never from memory, and never by searching the web for it/,
     /The pages you may cite are the addresses in a knowledge_read result's cite list/,
     /pass its address in say's sources, copied exactly from that list\. A source and its \[n\] go together: an address in sources whose \[n\] the text does not write is not shown, and an \[n\] with no address behind it is a bare number\. Never write a page's address or a markdown link \(`\[the guide\]\(https:\/\/…\)`\) in the text, not even to point the user to the documentation: a text with an address or a link in it cites nothing at all, so name the page in words and cite it with its \[n\]\. A result with no cite list, or an entry whose page is not in it, has nothing to cite: say in words what the entry says about where it comes from, and cite no \[n\] for it/,
@@ -136,7 +138,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
   assert.doesNotMatch(plain, /Then tell them where to ask/);
   // Without citing there is no rule about an address in the text: the help line is given as it is.
   assert.match(prompts.renderRouterKnowledgeSection({ cite: false, help: "ask at the help page" }), /Then tell them where to ask: ask at the help page\.\n/);
-  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v2");
+  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v3");
 
   const system = prompts.renderRouterPrompt({ servers: ["agent-board", "safe"], github: [] });
   // The reads the catalog keeps from the router are named, with the server, and handed to a worker.
@@ -152,4 +154,41 @@ test("KT4 the section tells the router the rules; the read section hands what th
   assert.equal(closes.exec(system)?.[1], undefined);
   assert.equal(closes.exec(prompts.renderRouterPrompt({ servers: ["safe"], github: [], knowledge: true }))?.[1], ", knowledge_read, which only reads the operator's own text");
   assert.match(system, /A refusal of the user's own request for want of their permission is not one of these: it is the answer to what they asked/);
+});
+
+test("KT6 the section sends the router to the index's notes before a lookup of the platform's data or a change, and a change the role refuses is answered, not started", async () => {
+  const readTools = await import("../src/assistant/read-tools.js");
+  const section = prompts.renderRouterKnowledgeSection({ cite: true });
+  for (const rule of [
+    // The index is read in the step before, never beside the lookup or the work_create the notes bear on; who the user is may go beside it.
+    /The index also holds the skill's notes on the platform's own tools: what a "my \.\.\." question means there, which field of a result holds which figure, the words of its screens, and which changes need a permission an ordinary user lacks\./,
+    /They apply to every lookup of the platform's data and to a change you would start for the user, whatever the question is\. So read the index in the step before the lookup or the work_create, never beside it \(a read of who the user is, which no note changes, may go beside the index\)\./,
+    /The notes choose the tool, its arguments and the words you say; a note wins over your own reading of a tool's name or description\. A lookup the index has no note for is made as before\./,
+    // A change the user's role refuses: what it needs, who grants it and what to do instead, and no work item for it.
+    /A change that needs a permission, role or setting an ordinary user lacks \([^)]*\) is checked before it is started, never started as an item that sends the user a confirmation card for a request that will be refused\./,
+    /Read the user's own record as the notes say\. When it shows they lack what the change needs, answer in this turn: what it needs, who can grant it, and what they can do instead \(the same request without that setting\); start no work item\./,
+    /When it shows they hold it, say what you will do and let them confirm it, since that lookup has closed the turn to starting work/,
+    // What the console shows is what the reference says it shows.
+    /Where an entry says the console does not show something \(only the API or a tool does\), never send the user to look for it on the console\./,
+  ]) assert.match(section, rule);
+  assert.equal(prompts.renderRouterKnowledgeSection({ cite: false }).match(/The index also holds the skill's notes/g)?.length, 1, "with or without citing");
+  // The prompt's claim that a lookup closes the turn to starting work is the code's: work_create is refused after a read, knowledge_read is not.
+  assert.ok(!readTools.AFTER_READ_TOOLS.includes("work_create"), "a lookup closes the turn to work_create");
+  // No platform's own names in the public prompt: the notes live in the operator's skill.
+  assert.doesNotMatch(section, /SaFE|workload_list|user_self|availQuota|flavor_avail|workload\/privileged|high-priority/);
+});
+
+test("KT7 the read section: \"my ...\" is the asking user's own, no other person is named, a remainder is not a per-unit figure, a change the user may not make is not started", async () => {
+  const system = prompts.renderRouterPrompt({ servers: ["safe"], github: [] });
+  for (const rule of [
+    /- "My \.\.\." \(my workloads, my jobs, 我的任务, what I have running\) is the asking user's own, never the whole of a list that a tool returns for everyone it can see: read who the user is with the server's own tool for that \(a whoami or self read\), and list or count with that identity in the tool's user filter, or keep only the rows they own\./,
+    /A list that is not so narrowed is everyone's, and its total is never "yours"\. Say how many are theirs \(none, when none are\) and leave other people's names, counts and items out of the answer: a name from a list or a result is said only when the user asked about that person\./,
+    /- Say a number as what its field means\. What is free, left or available of a workspace, a quota or a project is the remaining amount that thing's own record reports, never a size or per-unit figure of a node type or a catalogue entry \(a type's 8 GPUs is not 8 free GPUs in a workspace\)\./,
+    /read the record that has the remainder before you say how much is free or whether something fits; and when you cannot, say what the figure is, not that it is what is free\./,
+    /Start the item when they ask for the change, except one you know the user may not make because it needs a permission or role they lack: that is answered with the refusal \(what it needs, who can grant it, what they can do instead\), never started and never put to them on a card\./,
+  ]) assert.match(system, rule);
+  assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v20");
+  // The rules are the read section's: a turn with no lookups has none of them, and the section holds no platform's own names.
+  assert.doesNotMatch(prompts.renderRouterPrompt(), /Say a number as what its field means/);
+  assert.doesNotMatch(prompts.ROUTER_OWN_SCOPE_RULE + prompts.ROUTER_REMAINDER_RULE, /SaFE|workload_list|user_self|availQuota|flavor_avail/);
 });

@@ -11,6 +11,11 @@
  *
  *  - The list: each configured skill that can be read, by name and description, goes with the turn's message (`routerKnowledgeParts`),
  *    never in the system prompt, whose section (`renderRouterKnowledgeSection`) is the same on every turn of a deployment.
+ *  - Notes on the platform's tools: the index may carry them (whose data a "my ..." question means, which field of a result is which figure,
+ *    which changes need a permission an ordinary user lacks, the words of the platform's screens), and the router reads the index before it
+ *    looks up the platform's data or starts a change in it, not only to answer a how-to question. They live in the operator's skill and not
+ *    in this repository because they are about one platform's tools: the router's prompt holds only what is true of any (`prompts.ts`:
+ *    `ROUTER_OWN_SCOPE_RULE`, `ROUTER_REMAINDER_RULE`).
  *  - `knowledge_read(skill?, path?, page?)`: the skill's index (`SKILL.md`) without a path, or one file it lists. Cheap by design: the
  *    index says which file matches, so a question costs the index and that one file. Read-only, curated text of the operator's and not
  *    what anyone else wrote, so it is no source of the router's `read_taint` and may follow a lookup.
@@ -161,7 +166,8 @@ async function readableSkills(): Promise<{ skills: Readable[]; faulted: boolean 
 }
 
 export const KNOWLEDGE_HEADING = "## Platform knowledge";
-const KNOWLEDGE_INTRO = "Reference skills about the platform. Read one with knowledge_read(skill) before you answer a question about using it "
+const KNOWLEDGE_INTRO = "Reference skills about the platform. Read one with knowledge_read(skill) before you answer a question about using it, "
+  + "before you look up the platform's own data for the user and before you start a change in it: its index holds notes on the platform's tools "
   + "(see Platform knowledge in your instructions).";
 export const KNOWLEDGE_DESCRIPTION_MAX = 240;
 /** What the list says when a skill the operator named could not be looked at just now, beside the ones that could. */
