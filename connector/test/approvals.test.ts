@@ -794,6 +794,32 @@ describe("through a running connector and Claw", () => {
     await until(() => !cardOut(REF));
   });
 
+  test("the end of a card that Claw has not taken yet still counts as a card out: a question left on the screen is not reported as a wait before Claw has it", async () => {
+    const { Harness } = await import("./support/harness.js");
+    const h = await Harness.create({ attach: { sessions: [] } });
+    await h.online();
+    const sock = approvalSocketFile(h.dirs.state);
+    await until(() => fs.existsSync(sock));
+    const hook = spawn(process.execPath, ["--import", "tsx", HOOK, "ask", "--dir", h.attachDir, "--socket", sock, "--managed-by", "claw-connector"], {
+      env: { ...process.env, ...TERMINAL_ENV }, stdio: ["pipe", "pipe", "pipe"],
+    });
+    const exited = new Promise<number | null>((res) => hook.on("exit", res));
+    hook.stdin.end(JSON.stringify({ ...req("ExitPlanMode", PLAN, { permission_mode: "plan" }), cwd: h.work }));
+    await h.claw.until("the terminal session to be opened", () => h.claw.terminalOpens.length === 1);
+    const sid = h.claw.terminalSessions.get(REF)!;
+    const card = await h.permission(sid);
+    const cardOut = (h.connector as unknown as { attach: Map<string, { d: { cardOut?: (ref: string) => boolean } }> }).attach.get("fake")!.d.cardOut!;
+    // Claw is down when the card is answered: the end of the card waits in the outbox, and Claw still counts the card as unanswered.
+    h.claw.failAllPosts = true;
+    h.decide(sid, String(card.data.actionId), "plan-approve");
+    assert.equal(await exited, 0);
+    await until(() => h.connector.approvals.size === 0);
+    assert.equal(cardOut(REF), true);
+    h.claw.failAllPosts = false;
+    await until(() => !cardOut(REF));
+    assert.equal(h.claw.eventsOf(sid, "permission_resolved").length, 1);
+  });
+
   test("approvals off at Claw, or a folder outside the agent's roots: the hook gets no decision and no card is made", async () => {
     const { Harness } = await import("./support/harness.js");
     const h = await Harness.create({ attach: { sessions: [] } });
