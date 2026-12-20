@@ -336,11 +336,13 @@ for (const lang of ["en", "zh"] as const) {
           1,
           `said once per attach: ${w.said().join(" | ")}`,
         );
+        // The whole line, pinned: the terminal waits on a confirmation, a message cannot answer it, and how to answer it (the
+        // card when there is one, otherwise the terminal).
         assert.equal(
           asks,
           lang === "en"
-            ? '⏳ The terminal is waiting for your confirmation: Bash command: rm -rf "$(echo …/build)"'
-            : '⏳ 终端在等你确认：Bash command: rm -rf "$(echo …/build)"',
+            ? '⏳ The terminal is waiting for your confirmation, which a message here cannot answer: use its approval card if there is one, otherwise answer in the terminal; your message is sent afterwards. It asks: Bash command: rm -rf "$(echo …/build)"'
+            : '⏳ 终端在等你确认，在这里发消息答不了它：有审批卡就点卡片，没有就到终端里答；答完后，你的消息会自动发过去。它问的是：Bash command: rm -rf "$(echo …/build)"',
         );
       },
       { direct: true, streaming: true },
@@ -366,9 +368,23 @@ test("a wait for a question on the terminal is the whole line in the live view a
     waitLine: queuedLine("terminal_dialog", "zh"),
   });
   assert.deepEqual(view.statusLines(), ["⏳ 等你确认"]);
-  assert.ok(view.render().includes('⏳ 终端在等你确认：Bash command: rm -rf "$(echo …/build)"'), view.render());
-  // (no summary: the question all the same)
-  assert.equal(queuedNote("terminal_dialog", null, "en"), "⏳ The terminal is waiting for your confirmation");
+  assert.ok(
+    view
+      .render()
+      .includes(
+        '⏳ 终端在等你确认，在这里发消息答不了它：有审批卡就点卡片，没有就到终端里答；答完后，你的消息会自动发过去。它问的是：Bash command: rm -rf "$(echo …/build)"',
+      ),
+    view.render(),
+  );
+  // (no summary: the question all the same, and how it is answered)
+  assert.equal(
+    queuedNote("terminal_dialog", null, "en"),
+    "⏳ The terminal is waiting for your confirmation, which a message here cannot answer: use its approval card if there is one, otherwise answer in the terminal; your message is sent afterwards.",
+  );
+  assert.equal(
+    queuedNote("terminal_dialog", null, "zh"),
+    "⏳ 终端在等你确认，在这里发消息答不了它：有审批卡就点卡片，没有就到终端里答；答完后，你的消息会自动发过去。",
+  );
   assert.equal(queuedNote("terminal_working", null, "zh"), "⏳ 已排队");
 });
 

@@ -442,6 +442,31 @@ export class Deliveries {
   }
 
   /**
+   * What a pushed permission request names and offers when it is drawn as a card; undefined when it offers nothing that can be
+   * answered, or names its request by an id a button cannot carry (its words go as they are).
+   */
+  private cardOf(
+    remote: RemoteNotice,
+  ): { readonly actionId: string; readonly offered: readonly unknown[] } | undefined {
+    const ask = remote.ask ?? {};
+    const actionId = str(ask["action_id"]);
+    const offered = this.deps.remote.options(ask["options"]);
+    if (!actionId || offered.length === 0 || !cardableIds(ask, actionId, remote.sessionId)) return undefined;
+    return { actionId, offered };
+  }
+
+  /**
+   * The permission request an agent pushed (`event`) that would be drawn as a card but has run out, as it does while it is held
+   * through quiet hours or a pause; undefined for anything else. `sendRemoteAsk` sends no card for it: a release says so instead.
+   */
+  expiredAsk(event: JsonObject): RemoteNotice | undefined {
+    const remote = remoteNoticeOf(event);
+    if (remote?.kind !== "needs_you" || remote.ask === undefined || this.cardOf(remote) === undefined) return undefined;
+    const now = this.deps.store.now();
+    return remoteAskExpiry(remote.ask, now) <= now ? remote : undefined;
+  }
+
+  /**
    * The approval card of a pushed permission request: true when sent, false when not needed (a card for it is in a chat already,
    * or it ran out while held), undefined when it offers nothing that can be answered (its words go as they are).
    */
@@ -453,10 +478,9 @@ export class Deliveries {
   ): Promise<boolean | undefined> {
     const { store } = this.deps;
     const ask = remote.ask ?? {};
-    const actionId = str(ask["action_id"]);
-    const offered = this.deps.remote.options(ask["options"]);
-    if (!actionId || offered.length === 0) return undefined;
-    if (!cardableIds(ask, actionId, remote.sessionId)) return undefined;
+    const named = this.cardOf(remote);
+    if (named === undefined) return undefined;
+    const { actionId, offered } = named;
     const now = store.now();
     const expiresAt = remoteAskExpiry(ask, now);
     if (expiresAt <= now) return false;

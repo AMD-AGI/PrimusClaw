@@ -205,6 +205,24 @@ export class SqliteHeldEventRepository implements HeldEventRepository {
     this.ctx.db.run("DELETE FROM held_events WHERE aad_id = ?", userId);
     return rows.map((r) => storedObject(col.str(r, "event_json"))).filter((e): e is JsonObject => e !== null);
   }
+
+  takeHeldWhere(userId: string, wanted: (event: JsonObject) => boolean): JsonObject[] {
+    const rows = this.ctx.db.all(
+      "SELECT event_id, event_json FROM held_events WHERE aad_id = ? ORDER BY held_at, rowid",
+      userId,
+    );
+    const taken: JsonObject[] = [];
+    const ids: string[] = [];
+    for (const row of rows) {
+      const event = storedObject(col.str(row, "event_json"));
+      if (event === null || !wanted(event)) continue;
+      taken.push(event);
+      ids.push(col.str(row, "event_id"));
+    }
+    // (deleted only once every event was judged: a `wanted` that throws takes nothing)
+    for (const id of ids) this.ctx.db.run("DELETE FROM held_events WHERE aad_id = ? AND event_id = ?", userId, id);
+    return taken;
+  }
 }
 
 /** Python's `str(value)` for the scalar an id field holds. */

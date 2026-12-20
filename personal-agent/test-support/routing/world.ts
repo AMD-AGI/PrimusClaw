@@ -204,6 +204,10 @@ export interface WorldOptions {
   readonly linkLimits?: { readonly perUser: number; readonly global: number; readonly windowSeconds: number };
   /** The recent messages of group chats (default: core's GroupContext on this store, default settings, no mask). */
   readonly groupHistory?: GroupHistory;
+  /** What the router reads of quiet hours and releases (default: nothing mutes the person, nothing is held). */
+  readonly proactive?: Partial<RouterDeps["proactive"]>;
+  /** Where the router logs (default: nowhere). */
+  readonly logger?: Logger;
 }
 
 function configOf(overrides: Partial<RouterConfig> = {}): RouterConfig {
@@ -263,7 +267,7 @@ export function world(options: WorldOptions = {}) {
     claw: claw.port(),
     clock,
     random: new SeededRandom(3),
-    logger: silent,
+    logger: options.logger ?? silent,
     metrics: {
       limited: (reason: string) => limited.push(reason),
       filesDropped: () => undefined,
@@ -282,7 +286,12 @@ export function world(options: WorldOptions = {}) {
     remote: options.remoteChat ?? { ...OFF_REMOTE, ...options.remote },
     turns,
     stopCards: new StopButtons({ clock, random: new SeededRandom(5), log: silent }),
-    proactive: { muted: () => null, release: () => Promise.resolve() },
+    proactive: {
+      muted: () => null,
+      release: () => Promise.resolve(),
+      releaseApprovals: () => Promise.resolve(),
+      ...options.proactive,
+    },
     observing: { forward: () => Promise.resolve(), mayTurnOn: () => false, board: () => Promise.resolve() },
     groupHistory: options.groupHistory ?? groupHistoryOf(store, clock),
     github: undefined,

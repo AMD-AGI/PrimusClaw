@@ -15,14 +15,15 @@ export const settingsText = defineCatalog({
     quietOffState: "Quiet hours are off.",
     quietShow: (p: { state: string }) =>
       `${p.state} During quiet hours notices are held for one summary and approvals are not ` +
-      "pushed. Change them with `/quiet 22:00-08:00` or `/quiet off`.",
+      "pushed, but one that is still valid reaches you when you write to me. " +
+      "Change them with `/quiet 22:00-08:00` or `/quiet off`.",
     quietOff:
       "Quiet hours are off. Notices and approvals reach you at any time. Use `/pause` to hold everything for a while.",
     quietUsage: "Use a 24-hour window such as `/quiet 22:00-08:00`, or `/quiet off`.",
     quietSet: (p: { start: string; end: string; zone: string }) =>
       `Quiet hours set to ${p.start}-${p.end} (${p.zone}). Notices are held ` +
-      "and sent as one summary afterwards; approvals are not pushed, and one that runs " +
-      "out is refused. Change the time zone with `/timezone`.",
+      "and sent as one summary afterwards; approvals are not pushed (one that is still valid reaches you when you write " +
+      "to me), and one that runs out is refused. Change the time zone with `/timezone`.",
     pauseForever: "until you send /resume",
     pauseUntil: (p: { weekday: string; clock: string; month: string; day: string; zone: string }) =>
       `until ${p.weekday} ${p.clock} (${p.zone})`,
@@ -45,12 +46,13 @@ export const settingsText = defineCatalog({
     quietState: (p) => `免打扰时段是 ${p.start}-${p.end}（${p.zone}）。`,
     quietOffState: "免打扰已关闭。",
     quietShow: (p) =>
-      `${p.state}免打扰期间通知先攒着、结束后一起发，审批不推送。用 \`/quiet 22:00-08:00\` 或 \`/quiet off\` 修改。`,
+      `${p.state}免打扰期间通知先攒着、结束后一起发，审批不推送，但你发消息给我时，还没过期的审批会立刻发给你。` +
+      "用 `/quiet 22:00-08:00` 或 `/quiet off` 修改。",
     quietOff: "免打扰已关闭。通知和审批随时会发给你。想暂时都别发，用 `/pause`。",
     quietUsage: "请用 24 小时制时段，例如 `/quiet 22:00-08:00`，或 `/quiet off`。",
     quietSet: (p) =>
       `免打扰时段设为 ${p.start}-${p.end}（${p.zone}）。期间通知先攒着、结束后一起发；` +
-      "审批不推送，过期的会被拒绝。用 `/timezone` 改时区。",
+      "审批不推送（你发消息给我时，还没过期的会立刻发给你），过期的会被拒绝。用 `/timezone` 改时区。",
     pauseForever: "直到你发 /resume",
     pauseUntil: (p) => `到 ${p.month}-${p.day} ${p.clock}（${p.zone}）`,
     pauseUsage:

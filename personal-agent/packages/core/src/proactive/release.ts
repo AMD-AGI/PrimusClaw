@@ -4,16 +4,22 @@
 /**
  * What was held, sent when the person can be reached again, and approval cards recorded and never sent (teams_agent/proactive.py
  * `release_due`, `release`, `resend_unsent_approvals`). Held notices go as one digest card (one alone goes as itself), held
- * approvals still in time as live cards, the assistant's messages and a remote agent's one by one (the newest few).
+ * approvals still in time as live cards, the assistant's messages and a remote agent's one by one (the newest few). A permission
+ * request of an agent that ran out while it was held is said in one line, not dropped. A person who writes in quiet hours is in the
+ * conversation: what asks for their approval is released at once (`releaseApprovals`), the rest when quiet hours end.
  */
+import type { RemoteNotice } from "../assistant/events.js";
 import { errorName } from "../errors.js";
 import type { JsonObject } from "../json.js";
+import { answerLang } from "../language/detect.js";
 import type { ServiceNoticeReleaseState } from "../protocol.js";
 import { proactiveLines } from "../locales/proactive-lines.js";
+import { clientLocaleOf, noRequestScope } from "../ports/request-scope.js";
 import type { Conversation } from "../ports/surface.js";
+import { lit } from "../remote/inert.js";
 import { ASSISTANT_SAID_TYPES, SERVICE_NOTICE } from "../subscriptions/event-types.js";
 import type { ProactiveDeps } from "./deps.js";
-import { EXPIRES_KEY, REMOTE_SAID } from "./events.js";
+import { EXPIRES_KEY, REMOTE_SAID, approvalEvent } from "./events.js";
 import type { Proactive } from "./proactive.js";
 
 /** Held assistant messages sent one by one when the person can be reached; the older ones are one line. */
@@ -21,8 +27,16 @@ export const ASSISTANT_RELEASE_MAX = 10;
 /** Held remote agent messages sent one by one; the older ones are one line. */
 export const REMOTE_RELEASE_MAX = 5;
 
+/** A permission request an agent pushed that ran out while it was held, with what the push says of it. */
+interface Lapsed {
+  readonly event: JsonObject;
+  readonly remote: RemoteNotice;
+}
+
 interface Sorted {
   readonly said: JsonObject[];
+  /** The permission requests among the assistant's messages that ran out while held: no card, one line for all of them. */
+  readonly lapsed: Lapsed[];
   readonly remote: JsonObject[];
   readonly live: JsonObject[];
   readonly expired: number;
@@ -37,12 +51,15 @@ export class Release {
     private readonly proactive: Proactive,
   ) {}
 
-  /** Deliver what was held for every person who may be reached now. Run on a timer; one person's failure does not stop the rest. */
+  /**
+   * Deliver what was held for every person who may be reached now, and for one who is in the conversation in quiet hours, what asks
+   * for their approval. Run on a timer; one person's failure does not stop the rest.
+   */
   async releaseDue(): Promise<void> {
     for (const userId of this.deps.store.held.usersWithHeld()) {
-      if (this.proactive.muted(userId) !== undefined) continue;
       try {
-        await this.release(userId);
+        if (this.proactive.muted(userId) === undefined) await this.release(userId);
+        else await this.releaseApprovals(userId);
       } catch (error) {
         this.deps.logger.error("releasing held notices failed", { error: errorName(error) });
       }
@@ -55,24 +72,49 @@ export class Release {
     const reference = store.references.getReference(userId);
     const events = store.held.takeHeld(userId);
     if (!events.length || reference === null) return; // (nobody to send to: unlinked, or never chatted)
+    await this.deliver(userId, reference, events);
+  }
+
+  /**
+   * A person who wrote a moment ago is in the conversation, which lifts quiet hours for what waits on them (`reachable`; never an
+   * explicit /pause): what asks for their approval, and what ends such a request, is sent now and the rest stays held until quiet
+   * hours end. Nothing is sent when quiet hours are not what holds them, they did not write lately, or the store cannot take some of
+   * the held events apart (`takeHeldWhere`). A failure holds what was taken again, and the error goes on.
+   */
+  async releaseApprovals(userId: string): Promise<void> {
+    const { store } = this.deps;
+    if (this.proactive.muted(userId) !== "quiet" || !this.proactive.inReplyWindow(userId)) return;
+    const reference = store.references.getReference(userId);
+    if (reference === null) return;
+    const events = store.held.takeHeldWhere?.(userId, approvalEvent) ?? [];
+    if (events.length) await this.deliver(userId, reference, events);
+  }
+
+  private async deliver(userId: string, reference: JsonObject, events: readonly JsonObject[]): Promise<void> {
     const sorted = this.sort(events);
     try {
       await this.sendAll(userId, reference, sorted);
     } catch (error) {
-      for (const event of events) store.held.holdEvent(userId, event);
+      for (const event of events) this.deps.store.held.holdEvent(userId, event);
       throw error;
     }
   }
 
   private sort(events: readonly JsonObject[]): Sorted {
     const now = this.deps.store.now();
-    const said = events.filter((e) => typeof e["type"] === "string" && ASSISTANT_SAID_TYPES.includes(e["type"]));
+    const says = events.filter((e) => typeof e["type"] === "string" && ASSISTANT_SAID_TYPES.includes(e["type"]));
+    const lapsed = says.flatMap((event) => {
+      const remote = this.proactive.deliveries.expiredAsk(event);
+      return remote === undefined ? [] : [{ event, remote }];
+    });
+    const said = says.filter((e) => !lapsed.some((l) => l.event === e));
     const remote = events.filter((e) => e["type"] === REMOTE_SAID);
     const services = events.filter((e) => e["type"] === SERVICE_NOTICE);
-    const others = events.filter((e) => !said.includes(e) && !remote.includes(e) && !services.includes(e));
+    const others = events.filter((e) => !says.includes(e) && !remote.includes(e) && !services.includes(e));
     const approvals = others.filter((e) => e["type"] === "approval.requested");
     return {
       said,
+      lapsed,
       remote,
       services,
       live: approvals.filter((e) => Number(e[EXPIRES_KEY]) > now),
@@ -112,6 +154,27 @@ export class Release {
       await say(conversation, lines.olderRemote({ n: sorted.remote.length - REMOTE_RELEASE_MAX }));
     }
     for (const event of sorted.remote.slice(-REMOTE_RELEASE_MAX)) await deliveries.send(userId, reference, event);
+    // (last: when a send above fails, everything is held again and this line is not said twice by the retry)
+    if (sorted.lapsed.length) await say(conversation, this.ranOutLine(userId, sorted.lapsed));
+  }
+
+  /**
+   * One line for the permission requests that ran out while held, in the person's language: how many, who asked last, and, when one
+   * was a terminal's, that the terminal may still be asking and is where to answer it.
+   */
+  private ranOutLine(userId: string, lapsed: readonly Lapsed[]): string {
+    const lang = answerLang(
+      this.deps.store.prefs.getPrefs(userId).lang,
+      clientLocaleOf(this.deps.requestScope ?? noRequestScope),
+      ...lapsed.map((l) => l.event["text"]),
+    );
+    const words = proactiveLines.in(lang);
+    const latest = lapsed.at(-1)?.remote;
+    const agent = lit(latest?.agent || "Claude Code", 40);
+    const host = lit(latest?.machine ?? "", 60);
+    const who = host ? words.askerOn({ agent, host }) : agent;
+    const head = lapsed.length === 1 ? words.ranOutOne({ who }) : words.ranOutMany({ n: lapsed.length, who });
+    return lapsed.some((l) => l.remote.ask?.["origin"] === "terminal") ? head + words.ranOutTerminal : head;
   }
 
   /** Claw keeps the person's state of a held notice as held until told; a failure to tell it is logged, never a failed release. */
