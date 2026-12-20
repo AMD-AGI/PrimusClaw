@@ -26,6 +26,7 @@ import { Outbox, type OutEvent } from "./outbox.js";
 import { failureKind, PoisonFinder } from "./poison.js";
 import { ApprovalBroker, type HookAgent, serveApprovals, TURN_END_AWAY_MS } from "./approvals.js";
 import { cursorConfigDir } from "./cursor-approvals.js";
+import { APPROVAL_TTL_MS } from "./hooks.js";
 import { ScreenAnswerer, type AnswerJob } from "./terminal-answer.js";
 import { findPane, tmuxRunner } from "./terminal-input.js";
 import {
@@ -151,7 +152,7 @@ export const READ_ONLY_HINT = `sessions of this agent start read-only: it answer
 export const DEFAULT_TIMING: ConnectorTiming = {
   ...DEFAULT_SESSION_TIMING,
   heartbeatMs: REMOTE_AGENT_TIMING.heartbeatMs,
-  approvalTtlMs: 60 * 60_000,
+  approvalTtlMs: APPROVAL_TTL_MS,
   turnEndAwayMs: TURN_END_AWAY_MS,
   watchdogMs: REMOTE_AGENT_TIMING.watchdogMs,
   batchMs: 150,
@@ -464,6 +465,8 @@ export class Connector {
         onRegistryChange: () => this.lookSoon(support),
         lookCapMs: this.timing.lookCapMs,
         onLateLook: () => this.requestHeartbeat(true),
+        // A question left on a terminal's screen is reported as a wait only when no card of it is out (screen-wait.ts).
+        cardOut: (ref) => this.approvals.hasPending(ref),
       });
       this.attach.set(a.id, support);
     }

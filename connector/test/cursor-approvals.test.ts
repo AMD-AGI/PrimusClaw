@@ -239,6 +239,17 @@ describe("the broker, for Cursor", () => {
     assert.equal(r.replies.length, 1);
   });
 
+  test("the call ran: answered in the terminal; the call failed: no longer waiting, which is all that is known (Cursor reports a refused call as a failure too)", async () => {
+    const by = async (event: Record<string, unknown>) => {
+      const r = rig();
+      await r.ask(shell("npm publish", { tool_use_id: "t1" }));
+      r.broker.settled({ conversation_id: CONV, tool_use_id: "t1", ...event });
+      return [r.replies[0]!.why, r.emitted.find((e) => e.type === "permission_resolved")!.data.by];
+    };
+    assert.deepEqual(await by({ hook_event_name: "afterShellExecution", command: "npm publish" }), ["terminal", "terminal"]);
+    assert.deepEqual(await by({ hook_event_name: "postToolUseFailure", tool_name: "Shell", failure_type: "permission_denied" }), ["moved_on", "moved_on"]);
+  });
+
   test("the conversation's end closes its Claw session", async () => {
     const r = rig();
     await r.ask(shell("npm publish"));

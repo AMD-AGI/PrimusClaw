@@ -14,18 +14,22 @@
  * owner's choice back to the hook.
  *
  * Claude Code does not tell a waiting hook that the terminal answered first (it lets it run on, and ignores what it prints
- * later); it sends SIGTERM only when the answer interrupts the turn. So the same program also runs, without holding anything
+ * later); it stops it (SIGTERM) when the answer interrupts the turn, and when the hook's own `timeout` is up, which leaves the dialog
+ * on the screen and nobody having answered. So the same program also runs, without holding anything
  * up (`async`), on the events that follow an answer (`PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`,
  * `StopFailure`, `SubagentStop`, `SessionEnd`): the first of those for the same call settles the request, the card is withdrawn
- * (`permission_resolved`) and the waiting hook is let go.
+ * (`permission_resolved`) and the waiting hook is let go. A hook that is stopped is told by when it was stopped (hookGone): the
+ * hook's `timeout` is longer than the card's time (hooks.ts), so the card's own timer ends it first, and a hook stopped at the end of
+ * that time all the same (one installed with an earlier release's `timeout`) is a time-out and not an answer.
  *
  * Whose request it is matters. A subagent's hooks carry its `agent_id` (the main conversation's carry none), and a subagent that
  * runs in the background keeps its own permission dialog on screen across any number of the main conversation's turns. So a request
  * is settled only by an event of the agent that asked: the main conversation's new prompt or turn end settles the main
  * conversation's requests and leaves a subagent's alone; a subagent's request is settled by its own call's result, by its own
  * `SubagentStop`, or by the end of the conversation. Who ended a request says what is known: `terminal` only when the call's own
- * result (or the hook being stopped) shows the terminal answered it; `moved_on` when the agent's turn went on without any
- * such sign; `session_end` when the conversation ended. Claw tells the owner "answered in the terminal" for the first only.
+ * result (the call ran) or the hook being stopped before its time shows the terminal answered it; `timeout` when the time was
+ * up; `moved_on` when the agent's turn went on without any such sign, or the call failed (a failure says no one answered); `session_end`
+ * when the conversation ended. Claw tells the owner "answered in the terminal" for the first only.
  *
  * OpenAI Codex (the `codex` TUI, measured on 0.153.4) has the same `PermissionRequest` hook, for a command, a patch and an MCP
  * tool, but runs it before it shows its own prompt, not alongside it: while the hook waits, the terminal shows only that a hook
@@ -42,6 +46,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { neverAsksIn } from "./approval-skip.js";
 import {
   CURSOR_HOLD_DEFAULT_S, CURSOR_HOLD_MAX_S, CURSOR_HOLD_MIN_S, type CursorDecision, type CursorRules, cursorWouldAsk, loadCursorRules, mapCursorRequest,
@@ -341,6 +346,8 @@ export interface BrokerDeps {
   audit(event: string, detail: Record<string, unknown>): void;
   /** How long a card waits before it is withdrawn (the hook then leaves the question to the terminal). */
   ttlMs: number;
+  /** The clock, in milliseconds (default `performance.now`, which a change of the wall clock does not move): how long a request has waited. */
+  now?: () => number;
   /** Cursor's rules for a Cursor config directory and the conversation's workspace roots (default: read from their files). */
   cursorRules?: (configDir: string, workspaceRoots: string[]) => CursorRules;
   /**
@@ -439,6 +446,11 @@ interface Ending {
 interface Spot { key: string | null | undefined }
 const paneKey = (p: PaneRef): string => `${p.socket}\u0000${p.pane}`;
 const sameSpot = (s: Spot, key: string): boolean => s.key === undefined || s.key === null || s.key === key;
+/**
+ * How much of a request's time may be left when its hook goes away for the hook still to be taken as stopped for the time: Claude Code
+ * counts the hook's `timeout` from before the connector heard of the request. At most a tenth of the time (a short hold, Cursor's).
+ */
+const HOOK_TIME_SLACK_MS = 15_000;
 /** How many asks are remembered to tell whether one came after a card was answered. */
 const ASK_LOG_MAX = 512;
 /** How many panes remember which conversation asked there last. */
@@ -455,6 +467,9 @@ interface Pending {
   input: string;
   /** Cursor: the call's id, which its after-hooks name. */
   toolUseId: string | null;
+  /** When the hook asked (the connector's clock), and how long the card may wait from then: what says why a hook that goes away did. */
+  askedAt: number;
+  waitMs: number;
   /**
    * Claude Code: the subagent that asked (its `agent_id`), null for the main conversation. Its events name the agent too, so a
    * request is settled only by an event of the same agent ({@link ApprovalBroker.settled}).
@@ -538,6 +553,8 @@ export class ApprovalBroker {
 
   constructor(private readonly d: BrokerDeps) {}
 
+  private now(): number { return this.d.now ? this.d.now() : performance.now(); }
+
   /** Whether a Claw session is one of these (its commands come here, not to an agent). */
   owns(sessionId: string): boolean { return this.owned.has(sessionId); }
 
@@ -548,6 +565,7 @@ export class ApprovalBroker {
    * was installed for, which says which agent the conversation belongs to.
    */
   async ask(raw: Record<string, unknown>, configDir: string, reply: (r: ConnectorReply) => void, agent: "claude" | "codex" = "claude", pid?: number): Promise<() => void> {
+    const askedAt = this.now();
     let done = false;
     const once = (r: ConnectorReply) => { if (!done) { done = true; reply(r); } };
     const e = parsePermissionEvent(raw);
@@ -587,7 +605,7 @@ export class ApprovalBroker {
     // with the card (answerScreen).
     const screen = agent === "claude" && e.tool_name === "Bash"
       ? { req: { tool: "Bash", input: e.tool_input, agentType: agentId ? (e.agent_type ?? null) : null, sub: agentId !== null }, pane: lookup, spot } : null;
-    return this.put({ agent, configDir, ref: e.session_id, cwd: e.cwd, tool: e.tool_name, input: canon(e.tool_input), toolUseId: null, agentId, screen, mapping, waitMs: this.d.ttlMs }, once, () => done);
+    return this.put({ agent, configDir, ref: e.session_id, cwd: e.cwd, tool: e.tool_name, input: canon(e.tool_input), toolUseId: null, agentId, screen, mapping, askedAt, waitMs: this.d.ttlMs }, once, () => done);
   }
 
   /**
@@ -595,6 +613,7 @@ export class ApprovalBroker {
    * any other is put on the phone for up to `holdMs` (Cursor waits that long), then left to Cursor's own question.
    */
   async askCursor(raw: Record<string, unknown>, configDir: string, holdMs: number, reply: (r: ConnectorReply) => void): Promise<() => void> {
+    const askedAt = this.now();
     let done = false;
     const once = (r: ConnectorReply) => { if (!done) { done = true; reply(r); } };
     const e = parseCursorEvent(raw);
@@ -608,12 +627,12 @@ export class ApprovalBroker {
     const waitMs = holdMs >= CURSOR_HOLD_MIN_S * 1000 && holdMs <= CURSOR_HOLD_MAX_S * 1000
       ? Math.min(Math.round(holdMs), this.d.ttlMs)
       : Math.min(CURSOR_HOLD_DEFAULT_S * 1000, this.d.ttlMs);
-    return this.put({ agent: "cursor", configDir, ref: e.ref, cwd: e.cwd, tool, input, toolUseId: e.toolUseId, agentId: null, screen: null, mapping, waitMs }, once, () => done);
+    return this.put({ agent: "cursor", configDir, ref: e.ref, cwd: e.cwd, tool, input, toolUseId: e.toolUseId, agentId: null, screen: null, mapping, askedAt, waitMs }, once, () => done);
   }
 
   /** Open (or find) the conversation's Claw session, put the request's cards on it and wait for them to be settled. */
   private async put(
-    q: { agent: HookAgent; configDir: string; ref: string; cwd: string; tool: string; input: string; toolUseId: string | null; agentId: string | null; screen: { req: PromptRequest; pane: AnswerJob["pane"] | null; spot: Spot } | null; mapping: Mapping; waitMs: number },
+    q: { agent: HookAgent; configDir: string; ref: string; cwd: string; tool: string; input: string; toolUseId: string | null; agentId: string | null; screen: { req: PromptRequest; pane: AnswerJob["pane"] | null; spot: Spot } | null; mapping: Mapping; askedAt: number; waitMs: number },
     once: (r: ConnectorReply) => void, isDone: () => boolean,
   ): Promise<() => void> {
     const { mapping } = q;
@@ -633,13 +652,15 @@ export class ApprovalBroker {
     const sid = opened.sessionId;
     this.started(sid, q.ref, title, q.agent, q.cwd);
     const p: Pending = {
-      id: randomUUID(), ref: q.ref, sessionId: sid, tool: q.tool, input: q.input, toolUseId: q.toolUseId, agentId: q.agentId, mapping,
+      id: randomUUID(), ref: q.ref, sessionId: sid, tool: q.tool, input: q.input, toolUseId: q.toolUseId, askedAt: q.askedAt, waitMs: q.waitMs, agentId: q.agentId, mapping,
       promptReq: q.screen?.req ?? null,
       pane: q.screen?.pane ?? null,
       spot: q.screen?.spot ?? { key: null },
       cards: mapping.cards.map((spec) => ({ actionId: randomUUID(), spec, chosen: null })),
       reply: once,
-      timer: setTimeout(() => this.settle(p, null, "timeout", true), q.waitMs),
+      // (the time counts from the hook's ask, not from here: Claw may have taken a while to open the session, and the hook's own clock
+      // started with the ask)
+      timer: setTimeout(() => this.settle(p, null, "timeout", true), Math.max(0, q.waitMs - (this.now() - q.askedAt))),
     };
     p.timer.unref?.();
     this.pending.set(p.id, p);
@@ -656,8 +677,28 @@ export class ApprovalBroker {
       });
     }
     this.d.audit("approval_requested", { session_id: sid, ref: q.ref, agent: q.agent, tool: q.tool, ...(q.agentId ? { agent_id: q.agentId } : {}), actions: p.cards.map((c) => c.actionId) });
-    // The hook went away (SIGTERM: the terminal's answer interrupted the turn): settled as answered there.
-    return () => this.settle(p, null, "terminal", true);
+    // The hook went away: stopped by Claude Code (or Codex), or given back to the terminal.
+    return () => this.hookGone(p);
+  }
+
+  /**
+   * The hook that waits for a request is gone. Claude Code stops a hook when the person's answer at the terminal interrupts the turn,
+   * and also when the hook's own `timeout` is up, which answers nothing and leaves the dialog on the screen. The two are told by when:
+   * a hook that had waited its whole time was stopped for it (`timeout`); one that goes sooner, by the answer. (The `timeout` the
+   * connector gives the hook is longer than the card's time, so on a current install the card's own timer ends it first and this is
+   * not reached; it is for a hook given the earlier release's `timeout`, equal to the card's time.) Either way its prompt may still be on
+   * the screen, for as long as nothing shows it gone.
+   */
+  private hookGone(p: Pending): void {
+    const left = Math.min(HOOK_TIME_SLACK_MS, p.waitMs / 10);
+    this.settle(p, null, this.now() - p.askedAt >= p.waitMs - left ? "timeout" : "terminal", true, "hook_gone");
+  }
+
+  /** Whether a request of this conversation (the main conversation's or a subagent's) is waiting on the phone: its card is out and not answered. */
+  hasPending(ref: string): boolean {
+    const want = ref.toLowerCase();
+    for (const p of this.pending.values()) if (p.ref.toLowerCase() === want) return true;
+    return false;
   }
 
   /** The conversation's Claw session is known to be `sid`: said once, as the session's start. */
@@ -790,8 +831,9 @@ export class ApprovalBroker {
       const tool = typeof raw.tool_name === "string" ? raw.tool_name : "";
       const input = canon(raw.tool_input);
       const hit = own.find((p) => p.tool === tool && p.input === input) ?? (MATCH_BY_NAME.has(tool) ? own.find((p) => p.tool === tool) : undefined);
-      // The call ran (or failed after it started): someone allowed it at the terminal. A denial is the auto mode classifier's, not an answer.
-      if (hit) this.settle(hit, null, event === "PermissionDenied" ? SETTLED_MOVED_ON : "terminal");
+      // The call ran: someone allowed it at the terminal. A call's failure or refusal says no one answered (the call may have failed without
+      // anyone being asked, or be refused by a rule or the auto mode classifier, and the event does not tell which), so only its success does.
+      if (hit) this.settle(hit, null, event === "PostToolUse" ? "terminal" : SETTLED_MOVED_ON);
       // (a call's result, when no pending request is its: that of one dropped earlier, whose prompt is gone with it)
       else this.forgetLingering((l) => l.ref === ref && l.agentId === who && l.tool === tool && l.input === input, true);
     } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure") {
@@ -979,7 +1021,8 @@ export class ApprovalBroker {
       const id = typeof raw.tool_use_id === "string" ? raw.tool_use_id : null;
       const hit = (id ? mine.find((p) => p.toolUseId === id) : undefined)
         ?? (event === "afterShellExecution" ? mine.find((p) => p.tool === "Shell" && p.input === canon(raw.command)) : undefined);
-      if (hit) this.settle(hit, null, "terminal");
+      // (as for Claude Code: a failure, which Cursor also reports for a call it refused, is no sign that anyone answered)
+      if (hit) this.settle(hit, null, event === "postToolUseFailure" ? SETTLED_MOVED_ON : "terminal");
     } else if (event === "beforeSubmitPrompt" || event === "stop" || event === "sessionEnd") {
       for (const p of mine) this.settle(p, null, "terminal");
     }
@@ -1015,8 +1058,8 @@ export class ApprovalBroker {
     this.held.clear();
   }
 
-  /** `lingers`: dropped without any sign that its prompt is gone (see {@link ApprovalBroker.lingering}). */
-  private settle(p: Pending, decision: AnyDecision | null, by: string, lingers = false): void {
+  /** `lingers`: dropped without any sign that its prompt is gone (see {@link ApprovalBroker.lingering}). `cause`: what the audit says ended it, when not `by`. */
+  private settle(p: Pending, decision: AnyDecision | null, by: string, lingers = false, cause?: string): void {
     if (this.pending.get(p.id) !== p) return;
     this.pending.delete(p.id);
     clearTimeout(p.timer);
@@ -1026,7 +1069,7 @@ export class ApprovalBroker {
       this.byAction.delete(c.actionId);
       this.d.emit(p.sessionId, "permission_resolved", { actionId: c.actionId, optionId: null, outcome: "cancelled", by });
     }
-    if (by !== "phone") this.d.audit("approval_withdrawn", { session_id: p.sessionId, by, actions: p.cards.map((c) => c.actionId) });
+    if (by !== "phone") this.d.audit("approval_withdrawn", { session_id: p.sessionId, by, ...(cause ? { cause } : {}), waited_ms: Math.max(0, Math.round(this.now() - p.askedAt)), actions: p.cards.map((c) => c.actionId) });
     p.reply({ v: 1, decision, ...(decision ? {} : { why: by }) });
   }
 }
