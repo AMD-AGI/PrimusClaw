@@ -1019,9 +1019,9 @@ export class ApprovalBroker {
   }
 
   /**
-   * A Cursor event after a call or a turn: the call's result (or failure) settles the request for that call; a new prompt or the
-   * turn's end (Ctrl-C at the terminal ends it while the hook still waits) settles every request of the conversation; the
-   * session's end also closes its Claw session.
+   * A Cursor event after a call or a turn: the call's result (or failure) settles the request for that call (answered in the terminal
+   * only when the call ran, as for Claude Code); a new prompt or the turn's end (Ctrl-C at the terminal ends it while the hook still
+   * waits) settles every request of the conversation as no longer waiting; the session's end also closes its Claw session.
    */
   private settledCursor(raw: Record<string, unknown>): void {
     const ref = String(raw.conversation_id);
@@ -1033,8 +1033,11 @@ export class ApprovalBroker {
         ?? (event === "afterShellExecution" ? mine.find((p) => p.tool === "Shell" && p.input === canon(raw.command)) : undefined);
       // (as for Claude Code: a failure, which Cursor also reports for a call it refused, does not show that anyone answered)
       if (hit) this.settle(hit, null, event === "postToolUseFailure" ? SETTLED_MOVED_ON : "terminal");
-    } else if (event === "beforeSubmitPrompt" || event === "stop" || event === "sessionEnd") {
-      for (const p of mine) this.settle(p, null, "terminal");
+    } else if (event === "beforeSubmitPrompt" || event === "stop") {
+      // (Cursor holds the call before it shows its own question: a Ctrl-C or a new prompt during the hold answers nothing)
+      for (const p of mine) this.settle(p, null, SETTLED_MOVED_ON);
+    } else if (event === "sessionEnd") {
+      for (const p of mine) this.settle(p, null, "session_end");
     }
     if (event === "sessionEnd") this.ended(ref);
   }

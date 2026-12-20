@@ -218,16 +218,21 @@ describe("the broker, for Cursor", () => {
     assert.deepEqual(r.emitted.at(-1)!.data, { actionId: r.cards()[0]!.data.actionId, optionId: null, outcome: "cancelled", by: "timeout" });
   });
 
-  test("Ctrl-C at the terminal (stop) or a new prompt settles the conversation's requests as answered there", async () => {
+  test("Ctrl-C at the terminal (stop) or a new prompt settles the conversation's requests as no longer waiting: Cursor asks only after the hold, so nothing was answered", async () => {
     const r = rig();
     await r.ask(shell("npm publish"));
     r.broker.settled({ conversation_id: "other", hook_event_name: "stop", status: "aborted" });
     assert.equal(r.replies.length, 0);
     r.broker.settled({ conversation_id: CONV, session_id: CONV, hook_event_name: "stop", status: "aborted" });
-    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "terminal" }]);
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "moved_on" }]);
     await r.ask(shell("make deploy", { tool_use_id: "t2" }));
     r.broker.settled({ conversation_id: CONV, hook_event_name: "beforeSubmitPrompt", prompt: "x" });
+    assert.deepEqual(r.replies.at(-1), { v: 1, decision: null, why: "moved_on" });
     assert.equal(r.replies.length, 2);
+    // The conversation's end is the session ending.
+    await r.ask(shell("make test", { tool_use_id: "t3" }));
+    r.broker.settled({ conversation_id: CONV, session_id: CONV, hook_event_name: "sessionEnd", reason: "user_close" });
+    assert.deepEqual(r.replies.at(-1), { v: 1, decision: null, why: "session_end" });
   });
 
   test("the call's own result or failure settles it, by its tool_use_id; another call's does not", async () => {
@@ -305,7 +310,7 @@ describe("the Cursor hook program over the real socket", () => {
       const s = runCursorHook("settled", approvalSocketFile(state), { conversation_id: CONV, hook_event_name: "stop", status: "aborted" });
       assert.equal((await s.exited).code, 0);
       assert.deepEqual(await h.exited, { code: 0, out: "" });
-      assert.equal(r.emitted.at(-1)!.data.by, "terminal");
+      assert.equal(r.emitted.at(-1)!.data.by, "moved_on");
     } finally { await close(); }
   });
 

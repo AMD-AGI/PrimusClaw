@@ -870,7 +870,8 @@ release version, and its `appVersion` stays `latest`.
   rewritten yet, in a Claude Code that read it at its start) is a `timeout` too, and one that goes away sooner (the person's answer interrupted
   the turn, someone typed where Codex asked, it was killed) says nothing of an answer: the card is `moved_on`, "no longer waiting", and the audit
   line `approval_withdrawn` says `waited_ms` and, for a hook that went away, `cause: "hook_gone"`; `terminal`, "answered in the terminal", is now
-  said only of a call that ran (`PostToolUse`); (3) a call that failed (Claude Code's `PostToolUseFailure`, Cursor's `postToolUseFailure`) is
+  said only of a call that ran (`PostToolUse`; Cursor's `afterShellExecution` and `afterMCPExecution`), no longer of a Cursor Ctrl-C or new prompt
+  during its hold (`moved_on`) or of the end of its session (`session_end`); (3) a call that failed (Claude Code's `PostToolUseFailure`, Cursor's `postToolUseFailure`) is
   `moved_on` as well: it may have been allowed at the terminal and failed after, or failed or been refused without anyone being asked, and the
   event does not say which; (4) for a conversation open in a tmux pane,
   a question that stays on its screen for 10 seconds while no card of that conversation waits on the phone (nor the end of one still on its way
