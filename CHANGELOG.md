@@ -859,6 +859,26 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw: the assistant's router answers about the user's own live data, and about a change their role refuses, from rules of its own and
+  from the platform knowledge skill's notes. In the 12-20 evaluation after Claw 0.7.8, "my running tasks" was answered with every task of
+  the workspaces the user can see and the names of the other users (3 of 3 tries), a node type's 8 GPUs was said to be a workspace's free
+  GPUs (5 of 6), and a privileged run and a highest-priority run were each started as a work item that sent the user a confirmation card
+  for a request their role is refused (4 of 4). Now (1) the read section (`router-read-v20`) says that "my ..." is the asking user's own
+  (read who the user is with the server's own whoami or self read, filter by that identity, say "none" when none), with other people's
+  names, counts and items left out unless the user asked about them (a group the user names, such as "my team's jobs", is answered as that
+  group); that what is free or left is the remainder the thing's own record reports, never a per-unit figure of a node type; and that a
+  change the user may not make because it needs a permission or role they lack is answered with what it needs, who can grant it and what
+  they can do instead, never started (the rule to call `work_create` before any lookup gives way to it: the user's role is read first, and
+  the item starts only after they confirm); (2) with `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` set, the knowledge section (`router-knowledge-v3`)
+  and the per-message skill list send the router to the skill's index before any lookup of the platform's data and before any change it
+  would start, not only for a how-to question, because the index can carry the skill's notes on that platform's tools (which tool and
+  field, which change needs which grant, the words of its screens). Those names stay in the operator's skill, not in this repository; the
+  router follows a note over its own reading of a tool's description, checks the user's own record for a grant before a change that needs
+  one, and does not send the user to a console screen an entry says does not show a thing. Two costs of (2): a question that needs a
+  lookup reads the index in a step before it (one more model round), and a user who does hold a grant a change needs is asked to confirm
+  in words before the item starts, because the lookup that showed their role closes the turn to starting work. No setting, schema or
+  protocol change. Part (1) applies to every deployment whose router has lookups, with or without a knowledge skill; part (2) only where
+  the setting is on, and a skill with no such notes then costs only the extra step. See `claw/docs/platform-defaults.md`.
 - Connector: an approval card that nobody answers for an hour is no longer told to its owner as "answered in the terminal", and a dialog left
   on the terminal once its card is gone is no longer forgotten. The hook that waits for a card was given the card's own hour as its `timeout`,
   so Claude Code stopped it a moment before the connector's timer ended the card (3599.8 s after the card was made, twice in one day), the
