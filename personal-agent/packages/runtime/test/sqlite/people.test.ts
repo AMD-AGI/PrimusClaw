@@ -161,6 +161,34 @@ test("held events taken apart: a test that throws takes nothing, and nothing the
   );
 });
 
+test("held events taken apart: a delete that fails takes none of them, and an id that is a number is taken as its text", () => {
+  const opened = openFileTestStore();
+  const { store, raw } = opened;
+  try {
+    const held = store.held;
+    held.holdEvent("aad-a", { event_id: 2, ask: true });
+    held.holdEvent("aad-a", { event_id: "a2", ask: true });
+    held.holdEvent("aad-a", { event_id: "a3", ask: false });
+    // (the file refuses the delete of one of them: the other must not have been deleted before it)
+    raw.exec(
+      "CREATE TRIGGER refuse_a2 BEFORE DELETE ON held_events WHEN OLD.event_id = 'a2' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    );
+    const asks = (e: Readonly<Record<string, unknown>>) => e["ask"] === true;
+    assert.throws(() => held.takeHeldWhere("aad-a", asks), /refused/);
+    raw.exec("DROP TRIGGER refuse_a2");
+    assert.deepEqual(
+      held.takeHeldWhere("aad-a", asks).map((e) => e["event_id"]),
+      [2, "a2"],
+    );
+    assert.deepEqual(
+      held.takeHeld("aad-a").map((e) => e["event_id"]),
+      ["a3"],
+    );
+  } finally {
+    opened.close();
+  }
+});
+
 test("the member directory knows people by their channel id and keeps a known address", () => {
   const { store, clock } = openTestStore();
   const members = store.members;

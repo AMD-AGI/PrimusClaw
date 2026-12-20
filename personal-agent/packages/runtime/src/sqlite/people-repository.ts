@@ -219,8 +219,15 @@ export class SqliteHeldEventRepository implements HeldEventRepository {
       taken.push(event);
       ids.push(col.str(row, "event_id"));
     }
-    // (deleted only once every event was judged: a `wanted` that throws takes nothing)
-    for (const id of ids) this.ctx.db.run("DELETE FROM held_events WHERE aad_id = ? AND event_id = ?", userId, id);
+    // (deleted only once every event was judged, so a `wanted` that throws takes nothing, and by one statement, so that a delete
+    // that fails takes none of them: what was taken is what the caller got)
+    if (ids.length) {
+      this.ctx.db.run(
+        "DELETE FROM held_events WHERE aad_id = ? AND event_id IN (SELECT value FROM json_each(?))",
+        userId,
+        JSON.stringify(ids),
+      );
+    }
     return taken;
   }
 }
