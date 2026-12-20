@@ -851,16 +851,20 @@ func (c *SafeWorkloadCreator) waitRunning(ctx context.Context, name, workspace s
 const workloadRefusalLimit = 1024
 
 // deniedByAdmission reports whether err is an admission webhook of the cluster
-// denying the Workload with a client error. The same Workload is denied the
-// same way on every create.
+// denying the Workload with 400, 403 or 422. The same Workload is denied the
+// same way on every create. A webhook that answers with another code (429, or
+// a 5xx) is saying try again.
 func deniedByAdmission(err error) bool {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
 		return false
 	}
-	code := status.Status().Code
-	return code >= http.StatusBadRequest && code < http.StatusInternalServerError &&
-		strings.Contains(status.Status().Message, "denied the request")
+	switch status.Status().Code {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity:
+		message := status.Status().Message
+		return strings.Contains(message, "admission webhook") && strings.Contains(message, "denied the request")
+	}
+	return false
 }
 
 // workloadRefusal is the API server's refusal of the sandbox Pod, as the

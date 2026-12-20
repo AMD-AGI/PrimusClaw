@@ -28,13 +28,15 @@ import (
 // itself, and the daemon mark only when the caller holds the privileged verb.
 func TestWorkloadObjectCarriesDockerInPod(t *testing.T) {
 	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	// The keys SaFE reads, spelled out: they are its contract, not this package's.
+	const requestKey, markKey = "primus-safe.workload.docker.in.pod", "primus-safe.workload.docker.in.pod.authorized"
 	cases := map[string]struct {
 		request, authorized bool
 		want                map[string]string
 	}{
 		"off":        {want: map[string]string{}},
-		"requested":  {request: true, want: map[string]string{dockerInPodAnnotation: "true"}},
-		"authorized": {request: true, authorized: true, want: map[string]string{dockerInPodAnnotation: "true", dockerInPodAuthorizedAnnotation: "true"}},
+		"requested":  {request: true, want: map[string]string{requestKey: "true"}},
+		"authorized": {request: true, authorized: true, want: map[string]string{requestKey: "true", markKey: "true"}},
 		"mark alone": {authorized: true, want: map[string]string{}},
 	}
 	for name, tc := range cases {
@@ -47,7 +49,7 @@ func TestWorkloadObjectCarriesDockerInPod(t *testing.T) {
 				t.Fatal(err)
 			}
 			annotations := obj.GetAnnotations()
-			for _, key := range []string{dockerInPodAnnotation, dockerInPodAuthorizedAnnotation} {
+			for _, key := range []string{requestKey, markKey} {
 				if got, set := annotations[key]; got != tc.want[key] || set != (tc.want[key] != "") {
 					t.Fatalf("annotation %s = %q (set %v), want %q", key, got, set, tc.want[key])
 				}
@@ -177,6 +179,8 @@ func TestWorkloadDeniedByAdmissionIsARefusedCreate(t *testing.T) {
 	}{
 		"webhook forbids":        {fail: webhook(http.StatusForbidden, metav1.StatusReasonForbidden), refused: true},
 		"webhook bad request":    {fail: webhook(http.StatusBadRequest, metav1.StatusReasonBadRequest), refused: true},
+		"webhook invalid":        {fail: webhook(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid), refused: true},
+		"webhook asks to retry":  {fail: webhook(http.StatusTooManyRequests, metav1.StatusReasonTooManyRequests)},
 		"webhook internal error": {fail: webhook(http.StatusInternalServerError, metav1.StatusReasonInternalError)},
 		"access control": {fail: apierrors.NewForbidden(schema.GroupResource{Group: workloadGVR.Group, Resource: workloadGVR.Resource},
 			"sbx-1", errors.New("the service account may not create workloads"))},
