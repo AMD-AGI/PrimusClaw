@@ -18,6 +18,11 @@ import test from "node:test";
 const { parseKnowledgeSkills, KNOWLEDGE_SKILLS_MAX } = await import("../src/assistant/knowledge-setting.js");
 const { describeFault, docSources, docTitle, knowledgePages, DOC_SOURCES_MAX, DOC_URL_MAX } = await import("../src/assistant/knowledge.js");
 const prompts = await import("../src/assistant/prompts.js");
+const { TOOL_CATALOG } = await import("@claw/protocol");
+
+/** The names of the tools of every catalogued server (`mcp-tool-catalog.ts`): the platforms' own names, which the public prompt does not carry in its own words. */
+const CATALOG_TOOLS: ReadonlySet<string> = new Set(Object.values(TOOL_CATALOG).flatMap((server) => Object.keys(server.tools)));
+const catalogNamesIn = (text: string): string[] => [...new Set((text.match(/[A-Za-z0-9_]+/g) ?? []).filter((word) => CATALOG_TOOLS.has(word)))];
 
 const DOCS = "https://docs.example.com/guide/";
 
@@ -174,8 +179,13 @@ test("KT6 the section sends the router to the index's notes before a lookup of t
   assert.equal(prompts.renderRouterKnowledgeSection({ cite: false }).match(/The index also holds the skill's notes/g)?.length, 1, "with or without citing");
   // The prompt's claim that a lookup closes the turn to starting work is the code's: work_create is refused after a read, knowledge_read is not.
   assert.ok(!readTools.AFTER_READ_TOOLS.includes("work_create"), "a lookup closes the turn to work_create");
-  // No platform's own names in the public prompt: the notes live in the operator's skill.
-  assert.doesNotMatch(section, /SaFE|workload_list|user_self|availQuota|flavor_avail|workload\/privileged|high-priority/);
+  // No platform's own tool names in the section, with or without citing: the notes live in the operator's skill.
+  assert.deepEqual(catalogNamesIn(section), []);
+  assert.deepEqual(catalogNamesIn(prompts.renderRouterKnowledgeSection({ cite: false, help: "ask in the chat" })), []);
+  // The check reads the catalog, so it finds a name in a text: it is not a pattern that matches nothing.
+  const [sample] = CATALOG_TOOLS;
+  assert.ok(sample && CATALOG_TOOLS.size > 50);
+  assert.deepEqual(catalogNamesIn(`call ${sample} now`), [sample]);
 });
 
 test("KT7 the read section: \"my ...\" is the asking user's own, no other person is named, a remainder is not a per-unit figure, a change the user may not make is not started", async () => {
@@ -185,10 +195,12 @@ test("KT7 the read section: \"my ...\" is the asking user's own, no other person
     /A list that is not so narrowed is everyone's, and its total is never "yours"\. Say how many are theirs \(none, when none are\) and leave other people's names, counts and items out of the answer: a name from a list or a result is said only when the user asked about that person\./,
     /- Say a number as what its field means\. What is free, left or available of a workspace, a quota or a project is the remaining amount that thing's own record reports, never a size or per-unit figure of a node type or a catalogue entry \(a type's 8 GPUs is not 8 free GPUs in a workspace\)\./,
     /read the record that has the remainder before you say how much is free or whether something fits; and when you cannot, say what the figure is, not that it is what is free\./,
+    // A group the user names is the scope they asked for: the nearest case "my ..." must leave alone.
+    /A group the user names \(my team's jobs, 我们组的任务, my workspace's\) is the scope they asked for: answer for the group, not narrowed to the user, and name its members only when asked\./,
     /Start the item when they ask for the change, except one you know the user may not make because it needs a permission or role they lack: that is answered with the refusal \(what it needs, who can grant it, what they can do instead\), never started and never put to them on a card\./,
   ]) assert.match(system, rule);
   assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v20");
   // The rules are the read section's: a turn with no lookups has none of them, and the section holds no platform's own names.
   assert.doesNotMatch(prompts.renderRouterPrompt(), /Say a number as what its field means/);
-  assert.doesNotMatch(prompts.ROUTER_OWN_SCOPE_RULE + prompts.ROUTER_REMAINDER_RULE, /SaFE|workload_list|user_self|availQuota|flavor_avail/);
+  assert.deepEqual(catalogNamesIn(prompts.ROUTER_OWN_SCOPE_RULE + prompts.ROUTER_REMAINDER_RULE), []);
 });

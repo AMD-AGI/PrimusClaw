@@ -865,7 +865,7 @@ release version, and its `appVersion` stays `latest`.
   (5 of 6 tries), and a privileged run and a highest-priority run were each started as a work item that sent the user a confirmation card
   for a request their role is refused (4 of 4). Now (1) the read section (`router-read-v20`) says that "my ..." is the asking user's own
   (read who the user is with the server's own whoami or self read, filter by that identity, say "none" when none) and that the names,
-  counts and items of other people are left out unless the user asked about them, that what is free or left is the remainder the thing's own
+  counts and items of other people are left out unless the user asked about them (a group the user names, such as "my team's jobs", is answered as that group), that what is free or left is the remainder the thing's own
   record reports and never a per-unit figure of a node type, and that a change the user may not make because it needs a permission or role
   they lack is answered with what it needs, who can grant it and what they can do instead, never started; (2) with
   `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` set, the knowledge section (`router-knowledge-v3`) and the per-message skill list send the router to the

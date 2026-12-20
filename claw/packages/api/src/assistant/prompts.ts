@@ -354,13 +354,15 @@ export const ROUTER_SECRETS_RULE = "- Secrets never go through this chat. A key,
  * What a router turn does with "my ..." and with a figure for what is left (router-read-v20). A list a tool returns for everyone it can
  * see (a workspace's workloads) is not "mine", and the names in it are other people's: on 12-20 all three tries at "my running tasks"
  * counted the whole workspace and named the other users. The sentence asks the router to narrow by the user's own identity, which the
- * server's own tool for it gives, and to leave other people out; what that tool is called, and which field a server's remainder is in,
- * is a deployment's to say in its platform knowledge notes (`knowledge.ts`), not this file's.
+ * server's own tool for it gives, and to leave other people out, except where the user names a group (my team's jobs): that question is
+ * about the group. What that tool is called, and which field a server's remainder is in, is a deployment's to say in its platform
+ * knowledge notes (`knowledge.ts`), not this file's.
  */
 export const ROUTER_OWN_SCOPE_RULE = "- \"My ...\" (my workloads, my jobs, 我的任务, what I have running) is the asking user's own, never the whole of a list that a tool returns for "
   + "everyone it can see: read who the user is with the server's own tool for that (a whoami or self read), and list or count with that identity in the tool's "
   + "user filter, or keep only the rows they own. A list that is not so narrowed is everyone's, and its total is never \"yours\". Say how many are theirs (none, "
-  + "when none are) and leave other people's names, counts and items out of the answer: a name from a list or a result is said only when the user asked about that person.";
+  + "when none are) and leave other people's names, counts and items out of the answer: a name from a list or a result is said only when the user asked about that person. "
+  + "A group the user names (my team's jobs, 我们组的任务, my workspace's) is the scope they asked for: answer for the group, not narrowed to the user, and name its members only when asked.";
 
 /** A number is said as what its field means: the remainder of a workspace or a quota is not a per-unit figure of a type (router-read-v20). */
 export const ROUTER_REMAINDER_RULE = "- Say a number as what its field means. What is free, left or available of a workspace, a quota or a project is the remaining amount that "
