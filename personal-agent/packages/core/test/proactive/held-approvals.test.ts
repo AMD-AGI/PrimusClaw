@@ -402,3 +402,34 @@ it("the line for requests that ran out is said last: a failure before it holds e
   ]);
   assert.deepEqual(w.store.held.usersWithHeld(), []);
 });
+
+it("a release whose own read of the store fails holds everything again: nothing taken is lost", async () => {
+  const w = night();
+  await push(w, needsYou(w, "act-1", 600)); // (runs out at 23:15: sorting looks for its card)
+  await push(w, taskApproval(w, "tu-1", 3600));
+  advanceSeconds(w.clock, 30 * 60);
+  writes(w);
+  const { store } = w;
+  const busy = Object.create(store.remotePermissions, {
+    getRemotePermission: {
+      value: () => {
+        throw new Error("the store is busy");
+      },
+    },
+  }) as ProactiveDeps["store"]["remotePermissions"];
+  const reading: ProactiveDeps["store"] = {
+    now: () => store.now(),
+    prefs: store.prefs,
+    held: store.held,
+    references: store.references,
+    approvals: store.approvals,
+    remotePermissions: busy,
+    remoteState: store.remoteState,
+    turns: store.turns,
+    links: store.links,
+    assistantCards: store.assistantCards,
+  };
+  await assert.rejects(() => releaseWith(w, { store: reading }).releaseApprovals(ALICE), /the store is busy/);
+  assert.deepEqual(shown(w.surface.outbox), []);
+  assert.deepEqual(heldIds(w), ["say-act-1", "ap-tu-1"]);
+});

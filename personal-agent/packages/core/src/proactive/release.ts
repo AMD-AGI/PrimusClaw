@@ -91,9 +91,9 @@ export class Release {
   }
 
   private async deliver(userId: string, reference: JsonObject, events: readonly JsonObject[]): Promise<void> {
-    const sorted = this.sort(events);
     try {
-      await this.sendAll(userId, reference, sorted);
+      // (sorting reads the store too: a read that fails here holds everything again, like a send that fails)
+      await this.sendAll(userId, reference, this.sort(events));
     } catch (error) {
       for (const event of events) this.deps.store.held.holdEvent(userId, event);
       throw error;
