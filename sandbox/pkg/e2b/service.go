@@ -508,15 +508,7 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 			return deny(err)
 		}
 	}
-	// Docker in Pod needs no permission where the workspace has external capacity.
-	// Elsewhere SaFE runs a Docker daemon for it, which takes the privileged verb:
-	// the Workload is marked when the caller holds it, and SaFE admission decides.
 	plan.docker = body.wantsDockerInPod()
-	if plan.docker && who.owner {
-		if plan.dockerAuth, err = s.grants.HoldsPrivileged(ctx, who.token, plan.workspace); err != nil {
-			return deny(err)
-		}
-	}
 	if plan.cluster, err = planCluster(plan.tpl, body); err != nil {
 		return deny(err)
 	}
@@ -561,6 +553,14 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 	if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
 		return deny(grant.Op(http.StatusForbidden, "timeout_not_allowed",
 			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(snap.MaxSandboxSeconds, 10)))
+	}
+	// Docker in Pod needs no permission where the workspace has external capacity.
+	// Elsewhere SaFE runs a Docker daemon for it, which takes the privileged verb:
+	// the Workload is marked when the caller holds it, and SaFE admission decides.
+	if plan.docker && who.owner {
+		if plan.dockerAuth, err = s.grants.HoldsPrivileged(ctx, who.token, plan.workspace); err != nil {
+			return deny(err)
+		}
 	}
 	return plan, nil
 }

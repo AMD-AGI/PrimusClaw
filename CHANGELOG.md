@@ -546,6 +546,11 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Sandbox: an E2B create whose SaFE Workload an admission webhook of the cluster denies with a client error returns
+  `422 sandbox_refused` with the webhook's reason, and the sandbox of an asynchronous create ends with
+  `sandbox_refused: ...`; it was `500 sandbox_create_failed`. Any other failure to create the Workload stays
+  `500 sandbox_create_failed`. No peer version is needed.
+
 - Claw: the assistant's router prompt, `router-read-v19`. A read the tool catalog keeps from the router (`notForRouter`: the user's API keys
   and secrets by name, a bulk export) is handed to a work item with `work_create` instead of being answered "I cannot read it"; an API
   key is never created for the user through the chat or an item (a key is shown once, and the conversation, which a group may read, would

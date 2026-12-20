@@ -5,7 +5,9 @@ package workloadmanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -247,6 +249,9 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	if err != nil {
 		if secretName != "" {
 			_ = c.deleteSigningSecret(context.WithoutCancel(ctx), secretName)
+		}
+		if deniedByAdmission(err) {
+			return nil, fmt.Errorf("%w: workload %s: %v", e2b.ErrCreateRefused, name, err)
 		}
 		return nil, fmt.Errorf("create workload: %w", err)
 	}
@@ -844,6 +849,19 @@ func (c *SafeWorkloadCreator) waitRunning(ctx context.Context, name, workspace s
 
 // workloadRefusalLimit bounds the refusal text returned to the caller.
 const workloadRefusalLimit = 1024
+
+// deniedByAdmission reports whether err is an admission webhook of the cluster
+// denying the Workload with a client error. The same Workload is denied the
+// same way on every create.
+func deniedByAdmission(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	code := status.Status().Code
+	return code >= http.StatusBadRequest && code < http.StatusInternalServerError &&
+		strings.Contains(status.Status().Message, "denied the request")
+}
 
 // workloadRefusal is the API server's refusal of the sandbox Pod, as the
 // sandbox controller published it (SandboxPodCreateRefusedPrefix) and SaFE

@@ -15,12 +15,14 @@ import (
 )
 
 // privilegedAuthz adds the privileged review to fakeAuthz. holders are
-// "<subject>/<workspace>" pairs that hold the privileged verb.
+// "<subject>/<workspace>" pairs that hold the privileged verb; everyone makes
+// every subject a holder.
 type privilegedAuthz struct {
 	*fakeAuthz
-	holders map[string]bool
-	err     error
-	asked   int
+	holders  map[string]bool
+	everyone bool
+	err      error
+	asked    int
 }
 
 func (p *privilegedAuthz) CanUsePrivileged(_ context.Context, tok identity.Token, ws string) (bool, error) {
@@ -28,7 +30,7 @@ func (p *privilegedAuthz) CanUsePrivileged(_ context.Context, tok identity.Token
 	if p.err != nil {
 		return false, p.err
 	}
-	return p.holders[tok.Subject+"/"+ws], nil
+	return p.everyone || p.holders[tok.Subject+"/"+ws], nil
 }
 
 // dockerPlane builds an identity-key plane for alice (u-1, workspace lab) with the given privileged review.
@@ -74,17 +76,35 @@ func TestDockerInPodReachesTheRunner(t *testing.T) {
 	}
 }
 
-// A grant key's create carries the Docker in Pod request without the daemon mark.
+// A grant key's create carries the Docker in Pod request without the daemon mark,
+// and without a privileged review, even where every review would allow.
 func TestDockerInPodOfAGrantKeyIsNotMarked(t *testing.T) {
-	svc, runner, keys := testPlane(t, 600, []int32{1}, 4)
+	az := &privilegedAuthz{fakeAuthz: defaultAuthz(), everyone: true}
+	svc, runner, keys := testPlaneConfigured(t, 600, []int32{1}, 4, `{"acceptedEnvs":["FOO"],"inputs":["/in"],"outputs":["/out"]}`,
+		[]string{"pool-gpu-2"}, func(o *grant.Options) {
+			o.Authz = az
+			o.ReviewOwner = true
+		})
 	if _, _, err := svc.Create(context.Background(), keys["measurement"], CreateBody{TemplateID: "ar-01ja-runner-g1", DockerInPod: true}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	if len(runner.created) != 1 {
 		t.Fatalf("runner calls = %d", len(runner.created))
 	}
-	if req := runner.created[0]; !req.DockerInPod || req.DockerDaemonAllowed {
-		t.Fatalf("dockerInPod=%v authorized=%v, want true false", req.DockerInPod, req.DockerDaemonAllowed)
+	if req := runner.created[0]; !req.DockerInPod || req.DockerDaemonAllowed || az.asked != 0 {
+		t.Fatalf("dockerInPod=%v authorized=%v reviews=%d, want true false 0", req.DockerInPod, req.DockerDaemonAllowed, az.asked)
+	}
+}
+
+// A create the other checks refuse is refused without a privileged review.
+func TestDockerInPodReviewFollowsTheOtherChecks(t *testing.T) {
+	az := &privilegedAuthz{fakeAuthz: defaultAuthz(), holders: map[string]bool{"u-1/lab": true}}
+	plane, runner := dockerPlane(t, az)
+	if _, _, err := plane.Create(context.Background(), "ak-alice", CreateBody{TemplateID: "runner", DockerInPod: true, Timeout: -1}); err == nil {
+		t.Fatal("create succeeded with a negative timeout")
+	}
+	if az.asked != 0 || len(runner.created) != 0 {
+		t.Fatalf("reviews = %d, runner calls = %d, want 0 0", az.asked, len(runner.created))
 	}
 }
 

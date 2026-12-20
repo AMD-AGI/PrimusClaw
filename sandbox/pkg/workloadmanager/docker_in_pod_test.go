@@ -6,15 +6,18 @@ package workloadmanager
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
@@ -153,8 +156,58 @@ func TestDockerInPodIsRefusedWithEgressControl(t *testing.T) {
 	if !errors.Is(err, e2b.ErrCreateRefused) || !strings.Contains(err.Error(), "egress control") {
 		t.Fatalf("err = %v, want a refusal that names egress control", err)
 	}
-	list, listErr := dc.Resource(workloadGVR).Namespace("pool-gpu-2").List(context.Background(), metav1.ListOptions{})
+	list, listErr := dc.Resource(workloadGVR).List(context.Background(), metav1.ListOptions{})
 	if listErr != nil || len(list.Items) != 0 {
 		t.Fatalf("workloads = %d, err = %v; a refused create reached SaFE", len(list.Items), listErr)
+	}
+}
+
+// A Workload an admission webhook of the cluster denies is a refused create; any other
+// failure to create it is not.
+func TestWorkloadDeniedByAdmissionIsARefusedCreate(t *testing.T) {
+	webhook := func(code int32, reason metav1.StatusReason) error {
+		return &apierrors.StatusError{ErrStatus: metav1.Status{
+			Status: metav1.StatusFailure, Code: code, Reason: reason,
+			Message: `admission webhook "workload.example.com" denied the request: Docker in Pod requires the workload/privileged grant`,
+		}}
+	}
+	cases := map[string]struct {
+		fail    error
+		refused bool
+	}{
+		"webhook forbids":        {fail: webhook(http.StatusForbidden, metav1.StatusReasonForbidden), refused: true},
+		"webhook bad request":    {fail: webhook(http.StatusBadRequest, metav1.StatusReasonBadRequest), refused: true},
+		"webhook internal error": {fail: webhook(http.StatusInternalServerError, metav1.StatusReasonInternalError)},
+		"access control": {fail: apierrors.NewForbidden(schema.GroupResource{Group: workloadGVR.Group, Resource: workloadGVR.Resource},
+			"sbx-1", errors.New("the service account may not create workloads"))},
+		"unreachable": {fail: errors.New("connection refused")},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			scheme := k8sruntime.NewScheme()
+			if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			ci := testCodeInterpreter()
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ci).Build()
+			dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
+				workloadGVR: "WorkloadList",
+			})
+			dc.PrependReactor("create", workloadGVR.Resource, func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+				return true, nil, tc.fail
+			})
+			creator := NewSafeWorkloadCreator(dc, cl)
+			creator.SetIdentityAttester(staticAttester{token: "eyJ.identity"})
+			_, err := creator.Create(context.Background(), e2b.CreateRequest{
+				SandboxID: "sbx-7a9b9b693452f613877992145c818d29", TemplateID: ci.Name, Namespace: ci.Namespace, Role: "dev",
+				SessionID: "s-8f2a", Workspace: "pool-gpu-2", GrantID: "gr-1", Attestation: "eyJ.test", DockerInPod: true,
+			})
+			if err == nil || errors.Is(err, e2b.ErrCreateRefused) != tc.refused {
+				t.Fatalf("err = %v, refused = %v, want %v", err, errors.Is(err, e2b.ErrCreateRefused), tc.refused)
+			}
+			if tc.refused && !strings.Contains(err.Error(), "requires the workload/privileged grant") {
+				t.Fatalf("err = %v, want the webhook's reason", err)
+			}
+		})
 	}
 }

@@ -409,8 +409,9 @@ sbx = Sandbox.create(
 - The control plane passes the request to SaFE as the Workload annotation `primus-safe.workload.docker.in.pod`. It needs the SaFE Workload backend; `direct` refuses the create with `safe_backend_required`.
 - SaFE sets `DOCKER_HOST` in the sandbox container to the socket it mounts, unless the container already has a `DOCKER_HOST` from the template or the create.
 - In a workspace with external capacity, SaFE mounts the Docker socket the node provides for the Pod at `/var/run/docker.sock`. Any caller that may use the workspace may request it, with a SaFE API key or a grant key.
-- In any other workspace, SaFE runs a Docker daemon in the sandbox Pod, with its socket at `/var/run/dind/docker.sock`. The daemon takes the `privileged` verb on the workspace. For a SaFE API key whose user holds the verb, the control plane adds the Workload annotation `primus-safe.workload.docker.in.pod.authorized`, and SaFE checks the verb again at Workload admission. Without the annotation SaFE refuses the Workload and the create returns `500 sandbox_create_failed` with SaFE's reason. The control plane adds it only with the SubjectAccessReview turned on, and never for a grant key.
+- In any other workspace, SaFE runs a Docker daemon in the sandbox Pod, with its socket at `/var/run/dind/docker.sock`. The daemon takes the `privileged` verb on the workspace. For a SaFE API key whose user holds the verb, the control plane adds the Workload annotation `primus-safe.workload.docker.in.pod.authorized`, and SaFE checks the verb again at Workload admission. Without the annotation SaFE's admission denies the Workload and the create returns `422 sandbox_refused` with SaFE's reason. The control plane adds it only with the SubjectAccessReview turned on, and never for a grant key.
 - A template with `egressControl: true` refuses the create with `422 sandbox_refused`.
+- A refused create with `agent-sandbox.io/async` returns `202`, and the sandbox ends with `sandbox_refused: ...` as its end reason.
 - On a template of several roles, the request and the authorization annotation are written on the one Workload, and SaFE applies them to the Pods of every role.
 - On a cluster with the `sandbox-pod-guardrails` policy, the sandbox namespace must allow the hostPath `/var/run/docker.sock` in a workspace with external capacity, and be listed in the `privileged.namespaces` parameter in any other workspace, otherwise the Pod is refused. See [multi-cluster.md](./multi-cluster.md).
 
@@ -739,7 +740,7 @@ from e2b import Sandbox
 | 409    | `idempotency_request_mismatch` | A replay of the idempotency key differs from the first create |
 | 410    | `idempotency_key_spent` | Key already ended; the detail carries the reason  |
 | 500    | `sandbox_delete_failed` | The Workload delete failed; the sandbox is ended and a repeated `DELETE` deletes it again |
-| 422    | `sandbox_refused`       | The cluster refused the sandbox Pod (for example an admission webhook denied it); the detail carries the refusal. Retrying the same request fails the same way |
+| 422    | `sandbox_refused`       | The cluster refused the sandbox Pod or its SaFE Workload (for example an admission webhook denied it); the detail carries the refusal. Retrying the same request fails the same way |
 | 500    | `owner_policy_invalid`  | Owner policy was rejected; the cause is in the control plane log |
 | 503    | `owner_policy_not_applied` | Owner policy is missing or not applied yet     |
 | 503    | `pending_timeout`       | Sandbox was not running within the pending timeout |
