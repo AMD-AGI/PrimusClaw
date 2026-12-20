@@ -52,7 +52,7 @@ A patch release over [0.15.9](https://github.com/AMD-AGI/PrimusClaw/releases/tag
 
 ### Fixed
 
-- `@primusclaw/personal-agent`: a message whose text holds an angle-bracket placeholder (`<registry>`, `<id>`), as an answer about commands and paths writes them, showed no source card at all, because the worker read the placeholder as an HTML tag and so the text as one that makes a link, and a text that makes a link cites nothing. A placeholder (a `<` and an ASCII letter, then letters, digits, spaces and `_+-`, then `>`, at most 60 characters, whose first word is not `a` or `area`) is no link now, by the same rule as Claw's API (`claw-v0.7.8`); an address, a markdown link, a closing tag and a tag with an attribute (`<a href>` too) still are, and the text is never changed. Needs nothing of Claw: a Claw that sends no sources for such a text still shows no card. (#1084)
+- `@primusclaw/personal-agent`: a message whose text holds an angle-bracket placeholder (`<registry>`, `<id>`), as an answer about commands and paths writes them, showed no source card at all, because the worker read the placeholder as an HTML tag and so the text as one that makes a link, and a text that makes a link cites nothing. A placeholder (a `<` and an ASCII letter, then letters, digits, spaces and `_+-`, then `>`, at most 60 characters, whose first word is not `a` or `area`) is no link now, by the same rule as Claw's API (`claw-v0.7.8`); an address, a markdown link, a closing tag, an HTML tag with an attribute that has a value (`<a href=x>`) and the valueless `<a href>` (a link to the page it is on) still are, and the text is never changed. Needs nothing of Claw: a Claw that sends no sources for such a text still shows no card. (#1084)
 
 ## 0.15.9
 
