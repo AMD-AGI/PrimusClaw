@@ -396,7 +396,9 @@ Each entry also says, for a conversation a terminal holds open, what Claude Code
 `working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed" or
 "permission prompt", and `waiting_on`, the tool calls it has no result for as a phone card would say them, such as
 `Run: rm -rf $VICTIM/*` (several are joined by `; `), read from the end of that conversation's transcript with credentials masked,
-and absent when no call is unanswered). What a terminal is doing
+and absent when no call is unanswered). A conversation whose row does not say it waits, but whose tmux pane shows a question that no card
+waits on (a subagent's dialog, a process whose row cannot be read), is reported as waiting from the screen
+([A question left on the screen](#questions-asked-in-a-terminal-answered-from-the-chat)). What a terminal is doing
 is read from the registry rows of the processes of this machine whenever one of them has the conversation open (a row that can be
 checked: its process is there). The Claude config directory may be on a disk several machines or pods mount, and a pod that is deleted
 leaves the rows of its Claude Code processes behind, so a row of another pid domain, which cannot be checked, never says `working` or `waiting`
@@ -640,8 +642,13 @@ directory only you can enter).
 
 - **The terminal keeps asking.** Claude Code shows its own dialog while the hook waits (measured on 2.1.322). The first answer,
   in the terminal or in the chat, decides; the other is withdrawn. The card says it was answered in the terminal only when
-  the connector saw the call's own result (or Claude Code stopping the hook); when the agent's turn merely went on (a new prompt,
-  the turn's end) or the conversation ended, it says the request is no longer waiting. A
+  the connector saw the call run (its own result). When the call failed (it may have been allowed and then failed, or never asked about:
+  the event does not say), the hook went away (Claude Code stops it when the person interrupts the turn and when its time is up, Codex's
+  gives the question back to the terminal when someone types), the agent's turn merely went on (a new prompt, the turn's end), the
+  time ran out or the conversation ended, it says the request is no longer waiting. The hook may wait a minute longer than the card
+  does, so the connector's own timer ends the card (a hook that Claude Code stops when its time is up answers nothing, and the dialog
+  stays on the screen); one that goes away at the end of the card's time all the same, by an older entry in `settings.json` that the
+  connector has not rewritten yet, is a time-out as well. A
   connector that is not running, not connected, paused, or a question no card can carry (a multi-select question, more than
   four answers) leaves the question to the terminal at once.
 - **Subagents.** A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
@@ -680,6 +687,16 @@ directory only you can enter).
   in the audit log (`terminal_answer_send` before it, `terminal_answer` after, with the request, the answer and the result, never the
   command). It types nothing else, ever. On by default; `terminal_answer = false` at the top of `agents.toml` turns it off, and so does
   `terminal_input = false` on the agent that reads that Claude config directory.
+- **A question left on the screen.** When a card ends and Claude Code's own dialog is still on the terminal's screen (the hour is up, the
+  agent's turn went on, the hook was stopped), nothing in the chat says that the terminal still waits for you, and Claude Code does
+  not say it either for a subagent's dialog or for a process whose registry row cannot be read. For a conversation open in a tmux pane
+  (the same condition as typing into it, so `terminal_input = false` turns this off too) the connector reads the pane every few seconds
+  (`tmux capture-pane`, read only, never a key; at most eight panes in one pass, the ones read longest ago first) and, once a question
+  has stood on the screen for 10 seconds with no card of that conversation waiting on the phone (nor the end of one still on its way to
+  Claw: until Claw has it, it counts the card as unanswered and would skip the wait for good), reports the conversation as waiting (`activity: "waiting"`, `waiting_for` "permission prompt" or
+  "input needed", and as `waiting_on` the question in one line with credentials masked and paths cut to their last part, as when a
+  message is queued behind it), until the question is gone. Claw then tells you once, after a minute, that the terminal waits for you.
+  A registry row that already says it waits is Claude Code's own word, and its pane is not read.
 - **Nothing is approved unseen.** A card carries the request whole (credentials masked). One too long for that (over 12 KB
   as JSON) is shown cut and offers only the options that turn it down; it is approved at the terminal.
 - **Which conversations.** Only sessions with a person at the terminal. The folder must be inside the roots of the agent that
