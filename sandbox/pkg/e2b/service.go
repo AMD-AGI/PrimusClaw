@@ -1039,6 +1039,11 @@ func (s *Service) list(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	if err != nil {
 		return ListResponse{}, err
 	}
+	return s.listFor(ctx, who, metadataQuery, state, nextToken, limit, pending)
+}
+
+// listFor is the page of the sandboxes who lists.
+func (s *Service) listFor(ctx context.Context, who caller, metadataQuery, state, nextToken string, limit int, pending bool) (ListResponse, error) {
 	grantID, role := who.grantID, who.role
 	want, err := parseMetadataQuery(metadataQuery)
 	if err != nil {
@@ -1142,6 +1147,12 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	if err != nil {
 		return err
 	}
+	return s.kill(ctx, grantID, ref)
+}
+
+// kill ends the sandbox ref of the record grantID as Kill describes.
+func (s *Service) kill(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error {
+	sandboxID := ref.ID
 	if s.runner == nil {
 		return grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", "runner is not configured")
 	}

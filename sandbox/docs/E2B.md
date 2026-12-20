@@ -117,8 +117,10 @@ A sandbox key is a key an account issues for one task. It creates sandboxes as t
 | POST   | `/ext/v1/keys`           | `201` with the key; `key` is in this answer only                         |
 | GET    | `/ext/v1/keys`           | `200` with a JSON array of the caller's keys, without `key`              |
 | DELETE | `/ext/v1/keys/{id}`      | `204`; the key is revoked and its sandboxes are ended; `404 key_not_found` for a key of another account |
+| GET    | `/ext/v1/keys/{id}/sandboxes` | `200` with a JSON array of the sandboxes of the key, with the query and pages of `GET /ext/v1/sandboxes` |
+| DELETE | `/ext/v1/keys/{id}/sandboxes/{sandboxID}` | `204`; the sandbox is ended as `DELETE /sandboxes/{sandboxID}` ends it; `404 sandbox_not_found` for a sandbox the key does not hold |
 
-The three routes take a SaFE API key. A grant key and a sandbox key get `403 keys_not_allowed`.
+These routes take a SaFE API key. A grant key and a sandbox key get `403 keys_not_allowed`.
 
 ```bash
 curl -s -X POST "$E2B_API_URL/ext/v1/keys" -H "X-API-Key: $SAFE_API_KEY" -H 'Content-Type: application/json' -d '{
@@ -173,7 +175,7 @@ A create with a sandbox key:
 - is checked against the account again: the SaFE API key that issued the sandbox key must still be active for the same account (`403 platform_key_rejected`) and the account must still be able to use the workspace (`403 user_not_in_workspace`). Deleting that API key, or removing the account from the workspace, stops every sandbox key issued with it from creating.
 - creates the Workload as the issuing account, with that account's identity assertion.
 
-A sandbox key lists, reads, connects to, extends and kills only the sandboxes it created. The issuing account does not see them in its own list; it reads their count on `GET /ext/v1/keys` and ends them with `DELETE /ext/v1/keys/{id}`. At `expiresAt` the key stops working and its sandboxes are ended; a revoked or expired key stays in the list until a day after its `expiresAt`. A sandbox key is refused on `/ext/v1/templates` and `/v1`, and SaFE does not accept it.
+A sandbox key lists, reads, connects to, extends and kills only the sandboxes it created. The issuing account does not see them in its own list; it reads their count on `GET /ext/v1/keys`, lists them with `GET /ext/v1/keys/{id}/sandboxes`, ends one with `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}` and ends them all with `DELETE /ext/v1/keys/{id}`. It does not read, connect to or extend them. At `expiresAt` the key stops working and its sandboxes are ended; a revoked or expired key stays in the list until a day after its `expiresAt`. A sandbox key is refused on `/ext/v1/templates` and `/v1`, and SaFE does not accept it.
 
 The SaFE API key that issues a sandbox key is stored with the key record, encrypted with `GRANT_DATA_KEY`, as the platform key of a Claw grant is, and is removed when the sandbox key is revoked or expires. The `SandboxGrant` CRD in `deploy/crds/runtime/` carries the `sandboxKey` field the record uses; apply it before the control plane that issues keys.
 

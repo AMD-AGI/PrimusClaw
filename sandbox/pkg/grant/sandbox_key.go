@@ -217,15 +217,21 @@ func (s *Service) ListSandboxKeys(ctx context.Context, userID string) ([]Sandbox
 // RevokeSandboxKey revokes the sandbox key id of userID and ends its sandboxes. It returns the
 // number of sandboxes still being reclaimed. A key of another account is 404 key_not_found.
 func (s *Service) RevokeSandboxKey(ctx context.Context, userID, id string) (int, error) {
-	g, err := s.get(ctx, id)
-	if IsReason(err, "grant_not_found") || (err == nil && (g.Spec.SandboxKey == nil || g.Spec.Owner.UserID != userID)) {
-		return 0, opErr(http.StatusNotFound, "key_not_found", id)
-	}
-	if err != nil {
+	if err := s.CheckSandboxKey(ctx, userID, id); err != nil {
 		return 0, err
 	}
 	out, err := s.Revoke(ctx, id)
 	return out.Remaining, err
+}
+
+// CheckSandboxKey confirms that id is the record of a sandbox key of userID, in any state. A
+// record of another account, and one that is not a sandbox key, is 404 key_not_found.
+func (s *Service) CheckSandboxKey(ctx context.Context, userID, id string) error {
+	g, err := s.get(ctx, id)
+	if IsReason(err, "grant_not_found") || (err == nil && (g.Spec.SandboxKey == nil || g.Spec.Owner.UserID != userID)) {
+		return opErr(http.StatusNotFound, "key_not_found", id)
+	}
+	return err
 }
 
 // CheckSandboxKeyOwner confirms that the credential sealed in the record of a sandbox key is still

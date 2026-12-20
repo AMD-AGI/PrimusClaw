@@ -117,6 +117,43 @@ func (s *Service) DeleteKey(ctx context.Context, apiKey, id string) error {
 	return err
 }
 
+// keyRecord resolves the sandbox key id of the account of apiKey as the caller
+// that holds its sandboxes. A key of another account is 404 key_not_found.
+func (s *Service) keyRecord(ctx context.Context, apiKey, id string) (caller, error) {
+	who, err := s.keyIssuer(ctx, apiKey)
+	if err != nil {
+		return caller{}, err
+	}
+	if err := s.grants.CheckSandboxKey(ctx, who.userID, id); err != nil {
+		return caller{}, err
+	}
+	return caller{grantID: id, role: s.grants.OwnerRole()}, nil
+}
+
+// ListKeySandboxes returns the sandboxes of the sandbox key id of the account
+// of apiKey, with the filters and pages of ListExtended.
+func (s *Service) ListKeySandboxes(ctx context.Context, apiKey, id, metadataQuery, state, nextToken string, limit int) (ListResponse, error) {
+	held, err := s.keyRecord(ctx, apiKey, id)
+	if err != nil {
+		return ListResponse{}, err
+	}
+	return s.listFor(ctx, held, metadataQuery, state, nextToken, limit, true)
+}
+
+// KillKeySandbox ends a sandbox of the sandbox key id of the account of apiKey
+// as Kill does. A sandbox the key does not hold is 404 sandbox_not_found.
+func (s *Service) KillKeySandbox(ctx context.Context, apiKey, id, sandboxID string) error {
+	held, err := s.keyRecord(ctx, apiKey, id)
+	if err != nil {
+		return err
+	}
+	ref, err := s.grants.Sandbox(ctx, held.grantID, held.role, sandboxID)
+	if err != nil {
+		return err
+	}
+	return s.kill(ctx, held.grantID, ref)
+}
+
 // keyResponse renders a sandbox key without its secret.
 func keyResponse(view grant.SandboxKeyView) KeyResponse {
 	out := KeyResponse{

@@ -132,6 +132,105 @@ func TestSandboxKeyLifecycle(t *testing.T) {
 	}
 }
 
+// TestSandboxKeySandboxes checks that the account of a sandbox key lists the
+// sandboxes of the key and ends one of them, that another account and a
+// sandbox key do neither, and that a sandbox of another key is not reached
+// through the key.
+func TestSandboxKeySandboxes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	plane, runner, _, _, _ := keyPlane(t, nil)
+	ctx := context.Background()
+	key := issueKey(t, plane, KeyBody{Name: "ticket-1"})
+	other := issueKey(t, plane, KeyBody{Name: "ticket-2"})
+	first, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Metadata: map[string]string{"ticket": "t-1"}})
+	if err != nil {
+		t.Fatalf("create with the first key: %v", err)
+	}
+	second, _, err := plane.Create(ctx, other.Key, CreateBody{TemplateID: "off-tpl"})
+	if err != nil {
+		t.Fatalf("create with the second key: %v", err)
+	}
+
+	listed, err := plane.ListKeySandboxes(ctx, "ak-bob", key.ID, "", "", "", 0)
+	if err != nil || len(listed.Sandboxes) != 1 || listed.Sandboxes[0].SandboxID != first.SandboxID ||
+		listed.Sandboxes[0].Metadata["ticket"] != "t-1" {
+		t.Fatalf("list the sandboxes of the key = %+v, %v", listed, err)
+	}
+	if none, err := plane.ListKeySandboxes(ctx, "ak-bob", key.ID, `ticket=t-2`, "", "", 0); err != nil || len(none.Sandboxes) != 0 {
+		t.Fatalf("list with a metadata filter = %+v, %v", none, err)
+	}
+	for _, c := range []struct {
+		name, apiKey, id, reason string
+	}{
+		{"another account", "ak-alice", key.ID, "key_not_found"},
+		{"the sandbox key", key.Key, key.ID, "keys_not_allowed"},
+		{"a record that is not a key", "ak-bob", grant.OwnerGrantName("u-2"), "key_not_found"},
+		{"an unknown key", "ak-bob", "key-00000000000000000000", "key_not_found"},
+	} {
+		if _, err := plane.ListKeySandboxes(ctx, c.apiKey, c.id, "", "", "", 0); opReason(err) != c.reason {
+			t.Fatalf("list by %s err = %v, want %s", c.name, err, c.reason)
+		}
+		if err := plane.KillKeySandbox(ctx, c.apiKey, c.id, first.SandboxID); opReason(err) != c.reason {
+			t.Fatalf("kill by %s err = %v, want %s", c.name, err, c.reason)
+		}
+	}
+	if err := plane.KillKeySandbox(ctx, "ak-bob", key.ID, second.SandboxID); opReason(err) != "sandbox_not_found" {
+		t.Fatalf("kill a sandbox of another key through the key err = %v", err)
+	}
+	if len(runner.deleted) != 0 {
+		t.Fatalf("refused kills deleted %v", runner.deleted)
+	}
+
+	if err := plane.KillKeySandbox(ctx, "ak-bob", key.ID, first.SandboxID); err != nil {
+		t.Fatalf("kill a sandbox of the key: %v", err)
+	}
+	if !reflect.DeepEqual(runner.deleted, []string{first.SandboxID}) {
+		t.Fatalf("deleted = %v", runner.deleted)
+	}
+	if listed, err := plane.ListKeySandboxes(ctx, "ak-bob", key.ID, "", "", "", 0); err != nil || len(listed.Sandboxes) != 0 {
+		t.Fatalf("list after the kill = %+v, %v", listed, err)
+	}
+	if _, err := plane.Get(ctx, key.Key, first.SandboxID); opReason(err) != "sandbox_not_found" {
+		t.Fatalf("get of the killed sandbox with the key err = %v", err)
+	}
+	if _, err := plane.Get(ctx, other.Key, second.SandboxID); err != nil {
+		t.Fatalf("get of the sandbox of the other key: %v", err)
+	}
+	keys, _ := plane.ListKeys(ctx, "ak-bob")
+	for _, k := range keys {
+		if want := map[string]int32{key.ID: 0, other.ID: 1}[k.ID]; len(keys) != 2 || k.State != runtimev1alpha1.GrantStateActive || k.Sandboxes != want {
+			t.Fatalf("keys after the kill = %+v", keys)
+		}
+	}
+
+	r := gin.New()
+	NewHandler(plane).Mount(r)
+	do := func(method, path, apiKey string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("X-API-KEY", apiKey)
+		r.ServeHTTP(w, req)
+		return w
+	}
+	w := do(http.MethodGet, "/ext/v1/keys/"+other.ID+"/sandboxes", "ak-bob")
+	var page []SandboxDetail
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || w.Code != http.StatusOK || len(page) != 1 || page[0].SandboxID != second.SandboxID {
+		t.Fatalf("list route = %d %s (%v)", w.Code, w.Body.String(), err)
+	}
+	if w := do(http.MethodGet, "/ext/v1/keys/"+other.ID+"/sandboxes", other.Key); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "keys_not_allowed") {
+		t.Fatalf("list route with a sandbox key = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(http.MethodDelete, "/ext/v1/keys/"+other.ID+"/sandboxes/"+second.SandboxID, "ak-alice"); w.Code != http.StatusNotFound {
+		t.Fatalf("kill route by another account = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(http.MethodDelete, "/ext/v1/keys/"+other.ID+"/sandboxes/"+second.SandboxID, "ak-bob"); w.Code != http.StatusNoContent {
+		t.Fatalf("kill route = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(http.MethodDelete, "/ext/v1/keys/"+other.ID+"/sandboxes/"+second.SandboxID, "ak-bob"); w.Code != http.StatusNotFound {
+		t.Fatalf("kill route of an ended sandbox = %d %s", w.Code, w.Body.String())
+	}
+}
+
 // TestSandboxKeyCreateLimits checks that a sandbox key mounts only the
 // directories it holds, each up to its mode, runs only a user template of its
 // account with workspaceStorage off and without hostPath volumes in its

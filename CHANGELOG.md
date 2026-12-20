@@ -115,7 +115,9 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
-- Agent Sandbox: an account issues sandbox keys with `POST /ext/v1/keys` (list with `GET`, revoke with `DELETE /ext/v1/keys/{id}`).
+- Agent Sandbox: an account issues sandbox keys with `POST /ext/v1/keys` (list with `GET`, revoke with `DELETE /ext/v1/keys/{id}`),
+  lists the sandboxes of a key with `GET /ext/v1/keys/{id}/sandboxes` and ends one with
+  `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}`.
   A sandbox key (`e2b_...`) creates sandboxes as the account in one workspace, on a user template with `workspaceStorage: "off"`,
   and mounts only the paths it was issued with, each exactly as listed; it has its own sandbox and GPU caps and an expiry of up
   to 30 days, and the sandboxes of an account and of its keys stay within the quota of the account together. Every create with

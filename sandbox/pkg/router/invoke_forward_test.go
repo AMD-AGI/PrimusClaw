@@ -545,7 +545,7 @@ func TestE2BMetricsLogsAndExtensionRoutesReachTheGate(t *testing.T) {
 		"/sandboxes/sbx-1/metrics", "/v2/sandboxes/sbx-1/metrics",
 		"/sandboxes/sbx-1/logs", "/v2/sandboxes/sbx-1/logs",
 		"/ext/v1/sandboxes", "/ext/v1/sandboxes/sbx-1",
-		"/ext/v1/keys",
+		"/ext/v1/keys", "/ext/v1/keys/key-1/sandboxes",
 	} {
 		rec := httptest.NewRecorder()
 		s.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

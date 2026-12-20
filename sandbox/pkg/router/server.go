@@ -318,6 +318,8 @@ func (s *Server) setupRoutes() {
 	s.engine.POST("/ext/v1/keys", s.proxyE2B)
 	s.engine.GET("/ext/v1/keys", s.proxyE2B)
 	s.engine.DELETE("/ext/v1/keys/:keyID", s.proxyE2B)
+	s.engine.GET("/ext/v1/keys/:keyID/sandboxes", s.proxyE2B)
+	s.engine.DELETE("/ext/v1/keys/:keyID/sandboxes/:sandboxID", s.proxyE2B)
 	// Data-plane ticket for the cluster Router of a sandbox. The caller holds
 	// the sandbox access token, not an API key.
 	s.engine.POST(dataPlaneTicketRoute, s.handleDataPlaneTicket)
