@@ -78,15 +78,15 @@ export class Release {
   /**
    * A person who wrote a moment ago is in the conversation, which lifts quiet hours for what waits on them (`reachable`; never an
    * explicit /pause): what asks for their approval, and what ends such a request, is sent now and the rest stays held until quiet
-   * hours end. Nothing is sent when quiet hours are not what holds them, they did not write lately, or the store cannot take some of
-   * the held events apart (`takeHeldWhere`). A failure holds what was taken again, and the error goes on.
+   * hours end. Nothing is sent when quiet hours are not what holds them, or they did not write lately. A failure holds what was
+   * taken again, and the error goes on.
    */
   async releaseApprovals(userId: string): Promise<void> {
     const { store } = this.deps;
     if (this.proactive.muted(userId) !== "quiet" || !this.proactive.inReplyWindow(userId)) return;
     const reference = store.references.getReference(userId);
     if (reference === null) return;
-    const events = store.held.takeHeldWhere?.(userId, approvalEvent) ?? [];
+    const events = store.held.takeHeldWhere(userId, approvalEvent);
     if (events.length) await this.deliver(userId, reference, events);
   }
 
@@ -149,13 +149,29 @@ export class Release {
     if (sorted.said.length > ASSISTANT_RELEASE_MAX) {
       await say(conversation, lines.olderSaid({ n: sorted.said.length - ASSISTANT_RELEASE_MAX }));
     }
-    for (const event of sorted.said.slice(-ASSISTANT_RELEASE_MAX)) await deliveries.send(userId, reference, event);
+    const late = await this.sendSaid(userId, reference, sorted.said);
     if (sorted.remote.length > REMOTE_RELEASE_MAX) {
       await say(conversation, lines.olderRemote({ n: sorted.remote.length - REMOTE_RELEASE_MAX }));
     }
     for (const event of sorted.remote.slice(-REMOTE_RELEASE_MAX)) await deliveries.send(userId, reference, event);
     // (last: when a send above fails, everything is held again and this line is not said twice by the retry)
-    if (sorted.lapsed.length) await say(conversation, this.ranOutLine(userId, sorted.lapsed));
+    const lapsed = [...sorted.lapsed, ...late];
+    if (lapsed.length) await say(conversation, this.ranOutLine(userId, lapsed));
+  }
+
+  /**
+   * Send the newest ASSISTANT_RELEASE_MAX of the assistant's held messages, and give back the permission requests among them that
+   * were valid when the release began and ran out while it was sending: they have no card, and are told with the others.
+   */
+  private async sendSaid(userId: string, reference: JsonObject, said: readonly JsonObject[]): Promise<Lapsed[]> {
+    const { deliveries } = this.proactive;
+    const late: Lapsed[] = [];
+    for (const event of said.slice(-ASSISTANT_RELEASE_MAX)) {
+      if (await deliveries.send(userId, reference, event)) continue;
+      const remote = deliveries.expiredAsk(event);
+      if (remote !== undefined) late.push({ event, remote });
+    }
+    return late;
   }
 
   /**

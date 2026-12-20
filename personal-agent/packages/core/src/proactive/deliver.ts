@@ -456,14 +456,20 @@ export class Deliveries {
   }
 
   /**
-   * The permission request an agent pushed (`event`) that would be drawn as a card but has run out, as it does while it is held
-   * through quiet hours or a pause; undefined for anything else. `sendRemoteAsk` sends no card for it: a release says so instead.
+   * The permission request an agent pushed (`event`) that would be drawn as a card, has run out, as it does while it is held through
+   * quiet hours or a pause, and has no card in a chat; undefined for anything else. `sendRemoteAsk` sends no card for it: a release
+   * says so instead. (One with a card already was shown to the person, and the end of the request edits that card.)
    */
   expiredAsk(event: JsonObject): RemoteNotice | undefined {
     const remote = remoteNoticeOf(event);
-    if (remote?.kind !== "needs_you" || remote.ask === undefined || this.cardOf(remote) === undefined) return undefined;
+    const ask = remote?.kind === "needs_you" ? remote.ask : undefined;
+    const named = remote === undefined || ask === undefined ? undefined : this.cardOf(remote);
+    if (remote === undefined || ask === undefined || named === undefined) return undefined;
     const now = this.deps.store.now();
-    return remoteAskExpiry(remote.ask, now) <= now ? remote : undefined;
+    if (remoteAskExpiry(ask, now) > now) return undefined;
+    return this.deps.store.remotePermissions.getRemotePermission(remote.sessionId, named.actionId) === null
+      ? remote
+      : undefined;
   }
 
   /**

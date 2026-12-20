@@ -191,6 +191,49 @@ it("one that ran out and one still valid in the same release: the card, then the
   assert.ok(said[1]?.startsWith("send 免打扰或暂停通知期间，autopilot-devpod 上的 Claude Code"), said.join(" | "));
 });
 
+it("a request that runs out while the release is still sending is told too, not dropped by its own send", async () => {
+  const w = night();
+  await push(w, event("run.completed", "e1"));
+  await push(w, needsYou(w, "act-1", 9 * 3600 + 10 * 60)); // (valid until 08:15)
+  advanceSeconds(w.clock, 9 * 3600); // 08:05: quiet hours are over, and it is valid
+  let slow = true;
+  const release = releaseWith(w, {
+    conversationFor: (wire) => {
+      const real = w.deps.conversationFor(wire);
+      const send = async (message: OutMessage) => {
+        await real.send(message);
+        if (slow) advanceSeconds(w.clock, 20 * 60); // (the first send, of the notice, takes twenty minutes: 08:25)
+        slow = false;
+      };
+      return Object.create(real, { send: { value: send } }) as Conversation;
+    },
+  });
+  await release.releaseDue();
+  assert.deepEqual(shown(w.surface.outbox), [
+    "send view:runEvent",
+    "send 免打扰或暂停通知期间，autopilot-devpod 上的 Claude Code 请你确认一个操作，请求在送到你这里之前就过期了。如果终端里还停在确认框，请到终端里处理。",
+  ]);
+  assert.deepEqual(w.store.held.usersWithHeld(), []);
+});
+
+it("one whose card the person was shown already is not told as one that ran out before it reached them", async () => {
+  const w = night();
+  // (the card of this request went out before quiet hours; the held push is the reminder of it)
+  w.store.remotePermissions.saveRemotePermission({
+    userId: ALICE,
+    sessionId: "rs-1",
+    actionId: "act-1",
+    tool: "Bash",
+    options: [{ optionId: "allow" }],
+    expiresAt: w.store.now() + 600,
+  });
+  await push(w, needsYou(w, "act-1", 600));
+  advanceSeconds(w.clock, 9 * 3600);
+  await w.release.releaseDue();
+  assert.deepEqual(shown(w.surface.outbox), []);
+  assert.deepEqual(w.store.held.usersWithHeld(), []);
+});
+
 it("a person who writes in quiet hours gets the valid held request at once, and the rest stays held until they end", async () => {
   const w = night();
   assert.equal(await push(w, needsYou(w, "act-1", 3600)), "held");
@@ -307,35 +350,6 @@ function releaseWith(w: World, change: Partial<ProactiveDeps>): Release {
   const deps: ProactiveDeps = { ...w.deps, ...change };
   return new Release(deps, new Proactive(deps));
 }
-
-it("a store that cannot take held events apart releases nothing early, and nothing is lost", async () => {
-  const w = night();
-  const { store } = w;
-  // (the store port of an implementation without the optional `takeHeldWhere`: the three it must have)
-  const bare: ProactiveDeps["store"] = {
-    now: () => store.now(),
-    prefs: store.prefs,
-    references: store.references,
-    approvals: store.approvals,
-    remotePermissions: store.remotePermissions,
-    remoteState: store.remoteState,
-    turns: store.turns,
-    links: store.links,
-    assistantCards: store.assistantCards,
-    held: {
-      holdEvent: (userId, e) => {
-        store.held.holdEvent(userId, e);
-      },
-      usersWithHeld: () => store.held.usersWithHeld(),
-      takeHeld: (userId) => store.held.takeHeld(userId),
-    },
-  };
-  await push(w, needsYou(w, "act-1", 3600));
-  writes(w);
-  await releaseWith(w, { store: bare }).releaseApprovals(ALICE);
-  assert.deepEqual(shown(w.surface.outbox), []);
-  assert.deepEqual(heldIds(w), ["say-act-1"]);
-});
 
 it("a release that fails holds what it took again, and the next sweep sends it", async () => {
   const w = night();
