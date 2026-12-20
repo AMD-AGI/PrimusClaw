@@ -430,6 +430,35 @@ func TestOriginalCreateReportsFailureBeforeReplay(t *testing.T) {
 	}
 }
 
+// answerAfterDeadline is a runner whose create answers with err once its context ends.
+type answerAfterDeadline struct {
+	*fakeRunner
+	err error
+}
+
+func (r answerAfterDeadline) Create(ctx context.Context, _ CreateRequest) (CreateResult, error) {
+	<-ctx.Done()
+	return CreateResult{}, r.err
+}
+
+// A create that passes its pending wait answers with the pending timeout, whatever
+// status the runner answers with afterwards, and the sandbox ends with that reason.
+func TestPendingTimeoutOutranksTheRunnersAnswer(t *testing.T) {
+	svc, runner, keys := testPlaneWithSpec(t, 600, []int32{1}, 1, `{"pendingTimeoutSec":1}`)
+	svc.runner = answerAfterDeadline{fakeRunner: runner,
+		err: grant.Op(http.StatusBadRequest, "safe_backend_required", "a privileged sandbox needs the SaFE Workload backend")}
+	body := CreateBody{TemplateID: "runner", Timeout: 60, Metadata: map[string]string{idempotencyMetadataKey: "once"}}
+	_, _, err := svc.Create(context.Background(), keys["measurement"], body)
+	var oe *grant.OpError
+	if !errors.As(err, &oe) || oe.Status != http.StatusServiceUnavailable || oe.Reason != "pending_timeout" {
+		t.Fatalf("create=%v", err)
+	}
+	_, _, err = svc.Create(context.Background(), keys["measurement"], body)
+	if !errors.As(err, &oe) || oe.Status != http.StatusGone || !strings.Contains(oe.Detail, ": pending_timeout") {
+		t.Fatalf("replay=%v", err)
+	}
+}
+
 // A replay that reads the Workload while the expired create deletes it reports
 // the pending timeout, not the deletion it observed.
 func TestPendingTimeoutReplayDuringDeleteReportsPendingTimeout(t *testing.T) {
