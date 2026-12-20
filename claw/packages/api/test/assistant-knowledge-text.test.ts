@@ -198,6 +198,8 @@ test("KT7 the read section: \"my ...\" is the asking user's own, no other person
     // A group the user names is the scope they asked for: the nearest case "my ..." must leave alone.
     /A group the user names \(my team's jobs, 我们组的任务, my workspace's\) is the scope they asked for: answer for the group, not narrowed to the user, and name its members only when asked\./,
     /Start the item when they ask for the change, except one you know the user may not make because it needs a permission or role they lack: that is answered with the refusal \(what it needs, who can grant it, what they can do instead\), never started and never put to them on a card\./,
+    // The work-first rule gives way for such a change: the grant is read first, and the item starts only after the user confirms.
+    /call work_create before you look anything up, except for a change you have reason to think needs a permission or role the user may lack \(the Platform knowledge notes, where the turn has them, say which\): look up what they hold first, and start that item only after what you read shows they hold it and they have confirmed it; and when what you read shows that work is needed, say what you found and what you would do, and let the user confirm it\./,
   ]) assert.match(system, rule);
   assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v20");
   // The rules are the read section's: a turn with no lookups has none of them, and the section holds no platform's own names.
