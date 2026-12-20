@@ -879,6 +879,17 @@ release version, and its `appVersion` stays `latest`.
   in words before the item starts, because the lookup that showed their role closes the turn to starting work. No setting, schema or
   protocol change. Part (1) applies to every deployment whose router has lookups, with or without a knowledge skill; part (2) only where
   the setting is on, and a skill with no such notes then costs only the extra step. See `claw/docs/platform-defaults.md`.
+- Claw: a burst of session deletions (a retention pass deletes hundreds at once, and a sweep pass finishes about one) no longer logs
+  `session_cleanup.stuck` for sessions that are only waiting their turn, and one directory with a few hundred objects no longer holds
+  the sweep for ninety seconds. A pass started the last session it had time for with whatever budget was left, which was too little to
+  reach the first file, so the attempt was recorded as a failure and reported half an hour later; it now starts a session only with at
+  least ten seconds of its budget left (the whole budget where that is smaller, and the first session of a pass always starts), and
+  `session_cleanup.stuck` names a deletion only after its third attempt. A new warn line, `session_cleanup.backlog` (`due`,
+  `oldestDueSec`), says when more deletions are due than one pass takes on. The walk of a deleted session's files followed each page of
+  a directory with the continuation token, which the object store this was measured on never answered from the third page of a wide
+  directory (the client's thirty-second timeout, tried three times); it pages with `StartAfter` instead, and every S3 call of a walk
+  that has a deadline is aborted at it and counted as the budget running out, not as a failure. No setting changes and no peer
+  version is needed.
 - Sandbox: an E2B create that the backend answers with its own status and code returns that answer:
   `400 safe_backend_required`, `400 workspace_required`, `403 namespace_not_admitted` and
   `503 namespace_admission_unavailable` on the `direct` backend. They returned `500 sandbox_create_failed` with the

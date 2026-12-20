@@ -17,12 +17,16 @@
  * hearing about are precisely the ones whose backoff means they were not tried
  * this time.
  */
-import test, { afterEach } from "node:test";
+import test, { afterEach, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 
-import { runCleanupSweep, stuckCleanups, sweepSessionCleanups } from "../src/sessions/cleanup-sweep.js";
+import {
+  MIN_SESSION_SLICE_MS, SWEEP_BUDGET_MS, cleanupBacklog, runCleanupSweep, stuckCleanups,
+  sweepSessionCleanups,
+} from "../src/sessions/cleanup-sweep.js";
 import { teardownPorts } from "../src/sessions/teardown.js";
 import { stubDb, type Answer, type DbStub } from "./support/db-stub.js";
+import { captureLogLines } from "./support/log-capture.js";
 
 const originalPorts = { ...teardownPorts };
 let dbStub: DbStub | null = null;
@@ -227,17 +231,25 @@ test("the report counts every outstanding deletion and names the oldest", async 
   assert.match(q.sql, /ORDER BY deleted_at LIMIT 1/);
 });
 
-test("a backlog nobody has reached yet is not a stuck deletion", async () => {
-  // An upgrade hands the sweep every session ever deleted, all of them older
-  // than any threshold this could use. They drain at a batch a tick and each
-  // one is tried before it can be reported, which is what `cleanup_attempts`
-  // separates: without it the first hour after an upgrade is a page about
-  // sessions deleted last year that are being dealt with as designed.
+test("a deletion tried once or twice is not yet a stuck one", async () => {
+  // An upgrade, or a retention pass, hands the sweep hundreds of sessions at
+  // once, all of them older than any threshold this could use. They drain at
+  // about a session a pass and each one is tried before it can be reported,
+  // which is what `cleanup_attempts` separates. One attempt is not enough: a
+  // pass that loses a race with its clock, or meets a store that blinked, records
+  // one and has retried nothing, and the first hour after such a pass is then a
+  // page about sessions that are being dealt with as designed. The row that is
+  // really failing has its third attempt within minutes, long before the age
+  // threshold, so asking for three loses no report -- the query is pinned here,
+  // and what it selects against a real table in session-cleanup-sweep-db.test.ts.
   withPending([]);
 
   await stuckCleanups();
 
-  assert.match(dbStub!.seen[0].sql, /cleanup_attempts > 0/);
+  const [q] = dbStub!.seen;
+  assert.match(q.sql, /cleanup_attempts >= \$2::int/);
+  assert.equal(q.params[1], 3, "three tries, not one");
+  assert.ok(!/cleanup_attempts > 0/.test(q.sql));
 });
 
 test("the report is taken after the work, over rows the pass never touched", async () => {
@@ -252,16 +264,20 @@ test("the report is taken after the work, over rows the pass never touched", asy
       order.push("report");
       return [];
     }
-    if (/cleanup_state = 'pending'/.test(sql)) {
+    if (sql.startsWith("SELECT session_id, user_id")) {
       order.push("scan");
       return [{ session_id: "s-1", user_id: "u-1", cleanup_attempts: 0 }];
+    }
+    if (/COUNT\(\*\)::int AS due/.test(sql)) {
+      order.push("backlog");
+      return [];
     }
     return [];
   });
 
   await runCleanupSweep();
 
-  assert.deepEqual(order, ["scan", "report"]);
+  assert.deepEqual(order, ["scan", "report", "backlog"]);
 });
 
 test("a pass whose lock connection drops stops before the next session, and leaves it pending", async () => {
@@ -294,4 +310,147 @@ test("a pass whose lock connection drops stops before the next session, and leav
 
   assert.deepEqual(cleaned, ["s-1"], "the session after the drop is left for the next leader");
   assert.equal(finished, 1);
+});
+
+/** A pass's clock, which the test moves: `Date.now` stands still until it is told otherwise. */
+function pinClock(t: TestContext): { now: number } {
+  const clock = { now: 1_700_000_000_000 };
+  t.mock.method(Date, "now", () => clock.now);
+  return clock;
+}
+
+test("a session is not started on what is left of a spent pass", async (t) => {
+  // A session handed the dregs of a pass cannot get as far as its first delete
+  // in a tree ten levels deep, and the cleanup records that as a failed attempt
+  // -- a backoff, a count towards the stuck report -- for a deletion that never
+  // had a chance. Measured: the third session of a pass, a few seconds left,
+  // `no_progress` with `attempts=1`, reported as stuck half an hour later while
+  // it sat in a queue of three hundred. The one before it spends nearly the
+  // whole budget here; the one after must not be started, and is left exactly
+  // as it was.
+  const clock = pinClock(t);
+  const cleaned = healthyPorts();
+  teardownPorts.deleteWorkspaceObjects = async (_owner, sessionId, deadline) => {
+    cleaned.push(sessionId);
+    // Everything but a sliver short of one slice.
+    clock.now = deadline! - (MIN_SESSION_SLICE_MS - 1);
+    return { deleted: 1, failed: 0, complete: true };
+  };
+  withPending([
+    { session_id: "s-1", user_id: "u-1", cleanup_attempts: 0 },
+    { session_id: "s-2", user_id: "u-1", cleanup_attempts: 0 },
+  ]);
+
+  const finished = await sweepSessionCleanups();
+
+  assert.deepEqual(cleaned, ["s-1"], "the second session is not attempted");
+  assert.equal(finished, 1);
+  assert.ok(!dbStub!.seen.some((q) => q.params[0] === "s-2"),
+    "and nothing is written to its row: no attempt, no backoff");
+});
+
+test("a session with a whole slice left is still started", async (t) => {
+  // The other side of the boundary, so that the guard above cannot be satisfied
+  // by never starting a second session at all.
+  const clock = pinClock(t);
+  const cleaned = healthyPorts();
+  teardownPorts.deleteWorkspaceObjects = async (_owner, sessionId, deadline) => {
+    cleaned.push(sessionId);
+    clock.now = deadline! - MIN_SESSION_SLICE_MS;
+    return { deleted: 1, failed: 0, complete: true };
+  };
+  withPending([
+    { session_id: "s-1", user_id: "u-1", cleanup_attempts: 0 },
+    { session_id: "s-2", user_id: "u-1", cleanup_attempts: 0 },
+  ]);
+
+  await sweepSessionCleanups();
+
+  assert.deepEqual(cleaned, ["s-1", "s-2"]);
+});
+
+test("the first session of a pass is started on whatever is left", async (t) => {
+  // A budget no larger than the slice, or a pass descheduled between computing
+  // its deadline and starting, would otherwise find less than a slice left
+  // before the first session and take none -- every pass, for ever, for a
+  // deployment whose tick is short.
+  const clock = pinClock(t);
+  const cleaned = healthyPorts();
+  withPending([
+    { session_id: "s-1", user_id: "u-1", cleanup_attempts: 0 },
+    { session_id: "s-2", user_id: "u-1", cleanup_attempts: 0 },
+  ]);
+  let first = true;
+  const lease = {
+    lost: () => {
+      if (first) clock.now += SWEEP_BUDGET_MS - 1;
+      first = false;
+      return undefined;
+    },
+  };
+
+  await sweepSessionCleanups(lease);
+
+  assert.deepEqual(cleaned, ["s-1"], "the first is started with a millisecond left; the second is not");
+});
+
+test("a queue longer than a pass takes is reported with its length and the age of its oldest", async () => {
+  // A retention pass puts hundreds of deletions in the queue at once and a pass
+  // finishes about one, so for hours the pending set is long and none of it is
+  // wrong. The report is what lets an operator tell that from a deletion that
+  // is failing, which `stuckCleanups` names.
+  dbStub = stubDb((sql) => (/COUNT\(\*\)::int AS due/.test(sql)
+    ? [{ due: 315, oldest_due_sec: 7_800 }]
+    : []));
+
+  assert.deepEqual(await cleanupBacklog(), { due: 315, oldestDueSec: 7_800 });
+  const [q] = dbStub.seen;
+  assert.match(q.sql, /cleanup_state = 'pending'/);
+  assert.match(q.sql, /cleanup_next_at IS NULL OR cleanup_next_at <= NOW\(\)/,
+    "due is what the next pass would select, not everything pending");
+});
+
+test("a queue that one pass takes whole is not a backlog", async () => {
+  const batch = 20;
+  dbStub = stubDb((sql) => (/COUNT\(\*\)::int AS due/.test(sql)
+    ? [{ due: batch, oldest_due_sec: 90 }]
+    : []));
+  assert.equal(await cleanupBacklog(), null);
+
+  dbStub.restore();
+  dbStub = stubDb((sql) => (/COUNT\(\*\)::int AS due/.test(sql)
+    ? [{ due: batch + 1, oldest_due_sec: 90 }]
+    : []));
+  assert.deepEqual(await cleanupBacklog(), { due: batch + 1, oldestDueSec: 90 });
+});
+
+test("the pass logs the backlog at warn, apart from the stuck report", async () => {
+  healthyPorts();
+  dbStub = stubDb((sql) => {
+    if (sql.startsWith("SELECT session_id, user_id")) return [];
+    if (/COUNT\(\*\)::int AS due/.test(sql)) return [{ due: 315, oldest_due_sec: 7_800 }];
+    return [];
+  });
+
+  const lines = await captureLogLines(() => runCleanupSweep(), "session_cleanup.backlog");
+
+  const backlog = lines.find((line) => line.msg.startsWith("session_cleanup.backlog"));
+  assert.ok(backlog, "the queue is reported");
+  assert.equal(backlog.level, 40, "a warn, since nothing is failing");
+  assert.equal(backlog.due, 315);
+  assert.equal(backlog.oldestDueSec, 7_800);
+  assert.ok(!lines.some((line) => line.msg.startsWith("session_cleanup.stuck")),
+    "and a queue alone is not a stuck deletion");
+});
+
+test("a pass over a short queue logs neither report", async () => {
+  healthyPorts();
+  dbStub = stubDb(() => []);
+
+  const lines = await captureLogLines(() => runCleanupSweep());
+
+  assert.deepEqual(
+    lines.filter((line) => /^session_cleanup\.(backlog|stuck)/.test(line.msg)),
+    [],
+  );
 });

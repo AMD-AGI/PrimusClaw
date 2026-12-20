@@ -53,7 +53,7 @@
  */
 
 import type { KV } from "nats";
-import type { S3Client } from "@aws-sdk/client-s3";
+import type { S3Client, ListObjectsV2CommandOutput } from "@aws-sdk/client-s3";
 import { ListObjectsV2Command, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import {
   GRANT_CALL_TIMEOUT_MS, cleanupSubject, encodeCleanupPayload, parkHandsHandle, type ParkOutcome,
@@ -77,6 +77,15 @@ const logger = pino({ name: "session-teardown" });
 const DELETE_CONCURRENCY = 16;
 
 /**
+ * The least an S3 call is given to answer when its walk has almost no budget left.
+ *
+ * Below this a call is cut off before a healthy store could have replied, and the
+ * walk would stop with nothing to show for it; above it a call can run past the
+ * deadline by this much and no more. See {@link callWithinBudget}.
+ */
+const MIN_CALL_MS = 1_000;
+
+/**
  * How long the deleting request may spend finishing the job itself.
  *
  * The request runs the cleanup inline because on a healthy cluster it takes
@@ -90,9 +99,11 @@ const DELETE_CONCURRENCY = 16;
  *
  * Five seconds because it is well past a healthy pass and well under what a
  * client waits out. Checked between steps, between pages of a listing, and
- * between delete batches inside a page, rather than enforced with a cancel, so
- * the work stops at a boundary it can be resumed from -- every step is
- * idempotent, and the sweeper repeats the ones that were skipped.
+ * between delete batches inside a page, so the work stops at a boundary it can
+ * be resumed from -- every step is idempotent, and the sweeper repeats the ones
+ * that were skipped. The one thing it does cancel is an S3 call still waiting
+ * when the time comes (see callWithinBudget), because a call that never returns
+ * is a boundary that never arrives.
  */
 const INLINE_CLEANUP_BUDGET_MS = envInt("SESSION_CLEANUP_INLINE_BUDGET_MS", 5_000, { min: 1 });
 
@@ -179,10 +190,11 @@ export function isUsableId(value: unknown): value is string {
  * compliance hole this exists to close, reached by the one path that reports
  * success while doing nothing.
  *
- * `deadline` is an epoch-millisecond stop time for the walk, which the inline
- * caller sets and the sweeper does not. Reaching it leaves objects behind and
- * says so, rather than reporting a partial walk as a complete one -- the
- * distinction the caller records as "still pending".
+ * `deadline` is an epoch-millisecond stop time for the walk, which both the
+ * inline caller and the sweeper set. Reaching it -- between calls, or during one,
+ * which is cut off -- leaves objects behind and says so, rather than reporting a
+ * partial walk as a complete one -- the distinction the caller records as "still
+ * pending".
  *
  * @returns how many objects were removed, how many refused to go, and whether
  *          both prefixes were walked to the end.
@@ -225,6 +237,77 @@ function pastDeadline(deadline?: number): boolean {
   return deadline !== undefined && Date.now() >= deadline;
 }
 
+/** An S3 call the walk gave up on because its stop time came, not because the store failed it. */
+class BudgetReached extends Error {
+  constructor() {
+    super("the cleanup budget ran out during an S3 call");
+    this.name = "BudgetReached";
+  }
+}
+
+/**
+ * Make one S3 call, cut off when the walk's stop time comes.
+ *
+ * The deadline is checked between calls, which bounds a walk of fast calls and
+ * says nothing about one that does not return. A call has its own timeouts, but
+ * they are the client's -- thirty seconds, and the SDK tries a failed call three
+ * times -- so a single listing that hangs could hold a pass for ninety seconds
+ * against a budget of thirty, with the sweeper tick and the lease reapers behind
+ * it waiting. Aborting the call with a signal bounds it, retries included: the
+ * SDK stops retrying an aborted request.
+ *
+ * A call cut off this way reaches the caller as {@link BudgetReached}, which is
+ * the budget and not a failure: nothing is known to have gone wrong, so the walk
+ * reports itself incomplete and the next pass resumes it. A call given no
+ * deadline is not bounded here, as before.
+ */
+async function callWithinBudget<T>(
+  deadline: number | undefined,
+  send: (options?: { abortSignal: AbortSignal }) => Promise<T>,
+): Promise<T> {
+  if (deadline === undefined) return send();
+  const abortSignal = AbortSignal.timeout(Math.max(MIN_CALL_MS, deadline - Date.now()));
+  try {
+    return await send({ abortSignal });
+  } catch (err) {
+    if (abortSignal.aborted) throw new BudgetReached();
+    throw err;
+  }
+}
+
+/** Order two keys the way S3 does, by their UTF-8 bytes, which a JS string comparison does not. */
+function compareKeys(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
+/**
+ * Where the next page of a truncated listing starts, as a `StartAfter` key.
+ *
+ * After the last entry of the page, which is an object key or a common prefix --
+ * whichever sorts later, since S3 returns the two kinds in separate lists.
+ *
+ * A key is itself the answer. A common prefix `p/` is not: keys under it sort
+ * after `p/`, so starting after `p/` lists them again, summarised as the same
+ * common prefix, and a walk that has deleted the page's directories and asks
+ * again would be handed the last of them forever if any key survived. The answer
+ * is the first position past everything under `p/`, which is `p/` followed by
+ * the largest code point there is: a key under `p/` would need that character
+ * in its name to sort after it, and a sibling like `p0`, which sorts just past
+ * the directory, still follows it and is listed. (`p0` itself is no answer,
+ * because `StartAfter` is exclusive and that would skip an object of that name.)
+ * A listing that still does not move on is refused by {@link deletePrefix}.
+ */
+function resumeAfter(page: ListObjectsV2CommandOutput): string | undefined {
+  const keys = (page.Contents ?? []).map((obj) => obj.Key).filter((k): k is string => !!k);
+  const prefixes = (page.CommonPrefixes ?? []).map((c) => c.Prefix).filter((p): p is string => !!p);
+  const lastKey = keys.length ? keys.reduce((a, b) => (compareKeys(a, b) >= 0 ? a : b)) : undefined;
+  const lastPrefix = prefixes.length ? prefixes.reduce((a, b) => (compareKeys(a, b) >= 0 ? a : b)) : undefined;
+  if (lastPrefix !== undefined && (lastKey === undefined || compareKeys(lastPrefix, lastKey) > 0)) {
+    return `${lastPrefix}\u{10FFFF}`;
+  }
+  return lastKey;
+}
+
 /**
  * Delete everything under one prefix, a directory at a time.
  *
@@ -253,9 +336,23 @@ function pastDeadline(deadline?: number): boolean {
  * deadline has removed whole subtrees, so the next pass -- which lists from the
  * top again -- finds less than this one did. MinIO drops a directory once its
  * last object goes, so emptied subtrees are not even listed again. Safe to
- * interleave for the same reason a flat walk was: a continuation token resumes
- * after the last entry returned, so deleting entries already listed does not
- * disturb it.
+ * interleave for the same reason a flat walk was: the next page starts after the
+ * last entry returned, so deleting entries already listed does not disturb it.
+ *
+ * A page is followed with `StartAfter` and not with the continuation token the
+ * store hands back. Measured on production, a directory of a few hundred objects
+ * listed fine until its third page, and then the request with the token never
+ * answered -- thirty seconds, three times over, for a session whose objects were
+ * otherwise all deletable -- while the same directory listed page by page with
+ * `StartAfter`, each a fresh listing, took about three seconds a page, twelve
+ * pages running. So that is what is asked. The cost is that a page ending on a
+ * directory has to say where "after" is, which {@link resumeAfter} does, and that
+ * a listing which fails to advance is refused here, because the token that would
+ * have ended it is no longer in the loop.
+ *
+ * Each call carries the walk's deadline as an abort signal ({@link callWithinBudget}),
+ * so one that hangs cannot outlast it; a listing cut off that way is the budget,
+ * and the walk stops as complete-false like any other stop at the deadline.
  *
  * Every directory followed is a common prefix the store returned for a listing
  * under `prefix`, so it extends `prefix`; one that does not, or that does not
@@ -270,8 +367,8 @@ async function deletePrefix(
 ): Promise<{ deleted: number; failed: number; complete: boolean }> {
   let deleted = 0;
   let failed = 0;
-  /** A directory being walked: where its listing is, and the subdirectories its last page named. */
-  interface Frame { dir: string; token?: string; listed: boolean; below: string[] }
+  /** A directory being walked: where its next page starts, and the subdirectories its last page named. */
+  interface Frame { dir: string; after?: string; listed: boolean; below: string[] }
   const stack: Frame[] = [{ dir: prefix, listed: false, below: [] }];
   while (stack.length) {
     const frame = stack[stack.length - 1];
@@ -280,22 +377,40 @@ async function deletePrefix(
       stack.push({ dir: next, listed: false, below: [] });
       continue;
     }
-    if (frame.listed && frame.token === undefined) {
+    if (frame.listed && frame.after === undefined) {
       stack.pop();
       continue;
     }
     if (pastDeadline(deadline)) return { deleted, failed, complete: false };
-    const page = await s3.send(
-      new ListObjectsV2Command({
-        Bucket: S3_BUCKET,
-        Prefix: frame.dir,
-        Delimiter: "/",
-        ContinuationToken: frame.token,
-        MaxKeys: S3_LIST_PAGE_KEYS,
-      }),
-    );
+    let page: ListObjectsV2CommandOutput;
+    try {
+      page = await callWithinBudget(deadline, (options) => s3.send(
+        new ListObjectsV2Command({
+          Bucket: S3_BUCKET,
+          Prefix: frame.dir,
+          Delimiter: "/",
+          StartAfter: frame.after,
+          MaxKeys: S3_LIST_PAGE_KEYS,
+        }),
+        options,
+      ));
+    } catch (err) {
+      if (err instanceof BudgetReached) return { deleted, failed, complete: false };
+      throw err;
+    }
     frame.listed = true;
-    frame.token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    if (page.IsTruncated) {
+      const resume = resumeAfter(page);
+      if (resume === undefined || (frame.after !== undefined && compareKeys(resume, frame.after) <= 0)) {
+        throw new Error(
+          `a listing of ${frame.dir} says there is more and does not move past `
+          + `${JSON.stringify(frame.after ?? frame.dir)}; refusing to ask for the same page again`,
+        );
+      }
+      frame.after = resume;
+    } else {
+      frame.after = undefined;
+    }
     for (const common of page.CommonPrefixes ?? []) {
       const sub = common.Prefix;
       if (sub && sub.startsWith(frame.dir) && sub.length > frame.dir.length) frame.below.push(sub);
@@ -330,23 +445,29 @@ async function deleteObjects(
     if (pastDeadline(deadline)) return { deleted, failed, complete: false };
     const batch = keys.slice(i, i + DELETE_CONCURRENCY);
     const results = await Promise.allSettled(
-      batch.map((Key) => s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key }))),
+      batch.map((Key) => callWithinBudget(deadline, (options) => s3.send(
+        new DeleteObjectCommand({ Bucket: S3_BUCKET, Key }),
+        options,
+      ))),
     );
+    let cutOff = false;
     for (let j = 0; j < results.length; j++) {
-      if (results[j].status === "fulfilled") {
+      const result = results[j];
+      if (result.status === "fulfilled") {
         deleted++;
+      } else if (result.reason instanceof BudgetReached) {
+        // Not known to have failed, and not known to have gone: the call was cut
+        // off at the deadline, so the key is left for the next pass to list.
+        cutOff = true;
       } else {
         failed++;
         logger.warn(
-          {
-            sessionId,
-            key: batch[j],
-            err: errorText((results[j] as PromiseRejectedResult).reason),
-          },
+          { sessionId, key: batch[j], err: errorText(result.reason) },
           "session.workspace_delete_object_failed",
         );
       }
     }
+    if (cutOff) return { deleted, failed, complete: false };
   }
   return { deleted, failed, complete: true };
 }
@@ -1007,7 +1128,7 @@ function cleanupSteps(input: TeardownInput, deadline?: number): CleanupStep[] {
  * much. The budget is checked between steps rather than enforced with a cancel,
  * so what it produces is a shorter list of finished steps and never a
  * half-finished one; the step that walks S3 checks it between pages for the same
- * reason.
+ * reason, and cancels only a call that is still waiting when it comes.
  *
  * @returns what did not finish: the labels of the steps that failed,
  *          {@link BUDGET_EXHAUSTED} if it ran out of time after reaching the
@@ -1031,10 +1152,11 @@ export async function runSessionCleanup(
     if (started && pastDeadline(deadline)) {
       // Running out between steps is only worth retrying at once if the files
       // were reached. The five steps in front of them return true on a healthy
-      // cluster without deleting anything, and the sweeper can hand a session
-      // at the back of a busy pass a millisecond -- calling that the budget
-      // would hide a cleanup that never reaches S3, and would clear the
-      // backoff a real failure had just set.
+      // cluster without deleting anything, and a caller can hand a session a
+      // budget that ends before them -- a sweep pass whose first session starts
+      // with a millisecond left -- calling that the budget would hide a cleanup
+      // that never reaches S3, and would clear the backoff a real failure had
+      // just set.
       incomplete.push(reachedFiles ? BUDGET_EXHAUSTED : NO_PROGRESS);
       break;
     }

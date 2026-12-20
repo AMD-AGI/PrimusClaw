@@ -223,42 +223,48 @@ after(() => { S3Client.prototype.send = originalSend; });
  * Answer one ListObjectsV2 request the way S3 does: everything under the
  * prefix without a delimiter, or the direct children -- objects and the
  * common prefixes that stand for the directories below -- with one. Paginated
- * by `MaxKeys` over the merged, sorted entries, with the last entry returned
- * as the continuation token.
+ * by `MaxKeys` over the merged, sorted entries.
+ *
+ * `StartAfter` is exclusive and is applied to the keys before they are rolled
+ * up into common prefixes, as S3 does: starting after `p/` still lists the keys
+ * under `p/`, summarised as `p/` again, which is the case a walk that pages with
+ * it has to get right. The continuation token is handed out and not honoured, so
+ * a caller that follows it is re-reading its first page rather than being served
+ * the next.
  */
 function listLevel(
   objects: string[],
-  input: { Prefix?: string; Delimiter?: string; MaxKeys?: number; ContinuationToken?: string },
+  input: { Prefix?: string; Delimiter?: string; MaxKeys?: number; StartAfter?: string },
 ): {
   Contents: Array<{ Key: string }>;
   CommonPrefixes: Array<{ Prefix: string }>;
   IsTruncated: boolean;
   NextContinuationToken?: string;
 } {
-  const { Prefix = "", Delimiter, MaxKeys = 1000, ContinuationToken } = input;
+  const { Prefix = "", Delimiter, MaxKeys = 1000, StartAfter } = input;
   const entries = new Map<string, "key" | "prefix">();
   for (const key of objects) {
     if (!key.startsWith(Prefix)) continue;
+    if (StartAfter !== undefined && key <= StartAfter) continue;
     const cut = Delimiter ? key.indexOf(Delimiter, Prefix.length) : -1;
     if (cut >= 0) entries.set(key.slice(0, cut + Delimiter!.length), "prefix");
     else entries.set(key, "key");
   }
-  const sorted = [...entries.keys()].sort()
-    .filter((e) => ContinuationToken === undefined || e > ContinuationToken);
+  const sorted = [...entries.keys()].sort();
   const page = sorted.slice(0, MaxKeys);
   const truncated = sorted.length > page.length;
   return {
     Contents: page.filter((e) => entries.get(e) === "key").map((Key) => ({ Key })),
     CommonPrefixes: page.filter((e) => entries.get(e) === "prefix").map((P) => ({ Prefix: P })),
     IsTruncated: truncated,
-    NextContinuationToken: truncated ? page[page.length - 1] : undefined,
+    NextContinuationToken: truncated ? `token:${page[page.length - 1]}` : undefined,
   };
 }
 
 function stubS3(
   objects: string[],
   onList?: () => Promise<void>,
-  onDelete?: () => Promise<void>,
+  onDelete?: (key: string) => Promise<void>,
 ): {
   listed: string[];
   deleted: string[];
@@ -276,7 +282,7 @@ function stubS3(
       return listLevel(objects.filter((k) => !deleted.includes(k)), command.input);
     }
     if (command instanceof DeleteObjectCommand) {
-      await onDelete?.();
+      await onDelete?.(command.input.Key ?? "");
       deleted.push(command.input.Key ?? "");
       return {};
     }
@@ -496,7 +502,7 @@ test("a workspace larger than one page is deleted on a store that lists slowly",
   assert.equal(outcome.complete, true);
   assert.equal(outcome.deleted, keys.length, "every object of the workspace is gone");
   assert.deepEqual(new Set(s3.deleted), new Set(keys));
-  assert.ok(s3.pages.length > 2, "the walk follows the continuation token across pages");
+  assert.ok(s3.pages.length > 2, "the walk follows the pages of a listing");
   for (const maxKeys of s3.pages) {
     assert.ok(maxKeys !== undefined && maxKeys * 48 < requestTimeout,
       `every listing asks for a page the store can answer inside the timeout (asked ${maxKeys})`);
@@ -504,14 +510,15 @@ test("a workspace larger than one page is deleted on a store that lists slowly",
 });
 
 /**
- * A store whose first page costs what the walk behind it costs, as MinIO's does.
+ * A store whose every listing costs what the walk behind it costs, as MinIO's does.
  *
  * MinIO answers a listing out of a metadata cache it fills by walking the
- * drives, and the first page waits for that cache's first block, which is
- * thousands of entries -- so a recursive listing of a prefix holding fewer
- * than that does not come back until the whole subtree has been read, however
- * few keys the request asked for. A listing with a delimiter walks one level.
- * Pages after the first come from the cache and cost little.
+ * drives, and a listing that has to fill it waits for the cache's first block,
+ * which is thousands of entries -- so a recursive listing of a prefix holding
+ * fewer than that does not come back until the whole subtree has been read,
+ * however few keys the request asked for. A listing with a delimiter walks one
+ * level. Pages are followed with `StartAfter`, each a fresh listing, so none of
+ * them is cheaper than the first.
  */
 function stubWalkingListingS3(
   objects: string[],
@@ -523,12 +530,12 @@ function stubWalkingListingS3(
   const deleted: string[] = [];
   S3Client.prototype.send = (async function (this: S3Client, command: unknown) {
     if (command instanceof ListObjectsV2Command) {
-      const { Prefix = "", Delimiter, ContinuationToken } = command.input;
+      const { Prefix = "", Delimiter } = command.input;
       const level = listLevel([...remaining], { ...command.input, MaxKeys: Number.MAX_SAFE_INTEGER });
       const walked = Delimiter
         ? level.Contents.length + level.CommonPrefixes.length
         : [...remaining].filter((k) => k.startsWith(Prefix)).length;
-      const ms = ContinuationToken === undefined ? walked * msPerEntryWalked : 0;
+      const ms = walked * msPerEntryWalked;
       listings.push({ prefix: Prefix, delimiter: Delimiter, ms });
       if (ms >= requestTimeoutMs) throw requestTimedOut(requestTimeoutMs);
       return listLevel([...remaining], command.input);
@@ -632,6 +639,246 @@ test("a level holding only directories, pages of them, does not use up a pass be
   assert.equal(outcome.complete, false);
   assert.ok(outcome.deleted > 0, "a pass that stopped on the clock had deleted something");
   assert.equal(s3.deleted.length, outcome.deleted);
+});
+
+/** Every key of a flat directory, named so that they sort in the order they are made. */
+function flatKeys(dir: string, count: number): string[] {
+  return Array.from({ length: count }, (_, i) => `${dir}f${String(i).padStart(3, "0")}`);
+}
+
+const WORKSPACE = "users/u-1/sessions/sess-abc/workspace/";
+
+/**
+ * A store that stops answering part way through, the way the production one did.
+ *
+ * Two ways, because the walk has two kinds of call. A listing carrying a
+ * continuation token hangs from its second use on -- the third page of a
+ * directory, which is where production hung -- and a listing can be made to
+ * hang by its place in the walk; a delete can be made to hang by its key. A hung
+ * call settles only when the caller's signal aborts it, as the SDK's does, or,
+ * so that a walk that never sets one ends the test instead of hanging it, when
+ * `capMs` passes, which stands in for the client's own thirty-second timeout.
+ */
+function stubStallingS3(
+  objects: string[],
+  stall: { onToken?: boolean; onListing?: number; onKey?: string; capMs: number },
+): { requests: Array<{ token?: string; startAfter?: string }>; deleted: string[]; stalled: number } {
+  const remaining = new Set(objects);
+  const state = {
+    requests: [] as Array<{ token?: string; startAfter?: string }>,
+    deleted: [] as string[],
+    stalled: 0,
+  };
+  let tokenRequests = 0;
+  let listings = 0;
+  const hang = (signal?: AbortSignal): Promise<never> => {
+    state.stalled += 1;
+    return new Promise<never>((_, reject) => {
+      const cap = setTimeout(() => reject(requestTimedOut(stall.capMs)), stall.capMs);
+      signal?.addEventListener("abort", () => {
+        clearTimeout(cap);
+        const err = new Error("Request aborted");
+        err.name = "AbortError";
+        reject(err);
+      }, { once: true });
+    });
+  };
+  S3Client.prototype.send = (async function (
+    this: S3Client, command: unknown, options?: { abortSignal?: AbortSignal },
+  ) {
+    if (command instanceof ListObjectsV2Command) {
+      const { ContinuationToken, StartAfter } = command.input;
+      state.requests.push({ token: ContinuationToken, startAfter: StartAfter });
+      listings += 1;
+      if (stall.onListing === listings) return hang(options?.abortSignal);
+      if (ContinuationToken !== undefined) {
+        tokenRequests += 1;
+        if (stall.onToken && tokenRequests >= 2) return hang(options?.abortSignal);
+        // A token resumes after the last entry the previous page returned.
+        const entry = ContinuationToken.slice("token:".length);
+        const after = entry.endsWith("/") ? `${entry}\u{10FFFF}` : entry;
+        return listLevel([...remaining], { ...command.input, StartAfter: after });
+      }
+      return listLevel([...remaining], command.input);
+    }
+    if (command instanceof DeleteObjectCommand) {
+      const key = command.input.Key ?? "";
+      if (stall.onKey === key) return hang(options?.abortSignal);
+      remaining.delete(key);
+      state.deleted.push(key);
+      return {};
+    }
+    throw new Error("unexpected S3 command");
+  }) as typeof S3Client.prototype.send;
+  return state;
+}
+
+test("a wide directory is paged with StartAfter, because the token hangs on its third page", async () => {
+  // Measured on production: a directory of a few hundred objects listed its
+  // first two pages and then never answered the third, when asked with the
+  // continuation token the store had returned -- thirty seconds, three times --
+  // while the same directory listed with StartAfter, page by page, never
+  // stalled. The session's objects were all deletable and the cleanup could not
+  // reach them, so the row failed on every pass.
+  const keys = flatKeys(WORKSPACE, 450);
+  const s3 = stubStallingS3(keys, { onToken: true, capMs: 300 });
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc");
+
+  assert.equal(outcome.failed, 0);
+  assert.equal(outcome.complete, true);
+  assert.equal(outcome.deleted, keys.length, "all 450 objects are gone, past the page that hangs");
+  assert.deepEqual(new Set(s3.deleted), new Set(keys));
+  assert.equal(s3.deleted.length, keys.length, "and each one went exactly once");
+  assert.ok(s3.requests.every((r) => r.token === undefined),
+    "no request carried a continuation token");
+  assert.ok(s3.requests.some((r) => r.startAfter !== undefined), "the later pages were asked with StartAfter");
+  assert.equal(s3.stalled, 0);
+});
+
+test("a page that ends on a directory resumes past it, and loses no object that sorts next to it", async () => {
+  // 99 files and then `b/` fill the first page, so the page's last entry is a
+  // common prefix. Resuming after `b/` would list its contents again, and
+  // resuming after `b0` -- the first name past the directory -- would skip an
+  // object called `b0`, which sorts there and is not under the directory. The
+  // walk has to reach it and the directory's own files, each exactly once.
+  const keys = [
+    ...flatKeys(WORKSPACE, 99).map((k) => k.replace("/f", "/a")),
+    `${WORKSPACE}b/x`, `${WORKSPACE}b/y`,
+    `${WORKSPACE}b0`,
+    `${WORKSPACE}c000`,
+  ];
+  const s3 = stubS3(keys);
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc");
+
+  assert.equal(outcome.failed, 0);
+  assert.equal(outcome.complete, true);
+  assert.deepEqual([...s3.deleted].sort(), [...keys].sort(), "every object is deleted");
+  assert.equal(s3.deleted.length, keys.length, "none of them twice");
+  assert.ok(s3.deleted.includes(`${WORKSPACE}b0`), "the sibling just past the directory is not skipped");
+});
+
+test("objects under a directory that refuse to go do not make the walk list for ever", async () => {
+  // The page ends on the directory whose files cannot be deleted. The walk
+  // reports them as failed, which the cleanup records as a failure to retry,
+  // and goes on to what follows: asking again after the directory would list it
+  // again and hand the same refusals back.
+  const keys = [
+    ...flatKeys(WORKSPACE, 99).map((k) => k.replace("/f", "/a")),
+    `${WORKSPACE}b/x`, `${WORKSPACE}b/y`,
+    `${WORKSPACE}b0`,
+    `${WORKSPACE}c000`,
+  ];
+  let listings = 0;
+  const s3 = stubS3(
+    keys,
+    async () => {
+      listings += 1;
+      if (listings > 40) throw new Error("the walk is listing the same directory again and again");
+    },
+    async (key) => { if (key.startsWith(`${WORKSPACE}b/`)) throw new Error("AccessDenied"); },
+  );
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc");
+
+  assert.equal(outcome.failed, 2, "the two that refused are reported, not hidden");
+  assert.equal(outcome.complete, true);
+  assert.deepEqual(
+    keys.filter((k) => !s3.deleted.includes(k)).sort(),
+    [`${WORKSPACE}b/x`, `${WORKSPACE}b/y`],
+    "everything else is gone",
+  );
+  assert.ok(listings < 10, `the walk listed ${listings} times for one wide directory and a refusal`);
+});
+
+test("a listing that says there is more and does not move on is refused, not asked again", async () => {
+  // Without the continuation token there is nothing else to end the loop, so a
+  // store that returns one page for ever -- or says "truncated" over nothing --
+  // would hold the walk until its deadline, and a walk with none, for good.
+  // Reported as an error so the cleanup is recorded as failed and retried.
+  let asked = 0;
+  S3Client.prototype.send = (async function (this: S3Client, command: unknown) {
+    if (command instanceof ListObjectsV2Command) {
+      asked += 1;
+      if (asked > 20) throw new Error("asked for the same page more than twenty times");
+      return { Contents: [{ Key: `${WORKSPACE}f000` }], IsTruncated: true };
+    }
+    return {};
+  }) as typeof S3Client.prototype.send;
+  await assert.rejects(() => deleteSessionWorkspaceObjects("u-1", "sess-abc"), /does not move past/);
+  assert.ok(asked <= 2, `the second identical page is refused (asked ${asked})`);
+
+  asked = 0;
+  S3Client.prototype.send = (async function (this: S3Client, command: unknown) {
+    if (command instanceof ListObjectsV2Command) {
+      asked += 1;
+      return { Contents: [], CommonPrefixes: [], IsTruncated: true };
+    }
+    return {};
+  }) as typeof S3Client.prototype.send;
+  await assert.rejects(() => deleteSessionWorkspaceObjects("u-1", "sess-abc"), /does not move past/);
+  assert.equal(asked, 1, "a truncated page with nothing in it cannot say where to resume");
+});
+
+test("a listing that never answers is cut off at the walk's deadline and recorded as the budget", async () => {
+  // The deadline is checked between calls, and a call that never returns has no
+  // between. The client's own bound is thirty seconds, tried three times, which
+  // is ninety against a pass budget of thirty: the sweeper's tick, and the lease
+  // reapers behind it, wait that out. The call is aborted at the deadline, and
+  // what comes back is "ran out of time" -- not an error, which the cleanup would
+  // count against the session as a failure.
+  const keys = flatKeys(WORKSPACE, 450);
+  // The fourth listing: the session's root, which holds only `workspace/`, comes
+  // first, and then the directory's first two pages.
+  const s3 = stubStallingS3(keys, { onListing: 4, capMs: 6_000 });
+  const started = Date.now();
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", started + 1_200);
+
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 3_500, `the walk returned ${elapsed} ms in, near its deadline and not at the client's timeout`);
+  assert.equal(s3.stalled, 1);
+  assert.equal(outcome.complete, false);
+  assert.equal(outcome.failed, 0, "a call the walk cut off is not an object that refused to go");
+  assert.equal(outcome.deleted, 200, "the two pages before the hang were deleted");
+});
+
+test("a delete that never answers is cut off at the deadline without counting as a failure", async () => {
+  const keys = flatKeys(WORKSPACE, 20);
+  const s3 = stubStallingS3(keys, { onKey: keys[5], capMs: 6_000 });
+  const started = Date.now();
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", started + 1_200);
+
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 3_500, `the walk returned ${elapsed} ms in, near its deadline and not at the client's timeout`);
+  assert.equal(outcome.complete, false);
+  assert.equal(outcome.failed, 0, "not a refusal: nothing says the store did not delete it");
+  assert.equal(outcome.deleted, 15, "the rest of that batch went");
+  assert.ok(!s3.deleted.includes(keys[5]));
+});
+
+test("a walk with no deadline does not abort its calls", async () => {
+  // The signal exists to honour a stop time. Handing one to a caller that set
+  // none would turn the client's thirty-second bound into something shorter and
+  // arbitrary, for the one path that has been waiting that long on purpose.
+  const signals: Array<AbortSignal | undefined> = [];
+  S3Client.prototype.send = (async function (
+    this: S3Client, command: unknown, options?: { abortSignal?: AbortSignal },
+  ) {
+    signals.push(options?.abortSignal);
+    return command instanceof ListObjectsV2Command ? { Contents: [], IsTruncated: false } : {};
+  }) as typeof S3Client.prototype.send;
+
+  await deleteSessionWorkspaceObjects("u-1", "sess-abc");
+  assert.ok(signals.length > 0);
+  assert.ok(signals.every((signal) => signal === undefined));
+
+  signals.length = 0;
+  await deleteSessionWorkspaceObjects("u-1", "sess-abc", Date.now() + 60_000);
+  assert.ok(signals.length > 0);
+  assert.ok(signals.every((signal) => signal !== undefined), "with a deadline every call carries one");
 });
 
 test("every listing in this package asks for a bounded page", async () => {
