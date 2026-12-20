@@ -6,9 +6,10 @@
  * and approvals. Claw only says that something happened; when to bother a person is decided here.
  *
  * What the assistant says is an answer more than a push: for the reply window after the person last wrote it is delivered even in
- * quiet hours or a pause; outside it, it is held. An approval is never pushed to wake anyone; one that runs out while held is
- * refused. A run's end that the chat's own turn already answered is not shown again; one whose turn is still answering is asked
- * again ("retry").
+ * quiet hours or a pause; outside it, it is held. An approval is not pushed to wake anyone: it is held through quiet hours or a
+ * pause, released to a person who writes in quiet hours (never in a pause), and one that runs out while held is refused, and
+ * said in a line when it is released (`Release`). A run's end that the chat's own turn already answered is not shown again; one
+ * whose turn is still answering is asked again ("retry").
  */
 import type { JsonObject } from "../json.js";
 import { remoteNoticeOf } from "../assistant/events.js";

@@ -890,6 +890,28 @@ release version, and its `appVersion` stays `latest`.
   directory (the client's thirty-second timeout, tried three times); it pages with `StartAfter` instead, and every S3 call of a walk
   that has a deadline is aborted at it and counted as the budget running out, not as a failure. No setting changes and no peer
   version is needed.
+- Connector: an approval card that nobody answers for an hour is no longer told to its owner as "answered in the terminal", and a dialog left
+  on the terminal once its card is gone is no longer forgotten. The hook that waits for a card was given the card's own hour as its `timeout`,
+  so Claude Code stopped it a moment before the connector's timer ended the card (3599.8 s after the card was made, twice in one day), the
+  connector took a stopped hook for the person's answer, Claw said "answered in the terminal" of a request nobody had answered, and the dialog
+  stood on the screen for 41 hours with nothing to tell anyone. Now: (1) the `timeout` of the `PermissionRequest` hook (Claude Code's and
+  Codex's) is the card's time plus a minute, 3660 s (an earlier release's Claude Code entry in `settings.json` is rewritten at the next start of
+  the connector, a Codex one in `hooks.json` after a self-upgrade or by `hooks install --agent codex`), so the connector's own timer ends the
+  card first (`timeout`, which Claw says as "no longer waiting"); that time now counts from the hook's ask, not from when Claw had the session open; (2) a hook that goes away when its time is up all the same (an entry not
+  rewritten yet, in a Claude Code that read it at its start) is a `timeout` too, and one that goes away sooner (the person's answer interrupted
+  the turn, someone typed where Codex asked, it was killed) says nothing of an answer: the card is `moved_on`, "no longer waiting", and the audit
+  line `approval_withdrawn` says `waited_ms` and, for a hook that went away, `cause: "hook_gone"`; `terminal`, "answered in the terminal", is now
+  said only of a call that ran (`PostToolUse`; Cursor's `afterShellExecution` and `afterMCPExecution`), no longer of a Cursor Ctrl-C or new prompt
+  during its hold (`moved_on`) or of the end of its session (`session_end`); (3) a call that failed (Claude Code's `PostToolUseFailure`, Cursor's `postToolUseFailure`) is
+  `moved_on` as well: it may have been allowed at the terminal and failed after, or failed or been refused without anyone being asked, and the
+  event does not say which; (4) for a conversation open in a tmux pane,
+  a question that stays on its screen for 10 seconds while no card of that conversation waits on the phone (nor the end of one still on its way
+  to Claw, which would count it as unanswered and skip the wait for good) is reported as `activity: "waiting"`
+  (`waiting_for` "permission prompt" or "input needed", `waiting_on` the question in one line, scrubbed as the one a queued message names), until it
+  is gone, so Claw tells the owner after a minute that the terminal waits for them. The pane is read, never typed into, at most every 5 seconds
+  and at most eight panes in a pass (the ones read longest ago first), and not at all with `terminal_input = false`; a registry row that already
+  says `waiting` is not second-guessed. A card ended as `moved_on` is marked by `claw-v0.7.2` or later (an older Claw leaves it as it was, as
+  since 0.3.13); nothing else here needs a newer Claw. Release 0.3.14.
 - Sandbox: an E2B create that the backend answers with its own status and code returns that answer:
   `400 safe_backend_required`, `400 workspace_required`, `403 namespace_not_admitted` and
   `503 namespace_admission_unavailable` on the `direct` backend. They returned `500 sandbox_create_failed` with the

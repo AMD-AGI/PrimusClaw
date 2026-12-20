@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /** What the delivery of unasked messages adds to Claw's events, and reads of them, shared by its modules. */
+import { remoteNoticeOf } from "../assistant/events.js";
 import { sha256Hex } from "../guardrails/sha256.js";
 import type { JsonObject } from "../json.js";
 import { isoSeconds } from "./quiet.js";
@@ -10,6 +11,17 @@ import { isoSeconds } from "./quiet.js";
 export const EXPIRES_KEY = "_expires_at";
 /** What a remote agent said on its own, held: not a Claw notification, made by this worker. */
 export const REMOTE_SAID = "remote.said";
+
+/**
+ * Whether `event` asks for the person's approval, or ends such a request: a task's approval, or a permission request an agent on their
+ * machine pushed (`remote.ask`) and the end of one (`remote.resolved`). A person who is in the conversation is not made to wait for
+ * quiet hours to end for these; everything else that was held does.
+ */
+export function approvalEvent(event: JsonObject): boolean {
+  if (event["type"] === "approval.requested") return true;
+  const remote = remoteNoticeOf(event);
+  return remote?.kind === "resolved" || (remote?.kind === "needs_you" && remote.ask !== undefined);
+}
 
 /** When the event's run finished (`occurred_at` with an offset), else `now`. */
 export function finishedAt(event: JsonObject, now: number): number {

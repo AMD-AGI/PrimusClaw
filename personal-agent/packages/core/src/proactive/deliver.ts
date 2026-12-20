@@ -442,6 +442,37 @@ export class Deliveries {
   }
 
   /**
+   * What a pushed permission request names and offers when it is drawn as a card; undefined when it offers nothing that can be
+   * answered, or names its request by an id a button cannot carry (its words go as they are).
+   */
+  private cardOf(
+    remote: RemoteNotice,
+  ): { readonly actionId: string; readonly offered: readonly unknown[] } | undefined {
+    const ask = remote.ask ?? {};
+    const actionId = str(ask["action_id"]);
+    const offered = this.deps.remote.options(ask["options"]);
+    if (!actionId || offered.length === 0 || !cardableIds(ask, actionId, remote.sessionId)) return undefined;
+    return { actionId, offered };
+  }
+
+  /**
+   * The permission request an agent pushed (`event`) that would be drawn as a card, has run out, as it does while it is held through
+   * quiet hours or a pause, and has no card in a chat; undefined for anything else. `sendRemoteAsk` sends no card for it: a release
+   * says so instead. (One with a card already was shown to the person, and the end of the request edits that card.)
+   */
+  expiredAsk(event: JsonObject): RemoteNotice | undefined {
+    const remote = remoteNoticeOf(event);
+    const ask = remote?.kind === "needs_you" ? remote.ask : undefined;
+    const named = remote === undefined || ask === undefined ? undefined : this.cardOf(remote);
+    if (remote === undefined || ask === undefined || named === undefined) return undefined;
+    const now = this.deps.store.now();
+    if (remoteAskExpiry(ask, now) > now) return undefined;
+    return this.deps.store.remotePermissions.getRemotePermission(remote.sessionId, named.actionId) === null
+      ? remote
+      : undefined;
+  }
+
+  /**
    * The approval card of a pushed permission request: true when sent, false when not needed (a card for it is in a chat already,
    * or it ran out while held), undefined when it offers nothing that can be answered (its words go as they are).
    */
@@ -453,10 +484,9 @@ export class Deliveries {
   ): Promise<boolean | undefined> {
     const { store } = this.deps;
     const ask = remote.ask ?? {};
-    const actionId = str(ask["action_id"]);
-    const offered = this.deps.remote.options(ask["options"]);
-    if (!actionId || offered.length === 0) return undefined;
-    if (!cardableIds(ask, actionId, remote.sessionId)) return undefined;
+    const named = this.cardOf(remote);
+    if (named === undefined) return undefined;
+    const { actionId, offered } = named;
     const now = store.now();
     const expiresAt = remoteAskExpiry(ask, now);
     if (expiresAt <= now) return false;
