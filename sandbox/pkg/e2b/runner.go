@@ -43,6 +43,8 @@ type CreateRequest struct {
 	IdentityAttestation string
 	// OwnerKey marks a sandbox charged to an identity-key owner record, which has no Claw attestation.
 	OwnerKey bool
+	// SandboxKey marks a create with a sandbox key.
+	SandboxKey bool
 	// SubjectKey is the identity key attested for the sandbox owner. An identity-key
 	// create uses the caller's key. A grant-key create uses the grant's platform key
 	// when the owner is rechecked, and is empty otherwise.

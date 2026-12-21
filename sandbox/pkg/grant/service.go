@@ -69,6 +69,12 @@ type Service struct {
 	owner      atomic.Pointer[ownerConfig]
 	ownerFault atomic.Bool
 	writes     grantLocks
+	// keysLabelled is true once a reap has seen SandboxKeyAccountLabel on every sandbox key record.
+	keysLabelled atomic.Bool
+	// maxKeys is the number of usable sandbox keys one account holds; 0 is maxSandboxKeys.
+	maxKeys int
+	// recheckWait replaces the wait of recheckPause when set.
+	recheckWait func(ctx context.Context, attempt int) error
 	// attestWorkloads is true when every Workload carries an identity assertion.
 	attestWorkloads bool
 	// reviewOwner is true when a grant-key create must review the owner's workspace.
@@ -456,7 +462,9 @@ func (s *Service) LookupKey(ctx context.Context, rawKey string) (grantID, role s
 }
 
 // ReapOnce expires due grants, reclaims their sandboxes, drops missing ones,
-// and deletes grant CRs kept past the retention window.
+// and deletes grant CRs kept past the retention window. The record of a
+// sandbox key is deleted once the key is revoked or expired and holds no
+// sandbox in flight, and is given SandboxKeyAccountLabel when it lacks it.
 func (s *Service) ReapOnce(ctx context.Context) {
 	list, err := s.list(ctx)
 	if err != nil {
@@ -464,8 +472,16 @@ func (s *Service) ReapOnce(ctx context.Context) {
 		return
 	}
 	now := s.now()
+	labelled := true
+	defer func() { s.keysLabelled.Store(labelled) }()
 	for i := range list {
 		g := &list[i]
+		if g.Spec.SandboxKey != nil && g.Labels[SandboxKeyAccountLabel] == "" {
+			if err := s.labelSandboxKey(ctx, g.Name); err != nil && !IsReason(err, "grant_not_found") {
+				log.Warn("sandbox key label failed", "grant", g.Name, "error", err)
+				labelled = false
+			}
+		}
 		if refsNeedCompaction(g, now) {
 			if err := s.setStatus(ctx, g.Name, func(cur *runtimev1alpha1.SandboxGrant) error {
 				compactEndedRefs(cur, now)
@@ -511,6 +527,15 @@ func (s *Service) ReapOnce(ctx context.Context) {
 			if err := s.deleteTemplates(ctx, g); err != nil {
 				log.Warn("grant template cleanup failed", "grant", g.Name, "error", err)
 			}
+		}
+		if ended && g.Spec.SandboxKey != nil {
+			if remaining > 0 {
+				continue
+			}
+			if _, err := s.removeEndedKey(ctx, g.Name); err != nil {
+				log.Warn("sandbox key record delete failed", "grant", g.Name, "error", err)
+			}
+			continue
 		}
 		if ended && !g.Spec.ExpiresAt.IsZero() && now.After(g.Spec.ExpiresAt.Time.Add(retention)) {
 			if remaining > 0 {

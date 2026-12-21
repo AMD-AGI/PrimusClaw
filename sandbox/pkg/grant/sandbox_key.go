@@ -10,13 +10,17 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/audit"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
+	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 )
 
 const (
@@ -28,7 +32,21 @@ const (
 	maxSandboxKeyTTL = 30 * 24 * time.Hour
 	// maxSandboxKeys is the number of usable sandbox keys one account holds.
 	maxSandboxKeys = 256
+	// accountRecheckAttempts is how many times BeginSandbox charges a sandbox whose charge takes
+	// the account past its quota.
+	accountRecheckAttempts = 4
+	// accountRecheckBackoff bounds the wait before the second of those attempts; the bound doubles
+	// with each further attempt.
+	accountRecheckBackoff = 50 * time.Millisecond
+	// SandboxKeyAccountLabel holds, on the record of a sandbox key, the hash that names the
+	// owner record of the account that issued the key.
+	SandboxKeyAccountLabel = "agent-sandbox.io/sandbox-key-account"
 )
+
+// accountLabel is the SandboxKeyAccountLabel value of the sandbox keys of userID.
+func accountLabel(userID string) string {
+	return strings.TrimPrefix(OwnerGrantName(userID), "owner-")
+}
 
 // sandboxKeyName is the label an issuer may give a sandbox key.
 var sandboxKeyName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
@@ -68,8 +86,8 @@ type SandboxKeyView struct {
 
 // AccountUsage is what the other records of an account hold in flight, and the quota of the account.
 type AccountUsage struct {
-	Sandboxes int32
-	GPUs      int32
+	Sandboxes int64
+	GPUs      int64
 	Quota     OwnerQuota
 }
 
@@ -88,6 +106,8 @@ func (c *ownerConfig) quotaFor(userID string, admin bool) OwnerQuota {
 // IssueSandboxKey creates the record of a sandbox key and returns the key, which is not stored.
 // The key creates sandboxes as the account of req.Token in one workspace the account may use,
 // within caps that do not exceed the quota of the account, until it expires or is revoked.
+// The usable keys of the account are counted before the record is created and again once it
+// exists; a record that takes the account past the key limit is removed and the issue refused.
 func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (SandboxKeyView, string, error) {
 	if err := s.OwnerReady(); err != nil {
 		return SandboxKeyView{}, "", err
@@ -103,12 +123,12 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	if req.Workspace == "" {
 		return SandboxKeyView{}, "", invalidKeyRequest("workspace is required")
 	}
+	if req.TTLSeconds < 0 || req.TTLSeconds > int64(maxSandboxKeyTTL/time.Second) {
+		return SandboxKeyView{}, "", invalidKeyRequest(fmtDetail("ttlSeconds must be 1 to %d", int64(maxSandboxKeyTTL/time.Second)))
+	}
 	ttl := time.Duration(req.TTLSeconds) * time.Second
 	if req.TTLSeconds == 0 {
 		ttl = defaultSandboxKeyTTL
-	}
-	if req.TTLSeconds < 0 || ttl > maxSandboxKeyTTL {
-		return SandboxKeyView{}, "", invalidKeyRequest(fmtDetail("ttlSeconds must be 1 to %d", int64(maxSandboxKeyTTL/time.Second)))
 	}
 	if err := s.checkWorkspaces(ctx, req.Token, []string{req.Workspace}); err != nil {
 		return SandboxKeyView{}, "", err
@@ -126,19 +146,12 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	if err != nil {
 		return SandboxKeyView{}, "", err
 	}
-	held, err := s.sandboxKeys(ctx, userID)
+	usableKeys, err := s.usableSandboxKeys(ctx, userID)
 	if err != nil {
 		return SandboxKeyView{}, "", err
 	}
-	usableKeys := 0
-	for i := range held {
-		if usable(&held[i], s.now()) == nil {
-			usableKeys++
-		}
-	}
-	if usableKeys >= maxSandboxKeys {
-		return SandboxKeyView{}, "", opErr(http.StatusTooManyRequests, "key_limit_exceeded",
-			fmtDetail("the account holds %d sandbox keys, limit %d", usableKeys, maxSandboxKeys))
+	if usableKeys >= s.keyLimit() {
+		return SandboxKeyView{}, "", s.keyLimitExceeded(usableKeys)
 	}
 	if len(s.dataKey) == 0 {
 		return SandboxKeyView{}, "", opErr(http.StatusServiceUnavailable, "grant_data_key_missing", "GRANT_DATA_KEY is not configured")
@@ -164,6 +177,7 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        id,
 			Namespace:   s.namespace,
+			Labels:      map[string]string{SandboxKeyAccountLabel: accountLabel(userID)},
 			Annotations: map[string]string{runtimev1alpha1.AnnGrantKeyHashes: FormatKeyHashes(hashes)},
 		},
 		Spec: runtimev1alpha1.SandboxGrantSpec{
@@ -181,6 +195,17 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	}
 	if err := s.client.Create(ctx, obj); err != nil {
 		return SandboxKeyView{}, "", opWrap(http.StatusInternalServerError, "grant_create_failed", "", err)
+	}
+	// The record counts as a usable key from its creation, so keys issued at the same moment by
+	// any replica see each other here; the record that takes the account past the limit is removed.
+	if usableKeys, err = s.usableSandboxKeys(ctx, userID); err != nil || usableKeys > s.keyLimit() {
+		if rmErr := s.client.Delete(context.WithoutCancel(ctx), obj); rmErr != nil {
+			log.Warn("sandbox key record removal failed", "grant", id, "error", rmErr)
+		}
+		if err != nil {
+			return SandboxKeyView{}, "", err
+		}
+		return SandboxKeyView{}, "", s.keyLimitExceeded(usableKeys - 1)
 	}
 	if err := s.setStatus(ctx, id, func(g *runtimev1alpha1.SandboxGrant) error {
 		g.Status.State = runtimev1alpha1.GrantStateActive
@@ -217,21 +242,113 @@ func (s *Service) ListSandboxKeys(ctx context.Context, userID string) ([]Sandbox
 // RevokeSandboxKey revokes the sandbox key id of userID and ends its sandboxes. It returns the
 // number of sandboxes still being reclaimed. A key of another account is 404 key_not_found.
 func (s *Service) RevokeSandboxKey(ctx context.Context, userID, id string) (int, error) {
-	if err := s.CheckSandboxKey(ctx, userID, id); err != nil {
+	if _, err := s.CheckSandboxKey(ctx, userID, id); err != nil {
 		return 0, err
 	}
 	out, err := s.Revoke(ctx, id)
 	return out.Remaining, err
 }
 
-// CheckSandboxKey confirms that id is the record of a sandbox key of userID, in any state. A
-// record of another account, and one that is not a sandbox key, is 404 key_not_found.
-func (s *Service) CheckSandboxKey(ctx context.Context, userID, id string) error {
+// RemoveSandboxKey deletes the record of the sandbox key id of userID when the key is revoked or
+// expired, holds no sandbox in flight and has no ended sandbox left (endedLeftover); any other
+// record is kept. A record that does not exist, and one of another account, is 404 key_not_found.
+func (s *Service) RemoveSandboxKey(ctx context.Context, userID, id string) error {
+	if _, err := s.CheckSandboxKey(ctx, userID, id); err != nil {
+		return err
+	}
+	_, err := s.removeEndedKey(ctx, id)
+	return err
+}
+
+// removeEndedKey deletes the record name when it is the record of a sandbox key that is revoked
+// or expired, holds no sandbox in flight and has no ended sandbox left (endedLeftover). It
+// reports whether the record is gone.
+func (s *Service) removeEndedKey(ctx context.Context, name string) (bool, error) {
+	gone := false
+	err := s.rewrite(name, func() error {
+		g, err := s.get(ctx, name)
+		if IsReason(err, "grant_not_found") {
+			gone = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if g.Spec.SandboxKey == nil || usable(g, s.now()) == nil {
+			return nil
+		}
+		for _, ref := range g.Status.Sandboxes {
+			if ref.State != runtimev1alpha1.SandboxEnded {
+				return nil
+			}
+		}
+		if s.endedLeftover(ctx, g) {
+			return nil
+		}
+		version := g.ResourceVersion
+		err = s.client.Delete(ctx, g, ctrlclient.Preconditions{ResourceVersion: &version})
+		if err == nil || apierrors.IsNotFound(err) {
+			gone = true
+			return nil
+		}
+		return err
+	})
+	return gone, err
+}
+
+// endedLeftover reports whether a sandbox of g that ended within endedSweepWindow is still
+// present, or cannot be told to be gone. It is false without a SandboxExists.
+func (s *Service) endedLeftover(ctx context.Context, g *runtimev1alpha1.SandboxGrant) bool {
+	if s.exists == nil {
+		return false
+	}
+	cutoff := s.now().Add(-endedSweepWindow)
+	for _, ref := range g.Status.Sandboxes {
+		if ref.State != runtimev1alpha1.SandboxEnded || ref.EndedAt.IsZero() || ref.EndedAt.Time.Before(cutoff) {
+			continue
+		}
+		present, err := s.exists.Exists(ctx, SandboxRef{ID: ref.ID, Role: ref.Role, GPUs: ref.GPUs, SessionID: ref.SessionID})
+		if err != nil || present {
+			return true
+		}
+	}
+	return false
+}
+
+// labelSandboxKey sets SandboxKeyAccountLabel on the record name when it is the record of a
+// sandbox key that does not carry the label.
+func (s *Service) labelSandboxKey(ctx context.Context, name string) error {
+	return s.rewrite(name, func() error {
+		g, err := s.get(ctx, name)
+		if err != nil {
+			return err
+		}
+		if g.Spec.SandboxKey == nil || g.Labels[SandboxKeyAccountLabel] != "" {
+			return nil
+		}
+		if g.Labels == nil {
+			g.Labels = map[string]string{}
+		}
+		g.Labels[SandboxKeyAccountLabel] = accountLabel(g.Spec.Owner.UserID)
+		return s.client.Update(ctx, g)
+	})
+}
+
+// CheckSandboxKey confirms that id is the record of a sandbox key of userID, in any state, and
+// returns the role the key was issued with. A record of another account, and one that is not a
+// sandbox key, is 404 key_not_found.
+func (s *Service) CheckSandboxKey(ctx context.Context, userID, id string) (string, error) {
 	g, err := s.get(ctx, id)
 	if IsReason(err, "grant_not_found") || (err == nil && (g.Spec.SandboxKey == nil || g.Spec.Owner.UserID != userID)) {
-		return opErr(http.StatusNotFound, "key_not_found", id)
+		return "", opErr(http.StatusNotFound, "key_not_found", id)
 	}
-	return err
+	if err != nil {
+		return "", err
+	}
+	for role := range g.Spec.Roles {
+		return role, nil
+	}
+	return "", nil
 }
 
 // FindSandboxKeySandbox returns the sandbox sandboxID when a sandbox key of userID holds it, with
@@ -244,7 +361,7 @@ func (s *Service) FindSandboxKeySandbox(ctx context.Context, userID, sandboxID s
 	for i := range held {
 		for _, ref := range held[i].Status.Sandboxes {
 			if ref.ID == sandboxID {
-				return OwnedSandbox{GrantID: held[i].Name, UserID: userID, MaxSandboxSeconds: held[i].Spec.MaxSandboxSeconds, Ref: ref}, nil
+				return ownedSandbox(&held[i], ref), nil
 			}
 		}
 	}
@@ -277,58 +394,136 @@ func (s *Service) AccountUsage(ctx context.Context, userID string, admin bool, e
 	if quota.MaxSandboxes < 0 && quota.MaxGPUs < 0 {
 		return nil, nil
 	}
-	list, err := s.list(ctx)
-	if err != nil {
-		return nil, err
-	}
 	out := &AccountUsage{Quota: quota}
-	ownerRecord := OwnerGrantName(userID)
-	for i := range list {
-		g := &list[i]
-		if g.Name == exclude || g.Spec.Owner.UserID != userID || (g.Name != ownerRecord && g.Spec.SandboxKey == nil) {
-			continue
-		}
-		for _, usage := range g.Status.Usage {
-			out.Sandboxes += usage.Sandboxes
-			out.GPUs += usage.GPUs
-		}
+	var err error
+	if out.Sandboxes, out.GPUs, err = s.accountHeld(ctx, userID, exclude); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
+// AccountLifetimeCap returns the longest lifetime the owner policy gives a sandbox of userID, in
+// seconds; zero is unlimited.
+func (s *Service) AccountLifetimeCap(userID string, admin bool) int64 {
+	cfg := s.owner.Load()
+	if cfg == nil {
+		return 0
+	}
+	return cfg.quotaFor(userID, admin).MaxSandboxSeconds
+}
+
+// accountHeld returns the sandboxes and GPUs the owner record and the sandbox key records of
+// userID hold in flight, leaving out the record exclude. The owner record is read by name and
+// the sandbox key records as sandboxKeys reads them.
+func (s *Service) accountHeld(ctx context.Context, userID, exclude string) (sandboxes, gpus int64, err error) {
+	records, err := s.sandboxKeys(ctx, userID)
+	if err != nil {
+		return 0, 0, err
+	}
+	owner, err := s.get(ctx, OwnerGrantName(userID))
+	switch {
+	case err == nil && owner.Spec.Owner.UserID == userID:
+		records = append(records, *owner)
+	case err != nil && !IsReason(err, "grant_not_found"):
+		return 0, 0, err
+	}
+	for i := range records {
+		if records[i].Name == exclude {
+			continue
+		}
+		for _, usage := range records[i].Status.Usage {
+			sandboxes += int64(usage.Sandboxes)
+			gpus += int64(usage.GPUs)
+		}
+	}
+	return sandboxes, gpus, nil
+}
+
+// recheckAccount reads what every record of the account userID holds in flight, the sandbox req
+// charged included, and refuses a total that passes the quota of the account.
+func (s *Service) recheckAccount(ctx context.Context, userID string, req BeginRequest) error {
+	sandboxes, gpus, err := s.accountHeld(ctx, userID, "")
+	if err != nil {
+		return err
+	}
+	quota := req.Account.Quota
+	if quota.MaxSandboxes >= 0 && sandboxes > int64(quota.MaxSandboxes) {
+		return quotaExceeded("account sandboxes", 1, sandboxes-1, int64(quota.MaxSandboxes))
+	}
+	if quota.MaxGPUs >= 0 && gpus > int64(quota.MaxGPUs) {
+		return quotaExceeded("account gpus", int64(req.GPUs), gpus-int64(req.GPUs), int64(quota.MaxGPUs))
+	}
+	return nil
+}
+
 // checkAccountQuota refuses one more sandbox with gpus GPUs on g when it passes the quota of the
-// account, counting what g and the other records of the account hold in flight.
+// account, counting what g and the other records of the account hold in flight. The sums are 64-bit.
 func checkAccountQuota(g *runtimev1alpha1.SandboxGrant, account *AccountUsage, gpus int32) error {
 	if account == nil {
 		return nil
 	}
 	sandboxes, inUseGPUs := account.Sandboxes, account.GPUs
 	for _, usage := range g.Status.Usage {
-		sandboxes += usage.Sandboxes
-		inUseGPUs += usage.GPUs
+		sandboxes += int64(usage.Sandboxes)
+		inUseGPUs += int64(usage.GPUs)
 	}
-	if account.Quota.MaxSandboxes >= 0 && sandboxes+1 > account.Quota.MaxSandboxes {
-		return quotaExceeded("account sandboxes", 1, sandboxes, account.Quota.MaxSandboxes)
+	if account.Quota.MaxSandboxes >= 0 && sandboxes+1 > int64(account.Quota.MaxSandboxes) {
+		return quotaExceeded("account sandboxes", 1, sandboxes, int64(account.Quota.MaxSandboxes))
 	}
-	if account.Quota.MaxGPUs >= 0 && inUseGPUs+gpus > account.Quota.MaxGPUs {
-		return quotaExceeded("account gpus", gpus, inUseGPUs, account.Quota.MaxGPUs)
+	if account.Quota.MaxGPUs >= 0 && inUseGPUs+int64(gpus) > int64(account.Quota.MaxGPUs) {
+		return quotaExceeded("account gpus", int64(gpus), inUseGPUs, int64(account.Quota.MaxGPUs))
 	}
 	return nil
 }
 
-// sandboxKeys returns the records of the sandbox keys userID issued.
+// sandboxKeys returns the records of the sandbox keys userID issued. They are listed by
+// SandboxKeyAccountLabel once a reap has seen the label on every sandbox key record, and
+// picked out of every record until then.
 func (s *Service) sandboxKeys(ctx context.Context, userID string) ([]runtimev1alpha1.SandboxGrant, error) {
-	list, err := s.list(ctx)
-	if err != nil {
-		return nil, err
+	opts := []ctrlclient.ListOption{ctrlclient.InNamespace(s.namespace)}
+	if s.keysLabelled.Load() {
+		opts = append(opts, ctrlclient.MatchingLabels{SandboxKeyAccountLabel: accountLabel(userID)})
+	}
+	var list runtimev1alpha1.SandboxGrantList
+	if err := s.reader.List(ctx, &list, opts...); err != nil {
+		return nil, opWrap(http.StatusInternalServerError, "grant_list_failed", "", err)
 	}
 	var out []runtimev1alpha1.SandboxGrant
-	for i := range list {
-		if list[i].Spec.SandboxKey != nil && list[i].Spec.Owner.UserID == userID {
-			out = append(out, list[i])
+	for i := range list.Items {
+		if list.Items[i].Spec.SandboxKey != nil && list.Items[i].Spec.Owner.UserID == userID {
+			out = append(out, list.Items[i])
 		}
 	}
 	return out, nil
+}
+
+// usableSandboxKeys counts the sandbox keys of userID that are neither revoked nor expired.
+func (s *Service) usableSandboxKeys(ctx context.Context, userID string) (int, error) {
+	held, err := s.sandboxKeys(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for i := range held {
+		if usable(&held[i], s.now()) == nil {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// keyLimit is the number of usable sandbox keys one account holds.
+func (s *Service) keyLimit() int {
+	if s.maxKeys > 0 {
+		return s.maxKeys
+	}
+	return maxSandboxKeys
+}
+
+// keyLimitExceeded is the 429 of an account that holds held usable sandbox keys.
+func (s *Service) keyLimitExceeded(held int) error {
+	return opErr(http.StatusTooManyRequests, "key_limit_exceeded",
+		fmtDetail("the account holds %d sandbox keys, limit %d", held, s.keyLimit()))
 }
 
 // sandboxKeyView renders the record of a sandbox key. A record past its expiry reads expired.

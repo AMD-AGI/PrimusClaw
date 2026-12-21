@@ -693,7 +693,7 @@ func specOverrides(spec string) (bool, *TemplateOverrides, error) {
 
 // checkOverrides rejects overrides on a sealed template, an empty registry
 // entry, a max for any resource other than cpu, memory and ephemeral-storage,
-// a max that is not positive, and a negative GPU count.
+// a max that is not positive, and a GPU count outside 0 to MaxClusterPodGPUs.
 func checkOverrides(sealed bool, o *TemplateOverrides) error {
 	if o == nil {
 		return nil
@@ -718,8 +718,8 @@ func checkOverrides(sealed bool, o *TemplateOverrides) error {
 			}
 		}
 		for _, n := range o.Resources.GPUCounts {
-			if n < 0 {
-				return fmt.Errorf("overrides.resources.gpuCounts must not be negative, got %d", n)
+			if n < 0 || n > MaxClusterPodGPUs {
+				return fmt.Errorf("overrides.resources.gpuCounts must be from 0 to %d, got %d", MaxClusterPodGPUs, n)
 			}
 		}
 	}

@@ -70,7 +70,7 @@ type Service struct {
 	identity  Introspector
 	// labelKeyPrefixes are the Workload label keys a caller may set.
 	labelKeyPrefixes []string
-	// placements holds each async placement running in this process, by sandbox id.
+	// placements holds each placement running in this process, by sandbox id.
 	placements sync.Map
 	// egress switches the egress policy of a running sandbox; nil disables it.
 	egress EgressSwitcher
@@ -451,7 +451,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		resp.SSHPrivateKey = keys.sshPrivateKey
 		return resp, http.StatusAccepted, nil
 	}
-	result, err := s.start(context.WithoutCancel(ctx), grantID, sandboxID, plan.pending, req, avoidRaw)
+	result, err := s.startWaited(ctx, grantID, sandboxID, plan.pending, req, avoidRaw)
 	if err != nil {
 		return SandboxResponse{}, 0, err
 	}
@@ -584,19 +584,24 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 	if snap.SessionID == "" {
 		return deny(grant.Op(http.StatusBadRequest, "invalid_grant", "session is required"))
 	}
+	// A sandbox key is held to the cap recorded on it and to the cap of its account.
+	maxSec := snap.MaxSandboxSeconds
+	if who.key != nil {
+		maxSec = tighterCap(maxSec, s.grants.AccountLifetimeCap(who.userID, accountAdmin))
+	}
 	plan.timeoutSec = body.Timeout
 	if plan.timeoutSec == 0 {
 		plan.timeoutSec = defaultTimeoutSec
-		if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
-			plan.timeoutSec = snap.MaxSandboxSeconds
+		if maxSec > 0 && plan.timeoutSec > maxSec {
+			plan.timeoutSec = maxSec
 		}
 	}
 	if plan.timeoutSec < 0 {
 		return createPlan{}, grant.Op(http.StatusBadRequest, "invalid_sandbox", "timeout must be >= 0")
 	}
-	if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
+	if maxSec > 0 && plan.timeoutSec > maxSec {
 		return deny(grant.Op(http.StatusForbidden, "timeout_not_allowed",
-			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(snap.MaxSandboxSeconds, 10)))
+			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(maxSec, 10)))
 	}
 	// Docker in Pod needs no permission where the workspace has external capacity.
 	// Elsewhere SaFE runs a Docker daemon for it, which takes the privileged verb:
@@ -662,6 +667,7 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		GrantID:               snap.GrantID,
 		Attestation:           snap.Attestation,
 		OwnerKey:              who.owner || who.key != nil,
+		SandboxKey:            who.key != nil,
 		SubjectKey:            p.subjectKey,
 		Env:                   env,
 		SigningKeyPEM:         keys.signingKeyPEM,
@@ -716,17 +722,34 @@ func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending 
 	return result, nil
 }
 
-// placement is an async placement: cancel stops it and done is closed once it returned.
+// placement is a placement of a sandbox of the record grantID: cancel stops it
+// and done is closed once it returned. waited is true while a create waits for it.
 type placement struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	grantID string
+	waited  bool
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+// startWaited runs start for a create that waits for its sandbox, on a context
+// detached from the request. A revoke of the sandbox key grantID cancels it
+// through placements while it runs.
+func (s *Service) startWaited(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest, avoidRaw string) (CreateResult, error) {
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	p := placement{grantID: grantID, waited: true, cancel: cancel, done: make(chan struct{})}
+	s.placements.Store(sandboxID, p)
+	defer close(p.done)
+	defer cancel()
+	defer s.placements.Delete(sandboxID)
+	return s.start(runCtx, grantID, sandboxID, pending, req, avoidRaw)
 }
 
 // startAsync runs start in the background on a context detached from the
-// request. Kill cancels it through placements while it runs.
+// request. Kill, and a revoke of the sandbox key grantID, cancel it through
+// placements while it runs.
 func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest, avoidRaw string) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	p := placement{cancel: cancel, done: make(chan struct{})}
+	p := placement{grantID: grantID, cancel: cancel, done: make(chan struct{})}
 	s.placements.Store(sandboxID, p)
 	go func() {
 		defer close(p.done)
@@ -1206,7 +1229,7 @@ func (s *Service) kill(ctx context.Context, grantID string, ref runtimev1alpha1.
 			_ = marker.MarkStopped(ctx, sandboxID, StopReasonManual)
 		}
 	}
-	if value, ok := s.placements.Load(sandboxID); ok {
+	if value, ok := s.placements.Load(sandboxID); ok && !value.(placement).waited {
 		p := value.(placement)
 		p.cancel()
 		select {
@@ -1275,16 +1298,20 @@ func pageBounds(offset, limit, n int) (int, int) {
 // Timeout sets a new lifetime from now. Only the role that created the sandbox
 // can change it. A value over the grant cap is refused. A system-admin identity
 // key may change any sandbox, bounded by its own owner cap and the cap of the
-// grant that holds the sandbox.
+// grant that holds the sandbox. A sandbox of a sandbox key is also bounded by
+// keyLifetimeCap, for the key and for a system-admin.
 func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeoutSec int64) error {
 	who, err := s.lookup(ctx, apiKey, true)
 	if err != nil {
 		return err
 	}
-	if who.owner && who.admin {
+	switch {
+	case who.owner && who.admin:
 		err = s.adminTimeout(ctx, who, sandboxID, timeoutSec)
-	} else {
+	case who.owner:
 		err = s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
+	default:
+		err = s.grantTimeout(ctx, who, sandboxID, timeoutSec)
 	}
 	if err != nil {
 		return err
@@ -1309,7 +1336,54 @@ func (s *Service) adminTimeout(ctx context.Context, who caller, sandboxID string
 		return err
 	}
 	maxSec := tighterCap(own.MaxSandboxSeconds, sb.MaxSandboxSeconds)
+	if sb.SandboxKey {
+		held, _, err := s.keyLifetimeCap(ctx, sb.GrantID)
+		if err != nil {
+			return err
+		}
+		maxSec = tighterCap(maxSec, held)
+	}
 	return s.grants.SetSandboxTimeoutAs(ctx, sb.GrantID, sandboxID, timeoutSec, maxSec)
+}
+
+// grantTimeout sets the lifetime of a sandbox of the grant key who, in the role
+// of the key. A sandbox key is held to keyLifetimeCap.
+func (s *Service) grantTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) error {
+	maxSec, key, err := s.keyLifetimeCap(ctx, who.grantID)
+	if err != nil {
+		return err
+	}
+	if !key {
+		return s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
+	}
+	if _, err := s.grants.Sandbox(ctx, who.grantID, who.role, sandboxID); err != nil {
+		return err
+	}
+	return s.grants.SetSandboxTimeoutAs(ctx, who.grantID, sandboxID, timeoutSec, maxSec)
+}
+
+// keyLifetimeCap returns the lifetime cap of the sandboxes of the sandbox key
+// record grantID: the cap recorded on the key or the cap the owner policy gives
+// the account that issued it, whichever is smaller. The credential that issued
+// the key must still be active for that account in the workspace of the key.
+// key is false, and the cap is not read, when grantID is no sandbox key record.
+func (s *Service) keyLifetimeCap(ctx context.Context, grantID string) (maxSec int64, key bool, err error) {
+	snap, err := s.grants.Snapshot(ctx, grantID)
+	if err != nil {
+		return 0, false, err
+	}
+	if snap.SandboxKey == nil {
+		return 0, false, nil
+	}
+	workspace := ""
+	if len(snap.Workspaces) > 0 {
+		workspace = snap.Workspaces[0]
+	}
+	_, admin, err := s.grants.CheckSandboxKeyOwner(ctx, grantID, workspace)
+	if err != nil {
+		return 0, false, err
+	}
+	return tighterCap(snap.MaxSandboxSeconds, s.grants.AccountLifetimeCap(snap.UserID, admin)), true, nil
 }
 
 // tighterCap returns the smaller of two lifetime caps. Zero is unlimited.

@@ -6,8 +6,12 @@ package grant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,7 +143,7 @@ func TestCheckTemplateOverrides(t *testing.T) {
 		"empty": {},
 		"image and resources": {
 			Image: &ImageOverride{Allowed: true, Registries: []string{"harbor.example.com/team", "docker.io"}},
-			Resources: &ResourceOverride{GPUCounts: []int32{0, 1, 8}, Max: map[corev1.ResourceName]resource.Quantity{
+			Resources: &ResourceOverride{GPUCounts: []int32{0, 1, 8, MaxClusterPodGPUs}, Max: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("8"), corev1.ResourceMemory: resource.MustParse("32Gi"),
 				corev1.ResourceEphemeralStorage: resource.MustParse("100Gi"),
 			}},
@@ -156,9 +160,51 @@ func TestCheckTemplateOverrides(t *testing.T) {
 		"a max of zero":           max(corev1.ResourceCPU, "0"),
 		"a negative max":          max(corev1.ResourceMemory, "-1Gi"),
 		"a negative GPU count":    {Resources: &ResourceOverride{GPUCounts: []int32{1, -1}}},
+		"a GPU count above 64":    {Resources: &ResourceOverride{GPUCounts: []int32{1, MaxClusterPodGPUs + 1}}},
+		"the largest GPU count":   {Resources: &ResourceOverride{GPUCounts: []int32{math.MaxInt32}}},
 	} {
 		if err := CheckTemplateOverrides(o); err == nil {
 			t.Fatalf("%s was accepted", name)
+		}
+	}
+}
+
+// schemaBelow returns the lines of a CRD schema nested under the first line
+// that is key after from, and the index of that line; -1 when there is none.
+func schemaBelow(lines []string, from int, key string) ([]string, int) {
+	for i := from; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != key {
+			continue
+		}
+		indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+		end := i + 1
+		for end < len(lines) && (strings.TrimSpace(lines[end]) == "" || len(lines[end])-len(strings.TrimLeft(lines[end], " ")) > indent) {
+			end++
+		}
+		return lines[i+1 : end], i
+	}
+	return nil, -1
+}
+
+// TestTemplateGPUCountBoundInCRD checks that the CodeInterpreter CRD holds
+// spec.gpu.count and every entry of overrides.resources.gpuCounts to
+// MaxClusterPodGPUs, the bound of the template API.
+func TestTemplateGPUCountBoundInCRD(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/crds/runtime/codeinterpreter-crd.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(raw), "\n")
+	want := fmt.Sprintf("maximum: %d", MaxClusterPodGPUs)
+	gpu, _ := schemaBelow(lines, 0, "gpu:")
+	count, _ := schemaBelow(gpu, 0, "count:")
+	counts, _ := schemaBelow(lines, 0, "gpuCounts:")
+	for field, schema := range map[string][]string{"spec.gpu.count": count, "overrides.resources.gpuCounts": counts} {
+		if len(schema) == 0 {
+			t.Fatalf("%s is not in the CRD", field)
+		}
+		if text := strings.Join(schema, "\n"); !strings.Contains(text, want) {
+			t.Errorf("%s in the CRD has no %q:\n%s", field, want, text)
 		}
 	}
 }

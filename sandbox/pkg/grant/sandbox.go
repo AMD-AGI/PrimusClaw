@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/audit"
+	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 )
 
 // BeginRequest charges one sandbox and records its E2B control-plane fields.
@@ -115,8 +117,42 @@ func (s *Service) Snapshot(ctx context.Context, grantID string) (Snapshot, error
 
 // BeginSandbox charges a sandbox in one status update.
 // A repeated idempotency key returns *Replay and does not charge again.
+// With req.Account set, the total of the account is read again once the sandbox is charged:
+// a total that passes the quota of the account removes the charge, with its sandbox ref and
+// idempotency key. The sandbox is then charged again, up to accountRecheckAttempts times in
+// all, each time after recheckPause and against the usage of the account read anew; the last
+// refusal is 429 grant_quota_exceeded.
 func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1alpha1.GrantSandboxRef, error) {
+	for attempt := 1; ; attempt++ {
+		got, userID, err := s.chargeSandbox(ctx, req)
+		if err != nil || req.Account == nil {
+			return got, err
+		}
+		refused := s.recheckAccount(ctx, userID, req)
+		if refused == nil {
+			return got, nil
+		}
+		if undo := s.Release(context.WithoutCancel(ctx), req.GrantID, req.SandboxID, 0); undo != nil {
+			log.Warn("grant charge removal failed", "grant", req.GrantID, "sandbox", req.SandboxID, "error", undo)
+			return runtimev1alpha1.GrantSandboxRef{}, refused
+		}
+		if !IsReason(refused, "grant_quota_exceeded") || attempt == accountRecheckAttempts || s.recheckPause(ctx, attempt) != nil {
+			return runtimev1alpha1.GrantSandboxRef{}, refused
+		}
+		account := *req.Account
+		if account.Sandboxes, account.GPUs, err = s.accountHeld(ctx, userID, req.GrantID); err != nil {
+			return runtimev1alpha1.GrantSandboxRef{}, err
+		}
+		req.Account = &account
+	}
+}
+
+// chargeSandbox charges the sandbox of req in one status update and returns its ref with the
+// account the grant belongs to. A repeated idempotency key returns the ref of the first charge
+// with *Replay.
+func (s *Service) chargeSandbox(ctx context.Context, req BeginRequest) (runtimev1alpha1.GrantSandboxRef, string, error) {
 	var got runtimev1alpha1.GrantSandboxRef
+	var userID string
 	err := s.setStatus(ctx, req.GrantID, func(g *runtimev1alpha1.SandboxGrant) error {
 		if err := beginOne(g, req, s.now()); err != nil {
 			var replay *Replay
@@ -126,9 +162,26 @@ func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1
 			return err
 		}
 		got = g.Status.Sandboxes[len(g.Status.Sandboxes)-1]
+		userID = g.Spec.Owner.UserID
 		return nil
 	})
-	return got, err
+	return got, userID, err
+}
+
+// recheckPause waits before attempt+1 of BeginSandbox: a random time below accountRecheckBackoff,
+// doubled with each attempt. It returns the error of ctx when ctx ends first.
+func (s *Service) recheckPause(ctx context.Context, attempt int) error {
+	if s.recheckWait != nil {
+		return s.recheckWait(ctx, attempt)
+	}
+	timer := time.NewTimer(rand.N(accountRecheckBackoff << (attempt - 1)))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // MarkRunning records that the sandbox data plane is up.
@@ -371,32 +424,40 @@ func timeoutWithinLifetime(started, now time.Time, timeoutSec, maxSec int64) boo
 	return !now.Add(time.Duration(timeoutSec) * time.Second).After(deadline)
 }
 
-// SandboxByID returns the sandbox recorded on any grant.
+// SandboxByID returns the sandbox recorded on any grant, with that grant.
 // The bool is false when no grant has that id.
-func (s *Service) SandboxByID(ctx context.Context, sandboxID string) (runtimev1alpha1.GrantSandboxRef, bool, error) {
+func (s *Service) SandboxByID(ctx context.Context, sandboxID string) (OwnedSandbox, bool, error) {
 	if s == nil || sandboxID == "" {
-		return runtimev1alpha1.GrantSandboxRef{}, false, nil
+		return OwnedSandbox{}, false, nil
 	}
 	grants, err := s.list(ctx)
 	if err != nil {
-		return runtimev1alpha1.GrantSandboxRef{}, false, err
+		return OwnedSandbox{}, false, err
 	}
 	for i := range grants {
 		for _, ref := range grants[i].Status.Sandboxes {
 			if ref.ID == sandboxID {
-				return ref, true, nil
+				return ownedSandbox(&grants[i], ref), true, nil
 			}
 		}
 	}
-	return runtimev1alpha1.GrantSandboxRef{}, false, nil
+	return OwnedSandbox{}, false, nil
+}
+
+// ownedSandbox is the sandbox ref of the grant g with what g says about it.
+func ownedSandbox(g *runtimev1alpha1.SandboxGrant, ref runtimev1alpha1.GrantSandboxRef) OwnedSandbox {
+	return OwnedSandbox{GrantID: g.Name, UserID: g.Spec.Owner.UserID, MaxSandboxSeconds: g.Spec.MaxSandboxSeconds,
+		SandboxKey: g.Spec.SandboxKey != nil, Ref: ref}
 }
 
 // OwnedSandbox is a sandbox ref with the grant and owner it is charged to.
 // MaxSandboxSeconds is the lifetime cap of that grant; zero is unlimited.
+// SandboxKey is true when that grant is the record of a sandbox key.
 type OwnedSandbox struct {
 	GrantID           string
 	UserID            string
 	MaxSandboxSeconds int64
+	SandboxKey        bool
 	Ref               runtimev1alpha1.GrantSandboxRef
 }
 
@@ -423,7 +484,7 @@ func (s *Service) ListAllSandboxes(ctx context.Context) ([]OwnedSandbox, error) 
 	var out []OwnedSandbox
 	for i := range grants {
 		for _, ref := range grants[i].Status.Sandboxes {
-			out = append(out, OwnedSandbox{GrantID: grants[i].Name, UserID: grants[i].Spec.Owner.UserID, MaxSandboxSeconds: grants[i].Spec.MaxSandboxSeconds, Ref: ref})
+			out = append(out, ownedSandbox(&grants[i], ref))
 		}
 	}
 	return out, nil
@@ -536,6 +597,9 @@ func beginOne(g *runtimev1alpha1.SandboxGrant, req BeginRequest, now time.Time) 
 	}
 	if req.TimeoutSec < 0 || req.PendingTimeoutSec < 0 {
 		return opErr(http.StatusBadRequest, "invalid_sandbox", "timeouts must be >= 0")
+	}
+	if req.GPUs < 0 {
+		return opErr(http.StatusBadRequest, "invalid_sandbox", "gpus must be >= 0")
 	}
 	for _, ref := range g.Status.Sandboxes {
 		if req.IdempotencyKey != "" && ref.IdempotencyKey == req.IdempotencyKey {

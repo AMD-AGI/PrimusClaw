@@ -34,10 +34,11 @@ const (
 	callTimeout     = 5 * time.Second
 	defaultAudience = "agent-sandbox"
 
-	// ScopeSandboxAPI is the scope an API key limited to scopes must carry to be active here.
+	// ScopeSandboxAPI is the scope a credential limited to scopes must carry to be active here.
 	ScopeSandboxAPI = "sandbox.api"
-	// tokenTypeAPIKey is the introspection token_type of an API key.
-	tokenTypeAPIKey = "api_key"
+	// tokenTypeUserToken is the introspection token_type of a user access token,
+	// whose scopes do not limit it here.
+	tokenTypeUserToken = "access_token"
 )
 
 // ErrInactive means identity reported the key as not active, or active for another audience.
@@ -224,7 +225,7 @@ func (c *Client) call(ctx context.Context, key string) (Token, bool, error) {
 		return Token{}, false, nil
 	}
 	scopes := strings.Fields(out.Scope)
-	if out.TokenType == tokenTypeAPIKey && len(scopes) > 0 && !hasScope(scopes, ScopeSandboxAPI) {
+	if out.TokenType != tokenTypeUserToken && len(scopes) > 0 && !hasScope(scopes, ScopeSandboxAPI) {
 		c.refuse("key_scope")
 		return Token{}, false, nil
 	}

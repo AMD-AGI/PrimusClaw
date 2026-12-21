@@ -6,18 +6,28 @@ package e2b
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -59,11 +69,86 @@ func issueKey(t *testing.T, plane *Service, body KeyBody) KeyResponse {
 	return key
 }
 
+// staticTokens is an Introspector over a fixed set of keys. It is safe for concurrent use.
+type staticTokens map[string]identity.Token
+
+func (s staticTokens) Introspect(_ context.Context, key string) (identity.Token, error) {
+	tok, ok := s[key]
+	if !ok {
+		return identity.Token{}, identity.ErrInactive
+	}
+	return tok, nil
+}
+
+// lockedRunner is a Runner that is safe for concurrent creates.
+type lockedRunner struct {
+	mu      sync.Mutex
+	created []CreateRequest
+	deleted []string
+}
+
+func (r *lockedRunner) Create(_ context.Context, req CreateRequest) (CreateResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.created = append(r.created, req)
+	return CreateResult{SandboxName: "pod-" + req.SandboxID, Namespace: req.Namespace, PodIP: "10.0.0.8", PodPort: 8080, NodeName: "node-a"}, nil
+}
+
+func (r *lockedRunner) Delete(_ context.Context, sandboxID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deleted = append(r.deleted, sandboxID)
+	return nil
+}
+
+// quotaKeyPlane builds the plane of keyPlane with the quota q for u-2, with
+// maxKeys usable sandbox keys per account (0 is the built-in limit) and with
+// fakes that are safe for concurrent use.
+func quotaKeyPlane(t *testing.T, q grant.OwnerQuota) (*Service, *lockedRunner, client.Client) {
+	t.Helper()
+	ids := staticTokens{"ak-alice": {Subject: "u-1"}, "ak-bob": {Subject: "u-2", Username: "bob"}}
+	policy := samplePolicy()
+	policy.Owners = map[string]grant.OwnerQuota{"u-2": q}
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&runtimev1alpha1.SandboxGrant{}).Build()
+	gs := grant.New(grant.Options{
+		Client: cl, Namespace: "agent-sandbox-system", Authz: defaultAuthz(), ReviewOwner: true, Identity: ids,
+		DataKey: []byte("0123456789abcdef0123456789abcdef"),
+	})
+	if err := gs.SetOwnerPolicy(context.Background(), policy); err != nil {
+		t.Fatal(err)
+	}
+	putStorageTemplate(t, cl, "off-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+	runner := &lockedRunner{}
+	return New(Options{Grants: gs, Runner: runner, Namespace: "agent-sandbox-system", Identity: ids}), runner, cl
+}
+
+// keyRecords returns the records of the sandbox keys stored in cl.
+func keyRecords(t *testing.T, cl client.Client) []runtimev1alpha1.SandboxGrant {
+	t.Helper()
+	var list runtimev1alpha1.SandboxGrantList
+	if err := cl.List(context.Background(), &list); err != nil {
+		t.Fatal(err)
+	}
+	var out []runtimev1alpha1.SandboxGrant
+	for _, g := range list.Items {
+		if g.Spec.SandboxKey != nil {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // TestSandboxKeyLifecycle checks that a sandbox key is issued once with its
-// secret, creates a sandbox as the account that issued it with the mounts it
-// holds, sees only its own sandboxes, and stops working once it is revoked.
+// secret, keeps its record while it is usable, creates a sandbox as the account
+// that issued it with the mounts it holds, sees only its own sandboxes, and is
+// gone once it is revoked: the key is then an unknown key and its id an unknown
+// key id.
 func TestSandboxKeyLifecycle(t *testing.T) {
-	plane, runner, _, _, _ := keyPlane(t, nil)
+	plane, runner, cl, _, _ := keyPlane(t, nil)
 	ctx := context.Background()
 	one := int32(1)
 	key := issueKey(t, plane, KeyBody{Name: "ticket-1", MaxSandboxes: &one})
@@ -83,6 +168,9 @@ func TestSandboxKeyLifecycle(t *testing.T) {
 	if others, err := plane.ListKeys(ctx, "ak-alice"); err != nil || len(others) != 0 {
 		t.Fatalf("keys of another account = %+v, %v", others, err)
 	}
+	if err := plane.grants.RemoveSandboxKey(ctx, "u-2", key.ID); err != nil || len(keyRecords(t, cl)) != 1 {
+		t.Fatalf("remove the record of a usable key: %v; records = %d", err, len(keyRecords(t, cl)))
+	}
 
 	resp, status, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Mounts: []CreateMount{
 		{Path: "/shared/tickets/t-1", Mode: "rw"}, {Path: "/shared/models"}}})
@@ -91,7 +179,7 @@ func TestSandboxKeyLifecycle(t *testing.T) {
 	}
 	req := runner.created[0]
 	if req.Workspace != "lab" || req.UserID != "u-2" || req.UserName != "bob" || req.GrantID != key.ID || req.SessionID != key.ID ||
-		!req.OwnerKey || req.SubjectKey != "ak-bob" || req.Attestation != "" || req.Privileged ||
+		!req.OwnerKey || !req.SandboxKey || req.SubjectKey != "ak-bob" || req.Attestation != "" || req.Privileged ||
 		!reflect.DeepEqual(req.Mounts, []Mount{{Path: "/shared/models"}, {Path: "/shared/tickets/t-1", ReadWrite: true}}) {
 		t.Fatalf("create request = %+v", req)
 	}
@@ -117,18 +205,21 @@ func TestSandboxKeyLifecycle(t *testing.T) {
 	if err := plane.DeleteKey(ctx, "ak-bob", key.ID); err != nil {
 		t.Fatalf("delete key: %v", err)
 	}
-	if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"}); opReason(err) != "grant_revoked" {
-		t.Fatalf("create with a revoked key err = %v", err)
+	_, _, err = plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	wantOp(t, err, http.StatusUnauthorized, "invalid_key")
+	_, err = plane.Get(ctx, key.Key, resp.SandboxID)
+	wantOp(t, err, http.StatusUnauthorized, "invalid_key")
+	if listed, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(listed) != 0 || len(keyRecords(t, cl)) != 0 {
+		t.Fatalf("keys after the revoke = %+v, %v; records = %d", listed, err, len(keyRecords(t, cl)))
 	}
-	if _, err := plane.Get(ctx, key.Key, resp.SandboxID); opReason(err) != "grant_revoked" {
-		t.Fatalf("get with a revoked key err = %v", err)
-	}
-	listed, _ = plane.ListKeys(ctx, "ak-bob")
-	if len(listed) != 1 || listed[0].State != runtimev1alpha1.GrantStateRevoked || listed[0].Sandboxes != 0 {
-		t.Fatalf("list keys after the revoke = %+v", listed)
-	}
+	wantOp(t, plane.DeleteKey(ctx, "ak-bob", key.ID), http.StatusNotFound, "key_not_found")
+	_, err = plane.ListKeySandboxes(ctx, "ak-bob", key.ID, "", "", "", 0)
+	wantOp(t, err, http.StatusNotFound, "key_not_found")
 	if len(runner.created) != 1 {
 		t.Fatalf("runner calls = %d", len(runner.created))
+	}
+	if _, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl"}); err != nil || runner.created[1].SandboxKey {
+		t.Fatalf("create with the SaFE API key: %v, request = %+v", err, runner.created[len(runner.created)-1])
 	}
 }
 
@@ -304,6 +395,7 @@ func TestSandboxKeyCreateLimits(t *testing.T) {
 		{"a template of another workspace", CreateBody{TemplateID: "prod-tpl"}, http.StatusForbidden, "workspace_not_allowed"},
 		{"another workspace", CreateBody{TemplateID: "off-tpl", Metadata: map[string]string{workspaceMetadata: "prod"}}, http.StatusBadRequest, "workspace_mismatch"},
 		{"no template", CreateBody{}, http.StatusBadRequest, "invalid_sandbox"},
+		{"an env var the template does not accept", CreateBody{TemplateID: "off-tpl", EnvVars: map[string]string{"FOO": "1"}}, http.StatusForbidden, "env_not_allowed"},
 		{"privileged", CreateBody{TemplateID: "off-tpl", Privileged: true}, http.StatusForbidden, "privileged_not_allowed"},
 		{"privileged metadata", CreateBody{TemplateID: "off-tpl", Metadata: map[string]string{privilegedMetadata: "true"}}, http.StatusForbidden, "privileged_not_allowed"},
 	} {
@@ -414,6 +506,46 @@ func TestSandboxKeyCreateWithOverrides(t *testing.T) {
 	}
 }
 
+// TestSandboxKeyLargeGPUCount checks that a create asking for more GPUs than
+// grant.MaxClusterPodGPUs is 400 invalid_sandbox whatever the template lists,
+// and that the cap of the key holds before and after it.
+func TestSandboxKeyLargeGPUCount(t *testing.T) {
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	ctx := context.Background()
+	wide := &runtimev1alpha1.CodeInterpreter{
+		ObjectMeta: metav1.ObjectMeta{Name: "wide", Namespace: "agent-sandbox-system", Labels: map[string]string{
+			grant.TemplateWorkspaceLabel: "lab", grant.TemplateUserLabel: "u-1", grant.TemplatePublicLabel: "true"}},
+		Spec: runtimev1alpha1.CodeInterpreterSpec{
+			Template:  &runtimev1alpha1.CodeInterpreterSandboxTemplate{WorkspaceStorage: runtimev1alpha1.WorkspaceStorageOff},
+			Overrides: &grant.TemplateOverrides{Resources: &grant.ResourceOverride{GPUCounts: []int32{1, 8, grant.MaxClusterPodGPUs + 1, math.MaxInt32}}},
+		},
+	}
+	if err := cl.Create(ctx, wide); err != nil {
+		t.Fatal(err)
+	}
+	two := int32(2)
+	key := issueKey(t, plane, KeyBody{MaxGPUs: &two})
+	create := func(gpu string) error {
+		_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "wide", Resources: &CreateResources{GPU: gpu}})
+		return err
+	}
+	wantOp(t, create("8"), http.StatusTooManyRequests, "grant_quota_exceeded")
+	if err := create("1"); err != nil {
+		t.Fatalf("create with one GPU: %v", err)
+	}
+	for _, gpu := range []string{"65", "2147483647"} {
+		wantOp(t, create(gpu), http.StatusBadRequest, "invalid_sandbox")
+	}
+	wantOp(t, create("8"), http.StatusTooManyRequests, "grant_quota_exceeded")
+	var g runtimev1alpha1.SandboxGrant
+	if err := cl.Get(ctx, types.NamespacedName{Name: key.ID, Namespace: "agent-sandbox-system"}, &g); err != nil {
+		t.Fatal(err)
+	}
+	if usage := g.Status.Usage["e2b"]; usage.Sandboxes != 1 || usage.GPUs != 1 || len(runner.created) != 1 {
+		t.Fatalf("usage of the key = %+v, runner calls = %d", usage, len(runner.created))
+	}
+}
+
 // TestSandboxKeyFollowsItsAccount checks that a create with a sandbox key is
 // refused once the credential that issued the key is no longer active, and
 // once its account may no longer use the workspace.
@@ -465,6 +597,10 @@ func TestSandboxKeyIssueRules(t *testing.T) {
 		"no workspace":               {},
 		"negative ttl":               {Workspace: "lab", TTLSeconds: -1},
 		"ttl over the limit":         {Workspace: "lab", TTLSeconds: 31 * 24 * 3600},
+		"ttl one second over":        {Workspace: "lab", TTLSeconds: 30*24*3600 + 1},
+		"ttl that wraps to negative": {Workspace: "lab", TTLSeconds: 9223372037},
+		"ttl that wraps to positive": {Workspace: "lab", TTLSeconds: 18446744074},
+		"the largest ttl":            {Workspace: "lab", TTLSeconds: math.MaxInt64},
 		"sandboxes over the quota":   {Workspace: "lab", MaxSandboxes: &three},
 		"negative sandboxes":         {Workspace: "lab", MaxSandboxes: &negative},
 		"gpus over the quota":        {Workspace: "lab", MaxGPUs: func() *int32 { v := int32(9); return &v }()},
@@ -525,13 +661,20 @@ func TestSandboxKeyAccountQuota(t *testing.T) {
 }
 
 // TestSandboxKeyExpires checks that a sandbox key stops working at its expiry
-// and that its sandboxes are ended by the next reap.
+// and that the next reap ends its sandboxes and deletes its record.
 func TestSandboxKeyExpires(t *testing.T) {
 	now := time.Now()
-	plane, _, cl, _, _ := keyPlane(t, func() time.Time { return now })
+	reclaimer := &keyReclaimer{}
+	ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2", Username: "bob"}}}
+	plane, _, cl := ownerPlaneOptions(t, ids, samplePolicy(), grant.Options{
+		Authz: defaultAuthz(), ReviewOwner: true, Identity: ids, DataKey: []byte("0123456789abcdef0123456789abcdef"),
+		Now: func() time.Time { return now }, Reclaimer: reclaimer,
+	})
+	putStorageTemplate(t, cl, "off-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
 	ctx := context.Background()
 	key := issueKey(t, plane, KeyBody{TTLSeconds: 60})
-	if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"}); err != nil {
+	resp, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	if err != nil {
 		t.Fatalf("create before the expiry: %v", err)
 	}
 	now = now.Add(61 * time.Second)
@@ -541,14 +684,649 @@ func TestSandboxKeyExpires(t *testing.T) {
 	if listed, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(listed) != 1 || listed[0].State != runtimev1alpha1.GrantStateExpired {
 		t.Fatalf("list keys after the expiry = %+v, %v", listed, err)
 	}
+
+	// A sandbox that cannot be ended keeps the record, expired and without the sealed credential.
+	reclaimer.fail = true
 	plane.grants.ReapOnce(ctx)
+	records := keyRecords(t, cl)
+	if len(records) != 1 || records[0].Status.State != runtimev1alpha1.GrantStateExpired || records[0].Spec.PlatformKeyCiphertext != "" ||
+		len(records[0].Status.Sandboxes) != 1 || records[0].Status.Sandboxes[0].State != runtimev1alpha1.SandboxRunning {
+		t.Fatalf("records after a reap that ended nothing = %+v", records)
+	}
+	reclaimer.fail = false
+	plane.grants.ReapOnce(ctx)
+	if records := keyRecords(t, cl); len(records) != 0 || !reflect.DeepEqual(reclaimer.ids, []string{resp.SandboxID}) {
+		t.Fatalf("records after the reap = %+v, reclaimed = %v", records, reclaimer.ids)
+	}
+	if listed, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(listed) != 0 {
+		t.Fatalf("list keys after the reap = %+v, %v", listed, err)
+	}
+	_, _, err = plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	wantOp(t, err, http.StatusUnauthorized, "invalid_key")
+	wantOp(t, plane.DeleteKey(ctx, "ak-bob", key.ID), http.StatusNotFound, "key_not_found")
+}
+
+// keyReclaimer records the sandboxes it reclaims and fails while fail is set.
+type keyReclaimer struct {
+	fail bool
+	ids  []string
+}
+
+func (r *keyReclaimer) Reclaim(_ context.Context, ref grant.SandboxRef) error {
+	if r.fail {
+		return errors.New("workload delete failed")
+	}
+	r.ids = append(r.ids, ref.ID)
+	return nil
+}
+
+// TestSandboxKeyRevokeWithSandboxesLeft checks that a revoke that could not
+// end every sandbox of the key answers 500 sandbox_delete_failed and leaves
+// the key revoked without its sealed credential, and that a repeat ends what
+// is left, answers 204 and deletes the record.
+func TestSandboxKeyRevokeWithSandboxesLeft(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	reclaimer := &keyReclaimer{fail: true}
+	ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2", Username: "bob"}}}
+	plane, _, cl := ownerPlaneOptions(t, ids, samplePolicy(), grant.Options{
+		Authz: defaultAuthz(), ReviewOwner: true, Identity: ids, DataKey: []byte("0123456789abcdef0123456789abcdef"), Reclaimer: reclaimer,
+	})
+	putStorageTemplate(t, cl, "off-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+	ctx := context.Background()
+	key := issueKey(t, plane, KeyBody{})
+	for i := 0; i < 2; i++ {
+		if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"}); err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+	}
+	r := gin.New()
+	NewHandler(plane).Mount(r)
+	revoke := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodDelete, "/ext/v1/keys/"+key.ID, nil)
+		req.Header.Set("X-API-KEY", "ak-bob")
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	if w := revoke(); w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "sandbox_delete_failed") {
+		t.Fatalf("revoke with sandboxes left = %d %s", w.Code, w.Body.String())
+	}
+	records := keyRecords(t, cl)
+	if len(records) != 1 || records[0].Status.State != runtimev1alpha1.GrantStateRevoked || records[0].Spec.PlatformKeyCiphertext != "" {
+		t.Fatalf("records after the revoke = %+v", records)
+	}
+	if listed, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(listed) != 1 || listed[0].State != runtimev1alpha1.GrantStateRevoked || listed[0].Sandboxes != 2 {
+		t.Fatalf("list keys after the revoke = %+v, %v", listed, err)
+	}
+	_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	wantOp(t, err, http.StatusUnauthorized, "grant_revoked")
+	_, _, err = plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl"})
+	wantOp(t, err, http.StatusTooManyRequests, "grant_quota_exceeded")
+
+	reclaimer.fail = false
+	if w := revoke(); w.Code != http.StatusNoContent {
+		t.Fatalf("repeated revoke = %d %s", w.Code, w.Body.String())
+	}
+	if len(keyRecords(t, cl)) != 0 || len(reclaimer.ids) != 2 {
+		t.Fatalf("records after the repeat = %+v, reclaimed = %v", keyRecords(t, cl), reclaimer.ids)
+	}
+	if w := revoke(); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "key_not_found") {
+		t.Fatalf("revoke of a removed key = %d %s", w.Code, w.Body.String())
+	}
+	if _, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl"}); err != nil {
+		t.Fatalf("the account after the revoke: %v", err)
+	}
+}
+
+// keyPresence answers Exists for every sandbox with present and err.
+type keyPresence struct {
+	present bool
+	err     error
+}
+
+func (p *keyPresence) Exists(context.Context, grant.SandboxRef) (bool, error) {
+	return p.present, p.err
+}
+
+// TestSandboxKeyRecordWaitsForItsWorkloads checks that the record of a revoked
+// key whose sandboxes are ended is kept, and the key listed as revoked, while
+// a sandbox it ended within the last hour is present or cannot be looked up,
+// that the reclaim deletes that sandbox again, and that the record is deleted
+// once the sandbox is gone or ended more than an hour ago.
+func TestSandboxKeyRecordWaitsForItsWorkloads(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// lookupFails makes the lookup of the sandbox fail until settle.
+		lookupFails bool
+		settle      func(now *time.Time, presence *keyPresence)
+	}{
+		"the sandbox is gone":                {settle: func(_ *time.Time, presence *keyPresence) { presence.present = false }},
+		"the sandbox ended over an hour ago": {settle: func(now *time.Time, _ *keyPresence) { *now = now.Add(time.Hour + time.Second) }},
+		"the lookup fails, then finds the sandbox gone": {lookupFails: true, settle: func(_ *time.Time, presence *keyPresence) {
+			presence.present, presence.err = false, nil
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			reclaimer, presence := &keyReclaimer{}, &keyPresence{present: true}
+			ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2", Username: "bob"}}}
+			plane, _, cl := ownerPlaneOptions(t, ids, samplePolicy(), grant.Options{
+				Authz: defaultAuthz(), ReviewOwner: true, Identity: ids, DataKey: []byte("0123456789abcdef0123456789abcdef"),
+				Now: func() time.Time { return now }, Reclaimer: reclaimer, Exists: presence,
+			})
+			putStorageTemplate(t, cl, "off-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+			ctx := context.Background()
+			key := issueKey(t, plane, KeyBody{})
+			resp, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			if tc.lookupFails {
+				presence.err = errors.New("workload lookup failed")
+			}
+			// kept checks that the record is there and the key listed as revoked with no sandbox.
+			kept := func(when string) {
+				t.Helper()
+				listed, err := plane.ListKeys(ctx, "ak-bob")
+				if err != nil || len(listed) != 1 || listed[0].State != runtimev1alpha1.GrantStateRevoked || listed[0].Sandboxes != 0 || len(keyRecords(t, cl)) != 1 {
+					t.Fatalf("%s: keys = %+v (%v), %d records", when, listed, err, len(keyRecords(t, cl)))
+				}
+			}
+
+			if err := plane.DeleteKey(ctx, "ak-bob", key.ID); err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+			kept("after the revoke")
+			if err := plane.DeleteKey(ctx, "ak-bob", key.ID); err != nil {
+				t.Fatalf("repeated revoke: %v", err)
+			}
+			kept("after the repeated revoke")
+			plane.grants.ReapOnce(ctx)
+			kept("after a reclaim")
+			want := []string{resp.SandboxID}
+			if !tc.lookupFails {
+				want = append(want, resp.SandboxID)
+			}
+			if !reflect.DeepEqual(reclaimer.ids, want) {
+				t.Fatalf("reclaimed = %v, want %v", reclaimer.ids, want)
+			}
+			_, _, err = plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl"})
+			if err != nil {
+				t.Fatalf("the account while the record is kept: %v", err)
+			}
+
+			tc.settle(&now, presence)
+			plane.grants.ReapOnce(ctx)
+			if listed, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(listed) != 0 || len(keyRecords(t, cl)) != 0 {
+				t.Fatalf("after the reclaim that found no sandbox left: keys = %+v (%v), %d records", listed, err, len(keyRecords(t, cl)))
+			}
+			wantOp(t, plane.DeleteKey(ctx, "ak-bob", key.ID), http.StatusNotFound, "key_not_found")
+		})
+	}
+}
+
+// TestSandboxKeyRevokeCancelsPlacements checks that a revoke cancels the
+// placements in flight of the key, of a create that waits for its sandbox and
+// of an async create, deletes their Workloads and leaves no record.
+func TestSandboxKeyRevokeCancelsPlacements(t *testing.T) {
+	for name, async := range map[string]bool{"a create that waits": false, "an async create": true} {
+		t.Run(name, func(t *testing.T) {
+			plane, runner, cl, _, _ := keyPlane(t, nil)
+			ctx := context.Background()
+			key := issueKey(t, plane, KeyBody{})
+			runner.started = make(chan struct{})
+			runner.hold = make(chan struct{})
+			var cancelled atomic.Bool
+			runner.onCancel = func() { cancelled.Store(true) }
+			done := make(chan error, 1)
+			if async {
+				if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Metadata: map[string]string{asyncMetadata: "true"}}); err != nil {
+					t.Fatalf("async create: %v", err)
+				}
+				<-runner.started
+			} else {
+				go func() {
+					_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+					done <- err
+				}()
+				awaitStarted(t, runner.started, done)
+			}
+			if err := plane.DeleteKey(ctx, "ak-bob", key.ID); err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+			if !cancelled.Load() {
+				t.Fatal("the revoke returned while the placement was still running")
+			}
+			if !async {
+				if err := <-done; err == nil {
+					t.Fatal("the create succeeded after the revoke")
+				}
+			}
+			if len(runner.deleted) != 1 || len(keyRecords(t, cl)) != 0 {
+				t.Fatalf("deleted = %v, records = %d", runner.deleted, len(keyRecords(t, cl)))
+			}
+		})
+	}
+}
+
+// TestSandboxKeyChurn checks that issuing and revoking more keys than an
+// account may hold at once leaves no record and no key in the list.
+func TestSandboxKeyChurn(t *testing.T) {
+	plane, _, cl := quotaKeyPlane(t, grant.OwnerQuota{MaxSandboxes: 2, MaxGPUs: 8, MaxSandboxSeconds: 3600})
+	ctx := context.Background()
+	for i := 0; i < 264; i++ {
+		key, err := plane.CreateKey(ctx, "ak-bob", KeyBody{Workspace: "lab"})
+		if err != nil {
+			t.Fatalf("issue %d: %v", i, err)
+		}
+		if err := plane.DeleteKey(ctx, "ak-bob", key.ID); err != nil {
+			t.Fatalf("revoke %d: %v", i, err)
+		}
+	}
+	listed, err := plane.ListKeys(ctx, "ak-bob")
+	if err != nil || len(listed) != 0 || len(keyRecords(t, cl)) != 0 {
+		t.Fatalf("after the churn: %d keys listed (%v), %d records", len(listed), err, len(keyRecords(t, cl)))
+	}
+}
+
+// TestSandboxKeyLimit checks that an account holds at most 256 usable sandbox
+// keys and that a revoke makes room for another key.
+func TestSandboxKeyLimit(t *testing.T) {
+	quota := grant.OwnerQuota{MaxSandboxes: 2, MaxGPUs: 8, MaxSandboxSeconds: 3600}
+	ctx := context.Background()
+	// hold stores the records of n usable keys of u-2.
+	hold := func(cl client.Client, n int) {
+		for i := 0; i < n; i++ {
+			held := &runtimev1alpha1.SandboxGrant{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("key-held-%03d", i), Namespace: "agent-sandbox-system"},
+				Spec: runtimev1alpha1.SandboxGrantSpec{
+					Owner:      runtimev1alpha1.GrantOwner{UserID: "u-2", Workspaces: []string{"lab"}},
+					ExpiresAt:  metav1.NewTime(time.Now().Add(time.Hour)),
+					SandboxKey: &runtimev1alpha1.GrantSandboxKey{},
+				},
+			}
+			if err := cl.Create(ctx, held); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	plane, _, cl := quotaKeyPlane(t, quota)
+	hold(cl, 256)
+	_, err := plane.CreateKey(ctx, "ak-bob", KeyBody{Workspace: "lab"})
+	wantOp(t, err, http.StatusTooManyRequests, "key_limit_exceeded")
+	listed, err := plane.ListKeys(ctx, "ak-bob")
+	if err != nil || len(listed) != 256 {
+		t.Fatalf("%d keys at the limit (%v)", len(listed), err)
+	}
+	if err := plane.DeleteKey(ctx, "ak-bob", listed[0].ID); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if _, err := plane.CreateKey(ctx, "ak-bob", KeyBody{Workspace: "lab"}); err != nil {
+		t.Fatalf("issue after a revoke: %v", err)
+	}
+	_, err = plane.CreateKey(ctx, "ak-bob", KeyBody{Workspace: "lab"})
+	wantOp(t, err, http.StatusTooManyRequests, "key_limit_exceeded")
+}
+
+// TestSandboxKeyAccountQuotaUnderConcurrentCreates checks that creates that
+// run at the same moment with the SaFE API key and the sandbox keys of one
+// account never hold more sandboxes together than the quota of the account,
+// and that the creates refused that way leave nothing charged.
+func TestSandboxKeyAccountQuotaUnderConcurrentCreates(t *testing.T) {
+	const quota = 2
+	plane, _, cl := quotaKeyPlane(t, grant.OwnerQuota{MaxSandboxes: quota, MaxGPUs: 8, MaxSandboxSeconds: 3600})
+	ctx := context.Background()
+	creds := []string{"ak-bob"}
+	for i := 0; i < 8; i++ {
+		key, err := plane.CreateKey(ctx, "ak-bob", KeyBody{Workspace: "lab"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		creds = append(creds, key.Key)
+	}
+	held := func() int32 {
+		var list runtimev1alpha1.SandboxGrantList
+		if err := cl.List(ctx, &list); err != nil {
+			t.Fatal(err)
+		}
+		var n int32
+		for _, g := range list.Items {
+			for _, usage := range g.Status.Usage {
+				n += usage.Sandboxes
+			}
+		}
+		return n
+	}
+	for round := 0; round < 10; round++ {
+		ids := make([]string, len(creds))
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i, cred := range creds {
+			wg.Add(1)
+			go func(i int, cred string) {
+				defer wg.Done()
+				<-start
+				resp, _, err := plane.Create(ctx, cred, CreateBody{TemplateID: "off-tpl"})
+				switch {
+				case err == nil:
+					ids[i] = resp.SandboxID
+				case opReason(err) != "grant_quota_exceeded":
+					t.Errorf("round %d: create: %v", round, err)
+				}
+			}(i, cred)
+		}
+		close(start)
+		wg.Wait()
+		created := 0
+		for _, id := range ids {
+			if id != "" {
+				created++
+			}
+		}
+		if n := held(); created > quota || int(n) != created {
+			t.Fatalf("round %d: %d creates succeeded and the records hold %d sandboxes, quota %d", round, created, n, quota)
+		}
+		for i, id := range ids {
+			if id == "" {
+				continue
+			}
+			if err := plane.Kill(ctx, creds[i], id); err != nil {
+				t.Fatalf("round %d: kill: %v", round, err)
+			}
+		}
+	}
+	for i := 0; i < quota; i++ {
+		if _, _, err := plane.Create(ctx, creds[i+1], CreateBody{TemplateID: "off-tpl"}); err != nil {
+			t.Fatalf("create %d after the rounds: %v", i, err)
+		}
+	}
+	_, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl"})
+	wantOp(t, err, http.StatusTooManyRequests, "grant_quota_exceeded")
+}
+
+// TestSandboxKeyAccountQuotaRecheck checks that a charge made on a total of the
+// account read before another record was charged, which takes the account
+// past its quota, is undone: the create is 429 grant_quota_exceeded, the
+// record holds no sandbox, and its idempotency key then starts a first create.
+func TestSandboxKeyAccountQuotaRecheck(t *testing.T) {
+	plane, _, cl, _, _ := keyPlane(t, nil)
+	ctx := context.Background()
+	first, second := issueKey(t, plane, KeyBody{}), issueKey(t, plane, KeyBody{})
+	before, err := plane.grants.AccountUsage(ctx, "u-2", false, second.ID)
+	if err != nil || before == nil || before.Sandboxes != 0 {
+		t.Fatalf("usage of the account before any create = %+v, %v", before, err)
+	}
+	if _, _, err := plane.Create(ctx, first.Key, CreateBody{TemplateID: "off-tpl"}); err != nil {
+		t.Fatalf("first key: %v", err)
+	}
+	own, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl"})
+	if err != nil {
+		t.Fatalf("the account: %v", err)
+	}
+	begin := grant.BeginRequest{GrantID: second.ID, Role: "e2b", SandboxID: "sbx-recheck", TemplateID: "off-tpl",
+		UserTemplate: true, IdempotencyKey: "k-recheck", Account: before}
+	_, err = plane.grants.BeginSandbox(ctx, begin)
+	wantOp(t, err, http.StatusTooManyRequests, "grant_quota_exceeded")
+	if !strings.Contains(err.Error(), "account sandboxes") {
+		t.Fatalf("quota detail = %v", err)
+	}
 	var g runtimev1alpha1.SandboxGrant
-	if err := cl.Get(ctx, types.NamespacedName{Name: key.ID, Namespace: "agent-sandbox-system"}, &g); err != nil {
+	if err := cl.Get(ctx, types.NamespacedName{Name: second.ID, Namespace: "agent-sandbox-system"}, &g); err != nil {
 		t.Fatal(err)
 	}
-	if g.Status.State != runtimev1alpha1.GrantStateExpired || g.Spec.PlatformKeyCiphertext != "" ||
-		len(g.Status.Sandboxes) != 1 || g.Status.Sandboxes[0].State != runtimev1alpha1.SandboxEnded {
-		t.Fatalf("record after the reap: state=%s sealed=%t sandboxes=%+v", g.Status.State, g.Spec.PlatformKeyCiphertext != "", g.Status.Sandboxes)
+	if len(g.Status.Sandboxes) != 0 || g.Status.Usage["e2b"] != (runtimev1alpha1.GrantRoleUsage{}) {
+		t.Fatalf("record after the refused create: sandboxes = %+v, usage = %+v", g.Status.Sandboxes, g.Status.Usage)
+	}
+	if err := plane.Kill(ctx, "ak-bob", own.SandboxID); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	ref, err := plane.grants.BeginSandbox(ctx, begin)
+	if err != nil || ref.ID != "sbx-recheck" || ref.State != runtimev1alpha1.SandboxPending {
+		t.Fatalf("the idempotency key after the refused create: ref = %+v, err = %v", ref, err)
+	}
+}
+
+// TestSandboxKeyAccountQuotaCounts checks what the quota of an account counts:
+// the sandboxes of the account itself, nothing of another account, the GPUs
+// of an account whose number of sandboxes is unlimited, and the default quota
+// for an account the owner policy does not list.
+func TestSandboxKeyAccountQuotaCounts(t *testing.T) {
+	ctx := context.Background()
+	t.Run("the sandboxes of the account itself", func(t *testing.T) {
+		plane, _, _, _, _ := keyPlane(t, nil)
+		key := issueKey(t, plane, KeyBody{})
+		for i := 0; i < 2; i++ {
+			if _, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl"}); err != nil {
+				t.Fatalf("the account, create %d: %v", i, err)
+			}
+		}
+		_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+		wantOp(t, err, http.StatusTooManyRequests, "grant_quota_exceeded")
+		if !strings.Contains(err.Error(), "account sandboxes") {
+			t.Fatalf("quota detail = %v", err)
+		}
+	})
+	t.Run("nothing of another account", func(t *testing.T) {
+		plane, _, cl, _, _ := keyPlane(t, nil)
+		putStorageTemplate(t, cl, "alice-tpl", "lab", "u-1", runtimev1alpha1.WorkspaceStorageOff)
+		other, err := plane.CreateKey(ctx, "ak-alice", KeyBody{Workspace: "lab"})
+		if err != nil {
+			t.Fatalf("key of the other account: %v", err)
+		}
+		if _, _, err := plane.Create(ctx, other.Key, CreateBody{TemplateID: "alice-tpl"}); err != nil {
+			t.Fatalf("create of the other account: %v", err)
+		}
+		key := issueKey(t, plane, KeyBody{})
+		for i := 0; i < 2; i++ {
+			if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"}); err != nil {
+				t.Fatalf("create %d: %v", i, err)
+			}
+		}
+	})
+	t.Run("the GPUs of an account with unlimited sandboxes", func(t *testing.T) {
+		plane, _, cl := quotaKeyPlane(t, grant.OwnerQuota{MaxSandboxes: -1, MaxGPUs: 4, MaxSandboxSeconds: 3600})
+		putBoundedTemplate(t, cl, "bounded", "lab", "u-2")
+		first, second := issueKey(t, plane, KeyBody{}), issueKey(t, plane, KeyBody{})
+		if _, _, err := plane.Create(ctx, first.Key, CreateBody{TemplateID: "bounded", Resources: &CreateResources{GPU: "4"}}); err != nil {
+			t.Fatalf("first key: %v", err)
+		}
+		_, _, err := plane.Create(ctx, second.Key, CreateBody{TemplateID: "bounded", Resources: &CreateResources{GPU: "1"}})
+		wantOp(t, err, http.StatusTooManyRequests, "grant_quota_exceeded")
+		if !strings.Contains(err.Error(), "account gpus") {
+			t.Fatalf("quota detail = %v", err)
+		}
+		if _, _, err := plane.Create(ctx, second.Key, CreateBody{TemplateID: "bounded"}); err != nil {
+			t.Fatalf("a create without GPUs: %v", err)
+		}
+	})
+	t.Run("the default quota", func(t *testing.T) {
+		plane, _, cl, _, _ := keyPlane(t, nil)
+		putStorageTemplate(t, cl, "alice-tpl", "lab", "u-1", runtimev1alpha1.WorkspaceStorageOff)
+		key, err := plane.CreateKey(ctx, "ak-alice", KeyBody{Workspace: "lab"})
+		if err != nil {
+			t.Fatalf("issue: %v", err)
+		}
+		if _, _, err := plane.Create(ctx, "ak-alice", CreateBody{TemplateID: "alice-tpl"}); err != nil {
+			t.Fatalf("the account: %v", err)
+		}
+		_, _, err = plane.Create(ctx, key.Key, CreateBody{TemplateID: "alice-tpl"})
+		wantOp(t, err, http.StatusTooManyRequests, "grant_quota_exceeded")
+		if !strings.Contains(err.Error(), "account sandboxes") {
+			t.Fatalf("quota detail = %v", err)
+		}
+	})
+}
+
+// TestSandboxKeyLifetimeCap checks that a create with a sandbox key and every
+// extension of its sandboxes stay within the lifetime cap recorded on the key
+// and within the cap the owner policy gives its account at that moment, and
+// that an extension is refused once the credential that issued the key is no
+// longer active.
+func TestSandboxKeyLifetimeCap(t *testing.T) {
+	plane, runner, _, ids, _ := keyPlane(t, nil)
+	ctx := context.Background()
+	ids.tokens["ak-admin"] = identity.Token{Subject: "u-8"}
+	setCap := func(seconds int64) {
+		t.Helper()
+		policy := samplePolicy()
+		policy.Owners["u-2"] = grant.OwnerQuota{MaxSandboxes: 2, MaxGPUs: 8, MaxSandboxSeconds: seconds}
+		if err := plane.grants.SetOwnerPolicy(ctx, policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := issueKey(t, plane, KeyBody{})
+	_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3601})
+	wantOp(t, err, http.StatusForbidden, "timeout_not_allowed")
+
+	setCap(120)
+	_, _, err = plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3000})
+	wantOp(t, err, http.StatusForbidden, "timeout_not_allowed")
+	resp, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	if err != nil || len(runner.created) != 1 || runner.created[0].Timeout != 120*time.Second {
+		t.Fatalf("create without a timeout: %v, requests = %+v", err, runner.created)
+	}
+	for _, apiKey := range []string{key.Key, "ak-admin"} {
+		wantOp(t, plane.Timeout(ctx, apiKey, resp.SandboxID, 3000), http.StatusForbidden, "timeout_not_allowed")
+	}
+	for _, apiKey := range []string{key.Key, "ak-admin"} {
+		if err := plane.Timeout(ctx, apiKey, resp.SandboxID, 100); err != nil {
+			t.Fatalf("extension within the cap of the account with %s: %v", apiKey, err)
+		}
+	}
+
+	setCap(7200)
+	wantOp(t, plane.Timeout(ctx, key.Key, resp.SandboxID, 3601), http.StatusForbidden, "timeout_not_allowed")
+	if err := plane.Timeout(ctx, key.Key, resp.SandboxID, 3000); err != nil {
+		t.Fatalf("extension within the cap of the key: %v", err)
+	}
+
+	delete(ids.tokens, "ak-bob")
+	for _, apiKey := range []string{key.Key, "ak-admin"} {
+		wantOp(t, plane.Timeout(ctx, apiKey, resp.SandboxID, 100), http.StatusForbidden, "platform_key_rejected")
+	}
+}
+
+// TestSandboxKeyKeepsItsRole checks that the account lists and ends the
+// sandboxes of a sandbox key under the role recorded on the key, also after
+// the owner policy names another role.
+func TestSandboxKeyKeepsItsRole(t *testing.T) {
+	plane, runner, _, _, _ := keyPlane(t, nil)
+	ctx := context.Background()
+	key := issueKey(t, plane, KeyBody{})
+	resp, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	policy := samplePolicy()
+	policy.Role = "e2b-v2"
+	if err := plane.grants.SetOwnerPolicy(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := plane.ListKeySandboxes(ctx, "ak-bob", key.ID, "", "", "", 0)
+	if err != nil || len(listed.Sandboxes) != 1 || listed.Sandboxes[0].SandboxID != resp.SandboxID {
+		t.Fatalf("list the sandboxes of the key = %+v, %v", listed, err)
+	}
+	if err := plane.KillKeySandbox(ctx, "ak-bob", key.ID, resp.SandboxID); err != nil {
+		t.Fatalf("kill a sandbox of the key: %v", err)
+	}
+	if !reflect.DeepEqual(runner.deleted, []string{resp.SandboxID}) {
+		t.Fatalf("deleted = %v", runner.deleted)
+	}
+}
+
+// TestSandboxKeyRoutesRefuseOwnerRecord checks that the owner record of an
+// account is not a sandbox key: revoking it, listing its sandboxes and ending
+// one of them through /ext/v1/keys are 404 key_not_found and change nothing.
+func TestSandboxKeyRoutesRefuseOwnerRecord(t *testing.T) {
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	ctx := context.Background()
+	resp, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	owner := grant.OwnerGrantName("u-2")
+	wantOp(t, plane.DeleteKey(ctx, "ak-bob", owner), http.StatusNotFound, "key_not_found")
+	_, err = plane.ListKeySandboxes(ctx, "ak-bob", owner, "", "", "", 0)
+	wantOp(t, err, http.StatusNotFound, "key_not_found")
+	wantOp(t, plane.KillKeySandbox(ctx, "ak-bob", owner, resp.SandboxID), http.StatusNotFound, "key_not_found")
+	var g runtimev1alpha1.SandboxGrant
+	if err := cl.Get(ctx, types.NamespacedName{Name: owner, Namespace: "agent-sandbox-system"}, &g); err != nil {
+		t.Fatal(err)
+	}
+	if g.Status.State != runtimev1alpha1.GrantStateActive || len(g.Status.Sandboxes) != 1 ||
+		g.Status.Sandboxes[0].State != runtimev1alpha1.SandboxRunning || len(runner.deleted) != 0 {
+		t.Fatalf("owner record: state = %s, sandboxes = %+v, deleted = %v", g.Status.State, g.Status.Sandboxes, runner.deleted)
+	}
+}
+
+// TestSandboxKeysOfAnAccountAreReadByLabel checks that a sandbox key record
+// carries the label of its account, that the keys of an account are listed
+// with that label once a reap has seen every key record labelled, and that a
+// key record stored without the label is still found and is labelled by the reap.
+func TestSandboxKeysOfAnAccountAreReadByLabel(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	var all, selected atomic.Int32
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&runtimev1alpha1.SandboxGrant{}).
+		WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*runtimev1alpha1.SandboxGrantList); ok {
+				var lo client.ListOptions
+				lo.ApplyOptions(opts)
+				if lo.LabelSelector == nil || lo.LabelSelector.Empty() {
+					all.Add(1)
+				} else {
+					selected.Add(1)
+				}
+			}
+			return c.List(ctx, list, opts...)
+		}}).Build()
+	ids := staticTokens{"ak-alice": {Subject: "u-1"}, "ak-bob": {Subject: "u-2", Username: "bob"}}
+	gs := grant.New(grant.Options{Client: cl, Namespace: "agent-sandbox-system", Authz: defaultAuthz(), ReviewOwner: true, Identity: ids,
+		DataKey: []byte("0123456789abcdef0123456789abcdef")})
+	if err := gs.SetOwnerPolicy(context.Background(), samplePolicy()); err != nil {
+		t.Fatal(err)
+	}
+	plane := New(Options{Grants: gs, Runner: &lockedRunner{}, Namespace: "agent-sandbox-system", Identity: ids})
+	ctx := context.Background()
+	first, second := issueKey(t, plane, KeyBody{}), issueKey(t, plane, KeyBody{})
+	if _, err := plane.CreateKey(ctx, "ak-alice", KeyBody{Workspace: "lab"}); err != nil {
+		t.Fatalf("key of another account: %v", err)
+	}
+
+	// A record stored without the label, as one issued before the label was.
+	var g runtimev1alpha1.SandboxGrant
+	name := types.NamespacedName{Name: first.ID, Namespace: "agent-sandbox-system"}
+	if err := cl.Get(ctx, name, &g); err != nil {
+		t.Fatal(err)
+	}
+	label := g.Labels[grant.SandboxKeyAccountLabel]
+	if label == "" || label == "u-2" {
+		t.Fatalf("labels of a key record = %v", g.Labels)
+	}
+	g.Labels = nil
+	if err := cl.Update(ctx, &g); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(listed) != 2 {
+		t.Fatalf("keys with a record without the label = %+v, %v", listed, err)
+	}
+	gs.ReapOnce(ctx)
+	if err := cl.Get(ctx, name, &g); err != nil || g.Labels[grant.SandboxKeyAccountLabel] != label {
+		t.Fatalf("labels after the reap = %v, %v", g.Labels, err)
+	}
+
+	all.Store(0)
+	selected.Store(0)
+	listed, err := plane.ListKeys(ctx, "ak-bob")
+	if err != nil || len(listed) != 2 || !slices.ContainsFunc(listed, func(k KeyResponse) bool { return k.ID == first.ID }) ||
+		!slices.ContainsFunc(listed, func(k KeyResponse) bool { return k.ID == second.ID }) {
+		t.Fatalf("keys of the account = %+v, %v", listed, err)
+	}
+	if all.Load() != 0 || selected.Load() != 1 {
+		t.Fatalf("listing the keys of an account read every record %d times and the records of the account %d times", all.Load(), selected.Load())
 	}
 }
 
@@ -598,5 +1376,79 @@ func TestSandboxKeyRoutes(t *testing.T) {
 	}
 	if w := do(http.MethodDelete, "/ext/v1/keys/"+issued.ID, "ak-bob", ""); w.Code != http.StatusNoContent {
 		t.Fatalf("delete = %d %s", w.Code, w.Body.String())
+	}
+}
+
+// countedReader counts the bytes read from r.
+type countedReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countedReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// TestSandboxKeyRequestBody checks how POST /ext/v1/keys decodes its body: a
+// field it does not know, a field set twice, a malformed value and data after
+// the object are 400 invalid_key_request and issue no key, and a body past
+// 1 MiB is 413 without being read to its end.
+func TestSandboxKeyRequestBody(t *testing.T) {
+	const limit = 1 << 20
+	gin.SetMode(gin.TestMode)
+	plane, _, _, _, _ := keyPlane(t, nil)
+	r := gin.New()
+	NewHandler(plane).Mount(r)
+	post := func(body io.Reader) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/ext/v1/keys", body)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-API-KEY", "ak-bob")
+		r.ServeHTTP(w, req)
+		return w
+	}
+	for body, detail := range map[string]string{
+		`{"workspace":"lab","max_sandboxes":0}`:                                            `field \"max_sandboxes\" is not a field`,
+		`{"workspace":"lab","maxGPU":0}`:                                                   `field \"maxGPU\" is not a field`,
+		`{"workspace":"lab","MaxSandboxes":0}`:                                             `field \"MaxSandboxes\" is not a field`,
+		`{"workspace":"lab","ttl":60}`:                                                     `field \"ttl\" is not a field`,
+		`{"workspace":"lab","mount":[{"path":"/shared/models"}]}`:                          `field \"mount\" is not a field`,
+		`{"workspace":"lab","maxSandboxes":1,"maxSandboxes":2}`:                            `field \"maxSandboxes\" is set more than once`,
+		`{"workspace":"prod","workspace":"lab"}`:                                           `field \"workspace\" is set more than once`,
+		`{"workspace":"lab","mounts":[],"mounts":[{"path":"/shared/models"}]}`:             `field \"mounts\" is set more than once`,
+		`{"workspace":"lab","mounts":[{"path":"/shared/models","readWrite":true}]}`:        `mount key \"readWrite\" is neither path nor mode`,
+		`{"workspace":"lab","mounts":[{"path":"/shared/models","mode":"ro","mode":"rw"}]}`: `mount key \"mode\" is set more than once`,
+		`{"workspace":"lab","mounts":"/shared/models"}`:                                    "field mounts has a malformed value",
+		`{"workspace":"lab","ttlSeconds":"60"}`:                                            "field ttlSeconds has a malformed value",
+		`{"workspace":"lab","maxGpus":1.5}`:                                                "field maxGpus has a malformed value",
+		`{"workspace":"lab"} {"workspace":"lab"}`:                                          "request body has data after the JSON object",
+		`{"workspace":"lab"}]`:                                                             "request body has data after the JSON object",
+		`{"workspace":"lab"`:                                                               "request body is not valid JSON",
+		`[{"workspace":"lab"}]`:                                                            "request body is not a JSON object",
+		`null`:                                                                             "request body is not a JSON object",
+		``:                                                                                 "request body is not a JSON object",
+	} {
+		w := post(strings.NewReader(body))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"reason":"invalid_key_request"`) || !strings.Contains(w.Body.String(), detail) {
+			t.Fatalf("%s: %d %s, want 400 invalid_key_request with %s", body, w.Code, w.Body.String(), detail)
+		}
+	}
+	large := &countedReader{r: io.MultiReader(strings.NewReader(`{"workspace":"lab","name":"`), strings.NewReader(strings.Repeat("a", 8<<20)), strings.NewReader(`"}`))}
+	if w := post(large); w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), `"reason":"invalid_key_request"`) {
+		t.Fatalf("a body past the limit = %d %s", w.Code, w.Body.String())
+	}
+	if large.n > limit+1 {
+		t.Fatalf("a body past the limit was read for %d bytes, limit %d", large.n, limit)
+	}
+	if keys, err := plane.ListKeys(context.Background(), "ak-bob"); err != nil || len(keys) != 0 {
+		t.Fatalf("refused requests left keys: %+v, %v", keys, err)
+	}
+	padded := `{"workspace":"lab",` + strings.Repeat(" ", limit-len(`{"workspace":"lab","maxSandboxes":null,"mounts":null}`)) + `"maxSandboxes":null,"mounts":null}`
+	w := post(strings.NewReader(padded))
+	var issued KeyResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &issued); err != nil || w.Code != http.StatusCreated || issued.MaxSandboxes != 2 || issued.MaxGPUs != 8 || len(issued.Mounts) != 0 {
+		t.Fatalf("a body of the largest size = %d %s (%v)", w.Code, w.Body.String(), err)
 	}
 }

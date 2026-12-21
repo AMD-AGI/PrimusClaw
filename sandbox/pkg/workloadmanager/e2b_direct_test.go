@@ -104,6 +104,7 @@ func TestE2BCreateWithoutSafeRefusesSafeOnlyFields(t *testing.T) {
 		"image":      {Image: "example.invalid/x:1"},
 		"cpu":        {CPU: "2"},
 		"gpus":       {GPUs: &gpus},
+		"sandboxKey": {SandboxKey: true},
 	}
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {

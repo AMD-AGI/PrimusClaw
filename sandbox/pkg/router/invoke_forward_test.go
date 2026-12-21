@@ -135,6 +135,29 @@ func grantsWith(t *testing.T, refs ...runtimev1alpha1.GrantSandboxRef) *grant.Se
 	return grant.New(grant.Options{Client: cl, Namespace: "ns", Now: time.Now})
 }
 
+// sandboxKeyGrantsWith returns a grant service whose one record is the record of
+// a sandbox key that holds refs.
+func sandboxKeyGrantsWith(t *testing.T, refs ...runtimev1alpha1.GrantSandboxRef) *grant.Service {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&runtimev1alpha1.SandboxGrant{}).Build()
+	g := &runtimev1alpha1.SandboxGrant{
+		ObjectMeta: metav1.ObjectMeta{Name: "key-0123456789abcdef0123", Namespace: "ns"},
+		Spec:       runtimev1alpha1.SandboxGrantSpec{SandboxKey: &runtimev1alpha1.GrantSandboxKey{}},
+	}
+	if err := cl.Create(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+	g.Status.Sandboxes = refs
+	if err := cl.Status().Update(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+	return grant.New(grant.Options{Client: cl, Namespace: "ns", Now: time.Now})
+}
+
 // invoke posts an execute call for session to base with the given bearer credential.
 func invoke(t *testing.T, base, session, credential string) (int, string) {
 	t.Helper()
@@ -536,21 +559,23 @@ func TestSetUpstreamOnlyRequiresUpstreamKey(t *testing.T) {
 }
 
 // TestE2BMetricsLogsAndExtensionRoutesReachTheGate checks the Router serves the
-// E2B metrics and logs routes and the /ext/v1 sandbox routes through the E2B
-// key gate.
+// E2B metrics and logs routes, the /ext/v1 sandbox routes and every
+// /ext/v1/keys route through the E2B key gate.
 func TestE2BMetricsLogsAndExtensionRoutesReachTheGate(t *testing.T) {
 	s := &Server{store: store.NewMemoryStore()}
 	s.setupRoutes()
-	for _, path := range []string{
-		"/sandboxes/sbx-1/metrics", "/v2/sandboxes/sbx-1/metrics",
-		"/sandboxes/sbx-1/logs", "/v2/sandboxes/sbx-1/logs",
-		"/ext/v1/sandboxes", "/ext/v1/sandboxes/sbx-1",
-		"/ext/v1/keys", "/ext/v1/keys/key-1/sandboxes",
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/sandboxes/sbx-1/metrics"}, {http.MethodGet, "/v2/sandboxes/sbx-1/metrics"},
+		{http.MethodGet, "/sandboxes/sbx-1/logs"}, {http.MethodGet, "/v2/sandboxes/sbx-1/logs"},
+		{http.MethodGet, "/ext/v1/sandboxes"}, {http.MethodGet, "/ext/v1/sandboxes/sbx-1"},
+		{http.MethodGet, "/ext/v1/keys"}, {http.MethodGet, "/ext/v1/keys/key-1/sandboxes"},
+		{http.MethodPost, "/ext/v1/keys"}, {http.MethodDelete, "/ext/v1/keys/key-1"},
+		{http.MethodDelete, "/ext/v1/keys/key-1/sandboxes/sbx-1"},
 	} {
 		rec := httptest.NewRecorder()
-		s.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		s.engine.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
 		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "invalid_key") {
-			t.Fatalf("%s=%d %s", path, rec.Code, rec.Body.String())
+			t.Fatalf("%s %s=%d %s", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
 }
@@ -615,6 +640,21 @@ func TestForwardRefusesSealedGrantSandboxAtManagingRouter(t *testing.T) {
 	}
 	if p.clusterHit.Load() != 0 || p.envdHits.Load() != 0 {
 		t.Fatalf("sealed sandbox forwarded: cluster=%d envd=%d", p.clusterHit.Load(), p.envdHits.Load())
+	}
+}
+
+// TestForwardHidesSandboxKeySandboxAtManagingRouter checks that the managing
+// Router answers 404 to the account that issued a sandbox key for a sandbox
+// the key holds in another cluster, and forwards nothing.
+func TestForwardHidesSandboxKeySandboxAtManagingRouter(t *testing.T) {
+	p := newGrantForwardPair(t)
+	p.global.grants = sandboxKeyGrantsWith(t, runtimev1alpha1.GrantSandboxRef{ID: grantSession, State: runtimev1alpha1.SandboxRunning})
+	status, body := invoke(t, p.front.URL, grantSession, "ak-owner")
+	if status != http.StatusNotFound || !strings.Contains(body, "not found") {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+	if p.clusterHit.Load() != 0 || p.envdHits.Load() != 0 {
+		t.Fatalf("sandbox of a sandbox key forwarded: cluster=%d envd=%d", p.clusterHit.Load(), p.envdHits.Load())
 	}
 }
 

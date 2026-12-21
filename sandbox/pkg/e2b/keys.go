@@ -5,8 +5,11 @@ package e2b
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
@@ -26,6 +29,74 @@ type KeyBody struct {
 	// MaxSandboxes and MaxGPUs cap what the key holds in flight; absent is the cap of the account.
 	MaxSandboxes *int32 `json:"maxSandboxes,omitempty"`
 	MaxGPUs      *int32 `json:"maxGpus,omitempty"`
+}
+
+// maxKeyBodyBytes bounds the body of POST /ext/v1/keys.
+const maxKeyBodyBytes = 1 << 20
+
+// decodeKeyBody decodes the body of POST /ext/v1/keys from one JSON object
+// whose keys are the fields of KeyBody as written, each set once. Any other
+// body is 400 invalid_key_request, and a body r cuts off is 413.
+func decodeKeyBody(r io.Reader) (KeyBody, error) {
+	dec := json.NewDecoder(r)
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return KeyBody{}, keyBodyError(err, "request body is not a JSON object")
+	}
+	var out KeyBody
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return KeyBody{}, keyBodyError(err, "request body is not valid JSON")
+		}
+		key, _ := tok.(string)
+		if seen[key] {
+			return KeyBody{}, keyBodyError(nil, "field "+strconv.Quote(key)+" is set more than once")
+		}
+		seen[key] = true
+		var field any
+		switch key {
+		case "name":
+			field = &out.Name
+		case "workspace":
+			field = &out.Workspace
+		case "ttlSeconds":
+			field = &out.TTLSeconds
+		case "mounts":
+			field = &out.Mounts
+		case "maxSandboxes":
+			field = &out.MaxSandboxes
+		case "maxGpus":
+			field = &out.MaxGPUs
+		default:
+			return KeyBody{}, keyBodyError(nil, "field "+strconv.Quote(key)+" is not a field of a sandbox key request")
+		}
+		if err := dec.Decode(field); err != nil {
+			return KeyBody{}, keyBodyError(err, "field "+key+" has a malformed value")
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return KeyBody{}, keyBodyError(err, "request body is not valid JSON")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return KeyBody{}, keyBodyError(err, "request body has data after the JSON object")
+	}
+	return out, nil
+}
+
+// keyBodyError is the error of a sandbox key request that does not decode:
+// 413 for a body past maxKeyBodyBytes, the detail of a mount that fails, else detail.
+func keyBodyError(err error, detail string) error {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return grant.Op(http.StatusRequestEntityTooLarge, "invalid_key_request",
+			"request body is larger than "+strconv.Itoa(maxKeyBodyBytes)+" bytes")
+	}
+	var oe *grant.OpError
+	if errors.As(err, &oe) {
+		detail = oe.Detail
+	}
+	return grant.Op(http.StatusBadRequest, "invalid_key_request", detail)
 }
 
 // KeyResponse is a sandbox key. Key is set only in the answer of the create.
@@ -107,27 +178,72 @@ func (s *Service) ListKeys(ctx context.Context, apiKey string) ([]KeyResponse, e
 	return out, nil
 }
 
-// DeleteKey revokes a sandbox key of the account of apiKey and ends its sandboxes.
+// DeleteKey revokes a sandbox key of the account of apiKey, ends its sandboxes,
+// cancels its placements running in this process and deletes its record. While
+// a sandbox could not be ended the key stays revoked with its record and the
+// answer is 500 sandbox_delete_failed; a repeat ends what is left.
 func (s *Service) DeleteKey(ctx context.Context, apiKey, id string) error {
 	who, err := s.keyIssuer(ctx, apiKey)
 	if err != nil {
 		return err
 	}
-	_, err = s.grants.RevokeSandboxKey(ctx, who.userID, id)
-	return err
+	remaining, err := s.grants.RevokeSandboxKey(ctx, who.userID, id)
+	if err != nil {
+		return err
+	}
+	if err := s.cancelPlacements(ctx, id); err != nil {
+		return err
+	}
+	if remaining > 0 {
+		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed",
+			strconv.Itoa(remaining)+" sandboxes of the key are not ended yet; repeat the request")
+	}
+	if err := s.grants.RemoveSandboxKey(ctx, who.userID, id); err != nil && !grant.IsReason(err, "key_not_found") {
+		return err
+	}
+	return nil
+}
+
+// cancelPlacements cancels the placements of the record grantID that run in
+// this process, waits for each to return and deletes its Workload.
+func (s *Service) cancelPlacements(ctx context.Context, grantID string) error {
+	var failed error
+	s.placements.Range(func(key, value any) bool {
+		p := value.(placement)
+		if p.grantID != grantID {
+			return true
+		}
+		p.cancel()
+		select {
+		case <-p.done:
+		case <-ctx.Done():
+			failed = ctx.Err()
+			return false
+		}
+		if s.runner == nil {
+			return true
+		}
+		if err := s.runner.Delete(ctx, key.(string)); err != nil {
+			failed = grant.Op(http.StatusInternalServerError, "sandbox_delete_failed", err.Error())
+		}
+		return true
+	})
+	return failed
 }
 
 // keyRecord resolves the sandbox key id of the account of apiKey as the caller
-// that holds its sandboxes. A key of another account is 404 key_not_found.
+// that holds its sandboxes, under the role the key was issued with. A key of
+// another account is 404 key_not_found.
 func (s *Service) keyRecord(ctx context.Context, apiKey, id string) (caller, error) {
 	who, err := s.keyIssuer(ctx, apiKey)
 	if err != nil {
 		return caller{}, err
 	}
-	if err := s.grants.CheckSandboxKey(ctx, who.userID, id); err != nil {
+	role, err := s.grants.CheckSandboxKey(ctx, who.userID, id)
+	if err != nil {
 		return caller{}, err
 	}
-	return caller{grantID: id, role: s.grants.OwnerRole()}, nil
+	return caller{grantID: id, role: role}, nil
 }
 
 // ListKeySandboxes returns the sandboxes of the sandbox key id of the account

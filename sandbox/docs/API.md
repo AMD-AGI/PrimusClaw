@@ -95,7 +95,7 @@ Content-Type: application/json
 
 Key `spec` fields: `template.fromImage` (required), `template.runtimeClassName`
 (`""`=runc, `kata-qemu`=VM isolation), `template.resources`, `template.steps`
-(`run`/`env`/`workdir`), `template.sidecars`, `gpu` (`count`, `product`,
+(`run`/`env`/`workdir`), `template.sidecars`, `gpu` (`count` up to 64, `product`,
 `resourceName`, `sharedMemory`), `warmPoolSize` (default `0`),
 `maxSessionDuration` (default `24h`), `authMode` (`envd`|`none`),
 `template.egressControl` (default `false`, see [Egress control](#egress-control)),

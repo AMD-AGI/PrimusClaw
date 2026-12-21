@@ -759,6 +759,46 @@ func TestWorkloadObjectCarriesTheMountsOfACreate(t *testing.T) {
 	}
 }
 
+// A create with a sandbox key builds a Workload only on a template with
+// workspaceStorage off and without hostPath volumes, also when it has no mounts.
+func TestWorkloadObjectHoldsASandboxKeyToItsTemplateRule(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "dc-dev-cpu", Role: "e2b", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "key-1", OwnerKey: true, SandboxKey: true}
+	storageOff := testCodeInterpreter()
+	storageOff.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+	obj, err := workloadObject(sandboxID, req, storageOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "hostpath"); found || obj.GetAnnotations()[useWorkspaceStorageAnnotation] != "false" {
+		t.Fatalf("spec = %v, annotations = %v", obj.Object["spec"], obj.GetAnnotations())
+	}
+	for _, mode := range []runtimev1alpha1.WorkspaceStorageMode{"", runtimev1alpha1.WorkspaceStorageOn, runtimev1alpha1.WorkspaceStorageReadOnly} {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = mode
+		if _, err := workloadObject(sandboxID, req, ci); err == nil || !strings.Contains(err.Error(), "a sandbox key needs a template with workspaceStorage off") {
+			t.Fatalf("storage %q: err=%v", mode, err)
+		}
+	}
+	withVolume := testCodeInterpreter()
+	withVolume.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+	withVolume.Spec.Template.Volumes = []corev1.Volume{{Name: "template-mount-0",
+		VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/shared/team/jit-cache"}}}}
+	if _, err := workloadObject(sandboxID, req, withVolume); err == nil || !strings.Contains(err.Error(), "a sandbox key needs a template with workspaceStorage off and no hostPath volumes") {
+		t.Fatalf("template with a hostPath volume: err=%v", err)
+	}
+	account := req
+	account.SandboxKey = false
+	obj, err = workloadObject(sandboxID, account, withVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "hostpath"); !reflect.DeepEqual(paths, []string{"/shared/team/jit-cache"}) {
+		t.Fatalf("hostpath of a create of the account = %v", paths)
+	}
+}
+
 // The image, cpu, memory, ephemeral storage and GPU count a create sets
 // replace the template's in the Workload, next to the mounts of the create. A
 // template without a gpu section takes the GPU count of the create and no

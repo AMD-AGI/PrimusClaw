@@ -1390,10 +1390,15 @@ func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha
 	}
 	// The mounts of a create are the only host paths of its sandbox: SaFE
 	// admits a read-write host path only with the workspace's storage off.
-	if len(req.Mounts) > 0 {
-		if len(paths) > 0 || storage != runtimev1alpha1.WorkspaceStorageOff {
-			return nil, fmt.Errorf("template %s: mounts need a template with workspaceStorage off and no hostPath volumes", req.TemplateID)
+	// A sandbox key has the same template rule with and without mounts.
+	if (len(req.Mounts) > 0 || req.SandboxKey) && (len(paths) > 0 || storage != runtimev1alpha1.WorkspaceStorageOff) {
+		subject := "mounts need"
+		if req.SandboxKey {
+			subject = "a sandbox key needs"
 		}
+		return nil, fmt.Errorf("template %s: %s a template with workspaceStorage off and no hostPath volumes", req.TemplateID, subject)
+	}
+	if len(req.Mounts) > 0 {
 		if m, taken := e2b.MountOverlapping(req.Mounts, grant.TemplateMountPaths(ci.Spec.Template)); m != "" {
 			return nil, fmt.Errorf("template %s: mount %s overlaps the template's mount %s", req.TemplateID, m, taken)
 		}

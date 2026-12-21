@@ -5,6 +5,7 @@ package e2b
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -201,6 +202,27 @@ func TestIdentityKeyUserTemplateOverrides(t *testing.T) {
 	}
 	if req := runner.created[len(runner.created)-1]; len(runner.created) != 2 || req.GPUs == nil || *req.GPUs != 4 || req.Image != "" {
 		t.Fatalf("second create request = %+v of %d", req, len(runner.created))
+	}
+}
+
+// TestUserTemplateLargeGPUCount checks that a user template whose
+// spec.gpu.count is at the top of the int32 range is held to the GPU quota of
+// the account and leaves the usage of the account as it was.
+func TestUserTemplateLargeGPUCount(t *testing.T) {
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	ctx := context.Background()
+	putUserTemplate(t, cl, "one-gpu", "lab", "u-2", false, 1)
+	putUserTemplate(t, cl, "eight-gpu", "lab", "u-2", false, 8)
+	putUserTemplate(t, cl, "huge-gpu", "lab", "u-2", false, math.MaxInt32)
+	if _, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "one-gpu"}); err != nil {
+		t.Fatalf("create with one GPU: %v", err)
+	}
+	for _, tpl := range []string{"huge-gpu", "eight-gpu"} {
+		_, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: tpl})
+		wantOp(t, err, http.StatusTooManyRequests, "grant_quota_exceeded")
+	}
+	if len(runner.created) != 1 {
+		t.Fatalf("creates over the GPU quota started %d sandboxes", len(runner.created)-1)
 	}
 }
 

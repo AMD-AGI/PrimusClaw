@@ -6,6 +6,8 @@ package workloadmanager
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -363,6 +365,7 @@ func TestTemplateOverrides(t *testing.T) {
 		"a max that is no quantity":  `{"resources":{"max":{"cpu":"lots"}}}`,
 		"a negative GPU count":       `{"resources":{"gpuCounts":[1,-1]}}`,
 		"a GPU count that is a word": `{"resources":{"gpuCounts":["one"]}}`,
+		"a GPU count above 64":       `{"resources":{"gpuCounts":[1,65]}}`,
 	} {
 		spec := fieldSpec(`"overrides":`+overrides+`,`, "")
 		for _, path := range []string{"/v1/templates", "/v1/templates/stream"} {
@@ -378,6 +381,35 @@ func TestTemplateOverrides(t *testing.T) {
 	}
 	if rig.templateExists(t, "admitted", "bad") || stored() != nil {
 		t.Fatal("refused overrides were stored")
+	}
+}
+
+// TestTemplateGPUCount checks that the template API stores a spec.gpu.count
+// up to grant.MaxClusterPodGPUs and answers 400 for a larger one.
+func TestTemplateGPUCount(t *testing.T) {
+	rig := workspaceRig(t)
+	gpu := func(count int) string { return fieldSpec(fmt.Sprintf(`"gpu":{"count":%d},`, count), "") }
+	if w := rig.serveAs("user-1", RoleDefault, http.MethodPost, "/v1/templates", `{"name":"gpus",`+gpu(grant.MaxClusterPodGPUs)+`}`); w.Code != http.StatusCreated {
+		t.Fatalf("create with %d GPUs = %d: %s", grant.MaxClusterPodGPUs, w.Code, w.Body.String())
+	}
+	for _, count := range []int{grant.MaxClusterPodGPUs + 1, math.MaxInt32} {
+		for _, path := range []string{"/v1/templates", "/v1/templates/stream"} {
+			w := rig.serveAs("user-1", RoleDefault, http.MethodPost, path, `{"name":"bad",`+gpu(count)+`}`)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
+				t.Fatalf("POST %s with %d GPUs = %d: %s", path, count, w.Code, w.Body.String())
+			}
+		}
+		w := rig.serveAs("user-1", RoleDefault, http.MethodPut, "/v1/templates/admitted/gpus", `{`+gpu(count)+`}`)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
+			t.Fatalf("PUT with %d GPUs = %d: %s", count, w.Code, w.Body.String())
+		}
+	}
+	var ci runtimev1alpha1.CodeInterpreter
+	if err := rig.k8s.Get(context.Background(), ctrlclient.ObjectKey{Namespace: "admitted", Name: "gpus"}, &ci); err != nil {
+		t.Fatal(err)
+	}
+	if rig.templateExists(t, "admitted", "bad") || ci.Spec.GPU == nil || ci.Spec.GPU.Count != grant.MaxClusterPodGPUs {
+		t.Fatalf("stored gpu = %+v", ci.Spec.GPU)
 	}
 }
 

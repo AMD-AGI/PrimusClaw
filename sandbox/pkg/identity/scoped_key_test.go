@@ -15,7 +15,8 @@ import (
 )
 
 // TestIntrospectScopedKeys checks that introspection asks for scoped keys and
-// that an API key limited to scopes is active here only with the sandbox scope.
+// that a credential limited to scopes is active here only with the sandbox
+// scope, whatever its token_type, except a user access token.
 func TestIntrospectScopedKeys(t *testing.T) {
 	answers := map[string]map[string]any{
 		"ak-sandbox": {"active": true, "sub": "u-1", "token_type": "api_key", "scope": "sandbox.api"},
@@ -23,6 +24,14 @@ func TestIntrospectScopedKeys(t *testing.T) {
 		"ak-safe":    {"active": true, "sub": "u-1", "token_type": "api_key", "scope": "safe.api"},
 		"ak-plain":   {"active": true, "sub": "u-1", "token_type": "api_key"},
 		"jwt-user":   {"active": true, "sub": "u-1", "token_type": "access_token", "aud": "agent-sandbox", "scope": "safe.api"},
+		"session":    {"active": true, "sub": "u-1", "token_type": "session", "aud": "agent-sandbox", "scope": "safe.api"},
+		"untyped":    {"active": true, "sub": "u-1", "scope": "safe.api"},
+		"bearer":     {"active": true, "sub": "u-1", "token_type": "Bearer", "scope": "safe.api"},
+		"upper-case": {"active": true, "sub": "u-1", "token_type": "API_KEY", "scope": "safe.read"},
+		"client":     {"active": true, "sub": "u-1", "token_type": "client_token", "aud": "agent-sandbox", "scope": "safe.api"},
+		"untyped-ok": {"active": true, "sub": "u-1", "scope": "safe.read sandbox.api"},
+		"bearer-ok":  {"active": true, "sub": "u-1", "token_type": "Bearer", "scope": "sandbox.api"},
+		"untyped-no": {"active": true, "sub": "u-1"},
 	}
 	var mu sync.Mutex
 	asked := map[string]string{}
@@ -46,6 +55,14 @@ func TestIntrospectScopedKeys(t *testing.T) {
 		{key: "ak-safe", err: ErrInactive},
 		{key: "ak-plain"},
 		{key: "jwt-user", scopes: []string{"safe.api"}},
+		{key: "untyped", err: ErrInactive},
+		{key: "bearer", err: ErrInactive},
+		{key: "upper-case", err: ErrInactive},
+		{key: "client", err: ErrInactive},
+		{key: "session", err: ErrInactive},
+		{key: "untyped-ok", scopes: []string{"safe.read", "sandbox.api"}},
+		{key: "bearer-ok", scopes: []string{"sandbox.api"}},
+		{key: "untyped-no"},
 	}
 	for _, tc := range tests {
 		tok, err := c.Introspect(context.Background(), tc.key)

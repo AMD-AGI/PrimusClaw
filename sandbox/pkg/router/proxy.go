@@ -337,9 +337,10 @@ func (s *Server) requestPolicy(c *gin.Context, sessionID string) (e2b.RequestPol
 	return policy, nil
 }
 
-// sessionPolicy returns the sealed allow-list recorded for a grant sandbox.
-// Other sessions stay unsealed. A grant sandbox without a grant record is
-// errGrantRecordMissing, and a grant lookup failure is returned as is.
+// sessionPolicy returns the sealed allow-list recorded for a grant sandbox and
+// whether a sandbox key record holds it. Other sessions stay unsealed. A grant
+// sandbox without a grant record is errGrantRecordMissing, and a grant lookup
+// failure is returned as is.
 func (s *Server) sessionPolicy(c *gin.Context, sessionID string) (e2b.RequestPolicy, error) {
 	if !strings.HasPrefix(sessionID, "sbx-") {
 		return e2b.RequestPolicy{}, nil
@@ -351,14 +352,14 @@ func (s *Server) sessionPolicy(c *gin.Context, sessionID string) (e2b.RequestPol
 	if policy, ok := s.cachedPolicy(sessionID, now); ok {
 		return policy, nil
 	}
-	ref, ok, err := s.grants.SandboxByID(c.Request.Context(), sessionID)
+	sb, ok, err := s.grants.SandboxByID(c.Request.Context(), sessionID)
 	if err != nil {
 		return e2b.RequestPolicy{}, err
 	}
 	if !ok {
 		return e2b.RequestPolicy{}, errGrantRecordMissing
 	}
-	policy := e2b.RequestPolicy{Sealed: ref.Sealed, Inputs: ref.Inputs, Outputs: ref.Outputs}
+	policy := e2b.RequestPolicy{Sealed: sb.Ref.Sealed, Inputs: sb.Ref.Inputs, Outputs: sb.Ref.Outputs, SandboxKey: sb.SandboxKey}
 	s.storePolicy(sessionID, policy, now)
 	return policy, nil
 }

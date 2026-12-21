@@ -194,7 +194,7 @@ func TestFindSandboxBySessionIDFallsBackWhenTheCacheCannotAnswer(t *testing.T) {
 	t.Run("reader errors", func(t *testing.T) {
 		t.Parallel()
 		c := &K8sSandboxCreator{
-			client:       indexedClient(t, sb),
+			client:       indexedClient(t, sb.DeepCopy()),
 			cachedReader: failingReader{err: errors.New("the cache is not started")},
 		}
 		found, err := c.findSandboxBySessionID(context.Background(), lookupSession)
@@ -208,7 +208,7 @@ func TestFindSandboxBySessionIDFallsBackWhenTheCacheCannotAnswer(t *testing.T) {
 
 	t.Run("no reader", func(t *testing.T) {
 		t.Parallel()
-		c := &K8sSandboxCreator{client: indexedClient(t, sb)}
+		c := &K8sSandboxCreator{client: indexedClient(t, sb.DeepCopy())}
 		found, err := c.findSandboxBySessionID(context.Background(), lookupSession)
 		if err != nil {
 			t.Fatalf("findSandboxBySessionID: %v", err)

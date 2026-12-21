@@ -5,6 +5,7 @@ package e2b
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -208,6 +209,51 @@ func TestOverridesInMetadata(t *testing.T) {
 	}
 }
 
+// TestRequestDigestOfEqualQuantities checks that resources written as
+// different literals of one quantity have one request digest, in the body and
+// in the metadata key, and that another quantity has another digest.
+func TestRequestDigestOfEqualQuantities(t *testing.T) {
+	digest := func(res CreateResources) string {
+		return requestDigest(CreateBody{Resources: &res}, workloadExtras{})
+	}
+	want := digest(CreateResources{CPU: "4", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"})
+	for _, res := range []CreateResources{
+		{CPU: "4000m", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "4.0", Memory: "16384Mi", GPU: "+1", EphemeralStorage: "10240Mi", EphemeralStorageLimit: "20480Mi"},
+		{CPU: "4", Memory: "16Gi", GPU: "01", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+	} {
+		if got := digest(res); got != want {
+			t.Errorf("digest of %+v differs from the digest of the same quantities", res)
+		}
+	}
+	inMetadata := CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu=4000m,memory=16384Mi,gpu=1,ephemeralStorage=10Gi,ephemeralStorageLimit=20Gi"}}
+	if got := requestDigest(inMetadata, workloadExtras{}); got != want {
+		t.Error("digest of the metadata form differs from the digest of the same quantities")
+	}
+	for _, res := range []CreateResources{
+		{CPU: "4001m", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "4", Memory: "16Gi", GPU: "2", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "4", Memory: "16G", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+	} {
+		if got := digest(res); got == want {
+			t.Errorf("digest of %+v equals the digest of other quantities", res)
+		}
+	}
+	// A value that is no quantity keeps its digest apart from every other value.
+	if digest(CreateResources{CPU: "lots"}) == digest(CreateResources{CPU: "many"}) {
+		t.Error("two values that are no quantity have one digest")
+	}
+}
+
+// TestClusterTotalGPUsDoesNotWrap checks that the GPU total of a cluster stops
+// at the top of the int32 range.
+func TestClusterTotalGPUsDoesNotWrap(t *testing.T) {
+	plan := &ClusterPlan{Roles: []RolePlan{{GPUs: math.MaxInt32, Replicas: 2}, {GPUs: 8, Replicas: 4}}}
+	if got := plan.TotalGPUs(); got != math.MaxInt32 {
+		t.Fatalf("total gpus = %d, want %d", got, math.MaxInt32)
+	}
+}
+
 // TestRegistryAllowed checks a registry entry admits only images under it.
 func TestRegistryAllowed(t *testing.T) {
 	cases := []struct {
@@ -223,6 +269,10 @@ func TestRegistryAllowed(t *testing.T) {
 		{"harbor.example.com:5000/img:1", []string{"harbor.example.com"}, false},
 		{"harbor.example.com.evil/img:1", []string{"harbor.example.com"}, false},
 		{"harbor.example.com/team/img:1", nil, false},
+		{"harbor.example.com/team/../other/img:1", []string{"harbor.example.com/team"}, false},
+		{"harbor.example.com/team/..", []string{"harbor.example.com/team"}, false},
+		{"harbor.example.com/../img:1", []string{"harbor.example.com"}, false},
+		{"harbor.example.com/team/..img:1", []string{"harbor.example.com/team"}, true},
 	}
 	for _, tc := range cases {
 		if got := registryAllowed(tc.image, tc.registries); got != tc.want {

@@ -119,8 +119,10 @@ type ResourceOverride struct {
 	// Max is the upper bound of cpu, memory and ephemeral-storage.
 	// +optional
 	Max map[corev1.ResourceName]resource.Quantity `json:"max,omitempty"`
-	// GPUCounts are the GPU counts a create may choose.
+	// GPUCounts are the GPU counts a create may choose, each from 0 to 64.
 	// +optional
+	// +kubebuilder:validation:items:Minimum=0
+	// +kubebuilder:validation:items:Maximum=64
 	GPUCounts []int32 `json:"gpuCounts,omitempty"`
 }
 
@@ -315,8 +317,9 @@ type GPUConfig struct {
 	// +optional
 	Product string `json:"product,omitempty"`
 
-	// Count is the number of GPUs to allocate per sandbox.
+	// Count is the number of GPUs to allocate per sandbox, at most 64.
 	// +kubebuilder:default=1
+	// +kubebuilder:validation:Maximum=64
 	Count int `json:"count"`
 
 	// ResourceName is the K8s extended resource name.

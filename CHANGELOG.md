@@ -118,18 +118,23 @@ release version, and its `appVersion` stays `latest`.
 - Agent Sandbox: an account issues sandbox keys with `POST /ext/v1/keys` (list with `GET`, revoke with `DELETE /ext/v1/keys/{id}`),
   lists the sandboxes of a key with `GET /ext/v1/keys/{id}/sandboxes` and ends one with
   `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}` or `DELETE /sandboxes/{sandboxID}`.
-  A sandbox key (`e2b_...`) creates sandboxes as the account in one workspace, on a user template with `workspaceStorage: "off"`,
+  A sandbox key (`e2b_...`) creates sandboxes as the account in one workspace, on a user template the account may use with
+  `workspaceStorage: "off"` and without hostPath volumes,
   and mounts only the paths it was issued with, each exactly as listed; it has its own sandbox and GPU caps and an expiry of up
-  to 30 days, and the sandboxes of an account and of its keys stay within the quota of the account together. Every create with
-  the key checks the SaFE API key that issued it and the account's access to the workspace again. The `SandboxGrant` CRD gains
-  `spec.sandboxKey`: apply `sandbox/deploy/crds/runtime/` before the new control plane, and add `/ext/v1/keys` to the paths
-  of the public Ingress.
+  to 30 days, and the sandboxes of an account and of its keys stay within the quota of the account together, also when creates
+  run at the same moment. Every create with the key checks the SaFE API key that issued it and the account's access to the
+  workspace again, and stays within the max lifetime of the key and of the account; it needs the SaFE Workload backend. A
+  revoke answers `204` once every sandbox of the key is ended and `500 sandbox_delete_failed` until then, and the record of a
+  revoked or expired key is deleted once it holds no sandbox and the Workloads of its sandboxes are gone. The `SandboxGrant`
+  CRD gains `spec.sandboxKey`: apply `sandbox/deploy/crds/runtime/` before the new control plane, and add `/ext/v1/keys` to
+  the paths of the public Ingress.
 - Agent Sandbox: a user template sets `spec.overrides` (`image.allowed`, `image.registries`, `resources.max`,
   `resources.gpuCounts`), and a create on it with a SaFE API key or a sandbox key replaces the image and resources within
   them, with `image` and `resources` in the REST body or metadata `agent-sandbox.io/image` and `agent-sandbox.io/resources`
-  (`cpu=4,memory=16Gi,gpu=1`). The `CodeInterpreter` CRD gains `spec.overrides`: apply `sandbox/deploy/crds/runtime/` before
-  the new control plane.
-- Agent Sandbox: a SaFE API key limited to scopes is accepted when its scopes include `sandbox.api` and refused otherwise. The
+  (`cpu=4,memory=16Gi,gpu=1`). A GPU count, in `resources.gpuCounts`, in `spec.gpu.count` and in a create, is at most 64.
+  The `CodeInterpreter` CRD gains `spec.overrides`: apply `sandbox/deploy/crds/runtime/` before the new control plane.
+- Agent Sandbox: a SaFE API key limited to scopes is accepted when its scopes include `sandbox.api` and refused otherwise, as
+  is every credential whose introspection carries scopes, except a user access token. The
   control plane sends `scoped_keys=true` at introspection and at the Workload assertion exchange, which needs
   `identity.scoped_keys` on its introspection client for scoped keys to be active; keys without scopes are unaffected. A scoped
   key is the subject of the Workload assertion only at a primus-identity that takes `scoped_keys` at the token exchange; an

@@ -191,6 +191,7 @@ spec:
                     count:
                       type: integer
                       default: 1
+                      maximum: 64
                     resourceName:
                       type: string
                       default: "amd.com/gpu"
@@ -265,12 +266,13 @@ spec:
                           additionalProperties:
                             x-kubernetes-int-or-string: true
                         gpuCounts:
-                          description: GPU counts a create may ask for.
+                          description: GPU counts a create may ask for, each from 0 to 64.
                           type: array
                           items:
                             type: integer
                             format: int32
                             minimum: 0
+                            maximum: 64
             status:
               type: object
               properties:

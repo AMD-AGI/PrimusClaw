@@ -58,15 +58,16 @@ func (h *Handler) Mount(r gin.IRoutes) {
 // keyRevokeTimeout bounds how long a revoke waits for the sandboxes of the key to end.
 const keyRevokeTimeout = 60 * time.Second
 
-// createKey issues a sandbox key of the calling account.
+// createKey issues a sandbox key of the calling account. It reads at most
+// maxKeyBodyBytes of the body.
 func (h *Handler) createKey(c *gin.Context) {
 	key, ok := apiKey(c)
 	if !ok {
 		return
 	}
-	var body KeyBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		writeErr(c, grant.Op(http.StatusBadRequest, "invalid_key_request", "request body is not valid JSON"))
+	body, err := decodeKeyBody(http.MaxBytesReader(c.Writer, c.Request.Body, maxKeyBodyBytes))
+	if err != nil {
+		writeErr(c, err)
 		return
 	}
 	resp, err := h.svc.CreateKey(c.Request.Context(), key, body)

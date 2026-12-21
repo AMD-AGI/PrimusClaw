@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -534,6 +535,47 @@ func TestReserveOutlastsAnotherReplica(t *testing.T) {
 	}
 	if left := interfere.Load(); left >= 0 {
 		t.Fatalf("other replica wrote only %d of 5 times", 5-left)
+	}
+}
+
+// TestQuotaSumsDoNotWrap checks that a GPU count at the top of the int32 range
+// is held to the role cap, the grant cap and the quota of the account, and
+// that a negative GPU count is refused.
+func TestQuotaSumsDoNotWrap(t *testing.T) {
+	const huge = int32(math.MaxInt32)
+	eight := int32(8)
+	record := func(grantGPUs *int32) *runtimev1alpha1.SandboxGrant {
+		return &runtimev1alpha1.SandboxGrant{
+			Spec: runtimev1alpha1.SandboxGrantSpec{MaxGPUs: grantGPUs, Roles: map[string]runtimev1alpha1.GrantRole{
+				"capped": {MaxSandboxes: -1, MaxGPUs: 2}, "open": {MaxSandboxes: -1, MaxGPUs: -1}}},
+			Status: runtimev1alpha1.SandboxGrantStatus{State: runtimev1alpha1.GrantStateActive, Usage: map[string]runtimev1alpha1.GrantRoleUsage{
+				"capped": {Sandboxes: 1, GPUs: 1}, "open": {Sandboxes: 1, GPUs: 1}}},
+		}
+	}
+	account := func(gpus int32) *AccountUsage {
+		return &AccountUsage{Sandboxes: 1, GPUs: 1, Quota: OwnerQuota{MaxSandboxes: -1, MaxGPUs: gpus}}
+	}
+	for name, err := range map[string]error{
+		"role cap":            checkQuota(record(nil), "capped", record(nil).Spec.Roles["capped"], huge),
+		"grant cap":           checkQuota(record(&eight), "open", record(nil).Spec.Roles["open"], huge),
+		"role without a cap":  checkQuota(record(nil), "open", record(nil).Spec.Roles["open"], huge),
+		"account quota":       checkAccountQuota(record(nil), account(8), huge),
+		"account usage total": checkAccountQuota(record(nil), &AccountUsage{GPUs: math.MaxInt32, Quota: OwnerQuota{MaxSandboxes: -1, MaxGPUs: 8}}, 1),
+	} {
+		if !IsReason(err, "grant_quota_exceeded") {
+			t.Errorf("%s: err = %v, want grant_quota_exceeded", name, err)
+		}
+	}
+	if err := checkQuota(record(&eight), "capped", record(nil).Spec.Roles["capped"], 1); err != nil {
+		t.Errorf("a create within the caps: %v", err)
+	}
+	if err := checkAccountQuota(record(nil), account(8), 1); err != nil {
+		t.Errorf("a create within the quota of the account: %v", err)
+	}
+	g := record(nil)
+	err := beginOne(g, BeginRequest{SandboxID: "sbx-1", Role: "open", TemplateID: "tpl", UserTemplate: true, GPUs: -1}, time.Now())
+	if !IsReason(err, "invalid_sandbox") || len(g.Status.Sandboxes) != 0 || g.Status.Usage["open"].GPUs != 1 {
+		t.Errorf("a negative GPU count: err = %v, usage = %+v", err, g.Status.Usage)
 	}
 }
 

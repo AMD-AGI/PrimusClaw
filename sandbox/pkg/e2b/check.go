@@ -449,8 +449,9 @@ func checkOverrides(tpl resolvedTemplate, body CreateBody) (overrideValues, erro
 	}
 	if res.GPU != "" {
 		parsed, err := strconv.ParseInt(res.GPU, 10, 32)
-		if err != nil || parsed < 0 {
-			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources gpu must be a whole number")
+		if err != nil || parsed < 0 || parsed > grant.MaxClusterPodGPUs {
+			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox",
+				"resources gpu must be a whole number from 0 to "+strconv.Itoa(grant.MaxClusterPodGPUs))
 		}
 		n := int(parsed)
 		if limits == nil || !containsGPUCount(limits.GPUCounts, n) {
@@ -464,7 +465,13 @@ func checkOverrides(tpl resolvedTemplate, body CreateBody) (overrideValues, erro
 // registryAllowed reports whether image is one of registries or lies under one.
 // An entry that is a registry host admits only images followed by '/'; an entry
 // that names a repository path also admits its tags and digests (':' or '@').
+// An image with a ".." path segment lies under no entry.
 func registryAllowed(image string, registries []string) bool {
+	for _, segment := range strings.Split(image, "/") {
+		if segment == ".." {
+			return false
+		}
+	}
 	for _, reg := range registries {
 		reg = strings.TrimSuffix(strings.TrimSpace(reg), "/")
 		if reg == "" {
@@ -486,6 +493,25 @@ func registryAllowed(image string, registries []string) bool {
 		}
 	}
 	return false
+}
+
+// canonicalResources returns res with every quantity and the GPU count in
+// canonical form: "4000m" reads "4" and "+1" reads "1". A value in canonical
+// form, and one that does not parse, is kept as it is.
+func canonicalResources(res *CreateResources) *CreateResources {
+	if res == nil {
+		return nil
+	}
+	out := *res
+	for _, value := range []*string{&out.CPU, &out.Memory, &out.EphemeralStorage, &out.EphemeralStorageLimit} {
+		if q, err := resource.ParseQuantity(*value); err == nil {
+			*value = q.String()
+		}
+	}
+	if n, err := strconv.ParseInt(out.GPU, 10, 32); err == nil {
+		out.GPU = strconv.FormatInt(n, 10)
+	}
+	return &out
 }
 
 // containsGPUCount reports whether n is one of counts.
@@ -866,9 +892,11 @@ func metadataMatch(md, want map[string]string) bool {
 // image, resources and topology, the workload labels, node labels, priority
 // and async mode, privileged, Docker in Pod, the mounts, and the env names. Empty resources
 // and topology count as absent. The image, resources and mounts count the same
-// in the body and in metadata.
+// in the body and in metadata, and resources that are the same quantity count
+// the same however they are written.
 func requestDigest(body CreateBody, extras workloadExtras) string {
 	image, resources, _ := createOverrides(body)
+	resources = canonicalResources(resources)
 	topology := body.Topology
 	if topology != nil && len(topology.Roles) == 0 && len(topology.Options) == 0 && len(topology.Env) == 0 {
 		topology = nil

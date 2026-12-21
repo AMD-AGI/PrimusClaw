@@ -26,7 +26,7 @@ Metadata without the `agent-sandbox.io/` prefix is caller metadata, stored and r
 | `safe` (default) | A SaFE Workload in the caller's workspace                                                  |
 | `direct`         | A Sandbox CR in the namespace named by the caller's workspace, built from the template in the control-plane namespace of this cluster |
 
-With `direct`, the workspace namespace must exist and be admitted by `router.config.namespaceSelector`: a create in a namespace the selector does not admit returns `403 namespace_not_admitted`, and `503 namespace_admission_unavailable` while the namespace cache has not synced. A template with a warm pool takes a pod through a SandboxClaim only when the workspace is the control-plane namespace. The Sandbox shuts down at the timeout counted from the time its pod runs, the `endAt` the API reports. The create applies `envs`, the timeout and `agent-sandbox.io/label.<key>` labels to the Sandbox and its pod; a pod taken from a warm pool keeps the labels it was created with. `agent-sandbox.io/priority` and `agent-sandbox.io/node-labels` are not applied. A create that needs SaFE (`topology`, a sealed template, a privileged sandbox, Docker in Pod, `mounts`, `image` or `resources`) returns `400 safe_backend_required`.
+With `direct`, the workspace namespace must exist and be admitted by `router.config.namespaceSelector`: a create in a namespace the selector does not admit returns `403 namespace_not_admitted`, and `503 namespace_admission_unavailable` while the namespace cache has not synced. A template with a warm pool takes a pod through a SandboxClaim only when the workspace is the control-plane namespace. The Sandbox shuts down at the timeout counted from the time its pod runs, the `endAt` the API reports. The create applies `envs`, the timeout and `agent-sandbox.io/label.<key>` labels to the Sandbox and its pod; a pod taken from a warm pool keeps the labels it was created with. `agent-sandbox.io/priority` and `agent-sandbox.io/node-labels` are not applied. A create that needs SaFE (`topology`, a sealed template, a privileged sandbox, Docker in Pod, `mounts`, `image` or `resources`), and a create with a [sandbox key](#sandbox-keys), returns `400 safe_backend_required`.
 
 ## Access
 
@@ -106,7 +106,7 @@ A key is sent as `X-API-Key` or as `Authorization: Bearer <key>`. On the E2B rou
 
 A SaFE API key is checked with RFC 7662 token introspection at the identity provider. The first create or timeout call creates an owner record for the caller. Before that, list returns no sandboxes and get, connect, and kill return 404.
 
-A SaFE API key limited to scopes is accepted only when its scopes include `sandbox.api`; any other scoped key returns `401 invalid_key`. A key with `sandbox.api` does here everything its account may do, and SaFE, which reads `safe.api` and `safe.read`, allows it nothing. A key without scopes is accepted as before. The control plane sends `scoped_keys=true` at introspection and at the token exchange of the Workload assertion, so the identity provider reports a scoped key only when the introspection client holds `identity.scoped_keys`; without it every scoped key is inactive. Where Workloads carry an identity assertion, a create with a scoped key also needs an identity provider that takes `scoped_keys` at the token exchange.
+A SaFE API key limited to scopes is accepted only when its scopes include `sandbox.api`; any other scoped key returns `401 invalid_key`. The rule holds for every credential whose introspection carries scopes, whatever its `token_type`, except a user access token (`token_type` `access_token`), whose scopes do not limit it here. A key with `sandbox.api` does here everything its account may do, and SaFE, which reads `safe.api` and `safe.read`, allows it nothing. A key without scopes is accepted as before. The control plane sends `scoped_keys=true` at introspection and at the token exchange of the Workload assertion, so the identity provider reports a scoped key only when the introspection client holds `identity.scoped_keys`; without it every scoped key is inactive. Where Workloads carry an identity assertion, a create with a scoped key also needs an identity provider that takes `scoped_keys` at the token exchange.
 
 ### Sandbox keys
 
@@ -116,7 +116,7 @@ A sandbox key is a key an account issues for one task. It creates sandboxes as t
 | ------ | ------------------------ | ------------------------------------------------------------------------ |
 | POST   | `/ext/v1/keys`           | `201` with the key; `key` is in this answer only                         |
 | GET    | `/ext/v1/keys`           | `200` with a JSON array of the caller's keys, without `key`              |
-| DELETE | `/ext/v1/keys/{id}`      | `204`; the key is revoked and its sandboxes are ended; `404 key_not_found` for a key of another account |
+| DELETE | `/ext/v1/keys/{id}`      | `204`; the key is revoked and its sandboxes are ended, and its record is deleted once their Workloads are gone; `500 sandbox_delete_failed` while a sandbox of the key is not ended; `404 key_not_found` for a key of another account and for a key whose record is deleted |
 | GET    | `/ext/v1/keys/{id}/sandboxes` | `200` with a JSON array of the sandboxes of the key, with the query and pages of `GET /ext/v1/sandboxes` |
 | DELETE | `/ext/v1/keys/{id}/sandboxes/{sandboxID}` | `204`; the sandbox is ended as `DELETE /sandboxes/{sandboxID}` ends it; `404 sandbox_not_found` for a sandbox the key does not hold |
 
@@ -158,13 +158,13 @@ curl -s -X POST "$E2B_API_URL/ext/v1/keys" -H "X-API-Key: $SAFE_API_KEY" -H 'Con
 | -------------- | ---------------------------------------------------------------------------------------------------- |
 | `workspace`    | Required. The only workspace the key creates sandboxes in; the caller must be able to use it (`403 user_not_in_workspace`) |
 | `name`         | Optional label: 1 to 63 letters, digits, `.`, `_` and `-`                                             |
-| `ttlSeconds`   | Lifetime of the key, up to 30 days; absent is one day                                                |
+| `ttlSeconds`   | Lifetime of the key in seconds, from 1 to 2592000 (30 days); absent is one day                       |
 | `mounts`       | The only directories the key may mount, under the path rules of [Mounts](#mounts); `mode` is the most a create may ask for |
 | `maxSandboxes`, `maxGpus` | Sandboxes and GPUs the key holds at a time; each is at most the caller's quota, and absent is the caller's quota |
 | `state`        | `active`, `revoked` or `expired`                                                                     |
 | `sandboxes`    | Sandboxes the key holds at the time of the answer                                                    |
 
-A malformed request returns `400 invalid_key_request`. An account holds at most 256 usable keys (`429 key_limit_exceeded`).
+The body is one JSON object of at most 1 MiB (`413 invalid_key_request` past it) whose fields are those of the table, spelled as written and each set once. A field the table does not list, a field set twice, a value of the wrong type, and any other malformed request return `400 invalid_key_request`. An account holds at most 256 usable keys (`429 key_limit_exceeded`). The keys of the account are counted before the key is recorded and again after it: a key that takes the account past 256 is removed and refused, so requests that arrive at the same moment, on any replica of the control plane, stay within the limit, and more of them than the limit requires may be refused.
 
 A create with a sandbox key:
 
@@ -173,10 +173,18 @@ A create with a sandbox key:
 - mounts only paths the key lists, each exactly as listed: a directory below or above a listed path is refused, and `rw` needs a path listed `rw`. Anything else returns `403 mounts_not_allowed`.
 - may set its own image and resources, in the body or in metadata, within the `overrides` of the template (see [Image and resources](#image-and-resources)); the GPU count it sets counts against `maxGpus` of the key and the quota of the account.
 - cannot be privileged (`403 privileged_not_allowed`) and sets no env vars the template does not accept.
-- is checked against the account again: the SaFE API key that issued the sandbox key must still be active for the same account (`403 platform_key_rejected`) and the account must still be able to use the workspace (`403 user_not_in_workspace`). Deleting that API key, or removing the account from the workspace, stops every sandbox key issued with it from creating.
+- is checked against the account again: the SaFE API key that issued the sandbox key must still be active for the same account (`403 platform_key_rejected`) and the account must still be able to use the workspace (`403 user_not_in_workspace`). Deleting that API key, or removing the account from the workspace, stops every sandbox key issued with it from creating. The check of the API key is answered from the introspection cache and the check of the workspace from the authorization cache, each for up to 30 seconds after an answer that allowed it: within that time a create with the sandbox key still passes.
+- stays within the max lifetime recorded on the key when it was issued and within the max lifetime the account has at the time of the create, whichever is smaller (`403 timeout_not_allowed`); a create without `timeout` gets the default timeout, lowered to that limit. An extension is held to the same two limits at the time of the extension, with the sandbox key and with a `system-admin` key, and is checked against the account as a create is.
+- needs the SaFE Workload backend: `direct` returns `400 safe_backend_required`.
 - creates the Workload as the issuing account, with that account's identity assertion.
 
-A sandbox key lists, reads, connects to, extends and kills only the sandboxes it created, and reads and sets their egress policy (see [Egress control](#egress-control)). The issuing account does not see them in its own list; it reads their count on `GET /ext/v1/keys`, lists them with `GET /ext/v1/keys/{id}/sandboxes`, ends one with `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}` or with `DELETE /sandboxes/{sandboxID}`, and ends them all with `DELETE /ext/v1/keys/{id}`. It does not read, connect to or extend them. At `expiresAt` the key stops working and its sandboxes are ended; a revoked or expired key stays in the list until a day after its `expiresAt`. A sandbox key is refused on `/ext/v1/templates` and `/v1`, and SaFE does not accept it.
+A sandbox key lists, reads, connects to, extends and kills only the sandboxes it created, and reads and sets their egress policy (see [Egress control](#egress-control)). The issuing account does not see them in its own list; it reads their count on `GET /ext/v1/keys`, lists them with `GET /ext/v1/keys/{id}/sandboxes`, ends one with `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}` or with `DELETE /sandboxes/{sandboxID}`, and ends them all with `DELETE /ext/v1/keys/{id}`. It does not read, connect to or extend them, and the invocation route `/v1/namespaces/{namespace}/code-interpreters/{name}/invocations` answers `404` for them, as for a session that does not exist, to every caller but a `system-admin`. At `expiresAt` the key stops working and its sandboxes are ended.
+
+`DELETE /ext/v1/keys/{id}` revokes the key at once and ends its sandboxes. The control-plane replica that serves the request cancels the creates of the key it is still placing and deletes their Workloads before it answers; a create another replica is placing fails when its placement returns, and its Workload is deleted then. It answers `204` when none of its sandboxes is left. While a sandbox could not be ended it answers `500 sandbox_delete_failed`: the key stays revoked, its sandboxes still count against the quota of the account, and a repeat of the request ends what is left. The record of a revoked or expired key is deleted once the key holds no sandbox and the Workload of every sandbox it ended within the last hour is gone: by the revoke that finds it so, and otherwise by the reclaim the control plane runs every 30 seconds, which also deletes such a Workload again. Until then the key is listed as `revoked` or `expired` and a repeat of the revoke answers `204`. `GET /ext/v1/keys` lists the keys whose record exists. A key whose record is deleted is an unknown key (`401 invalid_key`) and its id an unknown id (`404 key_not_found`); the record of its ended sandboxes is deleted with it.
+
+Each key record carries the label `agent-sandbox.io/sandbox-key-account`, a hash of the account, and the keys and the usage of an account are read with it. The reclaim adds the label to a key record that lacks it, and the control plane reads the keys of an account from every grant record until a reclaim has found the label on every key record.
+
+A sandbox key is refused on `/ext/v1/templates` and `/v1`, and SaFE does not accept it.
 
 #### Example: one template and a key per task
 
@@ -318,7 +326,7 @@ A template may let a create replace its image and resources with the top-level s
 | `resources.max`              | Upper bound of `cpu`, `memory` and `ephemeral-storage`; a resource not listed cannot be set    |
 | `resources.gpuCounts`        | The GPU counts a create may choose                                                            |
 
-The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `overrides` is set on a sealed template, a registry entry is empty, a `max` value is not a positive quantity or names a resource other than `cpu`, `memory` and `ephemeral-storage`, or a GPU count is negative. On a grant, every GPU count in `gpuCounts` must also be within the attestation `maxGpusPerSandbox`.
+The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `overrides` is set on a sealed template, a registry entry is empty, a `max` value is not a positive quantity or names a resource other than `cpu`, `memory` and `ephemeral-storage`, or a GPU count is negative or above 64. On a grant, every GPU count in `gpuCounts` must also be within the attestation `maxGpusPerSandbox`.
 
 A [user template](#user-templates) sets `overrides` with the same fields, at the top of its `spec`.
 
@@ -386,7 +394,7 @@ A user creates a template for a workspace with `POST /ext/v1/templates` and the 
 - A caller may use its own templates and public templates. Another user's private template returns `404 template_not_found`; a `system-admin` may use any.
 - The sandbox runs in the template workspace. The caller must belong to it, and metadata `agent-sandbox.io/workspace`, when set, must name it (`400 workspace_mismatch`).
 - The quota of the caller applies. A user template accepts no environment variables from the caller, except from a `system-admin`.
-- The spec field `overrides` lets a create replace the image and resources of the template, with the fields of [Overrides](#overrides). A template without it allows no override. The template API returns `400` for `overrides` with an empty registry entry, a `max` value that is not a positive quantity or names a resource other than `cpu`, `memory` and `ephemeral-storage`, or a negative GPU count. `gpuCounts` may list GPU counts on a template without a `gpu` section.
+- The spec field `overrides` lets a create replace the image and resources of the template, with the fields of [Overrides](#overrides). A template without it allows no override. The template API returns `400` for `overrides` with an empty registry entry, a `max` value that is not a positive quantity or names a resource other than `cpu`, `memory` and `ephemeral-storage`, or a GPU count that is negative or above 64, and for a `gpu.count` above 64. `gpuCounts` may list GPU counts on a template without a `gpu` section.
 - The `overrides` of a template apply to every create that uses it: with the SaFE API key of its creator, with a [sandbox key](#sandbox-keys), and, for a public template, with the key of any caller.
 
 One template with `overrides` serves creates that differ in image and size:
@@ -588,10 +596,10 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. A synchronous create can ask for at most the Router's maximum wait less 60 seconds (see [Synchronous create](#synchronous-create)). The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
-- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, Docker in Pod, mounts (in any order) and env names of the first create (an empty `resources` or `topology` counts as absent; the image, resources and mounts count the same in the body and in metadata), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
+- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, Docker in Pod, mounts (in any order) and env names of the first create (an empty `resources` or `topology` counts as absent; the image, resources and mounts count the same in the body and in metadata, and a resource counts the same however its quantity is written: `cpu` `4000m` and `4`, `gpu` `+1` and `1`), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
 - An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
-- The sandboxes and GPUs of an account's [sandbox keys](#sandbox-keys) count against the quota of the account, together with its own: a create with the account's SaFE API key or with one of its sandbox keys returns `429 grant_quota_exceeded` once the total reaches the quota. The total is read before the create is charged, so creates that run at the same moment on different keys of one account can pass it by the number of those creates.
+- The sandboxes and GPUs of an account's [sandbox keys](#sandbox-keys) count against the quota of the account, together with its own: a create with the account's SaFE API key or with one of its sandbox keys returns `429 grant_quota_exceeded` once the total reaches the quota. The total is read before the create is charged and again after it: a create that takes the total past the quota is undone, with its sandbox and its idempotency key, and is charged again after a random wait of at most 50 ms, 100 ms and then 200 ms, four times in all; it returns `429 grant_quota_exceeded` when the other sandboxes of the account fill the quota, or when the fourth charge is undone. Creates that run at the same moment on different keys of one account, on any replica of the control plane, therefore never hold more than the quota together, and more of them than the quota requires may be refused; a refused create can be repeated.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
 - A `system-admin` or `system-admin-readonly` list returns their own sandboxes. The metadata filter `agent-sandbox.io/scope=all` lists every sandbox; those results carry `agent-sandbox.io/owner-user-id`, and the list can filter on it. Other callers ignore that filter.
 
@@ -624,11 +632,11 @@ sbx = Sandbox.create(
 
 `agent-sandbox.io/image` is the image reference. `agent-sandbox.io/resources` is a comma-separated list of `name=value` entries; the names are the fields of `resources` (`cpu`, `memory`, `gpu`, `ephemeralStorage`, `ephemeralStorageLimit`), each at most once. The image and the resources are set separately: a create may set one in the body and the other in metadata.
 
-Each field replaces the template value; an empty field keeps it. `cpu`, `memory` and `ephemeralStorage` are Kubernetes quantities greater than zero and at most the template `max`; `gpu` is a whole number listed in `gpuCounts`. `ephemeralStorageLimit` sets an ephemeral-storage limit above the request: it requires `ephemeralStorage` in the same create, is at least that value, and is at most the template `max` of `ephemeral-storage`. The GPU quota is charged for the GPU count the sandbox runs with.
+Each field replaces the template value; an empty field keeps it. `cpu`, `memory` and `ephemeralStorage` are Kubernetes quantities greater than zero and at most the template `max`; `gpu` is a whole number from 0 to 64 listed in `gpuCounts`. `ephemeralStorageLimit` sets an ephemeral-storage limit above the request: it requires `ephemeralStorage` in the same create, is at least that value, and is at most the template `max` of `ephemeral-storage`. The GPU quota is charged for the GPU count the sandbox runs with.
 
 The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets in `status.sandboxes[].resources`, and the sandbox detail and list report `cpuCount`, `memoryMB` and `diskSizeMB` from them in place of the template values.
 
-- A malformed value (not a quantity, zero or negative, a GPU count that is not a whole number) returns `400 invalid_sandbox`.
+- A malformed value (not a quantity, zero or negative, a GPU count that is not a whole number from 0 to 64) returns `400 invalid_sandbox`.
 - The image set in both the body and metadata, or the resources set in both, returns `400 invalid_sandbox`; so does a `agent-sandbox.io/resources` entry that is not `name=value`, has an empty value, or has a name that is unknown or repeated.
 - Any override on a template without `overrides`, on a sealed template, or outside what `overrides` allows returns `403 override_not_allowed`.
 ### Mounts
@@ -972,7 +980,8 @@ from e2b import Sandbox
 | 403    | `mounts_not_allowed`    | The create sets mounts with a grant key, with a sandbox key that does not list them, or on a template that is not a user template with `workspaceStorage: "off"` and without hostPath volumes |
 | 403    | `keys_not_allowed`      | A grant key or a sandbox key called `/ext/v1/keys` |
 | 400    | `invalid_key_request`   | A sandbox key request is malformed, or asks for more than the quota of the account |
-| 404    | `key_not_found`         | No sandbox key of the caller has this id          |
+| 413    | `invalid_key_request`   | The body of a sandbox key request is larger than 1 MiB |
+| 404    | `key_not_found`         | No sandbox key of the caller has this id, or its record is deleted |
 | 429    | `key_limit_exceeded`    | The account holds 256 usable sandbox keys         |
 | 403    | `platform_key_rejected` | The SaFE API key that issued the sandbox key is no longer active |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
@@ -981,7 +990,7 @@ from e2b import Sandbox
 | 404    | `sandbox_not_found`     | Sandbox does not exist, belongs to another user, or is not running (E2B routes) |
 | 409    | `idempotency_request_mismatch` | A replay of the idempotency key differs from the first create |
 | 410    | `idempotency_key_spent` | Key already ended; the detail carries the reason  |
-| 500    | `sandbox_delete_failed` | The Workload delete failed; the sandbox is ended and a repeated `DELETE` deletes it again |
+| 500    | `sandbox_delete_failed` | The Workload delete failed; the sandbox is ended and a repeated `DELETE` deletes it again. On `DELETE /ext/v1/keys/{id}`: a sandbox of the key is not ended; the key is revoked and a repeated `DELETE` ends what is left |
 | 422    | `sandbox_refused`       | The cluster refused the sandbox Pod or its SaFE Workload (for example an admission webhook denied it); the detail carries the refusal. Retrying the same request fails the same way |
 | 500    | `owner_policy_invalid`  | Owner policy was rejected; the cause is in the control plane log |
 | 503    | `owner_policy_not_applied` | Owner policy is missing or not applied yet     |
