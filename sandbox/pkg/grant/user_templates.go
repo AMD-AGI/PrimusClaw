@@ -45,6 +45,17 @@ type UserTemplate struct {
 	Overrides *TemplateOverrides
 }
 
+// TemplateMountPaths returns the paths tmpl mounts into the sandbox: its volume mounts and its layers.
+func TemplateMountPaths(tmpl *runtimev1alpha1.CodeInterpreterSandboxTemplate) []string {
+	out := sandboxlayer.TemplateMounts(tmpl)
+	if tmpl != nil {
+		for _, layer := range tmpl.Layers {
+			out = append(out, layer.Mount)
+		}
+	}
+	return out
+}
+
 // TemplateNotFound is the 404 error for a template id that names no usable template.
 func TemplateNotFound(name string) error {
 	return opErr(http.StatusNotFound, "template_not_found", "template "+strconv.Quote(name)+" not found")
@@ -72,15 +83,12 @@ func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, 
 		UserID:     ci.Labels[TemplateUserLabel],
 		Public:     ci.Labels[TemplatePublicLabel] == "true",
 		StorageOff: ci.Spec.Template.WorkspaceStorageMode() == runtimev1alpha1.WorkspaceStorageOff,
-		MountPaths: sandboxlayer.TemplateMounts(ci.Spec.Template),
+		MountPaths: TemplateMountPaths(ci.Spec.Template),
 		Overrides:  ci.Spec.Overrides.DeepCopy(),
 	}
 	if ci.Spec.Template != nil {
 		for _, vol := range ci.Spec.Template.Volumes {
 			out.HostPaths = out.HostPaths || vol.HostPath != nil
-		}
-		for _, layer := range ci.Spec.Template.Layers {
-			out.MountPaths = append(out.MountPaths, layer.Mount)
 		}
 	}
 	if ci.Spec.GPU != nil && ci.Spec.GPU.Count > 0 {

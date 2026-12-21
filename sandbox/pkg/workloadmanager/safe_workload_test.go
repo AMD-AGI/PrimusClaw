@@ -740,6 +740,23 @@ func TestWorkloadObjectCarriesTheMountsOfACreate(t *testing.T) {
 	if _, err := workloadObject(sandboxID, req, withVolume); err == nil || !strings.Contains(err.Error(), "no hostPath volumes") {
 		t.Fatalf("template with a hostPath volume: err=%v", err)
 	}
+
+	withMount := storageOff()
+	withMount.Spec.Template.Volumes = []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	withMount.Spec.Template.VolumeMounts = []runtimev1alpha1.CodeInterpreterVolumeMount{{Name: "scratch", MountPath: "shared/models/cache"}}
+	if _, err := workloadObject(sandboxID, req, withMount); err == nil || !strings.Contains(err.Error(), "mount /shared/models overlaps the template's mount shared/models/cache") {
+		t.Fatalf("template with a volume mount under a mount of the create: err=%v", err)
+	}
+	withLayer := storageOff()
+	withLayer.Spec.Template.Layers = []runtimev1alpha1.SandboxLayer{{Image: "example@sha256:" + strings.Repeat("0", 64), From: "/opt/tools", Mount: "/data/tools"}}
+	underLayer := req
+	underLayer.Mounts = []e2b.Mount{{Path: "/data/tools/bin"}}
+	if _, err := workloadObject(sandboxID, underLayer, withLayer); err == nil || !strings.Contains(err.Error(), "mount /data/tools/bin overlaps the template's mount /data/tools") {
+		t.Fatalf("template with a layer above a mount of the create: err=%v", err)
+	}
+	if _, err := workloadObject(sandboxID, req, withLayer); err != nil {
+		t.Fatalf("template with a layer beside the mounts of the create: %v", err)
+	}
 }
 
 // The image, cpu, memory, ephemeral storage and GPU count a create sets

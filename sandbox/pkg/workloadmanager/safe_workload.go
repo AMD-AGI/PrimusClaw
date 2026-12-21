@@ -1394,6 +1394,9 @@ func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha
 		if len(paths) > 0 || storage != runtimev1alpha1.WorkspaceStorageOff {
 			return nil, fmt.Errorf("template %s: mounts need a template with workspaceStorage off and no hostPath volumes", req.TemplateID)
 		}
+		if m, taken := e2b.MountOverlapping(req.Mounts, grant.TemplateMountPaths(ci.Spec.Template)); m != "" {
+			return nil, fmt.Errorf("template %s: mount %s overlaps the template's mount %s", req.TemplateID, m, taken)
+		}
 		for _, m := range req.Mounts {
 			paths = append(paths, m.Path)
 		}

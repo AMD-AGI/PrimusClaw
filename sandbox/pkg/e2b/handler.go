@@ -134,7 +134,7 @@ func (h *Handler) create(c *gin.Context) {
 	}
 	var body CreateBody
 	if err := c.ShouldBindJSON(&body); err != nil {
-		writeErr(c, grant.Op(http.StatusBadRequest, "invalid_sandbox", "request body is not valid JSON"))
+		writeErr(c, createBodyError(err))
 		return
 	}
 	if err := applyIdempotencyHeader(&body, c.GetHeader("Idempotency-Key")); err != nil {
@@ -147,6 +147,16 @@ func (h *Handler) create(c *gin.Context) {
 		return
 	}
 	c.JSON(status, resp)
+}
+
+// createBodyError is the 400 invalid_sandbox of a create body that does not
+// decode: the error of its mounts when they are what fails, else invalid JSON.
+func createBodyError(err error) error {
+	var oe *grant.OpError
+	if errors.As(err, &oe) {
+		return oe
+	}
+	return grant.Op(http.StatusBadRequest, "invalid_sandbox", "request body is not valid JSON")
 }
 
 func (h *Handler) get(c *gin.Context) {
