@@ -185,7 +185,7 @@ type CreateBody struct {
 	// Privileged requests a privileged sandbox, as metadata agent-sandbox.io/privileged "true" does.
 	Privileged bool `json:"privileged"`
 	// Mounts are directories of the workspace mounted into the sandbox, as metadata agent-sandbox.io/mounts lists them.
-	Mounts []CreateMount `json:"mounts,omitempty"`
+	Mounts CreateMounts `json:"mounts,omitempty"`
 	// DockerInPod requests a Docker endpoint in the sandbox, as metadata agent-sandbox.io/docker-in-pod "true" does.
 	DockerInPod bool `json:"dockerInPod"`
 }
