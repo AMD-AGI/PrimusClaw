@@ -975,15 +975,16 @@ test("every listing in this package asks for a bounded page", async () => {
 /**
  * A store that can be asked how many calls were in flight at once.
  *
- * A listing of a directory named `d..` waits, up to `waitMs`, until `holdListings`
- * listings are in flight together, so that a walk which lists one directory at a
- * time shows it by never getting there, and does not slip through on timing. A
- * delete yields once, so that the deletes of every walker that has keys are in
- * the air together.
+ * A listing of a directory named `d..` stays in flight for `holdTurns` turns of
+ * the event loop, so that every walker that has a directory to list has started
+ * it before the first one is answered. Counted in turns and not in milliseconds:
+ * the walkers share one thread, so what a loaded runner changes is how long a
+ * turn takes and not how many walkers get one. A delete yields once, so that the
+ * deletes of every walker that has keys are in the air together.
  */
 function stubCountingS3(
   objects: string[],
-  opts: { holdListings?: number; waitMs?: number } = {},
+  opts: { holdTurns?: number } = {},
 ): { deleted: string[]; maxListings: () => number; maxDeletes: () => number } {
   const remaining = new Set(objects);
   const deleted: string[] = [];
@@ -996,12 +997,8 @@ function stubCountingS3(
       listings += 1;
       maxListings = Math.max(maxListings, listings);
       try {
-        const { holdListings, waitMs = 300 } = opts;
-        if (holdListings && /\/d\d+\/$/.test(command.input.Prefix ?? "")) {
-          const until = Date.now() + waitMs;
-          while (listings < holdListings && Date.now() < until) {
-            await new Promise((resolve) => setImmediate(resolve));
-          }
+        if (opts.holdTurns && /\/d\d+\/$/.test(command.input.Prefix ?? "")) {
+          for (let turn = 0; turn < opts.holdTurns; turn++) await new Promise((resolve) => setImmediate(resolve));
         }
         return listLevel([...remaining], command.input);
       } finally {
@@ -1040,10 +1037,11 @@ test("a walk lists several directories at once, and never more than it was given
   // thousand directories of one or two objects, each a listing of a few hundred
   // milliseconds, and a walk that waited on them one at a time deleted 400 to 800
   // objects in a whole pass. The store answered sixteen such listings at once
-  // about as fast as one. The directories hold their listings until four are in
-  // flight, so a walk that takes them one at a time never gets there.
+  // about as fast as one. Each directory's listing stays in the air for a few
+  // turns of the event loop, so a walk that takes them one at a time never has
+  // more than one in flight.
   const keys = manyDirectories(12, 3);
-  const s3 = stubCountingS3(keys, { holdListings: 4 });
+  const s3 = stubCountingS3(keys, { holdTurns: 20 });
 
   const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", undefined, { walkers: 4 });
 
@@ -1058,7 +1056,7 @@ test("a walk lists one directory at a time unless it is told otherwise", async (
   // The request that deletes a session leaves the number alone: a burst of
   // deletes must not become a burst of listings.
   const keys = manyDirectories(6, 2);
-  const s3 = stubCountingS3(keys, { holdListings: 2, waitMs: 20 });
+  const s3 = stubCountingS3(keys, { holdTurns: 20 });
 
   const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc");
 
@@ -1114,23 +1112,31 @@ test("walkers stay inside the session's prefixes, and leave a neighbour whose na
   }
 });
 
-test("a listing that never answers ends a walk of several walkers at its deadline, with nothing left running", async () => {
-  // One walker hangs in a listing. The others are cut at the same deadline, and
-  // the walk returns -- not raising, not counting a failure -- only once none of
-  // them is still calling the store, so a pass that has returned is not still
-  // deleting behind its own lock.
+test("a listing that never answers ends a walk of several walkers at its deadline, with nothing left running", async (t) => {
+  // One walker hangs in a listing and the others go on to the end of what they
+  // can reach. The walk returns -- not raising, not counting a failure -- when the
+  // hung call is cut off at the deadline, and only once none of the walkers is
+  // still calling the store, so a pass that has returned is not still deleting
+  // behind its own lock.
+  //
+  // The clock is the test's own and stands still, so that the others have reached
+  // everything they can before the hang is cut, on any runner: the deadline then
+  // arrives only as the abort of the call, which is a second away at the soonest
+  // (the least a call is given), against the client's own timeout of thirty.
+  const now = 1_700_000_000_000;
+  t.mock.method(Date, "now", () => now);
   const keys = manyDirectories(40, 4);
-  const s3 = stubStallingS3(keys, { onListing: 6, capMs: 6_000 });
-  const started = Date.now();
+  const s3 = stubStallingS3(keys, { onListing: 6, capMs: 30_000 });
+  const started = performance.now();
 
-  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", started + 1_200, { walkers: 4 });
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", now + 1_000, { walkers: 4 });
 
-  const elapsed = Date.now() - started;
-  assert.ok(elapsed < 3_500, `the walk returned ${elapsed} ms in, near its deadline and not at the client's timeout`);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 20_000, `the walk returned ${Math.round(elapsed)} ms in, at its deadline and not at the client's timeout`);
   assert.equal(s3.stalled, 1);
   assert.equal(outcome.complete, false);
   assert.equal(outcome.failed, 0, "a call the walk cut off is not an object that refused to go");
-  assert.ok(outcome.deleted > 0, "what the others reached was deleted");
+  assert.equal(outcome.deleted, keys.length - 4, "every directory but the one that hung was deleted");
   assert.equal(outcome.deleted, s3.deleted.length);
   const requests = s3.requests.length;
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
