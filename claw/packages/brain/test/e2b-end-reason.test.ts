@@ -55,6 +55,8 @@ const FIELD_CASES: Array<[string, string, Record<string, unknown>, string]> = [
     { endAt: "2026-11-09T03:15:00Z", timeoutAt: "2026-11-09T03:15:00Z" }, "sandbox_gone"],
   ["a timed out Workload ahead of the pod", "workload_finished: workload sbx-1 phase Stopped: the workload has timed out",
     { endPod: { name: "p-0", phase: "Failed", exitCode: 137 } }, "sandbox_timed_out"],
+  ["a failed pod whose text names another timeout", "workload_finished: workload sbx-1 phase Failed: HTTP request timeout",
+    { endPod: { name: "p-0", phase: "Failed", exitCode: 1, reason: "Error" } }, "sandbox_container_failed"],
   ["a pod that failed", "workload_finished: workload sbx-1 phase Failed",
     { endPod: { name: "p-0", phase: "Failed", exitCode: 137, reason: "OOMKilled" } }, "sandbox_container_failed"],
   ["a pod whose container exited non-zero", "workload_finished: workload sbx-1 phase Failed",

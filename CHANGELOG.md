@@ -589,7 +589,8 @@ release version, and its `appVersion` stays `latest`.
   the deadline of a running or ended sandbox. A list reads the Workload of each running sandbox on its page, and ends and
   leaves out a sandbox whose Workload finished. A running sandbox whose Workload is not found after its deadline is ended
   on the next read instead of the next grant reconcile. GPU time counts from the Workload's start time to the end time of
-  the sandbox. The `SandboxGrant` CRD gains `status.sandboxes[].timeoutAt`: apply
+  the sandbox, and the max lifetime of a sandbox counts from the Workload's start time too, so an image pull or a
+  sandbox startup after the Workload leaves `Pending` is part of it. The `SandboxGrant` CRD gains `status.sandboxes[].timeoutAt`: apply
   `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before the new control plane. No peer version is needed. See
   `sandbox/docs/E2B.md`.
 
@@ -603,7 +604,7 @@ release version, and its `appVersion` stays `latest`.
   `expired` is `sandbox_timed_out`. The `endPod` of a failed create or a finished Workload gives the code: a failed pod or
   a non-zero container exit is `sandbox_container_failed`, a succeeded pod or a zero exit is `sandbox_envd_exited`, and a
   pod that reports neither is `sandbox_workload_terminal`. A detail without `endPod` is read from the text of the end
-  reason, and `workload_finished` with the Workload's timeout message stays `sandbox_timed_out`. No peer version is
+  reason, and `workload_finished` with SaFE's timeout message (`the workload has timed out`) stays `sandbox_timed_out`. No peer version is
   needed. See `claw/docs/sandbox-session-lifecycle.md`.
 
 - Sandbox: an E2B create whose SaFE Workload an admission webhook of the cluster denies with 400, 403 or 422 returns

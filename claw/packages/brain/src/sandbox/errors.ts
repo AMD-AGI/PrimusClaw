@@ -369,6 +369,9 @@ export const E2B_WORKLOAD_FINISHED = "workload_finished";
 /** End reason of a running sandbox that ran until its deadline. */
 export const E2B_EXPIRED = "expired";
 
+/** The message SaFE stops a Workload with at its timeout, in lower case. */
+const WORKLOAD_TIMED_OUT = "the workload has timed out";
+
 /**
  * The provisioning code the `endPod` of an ended sandbox detail gives: a
  * failed pod or a non-zero container exit is sandbox_container_failed, a
@@ -398,12 +401,13 @@ function e2bEndPodCode(detail: Record<string, unknown>): string | null {
  *     sandbox_timed_out
  *   - `sandbox_create_failed`, `create_failed` -> the code of the `endPod`
  *   - `workload_finished` (a running sandbox whose Workload finished) ->
- *     sandbox_timed_out when the detail says the Workload timed out, as a
+ *     sandbox_timed_out when the detail carries SaFE's timeout message, as a
  *     control plane that does not write `expired` reports a deadline, else the
  *     code of the `endPod`
  *
  * Any other reason is read as a failed create. A detail without an `endPod`
- * is read from the text of the end reason instead.
+ * is read from the text of the end reason instead, where any mention of a
+ * timeout in a `workload_finished` reason is a deadline.
  */
 export function e2bEndReasonCode(endReason: string, detail: Record<string, unknown> = {}): string {
   const reason = endReason.split(":", 1)[0]!.trim();
@@ -420,8 +424,9 @@ export function e2bEndReasonCode(endReason: string, detail: Record<string, unkno
       return "sandbox_timed_out";
   }
   const text = endReason.toLowerCase();
-  if (reason === E2B_WORKLOAD_FINISHED && /timed out|timeout/.test(text)) return "sandbox_timed_out";
   const podCode = e2bEndPodCode(detail);
+  const timedOut = podCode ? text.includes(WORKLOAD_TIMED_OUT) : /timed out|timeout/.test(text);
+  if (reason === E2B_WORKLOAD_FINISHED && timedOut) return "sandbox_timed_out";
   if (podCode) return podCode;
   if (/oomkilled|container .*terminated|pod phase is failed|exitcode=/.test(text)) return "sandbox_container_failed";
   if (/pod phase is succeeded|envd exited 0/.test(text)) return "sandbox_envd_exited";
