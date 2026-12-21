@@ -104,7 +104,9 @@ What each use needs:
 | Install on an **isolated** cluster | `deploy/deploy.sh --insecure-sandbox`, which installs the sandbox control plane with authentication **off entirely**: never on a shared or reachable cluster. Claw still requires `AUTH_INTERNAL_TOKEN` and SaFE or the identity service for sign-in |
 
 Claw and the personal agent require **Node 26** (pinned in
-[`claw/.nvmrc`](claw/.nvmrc)); the connector runs on Node.js 22 or newer.
+[`claw/.nvmrc`](claw/.nvmrc)), and 26.15.1 or newer: earlier 26.x releases have a memory-corruption flaw in `JSON.parse`
+(CVE-2026-143945, fixed in 26.15.1). The images pin a base that carries the fix. The connector runs on Node.js 22 or newer,
+and Node.js 22 and 24 are not affected.
 
 ## Quick start
 
@@ -138,13 +140,13 @@ describes each one. Keep the filled-in file outside any repository.
 To put the personal agent on another chat app than Teams, see
 [`personal-agent/docs/adding-a-surface.md`](personal-agent/docs/adding-a-surface.md).
 
-From the published image, here release 0.15.10 (it runs as uid 65534; the state
+From the published image, here release 0.16.1 (it runs as uid 65534; the state
 volume must be writable by it):
 
 ```bash
 docker run --env-file /path/outside/the/repo/worker.env \
   -v personal-agent-data:/data \
-  docker.io/rocm/primusclaw:personal-agent-teams-0.15.10
+  docker.io/rocm/primusclaw:personal-agent-teams-0.16.1
 ```
 
 To build the same image from a checkout instead, run

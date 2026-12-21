@@ -21,8 +21,8 @@ import test, { afterEach, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  MIN_SESSION_SLICE_MS, SWEEP_BUDGET_MS, cleanupBacklog, runCleanupSweep, stuckCleanups,
-  sweepSessionCleanups,
+  CLEANUP_CONCURRENCY, MIN_SESSION_SLICE_MS, SWEEP_BUDGET_MS, cleanupBacklog, runCleanupSweep,
+  stuckCleanups, sweepSessionCleanups,
 } from "../src/sessions/cleanup-sweep.js";
 import { teardownPorts } from "../src/sessions/teardown.js";
 import { stubDb, type Answer, type DbStub } from "./support/db-stub.js";
@@ -306,7 +306,7 @@ test("a pass whose lock connection drops stops before the next session, and leav
   };
   teardownPorts.writeTombstones = async () => { dropped = true; return "written"; };
 
-  const finished = await sweepSessionCleanups(lease);
+  const finished = await sweepSessionCleanups(lease, 1);
 
   assert.deepEqual(cleaned, ["s-1"], "the session after the drop is left for the next leader");
   assert.equal(finished, 1);
@@ -341,7 +341,7 @@ test("a session is not started on what is left of a spent pass", async (t) => {
     { session_id: "s-2", user_id: "u-1", cleanup_attempts: 0 },
   ]);
 
-  const finished = await sweepSessionCleanups();
+  const finished = await sweepSessionCleanups(undefined, 1);
 
   assert.deepEqual(cleaned, ["s-1"], "the second session is not attempted");
   assert.equal(finished, 1);
@@ -364,7 +364,7 @@ test("a session with a whole slice left is still started", async (t) => {
     { session_id: "s-2", user_id: "u-1", cleanup_attempts: 0 },
   ]);
 
-  await sweepSessionCleanups();
+  await sweepSessionCleanups(undefined, 1);
 
   assert.deepEqual(cleaned, ["s-1", "s-2"]);
 });
@@ -389,9 +389,163 @@ test("the first session of a pass is started on whatever is left", async (t) => 
     },
   };
 
-  await sweepSessionCleanups(lease);
+  await sweepSessionCleanups(lease, 1);
 
   assert.deepEqual(cleaned, ["s-1"], "the first is started with a millisecond left; the second is not");
+});
+
+test("a pass works on several sessions at once, and never on more than it is allowed", async () => {
+  // One walk spends nearly all its time waiting on the store, so a pass that took
+  // its sessions one at a time finished about one of them a minute and a queue of
+  // a hundred and thirty-six took a day. The stub holds every session it is given
+  // until the pass has as many in flight as it may have, which is the only way a
+  // pass that ran them one after another can fail this: it never gets there.
+  assert.equal(CLEANUP_CONCURRENCY, 4, "the default is a few lanes, not one and not the whole batch");
+  const lanes = 3;
+  healthyPorts();
+  let inFlight = 0;
+  let peak = 0;
+  let release!: () => void;
+  const full = new Promise<void>((resolve) => { release = resolve; });
+  const gave: string[] = [];
+  teardownPorts.deleteWorkspaceObjects = async (_owner, sessionId) => {
+    gave.push(sessionId);
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    if (inFlight === lanes) release();
+    // Bounded so that a pass that never gets the lanes full fails the assertion
+    // below instead of hanging: one second is only ever spent by a pass that is broken.
+    await Promise.race([full, new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    inFlight -= 1;
+    return { deleted: 1, failed: 0, complete: true };
+  };
+  withPending(Array.from({ length: 7 }, (_, i) => ({ session_id: `s-${i + 1}`, user_id: "u-1" })));
+
+  const finished = await sweepSessionCleanups(undefined, lanes);
+
+  assert.equal(peak, lanes, "the lanes were all busy at once");
+  assert.equal(finished, 7, "and every session was still taken, each exactly once");
+  assert.deepEqual([...gave].sort(), ["s-1", "s-2", "s-3", "s-4", "s-5", "s-6", "s-7"]);
+});
+
+test("a session that is slow to finish does not hold the sessions behind it", async () => {
+  // The reason for lanes at all, in the shape the incident had: one deletion that
+  // takes the whole pass, and others in the queue that each need a part of it.
+  // With a single lane the others wait behind it for as long as it runs.
+  healthyPorts();
+  let holdSlow!: () => void;
+  const slowMayEnd = new Promise<void>((resolve) => { holdSlow = resolve; });
+  const finishedOrder: string[] = [];
+  teardownPorts.deleteWorkspaceObjects = async (_owner, sessionId) => {
+    if (sessionId === "slow") await slowMayEnd;
+    finishedOrder.push(sessionId);
+    // The slow one is let go only once both of the others are done.
+    if (finishedOrder.length === 2) holdSlow();
+    return { deleted: 1, failed: 0, complete: true };
+  };
+  withPending([
+    { session_id: "slow", user_id: "u-1" },
+    { session_id: "fast-1", user_id: "u-1" },
+    { session_id: "fast-2", user_id: "u-1" },
+  ]);
+
+  await Promise.race([
+    sweepSessionCleanups(undefined, 3),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("the fast sessions waited for the slow one")), 2_000)),
+  ]);
+
+  assert.deepEqual(finishedOrder, ["fast-1", "fast-2", "slow"]);
+});
+
+test("lanes share the pass's budget: none starts a session on what is left of a spent pass", async (t) => {
+  // Two lanes begin together with the whole budget, so both of the first two
+  // sessions start. When they end the pass has less than a slice left, and the
+  // third is not started by either of them -- no attempt counted, nothing written.
+  const clock = pinClock(t);
+  const cleaned = healthyPorts();
+  teardownPorts.deleteWorkspaceObjects = async (_owner, sessionId, deadline) => {
+    cleaned.push(sessionId);
+    clock.now = deadline! - (MIN_SESSION_SLICE_MS - 1);
+    return { deleted: 1, failed: 0, complete: true };
+  };
+  withPending([
+    { session_id: "s-1", user_id: "u-1" },
+    { session_id: "s-2", user_id: "u-1" },
+    { session_id: "s-3", user_id: "u-1" },
+  ]);
+
+  const finished = await sweepSessionCleanups(undefined, 2);
+
+  assert.deepEqual(cleaned, ["s-1", "s-2"]);
+  assert.equal(finished, 2);
+  assert.ok(!dbStub!.seen.some((q) => q.params[0] === "s-3"), "the third row is left exactly as it was");
+});
+
+test("a lock lost while sessions are running stops every lane from taking another", async () => {
+  // Two lanes, one session each, and the lock drops while they run: neither lane
+  // may start the third. What is already running is left to reach its own
+  // boundary, as it is with one lane -- it is bounded by the same deadline.
+  const cleaned = healthyPorts();
+  let dropped = false;
+  teardownPorts.deleteWorkspaceObjects = async (_owner, sessionId) => {
+    cleaned.push(sessionId);
+    dropped = true;
+    return { deleted: 1, failed: 0, complete: true };
+  };
+  withPending([
+    { session_id: "s-1", user_id: "u-1" },
+    { session_id: "s-2", user_id: "u-1" },
+    { session_id: "s-3", user_id: "u-1" },
+    { session_id: "s-4", user_id: "u-1" },
+  ]);
+  const lease = { lost: () => (dropped ? new Error("Connection terminated unexpectedly") : undefined) };
+
+  await sweepSessionCleanups(lease, 2);
+
+  assert.deepEqual(cleaned, ["s-1", "s-2"], "the rows behind the two that were running are the next leader's");
+});
+
+test("a lane that throws does not let the pass return while another is still running", async () => {
+  // The pass holds the leader lock, and the caller lets it go when this returns.
+  // A lane that was left running behind a rejected pass would be working on a
+  // session without the lock, which is what the lock exists to prevent.
+  healthyPorts();
+  let letGo!: () => void;
+  const held = new Promise<void>((resolve) => { letGo = resolve; });
+  let running = false;
+  teardownPorts.deleteWorkspaceObjects = async () => {
+    running = true;
+    await held;
+    running = false;
+    return { deleted: 1, failed: 0, complete: true };
+  };
+  withPending([
+    { session_id: "s-1", user_id: "u-1" },
+    { session_id: "s-2", user_id: "u-1" },
+  ]);
+  let calls = 0;
+  const lease = {
+    lost: () => {
+      calls += 1;
+      if (calls === 2) throw new Error("lease check failed");
+      return undefined;
+    },
+  };
+
+  let settled = false;
+  const pass = sweepSessionCleanups(lease, 2).then(
+    () => { settled = true; return null; },
+    (err: Error) => { settled = true; return err; },
+  );
+  // The first lane is inside its session and the second has thrown: yield until
+  // both have happened, then check that the pass is still waiting.
+  while (!running) await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, "the pass is still waiting for the lane that is working");
+  letGo();
+  const err = await pass;
+
+  assert.equal(err?.message, "lease check failed", "and then it reports what went wrong");
 });
 
 test("a queue longer than a pass takes is reported with its length and the age of its oldest", async () => {

@@ -409,6 +409,31 @@ test("a cleanup with no budget set runs every step, however slow", async () => {
   assert.equal(ran.length, 8, "every step ran, with the slow one no reason to stop");
 });
 
+test("running out of time after the files is the budget only if this pass deleted objects", async (t) => {
+  // The record reads the budget as progress and clears the failures counted
+  // before it, so it may only be said of a pass that made some. A walk that
+  // reached the files and found them gone listed two empty prefixes and got
+  // nowhere, exactly like one that stopped before them; the clock stopping
+  // before the reference release does not make it progress.
+  let now = 1_700_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const afterFiles = (deleted: number) => {
+    healthyPorts();
+    teardownPorts.deleteWorkspaceObjects = async () => {
+      now += 10_000; // the walk used up what was left of the pass
+      return { deleted, failed: 0, complete: true };
+    };
+  };
+
+  afterFiles(0);
+  assert.deepEqual(await runSessionCleanup(INPUT, { budgetMs: 5_000 }), [NO_PROGRESS],
+    "files already gone, no time left for the reference release: nothing was done");
+
+  afterFiles(7);
+  assert.deepEqual(await runSessionCleanup(INPUT, { budgetMs: 5_000 }), [BUDGET_EXHAUSTED],
+    "the last objects went and the clock stopped the pass: that is the budget");
+});
+
 // ── The record the sweeper reads ─────────────────────────────────────────────
 
 test("a finished cleanup is written down as finished", async () => {
@@ -466,8 +491,21 @@ test("a cleanup that only ran out of time is due again at once, and not an attem
   const [q] = dbStub.seen;
   assert.match(q.sql, /cleanup_next_at = NOW\(\)/);
   assert.ok(!/LEAST/.test(q.sql), "no backoff: it was making progress when it stopped");
-  assert.ok(!/cleanup_attempts/.test(q.sql), "and the attempt counter is what the report reads");
+  assert.ok(!/cleanup_attempts \+ 1/.test(q.sql), "not an attempt: the counter is what the report reads");
   assert.ok(!/cleanup_state/.test(q.sql), "still pending, like every unfinished cleanup");
+});
+
+test("a cleanup that deleted something clears the failures counted before it", async () => {
+  // The counter is how many attempts in a row got nowhere. Progress is the end of
+  // that run, so a session that failed while the store was down and is now
+  // deleting objects pass after pass is not one the stuck report may name -- see
+  // the real-table version in session-cleanup-sweep-db.test.ts.
+  dbStub = stubDb();
+
+  await recordCleanupOutcome(SID, [BUDGET_EXHAUSTED]);
+
+  const [q] = dbStub.seen;
+  assert.match(q.sql, /cleanup_attempts = 0/);
 });
 
 test("failing to write the record does not fail the cleanup", async () => {

@@ -891,6 +891,17 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw, personal agent: the `claw` and `personal-agent-teams` images run on `node:26-bookworm-slim` at Node.js 26.15.1 (base
+  digest `sha256:91800df0...`, it was 26.13.1), which fixes CVE-2026-143945, a memory corruption in `JSON.parse` of a malformed,
+  deeply nested document in Node.js 26 up to 26.15.0. The Node.js advisory
+  (<https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability>) rates it critical and reports a process crash and
+  a remote code execution reproduced against an official 26.15.0 binary; it names no workaround, and a `try`/`catch` around
+  `JSON.parse` does not help. A deployment that serves requests from Node.js 26 below 26.15.1 should roll to an image of this fix.
+  Node.js 22 and 24 are not affected. The connector runs on the user's own Node.js and bundles none: on Node.js 22 or 24 it needs
+  nothing, on Node.js 26 it needs 26.15.1 or newer. The Hands binary is compiled with Bun, carries no Node.js runtime and is not
+  changed by this. The same base also carries the Debian builds the base-image gate had exempted (libpam, libzstd1, zlib1g,
+  util-linux, libc6, login and passwd), so `.trivyignore.yaml` is empty again and the runtime images no longer name those packages
+  in their apt step. No peer version is needed.
 - Claw: the assistant's router answers about the user's own live data, and about a change their role refuses, from rules of its own and
   from the platform knowledge skill's notes. In the 12-20 evaluation after Claw 0.7.8, "my running tasks" was answered with every task of
   the workspaces the user can see and the names of the other users (3 of 3 tries), a node type's 8 GPUs was said to be a workspace's free
@@ -922,6 +933,17 @@ release version, and its `appVersion` stays `latest`.
   directory (the client's thirty-second timeout, tried three times); it pages with `StartAfter` instead, and every S3 call of a walk
   that has a deadline is aborted at it and counted as the budget running out, not as a failure. No setting changes and no peer
   version is needed.
+- Claw: a burst of session deletions drains about four times faster, and a deletion that is deleting objects is no longer reported as
+  stuck. The sweep took one deleted session per pass and a session's walk of its files is a chain of small listings, so a pass deleted
+  a few hundred objects and stopped: a retention batch of 315 sessions took over a day. A pass now works on up to
+  `SESSION_CLEANUP_CONCURRENCY` sessions at a time (default 4, at most 8, 1 is the old behaviour), each with what is left of the pass's
+  budget, taking them in the order they were scheduled, so a session that ran out of time still goes behind every other that was due.
+  A session that had failed three or more times and then deleted objects stayed in `session_cleanup.stuck`, which says retrying is not
+  fixing it, until it finished; a pass that ends only on the budget (it deleted objects and nothing failed) now clears the failures
+  counted before it, so a row is reported for what it has failed at since it last made progress (a row the previous version left
+  counted is cleared by its own next pass). A pass that ran out of time having deleted nothing, even one that found the files already
+  gone, is recorded as a failed attempt and backs off, as one that never reached the files already was. A setting is new, with a
+  default; no peer version is needed.
 - Connector: an approval card that nobody answers for an hour is no longer told to its owner as "answered in the terminal", and a dialog left
   on the terminal once its card is gone is no longer forgotten. The hook that waits for a card was given the card's own hour as its `timeout`,
   so Claude Code stopped it a moment before the connector's timer ended the card (3599.8 s after the card was made, twice in one day), the

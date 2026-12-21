@@ -49,7 +49,8 @@ when the machine is disconnected. Pair again (a new code) to connect it again.
 
 ## Quick start (about 5 minutes)
 
-You need Node.js 22 or newer, a coding agent that already works on this machine (Claude Code, Codex or the Cursor CLI), and the
+You need Node.js 22 or newer (on Node.js 26, 26.15.1 or newer: earlier 26.x releases have a memory-corruption flaw in `JSON.parse`,
+CVE-2026-143945; Node.js 22 and 24 are not affected), a coding agent that already works on this machine (Claude Code, Codex or the Cursor CLI), and the
 two addresses the people who run your Claw give you: the Claw API URL and the identity service URL. The addresses below are
 placeholders. The Claude and Codex adapters are fetched by `npx` the first time a session starts, so the machine needs
 access to the npm registry.

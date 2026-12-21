@@ -973,7 +973,7 @@ const CONTENT_TABLES = [
 export const BUDGET_EXHAUSTED = "budget";
 
 /**
- * What a cleanup reports when the clock ran out before it had reached the files.
+ * What a cleanup reports when the clock ran out before it had deleted anything.
  *
  * Told apart from {@link BUDGET_EXHAUSTED} because only one of the two is a
  * cleanup worth coming straight back to. A pass that reached the files and
@@ -1040,7 +1040,11 @@ function reportUnfinished(step: CleanupStep, sessionId: string, err?: unknown): 
  * than reconciled: a tombstone written twice is the same tombstone, a lock
  * deleted twice is the same absence, and a prefix already emptied lists nothing.
  */
-function cleanupSteps(input: TeardownInput, deadline?: number): CleanupStep[] {
+function cleanupSteps(
+  input: TeardownInput,
+  deadline?: number,
+  tally: { objects: number } = { objects: 0 },
+): CleanupStep[] {
   const { sessionId, ownerId, platformKey } = input;
   return [
     // First, and the only step whose absence is unsafe rather than untidy: it is
@@ -1095,6 +1099,7 @@ function cleanupSteps(input: TeardownInput, deadline?: number): CleanupStep[] {
       event: "session.workspace_delete_failed",
       run: async () => {
         const outcome = await teardownPorts.deleteWorkspaceObjects(ownerId, sessionId, deadline);
+        tally.objects += outcome.deleted;
         if (outcome.failed > 0) return false;
         if (outcome.complete) return true;
         return outcome.deleted > 0 ? BUDGET_EXHAUSTED : NO_PROGRESS;
@@ -1134,9 +1139,9 @@ function cleanupSteps(input: TeardownInput, deadline?: number): CleanupStep[] {
  * reason, and cancels only a call that is still waiting when it comes.
  *
  * @returns what did not finish: the labels of the steps that failed,
- *          {@link BUDGET_EXHAUSTED} if it ran out of time after reaching the
- *          files, {@link NO_PROGRESS} if it ran out before that. Empty means
- *          done.
+ *          {@link BUDGET_EXHAUSTED} if it ran out of time having deleted
+ *          objects, {@link NO_PROGRESS} if it ran out having deleted none.
+ *          Empty means done.
  */
 export async function runSessionCleanup(
   input: TeardownInput,
@@ -1145,22 +1150,27 @@ export async function runSessionCleanup(
   const { sessionId } = input;
   const deadline = opts.budgetMs === undefined ? undefined : Date.now() + opts.budgetMs;
   const incomplete: string[] = [];
-  let reachedFiles = false;
+  // What this pass has deleted so far. It, and not having reached the files, is
+  // what makes running out of time the budget: see the boundary below.
+  const tally = { objects: 0 };
   let started = false;
-  for (const step of cleanupSteps(input, deadline)) {
+  for (const step of cleanupSteps(input, deadline, tally)) {
     // The budget bounds transitions between atomic steps. Always start the
     // first one: a process can be descheduled after computing a short deadline,
     // and skipping the tombstone would turn scheduler delay into an unsafe
     // cleanup attempt that did no work at all.
     if (started && pastDeadline(deadline)) {
-      // Running out between steps is only worth retrying at once if the files
-      // were reached. The five steps in front of them return true on a healthy
-      // cluster without deleting anything, and a caller can hand a session a
-      // budget that ends before them -- a sweep pass whose first session starts
-      // with a millisecond left -- calling that the budget would hide a cleanup
-      // that never reaches S3, and would clear the backoff a real failure had
-      // just set.
-      incomplete.push(reachedFiles ? BUDGET_EXHAUSTED : NO_PROGRESS);
+      // Running out between steps is only worth retrying at once if this pass
+      // deleted objects. The five steps in front of the files return true on a
+      // healthy cluster without deleting anything, and a caller can hand a
+      // session a budget that ends before them -- a sweep pass whose first
+      // session starts with a millisecond left -- calling that the budget would
+      // hide a cleanup that never reaches S3, and would clear the backoff a real
+      // failure had just set. The same goes for a walk that reached the files and
+      // found them gone: it listed two empty prefixes and got nowhere, and the
+      // record treats the budget as progress -- it clears the failures counted
+      // before it -- so it may not be said of a pass that did none.
+      incomplete.push(tally.objects > 0 ? BUDGET_EXHAUSTED : NO_PROGRESS);
       break;
     }
     started = true;
@@ -1171,10 +1181,7 @@ export async function runSessionCleanup(
     } catch (err) {
       failure = err;
     }
-    if (outcome === true) {
-      if (step.label === "workspace_objects") reachedFiles = true;
-      continue;
-    }
+    if (outcome === true) continue;
     if (outcome === BUDGET_EXHAUSTED) {
       incomplete.push(BUDGET_EXHAUSTED);
       break;
@@ -1198,8 +1205,10 @@ export async function runSessionCleanup(
  * pending set exactly the set of unfinished deletions.
  *
  *   - finished: 'done', with no schedule left;
- *   - out of time with work behind it: due again immediately, and not counted
- *     as an attempt. A walk that stopped on the clock is only this when it had
+ *   - out of time with work behind it: due again immediately, not counted
+ *     as an attempt, and the failures counted before it are cleared -- the
+ *     counter is how many attempts in a row got nowhere, and this one did get
+ *     somewhere. A walk that stopped on the clock is only this when it had
  *     already deleted something -- reaching the files step, or listing an empty
  *     prefix, is not progress, and those report {@link NO_PROGRESS} so they
  *     take the backoff and show up in the stuck report. Not counting a walk
@@ -1234,9 +1243,18 @@ export async function recordCleanupOutcome(
       return;
     }
     if (incomplete.every((label) => label === BUDGET_EXHAUSTED)) {
+      // Progress ends the run of failures the counter is counting: the row is
+      // due again at once, and what it failed at before this pass is history. A
+      // counter kept across it would leave a session that failed nine times
+      // while the store misbehaved, and is now deleting a few hundred objects a
+      // pass, in the stuck report until it finished, saying retrying is not
+      // fixing it while every retry is. The next failure backs off from the base
+      // interval again, which is right for what it is: a store that failed
+      // after answering, not a continuation of the outage before.
       await db.query(
         `UPDATE claw_sessions
-            SET cleanup_next_at = NOW(),
+            SET cleanup_attempts = 0,
+                cleanup_next_at = NOW(),
                 cleanup_error = $2
           WHERE session_id = $1`,
         [sessionId, BUDGET_EXHAUSTED],
