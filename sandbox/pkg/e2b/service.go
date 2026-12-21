@@ -430,7 +430,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	var replay *grant.Replay
 	if errors.As(err, &replay) {
 		if ref.TemplateID != tpl.ID || (body.Timeout > 0 && ref.TimeoutSec != plan.timeoutSec) ||
-			(ref.RequestDigest != "" && ref.RequestDigest != digest) {
+			(ref.RequestDigest != "" && ref.RequestDigest != digest && ref.RequestDigest != writtenRequestDigest(body, plan.extras)) {
 			return SandboxResponse{}, 0, grant.Op(http.StatusConflict, "idempotency_request_mismatch", ref.ID)
 		}
 		return s.replay(ctx, grantID, ref)

@@ -287,3 +287,82 @@ func TestBeginSandboxChargesAgainAfterAccountRecheck(t *testing.T) {
 		}
 	})
 }
+
+// TestBeginSandboxLeavesASandboxEndedBeforeItsChargeIsRemoved checks the charge of a sandbox
+// that took its account past the quota and was ended before the charge was removed: the
+// ended sandbox stays on its record, the record counts what it still holds in flight, and
+// the sandbox is not charged again.
+func TestBeginSandboxLeavesASandboxEndedBeforeItsChargeIsRemoved(t *testing.T) {
+	ctx := context.Background()
+	var svc *Service
+	var second string
+	const (
+		idle = iota
+		charging
+		counted
+		ended
+	)
+	step := idle
+	// The sandbox is ended between the reading of the records of the account and the removal
+	// of its charge.
+	svc = keyService(t, interceptor.Funcs{
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			err := cl.List(ctx, list, opts...)
+			if step == charging {
+				step = counted
+			}
+			return err
+		},
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if step == counted && key.Name != second {
+				step = ended
+				if err := svc.EndSandbox(ctx, second, "sbx-c", "killed"); err != nil {
+					return err
+				}
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	})
+	first, err := issueTestKey(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err = issueTestKey(svc); err != nil {
+		t.Fatal(err)
+	}
+	for _, charge := range [][2]string{{first, "sbx-a"}, {second, "sbx-d"}} {
+		if _, err := svc.BeginSandbox(ctx, keyBegin(charge[0], charge[1], nil)); err != nil {
+			t.Fatalf("charge %s: %v", charge[1], err)
+		}
+	}
+	waits := 0
+	svc.recheckWait = func(context.Context, int) error {
+		waits++
+		return nil
+	}
+	step = charging
+	quota := OwnerQuota{MaxSandboxes: 2, MaxGPUs: 8, MaxSandboxSeconds: 3600}
+	_, err = svc.BeginSandbox(ctx, keyBegin(second, "sbx-c", &AccountUsage{Quota: quota}))
+	var op *OpError
+	if !errors.As(err, &op) || op.Status != http.StatusTooManyRequests || op.Reason != "grant_quota_exceeded" {
+		t.Fatalf("charge past the quota = %v, want 429 grant_quota_exceeded", err)
+	}
+	if step != ended || waits != 0 {
+		t.Fatalf("step = %d after %d waits, want the sandbox ended and no further attempt", step, waits)
+	}
+	g, err := svc.get(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]string{}
+	for _, ref := range g.Status.Sandboxes {
+		states[ref.ID] = ref.State
+	}
+	want := map[string]string{"sbx-d": runtimev1alpha1.SandboxPending, "sbx-c": runtimev1alpha1.SandboxEnded}
+	if usage := g.Status.Usage[defaultOwnerRole]; usage.Sandboxes != 1 || !reflect.DeepEqual(states, want) {
+		t.Fatalf("the record holds %+v with sandboxes %v, want one in flight and %v", usage, states, want)
+	}
+	if sandboxes, _, err := svc.accountHeld(ctx, "u-123", ""); err != nil || sandboxes != 2 {
+		t.Fatalf("the account holds %d sandboxes (%v), want 2", sandboxes, err)
+	}
+}

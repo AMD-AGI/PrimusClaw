@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"sort"
@@ -495,9 +496,10 @@ func registryAllowed(image string, registries []string) bool {
 	return false
 }
 
-// canonicalResources returns res with every quantity and the GPU count in
-// canonical form: "4000m" reads "4" and "+1" reads "1". A value in canonical
-// form, and one that does not parse, is kept as it is.
+// canonicalResources returns res with every quantity and the GPU count in a
+// form that depends on its value alone: "4000m" and "4e0" read "4",
+// "1073741824" reads "1Gi" and "+1" reads "1". A value that does not parse is
+// kept as it is.
 func canonicalResources(res *CreateResources) *CreateResources {
 	if res == nil {
 		return nil
@@ -505,13 +507,29 @@ func canonicalResources(res *CreateResources) *CreateResources {
 	out := *res
 	for _, value := range []*string{&out.CPU, &out.Memory, &out.EphemeralStorage, &out.EphemeralStorageLimit} {
 		if q, err := resource.ParseQuantity(*value); err == nil {
-			*value = q.String()
+			*value = canonicalQuantity(q)
 		}
 	}
 	if n, err := strconv.ParseInt(out.GPU, 10, 32); err == nil {
 		out.GPU = strconv.FormatInt(n, 10)
 	}
 	return &out
+}
+
+// canonicalQuantity writes q in the form its value alone decides: with a
+// binary suffix when the value is a whole multiple of 1024 ("16Gi"), and with
+// a decimal suffix otherwise ("4", "500m", "1G").
+func canonicalQuantity(q resource.Quantity) string {
+	q.Format = resource.DecimalSI
+	mantissa, exponent := q.AsCanonicalBytes(nil)
+	if value, ok := new(big.Int).SetString(string(mantissa), 10); ok && exponent >= 0 && value.Sign() != 0 {
+		value.Mul(value, new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exponent)), nil))
+		if value.Mod(value, big.NewInt(1024)).Sign() == 0 {
+			q.Format = resource.BinarySI
+		}
+	}
+	number, suffix := q.CanonicalizeBytes(nil)
+	return string(number) + string(suffix)
 }
 
 // containsGPUCount reports whether n is one of counts.
@@ -895,8 +913,22 @@ func metadataMatch(md, want map[string]string) bool {
 // in the body and in metadata, and resources that are the same quantity count
 // the same however they are written.
 func requestDigest(body CreateBody, extras workloadExtras) string {
+	return digestRequest(body, extras, true)
+}
+
+// writtenRequestDigest is requestDigest with the resources as the create
+// wrote them, the digest an earlier control plane recorded.
+func writtenRequestDigest(body CreateBody, extras workloadExtras) string {
+	return digestRequest(body, extras, false)
+}
+
+// digestRequest is the digest of requestDigest, with the resources in
+// canonical form when canonical is set and as written otherwise.
+func digestRequest(body CreateBody, extras workloadExtras, canonical bool) string {
 	image, resources, _ := createOverrides(body)
-	resources = canonicalResources(resources)
+	if canonical {
+		resources = canonicalResources(resources)
+	}
 	topology := body.Topology
 	if topology != nil && len(topology.Roles) == 0 && len(topology.Options) == 0 && len(topology.Env) == 0 {
 		topology = nil

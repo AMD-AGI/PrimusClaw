@@ -121,7 +121,8 @@ func (s *Service) Snapshot(ctx context.Context, grantID string) (Snapshot, error
 // a total that passes the quota of the account removes the charge, with its sandbox ref and
 // idempotency key. The sandbox is then charged again, up to accountRecheckAttempts times in
 // all, each time after recheckPause and against the usage of the account read anew; the last
-// refusal is 429 grant_quota_exceeded.
+// refusal is 429 grant_quota_exceeded. A sandbox that is ended by then keeps its ref and is
+// not charged again.
 func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1alpha1.GrantSandboxRef, error) {
 	for attempt := 1; ; attempt++ {
 		got, userID, err := s.chargeSandbox(ctx, req)
@@ -132,11 +133,12 @@ func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1
 		if refused == nil {
 			return got, nil
 		}
-		if undo := s.Release(context.WithoutCancel(ctx), req.GrantID, req.SandboxID, 0); undo != nil {
+		removed, undo := s.uncharge(context.WithoutCancel(ctx), req.GrantID, req.SandboxID)
+		if undo != nil {
 			log.Warn("grant charge removal failed", "grant", req.GrantID, "sandbox", req.SandboxID, "error", undo)
 			return runtimev1alpha1.GrantSandboxRef{}, refused
 		}
-		if !IsReason(refused, "grant_quota_exceeded") || attempt == accountRecheckAttempts || s.recheckPause(ctx, attempt) != nil {
+		if !removed || !IsReason(refused, "grant_quota_exceeded") || attempt == accountRecheckAttempts || s.recheckPause(ctx, attempt) != nil {
 			return runtimev1alpha1.GrantSandboxRef{}, refused
 		}
 		account := *req.Account
@@ -145,6 +147,19 @@ func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1
 		}
 		req.Account = &account
 	}
+}
+
+// uncharge removes the sandbox sandboxID from the record grantID with its charge, in one
+// status update. It reports false and changes nothing when the sandbox is ended or the
+// record does not hold it.
+func (s *Service) uncharge(ctx context.Context, grantID, sandboxID string) (bool, error) {
+	removed := false
+	err := s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+		ref, idx := findSandbox(g, sandboxID)
+		removed = idx >= 0 && ref.State != runtimev1alpha1.SandboxEnded && releaseOne(g, sandboxID, 0)
+		return nil
+	})
+	return removed && err == nil, err
 }
 
 // chargeSandbox charges the sandbox of req in one status update and returns its ref with the

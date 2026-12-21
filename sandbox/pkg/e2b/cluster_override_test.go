@@ -5,6 +5,8 @@ package e2b
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"math"
 	"net/http"
 	"net/url"
@@ -12,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -211,7 +215,8 @@ func TestOverridesInMetadata(t *testing.T) {
 
 // TestRequestDigestOfEqualQuantities checks that resources written as
 // different literals of one quantity have one request digest, in the body and
-// in the metadata key, and that another quantity has another digest.
+// in the metadata key, that the digest of resources in canonical form is the
+// one of the resources as written, and that another quantity has another digest.
 func TestRequestDigestOfEqualQuantities(t *testing.T) {
 	digest := func(res CreateResources) string {
 		return requestDigest(CreateBody{Resources: &res}, workloadExtras{})
@@ -221,9 +226,29 @@ func TestRequestDigestOfEqualQuantities(t *testing.T) {
 		{CPU: "4000m", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
 		{CPU: "4.0", Memory: "16384Mi", GPU: "+1", EphemeralStorage: "10240Mi", EphemeralStorageLimit: "20480Mi"},
 		{CPU: "4", Memory: "16Gi", GPU: "01", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "4e0", Memory: "17179869184", GPU: "1", EphemeralStorage: "10737418240", EphemeralStorageLimit: "21474836480"},
+		{CPU: "4E0", Memory: "17179869184000m", GPU: "1", EphemeralStorage: "10.73741824G", EphemeralStorageLimit: "0.01953125Ti"},
+		{CPU: "0.004k", Memory: "16777216Ki", GPU: "1", EphemeralStorage: "1073741824e1", EphemeralStorageLimit: "20Gi"},
 	} {
 		if got := digest(res); got != want {
 			t.Errorf("digest of %+v differs from the digest of the same quantities", res)
+		}
+	}
+	for _, same := range [][]string{{"0", "0m", "0Gi", "0e3"}, {"1G", "1000M", "1e9", "1000000000"}, {"500m", "0.5", "5e-1"}} {
+		for _, written := range same[1:] {
+			if digest(CreateResources{Memory: written}) != digest(CreateResources{Memory: same[0]}) {
+				t.Errorf("digest of %s differs from the digest of %s", written, same[0])
+			}
+		}
+	}
+	// Resources in the form their value decides have the digest of the resources as written.
+	for _, res := range []CreateResources{
+		{CPU: "4", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "500m", Memory: "1G", EphemeralStorage: "1536Mi"},
+		{Memory: "125Ki"},
+	} {
+		if body := (CreateBody{Resources: &res}); requestDigest(body, workloadExtras{}) != writtenRequestDigest(body, workloadExtras{}) {
+			t.Errorf("digest of %+v differs from the digest of the resources as written", res)
 		}
 	}
 	inMetadata := CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu=4000m,memory=16384Mi,gpu=1,ephemeralStorage=10Gi,ephemeralStorageLimit=20Gi"}}
@@ -525,6 +550,49 @@ func TestReplayWithOtherInputsIsAMismatch(t *testing.T) {
 		body.Metadata = md
 		if _, _, err := svc.Create(context.Background(), key, body); !grant.IsReason(err, "idempotency_request_mismatch") {
 			t.Errorf("case %d: err=%v, want idempotency_request_mismatch", i, err)
+		}
+	}
+}
+
+// TestReplayOfARequestRecordedAsWritten checks a replay of a sandbox whose request digest an
+// earlier control plane recorded with the resources as written: the same request replays the
+// sandbox and other resources are 409.
+func TestReplayOfARequestRecordedAsWritten(t *testing.T) {
+	ctx := context.Background()
+	svc, _, keys, cl := testPlaneWithClient(t, 600, []int32{1}, 4, overrideSpec, []string{"pool-gpu-2"})
+	key := keys["measurement"]
+	body := func(res CreateResources) CreateBody {
+		return CreateBody{TemplateID: "ar-01ja-runner-g1", Resources: &res, Metadata: map[string]string{idempotencyMetadataKey: "k1"}}
+	}
+	first := body(CreateResources{CPU: "4000m", GPU: "+1"})
+	resp, _, err := svc.Create(ctx, key, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := sha256.Sum256([]byte(`{"resources":{"cpu":"4000m","gpu":"+1"}}`))
+	var g runtimev1alpha1.SandboxGrant
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: "agent-sandbox-system", Name: "gr-01jb7m9k2x"}, &g); err != nil {
+		t.Fatal(err)
+	}
+	recorded := false
+	for i := range g.Status.Sandboxes {
+		if g.Status.Sandboxes[i].ID == resp.SandboxID {
+			g.Status.Sandboxes[i].RequestDigest = hex.EncodeToString(written[:])
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatalf("the record has no sandbox %s", resp.SandboxID)
+	}
+	if err := cl.Status().Update(ctx, &g); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := svc.Create(ctx, key, first); err != nil || again.SandboxID != resp.SandboxID {
+		t.Fatalf("same request: id=%s err=%v", again.SandboxID, err)
+	}
+	for _, other := range []CreateResources{{CPU: "2000m", GPU: "+1"}, {CPU: "4000m", GPU: "4"}, {GPU: "+1"}} {
+		if _, _, err := svc.Create(ctx, key, body(other)); !grant.IsReason(err, "idempotency_request_mismatch") {
+			t.Errorf("replay with %+v: err=%v, want idempotency_request_mismatch", other, err)
 		}
 	}
 }
