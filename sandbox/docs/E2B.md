@@ -176,7 +176,42 @@ A create with a sandbox key:
 - is checked against the account again: the SaFE API key that issued the sandbox key must still be active for the same account (`403 platform_key_rejected`) and the account must still be able to use the workspace (`403 user_not_in_workspace`). Deleting that API key, or removing the account from the workspace, stops every sandbox key issued with it from creating.
 - creates the Workload as the issuing account, with that account's identity assertion.
 
-A sandbox key lists, reads, connects to, extends and kills only the sandboxes it created. The issuing account does not see them in its own list; it reads their count on `GET /ext/v1/keys`, lists them with `GET /ext/v1/keys/{id}/sandboxes`, ends one with `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}` or with `DELETE /sandboxes/{sandboxID}`, and ends them all with `DELETE /ext/v1/keys/{id}`. It does not read, connect to or extend them. At `expiresAt` the key stops working and its sandboxes are ended; a revoked or expired key stays in the list until a day after its `expiresAt`. A sandbox key is refused on `/ext/v1/templates` and `/v1`, and SaFE does not accept it.
+A sandbox key lists, reads, connects to, extends and kills only the sandboxes it created, and reads and sets their egress policy (see [Egress control](#egress-control)). The issuing account does not see them in its own list; it reads their count on `GET /ext/v1/keys`, lists them with `GET /ext/v1/keys/{id}/sandboxes`, ends one with `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}` or with `DELETE /sandboxes/{sandboxID}`, and ends them all with `DELETE /ext/v1/keys/{id}`. It does not read, connect to or extend them. At `expiresAt` the key stops working and its sandboxes are ended; a revoked or expired key stays in the list until a day after its `expiresAt`. A sandbox key is refused on `/ext/v1/templates` and `/v1`, and SaFE does not accept it.
+
+#### Example: one template and a key per task
+
+1. The account creates one template, once, with its SaFE API key: the workspace's storage off, and `overrides` that bound the image and resources a create may ask for. The template carries everything the sandboxes share; the `team-base` template of [User templates](#user-templates) is one.
+
+2. For each task the account issues a key that lists the directories of the task (the request above) and hands `key` to the task. The task holds no SaFE API key.
+
+3. The task creates its sandboxes with the key. Each create states its own image and resources, within the `overrides` of the template, and mounts directories the key lists. The task creates no template.
+
+```python
+from e2b import Sandbox
+
+sbx = Sandbox.create(
+    "team-base",
+    api_key="e2b_...",
+    metadata={
+        "agent-sandbox.io/image": "harbor.example.com/team/worker:2",
+        "agent-sandbox.io/resources": "cpu=8,memory=32Gi",
+        "agent-sandbox.io/mounts": "/shared/models:ro,/shared/tickets/t-1:rw",
+    },
+    request_timeout=900,
+)
+```
+
+4. The task reads the state of a sandbox it created with the key, in any state (see [Extension routes](#extension-routes)).
+
+```bash
+curl -s -H "X-API-Key: $SANDBOX_KEY" "$E2B_API_URL/ext/v1/sandboxes/<sandbox-id>"
+```
+
+5. When the task is over the account revokes the key, which ends the sandboxes the key still holds.
+
+```bash
+curl -s -X DELETE -H "X-API-Key: $SAFE_API_KEY" "$E2B_API_URL/ext/v1/keys/key-0123456789abcdef0123"
+```
 
 The SaFE API key that issues a sandbox key is stored with the key record, encrypted with `GRANT_DATA_KEY`, as the platform key of a Claw grant is, and is removed when the sandbox key is revoked or expires. The `SandboxGrant` CRD in `deploy/crds/runtime/` carries the `sandboxKey` field the record uses; apply it before the control plane that issues keys.
 
