@@ -728,7 +728,7 @@ func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending 
 		Cluster:     result.Cluster,
 	}
 	running.Metadata = placementMetadata(result, avoidRaw)
-	running.RunningAt, running.TimeoutAt = s.workloadTimes(context.WithoutCancel(ctx), sandboxID)
+	running.RunningAt, running.TimeoutAt = s.workloadTimes(ctx, sandboxID)
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, sandboxID, running); err != nil {
 		_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
@@ -1062,13 +1062,19 @@ func (s *Service) finishRunning(ctx context.Context, grantID string, ref runtime
 	return result, true, nil
 }
 
+// workloadTimesWait bounds the read of the Workload times of a sandbox.
+var workloadTimesWait = 5 * time.Second
+
 // workloadTimes reads the start time and the deadline of the Workload of a
-// sandbox that is not finished. Both are zero when the runner reports none.
+// sandbox that is not finished, within workloadTimesWait. Both are zero when
+// the runner reports none.
 func (s *Service) workloadTimes(ctx context.Context, sandboxID string) (time.Time, time.Time) {
 	observer, ok := s.runner.(WorkloadObserver)
 	if !ok {
 		return time.Time{}, time.Time{}
 	}
+	ctx, cancel := context.WithTimeout(ctx, workloadTimesWait)
+	defer cancel()
 	result, phase, err := observer.Observe(ctx, sandboxID)
 	if err != nil || phase == WorkloadFinished || phase == WorkloadMissing {
 		return time.Time{}, time.Time{}
@@ -1128,7 +1134,7 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 			return ref, false, err
 		}
 	}
-	up.RunningAt, up.TimeoutAt = s.workloadTimes(context.WithoutCancel(ctx), ref.ID)
+	up.RunningAt, up.TimeoutAt = result.StartedAt, result.TimeoutAt
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, ref.ID, up); err != nil {
 		return ref, false, err
 	}
@@ -1322,11 +1328,14 @@ func (s *Service) listFor(ctx context.Context, who caller, metadataQuery, state,
 	offset, end := pageBounds(offset, limit, len(filtered))
 	page := filtered[offset:end]
 	out := ListResponse{Sandboxes: make([]SandboxDetail, 0, len(page))}
+	// endedOnPage counts the sandboxes this page ended: the next list does not hold them.
+	endedOnPage := 0
 	for _, sb := range page {
 		var resp SandboxDetail
 		if sb.Ref.State == runtimev1alpha1.SandboxRunning {
 			result, ended, _ := s.finishRunning(ctx, sb.GrantID, sb.Ref)
 			if ended {
+				endedOnPage++
 				continue
 			}
 			resp = s.detail(ctx, sb.GrantID, withWorkloadTimes(sb.Ref, result))
@@ -1339,7 +1348,7 @@ func (s *Service) listFor(ctx context.Context, who caller, metadataQuery, state,
 		out.Sandboxes = append(out.Sandboxes, resp)
 	}
 	if end < len(filtered) {
-		out.NextToken = encodeOffset(end)
+		out.NextToken = encodeOffset(end - endedOnPage)
 	}
 	return out, nil
 }
@@ -1494,12 +1503,13 @@ func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeout
 		return err
 	}
 	if setter, ok := s.runner.(TimeoutRunner); ok {
-		if err := setter.SetTimeout(ctx, sandboxID, time.Duration(timeoutSec)*time.Second); err != nil {
-			return grant.Op(http.StatusInternalServerError, "sandbox_timeout_failed", err.Error())
-		}
+		setErr := setter.SetTimeout(ctx, sandboxID, time.Duration(timeoutSec)*time.Second)
 		// The deadline the Workload reports now is stored on the sandbox record.
 		if grantID, ref, err := s.target(ctx, who, sandboxID); err == nil {
 			_, _, _ = s.finishRunning(ctx, grantID, ref)
+		}
+		if setErr != nil {
+			return grant.Op(http.StatusInternalServerError, "sandbox_timeout_failed", setErr.Error())
 		}
 	}
 	return nil

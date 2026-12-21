@@ -75,11 +75,18 @@ type fakeRunner struct {
 	timeouts []time.Duration
 	// onTimeout runs at the start of every SetTimeout.
 	onTimeout func(timeout time.Duration)
+	// timeoutFail is the error SetTimeout returns.
+	timeoutFail error
+	// stallObserve makes Observe wait until its context is done.
+	stallObserve bool
 }
 
 func (f *fakeRunner) SetTimeout(_ context.Context, _ string, timeout time.Duration) error {
 	if f.onTimeout != nil {
 		f.onTimeout(timeout)
+	}
+	if f.timeoutFail != nil {
+		return f.timeoutFail
 	}
 	f.timeouts = append(f.timeouts, timeout)
 	return nil
@@ -119,7 +126,11 @@ func (f *fakeRunner) Create(ctx context.Context, req CreateRequest) (CreateResul
 	return CreateResult{SandboxName: "pod-" + req.SandboxID, Namespace: req.Namespace, PodIP: "10.0.0.8", PodPort: 8080, NodeName: "node-a", PreferredNodes: f.preferred}, nil
 }
 
-func (f *fakeRunner) Observe(_ context.Context, sandboxID string) (CreateResult, string, error) {
+func (f *fakeRunner) Observe(ctx context.Context, sandboxID string) (CreateResult, string, error) {
+	if f.stallObserve {
+		<-ctx.Done()
+		return CreateResult{}, "", ctx.Err()
+	}
 	phase := f.observed
 	if own := f.phases[sandboxID]; own != "" {
 		phase = own

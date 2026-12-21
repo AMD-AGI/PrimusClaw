@@ -6,8 +6,10 @@ package e2b
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -289,5 +291,93 @@ func TestSandboxKeyReadsItsSandboxStates(t *testing.T) {
 	if got := detail("ended"); got.State != runtimev1alpha1.SandboxEnded || !strings.HasPrefix(got.EndReason, "workload_finished: ") ||
 		got.StartedAt != stamp(started) || got.TimeoutAt != stamp(deadline) {
 		t.Fatalf("ended = %+v", got.SandboxResponse)
+	}
+}
+
+// TestListContinuesAfterASandboxEndedOnThePage checks a list continued with
+// nextToken returns every running sandbox after a page ended one.
+func TestListContinuesAfterASandboxEndedOnThePage(t *testing.T) {
+	svc, runner, keys := testPlane(t, 3600, []int32{1}, 4)
+	ctx, key := context.Background(), keys["measurement"]
+	started := time.Now().UTC().Truncate(time.Second).Add(-30 * time.Second)
+	deadline := started.Add(600 * time.Second)
+	var ids []string
+	for range 3 {
+		ids = append(ids, runningSandbox(t, svc, runner, key, started, deadline))
+	}
+	sort.Strings(ids)
+	runner.phases = map[string]string{ids[0]: WorkloadFinished}
+	runner.failure = "workload " + ids[0] + " phase Failed"
+
+	var got []string
+	token := ""
+	for range len(ids) + 1 {
+		listed, err := svc.List(ctx, key, "", "", token, 1)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		for _, sb := range listed.Sandboxes {
+			got = append(got, sb.SandboxID)
+		}
+		if token = listed.NextToken; token == "" {
+			break
+		}
+	}
+	if strings.Join(got, ",") != strings.Join(ids[1:], ",") {
+		t.Fatalf("listed %v, want %v", got, ids[1:])
+	}
+}
+
+// TestCreateDoesNotWaitOnAStalledWorkloadRead checks a create returns the
+// running sandbox, with the times the control plane recorded, when the read
+// of the Workload times does not return.
+func TestCreateDoesNotWaitOnAStalledWorkloadRead(t *testing.T) {
+	svc, runner, keys := testPlane(t, 3600, []int32{1}, 2)
+	ctx, key := context.Background(), keys["measurement"]
+	wait := workloadTimesWait
+	workloadTimesWait = 50 * time.Millisecond
+	t.Cleanup(func() { workloadTimesWait = wait })
+	runner.observed, runner.stallObserve = WorkloadRunning, true
+
+	type created struct {
+		id  string
+		err error
+	}
+	done := make(chan created, 1)
+	go func() {
+		resp, _, err := svc.Create(ctx, key, CreateBody{TemplateID: timesTemplate, Timeout: 60})
+		done <- created{resp.SandboxID, err}
+	}()
+	var got created
+	select {
+	case got = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the create waits on the read of the Workload times")
+	}
+	if got.err != nil {
+		t.Fatalf("create: %v", got.err)
+	}
+	ref, err := svc.grants.Sandbox(ctx, "gr-01jb7m9k2x", "measurement", got.id)
+	if err != nil || ref.State != runtimev1alpha1.SandboxRunning || !ref.TimeoutAt.Time.Equal(ref.RunningAt.Add(60*time.Second)) {
+		t.Fatalf("record state=%s runningAt=%s timeoutAt=%s err=%v", ref.State, ref.RunningAt, ref.TimeoutAt, err)
+	}
+}
+
+// TestFailedSetTimeoutKeepsTheWorkloadDeadline checks the sandbox record
+// keeps the deadline of its Workload when the runner does not set a timeout.
+func TestFailedSetTimeoutKeepsTheWorkloadDeadline(t *testing.T) {
+	svc, runner, keys := testPlane(t, 3600, []int32{1}, 2)
+	ctx, key := context.Background(), keys["measurement"]
+	started := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Second)
+	deadline := started.Add(63 * time.Second)
+	id := runningSandbox(t, svc, runner, key, started, deadline)
+
+	runner.timeoutFail = errors.New("patch refused")
+	if err := svc.Timeout(ctx, key, id, 304); !grant.IsReason(err, "sandbox_timeout_failed") {
+		t.Fatalf("set timeout = %v, want sandbox_timeout_failed", err)
+	}
+	ref, err := svc.grants.Sandbox(ctx, "gr-01jb7m9k2x", "measurement", id)
+	if err != nil || !ref.TimeoutAt.Time.Equal(deadline) {
+		t.Fatalf("record timeoutAt=%s err=%v, want %s", ref.TimeoutAt, err, deadline)
 	}
 }
