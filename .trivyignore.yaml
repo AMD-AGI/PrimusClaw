@@ -111,40 +111,13 @@
 # libzstd1 1.5.4+dfsg2-5, zlib1g 1:1.2.13.dfsg-1, util-linux 2.38.1-5+deb12u3 and
 # libc6 2.36-9+deb12u14, so the five entries that expired today are pushed out
 # to the same day as the new one.
-vulnerabilities:
-  - id: CVE-2025-6020
-    statement: >-
-      libpam 1.5.2-6+deb12u3 is published; the base image has not been rebuilt
-      with it, and claw/Dockerfile and personal-agent/Dockerfile install the
-      patched packages themselves.
-    expired_at: 2026-12-24
-  - id: CVE-2026-124851
-    statement: >-
-      libzstd1 1.5.4+dfsg2-5+deb12u1 is published; the base image has not been
-      rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
-      install the patched package themselves.
-    expired_at: 2026-12-24
-  - id: CVE-2026-85091
-    statement: >-
-      zlib1g 1:1.2.13.dfsg-1+deb12u1 is published; the base image has not been
-      rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
-      install the patched package themselves.
-    expired_at: 2026-12-24
-  - id: CVE-2026-53613
-    statement: >-
-      util-linux 2.38.1-5+deb12u4 is published; the base image has not been
-      rebuilt with it, and claw/Dockerfile and personal-agent/Dockerfile
-      install the patched packages themselves.
-    expired_at: 2026-12-24
-  - id: CVE-2026-136270
-    statement: >-
-      libc6 2.36-9+deb12u15 is published; the base image has not been rebuilt
-      with it, and claw/Dockerfile and personal-agent/Dockerfile install the
-      patched packages themselves.
-    expired_at: 2026-12-24
-  - id: CVE-2026-150246
-    statement: >-
-      login and passwd 1:4.13.1+dfsg1-0+deb12u1 are published; the base image
-      has not been rebuilt with them, and claw/Dockerfile and
-      personal-agent/Dockerfile install the patched packages themselves.
-    expired_at: 2026-12-24
+#
+# 2026-12-21: the tag's current digest (sha256:91800df0..., built 2026-12-19,
+# NODE_VERSION=26.15.1, the release that fixes CVE-2026-143945) is pinned in
+# claw/Dockerfile and personal-agent/Dockerfile. Its var/lib/dpkg/status, read from
+# the published linux/amd64 layer, carries every build the entries above waited for:
+# libpam 1.5.2-6+deb12u3, libzstd1 1.5.4+dfsg2-5+deb12u1, zlib1g
+# 1:1.2.13.dfsg-1+deb12u1, util-linux 2.38.1-5+deb12u4, libc6 2.36-9+deb12u15 and
+# login and passwd 1:4.13.1+dfsg1-0+deb12u1. The six exemptions are deleted, not
+# renewed.
+vulnerabilities: []
