@@ -119,5 +119,6 @@
 # libpam 1.5.2-6+deb12u3, libzstd1 1.5.4+dfsg2-5+deb12u1, zlib1g
 # 1:1.2.13.dfsg-1+deb12u1, util-linux 2.38.1-5+deb12u4, libc6 2.36-9+deb12u15 and
 # login and passwd 1:4.13.1+dfsg1-0+deb12u1. The six exemptions are deleted, not
-# renewed.
+# renewed, and claw/Dockerfile and personal-agent/Dockerfile no longer name those
+# packages in their runtime apt step (the apt step of personal-agent is gone).
 vulnerabilities: []

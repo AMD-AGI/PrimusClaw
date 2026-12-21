@@ -863,10 +863,10 @@ release version, and its `appVersion` stays `latest`.
   digest `sha256:91800df0...`, it was 26.13.1), which fixes CVE-2026-143945, a memory corruption in `JSON.parse` of a malformed,
   deeply nested document that can crash the process and, on Node.js 26.15.0 and earlier, be used for remote code execution. A
   deployment that serves requests from Node.js 26 below 26.15.1 should roll to an image of this fix: there is no setting that
-  closes it, and a `try`/`catch` around `JSON.parse` does not. Node.js 22 and 24 are not affected, so the connector (Node.js 22 or
-  newer, on the user's own machine) needs nothing unless it runs on Node.js 26, where it needs 26.15.1 or newer. The Hands binary
+  closes it, and a `try`/`catch` around `JSON.parse` does not. Node.js 22 and 24 are not affected. The connector runs on the user's own Node.js and bundles none:
+  on Node.js 22 or 24 it needs nothing, on Node.js 26 it needs 26.15.1 or newer. The Hands binary
   is compiled with Bun, carries no Node.js runtime and is not changed by this. The same base also carries the Debian builds the
-  base-image gate had exempted (libpam, libzstd1, zlib1g, util-linux, libc6, login and passwd), so `.trivyignore.yaml` is empty again. No peer version is needed.
+  base-image gate had exempted (libpam, libzstd1, zlib1g, util-linux, libc6, login and passwd), so `.trivyignore.yaml` is empty again and the runtime images no longer name those packages in their apt step. No peer version is needed.
 - Claw: the assistant's router answers about the user's own live data, and about a change their role refuses, from rules of its own and
   from the platform knowledge skill's notes. In the 12-20 evaluation after Claw 0.7.8, "my running tasks" was answered with every task of
   the workspaces the user can see and the names of the other users (3 of 3 tries), a node type's 8 GPUs was said to be a workspace's free
