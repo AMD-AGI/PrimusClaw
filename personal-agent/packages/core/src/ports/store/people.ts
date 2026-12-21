@@ -56,6 +56,11 @@ export interface HeldEventRepository {
   usersWithHeld(): string[];
   /** Remove and return the person's held events, oldest first, at once. */
   takeHeld(userId: string): JsonObject[];
+  /**
+   * Remove and return, oldest first and at once, the person's held events for which `wanted` is true; the others stay held, with
+   * the time they were held. Either all of them are taken or, when it throws, none.
+   */
+  takeHeldWhere(userId: string, wanted: (event: JsonObject) => boolean): JsonObject[];
 }
 
 /** A person as the channel's member list reads (`id` the channel id, `objectId` the person id). */

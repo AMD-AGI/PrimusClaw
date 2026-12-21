@@ -156,11 +156,12 @@ function identityAfterRefusal(
 /** The event claim key prefix of a turn whose identity card was sent (`identityAfterRefusal`). */
 export const IDENTITY_REFUSED_PREFIX = "identity-refused:";
 
-/** What the router reads of quiet hours and /pause (`muted` as a word or null, `release` on /resume). */
+/** What the router reads of quiet hours and /pause (`muted` as a word or null, `release` on /resume, `releaseApprovals` on a message). */
 export function proactiveHold(parts: ProactiveParts): ProactiveHold {
   return {
     muted: (userId) => parts.proactive.muted(userId) ?? null,
     release: (userId) => parts.release.release(userId),
+    releaseApprovals: (userId) => parts.release.releaseApprovals(userId),
   };
 }
 

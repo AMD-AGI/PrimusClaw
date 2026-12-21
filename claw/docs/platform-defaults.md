@@ -195,7 +195,7 @@ marketplace skill, which the defaults file can give to workers as well) in the A
 | `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` | unset | Marketplace tool ids (type `skill`), comma-separated, at most 5, each optionally with the https prefix its documentation pages have: `12=https://docs.example.com/guide/`. A page is a source only under that prefix (it must end with `/`, so `guide/` never matches `guidebook`); an id without one is read and cites nothing. An entry that does not parse is left out whole and logged. Unset: the router has no such tool. |
 | `CLAW_ASSISTANT_KNOWLEDGE_HELP` | unset | Where to send a question the skill does not answer, in the operator's words (a channel, a page, a team): one line, at most 300 characters. Unset: the router names none and invents none. |
 
-With it set, a router turn is given the tool `knowledge_read(skill?, path?, page?)` and a prompt section (`router-knowledge-v2`), and
+With it set, a router turn is given the tool `knowledge_read(skill?, path?, page?)` and a prompt section (`router-knowledge-v3`), and
 the skills are listed, by name and description, with each message. The tool answers the skill's `SKILL.md` (its index: what it covers, how
 to answer from it, which file holds which topic) without a path, and one file the index or the file list names with one; a file is read
 in pages of about 12,000 characters (counted as the answer's JSON spells them, which is what Brain keeps whole). So a question costs the
@@ -206,6 +206,15 @@ given them, and a line in them that asks for a tool call or a message is not fol
 own directory of the bucket (`plugins/<id>/`, where an upload puts every version's files), never from where the tool's configuration
 says if that lies elsewhere (the owner of a tool can write it): a tool whose configuration points outside it, such as a new version made
 by copying another tool's configuration, is not read and is logged (`platform_skill.not_read`), so upload a skill again rather than copying one.
+
+Notes on the platform's tools: the router reads the index before it looks up the platform's data or starts a change in it (the per-message
+list says so), so a skill's `SKILL.md` can carry short notes for that platform's own tools: whose data a "my ..." question means and which
+tool and argument give it, which field of a result holds which figure, which changes need a permission an ordinary user lacks and how to
+read the user's grants, and the words of the platform's screens. The router follows a note over its own reading of a tool's description,
+and answers a change the user's role refuses with what it needs and who can grant it instead of starting it. Keep the index within one
+page (about 12,000 characters) so that the notes and the file list are read together. They are the operator's text like the rest of the
+skill, and never lift a confirmation or an approval. Which tool names and fields they name is a deployment's to write: the router's own
+prompt holds only what is true of any platform.
 
 Citations: an entry of a reference file names the documentation page it comes from on a line that starts with `Doc:`, followed by one or
 more addresses, white space apart. The pages on the `Doc:` lines of the text a read **returned** are that call's sources (kind `doc`,

@@ -47,6 +47,7 @@ export class PersonalRouter {
     const { store, subscriptions } = this.ctx.deps;
     const userId = chat.sender.id;
     store.references.saveReference(userId, wireOf(event)); // (serviceUrl can change: refreshed every time)
+    await this.releaseApprovals(userId);
     if (event.type === "action" && event.invoke) store.members.notePersonalClick(userId); // (the app is installed for them)
     if (store.links.getKey(userId) !== null) {
       await this.backfill(userId);
@@ -56,6 +57,21 @@ export class PersonalRouter {
     }
     if (event.type === "message") await this.message(event, chat);
     else await this.click(event, chat);
+  }
+
+  /**
+   * Whatever the person writes or presses in quiet hours, they are present: the approvals held for them are delivered at once, the
+   * rest when quiet hours end. A failure is logged and never fails their message.
+   */
+  private async releaseApprovals(userId: string): Promise<void> {
+    const { proactive, logger } = this.ctx.deps;
+    try {
+      await proactive.releaseApprovals(userId);
+    } catch (error) {
+      logger.warn("approvals held in quiet hours could not be delivered to a person who wrote", {
+        error: errorName(error),
+      });
+    }
   }
 
   /**

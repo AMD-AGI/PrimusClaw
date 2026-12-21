@@ -183,7 +183,7 @@ describe("assistant: platform knowledge skills", { skip }, () => {
     const list = listOf(task.prompt);
     assert.equal(list, [
       "## Platform knowledge",
-      "Reference skills about the platform. Read one with knowledge_read(skill) before you answer a question about using it (see Platform knowledge in your instructions).",
+      "Reference skills about the platform. Read one with knowledge_read(skill) before you answer a question about using it, before you look up the platform's own data for the user and before you start a change in it: its index holds notes on the platform's tools (see Platform knowledge in your instructions).",
       "- usage-pack: Answers how-to questions about the example platform.",
       "- other-pack: Another reference.",
     ].join("\n"), "names and descriptions; the skill that does not exist (3) is not listed");
@@ -218,7 +218,7 @@ describe("assistant: platform knowledge skills", { skip }, () => {
       const list = listOf((await routerTask(alice)).prompt);
       assert.equal(list, [
         "## Platform knowledge",
-        "Reference skills about the platform. Read one with knowledge_read(skill) before you answer a question about using it (see Platform knowledge in your instructions).",
+        "Reference skills about the platform. Read one with knowledge_read(skill) before you answer a question about using it, before you look up the platform's own data for the user and before you start a change in it: its index holds notes on the platform's tools (see Platform knowledge in your instructions).",
         "- usage-pack: Answers how-to questions about the example platform.",
         knowledge.KNOWLEDGE_MISSED,
       ].join("\n"), "the skill that could not be looked at is not silently gone");

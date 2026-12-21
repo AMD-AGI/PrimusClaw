@@ -108,6 +108,8 @@ export interface ProactiveHold {
   muted(userId: string): string | null;
   /** Deliver what was held for the person. */
   release(userId: string): Promise<void>;
+  /** The person wrote in quiet hours: deliver what asks for their approval that was held, and nothing else (`Release.releaseApprovals`). */
+  releaseApprovals(userId: string): Promise<void>;
 }
 
 /** Everything the router is built with. A feature that is off is given as undefined (GitHub, notifications). */

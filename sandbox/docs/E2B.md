@@ -26,7 +26,7 @@ Metadata without the `agent-sandbox.io/` prefix is caller metadata, stored and r
 | `safe` (default) | A SaFE Workload in the caller's workspace                                                  |
 | `direct`         | A Sandbox CR in the namespace named by the caller's workspace, built from the template in the control-plane namespace of this cluster |
 
-With `direct`, the workspace namespace must exist and be admitted by `router.config.namespaceSelector`: a create in a namespace the selector does not admit returns `403 namespace_not_admitted`, and `503 namespace_admission_unavailable` while the namespace cache has not synced. A template with a warm pool takes a pod through a SandboxClaim only when the workspace is the control-plane namespace. The Sandbox shuts down at the timeout counted from the time its pod runs, the `endAt` the API reports. The create applies `envs`, the timeout and `agent-sandbox.io/label.<key>` labels to the Sandbox and its pod; a pod taken from a warm pool keeps the labels it was created with. `agent-sandbox.io/priority` and `agent-sandbox.io/node-labels` are not applied. A create that needs SaFE (`topology`, a sealed template, a privileged sandbox, `mounts`, `image` or `resources`) returns `400 safe_backend_required`.
+With `direct`, the workspace namespace must exist and be admitted by `router.config.namespaceSelector`: a create in a namespace the selector does not admit returns `403 namespace_not_admitted`, and `503 namespace_admission_unavailable` while the namespace cache has not synced. A template with a warm pool takes a pod through a SandboxClaim only when the workspace is the control-plane namespace. The Sandbox shuts down at the timeout counted from the time its pod runs, the `endAt` the API reports. The create applies `envs`, the timeout and `agent-sandbox.io/label.<key>` labels to the Sandbox and its pod; a pod taken from a warm pool keeps the labels it was created with. `agent-sandbox.io/priority` and `agent-sandbox.io/node-labels` are not applied. A create that needs SaFE (`topology`, a sealed template, a privileged sandbox, Docker in Pod, `mounts`, `image` or `resources`) returns `400 safe_backend_required`.
 
 ## Access
 
@@ -394,6 +394,29 @@ sbx = Sandbox.create(
 - SaFE labels the Pod `primus-safe.sandbox.privileged`. A create cannot set that label; it is dropped from user labels.
 - On a cluster with the `sandbox-pod-guardrails` policy, the sandbox namespace must be listed in the `privileged.namespaces` parameter, otherwise the Pod is refused. See [multi-cluster.md](./multi-cluster.md).
 
+## Docker in Pod
+
+A create requests a Docker endpoint in the sandbox with metadata `agent-sandbox.io/docker-in-pod: "true"`, or with `"dockerInPod": true` in the REST body. Both have the same effect.
+
+```python
+sbx = Sandbox.create(
+    "<template-id>",
+    metadata={"agent-sandbox.io/workspace": "<workspace-id>", "agent-sandbox.io/docker-in-pod": "true"},
+    request_timeout=900,
+)
+```
+
+- The control plane passes the request to SaFE as the Workload annotation `primus-safe.workload.docker.in.pod`. It needs the SaFE Workload backend; `direct` refuses the create with `safe_backend_required`.
+- SaFE sets `DOCKER_HOST` in the sandbox container to the socket it mounts, unless the container already has a `DOCKER_HOST` from the template or the create.
+- In a workspace with external capacity, SaFE mounts the Docker socket the node provides for the Pod at `/var/run/docker.sock`. Any caller that may use the workspace may request it, with a SaFE API key or a grant key.
+- In any other workspace, SaFE runs a Docker daemon in the sandbox Pod, with its socket at `/var/run/dind/docker.sock`. The daemon takes the `privileged` verb on the workspace. For a SaFE API key whose user holds the verb, the control plane adds the Workload annotation `primus-safe.workload.docker.in.pod.authorized`, and SaFE checks the verb again when the Workload is created and on each update of it, so a timeout change is refused once the user no longer holds the verb. The control plane adds the annotation in a workspace with external capacity too, where SaFE checks the verb at the create only. Without the annotation SaFE's admission denies the Workload and the create returns `422 sandbox_refused` with SaFE's reason. The control plane adds it only with the SubjectAccessReview turned on, and never for a grant key.
+- The Docker daemon SaFE runs is limited to the CPU, memory and ephemeral storage the sandbox container is limited to and requests none: the Pod requests what the sandbox asks, and can use up to twice those limits.
+- In a sandbox on the host network (a cluster role with `rdmaResource`), that daemon runs in the node's network namespace.
+- A template with `egressControl: true` refuses the create with `422 sandbox_refused`.
+- A refused create with `agent-sandbox.io/async` returns `202`, and the sandbox ends with `sandbox_refused: ...` as its end reason.
+- On a template of several roles, the request and the authorization annotation are written on the one Workload, and SaFE applies them to the Pods of every role.
+- On a cluster with the `sandbox-pod-guardrails` policy, the sandbox namespace must allow the hostPath `/var/run/docker.sock` in a workspace with external capacity, and be listed in the `privileged.namespaces` parameter in any other workspace, otherwise the Pod is refused. See [multi-cluster.md](./multi-cluster.md).
+
 ## Egress control
 
 A template with `egressControl: true` creates sandboxes whose outbound traffic can be restricted to the LLM hosts and opened again while they run. It is off by default. It is set in the template spec, in the `{"template": {...}}` form inside `template`: in the owner policy, in a grant, or on a user template with `POST /ext/v1/templates` and `PUT /ext/v1/templates/{namespace}/{name}`. A change applies to sandboxes created afterwards. A step-by-step guide is in [egress-control.md](egress-control.md).
@@ -427,7 +450,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. A synchronous create can ask for at most the Router's maximum wait less 60 seconds (see [Synchronous create](#synchronous-create)). The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
-- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, mounts (in any order) and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
+- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, Docker in Pod, mounts (in any order) and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
 - An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
@@ -801,7 +824,7 @@ from e2b import Sandbox
 | 409    | `idempotency_request_mismatch` | A replay of the idempotency key differs from the first create |
 | 410    | `idempotency_key_spent` | Key already ended; the detail carries the reason  |
 | 500    | `sandbox_delete_failed` | The Workload delete failed; the sandbox is ended and a repeated `DELETE` deletes it again |
-| 422    | `sandbox_refused`       | The cluster refused the sandbox Pod (for example an admission webhook denied it), or SaFE refused the Workload of a create with mounts (a path outside what the workspace mounts into sandboxes); the detail carries the refusal. Retrying the same request fails the same way |
+| 422    | `sandbox_refused`       | The cluster refused the sandbox Pod or its SaFE Workload (for example an admission webhook denied it); the detail carries the refusal. Retrying the same request fails the same way |
 | 500    | `owner_policy_invalid`  | Owner policy was rejected; the cause is in the control plane log |
 | 503    | `owner_policy_not_applied` | Owner policy is missing or not applied yet     |
 | 503    | `pending_timeout`       | Sandbox was not running within the pending timeout |
