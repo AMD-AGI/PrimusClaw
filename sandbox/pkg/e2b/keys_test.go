@@ -330,6 +330,90 @@ func TestSandboxKeyCreateLimits(t *testing.T) {
 	}
 }
 
+// TestSandboxKeyCreateWithOverrides checks that a sandbox key sets the image,
+// resources and mounts of a create within the overrides of its user template,
+// that the GPU count it chooses stays within the key's maxGpus and the quota
+// of the account, and that such a create is never privileged.
+func TestSandboxKeyCreateWithOverrides(t *testing.T) {
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	ctx := context.Background()
+	putBoundedTemplate(t, cl, "bounded", "lab", "u-2")
+	two := int32(2)
+	key := issueKey(t, plane, KeyBody{MaxGPUs: &two})
+	const image = "harbor.example.com/team/img:1"
+
+	for _, c := range []struct {
+		name   string
+		body   CreateBody
+		status int
+		reason string
+	}{
+		{"a GPU count above maxGpus of the key", CreateBody{Resources: &CreateResources{GPU: "4"}}, http.StatusTooManyRequests, "grant_quota_exceeded"},
+		{"a GPU count above maxGpus of the key, in metadata", CreateBody{Metadata: map[string]string{resourcesMetadata: "gpu=4"}}, http.StatusTooManyRequests, "grant_quota_exceeded"},
+		{"a GPU count that is not listed", CreateBody{Resources: &CreateResources{GPU: "2"}}, http.StatusForbidden, "override_not_allowed"},
+		{"an image of another registry", CreateBody{Image: "docker.io/team/img:1"}, http.StatusForbidden, "override_not_allowed"},
+		{"an image of another registry, in metadata", CreateBody{Metadata: map[string]string{imageMetadata: "docker.io/team/img:1"}}, http.StatusForbidden, "override_not_allowed"},
+		{"cpu above the max", CreateBody{Resources: &CreateResources{CPU: "16"}}, http.StatusForbidden, "override_not_allowed"},
+		{"memory above the max, in metadata", CreateBody{Metadata: map[string]string{resourcesMetadata: "memory=64Gi"}}, http.StatusForbidden, "override_not_allowed"},
+		{"privileged", CreateBody{Image: image, Privileged: true}, http.StatusForbidden, "privileged_not_allowed"},
+		{"privileged metadata", CreateBody{Metadata: map[string]string{imageMetadata: image, privilegedMetadata: "true"}}, http.StatusForbidden, "privileged_not_allowed"},
+		{"a mount the key does not hold", CreateBody{Image: image, Mounts: []CreateMount{{Path: "/shared/tickets/t-2"}}}, http.StatusForbidden, "mounts_not_allowed"},
+		{"an override on a template without overrides", CreateBody{TemplateID: "off-tpl", Image: image}, http.StatusForbidden, "override_not_allowed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.body.TemplateID == "" {
+				c.body.TemplateID = "bounded"
+			}
+			_, _, err := plane.Create(ctx, key.Key, c.body)
+			wantOp(t, err, c.status, c.reason)
+		})
+	}
+	if len(runner.created) != 0 {
+		t.Fatalf("refused creates started %d sandboxes", len(runner.created))
+	}
+
+	resp, status, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "bounded", Image: image,
+		Resources: &CreateResources{CPU: "4", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		Mounts:    ticketMounts})
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("create within the overrides: %d %v", status, err)
+	}
+	req := runner.created[0]
+	if req.TemplateID != "bounded" || req.Image != image || req.CPU != "4" || req.Memory != "16Gi" || req.EphemeralStorage != "10Gi" ||
+		req.EphemeralStorageLimit != "20Gi" || req.GPUs == nil || *req.GPUs != 1 || req.Privileged || !req.OwnerKey || req.UserID != "u-2" ||
+		!reflect.DeepEqual(req.Mounts, []Mount{{Path: "/shared/models"}, {Path: "/shared/tickets/t-1", ReadWrite: true}}) {
+		t.Fatalf("create request = %+v", req)
+	}
+	ref, err := plane.grants.Sandbox(ctx, key.ID, "e2b", resp.SandboxID)
+	if err != nil || ref.GPUs != 1 {
+		t.Fatalf("charged GPUs = %d, err = %v", ref.GPUs, err)
+	}
+
+	// The key holds 1 of its 2 GPUs, and the account 1 of its 8.
+	_, _, err = plane.Create(ctx, key.Key, CreateBody{TemplateID: "bounded", Metadata: map[string]string{resourcesMetadata: "gpu=4"}})
+	wantOp(t, err, http.StatusTooManyRequests, "grant_quota_exceeded")
+	if !strings.Contains(err.Error(), "e2b gpus") {
+		t.Fatalf("quota detail of the key = %v", err)
+	}
+	other := issueKey(t, plane, KeyBody{})
+	for _, body := range []CreateBody{
+		{TemplateID: "bounded", Resources: &CreateResources{GPU: "8"}},
+		{TemplateID: "bounded", Metadata: map[string]string{resourcesMetadata: "gpu=8"}},
+	} {
+		_, _, err := plane.Create(ctx, other.Key, body)
+		wantOp(t, err, http.StatusTooManyRequests, "grant_quota_exceeded")
+		if !strings.Contains(err.Error(), "account gpus") {
+			t.Fatalf("quota detail of the account = %v", err)
+		}
+	}
+	if len(runner.created) != 1 {
+		t.Fatalf("creates over a GPU cap started %d sandboxes", len(runner.created)-1)
+	}
+	if _, _, err := plane.Create(ctx, other.Key, CreateBody{TemplateID: "bounded", Metadata: map[string]string{resourcesMetadata: "gpu=4"}}); err != nil {
+		t.Fatalf("a create within the quota of the account: %v", err)
+	}
+}
+
 // TestSandboxKeyFollowsItsAccount checks that a create with a sandbox key is
 // refused once the credential that issued the key is no longer active, and
 // once its account may no longer use the workspace.

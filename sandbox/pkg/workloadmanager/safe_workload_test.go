@@ -742,6 +742,77 @@ func TestWorkloadObjectCarriesTheMountsOfACreate(t *testing.T) {
 	}
 }
 
+// The image, cpu, memory, ephemeral storage and GPU count a create sets
+// replace the template's in the Workload, next to the mounts of the create. A
+// template without a gpu section takes the GPU count of the create and no
+// shared memory; a create without them keeps the template's values; a GPU
+// count of zero removes the template's GPUs.
+func TestWorkloadObjectCarriesTheOverridesOfACreate(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	userTemplate := func(gpu *runtimev1alpha1.GPUConfig) *runtimev1alpha1.CodeInterpreter {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+		ci.Spec.GPU = gpu
+		ci.Spec.Overrides = &runtimev1alpha1.TemplateOverrides{
+			Image:     &runtimev1alpha1.ImageOverride{Allowed: true, Registries: []string{"harbor.example.com/team"}},
+			Resources: &runtimev1alpha1.ResourceOverride{GPUCounts: []int32{0, 1, 4}},
+		}
+		return ci
+	}
+	base := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Role: "e2b", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "gr-1", OwnerKey: true}
+	four, zero := 4, 0
+	overridden := base
+	overridden.Image = "harbor.example.com/team/img:1"
+	overridden.CPU, overridden.Memory = "4", "16Gi"
+	overridden.EphemeralStorage, overridden.EphemeralStorageLimit = "10Gi", "20Gi"
+	overridden.GPUs = &four
+	overridden.Mounts = []e2b.Mount{{Path: "/shared/tickets/t-1", ReadWrite: true}}
+	noGPUs := base
+	noGPUs.GPUs = &zero
+
+	for _, tc := range []struct {
+		name      string
+		req       e2b.CreateRequest
+		gpu       *runtimev1alpha1.GPUConfig
+		image     string
+		resources map[string]any
+		devices   any
+	}{
+		{"overrides on a template without a gpu section", overridden, nil, "harbor.example.com/team/img:1",
+			map[string]any{"replica": int64(1), "cpu": "4", "memory": "16Gi", "ephemeralStorage": "10Gi", "ephemeralStorageLimit": "20Gi", "gpu": "4"}, "0,1,2,3"},
+		{"overrides on a template with a gpu section", overridden, &runtimev1alpha1.GPUConfig{Count: 2, SharedMemory: "250Gi", ResourceName: "amd.com/gpu"}, "harbor.example.com/team/img:1",
+			map[string]any{"replica": int64(1), "cpu": "4", "memory": "16Gi", "ephemeralStorage": "10Gi", "ephemeralStorageLimit": "20Gi", "gpu": "4", "sharedMemory": "250Gi"}, "0,1,2,3"},
+		{"no overrides", base, &runtimev1alpha1.GPUConfig{Count: 2, ResourceName: "amd.com/gpu"}, "example@sha256:aa",
+			map[string]any{"replica": int64(1), "cpu": "54", "memory": "500Gi", "ephemeralStorage": "50Gi", "gpu": "2"}, "0,1"},
+		{"a GPU count of zero", noGPUs, &runtimev1alpha1.GPUConfig{Count: 2, SharedMemory: "250Gi", ResourceName: "amd.com/gpu"}, "example@sha256:aa",
+			map[string]any{"replica": int64(1), "cpu": "54", "memory": "500Gi", "ephemeralStorage": "50Gi"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj, err := workloadObject(sandboxID, tc.req, userTemplate(tc.gpu))
+			if err != nil {
+				t.Fatal(err)
+			}
+			images, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "images")
+			if !reflect.DeepEqual(images, []string{tc.image}) {
+				t.Fatalf("images = %v", images)
+			}
+			resources, _, _ := unstructured.NestedSlice(obj.Object, "spec", "resources")
+			if len(resources) != 1 || !reflect.DeepEqual(resources[0], tc.resources) {
+				t.Fatalf("resources = %v, want %v", resources, tc.resources)
+			}
+			env, _, _ := unstructured.NestedMap(obj.Object, "spec", "env")
+			if env["ROCR_VISIBLE_DEVICES"] != tc.devices {
+				t.Fatalf("ROCR_VISIBLE_DEVICES = %v, want %v", env["ROCR_VISIBLE_DEVICES"], tc.devices)
+			}
+			paths, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "hostpath")
+			if len(paths) != len(tc.req.Mounts) || obj.GetAnnotations()[useWorkspaceStorageAnnotation] != "false" {
+				t.Fatalf("hostpath = %v, annotations = %v", paths, obj.GetAnnotations())
+			}
+		})
+	}
+}
+
 // A template with egressControl asks SaFE for the egress sidecar through the
 // Workload annotation; without it the Workload has no such annotation.
 func TestWorkloadObjectCarriesEgressControl(t *testing.T) {

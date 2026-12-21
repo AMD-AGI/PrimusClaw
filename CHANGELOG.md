@@ -124,6 +124,11 @@ release version, and its `appVersion` stays `latest`.
   the key checks the SaFE API key that issued it and the account's access to the workspace again. The `SandboxGrant` CRD gains
   `spec.sandboxKey`: apply `sandbox/deploy/crds/runtime/` before the new control plane, and add `/ext/v1/keys` to the paths
   of the public Ingress.
+- Agent Sandbox: a user template sets `spec.overrides` (`image.allowed`, `image.registries`, `resources.max`,
+  `resources.gpuCounts`), and a create on it with a SaFE API key or a sandbox key replaces the image and resources within
+  them, with `image` and `resources` in the REST body or metadata `agent-sandbox.io/image` and `agent-sandbox.io/resources`
+  (`cpu=4,memory=16Gi,gpu=1`). The `CodeInterpreter` CRD gains `spec.overrides`: apply `sandbox/deploy/crds/runtime/` before
+  the new control plane.
 - Agent Sandbox: a SaFE API key limited to scopes is accepted when its scopes include `sandbox.api` and refused otherwise. The
   control plane sends `scoped_keys=true` at introspection and at the Workload assertion exchange, which needs
   `identity.scoped_keys` on its introspection client for scoped keys to be active; keys without scopes are unaffected. A scoped

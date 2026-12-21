@@ -76,6 +76,14 @@ const privilegedMetadata = metadataPrefix + "privileged"
 // dockerInPodMetadata "true" requests a Docker endpoint in the sandbox.
 const dockerInPodMetadata = metadataPrefix + "docker-in-pod"
 
+// imageMetadata is the image that replaces the template image. It has the
+// effect of the body field image.
+const imageMetadata = metadataPrefix + "image"
+
+// resourcesMetadata lists the resources that replace the template's, as
+// name=value entries separated by commas. It has the effect of the body field resources.
+const resourcesMetadata = metadataPrefix + "resources"
+
 // ownerUserMetadata is the owner user id shown to a system-admin listing.
 const ownerUserMetadata = metadataPrefix + "owner-user-id"
 
@@ -311,6 +319,60 @@ func (o overrideValues) resources() *runtimev1alpha1.SandboxResources {
 	return &runtimev1alpha1.SandboxResources{CPU: o.cpu, Memory: o.memory, EphemeralStorage: o.ephemeralStorage}
 }
 
+// resourceNames are the names of a resourcesMetadata entry, each with its
+// field of CreateResources.
+var resourceNames = []struct {
+	name  string
+	field func(*CreateResources) *string
+}{
+	{"cpu", func(r *CreateResources) *string { return &r.CPU }},
+	{"memory", func(r *CreateResources) *string { return &r.Memory }},
+	{"gpu", func(r *CreateResources) *string { return &r.GPU }},
+	{"ephemeralStorage", func(r *CreateResources) *string { return &r.EphemeralStorage }},
+	{"ephemeralStorageLimit", func(r *CreateResources) *string { return &r.EphemeralStorageLimit }},
+}
+
+// createOverrides returns the image and resources a create asks for, from the
+// body fields image and resources or the imageMetadata and resourcesMetadata
+// keys. Empty resources count as absent. It answers 400 invalid_sandbox when
+// one of the two is set in both forms, and when an entry of resourcesMetadata
+// is not name=value, has an empty value, or has a name that is unknown or repeated.
+func createOverrides(body CreateBody) (string, *CreateResources, error) {
+	image, resources := body.Image, body.Resources
+	if resources != nil && *resources == (CreateResources{}) {
+		resources = nil
+	}
+	if raw := body.Metadata[imageMetadata]; raw != "" {
+		if image != "" {
+			return "", nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "set image in the body or in metadata "+imageMetadata+", not both")
+		}
+		image = raw
+	}
+	raw := body.Metadata[resourcesMetadata]
+	if raw == "" {
+		return image, resources, nil
+	}
+	if resources != nil {
+		return "", nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "set resources in the body or in metadata "+resourcesMetadata+", not both")
+	}
+	resources = &CreateResources{}
+	for _, entry := range strings.Split(raw, ",") {
+		name, value, _ := strings.Cut(strings.TrimSpace(entry), "=")
+		var dst *string
+		for _, known := range resourceNames {
+			if known.name == name {
+				dst = known.field(resources)
+			}
+		}
+		if dst == nil || value == "" || *dst != "" {
+			return "", nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources entry "+strconv.Quote(entry)+
+				" in metadata "+resourcesMetadata+" must be name=value, with each of cpu, memory, gpu, ephemeralStorage and ephemeralStorageLimit at most once")
+		}
+		*dst = value
+	}
+	return image, resources, nil
+}
+
 // checkOverrides validates the image and resources of a create against the
 // template overrides. A malformed value is 400 invalid_sandbox; an override
 // the template does not allow is 403 override_not_allowed.
@@ -446,6 +508,8 @@ var callerMetadataKeys = map[string]struct{}{
 	"privileged":      {},
 	"mounts":          {},
 	"docker-in-pod":   {},
+	"image":           {},
+	"resources":       {},
 }
 
 // reservedMetadataKeys are assigned by the platform under agent-sandbox.io/.
@@ -801,12 +865,11 @@ func metadataMatch(md, want map[string]string) bool {
 // requestDigest is a digest of the create inputs a replay must repeat: the
 // image, resources and topology, the workload labels, node labels, priority
 // and async mode, privileged, Docker in Pod, the mounts, and the env names. Empty resources
-// and topology count as absent.
+// and topology count as absent. The image, resources and mounts count the same
+// in the body and in metadata.
 func requestDigest(body CreateBody, extras workloadExtras) string {
-	resources, topology := body.Resources, body.Topology
-	if resources != nil && *resources == (CreateResources{}) {
-		resources = nil
-	}
+	image, resources, _ := createOverrides(body)
+	topology := body.Topology
 	if topology != nil && len(topology.Roles) == 0 && len(topology.Options) == 0 && len(topology.Env) == 0 {
 		topology = nil
 	}
@@ -829,7 +892,7 @@ func requestDigest(body CreateBody, extras workloadExtras) string {
 		// After the fields above, so a create without them keeps the digest it had.
 		DockerInPod bool    `json:"dockerInPod,omitempty"`
 		Mounts      []Mount `json:"mounts,omitempty"`
-	}{body.Image, resources, topology, extras.labels, extras.nodeLabels, extras.priority, extras.async, body.wantsPrivileged(), envNames,
+	}{image, resources, topology, extras.labels, extras.nodeLabels, extras.priority, extras.async, body.wantsPrivileged(), envNames,
 		body.wantsDockerInPod(), mounts})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])

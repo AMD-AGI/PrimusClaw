@@ -41,6 +41,8 @@ type UserTemplate struct {
 	// MountPaths are the paths the template mounts into the sandbox: its
 	// volume mounts and its layers.
 	MountPaths []string
+	// Overrides is the image and resources a create may replace; nil allows none.
+	Overrides *TemplateOverrides
 }
 
 // TemplateNotFound is the 404 error for a template id that names no usable template.
@@ -49,7 +51,8 @@ func TemplateNotFound(name string) error {
 }
 
 // UserTemplate reads the user template name from the grant namespace. A missing
-// template, one without a workspace label, and one a grant owns are 404.
+// template, one without a workspace label, and one a grant owns are 404. The
+// result carries a copy of the overrides of the template spec.
 func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, error) {
 	ci := &runtimev1alpha1.CodeInterpreter{}
 	err := s.reader.Get(ctx, types.NamespacedName{Namespace: s.namespace, Name: name}, ci)
@@ -70,6 +73,7 @@ func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, 
 		Public:     ci.Labels[TemplatePublicLabel] == "true",
 		StorageOff: ci.Spec.Template.WorkspaceStorageMode() == runtimev1alpha1.WorkspaceStorageOff,
 		MountPaths: sandboxlayer.TemplateMounts(ci.Spec.Template),
+		Overrides:  ci.Spec.Overrides.DeepCopy(),
 	}
 	if ci.Spec.Template != nil {
 		for _, vol := range ci.Spec.Template.Volumes {

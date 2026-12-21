@@ -12,7 +12,7 @@ The E2B fields and status codes keep their E2B meaning. Agent Sandbox extends th
 | -------------- | -------------------------------------------------------------------------------------------- |
 | Metadata keys  | Keys under the `agent-sandbox.io/` prefix (see [Metadata keys](#metadata-keys))              |
 | Routes         | `/ext/v1/sandboxes` and `/ext/v1/files` (see [Extension routes](#extension-routes)), `/ext/v1/templates` (see [User templates](#user-templates)), `/ext/v1/keys` (see [Sandbox keys](#sandbox-keys)) |
-| Create fields  | `image`, `resources` (see [Image and resources](#image-and-resources)), `mounts` (see [Mounts](#mounts)), `topology` (see [Cluster create](#cluster-create)) |
+| Create fields  | `image`, `resources` (see [Image and resources](#image-and-resources)), `mounts` (see [Mounts](#mounts)), `topology` (see [Cluster create](#cluster-create)); `image`, `resources` and `mounts` are also metadata keys |
 | Response field | `sshPrivateKey` (see [Cluster create](#cluster-create))                                      |
 
 Metadata without the `agent-sandbox.io/` prefix is caller metadata, stored and returned as given. A client that uses none of the extensions runs against the official E2B SDK unchanged; the SDK conformance tests and the Hyperloom contract suite run in CI against the control plane.
@@ -171,6 +171,7 @@ A create with a sandbox key:
 - runs in the workspace of the key. Metadata `agent-sandbox.io/workspace` is optional and must name it (`400 workspace_mismatch`).
 - takes a [user template](#user-templates) the issuing account may use (its own, or a public one) with `workspaceStorage: "off"` and without hostPath volumes, registered for the workspace of the key. Any other user template returns `403 template_not_allowed`, a template of another workspace `403 workspace_not_allowed`, and a template of the owner policy `404 template_not_found`.
 - mounts only paths the key lists, each exactly as listed: a directory below or above a listed path is refused, and `rw` needs a path listed `rw`. Anything else returns `403 mounts_not_allowed`.
+- may set its own image and resources, in the body or in metadata, within the `overrides` of the template (see [Image and resources](#image-and-resources)); the GPU count it sets counts against `maxGpus` of the key and the quota of the account.
 - cannot be privileged (`403 privileged_not_allowed`) and sets no env vars the template does not accept.
 - is checked against the account again: the SaFE API key that issued the sandbox key must still be active for the same account (`403 platform_key_rejected`) and the account must still be able to use the workspace (`403 user_not_in_workspace`). Deleting that API key, or removing the account from the workspace, stops every sandbox key issued with it from creating.
 - creates the Workload as the issuing account, with that account's identity assertion.
@@ -284,6 +285,8 @@ A template may let a create replace its image and resources with the top-level s
 
 The grant (or the owner policy write) is refused with `400` (`invalid_grant`, or `invalid_owner_policy`) when `overrides` is set on a sealed template, a registry entry is empty, a `max` value is not a positive quantity or names a resource other than `cpu`, `memory` and `ephemeral-storage`, or a GPU count is negative. On a grant, every GPU count in `gpuCounts` must also be within the attestation `maxGpusPerSandbox`.
 
+A [user template](#user-templates) sets `overrides` with the same fields, at the top of its `spec`.
+
 ### Cluster templates
 
 A template with the top-level spec field `cluster` creates one SaFE Workload of the given kind, whose pods are grouped in roles, instead of one sandbox pod. A cluster may be a single pod (one role with `replicas: 1`):
@@ -348,6 +351,31 @@ A user creates a template for a workspace with `POST /ext/v1/templates` and the 
 - A caller may use its own templates and public templates. Another user's private template returns `404 template_not_found`; a `system-admin` may use any.
 - The sandbox runs in the template workspace. The caller must belong to it, and metadata `agent-sandbox.io/workspace`, when set, must name it (`400 workspace_mismatch`).
 - The quota of the caller applies. A user template accepts no environment variables from the caller, except from a `system-admin`.
+- The spec field `overrides` lets a create replace the image and resources of the template, with the fields of [Overrides](#overrides). A template without it allows no override. The template API returns `400` for `overrides` with an empty registry entry, a `max` value that is not a positive quantity or names a resource other than `cpu`, `memory` and `ephemeral-storage`, or a negative GPU count. `gpuCounts` may list GPU counts on a template without a `gpu` section.
+- The `overrides` of a template apply to every create that uses it: with the SaFE API key of its creator, with a [sandbox key](#sandbox-keys), and, for a public template, with the key of any caller.
+
+One template with `overrides` serves creates that differ in image and size:
+
+```json
+{
+  "name": "team-base",
+  "workspace": "<workspace-id>",
+  "spec": {
+    "template": {
+      "fromImage": "harbor.example.com/team/base:1",
+      "workspaceStorage": "off",
+      "resources": { "requests": { "cpu": "1", "memory": "2Gi" }, "limits": { "cpu": "2", "memory": "4Gi" } }
+    },
+    "overrides": {
+      "image": { "allowed": true, "registries": ["harbor.example.com/team"] },
+      "resources": {
+        "max": { "cpu": "32", "memory": "256Gi", "ephemeral-storage": "200Gi" },
+        "gpuCounts": [0, 1, 2, 4, 8]
+      }
+    }
+  }
+}
+```
 
 #### Example: create a template and run a sandbox from it
 
@@ -525,7 +553,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. A synchronous create can ask for at most the Router's maximum wait less 60 seconds (see [Synchronous create](#synchronous-create)). The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
-- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, Docker in Pod, mounts (in any order) and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
+- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, Docker in Pod, mounts (in any order) and env names of the first create (an empty `resources` or `topology` counts as absent; the image, resources and mounts count the same in the body and in metadata), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
 - An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - The sandboxes and GPUs of an account's [sandbox keys](#sandbox-keys) count against the quota of the account, together with its own: a create with the account's SaFE API key or with one of its sandbox keys returns `429 grant_quota_exceeded` once the total reaches the quota. The total is read before the create is charged, so creates that run at the same moment on different keys of one account can pass it by the number of those creates.
@@ -538,7 +566,7 @@ A create that sets none of the fields and metadata keys below behaves as describ
 
 ### Image and resources
 
-`POST /sandboxes` accepts two optional fields, applied when the template `overrides` allow them:
+A create replaces the image and resources of its template with `image` and `resources` in the REST body, or with metadata `agent-sandbox.io/image` and `agent-sandbox.io/resources`. Both have the same effect, and each is applied when the `overrides` of the template allow it: a template of a grant or of the owner policy (see [Overrides](#overrides)), or a [user template](#user-templates).
 
 ```json
 {
@@ -548,13 +576,26 @@ A create that sets none of the fields and metadata keys below behaves as describ
 }
 ```
 
+```python
+sbx = Sandbox.create(
+    "<template-id>",
+    metadata={
+        "agent-sandbox.io/image": "docker.io/rocm/primusclaw:<tag>",
+        "agent-sandbox.io/resources": "cpu=32,memory=256Gi,gpu=2,ephemeralStorage=200Gi,ephemeralStorageLimit=400Gi",
+    },
+    request_timeout=900,
+)
+```
+
+`agent-sandbox.io/image` is the image reference. `agent-sandbox.io/resources` is a comma-separated list of `name=value` entries; the names are the fields of `resources` (`cpu`, `memory`, `gpu`, `ephemeralStorage`, `ephemeralStorageLimit`), each at most once. The image and the resources are set separately: a create may set one in the body and the other in metadata.
+
 Each field replaces the template value; an empty field keeps it. `cpu`, `memory` and `ephemeralStorage` are Kubernetes quantities greater than zero and at most the template `max`; `gpu` is a whole number listed in `gpuCounts`. `ephemeralStorageLimit` sets an ephemeral-storage limit above the request: it requires `ephemeralStorage` in the same create, is at least that value, and is at most the template `max` of `ephemeral-storage`. The GPU quota is charged for the GPU count the sandbox runs with.
 
 The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets in `status.sandboxes[].resources`, and the sandbox detail and list report `cpuCount`, `memoryMB` and `diskSizeMB` from them in place of the template values.
 
 - A malformed value (not a quantity, zero or negative, a GPU count that is not a whole number) returns `400 invalid_sandbox`.
+- The image set in both the body and metadata, or the resources set in both, returns `400 invalid_sandbox`; so does a `agent-sandbox.io/resources` entry that is not `name=value`, has an empty value, or has a name that is unknown or repeated.
 - Any override on a template without `overrides`, on a sealed template, or outside what `overrides` allows returns `403 override_not_allowed`.
-
 ### Mounts
 
 A create mounts directories of its workspace into the sandbox with `mounts` in the REST body, or with metadata `agent-sandbox.io/mounts`. Both have the same effect; a create sets one of them.
@@ -645,7 +686,7 @@ sbx.kill()
 | `agent-sandbox.io/priority`        | `0`, `1` or `2`        | Workload priority; default the template `priority`, else `1`           |
 | `agent-sandbox.io/async`           | `true` or `false`      | `true` returns `202` before the sandbox is running                     |
 
-A value below that is invalid, reserved or not allowed is not applied; the key is kept as plain metadata and the create goes on. `agent-sandbox.io/mounts` is not one of these keys: a malformed value fails the create (see [Mounts](#mounts)).
+A value below that is invalid, reserved or not allowed is not applied; the key is kept as plain metadata and the create goes on. `agent-sandbox.io/mounts`, `agent-sandbox.io/image` and `agent-sandbox.io/resources` are not among these keys: a malformed value fails the create (see [Mounts](#mounts) and [Image and resources](#image-and-resources)).
 
 - `label.<key>`: applied when the key is a Kubernetes qualified name, the value a label value, and the key matches an entry of `controlplane.config.e2bLabelKeyPrefixes` (`E2B_LABEL_KEY_PREFIXES`, comma-separated): an entry ending in `/` (`team/`) matches every key under it; any other entry (`primus-claw/session-id`) matches that key and the keys under it. List the exact keys a deployment needs. With no entries configured no `label.*` key is applied. Labels the platform writes (`primus-safe.*`, `agent-sandbox.io/*`, `primus-claw/owner-session-id`) are reserved, and `primus-claw/session-id` is reserved for grant keys. Any other allowed label carries the value the caller states: a reader that takes a label as identity checks the owner label `primus-safe.user.id`. The E2B list returns only the caller's own sandboxes.
 - `node-labels`: applied when each key and value is a Kubernetes label key and value, a key appears once, and no key is reserved (`excluded-nodes`, `specified-nodes`, `kubernetes.io/hostname`, `autopilot.amd.com/w`, `safe-exec.amd.com/w`, keys starting with `primus-safe.`); else none is applied.

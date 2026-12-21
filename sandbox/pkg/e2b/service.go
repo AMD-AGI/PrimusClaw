@@ -303,7 +303,8 @@ func grantWorkspace(names []string, templateWorkspace string) (string, error) {
 
 // resolveUserTemplate returns the user template id when an identity key may
 // use it: its creator, any caller of a public template, or a system-admin.
-// A template the caller may not use is reported as not found.
+// A template the caller may not use is reported as not found. The template
+// carries the overrides its spec sets.
 func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string) (resolvedTemplate, error) {
 	ut, err := s.grants.UserTemplate(ctx, id)
 	if err != nil {
@@ -322,6 +323,7 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 		StorageOff: ut.StorageOff,
 		HostPaths:  ut.HostPaths,
 		MountPaths: ut.MountPaths,
+		Overrides:  ut.Overrides,
 	}, nil
 }
 
@@ -536,6 +538,9 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		}
 	}
 	plan.docker = body.wantsDockerInPod()
+	if body.Image, body.Resources, err = createOverrides(body); err != nil {
+		return deny(err)
+	}
 	if plan.cluster, err = planCluster(plan.tpl, body); err != nil {
 		return deny(err)
 	}

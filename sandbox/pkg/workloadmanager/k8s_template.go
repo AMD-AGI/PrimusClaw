@@ -60,9 +60,12 @@ func validateTemplateLayers(spec runtimev1alpha1.CodeInterpreterSpec) error {
 }
 
 // validateTemplateRequest checks a template spec sent to the template API:
-// its layers and its preferredNodes.
+// its layers, its overrides and its preferredNodes.
 func validateTemplateRequest(spec runtimev1alpha1.CodeInterpreterSpec) error {
 	if err := validateTemplateLayers(spec); err != nil {
+		return err
+	}
+	if err := grant.CheckTemplateOverrides(spec.Overrides); err != nil {
 		return err
 	}
 	if spec.Template == nil {
