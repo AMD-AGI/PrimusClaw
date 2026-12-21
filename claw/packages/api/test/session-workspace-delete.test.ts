@@ -971,3 +971,190 @@ test("every listing in this package asks for a bounded page", async () => {
   assert.ok(listings >= 6, `the scan found the listings it is meant to check (found ${listings})`);
   assert.deepEqual(unbounded, [], "a listing without MaxKeys asks for the API's thousand-key default");
 });
+
+/**
+ * A store that can be asked how many calls were in flight at once.
+ *
+ * A listing of a directory named `d..` waits, up to `waitMs`, until `holdListings`
+ * listings are in flight together, so that a walk which lists one directory at a
+ * time shows it by never getting there, and does not slip through on timing. A
+ * delete yields once, so that the deletes of every walker that has keys are in
+ * the air together.
+ */
+function stubCountingS3(
+  objects: string[],
+  opts: { holdListings?: number; waitMs?: number } = {},
+): { deleted: string[]; maxListings: () => number; maxDeletes: () => number } {
+  const remaining = new Set(objects);
+  const deleted: string[] = [];
+  let listings = 0;
+  let deletes = 0;
+  let maxListings = 0;
+  let maxDeletes = 0;
+  S3Client.prototype.send = (async function (this: S3Client, command: unknown) {
+    if (command instanceof ListObjectsV2Command) {
+      listings += 1;
+      maxListings = Math.max(maxListings, listings);
+      try {
+        const { holdListings, waitMs = 300 } = opts;
+        if (holdListings && /\/d\d+\/$/.test(command.input.Prefix ?? "")) {
+          const until = Date.now() + waitMs;
+          while (listings < holdListings && Date.now() < until) {
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+        }
+        return listLevel([...remaining], command.input);
+      } finally {
+        listings -= 1;
+      }
+    }
+    if (command instanceof DeleteObjectCommand) {
+      deletes += 1;
+      maxDeletes = Math.max(maxDeletes, deletes);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        const key = command.input.Key ?? "";
+        remaining.delete(key);
+        deleted.push(key);
+        return {};
+      } finally {
+        deletes -= 1;
+      }
+    }
+    throw new Error("unexpected S3 command");
+  }) as typeof S3Client.prototype.send;
+  return { deleted, maxListings: () => maxListings, maxDeletes: () => maxDeletes };
+}
+
+/** `dirs` directories of `perDir` files each, under the workspace. */
+function manyDirectories(dirs: number, perDir: number): string[] {
+  const keys: string[] = [];
+  for (let d = 0; d < dirs; d++) {
+    for (let f = 0; f < perDir; f++) keys.push(`${WORKSPACE}d${String(d).padStart(3, "0")}/f${f}`);
+  }
+  return keys;
+}
+
+test("a walk lists several directories at once, and never more than it was given", async () => {
+  // Measured on production: the sessions a retention batch left pending are a few
+  // thousand directories of one or two objects, each a listing of a few hundred
+  // milliseconds, and a walk that waited on them one at a time deleted 400 to 800
+  // objects in a whole pass. The store answered sixteen such listings at once
+  // about as fast as one. The directories hold their listings until four are in
+  // flight, so a walk that takes them one at a time never gets there.
+  const keys = manyDirectories(12, 3);
+  const s3 = stubCountingS3(keys, { holdListings: 4 });
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", undefined, { walkers: 4 });
+
+  assert.equal(outcome.complete, true);
+  assert.equal(outcome.failed, 0);
+  assert.equal(s3.maxListings(), 4, "four directories were being listed together, and no more");
+  assert.deepEqual([...s3.deleted].sort(), [...keys].sort(), "every object is deleted");
+  assert.equal(s3.deleted.length, keys.length, "each exactly once");
+});
+
+test("a walk lists one directory at a time unless it is told otherwise", async () => {
+  // The request that deletes a session leaves the number alone: a burst of
+  // deletes must not become a burst of listings.
+  const keys = manyDirectories(6, 2);
+  const s3 = stubCountingS3(keys, { holdListings: 2, waitMs: 20 });
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc");
+
+  assert.equal(outcome.complete, true);
+  assert.equal(s3.maxListings(), 1);
+  assert.equal(s3.deleted.length, keys.length);
+});
+
+test("however many directories are walked at once, the session's deletes stay at sixteen in flight", async () => {
+  // Every delete goes through the one pool that request handlers share, and a
+  // session is sixteen of them at a time. Eight walkers each deleting a full
+  // directory would be a hundred and twenty-eight.
+  const keys = manyDirectories(16, 40);
+  const s3 = stubCountingS3(keys);
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", undefined, { walkers: 8 });
+
+  assert.equal(outcome.complete, true);
+  assert.equal(s3.deleted.length, keys.length);
+  assert.equal(s3.maxDeletes(), 16);
+});
+
+for (const rules of ["aws", "rollup-first"] as const) {
+  test(`walkers lose no object at a page that ends on a directory, and delete none twice (${rules})`, async () => {
+    // The same boundary as above, with the continuation of a directory and its
+    // subdirectories on one stack for four walkers to take from.
+    storeRules = rules;
+    const keys = [...pageEndingOnADirectory(), ...manyDirectories(5, 3).map((k) => k.replace("/d", "/q"))];
+    const s3 = stubS3(keys);
+
+    const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", undefined, { walkers: 4 });
+
+    assert.equal(outcome.failed, 0);
+    assert.equal(outcome.complete, true);
+    assert.deepEqual([...s3.deleted].sort(), [...keys].sort(), "every object is deleted");
+    assert.equal(s3.deleted.length, keys.length, "none of them twice");
+  });
+}
+
+test("walkers stay inside the session's prefixes, and leave a neighbour whose name extends it alone", async () => {
+  const keys = manyDirectories(20, 2);
+  keys.push("users/u-1/sessions/sess-abcdef/workspace/keep.ts", "checkpoints/u-1/sess-abc/ckpt/a", "checkpoints/u-1/sess-abcdef/ckpt/keep");
+  const s3 = stubS3(keys);
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", undefined, { walkers: 6 });
+
+  assert.equal(outcome.complete, true);
+  assert.equal(s3.deleted.length, keys.length - 2);
+  assert.ok(!s3.deleted.some((k) => k.includes("sess-abcdef")));
+  for (const prefix of s3.listed) {
+    assert.ok(prefix.startsWith("users/u-1/sessions/sess-abc/") || prefix.startsWith("checkpoints/u-1/sess-abc/"),
+      `nothing outside the session's prefixes is listed (${prefix})`);
+  }
+});
+
+test("a listing that never answers ends a walk of several walkers at its deadline, with nothing left running", async () => {
+  // One walker hangs in a listing. The others are cut at the same deadline, and
+  // the walk returns -- not raising, not counting a failure -- only once none of
+  // them is still calling the store, so a pass that has returned is not still
+  // deleting behind its own lock.
+  const keys = manyDirectories(40, 4);
+  const s3 = stubStallingS3(keys, { onListing: 6, capMs: 6_000 });
+  const started = Date.now();
+
+  const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", started + 1_200, { walkers: 4 });
+
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 3_500, `the walk returned ${elapsed} ms in, near its deadline and not at the client's timeout`);
+  assert.equal(s3.stalled, 1);
+  assert.equal(outcome.complete, false);
+  assert.equal(outcome.failed, 0, "a call the walk cut off is not an object that refused to go");
+  assert.ok(outcome.deleted > 0, "what the others reached was deleted");
+  assert.equal(outcome.deleted, s3.deleted.length);
+  const requests = s3.requests.length;
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(s3.requests.length, requests, "no listing was started after the walk returned");
+  assert.equal(s3.deleted.length, outcome.deleted, "and no delete went on after it");
+});
+
+test("a listing that fails stops the other walkers, and is raised once they have all settled", async () => {
+  const keys = manyDirectories(30, 3);
+  const s3 = stubS3(keys, async () => {
+    if (s3.listed[s3.listed.length - 1]?.endsWith("/d007/")) throw new Error("InternalError");
+  });
+
+  await assert.rejects(
+    () => deleteSessionWorkspaceObjects("u-1", "sess-abc", undefined, { walkers: 4 }),
+    /InternalError/,
+  );
+
+  const listed = s3.listed.length;
+  const deleted = s3.deleted.length;
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(s3.listed.length, listed, "nothing was listed after the walk raised");
+  assert.equal(s3.deleted.length, deleted, "nothing was deleted after it either");
+  // The session root, `workspace/`, then the directories: the failing one is the
+  // eighth and four were in the air, so a walk that carried on listed all thirty.
+  assert.ok(listed <= 2 + 8 + 4, `and the walk did not carry on through the rest of the tree (${listed} listings)`);
+});

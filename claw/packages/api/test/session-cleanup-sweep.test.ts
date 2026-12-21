@@ -21,8 +21,8 @@ import test, { afterEach, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  CLEANUP_CONCURRENCY, MIN_SESSION_SLICE_MS, SWEEP_BUDGET_MS, cleanupBacklog, runCleanupSweep,
-  stuckCleanups, sweepSessionCleanups,
+  CLEANUP_CONCURRENCY, CLEANUP_WALKERS, MIN_SESSION_SLICE_MS, OVERDUE_AFTER_SEC, SWEEP_BUDGET_MS,
+  cleanupBacklog, runCleanupSweep, stuckCleanups, sweepSessionCleanups,
 } from "../src/sessions/cleanup-sweep.js";
 import { teardownPorts } from "../src/sessions/teardown.js";
 import { stubDb, type Answer, type DbStub } from "./support/db-stub.js";
@@ -214,6 +214,7 @@ test("the report counts every outstanding deletion and names the oldest", async 
     cleanup_error: "workspace_objects",
     pending_sec: 7_200,
     stuck: 4,
+    failing: 3,
   }]);
 
   const stuck = await stuckCleanups();
@@ -223,7 +224,9 @@ test("the report counts every outstanding deletion and names the oldest", async 
     attempts: 12,
     error: "workspace_objects",
     pendingSec: 7_200,
+    reason: "failing",
     stuck: 4,
+    failing: 3,
   });
   const [q] = dbStub!.seen;
   assert.match(q.sql, /COUNT\(\*\) OVER \(\)/,
@@ -554,10 +557,10 @@ test("a queue longer than a pass takes is reported with its length and the age o
   // wrong. The report is what lets an operator tell that from a deletion that
   // is failing, which `stuckCleanups` names.
   dbStub = stubDb((sql) => (/COUNT\(\*\)::int AS due/.test(sql)
-    ? [{ due: 315, oldest_due_sec: 7_800 }]
+    ? [{ due: 315, oldest_due_sec: 7_800, oldest_deleted_sec: 108_000 }]
     : []));
 
-  assert.deepEqual(await cleanupBacklog(), { due: 315, oldestDueSec: 7_800 });
+  assert.deepEqual(await cleanupBacklog(), { due: 315, oldestDueSec: 7_800, oldestDeletedSec: 108_000 });
   const [q] = dbStub.seen;
   assert.match(q.sql, /cleanup_state = 'pending'/);
   assert.match(q.sql, /cleanup_next_at IS NULL OR cleanup_next_at <= NOW\(\)/,
@@ -567,22 +570,24 @@ test("a queue longer than a pass takes is reported with its length and the age o
 test("a queue that one pass takes whole is not a backlog", async () => {
   const batch = 20;
   dbStub = stubDb((sql) => (/COUNT\(\*\)::int AS due/.test(sql)
-    ? [{ due: batch, oldest_due_sec: 90 }]
+    ? [{ due: batch, oldest_due_sec: 90, oldest_deleted_sec: 5_400 }]
     : []));
   assert.equal(await cleanupBacklog(), null);
 
   dbStub.restore();
   dbStub = stubDb((sql) => (/COUNT\(\*\)::int AS due/.test(sql)
-    ? [{ due: batch + 1, oldest_due_sec: 90 }]
+    ? [{ due: batch + 1, oldest_due_sec: 90, oldest_deleted_sec: 5_400 }]
     : []));
-  assert.deepEqual(await cleanupBacklog(), { due: batch + 1, oldestDueSec: 90 });
+  assert.deepEqual(await cleanupBacklog(), { due: batch + 1, oldestDueSec: 90, oldestDeletedSec: 5_400 });
 });
 
 test("the pass logs the backlog at warn, apart from the stuck report", async () => {
   healthyPorts();
   dbStub = stubDb((sql) => {
     if (sql.startsWith("SELECT session_id, user_id")) return [];
-    if (/COUNT\(\*\)::int AS due/.test(sql)) return [{ due: 315, oldest_due_sec: 7_800 }];
+    if (/COUNT\(\*\)::int AS due/.test(sql)) {
+      return [{ due: 315, oldest_due_sec: 7_800, oldest_deleted_sec: 108_000 }];
+    }
     return [];
   });
 
@@ -593,6 +598,7 @@ test("the pass logs the backlog at warn, apart from the stuck report", async () 
   assert.equal(backlog.level, 40, "a warn, since nothing is failing");
   assert.equal(backlog.due, 315);
   assert.equal(backlog.oldestDueSec, 7_800);
+  assert.equal(backlog.oldestDeletedSec, 108_000, "with how long ago its oldest was deleted, not only how long it has been due");
   assert.ok(!lines.some((line) => line.msg.startsWith("session_cleanup.stuck")),
     "and a queue alone is not a stuck deletion");
 });
@@ -607,4 +613,90 @@ test("a pass over a short queue logs neither report", async () => {
     lines.filter((line) => /^session_cleanup\.(backlog|stuck)/.test(line.msg)),
     [],
   );
+});
+
+test("the sweep hands every session's walk several directories to list at once", async () => {
+  // What a pass waits on is listings, a directory a request, and a session left
+  // over from a retention batch is thousands of directories of one or two objects:
+  // a walk with one listing in flight deleted 400 to 800 objects of it in a whole
+  // pass's budget. The number is decided here, where the budget and the lanes
+  // are, and handed to the walk; the request that deletes a session leaves it at
+  // one.
+  healthyPorts();
+  const asked: unknown[] = [];
+  teardownPorts.deleteWorkspaceObjects = async (_owner, _sessionId, _deadline, opts) => {
+    asked.push(opts?.walkers);
+    return { deleted: 1, failed: 0, complete: true };
+  };
+  withPending([{ session_id: "s-1", user_id: "u-1", cleanup_attempts: 0 }]);
+
+  await sweepSessionCleanups();
+
+  assert.ok(CLEANUP_WALKERS > 1, "by default more than one");
+  assert.deepEqual(asked, [CLEANUP_WALKERS]);
+});
+
+test("the pass says how many lanes and walkers it ran with", async () => {
+  healthyPorts();
+  withPending([{ session_id: "s-1", user_id: "u-1", cleanup_attempts: 0 }]);
+
+  const lines = await captureLogLines(() => sweepSessionCleanups(), "session_cleanup.pass_complete");
+
+  const pass = lines.find((line) => line.msg === "session_cleanup.pass_complete");
+  assert.ok(pass, "the pass is reported");
+  assert.equal(pass.lanes, CLEANUP_CONCURRENCY);
+  assert.equal(pass.walkers, CLEANUP_WALKERS);
+});
+
+test("a deletion that is only slow is reported as overdue, not as failing", async () => {
+  // Progress clears the failures, so a session that deletes a few hundred objects
+  // a pass for hours has no attempts to count and was never reported: 114 of
+  // them were still in the bucket thirty hours after their deletion, every one
+  // `budget`, and nothing said so. The reason is what an operator reads first, and
+  // "retrying is not fixing it" is not true of a row every retry is working on.
+  healthyPorts();
+  dbStub = stubDb((sql) => {
+    if (/deleted_at < NOW\(\)/.test(sql)) {
+      return [{
+        session_id: "s-slow", cleanup_attempts: 0, cleanup_error: "budget",
+        pending_sec: 108_000, stuck: 114, failing: 0,
+      }];
+    }
+    return [];
+  });
+
+  const stuck = await stuckCleanups();
+  assert.equal(stuck?.reason, "overdue");
+  assert.equal(stuck?.failing, 0);
+  const query = dbStub.seen.find((q) => /deleted_at < NOW\(\)/.test(q.sql))!;
+  assert.equal(query.params[2], OVERDUE_AFTER_SEC, "the age threshold is what lets a row with no failures in");
+  assert.ok(OVERDUE_AFTER_SEC > query.params[0], "and it is later than the stuck threshold, never the same line");
+
+  const lines = await captureLogLines(() => runCleanupSweep(), "session_cleanup.stuck");
+  const line = lines.find((l) => l.msg.startsWith("session_cleanup.stuck"));
+  assert.ok(line, "the pass says so");
+  assert.equal(line.level, 50, "at error, as the other reason is");
+  assert.equal(line.reason, "overdue");
+  assert.equal(line.stuck, 114);
+  assert.ok(!/retrying is not fixing it/.test(line.msg), "which is not claimed of a row that is being worked on");
+});
+
+test("a failing deletion is reported as failing", async () => {
+  healthyPorts();
+  dbStub = stubDb((sql) => {
+    if (/deleted_at < NOW\(\)/.test(sql)) {
+      return [{
+        session_id: "s-bad", cleanup_attempts: 5, cleanup_error: "workspace_objects",
+        pending_sec: 3_600, stuck: 1, failing: 1,
+      }];
+    }
+    return [];
+  });
+
+  const lines = await captureLogLines(() => runCleanupSweep(), "session_cleanup.stuck");
+
+  const line = lines.find((l) => l.msg.startsWith("session_cleanup.stuck"));
+  assert.ok(line);
+  assert.equal(line.reason, "failing");
+  assert.match(line.msg, /retrying is not fixing it/);
 });

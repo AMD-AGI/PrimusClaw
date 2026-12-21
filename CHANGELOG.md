@@ -920,6 +920,15 @@ release version, and its `appVersion` stays `latest`.
   counted is cleared by its own next pass). A pass that ran out of time having deleted nothing, even one that found the files already
   gone, is recorded as a failed attempt and backs off, as one that never reached the files already was. A setting is new, with a
   default; no peer version is needed.
+- Claw: a batch of deleted sessions drains about three times faster, and a deletion that is slow is reported instead of silent. The sessions
+  a retention batch left pending are thousands of directories of one or two objects each, a walk of their files listed one directory at a
+  time, and a pass deleted a few hundred objects of each: 114 sessions still had files in the bucket a day and a half after they were deleted,
+  every one `budget` with no failure on record, so nothing was reported. A pass now lists up to `SESSION_CLEANUP_WALK_CONCURRENCY` directories
+  of a session at once (default 4, at most 8, 1 is the old walk; the request that deletes a session still lists one), with the session's
+  deletes held to sixteen in flight however many directories are walked. `session_cleanup.stuck` also names a deletion that has been
+  pending for `SESSION_CLEANUP_OVERDUE_SEC` (default six hours) whatever it has been doing, with `reason: "overdue"`; the line a failing
+  deletion produced is unchanged (`reason: "failing"`). `session_cleanup.backlog` gains `oldestDeletedSec`, and `session_cleanup.pass_complete`
+  gains `lanes` and `walkers`. Two settings are new, with defaults; no peer version is needed.
 - Connector: an approval card that nobody answers for an hour is no longer told to its owner as "answered in the terminal", and a dialog left
   on the terminal once its card is gone is no longer forgotten. The hook that waits for a card was given the card's own hour as its `timeout`,
   so Claude Code stopped it a moment before the connector's timer ended the card (3599.8 s after the card was made, twice in one day), the

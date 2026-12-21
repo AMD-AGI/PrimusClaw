@@ -172,7 +172,7 @@ describe("cleanup sweep reports", { skip }, () => {
     // Recorded through the function a pass records with, not by writing the
     // columns: that the counter is cleared is what the report depends on, and
     // the same sequence without the clearing reports a row that progressed.
-    await seed({ id: "s-1", deletedHours: 6 });
+    await seed({ id: "s-1", deletedHours: 2 });
     const { recordCleanupOutcome, NO_PROGRESS, BUDGET_EXHAUSTED } = teardown;
 
     await recordCleanupOutcome("s-1", [NO_PROGRESS]);
@@ -200,7 +200,7 @@ describe("cleanup sweep reports", { skip }, () => {
     // production. Nothing in the row says what that `budget` meant when it was
     // written, so it is reported -- and the pass that next deletes something of it
     // is what ends the report, with no one-off statement to run.
-    await seed({ id: "left-counted", attempts: 9, deletedHours: 30 });
+    await seed({ id: "left-counted", attempts: 9, deletedHours: 2 });
     await dbModule.db.query("UPDATE claw_sessions SET cleanup_error = 'budget' WHERE session_id = 'left-counted'");
     assert.equal((await sweep.stuckCleanups())?.sessionId, "left-counted");
 
@@ -227,5 +227,56 @@ describe("cleanup sweep reports", { skip }, () => {
     assert.equal(await sweep.sweepSessionCleanups(undefined, 1), 4);
 
     assert.deepEqual(order, ["never-scheduled", "small-1", "small-2", "big"]);
+  });
+
+  test("a deletion whose passes keep deleting objects is reported once it is overdue", async () => {
+    // The row 114 sessions were in on production: pending for a day and a half,
+    // `budget` after every pass, no failures on record because progress clears
+    // them. Attempts cannot see it, so age does: a row is in the report when it
+    // is older than the overdue threshold, whatever it has been doing. Seeded
+    // either side of the line, and beside a row that is failing and young.
+    const overdueHours = sweep.OVERDUE_AFTER_SEC / 3600;
+    await seed({ id: "slow-old", attempts: 0, deletedHours: overdueHours + 1 });
+    await dbModule.db.query("UPDATE claw_sessions SET cleanup_error = 'budget' WHERE session_id = 'slow-old'");
+    await seed({ id: "slow-young", attempts: 0, deletedHours: overdueHours - 1 });
+    await seed({ id: "failing-young", attempts: 3, deletedHours: 1 });
+    await seed({ id: "slow-old-and-done", deletedHours: overdueHours + 5, state: "done", nextInHours: null });
+
+    const stuck = await sweep.stuckCleanups();
+
+    assert.equal(stuck?.sessionId, "slow-old", "the oldest qualifying row is the one named");
+    assert.equal(stuck?.reason, "overdue", "and it says it is slow, not failing");
+    assert.equal(stuck?.attempts, 0);
+    assert.equal(stuck?.error, "budget");
+    assert.equal(stuck?.stuck, 2, "the failing row counts too; the young slow one and the finished one do not");
+    assert.equal(stuck?.failing, 1);
+
+    // The pass that deletes objects clears the failures and not the age.
+    await teardown.recordCleanupOutcome("slow-old", [teardown.BUDGET_EXHAUSTED]);
+    assert.equal((await sweep.stuckCleanups())?.sessionId, "slow-old", "still reported after a pass that made progress");
+
+    await dbModule.db.query(
+      "UPDATE claw_sessions SET cleanup_state = 'done', cleanup_next_at = NULL WHERE session_id = 'slow-old'",
+    );
+    const rest = await sweep.stuckCleanups();
+    assert.equal(rest?.sessionId, "failing-young", "finished, it is no longer in the report");
+    assert.equal(rest?.reason, "failing");
+  });
+
+  test("the backlog says how long ago its oldest deletion was made, which is not how long it has been due", async () => {
+    // A row that ended its last pass on the budget is due from the end of that
+    // pass. A queue of such rows taking turns is minutes old by the due age and a
+    // day and a half old by the deletion, and the second is the one an operator
+    // acts on.
+    for (let i = 0; i < 20; i++) await seed({ id: `due-${i}`, deletedHours: 2, nextInHours: -0.01 });
+    await seed({ id: "taking-turns", deletedHours: 36, nextInHours: -0.005 });
+
+    const backlog = await sweep.cleanupBacklog();
+
+    assert.equal(backlog?.due, 21);
+    assert.ok(backlog!.oldestDueSec >= 0.01 * 3600 - 5 && backlog!.oldestDueSec <= 0.01 * 3600 + 60,
+      `due about thirty-six seconds (${backlog?.oldestDueSec} s)`);
+    assert.ok(backlog!.oldestDeletedSec >= 36 * 3600 - 5 && backlog!.oldestDeletedSec <= 36 * 3600 + 60,
+      `deleted a day and a half ago (${backlog?.oldestDeletedSec} s)`);
   });
 });
