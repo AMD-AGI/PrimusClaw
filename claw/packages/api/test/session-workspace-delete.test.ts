@@ -1122,17 +1122,17 @@ test("a listing that never answers ends a walk of several walkers at its deadlin
   // The clock is the test's own and stands still, so that the others have reached
   // everything they can before the hang is cut, on any runner: the deadline then
   // arrives only as the abort of the call, which is a second away at the soonest
-  // (the least a call is given), against the client's own timeout of thirty.
+  // (the least a call is given). No bound on the time it takes: a walk that did
+  // not abort the call would be answered by the stub's own timeout, thirty seconds
+  // on, as an error the client raises, and the walk would reject instead of
+  // returning below.
   const now = 1_700_000_000_000;
   t.mock.method(Date, "now", () => now);
   const keys = manyDirectories(40, 4);
   const s3 = stubStallingS3(keys, { onListing: 6, capMs: 30_000 });
-  const started = performance.now();
 
   const outcome = await deleteSessionWorkspaceObjects("u-1", "sess-abc", now + 1_000, { walkers: 4 });
 
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed < 20_000, `the walk returned ${Math.round(elapsed)} ms in, at its deadline and not at the client's timeout`);
   assert.equal(s3.stalled, 1);
   assert.equal(outcome.complete, false);
   assert.equal(outcome.failed, 0, "a call the walk cut off is not an object that refused to go");

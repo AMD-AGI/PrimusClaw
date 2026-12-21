@@ -89,8 +89,8 @@ function resolveStuckAfterSec(): number {
  * silence this ends. Measured on production, a retention batch of 343 sessions
  * left 114 of them with files still in the bucket thirty hours after the client
  * was told they were gone, every one of them `budget` with no failure on record,
- * each a few thousand to thirty thousand objects in thousands of directories,
- * and nothing said so.
+ * each a few thousand to thirty thousand objects, most of them in thousands of
+ * directories, and nothing said so.
  *
  * Six hours by default: far past what a healthy sweep needs for a retention
  * batch, and inside the day in which somebody can still act on it, which is to
@@ -184,12 +184,12 @@ export const CLEANUP_CONCURRENCY = envInt("SESSION_CLEANUP_CONCURRENCY", 4, { mi
  * flight, 54 with eight and 69 with sixteen, the latency of each staying about
  * the same (a mean of 135 to 148 milliseconds). Four lanes of four is sixteen in
  * flight, the top of what was measured and about 2.8 times the listings a second
- * of four lanes of one; one is the walk this had before. At most eight, so that eight lanes
- * of eight stay inside the pool of 256 sockets that every request handler
- * shares: the deletes of a session are capped at sixteen however many walk it,
- * and the listings are what this adds.
+ * of four lanes of one; one is the walk this had before. At most four, so that
+ * eight lanes of four listings and sixteen deletes are 160 of the 256 sockets
+ * that every request handler shares: the deletes of a session are capped at
+ * sixteen however many walk it, and the listings are what this adds.
  */
-export const CLEANUP_WALKERS = envInt("SESSION_CLEANUP_WALK_CONCURRENCY", 4, { min: 1, max: 8 });
+export const CLEANUP_WALKERS = envInt("SESSION_CLEANUP_WALK_CONCURRENCY", 4, { min: 1, max: 4 });
 
 /** How many failed attempts make a pending deletion worth reporting as stuck. */
 const STUCK_MIN_ATTEMPTS = 3;
@@ -298,13 +298,12 @@ export async function sweepSessionCleanups(
   // Every lane is waited for, including after one has thrown: this returns, and
   // the leader lock is let go, only once nothing it started is still running --
   // a lane left running behind a rejected pass would be a second holder.
-  const lanes = await Promise.allSettled(
-    Array.from({ length: Math.max(1, Math.min(concurrency, due.length)) }, lane),
-  );
-  const failed = lanes.find((l): l is PromiseRejectedResult => l.status === "rejected");
+  const laneCount = Math.max(1, Math.min(concurrency, due.length));
+  const settled = await Promise.allSettled(Array.from({ length: laneCount }, lane));
+  const failed = settled.find((l): l is PromiseRejectedResult => l.status === "rejected");
   if (failed) throw failed.reason;
   logger.info(
-    { due: due.length, attempted, finished, lanes: concurrency, walkers: CLEANUP_WALKERS },
+    { due: due.length, attempted, finished, lanes: laneCount, walkers: CLEANUP_WALKERS },
     "session_cleanup.pass_complete",
   );
   return finished;
@@ -489,8 +488,9 @@ export async function runCleanupSweep(lease?: LeaderLease): Promise<void> {
         ? "session_cleanup.stuck (a session reported as deleted still has files, a sandbox "
           + "handle or a tombstone outstanding, and retrying is not fixing it)"
         : "session_cleanup.stuck (a session reported as deleted still has files, a sandbox "
-          + "handle or a tombstone outstanding after overdueSec: the sweep is working on "
-          + "it, but not as fast as deletions arrive; session_cleanup.backlog is the queue)",
+          + "handle or a tombstone outstanding after overdueSec: it is queued or being worked "
+          + "on, and the sweep is not draining deletions as fast as they arrive; "
+          + "session_cleanup.backlog is the queue)",
     );
   }
   const backlog = await cleanupBacklog();

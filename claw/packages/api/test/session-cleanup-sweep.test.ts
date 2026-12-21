@@ -636,16 +636,26 @@ test("the sweep hands every session's walk several directories to list at once",
   assert.deepEqual(asked, [CLEANUP_WALKERS]);
 });
 
-test("the pass says how many lanes and walkers it ran with", async () => {
+test("the pass says how many lanes it started and how many walkers each had", async () => {
+  // The lanes it started, not the number it is allowed: with one session due only
+  // one lane runs, and a line that said four would be read as four sessions
+  // being worked on at once.
   healthyPorts();
   withPending([{ session_id: "s-1", user_id: "u-1", cleanup_attempts: 0 }]);
+  const few = await captureLogLines(() => sweepSessionCleanups(), "session_cleanup.pass_complete");
+  const one = few.find((line) => line.msg === "session_cleanup.pass_complete");
+  assert.ok(one, "the pass is reported");
+  assert.equal(one.lanes, 1);
+  assert.equal(one.walkers, CLEANUP_WALKERS);
 
-  const lines = await captureLogLines(() => sweepSessionCleanups(), "session_cleanup.pass_complete");
-
-  const pass = lines.find((line) => line.msg === "session_cleanup.pass_complete");
-  assert.ok(pass, "the pass is reported");
-  assert.equal(pass.lanes, CLEANUP_CONCURRENCY);
-  assert.equal(pass.walkers, CLEANUP_WALKERS);
+  dbStub?.restore();
+  withPending(Array.from({ length: CLEANUP_CONCURRENCY + 2 }, (_, i) => (
+    { session_id: `s-${i}`, user_id: "u-1", cleanup_attempts: 0 }
+  )));
+  const many = await captureLogLines(() => sweepSessionCleanups(), "session_cleanup.pass_complete");
+  const full = many.find((line) => line.msg === "session_cleanup.pass_complete");
+  assert.ok(full, "the pass is reported");
+  assert.equal(full.lanes, CLEANUP_CONCURRENCY, "with more due than it may take on at once, every lane it is allowed");
 });
 
 test("a deletion that is only slow is reported as overdue, not as failing", async () => {
