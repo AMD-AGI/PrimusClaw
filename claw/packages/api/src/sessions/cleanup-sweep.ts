@@ -16,8 +16,12 @@
  * this file ends with a report nobody wants to need: once the client is told
  * "deleted" before the files are gone, a cleanup that can never finish is
  * invisible unless something says so. On a working cluster the pending set is
- * empty between ticks, so a row that stays in it is a real fault and not a
- * backlog -- which is exactly the property that makes the alert worth having.
+ * empty between ticks, which is what makes a row that keeps failing worth an
+ * alert -- but it is not always empty: a retention pass can delete hundreds of
+ * sessions at once, and a pass finishes about one of them. A queue draining at
+ * that speed is not a fault, so the alert waits for a row to have been tried and
+ * to have failed (see {@link stuckCleanups}), and a separate, quieter line says
+ * when the queue is longer than a pass can take (see {@link cleanupBacklog}).
  */
 import pino from "pino";
 
@@ -84,13 +88,33 @@ function resolveStuckAfterSec(): number {
  * Half a tick, so that a pass which spends all of it still leaves the rest of the
  * chain the other half, and derived rather than named so it follows a deployment
  * that changes the tick. What the bound costs is deletions deferred to the next
- * pass, which is what the pending set is for.
+ * pass, which is what the pending set is for. Exported for the test that moves a
+ * pass's clock against it.
  */
-const SWEEP_BUDGET_MS = envInt(
+export const SWEEP_BUDGET_MS = envInt(
   "SESSION_CLEANUP_SWEEP_BUDGET_MS",
   Math.max(1, Math.floor(TASK_SWEEPER_TICK_MS / 2)),
   { min: 1 },
 );
+
+/**
+ * The least a pass leaves for one more session before it stops taking them.
+ *
+ * A session handed the dregs of a pass cannot get as far as its first delete:
+ * the walk lists a directory at a time, and a tree ten levels deep takes more
+ * than a second to reach a file. That is not a failed cleanup, but it is
+ * recorded as one -- an attempt counted, a backoff set -- because from the
+ * outside "ran out of clock before the files" and "could never reach the files"
+ * are the same outcome. Not starting it is the only way to tell them apart.
+ *
+ * Ten seconds, or the whole budget where that is smaller, so that a deployment
+ * with a short tick still takes sessions at all; see the first-session rule in
+ * {@link sweepSessionCleanups}. Exported for the test that pins that boundary.
+ */
+export const MIN_SESSION_SLICE_MS = Math.min(10_000, SWEEP_BUDGET_MS);
+
+/** How many failed attempts make a pending deletion worth reporting as stuck. */
+const STUCK_MIN_ATTEMPTS = 3;
 
 /** A deletion this pass has to finish. */
 interface PendingCleanup {
@@ -152,8 +176,14 @@ export async function sweepSessionCleanups(lease?: LeaderLease): Promise<number>
       );
       break;
     }
+    // A session is started only with a slice worth having, except the first of
+    // the pass: that one gets whatever there is, so that a budget no larger than
+    // the slice cannot leave the whole queue unvisited, and a pass that was
+    // descheduled between computing its deadline and starting is not a pass
+    // that did nothing. Whatever this stops before is untouched -- still
+    // `pending`, no attempt counted -- and is the first the next pass takes.
     const left = deadline - Date.now();
-    if (left <= 0) break;
+    if (attempted === 0 ? left <= 0 : left < MIN_SESSION_SLICE_MS) break;
     attempted += 1;
     // No platform key: there is no caller to take one from, and nothing here
     // needs one. The compute side is Brain's, reached through the parked
@@ -192,17 +222,24 @@ export interface StuckCleanups {
  * sample: two queries would let the number and the session it names disagree,
  * and the number on its own says nothing an operator can start from.
  *
- * Only rows that have been tried, which is the same as rows that got nowhere:
- * an attempt is counted for a cleanup that failed and for one whose clock ran
- * out before it had reached the files, and withheld only from one that was
- * in the files when the clock stopped. So a deletion that can never finish
- * accumulates attempts and arrives here however many passes it takes, while a
- * session merely too large for one pass does not.
+ * Only rows that have been tried {@link STUCK_MIN_ATTEMPTS} times, which is the
+ * same as rows that got nowhere: an attempt is counted for a cleanup that failed
+ * and for one whose clock ran out before it had reached the files, and withheld
+ * only from one that was in the files when the clock stopped. So a deletion that
+ * can never finish accumulates attempts and arrives here however many passes it
+ * takes, while a session merely too large for one pass does not.
  *
- * What the count excludes is the row the upgrade backfilled and the sweep has
- * not reached yet -- a queue draining at a batch a tick, all of it older than
- * any threshold, and reporting it would make the first hour after an upgrade a
- * page about sessions deleted last year that are being dealt with as designed.
+ * Three rather than one because a single attempt proves little: one pass can
+ * lose a race with the clock, a restart or a store that blinked, and nothing
+ * has yet been retried. The backoff is a minute and then two, so a row that is
+ * really failing has its three attempts within minutes of being first tried --
+ * far inside the threshold above, so nothing real is reported later for it.
+ *
+ * What the count excludes is the row a retention pass or the upgrade backfill
+ * put in the queue and the sweep has not reached, or has tried once -- a queue
+ * draining at about a session a tick, all of it older than any threshold, and
+ * reporting it would make the hours after one such pass a page about sessions
+ * that are being dealt with as designed.
  *
  * @returns the report, or null when every outstanding deletion is recent.
  */
@@ -215,11 +252,11 @@ export async function stuckCleanups(): Promise<StuckCleanups | null> {
             COUNT(*) OVER ()::int AS stuck
        FROM claw_sessions
       WHERE cleanup_state = 'pending'
-        AND cleanup_attempts > 0
+        AND cleanup_attempts >= $2::int
         AND deleted_at < NOW() - ($1::int * INTERVAL '1 second')
       ORDER BY deleted_at
       LIMIT 1`,
-    [STUCK_AFTER_SEC],
+    [STUCK_AFTER_SEC, STUCK_MIN_ATTEMPTS],
   );
   const row = r.rows[0] as {
     session_id: string;
@@ -238,8 +275,50 @@ export async function stuckCleanups(): Promise<StuckCleanups | null> {
   };
 }
 
+/** More deletions are due than one pass takes on. */
+export interface CleanupBacklog {
+  /** How many pending deletions are due now. */
+  due: number;
+  /** How long the one that has been due longest has been due. */
+  oldestDueSec: number;
+}
+
 /**
- * One pass: finish what is due, then say whether anything is stuck.
+ * Say how long the queue is, when it is longer than one pass takes on.
+ *
+ * The other half of {@link stuckCleanups}: that one says a row is failing, this
+ * one says the rows are merely waiting. A retention pass deletes hundreds of
+ * sessions in a minute and the sweep finishes about one a pass, so for hours the
+ * pending set is long and none of it is wrong -- which is what an operator
+ * reading a stuck report has to be able to tell from a deletion that is. The
+ * count is of what is due and not of everything pending: a row waiting out its
+ * backoff is not in the queue, it is in the stuck report.
+ *
+ * Counted over the same predicate as the scan, so "due" means what the next
+ * pass will select from, and in one statement with the age for the reason the
+ * stuck report's is.
+ *
+ * @returns the queue, or null when one pass can take all of it.
+ */
+export async function cleanupBacklog(): Promise<CleanupBacklog | null> {
+  const r = await db.query(
+    `SELECT COUNT(*)::int AS due,
+            COALESCE(
+              EXTRACT(EPOCH FROM (NOW() - MIN(COALESCE(cleanup_next_at, deleted_at))))::int,
+              0
+            ) AS oldest_due_sec
+       FROM claw_sessions
+      WHERE cleanup_state = 'pending'
+        AND (cleanup_next_at IS NULL OR cleanup_next_at <= NOW())`,
+  );
+  const row = r.rows[0] as { due: number; oldest_due_sec: number } | undefined;
+  if (!row || !(row.due > CLEANUP_BATCH)) return null;
+  return { due: row.due, oldestDueSec: row.oldest_due_sec };
+}
+
+/**
+ * One pass: finish what is due, then say whether anything is stuck, and whether
+ * the rest is only waiting its turn.
  *
  * The report comes after the work so that a deletion this pass has just
  * completed is not reported as outstanding, and it runs whether or not the pass
@@ -249,10 +328,20 @@ export async function stuckCleanups(): Promise<StuckCleanups | null> {
 export async function runCleanupSweep(lease?: LeaderLease): Promise<void> {
   await sweepSessionCleanups(lease);
   const stuck = await stuckCleanups();
-  if (!stuck) return;
-  logger.error(
-    { ...stuck, thresholdSec: STUCK_AFTER_SEC },
-    "session_cleanup.stuck (a session reported as deleted still has files, a sandbox "
-    + "handle or a tombstone outstanding, and retrying is not fixing it)",
-  );
+  if (stuck) {
+    logger.error(
+      { ...stuck, thresholdSec: STUCK_AFTER_SEC },
+      "session_cleanup.stuck (a session reported as deleted still has files, a sandbox "
+      + "handle or a tombstone outstanding, and retrying is not fixing it)",
+    );
+  }
+  const backlog = await cleanupBacklog();
+  if (backlog) {
+    logger.warn(
+      { ...backlog, batch: CLEANUP_BATCH, budgetMs: SWEEP_BUDGET_MS },
+      "session_cleanup.backlog (more deletions are due than one pass takes on, so they "
+      + "are queued behind each other and draining; session_cleanup.stuck is the line "
+      + "that means one of them is failing)",
+    );
+  }
 }

@@ -54,6 +54,12 @@ type CreateRequest struct {
 	AvoidNodes string
 	// Privileged asks SaFE for a privileged sandbox container.
 	Privileged bool
+	// DockerInPod asks SaFE for a Docker endpoint in the sandbox.
+	DockerInPod bool
+	// DockerDaemonAllowed marks the Workload for the Docker daemon SaFE runs for
+	// Docker in Pod in a workspace without external capacity. It is set when the
+	// caller holds the privileged verb on the workspace.
+	DockerDaemonAllowed bool
 	// Image replaces the template image when set.
 	Image string
 	// CPU, Memory and EphemeralStorage replace the template quantities when set.

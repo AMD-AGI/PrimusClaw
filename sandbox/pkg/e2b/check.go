@@ -73,6 +73,9 @@ const workspaceMetadata = metadataPrefix + "workspace"
 // privilegedMetadata "true" requests a privileged sandbox for an identity-key create.
 const privilegedMetadata = metadataPrefix + "privileged"
 
+// dockerInPodMetadata "true" requests a Docker endpoint in the sandbox.
+const dockerInPodMetadata = metadataPrefix + "docker-in-pod"
+
 // ownerUserMetadata is the owner user id shown to a system-admin listing.
 const ownerUserMetadata = metadataPrefix + "owner-user-id"
 
@@ -442,6 +445,7 @@ var callerMetadataKeys = map[string]struct{}{
 	"workspace":       {},
 	"privileged":      {},
 	"mounts":          {},
+	"docker-in-pod":   {},
 }
 
 // reservedMetadataKeys are assigned by the platform under agent-sandbox.io/.
@@ -796,7 +800,7 @@ func metadataMatch(md, want map[string]string) bool {
 
 // requestDigest is a digest of the create inputs a replay must repeat: the
 // image, resources and topology, the workload labels, node labels, priority
-// and async mode, privileged, the mounts, and the env names. Empty resources
+// and async mode, privileged, Docker in Pod, the mounts, and the env names. Empty resources
 // and topology count as absent.
 func requestDigest(body CreateBody, extras workloadExtras) string {
 	resources, topology := body.Resources, body.Topology
@@ -822,8 +826,11 @@ func requestDigest(body CreateBody, extras workloadExtras) string {
 		Async      bool              `json:"async,omitempty"`
 		Privileged bool              `json:"privileged,omitempty"`
 		EnvNames   []string          `json:"envNames,omitempty"`
-		Mounts     []Mount           `json:"mounts,omitempty"`
-	}{body.Image, resources, topology, extras.labels, extras.nodeLabels, extras.priority, extras.async, body.wantsPrivileged(), envNames, mounts})
+		// After the fields above, so a create without them keeps the digest it had.
+		DockerInPod bool    `json:"dockerInPod,omitempty"`
+		Mounts      []Mount `json:"mounts,omitempty"`
+	}{body.Image, resources, topology, extras.labels, extras.nodeLabels, extras.priority, extras.async, body.wantsPrivileged(), envNames,
+		body.wantsDockerInPod(), mounts})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }

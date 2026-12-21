@@ -15,6 +15,56 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- `@primusclaw/personal-agent`: a permission request that an agent on the person's machine pushed (a terminal's question to approve a command, for one) and that quiet hours or a pause held back was dropped without a word when it had run out by the time the held notices were released: the person never learned that a terminal had waited on them. It is now told in one line, in the person's language, when the held notices are released: how many ran out, who asked last, and, for a terminal's, that the terminal may still be asking and is where to answer. A request still valid at that point is its card, as before. Needs nothing of Claw or the connector.
+- `@primusclaw/personal-agent`: while a message the person sent waits for a confirmation dialog on the terminal, the line that says so (in the live view and in the chat; the floating status keeps its short one) now says that a message cannot answer the dialog, how to answer it (the approval card if there is one, otherwise in the terminal) and that their message is sent once it is answered. It used to say only what the dialog asks. Needs nothing of Claw; the connector's `terminal_dialog` reason is what makes it appear.
+
+### Changed
+
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-runtime`: a person who writes to the assistant, or presses a button in their 1:1 chat, in quiet hours is in the conversation: the approvals held for them (a task's, a terminal's or another agent's permission request, and the end of such a request, so that a card is not left saying it waits) are delivered at once, and the release sweep does the same for one that is held while they are writing. Everything else held, and everything held under `/pause`, waits as before, and quiet hours are not changed otherwise: an approval that comes while the person is not writing is still held. `/quiet` says so. **Incompatible, in source only:** `HeldEventRepository` gets `takeHeldWhere` and `ProactiveHold` (the router's view of quiet hours, built by the runtime) gets `releaseApprovals`, both required, so code that implements either itself must add it; this repository has one implementation of each, in the runtime, and no plugin port of `src/plugins/` changes. Needs nothing of Claw or the connector.
+
+## 0.15.10
+
+A patch release over [0.15.9](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.9). It carries three changes. A person can sign in with their Microsoft account in their 1:1 chat with the bot, and a file in a message they forward is read as them (#1044): **this release ships it disabled**, nothing is asked, posted or said until `TEAMS_GRAPH_ENABLED` is turned on, and no deployment needs to change anything. The source card of a documentation page that Claw's router cites from a platform knowledge skill is labelled "Documentation" instead of "Source" (#1082). A message whose text holds an angle-bracket placeholder such as `<registry>` shows the cards of its sources, where it showed none (#1084).
+
+**Connector:** nothing is needed. **Claw:** nothing is needed to run this worker. The "Documentation" label is seen only for a `doc` source, which `claw-v0.7.7` is the first Claw to send (a worker of 0.15.9 shows it as "Source"). The placeholder rule is the one `claw-v0.7.8` applies in its API: that Claw is the first to send the sources of a message whose text holds a placeholder. The Microsoft sign-in needs nothing of Claw or the connector, and its ingress change is described under Changed.
+
+**Incompatible:** none. The exports only grow: the optional `Surface.delegated` (`DelegatedAccess`) and the new `securityEvent` member of `ConnectContext`, which the runtime gives a surface adapter (an adapter implements nothing new for it).
+
+### Added
+
+- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent-teams`: a person can sign in with their Microsoft account in
+  their 1:1 chat with the bot (`/graph signin`, which posts Teams' own sign-in card) and sign out again (`/graph signout`; `/unlink` clears it too and says
+  whether it did). The sign-in goes through the Azure Bot's OAuth connection and the Bot Framework token service: the worker asks the service for the person's
+  token each time it needs one and keeps none, and the bot's own identity does not change. Off by default: nothing is asked, posted or said until
+  `TEAMS_GRAPH_ENABLED` is on (it needs `OUTBOUND_MODE=direct` and `TEAMS_GRAPH_CONNECTION`; `TEAMS_TOKEN_SERVICE_URL`, when unset, defaults to the public token service).
+  Three security events are added, with ids and an outcome and never a token or a name: `graph_signin` (recorded here), `graph_file_read` and
+  `graph_access_denied` (for the reads that come with later changes). With it on, `/help` in a 1:1 chat says how to revoke the sign-in. (#1044)
+- `@primusclaw/personal-agent-teams`: with the sign-in on, a file in a message the person forwards to the bot in their 1:1 chat is read as them. The
+  `<attachment id>` Teams leaves in the forward (until now dropped without a word) is matched, through Graph (the original message, `Chat.Read`), to the
+  file it stood for, and the file is read through the shares API (`Files.Read.All`): the forwarded text names it (`[file: name]`) and it comes with the
+  message as a file, through the same type allowlist and 25 MB cap as any sent file; one that is refused is said not to be passed on, with the reason
+  (`[file not passed on: name, reason]`). A person who is not signed in gets the sign-in card, and the message goes on by itself once they have signed in
+  (held in memory only, up to five of one person's, in the order they came, for ten minutes; `/graph signout` and `/unlink` drop it, and a restart of the worker loses it: the card says to forward it again). Every Graph request is a GET, nothing is read in a group
+  chat, and the token is asked for at the token service at each use. `/graph signin` says "already signed in" only when Graph accepts the token the service holds (`GET /me`, which needs the connection to grant `User.Read` besides `Chat.Read` and `Files.Read.All`; a 403 there is said as a missing permission); one Graph refuses is cleared and a new sign-in card is posted. At most 1000 people have messages waiting for a sign-in, and at most five messages one person; a sender or a sixth message beyond that is told and goes on without its files. `graph_file_read` and `graph_access_denied` record the outcomes with ids and a reason.
+  Needs nothing of Claw or the connector.
+  A channel adapter can offer such a sign-in through the new optional `Surface.delegated` (`DelegatedAccess`), and `ConnectContext` gives a surface
+  `securityEvent`. Needs nothing of Claw or the connector. (#1044)
+
+### Changed
+
+- `@primusclaw/personal-agent`: the card of a source of kind `doc`, a page of the platform's documentation that Claw's router cites from a knowledge skill, is labelled "Documentation" (it was the generic "Source", which a kind the worker does not know still gets). (#1082)
+- `@primusclaw/personal-agent-teams-ingress`: the invokes `signin/verifyState` and `signin/tokenExchange` are queued for the worker and answered with an empty
+  200, where they were answered with the empty compose-extension result and not queued. Teams sends them only after a sign-in card, which the bot posts only
+  with `TEAMS_GRAPH_ENABLED` on; a worker with it off reads and drops them. Deploy the ingress with or before the worker that turns the sign-in on. (#1044)
+
+### Fixed
+
+- `@primusclaw/personal-agent`: a message whose text holds an angle-bracket placeholder (`<registry>`, `<id>`), as an answer about commands and paths writes them, showed no source card at all, because the worker read the placeholder as an HTML tag and so the text as one that makes a link, and a text that makes a link cites nothing. A placeholder (a `<` and an ASCII letter, then letters, digits, spaces and `_+-`, then `>`, at most 60 characters, whose first word is not `a` or `area`) is no link now, by the same rule as Claw's API (`claw-v0.7.8`); an address, a markdown link, a closing tag, an HTML tag with an attribute that has a value (`<a href=x>`) and the valueless `<a href>` (a link to the page it is on) still are, and the text is never changed. Needs nothing of Claw: a Claw that sends no sources for such a text still shows no card. (#1084)
+
 ## 0.15.9
 
 A patch release over [0.15.8](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.15.8). The `personal-agent-teams` image now carries the patched `login` and `passwd` packages for CVE-2026-150246, which the pinned `node:26-bookworm-slim` base still ships in its vulnerable build (#1073). Nothing in the four npm packages or the Function package changes but their version.
@@ -85,29 +135,6 @@ A patch release over [0.15.6](https://github.com/AMD-AGI/PrimusClaw/releases/tag
   optional fifth parameter `facts` of `IntentReader.read` and the new types `RequestFacts` and `ListedPerson`, `DECISION_SCENARIOS` and
   `DecisionScenario`, `modelWritten`, `pullsWritten`, the optional fields `decisionModel` and `decisionLive` of `GithubReviewSettings`, and in runtime `SystemOneClient`,
   `DecisionIntentReader`, `intentReaderOf` and `DECISION_MS`. Needs nothing of Claw or the connector, and a gateway that serves System One requests.
-- `@primusclaw/personal-agent`, `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent-teams`: a person can sign in with their Microsoft account in
-  their 1:1 chat with the bot (`/graph signin`, which posts Teams' own sign-in card) and sign out again (`/graph signout`; `/unlink` clears it too and says
-  whether it did). The sign-in goes through the Azure Bot's OAuth connection and the Bot Framework token service: the worker asks the service for the person's
-  token each time it needs one and keeps none, and the bot's own identity does not change. Off by default: nothing is asked, posted or said until
-  `TEAMS_GRAPH_ENABLED` is on (it needs `OUTBOUND_MODE=direct` and `TEAMS_GRAPH_CONNECTION`; `TEAMS_TOKEN_SERVICE_URL` defaults to the public token service).
-  Three security events are added, with ids and an outcome and never a token or a name: `graph_signin` (recorded here), `graph_file_read` and
-  `graph_access_denied` (for the reads that come with later changes). With it on, `/help` in a 1:1 chat says how to revoke the sign-in.
-- `@primusclaw/personal-agent-teams`: with the sign-in on, a file in a message the person forwards to the bot in their 1:1 chat is read as them. The
-  `<attachment id>` Teams leaves in the forward (until now dropped without a word) is matched, through Graph (the original message, `Chat.Read`), to the
-  file it stood for, and the file is read through the shares API (`Files.Read.All`): the forwarded text names it (`[file: name]`) and it comes with the
-  message as a file, through the same type allowlist and 25 MB cap as any sent file; one that is refused is said not to be passed on, with the reason
-  (`[file not passed on: name, reason]`). A person who is not signed in gets the sign-in card, and the message goes on by itself once they have signed in
-  (held in memory only, up to five of one person's, in the order they came, for ten minutes; `/graph signout` and `/unlink` drop it, and a restart of the worker loses it: the card says to forward it again). Every Graph request is a GET, nothing is read in a group
-  chat, and the token is asked for at the token service at each use. `/graph signin` says "already signed in" only when Graph accepts the token the service holds (`GET /me`, which needs the connection to grant `User.Read` besides `Chat.Read` and `Files.Read.All`; a 403 there is said as a missing permission); one Graph refuses is cleared and a new sign-in card is posted. At most 1000 people have messages waiting for a sign-in, and at most five messages one person; a sender or a sixth message beyond that is told and goes on without its files. `graph_file_read` and `graph_access_denied` record the outcomes with ids and a reason.
-  Needs nothing of Claw or the connector.
-  A channel adapter can offer such a sign-in through the new optional `Surface.delegated` (`DelegatedAccess`), and `ConnectContext` gives a surface
-  `securityEvent`. Needs nothing of Claw or the connector.
-
-### Changed
-
-- `@primusclaw/personal-agent-teams-ingress`: the invokes `signin/verifyState` and `signin/tokenExchange` are queued for the worker and answered with an empty
-  200, where they were answered with the empty compose-extension result and not queued. Teams sends them only after a sign-in card, which the bot posts only
-  with `TEAMS_GRAPH_ENABLED` on; a worker with it off reads and drops them. Deploy the ingress with or before the worker that turns the sign-in on.
 
 ### Fixed
 

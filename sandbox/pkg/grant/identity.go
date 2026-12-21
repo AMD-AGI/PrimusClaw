@@ -50,6 +50,23 @@ func (s *Service) CheckPrivileged(ctx context.Context, tok identity.Token, ws st
 	return nil
 }
 
+// HoldsPrivileged reports whether the subject may run privileged sandboxes in workspace ws.
+// With workspace SAR off, or an authorization client that cannot review it, it reports false.
+func (s *Service) HoldsPrivileged(ctx context.Context, tok identity.Token, ws string) (bool, error) {
+	if !s.reviewOwner {
+		return false, nil
+	}
+	az, ok := s.authz.(PrivilegedAuthorizer)
+	if !ok {
+		return false, nil
+	}
+	allowed, err := az.CanUsePrivileged(ctx, tok, ws)
+	if err != nil {
+		return false, membershipErr(err, ws)
+	}
+	return allowed, nil
+}
+
 // ownerToken introspects a delegated platform key and requires its subject to be userID.
 func (s *Service) ownerToken(ctx context.Context, platformKey, userID string) (identity.Token, error) {
 	if s.identity == nil {

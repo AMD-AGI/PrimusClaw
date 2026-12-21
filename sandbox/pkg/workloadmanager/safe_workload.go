@@ -5,7 +5,9 @@ package workloadmanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +65,12 @@ const (
 	privilegedWorkloadAnnotation = "primus-safe.workload.privileged"
 	// hostPathReadWriteAnnotation lists, as a JSON array, the host paths SaFE mounts read-write.
 	hostPathReadWriteAnnotation = "primus-safe.workload.hostpath.readwrite"
+	// dockerInPodAnnotation "true" asks SaFE for a Docker endpoint in the sandbox.
+	dockerInPodAnnotation = "primus-safe.workload.docker.in.pod"
+	// dockerInPodAuthorizedAnnotation "true" marks a Workload whose owner holds the
+	// privileged verb, which the Docker daemon of Docker in Pod takes. SaFE admission
+	// checks the verb for the asserted user.
+	dockerInPodAuthorizedAnnotation = "primus-safe.workload.docker.in.pod.authorized"
 	// excludedNodesLabel and specifiedNodesLabel are the SaFE customer labels
 	// naming the nodes a Workload avoids and prefers, space-separated.
 	excludedNodesLabel  = "excluded-nodes"
@@ -209,11 +217,15 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
 	}
+	if req.DockerInPod && ci.Spec.Template != nil && ci.Spec.Template.EgressControl {
+		return nil, fmt.Errorf("%w: template %s has egress control, which Docker in Pod is not available with", e2b.ErrCreateRefused, req.TemplateID)
+	}
 	// SaFE copies the Workload name into the session-id annotation. EnvD accepts
 	// a token only when that annotation equals the E2B sandbox id.
 	name := req.SandboxID
-	// SaFE admits a privileged Workload only on the claims of an identity assertion.
-	if c.attestWorkloads || req.OwnerKey || req.Privileged {
+	// SaFE admits a privileged Workload, and one marked for the Docker daemon, only on
+	// the claims of an identity assertion.
+	if c.attestWorkloads || req.OwnerKey || req.Privileged || req.DockerDaemonAllowed {
 		gpus := effectiveGPUs(req, ci)
 		if req.Cluster != nil {
 			gpus = int(req.Cluster.TotalGPUs())
@@ -240,8 +252,8 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 		if secretName != "" {
 			_ = c.deleteSigningSecret(context.WithoutCancel(ctx), secretName)
 		}
-		if mountsRefused(req, err) {
-			return nil, fmt.Errorf("%w: workload %s: %s", e2b.ErrCreateRefused, name, err.Error())
+		if deniedByAdmission(err) {
+			return nil, fmt.Errorf("%w: workload %s: %v", e2b.ErrCreateRefused, name, err)
 		}
 		return nil, fmt.Errorf("create workload: %w", err)
 	}
@@ -840,6 +852,23 @@ func (c *SafeWorkloadCreator) waitRunning(ctx context.Context, name, workspace s
 // workloadRefusalLimit bounds the refusal text returned to the caller.
 const workloadRefusalLimit = 1024
 
+// deniedByAdmission reports whether err is an admission webhook of the cluster
+// denying the Workload with 400, 403 or 422. The same Workload is denied the
+// same way on every create. A webhook that answers with another code (429, or
+// a 5xx) is saying try again.
+func deniedByAdmission(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	switch status.Status().Code {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity:
+		message := status.Status().Message
+		return strings.Contains(message, "admission webhook") && strings.Contains(message, "denied the request")
+	}
+	return false
+}
+
 // workloadRefusal is the API server's refusal of the sandbox Pod, as the
 // sandbox controller published it (SandboxPodCreateRefusedPrefix) and SaFE
 // copied it onto the Workload status or a condition, or "" when there is none.
@@ -1330,6 +1359,12 @@ func workloadObjectAnnotations(req e2b.CreateRequest, ci *runtimev1alpha1.CodeIn
 		encoded, _ := json.Marshal(readWrite)
 		annotations[hostPathReadWriteAnnotation] = string(encoded)
 	}
+	if req.DockerInPod {
+		annotations[dockerInPodAnnotation] = "true"
+		if req.DockerDaemonAllowed {
+			annotations[dockerInPodAuthorizedAnnotation] = "true"
+		}
+	}
 	// A preferred node list never leaves a sandbox pending when the nodes are
 	// full or not in the workspace.
 	if placed {
@@ -1586,18 +1621,6 @@ func readWriteMounts(mounts []e2b.Mount) []string {
 		}
 	}
 	return out
-}
-
-// mountsRefused reports whether SaFE's admission webhook denied the Workload
-// of a create with mounts, which answers a mount outside what the workspace
-// declares. An error of the API server itself (authorization, a malformed
-// object, unavailability) is not a refusal.
-func mountsRefused(req e2b.CreateRequest, err error) bool {
-	if len(req.Mounts) == 0 || !(apierrors.IsForbidden(err) || apierrors.IsBadRequest(err) || apierrors.IsInvalid(err)) {
-		return false
-	}
-	message := err.Error()
-	return strings.HasPrefix(message, "admission webhook ") && strings.Contains(message, " denied the request")
 }
 
 // templateHostPaths returns host paths SaFE mounts at the same path.

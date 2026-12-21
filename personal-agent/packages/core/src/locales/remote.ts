@@ -8,6 +8,16 @@
  */
 import { defineCatalog } from "./catalog.js";
 
+/**
+ * What a person is told while their message waits for a confirmation dialog on the terminal: it is the terminal's to answer, a
+ * message cannot (it is typed in only once the dialog is gone), and how to answer it. The card is named as a way only "if there
+ * is one": a request the connector could not put on a card has none.
+ */
+const DIALOG_WAITS = {
+  en: "⏳ The terminal is waiting for your confirmation, which a message here cannot answer: use its approval card if there is one, otherwise answer in the terminal; your message is sent afterwards.",
+  zh: "⏳ 终端在等你确认，在这里发消息答不了它：有审批卡就点卡片，没有就到终端里答；答完后，你的消息会自动发过去。",
+};
+
 /** Every fixed sentence of a remote-agent card or line. */
 export const remoteText = defineCatalog({
   en: {
@@ -210,8 +220,8 @@ ${p.quoted}`,
     unattendedNote: "Unattended: runs without asking for approval",
     noAsk: (p: { name: string }) =>
       `⚠️ This terminal is in ${p.name} mode: what you send from here runs at once, with no approval card.`,
-    dialogAsks: (p: { what: string }) => `⏳ The terminal is waiting for your confirmation: ${p.what}`,
-    dialogAsksBare: "⏳ The terminal is waiting for your confirmation",
+    dialogAsks: (p: { what: string }) => `${DIALOG_WAITS.en} It asks: ${p.what}`,
+    dialogAsksBare: DIALOG_WAITS.en,
     rowUnreadable:
       "ℹ️ Claude Code's session record for this terminal cannot be read, so the connector recognizes the session only by the name on its input box, and a confirmation on the screen hides it. Exit Claude Code there and reopen this conversation with `claude --resume`: then it is recognized reliably.",
     noTextOutput: "Done. There was no text output.",
@@ -415,8 +425,8 @@ ${p.quoted}`,
     unsolicitedOwn: (p) => `**${p.label}**，自己说的：`,
     unattendedNote: "⚠️ 无人值守：执行前不会请求批准",
     noAsk: (p) => `⚠️ 这个终端是 ${p.name} 模式：手机发的指令会直接执行，不会再弹审批卡。`,
-    dialogAsks: (p) => `⏳ 终端在等你确认：${p.what}`,
-    dialogAsksBare: "⏳ 终端在等你确认",
+    dialogAsks: (p) => `${DIALOG_WAITS.zh}它问的是：${p.what}`,
+    dialogAsksBare: DIALOG_WAITS.zh,
     rowUnreadable:
       "ℹ️ 这个终端里 Claude Code 的会话登记读不出来，连接器只能靠输入框上的会话名认出它，终端弹出确认时就认不出了。在终端里退出 Claude Code，再用 `claude --resume` 重新打开这段会话，之后就能稳定识别。",
     noTextOutput: "完成了，没有文字输出。",

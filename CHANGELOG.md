@@ -558,8 +558,20 @@ release version, and its `appVersion` stays `latest`.
   and ask assertions for `agent-sandbox-admission` with detail type `agent-sandbox-workload`. A client of that name
   already registered has its secret rotated. An existing Secret with a `client_id` is kept. The identity provider may
   run in another cluster. No peer version is needed.
+- Sandbox: an E2B create requests a Docker endpoint in the sandbox with `"dockerInPod": true` or metadata
+  `agent-sandbox.io/docker-in-pod: "true"`. The control plane writes the Workload annotation
+  `primus-safe.workload.docker.in.pod`, and `primus-safe.workload.docker.in.pod.authorized` when the caller is a SaFE
+  API key user who holds the `privileged` verb on the workspace. A template of several roles carries both on its one
+  Workload. The `direct` backend refuses the create with `safe_backend_required`, a template with `egressControl`
+  returns `422 sandbox_refused`, and a replay of an idempotency key must repeat the value. It needs a SaFE release
+  that serves these annotations; an older SaFE ignores them. See `sandbox/docs/E2B.md`.
 
 ### Changed
+
+- Sandbox: an E2B create whose SaFE Workload an admission webhook of the cluster denies with 400, 403 or 422 returns
+  `422 sandbox_refused` with the webhook's reason, and the sandbox of an asynchronous create ends with
+  `sandbox_refused: ...`; it was `500 sandbox_create_failed`. Any other failure to create the Workload, a webhook's
+  429 included, stays `500 sandbox_create_failed`. No peer version is needed.
 
 - Claw: the assistant's router prompt, `router-read-v19`. A read the tool catalog keeps from the router (`notForRouter`: the user's API keys
   and secrets by name, a bulk export) is handed to a work item with `work_create` instead of being answered "I cannot read it"; an API
@@ -869,6 +881,63 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw: the assistant's router answers about the user's own live data, and about a change their role refuses, from rules of its own and
+  from the platform knowledge skill's notes. In the 12-20 evaluation after Claw 0.7.8, "my running tasks" was answered with every task of
+  the workspaces the user can see and the names of the other users (3 of 3 tries), a node type's 8 GPUs was said to be a workspace's free
+  GPUs (5 of 6), and a privileged run and a highest-priority run were each started as a work item that sent the user a confirmation card
+  for a request their role is refused (4 of 4). Now (1) the read section (`router-read-v20`) says that "my ..." is the asking user's own
+  (read who the user is with the server's own whoami or self read, filter by that identity, say "none" when none), with other people's
+  names, counts and items left out unless the user asked about them (a group the user names, such as "my team's jobs", is answered as that
+  group); that what is free or left is the remainder the thing's own record reports, never a per-unit figure of a node type; and that a
+  change the user may not make because it needs a permission or role they lack is answered with what it needs, who can grant it and what
+  they can do instead, never started (the rule to call `work_create` before any lookup gives way to it: the user's role is read first, and
+  the item starts only after they confirm); (2) with `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` set, the knowledge section (`router-knowledge-v3`)
+  and the per-message skill list send the router to the skill's index before any lookup of the platform's data and before any change it
+  would start, not only for a how-to question, because the index can carry the skill's notes on that platform's tools (which tool and
+  field, which change needs which grant, the words of its screens). Those names stay in the operator's skill, not in this repository; the
+  router follows a note over its own reading of a tool's description, checks the user's own record for a grant before a change that needs
+  one, and does not send the user to a console screen an entry says does not show a thing. Two costs of (2): a question that needs a
+  lookup reads the index in a step before it (one more model round), and a user who does hold a grant a change needs is asked to confirm
+  in words before the item starts, because the lookup that showed their role closes the turn to starting work. No setting, schema or
+  protocol change. Part (1) applies to every deployment whose router has lookups, with or without a knowledge skill; part (2) only where
+  the setting is on, and a skill with no such notes then costs only the extra step. See `claw/docs/platform-defaults.md`.
+- Claw: a burst of session deletions (a retention pass deletes hundreds at once, and a sweep pass finishes about one) no longer logs
+  `session_cleanup.stuck` for sessions that are only waiting their turn, and one directory with a few hundred objects no longer holds
+  the sweep for ninety seconds. A pass started the last session it had time for with whatever budget was left, which was too little to
+  reach the first file, so the attempt was recorded as a failure and reported half an hour later; it now starts a session only with at
+  least ten seconds of its budget left (the whole budget where that is smaller, and the first session of a pass always starts), and
+  `session_cleanup.stuck` names a deletion only after its third attempt. A new warn line, `session_cleanup.backlog` (`due`,
+  `oldestDueSec`), says when more deletions are due than one pass takes on. The walk of a deleted session's files followed each page of
+  a directory with the continuation token, which the object store this was measured on never answered from the third page of a wide
+  directory (the client's thirty-second timeout, tried three times); it pages with `StartAfter` instead, and every S3 call of a walk
+  that has a deadline is aborted at it and counted as the budget running out, not as a failure. No setting changes and no peer
+  version is needed.
+- Connector: an approval card that nobody answers for an hour is no longer told to its owner as "answered in the terminal", and a dialog left
+  on the terminal once its card is gone is no longer forgotten. The hook that waits for a card was given the card's own hour as its `timeout`,
+  so Claude Code stopped it a moment before the connector's timer ended the card (3599.8 s after the card was made, twice in one day), the
+  connector took a stopped hook for the person's answer, Claw said "answered in the terminal" of a request nobody had answered, and the dialog
+  stood on the screen for 41 hours with nothing to tell anyone. Now: (1) the `timeout` of the `PermissionRequest` hook (Claude Code's and
+  Codex's) is the card's time plus a minute, 3660 s (an earlier release's Claude Code entry in `settings.json` is rewritten at the next start of
+  the connector, a Codex one in `hooks.json` after a self-upgrade or by `hooks install --agent codex`), so the connector's own timer ends the
+  card first (`timeout`, which Claw says as "no longer waiting"); that time now counts from the hook's ask, not from when Claw had the session open; (2) a hook that goes away when its time is up all the same (an entry not
+  rewritten yet, in a Claude Code that read it at its start) is a `timeout` too, and one that goes away sooner (the person's answer interrupted
+  the turn, someone typed where Codex asked, it was killed) says nothing of an answer: the card is `moved_on`, "no longer waiting", and the audit
+  line `approval_withdrawn` says `waited_ms` and, for a hook that went away, `cause: "hook_gone"`; `terminal`, "answered in the terminal", is now
+  said only of a call that ran (`PostToolUse`; Cursor's `afterShellExecution` and `afterMCPExecution`), no longer of a Cursor Ctrl-C or new prompt
+  during its hold (`moved_on`) or of the end of its session (`session_end`); (3) a call that failed (Claude Code's `PostToolUseFailure`, Cursor's `postToolUseFailure`) is
+  `moved_on` as well: it may have been allowed at the terminal and failed after, or failed or been refused without anyone being asked, and the
+  event does not say which; (4) for a conversation open in a tmux pane,
+  a question that stays on its screen for 10 seconds while no card of that conversation waits on the phone (nor the end of one still on its way
+  to Claw, which would count it as unanswered and skip the wait for good) is reported as `activity: "waiting"`
+  (`waiting_for` "permission prompt" or "input needed", `waiting_on` the question in one line, scrubbed as the one a queued message names), until it
+  is gone, so Claw tells the owner after a minute that the terminal waits for them. The pane is read, never typed into, at most every 5 seconds
+  and at most eight panes in a pass (the ones read longest ago first), and not at all with `terminal_input = false`; a registry row that already
+  says `waiting` is not second-guessed. A card ended as `moved_on` is marked by `claw-v0.7.2` or later (an older Claw leaves it as it was, as
+  since 0.3.13); nothing else here needs a newer Claw. Release 0.3.14.
+- Sandbox: an E2B create that the backend answers with its own status and code returns that answer:
+  `400 safe_backend_required`, `400 workspace_required`, `403 namespace_not_admitted` and
+  `503 namespace_admission_unavailable` on the `direct` backend. They returned `500 sandbox_create_failed` with the
+  code in the message. The sandbox record still ends as `sandbox_create_failed: ...`. No peer version is needed.
 - Claw and personal agent: an answer from the platform's knowledge skill reaches the user with its sources far more often. In the 12-19
   evaluation after Claw 0.7.7, 14 of 40 usage answers carried no source: 3 wrote an angle-bracket placeholder (`<registry>/custom/<path>`)
   in a code span, which the API read as an HTML tag and then dropped every source of the message; 2 wrote a markdown link to the

@@ -35,6 +35,7 @@ import { PromptRewinds, type RewindEntry } from "./prompt-rewind.js";
 import { REMOTE_AGENT_LIMITS } from "./protocol.js";
 import { redactText } from "./redact.js";
 import { checkCwd, resolveCwd } from "./roots.js";
+import { lookAtPane, ScreenWatch, type PaneLook } from "./screen-wait.js";
 import { within } from "./statefile.js";
 import { boxName, findPane, tmuxRunner, type PaneLookup } from "./terminal-input.js";
 import { SESSION_ID_RE, localPidDomain, readTerminals, readTerminalsAsync, terminalsDir } from "./terminals.js";
@@ -357,6 +358,10 @@ export interface AttachDeps {
   lookCapMs?: number;
   /** Called when a look the last heartbeat gave up on has answered, so that the next heartbeat tells the phone what it found; it must not throw. */
   onLateLook?: () => void;
+  /** Whether a card of this conversation waits on the phone (approvals.ts): while one does, a question on its screen is not reported as a wait. */
+  cardOut?: (ref: string) => boolean;
+  /** What the pane of a process shows of a question (default: read with the agent's tmux; tests). */
+  screenLook?: (pid: number) => Promise<PaneLook>;
 }
 
 const NO_HOOKS: AdapterHooks = {
@@ -379,8 +384,18 @@ export class AttachSupport {
   private readonly transcripts = new Map<string, string>();
   private readonly localDomain = localPidDomain();
 
+  /** What the screens of the processes that hold conversations show of a question left on them (screen-wait.ts). */
+  private readonly screens: ScreenWatch;
+  /** What {@link screens} said was told, when the conversations were last described: a difference is a reason for a report. */
+  private screenPrint = "";
+
   constructor(readonly agent: AgentConfig, private readonly d: AttachDeps) {
     this.configDir = path.resolve(agent.env.CLAUDE_CONFIG_DIR ?? d.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude"));
+    this.screens = new ScreenWatch({
+      now: () => this.now(),
+      look: (pid) => (d.screenLook ? d.screenLook(pid) : lookAtPane(pid, this.agent.attach?.tmux ?? "tmux")),
+      cardOut: (ref) => d.cardOut?.(ref) ?? false,
+    });
   }
 
   private now(): number { return this.d.now ? this.d.now() : Date.now(); }
@@ -583,7 +598,21 @@ export class AttachSupport {
       within(this.scanBlind().catch(() => null), capMs, null),
       within(this.foreignWrites(live), capMs, new Map<string, number>()),
     ]);
+    await this.lookAtScreens(live, scanned, capMs);
     return this.describe(live, scanned, writes);
+  }
+
+  /**
+   * Read the screens of the processes that hold a conversation open in a tmux pane and whose own word is not "waiting" (screen-wait.ts),
+   * so that {@link describe} can say a question left on one. Not when typing into terminals is off for this agent (`terminal_input = false`):
+   * its panes are not touched. A read that does not answer in `capMs` stands for nothing; the heartbeat does not wait for it.
+   */
+  private async lookAtScreens(live: LiveEntry[] | null, scanned: BlindHolder[] | null, capMs: number): Promise<void> {
+    if (!this.typesIntoTerminals()) return;
+    const panes = new Map<number, string>();
+    for (const e of live ?? []) if (!e.foreign && e.status !== "waiting" && paneHint(e.pid)) panes.set(e.pid, e.sessionId.toLowerCase());
+    for (const b of scanned ?? []) if (b.sessionId !== null && paneHint(b.pid)) panes.set(b.pid, b.sessionId.toLowerCase());
+    await within(this.screens.look(panes), capMs, undefined);
   }
 
   /**
@@ -732,6 +761,7 @@ export class AttachSupport {
    * The one place that says it, so that what a look compares (`summarize`) is what a heartbeat reports.
    */
   private describe(live: LiveEntry[] | null, scanned: BlindHolder[] | null, writes: ReadonlyMap<string, number> = new Map()): Resumable[] {
+    this.screenPrint = this.screens.print();
     // Its own adapters' processes (the groups this connector leads) are no holder.
     const own = new Set(this.d.registry.list().map((r) => r.pgid));
     const blind = scanned === null ? null : scanned.filter((b) => b.pgid === null || !own.has(b.pgid));
@@ -773,6 +803,16 @@ export class AttachSupport {
         if (out.activity === "waiting") {
           const on = this.pendingCall(l.ref);
           if (on) out.waiting_on = on;
+        } else {
+          // A question left on the screen of a process whose registry row does not say that it waits (a subagent's dialog, a row that cannot
+          // be read), once no card of it is out and it has stood for a while (screen-wait.ts): the screen is then the word.
+          const dialog = occupying.filter((e) => !e.foreign).map((e) => this.screens.waiting(e.pid)).find((w) => w !== null);
+          if (dialog) {
+            out.activity = "waiting";
+            out.waiting_for = dialog.permission ? "permission prompt" : "input needed";
+            const on = dialog.summary ? cleanTitle(dialog.summary) : "";
+            if (on) out.waiting_on = on;
+          }
         }
         // (a row of another pid domain does not stop typing: see `terminalPane`)
         if (this.typesIntoTerminals() && holders.some((e) => !e.foreign && paneHint(e.pid))) out.input = "terminal";
@@ -818,7 +858,11 @@ export class AttachSupport {
     // Nothing was written since the last look, and that look saw what the last heartbeat said. (A heartbeat can describe a state
     // between two looks, a conversation resumed and ended again: the files then read as they did at the look before it, and only
     // the comparison with what was reported shows it.)
-    if (!now && print === this.lastPrint && projects === this.lastProjects && !this.relistDue && this.lastSummary === this.reported) return false;
+    // The panes already known are read again (each at most every few seconds): a question that has stood long enough, or is gone, or whose card
+    // ended, is a change of what the phone is shown though no file changed.
+    await within(this.screens.again(), this.blindCheckMs, undefined);
+    const screensChanged = this.screens.print() !== this.screenPrint;
+    if (!now && !screensChanged && print === this.lastPrint && projects === this.lastProjects && !this.relistDue && this.lastSummary === this.reported) return false;
     const first = this.lastPrint === null;
     const looked = print !== this.lastPrint || projects !== this.lastProjects;
     // A new transcript in a project folder inside the roots: a conversation was started there (one a terminal ran and
@@ -939,6 +983,7 @@ export class AttachSupport {
     const hooks = await this.terminalRowsAsync();
     const scanned = await within(this.scanBlind().catch(() => null), this.blindCheckMs, null);
     const all = registry === null ? null : [...hooks, ...registry];
+    await this.lookAtScreens(all, scanned, this.blindCheckMs);
     const items = this.describe(all, scanned, await this.foreignWrites(all));
     return (registry === null ? "unreadable;" : "") + items.map((r) => [r.ref, r.state, r.activity ?? "", r.waiting_for ?? "", r.waiting_on ?? "", r.input ?? ""].join(":")).join(",");
   }

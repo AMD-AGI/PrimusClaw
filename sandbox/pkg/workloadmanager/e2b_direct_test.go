@@ -100,6 +100,7 @@ func TestE2BCreateWithoutSafeRefusesSafeOnlyFields(t *testing.T) {
 		"sealed":     {SigningKeyPEM: "key"},
 		"privileged": {Privileged: true},
 		"mounts":     {Mounts: []e2b.Mount{{Path: "/shared/models"}}},
+		"docker":     {DockerInPod: true},
 		"image":      {Image: "example.invalid/x:1"},
 		"cpu":        {CPU: "2"},
 		"gpus":       {GPUs: &gpus},

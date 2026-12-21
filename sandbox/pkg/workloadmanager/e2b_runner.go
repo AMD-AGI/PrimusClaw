@@ -175,6 +175,8 @@ func safeOnlyField(req e2b.CreateRequest) string {
 		return "a privileged sandbox"
 	case len(req.Mounts) > 0:
 		return "mounts"
+	case req.DockerInPod:
+		return "Docker in Pod"
 	case req.Image != "":
 		return "image"
 	case req.CPU != "" || req.Memory != "" || req.EphemeralStorage != "" ||
