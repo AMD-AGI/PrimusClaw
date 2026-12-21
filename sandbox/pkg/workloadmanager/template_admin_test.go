@@ -385,14 +385,18 @@ func TestTemplateOverrides(t *testing.T) {
 }
 
 // TestTemplateGPUCount checks that the template API stores a spec.gpu.count
-// up to grant.MaxClusterPodGPUs and answers 400 for a larger one.
+// from 0 to grant.MaxClusterPodGPUs and answers 400 for a larger and for a
+// negative one.
 func TestTemplateGPUCount(t *testing.T) {
 	rig := workspaceRig(t)
 	gpu := func(count int) string { return fieldSpec(fmt.Sprintf(`"gpu":{"count":%d},`, count), "") }
 	if w := rig.serveAs("user-1", RoleDefault, http.MethodPost, "/v1/templates", `{"name":"gpus",`+gpu(grant.MaxClusterPodGPUs)+`}`); w.Code != http.StatusCreated {
 		t.Fatalf("create with %d GPUs = %d: %s", grant.MaxClusterPodGPUs, w.Code, w.Body.String())
 	}
-	for _, count := range []int{grant.MaxClusterPodGPUs + 1, math.MaxInt32} {
+	if w := rig.serveAs("user-1", RoleDefault, http.MethodPost, "/v1/templates", `{"name":"no-gpu",`+gpu(0)+`}`); w.Code != http.StatusCreated {
+		t.Fatalf("create with 0 GPUs = %d: %s", w.Code, w.Body.String())
+	}
+	for _, count := range []int{grant.MaxClusterPodGPUs + 1, math.MaxInt32, -1, math.MinInt32} {
 		for _, path := range []string{"/v1/templates", "/v1/templates/stream"} {
 			w := rig.serveAs("user-1", RoleDefault, http.MethodPost, path, `{"name":"bad",`+gpu(count)+`}`)
 			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {

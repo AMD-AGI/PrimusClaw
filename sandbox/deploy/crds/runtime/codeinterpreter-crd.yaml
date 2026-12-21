@@ -191,6 +191,7 @@ spec:
                     count:
                       type: integer
                       default: 1
+                      minimum: 0
                       maximum: 64
                     resourceName:
                       type: string

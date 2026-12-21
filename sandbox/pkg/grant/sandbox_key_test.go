@@ -105,6 +105,43 @@ func TestSandboxKeyLimitUnderConcurrentIssues(t *testing.T) {
 	}
 }
 
+// TestSandboxKeyIssueLeavesNoRecordAfterAFailedStatusUpdate checks that a key
+// whose record could not be made active is removed, also when the request
+// ended while the record was written.
+func TestSandboxKeyIssueLeavesNoRecordAfterAFailedStatusUpdate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	failing := false
+	svc := keyService(t, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if failing {
+				cancel()
+				return errors.New("status update failed")
+			}
+			return cl.SubResource(sub).Update(ctx, obj, opts...)
+		},
+		// A request that ended is refused, as the API server client refuses it.
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	})
+	failing = true
+	_, _, err := svc.IssueSandboxKey(ctx, SandboxKeyRequest{
+		Token: identity.Token{Subject: "u-123", Username: "alice"}, ParentKey: "ak-test", Workspace: "lab",
+	})
+	var op *OpError
+	if !errors.As(err, &op) || op.Status != http.StatusInternalServerError || op.Reason != "grant_status_failed" {
+		t.Fatalf("issue = %v, want 500 grant_status_failed", err)
+	}
+	failing = false
+	if listed, err := svc.ListSandboxKeys(context.Background(), "u-123"); err != nil || len(listed) != 0 {
+		t.Fatalf("%d keys after the failed issue (%v), want none", len(listed), err)
+	}
+}
+
 // TestBeginSandboxChargesAgainAfterAccountRecheck checks the charge of a
 // sandbox whose account passed its quota while the sandbox was charged: it is
 // made again once the account has room, is refused without a further attempt

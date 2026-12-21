@@ -317,8 +317,9 @@ type GPUConfig struct {
 	// +optional
 	Product string `json:"product,omitempty"`
 
-	// Count is the number of GPUs to allocate per sandbox, at most 64.
+	// Count is the number of GPUs to allocate per sandbox, from 0 to 64.
 	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=64
 	Count int `json:"count"`
 

@@ -504,6 +504,26 @@ func (s *Service) Sandbox(ctx context.Context, grantID, role, sandboxID string) 
 	return runtimev1alpha1.GrantSandboxRef{}, opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 }
 
+// CheckPlacement returns nil while the sandbox sandboxID of the record grantID may be placed:
+// the record is usable and the sandbox is not ended. A revoked or expired record is 401, and a
+// sandbox that is ended, or whose record is deleted, is 404 sandbox_not_found.
+func (s *Service) CheckPlacement(ctx context.Context, grantID, sandboxID string) error {
+	g, err := s.get(ctx, grantID)
+	if IsReason(err, "grant_not_found") {
+		return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
+	}
+	if err != nil {
+		return err
+	}
+	if err := usable(g, s.now()); err != nil {
+		return err
+	}
+	if ref, idx := findSandbox(g, sandboxID); idx < 0 || ref.State == runtimev1alpha1.SandboxEnded {
+		return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
+	}
+	return nil
+}
+
 // ListRoleSandboxes returns the sandboxes recorded under one role.
 func (s *Service) ListRoleSandboxes(ctx context.Context, grantID, role string) ([]runtimev1alpha1.GrantSandboxRef, error) {
 	g, err := s.get(ctx, grantID)

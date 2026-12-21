@@ -60,7 +60,7 @@ func validateTemplateLayers(spec runtimev1alpha1.CodeInterpreterSpec) error {
 }
 
 // validateTemplateRequest checks a template spec sent to the template API:
-// its layers, its overrides, its GPU count, which is at most
+// its layers, its overrides, its GPU count, which is from 0 to
 // grant.MaxClusterPodGPUs, and its preferredNodes.
 func validateTemplateRequest(spec runtimev1alpha1.CodeInterpreterSpec) error {
 	if err := validateTemplateLayers(spec); err != nil {
@@ -69,8 +69,8 @@ func validateTemplateRequest(spec runtimev1alpha1.CodeInterpreterSpec) error {
 	if err := grant.CheckTemplateOverrides(spec.Overrides); err != nil {
 		return err
 	}
-	if spec.GPU != nil && spec.GPU.Count > grant.MaxClusterPodGPUs {
-		return fmt.Errorf("gpu.count must be at most %d, got %d", grant.MaxClusterPodGPUs, spec.GPU.Count)
+	if spec.GPU != nil && (spec.GPU.Count < 0 || spec.GPU.Count > grant.MaxClusterPodGPUs) {
+		return fmt.Errorf("gpu.count must be from 0 to %d, got %d", grant.MaxClusterPodGPUs, spec.GPU.Count)
 	}
 	if spec.Template == nil {
 		return nil

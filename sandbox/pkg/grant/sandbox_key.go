@@ -212,7 +212,9 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 		g.Status.KeyHashes = hashes
 		return nil
 	}); err != nil {
-		_ = s.client.Delete(ctx, obj)
+		if rmErr := s.client.Delete(context.WithoutCancel(ctx), obj); rmErr != nil {
+			log.Warn("sandbox key record removal failed", "grant", id, "error", rmErr)
+		}
 		return SandboxKeyView{}, "", opWrap(http.StatusInternalServerError, "grant_status_failed", "", err)
 	}
 	s.audit(ctx, audit.EventGrantCreated, id, id, ownerAppRunID, userID, userName, "")

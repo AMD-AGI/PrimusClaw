@@ -909,6 +909,72 @@ func TestSandboxKeyRevokeCancelsPlacements(t *testing.T) {
 	}
 }
 
+// TestSandboxKeyPlacementAfterTheSandboxEnded checks that a create with a
+// sandbox key whose sandbox was charged and then ended, by a revoke of the key
+// or by a kill, before its placement started places no Workload.
+func TestSandboxKeyPlacementAfterTheSandboxEnded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// reclaimFails keeps the sandbox of the revoked key in flight.
+		reclaimFails bool
+		end          func(t *testing.T, plane *Service, key KeyResponse)
+		status       int
+		reason       string
+	}{
+		"the key is revoked and its record deleted": {
+			end: func(t *testing.T, plane *Service, key KeyResponse) {
+				if err := plane.DeleteKey(context.Background(), "ak-bob", key.ID); err != nil {
+					t.Fatalf("revoke: %v", err)
+				}
+			},
+			status: http.StatusNotFound, reason: "sandbox_not_found",
+		},
+		"the key is revoked and its sandbox not ended": {
+			reclaimFails: true,
+			end: func(t *testing.T, plane *Service, key KeyResponse) {
+				wantOp(t, plane.DeleteKey(context.Background(), "ak-bob", key.ID), http.StatusInternalServerError, "sandbox_delete_failed")
+			},
+			status: http.StatusUnauthorized, reason: "grant_revoked",
+		},
+		"the sandbox is killed": {
+			end: func(t *testing.T, plane *Service, key KeyResponse) {
+				if err := plane.Kill(context.Background(), key.Key, "sbx-late"); err != nil {
+					t.Fatalf("kill: %v", err)
+				}
+			},
+			status: http.StatusNotFound, reason: "sandbox_not_found",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2", Username: "bob"}}}
+			plane, runner, cl := ownerPlaneOptions(t, ids, samplePolicy(), grant.Options{
+				Authz: defaultAuthz(), ReviewOwner: true, Identity: ids, DataKey: []byte("0123456789abcdef0123456789abcdef"),
+				Reclaimer: &keyReclaimer{fail: tc.reclaimFails},
+			})
+			putStorageTemplate(t, cl, "off-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+			ctx := context.Background()
+			key := issueKey(t, plane, KeyBody{})
+			begin := grant.BeginRequest{GrantID: key.ID, Role: "e2b", SandboxID: "sbx-late", TemplateID: "off-tpl", UserTemplate: true}
+			if _, err := plane.grants.BeginSandbox(ctx, begin); err != nil {
+				t.Fatalf("charge: %v", err)
+			}
+			tc.end(t, plane, key)
+			req := CreateRequest{Namespace: "agent-sandbox-system", SandboxID: "sbx-late", TemplateID: "off-tpl", SandboxKey: true}
+			_, err := plane.startWaited(ctx, key.ID, "sbx-late", time.Minute, req, "")
+			wantOp(t, err, tc.status, tc.reason)
+			if len(runner.created) != 0 {
+				t.Fatalf("the runner placed %d Workloads", len(runner.created))
+			}
+			for _, record := range keyRecords(t, cl) {
+				for _, ref := range record.Status.Sandboxes {
+					if ref.State != runtimev1alpha1.SandboxEnded {
+						t.Fatalf("sandbox %s is %s after the refused placement", ref.ID, ref.State)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestSandboxKeyChurn checks that issuing and revoking more keys than an
 // account may hold at once leaves no record and no key in the list.
 func TestSandboxKeyChurn(t *testing.T) {

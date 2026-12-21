@@ -762,11 +762,18 @@ func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pen
 // place waits up to pending for the runner to start the sandbox.
 // Cancelling ctx cancels the placement; the grant record is still updated.
 // At the deadline a sandbox that is not running yet is ended as
-// pending_timeout before the runner is cancelled.
+// pending_timeout before the runner is cancelled. A sandbox of a sandbox key
+// is placed only while its key is usable and the sandbox is not ended.
 func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest) (CreateResult, error) {
 	if s.runner == nil {
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
 		return CreateResult{}, grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", "runner is not configured")
+	}
+	if req.SandboxKey {
+		if err := s.grants.CheckPlacement(ctx, grantID, sandboxID); err != nil {
+			_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
+			return CreateResult{}, err
+		}
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
