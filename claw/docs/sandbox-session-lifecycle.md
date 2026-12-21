@@ -244,6 +244,20 @@ The Sandbox ResourceTemplate must list Sandbox `Succeeded` / `Failed` conditions
 
 OOM and crash reasons belong on the Workload so brain can distinguish `sandbox_container_failed` from `sandbox_timed_out`. A long or zero `ttlSecondsAfterFinished` is leak cleanup only, not the idle clock.
 
+Brain reads how a sandbox the control plane ended came to its end from the fields of `GET /ext/v1/sandboxes/{id}`:
+
+| Detail of the ended sandbox | Code |
+|-----------------------------|------|
+| `endReason` is `expired`: the sandbox ran until its deadline | `sandbox_timed_out` |
+| `endReason` is `killed`, `reclaimed` or `missing` | absent, not a failure |
+| `endPod.phase` is `Failed`, or `endPod.exitCode` is not 0 | `sandbox_container_failed` |
+| `endPod.phase` is `Succeeded`, or `endPod.exitCode` is 0 | `sandbox_envd_exited` |
+| `endPod` reports neither | `sandbox_workload_terminal` |
+
+The rows apply in this order. A control plane that does not write `expired` reports a deadline as `workload_finished` with the
+Workload's timeout message, which reads as `sandbox_timed_out` too, and a detail without `endPod` is read from the text of its end
+reason.
+
 ## Acceptance
 
 | State | jobs API | sandbox Workload | Action |

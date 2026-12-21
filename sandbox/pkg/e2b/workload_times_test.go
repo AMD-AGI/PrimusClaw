@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
 )
 
 const timesTemplate = "ar-01ja-runner-g1"
@@ -124,10 +125,11 @@ func TestEndedSandboxKeepsTheWorkloadTimes(t *testing.T) {
 	}
 }
 
-// TestEndAtTellsASandboxEndedAtItsDeadline checks endAt of an ended sandbox is
-// at or after timeoutAt when the platform stopped its Workload at the
-// deadline or removed it after the deadline, and before timeoutAt otherwise.
-func TestEndAtTellsASandboxEndedAtItsDeadline(t *testing.T) {
+// TestSandboxEndedAtItsDeadlineIsExpired checks a sandbox ends as expired,
+// with endAt at or after timeoutAt, when the platform stopped its Workload at
+// the deadline or removed it after the deadline, and as workload_finished
+// with endAt before timeoutAt otherwise.
+func TestSandboxEndedAtItsDeadlineIsExpired(t *testing.T) {
 	started := time.Now().UTC().Truncate(time.Second).Add(-100 * time.Second)
 	deadline := started.Add(60 * time.Second)
 	for _, c := range []struct {
@@ -137,10 +139,10 @@ func TestEndAtTellsASandboxEndedAtItsDeadline(t *testing.T) {
 		endAt                time.Time
 	}{
 		{"stopped at its deadline", WorkloadFinished, "workload sbx-1 phase Stopped: the workload has timed out", deadline.Add(time.Second),
-			"workload_finished: workload sbx-1 phase Stopped: the workload has timed out", deadline.Add(time.Second)},
+			grant.ExpiredReason, deadline.Add(time.Second)},
 		{"failed before its deadline", WorkloadFinished, "workload sbx-1 phase Failed: OOMKilled", deadline.Add(-10 * time.Second),
 			"workload_finished: workload sbx-1 phase Failed: OOMKilled", deadline.Add(-10 * time.Second)},
-		{"removed after its deadline", WorkloadMissing, "", time.Time{}, "missing", deadline},
+		{"removed after its deadline", WorkloadMissing, "", time.Time{}, grant.ExpiredReason, deadline},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			svc, runner, keys := testPlane(t, 3600, []int32{1}, 2)

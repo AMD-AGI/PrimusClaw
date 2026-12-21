@@ -1020,7 +1020,7 @@ func (s *Service) FinishRunning(ctx context.Context, grantID string, ref runtime
 
 // finishRunning observes a running sandbox. It ends the sandbox when its
 // Workload has finished, at the end time of the Workload, or is gone after
-// the deadline of the sandbox, as missing at that deadline, and reports true;
+// the deadline of the sandbox, as expired at that deadline, and reports true;
 // otherwise it stores the start time and the deadline the Workload reports
 // and returns what it observed.
 // A Workload that is only being deleted is left to its deleter.

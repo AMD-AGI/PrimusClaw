@@ -156,19 +156,62 @@ func TestFinishSandboxEndsAtTheWorkloadEnd(t *testing.T) {
 	}
 }
 
-// TestReconcileEndsMissingSandboxPastItsDeadlineAtTheDeadline checks the
-// reaper ends a running sandbox whose Workload is gone as missing: at its
-// deadline once the deadline has passed, and at the time of the pass before it.
-func TestReconcileEndsMissingSandboxPastItsDeadlineAtTheDeadline(t *testing.T) {
+// TestSandboxEndedAtItsDeadlineIsExpired checks a running sandbox whose
+// Workload reports an end time at or after the deadline ends as expired, and
+// any other finished sandbox with the reason it is given.
+func TestSandboxEndedAtItsDeadlineIsExpired(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	deadline := now.Add(60 * time.Second)
+	for _, c := range []struct {
+		name    string
+		running bool
+		endedAt time.Time
+		reason  string
+		want    string
+	}{
+		{"an end at the deadline", true, deadline, "workload_finished: workload sbx-1 phase Stopped", ExpiredReason},
+		{"an end after the deadline", true, deadline.Add(2 * time.Second), "workload_finished: workload sbx-1 phase Failed", ExpiredReason},
+		{"an end before the deadline", true, deadline.Add(-time.Second), "workload_finished: workload sbx-1 phase Failed", "workload_finished: workload sbx-1 phase Failed"},
+		{"no Workload end", true, time.Time{}, "workload_finished: workload sbx-1 phase Stopped", "workload_finished: workload sbx-1 phase Stopped"},
+		{"an end after now", true, deadline.Add(time.Hour), "workload_finished", "workload_finished"},
+		{"a sandbox that never ran", false, deadline.Add(2 * time.Second), "sandbox_create_failed: workload sbx-1 is Failed", "sandbox_create_failed: workload sbx-1 is Failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clock := now
+			svc, grantID := timesService(t, &clock)
+			ctx := context.Background()
+			if c.running {
+				if err := svc.MarkRunning(ctx, grantID, "sbx-1", RunningUpdate{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clock = now.Add(90 * time.Second)
+			end := SandboxEnd{Reason: c.reason, Pod: &runtimev1alpha1.EndedPod{Name: "p-0"}, EndedAt: c.endedAt}
+			if err := svc.FinishSandbox(ctx, grantID, "sbx-1", end); err != nil {
+				t.Fatal(err)
+			}
+			ref := sandboxOne(t, svc, grantID)
+			if ref.State != runtimev1alpha1.SandboxEnded || ref.EndReason != c.want || ref.EndPod == nil || ref.EndPod.Name != "p-0" {
+				t.Fatalf("state=%s reason=%q pod=%+v, want %q", ref.State, ref.EndReason, ref.EndPod, c.want)
+			}
+		})
+	}
+}
+
+// TestReconcileEndsMissingSandboxPastItsDeadlineAsExpired checks the reaper
+// ends a running sandbox whose Workload is gone: as expired at its deadline
+// once the deadline has passed, and as missing at the time of the pass before it.
+func TestReconcileEndsMissingSandboxPastItsDeadlineAsExpired(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	for _, c := range []struct {
 		name    string
 		after   time.Duration
 		endedAt time.Duration
 		seconds int64
+		reason  string
 	}{
-		{"after the deadline", 75 * time.Second, 60 * time.Second, 4 * 60},
-		{"before the deadline", 20 * time.Second, 20 * time.Second, 4 * 20},
+		{"after the deadline", 75 * time.Second, 60 * time.Second, 4 * 60, ExpiredReason},
+		{"before the deadline", 20 * time.Second, 20 * time.Second, 4 * 20, "missing"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clock := now
@@ -181,7 +224,7 @@ func TestReconcileEndsMissingSandboxPastItsDeadlineAtTheDeadline(t *testing.T) {
 			clock = now.Add(c.after)
 			svc.ReapOnce(ctx)
 			ref := sandboxOne(t, svc, grantID)
-			if ref.State != runtimev1alpha1.SandboxEnded || ref.EndReason != "missing" || !ref.EndedAt.Time.Equal(now.Add(c.endedAt)) ||
+			if ref.State != runtimev1alpha1.SandboxEnded || ref.EndReason != c.reason || !ref.EndedAt.Time.Equal(now.Add(c.endedAt)) ||
 				!ref.TimeoutAt.Time.Equal(now.Add(60*time.Second)) {
 				t.Fatalf("ref=%+v, want the end at %s", ref, now.Add(c.endedAt))
 			}

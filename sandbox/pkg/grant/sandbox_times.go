@@ -12,8 +12,13 @@ import (
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 )
 
+// ExpiredReason is the end reason of a running sandbox that ran until its
+// deadline.
+const ExpiredReason = "expired"
+
 // SandboxEnd is the end of a sandbox whose Workload finished.
 type SandboxEnd struct {
+	// Reason is the end reason of a sandbox that did not run until its deadline.
 	Reason string
 	// Pod is the pod the sandbox ended with. Nil records none.
 	Pod *runtimev1alpha1.EndedPod
@@ -26,15 +31,21 @@ type SandboxEnd struct {
 
 // FinishSandbox ends a sandbox as FailSandbox does, at the end time of its
 // Workload, and records the pod it ended with. A running sandbox first takes
-// the start time and the deadline of the Workload. A sandbox that keeps an
+// the start time and the deadline of the Workload, and ends as expired when
+// the Workload ended at or after that deadline. A sandbox that keeps an
 // earlier end keeps its pod.
 func (s *Service) FinishSandbox(ctx context.Context, grantID, sandboxID string, end SandboxEnd) error {
 	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
 		before, idx := findSandbox(g, sandboxID)
+		reason := end.Reason
 		if idx >= 0 && before.State == runtimev1alpha1.SandboxRunning {
-			g.Status.Sandboxes[idx] = WithWorkloadTimes(before, end.RunningAt, end.TimeoutAt)
+			ref := WithWorkloadTimes(before, end.RunningAt, end.TimeoutAt)
+			g.Status.Sandboxes[idx] = ref
+			if endedAtDeadline(ref, end.EndedAt, s.now()) {
+				reason = ExpiredReason
+			}
 		}
-		if err := s.failRef(g, sandboxID, end.Reason, end.EndedAt); err != nil {
+		if err := s.failRef(g, sandboxID, reason, end.EndedAt); err != nil {
 			return err
 		}
 		ref, idx := findSandbox(g, sandboxID)
@@ -59,16 +70,17 @@ func (s *Service) SetSandboxTimes(ctx context.Context, grantID, sandboxID string
 	})
 }
 
-// EndMissing ends a sandbox whose Workload is gone as missing. A running
-// sandbox whose deadline has passed ends at that deadline, any other now.
+// EndMissing ends a sandbox whose Workload is gone. A running sandbox whose
+// deadline has passed ends as expired at that deadline, any other as missing
+// now.
 func (s *Service) EndMissing(ctx context.Context, grantID, sandboxID string) error {
 	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
 		now := s.now()
-		at := now
+		reason, at := "missing", now
 		if ref, _ := findSandbox(g, sandboxID); pastDeadline(ref, now) {
-			at = endTime(ref, ref.TimeoutAt.Time, now)
+			reason, at = ExpiredReason, endTime(ref, ref.TimeoutAt.Time, now)
 		}
-		if err := endOne(g, sandboxID, "missing", at); err != nil {
+		if err := endOne(g, sandboxID, reason, at); err != nil {
 			return err
 		}
 		compactEndedRefs(g, now)
@@ -79,6 +91,13 @@ func (s *Service) EndMissing(ctx context.Context, grantID, sandboxID string) err
 // pastDeadline reports whether a running sandbox has a deadline that has passed.
 func pastDeadline(ref runtimev1alpha1.GrantSandboxRef, now time.Time) bool {
 	return ref.State == runtimev1alpha1.SandboxRunning && !ref.TimeoutAt.IsZero() && !now.Before(ref.TimeoutAt.Time)
+}
+
+// endedAtDeadline reports whether the Workload of a running sandbox ended at
+// or after the deadline of the sandbox: endedAt is an end time the Workload
+// reports, not after now.
+func endedAtDeadline(ref runtimev1alpha1.GrantSandboxRef, endedAt, now time.Time) bool {
+	return pastDeadline(ref, now) && !endedAt.IsZero() && !endedAt.After(now) && !endedAt.Before(ref.TimeoutAt.Time)
 }
 
 // WithWorkloadTimes is ref with the start time and the deadline of its
