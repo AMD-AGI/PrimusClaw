@@ -173,6 +173,8 @@ func safeOnlyField(req e2b.CreateRequest) string {
 		return "a sealed template"
 	case req.Privileged:
 		return "a privileged sandbox"
+	case len(req.Mounts) > 0:
+		return "mounts"
 	case req.DockerInPod:
 		return "Docker in Pod"
 	case req.Image != "":

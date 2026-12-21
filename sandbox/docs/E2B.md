@@ -12,7 +12,7 @@ The E2B fields and status codes keep their E2B meaning. Agent Sandbox extends th
 | -------------- | -------------------------------------------------------------------------------------------- |
 | Metadata keys  | Keys under the `agent-sandbox.io/` prefix (see [Metadata keys](#metadata-keys))              |
 | Routes         | `/ext/v1/sandboxes` and `/ext/v1/files` (see [Extension routes](#extension-routes)), `/ext/v1/templates` (see [User templates](#user-templates)) |
-| Create fields  | `image`, `resources` (see [Image and resources](#image-and-resources)), `topology` (see [Cluster create](#cluster-create)) |
+| Create fields  | `image`, `resources` (see [Image and resources](#image-and-resources)), `mounts` (see [Mounts](#mounts)), `topology` (see [Cluster create](#cluster-create)) |
 | Response field | `sshPrivateKey` (see [Cluster create](#cluster-create))                                      |
 
 Metadata without the `agent-sandbox.io/` prefix is caller metadata, stored and returned as given. A client that uses none of the extensions runs against the official E2B SDK unchanged; the SDK conformance tests and the Hyperloom contract suite run in CI against the control plane.
@@ -26,7 +26,7 @@ Metadata without the `agent-sandbox.io/` prefix is caller metadata, stored and r
 | `safe` (default) | A SaFE Workload in the caller's workspace                                                  |
 | `direct`         | A Sandbox CR in the namespace named by the caller's workspace, built from the template in the control-plane namespace of this cluster |
 
-With `direct`, the workspace namespace must exist and be admitted by `router.config.namespaceSelector`: a create in a namespace the selector does not admit returns `403 namespace_not_admitted`, and `503 namespace_admission_unavailable` while the namespace cache has not synced. A template with a warm pool takes a pod through a SandboxClaim only when the workspace is the control-plane namespace. The Sandbox shuts down at the timeout counted from the time its pod runs, the `endAt` the API reports. The create applies `envs`, the timeout and `agent-sandbox.io/label.<key>` labels to the Sandbox and its pod; a pod taken from a warm pool keeps the labels it was created with. `agent-sandbox.io/priority` and `agent-sandbox.io/node-labels` are not applied. A create that needs SaFE (`topology`, a sealed template, a privileged sandbox, Docker in Pod, `image` or `resources`) returns `400 safe_backend_required`.
+With `direct`, the workspace namespace must exist and be admitted by `router.config.namespaceSelector`: a create in a namespace the selector does not admit returns `403 namespace_not_admitted`, and `503 namespace_admission_unavailable` while the namespace cache has not synced. A template with a warm pool takes a pod through a SandboxClaim only when the workspace is the control-plane namespace. The Sandbox shuts down at the timeout counted from the time its pod runs, the `endAt` the API reports. The create applies `envs`, the timeout and `agent-sandbox.io/label.<key>` labels to the Sandbox and its pod; a pod taken from a warm pool keeps the labels it was created with. `agent-sandbox.io/priority` and `agent-sandbox.io/node-labels` are not applied. A create that needs SaFE (`topology`, a sealed template, a privileged sandbox, Docker in Pod, `mounts`, `image` or `resources`) returns `400 safe_backend_required`.
 
 ## Access
 
@@ -450,7 +450,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 - The create timeout and every extension stay within the max lifetime.
 - The timeout and the max lifetime count from the time the sandbox is running. Time spent queued or pending is not part of either.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. A sandbox not running by then is removed. A synchronous create can ask for at most the Router's maximum wait less 60 seconds (see [Synchronous create](#synchronous-create)). The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
-- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, Docker in Pod and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
+- A replay of an idempotency key must repeat the image, resources, `topology`, labels, node labels, priority, async mode, privileged, Docker in Pod, mounts (in any order) and env names of the first create (an empty `resources` or `topology` counts as absent), else it returns `409 idempotency_request_mismatch`. A sandbox created by an earlier control plane has no recorded request digest; its replay is not compared.
 - An expired sandbox is reclaimed. Kill releases the quota at once: the sandbox ends as `killed`, then its Workload is deleted. A failed Workload delete returns `500 sandbox_delete_failed`. `DELETE` of an ended sandbox returns `404 sandbox_not_found`, keeps its end reason and deletes its Workload again (`500 sandbox_delete_failed` when that delete fails), and the control plane deletes a Workload still present within an hour of the sandbox end, whatever the reason.
 - A user lists and operates only their own sandboxes. Another user's sandbox returns `404`.
 - A `system-admin` operates every sandbox, including Claw grant sandboxes. An extension stays within both the caller's max lifetime and that of the sandbox's owner.
@@ -479,6 +479,88 @@ The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets in `s
 - A malformed value (not a quantity, zero or negative, a GPU count that is not a whole number) returns `400 invalid_sandbox`.
 - Any override on a template without `overrides`, on a sealed template, or outside what `overrides` allows returns `403 override_not_allowed`.
 
+### Mounts
+
+A create mounts directories of its workspace into the sandbox with `mounts` in the REST body, or with metadata `agent-sandbox.io/mounts`. Both have the same effect; a create sets one of them.
+
+> **Mounts and the storage of the workspace exclude each other.** A create with mounts needs a template with `workspaceStorage: "off"`, so its sandbox mounts only the directories the create names and none of the volumes the workspace mounts by default. A template with `workspaceStorage` `on` or `readOnly` mounts the volumes of the workspace and accepts no mounts. Choose one per template.
+
+```json
+{
+  "templateID": "<template-id>",
+  "mounts": [
+    { "path": "/shared/models", "mode": "ro" },
+    { "path": "/shared/tickets/t-1", "mode": "rw" }
+  ]
+}
+```
+
+```python
+sbx = Sandbox.create(
+    "<template-id>",
+    metadata={"agent-sandbox.io/mounts": "/shared/models:ro,/shared/tickets/t-1:rw"},
+    request_timeout=900,
+)
+```
+
+- Each directory is mounted at the same path as on the node. `mode` is `ro` (the default) or `rw`. The metadata value is a comma-separated list of `path` or `path:mode`; an empty entry, an empty value included, or an entry that ends with `:`, is malformed. In the body, `mounts` is set once and is an array of objects whose keys are `path` and `mode` as written, each a string set once. A create sets `mounts` in the body or the metadata key, not both; either counts as set with any value, also `[]`, `null` or an empty string.
+- A path is absolute and clean, has at most 4095 bytes, and its segments use letters, digits, `.`, `_` and `-` and have at most 255 bytes each. A create mounts at most 8 directories, no path may equal or contain another, and none may be `/shared/bin` or `/app` (directories of the sandbox runtime), lie under one or contain one (`/shared`), or be a system directory of the node (`/etc`, `/usr`, `/var/lib`, `/run`, `/root`, `/tmp` and the like), lie under one or contain one. A mount may not equal, contain or lie under a path the template mounts (a volume mount or a layer, read from the root of the sandbox); the control plane checks this when it admits the create and again when it builds the Workload. Otherwise the create returns `400 invalid_sandbox`.
+- Only a SaFE API key may request mounts, on a user template with `workspaceStorage: "off"` and without hostPath volumes. A grant key, a template of a grant or of the owner policy, and a user template with any other `workspaceStorage` or with a hostPath volume get `403 mounts_not_allowed`.
+- Every path must be a directory a `hostpath` volume of the workspace mounts into sandboxes, or a directory under one, and a `rw` path must be under a single such volume that is not read-only and has no `enableUserDir` or `subPath` (no other `hostpath` volume of the workspace, and none of another workspace of the cluster, contains that volume's directory or lies between it and the path). SaFE checks this when it admits the Workload; a create it refuses returns `422 sandbox_refused` with SaFE's reason. In an external workspace the same rules apply, and a path below a volume's directory is mounted only where SaFE runs with `external_execution.user_dir_mounts` on; without it a create names the volume's directory itself, and SaFE refuses a path below it when it dispatches the Workload rather than when it admits it.
+- Paths are compared as written. A mount never leaves its volume. On the cluster's own nodes a symbolic link inside the volume is followed when the directory is mounted, as long as it leads to a directory of the same volume, so a workload that can write a directory above a mount path (every workload that mounts the whole volume can) decides which directory of the volume the sandbox gets there. Name paths whose parent directories only trusted workloads write, and no path inside a directory another sandbox mounts `rw`. On external nodes a path with a symbolic link on it is refused.
+- The control plane passes the paths to SaFE as the Workload `hostpath` list and the `rw` paths as the annotation `primus-safe.workload.hostpath.readwrite`. On the cluster's own nodes SaFE mounts the volume's directory and reaches each path through `subPath`; a `ro` path is mounted with `recursiveReadOnly: IfPossible`, so file systems mounted below it on the node are read-only too where the node's container runtime supports it. On external nodes each path is a host path of its own, without `subPath` and without `recursiveReadOnly`.
+- `ro` is a property of the mount. A privileged container can mount the directory again read-write, so `ro` does not bound a sandbox that is privileged or that runs the privileged Docker daemon of Docker in Pod.
+- The sandbox detail and list report the mounts of a pending or running sandbox as metadata `agent-sandbox.io/mounts`, in the `path:mode` form, ordered by path. The mode is the one the create asked for: a `rw` path that SaFE mounts read-only when it dispatches the Workload (a path the workspace no longer lets a sandbox write) is still reported as `rw`. A sandbox that ended reports no mounts.
+- The directories are not created, sized or cleaned up by the platform, and sandboxes of one caller that mount the same directory share it.
+
+#### Example: a read-only directory and a read-write directory
+
+1. Create a user template with the workspace's storage off. `template.workspaceStorage` is `on` (the default: the sandbox mounts the workspace's volumes as SaFE mounts them), `readOnly` (the same volumes, read-only) or `off` (none of them).
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $E2B_API_KEY" -H "Content-Type: application/json" \
+  $E2B_API_URL/ext/v1/templates \
+  -d '{
+    "name": "my-python-mounts",
+    "workspace": "<workspace-id>",
+    "spec": {
+      "template": {
+        "fromImage": "python:3.11-slim",
+        "workspaceStorage": "off",
+        "resources": {
+          "requests": {"cpu": "1", "memory": "2Gi"},
+          "limits": {"cpu": "2", "memory": "4Gi"}
+        }
+      }
+    }
+  }'
+```
+
+2. Create a sandbox that reads `/shared/models` and writes `/shared/tickets/t-1`. Both lie under a `hostpath` volume the workspace mounts into sandboxes (`GET /api/v1/workspaces/<workspace-id>` of SaFE lists the volumes).
+
+```python
+from e2b import Sandbox
+
+sbx = Sandbox.create(
+    "my-python-mounts",
+    metadata={
+        "agent-sandbox.io/workspace": "<workspace-id>",
+        "agent-sandbox.io/mounts": "/shared/models:ro,/shared/tickets/t-1:rw",
+    },
+    request_timeout=900,
+)
+print(sbx.commands.run("ls /shared/models").stdout)
+sbx.files.write("/shared/tickets/t-1/result.json", "{}")
+sbx.kill()
+```
+
+3. In a sandbox that is not privileged, a write under `/shared/models` fails with a read-only file system error, and no other directory of the workspace's volumes is visible in the sandbox. The files written to `/shared/tickets/t-1` stay after the sandbox ends.
+
+#### Deployment
+
+- SaFE must read the annotation `primus-safe.workload.hostpath.readwrite` (AMD-AGI/Primus-SaFE#1122). An earlier SaFE ignores it and mounts every path of the create read-only.
+- On a sandbox cluster with the `sandbox-pod-guardrails` policy, the parameter ConfigMap must list, for the workspace namespace, the directory of each `hostpath` volume the workspace mounts into sandboxes; a Pod with a host path outside those roots is refused where the policy binding's `validationActions` include `Deny`, and only reported with the installer's default `Audit,Warn`. See [multi-cluster.md](./multi-cluster.md).
+
 ### Metadata keys
 
 | Key                                | Value                  | Effect                                                                 |
@@ -488,7 +570,7 @@ The grant records the `cpu`, `memory` and `ephemeralStorage` a create sets in `s
 | `agent-sandbox.io/priority`        | `0`, `1` or `2`        | Workload priority; default the template `priority`, else `1`           |
 | `agent-sandbox.io/async`           | `true` or `false`      | `true` returns `202` before the sandbox is running                     |
 
-A value below that is invalid, reserved or not allowed is not applied; the key is kept as plain metadata and the create goes on.
+A value below that is invalid, reserved or not allowed is not applied; the key is kept as plain metadata and the create goes on. `agent-sandbox.io/mounts` is not one of these keys: a malformed value fails the create (see [Mounts](#mounts)).
 
 - `label.<key>`: applied when the key is a Kubernetes qualified name, the value a label value, and the key matches an entry of `controlplane.config.e2bLabelKeyPrefixes` (`E2B_LABEL_KEY_PREFIXES`, comma-separated): an entry ending in `/` (`team/`) matches every key under it; any other entry (`primus-claw/session-id`) matches that key and the keys under it. List the exact keys a deployment needs. With no entries configured no `label.*` key is applied. Labels the platform writes (`primus-safe.*`, `agent-sandbox.io/*`, `primus-claw/owner-session-id`) are reserved, and `primus-claw/session-id` is reserved for grant keys. Any other allowed label carries the value the caller states: a reader that takes a label as identity checks the owner label `primus-safe.user.id`. The E2B list returns only the caller's own sandboxes.
 - `node-labels`: applied when each key and value is a Kubernetes label key and value, a key appears once, and no key is reserved (`excluded-nodes`, `specified-nodes`, `kubernetes.io/hostname`, `autopilot.amd.com/w`, `safe-exec.amd.com/w`, keys starting with `primus-safe.`); else none is applied.
@@ -735,6 +817,7 @@ from e2b import Sandbox
 | 408    | `request_timeout`       | The body of a create took longer than 15 seconds to arrive |
 | 413    | `invalid_sandbox`       | The body of a create is larger than 1 MiB         |
 | 403    | `override_not_allowed`  | Image, resource or topology override is outside the template bounds |
+| 403    | `mounts_not_allowed`    | The create sets mounts with a grant key, or on a template that is not a user template with `workspaceStorage: "off"` and without hostPath volumes |
 | 403    | `user_not_in_workspace` | Caller is not a member of the workspace           |
 | 403    | `sealed_denied`         | Path or call is outside the sealed allow-list     |
 | 404    | `template_not_found`    | No template the caller may use has this id        |

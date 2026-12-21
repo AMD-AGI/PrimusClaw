@@ -94,10 +94,8 @@ func Resolve(layers []runtimev1alpha1.SandboxLayer, taken []string) ([]Layer, er
 		if err := checkPath(l.Mount); err != nil {
 			return nil, fmt.Errorf("layers[%d].mount: %w", i, err)
 		}
-		for _, r := range reservedPaths {
-			if overlaps(l.Mount, r) {
-				return nil, fmt.Errorf("layers[%d].mount %s overlaps reserved path %s", i, l.Mount, r)
-			}
+		if r := ReservedPath(l.Mount); r != "" {
+			return nil, fmt.Errorf("layers[%d].mount %s overlaps reserved path %s", i, l.Mount, r)
 		}
 		for _, t := range taken {
 			if t != "" && overlaps(l.Mount, path.Clean(t)) {
@@ -117,6 +115,17 @@ func Resolve(layers []runtimev1alpha1.SandboxLayer, taken []string) ([]Layer, er
 		out = append(out, Layer{Image: l.Image, From: l.From, Mount: l.Mount, ReadOnly: readOnly})
 	}
 	return out, nil
+}
+
+// ReservedPath returns the path of the sandbox runtime (reservedPaths) that the
+// clean absolute path p is, lies under, or contains, and "" when there is none.
+func ReservedPath(p string) string {
+	for _, r := range reservedPaths {
+		if overlaps(p, r) {
+			return r
+		}
+	}
+	return ""
 }
 
 // TemplateMounts lists the mount paths a template already uses on the main container.
