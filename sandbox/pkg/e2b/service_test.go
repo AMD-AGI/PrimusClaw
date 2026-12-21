@@ -66,6 +66,23 @@ type fakeRunner struct {
 	deleting bool
 	// stopped holds the stop reason MarkStopped recorded per sandbox id.
 	stopped map[string]string
+	// phases is the phase Observe reports per sandbox id, ahead of observed.
+	phases map[string]string
+	// startedAt, timeoutAt and endedAt are the Workload times Observe reports
+	// once the Workload left Pending.
+	startedAt, timeoutAt, endedAt time.Time
+	// timeouts are the timeouts SetTimeout received.
+	timeouts []time.Duration
+	// onTimeout runs at the start of every SetTimeout.
+	onTimeout func(timeout time.Duration)
+}
+
+func (f *fakeRunner) SetTimeout(_ context.Context, _ string, timeout time.Duration) error {
+	if f.onTimeout != nil {
+		f.onTimeout(timeout)
+	}
+	f.timeouts = append(f.timeouts, timeout)
+	return nil
 }
 
 func (f *fakeRunner) MarkStopped(_ context.Context, sandboxID, reason string) error {
@@ -103,14 +120,22 @@ func (f *fakeRunner) Create(ctx context.Context, req CreateRequest) (CreateResul
 }
 
 func (f *fakeRunner) Observe(_ context.Context, sandboxID string) (CreateResult, string, error) {
-	if f.observed == "" || f.observed == WorkloadPending {
+	phase := f.observed
+	if own := f.phases[sandboxID]; own != "" {
+		phase = own
+	}
+	if phase == "" || phase == WorkloadPending {
 		return f.pending, WorkloadPending, nil
 	}
 	node := f.node
 	if node == "" {
 		node = "node-a"
 	}
-	return CreateResult{SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node, Failure: f.failure, PreferredNodes: f.preferred, Pods: f.pods, Deleting: f.deleting}, f.observed, nil
+	return CreateResult{
+		SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node,
+		Failure: f.failure, PreferredNodes: f.preferred, Pods: f.pods, Deleting: f.deleting,
+		StartedAt: f.startedAt, TimeoutAt: f.timeoutAt, EndedAt: f.endedAt,
+	}, phase, nil
 }
 
 func (f *fakeRunner) Delete(_ context.Context, sandboxID string) error {

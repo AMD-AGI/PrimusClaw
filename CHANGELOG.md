@@ -583,6 +583,17 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Agent Sandbox: the times of a sandbox are those of its SaFE Workload. `startedAt` is the Workload's start time; `endAt` of
+  a running sandbox is the deadline SaFE stops the Workload at and follows `POST /sandboxes/{id}/timeout`; `endAt` of a
+  sandbox ended as `workload_finished` is the Workload's end time, and of one ended as `missing` after its deadline, the
+  deadline. The sandbox detail and the lists gain `timeoutAt`, the deadline of a running or ended sandbox, so an ended
+  sandbox with `endAt` at or after `timeoutAt` ran until its deadline. A list reads the Workload of each running sandbox on
+  its page, and ends and leaves out a sandbox whose Workload finished. A running sandbox whose Workload is not found after
+  its deadline is ended on the next read instead of the next grant reconcile. GPU time counts from the Workload's start
+  time to the end time of the sandbox. The `SandboxGrant` CRD gains `status.sandboxes[].timeoutAt`: apply
+  `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before the new control plane. No peer version is needed. See
+  `sandbox/docs/E2B.md`.
+
 - Sandbox: an E2B create whose SaFE Workload an admission webhook of the cluster denies with 400, 403 or 422 returns
   `422 sandbox_refused` with the webhook's reason, and the sandbox of an asynchronous create ends with
   `sandbox_refused: ...`; it was `500 sandbox_create_failed`. Any other failure to create the Workload, a webhook's

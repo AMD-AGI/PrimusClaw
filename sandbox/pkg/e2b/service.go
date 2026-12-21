@@ -243,6 +243,8 @@ type SandboxResponse struct {
 	DiskSizeMB      int               `json:"diskSizeMB"`
 	State           string            `json:"state,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
+	// TimeoutAt is the time the sandbox timeout ends, for a sandbox that has run.
+	TimeoutAt string `json:"timeoutAt,omitempty"`
 	// QueuePosition is the queue position of a pending async sandbox, when known.
 	QueuePosition int `json:"queuePosition,omitempty"`
 	// PendingReason is the last status text of a pending async sandbox, when known.
@@ -726,6 +728,7 @@ func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending 
 		Cluster:     result.Cluster,
 	}
 	running.Metadata = placementMetadata(result, avoidRaw)
+	running.RunningAt, running.TimeoutAt = s.workloadTimes(context.WithoutCancel(ctx), sandboxID)
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, sandboxID, running); err != nil {
 		_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
@@ -1016,7 +1019,10 @@ func (s *Service) FinishRunning(ctx context.Context, grantID string, ref runtime
 }
 
 // finishRunning observes a running sandbox. It ends the sandbox when its
-// Workload has finished and reports true; otherwise it returns what it observed.
+// Workload has finished, at the end time of the Workload, or is gone after
+// the deadline of the sandbox, as missing at that deadline, and reports true;
+// otherwise it stores the start time and the deadline the Workload reports
+// and returns what it observed.
 // A Workload that is only being deleted is left to its deleter.
 func (s *Service) finishRunning(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) (CreateResult, bool, error) {
 	observer, ok := s.runner.(WorkloadObserver)
@@ -1024,20 +1030,66 @@ func (s *Service) finishRunning(ctx context.Context, grantID string, ref runtime
 		return CreateResult{}, false, nil
 	}
 	result, phase, err := observer.Observe(ctx, ref.ID)
-	if err != nil || phase != WorkloadFinished || result.Deleting {
+	if err != nil {
 		return result, false, err
 	}
-	reason := workloadFinishedReason
-	if result.Failure != "" {
-		reason += ": " + result.Failure
-	}
-	if err := s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, ref.ID, reason, EndedPodOf(result.Pods)); err != nil {
-		return result, false, err
+	switch {
+	case phase == WorkloadMissing:
+		if ref.TimeoutAt.IsZero() || time.Now().Before(ref.TimeoutAt.Time) {
+			return result, false, nil
+		}
+		if err := s.grants.EndMissing(context.WithoutCancel(ctx), grantID, ref.ID); err != nil {
+			return result, false, err
+		}
+	case phase != WorkloadFinished || result.Deleting:
+		s.followWorkload(ctx, grantID, ref, result)
+		return result, false, nil
+	default:
+		end := grant.SandboxEnd{
+			Reason: workloadFinishedReason, Pod: EndedPodOf(result.Pods),
+			EndedAt: result.EndedAt, RunningAt: result.StartedAt, TimeoutAt: result.TimeoutAt,
+		}
+		if result.Failure != "" {
+			end.Reason += ": " + result.Failure
+		}
+		if err := s.grants.FinishSandbox(context.WithoutCancel(ctx), grantID, ref.ID, end); err != nil {
+			return result, false, err
+		}
 	}
 	if err := s.runner.Delete(context.WithoutCancel(ctx), ref.ID); err != nil {
 		return result, true, err
 	}
 	return result, true, nil
+}
+
+// workloadTimes reads the start time and the deadline of the Workload of a
+// sandbox that is not finished. Both are zero when the runner reports none.
+func (s *Service) workloadTimes(ctx context.Context, sandboxID string) (time.Time, time.Time) {
+	observer, ok := s.runner.(WorkloadObserver)
+	if !ok {
+		return time.Time{}, time.Time{}
+	}
+	result, phase, err := observer.Observe(ctx, sandboxID)
+	if err != nil || phase == WorkloadFinished || phase == WorkloadMissing {
+		return time.Time{}, time.Time{}
+	}
+	return result.StartedAt, result.TimeoutAt
+}
+
+// withWorkloadTimes is ref with the start time and the deadline result
+// reports. A time result does not report keeps the value of ref.
+func withWorkloadTimes(ref runtimev1alpha1.GrantSandboxRef, result CreateResult) runtimev1alpha1.GrantSandboxRef {
+	return grant.WithWorkloadTimes(ref, result.StartedAt, result.TimeoutAt)
+}
+
+// followWorkload stores the start time and the deadline result reports on the
+// record of a running sandbox when they differ from the stored ones.
+func (s *Service) followWorkload(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef, result CreateResult) {
+	next := withWorkloadTimes(ref, result)
+	if next.RunningAt.Unix() == ref.RunningAt.Unix() && next.TimeoutAt.Unix() == ref.TimeoutAt.Unix() {
+		return
+	}
+	_ = s.grants.SetSandboxTimes(context.WithoutCancel(ctx), grantID, ref.ID, result.StartedAt, result.TimeoutAt)
 }
 
 // adoptPending marks a pending sandbox running, or ended when its Workload has finished.
@@ -1076,6 +1128,7 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 			return ref, false, err
 		}
 	}
+	up.RunningAt, up.TimeoutAt = s.workloadTimes(context.WithoutCancel(ctx), ref.ID)
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, ref.ID, up); err != nil {
 		return ref, false, err
 	}
@@ -1135,8 +1188,9 @@ func (s *Service) Get(ctx context.Context, apiKey, sandboxID string) (SandboxDet
 }
 
 // Detail returns a sandbox in any state: a pending one with its pending
-// detail, a running one with its Workload pods, and an ended one with its end
-// reason and end pod. A running sandbox whose Workload finished is ended first.
+// detail, a running one with its Workload pods and the start time and the
+// deadline of its Workload, and an ended one with its end reason and end pod.
+// A running sandbox whose Workload finished is ended first.
 func (s *Service) Detail(ctx context.Context, apiKey, sandboxID string) (SandboxDetail, error) {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
@@ -1149,7 +1203,7 @@ func (s *Service) Detail(ctx context.Context, apiKey, sandboxID string) (Sandbox
 	if ref.State == runtimev1alpha1.SandboxRunning {
 		result, ended, _ := s.finishRunning(ctx, grantID, ref)
 		if !ended {
-			out := s.detail(ctx, grantID, ref)
+			out := s.detail(ctx, grantID, withWorkloadTimes(ref, result))
 			out.WorkloadPhase, out.Pods = result.WorkloadPhase, result.Pods
 			return out, nil
 		}
@@ -1161,9 +1215,9 @@ func (s *Service) Detail(ctx context.Context, apiKey, sandboxID string) (Sandbox
 }
 
 // stateDetail is the detail of a sandbox that is not running: state
-// pending with no endAt and the queue position and status text of its
-// Workload when the runner observes them, or state ended with the end reason
-// and end time.
+// pending with no endAt, no timeoutAt and the queue position and status text
+// of its Workload when the runner observes them, or state ended with the end
+// reason, the end time and the deadline recorded while it ran.
 func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) SandboxDetail {
 	out := s.detail(ctx, grantID, ref)
 	out.State = ref.State
@@ -1173,10 +1227,13 @@ func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1
 		if !ref.EndedAt.IsZero() {
 			out.EndAt = ref.EndedAt.UTC().Format(time.RFC3339)
 		}
+		if ref.TimeoutAt.IsZero() {
+			out.TimeoutAt = ""
+		}
 		return out
 	}
 	if ref.State == runtimev1alpha1.SandboxPending {
-		out.EndAt = ""
+		out.EndAt, out.TimeoutAt = "", ""
 	}
 	if observer, ok := s.runner.(WorkloadObserver); ok {
 		if result, phase, err := observer.Observe(ctx, ref.ID); err == nil && phase == WorkloadPending {
@@ -1191,7 +1248,8 @@ func (s *Service) stateDetail(ctx context.Context, grantID string, ref runtimev1
 }
 
 // List returns the sandboxes of this key's role in the states of the filter:
-// running or paused (see listStates). Ended sandboxes are not listed.
+// running or paused (see listStates). Ended sandboxes are not listed: a
+// running sandbox of the page whose Workload finished is ended and left out.
 // A system-admin or system-admin-readonly identity key lists every sandbox only
 // with metadata scope=all; other keys ignore that filter.
 func (s *Service) List(ctx context.Context, apiKey, metadataQuery, state, nextToken string, limit int) (ListResponse, error) {
@@ -1267,7 +1325,11 @@ func (s *Service) listFor(ctx context.Context, who caller, metadataQuery, state,
 	for _, sb := range page {
 		var resp SandboxDetail
 		if sb.Ref.State == runtimev1alpha1.SandboxRunning {
-			resp = s.detail(ctx, sb.GrantID, sb.Ref)
+			result, ended, _ := s.finishRunning(ctx, sb.GrantID, sb.Ref)
+			if ended {
+				continue
+			}
+			resp = s.detail(ctx, sb.GrantID, withWorkloadTimes(sb.Ref, result))
 		} else {
 			resp = s.stateDetail(ctx, sb.GrantID, sb.Ref)
 		}
@@ -1435,6 +1497,10 @@ func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeout
 		if err := setter.SetTimeout(ctx, sandboxID, time.Duration(timeoutSec)*time.Second); err != nil {
 			return grant.Op(http.StatusInternalServerError, "sandbox_timeout_failed", err.Error())
 		}
+		// The deadline the Workload reports now is stored on the sandbox record.
+		if grantID, ref, err := s.target(ctx, who, sandboxID); err == nil {
+			_, _, _ = s.finishRunning(ctx, grantID, ref)
+		}
 	}
 	return nil
 }
@@ -1539,10 +1605,11 @@ func createdResponse(ref runtimev1alpha1.GrantSandboxRef, token string) SandboxR
 }
 
 // detail is the SandboxDetail body. startedAt is the time the sandbox was
-// first running, else its create time; endAt is the expiry, startedAt plus the
-// sandbox timeout, and state is running. cpuCount and memoryMB meet the
-// schema minimum when the template does not set them. pausedRetentionSeconds
-// and expiresAt are null (see SandboxDetail).
+// first running, else its create time; endAt and timeoutAt are the deadline
+// of the sandbox, else startedAt plus the sandbox timeout, and state is
+// running. cpuCount and memoryMB meet the schema minimum when the template
+// does not set them. pausedRetentionSeconds and expiresAt are null (see
+// SandboxDetail).
 func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) SandboxDetail {
 	spec := ""
 	if snap, err := s.grants.Snapshot(ctx, grantID); err == nil {
@@ -1560,6 +1627,9 @@ func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha
 	}
 	started = started.UTC()
 	end := started.Add(time.Duration(ref.TimeoutSec) * time.Second)
+	if !ref.TimeoutAt.IsZero() {
+		end = ref.TimeoutAt.UTC()
+	}
 	out := SandboxDetail{SandboxResponse: SandboxResponse{
 		TemplateID:  ref.TemplateID,
 		Alias:       ref.Alias,
@@ -1568,6 +1638,7 @@ func (s *Service) detail(ctx context.Context, grantID string, ref runtimev1alpha
 		EnvdVersion: envdVersion,
 		StartedAt:   started.Format(time.RFC3339),
 		EndAt:       end.Format(time.RFC3339),
+		TimeoutAt:   end.Format(time.RFC3339),
 		State:       runtimev1alpha1.SandboxRunning,
 		Metadata:    visibleMetadata(ref.Metadata),
 		CPUCount:    cpu,

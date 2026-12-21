@@ -357,7 +357,12 @@ func workloadTimeoutSeconds(started, now time.Time, timeout time.Duration) int64
 }
 
 func workloadStartTime(obj *unstructured.Unstructured) time.Time {
-	raw, _, _ := unstructured.NestedString(obj.Object, "status", "startTime")
+	return workloadStatusTime(obj, "startTime")
+}
+
+// workloadStatusTime reads the time in status field of a Workload, zero when it has none.
+func workloadStatusTime(obj *unstructured.Unstructured, field string) time.Time {
+	raw, _, _ := unstructured.NestedString(obj.Object, "status", field)
 	if raw == "" {
 		return time.Time{}
 	}
@@ -394,6 +399,7 @@ func (c *SafeWorkloadCreator) Present(ctx context.Context, name string) (bool, e
 
 // Observe reports whether a sandbox Workload is running, still pending, finished, or gone.
 // A pending result carries status.queuePosition and the Workload status text.
+// Every result of a Workload that exists carries its times (see withWorkloadTimes).
 func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2b.CreateResult, string, error) {
 	if c == nil || c.dynamic == nil || !strings.HasPrefix(sandboxID, e2bSandboxPrefix) {
 		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
@@ -405,21 +411,27 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 	if err != nil {
 		return e2b.CreateResult{}, "", err
 	}
+	result, observed := c.observe(ctx, obj, sandboxID)
+	return withWorkloadTimes(result, obj), observed, nil
+}
+
+// observe is Observe for a Workload that exists, without its times.
+func (c *SafeWorkloadCreator) observe(ctx context.Context, obj *unstructured.Unstructured, sandboxID string) (e2b.CreateResult, string) {
 	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
 	if obj.GetDeletionTimestamp() != nil {
 		failure := pendingWorkloadError(fmt.Sprintf("workload %s is being deleted", sandboxID), phase, workloadFailureText(obj))
 		deleting := phase != "Failed" && phase != "Succeeded" && phase != "Stopped"
-		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj), Deleting: deleting}, e2b.WorkloadFinished, nil
+		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj), Deleting: deleting}, e2b.WorkloadFinished
 	}
 	switch phase {
 	case "Failed", "Succeeded", "Stopped":
-		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished, nil
+		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished
 	case "Running":
 		workspace, _, _ := unstructured.NestedString(obj.Object, "spec", "workspace")
 		cluster := obj.GetLabels()[safeClusterIDLabel]
 		if _, remote := c.remoteClusters[cluster]; remote && cluster != "" {
 			if !clusterPodsReady(obj) {
-				return pendingResult(obj, phase), e2b.WorkloadPending, nil
+				return pendingResult(obj, phase), e2b.WorkloadPending
 			}
 			return e2b.CreateResult{
 				SandboxName:    sandboxID,
@@ -430,11 +442,11 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 				PreferredNodes: workloadPreferredNodes(obj),
 				WorkloadPhase:  phase,
 				Pods:           workloadPods(obj),
-			}, e2b.WorkloadRunning, nil
+			}, e2b.WorkloadRunning
 		}
 		ip, node, ok := c.address(ctx, obj, workspace, sandboxID)
 		if !ok {
-			return pendingResult(obj, phase), e2b.WorkloadPending, nil
+			return pendingResult(obj, phase), e2b.WorkloadPending
 		}
 		return e2b.CreateResult{
 			SandboxName:    sandboxID,
@@ -446,10 +458,22 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 			PreferredNodes: workloadPreferredNodes(obj),
 			WorkloadPhase:  phase,
 			Pods:           workloadPods(obj),
-		}, e2b.WorkloadRunning, nil
+		}, e2b.WorkloadRunning
 	default:
-		return pendingResult(obj, phase), e2b.WorkloadPending, nil
+		return pendingResult(obj, phase), e2b.WorkloadPending
 	}
+}
+
+// withWorkloadTimes is result with the times of the Workload:
+// status.startTime, the deadline (the start time plus spec.timeout, when the
+// Workload has both) and status.endTime.
+func withWorkloadTimes(result e2b.CreateResult, obj *unstructured.Unstructured) e2b.CreateResult {
+	result.StartedAt = workloadStartTime(obj)
+	result.EndedAt = workloadStatusTime(obj, "endTime")
+	if seconds, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout"); seconds > 0 && !result.StartedAt.IsZero() {
+		result.TimeoutAt = result.StartedAt.Add(time.Duration(seconds) * time.Second)
+	}
+	return result
 }
 
 // pendingStatusLimit bounds the pending status text. It is larger than

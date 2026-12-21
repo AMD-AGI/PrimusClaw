@@ -84,6 +84,10 @@ type RunningUpdate struct {
 	Cluster string
 	// Metadata is merged into the sandbox record. Empty values are skipped.
 	Metadata map[string]string
+	// RunningAt is the start time of the sandbox's Workload. Zero is the time of the update.
+	RunningAt time.Time
+	// TimeoutAt is the time the sandbox timeout ends. Zero is the running time plus the sandbox timeout.
+	TimeoutAt time.Time
 }
 
 // Snapshot returns the grant fields needed to authorize a create.
@@ -228,6 +232,10 @@ func (s *Service) MarkRunning(ctx context.Context, grantID, sandboxID string, up
 		if ref.RunningAt.IsZero() {
 			ref.RunningAt = metav1.NewTime(s.now())
 		}
+		ref = WithWorkloadTimes(ref, up.RunningAt, up.TimeoutAt)
+		if ref.TimeoutAt.IsZero() && ref.TimeoutSec > 0 {
+			ref.TimeoutAt = metav1.NewTime(ref.RunningAt.Add(time.Duration(ref.TimeoutSec) * time.Second))
+		}
 		if up.SandboxName != "" {
 			ref.SandboxName = up.SandboxName
 		}
@@ -293,25 +301,14 @@ const createFailedReason = "create_failed"
 // A ref already ended as a create failure takes reason, since the create call knows the cause.
 func (s *Service) FailSandbox(ctx context.Context, grantID, sandboxID, reason string) error {
 	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
-		return s.failRef(g, sandboxID, reason)
+		return s.failRef(g, sandboxID, reason, time.Time{})
 	})
 }
 
 // FailSandboxPod is FailSandbox that also records the pod the sandbox ended
 // with. A nil pod records none, and a sandbox that keeps an earlier end keeps its pod.
 func (s *Service) FailSandboxPod(ctx context.Context, grantID, sandboxID, reason string, pod *runtimev1alpha1.EndedPod) error {
-	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
-		before, _ := findSandbox(g, sandboxID)
-		if err := s.failRef(g, sandboxID, reason); err != nil {
-			return err
-		}
-		ref, idx := findSandbox(g, sandboxID)
-		takesEnd := before.State != runtimev1alpha1.SandboxEnded || ref.EndReason != before.EndReason
-		if idx >= 0 && pod != nil && ref.State == runtimev1alpha1.SandboxEnded && takesEnd {
-			g.Status.Sandboxes[idx].EndPod = pod.DeepCopy()
-		}
-		return nil
-	})
+	return s.FinishSandbox(ctx, grantID, sandboxID, SandboxEnd{Reason: reason, Pod: pod})
 }
 
 // ExpirePending ends a sandbox that is not running yet, as FailSandbox does.
@@ -324,14 +321,15 @@ func (s *Service) ExpirePending(ctx context.Context, grantID, sandboxID, reason 
 		if !expired {
 			return nil
 		}
-		return s.failRef(g, sandboxID, reason)
+		return s.failRef(g, sandboxID, reason, time.Time{})
 	})
 	return expired, err
 }
 
-// failRef ends sandboxID with reason. An ended create failure takes the new
-// reason, except that a pending_timeout is only replaced by another one.
-func (s *Service) failRef(g *runtimev1alpha1.SandboxGrant, sandboxID, reason string) error {
+// failRef ends sandboxID with reason at endedAt (see endTime). An ended create
+// failure takes the new reason, except that a pending_timeout is only replaced
+// by another one.
+func (s *Service) failRef(g *runtimev1alpha1.SandboxGrant, sandboxID, reason string, endedAt time.Time) error {
 	ref, idx := findSandbox(g, sandboxID)
 	if idx >= 0 && ref.State == runtimev1alpha1.SandboxEnded {
 		if isCreateFailure(ref.EndReason) && (!isPendingTimeout(ref.EndReason) || isPendingTimeout(reason)) {
@@ -340,7 +338,7 @@ func (s *Service) failRef(g *runtimev1alpha1.SandboxGrant, sandboxID, reason str
 		return nil
 	}
 	now := s.now()
-	if err := endOne(g, sandboxID, reason, now); err != nil {
+	if err := endOne(g, sandboxID, reason, endTime(ref, endedAt, now)); err != nil {
 		return err
 	}
 	compactEndedRefs(g, now)
@@ -425,6 +423,7 @@ func (s *Service) setSandboxTimeout(ctx context.Context, grantID, sandboxID stri
 					fmtDetail("%d > %d", timeoutSec, maxSec))
 			}
 			ref.TimeoutSec = timeoutSec
+			ref.TimeoutAt = metav1.NewTime(s.now().Add(time.Duration(timeoutSec) * time.Second))
 			g.Status.Sandboxes[i] = ref
 			return nil
 		}

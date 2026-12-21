@@ -120,6 +120,13 @@ type CreateResult struct {
 	Pods []WorkloadPod
 	// Deleting is true for a Workload with a deletionTimestamp whose phase is not terminal.
 	Deleting bool
+	// StartedAt is the start time of the Workload, zero when it reports none.
+	StartedAt time.Time
+	// TimeoutAt is the time the platform stops the Workload: its start time
+	// plus its timeout. Zero when it reports no start time or no timeout.
+	TimeoutAt time.Time
+	// EndedAt is the end time of a finished Workload, zero when it reports none.
+	EndedAt time.Time
 }
 
 // WorkloadPod is one pod of a sandbox Workload.
