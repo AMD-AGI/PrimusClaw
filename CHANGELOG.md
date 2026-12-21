@@ -890,6 +890,17 @@ release version, and its `appVersion` stays `latest`.
   directory (the client's thirty-second timeout, tried three times); it pages with `StartAfter` instead, and every S3 call of a walk
   that has a deadline is aborted at it and counted as the budget running out, not as a failure. No setting changes and no peer
   version is needed.
+- Claw: a burst of session deletions drains about four times faster, and a deletion that is deleting objects is no longer reported as
+  stuck. The sweep took one deleted session per pass and a session's walk of its files is a chain of small listings, so a pass deleted
+  a few hundred objects and stopped: a retention batch of 315 sessions took over a day. A pass now works on up to
+  `SESSION_CLEANUP_CONCURRENCY` sessions at a time (default 4, at most 8, 1 is the old behaviour), each with what is left of the pass's
+  budget, taking them in the order they were scheduled, so a session that ran out of time still goes behind every other that was due.
+  A session that had failed three or more times and then deleted objects stayed in `session_cleanup.stuck`, which says retrying is not
+  fixing it, until it finished; a pass that ends only on the budget (it deleted objects and nothing failed) now clears the failures
+  counted before it, so a row is reported for what it has failed at since it last made progress (a row the previous version left
+  counted is cleared by its own next pass). A pass that ran out of time having deleted nothing, even one that found the files already
+  gone, is recorded as a failed attempt and backs off, as one that never reached the files already was. A setting is new, with a
+  default; no peer version is needed.
 - Connector: an approval card that nobody answers for an hour is no longer told to its owner as "answered in the terminal", and a dialog left
   on the terminal once its card is gone is no longer forgotten. The hook that waits for a card was given the card's own hour as its `timeout`,
   so Claude Code stopped it a moment before the connector's timer ended the card (3599.8 s after the card was made, twice in one day), the
