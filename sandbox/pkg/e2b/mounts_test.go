@@ -73,9 +73,11 @@ func TestCreateMounts(t *testing.T) {
 	if len(many) != maxCreateMounts+1 || maxCreateMounts != 8 {
 		t.Fatalf("maxCreateMounts = %d, the list has %d", maxCreateMounts, len(many))
 	}
-	longest := strings.Repeat("/"+strings.Repeat("a", maxMountSegmentBytes), maxMountPathBytes/(maxMountSegmentBytes+1))
-	if len(longest) != maxMountPathBytes {
-		t.Fatalf("longest path has %d bytes", len(longest))
+	// longest is a path of 4095 bytes, the most a mount path has, whose segments but the last
+	// have maxMountSegmentBytes.
+	longest := strings.Repeat("/"+strings.Repeat("a", maxMountSegmentBytes), 15) + "/" + strings.Repeat("a", maxMountSegmentBytes-1)
+	if len(longest) != 4095 || maxMountPathBytes != 4095 {
+		t.Fatalf("longest path has %d bytes, maxMountPathBytes = %d", len(longest), maxMountPathBytes)
 	}
 	for _, body := range []CreateBody{
 		{Mounts: []CreateMount{{Path: "/shared/a"}}, Metadata: map[string]string{mountsMetadata: "/shared/b"}},
@@ -102,6 +104,7 @@ func TestCreateMounts(t *testing.T) {
 		{Mounts: []CreateMount{{Path: "/shared/a=b"}}},
 		{Mounts: []CreateMount{{Path: "/shared/" + strings.Repeat("a", maxMountSegmentBytes+1)}}},
 		{Mounts: []CreateMount{{Path: longest + "/b"}}},
+		{Mounts: []CreateMount{{Path: longest + "a"}}},
 		{Mounts: many},
 		{Mounts: []CreateMount{{Path: "/shared/bin"}}},
 		{Mounts: []CreateMount{{Path: "/shared/bin/tools", Mode: "rw"}}},
@@ -120,6 +123,9 @@ func TestCreateMounts(t *testing.T) {
 		{Metadata: map[string]string{mountsMetadata: "/shared/a:"}},
 		{Metadata: map[string]string{mountsMetadata: "/shared/a,"}},
 		{Metadata: map[string]string{mountsMetadata: " "}},
+		{Metadata: map[string]string{mountsMetadata: ""}},
+		{Mounts: CreateMounts{}, Metadata: map[string]string{mountsMetadata: "/shared/b"}},
+		{Mounts: CreateMounts{}, Metadata: map[string]string{mountsMetadata: ""}},
 		{Metadata: map[string]string{mountsMetadata: strings.Join(manyPaths, ",")}},
 	} {
 		_, err := createMounts(body)
@@ -134,6 +140,7 @@ func TestCreateMounts(t *testing.T) {
 		{CreateBody{Mounts: many[:maxCreateMounts]}, maxCreateMounts},
 		{CreateBody{Metadata: map[string]string{mountsMetadata: strings.Join(manyPaths[:maxCreateMounts], ",")}}, maxCreateMounts},
 		{CreateBody{Mounts: []CreateMount{{Path: longest, Mode: "rw"}}}, 1},
+		{CreateBody{Mounts: CreateMounts{}}, 0},
 	} {
 		if got, err := createMounts(c.body); err != nil || len(got) != c.want {
 			t.Fatalf("mounts at the limit = %d, want %d, err = %v", len(got), c.want, err)
@@ -326,6 +333,9 @@ func TestCreateBodyMounts(t *testing.T) {
 		`"mounts":[{"path":"/shared/a"}],"Mounts":[{"path":"/shared/b","mode":"rw"}]`,
 		`"mounts":[],"mounts":[{"path":"/shared/b","mode":"rw"}]`,
 		`"mounts":null,"MOUNTS":[{"path":"/shared/b","mode":"rw"}]`,
+		`"mounts":[],"metadata":{"agent-sandbox.io/mounts":"/shared/b"}`,
+		`"mounts":null,"metadata":{"agent-sandbox.io/mounts":"/shared/b"}`,
+		`"metadata":{"agent-sandbox.io/mounts":""}`,
 	} {
 		w := post(fields)
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"reason":"invalid_sandbox"`) || !strings.Contains(w.Body.String(), "mount") {

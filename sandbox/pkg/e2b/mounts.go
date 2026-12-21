@@ -33,7 +33,7 @@ const maxCreateMounts = 8
 
 // A mount path has at most maxMountPathBytes bytes and each of its segments at most maxMountSegmentBytes.
 const (
-	maxMountPathBytes    = 4096
+	maxMountPathBytes    = 4095
 	maxMountSegmentBytes = 255
 )
 
@@ -124,8 +124,9 @@ type Mount struct {
 }
 
 // createMounts returns the directories a create mounts, ordered by path, from
-// the body field mounts or the mountsMetadata key. It answers 400 invalid_sandbox when both
-// are set, when an entry is malformed, when there are more than
+// the body field mounts or the mountsMetadata key. Either counts as set with any value, an
+// empty one included. It answers 400 invalid_sandbox when both are set, when an entry is
+// malformed, when there are more than
 // maxCreateMounts, when a path is longer than maxMountPathBytes or has a segment longer than
 // maxMountSegmentBytes, when a path is runtimeDir, lies under it or contains it, when a path is
 // a system directory, lies under one or contains one
@@ -133,8 +134,8 @@ type Mount struct {
 // under one or contains one (sandboxlayer.ReservedPath), and when one path equals or contains another.
 func createMounts(body CreateBody) ([]Mount, error) {
 	requested := []CreateMount(body.Mounts)
-	if raw := body.Metadata[mountsMetadata]; raw != "" {
-		if len(requested) > 0 {
+	if raw, set := body.Metadata[mountsMetadata]; set {
+		if body.Mounts != nil {
 			return nil, invalidMounts("set mounts in the body or in metadata " + mountsMetadata + ", not both")
 		}
 		for _, entry := range strings.Split(raw, ",") {

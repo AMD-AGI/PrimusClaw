@@ -142,7 +142,7 @@ release version, and its `appVersion` stays `latest`.
 - Agent Sandbox: a create can mount directories of its workspace into the sandbox, each read-only or read-write, with `mounts`
   in the REST body (`[{"path": "/shared/models", "mode": "ro"}, {"path": "/shared/tickets/t-1", "mode": "rw"}]`) or metadata
   `agent-sandbox.io/mounts` (`/shared/models:ro,/shared/tickets/t-1:rw`). It needs a SaFE API key and a user template with
-  `workspaceStorage: "off"` (`403 mounts_not_allowed` otherwise); at most 8 clean absolute paths of at most 4096 bytes, none
+  `workspaceStorage: "off"` (`403 mounts_not_allowed` otherwise); at most 8 clean absolute paths of at most 4095 bytes, none
   inside another, and body entries with only `path` and `mode` (`400 invalid_sandbox`). SaFE admits only directories under a `hostpath` volume the workspace mounts into sandboxes
   (`422 sandbox_refused` otherwise). The read-write paths reach SaFE as the Workload annotation
   `primus-safe.workload.hostpath.readwrite`, which needs a SaFE that reads it (AMD-AGI/Primus-SaFE#1122): an earlier one mounts
