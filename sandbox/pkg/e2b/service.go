@@ -1134,7 +1134,8 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 			return ref, false, err
 		}
 	}
-	up.RunningAt, up.TimeoutAt = result.StartedAt, result.TimeoutAt
+	// The times are read after the adoption, which sets the timeout of the Workload.
+	up.RunningAt, up.TimeoutAt = s.workloadTimes(ctx, ref.ID)
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, ref.ID, up); err != nil {
 		return ref, false, err
 	}

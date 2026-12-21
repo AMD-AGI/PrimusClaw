@@ -381,3 +381,39 @@ func TestFailedSetTimeoutKeepsTheWorkloadDeadline(t *testing.T) {
 		t.Fatalf("record timeoutAt=%s err=%v, want %s", ref.TimeoutAt, err, deadline)
 	}
 }
+
+// TestAdoptedSandboxTakesTheDeadlineAfterTheAdoption checks a pending sandbox
+// whose Workload is adopted records the deadline the Workload reports once
+// the adoption has set its timeout.
+func TestAdoptedSandboxTakesTheDeadlineAfterTheAdoption(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 1)
+	ctx := context.Background()
+	entered := make(chan struct{})
+	runner.started = entered
+	runner.hold = make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := svc.Create(ctx, keys["measurement"], CreateBody{TemplateID: "runner", Timeout: 300})
+		done <- err
+	}()
+	awaitStarted(t, entered, done)
+	refs, err := svc.grants.ListRoleSandboxes(ctx, "gr-01jb7m9k2x", "measurement")
+	if err != nil || len(refs) != 1 || refs[0].State != runtimev1alpha1.SandboxPending {
+		t.Fatalf("refs=%+v err=%v", refs, err)
+	}
+
+	started := time.Now().UTC().Truncate(time.Second).Add(-40 * time.Second)
+	aligned := started.Add(340 * time.Second)
+	runner.observed = WorkloadRunning
+	runner.startedAt, runner.timeoutAt = started, started.Add(300*time.Second)
+	runner.onAdopt = func(time.Duration) { runner.timeoutAt = aligned }
+	if err := svc.PromotePending(ctx, "gr-01jb7m9k2x", refs[0]); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := svc.grants.Sandbox(ctx, "gr-01jb7m9k2x", "measurement", refs[0].ID)
+	if err != nil || ref.State != runtimev1alpha1.SandboxRunning || !ref.RunningAt.Time.Equal(started) || !ref.TimeoutAt.Time.Equal(aligned) {
+		t.Fatalf("record state=%s runningAt=%s timeoutAt=%s err=%v, want the deadline %s", ref.State, ref.RunningAt, ref.TimeoutAt, err, aligned)
+	}
+	close(runner.hold)
+	<-done
+}

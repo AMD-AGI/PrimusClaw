@@ -75,6 +75,8 @@ type fakeRunner struct {
 	timeouts []time.Duration
 	// onTimeout runs at the start of every SetTimeout.
 	onTimeout func(timeout time.Duration)
+	// onAdopt runs at the start of every Adopt.
+	onAdopt func(timeout time.Duration)
 	// timeoutFail is the error SetTimeout returns.
 	timeoutFail error
 	// stallObserve makes Observe wait until its context is done.
@@ -101,6 +103,9 @@ func (f *fakeRunner) MarkStopped(_ context.Context, sandboxID, reason string) er
 }
 
 func (f *fakeRunner) Adopt(_ context.Context, _ string, _ CreateResult, timeout time.Duration) error {
+	if f.onAdopt != nil {
+		f.onAdopt(timeout)
+	}
 	f.adopted = append(f.adopted, timeout)
 	return nil
 }
