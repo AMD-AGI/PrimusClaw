@@ -18,9 +18,9 @@
  * invisible unless something says so. On a working cluster the pending set is
  * empty between ticks, which is what makes a row that keeps failing worth an
  * alert -- but it is not always empty: a retention pass can delete hundreds of
- * sessions at once, and a pass finishes about one of them. A queue draining at
- * that speed is not a fault, so the alert waits for a row to have been tried and
- * to have failed (see {@link stuckCleanups}), and a separate, quieter line says
+ * sessions at once, and a pass finishes a few of them. A queue draining at that
+ * speed is not a fault, so the alert waits for a row to have been tried and to
+ * have failed (see {@link stuckCleanups}), and a separate, quieter line says
  * when the queue is longer than a pass can take (see {@link cleanupBacklog}).
  */
 import pino from "pino";
@@ -113,6 +113,29 @@ export const SWEEP_BUDGET_MS = envInt(
  */
 export const MIN_SESSION_SLICE_MS = Math.min(10_000, SWEEP_BUDGET_MS);
 
+/**
+ * How many deletions one pass works on at a time.
+ *
+ * Four, because one leaves the store idle. A session's walk is a chain of small
+ * listings, a directory a request, each taking a few hundred milliseconds on the
+ * store this was measured against (about three seconds for a hundred keys of a
+ * wide directory), so a walk spends nearly all of its pass waiting for answers:
+ * a pass over one session at a time deleted 480 to 760 objects of it and
+ * stopped. A retention batch of 315 sessions then took over a day to drain, at
+ * about eight sessions an hour. Listings of four different sessions at once,
+ * measured read-only, ran within 16% of the page latency of one alone.
+ *
+ * Bounded, not open-ended: each deletion is up to sixteen deletes in flight
+ * through the client every request handler shares, whose pool is 256 sockets
+ * (MAX_SOCKETS there), and a background reconcile is not what a download should
+ * wait behind. Eight lanes at most, which is half the pool at sixteen deletes a
+ * lane and leaves the rest to the requests; four by default, a quarter; and one
+ * is the behaviour this had before. The deadline is the pass's, not a session's:
+ * every walk gets what the pass has left, so the budget still bounds the whole
+ * of it.
+ */
+export const CLEANUP_CONCURRENCY = envInt("SESSION_CLEANUP_CONCURRENCY", 4, { min: 1, max: 8 });
+
 /** How many failed attempts make a pending deletion worth reporting as stuck. */
 const STUCK_MIN_ATTEMPTS = 3;
 
@@ -126,20 +149,29 @@ interface PendingCleanup {
 /**
  * Finish the deletions that are due, oldest schedule first.
  *
- * Bounded twice: by the batch, which is about the size of the backlog, and by
- * {@link SWEEP_BUDGET_MS}, which is about the tick this runs inside. A budget
- * more generous than the request's, since nobody is waiting on this one, but a
- * budget nonetheless -- the deadline is passed down so that a session too large
- * for what is left stops at a page boundary instead of overrunning it.
+ * Bounded three times: by the batch, which is about the size of the backlog, by
+ * {@link SWEEP_BUDGET_MS}, which is about the tick this runs inside, and by
+ * {@link CLEANUP_CONCURRENCY}, which is about the store. A budget more generous
+ * than the request's, since nobody is waiting on this one, but a budget
+ * nonetheless -- the deadline is passed down so that a session too large for
+ * what is left stops at a page boundary instead of overrunning it.
  *
- * Sequential rather than concurrent, because the work is a page-at-a-time walk
- * of somebody's whole workspace and the pool it goes through is shared with
- * request handling -- twenty of them at once is how a background reconcile
- * becomes the reason a download is slow.
+ * A few at a time rather than all at once, because the work is a
+ * page-at-a-time walk of somebody's whole workspace and the pool it goes through
+ * is shared with request handling -- twenty of them at once is how a background
+ * reconcile becomes the reason a download is slow. Each walk spends nearly all
+ * its time waiting on the store, though, so one at a time left the store idle
+ * and the queue a day long. The rows are taken in schedule order whatever the
+ * number of lanes, so a session that ended its last pass on the budget -- and
+ * was scheduled for the end of that pass -- is behind every other that was
+ * already due, and takes its turn again after theirs.
  *
  * @returns how many deletions this pass finished.
  */
-export async function sweepSessionCleanups(lease?: LeaderLease): Promise<number> {
+export async function sweepSessionCleanups(
+  lease?: LeaderLease,
+  concurrency = CLEANUP_CONCURRENCY,
+): Promise<number> {
   const due = (await db.query(
     `SELECT session_id, user_id
        FROM claw_sessions
@@ -154,48 +186,68 @@ export async function sweepSessionCleanups(lease?: LeaderLease): Promise<number>
   const deadline = Date.now() + SWEEP_BUDGET_MS;
   let finished = 0;
   let attempted = 0;
-  for (const row of due) {
-    // Checked here, beside the budget, because the two bound the same traversal
-    // for the same reason: past either one this pass may not keep acting. The
-    // difference is what they protect. The budget stops a pass that is merely
-    // slow; this stops a pass that is no longer exclusive -- a dropped lock
-    // connection releases the advisory lock server-side, so another replica is
-    // already free to take the same rows while this loop is between statements,
-    // and two holders deleting one session's S3 objects and writing its KV keys
-    // decide against each other's half-finished state.
-    //
-    // A boundary, not a rollback: what this pass already deleted stays deleted.
-    // The row it stops before is left `pending`, which is the state the next
-    // leader selects on, so nothing is lost by stopping -- only by continuing.
-    const lost = lease?.lost();
-    if (lost) {
-      logger.error(
-        { finished, attempted, remaining: due.length - attempted, err: lost.message },
-        "session_cleanup.stopped (the lock connection dropped, so this pass was no "
-        + "longer exclusive and the rest of it is left to the next leader)",
+  let next = 0;
+  let stopped = false;
+
+  // One lane: takes the next due row, finishes it, takes another. Nothing here
+  // is shared between lanes but these four counters, and they change only
+  // between awaits, so no lane sees one half-updated.
+  const lane = async (): Promise<void> => {
+    while (!stopped && next < due.length) {
+      // Checked here, beside the budget, because the two bound the same traversal
+      // for the same reason: past either one this pass may not keep acting. The
+      // difference is what they protect. The budget stops a pass that is merely
+      // slow; this stops a pass that is no longer exclusive -- a dropped lock
+      // connection releases the advisory lock server-side, so another replica
+      // is already free to take the same rows while this loop is between
+      // statements, and two holders deleting one session's S3 objects and
+      // writing its KV keys decide against each other's half-finished state.
+      //
+      // A boundary, not a rollback: what this pass already deleted stays
+      // deleted, and a session already running is left to reach its own
+      // boundary, as it was when there was only one. The rows it stops before
+      // are left `pending`, which is the state the next leader selects on, so
+      // nothing is lost by stopping -- only by continuing.
+      const lost = lease?.lost();
+      if (lost) {
+        stopped = true;
+        logger.error(
+          { finished, attempted, remaining: due.length - next, err: lost.message },
+          "session_cleanup.stopped (the lock connection dropped, so this pass was no "
+          + "longer exclusive and the rest of it is left to the next leader)",
+        );
+        return;
+      }
+      // A session is started only with a slice worth having, except the first of
+      // the pass: that one gets whatever there is, so that a budget no larger than
+      // the slice cannot leave the whole queue unvisited, and a pass that was
+      // descheduled between computing its deadline and starting is not a pass
+      // that did nothing. Whatever this stops before is untouched -- still
+      // `pending`, no attempt counted -- and is the first the next pass takes.
+      const left = deadline - Date.now();
+      if (attempted === 0 ? left <= 0 : left < MIN_SESSION_SLICE_MS) return;
+      const row = due[next++];
+      attempted += 1;
+      // No platform key: there is no caller to take one from, and nothing here
+      // needs one. The compute side is Brain's, reached through the parked
+      // `hands.<sid>` handle that carries the session's own key -- see
+      // sweepStaleHands in brain/src/sandbox/reaper.ts.
+      const incomplete = await runSessionCleanup(
+        { sessionId: row.session_id, ownerId: row.user_id },
+        { budgetMs: left },
       );
-      break;
+      await recordCleanupOutcome(row.session_id, incomplete);
+      if (!incomplete.length) finished += 1;
     }
-    // A session is started only with a slice worth having, except the first of
-    // the pass: that one gets whatever there is, so that a budget no larger than
-    // the slice cannot leave the whole queue unvisited, and a pass that was
-    // descheduled between computing its deadline and starting is not a pass
-    // that did nothing. Whatever this stops before is untouched -- still
-    // `pending`, no attempt counted -- and is the first the next pass takes.
-    const left = deadline - Date.now();
-    if (attempted === 0 ? left <= 0 : left < MIN_SESSION_SLICE_MS) break;
-    attempted += 1;
-    // No platform key: there is no caller to take one from, and nothing here
-    // needs one. The compute side is Brain's, reached through the parked
-    // `hands.<sid>` handle that carries the session's own key -- see
-    // sweepStaleHands in brain/src/sandbox/reaper.ts.
-    const incomplete = await runSessionCleanup(
-      { sessionId: row.session_id, ownerId: row.user_id },
-      { budgetMs: left },
-    );
-    await recordCleanupOutcome(row.session_id, incomplete);
-    if (!incomplete.length) finished += 1;
-  }
+  };
+  // Every lane is waited for, including after one has thrown: this returns, and
+  // the leader lock is let go, only once nothing it started is still running --
+  // a lane left running behind a rejected pass would be a second holder.
+  const lanes = await Promise.allSettled(
+    Array.from({ length: Math.max(1, Math.min(concurrency, due.length)) }, lane),
+  );
+  const failed = lanes.find((l): l is PromiseRejectedResult => l.status === "rejected");
+  if (failed) throw failed.reason;
   logger.info(
     { due: due.length, attempted, finished },
     "session_cleanup.pass_complete",
@@ -240,6 +292,18 @@ export interface StuckCleanups {
  * draining at about a session a tick, all of it older than any threshold, and
  * reporting it would make the hours after one such pass a page about sessions
  * that are being dealt with as designed.
+ *
+ * The attempts are the ones since the last pass that got somewhere. Measured on
+ * production, a session that had failed nine times while the store was
+ * misbehaving was then deleting objects on every turn it got, and was reported
+ * at error on every tick of every replica -- retrying is not fixing it, the
+ * report said, of a row that every retry was fixing. A pass that ends only on
+ * the budget (it deleted objects and nothing failed) now clears the counter
+ * (see recordCleanupOutcome), so a row is named for what it has failed at since
+ * it last made progress. A row the old code left with its failures counted and
+ * its error `budget` is cleared the same way, by its own next pass, and is
+ * reported until then: nothing here can tell what that `budget` meant when it
+ * was written.
  *
  * @returns the report, or null when every outstanding deletion is recent.
  */
