@@ -907,13 +907,32 @@ describe("R9 a subagent that was stopped takes its cards with it", () => {
     assert.equal(r.broker.size, 1);
   });
 
-  test("an answer whose prompt never comes ends once the normal screen has shown for a while, and is said when the wait was", async () => {
-    const r = rig();
+  test("an answer whose prompt waited behind another and never came ends once the normal screen has shown for a while, and is said when the wait was", async () => {
+    const r = rig({ term: terminal("npm test", RM) });
     await r.ask(req(RM));
     r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    r.term.state.queue = [];
     await until(() => r.audited.some((a) => a.event === "terminal_answer"));
     assert.equal(r.audited.find((a) => a.event === "terminal_answer")!.detail.result, "cleared");
     assert.deepEqual(r.prompts(), ["waiting not_on_screen", "not_applied"]);
     assert.deepEqual(r.term.state.pressed, []);
   });
+
+  test("with no dialog before it nothing is concluded: Claude Code may keep it back (a `!` command in the foreground); it is answered once drawn", async () => {
+    let now = 0;
+    const r = rig({ now: () => now });
+    await r.ask(req(RM));
+    for (let i = 0; i < 6; i++) { now += 5_000; await r.broker.lookAtPanes(); }
+    assert.equal(r.broker.size, 1, "the card stays");
+    now = 1;
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    await sleep(FAST.neverMs * 2);
+    assert.deepEqual(r.prompts(), ["waiting not_on_screen"], "the answer still waits");
+    r.term.state.queue.push(RM);
+    await until(() => r.term.state.pressed.length === 1);
+    assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
+  });
+
 });

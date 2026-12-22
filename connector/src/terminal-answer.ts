@@ -334,8 +334,11 @@ export interface WaitTiming {
   sayAfterMs: number;
   /** A prompt seen before is gone once the normal screen has shown for this long, over two reads. */
   goneMs: number;
-  /** One never seen there is not coming any more once the normal screen has shown for this long: a released request's dialog is drawn
-   * within a second, or as soon as the one before it is answered. */
+  /**
+   * One that waited behind another dialog and was never seen itself is not coming any more once the normal screen has shown for this
+   * long: it is drawn as soon as the one before it goes. (Not so for one with no dialog before it: Claude Code keeps every dialog back
+   * while a `!` command runs in the foreground, under an empty input box; measured on 2.1.355.)
+   */
   neverMs: number;
 }
 
@@ -345,8 +348,9 @@ export const WAIT_TIMING: WaitTiming = { pollMs: 2_000, slowPollMs: 5_000, slowA
 export interface ReleasedWait {
   /** Why there is nothing to wait for any more: the request ended by an event, or its card's time is up; null while there is. */
   over(): "ended" | "expired" | null;
-  /** Whether its prompt was already seen on the screen. */
+  /** Whether its prompt was already seen on the screen, and whether another's was while it waited. */
   seen: boolean;
+  behind: boolean;
   /** Said once, when the answer has waited {@link WaitTiming.sayAfterMs}. */
   waiting(why: "input_not_empty" | "not_on_screen"): void;
 }
@@ -384,6 +388,8 @@ export interface ScreenAnswererDeps {
 /** What a waiting answer has seen so far. */
 interface Waited {
   seen: boolean;
+  /** Whether another dialog was seen while this one waited. */
+  behind: boolean;
   /** Since when the normal screen has shown, without a break. */
   normalSince: number | null;
   /** Whether the last read could not tell this request's prompt from another's: final once a second read cannot either. */
@@ -433,7 +439,7 @@ export class ScreenAnswerer {
   private async waitFor(job: AnswerJob, wait: ReleasedWait, key: string, pane: PaneRef, tmux: TmuxRunner): Promise<AnswerResult> {
     const t = this.waitTiming;
     const start = this.now();
-    const state: Waited = { seen: wait.seen, normalSince: null, ambiguous: false, blocked: false };
+    const state: Waited = { seen: wait.seen, behind: wait.behind, normalSince: null, ambiguous: false, blocked: false };
     let told = false;
     for (;;) {
       const over = wait.over();
@@ -462,8 +468,9 @@ export class ScreenAnswerer {
         state.normalSince = null;
         return null;
       }
-      // Seen before and gone now: it was answered at the terminal. Never seen, and nothing asks for a good while: it ended before its
-      // turn came (its subagent was stopped).
+      // Seen before and gone now: it was answered at the terminal. Behind another that is gone, and not drawn: it ended before its turn
+      // came (its subagent was stopped).
+      if (!state.seen && !state.behind) return null;
       state.normalSince ??= this.now();
       return this.now() - state.normalSince >= (state.seen ? this.waitTiming.goneMs : this.waitTiming.neverMs) ? { result: "cleared" } : null;
     }
@@ -473,6 +480,7 @@ export class ScreenAnswerer {
     const ambiguous = seen.kind === "unsure" && seen.why === "ambiguous";
     const again = ambiguous && state.ambiguous;
     state.ambiguous = ambiguous;
+    if ((seen.kind === "other" || seen.kind === "unrelated") && parsePrompt(first)) state.behind = true;
     if (seen.kind === "unsure" && seen.why === "amending") state.blocked = true;
     if (seen.kind === "blocked" || seen.kind === "match" || (seen.kind === "unsure" && OWN_DOUBTS.includes(seen.why))) state.seen = true;
     if (again) return { result: "unsure", why: "ambiguous" };

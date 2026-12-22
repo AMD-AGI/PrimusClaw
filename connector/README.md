@@ -683,8 +683,9 @@ directory only you can enter).
   been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
   waiting, without waiting for the call to finish. So it is when its dialog was one of a queue and the next place of that queue
   shows another request's (`1 of 2`, then another at `2 of 2`); when Claude Code shows no such count, or the count was not read
-  while its dialog was up, the card stays until the call's own events. A released request whose dialog was never seen (its subagent
-  was stopped by a key while the dialog waited behind another's) is withdrawn once the empty input box has shown for 8 seconds.
+  while its dialog was up, the card stays until the call's own events. A released request whose dialog was never seen, only
+  another's while it waited (its subagent was stopped by a key before its turn came), is withdrawn once the empty input box has shown
+  for 8 seconds.
   A screen that cannot be read, another view or any other
   dialog changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits.
   A dialog too tall for its pane is not recognised, so its card ends only with the call's own events.
