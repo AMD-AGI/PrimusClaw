@@ -15,7 +15,8 @@
  *
  * A subagent's request (its hook carries an `agent_id`) is different: measured on 2.1.354 and 2.1.355, its dialog appears only once
  * the hook has exited without a decision, and what a hook that detached (`async`) prints later is ignored. So a subagent's `Bash`
- * request whose terminal is a tmux pane the connector proved (with `terminal_answer` on) is *released*: the card goes out, offering
+ * request whose terminal is a tmux pane the connector proved (with `terminal_answer` on) and large enough to show the dialog whole
+ * (a cut one cannot be matched, so a key would never be pressed) is *released*: the card goes out, offering
  * only *Yes* and *No*, and the hook is answered at once with no decision, so the dialog opens in the terminal too. The request stays
  * pending without its hook; the first answer counts, and a card's answer is the one key pressed on that pane (terminal-answer.ts),
  * once the prompt is the one shown there and the input box is empty. Where a subagent's request cannot be released (no tmux pane,
@@ -73,7 +74,7 @@ import { REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_TERMINAL_PROMPT, REMOTE_
 import { redactDeep, redactText } from "./redact.js";
 import { EDIT_TOOLS, oneLine, toolTitle } from "./tool-title.js";
 import { type AnswerJob, type AnswerResult, parsePrompt, promptIs, type PromptRequest, type ScreenAnswer, WAIT_TIMING } from "./terminal-answer.js";
-import { normalScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
+import { bashDialogFits, idleScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
 import { turnOrigin, type TurnOrigin } from "./turn-origin.js";
 
 export { toolTitle };
@@ -136,6 +137,13 @@ export const CARD_INPUT_MAX = 12 * 1024;
 export const ASKED_BY_MAX = 80;
 /** How often the panes of the pending requests are read for an answer given at the terminal. */
 export const PANE_WATCH_MS = 2_000;
+/**
+ * A prompt answered at the terminal can be told as gone only once it was seen there, and a person may answer within a second: for
+ * {@link PANE_WATCH_FAST_FOR_MS} after a card is put out or ends (the next prompt in a queue is drawn then), a pane whose prompt has
+ * not been seen is read this often.
+ */
+export const PANE_WATCH_FAST_MS = 300;
+export const PANE_WATCH_FAST_FOR_MS = 10_000;
 /** The longest option name the wire carries whole (`OfferedOption.name`). */
 export const OPTION_NAME_MAX = 200;
 export const TOO_LONG_NOTE = "Too long to show in full here: it can only be turned down from the phone; approve it at the terminal.";
@@ -361,7 +369,8 @@ export const MAX_LINE_BYTES = 2 * 1024 * 1024;
 export interface BrokerDeps {
   /** Open (or find) the Claw session for this conversation; null when Claw cannot or will not take it (the reason is returned). */
   openSession(p: { agent: HookAgent; configDir: string; ref: string; cwd: string; title: string }): Promise<{ sessionId: string } | { refused: string }>;
-  emit(sessionId: string, type: string, data: Record<string, unknown>): void;
+  /** `after`: the event is sent only once that has settled, e.g. a record the event depends on. */
+  emit(sessionId: string, type: string, data: Record<string, unknown>, after?: Promise<unknown>): void;
   audit(event: string, detail: Record<string, unknown>): void;
   /** How long a card waits before it is withdrawn (the hook then leaves the question to the terminal). */
   ttlMs: number;
@@ -402,9 +411,15 @@ export interface BrokerDeps {
    * The cards of released requests, kept on disk while they are out: no hook waits for them, so a connector that ends without
    * settling them leaves them to its next run to close (session-store.ts `takePending`).
    */
-  remember?: { add(sessionId: string, actionId: string): void; remove(sessionId: string, actionId: string): void };
+  remember?: {
+    /** Settles once the record is on disk: the card is not sent before that. */
+    add(sessionId: string, actionId: string): Promise<unknown> | void;
+    remove(sessionId: string, actionId: string): void;
+  };
   /** How often the panes are read (default {@link PANE_WATCH_MS}). */
   watchMs?: number;
+  /** How often while a prompt just put out has not been seen yet (default {@link PANE_WATCH_FAST_MS}). */
+  watchFastMs?: number;
 }
 
 /**
@@ -592,6 +607,8 @@ export class ApprovalBroker {
   private readonly waiting = new Set<Waiting>();
   private watcher: NodeJS.Timeout | null = null;
   private looking = false;
+  /** Until when (the connector's clock) a prompt not yet seen is looked for often. */
+  private fastUntil = 0;
   /** Claw sessions this connector opened for terminal conversations, by conversation id. */
   private readonly sessions = new Map<string, string>();
   private readonly owned = new Set<string>();
@@ -703,6 +720,8 @@ export class ApprovalBroker {
     // (a subagent's pane is waited for, while the request still counts as in flight: it is released only with one that was proved while
     // its hook was alive)
     const found = q.agentId !== null && q.screen?.pane && !("refused" in opened) && !isDone() ? await q.screen.pane : null;
+    // (a dialog its pane cannot show whole could not be answered with a key: that request's hook stays held)
+    const fits = found?.ok === true && await this.dialogFits(found.pane, found.tmux, q.screen!.req);
     if (flight) this.inFlight.delete(flight);
     if ("refused" in opened) {
       this.d.audit("approval_not_sent", { ref: q.ref, tool: q.tool, reason: opened.refused });
@@ -713,7 +732,7 @@ export class ApprovalBroker {
     const sid = opened.sessionId;
     this.started(sid, q.ref, title, q.agent, q.cwd);
     // A subagent's Bash request with a proven pane: the terminal is to ask it too, which it does only once the hook has exited.
-    const release = q.agentId !== null && found?.ok === true;
+    const release = q.agentId !== null && fits;
     const mapping = release ? releasedCards(q.mapping) : q.mapping;
     const p: Pending = {
       id: randomUUID(), ref: q.ref, sessionId: sid, tool: q.tool, input: q.input, toolUseId: q.toolUseId, askedAt: q.askedAt, waitMs: q.waitMs, agentId: q.agentId, mapping,
@@ -735,6 +754,8 @@ export class ApprovalBroker {
     if (!found) void q.screen?.pane?.then((r) => { if (r.ok) { p.found = { pane: r.pane, tmux: r.tmux }; this.watch(); } });
     for (const c of p.cards) {
       this.byAction.set(c.actionId, p);
+      // (a released card has no hook: it is on disk before it is sent, so that a run that ends can never leave it answerable)
+      const recorded = release ? this.d.remember?.add(sid, c.actionId) : undefined;
       this.d.emit(sid, "permissionRequest", {
         actionId: c.actionId, tool: c.spec.tool, kind: c.spec.kind, input: c.spec.input, toolCallId: null, options: c.spec.options,
         timeout_ms: q.waitMs, origin: "terminal_hook", cwd: q.cwd,
@@ -746,12 +767,11 @@ export class ApprovalBroker {
         ...(q.agent === "claude" && q.agentId !== null && !release ? { terminal_asks: "after_answer" } : {}),
         ...(q.askedBy ? { asked_by: q.askedBy } : {}),
         ...(c.spec.questionCount ? { question_index: c.spec.questionIndex, question_count: c.spec.questionCount } : {}),
-      });
+      }, recorded || undefined);
     }
     this.d.audit("approval_requested", { session_id: sid, ref: q.ref, agent: q.agent, tool: q.tool, ...(q.agentId ? { agent_id: q.agentId } : {}), actions: p.cards.map((c) => c.actionId) });
     if (release) {
       p.released = true;
-      for (const c of p.cards) this.d.remember?.add(sid, c.actionId);
       if (once({ v: 1, decision: null, why: "released" })) {
         this.d.audit("approval_released", { session_id: sid, ref: q.ref, actions: p.cards.map((c) => c.actionId) });
       } else {
@@ -764,10 +784,29 @@ export class ApprovalBroker {
     return () => { if (!p.released) this.hookGone(p); };
   }
 
-  /** Read the panes of the pending requests every so often, while there are any. */
+  /** Whether the dialog for `req` would be drawn whole on that pane; false when its size cannot be read. */
+  private async dialogFits(pane: PaneRef, tmux: TmuxRunner, req: PromptRequest): Promise<boolean> {
+    let out: string;
+    try { out = await tmux.run(["display-message", "-p", "-t", pane.pane, "#{pane_width} #{pane_height}"]); } catch { return false; }
+    const [columns, rows] = out.trim().split(" ").map(Number);
+    return Number.isInteger(columns) && Number.isInteger(rows) && bashDialogFits({ columns: columns!, rows: rows! }, req.input, req.agentType);
+  }
+
+  /** Read the panes of the pending requests every so often, while there are any: often for a prompt just put out. */
   private watch(): void {
-    if (this.watcher || !this.d.screenAnswer) return;
-    this.watcher = setInterval(() => { void this.lookAtPanes(); }, this.d.watchMs ?? PANE_WATCH_MS);
+    if (!this.d.screenAnswer) return;
+    this.fastUntil = this.now() + PANE_WATCH_FAST_FOR_MS;
+    if (this.watcher) return;
+    const every = this.d.watchMs ?? PANE_WATCH_MS;
+    const tick = Math.min(every, this.d.watchFastMs ?? PANE_WATCH_FAST_MS);
+    let waited = 0;
+    this.watcher = setInterval(() => {
+      waited += tick;
+      const fresh = this.now() < this.fastUntil && [...this.pending.values()].some((p) => p.found && p.promptReq && !p.seen);
+      if (!fresh && waited < every) return;
+      waited = 0;
+      void this.lookAtPanes();
+    }, tick);
     this.watcher.unref?.();
   }
 
@@ -778,7 +817,7 @@ export class ApprovalBroker {
 
   /**
    * One look for answers given at the terminal: each pane with a pending Bash request is read once. A request whose prompt was seen
-   * there, and whose pane then shows the normal screen on two reads at least {@link WAIT_TIMING.goneMs} apart, is over.
+   * there, and whose pane then shows the normal screen with an empty input box on two reads at least {@link WAIT_TIMING.goneMs} apart, is over.
    */
   async lookAtPanes(): Promise<void> {
     if (this.looking) return;
@@ -794,9 +833,9 @@ export class ApprovalBroker {
       await Promise.all([...panes.values()].map(async (requests) => {
         const { pane, tmux } = requests[0]!.found!;
         let screen: string;
-        try { screen = await tmux.run(["capture-pane", "-p", "-J", "-t", pane.pane]); } catch { return; }
+        try { screen = await tmux.run(["capture-pane", "-p", "-e", "-J", "-t", pane.pane]); } catch { return; }
         const prompt = parsePrompt(screen);
-        const normal = !prompt && normalScreen(screen);
+        const normal = !prompt && idleScreen(screen);
         for (const p of requests) {
           if (this.pending.get(p.id) !== p) continue;
           if (prompt && promptIs(prompt, p.promptReq!).ok) p.seen = true;
@@ -1234,6 +1273,8 @@ export class ApprovalBroker {
     if (this.pending.get(p.id) !== p) return;
     this.pending.delete(p.id);
     clearTimeout(p.timer);
+    // (the prompt behind this one, if any, is drawn now)
+    this.fastUntil = this.now() + PANE_WATCH_FAST_FOR_MS;
     if (lingers) this.linger(p);
     if (p.released) for (const c of p.cards) this.d.remember?.remove(p.sessionId, c.actionId);
     for (const c of p.cards) {

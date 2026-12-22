@@ -31,7 +31,8 @@
  *
  * A request released to the terminal (approvals.ts: a subagent's, whose dialog Claude Code draws only once its hook has exited) has no
  * hook to give the decision to, so this key is the only way its card's answer is applied. Its prompt may not be there yet (queued
- * behind another's, another view open) or may stand above an input box that holds unsent text, where a digit goes into the box. So
+ * behind another's, another view open) or may stand above an input box that holds unsent text, where a digit goes into the box, or
+ * be covered by a menu that text opened (`@`, `/`). So
  * the pane is looked at again, about every 2 s and every 5 s after half a minute, until its prompt is the one shown and can be
  * answered, the request ends, or its card's time is up; the person is told once when it has waited 10 s. A newer request in the pane
  * does not hold it back when its prompt can be told apart by its command and agent; one that cannot means no key.
@@ -42,7 +43,7 @@
  * connector restart forgets them.
  */
 import { randomUUID } from "node:crypto";
-import { aboveBoxFooter, dialogOnScreen, normalScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
+import { aboveBoxFooter, dialogOnScreen, idleScreen, normalScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
 import { errMessage } from "./util.js";
 
 const SGR_RE = /\x1b\[[0-9;:]*m/g;
@@ -378,6 +379,12 @@ export class ScreenAnswerer {
     if (first === null) return null;
     state.blocked = aboveBoxFooter(first) >= 0;
     if (normalScreen(first)) {
+      // Text in the box may have a menu over a question that still waits: the question is gone only when the box is empty.
+      if (!idleScreen(first)) {
+        state.blocked = true;
+        state.normalSince = null;
+        return null;
+      }
       // Seen before and gone now: it was answered at the terminal.
       if (!state.seen) return null;
       state.normalSince ??= this.now();
@@ -407,8 +414,8 @@ export class ScreenAnswerer {
   }
 
   private async screen(tmux: TmuxRunner, pane: PaneRef): Promise<string | null> {
-    // (plain text, wrapped rows joined: no escape sequences to read through)
-    try { return await tmux.run(["capture-pane", "-p", "-J", "-t", pane.pane]); } catch { return null; }
+    // (wrapped rows joined; with the attributes, which tell a dimmed suggestion in the input box from text)
+    try { return await tmux.run(["capture-pane", "-p", "-e", "-J", "-t", pane.pane]); } catch { return null; }
   }
 
   private done(job: AnswerJob, r: AnswerResult): AnswerResult {

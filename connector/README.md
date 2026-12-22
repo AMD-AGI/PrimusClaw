@@ -656,10 +656,11 @@ directory only you can enter).
 - **Subagents.** A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
   subagent in its hooks (`agent_id`), the card's notice names its type, and a subagent running in the background keeps its dialog
   on screen across the main conversation's turns. Claude Code draws that dialog only once the approval hook has exited (measured on
-  2.1.354 and 2.1.355). So a subagent's `Bash` request from a terminal that is a tmux pane, with `terminal_answer` on, is
+  2.1.354 and 2.1.355). So a subagent's `Bash` request from a terminal that is a tmux pane, with `terminal_answer` on, whose dialog
+  that pane can show whole (tall enough for the command, wide enough for the title on one row), is
   *released*: the card goes out with *Yes* and *No* only (a key cannot give a session rule or "No, and stop"), and the hook is
   let go at once, so the question is in both places. The first answer counts; an answer on the card is one key pressed on the
-  dialog (below). Elsewhere (no tmux pane, `terminal_answer = false`, another tool) the hook waits, the card keeps all its
+  dialog (below). Elsewhere (no tmux pane, `terminal_answer = false`, another tool, a pane too small for that dialog) the hook waits, the card keeps all its
   options, and the card says the terminal asks only once it is answered or its time is up. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
   or the end of the main conversation's turn withdraws only the main conversation's own cards, never a subagent's. A
   subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, by the end of the conversation, or
@@ -677,9 +678,11 @@ directory only you can enter).
   dialog itself after about two minutes ("to avoid holding up an unattended session"), so that card is worth answering at once;
   it is withdrawn when the turn ends. Codex's bypass mode (approval policy `never`) is still left alone.
 - **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
-  seconds. Once its dialog has been seen and the pane then shows the input box with no dialog, the card is withdrawn as no longer
+  seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
+  been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
   waiting, without waiting for the call to finish. A screen that cannot be read, another view or another request's dialog
-  changes nothing.
+  changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits.
+  A dialog too tall for its pane is not recognised, so its card ends only with the call's own events.
 - **The prompt still on the terminal's screen.** Claude Code takes the hook's decision and closes its own dialog. When a card is answered
   on the phone and the dialog is still on the screen a moment later (a hard prompt bypass mode keeps, for one), and the
   terminal is a tmux pane, the connector presses the one key of the option you chose, then reads the screen again to see that the prompt

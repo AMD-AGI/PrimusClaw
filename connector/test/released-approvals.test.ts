@@ -12,7 +12,8 @@
  *   R3  a released request answered on the card: one key once its prompt is the one shown and the box is empty; two queued requests
  *       answered in either order; the person told once when it waits, and when it never could be pressed
  *   R4  a card is withdrawn once its prompt, seen on the screen, has given way to the normal screen
- *   R5  a released card is on disk while it is out, for the next run to close
+ *   R5  a released card is on disk before it is sent and while it is out, for the next run to close
+ *   R6  a dialog its pane could not show whole is not released
  *
  * The screens are those of Claude Code 2.1.354 in a tmux pane, folders renamed.
  */
@@ -64,6 +65,10 @@ const aboveBox = (command: string, text = "half words1") => [
 const BOX = ["● Done.", "", "✻ Waiting for 1 background agent to finish", "", RULE, "❯ ", RULE, "  ⏵⏵ bypass permissions on (shift+tab to cycle)", ""].join("\n");
 /** Another view: no input box, no dialog. */
 const TRANSCRIPT = ["● Bash(ls)", "  ⎿  a.txt", "", "  Showing detailed transcript · ctrl+o to toggle", ""].join("\n");
+
+/** `please look at @` typed under a waiting question: the file menu takes the question's place above the box. */
+const atMenu = () => ["● launched", "", "  + target.txt", "  + victim/", "  * claude (agent)              Catch-all for any task", RULE, "❯ please look at @", RULE,
+  "  ⏵⏵ bypass permissions on (shift+tab to cycle)", "", "  ● main", "  ◯ general-purpose  Run sleep then delete command        19s · ↓ 11.5k tokens"].join("\n");
 
 const sub = (command: string): PromptRequest => ({ tool: "Bash", input: { command }, agentType: "general-purpose", sub: true });
 
@@ -123,7 +128,7 @@ describe("R1 the screens of 2.1.354", () => {
  * that holds `text` takes the digit instead.
  */
 function terminal(...queue: string[]) {
-  const state = { queue, text: "", view: null as string | null, unreadable: false, reads: 0, pressed: [] as Array<[string, string]> };
+  const state = { queue, text: "", view: null as string | null, unreadable: false, reads: 0, pressed: [] as Array<[string, string]>, size: "200 50" };
   const screen = () => state.view ?? (state.queue.length === 0 ? BOX : state.text ? aboveBox(state.queue[0]!, state.text) : subDialog(state.queue[0]!, state.queue.length > 1 ? QUEUED : HINT));
   const tmux: TmuxRunner = {
     async run(args) {
@@ -132,6 +137,7 @@ function terminal(...queue: string[]) {
         if (state.unreadable) throw new Error("no server");
         return screen();
       }
+      if (args[0] === "display-message") return `${state.size}\n`;
       if (args[0] === "send-keys") {
         const key = String.fromCharCode(parseInt(args.at(-1)!, 16));
         if (state.text) state.text += key;
@@ -153,22 +159,24 @@ const until = async (cond: () => boolean, ms = 10_000) => {
 
 interface RigOptions {
   term?: ReturnType<typeof terminal>; pane?: "none" | "fails"; refuse?: string; ttlMs?: number; wait?: WaitTiming; now?: () => number;
-  remember?: BrokerDeps["remember"];
+  remember?: BrokerDeps["remember"]; watch?: { ms: number; fastMs: number };
 }
 function rig(o: RigOptions = {}) {
   const term = o.term ?? terminal();
-  const emitted: Array<{ type: string; data: Record<string, unknown> }> = [];
+  const emitted: Array<{ type: string; data: Record<string, unknown>; after?: Promise<unknown> }> = [];
   const audited: Array<{ event: string; detail: Record<string, unknown> }> = [];
   const answerer = new ScreenAnswerer({ audit: (event, detail) => audited.push({ event, detail }), timing: { settleMs: 0, stableMs: 1, afterMs: 1 }, waitTiming: o.wait ?? FAST });
   const deps: BrokerDeps = {
     async openSession() { return o.refuse ? { refused: o.refuse } : { sessionId: SID }; },
-    emit: (_sid, type, data) => emitted.push({ type, data }),
+    emit: (_sid, type, data, after) => emitted.push({ type, data, ...(after ? { after } : {}) }),
     audit: (event, detail) => audited.push({ event, detail }),
     ttlMs: o.ttlMs ?? 60_000,
     // (the panes are looked at by the tests themselves, never by the timer)
     watchMs: 1e9,
+    watchFastMs: 1e9,
     ...(o.now ? { now: o.now } : {}),
     ...(o.remember ? { remember: o.remember } : {}),
+    ...(o.watch ? { watchMs: o.watch.ms, watchFastMs: o.watch.fastMs } : {}),
     ...(o.pane === "none" ? {} : {
       screenAnswer: {
         pane: async () => (o.pane === "fails" ? { ok: false as const, why: "the terminal is not a tmux pane" } : { ok: true as const, pane: PANE, tmux: term.tmux }),
@@ -233,6 +241,26 @@ describe("R2 a subagent's request is released to the terminal, or says the termi
     assert.equal("terminal_asks" in r.cards()[0]!.data, false);
     assert.equal("asked_by" in r.cards()[0]!.data, false);
     assert.equal(r.replies.length, 0);
+  });
+
+  test("a dialog its pane could not show whole is not released: the hook is held and the request says so (R6)", async () => {
+    const heredoc = `cat > notes.py <<'EOF'\n${Array.from({ length: 48 }, (_, i) => `value_${i} = ${i}`).join("\n")}\nEOF\nrm -rf "$(cat target.txt)"`;
+    for (const [what, size, command, released] of [
+      ["a command taller than the pane", "140 50", heredoc, false],
+      ["a short pane", "80 18", "npm test", false],
+      ["a narrow pane that breaks the title", "45 50", "npm test", false],
+      ["a long line that wraps past the pane", "80 30", `echo ${"x".repeat(900)}`, false],
+      ["a size that cannot be read", "", "npm test", false],
+      ["a short command", "80 24", "npm test", true],
+      ["the narrowest pane measured to keep the title whole", "55 40", "npm test", true],
+    ] as Array<[string, string, string, boolean]>) {
+      const r = rig();
+      r.term.state.size = size;
+      await r.ask(req(command));
+      assert.equal(r.replies.length, released ? 1 : 0, what);
+      assert.equal(r.cards()[0]!.data.terminal_asks, released ? undefined : "after_answer", what);
+      if (!released) { r.answer("allow"); assert.deepEqual(r.replies[0]!.decision, { behavior: "allow" }, what); }
+    }
   });
 
   test("a card that could not be put out leaves the hook answered as before", async () => {
@@ -318,6 +346,21 @@ describe("R3 a released request's answer is one key, when its turn comes", () =>
     await until(() => r.prompts().length === 2);
     assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
     assert.deepEqual(r.prompts(), ["waiting input_not_empty", "answered"]);
+  });
+
+  test("a menu over the question, opened by what is typed, is waited out: the answer is not dropped", async () => {
+    const r = rig({ term: terminal(RM) });
+    await r.ask(req(RM));
+    await r.broker.lookAtPanes();
+    r.term.state.view = atMenu();
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    await sleep(40);
+    assert.deepEqual(r.prompts(), ["waiting input_not_empty"]);
+    assert.deepEqual(r.term.state.pressed, []);
+    r.term.state.view = null;
+    await until(() => r.prompts().length === 2);
+    assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
   });
 
   test("another view or a pane that cannot be read is waited out", async () => {
@@ -451,6 +494,39 @@ describe("R4 a card answered at the terminal is withdrawn from its screen", () =
     assert.deepEqual(r.ends(), [[null, "moved_on"]]);
   });
 
+  test("a menu opened by what is typed covers the question, which still waits: nothing is withdrawn until the box is empty", async () => {
+    const c = clock();
+    const r = rig({ term: terminal(RM), now: c.now });
+    await r.ask(req(RM));
+    const look = async () => { for (let i = 0; i < 3; i++) { await r.broker.lookAtPanes(); c.t += 2_000; } };
+    await look();
+    r.term.state.view = atMenu();
+    await look();
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(r.ends(), []);
+    // A dimmed suggestion is no text: that box is empty.
+    r.term.state.view = BOX.replace("❯ ", '❯ \x1b[2mTry "fix lint errors"\x1b[0m');
+    await look();
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+  });
+
+  test("answered at the terminal within a second of the card: the pane is read soon enough to have seen the prompt", async () => {
+    const r = rig({ term: terminal(RM), watch: { ms: 60_000, fastMs: 5 } });
+    await r.ask(req(RM));
+    await until(() => r.term.state.reads >= 1, 2_000);
+    await sleep(10);
+    r.term.state.queue.shift();
+    // (two reads of the normal screen a second apart, at the slow pace once it was seen)
+    await sleep(20);
+    const reads = r.term.state.reads;
+    await sleep(40);
+    assert.equal(r.term.state.reads, reads, "seen: no longer read often");
+    await r.broker.lookAtPanes();
+    await sleep(1_100);
+    await r.broker.lookAtPanes();
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+  });
+
   test("never seen, another view, a pane that cannot be read, another request's dialog, a box with text under the dialog: nothing is withdrawn", async () => {
     const c = clock();
     const r = rig({ term: terminal(RM), now: c.now });
@@ -482,6 +558,17 @@ describe("R4 a card answered at the terminal is withdrawn from its screen", () =
 });
 
 describe("R5 a released card is on disk while it is out", () => {
+  test("recorded before it is sent: the card waits for the record to be written", async () => {
+    const order: string[] = [];
+    const written = Promise.resolve("written");
+    const r = rig({ remember: { add: () => { order.push(`add, ${r.cards().length} cards sent`); return written; }, remove: () => {} } });
+    await r.ask(req(RM));
+    assert.deepEqual(order, ["add, 0 cards sent"]);
+    assert.equal(r.emitted.find((e) => e.type === "permissionRequest")!.after, written);
+    await r.ask(req("ls", {}));
+    assert.equal(r.emitted.filter((e) => e.type === "permissionRequest")[1]!.after, undefined, "a held request's card waits for nothing");
+  });
+
   test("kept until it is answered or withdrawn; a run that ends without either leaves it to the next one to close", async () => {
     const file = path.join(tmpdir("cc-rel-"), "sessions.json");
     const store = new SessionStore(file);

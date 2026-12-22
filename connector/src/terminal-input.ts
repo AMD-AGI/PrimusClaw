@@ -314,6 +314,39 @@ export function normalScreen(screen: string): boolean {
 }
 
 /**
+ * Whether the screen (a `capture-pane -e`: a dimmed suggestion is told from text) is the normal one with nothing in the input box. Only
+ * this shows that a question seen there before is gone: what is typed into the box can open a menu (`@`, `/`) that covers a question
+ * still waiting above it, and it comes back once the box is cleared.
+ */
+export function idleScreen(screen: string): boolean {
+  const s = screen.replace(OSC_RE, "");
+  return normalScreen(s) && inputBox(s) === "empty";
+}
+
+/**
+ * The rows a `Bash` dialog takes besides its command and description: rules, title, reason, notice, question, options (one of which may
+ * name a long rule), footer and the blank rows between them. Generous: too many only keeps a hook held.
+ */
+export const DIALOG_OVERHEAD_ROWS = 18;
+/** The columns a dialog's title needs beyond its words so that it stays on one row (measured on 2.1.354: 55 columns do, 45 do not). */
+const TITLE_SPARE_COLUMNS = 8;
+
+/**
+ * Whether a `Bash` dialog would be drawn whole, and read back, on a pane of this size. A taller one shows only its end (`↑ 15 more
+ * lines`), so it cannot be matched to its request, and a narrower one breaks its title over two rows.
+ */
+export function bashDialogFits(size: { columns: number; rows: number }, input: Record<string, unknown>, agentType: string | null): boolean {
+  const title = `Bash command · from the ${agentType ?? "general-purpose"} agent`;
+  if (size.columns < displayWidth(title) + TITLE_SPARE_COLUMNS) return false;
+  // (a fifth of each row is left for what wrapping at spaces wastes)
+  const width = Math.max(1, Math.floor((size.columns - 4) * 0.8));
+  const rows = (text: unknown) => (typeof text === "string"
+    ? text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(displayWidth(line.replace(/\t/g, "        ")) / width)), 0)
+    : 1);
+  return rows(input.command) + rows(input.description) + DIALOG_OVERHEAD_ROWS <= size.rows;
+}
+
+/**
  * Whether a question, a menu or a confirmation is where its keys would go: in place of the input box (a permission question takes
  * the box's place while it asks) or below it: no key is sent then, as any key might answer it. A question drawn above a box that
  * holds text is not one of these: the keys go to the box, which is what typing into it relies on ({@link TerminalInput.type}).
