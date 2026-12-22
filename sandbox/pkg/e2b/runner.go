@@ -72,6 +72,10 @@ type CreateRequest struct {
 	EphemeralStorageLimit string
 	// GPUs replaces the template GPU count when not nil.
 	GPUs *int
+	// TemplateGPUs is the GPU count of the user template the create was charged
+	// with when it sets none of its own. The Workload is created only while the
+	// template requests that count.
+	TemplateGPUs *int
 	// Labels are added to the Workload labels. Platform labels win.
 	Labels map[string]string
 	// NodeLabels are required node labels merged into the Workload customerLabels.

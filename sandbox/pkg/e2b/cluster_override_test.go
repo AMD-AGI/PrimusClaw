@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
@@ -267,6 +268,48 @@ func TestRequestDigestOfEqualQuantities(t *testing.T) {
 	// A value that is no quantity keeps its digest apart from every other value.
 	if digest(CreateResources{CPU: "lots"}) == digest(CreateResources{CPU: "many"}) {
 		t.Error("two values that are no quantity have one digest")
+	}
+}
+
+// TestRequestDigestOfALargeQuantity checks that the digest of a quantity far
+// past the int64 range takes the time of any other digest, that equal
+// quantities of that size have one digest and different ones do not, and that
+// a whole multiple of 1024 within the int64 range still reads as one quantity
+// in its decimal and binary forms.
+func TestRequestDigestOfALargeQuantity(t *testing.T) {
+	digest := func(memory string) string {
+		t.Helper()
+		done := make(chan string, 1)
+		go func() {
+			done <- requestDigest(CreateBody{Resources: &CreateResources{Memory: memory}}, workloadExtras{})
+		}()
+		select {
+		case got := <-done:
+			return got
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the digest of %s took over 5s", memory)
+			return ""
+		}
+	}
+	for _, same := range [][]string{
+		{"1e10000000", "1000e9999997"},
+		{"1e1000000000", "1000e999999997"},
+		{"1e30", "1000e27", "1000000000000000000000000000000"},
+		{"4Ei", "4611686018427387904", "4611686018427387904000m"},
+	} {
+		for _, written := range same[1:] {
+			if digest(written) != digest(same[0]) {
+				t.Errorf("digest of %s differs from the digest of %s", written, same[0])
+			}
+		}
+	}
+	for _, other := range [][2]string{{"1e10000000", "1e10000001"}, {"1e30", "1e31"}, {"4Ei", "4E"}} {
+		if digest(other[0]) == digest(other[1]) {
+			t.Errorf("digest of %s equals the digest of %s", other[0], other[1])
+		}
+	}
+	if got := canonicalQuantity(resource.MustParse("4611686018427387904")); got != "4Ei" {
+		t.Errorf("4611686018427387904 reads %s, want 4Ei", got)
 	}
 }
 

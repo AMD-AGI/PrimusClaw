@@ -318,6 +318,45 @@ func (s *Service) endedLeftover(ctx context.Context, g *runtimev1alpha1.SandboxG
 	return false
 }
 
+// ConfirmDeleted reclaims again each sandbox of the record grantID that ended within
+// endedSweepWindow and still runs, and returns the number that still run after it or cannot be
+// told to be deleted. A sandbox that is being deleted is not counted. It is 0 without a
+// SandboxLive, and for a record that is deleted.
+func (s *Service) ConfirmDeleted(ctx context.Context, grantID string) (int, error) {
+	check, ok := s.exists.(SandboxLive)
+	if !ok {
+		return 0, nil
+	}
+	g, err := s.get(ctx, grantID)
+	if IsReason(err, "grant_not_found") {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	left := 0
+	cutoff := s.now().Add(-endedSweepWindow)
+	for _, ref := range g.Status.Sandboxes {
+		if ref.State != runtimev1alpha1.SandboxEnded || ref.EndedAt.IsZero() || ref.EndedAt.Time.Before(cutoff) {
+			continue
+		}
+		sb := SandboxRef{ID: ref.ID, Role: ref.Role, GPUs: ref.GPUs, SessionID: ref.SessionID}
+		live, err := check.Live(ctx, sb)
+		if err == nil && live && s.reclaimer != nil {
+			if err = s.reclaimer.Reclaim(ctx, sb); err == nil {
+				live, err = check.Live(ctx, sb)
+			}
+		}
+		if err != nil {
+			log.Warn("ended sandbox is not confirmed deleted", "grant", g.Name, "sandbox", ref.ID, "error", err)
+		}
+		if err != nil || live {
+			left++
+		}
+	}
+	return left, nil
+}
+
 // labelSandboxKey sets SandboxKeyAccountLabel on the record name when it is the record of a
 // sandbox key that does not carry the label.
 func (s *Service) labelSandboxKey(ctx context.Context, name string) error {

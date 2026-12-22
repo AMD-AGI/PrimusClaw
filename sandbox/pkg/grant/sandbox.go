@@ -122,10 +122,12 @@ func (s *Service) Snapshot(ctx context.Context, grantID string) (Snapshot, error
 // idempotency key. The sandbox is then charged again, up to accountRecheckAttempts times in
 // all, each time after recheckPause and against the usage of the account read anew; the last
 // refusal is 429 grant_quota_exceeded. A sandbox that is ended by then keeps its ref and is
-// not charged again.
+// not charged again. A sandbox charged again keeps the access token hashes RotateToken stored
+// on the charge that was removed.
 func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1alpha1.GrantSandboxRef, error) {
+	var tokens []string
 	for attempt := 1; ; attempt++ {
-		got, userID, err := s.chargeSandbox(ctx, req)
+		got, userID, err := s.chargeSandbox(ctx, req, tokens)
 		if err != nil || req.Account == nil {
 			return got, err
 		}
@@ -133,7 +135,7 @@ func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1
 		if refused == nil {
 			return got, nil
 		}
-		removed, undo := s.uncharge(context.WithoutCancel(ctx), req.GrantID, req.SandboxID)
+		removed, added, undo := s.uncharge(context.WithoutCancel(ctx), req.GrantID, req.SandboxID)
 		if undo != nil {
 			log.Warn("grant charge removal failed", "grant", req.GrantID, "sandbox", req.SandboxID, "error", undo)
 			return runtimev1alpha1.GrantSandboxRef{}, refused
@@ -146,26 +148,30 @@ func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1
 			return runtimev1alpha1.GrantSandboxRef{}, err
 		}
 		req.Account = &account
+		tokens = added
 	}
 }
 
 // uncharge removes the sandbox sandboxID from the record grantID with its charge, in one
-// status update. It reports false and changes nothing when the sandbox is ended or the
-// record does not hold it.
-func (s *Service) uncharge(ctx context.Context, grantID, sandboxID string) (bool, error) {
+// status update, and returns the access token hashes RotateToken stored on it. It reports
+// false and changes nothing when the sandbox is ended or the record does not hold it.
+func (s *Service) uncharge(ctx context.Context, grantID, sandboxID string) (bool, []string, error) {
 	removed := false
+	var added []string
 	err := s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
 		ref, idx := findSandbox(g, sandboxID)
+		added = ref.AccessTokenHashes
 		removed = idx >= 0 && ref.State != runtimev1alpha1.SandboxEnded && releaseOne(g, sandboxID, 0)
 		return nil
 	})
-	return removed && err == nil, err
+	return removed && err == nil, added, err
 }
 
 // chargeSandbox charges the sandbox of req in one status update and returns its ref with the
-// account the grant belongs to. A repeated idempotency key returns the ref of the first charge
-// with *Replay.
-func (s *Service) chargeSandbox(ctx context.Context, req BeginRequest) (runtimev1alpha1.GrantSandboxRef, string, error) {
+// account the grant belongs to. Non-empty tokens are the access token hashes the ref holds in
+// place of the one of req. A repeated idempotency key returns the ref of the first charge with
+// *Replay.
+func (s *Service) chargeSandbox(ctx context.Context, req BeginRequest, tokens []string) (runtimev1alpha1.GrantSandboxRef, string, error) {
 	var got runtimev1alpha1.GrantSandboxRef
 	var userID string
 	err := s.setStatus(ctx, req.GrantID, func(g *runtimev1alpha1.SandboxGrant) error {
@@ -175,6 +181,10 @@ func (s *Service) chargeSandbox(ctx context.Context, req BeginRequest) (runtimev
 				got = replay.Ref
 			}
 			return err
+		}
+		if len(tokens) > 0 {
+			charged := &g.Status.Sandboxes[len(g.Status.Sandboxes)-1]
+			charged.AccessTokenHash, charged.AccessTokenHashes = "", tokens
 		}
 		got = g.Status.Sandboxes[len(g.Status.Sandboxes)-1]
 		userID = g.Spec.Owner.UserID

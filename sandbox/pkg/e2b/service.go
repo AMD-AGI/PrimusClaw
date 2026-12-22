@@ -542,6 +542,9 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		}
 	}
 	plan.docker = body.wantsDockerInPod()
+	if plan.docker && who.key != nil {
+		return deny(grant.Op(http.StatusForbidden, "docker_in_pod_not_allowed", "a sandbox key may not request Docker in Pod"))
+	}
 	if body.Image, body.Resources, err = createOverrides(body); err != nil {
 		return deny(err)
 	}
@@ -656,8 +659,15 @@ func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata m
 	return out, nil
 }
 
-// request is the runner request of an admitted create.
+// request is the runner request of an admitted create. A create on a user
+// template that sets no GPU count of its own carries the count it is charged
+// with.
 func (p createPlan) request(namespace, sandboxID, role string, who caller, snap grant.Snapshot, env map[string]string, keys createKeys) CreateRequest {
+	var templateGPUs *int
+	if p.tpl.User && p.overrides.gpus == nil {
+		n := int(p.gpus)
+		templateGPUs = &n
+	}
 	return CreateRequest{
 		SandboxID:             sandboxID,
 		TemplateID:            p.tpl.ID,
@@ -682,6 +692,7 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		EphemeralStorage:      p.overrides.ephemeralStorage,
 		EphemeralStorageLimit: p.overrides.ephemeralStorageLimit,
 		GPUs:                  p.overrides.gpus,
+		TemplateGPUs:          templateGPUs,
 		Labels:                p.extras.labels,
 		NodeLabels:            p.extras.nodeLabels,
 		Priority:              p.workloadPriority(),

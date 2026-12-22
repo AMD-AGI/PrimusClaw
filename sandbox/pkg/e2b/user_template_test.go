@@ -226,6 +226,44 @@ func TestUserTemplateLargeGPUCount(t *testing.T) {
 	}
 }
 
+// TestCreatePassesTheChargedTemplateGPUsToTheRunner checks that a create on a
+// user template that sets no GPU count passes the count it was charged with
+// to the runner, that a create that sets its own count passes that alone, and
+// that a create on a template of the owner policy passes neither.
+func TestCreatePassesTheChargedTemplateGPUsToTheRunner(t *testing.T) {
+	ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2"}}}
+	plane, runner, cl := ownerPlane(t, ids, mountsPolicy())
+	ctx := context.Background()
+	putUserTemplate(t, cl, "two-gpu", "lab", "u-2", false, 2)
+	putUserTemplate(t, cl, "no-gpu", "lab", "u-2", false, 0)
+	putBoundedTemplate(t, cl, "bounded", "lab", "u-2")
+	for _, tc := range []struct {
+		body     CreateBody
+		template int
+		own      int
+	}{
+		{CreateBody{TemplateID: "two-gpu"}, 2, -1},
+		{CreateBody{TemplateID: "no-gpu"}, 0, -1},
+		{CreateBody{TemplateID: "bounded", Resources: &CreateResources{GPU: "1"}}, -1, 1},
+		{CreateBody{TemplateID: "runner", Metadata: map[string]string{workspaceMetadata: "lab"}}, -1, -1},
+	} {
+		if _, _, err := plane.Create(ctx, "ak-bob", tc.body); err != nil {
+			t.Fatalf("create on %s: %v", tc.body.TemplateID, err)
+		}
+		count := func(n *int) int {
+			if n == nil {
+				return -1
+			}
+			return *n
+		}
+		req := runner.created[len(runner.created)-1]
+		if count(req.TemplateGPUs) != tc.template || count(req.GPUs) != tc.own {
+			t.Fatalf("create on %s: template GPUs = %d, own GPUs = %d, want %d and %d",
+				tc.body.TemplateID, count(req.TemplateGPUs), count(req.GPUs), tc.template, tc.own)
+		}
+	}
+}
+
 // TestGrantKeyUserTemplates checks that a grant key runs only the templates of
 // its role: a user template of the grant user or a public one is 403.
 func TestGrantKeyUserTemplates(t *testing.T) {

@@ -289,6 +289,67 @@ func TestBeginSandboxChargesAgainAfterAccountRecheck(t *testing.T) {
 	})
 }
 
+// TestBeginSandboxKeepsTheAccessTokensOfItsFirstCharge checks that a sandbox that is charged
+// again after the account recheck keeps the access token of its create and the one it was
+// given between its first charge and the removal of that charge.
+func TestBeginSandboxKeepsTheAccessTokensOfItsFirstCharge(t *testing.T) {
+	ctx := context.Background()
+	var svc *Service
+	var second string
+	rotated := false
+	// A second access token is added between the charge and the reading of the account.
+	svc = keyService(t, interceptor.Funcs{
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if second != "" && !rotated {
+				g, err := svc.get(ctx, second)
+				if err != nil {
+					return err
+				}
+				if _, idx := findSandbox(g, "sbx-c"); idx >= 0 {
+					rotated = true
+					if err := svc.RotateToken(ctx, second, "sbx-c", "hash-replay"); err != nil {
+						return err
+					}
+				}
+			}
+			return cl.List(ctx, list, opts...)
+		},
+	})
+	first, err := issueTestKey(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err = issueTestKey(svc); err != nil {
+		t.Fatal(err)
+	}
+	for _, charge := range [][2]string{{first, "sbx-a"}, {second, "sbx-d"}} {
+		if _, err := svc.BeginSandbox(ctx, keyBegin(charge[0], charge[1], nil)); err != nil {
+			t.Fatalf("charge %s: %v", charge[1], err)
+		}
+	}
+	waits := 0
+	svc.recheckWait = func(context.Context, int) error {
+		waits++
+		return svc.Release(ctx, first, "sbx-a", 0)
+	}
+	begin := keyBegin(second, "sbx-c", &AccountUsage{Quota: OwnerQuota{MaxSandboxes: 2, MaxGPUs: 8, MaxSandboxSeconds: 3600}})
+	begin.AccessTokenHash = "hash-create"
+	charged, err := svc.BeginSandbox(ctx, begin)
+	if err != nil || !rotated || waits != 1 {
+		t.Fatalf("charge = %v, token added = %t, waits = %d, want a sandbox charged again after one wait", err, rotated, waits)
+	}
+	g, err := svc.get(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := findSandbox(g, "sbx-c")
+	for _, hash := range []string{"hash-create", "hash-replay"} {
+		if !tokenHashMatches(charged, hash) || !tokenHashMatches(stored, hash) {
+			t.Errorf("the sandbox charged again does not hold %s: returned %v, stored %v", hash, tokenHashes(charged), tokenHashes(stored))
+		}
+	}
+}
+
 // TestBeginSandboxLeavesASandboxEndedBeforeItsChargeIsRemoved checks the charge of a sandbox
 // that took its account past the quota and was ended before the charge was removed: the
 // ended sandbox stays on its record, the record counts what it still holds in flight, and
@@ -519,5 +580,86 @@ func TestAwaitPlacements(t *testing.T) {
 	}
 	if held, err := svc.AwaitPlacements(ctx, "key-unknown"); held != 0 || err != nil {
 		t.Fatalf("a record that does not exist = %d, %v", held, err)
+	}
+}
+
+// liveSandboxes is a SandboxLive and a Reclaimer over the sandboxes that still run. A reclaim
+// stops a sandbox unless it is stuck or its reclaim fails.
+type liveSandboxes struct {
+	live, stuck, failLookup, failReclaim map[string]bool
+	lookups                              int
+	reclaimed                            []string
+}
+
+func (l *liveSandboxes) Exists(context.Context, SandboxRef) (bool, error) { return true, nil }
+
+func (l *liveSandboxes) Live(_ context.Context, ref SandboxRef) (bool, error) {
+	l.lookups++
+	if l.failLookup[ref.ID] {
+		return false, errors.New("lookup failed")
+	}
+	return l.live[ref.ID], nil
+}
+
+func (l *liveSandboxes) Reclaim(_ context.Context, ref SandboxRef) error {
+	l.reclaimed = append(l.reclaimed, ref.ID)
+	if l.failReclaim[ref.ID] {
+		return errors.New("delete failed")
+	}
+	if !l.stuck[ref.ID] {
+		delete(l.live, ref.ID)
+	}
+	return nil
+}
+
+// TestConfirmDeleted checks that ConfirmDeleted reclaims again each sandbox of a record that
+// ended within endedSweepWindow and still runs, counts the ones that still run afterwards,
+// whose reclaim failed or that cannot be looked up, and reads no sandbox that is not ended,
+// that ended earlier, or of a record that does not exist.
+func TestConfirmDeleted(t *testing.T) {
+	ctx := context.Background()
+	svc, offset, id := heldKeyService(t)
+	if left, err := svc.ConfirmDeleted(ctx, id); left != 0 || err != nil {
+		t.Fatalf("without a SandboxLive = %d, %v", left, err)
+	}
+	for _, tc := range []struct {
+		name      string
+		end       bool
+		age       time.Duration
+		sandboxes liveSandboxes
+		left      int
+		lookups   int
+		reclaimed []string
+	}{
+		{name: "not ended", sandboxes: liveSandboxes{live: map[string]bool{"sbx-a": true, "sbx-b": true}}},
+		{name: "deleted", end: true, sandboxes: liveSandboxes{live: map[string]bool{}}, lookups: 2},
+		{name: "deleted again", end: true, sandboxes: liveSandboxes{live: map[string]bool{"sbx-a": true, "sbx-b": true}},
+			lookups: 4, reclaimed: []string{"sbx-a", "sbx-b"}},
+		{name: "still runs", end: true, sandboxes: liveSandboxes{live: map[string]bool{"sbx-a": true, "sbx-b": true}, stuck: map[string]bool{"sbx-b": true}},
+			left: 1, lookups: 4, reclaimed: []string{"sbx-a", "sbx-b"}},
+		{name: "reclaim failed", end: true, sandboxes: liveSandboxes{live: map[string]bool{"sbx-a": true}, failReclaim: map[string]bool{"sbx-a": true}},
+			left: 1, lookups: 2, reclaimed: []string{"sbx-a"}},
+		{name: "lookup failed", end: true, sandboxes: liveSandboxes{live: map[string]bool{"sbx-a": true}, failLookup: map[string]bool{"sbx-b": true}},
+			left: 1, lookups: 3, reclaimed: []string{"sbx-a"}},
+		{name: "ended earlier", end: true, age: endedSweepWindow + time.Minute, sandboxes: liveSandboxes{live: map[string]bool{"sbx-a": true, "sbx-b": true}}},
+	} {
+		if tc.end {
+			for _, sandboxID := range []string{"sbx-a", "sbx-b"} {
+				if err := svc.EndSandbox(ctx, id, sandboxID, "killed"); err != nil && !IsReason(err, "sandbox_not_found") {
+					t.Fatalf("%s: end %s: %v", tc.name, sandboxID, err)
+				}
+			}
+		}
+		offset.Store(int64(tc.age))
+		sandboxes := tc.sandboxes
+		svc.exists, svc.reclaimer = &sandboxes, &sandboxes
+		left, err := svc.ConfirmDeleted(ctx, id)
+		if err != nil || left != tc.left || sandboxes.lookups != tc.lookups || !reflect.DeepEqual(sandboxes.reclaimed, tc.reclaimed) {
+			t.Fatalf("%s: left = %d (%v) after %d lookups and the reclaims %v, want %d after %d and %v",
+				tc.name, left, err, sandboxes.lookups, sandboxes.reclaimed, tc.left, tc.lookups, tc.reclaimed)
+		}
+	}
+	if left, err := svc.ConfirmDeleted(ctx, "key-unknown"); left != 0 || err != nil {
+		t.Fatalf("a record that does not exist = %d, %v", left, err)
 	}
 }

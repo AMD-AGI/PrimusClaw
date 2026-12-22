@@ -46,6 +46,12 @@ type SandboxExists interface {
 	Exists(ctx context.Context, ref SandboxRef) (bool, error)
 }
 
+// SandboxLive is a SandboxExists that tells a sandbox that still runs from
+// one that is being deleted.
+type SandboxLive interface {
+	Live(ctx context.Context, ref SandboxRef) (bool, error)
+}
+
 // Recorder stores a grant audit event.
 type Recorder interface {
 	Record(ctx context.Context, event *audit.AuditEvent)

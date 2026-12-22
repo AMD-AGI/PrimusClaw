@@ -5,6 +5,7 @@ package workloadmanager
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -521,6 +522,32 @@ func TestOwnerKeyCreateNeedsTheCallerKey(t *testing.T) {
 	}
 	if _, err := dc.Tracker().Get(workloadGVR, "", sandboxID); err == nil {
 		t.Fatal("workload was created without an attestation")
+	}
+}
+
+// TestCreateHoldsATemplateToItsChargedGPUCount checks that a create that was
+// charged with the GPU count of its template submits no Workload and is
+// refused once the template requests another count, and runs while the
+// template requests the charged count.
+func TestCreateHoldsATemplateToItsChargedGPUCount(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	for name, charged := range map[string]int{"the template requests another count": 0, "the template requests the charged count": 2} {
+		t.Run(name, func(t *testing.T) {
+			creator, dc := signingWorkloadCreator(t, sandboxID, "Running")
+			req := ownerCreateRequest(sandboxID)
+			req.TemplateGPUs = &charged
+			_, err := creator.Create(context.Background(), req)
+			_, getErr := dc.Tracker().Get(workloadGVR, "", sandboxID)
+			if charged == 2 {
+				if err != nil || getErr != nil {
+					t.Fatalf("create = %v, workload = %v", err, getErr)
+				}
+				return
+			}
+			if !errors.Is(err, e2b.ErrCreateRefused) || !strings.Contains(err.Error(), "requests 2 GPUs") || getErr == nil {
+				t.Fatalf("create = %v, workload lookup = %v, want a refused create and no Workload", err, getErr)
+			}
+		})
 	}
 }
 

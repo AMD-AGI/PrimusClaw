@@ -69,3 +69,29 @@ func (e GrantExists) Exists(ctx context.Context, ref grant.SandboxRef) (bool, er
 	}
 	return false, nil
 }
+
+// Live reports whether the sandbox of ref still runs: a session record, or a
+// Workload that is neither finished nor being deleted. A ref without a
+// session id has none.
+func (e GrantExists) Live(ctx context.Context, ref grant.SandboxRef) (bool, error) {
+	if ref.SessionID == "" {
+		return false, nil
+	}
+	if e.store != nil {
+		_, err := e.store.GetSandboxBySessionID(ctx, ref.SessionID)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+	}
+	if e.workloads == nil {
+		return false, nil
+	}
+	_, err := e.workloads.liveWorkload(ctx, ref.SessionID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}

@@ -121,7 +121,7 @@ Content-Type: application/json
 { "runtimePolicy": "llm-only" }
 ```
 
-`runtimePolicy` is `llm-only` or `default` and must be the only field for a sandbox Workload session. The owner or a `system-admin` may switch it; `GET` returns `sessionId`, `runtimePolicy`, `policyVersion` and `egressSupported`. A sandbox without egress control answers 409; a switch the sandbox did not confirm answers 503.
+`runtimePolicy` is `llm-only` or `default` and must be the only field for a sandbox Workload session. The owner or a `system-admin` may switch it; `GET` returns `sessionId`, `runtimePolicy`, `policyVersion` and `egressSupported`. For a sandbox of a sandbox key (see [E2B.md](E2B.md#sandbox-keys)) both answer 404 to every caller but a `system-admin`. A sandbox without egress control answers 409; a switch the sandbox did not confirm answers 503.
 
 ### Template examples
 

@@ -1874,3 +1874,180 @@ func TestSandboxKeyPlacementReleasesItsHold(t *testing.T) {
 		})
 	}
 }
+
+// TestSandboxKeyRevokeWhileAPlacementOfThisReplicaStops checks that a revoke
+// whose request ends before a placement of the replica that serves it has
+// returned answers 500 sandbox_delete_failed, and that a repeat answers 204
+// once the placement returned.
+func TestSandboxKeyRevokeWhileAPlacementOfThisReplicaStops(t *testing.T) {
+	plane, runner, _, _, _ := keyPlane(t, nil)
+	deaf := &deafRunner{fakeRunner: runner, entered: make(chan struct{}), release: make(chan struct{})}
+	plane.runner = deaf
+	key := issueKey(t, plane, KeyBody{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := plane.Create(context.Background(), key.Key, CreateBody{TemplateID: "off-tpl"})
+		done <- err
+	}()
+	awaitStarted(t, deaf.entered, done)
+	bounded, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	wantOp(t, plane.DeleteKey(bounded, "ak-bob", key.ID), http.StatusInternalServerError, "sandbox_delete_failed")
+	close(deaf.release)
+	if err := answer(t, done); err == nil {
+		t.Fatal("the create of the revoked key returned a sandbox")
+	}
+	if err := plane.DeleteKey(context.Background(), "ak-bob", key.ID); err != nil {
+		t.Fatalf("repeated revoke: %v", err)
+	}
+}
+
+// TestSandboxKeyCreateRefusesDockerInPod checks that a create with a sandbox
+// key that requests a Docker endpoint, in the body or in metadata, is 403
+// docker_in_pod_not_allowed and starts nothing.
+func TestSandboxKeyCreateRefusesDockerInPod(t *testing.T) {
+	plane, runner, _, _, _ := keyPlane(t, nil)
+	key := issueKey(t, plane, KeyBody{})
+	for name, body := range map[string]CreateBody{
+		"body":     {TemplateID: "off-tpl", DockerInPod: true},
+		"metadata": {TemplateID: "off-tpl", Metadata: map[string]string{dockerInPodMetadata: "true"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := plane.Create(context.Background(), key.Key, body)
+			wantOp(t, err, http.StatusForbidden, "docker_in_pod_not_allowed")
+		})
+	}
+	if len(runner.created) != 0 {
+		t.Fatalf("the refused creates started %d sandboxes", len(runner.created))
+	}
+	if _, _, err := plane.Create(context.Background(), key.Key, CreateBody{TemplateID: "off-tpl"}); err != nil {
+		t.Fatalf("a create without Docker in Pod: %v", err)
+	}
+}
+
+// keyWorkload is the Workload of one sandbox as a replica reads it: present
+// while the object exists and live while it is not being deleted. A reclaim
+// starts its deletion unless stuck is set.
+type keyWorkload struct {
+	mu            sync.Mutex
+	present, live bool
+	stuck         bool
+	err           error
+	reclaims      int
+}
+
+func (w *keyWorkload) Exists(context.Context, grant.SandboxRef) (bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.present, w.err
+}
+
+func (w *keyWorkload) Live(context.Context, grant.SandboxRef) (bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.live, w.err
+}
+
+func (w *keyWorkload) Reclaim(context.Context, grant.SandboxRef) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.reclaims++
+	if !w.stuck {
+		w.live = false
+	}
+	return nil
+}
+
+// set replaces what the replica reads of the Workload.
+func (w *keyWorkload) set(present, live, stuck bool, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.present, w.live, w.stuck, w.err = present, live, stuck, err
+}
+
+// read returns whether the Workload is live and how often it was reclaimed.
+func (w *keyWorkload) read() (bool, int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.live, w.reclaims
+}
+
+// TestSandboxKeyRevokeConfirmsItsWorkloadsAreBeingDeleted checks that a revoke
+// deletes again the Workload of a sandbox it ended that is not being deleted,
+// answers 500 sandbox_delete_failed while that Workload is still not being
+// deleted or cannot be looked up, and answers 204 once the Workload is being
+// deleted, with the record kept until the Workload is gone.
+func TestSandboxKeyRevokeConfirmsItsWorkloadsAreBeingDeleted(t *testing.T) {
+	workload := &keyWorkload{}
+	ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2", Username: "bob"}}}
+	opts := keyReplicaOptions(workload)
+	opts.Identity, opts.Exists = ids, workload
+	plane, _, cl := ownerPlaneOptions(t, ids, samplePolicy(), opts)
+	putStorageTemplate(t, cl, "off-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+	ctx := context.Background()
+	key := issueKey(t, plane, KeyBody{})
+	if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	workload.set(true, true, true, nil)
+	wantOp(t, plane.DeleteKey(ctx, "ak-bob", key.ID), http.StatusInternalServerError, "sandbox_delete_failed")
+	if live, reclaims := workload.read(); !live || reclaims != 2 {
+		t.Fatalf("live = %t after %d deletes, want the Workload deleted by the revoke and once more", live, reclaims)
+	}
+	workload.set(true, true, false, errors.New("workload lookup failed"))
+	wantOp(t, plane.DeleteKey(ctx, "ak-bob", key.ID), http.StatusInternalServerError, "sandbox_delete_failed")
+
+	workload.set(true, true, false, nil)
+	if err := plane.DeleteKey(ctx, "ak-bob", key.ID); err != nil {
+		t.Fatalf("revoke once the Workload is being deleted: %v", err)
+	}
+	if live, reclaims := workload.read(); live || reclaims != 3 {
+		t.Fatalf("live = %t after %d deletes, want the Workload deleted a third time", live, reclaims)
+	}
+	if listed, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(listed) != 1 || listed[0].State != runtimev1alpha1.GrantStateRevoked {
+		t.Fatalf("keys while the Workload is being deleted = %+v (%v)", listed, err)
+	}
+	workload.set(false, false, false, nil)
+	if err := plane.DeleteKey(ctx, "ak-bob", key.ID); err != nil || len(keyRecords(t, cl)) != 0 {
+		t.Fatalf("revoke once the Workload is gone: %v, %d records", err, len(keyRecords(t, cl)))
+	}
+}
+
+// TestSandboxKeyRevokeAfterAPlacementCouldNotDeleteItsWorkload checks a revoke
+// served by one replica while another places a sandbox of the key and fails
+// to delete the Workload it submitted: the revoke deletes that Workload
+// itself before it answers 204, and answers 500 sandbox_delete_failed while
+// the Workload is not being deleted.
+func TestSandboxKeyRevokeAfterAPlacementCouldNotDeleteItsWorkload(t *testing.T) {
+	for name, stuck := range map[string]bool{"the revoke deletes the Workload": false, "the Workload is not deleted": true} {
+		t.Run(name, func(t *testing.T) {
+			workload := &keyWorkload{}
+			ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2", Username: "bob"}}}
+			opts := keyReplicaOptions(workload)
+			opts.Identity, opts.Exists = ids, workload
+			revoking, _, cl := ownerPlaneOptions(t, ids, samplePolicy(), opts)
+			putStorageTemplate(t, cl, "off-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+			policy := samplePolicy()
+			placing, runner := replicaOn(t, cl, ids, &policy, keyReplicaOptions(nil))
+			placing.placementRenew = 20 * time.Millisecond
+			key := issueKey(t, revoking, KeyBody{})
+			// The placement submits its Workload as it is cancelled and fails to delete it.
+			runner.deleteFail = 1
+			runner.onCancel = func() { workload.set(true, true, stuck, nil) }
+			done := heldCreate(t, placing, runner, key.Key)
+
+			err := revoking.DeleteKey(context.Background(), "ak-bob", key.ID)
+			live, reclaims := workload.read()
+			if stuck {
+				wantOp(t, err, http.StatusInternalServerError, "sandbox_delete_failed")
+			} else if err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+			if live != stuck || reclaims != 2 {
+				t.Fatalf("live = %t after %d deletes by the revoking replica, want %t after 2", live, reclaims, stuck)
+			}
+			wantOp(t, answer(t, done), http.StatusUnauthorized, "grant_revoked")
+		})
+	}
+}

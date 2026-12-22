@@ -180,10 +180,12 @@ func (s *Service) ListKeys(ctx context.Context, apiKey string) ([]KeyResponse, e
 
 // DeleteKey revokes a sandbox key of the account of apiKey, ends its sandboxes,
 // cancels its placements running in this process, waits until no placement of
-// another replica holds a sandbox of the key (grant.AwaitPlacements) and
-// deletes its record. While a sandbox could not be ended, or a placement still
-// holds one when ctx ends, the key stays revoked with its record and the answer
-// is 500 sandbox_delete_failed; a repeat ends what is left.
+// another replica holds a sandbox of the key (grant.AwaitPlacements), confirms
+// that each sandbox it ended is gone or being deleted (grant.ConfirmDeleted)
+// and deletes its record. While a sandbox could not be ended, a placement
+// still holds or is stopping one when ctx ends, or an ended sandbox is not
+// being deleted, the key stays revoked with its record and the answer is 500
+// sandbox_delete_failed; a repeat ends what is left.
 func (s *Service) DeleteKey(ctx context.Context, apiKey, id string) error {
 	who, err := s.keyIssuer(ctx, apiKey)
 	if err != nil {
@@ -208,6 +210,14 @@ func (s *Service) DeleteKey(ctx context.Context, apiKey, id string) error {
 		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed",
 			strconv.Itoa(held)+" sandboxes of the key are still being placed; repeat the request")
 	}
+	left, err := s.grants.ConfirmDeleted(ctx, id)
+	if err != nil {
+		return err
+	}
+	if left > 0 {
+		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed",
+			strconv.Itoa(left)+" sandboxes of the key are not being deleted yet; repeat the request")
+	}
 	if err := s.grants.RemoveSandboxKey(ctx, who.userID, id); err != nil && !grant.IsReason(err, "key_not_found") {
 		return err
 	}
@@ -227,7 +237,8 @@ func (s *Service) cancelPlacements(ctx context.Context, grantID string) error {
 		select {
 		case <-p.done:
 		case <-ctx.Done():
-			failed = ctx.Err()
+			failed = grant.Op(http.StatusInternalServerError, "sandbox_delete_failed",
+				"a placement of the key is still stopping; repeat the request")
 			return false
 		}
 		if s.runner == nil {
