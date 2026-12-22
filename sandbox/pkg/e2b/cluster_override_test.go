@@ -275,7 +275,8 @@ func TestRequestDigestOfEqualQuantities(t *testing.T) {
 // past the int64 range takes the time of any other digest, that equal
 // quantities of that size have one digest and different ones do not, and that
 // a whole multiple of 1024 within the int64 range still reads as one quantity
-// in its decimal and binary forms.
+// in its decimal and binary forms. A quantity past the largest decimal suffix
+// reads with its exponent, so it does not have the digest of its mantissa.
 func TestRequestDigestOfALargeQuantity(t *testing.T) {
 	digest := func(memory string) string {
 		t.Helper()
@@ -295,6 +296,7 @@ func TestRequestDigestOfALargeQuantity(t *testing.T) {
 		{"1e10000000", "1000e9999997"},
 		{"1e1000000000", "1000e999999997"},
 		{"1e30", "1000e27", "1000000000000000000000000000000"},
+		{"1e21", "1000E", "1000e18"},
 		{"4Ei", "4611686018427387904", "4611686018427387904000m"},
 	} {
 		for _, written := range same[1:] {
@@ -303,9 +305,17 @@ func TestRequestDigestOfALargeQuantity(t *testing.T) {
 			}
 		}
 	}
-	for _, other := range [][2]string{{"1e10000000", "1e10000001"}, {"1e30", "1e31"}, {"4Ei", "4E"}} {
+	for _, other := range [][2]string{
+		{"1e10000000", "1e10000001"}, {"1e30", "1e31"}, {"4Ei", "4E"},
+		{"1", "1e30"}, {"1", "1e21"}, {"1e21", "1e30"}, {"10E", "1e21"}, {"1k", "1e21"},
+	} {
 		if digest(other[0]) == digest(other[1]) {
 			t.Errorf("digest of %s equals the digest of %s", other[0], other[1])
+		}
+	}
+	for written, want := range map[string]string{"1e30": "1e30", "1000E": "1e21", "1e19": "10E"} {
+		if got := canonicalQuantity(resource.MustParse(written)); got != want {
+			t.Errorf("%s reads %s, want %s", written, got, want)
 		}
 	}
 	if got := canonicalQuantity(resource.MustParse("4611686018427387904")); got != "4Ei" {

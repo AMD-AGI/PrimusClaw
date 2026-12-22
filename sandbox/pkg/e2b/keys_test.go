@@ -2080,8 +2080,14 @@ func TestSandboxKeyRevokeAfterAPlacementCouldNotDeleteItsWorkload(t *testing.T) 
 			placing.placementRenew = 20 * time.Millisecond
 			key := issueKey(t, revoking, KeyBody{})
 			// The placement submits its Workload as it is cancelled and fails to delete it.
+			// submitted is the number of deletes by the revoking replica before that.
+			var submitted atomic.Int32
 			runner.deleteFail = 1
-			runner.onCancel = func() { workload.set(true, true, stuck, nil) }
+			runner.onCancel = func() {
+				_, before := workload.read()
+				submitted.Store(int32(before))
+				workload.set(true, true, stuck, nil)
+			}
 			done := heldCreate(t, placing, runner, key.Key)
 
 			err := revoking.DeleteKey(context.Background(), "ak-bob", key.ID)
@@ -2091,8 +2097,9 @@ func TestSandboxKeyRevokeAfterAPlacementCouldNotDeleteItsWorkload(t *testing.T) 
 			} else if err != nil {
 				t.Fatalf("revoke: %v", err)
 			}
-			if live != stuck || reclaims != 2 {
-				t.Fatalf("live = %t after %d deletes by the revoking replica, want %t after 2", live, reclaims, stuck)
+			if before := int(submitted.Load()); live != stuck || reclaims <= before {
+				t.Fatalf("live = %t after %d deletes by the revoking replica, %d of them before the Workload was submitted, want %t and a delete after it",
+					live, reclaims, before, stuck)
 			}
 			wantOp(t, answer(t, done), http.StatusUnauthorized, "grant_revoked")
 		})

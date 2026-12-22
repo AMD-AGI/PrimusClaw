@@ -519,12 +519,15 @@ func canonicalResources(res *CreateResources) *CreateResources {
 
 // canonicalQuantity writes q in the form its value alone decides: with a
 // binary suffix when the value is a whole multiple of 1024 that fits in an
-// int64 ("16Gi"), and with a decimal suffix otherwise ("4", "500m", "1G",
-// "1e30").
+// int64 ("16Gi"), with a decimal exponent when the value is past the largest
+// decimal suffix ("1e30"), and with a decimal suffix otherwise ("4", "500m",
+// "1G").
 func canonicalQuantity(q resource.Quantity) string {
 	q.Format = resource.DecimalSI
 	mantissa, exponent := q.AsCanonicalBytes(nil)
-	if value, err := strconv.ParseInt(string(mantissa), 10, 64); err == nil && value != 0 && exponent >= 0 && exponent <= 18 {
+	if exponent > 18 {
+		q.Format = resource.DecimalExponent
+	} else if value, err := strconv.ParseInt(string(mantissa), 10, 64); err == nil && value != 0 && exponent >= 0 {
 		whole := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exponent)), nil)
 		if whole.Mul(whole, big.NewInt(value)).IsInt64() && whole.Int64()%1024 == 0 {
 			q.Format = resource.BinarySI
