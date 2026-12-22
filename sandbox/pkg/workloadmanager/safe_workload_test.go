@@ -687,6 +687,78 @@ func TestWorkloadObjectCarriesTheWorkspaceStorageMode(t *testing.T) {
 	}
 }
 
+// The mounts of a create become the Workload's host paths, and the read-write
+// ones are listed in SaFE's annotation. A create with read-only mounts only
+// sets no annotation, and mounts on a template whose workspace storage is not
+// off, or that has hostPath volumes of its own, are refused.
+func TestWorkloadObjectCarriesTheMountsOfACreate(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "dc-dev-cpu", Role: "e2b", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "gr-1", OwnerKey: true,
+		Mounts: []e2b.Mount{{Path: "/shared/models"}, {Path: "/shared/tickets/t-1", ReadWrite: true}}}
+	storageOff := func() *runtimev1alpha1.CodeInterpreter {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+		return ci
+	}
+	obj, err := workloadObject(sandboxID, req, storageOff())
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "hostpath")
+	if !reflect.DeepEqual(paths, []string{"/shared/models", "/shared/tickets/t-1"}) {
+		t.Fatalf("hostpath = %v", paths)
+	}
+	annotations := obj.GetAnnotations()
+	if annotations[hostPathReadWriteAnnotation] != `["/shared/tickets/t-1"]` || annotations[useWorkspaceStorageAnnotation] != "false" {
+		t.Fatalf("annotations = %v", annotations)
+	}
+	if hostPathReadWriteAnnotation != "primus-safe.workload.hostpath.readwrite" {
+		t.Fatalf("the read-write annotation is SaFE's name and must match it: %s", hostPathReadWriteAnnotation)
+	}
+
+	readOnly := req
+	readOnly.Mounts = []e2b.Mount{{Path: "/shared/models"}}
+	obj, err = workloadObject(sandboxID, readOnly, storageOff())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := obj.GetAnnotations()[hostPathReadWriteAnnotation]; found {
+		t.Fatalf("read-only mounts set %s", hostPathReadWriteAnnotation)
+	}
+
+	for _, mode := range []runtimev1alpha1.WorkspaceStorageMode{"", runtimev1alpha1.WorkspaceStorageOn, runtimev1alpha1.WorkspaceStorageReadOnly} {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = mode
+		if _, err := workloadObject(sandboxID, req, ci); err == nil || !strings.Contains(err.Error(), "mounts need a template with workspaceStorage off") {
+			t.Fatalf("storage %q: err=%v", mode, err)
+		}
+	}
+	withVolume := storageOff()
+	withVolume.Spec.Template.Volumes = []corev1.Volume{{Name: "template-mount-0",
+		VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/shared/team/jit-cache"}}}}
+	if _, err := workloadObject(sandboxID, req, withVolume); err == nil || !strings.Contains(err.Error(), "no hostPath volumes") {
+		t.Fatalf("template with a hostPath volume: err=%v", err)
+	}
+
+	withMount := storageOff()
+	withMount.Spec.Template.Volumes = []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	withMount.Spec.Template.VolumeMounts = []runtimev1alpha1.CodeInterpreterVolumeMount{{Name: "scratch", MountPath: "shared/models/cache"}}
+	if _, err := workloadObject(sandboxID, req, withMount); err == nil || !strings.Contains(err.Error(), "mount /shared/models overlaps the template's mount shared/models/cache") {
+		t.Fatalf("template with a volume mount under a mount of the create: err=%v", err)
+	}
+	withLayer := storageOff()
+	withLayer.Spec.Template.Layers = []runtimev1alpha1.SandboxLayer{{Image: "example@sha256:" + strings.Repeat("0", 64), From: "/opt/tools", Mount: "/data/tools"}}
+	underLayer := req
+	underLayer.Mounts = []e2b.Mount{{Path: "/data/tools/bin"}}
+	if _, err := workloadObject(sandboxID, underLayer, withLayer); err == nil || !strings.Contains(err.Error(), "mount /data/tools/bin overlaps the template's mount /data/tools") {
+		t.Fatalf("template with a layer above a mount of the create: err=%v", err)
+	}
+	if _, err := workloadObject(sandboxID, req, withLayer); err != nil {
+		t.Fatalf("template with a layer beside the mounts of the create: %v", err)
+	}
+}
+
 // A template with egressControl asks SaFE for the egress sidecar through the
 // Workload annotation; without it the Workload has no such annotation.
 func TestWorkloadObjectCarriesEgressControl(t *testing.T) {

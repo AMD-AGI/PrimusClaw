@@ -107,6 +107,54 @@ func (failingReviewer) Create(context.Context, *authorizationv1.SubjectAccessRev
 	return nil, errors.New("apiserver down")
 }
 
+// privilegedReviewer allows the privileged verb on the named workspaces and counts its reviews.
+type privilegedReviewer struct {
+	allow []string
+	asked *int
+}
+
+func (r privilegedReviewer) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
+	*r.asked++
+	out := sar.DeepCopy()
+	a := sar.Spec.ResourceAttributes
+	out.Status.Allowed = a != nil && a.Resource == "workspaces" && a.Verb == "privileged" && contains(r.allow, a.Name)
+	return out, nil
+}
+
+// HoldsPrivileged answers from the privileged review, and false without one:
+// with the workspace review off, or an authorizer that cannot review the verb.
+func TestHoldsPrivileged(t *testing.T) {
+	ctx := context.Background()
+	tok := identity.Token{Subject: "user-1"}
+	asked := 0
+	reviewed := New(Options{Authz: authz.NewClient(privilegedReviewer{allow: []string{"lab"}, asked: &asked}, "primus:"), ReviewOwner: true})
+	if ok, err := reviewed.HoldsPrivileged(ctx, tok, "lab"); err != nil || !ok {
+		t.Fatalf("holder: %v %v", ok, err)
+	}
+	if ok, err := reviewed.HoldsPrivileged(ctx, tok, "prod"); err != nil || ok {
+		t.Fatalf("not a holder: %v %v", ok, err)
+	}
+
+	asked = 0
+	off := New(Options{Authz: authz.NewClient(privilegedReviewer{allow: []string{"lab"}, asked: &asked}, "primus:")})
+	if ok, err := off.HoldsPrivileged(ctx, tok, "lab"); err != nil || ok || asked != 0 {
+		t.Fatalf("review off: %v %v reviews=%d", ok, err, asked)
+	}
+
+	dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		usercr.UserGVR: "UserList",
+	}, userObject("user-1", "", "lab"))
+	unable := New(Options{Authz: usercr.New(dc), ReviewOwner: true})
+	if ok, err := unable.HoldsPrivileged(ctx, tok, "lab"); err != nil || ok {
+		t.Fatalf("authorizer without the review: %v %v", ok, err)
+	}
+
+	failing := New(Options{Authz: authz.NewClient(failingReviewer{}, "primus:"), ReviewOwner: true})
+	if ok, err := failing.HoldsPrivileged(ctx, tok, "lab"); ok || !IsReason(err, "membership_unavailable") {
+		t.Fatalf("review error: %v %v", ok, err)
+	}
+}
+
 func TestMemberStillNeedsTheWorkspace(t *testing.T) {
 	svc := New(Options{Authz: authz.NewClient(workspaceReviewer{allow: []string{"lab"}}, "primus:")})
 	err := svc.checkWorkspaces(context.Background(), identity.Token{Subject: "user-1"}, []string{"prod"})

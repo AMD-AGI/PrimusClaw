@@ -26,7 +26,7 @@ import { drainSessionIfIdle, queueServerMessage } from "./messages.js";
 import { recordAssistantSay, recordSystemNotice, SayOutcomeUnknown, SayRefused, turnHandedOffReview, type SayDeps } from "./outbound.js";
 import { voidStreamedSay } from "./router-speed.js";
 import { mayHandOff } from "./say-hold.js";
-import { citedNumbers, saySources, SAY_SOURCE_OUTCOMES } from "./citations.js";
+import { citationNeeded, citedNumbers, offeredPages, saySources, SAY_SOURCE_OUTCOMES } from "./citations.js";
 import { suggestedReplies } from "./suggested.js";
 import { sayChoice } from "./choices.js";
 import { metrics } from "../infra/metrics.js";
@@ -261,6 +261,16 @@ async function sayOnce(
   claims: AssistantTokenClaims, args: { text: string; item_id?: string; sources?: unknown; suggested?: unknown; choices?: unknown }, deps: SayDeps, meta: unknown,
 ): Promise<{ ok: true; say_id: string; subscribers: number }> {
   requireRole(claims, "router");
+  const cited = meta === undefined ? null : saySources(meta, typeof args.text === "string" ? args.text.trim() : "");
+  // Brain asked this say to cite the documentation pages its turn read (`offeredPages`: once in a run, on the first say after the
+  // read) and it cites none of them (a GitHub source beside them is not one): refused, with how to cite, and the second say passes
+  // this check whatever it cites, so an answer that uses none of the pages is delayed by one model round, not held by this check
+  // a second time. First, before any other check: the one ask is answered by this say, and not spent on one that another rule
+  // would have refused anyway.
+  const pages = offeredPages(meta);
+  if (pages && cited && !cited.sources.some((s) => s.kind === "doc") && typeof args.text === "string") {
+    throw new ToolRefused("citation_needed", citationNeeded(args.text.trim(), pages));
+  }
   const userId = await assistantUser(claims.sid);
   const run = (await db.query(
     "SELECT prompt, COALESCE(started_at, created_at) AS began FROM claw_tasks WHERE task_id = $1", [claims.task_id],
@@ -287,7 +297,6 @@ async function sayOnce(
   if (typeof args.item_id === "string" && args.item_id.trim()) await assertStatusChecked(claims, userId, run?.began, args.item_id.trim());
   // A turn that may still hand a review to the person's channel: what it says goes out when it ends, or never if it hands one over.
   const holdForTurn = claims.mid && mayHandOff(await turnMessage((t, p) => db.query(t, p), claims.sid, claims.mid)) ? claims.mid : undefined;
-  const cited = meta === undefined ? null : saySources(meta, typeof args.text === "string" ? args.text.trim() : "");
   // Refused before anything is counted: the say that goes out instead is the one counted.
   // Only when Brain said what it kept (a Brain that sends nothing has checked nothing, and the text goes out as before).
   const checked = !!meta && typeof meta === "object" && (CITE_SOURCES_META in meta || CITE_DROPPED_META in meta);

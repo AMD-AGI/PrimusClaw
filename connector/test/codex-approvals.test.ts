@@ -263,7 +263,8 @@ describe("the Codex hook program over the real socket", () => {
       const res = await t.result();
       assert.deepEqual(res, { code: 0, out: "" });
       await until(() => r.emitted.some((e) => e.type === "permission_resolved"));
-      assert.equal(r.emitted.find((e) => e.type === "permission_resolved")!.data.by, "terminal");
+      // (the question is given back to the terminal, where Codex shows its own prompt: nothing was answered yet)
+      assert.equal(r.emitted.find((e) => e.type === "permission_resolved")!.data.by, "moved_on");
       assert.equal(r.broker.size, 0);
     } finally { await t.close(); await close(); }
   });

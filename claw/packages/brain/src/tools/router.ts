@@ -496,7 +496,7 @@ export class ToolRouter {
     // First, before any branch below can reach a sandbox, a server or a peer:
     // the schemas the model was given are advice, and this is the enforcement.
     if (this.toolAllowlist && !this.toolAllowlist.allows(name)) {
-      return refuse(outcome, toolNotAllowedMessage(name));
+      return refuse(outcome, this.toolAllowlist.notAllowedMessage?.(name) ?? toolNotAllowedMessage(name));
     }
     // A research report is checked against its own sources before it is delivered, and only the checked text goes on
     // (`cite-check.ts`); the model is told what the check found before what the tool answered.
@@ -616,8 +616,11 @@ export class ToolRouter {
     // A citing call's sources, as the run's lookups returned them; sent where the model's arguments cannot reach.
     const meta = cite?.metaFor(name, input);
     let failed = true;
+    // Whether the call came back at all (a refusal is an answer): one that threw may never have reached the API (`RunCitations.settle`).
+    let reached = false;
     try {
       const text = await this.routeAllowed(name, input, signal, answered, ctx, meta);
+      reached = true;
       failed = answered.isError;
       if (!failed) {
         cite?.keep(name, answered.sources, input.url);
@@ -632,6 +635,7 @@ export class ToolRouter {
       logger.warn({ tool: name, err: err instanceof Error ? err.message : String(err) }, "read_taint.clean_failure_threw");
       throw new Error(`${name} failed before it answered (what went wrong is not shown in this conversation)`);
     } finally {
+      cite?.settle(name, reached);
       taint?.ran(name, failed);
     }
   }

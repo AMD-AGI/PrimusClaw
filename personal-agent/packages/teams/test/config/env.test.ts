@@ -125,3 +125,79 @@ test("a word of teams streaming that only an object's prototype knows is a typo 
     );
   }
 });
+
+// --- Microsoft Graph sign-in (TEAMS_GRAPH_*) -----------------------------------------------------------------------------------
+
+const DIRECT = { OUTBOUND_MODE: "direct", SERVICEBUS_LISTEN_CONNECTION_STRING: "l", BOT_MSI_CLIENT_ID: CLIENT_ID };
+
+test("the Microsoft sign-in is off unless TEAMS_GRAPH_ENABLED says on, and its other settings are not read then", () => {
+  assert.equal(teamsSettingsFromEnv(DIRECT).graph, undefined);
+  assert.equal(
+    teamsSettingsFromEnv({ ...DIRECT, TEAMS_GRAPH_ENABLED: "off", TEAMS_GRAPH_CONNECTION: "c" }).graph,
+    undefined,
+  );
+  assert.equal(
+    teamsSettingsFromEnv({ SERVICEBUS_LISTEN_CONNECTION_STRING: "l", SERVICEBUS_SEND_CONNECTION_STRING: "s" }).graph,
+    undefined,
+  );
+});
+
+test("TEAMS_GRAPH_ENABLED=on needs the connection name, and takes the token service's default address", () => {
+  const on = { ...DIRECT, TEAMS_GRAPH_ENABLED: "on" };
+  assert.throws(() => teamsSettingsFromEnv(on), refused("TEAMS_GRAPH_CONNECTION is required"));
+  assert.deepEqual(teamsSettingsFromEnv({ ...on, TEAMS_GRAPH_CONNECTION: "graph" }).graph, {
+    connection: "graph",
+    tokenServiceUrl: "https://token.botframework.com",
+  });
+});
+
+test("TEAMS_GRAPH_ENABLED=on needs OUTBOUND_MODE=direct: the sign-in is fetched with the bot's own token", () => {
+  const env = {
+    SERVICEBUS_LISTEN_CONNECTION_STRING: "l",
+    SERVICEBUS_SEND_CONNECTION_STRING: "s",
+    TEAMS_GRAPH_ENABLED: "1",
+  };
+  assert.throws(
+    () => teamsSettingsFromEnv({ ...env, TEAMS_GRAPH_CONNECTION: "graph" }),
+    refused("TEAMS_GRAPH_ENABLED needs OUTBOUND_MODE=direct"),
+  );
+});
+
+test("TEAMS_GRAPH_ENABLED is a strict switch: a word it does not know stops the worker", () => {
+  assert.throws(
+    () => teamsSettingsFromEnv({ ...DIRECT, TEAMS_GRAPH_ENABLED: "maybe" }),
+    refused(/TEAMS_GRAPH_ENABLED must be on or off/u),
+  );
+});
+
+test("the token service's address is https on a Bot Framework host (a trailing slash is dropped); any other stops the worker", () => {
+  const on = { ...DIRECT, TEAMS_GRAPH_ENABLED: "on", TEAMS_GRAPH_CONNECTION: "graph" };
+  assert.equal(
+    teamsSettingsFromEnv({ ...on, TEAMS_TOKEN_SERVICE_URL: "https://europe.token.botframework.com/" }).graph
+      ?.tokenServiceUrl,
+    "https://europe.token.botframework.com",
+  );
+  for (const url of [
+    "http://token.botframework.com",
+    "https://token.attacker.example",
+    "https://botframework.com.evil.example",
+    "token.botframework.com",
+  ]) {
+    assert.throws(
+      () => teamsSettingsFromEnv({ ...on, TEAMS_TOKEN_SERVICE_URL: url }),
+      refused("TEAMS_TOKEN_SERVICE_URL must be an https address on a Bot Framework host"),
+      url,
+    );
+  }
+});
+
+test("the release gate's test entry refuses the Microsoft sign-in instead of ignoring it", () => {
+  assert.throws(
+    () =>
+      teamsSettingsFromEnv(
+        { ...DIRECT, TEAMS_GRAPH_ENABLED: "on", TEAMS_GRAPH_CONNECTION: "graph" },
+        { queues: false },
+      ),
+    refused("TEAMS_GRAPH_ENABLED is not available in the release gate's test entry"),
+  );
+});

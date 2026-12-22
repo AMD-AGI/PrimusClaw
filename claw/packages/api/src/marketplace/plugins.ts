@@ -1400,6 +1400,99 @@ export async function getToolContentText(
   return data.toString("utf-8");
 }
 
+// --- a skill the server reads itself (the assistant's knowledge tool, `assistant/knowledge.ts`) ----------------------------
+
+/** The most one file of such a skill may hold: a reader hands text to a model, and a larger file is no reference page. */
+export const PLATFORM_SKILL_FILE_MAX_BYTES = 512 * 1024;
+
+/** A marketplace skill as a server-side reader sees it: what it is now, and where its files are. */
+export interface PlatformSkillMeta {
+  id: number;
+  name: string;
+  description: string;
+  version: string;
+  /** Changes whenever the tool's row does (its version, its last update, where its files are): a held copy of its files is good while it stays. */
+  fingerprint: string;
+  /** Where the files are: a directory of the bucket (a skill with several files), or the one object that is its SKILL.md. */
+  location: { dir: string } | { key: string };
+}
+
+/**
+ * The tool `toolId` as a reader of a skill needs it, or null when it is not an active, undeleted skill with files. No viewer check: the
+ * caller names the tool, and only an operator's setting does (`CLAW_ASSISTANT_KNOWLEDGE_SKILLS`).
+ *
+ * Where the files are is the tool's own `config.s3_key`, which the tool's owner can write (`updateToolForUser`). So that the owner of the
+ * tool an operator named cannot point the reader at another tool's files (`plugins/` as a prefix lists the whole bucket, and the
+ * reader's check that a path is one the listing names would then hold for any of them), the location must lie in the tool's own
+ * directory of the bucket (`s3PluginsToolRootPrefix`, where an upload puts every version's files) and name no `..`. A tool whose
+ * location lies elsewhere, such as the new version of a tool whose configuration was copied from another's, is not read.
+ */
+export async function platformSkillMeta(toolId: number): Promise<PlatformSkillMeta | null> {
+  const row = await MarketplaceDb.toolGetById(toolId, false);
+  if (!row || String(row.type ?? "") !== APP_TYPE_SKILL || String(row.status ?? "") !== "active") return null;
+  const cfg = (typeof row.config === "object" && row.config ? row.config : {}) as JsonObject;
+  const key = skillS3Key(cfg);
+  if (!key) return null;
+  if (!key.startsWith(s3PluginsToolRootPrefix(Number(row.id))) || toPosixPath(key).split("/").includes("..")) {
+    logger.warn({ toolId: Number(row.id), reason: "location_outside_tool_directory" }, "platform_skill.not_read");
+    return null;
+  }
+  const location = cfg.is_prefix ? { dir: s3PrefixDirectory(key) } : { key };
+  const updated = row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at ?? "");
+  return {
+    id: Number(row.id), name: String(row.name ?? ""), description: String(row.description ?? ""), version: String(row.version ?? ""),
+    fingerprint: `${String(row.version ?? "")}|${updated}|${"dir" in location ? location.dir : location.key}`, location,
+  };
+}
+
+/** Every file of the skill, as a path inside its own directory (`SKILL.md`, `references/x.md`), sorted. */
+export async function platformSkillFiles(meta: PlatformSkillMeta): Promise<string[]> {
+  if ("key" in meta.location) return ["SKILL.md"];
+  const dir = meta.location.dir;
+  return (await s3ListKeysUnderPrefix(dir))
+    .filter((k) => k.startsWith(dir) && !k.endsWith("/"))
+    .map((k) => k.slice(dir.length))
+    .filter(Boolean)
+    .sort();
+}
+
+/**
+ * One object of the bucket, at most `max` bytes: refused (null) as soon as the store says it is larger (`ContentLength`), or while it is
+ * read, when it has gone past `max`; the rest is never buffered, so a large object in a skill cannot cost the API its memory.
+ */
+async function s3DownloadBytesWithin(key: string, max: number): Promise<Buffer | null> {
+  const out = await getS3Client().send(new GetObjectCommand({ Bucket: S3_PLUGINS_BUCKET, Key: key }));
+  const body = out.Body as (AsyncIterable<Uint8Array> & { destroy?: () => void }) | undefined;
+  const refuse = (): null => {
+    try { body?.destroy?.(); } catch { /* already closed */ }
+    return null;
+  };
+  if (typeof out.ContentLength === "number" && out.ContentLength > max) return refuse();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const c of body ?? []) {
+    size += c.length;
+    if (size > max) return refuse();
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** The text of one file of the skill, a path `platformSkillFiles` listed. Refused when it is larger than `PLATFORM_SKILL_FILE_MAX_BYTES`. */
+export async function platformSkillFile(meta: PlatformSkillMeta, path: string): Promise<string> {
+  if (!path || path.startsWith("/") || toPosixPath(path).split("/").includes("..")) throw new BadRequestError("invalid skill file path");
+  let key: string;
+  if ("key" in meta.location) {
+    if (path !== "SKILL.md") throw new NotFoundError("file not found");
+    key = meta.location.key;
+  } else {
+    key = `${meta.location.dir}${path}`;
+  }
+  const data = await s3DownloadBytesWithin(key, PLATFORM_SKILL_FILE_MAX_BYTES);
+  if (!data) throw new BadRequestError("skill file too large");
+  return data.toString("utf-8");
+}
+
 export async function uploadIconBytes(
   userId: string,
   filename: string,

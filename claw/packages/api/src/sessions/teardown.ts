@@ -53,7 +53,7 @@
  */
 
 import type { KV } from "nats";
-import type { S3Client } from "@aws-sdk/client-s3";
+import type { S3Client, ListObjectsV2CommandOutput } from "@aws-sdk/client-s3";
 import { ListObjectsV2Command, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import {
   GRANT_CALL_TIMEOUT_MS, cleanupSubject, encodeCleanupPayload, parkHandsHandle, type ParkOutcome,
@@ -77,6 +77,46 @@ const logger = pino({ name: "session-teardown" });
 const DELETE_CONCURRENCY = 16;
 
 /**
+ * A counting semaphore: at most `limit` calls running, the rest queued in order.
+ *
+ * What keeps the deletes of one session at {@link DELETE_CONCURRENCY} however many
+ * directories of it are being walked at once, since the pool they go through is
+ * shared with every request handler (see MAX_SOCKETS in infra/s3-client.ts).
+ */
+class Gate {
+  private free: number;
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(limit: number) {
+    this.free = limit;
+  }
+
+  /** `work` is told whether it had to wait for its slot, which is when what it was asked to do may be stale. */
+  async run<T>(work: (queued: boolean) => Promise<T>): Promise<T> {
+    const queued = this.free === 0;
+    if (!queued) this.free -= 1;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    try {
+      return await work(queued);
+    } finally {
+      // A waiting call is handed this slot directly, so the count never shows it free.
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.free += 1;
+    }
+  }
+}
+
+/**
+ * The least an S3 call is given to answer when its walk has almost no budget left.
+ *
+ * Below this a call is cut off before a healthy store could have replied, and the
+ * walk would stop with nothing to show for it; above it a call can run past the
+ * deadline by this much and no more. See {@link callWithinBudget}.
+ */
+const MIN_CALL_MS = 1_000;
+
+/**
  * How long the deleting request may spend finishing the job itself.
  *
  * The request runs the cleanup inline because on a healthy cluster it takes
@@ -90,9 +130,11 @@ const DELETE_CONCURRENCY = 16;
  *
  * Five seconds because it is well past a healthy pass and well under what a
  * client waits out. Checked between steps, between pages of a listing, and
- * between delete batches inside a page, rather than enforced with a cancel, so
- * the work stops at a boundary it can be resumed from -- every step is
- * idempotent, and the sweeper repeats the ones that were skipped.
+ * between delete batches inside a page, so the work stops at a boundary it can
+ * be resumed from -- every step is idempotent, and the sweeper repeats the ones
+ * that were skipped. The one thing it does cancel is an S3 call still waiting
+ * when the time comes (see callWithinBudget), because a call that never returns
+ * is a boundary that never arrives.
  */
 const INLINE_CLEANUP_BUDGET_MS = envInt("SESSION_CLEANUP_INLINE_BUDGET_MS", 5_000, { min: 1 });
 
@@ -179,10 +221,15 @@ export function isUsableId(value: unknown): value is string {
  * compliance hole this exists to close, reached by the one path that reports
  * success while doing nothing.
  *
- * `deadline` is an epoch-millisecond stop time for the walk, which the inline
- * caller sets and the sweeper does not. Reaching it leaves objects behind and
- * says so, rather than reporting a partial walk as a complete one -- the
- * distinction the caller records as "still pending".
+ * `deadline` is an epoch-millisecond stop time for the walk, which both the
+ * inline caller and the sweeper set. Reaching it -- between calls, or during one,
+ * which is cut off -- leaves objects behind and says so, rather than reporting a
+ * partial walk as a complete one -- the distinction the caller records as "still
+ * pending".
+ *
+ * `walkers` is how many directories of the session are listed at once, one by
+ * default. The sweeper raises it: it is the only caller with a budget long enough
+ * for the listings to be what it waits on (see {@link deletePrefix}).
  *
  * @returns how many objects were removed, how many refused to go, and whether
  *          both prefixes were walked to the end.
@@ -191,6 +238,7 @@ export async function deleteSessionWorkspaceObjects(
   ownerId: string | null,
   sessionId: string,
   deadline?: number,
+  opts: { walkers?: number } = {},
 ): Promise<{ deleted: number; failed: number; complete: boolean }> {
   const owner = workspaceOwnerId(ownerId);
   if (!isUsableId(owner) || !isUsableId(sessionId)) {
@@ -210,7 +258,7 @@ export async function deleteSessionWorkspaceObjects(
   let complete = true;
   for (const prefix of prefixes) {
     if (pastDeadline(deadline)) { complete = false; break; }
-    const outcome = await deletePrefix(s3, prefix, sessionId, deadline);
+    const outcome = await deletePrefix(s3, prefix, sessionId, deadline, opts.walkers);
     deleted += outcome.deleted;
     failed += outcome.failed;
     complete &&= outcome.complete;
@@ -223,6 +271,80 @@ export async function deleteSessionWorkspaceObjects(
 /** Whether a caller's stop time, if it set one, has passed. */
 function pastDeadline(deadline?: number): boolean {
   return deadline !== undefined && Date.now() >= deadline;
+}
+
+/** An S3 call the walk gave up on because its stop time came, not because the store failed it. */
+class BudgetReached extends Error {
+  constructor() {
+    super("the cleanup budget ran out during an S3 call");
+    this.name = "BudgetReached";
+  }
+}
+
+/**
+ * Make one S3 call, cut off when the walk's stop time comes.
+ *
+ * The deadline is checked between calls, which bounds a walk of fast calls and
+ * says nothing about one that does not return. A call has its own timeouts, but
+ * they are the client's -- thirty seconds, and the SDK tries a failed call three
+ * times -- so a single listing that hangs could hold a pass for ninety seconds
+ * against a budget of thirty, with the sweeper tick and the lease reapers behind
+ * it waiting. Aborting the call with a signal bounds it, retries included: the
+ * SDK stops retrying an aborted request.
+ *
+ * A call cut off this way reaches the caller as {@link BudgetReached}, which is
+ * the budget and not a failure: nothing is known to have gone wrong, so the walk
+ * reports itself incomplete and the next pass resumes it. A call given no
+ * deadline is not bounded here, as before.
+ */
+async function callWithinBudget<T>(
+  deadline: number | undefined,
+  send: (options?: { abortSignal: AbortSignal }) => Promise<T>,
+): Promise<T> {
+  if (deadline === undefined) return send();
+  const abortSignal = AbortSignal.timeout(Math.max(MIN_CALL_MS, deadline - Date.now()));
+  try {
+    return await send({ abortSignal });
+  } catch (err) {
+    if (abortSignal.aborted) throw new BudgetReached();
+    throw err;
+  }
+}
+
+/** Order two keys the way S3 does, by their UTF-8 bytes, which a JS string comparison does not. */
+function compareKeys(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
+/**
+ * Where the next page of a truncated listing starts, as a `StartAfter` key.
+ *
+ * After the last entry of the page, which is an object key or a common prefix --
+ * whichever sorts later, since S3 returns the two kinds in separate lists.
+ *
+ * A key is itself the answer. A common prefix `p/` is not quite one, because
+ * what starting after `p/` does depends on the store. S3 leaves a common prefix
+ * out of a result when it is not greater than `StartAfter`, so `p/` and
+ * everything rolled up into it are skipped. A store that filters the keys by
+ * `StartAfter` first and rolls up what is left lists the keys under `p/` again,
+ * summarised as `p/`, and a walk that had left any of them behind -- an object
+ * that refused to go -- would be handed the directory again. `p/` followed by
+ * the largest code point there is is the first position past everything under
+ * `p/` on both: a key under `p/` would need that character in its name to sort
+ * after it, and a sibling like `p0`, which sorts just past the directory, still
+ * follows it and is listed. (`p0` itself is no answer, because `StartAfter` is
+ * exclusive and that would skip an object of that name.)
+ * A listing that still does not move on is refused by {@link deletePrefix}.
+ */
+function resumeAfter(page: ListObjectsV2CommandOutput): string | undefined {
+  const keys = (page.Contents ?? []).map((obj) => obj.Key).filter((k): k is string => !!k);
+  const prefixes = (page.CommonPrefixes ?? []).map((c) => c.Prefix).filter((p): p is string => !!p);
+  const lastKey = keys.length ? keys.reduce((a, b) => (compareKeys(a, b) >= 0 ? a : b)) : undefined;
+  const lastPrefix = prefixes.length ? prefixes.reduce((a, b) => (compareKeys(a, b) >= 0 ? a : b)) : undefined;
+  if (lastPrefix !== undefined && (lastKey === undefined || compareKeys(lastPrefix, lastKey) > 0)) {
+    return `${lastPrefix}\u{10FFFF}`;
+  }
+  return lastKey;
 }
 
 /**
@@ -253,62 +375,162 @@ function pastDeadline(deadline?: number): boolean {
  * deadline has removed whole subtrees, so the next pass -- which lists from the
  * top again -- finds less than this one did. MinIO drops a directory once its
  * last object goes, so emptied subtrees are not even listed again. Safe to
- * interleave for the same reason a flat walk was: a continuation token resumes
- * after the last entry returned, so deleting entries already listed does not
- * disturb it.
+ * interleave for the same reason a flat walk was: the next page starts after the
+ * last entry returned, so deleting entries already listed does not disturb it.
+ *
+ * A page is followed with `StartAfter` and not with the continuation token the
+ * store hands back. Measured on production, a directory of a few hundred objects
+ * listed fine until its third page, and then the request with the token never
+ * answered -- thirty seconds, three times over, for a session whose objects were
+ * otherwise all deletable -- while the same directory listed page by page with
+ * `StartAfter`, each a fresh listing, took about three seconds a page, twelve
+ * pages running. So that is what is asked. The cost is that a page ending on a
+ * directory has to say where "after" is, which {@link resumeAfter} does, and that
+ * a listing which fails to advance is refused here, because the token that would
+ * have ended it is no longer in the loop.
+ *
+ * Each call carries the walk's deadline as an abort signal ({@link callWithinBudget}),
+ * so one that hangs cannot outlast it; a listing cut off that way is the budget,
+ * and the walk stops as complete-false like any other stop at the deadline.
  *
  * Every directory followed is a common prefix the store returned for a listing
  * under `prefix`, so it extends `prefix`; one that does not, or that does not
  * grow, is refused rather than followed. The prefix is the whole safety argument
  * for this delete, and it is checked here rather than trusted.
+ *
+ * `walkers` listings are in flight at once. A walk is a chain of small listings
+ * -- a directory is one request, a few hundred milliseconds, and the sessions
+ * that were left pending after a retention batch have a few thousand directories
+ * of one or two objects each -- so a walk with one listing in flight spends its
+ * whole budget waiting: 400 to 800 objects a pass, however fast the deletes. The
+ * store, measured read-only on production, kept the mean of such a listing at 135
+ * to 148 milliseconds with four, eight and sixteen in flight, and served 25, 54
+ * and 69 of them a second. The work is a stack of listings, each one a directory or what is left of one, and
+ * a walker takes the top: with one walker that is the depth-first walk above,
+ * page by page, and with more they take what the others have named. A directory
+ * is still paged by one listing at a time, because each page starts where the
+ * last one ended, so a single wide directory does not go faster; what overlaps
+ * is its next page with the deletes of this one, and with every other directory.
+ * The deletes of the whole walk share {@link DELETE_CONCURRENCY} slots, so the
+ * number of walkers is the number of listings in flight and not of deletes.
+ *
+ * Stopping is the same at any number of walkers. The deadline is checked before
+ * each listing, and it, a delete that was cut off and a call aborted at it all
+ * end the walk with what is left on the stack; a listing that fails ends it too,
+ * and is raised once every walker has settled.
  */
 async function deletePrefix(
   s3: S3Client,
   prefix: string,
   sessionId: string,
   deadline?: number,
+  walkers = 1,
 ): Promise<{ deleted: number; failed: number; complete: boolean }> {
   let deleted = 0;
   let failed = 0;
-  /** A directory being walked: where its listing is, and the subdirectories its last page named. */
-  interface Frame { dir: string; token?: string; listed: boolean; below: string[] }
-  const stack: Frame[] = [{ dir: prefix, listed: false, below: [] }];
-  while (stack.length) {
-    const frame = stack[stack.length - 1];
-    const next = frame.below.shift();
-    if (next !== undefined) {
-      stack.push({ dir: next, listed: false, below: [] });
-      continue;
+  /** What is left to list: a directory from its first page, or from where its last listed page ended. */
+  interface Listing { dir: string; after?: string }
+  // Last in, first out, so that what a page names is listed before the rest of the
+  // directory it came from: the walk descends before it widens.
+  const stack: Listing[] = [{ dir: prefix }];
+  const deletes = new Gate(DELETE_CONCURRENCY);
+  let active = 0;
+  let cutOff = false;
+  let stopped = false;
+  let failure: { error: unknown } | undefined;
+  let idle: Array<() => void> = [];
+  const wake = (): void => {
+    const waiting = idle;
+    idle = [];
+    for (const resume of waiting) resume();
+  };
+
+  /** One listing and what it leads to: the next page and the subdirectories go on the stack, the keys go. */
+  const walkOne = async (listing: Listing): Promise<void> => {
+    let page: ListObjectsV2CommandOutput;
+    try {
+      page = await callWithinBudget(deadline, (options) => s3.send(
+        new ListObjectsV2Command({
+          Bucket: S3_BUCKET,
+          Prefix: listing.dir,
+          Delimiter: "/",
+          StartAfter: listing.after,
+          MaxKeys: S3_LIST_PAGE_KEYS,
+        }),
+        options,
+      ));
+    } catch (err) {
+      if (err instanceof BudgetReached) {
+        cutOff = true;
+        return;
+      }
+      throw err;
     }
-    if (frame.listed && frame.token === undefined) {
-      stack.pop();
-      continue;
+    if (page.IsTruncated) {
+      const resume = resumeAfter(page);
+      if (resume === undefined || (listing.after !== undefined && compareKeys(resume, listing.after) <= 0)) {
+        throw new Error(
+          `a listing of ${listing.dir} says there is more and does not move past `
+          + `${JSON.stringify(listing.after ?? listing.dir)}; refusing to ask for the same page again`,
+        );
+      }
+      stack.push({ dir: listing.dir, after: resume });
     }
-    if (pastDeadline(deadline)) return { deleted, failed, complete: false };
-    const page = await s3.send(
-      new ListObjectsV2Command({
-        Bucket: S3_BUCKET,
-        Prefix: frame.dir,
-        Delimiter: "/",
-        ContinuationToken: frame.token,
-        MaxKeys: S3_LIST_PAGE_KEYS,
-      }),
-    );
-    frame.listed = true;
-    frame.token = page.IsTruncated ? page.NextContinuationToken : undefined;
-    for (const common of page.CommonPrefixes ?? []) {
-      const sub = common.Prefix;
-      if (sub && sub.startsWith(frame.dir) && sub.length > frame.dir.length) frame.below.push(sub);
-    }
+    // Pushed after the rest of this directory, and in reverse, so that the first
+    // subdirectory is the next to be listed, as it was when one walker did it all.
+    const below = (page.CommonPrefixes ?? [])
+      .map((common) => common.Prefix)
+      .filter((sub): sub is string => !!sub && sub.startsWith(listing.dir) && sub.length > listing.dir.length);
+    for (let i = below.length - 1; i >= 0; i--) stack.push({ dir: below[i] });
+    // Before the keys are deleted, so that a walker with nothing to do lists the
+    // next page, or a subdirectory, while this one deletes.
+    wake();
     const keys = (page.Contents ?? [])
       .map((obj) => obj.Key)
       .filter((key): key is string => typeof key === "string" && key.startsWith(prefix));
-    const outcome = await deleteObjects(s3, keys, sessionId, deadline);
+    const outcome = await deleteObjects(s3, keys, sessionId, deadline, deletes);
     deleted += outcome.deleted;
     failed += outcome.failed;
-    if (!outcome.complete) return { deleted, failed, complete: false };
-  }
-  return { deleted, failed, complete: true };
+    if (!outcome.complete) cutOff = true;
+  };
+
+  const walker = async (): Promise<void> => {
+    for (;;) {
+      if (stopped) return;
+      const listing = stack.pop();
+      if (listing === undefined) {
+        // Nothing to list now, but a listing in flight may name more.
+        if (active === 0) return;
+        await new Promise<void>((resolve) => idle.push(resolve));
+        continue;
+      }
+      if (pastDeadline(deadline)) {
+        stack.push(listing);
+        cutOff = true;
+        stopped = true;
+        wake();
+        return;
+      }
+      active += 1;
+      try {
+        await walkOne(listing);
+      } catch (error) {
+        failure ??= { error };
+        stopped = true;
+      } finally {
+        active -= 1;
+        if (cutOff) stopped = true;
+        wake();
+      }
+    }
+  };
+
+  // Every walker is waited for, including after one has failed: this returns only
+  // once nothing it started is still deleting, so a failed walk is not still
+  // running behind the error that reports it.
+  await Promise.all(Array.from({ length: Math.max(1, Math.floor(walkers)) }, walker));
+  if (failure) throw failure.error;
+  return { deleted, failed, complete: !cutOff && stack.length === 0 };
 }
 
 /**
@@ -322,7 +544,8 @@ async function deleteObjects(
   s3: S3Client,
   keys: string[],
   sessionId: string,
-  deadline?: number,
+  deadline: number | undefined,
+  gate: Gate,
 ): Promise<{ deleted: number; failed: number; complete: boolean }> {
   let deleted = 0;
   let failed = 0;
@@ -330,23 +553,36 @@ async function deleteObjects(
     if (pastDeadline(deadline)) return { deleted, failed, complete: false };
     const batch = keys.slice(i, i + DELETE_CONCURRENCY);
     const results = await Promise.allSettled(
-      batch.map((Key) => s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key }))),
+      // Through the gate, which is shared by every walker of the session: sixteen
+      // at once is the limit of the session and not of each directory. A delete
+      // that waited for its slot until after the deadline is not started, and is
+      // the budget running out, as one cut off in the air is.
+      batch.map((Key) => gate.run((queued) => {
+        if (queued && pastDeadline(deadline)) throw new BudgetReached();
+        return callWithinBudget(deadline, (options) => s3.send(
+          new DeleteObjectCommand({ Bucket: S3_BUCKET, Key }),
+          options,
+        ));
+      })),
     );
+    let cutOff = false;
     for (let j = 0; j < results.length; j++) {
-      if (results[j].status === "fulfilled") {
+      const result = results[j];
+      if (result.status === "fulfilled") {
         deleted++;
+      } else if (result.reason instanceof BudgetReached) {
+        // Not known to have failed, and not known to have gone: the call was cut
+        // off at the deadline, so the key is left for the next pass to list.
+        cutOff = true;
       } else {
         failed++;
         logger.warn(
-          {
-            sessionId,
-            key: batch[j],
-            err: errorText((results[j] as PromiseRejectedResult).reason),
-          },
+          { sessionId, key: batch[j], err: errorText(result.reason) },
           "session.workspace_delete_object_failed",
         );
       }
     }
+    if (cutOff) return { deleted, failed, complete: false };
   }
   return { deleted, failed, complete: true };
 }
@@ -849,7 +1085,7 @@ const CONTENT_TABLES = [
 export const BUDGET_EXHAUSTED = "budget";
 
 /**
- * What a cleanup reports when the clock ran out before it had reached the files.
+ * What a cleanup reports when the clock ran out before it had deleted anything.
  *
  * Told apart from {@link BUDGET_EXHAUSTED} because only one of the two is a
  * cleanup worth coming straight back to. A pass that reached the files and
@@ -916,7 +1152,12 @@ function reportUnfinished(step: CleanupStep, sessionId: string, err?: unknown): 
  * than reconciled: a tombstone written twice is the same tombstone, a lock
  * deleted twice is the same absence, and a prefix already emptied lists nothing.
  */
-function cleanupSteps(input: TeardownInput, deadline?: number): CleanupStep[] {
+function cleanupSteps(
+  input: TeardownInput,
+  deadline?: number,
+  tally: { objects: number } = { objects: 0 },
+  walkers?: number,
+): CleanupStep[] {
   const { sessionId, ownerId, platformKey } = input;
   return [
     // First, and the only step whose absence is unsafe rather than untidy: it is
@@ -970,7 +1211,8 @@ function cleanupSteps(input: TeardownInput, deadline?: number): CleanupStep[] {
       label: "workspace_objects",
       event: "session.workspace_delete_failed",
       run: async () => {
-        const outcome = await teardownPorts.deleteWorkspaceObjects(ownerId, sessionId, deadline);
+        const outcome = await teardownPorts.deleteWorkspaceObjects(ownerId, sessionId, deadline, { walkers });
+        tally.objects += outcome.deleted;
         if (outcome.failed > 0) return false;
         if (outcome.complete) return true;
         return outcome.deleted > 0 ? BUDGET_EXHAUSTED : NO_PROGRESS;
@@ -1007,35 +1249,46 @@ function cleanupSteps(input: TeardownInput, deadline?: number): CleanupStep[] {
  * much. The budget is checked between steps rather than enforced with a cancel,
  * so what it produces is a shorter list of finished steps and never a
  * half-finished one; the step that walks S3 checks it between pages for the same
- * reason.
+ * reason, and cancels only a call that is still waiting when it comes.
+ *
+ * `walkers` is how many directories of the session's files are listed at once
+ * (see {@link deletePrefix}). The sweeper sets it, which is where the budget is
+ * long enough for the listings to be what a walk waits on; the request leaves it
+ * at one, so a burst of deletes is not a burst of listings.
  *
  * @returns what did not finish: the labels of the steps that failed,
- *          {@link BUDGET_EXHAUSTED} if it ran out of time after reaching the
- *          files, {@link NO_PROGRESS} if it ran out before that. Empty means
- *          done.
+ *          {@link BUDGET_EXHAUSTED} if it ran out of time having deleted
+ *          objects, {@link NO_PROGRESS} if it ran out having deleted none.
+ *          Empty means done.
  */
 export async function runSessionCleanup(
   input: TeardownInput,
-  opts: { budgetMs?: number } = {},
+  opts: { budgetMs?: number; walkers?: number } = {},
 ): Promise<string[]> {
   const { sessionId } = input;
   const deadline = opts.budgetMs === undefined ? undefined : Date.now() + opts.budgetMs;
   const incomplete: string[] = [];
-  let reachedFiles = false;
+  // What this pass has deleted so far. It, and not having reached the files, is
+  // what makes running out of time the budget: see the boundary below.
+  const tally = { objects: 0 };
   let started = false;
-  for (const step of cleanupSteps(input, deadline)) {
+  for (const step of cleanupSteps(input, deadline, tally, opts.walkers)) {
     // The budget bounds transitions between atomic steps. Always start the
     // first one: a process can be descheduled after computing a short deadline,
     // and skipping the tombstone would turn scheduler delay into an unsafe
     // cleanup attempt that did no work at all.
     if (started && pastDeadline(deadline)) {
-      // Running out between steps is only worth retrying at once if the files
-      // were reached. The five steps in front of them return true on a healthy
-      // cluster without deleting anything, and the sweeper can hand a session
-      // at the back of a busy pass a millisecond -- calling that the budget
-      // would hide a cleanup that never reaches S3, and would clear the
-      // backoff a real failure had just set.
-      incomplete.push(reachedFiles ? BUDGET_EXHAUSTED : NO_PROGRESS);
+      // Running out between steps is only worth retrying at once if this pass
+      // deleted objects. The five steps in front of the files return true on a
+      // healthy cluster without deleting anything, and a caller can hand a
+      // session a budget that ends before them -- a sweep pass whose first
+      // session starts with a millisecond left -- calling that the budget would
+      // hide a cleanup that never reaches S3, and would clear the backoff a real
+      // failure had just set. The same goes for a walk that reached the files and
+      // found them gone: it listed two empty prefixes and got nowhere, and the
+      // record treats the budget as progress -- it clears the failures counted
+      // before it -- so it may not be said of a pass that did none.
+      incomplete.push(tally.objects > 0 ? BUDGET_EXHAUSTED : NO_PROGRESS);
       break;
     }
     started = true;
@@ -1046,10 +1299,7 @@ export async function runSessionCleanup(
     } catch (err) {
       failure = err;
     }
-    if (outcome === true) {
-      if (step.label === "workspace_objects") reachedFiles = true;
-      continue;
-    }
+    if (outcome === true) continue;
     if (outcome === BUDGET_EXHAUSTED) {
       incomplete.push(BUDGET_EXHAUSTED);
       break;
@@ -1073,8 +1323,10 @@ export async function runSessionCleanup(
  * pending set exactly the set of unfinished deletions.
  *
  *   - finished: 'done', with no schedule left;
- *   - out of time with work behind it: due again immediately, and not counted
- *     as an attempt. A walk that stopped on the clock is only this when it had
+ *   - out of time with work behind it: due again immediately, not counted
+ *     as an attempt, and the failures counted before it are cleared -- the
+ *     counter is how many attempts in a row got nowhere, and this one did get
+ *     somewhere. A walk that stopped on the clock is only this when it had
  *     already deleted something -- reaching the files step, or listing an empty
  *     prefix, is not progress, and those report {@link NO_PROGRESS} so they
  *     take the backoff and show up in the stuck report. Not counting a walk
@@ -1109,9 +1361,18 @@ export async function recordCleanupOutcome(
       return;
     }
     if (incomplete.every((label) => label === BUDGET_EXHAUSTED)) {
+      // Progress ends the run of failures the counter is counting: the row is
+      // due again at once, and what it failed at before this pass is history. A
+      // counter kept across it would leave a session that failed nine times
+      // while the store misbehaved, and is now deleting a few hundred objects a
+      // pass, in the stuck report until it finished, saying retrying is not
+      // fixing it while every retry is. The next failure backs off from the base
+      // interval again, which is right for what it is: a store that failed
+      // after answering, not a continuation of the outage before.
       await db.query(
         `UPDATE claw_sessions
-            SET cleanup_next_at = NOW(),
+            SET cleanup_attempts = 0,
+                cleanup_next_at = NOW(),
                 cleanup_error = $2
           WHERE session_id = $1`,
         [sessionId, BUDGET_EXHAUSTED],

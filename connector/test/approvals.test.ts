@@ -15,8 +15,10 @@ import { fileURLToPath } from "node:url";
 import {
   ApprovalBroker, approvalSocketFile, mapRequest, parsePermissionEvent, serveApprovals, type BrokerDeps, type ConnectorReply, type PermissionEvent,
 } from "../src/approvals.js";
+import { DEFAULT_TIMING } from "../src/connector.js";
 import {
-  APPROVAL_HOOKED, approvalHooksStatus, HOOKED, hooksStatus, installApprovalHooks, installHooks, settingsFile, uninstallApprovalHooks, uninstallHooks,
+  APPROVAL_HOOK_TIMEOUT_S, APPROVAL_HOOKED, approvalHooksStatus, CODEX_APPROVAL_HOOKED, codexHooksFile, HOOKED, hooksStatus, installApprovalHooks, installCodexApprovalHooks,
+  installHooks, settingsFile, uninstallApprovalHooks, uninstallHooks,
 } from "../src/hooks.js";
 import { tmpdir } from "./support/tmp.js";
 
@@ -149,15 +151,17 @@ describe("what a card offers, and what the choice tells Claude Code", () => {
 });
 
 /** A broker over fake deps that records what it emits and audits. */
-function rig(o: { refuse?: string; ttlMs?: number } = {}) {
+function rig(o: { refuse?: string; ttlMs?: number; now?: () => number; opening?: () => void; held?: (sid: string, type: string) => boolean } = {}) {
   const emitted: Array<{ sid: string; type: string; data: Record<string, unknown> }> = [];
   const audited: Array<{ event: string; detail: Record<string, unknown> }> = [];
   let opens = 0;
   const deps: BrokerDeps = {
-    async openSession() { opens++; return o.refuse ? { refused: o.refuse } : { sessionId: "11111111-1111-4111-8111-111111111111" }; },
+    async openSession() { opens++; o.opening?.(); return o.refuse ? { refused: o.refuse } : { sessionId: "11111111-1111-4111-8111-111111111111" }; },
     emit: (sid, type, data) => emitted.push({ sid, type, data }),
     audit: (event, detail) => audited.push({ event, detail }),
     ttlMs: o.ttlMs ?? 60_000,
+    ...(o.now ? { now: o.now } : {}),
+    ...(o.held ? { held: o.held } : {}),
   };
   const broker = new ApprovalBroker(deps);
   const replies: ConnectorReply[] = [];
@@ -222,12 +226,31 @@ describe("the broker: each request settled exactly once", () => {
     assert.equal(r.emitted.filter((e) => e.type === "session_closed").length, 1);
   });
 
-  test("the hook went away (the terminal's 'No' interrupted the turn): withdrawn as answered there", async () => {
+  test("the hook went away (the terminal's 'No' interrupted the turn, or it was killed): withdrawn as no longer waiting, not as answered", async () => {
     const r = rig();
     const gone = await r.ask(req("Bash", { command: "rm -rf build" }));
     gone();
-    assert.equal(r.replies[0]!.why, "terminal");
-    assert.equal(r.emitted.at(-1)!.data.by, "terminal");
+    assert.equal(r.replies[0]!.why, "moved_on");
+    assert.equal(r.emitted.at(-1)!.data.by, "moved_on");
+  });
+
+  test("a card is out for its conversation from the request until it is answered or withdrawn and Claw has been told (what makes a question on the screen not a wait of its own)", async () => {
+    let unsent = false;
+    const r = rig({ held: (sid, type) => unsent && sid === "11111111-1111-4111-8111-111111111111" && type === "permission_resolved" });
+    assert.equal(r.broker.cardOut(REF), false);
+    await r.ask(req("Bash", RM, SUB));
+    assert.equal(r.broker.cardOut(REF), true, "a subagent's request counts");
+    assert.equal(r.broker.cardOut(REF.toUpperCase()), true);
+    assert.equal(r.broker.cardOut("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), false, "another conversation's does not");
+    unsent = true;   // (the end of the card is queued for Claw, which has not taken it yet)
+    r.broker.decide(String(r.cards()[0]!.data.actionId), "allow", null);
+    assert.equal(r.broker.size, 0);
+    assert.equal(r.broker.cardOut(REF), true, "Claw still counts the card as unanswered: a wait told now is skipped for good");
+    unsent = false;
+    assert.equal(r.broker.cardOut(REF), false, "Claw has it");
+    await r.ask(req("Bash", { command: "ls" }));
+    r.broker.settled(common("Stop"));
+    assert.equal(r.broker.cardOut(REF), false, "withdrawn");
   });
 
   test("a card nobody answers is withdrawn after its time; the terminal still asks", async () => {
@@ -269,6 +292,90 @@ describe("the broker: each request settled exactly once", () => {
     r.broker.close("11111111-1111-4111-8111-111111111111");
     assert.equal(r.replies[0]!.why, "session_end");
     assert.equal(r.broker.owns("11111111-1111-4111-8111-111111111111"), false);
+  });
+});
+
+/**
+ * A card's hour and the hook's hour were the same hour: Claude Code stopped the hook that waited for it when its `timeout` was up, a moment
+ * before the connector's own timer ended the card, and the card was told to the owner as answered in the terminal, which nobody had
+ * (seen twice in one day: stopped 3599.8 s after the card was made; the dialog then stood on the screen for 41 hours).
+ */
+describe("the hook that waits for a card goes away: only the time says why", () => {
+  const TTL = 3_600_000;
+  const T0 = 1_700_000_000_000;
+  /** A request asked at `T0`, whose hook goes away `afterMs` later. */
+  async function goneAfter(afterMs: number, ask: (r: ReturnType<typeof rig>, reply: (x: ConnectorReply) => void) => Promise<() => void>) {
+    let t = T0;
+    const r = rig({ ttlMs: TTL, now: () => t });
+    const replies: ConnectorReply[] = [];
+    const gone = await ask(r, (x) => replies.push(x));
+    t = T0 + afterMs;
+    gone();
+    return { r, replies, by: r.emitted.find((e) => e.type === "permission_resolved")!.data.by, withdrawn: r.audited.find((a) => a.event === "approval_withdrawn")!.detail };
+  }
+  const claude = (input: Record<string, unknown>, extra: Record<string, unknown> = {}) => (r: ReturnType<typeof rig>, reply: (x: ConnectorReply) => void) =>
+    r.broker.ask(req("Bash", input, extra), "/cfg", reply);
+
+  test("stopped when its time is up (Claude Code's own time-out): nobody answered, so it is a time-out and not an answer from the terminal", async () => {
+    for (const who of [{}, SUB]) {
+      const x = await goneAfter(3_599_825, claude(RM, who));
+      assert.deepEqual(x.replies, [{ v: 1, decision: null, why: "timeout" }]);
+      assert.equal(x.by, "timeout");
+      assert.deepEqual([x.withdrawn.by, x.withdrawn.cause, x.withdrawn.waited_ms], ["timeout", "hook_gone", 3_599_825]);
+    }
+    // Codex also stops a hook at its time.
+    const codex = await goneAfter(3_599_900, (r, reply) => r.broker.ask(req("Bash", { command: "ls" }), "/cx", reply, "codex"));
+    assert.equal(codex.by, "timeout");
+  });
+
+  test("gone sooner (the person's answer interrupted the turn, someone typed where Codex asked, the hook was killed): no longer waiting; nothing there shows an answer", async () => {
+    for (const afterMs of [30_000, 10 * 60_000, TTL - 5 * 60_000]) {
+      const x = await goneAfter(afterMs, claude(RM, SUB));
+      assert.deepEqual(x.replies, [{ v: 1, decision: null, why: "moved_on" }], String(afterMs));
+      assert.equal(x.by, "moved_on");
+      assert.deepEqual([x.withdrawn.by, x.withdrawn.cause, x.withdrawn.waited_ms], ["moved_on", "hook_gone", afterMs]);
+    }
+    const codex = await goneAfter(45_000, (r, reply) => r.broker.ask(req("Bash", { command: "ls" }), "/cx", reply, "codex"));
+    assert.equal(codex.by, "moved_on");
+  });
+
+  test("the card's own time counts from the hook's ask, not from when Claw had the session open (the hook's clock started with the ask)", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let now = T0;
+    // Claw takes 5 seconds to open the session.
+    const r = rig({ ttlMs: 60_000, now: () => now, opening: () => { now += 5_000; } });
+    await r.ask(req("Bash", { command: "ls" }));
+    t.mock.timers.tick(54_999);
+    assert.equal(r.replies.length, 0, "5 seconds of its time were spent before the card was out");
+    t.mock.timers.tick(1);
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "timeout" }]);
+    assert.equal(r.emitted.find((e) => e.type === "permission_resolved")!.data.by, "timeout");
+  });
+
+  test("through the real hook program: stopped by a signal when its time is up it is a time-out; stopped sooner it is no longer waiting", async () => {
+    const state = tmpdir("cc-appr-");
+    let t = Date.now();
+    const r = rig({ ttlMs: TTL, now: () => t });
+    const close = await serveApprovals(state, r.broker, (m) => String(m.dir), () => {});
+    try {
+      const resolved = () => r.emitted.filter((e) => e.type === "permission_resolved");
+      const late = runHook("ask", approvalSocketFile(state), req("Bash", RM, SUB));
+      await until(() => r.cards().length === 1);
+      // (the hook's own time is up: the clock the connector reads says so)
+      t += TTL - 200;
+      late.child.kill("SIGTERM");
+      await late.exited;
+      await until(() => resolved().length === 1);
+      assert.equal(resolved()[0]!.data.by, "timeout");
+      const early = runHook("ask", approvalSocketFile(state), req("Bash", { command: "npm test" }));
+      await until(() => r.cards().length === 2);
+      t += 30_000;
+      early.child.kill("SIGTERM");
+      await early.exited;
+      await until(() => resolved().length === 2);
+      assert.equal(resolved()[1]!.data.by, "moved_on");
+      assert.equal(r.broker.size, 0);
+    } finally { await close(); }
   });
 });
 
@@ -349,10 +456,11 @@ describe("a subagent's request is the subagent's: the main conversation's events
     assert.equal(r.broker.size, 1, "the main conversation's request is untouched");
   });
 
-  test("(b) a failed call of the subagent settles it the same way", async () => {
+  test("(b) a failed call of the subagent settles it, but not as answered in the terminal: a failure shows neither that someone allowed it nor that no one did", async () => {
     const r = await both();
     r.broker.settled(post("PostToolUseFailure", "Bash", RM, SUB));
-    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "terminal" }]);
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "moved_on" }]);
+    assert.deepEqual(withdrawn(r), ["moved_on"]);
     assert.equal(r.broker.size, 1);
   });
 
@@ -379,7 +487,7 @@ describe("a subagent's request is the subagent's: the main conversation's events
     const r = rig({ ttlMs: 30 });
     const gone = await r.ask(req("Bash", RM, SUB));
     gone();
-    assert.equal(r.replies[0]!.why, "terminal");
+    assert.equal(r.replies[0]!.why, "moved_on");
     await r.ask(req("Bash", { command: "later" }, SUB));
     await new Promise((res) => setTimeout(res, 80));
     assert.equal(r.replies[1]!.why, "timeout");
@@ -420,10 +528,13 @@ describe("a subagent's request is the subagent's: the main conversation's events
       assert.equal(r.broker.size, 0);
       return r.emitted.find((e) => e.type === "permission_resolved")!.data.by;
     };
-    // Known: the call's own result (it ran, or failed after it started).
+    // Known: the call's own result, the call ran: someone allowed it at the terminal.
     assert.equal(await who(post("PostToolUse", "Bash", RM)), "terminal");
-    assert.equal(await who(post("PostToolUseFailure", "Bash", RM, SUB), true), "terminal");
-    // Not known: the agent's turn went on, its subagent stopped, the auto mode classifier refused the call, the conversation ended.
+    // Not known: the call failed (it may have been allowed at the terminal and failed after, or failed or been refused without anyone being
+    // asked: the event does not say which, so the card says only that it no longer waits), the agent's turn went on, its subagent
+    // stopped, the auto mode classifier refused the call, the conversation ended.
+    assert.equal(await who(post("PostToolUseFailure", "Bash", RM)), "moved_on");
+    assert.equal(await who(post("PostToolUseFailure", "Bash", RM, SUB), true), "moved_on");
     assert.equal(await who(prompt()), "moved_on");
     assert.equal(await who(stop()), "moved_on");
     assert.equal(await who(stopFailure()), "moved_on");
@@ -512,7 +623,7 @@ describe("the hook program over the real socket", () => {
     } finally { await close(); }
   });
 
-  test("SIGTERM (the terminal interrupted the turn): the card is withdrawn", async () => {
+  test("SIGTERM (the terminal interrupted the turn, or the hook was killed): the card is withdrawn as no longer waiting", async () => {
     const state = tmpdir("cc-appr-");
     const r = rig();
     const close = await serveApprovals(state, r.broker, (m) => String(m.dir), () => {});
@@ -523,7 +634,7 @@ describe("the hook program over the real socket", () => {
       h.child.kill("SIGTERM");
       await h.exited;
       await until(() => r.emitted.some((e) => e.type === "permission_resolved"));
-      assert.equal(r.emitted.at(-1)!.data.by, "terminal");
+      assert.equal(r.emitted.at(-1)!.data.by, "moved_on");
       assert.equal(r.broker.size, 0);
     } finally { await close(); }
   });
@@ -603,6 +714,28 @@ describe("installing the approval hooks", () => {
     assert.equal(read(dir).hooks, undefined);
   });
 
+  test("the hook that waits for a card may live longer than the card does, so that the connector's own timer ends the card first; an earlier release's entry is brought up to date", () => {
+    assert.ok(APPROVAL_HOOK_TIMEOUT_S * 1000 - DEFAULT_TIMING.approvalTtlMs >= 30_000, "room for the hook's earlier start, and for Claw's answer to open the session");
+    for (const h of [...APPROVAL_HOOKED, ...CODEX_APPROVAL_HOOKED].filter((x) => x.event === "PermissionRequest")) assert.equal(h.timeout, APPROVAL_HOOK_TIMEOUT_S);
+    // What 0.3.13 and earlier wrote: the card's own hour (3600 s) as the hook's time.
+    const dir = tmpdir("cc-claude-");
+    installApprovalHooks(dir, NODE, SCRIPT, SOCK);
+    const doc = read(dir);
+    doc.hooks.PermissionRequest[0].hooks[0].timeout = 3600;
+    fs.writeFileSync(settingsFile(dir), JSON.stringify(doc, null, 2));
+    assert.equal(approvalHooksStatus(dir).installed, true);
+    assert.equal(installApprovalHooks(dir, NODE, SCRIPT, SOCK).changed, true, "the next start of the connector rewrites it");
+    assert.equal(read(dir).hooks.PermissionRequest[0].hooks[0].timeout, APPROVAL_HOOK_TIMEOUT_S);
+    assert.equal(installApprovalHooks(dir, NODE, SCRIPT, SOCK).changed, false);
+    const home = tmpdir("cc-codex-");
+    installCodexApprovalHooks(home, NODE, SCRIPT, SOCK);
+    const cx = JSON.parse(fs.readFileSync(codexHooksFile(home), "utf8"));
+    cx.hooks.PermissionRequest[0].hooks[0].timeout = 3600;
+    fs.writeFileSync(codexHooksFile(home), JSON.stringify(cx, null, 2));
+    assert.equal(installCodexApprovalHooks(home, NODE, SCRIPT, SOCK).changed, true);
+    assert.equal(JSON.parse(fs.readFileSync(codexHooksFile(home), "utf8")).hooks.PermissionRequest[0].hooks[0].timeout, APPROVAL_HOOK_TIMEOUT_S);
+  });
+
   test("a settings file that is not JSON is left as it is", () => {
     const dir = tmpdir("cc-claude-");
     fs.writeFileSync(settingsFile(dir), "{ not json");
@@ -642,6 +775,10 @@ describe("through a running connector and Claw", () => {
     const card = await h.permission(sid);
     assert.equal(card.data.origin, "terminal_hook");
     assert.equal(card.data.kind, "switch_mode");
+    // The attach agent that reads that Claude config directory knows a card waits for the conversation (a question on its screen is then
+    // not reported as a wait of its own), and no longer does once the card is answered.
+    const cardOut = (h.connector as unknown as { attach: Map<string, { d: { cardOut?: (ref: string) => boolean } }> }).attach.get("fake")!.d.cardOut!;
+    assert.equal(cardOut(REF), true);
     assert.equal(h.claw.eventsOf(sid, "session_started")[0]!.data.origin, "terminal_hook");
     // Anything but a decision or a close is refused on such a session.
     h.claw.issue("prompt", sid, { text: "hello" });
@@ -654,6 +791,33 @@ describe("through a running connector and Claw", () => {
     assert.deepEqual(decision.updatedPermissions, [{ type: "setMode", mode: "default", destination: "session" }]);
     await h.claw.until("the answer to be recorded", () => h.claw.eventsOf(sid, "permission_resolved").length === 1);
     assert.equal(h.claw.eventsOf(sid, "permission_resolved")[0]!.data.optionId, "plan-approve");
+    await until(() => !cardOut(REF));
+  });
+
+  test("the end of a card that Claw has not taken yet still counts as a card out: a question left on the screen is not reported as a wait before Claw has it", async () => {
+    const { Harness } = await import("./support/harness.js");
+    const h = await Harness.create({ attach: { sessions: [] } });
+    await h.online();
+    const sock = approvalSocketFile(h.dirs.state);
+    await until(() => fs.existsSync(sock));
+    const hook = spawn(process.execPath, ["--import", "tsx", HOOK, "ask", "--dir", h.attachDir, "--socket", sock, "--managed-by", "claw-connector"], {
+      env: { ...process.env, ...TERMINAL_ENV }, stdio: ["pipe", "pipe", "pipe"],
+    });
+    const exited = new Promise<number | null>((res) => hook.on("exit", res));
+    hook.stdin.end(JSON.stringify({ ...req("ExitPlanMode", PLAN, { permission_mode: "plan" }), cwd: h.work }));
+    await h.claw.until("the terminal session to be opened", () => h.claw.terminalOpens.length === 1);
+    const sid = h.claw.terminalSessions.get(REF)!;
+    const card = await h.permission(sid);
+    const cardOut = (h.connector as unknown as { attach: Map<string, { d: { cardOut?: (ref: string) => boolean } }> }).attach.get("fake")!.d.cardOut!;
+    // Claw is down when the card is answered: the end of the card waits in the outbox, and Claw still counts the card as unanswered.
+    h.claw.failAllPosts = true;
+    h.decide(sid, String(card.data.actionId), "plan-approve");
+    assert.equal(await exited, 0);
+    await until(() => h.connector.approvals.size === 0);
+    assert.equal(cardOut(REF), true);
+    h.claw.failAllPosts = false;
+    await until(() => !cardOut(REF));
+    assert.equal(h.claw.eventsOf(sid, "permission_resolved").length, 1);
   });
 
   test("approvals off at Claw, or a folder outside the agent's roots: the hook gets no decision and no card is made", async () => {

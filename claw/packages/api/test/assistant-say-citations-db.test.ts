@@ -11,6 +11,11 @@
  *       the user as a number that links nowhere) and the say that goes out instead is the one counted
  *   SC6 the web client's event carries the same sources as the channel's payload
  *   SC7 a router turn's request cites with say, with the addresses the user wrote, and its prompt says how; a worker turn neither
+ *   SC10 an answer written with `<placeholders>` keeps its sources (the text makes no link)
+ *   SC11 a say Brain asked to cite the documentation pages its turn read, and that cites none of them (a pull request is not one),
+ *        is refused once with how to cite and its streamed text taken back; the say that cites, or the same text said again (Brain
+ *        asks once), goes out
+ *   SC12 the same over the MCP wire: the model reads the refusal's code and how to cite
  */
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -19,7 +24,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { CITE_DROPPED_META, CITE_SOURCES_META } from "@claw/protocol";
+import { CITE_DROPPED_META, CITE_OFFERED_META, CITE_SOURCES_META } from "@claw/protocol";
 
 import { postgresSkipReason } from "./support/pg-cluster.js";
 import { startWorld, TOKEN_KEY, type World } from "./support/assistant-world.js";
@@ -57,6 +62,11 @@ describe("say with citations, on a real Postgres", { skip }, () => {
     return client;
   }
   const payloads = async () => (await w.q("SELECT payload FROM claw_notification_outbox ORDER BY created_at")).map((r) => r.payload);
+  /** The says delivered so far, each once: the world keeps every subscription an earlier test made, and each one is sent a copy. */
+  const said = async () => {
+    const seen = new Set<string>();
+    return (await payloads()).filter((p) => !seen.has(p.event_id) && seen.add(p.event_id));
+  };
 
   test("SC5 the outbox carries what Brain sent in _meta, never the model's sources; the schema has sources only when on", async () => {
     await w.subscribe("alice");
@@ -164,6 +174,93 @@ describe("say with citations, on a real Postgres", { skip }, () => {
     assert.deepEqual(event.sources, payload.sources);
     await w.mod.tools.say(turn as never, { text: "nothing cited" }, w.sayDeps, meta([]));
     assert.equal(w.events.filter((e) => e.type === "AssistantSay").at(-1)!.sources, undefined, "no sources, no field");
+  });
+
+  const DOC = "https://docs.example.com/guide/concepts/quota/";
+  const doc = (n: number, extra: Record<string, unknown> = {}) => ({ n, url: DOC, title: "Quota", kind: "doc", ...extra });
+  const offered = (pages: number, sources?: unknown[]) => ({ [CITE_OFFERED_META]: pages, ...(sources ? meta(sources, { not_in_turn: 0, invalid: 0, over_cap: 0 }) : {}) });
+
+  test("SC10 an answer with <placeholders> in it keeps its sources: the text makes no link", async () => {
+    await w.subscribe("alice");
+    const turn = await w.routerTurn(alice);
+    const text = "镜像名形如 `<registry>/custom/<路径>:<时间戳>` [1]，API 是 `PATCH /api/v1/users/<id>` [2]。";
+    await w.mod.tools.say(turn as never, { text, sources: [DOC] }, w.sayDeps, meta([doc(1), doc(2, { url: `${DOC}2/` })]));
+    const [payload] = await said();
+    assert.equal(payload.text, text, "the text as written");
+    assert.deepEqual(payload.sources.map((x: { n: number }) => x.n), [1, 2]);
+    const linked = text.replace("<id>", "<a href=x>");
+    await w.mod.tools.say(turn as never, { text: linked, sources: [DOC] }, w.sayDeps, meta([doc(1)]));
+    assert.equal((await said()).at(-1).sources, undefined, "an HTML tag with an attribute still makes a link");
+  });
+
+  test("SC11 a say asked to cite the pages its turn read and citing none is refused once, with how to cite; the next one goes out", async () => {
+    await w.subscribe("alice");
+    const turn = await w.routerTurn(alice);
+    const voids: Array<Record<string, unknown>> = [];
+    const deps = { ...w.sayDeps, publishStreamVoid: async (_sid: string, e: Record<string, unknown>) => { voids.push(e); } };
+    const refused = async (text: string, args: Record<string, unknown>, m: unknown) => {
+      await assert.rejects(w.mod.tools.say(turn as never, { text, ...args }, deps, m), (err: Error & { code?: string }) => {
+        assert.equal(err.code, "citation_needed");
+        return true;
+      });
+    };
+    const told = async (text: string, args: Record<string, unknown>, m: unknown): Promise<string> => {
+      try { await w.mod.tools.say(turn as never, { text, ...args }, deps, m); } catch (err) { return (err as Error).message; }
+      return assert.fail(`not refused: ${text}`);
+    };
+    const text = "Quota is read in the console.";
+
+    // Class D of the 12-19 evaluation: no sources passed at all (Brain sends only the count). Class C: sources passed, no [n] in the text.
+    assert.match(await told(text, {}, offered(2)), /this turn read 2 documentation pages[^\n]*the message cites none of them[^\n]*the text writes no \[n\] now/);
+    assert.match(await told(text, { sources: [DOC] }, offered(1, [doc(1)])), /the text writes no \[n\] now/);
+    // Class B: a markdown link of its own in the text, with or without an [n]: the user is told to leave the address out.
+    const guide = "Open the quota page, see [the guide](https://docs.example.com/guide/concepts/quota/).";
+    assert.match(await told(guide, { sources: [DOC] }, offered(1, [doc(1)])), /can also make a link[^\n]*leave every address and link out of the text/);
+    assert.match(await told(`${guide} [1]`, { sources: [DOC] }, offered(1, [doc(1)])), /can also make a link/);
+    assert.equal(voids.length, 4, "the streamed words are taken back each time");
+    assert.equal(voids.every((v) => v.reason === "citation_needed" && v.type === "toolTextVoid"), true);
+    assert.deepEqual(await said(), [], "nothing reached the user");
+
+    // The model followed it: cited with an [n] and a source, also with a placeholder in the text; the count is not an obstacle.
+    await w.mod.tools.say(turn as never, { text: "Quota is read in the console [1]. Use `<id>`.", sources: [DOC] }, deps, offered(1, [doc(1)]));
+    assert.deepEqual((await said()).at(-1).sources, [doc(1)]);
+    // It was asked and cited nothing (the answer uses none of the pages): Brain asks once, so the same text goes out as it is.
+    await w.mod.tools.say(turn as never, { text }, deps, undefined);
+    await w.mod.tools.say(turn as never, { text }, deps, {});
+    const out = await said();
+    assert.deepEqual(out.slice(-2).map((p) => [p.text, p.sources]), [[text, undefined], [text, undefined]]);
+    // Not asked: a say that cites nothing is never refused for it (no page read, or an older Brain that sends no count).
+    for (const m of [meta([]), offered(0), { [CITE_OFFERED_META]: "2" }, { [CITE_OFFERED_META]: -1 }]) await w.mod.tools.say(turn as never, { text }, deps, m);
+    assert.equal((await said()).length, 3 + 4);
+    assert.equal(voids.length, 4, "no further void");
+    // Asked again by a Brain of another run (the count is per run): sources passed, none cited in the text.
+    await refused("Also not cited", { sources: [DOC] }, offered(5, [doc(3, { url: `${DOC}3/` })]));
+    // A source of another kind is not a page it read: a say that cites a pull request and none of the pages is asked once as well, and
+    // one that cites both goes out.
+    await refused("#309 已合入 [1]。", { sources: [PR] }, offered(2, [pr(1)]));
+    await w.mod.tools.say(turn as never, { text: "#309 已合入 [1]，配额见控制台 [2]。", sources: [PR, DOC] }, deps, offered(2, [pr(1), doc(2)]));
+    assert.deepEqual((await said()).at(-1).sources.map((x: { kind: string }) => x.kind), ["github_pr", "doc"]);
+  });
+
+  test("SC12 over the wire: the refusal is the model's to read (code and how to cite), and the same say goes out when Brain asks no more", async () => {
+    await w.subscribe("alice");
+    const router = await connect(w.mod.token.mintAssistantToken(await w.routerTurn(alice) as never, TOKEN_KEY));
+    try {
+      const first = await router.callTool({ name: "say", arguments: { text: "Quota is read in the console." }, _meta: offered(1) });
+      assert.equal(first.isError, true);
+      const told = (first.content as Array<{ text?: string }>).map((c) => c.text ?? "").join("");
+      assert.match(told, /"error":"citation_needed"/);
+      assert.match(told, /this turn read 1 documentation page of the platform's reference/);
+      assert.match(told, /pass those pages' addresses in say's sources/);
+      assert.deepEqual(await said(), []);
+      const second = await router.callTool({ name: "say", arguments: { text: "Quota is read in the console." }, _meta: {} });
+      assert.equal(second.isError, undefined, JSON.stringify(second.content));
+      const cited = await router.callTool({
+        name: "say", arguments: { text: "Quota is read in the console [1].", sources: [DOC] }, _meta: offered(1, [doc(1)]),
+      });
+      assert.equal(cited.isError, undefined, JSON.stringify(cited.content));
+    } finally { await router.close(); }
+    assert.deepEqual((await said()).map((p) => [p.text, p.sources]), [["Quota is read in the console.", undefined], ["Quota is read in the console [1].", [doc(1)]]]);
   });
 
   test("SC7 a router turn's request cites with say, and its prompt says how; a worker turn neither", async () => {

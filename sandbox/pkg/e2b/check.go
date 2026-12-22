@@ -73,6 +73,9 @@ const workspaceMetadata = metadataPrefix + "workspace"
 // privilegedMetadata "true" requests a privileged sandbox for an identity-key create.
 const privilegedMetadata = metadataPrefix + "privileged"
 
+// dockerInPodMetadata "true" requests a Docker endpoint in the sandbox.
+const dockerInPodMetadata = metadataPrefix + "docker-in-pod"
+
 // ownerUserMetadata is the owner user id shown to a system-admin listing.
 const ownerUserMetadata = metadataPrefix + "owner-user-id"
 
@@ -441,6 +444,8 @@ var callerMetadataKeys = map[string]struct{}{
 	"priority":        {},
 	"workspace":       {},
 	"privileged":      {},
+	"mounts":          {},
+	"docker-in-pod":   {},
 }
 
 // reservedMetadataKeys are assigned by the platform under agent-sandbox.io/.
@@ -488,6 +493,12 @@ type resolvedTemplate struct {
 	Workspace string
 	// User marks a user template from the template API rather than the grant list.
 	User bool
+	// StorageOff marks a user template that sets workspaceStorage off.
+	StorageOff bool
+	// HostPaths marks a user template with a hostPath volume.
+	HostPaths bool
+	// MountPaths are the paths a user template mounts into the sandbox.
+	MountPaths []string
 	// Overrides is what a create may replace; nil allows nothing.
 	Overrides *grant.TemplateOverrides
 	// Cluster is the multi-pod layout of a cluster template; nil for one pod.
@@ -789,8 +800,8 @@ func metadataMatch(md, want map[string]string) bool {
 
 // requestDigest is a digest of the create inputs a replay must repeat: the
 // image, resources and topology, the workload labels, node labels, priority
-// and async mode, privileged, and the env names. Empty resources and topology
-// count as absent.
+// and async mode, privileged, Docker in Pod, the mounts, and the env names. Empty resources
+// and topology count as absent.
 func requestDigest(body CreateBody, extras workloadExtras) string {
 	resources, topology := body.Resources, body.Topology
 	if resources != nil && *resources == (CreateResources{}) {
@@ -804,6 +815,7 @@ func requestDigest(body CreateBody, extras workloadExtras) string {
 		envNames = append(envNames, name)
 	}
 	sort.Strings(envNames)
+	mounts, _ := createMounts(body)
 	raw, _ := json.Marshal(struct {
 		Image      string            `json:"image,omitempty"`
 		Resources  *CreateResources  `json:"resources,omitempty"`
@@ -814,7 +826,11 @@ func requestDigest(body CreateBody, extras workloadExtras) string {
 		Async      bool              `json:"async,omitempty"`
 		Privileged bool              `json:"privileged,omitempty"`
 		EnvNames   []string          `json:"envNames,omitempty"`
-	}{body.Image, resources, topology, extras.labels, extras.nodeLabels, extras.priority, extras.async, body.wantsPrivileged(), envNames})
+		// After the fields above, so a create without them keeps the digest it had.
+		DockerInPod bool    `json:"dockerInPod,omitempty"`
+		Mounts      []Mount `json:"mounts,omitempty"`
+	}{body.Image, resources, topology, extras.labels, extras.nodeLabels, extras.priority, extras.async, body.wantsPrivileged(), envNames,
+		body.wantsDockerInPod(), mounts})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }

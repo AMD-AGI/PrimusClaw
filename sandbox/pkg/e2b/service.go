@@ -184,11 +184,20 @@ type CreateBody struct {
 	Topology *CreateTopology `json:"topology,omitempty"`
 	// Privileged requests a privileged sandbox, as metadata agent-sandbox.io/privileged "true" does.
 	Privileged bool `json:"privileged"`
+	// Mounts are directories of the workspace mounted into the sandbox, as metadata agent-sandbox.io/mounts lists them.
+	Mounts CreateMounts `json:"mounts,omitempty"`
+	// DockerInPod requests a Docker endpoint in the sandbox, as metadata agent-sandbox.io/docker-in-pod "true" does.
+	DockerInPod bool `json:"dockerInPod"`
 }
 
 // wantsPrivileged reports whether the create body requests a privileged sandbox.
 func (b CreateBody) wantsPrivileged() bool {
 	return b.Privileged || b.Metadata[privilegedMetadata] == "true"
+}
+
+// wantsDockerInPod reports whether the create body requests a Docker endpoint in the sandbox.
+func (b CreateBody) wantsDockerInPod() bool {
+	return b.DockerInPod || b.Metadata[dockerInPodMetadata] == "true"
 }
 
 // checkPrivileged rejects a privileged sandbox for a grant key, and for an
@@ -302,12 +311,15 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 		return resolvedTemplate{}, grant.TemplateNotFound(id)
 	}
 	return resolvedTemplate{
-		ID:        ut.Name,
-		Alias:     ut.Name,
-		GPUs:      ut.GPUs,
-		Pending:   defaultPendingWait,
-		Workspace: ut.Workspace,
-		User:      true,
+		ID:         ut.Name,
+		Alias:      ut.Name,
+		GPUs:       ut.GPUs,
+		Pending:    defaultPendingWait,
+		Workspace:  ut.Workspace,
+		User:       true,
+		StorageOff: ut.StorageOff,
+		HostPaths:  ut.HostPaths,
+		MountPaths: ut.MountPaths,
 	}, nil
 }
 
@@ -444,6 +456,11 @@ type createPlan struct {
 	tpl        resolvedTemplate
 	workspace  string
 	privileged bool
+	mounts     []Mount
+	// docker is the create's request for a Docker endpoint; dockerAuth is true
+	// when the caller holds the privileged verb the Docker daemon takes.
+	docker     bool
+	dockerAuth bool
 	cluster    *ClusterPlan
 	overrides  overrideValues
 	extras     workloadExtras
@@ -497,6 +514,15 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 			return deny(err)
 		}
 	}
+	if plan.mounts, err = createMounts(body); err != nil {
+		return deny(err)
+	}
+	if len(plan.mounts) > 0 {
+		if err := checkMounts(who, plan.tpl, plan.mounts); err != nil {
+			return deny(err)
+		}
+	}
+	plan.docker = body.wantsDockerInPod()
 	if plan.cluster, err = planCluster(plan.tpl, body); err != nil {
 		return deny(err)
 	}
@@ -542,15 +568,26 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		return deny(grant.Op(http.StatusForbidden, "timeout_not_allowed",
 			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(snap.MaxSandboxSeconds, 10)))
 	}
+	// Docker in Pod needs no permission where the workspace has external capacity.
+	// Elsewhere SaFE runs a Docker daemon for it, which takes the privileged verb:
+	// the Workload is marked when the caller holds it, and SaFE admission decides.
+	if plan.docker && who.owner {
+		if plan.dockerAuth, err = s.grants.HoldsPrivileged(ctx, who.token, plan.workspace); err != nil {
+			return deny(err)
+		}
+	}
 	return plan, nil
 }
 
-// createKeys copies the caller metadata and adds the signing key of a sealed
-// template and the cluster kind and sealed SSH key of a cluster.
+// createKeys copies the caller metadata and adds the mounts of the create, the
+// signing key of a sealed template and the cluster kind and sealed SSH key of a cluster.
 func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata map[string]string) (createKeys, error) {
 	out := createKeys{metadata: make(map[string]string, len(callerMetadata)+1)}
 	for key, value := range callerMetadata {
 		out.metadata[key] = value
+	}
+	if len(plan.mounts) > 0 {
+		out.metadata[mountsMetadata] = formatMounts(plan.mounts)
 	}
 	if plan.tpl.Sealed {
 		publicKey, key, err := newSigningIdentity()
@@ -611,6 +648,9 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		Cluster:               p.cluster,
 		SSHAuthorizedKey:      keys.sshAuthorized,
 		Privileged:            p.privileged,
+		Mounts:                p.mounts,
+		DockerInPod:           p.docker,
+		DockerDaemonAllowed:   p.dockerAuth,
 	}
 }
 
@@ -707,6 +747,12 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 			pod = EndedPodOf(finished.Pods)
 		}
 		_ = s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error(), pod)
+		// A status and code the runner answers with are the create's answer; the
+		// sandbox record keeps the create failure.
+		var answered *grant.OpError
+		if !timedOut && errors.As(runErr, &answered) {
+			return CreateResult{}, answered
+		}
 		return CreateResult{}, failed
 	}
 	if timedOut {

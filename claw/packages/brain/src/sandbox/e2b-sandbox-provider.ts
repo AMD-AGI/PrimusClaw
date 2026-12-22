@@ -485,6 +485,7 @@ export class E2bSandboxProvider implements SandboxProvider {
           throw new SandboxRuntimeTerminalError(
             status.reason ?? "sandbox_workload_terminal",
             `sandbox workload entered terminal phase: ${msg}`,
+            status.disrupted === true,
           );
         }
         if (status.state === "absent") {

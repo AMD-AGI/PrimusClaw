@@ -15,7 +15,7 @@
 # pull it through a mirror, configure the builder's registry mirrors.
 
 # ========== Build and check the packages ==========
-FROM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS build
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS build
 WORKDIR /src/personal-agent
 
 # The dependencies first, so a source change reuses this layer.
@@ -55,21 +55,9 @@ RUN version="$(node -p 'require("/src/personal-agent/packages/teams/package.json
       "/packages/primusclaw-personal-agent-teams-$version.tgz"
 
 # ========== Runtime ==========
-FROM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 ENV NODE_ENV=production
 WORKDIR /app
-# The libpam packages, libzstd1 and zlib1g are already present; naming them makes apt pull the patched builds (libpam
-# 1.5.2-6+deb12u3 for CVE-2025-6020, libzstd1 1.5.4+dfsg2-5+deb12u1 for CVE-2026-124851, zlib1g 1:1.2.13.dfsg-1+deb12u1
-# for CVE-2026-85091, util-linux 2.38.1-5+deb12u4 and its libraries for CVE-2026-53613, libc6 2.36-9+deb12u15 for
-# CVE-2026-136270, login and passwd 1:4.13.1+dfsg1-0+deb12u1 for CVE-2026-150246) even when the base image has not
-# been rebuilt yet. The image scan reads no ignore file (.github/scripts/image-scan.sh), so the image has to carry
-# them. Delete the names once the pinned base carries them.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-    libpam0g libpam-modules libpam-modules-bin libpam-runtime libzstd1 zlib1g \
-    bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra libc6 libc-bin \
-    login passwd \
- && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app /app
 # The base image's global npm (and npx) go: the worker is started with `node` and spawns no package manager, and
 # npm's bundled dependencies are what the image scan finds HIGH vulnerabilities in (.github/scripts/image-scan.sh).
