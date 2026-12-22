@@ -551,6 +551,8 @@ interface Waiting {
   tool: string;
   input: string;
   ended: boolean;
+  /** Whether the person was told that the answer waits. */
+  told: boolean;
 }
 
 /** A released request's card: *Yes* and *No* only, as a key can give them (no rule for the session, no stop). */
@@ -933,13 +935,13 @@ export class ApprovalBroker {
     const { promptReq: req, pane } = p;
     const actionId = p.cards[0]!.actionId;
     const held: Waiting | null = p.released
-      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, ended: false }
+      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, ended: false, told: false }
       : null;
     if (held) this.waiting.add(held);
     const wait: AnswerJob["wait"] = held ? {
       over: () => (held.ended ? "ended" : this.now() - p.askedAt >= p.waitMs ? "expired" : null),
       seen: p.seen,
-      waiting: (why) => this.d.emit(p.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId, answer, result: "waiting", why }),
+      waiting: (why) => { held.told = true; this.d.emit(p.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId, answer, result: "waiting", why }); },
     } : undefined;
     // The other Bash requests of that conversation, pending or whose card is not out yet, whatever their hook named, read when the screen
     // is: another request's prompt is not this one's, and the same prompt for two of them cannot be told apart.
@@ -969,9 +971,12 @@ export class ApprovalBroker {
       if (r.result === "unsure" || r.result === "still_showing" || r.result === "send_failed" || r.result === "not_applied") this.linger(p);
       // (a connector that stopped has said what became of a waiting answer already)
       if (held && !this.waiting.has(held)) return;
-      if (r.result !== "answered" && r.result !== "still_showing" && r.result !== "unsure" && r.result !== "send_failed" && r.result !== "not_applied") return;
+      // A wait that was said ends here with no key pressed: the request ended (its call ran, its turn went on) or its prompt went
+      // (Esc, or answered in the terminal). That is said too; on a session that is closed by now, nothing is.
+      const dropped = !!held?.told && (r.result === "ended" || r.result === "cleared") && this.owned.has(p.sessionId);
+      if (!dropped && r.result !== "answered" && r.result !== "still_showing" && r.result !== "unsure" && r.result !== "send_failed" && r.result !== "not_applied") return;
       this.d.emit(p.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, {
-        actionId, answer, result: r.result, ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}),
+        actionId, answer, result: dropped ? "not_applied" : r.result, ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}),
       });
     }, (err: unknown) => {
       this.d.audit("terminal_answer_error", { request: p.id, action_id: actionId, error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });

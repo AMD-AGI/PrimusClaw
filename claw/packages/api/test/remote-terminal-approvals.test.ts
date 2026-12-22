@@ -300,9 +300,9 @@ describe("approvals from terminals", { skip }, () => {
     await events("alice", cid, sid, [prompt({ result: "not_applied" })]);
     got = await pushed(item.item_id);
     assert.deepEqual(got.slice(waited).map((g) => g.text), [
-      "（你的回答还没按到终端上：终端的输入框里有没发出的文字。发出或清空后我再按，也可以直接在终端里回答）",
+      "（你的回答还没按到终端上：终端那边正停在可输入文字的地方（输入框里有没发出的文字，或弹框里正在编辑）。发出、清空或把光标移开后我再按，也可以直接在终端里回答）",
       "（你的回答还没按到终端上：它的提示现在不在屏幕上（可能排在另一个后面）。轮到它时我再按，也可以直接在终端里回答）",
-      "（你的回答没能按到终端上：请到终端里回答）",
+      "（你的回答没有按到终端上：终端如果还在问，请到终端里回答）",
     ]);
     // A result it does not say (the prompt went by itself, nothing matched, an event of a later connector) is no message.
     for (const result of ["cleared", "unrelated", "no_such_result", ""]) await events("alice", cid, sid, [prompt({ result })]);

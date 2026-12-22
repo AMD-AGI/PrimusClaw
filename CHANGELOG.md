@@ -871,7 +871,7 @@ release version, and its `appVersion` stays `latest`.
   Code (measured on 2.1.354 and 2.1.355) draws that dialog only once the approval hook has exited, so the terminal showed nothing
   for as long as the card waited. A subagent's `Bash` request from a tmux pane (`terminal_answer` on) whose dialog the pane
   can show whole is now released: the card offers *Yes* and *No*, the hook exits at once, and an answer on the card is applied by pressing that one key on the dialog, waiting
-  until it is that request's turn and the input box is empty (`terminal_prompt` results `waiting` and `not_applied`). Elsewhere the
+  until it is that request's turn and the input box is empty (`terminal_prompt` results `waiting`, and `not_applied` when the key was never pressed). Elsewhere the
   hook waits as before and the card says the terminal asks only after it (`terminal_asks: "after_answer"`). The card's notice
   names the subagent (`asked_by`). Claw words the new values; an older Claw reads `after_answer` as asking alongside, says nothing
   of the new results and names no one.

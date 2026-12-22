@@ -131,7 +131,7 @@ describe("R1 the screens of 2.1.354", () => {
  * that holds `text` takes the digit instead.
  */
 function terminal(...queue: string[]) {
-  const state = { queue, text: "", view: null as string | null, mode: "0", unreadable: false, reads: 0, pressed: [] as Array<[string, string]>, size: "200 50" };
+  const state = { queue, text: "", view: null as string | null, mode: "0", entersMode: 0, unreadable: false, reads: 0, pressed: [] as Array<[string, string]>, size: "200 50" };
   const screen = () => state.view ?? (state.queue.length === 0 ? BOX : state.text ? aboveBox(state.queue[0]!, state.text) : subDialog(state.queue[0]!, state.queue.length > 1 ? QUEUED : HINT));
   const tmux: TmuxRunner = {
     async run(args) {
@@ -142,6 +142,11 @@ function terminal(...queue: string[]) {
       }
       // (the last look before a key: the pane's mode and the screen, in one command)
       if (args.includes("capture-pane")) return `${state.mode}\n${screen()}`;
+      // (the key, sent only if the pane is then in no tmux mode, in one command)
+      if (args[0] === "if-shell") {
+        if (state.mode !== "0" || state.entersMode-- > 0) return `${/display-message -p (\S+)/.exec(args.at(-2)!)![1]}\n`;
+        return tmux.run(args.at(-1)!.split(" "));
+      }
       if (args[0] === "display-message") return `${state.size}\n`;
       if (args[0] === "send-keys") {
         const key = String.fromCharCode(parseInt(args.at(-1)!, 16));
@@ -313,6 +318,48 @@ describe("R2 a subagent's request is released to the terminal, or says the termi
 });
 
 describe("R3 a released request's answer is one key, when its turn comes", () => {
+  test("copy mode begun between the last look and the key: tmux sends nothing, and the key goes once the pane is out of it", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.entersMode = 2;
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.prompts().includes("answered"));
+    assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
+    assert.equal(r.audited.filter((a) => a.event === "terminal_answer_not_sent").length, 2);
+    assert.equal(r.audited.filter((a) => a.event === "terminal_answer").length, 1);
+  });
+
+  test("a wait that was said and then ends with no key (Esc or an answer at the terminal, the request over) says it was not applied, once", async () => {
+    const ends: Array<[string, (r: ReturnType<typeof rig>) => void]> = [
+      ["its dialog went", (r) => { r.term.state.queue.shift(); r.term.state.text = ""; }],
+      ["its call ran", (r) => r.broker.settled(result(RM))],
+      ["its subagent stopped", (r) => r.broker.settled(stopOf())],
+    ];
+    for (const [what, end] of ends) {
+      const r = rig({ term: terminal(RM) });
+      r.term.state.text = "half words";
+      await r.ask(req(RM));
+      r.answer("deny");
+      await until(() => r.prompts().length === 1);
+      end(r);
+      await until(() => r.prompts().length === 2);
+      await sleep(30);
+      assert.deepEqual([r.prompts(), r.term.state.pressed], [["waiting input_not_empty", "not_applied"], []], what);
+    }
+  });
+
+  test("a wait ended by the session's close says nothing more on it", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.text = "half words";
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    r.broker.close(SID);
+    await until(() => r.audited.some((a) => a.event === "terminal_answer"));
+    await sleep(10);
+    assert.deepEqual(r.prompts(), ["waiting input_not_empty"]);
+  });
+
   test("shown now: Yes is pressed once; the card's choice is said once", async () => {
     const r = rig({ term: terminal(RM) });
     await r.ask(req(RM));
@@ -661,7 +708,8 @@ describe("R7 what keeps the key from being taken is waited out", () => {
       ["Tab on No, words written", amended(RM, "Yes", "No, please", true)],
       ["back on Yes, the words of No left there", amended(RM, "Yes", "No, please", false)],
       ["the words of Yes left there", amended(RM, "Yes, and then", "No", false)],
-      ["a footer that no longer offers it", amended(RM, "Yes", "No", true)],
+      ["long words, wrapped", amended(RM, "Yes, and then list every file that is in that directory and\n      count them", "No", true)],
+      ["no plain No to tell by, and a footer that does not offer it", amended(RM, "Yes", "No, and tell Claude what to do differently (esc)", true)],
     ] as const) {
       for (const answer of ["allow", "deny"] as const) assert.deepEqual(readScreen(view, sub(RM), answer), { kind: "unsure", why: "amending" }, what);
     }
@@ -675,6 +723,73 @@ describe("R7 what keeps the key from being taken is waited out", () => {
     assert.deepEqual(readScreen(SMALL, sub(RM), "allow"), { kind: "unsure", why: "unrecognised_prompt" });
     await waited(SMALL, "not_on_screen");
     await waited(subDialog(RM).replace(" Run shell command", " Something else"), "not_on_screen");
+  });
+});
+
+/** The four options of default permission mode (2.1.354), as panes of several widths draw them. */
+const fourOptions = (command: string, at: 1 | 2 | 3 | 4, third: string[], fourth = "No", second = ["Yes, and don’t ask again for: python3 *"]) => {
+  const rows = [second, third, [fourth]].flatMap((o, k) => [`${at === k + 2 ? " ❯ " : "   "}${k + 2}. ${o[0]}`, ...o.slice(1).map((l) => `      ${l}`)]);
+  const footer = at === 1 ? " tab to amend · ctrl+x ctrl+k twice to sto… · esc to cancel" : " ctrl+x ctrl+k twice to stop background agents · esc to cancel";
+  return [...head(command), `${at === 1 ? " ❯ " : "   "}1. Yes`, ...rows, "", footer, ""].join("\n");
+};
+const AUTO_60 = ["Yes, and switch to auto mode · auto mode handles", "these prompts for you"];
+const AUTO_72 = ["Yes, and switch to auto mode · auto mode handles these prompts", "for you"];
+const AUTO = ["Yes, and switch to auto mode · auto mode handles these prompts for you"];
+
+describe("R9 an option that wraps, and a highlight on another option", () => {
+  test("a pane too narrow for an option: its rows are one option, and Yes and No are found", () => {
+    for (const third of [AUTO_60, AUTO_72]) {
+      const view = fourOptions(RM, 1, third);
+      assert.deepEqual(parsePrompt(view)!.options.map((o) => o.label), ["Yes", "Yes, and don’t ask again for: python3 *", AUTO[0], "No"]);
+      assert.deepEqual(readScreen(view, sub(RM), "allow"), { kind: "match", n: 1, label: "Yes" });
+      assert.deepEqual(readScreen(view, sub(RM), "deny"), { kind: "match", n: 4, label: "No" });
+    }
+  });
+
+  test("a continuation that reads like an option is not one, and neither are the command's own lines", () => {
+    const view = fourOptions(RM, 1, AUTO_60, "No", ["Yes, and don’t ask again for: grep -c", "2. No", "3. Yes", "Do you want to proceed?"]);
+    assert.deepEqual(parsePrompt(view)!.options.map((o) => o.n), [1, 2, 3, 4]);
+    assert.deepEqual(readScreen(view, sub(RM), "deny"), { kind: "match", n: 4, label: "No" });
+    const command = "cat <<'EOF'\n 1. Yes\n 2. No\n 3. No\nEOF";
+    assert.deepEqual(readScreen(subDialog(command), sub(command), "deny"), { kind: "match", n: 2, label: "No" });
+  });
+
+  test("a row that is neither an option nor the rest of one, or a gap in the numbers: no prompt is read", () => {
+    for (const view of [
+      subDialog(RM).replace("   2. No", "  stray words\n   2. No"),
+      subDialog(RM).replace("   2. No", "\n      after a blank row\n   2. No"),
+      subDialog(RM).replace("   2. No", "   3. No"),
+      subDialog(RM).replace("   2. No", "      2. No"),
+    ]) assert.equal(parsePrompt(view), null, view);
+  });
+
+  test("the highlight on an option that is no text field, whose footer no longer offers to amend: the key answers", async () => {
+    for (const [answer, key, at] of [["allow", "1", 3], ["deny", "4", 3], ["allow", "1", 4]] as const) {
+      const r = rig({ term: terminal(RM) });
+      r.term.state.view = fourOptions(RM, at, AUTO);
+      await r.ask(req(RM));
+      r.answer(answer);
+      await until(() => r.term.state.pressed.length === 1);
+      assert.deepEqual(r.term.state.pressed, [[RM, key]]);
+      assert.equal(r.prompts().some((p) => p.startsWith("waiting")), false);
+    }
+  });
+
+  test("the highlight on the rule that can be edited: the digit would go into it, so it is pressed only once the highlight has left", async () => {
+    for (const third of [AUTO, AUTO_60]) {
+      const view = fourOptions(RM, 2, third);
+      for (const answer of ["allow", "deny"] as const) assert.deepEqual(readScreen(view, sub(RM), answer), { kind: "unsure", why: "amending" });
+      const r = rig({ term: terminal(RM) });
+      r.term.state.view = view;
+      await r.ask(req(RM));
+      r.answer("allow");
+      await until(() => r.prompts().length === 1);
+      await sleep(40);
+      assert.deepEqual([r.prompts(), r.term.state.pressed], [["waiting input_not_empty"], []]);
+      r.term.state.view = fourOptions(RM, 1, third);
+      await until(() => r.prompts().length === 2);
+      assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
+    }
   });
 });
 

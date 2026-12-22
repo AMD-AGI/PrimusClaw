@@ -30,7 +30,7 @@ import { ConfigError, parseConfig } from "../src/config.js";
 import {
   ANSWER_TIMING, optionFor, parsePrompt, promptIs, readScreen, ScreenAnswerer, type AnswerJob, type AnswerResult, type PromptRequest,
 } from "../src/terminal-answer.js";
-import type { PaneRef, TmuxRunner } from "../src/terminal-input.js";
+import { tmuxRunner, type PaneRef, type TmuxRunner } from "../src/terminal-input.js";
 import { tmpdir } from "./support/tmp.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -137,6 +137,9 @@ describe("A1 what a screen shows is matched to the pending request", () => {
   });
 });
 
+/** The one command that sends a key: only to a pane that is then in no tmux mode. */
+const keyTo = (hex: string) => ["if-shell", "-F", "-t", "%7", "#{pane_in_mode}", "display-message -p claw-key-not-sent", `send-keys -t %7 -H ${hex}`];
+
 /** A tmux stand-in that serves a scripted screen at every capture and records every command. */
 function fakeTmux(screens: Array<string | Error>, mode = "0") {
   const calls: string[][] = [];
@@ -154,7 +157,7 @@ function fakeTmux(screens: Array<string | Error>, mode = "0") {
       return "";
     },
   };
-  return { tmux, calls, sent: () => calls.filter((c) => c[0] === "send-keys"), reads: () => calls.filter((c) => c.includes("capture-pane")).length };
+  return { tmux, calls, sent: () => calls.filter((c) => c[0] === "if-shell"), reads: () => calls.filter((c) => c.includes("capture-pane")).length };
 }
 const PANE: PaneRef = { socket: "/tmp/tmux-1000/default", pane: "%7", pid: 4242, procStart: null };
 const NOW0 = { settleMs: 0, stableMs: 0, afterMs: 0 };
@@ -181,7 +184,7 @@ describe("A2 the answerer presses the one key, once, and reads the screen again"
     const { a, audited } = answerer();
     const r = await a.answer(job(t));
     assert.deepEqual(r, { result: "answered", label: "Yes" });
-    assert.deepEqual(t.sent(), [["send-keys", "-t", "%7", "-H", "31"]]);
+    assert.deepEqual(t.sent(), [keyTo("31")]);
     assert.deepEqual(audited.map((x) => x.event), ["terminal_answer_send", "terminal_answer"]);
     assert.deepEqual(audited[0]!.detail, { request: "req-1", action_id: "act-1", answer: "allow", option: "Yes", key: "1", pane: "%7", send: audited[0]!.detail.send });
     assert.deepEqual({ ...audited[1]!.detail }, { request: "req-1", action_id: "act-1", answer: "allow", result: "answered" });
@@ -192,7 +195,7 @@ describe("A2 the answerer presses the one key, once, and reads the screen again"
     const t = fakeTmux([NPM_TEST, NPM_TEST, NPM_TEST, IDLE]);
     const r = await answerer().a.answer(job(t, { answer: "deny" }));
     assert.deepEqual(r, { result: "answered", label: "No" });
-    assert.deepEqual(t.sent(), [["send-keys", "-t", "%7", "-H", "33"]]);
+    assert.deepEqual(t.sent(), [keyTo("33")]);
   });
 
   test("a prompt that stays after the key is reported still_showing, and the key is never pressed again", async () => {
@@ -251,7 +254,7 @@ describe("A2 the answerer presses the one key, once, and reads the screen again"
     assert.deepEqual(await answerer().a.answer(job(dead)), { result: "unreadable" });
     assert.deepEqual(dead.sent(), []);
     const t = fakeTmux([NPM_TEST]);
-    const failing: TmuxRunner = { run: async (args) => { if (args[0] === "send-keys") throw new Error("pane gone"); return t.tmux.run(args); } };
+    const failing: TmuxRunner = { run: async (args) => { if (args[0] === "if-shell") throw new Error("pane gone"); return t.tmux.run(args); } };
     const { a, audited } = answerer();
     assert.deepEqual(await a.answer(job(t, { pane: Promise.resolve({ ok: true, pane: PANE, tmux: failing }) })), { result: "send_failed" });
     assert.ok(audited.some((x) => x.event === "terminal_answer_send_failed"));
@@ -265,7 +268,7 @@ describe("A2 the answerer presses the one key, once, and reads the screen again"
     const slow = { settleMs: 0, stableMs: 0, afterMs: 0 };
     const git = prompt({ body: ["", "   git status", ""] });
     const t = fakeTmux([NPM_TEST, NPM_TEST, NPM_TEST, IDLE, git, git, git, IDLE]);
-    const tmux: TmuxRunner = { run: async (args) => { order.push(args[0] === "send-keys" ? "send" : "read"); return t.tmux.run(args); } };
+    const tmux: TmuxRunner = { run: async (args) => { order.push(args[0] === "if-shell" ? "send" : "read"); return t.tmux.run(args); } };
     const a = new ScreenAnswerer({ audit: () => {}, timing: slow, sleep: () => new Promise((r) => setTimeout(r, 5)) });
     const pane = Promise.resolve({ ok: true as const, pane: PANE, tmux });
     const one = a.answer({ ...job(t), pane });
@@ -861,6 +864,44 @@ sleep 30
       else assert.ok((h.connector as unknown as { outbox: { holdsType(sid: string, type: string): boolean } }).outbox.holdsType(sid, "permission_resolved"));
       assert.deepEqual(h.connector.store.takePending(), []);
     });
+  });
+});
+
+describe("A7 the key and the check of the pane's mode are one tmux command", () => {
+  test("a pane that entered a tmux mode after the last look gets nothing: the doubt is said", async () => {
+    const t = fakeTmux([NPM_TEST]);
+    const held: TmuxRunner = { run: async (args) => (args[0] === "if-shell" ? "claw-key-not-sent\n" : t.tmux.run(args)) };
+    const { a, audited } = answerer();
+    assert.deepEqual(await a.answer(job(t, { pane: Promise.resolve({ ok: true, pane: PANE, tmux: held }) })), { result: "unsure", why: "copy_mode" });
+    assert.deepEqual(audited.map((x) => x.event), ["terminal_answer_send", "terminal_answer_not_sent", "terminal_answer"]);
+  });
+
+  test("on a real tmux: copy mode begun right before the send holds the key, and out of it the key arrives", { skip: !haveTmux && "needs tmux" }, async () => {
+    const dir = tmpdir("cc-key-");
+    fs.writeFileSync(path.join(dir, "screen.txt"), NPM_TEST);
+    const D = JSON.stringify(dir);
+    const pane = startPane(dir, `#!/bin/sh\ncat ${D}/screen.txt\nstty raw -echo\ndd bs=1 count=1 of=${D}/key.txt 2>/dev/null\nsleep 30\n`);
+    try {
+      const ref: PaneRef = { ...PANE, socket: pane.socket, pane: pane.tmux("display-message", "-p", "-t", "t", "#{pane_id}").trim() };
+      const real = tmuxRunner("tmux", pane.socket);
+      await until(() => pane.tmux("capture-pane", "-p", "-t", "t").includes("Do you want to proceed?"));
+      let scroll = true;
+      const racing: TmuxRunner = {
+        run: async (args) => {
+          if (args[0] === "if-shell" && scroll) pane.tmux("copy-mode", "-t", "t");
+          return real.run(args);
+        },
+      };
+      const send = () => answerer().a.answer(job(fakeTmux([]), { pane: Promise.resolve({ ok: true, pane: ref, tmux: racing }) }));
+      assert.deepEqual(await send(), { result: "unsure", why: "copy_mode" });
+      assert.equal(fs.existsSync(path.join(dir, "key.txt")) && fs.readFileSync(path.join(dir, "key.txt"), "utf8") !== "", false);
+      pane.tmux("send-keys", "-t", "t", "-X", "cancel");
+      scroll = false;
+      await send();
+      await until(() => fs.existsSync(path.join(dir, "key.txt")) && fs.readFileSync(path.join(dir, "key.txt"), "utf8") === "1");
+    } finally {
+      pane.close();
+    }
   });
 });
 

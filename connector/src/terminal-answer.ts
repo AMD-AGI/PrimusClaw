@@ -23,8 +23,10 @@
  *    may be in any pane) shows the same;
  *  - the option to press is found by its words on the screen (exactly `Yes` for allow once, the one that starts with `No` for deny),
  *    and is pressed by its number, as a single key;
- *  - no words are being added to an answer on the dialog (Tab to amend), and the pane is not in a tmux mode (copy mode), which
- *    would take the key; the mode is read in the same tmux command as the last look at the screen;
+ *  - no text is being written on the dialog (words added to an answer with Tab to amend, or the highlight on the `don't ask again`
+ *    rule, which is a text field), and the pane is not in a tmux mode (copy mode), which
+ *    would take the key; the mode is read with the last look at the screen, and checked by tmux again in the one command that sends
+ *    the key, which then sends nothing;
  *  - the prompt is on the screen the moment the card is answered, and still on two reads a moment apart right before the key, no newer
  *    request was asked since by anything that may run in that pane (a command that comes again right after it was approved is a new
  *    request, which nobody has answered), and the conversation of the request is still the last to have asked in that pane (another
@@ -34,7 +36,7 @@
  * A request released to the terminal (approvals.ts: a subagent's, whose dialog Claude Code draws only once its hook has exited) has no
  * hook to give the decision to, so this key is the only way its card's answer is applied. Its prompt may not be there yet (queued
  * behind another's, another view open) or may stand above an input box that holds unsent text, where a digit goes into the box, or
- * be covered by a menu that text opened (`@`, `/`), be scrolled by copy mode, have words being added to it, or not be read whole
+ * be covered by a menu that text opened (`@`, `/`), be scrolled by copy mode, have text being written on it, or not be read whole
  * for a while (a window made small). So the pane is looked at again, about every 2 s and every 5 s after half a minute, until its
  * prompt is the one shown and can be answered, the request ends, or its card's time is up; the person is told once when it has
  * waited 10 s. A newer request in the pane does not hold it back when its prompt can be told apart by its command and agent; one
@@ -73,16 +75,19 @@ export interface ParsedPrompt {
   /** What the prompt shows of the request between its title and its question, as text (rules and reasons left out). */
   body: string[];
   options: Array<{ n: number; label: string }>;
+  /** The number of the option the highlight (`❯`) is on; none above an input box. */
+  highlighted?: number;
   /** Drawn above an input box that holds unsent text: it cannot be answered until the box is sent or cleared. */
   blocked?: true;
-  /** Words are being added to an answer on the dialog itself (Tab to amend): a digit would go into them. */
+  /** Text is being written on the dialog itself (Tab to amend, or the highlight on a rule that can be edited): a digit would go into it. */
   amending?: true;
   /** Its place among the dialogs that wait, as the title's row says it (`1 of 2`): the one shown, and how many. */
   queue?: { at: number; of: number };
 }
 
 const QUESTION_RE = /^\s*Do you want to (?:proceed|make this edit|create)\b.*\?\s*$|^\s*Would you like to proceed\??\s*$/;
-const OPTION_RE = /^\s*(?:[❯>]\s*)?(\d{1,2})\.\s+(\S.*?)\s*$/;
+// (what stands before the number, the number, what stands before the label, the label)
+const OPTION_RE = /^(\s*(?:[❯>]\s*)?)(\d{1,2})(\.\s+)(\S.*?)\s*$/;
 // (from 2.1.354 the title's row may carry a hint and the place in the queue at its right: `ctrl+x r to report unwanted prompt · 1 of 2`,
 // cut short on a narrow terminal)
 const TITLE_RE = /^\s*(Bash command)(?: · from the (\S.*?) agent)?(?:\s{2,}\S.*?)?\s*$/;
@@ -119,41 +124,75 @@ export function parsePrompt(screen: string): ParsedPrompt | null {
 }
 
 /**
- * Whether words are being added to an answer (Tab on an option; measured on 2.1.354): while the text is being written the footer
- * no longer offers `tab to amend` and the option reads `Yes, ...` or `No, ...`; words left there keep that label afterwards.
+ * Whether words are being added to an answer (Tab on an option; measured on 2.1.354): the option then reads `Yes, ...` or `No, ...`
+ * (a placeholder until words are typed), words left there keep that label, and no plain `Yes` or `No` stands beside it. The rows
+ * decide. Only where they cannot (no plain word and no such row, as beside an older Claude Code's own `No, and tell ... (esc)`)
+ * does the footer: it offers `tab to amend` unless words are being written. The footer alone says nothing, as it also leaves that
+ * out while the highlight is on an option other than Yes and No.
+ *
+ * A digit answers with the highlight on `No` or on `switch to auto mode`, but not on `Yes, and don't ask again for: ...`: that
+ * option's rule is a text field, and the digit goes into the rule (both measured on 2.1.354).
  */
 function amending(p: ParsedPrompt, lines: string[], footer: number): boolean {
+  if (p.options.some((o) => o.n === p.highlighted && /don[’']t ask again/i.test(o.label))) return true;
+  // (`Yes, and don't ask again ...` stands beside a plain `Yes`)
+  const side = (word: string) => p.options.some((o) => o.label === word) ? "plain"
+    : p.options.some((o) => o.label.startsWith(`${word}, `) && !/\(esc\)$/.test(o.label)) ? "words" : "unknown";
+  const sides = [side("Yes"), side("No")];
+  if (sides.includes("words")) return true;
+  if (sides.every((x) => x === "plain")) return false;
   let from = footer;
   while (from > 0 && !OPTION_RE.test(lines[from]!)) from--;
-  if (!/tab to amend/i.test(lines.slice(from + 1).join(" "))) return true;
-  // (`Yes, and don't ask again ...` stands beside a plain `Yes`; an older Claude Code's own `No, and tell ...` says `(esc)`)
-  const grown = (word: string) => !p.options.some((o) => o.label === word) && p.options.some((o) => o.label.startsWith(`${word}, `) && !/\(esc\)$/.test(o.label));
-  return grown("Yes") || grown("No");
+  return !/tab to amend/i.test(lines.slice(from + 1).join(" "));
+}
+
+/**
+ * The options of a prompt, from the rows between its question and its footer; null when they are anything but options numbered from 1
+ * without a gap. A pane too narrow for an option has it go on in rows indented as far as its label or further, which belong to it
+ * (measured on 2.1.354 at 60 and 72 columns). An option's own row has its number in the first one's column, so a continuation that
+ * reads like one (`2. No` in a long rule, or in words typed there) is not taken for an option.
+ */
+function optionsOf(rows: string[]): Pick<ParsedPrompt, "options" | "highlighted"> | null {
+  const options: ParsedPrompt["options"] = [];
+  let highlighted: number | undefined;
+  let column = -1;
+  let indent = 0;
+  for (const row of rows) {
+    const m = OPTION_RE.exec(row);
+    if (m && (column < 0 || m[1]!.length === column)) {
+      if (Number(m[2]) !== options.length + 1) return null;
+      column = m[1]!.length;
+      indent = column + m[2]!.length + m[3]!.length;
+      options.push({ n: Number(m[2]), label: m[4]! });
+      if (m[1]!.trim() !== "") highlighted = options.length;
+    } else {
+      const last = options.at(-1);
+      if (!last || row.trim() === "" || row.length - row.trimStart().length < indent) return null;
+      last.label += ` ${row.trim()}`;
+    }
+  }
+  return options.length >= 2 ? { options, ...(highlighted ? { highlighted } : {}) } : null;
 }
 
 /** The prompt whose footer is line `footer`. */
 function promptAt(lines: string[], footer: number): ParsedPrompt | null {
-  // The options just above it, then the question just above them.
-  let i = footer - 1;
-  while (i >= 0 && lines[i]!.trim() === "") i--;
-  const options: ParsedPrompt["options"] = [];
-  while (i >= 0) {
-    const m = OPTION_RE.exec(lines[i]!);
-    if (!m) break;
-    options.unshift({ n: Number(m[1]), label: m[2]! });
-    i--;
-  }
-  if (options.length < 2 || options.some((o, k) => o.n !== k + 1)) return null;
-  while (i >= 0 && lines[i]!.trim() === "") i--;
-  if (i < 0 || !QUESTION_RE.test(lines[i]!)) return null;
-  const question = i;
+  let end = footer;
+  while (end > 0 && lines[end - 1]!.trim() === "") end--;
+  // The question above the options: indented less than any row of an option, so that words in one are not taken for it.
+  let question = end - 1;
+  while (question >= 0 && !(QUESTION_RE.test(lines[question]!) && /^\s{0,2}\S/.test(lines[question]!))) question--;
+  if (question < 0) return null;
+  let first = question + 1;
+  while (first < end && lines[first]!.trim() === "") first++;
+  const chosen = optionsOf(lines.slice(first, end));
+  if (!chosen) return null;
   // The title: the nearest line above that names the tool (a prompt's own first line), the request between it and the question.
   let t = question - 1;
   while (t >= 0 && !TITLE_RE.test(lines[t]!) && !RULE_RE.test(lines[t]!)) t--;
   if (t < 0 || !TITLE_RE.test(lines[t]!)) return null;
   const title = lines[t]!.trim();
   const place = QUEUE_RE.exec(title);
-  return { title, body: bodyOf(lines.slice(t + 1, question)), options, ...(place ? { queue: { at: Number(place[1]), of: Number(place[2]) } } : {}) };
+  return { title, body: bodyOf(lines.slice(t + 1, question)), ...chosen, ...(place ? { queue: { at: Number(place[1]), of: Number(place[2]) } } : {}) };
 }
 
 /**
@@ -255,7 +294,7 @@ export function readScreen(screen: string, req: PromptRequest, answer: ScreenAns
 
 /**
  * What became of one answer. `answered`, `still_showing`, `unsure`, `send_failed` and `not_applied` (a released request's time ran out
- * before its prompt could be answered) are said to the person; the others are not news (`ended`: a released request ended meanwhile).
+ * before its prompt could be answered; approvals.ts says it too of one that ended after its wait was said) are said to the person; the others are not news (`ended`: a released request ended meanwhile).
  */
 export type AnswerResult =
   | { result: "answered"; label: string }
@@ -347,6 +386,9 @@ interface Waited {
   blocked: boolean;
 }
 
+/** What tmux prints instead of sending the key to a pane that is in one of its modes. */
+const NOT_SENT = "claw-key-not-sent";
+
 /** The doubts that are about this request's own prompt: it was seen, though it cannot be answered now. */
 const OWN_DOUBTS: readonly string[] = ["other_text", "option", "unrecognised_prompt", "ambiguous", "amending"];
 
@@ -434,7 +476,9 @@ export class ScreenAnswerer {
     // (in copy mode the key would be swallowed: waited out, as another view is)
     if (second === null || second.inMode || wait.over() || job.changed(pane)) return null;
     const now = readScreen(second.text, job.req, job.answer, job.others(pane));
-    return now.kind === "match" && now.n === seen.n ? this.press(job, pane, tmux, now) : null;
+    if (now.kind !== "match" || now.n !== seen.n) return null;
+    const pressed = await this.press(job, pane, tmux, now);
+    return pressed === "in_mode" ? null : pressed;
   }
 
   private async lane<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -500,15 +544,23 @@ export class ScreenAnswerer {
     if (again.kind !== "match" || again.n !== seen.n) return this.done(job, { result: "unsure", why: again.kind === "unsure" ? again.why : "changed" });
     if (second.inMode) return this.done(job, { result: "unsure", why: "copy_mode" });
     if (job.changed(pane)) return this.done(job, { result: "changed" });
-    return this.done(job, await this.press(job, pane, tmux, again));
+    const pressed = await this.press(job, pane, tmux, again);
+    return this.done(job, pressed === "in_mode" ? { result: "unsure", why: "copy_mode" } : pressed);
   }
 
-  private async press(job: AnswerJob, pane: PaneRef, tmux: TmuxRunner, again: { n: number; label: string }): Promise<AnswerResult> {
+  /** `in_mode`: the pane had entered a tmux mode since the last look, and nothing was sent. */
+  private async press(job: AnswerJob, pane: PaneRef, tmux: TmuxRunner, again: { n: number; label: string }): Promise<AnswerResult | "in_mode"> {
     // The one key, a digit, as its own byte: the option's number. Audited before it is pressed, and once.
     const id = randomUUID();
     this.d.audit("terminal_answer_send", { request: job.requestId, action_id: job.actionId, answer: job.answer, option: again.label.slice(0, 40), key: String(again.n), pane: pane.pane, send: id });
     try {
-      await tmux.run(["send-keys", "-t", pane.pane, "-H", (0x30 + again.n).toString(16)]);
+      // tmux checks the mode and sends the key in one command, so that no copy mode can begin between the two. The command it runs
+      // is made of the pane's id (PANE_RE, terminal-input.ts) and the digit's hex alone, never of anything read from the screen.
+      const out = await tmux.run(["if-shell", "-F", "-t", pane.pane, "#{pane_in_mode}", `display-message -p ${NOT_SENT}`, `send-keys -t ${pane.pane} -H ${(0x30 + again.n).toString(16)}`]);
+      if (out.includes(NOT_SENT)) {
+        this.d.audit("terminal_answer_not_sent", { request: job.requestId, send: id, why: "copy_mode" });
+        return "in_mode";
+      }
     } catch (e) {
       this.d.audit("terminal_answer_send_failed", { request: job.requestId, send: id, error: errMessage(e).slice(0, 200) });
       return { result: "send_failed" };

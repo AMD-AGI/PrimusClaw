@@ -982,10 +982,10 @@ export function terminalPromptNotice(result: string, option: string, zh: boolean
   if (result === "send_failed") return zh ? "（终端屏幕上的提示还在，我没能按键：请到终端里回答）" : "(The prompt is still on the terminal and I could not press a key: answer it in the terminal)";
   // A request both the terminal and the chat were asking: the answer is a key, and its prompt is not there to take it yet.
   if (result === "waiting") {
-    if (why === "input_not_empty") return zh ? "（你的回答还没按到终端上：终端的输入框里有没发出的文字。发出或清空后我再按，也可以直接在终端里回答）" : "(Your answer is not on the terminal yet: its input box holds unsent text. I will press it once that is sent or cleared, or you can answer in the terminal)";
+    if (why === "input_not_empty") return zh ? "（你的回答还没按到终端上：终端那边正停在可输入文字的地方（输入框里有没发出的文字，或弹框里正在编辑）。发出、清空或把光标移开后我再按，也可以直接在终端里回答）" : "(Your answer is not on the terminal yet: a key there would be taken as text (unsent text in its input box, or text being written on the prompt). I will press it once that is sent, cleared or left, or you can answer in the terminal)";
     return zh ? "（你的回答还没按到终端上：它的提示现在不在屏幕上（可能排在另一个后面）。轮到它时我再按，也可以直接在终端里回答）" : "(Your answer is not on the terminal yet: its prompt is not on the screen now (it may be queued behind another). I will press it when its turn comes, or you can answer in the terminal)";
   }
-  if (result === "not_applied") return zh ? "（你的回答没能按到终端上：请到终端里回答）" : "(Your answer could not be pressed on the terminal, so it was not applied: answer it in the terminal)";
+  if (result === "not_applied") return zh ? "（你的回答没有按到终端上：终端如果还在问，请到终端里回答）" : "(Your answer was not pressed on the terminal: if the terminal still asks, answer it there)";
   return null;
 }
 

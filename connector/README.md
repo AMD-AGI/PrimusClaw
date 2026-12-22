@@ -692,15 +692,18 @@ directory only you can enter).
   does so only for a `Bash` command, only for *Yes* (once, also when you chose *Always allow this session*) or *No*, only in a pane that
   tmux proves runs the process that asked (found through the hook's own process, not the session registry), and only when the screen
   shows the permission prompt for exactly that request: its title (a subagent's names its agent), the whole command and nothing else of
-  its own, the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number.
+  its own, the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number
+  (an option a narrow pane wraps onto a second row is read whole).
   A released request (a subagent's, above) has no hook to take the answer, so the key is the only way it is applied, and it waits
   for its turn: while its dialog is queued behind another's or another view is open, while the input box holds unsent text,
   a `!` command or a draft too long to show whole (Claude Code then draws the dialog above the box, where a digit goes into the
-  box), while words are being added to an answer on the dialog (Tab to amend), while the pane is in tmux copy mode (the mouse
-  wheel is enough; it takes the key), or while the screen cannot be matched (a window made small), the pane is looked at again,
+  box), while words are being added to an answer on the dialog (Tab to amend), while the highlight is on *don't ask again for: ...*
+  (its rule is a text field that would take the digit), while the pane is in tmux copy mode (the mouse
+  wheel is enough; it takes the key, so tmux checks the mode again in the command that sends it), or while the screen cannot be matched (a window made small), the pane is looked at again,
   about every 2 seconds and every 5 after half a minute, until the dialog can be answered, the request ends or the hour is up.
   Only a dialog that cannot be told from another request's ends the wait before that. The chat says
-  once, after 10 seconds, that the answer waits and why, and says so if it never could be pressed. A newer request in the pane
+  once, after 10 seconds, that the answer waits and why, and says so if it was never pressed: the hour ran out, or, after it said
+  that the answer waits, the request ended or its dialog went (Esc, or an answer in the terminal) while the session stayed open. A newer request in the pane
   does not hold it back when the two dialogs can be told apart by command and agent. A connector that restarts meanwhile loses the
   waiting answer (it says so when stopped in order); a released card still unanswered then is withdrawn by the next run.
   Competing requests are counted by the pane the key would go to, not by conversation (after `/clear` or `/resume` a different session
@@ -712,7 +715,7 @@ directory only you can enter).
   Any doubt presses nothing and says so (answer it at the terminal; for a released request, once it is clear it cannot be
   pressed, as above); a prompt that went by itself is not mentioned. Every key pressed is
   in the audit log (`terminal_answer_send` before it, `terminal_answer` after, with the request, the answer and the result, never the
-  command). It types nothing else, ever. On by default; `terminal_answer = false` at the top of `agents.toml` turns it off, and so does
+  command; `terminal_answer_not_sent` when tmux held the key back). It types nothing else, ever. On by default; `terminal_answer = false` at the top of `agents.toml` turns it off, and so does
   `terminal_input = false` on the agent that reads that Claude config directory.
 - **A question left on the screen.** When a card ends and Claude Code's own dialog is still on the terminal's screen (the hour is up, the
   agent's turn went on, the hook was stopped, also a dialog drawn above an input box that holds text), nothing in the chat says that the terminal still waits for you, and Claude Code does
