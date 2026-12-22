@@ -199,7 +199,9 @@ function promptAt(lines: string[], footer: number): ParsedPrompt | null {
  * The request's own lines of what stands between a prompt's title and its question. The command is between the first and the last
  * dashed rule, where a command of several rows (several lines, or one the pane is too narrow for) has each of them after a box
  * character. Outside the rules that character marks a reason Claude Code gives for asking (`│ Dangerous rm operation ...`), and `⚠` a
- * notice of its own (`⚠ Claude Code will automatically block this request in 1:59`): neither is the request.
+ * notice of its own (`⚠ Claude Code will automatically block this request in 1:59`): neither is the request. Below the last rule stand
+ * only such reasons and notices, some with no mark at all (`This shell -c script runs rm and could not be checked`, measured on
+ * 2.1.355), so nothing there is the request's; the request's description stands above the first one.
  */
 function bodyOf(between: string[]): string[] {
   const rules = between.flatMap((l, k) => (DASHED_RE.test(l) ? [k] : []));
@@ -208,6 +210,7 @@ function bodyOf(between: string[]): string[] {
   return between.flatMap((l, k) => {
     if (l.trim() === "" || DASHED_RE.test(l)) return [];
     if (k > first && k < last) return [l.replace(/^\s*│ ?/, "")];
+    if (first < last && k > last) return [];
     return /^\s*(?:[│⚠]|Tip:)/i.test(l) ? [] : [l];
   });
 }
@@ -331,9 +334,12 @@ export interface WaitTiming {
   sayAfterMs: number;
   /** A prompt seen before is gone once the normal screen has shown for this long, over two reads. */
   goneMs: number;
+  /** One never seen there is not coming any more once the normal screen has shown for this long: a released request's dialog is drawn
+   * within a second, or as soon as the one before it is answered. */
+  neverMs: number;
 }
 
-export const WAIT_TIMING: WaitTiming = { pollMs: 2_000, slowPollMs: 5_000, slowAfterMs: 30_000, sayAfterMs: 10_000, goneMs: 1_000 };
+export const WAIT_TIMING: WaitTiming = { pollMs: 2_000, slowPollMs: 5_000, slowAfterMs: 30_000, sayAfterMs: 10_000, goneMs: 1_000, neverMs: 8_000 };
 
 /** A request released to the terminal (approvals.ts): its hook is gone, and its prompt is drawn there, or waits behind another. */
 export interface ReleasedWait {
@@ -456,10 +462,10 @@ export class ScreenAnswerer {
         state.normalSince = null;
         return null;
       }
-      // Seen before and gone now: it was answered at the terminal.
-      if (!state.seen) return null;
+      // Seen before and gone now: it was answered at the terminal. Never seen, and nothing asks for a good while: it ended before its
+      // turn came (its subagent was stopped).
       state.normalSince ??= this.now();
-      return this.now() - state.normalSince >= this.waitTiming.goneMs ? { result: "cleared" } : null;
+      return this.now() - state.normalSince >= (state.seen ? this.waitTiming.goneMs : this.waitTiming.neverMs) ? { result: "cleared" } : null;
     }
     state.normalSince = null;
     if (job.changed(pane)) return null;

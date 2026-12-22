@@ -17,6 +17,8 @@
  *   R7  what keeps the key from being taken is waited out, never pressed into and never given up on: copy mode, a box in shell mode
  *       or with a long draft, words being added to the dialog, a window too small for a while
  *   R8  a card answered at the terminal while another dialog waits behind it is withdrawn when the queue moves to the next place
+ *   R9  a subagent that was stopped takes its cards with it, answered or not: at once when the conversation stopped it, and once the
+ *       normal screen has shown for a while when it was stopped by a key while its prompt waited behind another
  *
  * The screens are those of Claude Code 2.1.354 in a tmux pane, folders renamed.
  */
@@ -101,6 +103,18 @@ describe("R1 the screens of 2.1.354", () => {
     assert.notEqual(readScreen(subDialog(two), sub(`${two}\nrm -rf /tmp/x`), "allow").kind, "match");
   });
 
+  test("a reason with no mark of its own (2.1.355) is not part of the request; above the command, other words are", () => {
+    const bare = " This shell -c script runs rm and could not be checked";
+    const command = "sh -c '\nx=$(cat a.txt)\ndocker rm -f \"$x\"'; echo done";
+    const drawn = subDialog(command).replace(REASON, bare);
+    assert.deepEqual(readScreen(drawn, sub(command), "allow"), { kind: "match", n: 1, label: "Yes" });
+    assert.deepEqual(parsePrompt(drawn)!.body.at(-1), "docker rm -f \"$x\"'; echo done");
+    // (one that the pane is too narrow for)
+    assert.equal(readScreen(subDialog(command).replace(REASON, " This shell -c script runs rm\n and could not be checked"), sub(command), "allow").kind, "match");
+    assert.deepEqual(readScreen(drawn.replace(" Run shell command", " Remove the container"), sub(command), "allow"), { kind: "unsure", why: "other_text" });
+    assert.deepEqual(readScreen(drawn.replace("docker rm -f", "docker rm -v"), sub(command), "allow").kind, "unsure");
+  });
+
   test("the countdown under the reason is not part of the request", () => {
     assert.deepEqual(readScreen(mainDialog(RM), { tool: "Bash", input: { command: RM }, agentType: null, sub: false }, "allow"), { kind: "match", n: 1, label: "Yes" });
   });
@@ -160,7 +174,7 @@ function terminal(...queue: string[]) {
 }
 
 const PANE: PaneRef = { socket: "/tmp/tmux-1000/default", pane: "%7", pid: 4242, procStart: null };
-const FAST: WaitTiming = { pollMs: 3, slowPollMs: 3, slowAfterMs: 1e9, sayAfterMs: 30, goneMs: 15 };
+const FAST: WaitTiming = { pollMs: 3, slowPollMs: 3, slowAfterMs: 1e9, sayAfterMs: 30, goneMs: 15, neverMs: 60 };
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean, ms = 10_000) => {
   const end = Date.now() + ms;
@@ -825,5 +839,81 @@ describe("R8 a card answered at the terminal while another dialog waits behind i
       assert.deepEqual(r.ends(), [], views[1]);
       assert.equal(r.broker.size, 2);
     }
+  });
+});
+
+describe("R9 a subagent that was stopped takes its cards with it", () => {
+  const taskStop = (id: unknown, event = "PostToolUse") => ({ session_id: REF, hook_event_name: event, tool_name: "TaskStop", tool_input: { task_id: id } });
+
+  test("stopped by the conversation: its cards are withdrawn at once, another subagent's and the main conversation's stay", async () => {
+    const r = rig({ term: terminal(RM, RM2) });
+    await r.ask(req(RM));
+    await r.ask(req(RM2, AGENT_B));
+    await r.ask(req("npm test", {}));
+    r.broker.settled(taskStop(AGENT.agent_id, "PostToolUseFailure"));
+    r.broker.settled(taskStop("some-shell"));
+    r.broker.settled(taskStop(undefined));
+    r.broker.settled({ ...taskStop(AGENT.agent_id), session_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" });
+    assert.equal(r.broker.size, 3, "a stop that failed, of something else, or of another conversation says nothing");
+    r.broker.settled(taskStop(AGENT.agent_id));
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+    assert.equal(r.audited.find((a) => a.event === "approval_withdrawn")!.detail.cause, "agent_stopped");
+    r.broker.settled(taskStop(AGENT_B.agent_id));
+    assert.equal(r.broker.size, 1);
+  });
+
+  test("stopped after its card was answered and before the key: nothing is pressed, and the person is told when the wait was said", async () => {
+    const r = rig({ term: terminal("npm test", RM) });
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    r.broker.settled(taskStop(AGENT.agent_id));
+    await until(() => r.prompts().length === 2);
+    assert.deepEqual(r.prompts(), ["waiting not_on_screen", "not_applied"]);
+    assert.deepEqual(r.term.state.pressed, []);
+  });
+
+  test("a prompt that never came is over once the normal screen has shown for a while, not while a dialog or another view shows", async () => {
+    let now = 0;
+    const r = rig({ term: terminal("npm test", RM), now: () => now });
+    await r.ask(req(RM));
+    const look = async (ms: number) => { now += ms; await r.broker.lookAtPanes(); };
+    for (let i = 0; i < 5; i++) await look(5_000);
+    assert.equal(r.broker.size, 1, "another's dialog is up");
+    r.term.state.queue = [];
+    r.term.state.view = TRANSCRIPT;
+    for (let i = 0; i < 5; i++) await look(5_000);
+    assert.equal(r.broker.size, 1, "another view is up");
+    r.term.state.view = null;
+    await look(1);
+    await look(7_000);
+    assert.equal(r.broker.size, 1, "it may still be drawn");
+    r.term.state.view = TRANSCRIPT;
+    await look(1);
+    r.term.state.view = null;
+    await look(1);
+    await look(7_000);
+    assert.equal(r.broker.size, 1, "counted from the last time the normal screen came up");
+    await look(1_000);
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+    assert.equal(r.audited.find((a) => a.event === "approval_withdrawn")!.detail.cause, "never_shown");
+  });
+
+  test("a held request that was never seen is left to its hook", async () => {
+    let now = 0;
+    const r = rig({ now: () => now });
+    await r.ask(req("npm test", {}));
+    for (let i = 0; i < 6; i++) { now += 5_000; await r.broker.lookAtPanes(); }
+    assert.equal(r.broker.size, 1);
+  });
+
+  test("an answer whose prompt never comes ends once the normal screen has shown for a while, and is said when the wait was", async () => {
+    const r = rig();
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.audited.some((a) => a.event === "terminal_answer"));
+    assert.equal(r.audited.find((a) => a.event === "terminal_answer")!.detail.result, "cleared");
+    assert.deepEqual(r.prompts(), ["waiting not_on_screen", "not_applied"]);
+    assert.deepEqual(r.term.state.pressed, []);
   });
 });

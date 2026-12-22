@@ -896,6 +896,12 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Connector: a card no longer outlives the request it is for. A subagent that the conversation stops (`TaskStop`) takes its cards
+  with it at once, as does one stopped by a key while its dialog waits behind another's, within about 8 seconds. An answer given
+  on such a card before that is told as not applied and presses nothing.
+- Connector: a dialog whose reason Claude Code draws as plain text (2.1.355: `This shell -c script runs rm and could not be
+  checked`) is matched to its request. Until now an answer on the card was not applied there, and the card stayed after the
+  question was answered at the terminal.
 - Connector: a permission request that a Claude Code subagent raises shows in the terminal again while its card is out. Claude
   Code (measured on 2.1.354 and 2.1.355) draws that dialog only once the approval hook has exited, so the terminal showed nothing
   for as long as the card waited. A subagent's `Bash` request from a tmux pane (`terminal_answer` on) whose dialog the pane

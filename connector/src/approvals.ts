@@ -828,7 +828,8 @@ export class ApprovalBroker {
    * there is over once two reads at least {@link WAIT_TIMING.goneMs} apart show either the normal screen with an empty input box, or
    * another request's dialog at the next place of the same queue: shown as `1 of 2`, then `2 of 2` for another. Only an answer
    * moves the queue on: a dialog that comes on top of a waiting one (the main conversation's over a subagent's, measured on
-   * 2.1.354) takes its place number and raises the total.
+   * 2.1.354) takes its place number and raises the total. A released request whose prompt was never seen is over once the normal
+   * screen has shown for {@link WaitTiming.neverMs}: its subagent was stopped while the prompt waited behind another.
    */
   async lookAtPanes(): Promise<void> {
     if (this.looking) return;
@@ -855,9 +856,10 @@ export class ApprovalBroker {
           if (!passed) p.passedSince = null;
           else if (p.passedSince === null) p.passedSince = this.now();
           else if (this.now() - p.passedSince >= WAIT_TIMING.goneMs) { this.settle(p, null, SETTLED_MOVED_ON, false, "queue_moved_on"); continue; }
-          if (!normal || !p.seen) p.normalSince = null;
+          // (a held request that was never seen is told by its hook)
+          if (!normal || !(p.seen || p.released)) p.normalSince = null;
           else if (p.normalSince === null) p.normalSince = this.now();
-          else if (this.now() - p.normalSince >= WAIT_TIMING.goneMs) this.settle(p, null, SETTLED_MOVED_ON, false, "screen_cleared");
+          else if (this.now() - p.normalSince >= (p.seen ? WAIT_TIMING.goneMs : WAIT_TIMING.neverMs)) this.settle(p, null, SETTLED_MOVED_ON, false, p.seen ? "screen_cleared" : "never_shown");
         }
       }));
     } finally {
@@ -1019,6 +1021,18 @@ export class ApprovalBroker {
   }
 
   /**
+   * A subagent was stopped by the conversation (`TaskStop`, whose `task_id` is the subagent's `agent_id`): Claude Code drops what it was
+   * asking, closes the dialog and runs no `SubagentStop` (measured on 2.1.355), so this call's result is what tells it.
+   */
+  private agentStopped(ref: string, mine: Pending[], input: unknown): void {
+    const id = isObject(input) && typeof input.task_id === "string" ? input.task_id : "";
+    if (id === "") return;
+    for (const p of mine) if (p.agentId === id) this.settle(p, null, SETTLED_MOVED_ON, false, "agent_stopped");
+    this.endWaiting((w) => w.ref === ref && w.agentId === id);
+    this.forgetLingering((l) => l.ref === ref && l.agentId === id);
+  }
+
+  /**
    * An event that follows an answer in the terminal. It settles only the requests of the agent it is about: a subagent's events name
    * it (`agent_id`), the main conversation's do not, and a request is the main conversation's or one subagent's. A tool's result
    * settles the waiting request for the same call (answered at the terminal); a new prompt or a turn's end settles that agent's
@@ -1037,6 +1051,7 @@ export class ApprovalBroker {
     const own = mine.filter((p) => p.agentId === who);
     if (event === "PostToolUse" || event === "PostToolUseFailure" || event === "PermissionDenied") {
       const tool = typeof raw.tool_name === "string" ? raw.tool_name : "";
+      if (tool === "TaskStop" && event === "PostToolUse") this.agentStopped(ref, mine, raw.tool_input);
       const input = canon(raw.tool_input);
       const hit = own.find((p) => p.tool === tool && p.input === input) ?? (MATCH_BY_NAME.has(tool) ? own.find((p) => p.tool === tool) : undefined);
       // The call ran: someone allowed it at the terminal. A call's failure or refusal does not show that anyone answered (it may have been allowed
