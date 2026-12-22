@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -364,5 +365,159 @@ func TestBeginSandboxLeavesASandboxEndedBeforeItsChargeIsRemoved(t *testing.T) {
 	}
 	if sandboxes, _, err := svc.accountHeld(ctx, "u-123", ""); err != nil || sandboxes != 2 {
 		t.Fatalf("the account holds %d sandboxes (%v), want 2", sandboxes, err)
+	}
+}
+
+// wantRefusal fails the test unless err is the OpError status reason.
+func wantRefusal(t *testing.T, err error, status int, reason string) {
+	t.Helper()
+	var op *OpError
+	if !errors.As(err, &op) || op.Status != status || op.Reason != reason {
+		t.Fatalf("err = %v, want %d %s", err, status, reason)
+	}
+}
+
+// heldKeyService returns a Service with a clock the test moves, a sandbox key of it and the
+// sandboxes sbx-a and sbx-b charged to the key.
+func heldKeyService(t *testing.T) (*Service, *atomic.Int64, string) {
+	t.Helper()
+	svc := keyService(t)
+	base, offset := svc.now(), &atomic.Int64{}
+	svc.now = func() time.Time { return base.Add(time.Duration(offset.Load())) }
+	id, err := issueTestKey(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sandboxID := range []string{"sbx-a", "sbx-b"} {
+		if _, err := svc.BeginSandbox(context.Background(), keyBegin(id, sandboxID, nil)); err != nil {
+			t.Fatalf("charge %s: %v", sandboxID, err)
+		}
+	}
+	return svc, offset, id
+}
+
+// TestHoldPlacement checks that a placement holds a sandbox of a sandbox key only while the key
+// is usable and the sandbox is not ended, that a repeat renews the hold, and that
+// ReleasePlacement and MarkRunning remove it.
+func TestHoldPlacement(t *testing.T) {
+	ctx := context.Background()
+	svc, offset, id := heldKeyService(t)
+	const lease = 30 * time.Second
+	// until returns the hold of sbx-a, zero when it has none.
+	until := func() time.Time {
+		t.Helper()
+		g, err := svc.get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref, _ := findSandbox(g, "sbx-a")
+		return ref.PlacingUntil.Time
+	}
+	for _, elapsed := range []time.Duration{0, 10 * time.Second} {
+		offset.Store(int64(elapsed))
+		if err := svc.HoldPlacement(ctx, id, "sbx-a", lease); err != nil {
+			t.Fatalf("hold after %s: %v", elapsed, err)
+		}
+		if got, want := until().Unix(), svc.now().Add(lease).Unix(); got != want {
+			t.Fatalf("hold after %s lasts until %d, want %d", elapsed, got, want)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := svc.ReleasePlacement(ctx, id, "sbx-a"); err != nil || !until().IsZero() {
+			t.Fatalf("release %d: %v, hold until %v", i, err, until())
+		}
+	}
+	if err := svc.ReleasePlacement(ctx, "key-unknown", "sbx-a"); err != nil {
+		t.Fatalf("release on a record that does not exist: %v", err)
+	}
+	if err := svc.HoldPlacement(ctx, id, "sbx-a", lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.MarkRunning(ctx, id, "sbx-a", RunningUpdate{}); err != nil || !until().IsZero() {
+		t.Fatalf("mark running: %v, hold until %v", err, until())
+	}
+
+	wantRefusal(t, svc.HoldPlacement(ctx, id, "sbx-unknown", lease), http.StatusNotFound, "sandbox_not_found")
+	wantRefusal(t, svc.HoldPlacement(ctx, "key-unknown", "sbx-a", lease), http.StatusNotFound, "sandbox_not_found")
+	if err := svc.EndSandbox(ctx, id, "sbx-b", "killed"); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, svc.HoldPlacement(ctx, id, "sbx-b", lease), http.StatusNotFound, "sandbox_not_found")
+	if err := svc.setStatus(ctx, id, func(g *runtimev1alpha1.SandboxGrant) error {
+		g.Status.State = runtimev1alpha1.GrantStateRevoked
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, svc.HoldPlacement(ctx, id, "sbx-a", lease), http.StatusUnauthorized, "grant_revoked")
+	wantRefusal(t, svc.MarkRunning(ctx, id, "sbx-a", RunningUpdate{}), http.StatusUnauthorized, "grant_revoked")
+	if !until().IsZero() {
+		t.Fatalf("the refused hold is recorded until %v", until())
+	}
+}
+
+// TestAwaitPlacements checks that AwaitPlacements returns at once for a record no placement
+// holds, returns the number of held sandboxes when its context ends first, and returns once
+// the holds are released or have lapsed.
+func TestAwaitPlacements(t *testing.T) {
+	ctx := context.Background()
+	svc, offset, id := heldKeyService(t)
+	const lease = 30 * time.Second
+	// await runs AwaitPlacements for at most wait.
+	await := func(wait time.Duration) int {
+		t.Helper()
+		bounded, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		held, err := svc.AwaitPlacements(bounded, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if held := await(time.Minute); held != 0 {
+		t.Fatalf("a record without a hold has %d held sandboxes", held)
+	}
+	for _, sandboxID := range []string{"sbx-a", "sbx-b"} {
+		if err := svc.HoldPlacement(ctx, id, sandboxID, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.EndSandbox(ctx, id, "sbx-b", "reclaimed"); err != nil {
+		t.Fatal(err)
+	}
+	if held := await(2 * placementPoll); held != 2 {
+		t.Fatalf("held = %d, want the sandbox in flight and the ended one", held)
+	}
+	released := make(chan int, 1)
+	go func() {
+		held, _ := svc.AwaitPlacements(ctx, id)
+		released <- held
+	}()
+	for _, sandboxID := range []string{"sbx-a", "sbx-b"} {
+		select {
+		case held := <-released:
+			t.Fatalf("the wait returned %d before %s was released", held, sandboxID)
+		case <-time.After(2 * placementPoll):
+		}
+		if err := svc.ReleasePlacement(ctx, id, sandboxID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if held := <-released; held != 0 {
+		t.Fatalf("held = %d after the holds were released", held)
+	}
+	if err := svc.HoldPlacement(ctx, id, "sbx-a", lease); err != nil {
+		t.Fatal(err)
+	}
+	offset.Store(int64(lease - time.Second))
+	if held := await(2 * placementPoll); held != 1 {
+		t.Fatalf("held = %d one second before the hold lapses", held)
+	}
+	offset.Store(int64(lease + time.Second))
+	if held := await(time.Minute); held != 0 {
+		t.Fatalf("held = %d after the hold lapsed", held)
+	}
+	if held, err := svc.AwaitPlacements(ctx, "key-unknown"); held != 0 || err != nil {
+		t.Fatalf("a record that does not exist = %d, %v", held, err)
 	}
 }

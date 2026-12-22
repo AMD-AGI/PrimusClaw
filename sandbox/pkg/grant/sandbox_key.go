@@ -252,8 +252,9 @@ func (s *Service) RevokeSandboxKey(ctx context.Context, userID, id string) (int,
 }
 
 // RemoveSandboxKey deletes the record of the sandbox key id of userID when the key is revoked or
-// expired, holds no sandbox in flight and has no ended sandbox left (endedLeftover); any other
-// record is kept. A record that does not exist, and one of another account, is 404 key_not_found.
+// expired, holds no sandbox in flight, none a placement holds (placing) and has no ended sandbox
+// left (endedLeftover); any other record is kept. A record that does not exist, and one of
+// another account, is 404 key_not_found.
 func (s *Service) RemoveSandboxKey(ctx context.Context, userID, id string) error {
 	if _, err := s.CheckSandboxKey(ctx, userID, id); err != nil {
 		return err
@@ -263,8 +264,8 @@ func (s *Service) RemoveSandboxKey(ctx context.Context, userID, id string) error
 }
 
 // removeEndedKey deletes the record name when it is the record of a sandbox key that is revoked
-// or expired, holds no sandbox in flight and has no ended sandbox left (endedLeftover). It
-// reports whether the record is gone.
+// or expired, holds no sandbox in flight, none a placement holds (placing) and has no ended
+// sandbox left (endedLeftover). It reports whether the record is gone.
 func (s *Service) removeEndedKey(ctx context.Context, name string) (bool, error) {
 	gone := false
 	err := s.rewrite(name, func() error {
@@ -280,7 +281,7 @@ func (s *Service) removeEndedKey(ctx context.Context, name string) (bool, error)
 			return nil
 		}
 		for _, ref := range g.Status.Sandboxes {
-			if ref.State != runtimev1alpha1.SandboxEnded {
+			if ref.State != runtimev1alpha1.SandboxEnded || placing(ref, s.now()) {
 				return nil
 			}
 		}

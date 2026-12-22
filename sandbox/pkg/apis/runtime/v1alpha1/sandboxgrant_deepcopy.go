@@ -172,6 +172,7 @@ func (in *GrantSandboxRef) DeepCopyInto(out *GrantSandboxRef) {
 	in.StartedAt.DeepCopyInto(&out.StartedAt)
 	in.RunningAt.DeepCopyInto(&out.RunningAt)
 	in.EndedAt.DeepCopyInto(&out.EndedAt)
+	in.PlacingUntil.DeepCopyInto(&out.PlacingUntil)
 	out.EndPod = in.EndPod.DeepCopy()
 	if in.Resources != nil {
 		r := *in.Resources

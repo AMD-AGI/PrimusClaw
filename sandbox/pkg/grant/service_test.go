@@ -1012,6 +1012,15 @@ func TestCompactEndedRefsBoundsStatus(t *testing.T) {
 		ID: "old", State: runtimev1alpha1.SandboxEnded,
 		EndedAt: metav1.NewTime(now.Add(-retention - time.Second)),
 	})
+	g.Status.Sandboxes = append(g.Status.Sandboxes, runtimev1alpha1.GrantSandboxRef{
+		ID: "held", State: runtimev1alpha1.SandboxEnded,
+		EndedAt:      metav1.NewTime(now.Add(-retention - time.Second)),
+		PlacingUntil: metav1.NewTime(now.Add(time.Second)),
+	}, runtimev1alpha1.GrantSandboxRef{
+		ID: "lapsed", State: runtimev1alpha1.SandboxEnded,
+		EndedAt:      metav1.NewTime(now.Add(-retention - time.Second)),
+		PlacingUntil: metav1.NewTime(now),
+	})
 	for i := 0; i < maxEndedSandboxRefs+2; i++ {
 		g.Status.Sandboxes = append(g.Status.Sandboxes, runtimev1alpha1.GrantSandboxRef{
 			ID:      idOf(i),
@@ -1022,11 +1031,11 @@ func TestCompactEndedRefsBoundsStatus(t *testing.T) {
 	if !compactEndedRefs(g, now) {
 		t.Fatal("refs were not compacted")
 	}
-	if len(g.Status.Sandboxes) != maxEndedSandboxRefs+1 || g.Status.Sandboxes[0].ID != "live" {
-		t.Fatalf("refs=%d first=%s", len(g.Status.Sandboxes), g.Status.Sandboxes[0].ID)
+	if len(g.Status.Sandboxes) != maxEndedSandboxRefs+2 || g.Status.Sandboxes[0].ID != "live" || g.Status.Sandboxes[1].ID != "held" {
+		t.Fatalf("refs=%d first=%s second=%s", len(g.Status.Sandboxes), g.Status.Sandboxes[0].ID, g.Status.Sandboxes[1].ID)
 	}
-	if g.Status.Sandboxes[1].ID != idOf(2) {
-		t.Fatalf("oldest retained=%s", g.Status.Sandboxes[1].ID)
+	if g.Status.Sandboxes[2].ID != idOf(2) {
+		t.Fatalf("oldest retained=%s", g.Status.Sandboxes[2].ID)
 	}
 }
 

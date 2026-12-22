@@ -1518,3 +1518,359 @@ func TestSandboxKeyRequestBody(t *testing.T) {
 		t.Fatalf("a body of the largest size = %d %s (%v)", w.Code, w.Body.String(), err)
 	}
 }
+
+// replicaOn builds another replica of the control plane over the cluster
+// client cl. It applies policy when policy is set.
+func replicaOn(t *testing.T, cl client.Client, ids Introspector, policy *grant.OwnerPolicy, opts grant.Options) (*Service, *fakeRunner) {
+	t.Helper()
+	opts.Client, opts.Namespace, opts.Identity = cl, "agent-sandbox-system", ids
+	gs := grant.New(opts)
+	if policy != nil {
+		if err := gs.ApplyOwnerPolicy(context.Background(), *policy, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := &fakeRunner{}
+	return New(Options{Grants: gs, Runner: runner, Namespace: "agent-sandbox-system", Identity: ids}), runner
+}
+
+// keyReplicaOptions are the grant options of a replica that serves sandbox keys.
+func keyReplicaOptions(reclaimer grant.Reclaimer) grant.Options {
+	return grant.Options{Authz: defaultAuthz(), ReviewOwner: true, DataKey: []byte("0123456789abcdef0123456789abcdef"), Reclaimer: reclaimer}
+}
+
+// TestSandboxKeyTimeoutNeedsTheOwnerPolicy checks that a sandbox key sets the
+// lifetime of no sandbox on a replica that has no owner policy applied, and
+// that the replica with the policy sets it.
+func TestSandboxKeyTimeoutNeedsTheOwnerPolicy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rejected bool
+		status   int
+		reason   string
+	}{
+		"no policy is applied":    {status: http.StatusServiceUnavailable, reason: "owner_policy_not_applied"},
+		"the policy was rejected": {rejected: true, status: http.StatusInternalServerError, reason: "owner_policy_invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plane, _, cl, ids, _ := keyPlane(t, nil)
+			ctx := context.Background()
+			key := issueKey(t, plane, KeyBody{})
+			resp, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 600})
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			restarted, _ := replicaOn(t, cl, ids, nil, keyReplicaOptions(nil))
+			if tc.rejected {
+				restarted.grants.SetOwnerPolicyFault(errors.New("rejected"))
+			}
+			wantOp(t, restarted.Timeout(ctx, key.Key, resp.SandboxID, 1200), tc.status, tc.reason)
+			if got := keyRecords(t, cl)[0].Status.Sandboxes[0].TimeoutSec; got != 600 {
+				t.Fatalf("lifetime after the refused request = %d, want 600", got)
+			}
+			if err := plane.Timeout(ctx, key.Key, resp.SandboxID, 1200); err != nil {
+				t.Fatalf("timeout on the replica with the policy: %v", err)
+			}
+			if got := keyRecords(t, cl)[0].Status.Sandboxes[0].TimeoutSec; got != 1200 {
+				t.Fatalf("lifetime = %d, want 1200", got)
+			}
+		})
+	}
+}
+
+// keyReplicas builds two replicas of the control plane over one cluster. The
+// first ends sandboxes through reclaimer; the second places sandboxes on the
+// returned runner and reaches the cluster through wrap when wrap is set.
+func keyReplicas(t *testing.T, reclaimer grant.Reclaimer, wrap func(client.WithWatch) client.Client) (first, second *Service, runner *fakeRunner, cl client.Client) {
+	t.Helper()
+	ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2", Username: "bob"}}}
+	opts := keyReplicaOptions(reclaimer)
+	opts.Identity = ids
+	first, _, cl = ownerPlaneOptions(t, ids, samplePolicy(), opts)
+	putStorageTemplate(t, cl, "off-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+	policy := samplePolicy()
+	reached := cl
+	if wrap != nil {
+		reached = wrap(cl.(client.WithWatch))
+	}
+	second, runner = replicaOn(t, reached, ids, &policy, keyReplicaOptions(nil))
+	return first, second, runner, cl
+}
+
+// heldCreate starts a create with key on plane, whose runner holds it, and
+// returns once the runner started. The channel receives the answer of the create.
+func heldCreate(t *testing.T, plane *Service, runner *fakeRunner, key string) <-chan error {
+	t.Helper()
+	runner.started = make(chan struct{})
+	runner.hold = make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := plane.Create(context.Background(), key, CreateBody{TemplateID: "off-tpl"})
+		done <- err
+	}()
+	awaitStarted(t, runner.started, done)
+	return done
+}
+
+// keySandbox returns the only sandbox of the only sandbox key record in cl.
+func keySandbox(t *testing.T, cl client.Client) runtimev1alpha1.GrantSandboxRef {
+	t.Helper()
+	records := keyRecords(t, cl)
+	if len(records) != 1 || len(records[0].Status.Sandboxes) != 1 {
+		t.Fatalf("%d sandbox key records, want one with one sandbox", len(records))
+	}
+	return records[0].Status.Sandboxes[0]
+}
+
+// answer returns the answer of a held create, and fails the test when none arrives.
+func answer(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(30 * time.Second):
+		t.Fatal("the create did not return")
+		return nil
+	}
+}
+
+// TestSandboxKeyPlacementThatReturnsAfterARevoke checks that a create whose
+// placement another replica runs does not start its sandbox once the key is
+// revoked, when the revoke could not end that sandbox: the create is refused,
+// its Workload is deleted, its sandbox is ended and its hold released.
+func TestSandboxKeyPlacementThatReturnsAfterARevoke(t *testing.T) {
+	revoking, placing, runner, cl := keyReplicas(t, &keyReclaimer{fail: true}, nil)
+	key := issueKey(t, revoking, KeyBody{})
+	done := heldCreate(t, placing, runner, key.Key)
+	wantOp(t, revoking.DeleteKey(context.Background(), "ak-bob", key.ID), http.StatusInternalServerError, "sandbox_delete_failed")
+	close(runner.hold)
+	wantOp(t, answer(t, done), http.StatusUnauthorized, "grant_revoked")
+	if len(runner.created) != 1 || !reflect.DeepEqual(runner.deleted, []string{runner.created[0].SandboxID}) {
+		t.Fatalf("created = %d, deleted = %v", len(runner.created), runner.deleted)
+	}
+	if ref := keySandbox(t, cl); ref.State != runtimev1alpha1.SandboxEnded || !ref.PlacingUntil.IsZero() {
+		t.Fatalf("sandbox %s is %s and held until %v after the refused create", ref.ID, ref.State, ref.PlacingUntil)
+	}
+}
+
+// TestSandboxKeyRevokeWaitsForThePlacementOfAnotherReplica checks that a
+// revoke served by one replica answers only after the replica that places a
+// sandbox of the key cancelled its placement and deleted its Workload, that
+// the create is refused as one of a revoked key, and that no record is left.
+func TestSandboxKeyRevokeWaitsForThePlacementOfAnotherReplica(t *testing.T) {
+	revoking, placing, runner, cl := keyReplicas(t, &keyReclaimer{}, nil)
+	placing.placementRenew = 20 * time.Millisecond
+	key := issueKey(t, revoking, KeyBody{})
+	var cancelled, deleted atomic.Bool
+	runner.onCancel = func() { cancelled.Store(true) }
+	runner.onDelete = func(string) { deleted.Store(true) }
+	done := heldCreate(t, placing, runner, key.Key)
+	if ref := keySandbox(t, cl); ref.PlacingUntil.IsZero() {
+		t.Fatal("the placement does not hold its sandbox")
+	}
+	if err := revoking.DeleteKey(context.Background(), "ak-bob", key.ID); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if !cancelled.Load() || !deleted.Load() {
+		t.Fatalf("the revoke returned while another replica was placing: cancelled = %t, Workload deleted = %t", cancelled.Load(), deleted.Load())
+	}
+	wantOp(t, answer(t, done), http.StatusUnauthorized, "grant_revoked")
+	if !reflect.DeepEqual(runner.deleted, []string{runner.created[0].SandboxID}) || len(keyRecords(t, cl)) != 0 {
+		t.Fatalf("deleted = %v, records = %d", runner.deleted, len(keyRecords(t, cl)))
+	}
+}
+
+// TestSandboxKeyRevokeWhileAPlacementHoldsASandbox checks that a revoke
+// answers 500 sandbox_delete_failed and keeps the record of the revoked key
+// while a placement that does not return holds a sandbox of it, through a
+// reclaim as well, and that a repeat answers 204 and deletes the record once
+// the hold has lapsed.
+func TestSandboxKeyRevokeWhileAPlacementHoldsASandbox(t *testing.T) {
+	base, offset := time.Now(), &atomic.Int64{}
+	plane, _, cl, _, _ := keyPlane(t, func() time.Time { return base.Add(time.Duration(offset.Load())) })
+	ctx := context.Background()
+	key := issueKey(t, plane, KeyBody{})
+	begin := grant.BeginRequest{GrantID: key.ID, Role: "e2b", SandboxID: "sbx-held", TemplateID: "off-tpl", UserTemplate: true}
+	if _, err := plane.grants.BeginSandbox(ctx, begin); err != nil {
+		t.Fatalf("charge: %v", err)
+	}
+	if err := plane.grants.HoldPlacement(ctx, key.ID, "sbx-held", defaultPlacementLease); err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	wantOp(t, plane.DeleteKey(bounded, "ak-bob", key.ID), http.StatusInternalServerError, "sandbox_delete_failed")
+	plane.grants.ReapOnce(ctx)
+	listed, err := plane.ListKeys(ctx, "ak-bob")
+	if err != nil || len(listed) != 1 || listed[0].State != runtimev1alpha1.GrantStateRevoked || listed[0].Sandboxes != 0 {
+		t.Fatalf("keys while the sandbox is held = %+v (%v)", listed, err)
+	}
+	if ref := keySandbox(t, cl); ref.State != runtimev1alpha1.SandboxEnded {
+		t.Fatalf("the held sandbox is %s", ref.State)
+	}
+	offset.Store(int64(defaultPlacementLease + time.Second))
+	if err := plane.DeleteKey(ctx, "ak-bob", key.ID); err != nil {
+		t.Fatalf("revoke after the hold lapsed: %v", err)
+	}
+	if records := keyRecords(t, cl); len(records) != 0 {
+		t.Fatalf("%d records after the hold lapsed", len(records))
+	}
+}
+
+// TestSandboxKeyPlacementOfASandboxKilledOnAnotherReplica checks that the
+// replica that places a sandbox of a sandbox key cancels its placement and
+// deletes its Workload once another replica killed the sandbox.
+func TestSandboxKeyPlacementOfASandboxKilledOnAnotherReplica(t *testing.T) {
+	killing, placing, runner, cl := keyReplicas(t, nil, nil)
+	placing.placementRenew = 20 * time.Millisecond
+	key := issueKey(t, killing, KeyBody{})
+	done := heldCreate(t, placing, runner, key.Key)
+	sandboxID := runner.created[0].SandboxID
+	if err := killing.Kill(context.Background(), key.Key, sandboxID); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	wantOp(t, answer(t, done), http.StatusNotFound, "sandbox_not_found")
+	ref := keySandbox(t, cl)
+	if !reflect.DeepEqual(runner.deleted, []string{sandboxID}) || ref.State != runtimev1alpha1.SandboxEnded || ref.EndReason != "killed" || !ref.PlacingUntil.IsZero() {
+		t.Fatalf("deleted = %v, sandbox is %s (%s), held until %v", runner.deleted, ref.State, ref.EndReason, ref.PlacingUntil)
+	}
+}
+
+// deafRunner is a fakeRunner whose create returns only when released, with the
+// error of its context.
+type deafRunner struct {
+	*fakeRunner
+	entered, release chan struct{}
+}
+
+func (r *deafRunner) Create(ctx context.Context, _ CreateRequest) (CreateResult, error) {
+	close(r.entered)
+	<-r.release
+	return CreateResult{}, ctx.Err()
+}
+
+// TestSandboxKeyPlacementCancelledBeforeItsPendingDeadline checks that a
+// placement that was cancelled for a sandbox killed on another replica, and
+// whose runner returns past the pending deadline, answers as a create that
+// timed out, deletes its Workload and releases its hold.
+func TestSandboxKeyPlacementCancelledBeforeItsPendingDeadline(t *testing.T) {
+	killing, placing, runner, cl := keyReplicas(t, nil, nil)
+	placing.placementRenew = 20 * time.Millisecond
+	deaf := &deafRunner{fakeRunner: runner, entered: make(chan struct{}), release: make(chan struct{})}
+	placing.runner = deaf
+	ctx := context.Background()
+	key := issueKey(t, killing, KeyBody{})
+	begin := grant.BeginRequest{GrantID: key.ID, Role: "e2b", SandboxID: "sbx-slow", TemplateID: "off-tpl", UserTemplate: true}
+	if _, err := placing.grants.BeginSandbox(ctx, begin); err != nil {
+		t.Fatalf("charge: %v", err)
+	}
+	const pending = 500 * time.Millisecond
+	done := make(chan error, 1)
+	go func() {
+		req := CreateRequest{Namespace: "agent-sandbox-system", SandboxID: "sbx-slow", TemplateID: "off-tpl", SandboxKey: true}
+		_, err := placing.startWaited(ctx, key.ID, "sbx-slow", pending, req, "")
+		done <- err
+	}()
+	<-deaf.entered
+	if err := killing.Kill(ctx, key.Key, "sbx-slow"); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the placement returned before its runner: %v", err)
+	case <-time.After(pending + 200*time.Millisecond):
+	}
+	close(deaf.release)
+	wantOp(t, answer(t, done), http.StatusServiceUnavailable, "pending_timeout")
+	if ref := keySandbox(t, cl); !reflect.DeepEqual(runner.deleted, []string{"sbx-slow"}) || ref.EndReason != "killed" || !ref.PlacingUntil.IsZero() {
+		t.Fatalf("deleted = %v, sandbox ended as %s, held until %v", runner.deleted, ref.EndReason, ref.PlacingUntil)
+	}
+}
+
+// TestSandboxKeyPlacementWhoseHoldIsNotRenewed checks that a placement whose
+// renewals fail goes on while its hold lasts and starts its sandbox when a
+// renewal succeeds again, and that it is cancelled, its Workload deleted and
+// its sandbox ended when the renewals fail until the hold is about to lapse.
+func TestSandboxKeyPlacementWhoseHoldIsNotRenewed(t *testing.T) {
+	for name, recovers := range map[string]bool{"a renewal succeeds again": true, "the hold is about to lapse": false} {
+		t.Run(name, func(t *testing.T) {
+			var failing atomic.Bool
+			var failed atomic.Int32
+			_, placing, runner, cl := keyReplicas(t, nil, func(cl client.WithWatch) client.Client {
+				return interceptor.NewClient(cl, interceptor.Funcs{
+					SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+						if failing.Load() {
+							failed.Add(1)
+							return errors.New("status update failed")
+						}
+						return c.SubResource(sub).Update(ctx, obj, opts...)
+					},
+				})
+			})
+			placing.placementRenew, placing.placementLease = 20*time.Millisecond, 200*time.Millisecond
+			if recovers {
+				placing.placementLease = time.Second
+			}
+			key := issueKey(t, placing, KeyBody{})
+			runner.onCancel = func() { failing.Store(false) }
+			done := heldCreate(t, placing, runner, key.Key)
+			if recovers {
+				// The renewals succeed for longer than one hold lasts before they fail.
+				select {
+				case err := <-done:
+					t.Fatalf("the create returned while its hold was renewed: %v", err)
+				case <-time.After(placing.placementLease + 100*time.Millisecond):
+				}
+			}
+			failing.Store(true)
+			if !recovers {
+				wantOp(t, answer(t, done), http.StatusInternalServerError, "grant_status_failed")
+				ref := keySandbox(t, cl)
+				if !reflect.DeepEqual(runner.deleted, []string{ref.ID}) || ref.State != runtimev1alpha1.SandboxEnded || !ref.PlacingUntil.IsZero() {
+					t.Fatalf("deleted = %v, sandbox is %s, held until %v", runner.deleted, ref.State, ref.PlacingUntil)
+				}
+				return
+			}
+			for failed.Load() < 3 {
+				select {
+				case err := <-done:
+					t.Fatalf("the create returned after %d failed renewals: %v", failed.Load(), err)
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			failing.Store(false)
+			close(runner.hold)
+			if err := answer(t, done); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			if ref := keySandbox(t, cl); len(runner.deleted) != 0 || ref.State != runtimev1alpha1.SandboxRunning || !ref.PlacingUntil.IsZero() {
+				t.Fatalf("deleted = %v, sandbox is %s, held until %v", runner.deleted, ref.State, ref.PlacingUntil)
+			}
+		})
+	}
+}
+
+// TestSandboxKeyPlacementReleasesItsHold checks that a placement that
+// returned, with a running sandbox or with a failure of the runner, holds its
+// sandbox no longer and deletes no Workload, and that a revoke then answers
+// without a wait.
+func TestSandboxKeyPlacementReleasesItsHold(t *testing.T) {
+	for name, fail := range map[string]error{"the sandbox runs": nil, "the runner fails": errors.New("no capacity")} {
+		t.Run(name, func(t *testing.T) {
+			plane, runner, cl, _, _ := keyPlane(t, nil)
+			key := issueKey(t, plane, KeyBody{})
+			runner.fail = fail
+			_, _, err := plane.Create(context.Background(), key.Key, CreateBody{TemplateID: "off-tpl"})
+			if (err != nil) != (fail != nil) {
+				t.Fatalf("create: %v", err)
+			}
+			if ref := keySandbox(t, cl); !ref.PlacingUntil.IsZero() || len(runner.deleted) != 0 {
+				t.Fatalf("sandbox %s is held until %v, deleted = %v", ref.State, ref.PlacingUntil, runner.deleted)
+			}
+			bounded, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := plane.DeleteKey(bounded, "ak-bob", key.ID); err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+		})
+	}
+}

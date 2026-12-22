@@ -199,14 +199,22 @@ func (s *Service) recheckPause(ctx context.Context, attempt int) error {
 	}
 }
 
-// MarkRunning records that the sandbox data plane is up.
+// MarkRunning records that the sandbox data plane is up and removes the hold of
+// HoldPlacement. A sandbox of a sandbox key is marked only while its key is usable; a revoked
+// or expired key is 401.
 func (s *Service) MarkRunning(ctx context.Context, grantID, sandboxID string, up RunningUpdate) error {
 	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
 		ref, idx := findSandbox(g, sandboxID)
 		if idx < 0 || ref.State == runtimev1alpha1.SandboxEnded {
 			return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 		}
+		if g.Spec.SandboxKey != nil {
+			if err := usable(g, s.now()); err != nil {
+				return err
+			}
+		}
 		ref.State = runtimev1alpha1.SandboxRunning
+		ref.PlacingUntil = metav1.Time{}
 		if ref.RunningAt.IsZero() {
 			ref.RunningAt = metav1.NewTime(s.now())
 		}
@@ -519,24 +527,81 @@ func (s *Service) Sandbox(ctx context.Context, grantID, role, sandboxID string) 
 	return runtimev1alpha1.GrantSandboxRef{}, opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 }
 
-// CheckPlacement returns nil while the sandbox sandboxID of the record grantID may be placed:
-// the record is usable and the sandbox is not ended. A revoked or expired record is 401, and a
-// sandbox that is ended, or whose record is deleted, is 404 sandbox_not_found.
-func (s *Service) CheckPlacement(ctx context.Context, grantID, sandboxID string) error {
-	g, err := s.get(ctx, grantID)
+// placementPoll is how often AwaitPlacements reads the record.
+const placementPoll = 200 * time.Millisecond
+
+// HoldPlacement records, in one status update, that a replica places the sandbox sandboxID of
+// the record grantID until lease from now, while the sandbox may be placed: the record is
+// usable and the sandbox is not ended. A revoked or expired record is 401, and a sandbox that
+// is ended, or whose record is deleted, is 404 sandbox_not_found. A repeat renews the hold.
+func (s *Service) HoldPlacement(ctx context.Context, grantID, sandboxID string, lease time.Duration) error {
+	err := s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+		now := s.now()
+		if err := usable(g, now); err != nil {
+			return err
+		}
+		ref, idx := findSandbox(g, sandboxID)
+		if idx < 0 || ref.State == runtimev1alpha1.SandboxEnded {
+			return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
+		}
+		g.Status.Sandboxes[idx].PlacingUntil = metav1.NewTime(now.Add(lease))
+		return nil
+	})
 	if IsReason(err, "grant_not_found") {
 		return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 	}
-	if err != nil {
-		return err
+	return err
+}
+
+// ReleasePlacement removes the hold of HoldPlacement from the sandbox sandboxID of the record
+// grantID. A sandbox that holds none, and a record that is deleted, is a no-op.
+func (s *Service) ReleasePlacement(ctx context.Context, grantID, sandboxID string) error {
+	err := s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+		if ref, idx := findSandbox(g, sandboxID); idx >= 0 && !ref.PlacingUntil.IsZero() {
+			g.Status.Sandboxes[idx].PlacingUntil = metav1.Time{}
+		}
+		return nil
+	})
+	if IsReason(err, "grant_not_found") {
+		return nil
 	}
-	if err := usable(g, s.now()); err != nil {
-		return err
+	return err
+}
+
+// AwaitPlacements waits until no sandbox of the record grantID is held by a placement
+// (placing). It returns the number of sandboxes still held when ctx ends first. A record that
+// is deleted holds none.
+func (s *Service) AwaitPlacements(ctx context.Context, grantID string) (int, error) {
+	for {
+		g, err := s.get(ctx, grantID)
+		if IsReason(err, "grant_not_found") {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		held := 0
+		for _, ref := range g.Status.Sandboxes {
+			if placing(ref, s.now()) {
+				held++
+			}
+		}
+		if held == 0 {
+			return 0, nil
+		}
+		timer := time.NewTimer(placementPoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return held, nil
+		case <-timer.C:
+		}
 	}
-	if ref, idx := findSandbox(g, sandboxID); idx < 0 || ref.State == runtimev1alpha1.SandboxEnded {
-		return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
-	}
-	return nil
+}
+
+// placing reports whether a placement holds ref at now: the hold is set and has not lapsed.
+func placing(ref runtimev1alpha1.GrantSandboxRef, now time.Time) bool {
+	return !ref.PlacingUntil.IsZero() && now.Before(ref.PlacingUntil.Time)
 }
 
 // ListRoleSandboxes returns the sandboxes recorded under one role.
@@ -775,13 +840,13 @@ func chargedGPUSeconds(ref runtimev1alpha1.GrantSandboxRef, now time.Time) int64
 const maxEndedSandboxRefs = 1000
 
 // compactEndedRefs retains recent ended refs for idempotency and audit while
-// bounding the status size. Live refs are never removed.
+// bounding the status size. Live refs, and refs a placement holds, are never removed.
 func compactEndedRefs(g *runtimev1alpha1.SandboxGrant, now time.Time) bool {
 	cutoff := now.Add(-retention)
 	kept := make([]runtimev1alpha1.GrantSandboxRef, 0, len(g.Status.Sandboxes))
 	ended := make([]runtimev1alpha1.GrantSandboxRef, 0, len(g.Status.Sandboxes))
 	for _, ref := range g.Status.Sandboxes {
-		if ref.State != runtimev1alpha1.SandboxEnded {
+		if ref.State != runtimev1alpha1.SandboxEnded || placing(ref, now) {
 			kept = append(kept, ref)
 			continue
 		}

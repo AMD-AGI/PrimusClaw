@@ -72,6 +72,10 @@ type Service struct {
 	labelKeyPrefixes []string
 	// placements holds each placement running in this process, by sandbox id.
 	placements sync.Map
+	// placementRenew is how often the placement of a sandbox of a sandbox key renews its
+	// hold and placementLease how long a hold lasts; zero is defaultPlacementRenew and
+	// defaultPlacementLease.
+	placementRenew, placementLease time.Duration
 	// egress switches the egress policy of a running sandbox; nil disables it.
 	egress EgressSwitcher
 	// metrics reads the resource samples of a running sandbox; nil answers an empty series.
@@ -717,9 +721,78 @@ func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending 
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, sandboxID, running); err != nil {
 		_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
+		if req.SandboxKey {
+			_ = s.grants.ReleasePlacement(context.WithoutCancel(ctx), grantID, sandboxID)
+		}
 		return CreateResult{}, err
 	}
 	return result, nil
+}
+
+const (
+	// defaultPlacementRenew is how often the placement of a sandbox of a sandbox key
+	// renews its hold (grant.HoldPlacement).
+	defaultPlacementRenew = 10 * time.Second
+	// defaultPlacementLease is how long a hold lasts from its last renewal.
+	defaultPlacementLease = 30 * time.Second
+)
+
+// placementTimes returns how often a placement renews its hold and how long a hold lasts.
+func (s *Service) placementTimes() (renew, lease time.Duration) {
+	renew, lease = s.placementRenew, s.placementLease
+	if renew <= 0 {
+		renew = defaultPlacementRenew
+	}
+	if lease <= 0 {
+		lease = defaultPlacementLease
+	}
+	return renew, lease
+}
+
+// keepPlacement renews the hold of the placement of sandboxID on the record grantID
+// until ctx ends. It calls cancel once the hold is refused, because the key is
+// revoked or expired or the sandbox is ended, and once a renewal failed with one
+// renewal interval of the hold left. The returned stop ends the renewals, waits
+// for them and returns the error keepPlacement called cancel for, or nil.
+func (s *Service) keepPlacement(ctx context.Context, cancel context.CancelFunc, grantID, sandboxID string) (stop func() error) {
+	renew, lease := s.placementTimes()
+	ctx, end := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var lost error
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(renew)
+		defer ticker.Stop()
+		renewed := time.Now()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			attempt, release := context.WithTimeout(ctx, renew)
+			err := s.grants.HoldPlacement(attempt, grantID, sandboxID, lease)
+			release()
+			if err == nil {
+				renewed = time.Now()
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			var refused *grant.OpError
+			if (errors.As(err, &refused) && refused.Status < http.StatusInternalServerError) || time.Since(renewed) >= lease-renew {
+				lost = err
+				cancel()
+				return
+			}
+		}
+	}()
+	return func() error {
+		end()
+		<-done
+		return lost
+	}
 }
 
 // placement is a placement of a sandbox of the record grantID: cancel stops it
@@ -763,20 +836,42 @@ func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pen
 // Cancelling ctx cancels the placement; the grant record is still updated.
 // At the deadline a sandbox that is not running yet is ended as
 // pending_timeout before the runner is cancelled. A sandbox of a sandbox key
-// is placed only while its key is usable and the sandbox is not ended.
-func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest) (CreateResult, error) {
+// is placed only while its key is usable and the sandbox is not ended: the
+// placement holds the sandbox record (grant.HoldPlacement) before the runner
+// starts and renews the hold while the runner works (keepPlacement). A
+// placement that fails releases the hold once the runner returned; one that
+// keepPlacement cancelled deletes its Workload first and, unless it is past
+// its deadline, fails with the error of keepPlacement. A placement that
+// succeeds leaves the hold to MarkRunning.
+func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest) (result CreateResult, err error) {
 	if s.runner == nil {
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
 		return CreateResult{}, grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", "runner is not configured")
 	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timedOut := false
 	if req.SandboxKey {
-		if err := s.grants.CheckPlacement(ctx, grantID, sandboxID); err != nil {
+		_, lease := s.placementTimes()
+		if err := s.grants.HoldPlacement(ctx, grantID, sandboxID, lease); err != nil {
 			_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
 			return CreateResult{}, err
 		}
+		stop := s.keepPlacement(runCtx, cancel, grantID, sandboxID)
+		defer func() {
+			lost := stop()
+			if err == nil {
+				return
+			}
+			if lost != nil {
+				_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
+				if !timedOut {
+					err = lost
+				}
+			}
+			_ = s.grants.ReleasePlacement(context.WithoutCancel(ctx), grantID, sandboxID)
+		}()
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	expired := make(chan bool, 1)
 	timer := time.AfterFunc(pending, func() {
 		ended, err := s.grants.ExpirePending(context.WithoutCancel(ctx), grantID, sandboxID, pendingTimeoutError(pending, "").Error())
@@ -788,7 +883,7 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 		cancel()
 	})
 	result, runErr := s.runner.Create(runCtx, req)
-	timedOut := !timer.Stop() && <-expired
+	timedOut = !timer.Stop() && <-expired
 	if runErr != nil {
 		if errors.Is(runErr, ErrTemplateMissing) {
 			_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
@@ -1372,7 +1467,8 @@ func (s *Service) grantTimeout(ctx context.Context, who caller, sandboxID string
 // keyLifetimeCap returns the lifetime cap of the sandboxes of the sandbox key
 // record grantID: the cap recorded on the key or the cap the owner policy gives
 // the account that issued it, whichever is smaller. The credential that issued
-// the key must still be active for that account in the workspace of the key.
+// the key must still be active for that account in the workspace of the key,
+// and an owner policy must be applied (OwnerReady).
 // key is false, and the cap is not read, when grantID is no sandbox key record.
 func (s *Service) keyLifetimeCap(ctx context.Context, grantID string) (maxSec int64, key bool, err error) {
 	snap, err := s.grants.Snapshot(ctx, grantID)
@@ -1381,6 +1477,9 @@ func (s *Service) keyLifetimeCap(ctx context.Context, grantID string) (maxSec in
 	}
 	if snap.SandboxKey == nil {
 		return 0, false, nil
+	}
+	if err := s.grants.OwnerReady(); err != nil {
+		return 0, false, err
 	}
 	workspace := ""
 	if len(snap.Workspaces) > 0 {

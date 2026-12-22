@@ -197,6 +197,9 @@ spec:
                         type: string
                       endReason:
                         type: string
+                      placingUntil:
+                        type: string
+                        format: date-time
                       endPod:
                         type: object
                         properties:

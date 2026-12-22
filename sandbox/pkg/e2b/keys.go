@@ -179,9 +179,11 @@ func (s *Service) ListKeys(ctx context.Context, apiKey string) ([]KeyResponse, e
 }
 
 // DeleteKey revokes a sandbox key of the account of apiKey, ends its sandboxes,
-// cancels its placements running in this process and deletes its record. While
-// a sandbox could not be ended the key stays revoked with its record and the
-// answer is 500 sandbox_delete_failed; a repeat ends what is left.
+// cancels its placements running in this process, waits until no placement of
+// another replica holds a sandbox of the key (grant.AwaitPlacements) and
+// deletes its record. While a sandbox could not be ended, or a placement still
+// holds one when ctx ends, the key stays revoked with its record and the answer
+// is 500 sandbox_delete_failed; a repeat ends what is left.
 func (s *Service) DeleteKey(ctx context.Context, apiKey, id string) error {
 	who, err := s.keyIssuer(ctx, apiKey)
 	if err != nil {
@@ -197,6 +199,14 @@ func (s *Service) DeleteKey(ctx context.Context, apiKey, id string) error {
 	if remaining > 0 {
 		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed",
 			strconv.Itoa(remaining)+" sandboxes of the key are not ended yet; repeat the request")
+	}
+	held, err := s.grants.AwaitPlacements(ctx, id)
+	if err != nil {
+		return err
+	}
+	if held > 0 {
+		return grant.Op(http.StatusInternalServerError, "sandbox_delete_failed",
+			strconv.Itoa(held)+" sandboxes of the key are still being placed; repeat the request")
 	}
 	if err := s.grants.RemoveSandboxKey(ctx, who.userID, id); err != nil && !grant.IsReason(err, "key_not_found") {
 		return err

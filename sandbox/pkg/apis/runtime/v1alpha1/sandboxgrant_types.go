@@ -180,6 +180,9 @@ type GrantSandboxRef struct {
 	SandboxName string            `json:"sandboxName,omitempty"`
 	State       string            `json:"state,omitempty"`
 	EndReason   string            `json:"endReason,omitempty"`
+	// PlacingUntil is set while a control-plane replica places the sandbox: the replica renews
+	// it while its placement runs and clears it once the placement returned.
+	PlacingUntil metav1.Time `json:"placingUntil,omitempty"`
 	// EndPod is the pod the sandbox ended with, when its Workload reported one.
 	EndPod            *EndedPod `json:"endPod,omitempty"`
 	TimeoutSec        int64     `json:"timeoutSec,omitempty"`
