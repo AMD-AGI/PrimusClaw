@@ -263,6 +263,7 @@ router:
       - /filesystem.Filesystem
       - /ext/v1/templates
       - /v1/templates
+      - /ext/v1/keys
     annotations:
       higress.io/route-priority: "100"
       higress.io/ignore-path-case: "false"

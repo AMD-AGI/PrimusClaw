@@ -5,12 +5,18 @@ package e2b
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -35,6 +41,8 @@ func TestOverridesNeedTemplateOverrides(t *testing.T) {
 	for _, body := range []CreateBody{
 		{TemplateID: "ar-01ja-runner-g1", Image: "harbor.example.com/team/img:1"},
 		{TemplateID: "ar-01ja-runner-g1", Resources: &CreateResources{CPU: "2"}},
+		{TemplateID: "ar-01ja-runner-g1", Metadata: map[string]string{imageMetadata: "harbor.example.com/team/img:1"}},
+		{TemplateID: "ar-01ja-runner-g1", Metadata: map[string]string{resourcesMetadata: "cpu=2"}},
 	} {
 		if _, _, err := svc.Create(context.Background(), keys["measurement"], body); !grant.IsReason(err, "override_not_allowed") {
 			t.Fatalf("body=%+v err=%v", body, err)
@@ -89,6 +97,241 @@ func TestOverridesWithinTemplateBounds(t *testing.T) {
 	}
 }
 
+// TestOverridesInMetadata checks that image and resources in metadata have the
+// effect of the body fields: the same request to the runner, the same recorded
+// metadata and the same request digest. A field set in both forms and a
+// malformed value are 400 invalid_sandbox.
+func TestOverridesInMetadata(t *testing.T) {
+	svc, runner, keys := testPlaneWithSpec(t, 600, []int32{1}, 8, overrideSpec)
+	key := keys["measurement"]
+	ctx := context.Background()
+	const (
+		tpl   = "ar-01ja-runner-g1"
+		image = "harbor.example.com/team/img:1"
+	)
+	inBody := CreateBody{TemplateID: tpl, Image: image,
+		Resources: &CreateResources{CPU: "4", Memory: "16Gi", GPU: "4", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"}}
+	inMetadata := func(extra map[string]string) CreateBody {
+		md := map[string]string{imageMetadata: image, resourcesMetadata: " memory=16Gi, ephemeralStorageLimit=20Gi,gpu=4 ,cpu=4,ephemeralStorage=10Gi"}
+		for k, v := range extra {
+			md[k] = v
+		}
+		return CreateBody{TemplateID: tpl, Metadata: md}
+	}
+	if a, b := requestDigest(inBody, workloadExtras{}), requestDigest(inMetadata(nil), workloadExtras{}); a != b {
+		t.Fatalf("request digest of the body form %s, of the metadata form %s", a, b)
+	}
+	if a, b := requestDigest(inBody, workloadExtras{}), requestDigest(CreateBody{TemplateID: tpl, Image: image}, workloadExtras{}); a == b {
+		t.Fatal("request digest ignores the resources")
+	}
+
+	for i, body := range []CreateBody{inBody, inMetadata(nil)} {
+		resp, status, err := svc.Create(ctx, key, body)
+		if err != nil || status != http.StatusCreated {
+			t.Fatalf("create %d: %d %v", i, status, err)
+		}
+		req := runner.created[i]
+		if req.Image != image || req.CPU != "4" || req.Memory != "16Gi" || req.EphemeralStorage != "10Gi" ||
+			req.EphemeralStorageLimit != "20Gi" || req.GPUs == nil || *req.GPUs != 4 {
+			t.Fatalf("create %d request = %+v", i, req)
+		}
+		detail, err := svc.Get(ctx, key, resp.SandboxID)
+		if err != nil || detail.Metadata[imageMetadata] != body.Metadata[imageMetadata] ||
+			detail.Metadata[resourcesMetadata] != body.Metadata[resourcesMetadata] ||
+			detail.CPUCount != 4 || detail.MemoryMB != 16*1024 {
+			t.Fatalf("create %d detail = %+v, err = %v", i, detail, err)
+		}
+		ref, err := svc.grants.Sandbox(ctx, "gr-01jb7m9k2x", "measurement", resp.SandboxID)
+		if err != nil || ref.GPUs != 4 {
+			t.Fatalf("create %d charged GPUs = %d, err = %v", i, ref.GPUs, err)
+		}
+	}
+
+	// A replay in the other form is the same request; other resources are not.
+	idem := map[string]string{idempotencyMetadataKey: "k1"}
+	first := inBody
+	first.Metadata = idem
+	created, _, err := svc.Create(ctx, key, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := svc.Create(ctx, key, inMetadata(idem)); err != nil || again.SandboxID != created.SandboxID {
+		t.Fatalf("replay in the metadata form: id=%s err=%v", again.SandboxID, err)
+	}
+	other := inMetadata(idem)
+	other.Metadata[resourcesMetadata] = "cpu=2"
+	if _, _, err := svc.Create(ctx, key, other); !grant.IsReason(err, "idempotency_request_mismatch") {
+		t.Fatalf("replay with other resources: err=%v", err)
+	}
+
+	// An image in one form and resources in the other are two fields.
+	mixed := CreateBody{TemplateID: tpl, Image: image, Resources: &CreateResources{}, Metadata: map[string]string{resourcesMetadata: "cpu=2"}}
+	if _, _, err := svc.Create(ctx, key, mixed); err != nil {
+		t.Fatalf("image in the body and resources in metadata: %v", err)
+	}
+	if req := runner.created[len(runner.created)-1]; req.Image != image || req.CPU != "2" || req.GPUs != nil {
+		t.Fatalf("mixed request = %+v", req)
+	}
+
+	started := len(runner.created)
+	for _, tc := range []struct {
+		name   string
+		body   CreateBody
+		status int
+		reason string
+	}{
+		{"image in both forms", CreateBody{Image: image, Metadata: map[string]string{imageMetadata: image}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"resources in both forms", CreateBody{Resources: &CreateResources{CPU: "4"}, Metadata: map[string]string{resourcesMetadata: "cpu=4"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"other resources in both forms", CreateBody{Resources: &CreateResources{CPU: "4"}, Metadata: map[string]string{resourcesMetadata: "memory=16Gi"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"an entry without a value", CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"an empty value", CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu="}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"an empty name", CreateBody{Metadata: map[string]string{resourcesMetadata: "=4"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"an unknown name", CreateBody{Metadata: map[string]string{resourcesMetadata: "cores=4"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"the Kubernetes resource name", CreateBody{Metadata: map[string]string{resourcesMetadata: "ephemeral-storage=10Gi"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"a name in another case", CreateBody{Metadata: map[string]string{resourcesMetadata: "CPU=4"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"a name twice", CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu=4,cpu=2"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"an empty entry", CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu=4,,memory=16Gi"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"a blank value", CreateBody{Metadata: map[string]string{resourcesMetadata: " "}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"another separator", CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu=4;memory=16Gi"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"a quantity that is none", CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu=lots"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"a negative quantity", CreateBody{Metadata: map[string]string{resourcesMetadata: "memory=-1Gi"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"a GPU fraction", CreateBody{Metadata: map[string]string{resourcesMetadata: "gpu=1.5"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"a limit without a request", CreateBody{Metadata: map[string]string{resourcesMetadata: "ephemeralStorageLimit=20Gi"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"a blank in the image", CreateBody{Metadata: map[string]string{imageMetadata: "harbor.example.com/team/img 1"}}, http.StatusBadRequest, "invalid_sandbox"},
+		{"an image of another registry", CreateBody{Metadata: map[string]string{imageMetadata: "docker.io/team/img:1"}}, http.StatusForbidden, "override_not_allowed"},
+		{"cpu above the max", CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu=16"}}, http.StatusForbidden, "override_not_allowed"},
+		{"a GPU count that is not listed", CreateBody{Metadata: map[string]string{resourcesMetadata: "gpu=2"}}, http.StatusForbidden, "override_not_allowed"},
+		{"a limit above the max", CreateBody{Metadata: map[string]string{resourcesMetadata: "ephemeralStorage=20Gi,ephemeralStorageLimit=200Gi"}}, http.StatusForbidden, "override_not_allowed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.body.TemplateID = tpl
+			_, _, err := svc.Create(ctx, key, tc.body)
+			wantOp(t, err, tc.status, tc.reason)
+		})
+	}
+	if len(runner.created) != started {
+		t.Fatalf("refused creates started %d sandboxes", len(runner.created)-started)
+	}
+}
+
+// TestRequestDigestOfEqualQuantities checks that resources written as
+// different literals of one quantity have one request digest, in the body and
+// in the metadata key, that the digest of resources in canonical form is the
+// one of the resources as written, and that another quantity has another digest.
+func TestRequestDigestOfEqualQuantities(t *testing.T) {
+	digest := func(res CreateResources) string {
+		return requestDigest(CreateBody{Resources: &res}, workloadExtras{})
+	}
+	want := digest(CreateResources{CPU: "4", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"})
+	for _, res := range []CreateResources{
+		{CPU: "4000m", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "4.0", Memory: "16384Mi", GPU: "+1", EphemeralStorage: "10240Mi", EphemeralStorageLimit: "20480Mi"},
+		{CPU: "4", Memory: "16Gi", GPU: "01", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "4e0", Memory: "17179869184", GPU: "1", EphemeralStorage: "10737418240", EphemeralStorageLimit: "21474836480"},
+		{CPU: "4E0", Memory: "17179869184000m", GPU: "1", EphemeralStorage: "10.73741824G", EphemeralStorageLimit: "0.01953125Ti"},
+		{CPU: "0.004k", Memory: "16777216Ki", GPU: "1", EphemeralStorage: "1073741824e1", EphemeralStorageLimit: "20Gi"},
+	} {
+		if got := digest(res); got != want {
+			t.Errorf("digest of %+v differs from the digest of the same quantities", res)
+		}
+	}
+	for _, same := range [][]string{{"0", "0m", "0Gi", "0e3"}, {"1G", "1000M", "1e9", "1000000000"}, {"500m", "0.5", "5e-1"}} {
+		for _, written := range same[1:] {
+			if digest(CreateResources{Memory: written}) != digest(CreateResources{Memory: same[0]}) {
+				t.Errorf("digest of %s differs from the digest of %s", written, same[0])
+			}
+		}
+	}
+	// Resources in the form their value decides have the digest of the resources as written.
+	for _, res := range []CreateResources{
+		{CPU: "4", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "500m", Memory: "1G", EphemeralStorage: "1536Mi"},
+		{Memory: "125Ki"},
+	} {
+		if body := (CreateBody{Resources: &res}); requestDigest(body, workloadExtras{}) != writtenRequestDigest(body, workloadExtras{}) {
+			t.Errorf("digest of %+v differs from the digest of the resources as written", res)
+		}
+	}
+	inMetadata := CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu=4000m,memory=16384Mi,gpu=1,ephemeralStorage=10Gi,ephemeralStorageLimit=20Gi"}}
+	if got := requestDigest(inMetadata, workloadExtras{}); got != want {
+		t.Error("digest of the metadata form differs from the digest of the same quantities")
+	}
+	for _, res := range []CreateResources{
+		{CPU: "4001m", Memory: "16Gi", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "4", Memory: "16Gi", GPU: "2", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+		{CPU: "4", Memory: "16G", GPU: "1", EphemeralStorage: "10Gi", EphemeralStorageLimit: "20Gi"},
+	} {
+		if got := digest(res); got == want {
+			t.Errorf("digest of %+v equals the digest of other quantities", res)
+		}
+	}
+	// A value that is no quantity keeps its digest apart from every other value.
+	if digest(CreateResources{CPU: "lots"}) == digest(CreateResources{CPU: "many"}) {
+		t.Error("two values that are no quantity have one digest")
+	}
+}
+
+// TestRequestDigestOfALargeQuantity checks that the digest of a quantity far
+// past the int64 range takes the time of any other digest, that equal
+// quantities of that size have one digest and different ones do not, and that
+// a whole multiple of 1024 within the int64 range still reads as one quantity
+// in its decimal and binary forms. A quantity past the largest decimal suffix
+// reads with its exponent, so it does not have the digest of its mantissa.
+func TestRequestDigestOfALargeQuantity(t *testing.T) {
+	digest := func(memory string) string {
+		t.Helper()
+		done := make(chan string, 1)
+		go func() {
+			done <- requestDigest(CreateBody{Resources: &CreateResources{Memory: memory}}, workloadExtras{})
+		}()
+		select {
+		case got := <-done:
+			return got
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the digest of %s took over 5s", memory)
+			return ""
+		}
+	}
+	for _, same := range [][]string{
+		{"1e10000000", "1000e9999997"},
+		{"1e1000000000", "1000e999999997"},
+		{"1e30", "1000e27", "1000000000000000000000000000000"},
+		{"1e21", "1000E", "1000e18"},
+		{"4Ei", "4611686018427387904", "4611686018427387904000m"},
+	} {
+		for _, written := range same[1:] {
+			if digest(written) != digest(same[0]) {
+				t.Errorf("digest of %s differs from the digest of %s", written, same[0])
+			}
+		}
+	}
+	for _, other := range [][2]string{
+		{"1e10000000", "1e10000001"}, {"1e30", "1e31"}, {"4Ei", "4E"},
+		{"1", "1e30"}, {"1", "1e21"}, {"1e21", "1e30"}, {"10E", "1e21"}, {"1k", "1e21"},
+	} {
+		if digest(other[0]) == digest(other[1]) {
+			t.Errorf("digest of %s equals the digest of %s", other[0], other[1])
+		}
+	}
+	for written, want := range map[string]string{"1e30": "1e30", "1000E": "1e21", "1e19": "10E"} {
+		if got := canonicalQuantity(resource.MustParse(written)); got != want {
+			t.Errorf("%s reads %s, want %s", written, got, want)
+		}
+	}
+	if got := canonicalQuantity(resource.MustParse("4611686018427387904")); got != "4Ei" {
+		t.Errorf("4611686018427387904 reads %s, want 4Ei", got)
+	}
+}
+
+// TestClusterTotalGPUsDoesNotWrap checks that the GPU total of a cluster stops
+// at the top of the int32 range.
+func TestClusterTotalGPUsDoesNotWrap(t *testing.T) {
+	plan := &ClusterPlan{Roles: []RolePlan{{GPUs: math.MaxInt32, Replicas: 2}, {GPUs: 8, Replicas: 4}}}
+	if got := plan.TotalGPUs(); got != math.MaxInt32 {
+		t.Fatalf("total gpus = %d, want %d", got, math.MaxInt32)
+	}
+}
+
 // TestRegistryAllowed checks a registry entry admits only images under it.
 func TestRegistryAllowed(t *testing.T) {
 	cases := []struct {
@@ -104,6 +347,10 @@ func TestRegistryAllowed(t *testing.T) {
 		{"harbor.example.com:5000/img:1", []string{"harbor.example.com"}, false},
 		{"harbor.example.com.evil/img:1", []string{"harbor.example.com"}, false},
 		{"harbor.example.com/team/img:1", nil, false},
+		{"harbor.example.com/team/../other/img:1", []string{"harbor.example.com/team"}, false},
+		{"harbor.example.com/team/..", []string{"harbor.example.com/team"}, false},
+		{"harbor.example.com/../img:1", []string{"harbor.example.com"}, false},
+		{"harbor.example.com/team/..img:1", []string{"harbor.example.com/team"}, true},
 	}
 	for _, tc := range cases {
 		if got := registryAllowed(tc.image, tc.registries); got != tc.want {
@@ -313,6 +560,7 @@ func TestClusterCreateRefusals(t *testing.T) {
 		{"option not in template", CreateBody{Topology: &CreateTopology{Options: map[string]string{"x": "1"}}}, "override_not_allowed"},
 		{"multinode outside InferaDeployment", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {Multinode: true}}}}, "invalid_sandbox"},
 		{"resources on a cluster", CreateBody{Resources: &CreateResources{CPU: "2"}}, "invalid_sandbox"},
+		{"resources metadata on a cluster", CreateBody{Metadata: map[string]string{resourcesMetadata: "cpu=2"}}, "invalid_sandbox"},
 		{"gpu quota on the total", CreateBody{Topology: &CreateTopology{Roles: map[string]RoleRequest{"worker": {Replicas: int32p(16)}}}}, "grant_quota_exceeded"},
 	}
 	for _, tc := range cases {
@@ -355,6 +603,49 @@ func TestReplayWithOtherInputsIsAMismatch(t *testing.T) {
 		body.Metadata = md
 		if _, _, err := svc.Create(context.Background(), key, body); !grant.IsReason(err, "idempotency_request_mismatch") {
 			t.Errorf("case %d: err=%v, want idempotency_request_mismatch", i, err)
+		}
+	}
+}
+
+// TestReplayOfARequestRecordedAsWritten checks a replay of a sandbox whose request digest an
+// earlier control plane recorded with the resources as written: the same request replays the
+// sandbox and other resources are 409.
+func TestReplayOfARequestRecordedAsWritten(t *testing.T) {
+	ctx := context.Background()
+	svc, _, keys, cl := testPlaneWithClient(t, 600, []int32{1}, 4, overrideSpec, []string{"pool-gpu-2"})
+	key := keys["measurement"]
+	body := func(res CreateResources) CreateBody {
+		return CreateBody{TemplateID: "ar-01ja-runner-g1", Resources: &res, Metadata: map[string]string{idempotencyMetadataKey: "k1"}}
+	}
+	first := body(CreateResources{CPU: "4000m", GPU: "+1"})
+	resp, _, err := svc.Create(ctx, key, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := sha256.Sum256([]byte(`{"resources":{"cpu":"4000m","gpu":"+1"}}`))
+	var g runtimev1alpha1.SandboxGrant
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: "agent-sandbox-system", Name: "gr-01jb7m9k2x"}, &g); err != nil {
+		t.Fatal(err)
+	}
+	recorded := false
+	for i := range g.Status.Sandboxes {
+		if g.Status.Sandboxes[i].ID == resp.SandboxID {
+			g.Status.Sandboxes[i].RequestDigest = hex.EncodeToString(written[:])
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatalf("the record has no sandbox %s", resp.SandboxID)
+	}
+	if err := cl.Status().Update(ctx, &g); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := svc.Create(ctx, key, first); err != nil || again.SandboxID != resp.SandboxID {
+		t.Fatalf("same request: id=%s err=%v", again.SandboxID, err)
+	}
+	for _, other := range []CreateResources{{CPU: "2000m", GPU: "+1"}, {CPU: "4000m", GPU: "4"}, {GPU: "+1"}} {
+		if _, _, err := svc.Create(ctx, key, body(other)); !grant.IsReason(err, "idempotency_request_mismatch") {
+			t.Errorf("replay with %+v: err=%v, want idempotency_request_mismatch", other, err)
 		}
 	}
 }

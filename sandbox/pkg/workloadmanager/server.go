@@ -114,6 +114,8 @@ type Server struct {
 	builder        *builder.Builder // nil when image building not configured
 	// templateMembership lists the workspaces a caller may write templates in.
 	templateMembership TemplateMembership
+	// grants tells the sandboxes of sandbox keys; nil when not attached.
+	grants *grant.Service
 	// ownerPolicy is nil until the owner policy store is attached.
 	ownerPolicy *grant.OwnerPolicyStore
 }
@@ -164,11 +166,13 @@ func (s *Server) WithBuilder(b *builder.Builder) *Server {
 }
 
 // WithGrants serves the grant admin API. The caller token is checked inside
-// the grant service, not by the SaFE middleware on /v1.
+// the grant service, not by the SaFE middleware on /v1. The policy API hides
+// the sandboxes of the sandbox keys of svc.
 func (s *Server) WithGrants(svc *grant.Service) *Server {
 	if svc == nil || s.router == nil {
 		return s
 	}
+	s.grants = svc
 	grant.NewHandler(svc).Mount(s.router.Group("/internal/v1/grants"))
 	return s
 }

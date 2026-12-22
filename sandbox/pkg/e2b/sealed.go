@@ -33,6 +33,9 @@ type RequestPolicy struct {
 	Inputs  []string
 	Outputs []string
 	Egress  EgressPolicy
+	// SandboxKey is true for a sandbox the record of a sandbox key holds. The
+	// Router reads it from the grant record; a token does not carry it.
+	SandboxKey bool
 }
 
 type requestPolicyKey struct{}

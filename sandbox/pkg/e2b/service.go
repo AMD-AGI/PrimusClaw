@@ -70,8 +70,12 @@ type Service struct {
 	identity  Introspector
 	// labelKeyPrefixes are the Workload label keys a caller may set.
 	labelKeyPrefixes []string
-	// placements holds each async placement running in this process, by sandbox id.
+	// placements holds each placement running in this process, by sandbox id.
 	placements sync.Map
+	// placementRenew is how often the placement of a sandbox of a sandbox key renews its
+	// hold and placementLease how long a hold lasts; zero is defaultPlacementRenew and
+	// defaultPlacementLease.
+	placementRenew, placementLease time.Duration
 	// egress switches the egress policy of a running sandbox; nil disables it.
 	egress EgressSwitcher
 	// metrics reads the resource samples of a running sandbox; nil answers an empty series.
@@ -114,7 +118,8 @@ func IsGrantKey(key string) bool {
 }
 
 // caller is the grant and role an API key resolves to. groups are the
-// identity groups of an identity-key owner.
+// identity groups of an identity-key owner. key is set on a create with a
+// sandbox key, whose userID is the account that issued the key.
 type caller struct {
 	grantID string
 	role    string
@@ -124,6 +129,7 @@ type caller struct {
 	admin   bool
 	reader  bool
 	token   identity.Token
+	key     *runtimev1alpha1.GrantSandboxKey
 }
 
 // lookup resolves a grant key, or introspects any other key and returns the owner quota record.
@@ -301,7 +307,8 @@ func grantWorkspace(names []string, templateWorkspace string) (string, error) {
 
 // resolveUserTemplate returns the user template id when an identity key may
 // use it: its creator, any caller of a public template, or a system-admin.
-// A template the caller may not use is reported as not found.
+// A template the caller may not use is reported as not found. The template
+// carries the overrides its spec sets.
 func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string) (resolvedTemplate, error) {
 	ut, err := s.grants.UserTemplate(ctx, id)
 	if err != nil {
@@ -317,9 +324,12 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 		Pending:    defaultPendingWait,
 		Workspace:  ut.Workspace,
 		User:       true,
+		UID:        ut.UID,
+		Generation: ut.Generation,
 		StorageOff: ut.StorageOff,
 		HostPaths:  ut.HostPaths,
 		MountPaths: ut.MountPaths,
+		Overrides:  ut.Overrides,
 	}, nil
 }
 
@@ -327,7 +337,11 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 // An identity key falls back to a user template, which runs in its own
 // workspace and accepts env vars only from a system-admin. A grant key uses
 // only the templates of its grant: any other name is 403 template_not_allowed.
+// A sandbox key is resolved by keyTarget.
 func (s *Service) createTarget(ctx context.Context, who caller, snap grant.Snapshot, body CreateBody) (resolvedTemplate, string, error) {
+	if who.key != nil {
+		return s.keyTarget(ctx, who, snap, body)
+	}
 	tpl, err := resolveTemplate(snap, who.role, body.TemplateID)
 	switch {
 	case who.owner && grant.IsReason(err, "template_not_found"):
@@ -377,6 +391,9 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err := checkCallerMetadata(body.Metadata); err != nil {
 		return SandboxResponse{}, 0, err
 	}
+	if snap.SandboxKey != nil {
+		who.key, who.userID = snap.SandboxKey, snap.UserID
+	}
 	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)
 	if err != nil {
 		return SandboxResponse{}, 0, err
@@ -414,11 +431,12 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		Inputs:            tpl.Inputs,
 		Outputs:           tpl.Outputs,
 		UserTemplate:      tpl.User,
+		Account:           plan.account,
 	})
 	var replay *grant.Replay
 	if errors.As(err, &replay) {
 		if ref.TemplateID != tpl.ID || (body.Timeout > 0 && ref.TimeoutSec != plan.timeoutSec) ||
-			(ref.RequestDigest != "" && ref.RequestDigest != digest) {
+			(ref.RequestDigest != "" && ref.RequestDigest != digest && ref.RequestDigest != writtenRequestDigest(body, plan.extras)) {
 			return SandboxResponse{}, 0, grant.Op(http.StatusConflict, "idempotency_request_mismatch", ref.ID)
 		}
 		return s.replay(ctx, grantID, ref)
@@ -439,7 +457,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		resp.SSHPrivateKey = keys.sshPrivateKey
 		return resp, http.StatusAccepted, nil
 	}
-	result, err := s.start(context.WithoutCancel(ctx), grantID, sandboxID, plan.pending, req, avoidRaw)
+	result, err := s.startWaited(ctx, grantID, sandboxID, plan.pending, req, avoidRaw)
 	if err != nil {
 		return SandboxResponse{}, 0, err
 	}
@@ -468,6 +486,9 @@ type createPlan struct {
 	pending    time.Duration
 	subjectKey string
 	timeoutSec int64
+	// account is the usage and quota the create is also charged against; nil
+	// for a grant key that is not a sandbox key and for an unlimited account.
+	account *grant.AccountUsage
 }
 
 // workloadPriority is the create metadata priority when applied, lowered to the
@@ -523,6 +544,12 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		}
 	}
 	plan.docker = body.wantsDockerInPod()
+	if plan.docker && who.key != nil {
+		return deny(grant.Op(http.StatusForbidden, "docker_in_pod_not_allowed", "a sandbox key may not request Docker in Pod"))
+	}
+	if body.Image, body.Resources, err = createOverrides(body); err != nil {
+		return deny(err)
+	}
 	if plan.cluster, err = planCluster(plan.tpl, body); err != nil {
 		return deny(err)
 	}
@@ -544,29 +571,46 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		return deny(err)
 	}
 	// A grant key is not an identity subject. It is replaced only when the owner is rechecked.
-	if who.owner {
+	// A sandbox key always rechecks the account that issued it and creates as that account.
+	accountAdmin := who.admin
+	switch {
+	case who.owner:
 		plan.subjectKey = apiKey
-	} else if s.grants.ChecksGrantOwner() {
+	case who.key != nil:
+		if plan.subjectKey, accountAdmin, err = s.grants.CheckSandboxKeyOwner(ctx, grantID, plan.workspace); err != nil {
+			return deny(err)
+		}
+	case s.grants.ChecksGrantOwner():
 		if plan.subjectKey, err = s.grants.CheckGrantOwner(ctx, grantID, plan.workspace); err != nil {
+			return deny(err)
+		}
+	}
+	if who.owner || who.key != nil {
+		if plan.account, err = s.grants.AccountUsage(ctx, who.userID, accountAdmin, grantID); err != nil {
 			return deny(err)
 		}
 	}
 	if snap.SessionID == "" {
 		return deny(grant.Op(http.StatusBadRequest, "invalid_grant", "session is required"))
 	}
+	// A sandbox key is held to the cap recorded on it and to the cap of its account.
+	maxSec := snap.MaxSandboxSeconds
+	if who.key != nil {
+		maxSec = tighterCap(maxSec, s.grants.AccountLifetimeCap(who.userID, accountAdmin))
+	}
 	plan.timeoutSec = body.Timeout
 	if plan.timeoutSec == 0 {
 		plan.timeoutSec = defaultTimeoutSec
-		if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
-			plan.timeoutSec = snap.MaxSandboxSeconds
+		if maxSec > 0 && plan.timeoutSec > maxSec {
+			plan.timeoutSec = maxSec
 		}
 	}
 	if plan.timeoutSec < 0 {
 		return createPlan{}, grant.Op(http.StatusBadRequest, "invalid_sandbox", "timeout must be >= 0")
 	}
-	if snap.MaxSandboxSeconds > 0 && plan.timeoutSec > snap.MaxSandboxSeconds {
+	if maxSec > 0 && plan.timeoutSec > maxSec {
 		return deny(grant.Op(http.StatusForbidden, "timeout_not_allowed",
-			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(snap.MaxSandboxSeconds, 10)))
+			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(maxSec, 10)))
 	}
 	// Docker in Pod needs no permission where the workspace has external capacity.
 	// Elsewhere SaFE runs a Docker daemon for it, which takes the privileged verb:
@@ -617,7 +661,8 @@ func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata m
 	return out, nil
 }
 
-// request is the runner request of an admitted create.
+// request is the runner request of an admitted create. A create on a user
+// template carries the UID and generation of the template it was admitted with.
 func (p createPlan) request(namespace, sandboxID, role string, who caller, snap grant.Snapshot, env map[string]string, keys createKeys) CreateRequest {
 	return CreateRequest{
 		SandboxID:             sandboxID,
@@ -631,7 +676,8 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		Workspace:             p.workspace,
 		GrantID:               snap.GrantID,
 		Attestation:           snap.Attestation,
-		OwnerKey:              who.owner,
+		OwnerKey:              who.owner || who.key != nil,
+		SandboxKey:            who.key != nil,
 		SubjectKey:            p.subjectKey,
 		Env:                   env,
 		SigningKeyPEM:         keys.signingKeyPEM,
@@ -642,6 +688,8 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		EphemeralStorage:      p.overrides.ephemeralStorage,
 		EphemeralStorageLimit: p.overrides.ephemeralStorageLimit,
 		GPUs:                  p.overrides.gpus,
+		TemplateUID:           p.tpl.UID,
+		TemplateGeneration:    p.tpl.Generation,
 		Labels:                p.extras.labels,
 		NodeLabels:            p.extras.nodeLabels,
 		Priority:              p.workloadPriority(),
@@ -681,22 +729,108 @@ func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending 
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, sandboxID, running); err != nil {
 		_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
+		if req.SandboxKey {
+			_ = s.grants.ReleasePlacement(context.WithoutCancel(ctx), grantID, sandboxID)
+		}
 		return CreateResult{}, err
 	}
 	return result, nil
 }
 
-// placement is an async placement: cancel stops it and done is closed once it returned.
+const (
+	// defaultPlacementRenew is how often the placement of a sandbox of a sandbox key
+	// renews its hold (grant.HoldPlacement).
+	defaultPlacementRenew = 10 * time.Second
+	// defaultPlacementLease is how long a hold lasts from its last renewal.
+	defaultPlacementLease = 30 * time.Second
+)
+
+// placementTimes returns how often a placement renews its hold and how long a hold lasts.
+func (s *Service) placementTimes() (renew, lease time.Duration) {
+	renew, lease = s.placementRenew, s.placementLease
+	if renew <= 0 {
+		renew = defaultPlacementRenew
+	}
+	if lease <= 0 {
+		lease = defaultPlacementLease
+	}
+	return renew, lease
+}
+
+// keepPlacement renews the hold of the placement of sandboxID on the record grantID
+// until ctx ends. It calls cancel once the hold is refused, because the key is
+// revoked or expired or the sandbox is ended, and once a renewal failed with one
+// renewal interval of the hold left. The returned stop ends the renewals, waits
+// for them and returns the error keepPlacement called cancel for, or nil.
+func (s *Service) keepPlacement(ctx context.Context, cancel context.CancelFunc, grantID, sandboxID string) (stop func() error) {
+	renew, lease := s.placementTimes()
+	ctx, end := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var lost error
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(renew)
+		defer ticker.Stop()
+		renewed := time.Now()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			attempt, release := context.WithTimeout(ctx, renew)
+			err := s.grants.HoldPlacement(attempt, grantID, sandboxID, lease)
+			release()
+			if err == nil {
+				renewed = time.Now()
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			var refused *grant.OpError
+			if (errors.As(err, &refused) && refused.Status < http.StatusInternalServerError) || time.Since(renewed) >= lease-renew {
+				lost = err
+				cancel()
+				return
+			}
+		}
+	}()
+	return func() error {
+		end()
+		<-done
+		return lost
+	}
+}
+
+// placement is a placement of a sandbox of the record grantID: cancel stops it
+// and done is closed once it returned. waited is true while a create waits for it.
 type placement struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	grantID string
+	waited  bool
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+// startWaited runs start for a create that waits for its sandbox, on a context
+// detached from the request. A revoke of the sandbox key grantID cancels it
+// through placements while it runs.
+func (s *Service) startWaited(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest, avoidRaw string) (CreateResult, error) {
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	p := placement{grantID: grantID, waited: true, cancel: cancel, done: make(chan struct{})}
+	s.placements.Store(sandboxID, p)
+	defer close(p.done)
+	defer cancel()
+	defer s.placements.Delete(sandboxID)
+	return s.start(runCtx, grantID, sandboxID, pending, req, avoidRaw)
 }
 
 // startAsync runs start in the background on a context detached from the
-// request. Kill cancels it through placements while it runs.
+// request. Kill, and a revoke of the sandbox key grantID, cancel it through
+// placements while it runs.
 func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest, avoidRaw string) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	p := placement{cancel: cancel, done: make(chan struct{})}
+	p := placement{grantID: grantID, cancel: cancel, done: make(chan struct{})}
 	s.placements.Store(sandboxID, p)
 	go func() {
 		defer close(p.done)
@@ -709,14 +843,48 @@ func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pen
 // place waits up to pending for the runner to start the sandbox.
 // Cancelling ctx cancels the placement; the grant record is still updated.
 // At the deadline a sandbox that is not running yet is ended as
-// pending_timeout before the runner is cancelled.
-func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest) (CreateResult, error) {
+// pending_timeout before the runner is cancelled. A sandbox of a sandbox key
+// is placed only while its key is usable and the sandbox is not ended: the
+// placement holds the sandbox record (grant.HoldPlacement) before the runner
+// starts, within one renewal interval, and renews the hold while the runner
+// works (keepPlacement). A placement that could not take the hold fails. A
+// placement that fails releases the hold once the runner returned; one that
+// keepPlacement cancelled deletes its Workload first and, unless it is past
+// its deadline, fails with the error of keepPlacement. A placement that
+// succeeds leaves the hold to MarkRunning.
+func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest) (result CreateResult, err error) {
 	if s.runner == nil {
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
 		return CreateResult{}, grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", "runner is not configured")
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	timedOut := false
+	if req.SandboxKey {
+		renew, lease := s.placementTimes()
+		attempt, release := context.WithTimeout(ctx, renew)
+		held := s.grants.HoldPlacement(attempt, grantID, sandboxID, lease)
+		release()
+		if held != nil {
+			_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
+			_ = s.grants.ReleasePlacement(context.WithoutCancel(ctx), grantID, sandboxID)
+			return CreateResult{}, held
+		}
+		stop := s.keepPlacement(runCtx, cancel, grantID, sandboxID)
+		defer func() {
+			lost := stop()
+			if err == nil {
+				return
+			}
+			if lost != nil {
+				_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
+				if !timedOut {
+					err = lost
+				}
+			}
+			_ = s.grants.ReleasePlacement(context.WithoutCancel(ctx), grantID, sandboxID)
+		}()
+	}
 	expired := make(chan bool, 1)
 	timer := time.AfterFunc(pending, func() {
 		ended, err := s.grants.ExpirePending(context.WithoutCancel(ctx), grantID, sandboxID, pendingTimeoutError(pending, "").Error())
@@ -728,7 +896,7 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 		cancel()
 	})
 	result, runErr := s.runner.Create(runCtx, req)
-	timedOut := !timer.Stop() && <-expired
+	timedOut = !timer.Stop() && <-expired
 	if runErr != nil {
 		if errors.Is(runErr, ErrTemplateMissing) {
 			_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
@@ -1042,6 +1210,11 @@ func (s *Service) list(ctx context.Context, apiKey, metadataQuery, state, nextTo
 	if err != nil {
 		return ListResponse{}, err
 	}
+	return s.listFor(ctx, who, metadataQuery, state, nextToken, limit, pending)
+}
+
+// listFor is the page of the sandboxes who lists.
+func (s *Service) listFor(ctx context.Context, who caller, metadataQuery, state, nextToken string, limit int, pending bool) (ListResponse, error) {
 	grantID, role := who.grantID, who.role
 	want, err := parseMetadataQuery(metadataQuery)
 	if err != nil {
@@ -1135,16 +1308,29 @@ func listStates(raw string, pending bool) (map[string]bool, error) {
 // this process, records the manual stop reason on its Workload, then deletes
 // the Workload. An ended sandbox is not found; it
 // keeps its end reason and its Workload is deleted again, and the grant reaper
-// deletes what a failed delete left.
+// deletes what a failed delete left. An identity key also ends the sandboxes of
+// the sandbox keys of its account.
 func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 	who, err := s.lookup(ctx, apiKey, false)
 	if err != nil {
 		return err
 	}
 	grantID, ref, err := s.target(ctx, who, sandboxID)
+	if who.owner && !who.admin && grant.IsReason(err, "sandbox_not_found") {
+		// An account also ends the sandboxes of its sandbox keys.
+		var sb grant.OwnedSandbox
+		sb, err = s.grants.FindSandboxKeySandbox(ctx, who.userID, sandboxID)
+		grantID, ref = sb.GrantID, sb.Ref
+	}
 	if err != nil {
 		return err
 	}
+	return s.kill(ctx, grantID, ref)
+}
+
+// kill ends the sandbox ref of the record grantID as Kill describes.
+func (s *Service) kill(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) error {
+	sandboxID := ref.ID
 	if s.runner == nil {
 		return grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", "runner is not configured")
 	}
@@ -1158,7 +1344,7 @@ func (s *Service) Kill(ctx context.Context, apiKey, sandboxID string) error {
 			_ = marker.MarkStopped(ctx, sandboxID, StopReasonManual)
 		}
 	}
-	if value, ok := s.placements.Load(sandboxID); ok {
+	if value, ok := s.placements.Load(sandboxID); ok && !value.(placement).waited {
 		p := value.(placement)
 		p.cancel()
 		select {
@@ -1227,16 +1413,20 @@ func pageBounds(offset, limit, n int) (int, int) {
 // Timeout sets a new lifetime from now. Only the role that created the sandbox
 // can change it. A value over the grant cap is refused. A system-admin identity
 // key may change any sandbox, bounded by its own owner cap and the cap of the
-// grant that holds the sandbox.
+// grant that holds the sandbox. A sandbox of a sandbox key is also bounded by
+// keyLifetimeCap, for the key and for a system-admin.
 func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeoutSec int64) error {
 	who, err := s.lookup(ctx, apiKey, true)
 	if err != nil {
 		return err
 	}
-	if who.owner && who.admin {
+	switch {
+	case who.owner && who.admin:
 		err = s.adminTimeout(ctx, who, sandboxID, timeoutSec)
-	} else {
+	case who.owner:
 		err = s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
+	default:
+		err = s.grantTimeout(ctx, who, sandboxID, timeoutSec)
 	}
 	if err != nil {
 		return err
@@ -1261,7 +1451,58 @@ func (s *Service) adminTimeout(ctx context.Context, who caller, sandboxID string
 		return err
 	}
 	maxSec := tighterCap(own.MaxSandboxSeconds, sb.MaxSandboxSeconds)
+	if sb.SandboxKey {
+		held, _, err := s.keyLifetimeCap(ctx, sb.GrantID)
+		if err != nil {
+			return err
+		}
+		maxSec = tighterCap(maxSec, held)
+	}
 	return s.grants.SetSandboxTimeoutAs(ctx, sb.GrantID, sandboxID, timeoutSec, maxSec)
+}
+
+// grantTimeout sets the lifetime of a sandbox of the grant key who, in the role
+// of the key. A sandbox key is held to keyLifetimeCap.
+func (s *Service) grantTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) error {
+	maxSec, key, err := s.keyLifetimeCap(ctx, who.grantID)
+	if err != nil {
+		return err
+	}
+	if !key {
+		return s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
+	}
+	if _, err := s.grants.Sandbox(ctx, who.grantID, who.role, sandboxID); err != nil {
+		return err
+	}
+	return s.grants.SetSandboxTimeoutAs(ctx, who.grantID, sandboxID, timeoutSec, maxSec)
+}
+
+// keyLifetimeCap returns the lifetime cap of the sandboxes of the sandbox key
+// record grantID: the cap recorded on the key or the cap the owner policy gives
+// the account that issued it, whichever is smaller. The credential that issued
+// the key must still be active for that account in the workspace of the key,
+// and an owner policy must be applied (OwnerReady).
+// key is false, and the cap is not read, when grantID is no sandbox key record.
+func (s *Service) keyLifetimeCap(ctx context.Context, grantID string) (maxSec int64, key bool, err error) {
+	snap, err := s.grants.Snapshot(ctx, grantID)
+	if err != nil {
+		return 0, false, err
+	}
+	if snap.SandboxKey == nil {
+		return 0, false, nil
+	}
+	if err := s.grants.OwnerReady(); err != nil {
+		return 0, false, err
+	}
+	workspace := ""
+	if len(snap.Workspaces) > 0 {
+		workspace = snap.Workspaces[0]
+	}
+	_, admin, err := s.grants.CheckSandboxKeyOwner(ctx, grantID, workspace)
+	if err != nil {
+		return 0, false, err
+	}
+	return tighterCap(snap.MaxSandboxSeconds, s.grants.AccountLifetimeCap(snap.UserID, admin)), true, nil
 }
 
 // tighterCap returns the smaller of two lifetime caps. Zero is unlimited.

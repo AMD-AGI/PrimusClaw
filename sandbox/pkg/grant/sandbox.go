@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/audit"
+	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 )
 
 // BeginRequest charges one sandbox and records its E2B control-plane fields.
@@ -42,6 +44,9 @@ type BeginRequest struct {
 	// UserTemplate marks a template the caller verified as a usable user
 	// template; the grant template list is not consulted for it.
 	UserTemplate bool
+	// Account is what the other records of the account hold in flight and the
+	// quota of the account; nil charges against the caps of the grant only.
+	Account *AccountUsage
 }
 
 // Replay is returned when the idempotency key already names a sandbox.
@@ -66,6 +71,8 @@ type Snapshot struct {
 	Roles             map[string]runtimev1alpha1.GrantRole
 	Templates         []runtimev1alpha1.GrantTemplate
 	Attestation       string
+	// SandboxKey is what the grant is limited to when it is the record of a sandbox key.
+	SandboxKey *runtimev1alpha1.GrantSandboxKey
 }
 
 // RunningUpdate is the data-plane address recorded once a sandbox is up.
@@ -104,13 +111,69 @@ func (s *Service) Snapshot(ctx context.Context, grantID string) (Snapshot, error
 		Roles:             roles,
 		Templates:         templates,
 		Attestation:       g.Spec.Attestation,
+		SandboxKey:        g.Spec.SandboxKey.DeepCopy(),
 	}, nil
 }
 
 // BeginSandbox charges a sandbox in one status update.
 // A repeated idempotency key returns *Replay and does not charge again.
+// With req.Account set, the total of the account is read again once the sandbox is charged:
+// a total that passes the quota of the account removes the charge, with its sandbox ref and
+// idempotency key. The sandbox is then charged again, up to accountRecheckAttempts times in
+// all, each time after recheckPause and against the usage of the account read anew; the last
+// refusal is 429 grant_quota_exceeded. A sandbox that is ended by then keeps its ref and is
+// not charged again. A sandbox charged again keeps the access token hashes RotateToken stored
+// on the charge that was removed.
 func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1alpha1.GrantSandboxRef, error) {
+	var tokens []string
+	for attempt := 1; ; attempt++ {
+		got, userID, err := s.chargeSandbox(ctx, req, tokens)
+		if err != nil || req.Account == nil {
+			return got, err
+		}
+		refused := s.recheckAccount(ctx, userID, req)
+		if refused == nil {
+			return got, nil
+		}
+		removed, added, undo := s.uncharge(context.WithoutCancel(ctx), req.GrantID, req.SandboxID)
+		if undo != nil {
+			log.Warn("grant charge removal failed", "grant", req.GrantID, "sandbox", req.SandboxID, "error", undo)
+			return runtimev1alpha1.GrantSandboxRef{}, refused
+		}
+		if !removed || !IsReason(refused, "grant_quota_exceeded") || attempt == accountRecheckAttempts || s.recheckPause(ctx, attempt) != nil {
+			return runtimev1alpha1.GrantSandboxRef{}, refused
+		}
+		account := *req.Account
+		if account.Sandboxes, account.GPUs, err = s.accountHeld(ctx, userID, req.GrantID); err != nil {
+			return runtimev1alpha1.GrantSandboxRef{}, err
+		}
+		req.Account = &account
+		tokens = added
+	}
+}
+
+// uncharge removes the sandbox sandboxID from the record grantID with its charge, in one
+// status update, and returns the access token hashes RotateToken stored on it. It reports
+// false and changes nothing when the sandbox is ended or the record does not hold it.
+func (s *Service) uncharge(ctx context.Context, grantID, sandboxID string) (bool, []string, error) {
+	removed := false
+	var added []string
+	err := s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+		ref, idx := findSandbox(g, sandboxID)
+		added = ref.AccessTokenHashes
+		removed = idx >= 0 && ref.State != runtimev1alpha1.SandboxEnded && releaseOne(g, sandboxID, 0)
+		return nil
+	})
+	return removed && err == nil, added, err
+}
+
+// chargeSandbox charges the sandbox of req in one status update and returns its ref with the
+// account the grant belongs to. Non-empty tokens are the access token hashes the ref holds in
+// place of the one of req. A repeated idempotency key returns the ref of the first charge with
+// *Replay.
+func (s *Service) chargeSandbox(ctx context.Context, req BeginRequest, tokens []string) (runtimev1alpha1.GrantSandboxRef, string, error) {
 	var got runtimev1alpha1.GrantSandboxRef
+	var userID string
 	err := s.setStatus(ctx, req.GrantID, func(g *runtimev1alpha1.SandboxGrant) error {
 		if err := beginOne(g, req, s.now()); err != nil {
 			var replay *Replay
@@ -119,20 +182,49 @@ func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1
 			}
 			return err
 		}
+		if len(tokens) > 0 {
+			charged := &g.Status.Sandboxes[len(g.Status.Sandboxes)-1]
+			charged.AccessTokenHash, charged.AccessTokenHashes = "", tokens
+		}
 		got = g.Status.Sandboxes[len(g.Status.Sandboxes)-1]
+		userID = g.Spec.Owner.UserID
 		return nil
 	})
-	return got, err
+	return got, userID, err
 }
 
-// MarkRunning records that the sandbox data plane is up.
+// recheckPause waits before attempt+1 of BeginSandbox: a random time below accountRecheckBackoff,
+// doubled with each attempt. It returns the error of ctx when ctx ends first.
+func (s *Service) recheckPause(ctx context.Context, attempt int) error {
+	if s.recheckWait != nil {
+		return s.recheckWait(ctx, attempt)
+	}
+	timer := time.NewTimer(rand.N(accountRecheckBackoff << (attempt - 1)))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// MarkRunning records that the sandbox data plane is up and removes the hold of
+// HoldPlacement. A sandbox of a sandbox key is marked only while its key is usable; a revoked
+// or expired key is 401.
 func (s *Service) MarkRunning(ctx context.Context, grantID, sandboxID string, up RunningUpdate) error {
 	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
 		ref, idx := findSandbox(g, sandboxID)
 		if idx < 0 || ref.State == runtimev1alpha1.SandboxEnded {
 			return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 		}
+		if g.Spec.SandboxKey != nil {
+			if err := usable(g, s.now()); err != nil {
+				return err
+			}
+		}
 		ref.State = runtimev1alpha1.SandboxRunning
+		ref.PlacingUntil = metav1.Time{}
 		if ref.RunningAt.IsZero() {
 			ref.RunningAt = metav1.NewTime(s.now())
 		}
@@ -365,32 +457,40 @@ func timeoutWithinLifetime(started, now time.Time, timeoutSec, maxSec int64) boo
 	return !now.Add(time.Duration(timeoutSec) * time.Second).After(deadline)
 }
 
-// SandboxByID returns the sandbox recorded on any grant.
+// SandboxByID returns the sandbox recorded on any grant, with that grant.
 // The bool is false when no grant has that id.
-func (s *Service) SandboxByID(ctx context.Context, sandboxID string) (runtimev1alpha1.GrantSandboxRef, bool, error) {
+func (s *Service) SandboxByID(ctx context.Context, sandboxID string) (OwnedSandbox, bool, error) {
 	if s == nil || sandboxID == "" {
-		return runtimev1alpha1.GrantSandboxRef{}, false, nil
+		return OwnedSandbox{}, false, nil
 	}
 	grants, err := s.list(ctx)
 	if err != nil {
-		return runtimev1alpha1.GrantSandboxRef{}, false, err
+		return OwnedSandbox{}, false, err
 	}
 	for i := range grants {
 		for _, ref := range grants[i].Status.Sandboxes {
 			if ref.ID == sandboxID {
-				return ref, true, nil
+				return ownedSandbox(&grants[i], ref), true, nil
 			}
 		}
 	}
-	return runtimev1alpha1.GrantSandboxRef{}, false, nil
+	return OwnedSandbox{}, false, nil
+}
+
+// ownedSandbox is the sandbox ref of the grant g with what g says about it.
+func ownedSandbox(g *runtimev1alpha1.SandboxGrant, ref runtimev1alpha1.GrantSandboxRef) OwnedSandbox {
+	return OwnedSandbox{GrantID: g.Name, UserID: g.Spec.Owner.UserID, MaxSandboxSeconds: g.Spec.MaxSandboxSeconds,
+		SandboxKey: g.Spec.SandboxKey != nil, Ref: ref}
 }
 
 // OwnedSandbox is a sandbox ref with the grant and owner it is charged to.
 // MaxSandboxSeconds is the lifetime cap of that grant; zero is unlimited.
+// SandboxKey is true when that grant is the record of a sandbox key.
 type OwnedSandbox struct {
 	GrantID           string
 	UserID            string
 	MaxSandboxSeconds int64
+	SandboxKey        bool
 	Ref               runtimev1alpha1.GrantSandboxRef
 }
 
@@ -417,7 +517,7 @@ func (s *Service) ListAllSandboxes(ctx context.Context) ([]OwnedSandbox, error) 
 	var out []OwnedSandbox
 	for i := range grants {
 		for _, ref := range grants[i].Status.Sandboxes {
-			out = append(out, OwnedSandbox{GrantID: grants[i].Name, UserID: grants[i].Spec.Owner.UserID, MaxSandboxSeconds: grants[i].Spec.MaxSandboxSeconds, Ref: ref})
+			out = append(out, ownedSandbox(&grants[i], ref))
 		}
 	}
 	return out, nil
@@ -435,6 +535,83 @@ func (s *Service) Sandbox(ctx context.Context, grantID, role, sandboxID string) 
 		}
 	}
 	return runtimev1alpha1.GrantSandboxRef{}, opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
+}
+
+// placementPoll is how often AwaitPlacements reads the record.
+const placementPoll = 200 * time.Millisecond
+
+// HoldPlacement records, in one status update, that a replica places the sandbox sandboxID of
+// the record grantID until lease from now, while the sandbox may be placed: the record is
+// usable and the sandbox is not ended. A revoked or expired record is 401, and a sandbox that
+// is ended, or whose record is deleted, is 404 sandbox_not_found. A repeat renews the hold.
+func (s *Service) HoldPlacement(ctx context.Context, grantID, sandboxID string, lease time.Duration) error {
+	err := s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+		now := s.now()
+		if err := usable(g, now); err != nil {
+			return err
+		}
+		ref, idx := findSandbox(g, sandboxID)
+		if idx < 0 || ref.State == runtimev1alpha1.SandboxEnded {
+			return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
+		}
+		g.Status.Sandboxes[idx].PlacingUntil = metav1.NewTime(now.Add(lease))
+		return nil
+	})
+	if IsReason(err, "grant_not_found") {
+		return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
+	}
+	return err
+}
+
+// ReleasePlacement removes the hold of HoldPlacement from the sandbox sandboxID of the record
+// grantID. A sandbox that holds none, and a record that is deleted, is a no-op.
+func (s *Service) ReleasePlacement(ctx context.Context, grantID, sandboxID string) error {
+	err := s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+		if ref, idx := findSandbox(g, sandboxID); idx >= 0 && !ref.PlacingUntil.IsZero() {
+			g.Status.Sandboxes[idx].PlacingUntil = metav1.Time{}
+		}
+		return nil
+	})
+	if IsReason(err, "grant_not_found") {
+		return nil
+	}
+	return err
+}
+
+// AwaitPlacements waits until no sandbox of the record grantID is held by a placement
+// (placing). It returns the number of sandboxes still held when ctx ends first. A record that
+// is deleted holds none.
+func (s *Service) AwaitPlacements(ctx context.Context, grantID string) (int, error) {
+	for {
+		g, err := s.get(ctx, grantID)
+		if IsReason(err, "grant_not_found") {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		held := 0
+		for _, ref := range g.Status.Sandboxes {
+			if placing(ref, s.now()) {
+				held++
+			}
+		}
+		if held == 0 {
+			return 0, nil
+		}
+		timer := time.NewTimer(placementPoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return held, nil
+		case <-timer.C:
+		}
+	}
+}
+
+// placing reports whether a placement holds ref at now: the hold is set and has not lapsed.
+func placing(ref runtimev1alpha1.GrantSandboxRef, now time.Time) bool {
+	return !ref.PlacingUntil.IsZero() && now.Before(ref.PlacingUntil.Time)
 }
 
 // ListRoleSandboxes returns the sandboxes recorded under one role.
@@ -531,6 +708,9 @@ func beginOne(g *runtimev1alpha1.SandboxGrant, req BeginRequest, now time.Time) 
 	if req.TimeoutSec < 0 || req.PendingTimeoutSec < 0 {
 		return opErr(http.StatusBadRequest, "invalid_sandbox", "timeouts must be >= 0")
 	}
+	if req.GPUs < 0 {
+		return opErr(http.StatusBadRequest, "invalid_sandbox", "gpus must be >= 0")
+	}
 	for _, ref := range g.Status.Sandboxes {
 		if req.IdempotencyKey != "" && ref.IdempotencyKey == req.IdempotencyKey {
 			if ref.Role != req.Role {
@@ -554,6 +734,9 @@ func beginOne(g *runtimev1alpha1.SandboxGrant, req BeginRequest, now time.Time) 
 			fmtDetail("%d > %d", req.TimeoutSec, g.Spec.MaxSandboxSeconds))
 	}
 	if err := checkQuota(g, req.Role, limit, req.GPUs); err != nil {
+		return err
+	}
+	if err := checkAccountQuota(g, req.Account, req.GPUs); err != nil {
 		return err
 	}
 	usage := g.Status.Usage[req.Role]
@@ -667,13 +850,13 @@ func chargedGPUSeconds(ref runtimev1alpha1.GrantSandboxRef, now time.Time) int64
 const maxEndedSandboxRefs = 1000
 
 // compactEndedRefs retains recent ended refs for idempotency and audit while
-// bounding the status size. Live refs are never removed.
+// bounding the status size. Live refs, and refs a placement holds, are never removed.
 func compactEndedRefs(g *runtimev1alpha1.SandboxGrant, now time.Time) bool {
 	cutoff := now.Add(-retention)
 	kept := make([]runtimev1alpha1.GrantSandboxRef, 0, len(g.Status.Sandboxes))
 	ended := make([]runtimev1alpha1.GrantSandboxRef, 0, len(g.Status.Sandboxes))
 	for _, ref := range g.Status.Sandboxes {
-		if ref.State != runtimev1alpha1.SandboxEnded {
+		if ref.State != runtimev1alpha1.SandboxEnded || placing(ref, now) {
 			kept = append(kept, ref)
 			continue
 		}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -47,6 +48,84 @@ func (h *Handler) Mount(r gin.IRoutes) {
 	r.GET("/ext/v1/sandboxes/:sandboxID", h.detail)
 	r.GET("/ext/v1/sandboxes/:sandboxID/network", h.network)
 	r.PUT("/ext/v1/sandboxes/:sandboxID/network", h.setNetwork)
+	r.POST("/ext/v1/keys", h.createKey)
+	r.GET("/ext/v1/keys", h.listKeys)
+	r.DELETE("/ext/v1/keys/:keyID", h.deleteKey)
+	r.GET("/ext/v1/keys/:keyID/sandboxes", h.listKeySandboxes)
+	r.DELETE("/ext/v1/keys/:keyID/sandboxes/:sandboxID", h.killKeySandbox)
+}
+
+// keyRevokeTimeout bounds how long a revoke waits for the sandboxes of the key to end.
+const keyRevokeTimeout = 60 * time.Second
+
+// createKey issues a sandbox key of the calling account. It reads at most
+// maxKeyBodyBytes of the body.
+func (h *Handler) createKey(c *gin.Context) {
+	key, ok := apiKey(c)
+	if !ok {
+		return
+	}
+	body, err := decodeKeyBody(http.MaxBytesReader(c.Writer, c.Request.Body, maxKeyBodyBytes))
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	resp, err := h.svc.CreateKey(c.Request.Context(), key, body)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, resp)
+}
+
+// listKeys answers the sandbox keys of the calling account as an array.
+func (h *Handler) listKeys(c *gin.Context) {
+	key, ok := apiKey(c)
+	if !ok {
+		return
+	}
+	resp, err := h.svc.ListKeys(c.Request.Context(), key)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// deleteKey revokes a sandbox key of the calling account.
+func (h *Handler) deleteKey(c *gin.Context) {
+	key, ok := apiKey(c)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), keyRevokeTimeout)
+	defer cancel()
+	if err := h.svc.DeleteKey(ctx, key, c.Param("keyID")); err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// listKeySandboxes lists the sandboxes of a sandbox key of the calling account.
+func (h *Handler) listKeySandboxes(c *gin.Context) {
+	id := c.Param("keyID")
+	h.serveList(c, func(ctx context.Context, key, metadata, state, nextToken string, limit int) (ListResponse, error) {
+		return h.svc.ListKeySandboxes(ctx, key, id, metadata, state, nextToken, limit)
+	})
+}
+
+// killKeySandbox ends a sandbox of a sandbox key of the calling account.
+func (h *Handler) killKeySandbox(c *gin.Context) {
+	key, ok := apiKey(c)
+	if !ok {
+		return
+	}
+	if err := h.svc.KillKeySandbox(c.Request.Context(), key, c.Param("keyID"), c.Param("sandboxID")); err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func (h *Handler) create(c *gin.Context) {

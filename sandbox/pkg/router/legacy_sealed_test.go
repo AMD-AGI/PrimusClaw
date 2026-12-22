@@ -125,6 +125,91 @@ func TestLegacyRouteRefusesSealedGrantSandbox(t *testing.T) {
 	}
 }
 
+// TestLegacyRouteHidesSandboxKeySandbox checks that the invocation route answers
+// 404 for a sandbox a sandbox key holds to the account that issued the key,
+// as for a session that does not exist, and serves it to a system-admin.
+func TestLegacyRouteHidesSandboxKeySandbox(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("from-envd"))
+	}))
+	defer up.Close()
+	host, portStr, err := net.SplitHostPort(up.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewJWTManager(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := sessionsByID{}
+	for _, id := range []string{"sbx-key", "sbx-own"} {
+		sessions[id] = &store.SandboxInfo{SessionID: id, UserID: "u-2", PodIP: host, PodPort: port, Status: "running"}
+	}
+	srv := &Server{
+		cfg:            Config{EnableAuth: true},
+		sessionManager: sessions,
+		jwt:            mgr,
+	}
+	srv.engine = gin.New()
+	srv.engine.Use(func(c *gin.Context) {
+		c.Set("userId", c.GetHeader("x-test-user"))
+		c.Set("userRole", c.GetHeader("x-test-role"))
+	})
+	srv.engine.Any("/v1/namespaces/:namespace/code-interpreters/:name/invocations/*path", srv.handleCodeInterpreterInvoke)
+	front := httptest.NewServer(srv.engine)
+	defer front.Close()
+
+	cases := []struct {
+		name, session, user, role string
+		key, noAuth               bool
+		status                    int
+		code                      string
+	}{
+		{"the account that issued the key", "sbx-key", "u-2", "default", true, false, http.StatusNotFound, "not found"},
+		{"a system-admin", "sbx-key", "u-8", "system-admin", true, false, http.StatusOK, ""},
+		{"another account", "sbx-key", "u-1", "default", true, false, http.StatusForbidden, "caller_not_session_owner"},
+		{"the account on its own sandbox", "sbx-own", "u-2", "default", false, false, http.StatusOK, ""},
+		{"a caller without caller authentication", "sbx-key", "", "", true, true, http.StatusOK, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv.cfg.EnableAuth = !tc.noAuth
+			ref := runtimev1alpha1.GrantSandboxRef{ID: tc.session, Role: "e2b", State: runtimev1alpha1.SandboxRunning}
+			srv.grants = grantsWith(t, ref)
+			if tc.key {
+				srv.grants = sandboxKeyGrantsWith(t, ref)
+			}
+			before := hits.Load()
+			req, err := http.NewRequest(http.MethodPost, front.URL+"/v1/namespaces/default/code-interpreters/ci/invocations/api/session/create", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("x-session-id", tc.session)
+			req.Header.Set("x-test-user", tc.user)
+			req.Header.Set("x-test-role", tc.role)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != tc.status || !strings.Contains(string(body), tc.code) {
+				t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+			}
+			if reached := hits.Load() != before; reached != (tc.status == http.StatusOK) {
+				t.Fatalf("upstream reached=%v", reached)
+			}
+		})
+	}
+}
+
 func TestSessionPolicyIsCached(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {

@@ -167,6 +167,8 @@ func (s *Server) Create(ctx context.Context, req e2b.CreateRequest) (e2b.CreateR
 // serves, or returns "" when req has none.
 func safeOnlyField(req e2b.CreateRequest) string {
 	switch {
+	case req.SandboxKey:
+		return "a sandbox key"
 	case req.Cluster != nil:
 		return "topology"
 	case req.SigningKeyPEM != "":
