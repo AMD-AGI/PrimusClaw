@@ -115,16 +115,17 @@ describe("R1 the screens of 2.1.354", () => {
     assert.deepEqual(readScreen(drawn.replace("docker rm -f", "docker rm -v"), sub(command), "allow").kind, "unsure");
   });
 
-  test("a subagent that was given a name has it in the title, not its type (2.1.355); the type decides between two", () => {
+  test("a subagent that was given a name has it in the title, not its type (2.1.355): two requests for one command are never told apart", () => {
     const named = subDialog(RM).replace("from the general-purpose agent", "from the alpha agent");
     const explore: PromptRequest = { ...sub(RM), agentType: "Explore" };
     assert.deepEqual(readScreen(named, sub(RM), "deny"), { kind: "match", n: 2, label: "No" });
     assert.deepEqual(readScreen(named, sub(RM2), "allow").kind, "unrelated");
     assert.deepEqual(readScreen(named, sub(RM), "allow", [explore]), { kind: "unsure", why: "ambiguous" });
     assert.deepEqual(readScreen(named, { ...sub(RM), agentType: null, sub: false }, "allow").kind, "unsure", "the main conversation's is not a subagent's");
-    // The same command from two types: the title says whose it is.
-    assert.deepEqual(readScreen(subDialog(RM), explore, "allow", [sub(RM)]), { kind: "other" });
-    assert.deepEqual(readScreen(subDialog(RM), sub(RM), "allow", [explore]), { kind: "match", n: 1, label: "Yes" });
+    // Nor where the title is the type of one of them: it may be the name the other was given.
+    for (const [mine, other] of [[sub(RM), explore], [explore, sub(RM)]] as const) {
+      assert.deepEqual(readScreen(subDialog(RM), mine, "allow", [other]), { kind: "unsure", why: "ambiguous" });
+    }
   });
 
   test("the countdown under the reason is not part of the request", () => {

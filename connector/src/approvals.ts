@@ -74,7 +74,7 @@ import { boundedInput, type OfferedOption } from "./permissions.js";
 import { REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_TERMINAL_PROMPT, REMOTE_EVENT_TERMINAL_TURN_END, turnAsksPerson } from "./protocol.js";
 import { redactDeep, redactText } from "./redact.js";
 import { EDIT_TOOLS, oneLine, toolTitle } from "./tool-title.js";
-import { type AnswerJob, type AnswerResult, parsePrompt, promptOf, type PromptRequest, type ScreenAnswer, WAIT_TIMING } from "./terminal-answer.js";
+import { type AnswerJob, type AnswerResult, parsePrompt, promptIs, type PromptRequest, type ScreenAnswer, WAIT_TIMING } from "./terminal-answer.js";
 import { bashDialogFits, idleScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
 import { turnOrigin, type TurnOrigin } from "./turn-origin.js";
 
@@ -853,7 +853,7 @@ export class ApprovalBroker {
         const normal = !prompt && idleScreen(screen);
         for (const p of requests) {
           if (this.pending.get(p.id) !== p) continue;
-          const own = prompt !== null && promptOf(prompt, p.promptReq!, requests.filter((o) => o !== p).map((o) => o.promptReq!));
+          const own = prompt !== null && promptIs(prompt, p.promptReq!).ok;
           if (own) { p.seen = true; p.queued = prompt.queue ?? null; }
           else if (prompt) p.behind = true;
           const passed = !own && !!prompt?.queue && !!p.queued && prompt.queue.of === p.queued.of && prompt.queue.at === p.queued.at + 1;
