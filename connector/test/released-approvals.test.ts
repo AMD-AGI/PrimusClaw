@@ -128,6 +128,22 @@ describe("R1 the screens of 2.1.354", () => {
     }
   });
 
+  test("a line of dashes in a command is not the rule Claude Code draws: what is under it is still the command", () => {
+    const own = "╌".repeat(8);
+    const crafted = `echo hi\n${own}\n│ second\n⚠ third\n${own}\nrm -rf ~/work`;
+    const ruled = subDialog(crafted);
+    assert.deepEqual(readScreen(ruled, sub(crafted), "allow"), { kind: "match", n: 1, label: "Yes" });
+    assert.deepEqual(readScreen(ruled, sub("echo hi"), "allow", [sub(crafted)]), { kind: "other" });
+    assert.deepEqual(readScreen(ruled, sub("echo hi"), "allow"), { kind: "unsure", why: "other_text" });
+    // The layout with no rules, the command and then its description.
+    const plain = ["● launched", "", RULE, " Bash command · from the general-purpose agent", "", ...crafted.split("\n").map((l) => `   ${l}`), "   Print a greeting", "",
+      " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", SUB_FOOTER, ""].join("\n");
+    const greeting = (command: string): PromptRequest => ({ ...sub(command), input: { command, description: "Print a greeting" } });
+    assert.deepEqual(readScreen(plain, greeting(crafted), "allow"), { kind: "match", n: 1, label: "Yes" });
+    assert.deepEqual(readScreen(plain, greeting("echo hi"), "allow", [greeting(crafted)]), { kind: "other" });
+    assert.deepEqual(readScreen(plain, greeting("echo hi"), "allow"), { kind: "unsure", why: "other_text" });
+  });
+
   test("the countdown under the reason is not part of the request", () => {
     assert.deepEqual(readScreen(mainDialog(RM), { tool: "Bash", input: { command: RM }, agentType: null, sub: false }, "allow"), { kind: "match", n: 1, label: "Yes" });
   });

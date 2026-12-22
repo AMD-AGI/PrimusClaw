@@ -92,7 +92,8 @@ const OPTION_RE = /^(\s*(?:[❯>]\s*)?)(\d{1,2})(\.\s+)(\S.*?)\s*$/;
 // (from 2.1.354 the title's row may carry a hint and the place in the queue at its right: `ctrl+x r to report unwanted prompt · 1 of 2`,
 // cut short on a narrow terminal)
 const TITLE_RE = /^\s*(Bash command)(?: · from the (\S.*?) agent)?(?:\s{2,}\S.*?)?\s*$/;
-const DASHED_RE = /^\s*╌{4,}\s*$/;
+// (Claude Code draws it from the first column; whatever a request says is indented, measured on 2.1.355)
+const DASHED_RE = /^╌{4,}$/;
 const RULE_RE = /^\s*─{8,}(?: +\S.*? +─+)?\s*$/;
 // (`Esc to cancel · Tab to amend` up to 2.1.325, `tab to amend · esc to cancel` from 2.1.354)
 const FOOTER_RE = /esc to cancel/i;
@@ -197,23 +198,22 @@ function promptAt(lines: string[], footer: number): ParsedPrompt | null {
 }
 
 /**
- * The request's own lines of what stands between a prompt's title and its question. The command is between the first and the last
- * dashed rule, where a command of several rows (several lines, or one the pane is too narrow for) has each of them after a box
- * character. Outside the rules that character marks a reason Claude Code gives for asking (`│ Dangerous rm operation ...`), and `⚠` a
- * notice of its own (`⚠ Claude Code will automatically block this request in 1:59`): neither is the request. Below the last rule stand
- * only such reasons and notices, some with no mark at all (`This shell -c script runs rm and could not be checked`, measured on
- * 2.1.355), so nothing there is the request's; the request's description stands above the first one.
+ * The request's own lines of what stands between a prompt's title and its question. The command stands between two dashed rules, where
+ * one of several rows (several lines, or one the pane is too narrow for) has each of them after a box character; its description
+ * stands above them. Below them stand only the reasons Claude Code gives for asking (`│ Dangerous rm operation ...`, some with no mark:
+ * `This shell -c script runs rm and could not be checked`, measured on 2.1.355) and its notices (`⚠ Claude Code will automatically block
+ * this request in 1:59`): nothing there is the request's.
+ *
+ * The rules are told by their column, as a command can have such a line of its own, and what is under it is still the command. Where
+ * there are not exactly two, every row is the request's but those whose mark stands left of where a command does.
  */
 function bodyOf(between: string[]): string[] {
   const rules = between.flatMap((l, k) => (DASHED_RE.test(l) ? [k] : []));
-  const first = rules[0] ?? between.length;
-  const last = rules.at(-1) ?? -1;
-  return between.flatMap((l, k) => {
-    if (l.trim() === "" || DASHED_RE.test(l)) return [];
-    if (k > first && k < last) return [l.replace(/^\s*│ ?/, "")];
-    if (first < last && k > last) return [];
-    return /^\s*(?:[│⚠]|Tip:)/i.test(l) ? [] : [l];
-  });
+  if (rules.length === 2) {
+    const [first, last] = rules as [number, number];
+    return [...between.slice(0, first), ...between.slice(first + 1, last).map((l) => l.replace(/^ │ ?/, ""))].filter((l) => l.trim() !== "");
+  }
+  return between.filter((l) => l.trim() !== "" && !/^ ?(?:[│⚠]|Tip:)/i.test(l));
 }
 
 /** What a `Bash` prompt says where the request gave no description. */
