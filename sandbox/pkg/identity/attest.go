@@ -95,6 +95,8 @@ func (a *Attester) Attest(ctx context.Context, subjectKey, workspace, kind, sand
 		"requested_token_type":  {tokenTypeJWT},
 		"audience":              {a.audience},
 		"authorization_details": {string(details)},
+		// scoped_keys lets an API key limited to scopes, which introspection admitted, be the subject.
+		"scoped_keys": {"true"},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {

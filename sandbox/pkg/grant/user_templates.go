@@ -29,11 +29,14 @@ const (
 
 // UserTemplate is a workspace template created through the template API.
 type UserTemplate struct {
-	Name      string
-	Workspace string
-	UserID    string
-	Public    bool
-	GPUs      int32
+	Name string
+	// UID and Generation are those of the CodeInterpreter that was read.
+	UID        types.UID
+	Generation int64
+	Workspace  string
+	UserID     string
+	Public     bool
+	GPUs       int32
 	// StorageOff reports a template that sets workspaceStorage off.
 	StorageOff bool
 	// HostPaths reports a template with a hostPath volume.
@@ -41,6 +44,8 @@ type UserTemplate struct {
 	// MountPaths are the paths the template mounts into the sandbox: its
 	// volume mounts and its layers.
 	MountPaths []string
+	// Overrides is the image and resources a create may replace; nil allows none.
+	Overrides *TemplateOverrides
 }
 
 // TemplateMountPaths returns the paths tmpl mounts into the sandbox: its volume mounts and its layers.
@@ -60,7 +65,8 @@ func TemplateNotFound(name string) error {
 }
 
 // UserTemplate reads the user template name from the grant namespace. A missing
-// template, one without a workspace label, and one a grant owns are 404.
+// template, one without a workspace label, and one a grant owns are 404. The
+// result carries a copy of the overrides of the template spec.
 func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, error) {
 	ci := &runtimev1alpha1.CodeInterpreter{}
 	err := s.reader.Get(ctx, types.NamespacedName{Namespace: s.namespace, Name: name}, ci)
@@ -76,11 +82,14 @@ func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, 
 	}
 	out := UserTemplate{
 		Name:       ci.Name,
+		UID:        ci.UID,
+		Generation: ci.Generation,
 		Workspace:  workspace,
 		UserID:     ci.Labels[TemplateUserLabel],
 		Public:     ci.Labels[TemplatePublicLabel] == "true",
 		StorageOff: ci.Spec.Template.WorkspaceStorageMode() == runtimev1alpha1.WorkspaceStorageOff,
 		MountPaths: TemplateMountPaths(ci.Spec.Template),
+		Overrides:  ci.Spec.Overrides.DeepCopy(),
 	}
 	if ci.Spec.Template != nil {
 		for _, vol := range ci.Spec.Template.Volumes {

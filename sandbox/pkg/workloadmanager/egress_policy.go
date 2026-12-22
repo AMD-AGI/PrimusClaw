@@ -25,7 +25,8 @@ func (s *Server) WithEgress(sw e2b.EgressSwitcher, locate func(ctx context.Conte
 }
 
 // egressWorkload returns the session id and owner of the Workload session the
-// route names, or ok false when the route does not name one.
+// route names, or ok false when the route does not name one. A sandbox of a
+// sandbox key is store.ErrNotFound to any caller but a system-admin.
 func (s *Server) egressWorkload(c *gin.Context) (sessionID, ownerID string, ok bool, err error) {
 	if s.egress == nil || s.locateWorkload == nil || c.Param("name") != "" {
 		return "", "", false, nil
@@ -41,6 +42,15 @@ func (s *Server) egressWorkload(c *gin.Context) (sessionID, ownerID string, ok b
 	if err != nil {
 		return "", "", false, err
 	}
+	if s.grants != nil && !canWriteAll(c) {
+		sb, _, err := s.grants.SandboxByID(c.Request.Context(), sessionID)
+		if err != nil {
+			return "", "", false, err
+		}
+		if sb.SandboxKey {
+			return "", "", false, store.ErrNotFound
+		}
+	}
 	return sessionID, ownerID, true, nil
 }
 
@@ -48,6 +58,10 @@ func (s *Server) egressWorkload(c *gin.Context) (sessionID, ownerID string, ok b
 // whether the route named one.
 func (s *Server) serveEgressPolicy(c *gin.Context) bool {
 	sessionID, ownerID, ok, err := s.egressWorkload(c)
+	if errors.Is(err, store.ErrNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox not found"})
+		return true
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to query session"})
 		return true
@@ -80,7 +94,7 @@ func (s *Server) updateEgressPolicy(c *gin.Context, req UpdatePolicyRequest) {
 		return
 	}
 	sessionID, ownerID, ok, err := s.egressWorkload(c)
-	if err != nil {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to query session"})
 		return
 	}

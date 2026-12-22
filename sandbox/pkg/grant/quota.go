@@ -4,6 +4,7 @@
 package grant
 
 import (
+	"math"
 	"net/http"
 	"time"
 
@@ -99,26 +100,31 @@ func releaseOne(g *runtimev1alpha1.SandboxGrant, sandboxID string, gpuSeconds in
 }
 
 // checkQuota refuses one more sandbox with gpus GPUs in role when it passes the role cap, the grant cap summed
-// over every role, or the GPU-hour budget. The detail names the cap, the request, the usage, and the limit.
+// over every role, the largest GPU count a role usage holds, or the GPU-hour budget. The sums are 64-bit.
+// The detail names the cap, the request, the usage, and the limit.
 // A count cap is 429 grant_quota_exceeded. A spent GPU-hour budget is 403 grant_budget_exhausted.
 func checkQuota(g *runtimev1alpha1.SandboxGrant, role string, limit runtimev1alpha1.GrantRole, gpus int32) error {
 	usage := g.Status.Usage[role]
-	if limit.MaxSandboxes >= 0 && usage.Sandboxes+1 > limit.MaxSandboxes {
-		return quotaExceeded(role+" sandboxes", 1, usage.Sandboxes, limit.MaxSandboxes)
+	if limit.MaxSandboxes >= 0 && int64(usage.Sandboxes)+1 > int64(limit.MaxSandboxes) {
+		return quotaExceeded(role+" sandboxes", 1, int64(usage.Sandboxes), int64(limit.MaxSandboxes))
 	}
-	if limit.MaxGPUs >= 0 && usage.GPUs+gpus > limit.MaxGPUs {
-		return quotaExceeded(role+" gpus", gpus, usage.GPUs, limit.MaxGPUs)
+	maxGPUs := int64(math.MaxInt32)
+	if limit.MaxGPUs >= 0 {
+		maxGPUs = int64(limit.MaxGPUs)
 	}
-	var total runtimev1alpha1.GrantRoleUsage
+	if int64(usage.GPUs)+int64(gpus) > maxGPUs {
+		return quotaExceeded(role+" gpus", int64(gpus), int64(usage.GPUs), maxGPUs)
+	}
+	var sandboxes, inUseGPUs int64
 	for _, u := range g.Status.Usage {
-		total.Sandboxes += u.Sandboxes
-		total.GPUs += u.GPUs
+		sandboxes += int64(u.Sandboxes)
+		inUseGPUs += int64(u.GPUs)
 	}
-	if g.Spec.MaxSandboxes != nil && total.Sandboxes+1 > *g.Spec.MaxSandboxes {
-		return quotaExceeded("grant sandboxes", 1, total.Sandboxes, *g.Spec.MaxSandboxes)
+	if g.Spec.MaxSandboxes != nil && sandboxes+1 > int64(*g.Spec.MaxSandboxes) {
+		return quotaExceeded("grant sandboxes", 1, sandboxes, int64(*g.Spec.MaxSandboxes))
 	}
-	if g.Spec.MaxGPUs != nil && total.GPUs+gpus > *g.Spec.MaxGPUs {
-		return quotaExceeded("grant gpus", gpus, total.GPUs, *g.Spec.MaxGPUs)
+	if g.Spec.MaxGPUs != nil && inUseGPUs+int64(gpus) > int64(*g.Spec.MaxGPUs) {
+		return quotaExceeded("grant gpus", int64(gpus), inUseGPUs, int64(*g.Spec.MaxGPUs))
 	}
 	if overBudget(g) {
 		return opErr(http.StatusForbidden, "grant_budget_exhausted",
@@ -128,7 +134,7 @@ func checkQuota(g *runtimev1alpha1.SandboxGrant, role string, limit runtimev1alp
 }
 
 // quotaExceeded is the 429 for a count cap.
-func quotaExceeded(scope string, requested, inUse, limit int32) error {
+func quotaExceeded(scope string, requested, inUse, limit int64) error {
 	return opErr(http.StatusTooManyRequests, "grant_quota_exceeded",
 		fmtDetail("%s: requested %d, in use %d, limit %d", scope, requested, inUse, limit))
 }

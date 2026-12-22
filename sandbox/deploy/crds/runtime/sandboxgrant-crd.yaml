@@ -117,6 +117,21 @@ spec:
                   type: string
                 platformKeyCiphertext:
                   type: string
+                sandboxKey:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    mounts:
+                      type: array
+                      items:
+                        type: object
+                        required: ["path"]
+                        properties:
+                          path:
+                            type: string
+                          readWrite:
+                            type: boolean
             status:
               type: object
               properties:
@@ -182,6 +197,9 @@ spec:
                         type: string
                       endReason:
                         type: string
+                      placingUntil:
+                        type: string
+                        format: date-time
                       endPod:
                         type: object
                         properties:
