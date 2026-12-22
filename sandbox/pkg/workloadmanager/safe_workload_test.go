@@ -5,6 +5,7 @@ package workloadmanager
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -524,6 +526,51 @@ func TestOwnerKeyCreateNeedsTheCallerKey(t *testing.T) {
 	}
 }
 
+// TestCreateHoldsATemplateToItsAdmittedVersion checks that a create that
+// carries the UID and generation of the template it was admitted with submits
+// no Workload and is refused once the template has another UID or generation,
+// and runs while the template has both, and that a create that carries none
+// runs.
+func TestCreateHoldsATemplateToItsAdmittedVersion(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	for name, tc := range map[string]struct {
+		uid        types.UID
+		generation int64
+		refused    bool
+	}{
+		"the admitted template":  {uid: "uid-1", generation: 4},
+		"another generation":     {uid: "uid-1", generation: 3, refused: true},
+		"another UID":            {uid: "uid-0", generation: 4, refused: true},
+		"no template is carried": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			creator, dc := signingWorkloadCreator(t, sandboxID, "Running")
+			ci := &runtimev1alpha1.CodeInterpreter{}
+			if err := creator.client.Get(ctx, types.NamespacedName{Namespace: "agent-sandbox-system", Name: "ar-run-dev-g2"}, ci); err != nil {
+				t.Fatal(err)
+			}
+			ci.UID, ci.Generation = "uid-1", 4
+			if err := creator.client.Update(ctx, ci); err != nil {
+				t.Fatal(err)
+			}
+			req := ownerCreateRequest(sandboxID)
+			req.TemplateUID, req.TemplateGeneration = tc.uid, tc.generation
+			_, err := creator.Create(ctx, req)
+			_, getErr := dc.Tracker().Get(workloadGVR, "", sandboxID)
+			if !tc.refused {
+				if err != nil || getErr != nil {
+					t.Fatalf("create = %v, workload = %v", err, getErr)
+				}
+				return
+			}
+			if !errors.Is(err, e2b.ErrCreateRefused) || !strings.Contains(err.Error(), "changed") || getErr == nil {
+				t.Fatalf("create = %v, workload lookup = %v, want a refused create and no Workload", err, getErr)
+			}
+		})
+	}
+}
+
 func TestWorkloadNameMatchesSandboxID(t *testing.T) {
 	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
 	if len(sandboxID) > safeGeneratedNameLength {
@@ -756,6 +803,117 @@ func TestWorkloadObjectCarriesTheMountsOfACreate(t *testing.T) {
 	}
 	if _, err := workloadObject(sandboxID, req, withLayer); err != nil {
 		t.Fatalf("template with a layer beside the mounts of the create: %v", err)
+	}
+}
+
+// A create with a sandbox key builds a Workload only on a template with
+// workspaceStorage off and without hostPath volumes, also when it has no mounts.
+func TestWorkloadObjectHoldsASandboxKeyToItsTemplateRule(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "dc-dev-cpu", Role: "e2b", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "key-1", OwnerKey: true, SandboxKey: true}
+	storageOff := testCodeInterpreter()
+	storageOff.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+	obj, err := workloadObject(sandboxID, req, storageOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "hostpath"); found || obj.GetAnnotations()[useWorkspaceStorageAnnotation] != "false" {
+		t.Fatalf("spec = %v, annotations = %v", obj.Object["spec"], obj.GetAnnotations())
+	}
+	for _, mode := range []runtimev1alpha1.WorkspaceStorageMode{"", runtimev1alpha1.WorkspaceStorageOn, runtimev1alpha1.WorkspaceStorageReadOnly} {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = mode
+		if _, err := workloadObject(sandboxID, req, ci); err == nil || !strings.Contains(err.Error(), "a sandbox key needs a template with workspaceStorage off") {
+			t.Fatalf("storage %q: err=%v", mode, err)
+		}
+	}
+	withVolume := testCodeInterpreter()
+	withVolume.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+	withVolume.Spec.Template.Volumes = []corev1.Volume{{Name: "template-mount-0",
+		VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/shared/team/jit-cache"}}}}
+	if _, err := workloadObject(sandboxID, req, withVolume); err == nil || !strings.Contains(err.Error(), "a sandbox key needs a template with workspaceStorage off and no hostPath volumes") {
+		t.Fatalf("template with a hostPath volume: err=%v", err)
+	}
+	account := req
+	account.SandboxKey = false
+	obj, err = workloadObject(sandboxID, account, withVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "hostpath"); !reflect.DeepEqual(paths, []string{"/shared/team/jit-cache"}) {
+		t.Fatalf("hostpath of a create of the account = %v", paths)
+	}
+}
+
+// The image, cpu, memory, ephemeral storage and GPU count a create sets
+// replace the template's in the Workload, next to the mounts of the create. A
+// template without a gpu section takes the GPU count of the create and no
+// shared memory; a create without them keeps the template's values; a GPU
+// count of zero removes the template's GPUs.
+func TestWorkloadObjectCarriesTheOverridesOfACreate(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	userTemplate := func(gpu *runtimev1alpha1.GPUConfig) *runtimev1alpha1.CodeInterpreter {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+		ci.Spec.GPU = gpu
+		ci.Spec.Overrides = &runtimev1alpha1.TemplateOverrides{
+			Image:     &runtimev1alpha1.ImageOverride{Allowed: true, Registries: []string{"harbor.example.com/team"}},
+			Resources: &runtimev1alpha1.ResourceOverride{GPUCounts: []int32{0, 1, 4}},
+		}
+		return ci
+	}
+	base := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Role: "e2b", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "gr-1", OwnerKey: true}
+	four, zero := 4, 0
+	overridden := base
+	overridden.Image = "harbor.example.com/team/img:1"
+	overridden.CPU, overridden.Memory = "4", "16Gi"
+	overridden.EphemeralStorage, overridden.EphemeralStorageLimit = "10Gi", "20Gi"
+	overridden.GPUs = &four
+	overridden.Mounts = []e2b.Mount{{Path: "/shared/tickets/t-1", ReadWrite: true}}
+	noGPUs := base
+	noGPUs.GPUs = &zero
+
+	for _, tc := range []struct {
+		name      string
+		req       e2b.CreateRequest
+		gpu       *runtimev1alpha1.GPUConfig
+		image     string
+		resources map[string]any
+		devices   any
+	}{
+		{"overrides on a template without a gpu section", overridden, nil, "harbor.example.com/team/img:1",
+			map[string]any{"replica": int64(1), "cpu": "4", "memory": "16Gi", "ephemeralStorage": "10Gi", "ephemeralStorageLimit": "20Gi", "gpu": "4"}, "0,1,2,3"},
+		{"overrides on a template with a gpu section", overridden, &runtimev1alpha1.GPUConfig{Count: 2, SharedMemory: "250Gi", ResourceName: "amd.com/gpu"}, "harbor.example.com/team/img:1",
+			map[string]any{"replica": int64(1), "cpu": "4", "memory": "16Gi", "ephemeralStorage": "10Gi", "ephemeralStorageLimit": "20Gi", "gpu": "4", "sharedMemory": "250Gi"}, "0,1,2,3"},
+		{"no overrides", base, &runtimev1alpha1.GPUConfig{Count: 2, ResourceName: "amd.com/gpu"}, "example@sha256:aa",
+			map[string]any{"replica": int64(1), "cpu": "54", "memory": "500Gi", "ephemeralStorage": "50Gi", "gpu": "2"}, "0,1"},
+		{"a GPU count of zero", noGPUs, &runtimev1alpha1.GPUConfig{Count: 2, SharedMemory: "250Gi", ResourceName: "amd.com/gpu"}, "example@sha256:aa",
+			map[string]any{"replica": int64(1), "cpu": "54", "memory": "500Gi", "ephemeralStorage": "50Gi"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj, err := workloadObject(sandboxID, tc.req, userTemplate(tc.gpu))
+			if err != nil {
+				t.Fatal(err)
+			}
+			images, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "images")
+			if !reflect.DeepEqual(images, []string{tc.image}) {
+				t.Fatalf("images = %v", images)
+			}
+			resources, _, _ := unstructured.NestedSlice(obj.Object, "spec", "resources")
+			if len(resources) != 1 || !reflect.DeepEqual(resources[0], tc.resources) {
+				t.Fatalf("resources = %v, want %v", resources, tc.resources)
+			}
+			env, _, _ := unstructured.NestedMap(obj.Object, "spec", "env")
+			if env["ROCR_VISIBLE_DEVICES"] != tc.devices {
+				t.Fatalf("ROCR_VISIBLE_DEVICES = %v, want %v", env["ROCR_VISIBLE_DEVICES"], tc.devices)
+			}
+			paths, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "hostpath")
+			if len(paths) != len(tc.req.Mounts) || obj.GetAnnotations()[useWorkspaceStorageAnnotation] != "false" {
+				t.Fatalf("hostpath = %v, annotations = %v", paths, obj.GetAnnotations())
+			}
+		})
 	}
 }
 

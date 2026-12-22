@@ -95,13 +95,16 @@ Content-Type: application/json
 
 Key `spec` fields: `template.fromImage` (required), `template.runtimeClassName`
 (`""`=runc, `kata-qemu`=VM isolation), `template.resources`, `template.steps`
-(`run`/`env`/`workdir`), `template.sidecars`, `gpu` (`count`, `product`,
+(`run`/`env`/`workdir`), `template.sidecars`, `gpu` (`count` up to 64, `product`,
 `resourceName`, `sharedMemory`), `warmPoolSize` (default `0`),
 `maxSessionDuration` (default `24h`), `authMode` (`envd`|`none`),
 `template.egressControl` (default `false`, see [Egress control](#egress-control)),
 `template.workspaceStorage` (`on`|`off`|`readOnly`, default `on`: whether a sandbox
 mounts the volumes of its workspace; `off` is what a create with mounts needs, and
-a sandbox created with mounts has none of those volumes, see [E2B.md](E2B.md#mounts)).
+a sandbox created with mounts has none of those volumes, see [E2B.md](E2B.md#mounts)),
+`overrides` (`image.allowed`, `image.registries`, `resources.max`,
+`resources.gpuCounts`: the image and resources an E2B create may replace, none when
+left out; a value that breaks a rule of [E2B.md](E2B.md#overrides) returns 400).
 
 `sessionTimeout` is still accepted and recorded on the Sandbox, and nothing
 acts on it: a sandbox is not reclaimed for being idle. `maxSessionDuration` is
@@ -118,7 +121,7 @@ Content-Type: application/json
 { "runtimePolicy": "llm-only" }
 ```
 
-`runtimePolicy` is `llm-only` or `default` and must be the only field for a sandbox Workload session. The owner or a `system-admin` may switch it; `GET` returns `sessionId`, `runtimePolicy`, `policyVersion` and `egressSupported`. A sandbox without egress control answers 409; a switch the sandbox did not confirm answers 503.
+`runtimePolicy` is `llm-only` or `default` and must be the only field for a sandbox Workload session. The owner or a `system-admin` may switch it; `GET` returns `sessionId`, `runtimePolicy`, `policyVersion` and `egressSupported`. For a sandbox of a sandbox key (see [E2B.md](E2B.md#sandbox-keys)) both answer 404 to every caller but a `system-admin`. A sandbox without egress control answers 409; a switch the sandbox did not confirm answers 503.
 
 ### Template examples
 

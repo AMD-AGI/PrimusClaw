@@ -664,25 +664,17 @@ func sharedMemoryOf(raw json.RawMessage) (*resource.Quantity, error) {
 }
 
 // TemplateOverrides is the "overrides" object of a template spec: the image
-// and resources a sandbox create may replace.
-type TemplateOverrides struct {
-	Image     *ImageOverride    `json:"image,omitempty"`
-	Resources *ResourceOverride `json:"resources,omitempty"`
-}
+// and resources a sandbox create may replace. A user template stores the same
+// object in its CodeInterpreter spec.
+type TemplateOverrides = runtimev1alpha1.TemplateOverrides
 
 // ImageOverride allows a create to replace the template image with one from
 // the listed registries.
-type ImageOverride struct {
-	Allowed    bool     `json:"allowed"`
-	Registries []string `json:"registries,omitempty"`
-}
+type ImageOverride = runtimev1alpha1.ImageOverride
 
 // ResourceOverride bounds the cpu, memory and ephemeral-storage a create may
 // ask for, and lists the GPU counts it may choose.
-type ResourceOverride struct {
-	Max       map[corev1.ResourceName]resource.Quantity `json:"max,omitempty"`
-	GPUCounts []int32                                   `json:"gpuCounts,omitempty"`
-}
+type ResourceOverride = runtimev1alpha1.ResourceOverride
 
 // specOverrides reads the sealed flag and the overrides object at the top of a template spec.
 func specOverrides(spec string) (bool, *TemplateOverrides, error) {
@@ -701,7 +693,7 @@ func specOverrides(spec string) (bool, *TemplateOverrides, error) {
 
 // checkOverrides rejects overrides on a sealed template, an empty registry
 // entry, a max for any resource other than cpu, memory and ephemeral-storage,
-// a max that is not positive, and a negative GPU count.
+// a max that is not positive, and a GPU count outside 0 to MaxClusterPodGPUs.
 func checkOverrides(sealed bool, o *TemplateOverrides) error {
 	if o == nil {
 		return nil
@@ -726,12 +718,18 @@ func checkOverrides(sealed bool, o *TemplateOverrides) error {
 			}
 		}
 		for _, n := range o.Resources.GPUCounts {
-			if n < 0 {
-				return fmt.Errorf("overrides.resources.gpuCounts must not be negative, got %d", n)
+			if n < 0 || n > MaxClusterPodGPUs {
+				return fmt.Errorf("overrides.resources.gpuCounts must be from 0 to %d, got %d", MaxClusterPodGPUs, n)
 			}
 		}
 	}
 	return nil
+}
+
+// CheckTemplateOverrides holds the overrides of a user template to
+// checkOverrides. A user template is never sealed.
+func CheckTemplateOverrides(o *TemplateOverrides) error {
+	return checkOverrides(false, o)
 }
 
 // validateTemplateOverrides rejects a template whose overrides object cannot

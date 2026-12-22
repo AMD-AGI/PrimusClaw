@@ -9,6 +9,8 @@ import (
 	"errors"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 )
 
@@ -43,6 +45,8 @@ type CreateRequest struct {
 	IdentityAttestation string
 	// OwnerKey marks a sandbox charged to an identity-key owner record, which has no Claw attestation.
 	OwnerKey bool
+	// SandboxKey marks a create with a sandbox key.
+	SandboxKey bool
 	// SubjectKey is the identity key attested for the sandbox owner. An identity-key
 	// create uses the caller's key. A grant-key create uses the grant's platform key
 	// when the owner is rechecked, and is empty otherwise.
@@ -70,6 +74,11 @@ type CreateRequest struct {
 	EphemeralStorageLimit string
 	// GPUs replaces the template GPU count when not nil.
 	GPUs *int
+	// TemplateUID and TemplateGeneration are the UID and generation of the user
+	// template the create was admitted with; the UID is empty for any other
+	// template. The Workload is created only while the template has both.
+	TemplateUID        types.UID
+	TemplateGeneration int64
 	// Labels are added to the Workload labels. Platform labels win.
 	Labels map[string]string
 	// NodeLabels are required node labels merged into the Workload customerLabels.

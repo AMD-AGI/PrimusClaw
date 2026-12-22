@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -85,13 +86,16 @@ type RolePlan struct {
 	Env              map[string]string
 }
 
-// TotalGPUs is the GPU count charged for the cluster.
+// TotalGPUs is the GPU count charged for the cluster, at most math.MaxInt32.
 func (p *ClusterPlan) TotalGPUs() int32 {
-	var total int32
+	var total int64
 	for _, role := range p.Roles {
-		total += role.GPUs * role.Replicas
+		total += int64(role.GPUs) * int64(role.Replicas)
+		if total > math.MaxInt32 {
+			return math.MaxInt32
+		}
 	}
-	return total
+	return int32(total)
 }
 
 // UsesSSH reports whether any role runs sshd.

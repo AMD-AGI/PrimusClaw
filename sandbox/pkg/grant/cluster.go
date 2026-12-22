@@ -37,7 +37,8 @@ const MaxClusterSSHRoles = 3
 // MaxClusterReplicas bounds the pods of one role.
 const MaxClusterReplicas = 256
 
-// MaxClusterPodGPUs bounds the GPU count of one pod of a role.
+// MaxClusterPodGPUs bounds the GPU count of one pod: of a cluster role, of a
+// template and of a create.
 const MaxClusterPodGPUs = 64
 
 // MaxClusterSSHReplicas bounds the pods of an SSH role: one port of its

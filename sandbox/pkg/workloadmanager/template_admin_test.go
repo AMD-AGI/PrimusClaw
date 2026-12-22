@@ -6,12 +6,16 @@ package workloadmanager
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -309,6 +313,107 @@ func TestNonAdminTemplateFields(t *testing.T) {
 	rig.s.cfg.EnableAuth = false
 	if w := rig.serveAs("user-1", RoleDefault, http.MethodPost, "/v1/templates", `{"name":"brain","namespace":"admitted",`+host+`}`); w.Code != http.StatusCreated {
 		t.Fatalf("hostPath without auth = %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// TestTemplateOverrides checks that a non-admin creates and updates a workspace
+// template with overrides, which are stored in its spec, and that overrides
+// that break a rule of grant.CheckTemplateOverrides are 400.
+func TestTemplateOverrides(t *testing.T) {
+	rig := workspaceRig(t)
+	stored := func() *runtimev1alpha1.TemplateOverrides {
+		t.Helper()
+		var ci runtimev1alpha1.CodeInterpreter
+		if err := rig.k8s.Get(context.Background(), ctrlclient.ObjectKey{Namespace: "admitted", Name: "bounded"}, &ci); err != nil {
+			t.Fatal(err)
+		}
+		return ci.Spec.Overrides
+	}
+	valid := fieldSpec(`"overrides":{"image":{"allowed":true,"registries":["harbor.example.com/team"]},`+
+		`"resources":{"max":{"cpu":"8","memory":"32Gi","ephemeral-storage":"100Gi"},"gpuCounts":[0,1,4,8]}},`, `,"workspaceStorage":"off"`)
+	if w := rig.serveAs("user-1", RoleDefault, http.MethodPost, "/v1/templates", `{"name":"bounded",`+valid+`}`); w.Code != http.StatusCreated {
+		t.Fatalf("create with overrides = %d: %s", w.Code, w.Body.String())
+	}
+	got := stored()
+	if got == nil || got.Image == nil || !got.Image.Allowed || !slices.Equal(got.Image.Registries, []string{"harbor.example.com/team"}) ||
+		got.Resources == nil || !slices.Equal(got.Resources.GPUCounts, []int32{0, 1, 4, 8}) || len(got.Resources.Max) != 3 {
+		t.Fatalf("stored overrides = %+v", got)
+	}
+	for name, want := range map[corev1.ResourceName]string{corev1.ResourceCPU: "8", corev1.ResourceMemory: "32Gi", corev1.ResourceEphemeralStorage: "100Gi"} {
+		if q := got.Resources.Max[name]; q.Cmp(resource.MustParse(want)) != 0 {
+			t.Fatalf("stored max %s = %s, want %s", name, q.String(), want)
+		}
+	}
+
+	path := "/v1/templates/admitted/bounded"
+	if w := rig.serveAs("user-1", RoleDefault, http.MethodPut, path, `{`+fieldSpec(`"overrides":{"resources":{"gpuCounts":[1]}},`, "")+`}`); w.Code != http.StatusOK {
+		t.Fatalf("update with overrides = %d: %s", w.Code, w.Body.String())
+	}
+	if got := stored(); got == nil || got.Image != nil || got.Resources == nil || !slices.Equal(got.Resources.GPUCounts, []int32{1}) || len(got.Resources.Max) != 0 {
+		t.Fatalf("overrides after the update = %+v", got)
+	}
+	if w := rig.serveAs("user-1", RoleDefault, http.MethodPut, path, `{`+templateSpec+`}`); w.Code != http.StatusOK || stored() != nil {
+		t.Fatalf("update without overrides = %d, stored %+v: %s", w.Code, stored(), w.Body.String())
+	}
+
+	for name, overrides := range map[string]string{
+		"an empty registry":          `{"image":{"allowed":true,"registries":[""]}}`,
+		"a registry with a blank":    `{"image":{"allowed":true,"registries":["harbor.example.com/a b"]}}`,
+		"a max of another resource":  `{"resources":{"max":{"amd.com/gpu":"8"}}}`,
+		"a max of zero":              `{"resources":{"max":{"cpu":"0"}}}`,
+		"a negative max":             `{"resources":{"max":{"memory":"-1Gi"}}}`,
+		"a max that is no quantity":  `{"resources":{"max":{"cpu":"lots"}}}`,
+		"a negative GPU count":       `{"resources":{"gpuCounts":[1,-1]}}`,
+		"a GPU count that is a word": `{"resources":{"gpuCounts":["one"]}}`,
+		"a GPU count above 64":       `{"resources":{"gpuCounts":[1,65]}}`,
+	} {
+		spec := fieldSpec(`"overrides":`+overrides+`,`, "")
+		for _, path := range []string{"/v1/templates", "/v1/templates/stream"} {
+			w := rig.serveAs("user-1", RoleDefault, http.MethodPost, path, `{"name":"bad",`+spec+`}`)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
+				t.Fatalf("POST %s with %s = %d: %s", path, name, w.Code, w.Body.String())
+			}
+		}
+		w := rig.serveAs("user-1", RoleDefault, http.MethodPut, path, `{`+spec+`}`)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
+			t.Fatalf("PUT with %s = %d: %s", name, w.Code, w.Body.String())
+		}
+	}
+	if rig.templateExists(t, "admitted", "bad") || stored() != nil {
+		t.Fatal("refused overrides were stored")
+	}
+}
+
+// TestTemplateGPUCount checks that the template API stores a spec.gpu.count
+// from 0 to grant.MaxClusterPodGPUs and answers 400 for a larger and for a
+// negative one.
+func TestTemplateGPUCount(t *testing.T) {
+	rig := workspaceRig(t)
+	gpu := func(count int) string { return fieldSpec(fmt.Sprintf(`"gpu":{"count":%d},`, count), "") }
+	if w := rig.serveAs("user-1", RoleDefault, http.MethodPost, "/v1/templates", `{"name":"gpus",`+gpu(grant.MaxClusterPodGPUs)+`}`); w.Code != http.StatusCreated {
+		t.Fatalf("create with %d GPUs = %d: %s", grant.MaxClusterPodGPUs, w.Code, w.Body.String())
+	}
+	if w := rig.serveAs("user-1", RoleDefault, http.MethodPost, "/v1/templates", `{"name":"no-gpu",`+gpu(0)+`}`); w.Code != http.StatusCreated {
+		t.Fatalf("create with 0 GPUs = %d: %s", w.Code, w.Body.String())
+	}
+	for _, count := range []int{grant.MaxClusterPodGPUs + 1, math.MaxInt32, -1, math.MinInt32} {
+		for _, path := range []string{"/v1/templates", "/v1/templates/stream"} {
+			w := rig.serveAs("user-1", RoleDefault, http.MethodPost, path, `{"name":"bad",`+gpu(count)+`}`)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
+				t.Fatalf("POST %s with %d GPUs = %d: %s", path, count, w.Code, w.Body.String())
+			}
+		}
+		w := rig.serveAs("user-1", RoleDefault, http.MethodPut, "/v1/templates/admitted/gpus", `{`+gpu(count)+`}`)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
+			t.Fatalf("PUT with %d GPUs = %d: %s", count, w.Code, w.Body.String())
+		}
+	}
+	var ci runtimev1alpha1.CodeInterpreter
+	if err := rig.k8s.Get(context.Background(), ctrlclient.ObjectKey{Namespace: "admitted", Name: "gpus"}, &ci); err != nil {
+		t.Fatal(err)
+	}
+	if rig.templateExists(t, "admitted", "bad") || ci.Spec.GPU == nil || ci.Spec.GPU.Count != grant.MaxClusterPodGPUs {
+		t.Fatalf("stored gpu = %+v", ci.Spec.GPU)
 	}
 }
 
