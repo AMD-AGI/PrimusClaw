@@ -663,7 +663,8 @@ directory only you can enter).
   dialog (below). Elsewhere (no tmux pane, `terminal_answer = false`, another tool, a pane too small for that dialog) the hook waits, the card keeps all its
   options, and the card says the terminal asks only once it is answered or its time is up. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
   or the end of the main conversation's turn withdraws only the main conversation's own cards, never a subagent's. A
-  subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, by the end of the conversation, or
+  subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, when the conversation stops the subagent
+  (`TaskStop`, after which Claude Code runs no `SubagentStop`), by the end of the conversation, or
   after the hour. A connector that installed the approval hooks earlier adds the `SubagentStop` hook itself on its next start.
 - **What a card offers.** A command, an edit or another tool: *Yes*, *No*, *No, and stop*, and, when Claude Code suggests an
   allow rule for it, *Always allow this session: <rule>* (never written to a settings file; a rule too long to name is not offered).
@@ -682,8 +683,12 @@ directory only you can enter).
   been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
   waiting, without waiting for the call to finish. So it is when its dialog was one of a queue and the next place of that queue
   shows another request's (`1 of 2`, then another at `2 of 2`); when Claude Code shows no such count, or the count was not read
-  while its dialog was up, the card stays until the call's own events. A screen that cannot be read, another view or any other
-  dialog changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits.
+  while its dialog was up, the card stays until the call's own events. A released request whose dialog was never seen, only
+  another's while it waited (its subagent was stopped by a key before its turn came), is withdrawn once the empty input box has shown
+  for 8 seconds.
+  A screen that cannot be read, another view or any other
+  dialog changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits,
+  nor a `!` command that runs in the foreground, since Claude Code keeps its dialogs back until it is done.
   A dialog too tall for its pane is not recognised, so its card ends only with the call's own events.
 - **The prompt still on the terminal's screen.** Claude Code takes the hook's decision and closes its own dialog. When a card is answered
   on the phone and the dialog is still on the screen a moment later (a hard prompt bypass mode keeps, for one), and the
@@ -691,8 +696,8 @@ directory only you can enter).
   went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure). It
   does so only for a `Bash` command, only for *Yes* (once, also when you chose *Always allow this session*) or *No*, only in a pane that
   tmux proves runs the process that asked (found through the hook's own process, not the session registry), and only when the screen
-  shows the permission prompt for exactly that request: its title (a subagent's names its agent), the whole command and nothing else of
-  its own, the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number
+  shows the permission prompt for exactly that request: its title (a subagent's names its agent, by its type or by the name it was given), its description, the whole command and
+  nothing else of its own (what stands under the command, between it and the question, is Claude Code's reason for asking), the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number
   (an option a narrow pane wraps onto a second row is read whole).
   A released request (a subagent's, above) has no hook to take the answer, so the key is the only way it is applied, and it waits
   for its turn: while its dialog is queued behind another's or another view is open, while the input box holds unsent text,

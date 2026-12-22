@@ -14,7 +14,7 @@
  * be answered in the terminal):
  *  - the tool is `Bash` (the one prompt whose screen is recorded and matched here), the answer is *allow once* or *deny*;
  *  - the process is in a tmux pane that this user's tmux server proves runs it (terminal-input.ts `findPane`);
- *  - the prompt on the screen is a permission prompt for a Bash command: its title (`Bash command`, with `· from the <type> agent` for
+ *  - the prompt on the screen is a permission prompt for a Bash command: its title (`Bash command`, with `· from the <name> agent` for
  *    a subagent's, and not for the main conversation's), the command it shows (all of it, whitespace aside) and nothing else of the
  *    request's own are the pending request's, and no other Bash request that may have its prompt in that pane (pending, still opening,
  *    answered a moment ago, or dropped - timed out, its hook gone, its session closed, or answered here with its prompt left on the screen -
@@ -39,8 +39,9 @@
  * be covered by a menu that text opened (`@`, `/`), be scrolled by copy mode, have text being written on it, or not be read whole
  * for a while (a window made small). So the pane is looked at again, about every 2 s and every 5 s after half a minute, until its
  * prompt is the one shown and can be answered, the request ends, or its card's time is up; the person is told once when it has
- * waited 10 s. A newer request in the pane does not hold it back when its prompt can be told apart by its command and agent; one
- * that cannot (`ambiguous`, on two reads) means no key, and is the one doubt that ends the wait.
+ * waited 10 s. A newer request in the pane does not hold it back when its prompt can be told apart (another command, or one of the
+ * conversation's and one of a subagent's); one that cannot (`ambiguous`, on two reads) means no key, and is the one doubt that ends
+ * the wait.
  *
  * It never types anything but that one digit, never into a pane it did not prove, never twice for one request.
  *
@@ -48,7 +49,7 @@
  * connector restart forgets them.
  */
 import { randomUUID } from "node:crypto";
-import { aboveBoxFooter, dialogOnScreen, idleScreen, normalScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
+import { aboveBoxFooter, dialogOnScreen, idleScreen, inputBox, normalScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
 import { errMessage } from "./util.js";
 
 const SGR_RE = /\x1b\[[0-9;:]*m/g;
@@ -91,7 +92,8 @@ const OPTION_RE = /^(\s*(?:[❯>]\s*)?)(\d{1,2})(\.\s+)(\S.*?)\s*$/;
 // (from 2.1.354 the title's row may carry a hint and the place in the queue at its right: `ctrl+x r to report unwanted prompt · 1 of 2`,
 // cut short on a narrow terminal)
 const TITLE_RE = /^\s*(Bash command)(?: · from the (\S.*?) agent)?(?:\s{2,}\S.*?)?\s*$/;
-const DASHED_RE = /^\s*╌{4,}\s*$/;
+// (Claude Code draws it from the first column; whatever a request says is indented, measured on 2.1.355)
+const DASHED_RE = /^╌{4,}$/;
 const RULE_RE = /^\s*─{8,}(?: +\S.*? +─+)?\s*$/;
 // (`Esc to cancel · Tab to amend` up to 2.1.325, `tab to amend · esc to cancel` from 2.1.354)
 const FOOTER_RE = /esc to cancel/i;
@@ -195,21 +197,26 @@ function promptAt(lines: string[], footer: number): ParsedPrompt | null {
   return { title, body: bodyOf(lines.slice(t + 1, question)), ...chosen, ...(place ? { queue: { at: Number(place[1]), of: Number(place[2]) } } : {}) };
 }
 
+/** A row Claude Code adds to a dialog, left of where a command stands: a reason, a notice, a tip. */
+const NOTE_RE = /^ ?(?:[│⚠]|Tip:)/i;
+
 /**
- * The request's own lines of what stands between a prompt's title and its question. The command is between the first and the last
- * dashed rule, where a command of several rows (several lines, or one the pane is too narrow for) has each of them after a box
- * character. Outside the rules that character marks a reason Claude Code gives for asking (`│ Dangerous rm operation ...`), and `⚠` a
- * notice of its own (`⚠ Claude Code will automatically block this request in 1:59`): neither is the request.
+ * The request's own lines of what stands between a prompt's title and its question. The command stands between two dashed rules, where
+ * one of several rows (several lines, or one the pane is too narrow for) has each of them after a box character; its description
+ * stands above them, a tip perhaps before it. Below them stand only the reasons Claude Code gives for asking (`│ Dangerous rm
+ * operation ...`, some with no mark: `This shell -c script runs rm and could not be checked`, measured on 2.1.355) and its notices
+ * (`⚠ Claude Code will automatically block this request in 1:59`): nothing there is the request's.
+ *
+ * The rules are told by their column, as a command can have such a line of its own, and what is under it is still the command. Where
+ * there are not exactly two, every row (a rule too) is the request's but Claude Code's marked ones: at worst the prompt matches nothing.
  */
 function bodyOf(between: string[]): string[] {
+  const own = (rows: string[]) => rows.filter((l) => l.trim() !== "" && !NOTE_RE.test(l));
   const rules = between.flatMap((l, k) => (DASHED_RE.test(l) ? [k] : []));
-  const first = rules[0] ?? between.length;
-  const last = rules.at(-1) ?? -1;
-  return between.flatMap((l, k) => {
-    if (l.trim() === "" || DASHED_RE.test(l)) return [];
-    if (k > first && k < last) return [l.replace(/^\s*│ ?/, "")];
-    return /^\s*(?:[│⚠]|Tip:)/i.test(l) ? [] : [l];
-  });
+  if (rules.length !== 2) return own(between);
+  const [first, last] = rules as [number, number];
+  const command = between.slice(first + 1, last).map((l) => l.replace(/^ │ ?/, ""));
+  return [...own(between.slice(0, first)), ...command.filter((l) => l.trim() !== "")];
 }
 
 /** What a `Bash` prompt says where the request gave no description. */
@@ -220,6 +227,9 @@ const stripWs = (s: string): string => s.replace(/\s+/g, "");
 /**
  * Whether `p` is the prompt for `req`; why not otherwise, and whether it is nevertheless this request's own prompt (it shows its
  * command) that cannot be told for sure: a doubt worth saying, unlike another command's prompt. Only a Bash command is matched.
+ *
+ * The title says that a subagent asks, not which: one that was given a name has that name there, whatever its type, while its hooks
+ * carry only the type (measured on 2.1.355). So two subagents' requests for the same command are never told apart by it.
  */
 export function promptIs(p: ParsedPrompt, req: PromptRequest): { ok: true } | { ok: false; why: string; ours: boolean } {
   if (req.tool !== "Bash") return { ok: false, why: "tool_not_supported", ours: false };
@@ -233,12 +243,7 @@ export function promptIs(p: ParsedPrompt, req: PromptRequest): { ok: true } | { 
   const at = shown.indexOf(cmd);
   // (a command the prompt shows cut short, or changed at its end, is still this request's prompt: it starts as this command does)
   if (at < 0) return { ok: false, why: "command", ours: shown.includes(cmd.slice(0, Math.min(cmd.length, 24))) };
-  const from = t[2] ?? null;
-  if (req.sub) {
-    if (from === null || (req.agentType !== null && from !== req.agentType)) return { ok: false, why: "agent", ours: true };
-  } else if (from !== null) {
-    return { ok: false, why: "agent", ours: true };
-  }
+  if (req.sub !== (t[2] !== undefined)) return { ok: false, why: "agent", ours: true };
   const rest = shown.slice(0, at) + shown.slice(at + cmd.length);
   // (a request with no description is shown with Claude Code's own words for one, measured on 2.1.354)
   const described = typeof req.input.description === "string" ? stripWs(req.input.description) : "";
@@ -285,7 +290,8 @@ export function readScreen(screen: string, req: PromptRequest, answer: ScreenAns
     return mine.ours ? { kind: "unsure", why: mine.why } : { kind: "unrelated" };
   }
   if (prompt.blocked) return { kind: "blocked" };
-  // The same prompt for two pending requests (the same command from the same agent twice): which one is on the screen is not known.
+  // The same prompt for two pending requests (the same command twice, from the conversation or from subagents): which one is on the
+  // screen is not known.
   if (others.some((o) => promptIs(prompt, o).ok)) return { kind: "unsure", why: "ambiguous" };
   if (prompt.amending) return { kind: "unsure", why: "amending" };
   const option = optionFor(prompt, answer);
@@ -331,16 +337,22 @@ export interface WaitTiming {
   sayAfterMs: number;
   /** A prompt seen before is gone once the normal screen has shown for this long, over two reads. */
   goneMs: number;
+  /**
+   * One that waited behind another dialog and was never seen itself is not coming any more once the normal screen has shown for this
+   * long: it is drawn as soon as the one before it goes. Of one with no dialog before it nothing is concluded.
+   */
+  neverMs: number;
 }
 
-export const WAIT_TIMING: WaitTiming = { pollMs: 2_000, slowPollMs: 5_000, slowAfterMs: 30_000, sayAfterMs: 10_000, goneMs: 1_000 };
+export const WAIT_TIMING: WaitTiming = { pollMs: 2_000, slowPollMs: 5_000, slowAfterMs: 30_000, sayAfterMs: 10_000, goneMs: 1_000, neverMs: 8_000 };
 
 /** A request released to the terminal (approvals.ts): its hook is gone, and its prompt is drawn there, or waits behind another. */
 export interface ReleasedWait {
   /** Why there is nothing to wait for any more: the request ended by an event, or its card's time is up; null while there is. */
   over(): "ended" | "expired" | null;
-  /** Whether its prompt was already seen on the screen. */
+  /** Whether its prompt was already seen on the screen, and whether another's was while it waited. */
   seen: boolean;
+  behind: boolean;
   /** Said once, when the answer has waited {@link WaitTiming.sayAfterMs}. */
   waiting(why: "input_not_empty" | "not_on_screen"): void;
 }
@@ -378,6 +390,8 @@ export interface ScreenAnswererDeps {
 /** What a waiting answer has seen so far. */
 interface Waited {
   seen: boolean;
+  /** Whether another dialog was seen while this one waited. */
+  behind: boolean;
   /** Since when the normal screen has shown, without a break. */
   normalSince: number | null;
   /** Whether the last read could not tell this request's prompt from another's: final once a second read cannot either. */
@@ -427,7 +441,7 @@ export class ScreenAnswerer {
   private async waitFor(job: AnswerJob, wait: ReleasedWait, key: string, pane: PaneRef, tmux: TmuxRunner): Promise<AnswerResult> {
     const t = this.waitTiming;
     const start = this.now();
-    const state: Waited = { seen: wait.seen, normalSince: null, ambiguous: false, blocked: false };
+    const state: Waited = { seen: wait.seen, behind: wait.behind, normalSince: null, ambiguous: false, blocked: false };
     let told = false;
     for (;;) {
       const over = wait.over();
@@ -450,16 +464,18 @@ export class ScreenAnswerer {
     if (first === null) return null;
     state.blocked = aboveBoxFooter(first) >= 0;
     if (normalScreen(first)) {
-      // Text in the box may have a menu over a question that still waits: the question is gone only when the box is empty.
+      // Text in the box may have a menu over a question that still waits: the question is gone only when the box is empty (and no `!`
+      // command runs, which keeps it back).
       if (!idleScreen(first)) {
-        state.blocked = true;
+        state.blocked = inputBox(first) !== "empty";
         state.normalSince = null;
         return null;
       }
-      // Seen before and gone now: it was answered at the terminal.
-      if (!state.seen) return null;
+      // Seen before and gone now: it was answered at the terminal. Behind another that is gone, and not drawn: it ended before its turn
+      // came (its subagent was stopped).
+      if (!state.seen && !state.behind) return null;
       state.normalSince ??= this.now();
-      return this.now() - state.normalSince >= this.waitTiming.goneMs ? { result: "cleared" } : null;
+      return this.now() - state.normalSince >= (state.seen ? this.waitTiming.goneMs : this.waitTiming.neverMs) ? { result: "cleared" } : null;
     }
     state.normalSince = null;
     if (job.changed(pane)) return null;
@@ -467,6 +483,7 @@ export class ScreenAnswerer {
     const ambiguous = seen.kind === "unsure" && seen.why === "ambiguous";
     const again = ambiguous && state.ambiguous;
     state.ambiguous = ambiguous;
+    if ((seen.kind === "other" || seen.kind === "unrelated") && parsePrompt(first)) state.behind = true;
     if (seen.kind === "unsure" && seen.why === "amending") state.blocked = true;
     if (seen.kind === "blocked" || seen.kind === "match" || (seen.kind === "unsure" && OWN_DOUBTS.includes(seen.why))) state.seen = true;
     if (again) return { result: "unsure", why: "ambiguous" };
