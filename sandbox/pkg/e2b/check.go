@@ -70,7 +70,7 @@ const avoidNodesMetadata = metadataPrefix + "avoid-nodes"
 const pendingTimeoutMetadata = metadataPrefix + "pending-timeout"
 
 // workspaceMetadata selects the SaFE workspace of an identity-key sandbox.
-const workspaceMetadata = metadataPrefix + "workspace"
+const workspaceMetadata = grant.WorkspaceMetadataKey
 
 // privilegedMetadata "true" requests a privileged sandbox for an identity-key create.
 const privilegedMetadata = metadataPrefix + "privileged"
@@ -109,8 +109,8 @@ const asyncMetadata = grant.AsyncMetadataKey
 
 // Workload priority range SaFE admits, and the priority of a template that sets none.
 const (
-	minWorkloadPriority     int64 = 0
-	maxWorkloadPriority     int64 = 2
+	minWorkloadPriority           = grant.MinWorkloadPriority
+	maxWorkloadPriority           = grant.MaxWorkloadPriority
 	defaultWorkloadPriority int64 = 1
 )
 

@@ -14,7 +14,9 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,8 +30,11 @@ const (
 	// OwnerTemplatesID is the grant id label of the CodeInterpreters
 	// registered from the owner policy rather than for one grant.
 	OwnerTemplatesID = "e2b-owner-templates"
-	// OwnerKeyLabel marks a SandboxGrant that holds one owner's quota for identity keys.
+	// OwnerKeyLabel marks a SandboxGrant that holds the sandboxes one owner creates with identity keys.
 	OwnerKeyLabel = "agent-sandbox.io/owner-key"
+	// OwnerAdminAnnotation is "true" on the owner record and on the grants of an account that
+	// is a system-admin, and "false" on the grants of any other account.
+	OwnerAdminAnnotation = "agent-sandbox.io/owner-admin"
 	// ownerAppRunID prefixes the shared template names used by identity keys.
 	ownerAppRunID = "e2b"
 	// ownerTemplatesID owns the CodeInterpreters registered from the owner policy.
@@ -40,16 +45,29 @@ const (
 	defaultOwnerRole = "e2b"
 )
 
-// OwnerQuota is the per-owner cap for sandboxes created with an identity key.
+// Workload priority range of a sandbox.
+const (
+	MinWorkloadPriority int64 = 0
+	MaxWorkloadPriority int64 = 2
+)
+
+// OwnerQuota is what the owner policy gives one account in one workspace.
 // MaxSandboxes and MaxGPUs of -1 are unlimited. MaxSandboxSeconds of 0 is unlimited.
-// Owner records carry no GPU-hour budget. A field left out of the policy JSON
-// takes its value from a base quota: the built-in quota for default and admin,
-// and the default or admin quota of the user for an owners entry.
+// MaxPriority is the highest Workload priority of a sandbox. MaxCPU, MaxMemory and
+// MaxEphemeralStorage are the most one sandbox may be sized to; a nil one leaves
+// the size to the template. Owner records carry no GPU-hour budget. A field left
+// out of the policy JSON takes its value from a base quota: the built-in quota for
+// default and admin, the default or admin quota of the user for an owners entry,
+// and the top-level quota of the user for a field of a workspace section.
 type OwnerQuota struct {
-	MaxSandboxes      int32 `json:"maxSandboxes"`
-	MaxGPUs           int32 `json:"maxGpus"`
-	MaxSandboxSeconds int64 `json:"maxSandboxSeconds"`
-	absent            quotaFields
+	MaxSandboxes        int32              `json:"maxSandboxes"`
+	MaxGPUs             int32              `json:"maxGpus"`
+	MaxSandboxSeconds   int64              `json:"maxSandboxSeconds"`
+	MaxPriority         *int64             `json:"maxPriority,omitempty"`
+	MaxCPU              *resource.Quantity `json:"maxCpu,omitempty"`
+	MaxMemory           *resource.Quantity `json:"maxMemory,omitempty"`
+	MaxEphemeralStorage *resource.Quantity `json:"maxEphemeralStorage,omitempty"`
+	absent              quotaFields
 }
 
 // quotaFields is a set of OwnerQuota fields.
@@ -64,14 +82,19 @@ const (
 // UnmarshalJSON decodes a quota and records the fields that are absent.
 func (q *OwnerQuota) UnmarshalJSON(b []byte) error {
 	var raw struct {
-		MaxSandboxes      *int32 `json:"maxSandboxes"`
-		MaxGPUs           *int32 `json:"maxGpus"`
-		MaxSandboxSeconds *int64 `json:"maxSandboxSeconds"`
+		MaxSandboxes        *int32             `json:"maxSandboxes"`
+		MaxGPUs             *int32             `json:"maxGpus"`
+		MaxSandboxSeconds   *int64             `json:"maxSandboxSeconds"`
+		MaxPriority         *int64             `json:"maxPriority"`
+		MaxCPU              *resource.Quantity `json:"maxCpu"`
+		MaxMemory           *resource.Quantity `json:"maxMemory"`
+		MaxEphemeralStorage *resource.Quantity `json:"maxEphemeralStorage"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
 	}
-	*q = OwnerQuota{}
+	*q = OwnerQuota{MaxPriority: raw.MaxPriority, MaxCPU: raw.MaxCPU, MaxMemory: raw.MaxMemory,
+		MaxEphemeralStorage: raw.MaxEphemeralStorage}
 	if raw.MaxSandboxes != nil {
 		q.MaxSandboxes = *raw.MaxSandboxes
 	} else {
@@ -90,9 +113,48 @@ func (q *OwnerQuota) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// LimitsSize reports whether q sets a max size of one sandbox.
+func (q OwnerQuota) LimitsSize() bool {
+	return q.MaxCPU != nil || q.MaxMemory != nil || q.MaxEphemeralStorage != nil
+}
+
+// CheckSize refuses with 403 resources_not_allowed a pod whose cpu, memory or
+// ephemeral-storage in size is above the max q sets for it.
+func (q OwnerQuota) CheckSize(size corev1.ResourceList) error {
+	for _, item := range []struct {
+		name corev1.ResourceName
+		max  *resource.Quantity
+	}{
+		{corev1.ResourceCPU, q.MaxCPU},
+		{corev1.ResourceMemory, q.MaxMemory},
+		{corev1.ResourceEphemeralStorage, q.MaxEphemeralStorage},
+	} {
+		asked, ok := size[item.name]
+		if item.max == nil || !ok || asked.Cmp(*item.max) <= 0 {
+			continue
+		}
+		return opErr(http.StatusForbidden, "resources_not_allowed",
+			string(item.name)+" "+asked.String()+" exceeds the account max "+item.max.String())
+	}
+	return nil
+}
+
 // over returns q with its absent fields taken from base.
 func (q OwnerQuota) over(base OwnerQuota) OwnerQuota {
-	out := OwnerQuota{MaxSandboxes: q.MaxSandboxes, MaxGPUs: q.MaxGPUs, MaxSandboxSeconds: q.MaxSandboxSeconds}
+	out := OwnerQuota{MaxSandboxes: q.MaxSandboxes, MaxGPUs: q.MaxGPUs, MaxSandboxSeconds: q.MaxSandboxSeconds,
+		MaxPriority: q.MaxPriority, MaxCPU: q.MaxCPU, MaxMemory: q.MaxMemory, MaxEphemeralStorage: q.MaxEphemeralStorage}
+	if out.MaxPriority == nil {
+		out.MaxPriority = base.MaxPriority
+	}
+	if out.MaxCPU == nil {
+		out.MaxCPU = base.MaxCPU
+	}
+	if out.MaxMemory == nil {
+		out.MaxMemory = base.MaxMemory
+	}
+	if out.MaxEphemeralStorage == nil {
+		out.MaxEphemeralStorage = base.MaxEphemeralStorage
+	}
 	if q.absent&quotaSandboxes != 0 {
 		out.MaxSandboxes = base.MaxSandboxes
 	}
@@ -114,22 +176,34 @@ var (
 // OwnerPolicy is the quota and template set for identity keys.
 // Default applies to users and Admin to system-admin. Owners maps a user id to a
 // quota that replaces both; its absent fields come from the quota of the user's role.
+// Workspaces maps a workspace to the quotas of the sandboxes that run in it.
 type OwnerPolicy struct {
-	Role      string                `json:"role"`
-	Templates []TemplateRequest     `json:"templates"`
-	Default   *OwnerQuota           `json:"default,omitempty"`
-	Admin     *OwnerQuota           `json:"admin,omitempty"`
-	Owners    map[string]OwnerQuota `json:"owners"`
+	Role       string                     `json:"role"`
+	Templates  []TemplateRequest          `json:"templates"`
+	Default    *OwnerQuota                `json:"default,omitempty"`
+	Admin      *OwnerQuota                `json:"admin,omitempty"`
+	Owners     map[string]OwnerQuota      `json:"owners"`
+	Workspaces map[string]WorkspaceQuotas `json:"workspaces,omitempty"`
+}
+
+// WorkspaceQuotas is the section of one workspace in the owner policy. Each of its
+// quotas is read over the top-level quota of the user: Default for users, Admin for
+// system-admin, and the Owners entry of the user over either.
+type WorkspaceQuotas struct {
+	Default *OwnerQuota           `json:"default,omitempty"`
+	Admin   *OwnerQuota           `json:"admin,omitempty"`
+	Owners  map[string]OwnerQuota `json:"owners,omitempty"`
 }
 
 // ownerConfig is the resolved policy used to build owner quota records.
 type ownerConfig struct {
-	role      string
-	roleSpec  []string
-	templates []runtimev1alpha1.GrantTemplate
-	quota     OwnerQuota
-	admin     OwnerQuota
-	owners    map[string]OwnerQuota
+	role       string
+	roleSpec   []string
+	templates  []runtimev1alpha1.GrantTemplate
+	quota      OwnerQuota
+	admin      OwnerQuota
+	owners     map[string]OwnerQuota
+	workspaces map[string]WorkspaceQuotas
 }
 
 // OwnerPolicyFromEnv reads E2B_OWNER_POLICY, or the file named by E2B_OWNER_POLICY_FILE.
@@ -219,6 +293,10 @@ func (s *Service) prepareOwnerPolicy(ctx context.Context, p OwnerPolicy) (*owner
 			return nil, opErr(http.StatusBadRequest, "invalid_owner_policy", "owner "+id+" quota is invalid")
 		}
 	}
+	workspaces, err := workspaceQuotas(p.Workspaces)
+	if err != nil {
+		return nil, err
+	}
 	quota, admin := defaultUserQuota, defaultAdminQuota
 	if p.Default != nil {
 		quota = p.Default.over(defaultUserQuota)
@@ -259,7 +337,34 @@ func (s *Service) prepareOwnerPolicy(ctx context.Context, p OwnerPolicy) (*owner
 	for id, q := range p.Owners {
 		owners[id] = q
 	}
-	return &ownerConfig{role: role, roleSpec: roles[role].Templates, templates: stored, quota: quota, admin: admin, owners: owners}, nil
+	return &ownerConfig{role: role, roleSpec: roles[role].Templates, templates: stored, quota: quota, admin: admin,
+		owners: owners, workspaces: workspaces}, nil
+}
+
+// workspaceQuotas returns a copy of the workspace sections of a policy, and refuses a section
+// without a workspace name, an owners entry without a user id and an invalid quota.
+func workspaceQuotas(sections map[string]WorkspaceQuotas) (map[string]WorkspaceQuotas, error) {
+	out := make(map[string]WorkspaceQuotas, len(sections))
+	for workspace, section := range sections {
+		invalid := opErr(http.StatusBadRequest, "invalid_owner_policy", "workspace "+workspace+" quota is invalid")
+		if workspace == "" {
+			return nil, invalid
+		}
+		for _, q := range []*OwnerQuota{section.Default, section.Admin} {
+			if q != nil && !validQuota(*q) {
+				return nil, invalid
+			}
+		}
+		owners := make(map[string]OwnerQuota, len(section.Owners))
+		for id, q := range section.Owners {
+			if id == "" || !validQuota(q) {
+				return nil, invalid
+			}
+			owners[id] = q
+		}
+		out[workspace] = WorkspaceQuotas{Default: section.Default, Admin: section.Admin, Owners: owners}
+	}
+	return out, nil
 }
 
 // ownerTemplateCI returns the CodeInterpreter when it exists and is owned by
@@ -318,8 +423,20 @@ func (s *Service) checkOwnerRole(ctx context.Context, role string) error {
 	return nil
 }
 
+// validQuota reports whether the counts, the lifetime, the priority and the sizes of q are in range.
 func validQuota(q OwnerQuota) bool {
-	return q.MaxSandboxes >= -1 && q.MaxGPUs >= -1 && q.MaxSandboxSeconds >= 0
+	if q.MaxSandboxes < -1 || q.MaxGPUs < -1 || q.MaxSandboxSeconds < 0 {
+		return false
+	}
+	if p := q.MaxPriority; p != nil && (*p < MinWorkloadPriority || *p > MaxWorkloadPriority) {
+		return false
+	}
+	for _, size := range []*resource.Quantity{q.MaxCPU, q.MaxMemory, q.MaxEphemeralStorage} {
+		if size != nil && size.Sign() <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // OwnerRole returns the role used by identity keys, or "" while no owner policy is applied.
@@ -336,8 +453,10 @@ func OwnerGrantName(userID string) string {
 	return "owner-" + hex.EncodeToString(sum[:])[:24]
 }
 
-// EnsureOwner returns the owner quota record of userID, creating it on first use
-// and updating its caps when the policy or the admin role changed.
+// EnsureOwner returns the owner record of userID, creating it on first use and
+// updating it when the templates of the policy or the admin role changed. The
+// record carries no caps: the quota of the account is read from the owner policy
+// for the workspace of each sandbox.
 func (s *Service) EnsureOwner(ctx context.Context, userID, userName string, admin bool) (string, error) {
 	if err := s.OwnerReady(); err != nil {
 		return "", err
@@ -347,10 +466,10 @@ func (s *Service) EnsureOwner(ctx context.Context, userID, userName string, admi
 		return "", opErr(http.StatusUnauthorized, "invalid_key", "key has no subject")
 	}
 	name := OwnerGrantName(userID)
-	want := cfg.spec(userID, userName, admin, s.now())
+	want := cfg.spec(userID, userName, s.now())
 	g, err := s.get(ctx, name)
 	if IsReason(err, "grant_not_found") {
-		g, err = s.createOwner(ctx, name, want)
+		g, err = s.createOwner(ctx, name, want, admin)
 	}
 	if err != nil {
 		return "", err
@@ -361,8 +480,8 @@ func (s *Service) EnsureOwner(ctx context.Context, userID, userName string, admi
 	if err := usable(g, s.now()); err != nil {
 		return "", err
 	}
-	if !ownerSpecMatches(g.Spec, want) {
-		if err := s.updateOwner(ctx, name, want); err != nil {
+	if !ownerSpecMatches(g.Spec, want) || (g.Annotations[OwnerAdminAnnotation] == "true") != admin {
+		if err := s.updateOwner(ctx, name, want, admin); err != nil {
 			return "", err
 		}
 	}
@@ -392,11 +511,9 @@ func (s *Service) OwnerRecord(ctx context.Context, userID string) (string, error
 	return name, nil
 }
 
-// spec builds the owner record spec for userID from the policy.
-// A per-owner quota wins over the admin quota, which wins over the default.
-// Fields absent from the per-owner quota come from the admin or default quota.
-func (c *ownerConfig) spec(userID, userName string, admin bool, now time.Time) runtimev1alpha1.SandboxGrantSpec {
-	q := c.quotaFor(userID, admin)
+// spec builds the owner record spec for userID from the policy. Its role and its
+// lifetime are unlimited.
+func (c *ownerConfig) spec(userID, userName string, now time.Time) runtimev1alpha1.SandboxGrantSpec {
 	templates := make([]runtimev1alpha1.GrantTemplate, len(c.templates))
 	for i := range c.templates {
 		c.templates[i].DeepCopyInto(&templates[i])
@@ -409,17 +526,16 @@ func (c *ownerConfig) spec(userID, userName string, admin bool, now time.Time) r
 		},
 		Roles: map[string]runtimev1alpha1.GrantRole{c.role: {
 			Templates:    append([]string(nil), c.roleSpec...),
-			MaxSandboxes: q.MaxSandboxes,
-			MaxGPUs:      q.MaxGPUs,
+			MaxSandboxes: -1,
+			MaxGPUs:      -1,
 		}},
-		Templates:         templates,
-		MaxSandboxSeconds: q.MaxSandboxSeconds,
-		ExpiresAt:         expiresAtTime(now.Add(ownerRecordLifetime)),
+		Templates: templates,
+		ExpiresAt: expiresAtTime(now.Add(ownerRecordLifetime)),
 	}
 }
 
 // createOwner creates an active owner record. A concurrent create returns the existing one.
-func (s *Service) createOwner(ctx context.Context, name string, spec runtimev1alpha1.SandboxGrantSpec) (*runtimev1alpha1.SandboxGrant, error) {
+func (s *Service) createOwner(ctx context.Context, name string, spec runtimev1alpha1.SandboxGrantSpec, admin bool) (*runtimev1alpha1.SandboxGrant, error) {
 	obj := &runtimev1alpha1.SandboxGrant{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -427,6 +543,9 @@ func (s *Service) createOwner(ctx context.Context, name string, spec runtimev1al
 			Labels:    map[string]string{OwnerKeyLabel: "true"},
 		},
 		Spec: spec,
+	}
+	if admin {
+		obj.Annotations = map[string]string{OwnerAdminAnnotation: "true"}
 	}
 	if err := s.client.Create(ctx, obj); err != nil {
 		if apierrors.IsAlreadyExists(err) {
@@ -446,8 +565,8 @@ func (s *Service) createOwner(ctx context.Context, name string, spec runtimev1al
 	return s.get(ctx, name)
 }
 
-// updateOwner replaces the caps, templates, and user name of an owner record.
-func (s *Service) updateOwner(ctx context.Context, name string, want runtimev1alpha1.SandboxGrantSpec) error {
+// updateOwner replaces the caps, templates, user name and admin mark of an owner record.
+func (s *Service) updateOwner(ctx context.Context, name string, want runtimev1alpha1.SandboxGrantSpec, admin bool) error {
 	err := s.rewrite(name, func() error {
 		current, err := s.get(ctx, name)
 		if err != nil {
@@ -457,6 +576,13 @@ func (s *Service) updateOwner(ctx context.Context, name string, want runtimev1al
 		current.Spec.Roles = want.Roles
 		current.Spec.Templates = want.Templates
 		current.Spec.MaxSandboxSeconds = want.MaxSandboxSeconds
+		delete(current.Annotations, OwnerAdminAnnotation)
+		if admin {
+			if current.Annotations == nil {
+				current.Annotations = map[string]string{}
+			}
+			current.Annotations[OwnerAdminAnnotation] = "true"
+		}
 		return s.client.Update(ctx, current)
 	})
 	if _, ok := err.(*OpError); ok {

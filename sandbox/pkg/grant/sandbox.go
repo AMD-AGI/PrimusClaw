@@ -28,7 +28,9 @@ type BeginRequest struct {
 	Alias      string
 	TemplateID string
 	Namespace  string
-	GPUs       int32
+	// Workspace is the SaFE workspace the sandbox runs in.
+	Workspace string
+	GPUs      int32
 	// Resources is the size a create overrode; nil keeps the template size.
 	Resources         *runtimev1alpha1.SandboxResources
 	TimeoutSec        int64
@@ -144,7 +146,7 @@ func (s *Service) BeginSandbox(ctx context.Context, req BeginRequest) (runtimev1
 			return runtimev1alpha1.GrantSandboxRef{}, refused
 		}
 		account := *req.Account
-		if account.Sandboxes, account.GPUs, err = s.accountHeld(ctx, userID, req.GrantID); err != nil {
+		if account.Sandboxes, account.GPUs, err = s.accountHeld(ctx, userID, req.GrantID, account.scope); err != nil {
 			return runtimev1alpha1.GrantSandboxRef{}, err
 		}
 		req.Account = &account
@@ -480,18 +482,39 @@ func (s *Service) SandboxByID(ctx context.Context, sandboxID string) (OwnedSandb
 // ownedSandbox is the sandbox ref of the grant g with what g says about it.
 func ownedSandbox(g *runtimev1alpha1.SandboxGrant, ref runtimev1alpha1.GrantSandboxRef) OwnedSandbox {
 	return OwnedSandbox{GrantID: g.Name, UserID: g.Spec.Owner.UserID, MaxSandboxSeconds: g.Spec.MaxSandboxSeconds,
-		SandboxKey: g.Spec.SandboxKey != nil, Ref: ref}
+		SandboxKey: g.Spec.SandboxKey != nil, Owner: g.Labels[OwnerKeyLabel] == "true",
+		OwnerAdmin: g.Annotations[OwnerAdminAnnotation] == "true", Workspace: SandboxWorkspace(g, ref), Ref: ref}
 }
 
 // OwnedSandbox is a sandbox ref with the grant and owner it is charged to.
 // MaxSandboxSeconds is the lifetime cap of that grant; zero is unlimited.
-// SandboxKey is true when that grant is the record of a sandbox key.
+// SandboxKey is true when that grant is the record of a sandbox key. Owner is true when it is
+// an owner record, and OwnerAdmin when that grant records its account as a system-admin.
+// Workspace is the workspace the sandbox runs in, as SandboxWorkspace reads it.
 type OwnedSandbox struct {
 	GrantID           string
 	UserID            string
 	MaxSandboxSeconds int64
 	SandboxKey        bool
+	Owner             bool
+	OwnerAdmin        bool
+	Workspace         string
 	Ref               runtimev1alpha1.GrantSandboxRef
+}
+
+// RoleSandbox returns the sandbox sandboxID of the record grantID with what the record says
+// about it, when the sandbox belongs to role. Other roles are not found.
+func (s *Service) RoleSandbox(ctx context.Context, grantID, role, sandboxID string) (OwnedSandbox, error) {
+	g, err := s.get(ctx, grantID)
+	if err != nil {
+		return OwnedSandbox{}, err
+	}
+	for _, ref := range g.Status.Sandboxes {
+		if ref.ID == sandboxID && ref.Role == role {
+			return ownedSandbox(g, ref), nil
+		}
+	}
+	return OwnedSandbox{}, opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 }
 
 // FindSandbox returns the sandbox and its grant from any grant.
@@ -755,6 +778,7 @@ func beginOne(g *runtimev1alpha1.SandboxGrant, req BeginRequest, now time.Time) 
 		Alias:             req.Alias,
 		TemplateID:        req.TemplateID,
 		Namespace:         req.Namespace,
+		Workspace:         req.Workspace,
 		State:             runtimev1alpha1.SandboxPending,
 		TimeoutSec:        req.TimeoutSec,
 		PendingTimeoutSec: req.PendingTimeoutSec,

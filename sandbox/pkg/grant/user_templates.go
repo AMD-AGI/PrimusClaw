@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -62,6 +63,32 @@ func TemplateMountPaths(tmpl *runtimev1alpha1.CodeInterpreterSandboxTemplate) []
 // TemplateNotFound is the 404 error for a template id that names no usable template.
 func TemplateNotFound(name string) error {
 	return opErr(http.StatusNotFound, "template_not_found", "template "+strconv.Quote(name)+" not found")
+}
+
+// TemplateSize returns the cpu, memory and ephemeral-storage a sandbox of the
+// template name is given: the limit of each, else the request. A resource the
+// template does not set is left out. A missing template is 404.
+func (s *Service) TemplateSize(ctx context.Context, name string) (corev1.ResourceList, error) {
+	ci := &runtimev1alpha1.CodeInterpreter{}
+	err := s.reader.Get(ctx, types.NamespacedName{Namespace: s.namespace, Name: name}, ci)
+	if apierrors.IsNotFound(err) {
+		return nil, TemplateNotFound(name)
+	}
+	if err != nil {
+		return nil, opWrap(http.StatusServiceUnavailable, "template_unavailable", "template is temporarily unreadable", err)
+	}
+	size := corev1.ResourceList{}
+	if ci.Spec.Template == nil {
+		return size, nil
+	}
+	for _, list := range []corev1.ResourceList{ci.Spec.Template.Resources.Requests, ci.Spec.Template.Resources.Limits} {
+		for _, name := range sizedResources {
+			if q, ok := list[name]; ok {
+				size[name] = q.DeepCopy()
+			}
+		}
+	}
+	return size, nil
 }
 
 // UserTemplate reads the user template name from the grant namespace. A missing

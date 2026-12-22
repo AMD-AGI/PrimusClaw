@@ -131,6 +131,22 @@ release version, and its `appVersion` stays `latest`.
   key is deleted once it holds no sandbox and the Workloads of its sandboxes are gone. The `SandboxGrant` CRD gains `spec.sandboxKey` and `placingUntil` on a sandbox of
   `status.sandboxes`: apply `sandbox/deploy/crds/runtime/` before the new control plane, and add `/ext/v1/keys` to the paths
   of the public Ingress.
+- Agent Sandbox: the owner policy holds the quota of an account for every sandbox of the account, whichever key created it:
+  its SaFE API key, its sandbox keys and the keys of the Claw grants it owns. The sandboxes and GPUs of those grants count in
+  the account total, and a Claw grant carries the label `agent-sandbox.io/sandbox-key-account` and, in the annotation
+  `agent-sandbox.io/owner-admin`, whether its account is a `system-admin`. A quota gains `maxPriority`,
+  `maxCpu`, `maxMemory` and `maxEphemeralStorage`, and the policy gains `workspaces`: a section per SaFE workspace with its own
+  `default`, `admin` and `owners`, read over the top-level quotas field by field. A workspace with a section counts the
+  sandboxes and GPUs of the account in that workspace against the quota of the section; the workspaces without a section count
+  together against the top-level quota. Every create and every extension, with any of the keys, stays within the max lifetime
+  the account has in the workspace of the sandbox; a create whose priority, asked for or set by its template, is above
+  `maxPriority` returns `403 priority_not_allowed`, and one that states no priority runs at `1`, or at `maxPriority` when that
+  is lower; a create whose pod is above the max cpu, memory or pod storage returns `403 resources_not_allowed`. The caps of a sandbox key and of a Claw grant,
+  and the GPU-hour budget of a grant, apply as before, within the quota of the account. The owner record of an account
+  (`owner-...`) carries no caps: the quota is read from the policy at each request. The `SandboxGrant` CRD gains `workspace`
+  on a sandbox of `status.sandboxes`: apply `sandbox/deploy/crds/runtime/` before the new control plane. A sandbox recorded
+  without it counts in the workspace its `agent-sandbox.io/workspace` metadata names when a SaFE API key created it, in the
+  workspace of its sandbox key, and otherwise with the workspaces without a section. See `sandbox/docs/E2B.md`, "Quotas".
 - Agent Sandbox: a user template sets `spec.overrides` (`image.allowed`, `image.registries`, `resources.max`,
   `resources.gpuCounts`), and a create on it with a SaFE API key or a sandbox key replaces the image and resources within
   them, with `image` and `resources` in the REST body or metadata `agent-sandbox.io/image` and `agent-sandbox.io/resources`

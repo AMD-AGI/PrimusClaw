@@ -86,7 +86,8 @@ controlplane:
     # /v1/admin/owner-policy/templates, which rewrites the ConfigMap.
     # The policy role must match the role of existing owner records.
     # A quota field left out keeps the built-in value; one left out of an owners
-    # entry comes from the default or admin quota of that user.
+    # entry comes from the default or admin quota of that user. A workspaces
+    # entry holds the quotas of one workspace (docs/E2B.md, "Quotas").
     # On an upstream-only Router behind router.upstreamIngress with
     # router.config.enableAuth, introspectUrl and tokenUrl that are both empty
     # are https://<router.upstreamIngress.host>/oauth/introspect and

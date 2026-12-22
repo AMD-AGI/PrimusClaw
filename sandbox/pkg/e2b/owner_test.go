@@ -333,8 +333,13 @@ func TestOwnerRecordFollowsPolicy(t *testing.T) {
 	if err := cl.Get(ctx, types.NamespacedName{Name: grant.OwnerGrantName("u-2"), Namespace: "agent-sandbox-system"}, &g); err != nil {
 		t.Fatal(err)
 	}
-	if g.Spec.Roles["e2b"].MaxSandboxes != 5 || g.Spec.MaxSandboxSeconds != 600 || g.Status.Usage["e2b"].Sandboxes != 1 {
+	// The record carries no caps: the quota is read from the policy.
+	if g.Spec.Roles["e2b"].MaxSandboxes != -1 || g.Spec.MaxSandboxSeconds != 0 || g.Status.Usage["e2b"].Sandboxes != 1 {
 		t.Fatalf("owner record = %+v %+v", g.Spec, g.Status.Usage)
+	}
+	usage, err := plane.grants.AccountUsage(ctx, "u-2", false, "lab", "")
+	if err != nil || usage == nil || usage.Quota.MaxSandboxes != 5 || usage.Quota.MaxGPUs != 16 || usage.Sandboxes != 1 {
+		t.Fatalf("account usage = %+v (%v)", usage, err)
 	}
 }
 
@@ -656,7 +661,7 @@ func TestPartialQuotasInheritByRole(t *testing.T) {
 		"ak-admin": {Subject: "u-9", Roles: []string{"system-admin"}},
 		"ak-root":  {Subject: "u-8", Roles: []string{"system-admin"}},
 	}}
-	plane, _, cl := ownerPlane(t, ids, *policy)
+	plane, _, _ := ownerPlane(t, ids, *policy)
 	ctx := context.Background()
 	lab := map[string]string{workspaceMetadata: "lab"}
 	for _, key := range []string{"ak-alice", "ak-bob", "ak-admin", "ak-root"} {
@@ -670,9 +675,16 @@ func TestPartialQuotasInheritByRole(t *testing.T) {
 		"u-9": {-1, -1, 86400},
 		"u-8": {-1, 16, 86400},
 	} {
-		g := ownerRecord(t, cl, user)
-		role := g.Spec.Roles["e2b"]
-		if got := [3]int64{int64(role.MaxSandboxes), int64(role.MaxGPUs), g.Spec.MaxSandboxSeconds}; got != want {
+		admin := user == "u-9" || user == "u-8"
+		got := [3]int64{-1, -1, plane.grants.AccountLifetimeCap(user, admin, "lab")}
+		usage, err := plane.grants.AccountUsage(ctx, user, admin, "lab", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if usage != nil {
+			got[0], got[1] = int64(usage.Quota.MaxSandboxes), int64(usage.Quota.MaxGPUs)
+		}
+		if got != want {
 			t.Fatalf("%s quota = %v, want %v", user, got, want)
 		}
 	}
