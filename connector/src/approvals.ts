@@ -13,6 +13,20 @@
  * puts it to the owner as a card on a session of its own at Claw (origin `terminal_hook`, one per conversation) and gives the
  * owner's choice back to the hook.
  *
+ * A subagent's request (its hook carries an `agent_id`) is different: measured on 2.1.354 and 2.1.355, its dialog appears only once
+ * the hook has exited without a decision, and what a hook that detached (`async`) prints later is ignored. So a subagent's `Bash`
+ * request whose terminal is a tmux pane the connector proved (with `terminal_answer` on) is *released*: the card goes out, offering
+ * only *Yes* and *No*, and the hook is answered at once with no decision, so the dialog opens in the terminal too. The request stays
+ * pending without its hook; the first answer counts, and a card's answer is the one key pressed on that pane (terminal-answer.ts),
+ * once the prompt is the one shown there and the input box is empty. Where a subagent's request cannot be released (no tmux pane,
+ * the setting off, another tool) the hook is held as for any other, and the request says `terminal_asks: "after_answer"`: the
+ * terminal asks only once the card is answered or its time is up. A request a subagent raised names its type (`asked_by`).
+ *
+ * An answer given at the terminal is also seen on its screen. While a `Bash` request of Claude Code's with a known pane is pending,
+ * the pane is read every 2 s: once its prompt has been seen there and then two reads at least a second apart show the input box and
+ * no dialog, the request is over (`moved_on`) and its card withdrawn, without waiting for the call to finish. A screen that cannot
+ * be read, another view or another request's dialog settles nothing.
+ *
  * Claude Code does not tell a waiting hook that the terminal answered first (it lets it run on, and ignores what it prints
  * later); it stops it (SIGTERM) when the answer interrupts the turn, and when the hook's own `timeout` is up, which leaves the dialog
  * on the screen and nobody having answered. So the same program also runs, without holding anything
@@ -56,10 +70,10 @@ import {
 import { lastInputMs as ttyLastInputMs } from "./codex-terminal.js";
 import { boundedInput, type OfferedOption } from "./permissions.js";
 import { REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_TERMINAL_PROMPT, REMOTE_EVENT_TERMINAL_TURN_END, turnAsksPerson } from "./protocol.js";
-import { redactDeep } from "./redact.js";
+import { redactDeep, redactText } from "./redact.js";
 import { EDIT_TOOLS, oneLine, toolTitle } from "./tool-title.js";
-import { type AnswerJob, type AnswerResult, type PromptRequest, type ScreenAnswer } from "./terminal-answer.js";
-import type { PaneRef } from "./terminal-input.js";
+import { type AnswerJob, type AnswerResult, parsePrompt, promptIs, type PromptRequest, type ScreenAnswer, WAIT_TIMING } from "./terminal-answer.js";
+import { normalScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
 import { turnOrigin, type TurnOrigin } from "./turn-origin.js";
 
 export { toolTitle };
@@ -118,6 +132,10 @@ export const MAX_QUESTION_OPTIONS = 4;
  * approved at the terminal, so nothing can be approved that the owner was not shown. Well inside one event's limit.
  */
 export const CARD_INPUT_MAX = 12 * 1024;
+/** The most of a subagent's type a request's `asked_by` carries. */
+export const ASKED_BY_MAX = 80;
+/** How often the panes of the pending requests are read for an answer given at the terminal. */
+export const PANE_WATCH_MS = 2_000;
 /** The longest option name the wire carries whole (`OfferedOption.name`). */
 export const OPTION_NAME_MAX = 200;
 export const TOO_LONG_NOTE = "Too long to show in full here: it can only be turned down from the phone; approve it at the terminal.";
@@ -380,6 +398,13 @@ export interface BrokerDeps {
     pane(p: { configDir: string; pid: number }): AnswerJob["pane"];
     answer(job: AnswerJob): Promise<AnswerResult>;
   };
+  /**
+   * The cards of released requests, kept on disk while they are out: no hook waits for them, so a connector that ends without
+   * settling them leaves them to its next run to close (session-store.ts `takePending`).
+   */
+  remember?: { add(sessionId: string, actionId: string): void; remove(sessionId: string, actionId: string): void };
+  /** How often the panes are read (default {@link PANE_WATCH_MS}). */
+  watchMs?: number;
 }
 
 /**
@@ -484,11 +509,36 @@ interface Pending {
   pane: AnswerJob["pane"] | null;
   /** Where its prompt can be, for the requests that may be mistaken for one another on a screen. */
   spot: Spot;
+  /** The pane, once its lookup has found it: what is read for an answer given at the terminal. */
+  found: { pane: PaneRef; tmux: TmuxRunner } | null;
+  /** Whether its prompt was seen on that screen, and since when the normal screen has shown there since (null: it does not). */
+  seen: boolean;
+  normalSince: number | null;
+  /** Its hook was answered with no decision so that the terminal asks too: the hook's going says nothing, and only a key answers it. */
+  released: boolean;
   mapping: Mapping;
   cards: Card[];
   reply: (r: ConnectorReply) => void;
   timer: NodeJS.Timeout;
 }
+
+/** A released request whose card was answered and whose key is still to be pressed: its events still end it. */
+interface Waiting {
+  ref: string;
+  sessionId: string;
+  actionId: string;
+  answer: ScreenAnswer;
+  agentId: string | null;
+  tool: string;
+  input: string;
+  ended: boolean;
+}
+
+/** A released request's card: *Yes* and *No* only, as a key can give them (no rule for the session, no stop). */
+const releasedCards = (m: Mapping): Mapping => ({
+  cards: m.cards.map((c) => ({ ...c, options: c.options.filter((o) => o.optionId === "allow" || o.optionId === "deny") })),
+  decide: (chosen) => m.decide(chosen),
+});
 
 /** Canonical JSON, to tell whether a later event is about the same call. */
 const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (isObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
@@ -538,6 +588,10 @@ export class ApprovalBroker {
    */
   private readonly lingering = new Set<{ ref: string; agentId: string | null; tool: string; input: string; req: PromptRequest; spot: Spot }>();
   private readonly byAction = new Map<string, Pending>();
+  /** Released requests whose card was answered and whose key waits for its prompt (terminal-answer.ts). */
+  private readonly waiting = new Set<Waiting>();
+  private watcher: NodeJS.Timeout | null = null;
+  private looking = false;
   /** Claw sessions this connector opened for terminal conversations, by conversation id. */
   private readonly sessions = new Map<string, string>();
   private readonly owned = new Set<string>();
@@ -561,16 +615,16 @@ export class ApprovalBroker {
   /** Whether a Claw session is one of these (its commands come here, not to an agent). */
   owns(sessionId: string): boolean { return this.owned.has(sessionId); }
 
-  get size(): number { return this.pending.size; }
+  get size(): number { return this.pending.size + [...this.waiting].filter((w) => !w.ended).length; }
 
   /**
-   * A hook asks. `reply` is called exactly once. `configDir` is the Claude config directory (or, for Codex, `CODEX_HOME`) the hook
+   * A hook asks. `reply` is called exactly once (and returns false when the hook was no longer there to hear it). `configDir` is the Claude config directory (or, for Codex, `CODEX_HOME`) the hook
    * was installed for, which says which agent the conversation belongs to.
    */
-  async ask(raw: Record<string, unknown>, configDir: string, reply: (r: ConnectorReply) => void, agent: "claude" | "codex" = "claude", pid?: number): Promise<() => void> {
+  async ask(raw: Record<string, unknown>, configDir: string, reply: (r: ConnectorReply) => unknown, agent: "claude" | "codex" = "claude", pid?: number): Promise<() => void> {
     const askedAt = this.now();
     let done = false;
-    const once = (r: ConnectorReply) => { if (!done) { done = true; reply(r); } };
+    const once = (r: ConnectorReply) => { if (done) return true; done = true; return reply(r) !== false; };
     const e = parsePermissionEvent(raw);
     if (!e) { once({ v: 1, decision: null, why: "not_a_permission_request" }); return () => {}; }
     // Where its prompt can be: for a Claude Code hook that named its process, the pane found now, while that process is alive (it is what
@@ -608,7 +662,8 @@ export class ApprovalBroker {
     // with the card (answerScreen).
     const screen = agent === "claude" && e.tool_name === "Bash"
       ? { req: { tool: "Bash", input: e.tool_input, agentType: agentId ? (e.agent_type ?? null) : null, sub: agentId !== null }, pane: lookup, spot } : null;
-    return this.put({ agent, configDir, ref: e.session_id, cwd: e.cwd, tool: e.tool_name, input: canon(e.tool_input), toolUseId: null, agentId, screen, mapping, askedAt, waitMs: this.d.ttlMs }, once, () => done);
+    const askedBy = agentId && e.agent_type ? oneLine(redactText(e.agent_type).text, ASKED_BY_MAX) : "";
+    return this.put({ agent, configDir, ref: e.session_id, cwd: e.cwd, tool: e.tool_name, input: canon(e.tool_input), toolUseId: null, agentId, askedBy, screen, mapping, askedAt, waitMs: this.d.ttlMs }, once, () => done);
   }
 
   /**
@@ -618,7 +673,7 @@ export class ApprovalBroker {
   async askCursor(raw: Record<string, unknown>, configDir: string, holdMs: number, reply: (r: ConnectorReply) => void): Promise<() => void> {
     const askedAt = this.now();
     let done = false;
-    const once = (r: ConnectorReply) => { if (!done) { done = true; reply(r); } };
+    const once = (r: ConnectorReply) => { if (done) return true; done = true; reply(r); return true; };
     const e = parseCursorEvent(raw);
     if (!e) { once({ v: 1, decision: null, why: "not_a_cursor_request" }); return () => {}; }
     const rules = (this.d.cursorRules ?? loadCursorRules)(configDir, e.workspaceRoots);
@@ -630,22 +685,25 @@ export class ApprovalBroker {
     const waitMs = holdMs >= CURSOR_HOLD_MIN_S * 1000 && holdMs <= CURSOR_HOLD_MAX_S * 1000
       ? Math.min(Math.round(holdMs), this.d.ttlMs)
       : Math.min(CURSOR_HOLD_DEFAULT_S * 1000, this.d.ttlMs);
-    return this.put({ agent: "cursor", configDir, ref: e.ref, cwd: e.cwd, tool, input, toolUseId: e.toolUseId, agentId: null, screen: null, mapping, askedAt, waitMs }, once, () => done);
+    return this.put({ agent: "cursor", configDir, ref: e.ref, cwd: e.cwd, tool, input, toolUseId: e.toolUseId, agentId: null, askedBy: "", screen: null, mapping, askedAt, waitMs }, once, () => done);
   }
 
   /** Open (or find) the conversation's Claw session, put the request's cards on it and wait for them to be settled. */
   private async put(
-    q: { agent: HookAgent; configDir: string; ref: string; cwd: string; tool: string; input: string; toolUseId: string | null; agentId: string | null; screen: { req: PromptRequest; pane: AnswerJob["pane"] | null; spot: Spot } | null; mapping: Mapping; askedAt: number; waitMs: number },
-    once: (r: ConnectorReply) => void, isDone: () => boolean,
+    q: { agent: HookAgent; configDir: string; ref: string; cwd: string; tool: string; input: string; toolUseId: string | null; agentId: string | null; askedBy: string; screen: { req: PromptRequest; pane: AnswerJob["pane"] | null; spot: Spot } | null; mapping: Mapping; askedAt: number; waitMs: number },
+    once: (r: ConnectorReply) => boolean, isDone: () => boolean,
   ): Promise<() => void> {
-    const { mapping } = q;
     // The conversation is at work again (a background task woke it): an end said before is not the end any more.
     this.dropEnding(q.ref, "asked");
     const title = oneLine(path.basename(q.cwd), 80) || q.cwd;
     // (its prompt may be on the screen while Claw opens the session: it is counted from now until its card is pending)
     const flight = q.screen ? { ref: q.ref, req: q.screen.req, spot: q.screen.spot } : null;
     if (flight) this.inFlight.add(flight);
-    const opened = await this.d.openSession({ agent: q.agent, configDir: q.configDir, ref: q.ref, cwd: q.cwd, title }).catch((err: unknown) => ({ refused: `open_failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200) })).finally(() => { if (flight) this.inFlight.delete(flight); });
+    const opened = await this.d.openSession({ agent: q.agent, configDir: q.configDir, ref: q.ref, cwd: q.cwd, title }).catch((err: unknown) => ({ refused: `open_failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200) }));
+    // (a subagent's pane is waited for, while the request still counts as in flight: it is released only with one that was proved while
+    // its hook was alive)
+    const found = q.agentId !== null && q.screen?.pane && !("refused" in opened) && !isDone() ? await q.screen.pane : null;
+    if (flight) this.inFlight.delete(flight);
     if ("refused" in opened) {
       this.d.audit("approval_not_sent", { ref: q.ref, tool: q.tool, reason: opened.refused });
       once({ v: 1, decision: null, why: opened.refused });
@@ -654,11 +712,18 @@ export class ApprovalBroker {
     if (isDone()) return () => {};
     const sid = opened.sessionId;
     this.started(sid, q.ref, title, q.agent, q.cwd);
+    // A subagent's Bash request with a proven pane: the terminal is to ask it too, which it does only once the hook has exited.
+    const release = q.agentId !== null && found?.ok === true;
+    const mapping = release ? releasedCards(q.mapping) : q.mapping;
     const p: Pending = {
       id: randomUUID(), ref: q.ref, sessionId: sid, tool: q.tool, input: q.input, toolUseId: q.toolUseId, askedAt: q.askedAt, waitMs: q.waitMs, agentId: q.agentId, mapping,
       promptReq: q.screen?.req ?? null,
       pane: q.screen?.pane ?? null,
       spot: q.screen?.spot ?? { key: null },
+      found: found?.ok ? { pane: found.pane, tmux: found.tmux } : null,
+      seen: false,
+      normalSince: null,
+      released: false,
       cards: mapping.cards.map((spec) => ({ actionId: randomUUID(), spec, chosen: null })),
       reply: once,
       // (the time counts from the hook's ask, not from here: Claw may have taken a while to open the session, and the hook's own clock
@@ -667,6 +732,7 @@ export class ApprovalBroker {
     };
     p.timer.unref?.();
     this.pending.set(p.id, p);
+    if (!found) void q.screen?.pane?.then((r) => { if (r.ok) { p.found = { pane: r.pane, tmux: r.tmux }; this.watch(); } });
     for (const c of p.cards) {
       this.byAction.set(c.actionId, p);
       this.d.emit(sid, "permissionRequest", {
@@ -676,12 +742,72 @@ export class ApprovalBroker {
         ...(q.agent === "cursor" ? { terminal_asks: "after_card" } : {}),
         // Codex shows its own prompt once the owner types at the terminal (approval-hook.ts), not as soon as it asks.
         ...(q.agent === "codex" ? { terminal_asks: "on_input" } : {}),
+        // Claude Code shows a subagent's dialog only once its hook has exited: a hook held for it keeps the terminal waiting.
+        ...(q.agent === "claude" && q.agentId !== null && !release ? { terminal_asks: "after_answer" } : {}),
+        ...(q.askedBy ? { asked_by: q.askedBy } : {}),
         ...(c.spec.questionCount ? { question_index: c.spec.questionIndex, question_count: c.spec.questionCount } : {}),
       });
     }
     this.d.audit("approval_requested", { session_id: sid, ref: q.ref, agent: q.agent, tool: q.tool, ...(q.agentId ? { agent_id: q.agentId } : {}), actions: p.cards.map((c) => c.actionId) });
-    // The hook went away: stopped by Claude Code (or Codex), or given back to the terminal.
-    return () => this.hookGone(p);
+    if (release) {
+      p.released = true;
+      for (const c of p.cards) this.d.remember?.add(sid, c.actionId);
+      if (once({ v: 1, decision: null, why: "released" })) {
+        this.d.audit("approval_released", { session_id: sid, ref: q.ref, actions: p.cards.map((c) => c.actionId) });
+      } else {
+        // (the hook had gone before it could be told: nothing opened the dialog, and the card ends as any whose hook went)
+        this.hookGone(p);
+      }
+    }
+    if (p.found) this.watch();
+    // The hook went away: stopped by Claude Code (or Codex), or given back to the terminal. A released one was let go by us.
+    return () => { if (!p.released) this.hookGone(p); };
+  }
+
+  /** Read the panes of the pending requests every so often, while there are any. */
+  private watch(): void {
+    if (this.watcher || !this.d.screenAnswer) return;
+    this.watcher = setInterval(() => { void this.lookAtPanes(); }, this.d.watchMs ?? PANE_WATCH_MS);
+    this.watcher.unref?.();
+  }
+
+  private unwatch(): void {
+    if (this.watcher) clearInterval(this.watcher);
+    this.watcher = null;
+  }
+
+  /**
+   * One look for answers given at the terminal: each pane with a pending Bash request is read once. A request whose prompt was seen
+   * there, and whose pane then shows the normal screen on two reads at least {@link WAIT_TIMING.goneMs} apart, is over.
+   */
+  async lookAtPanes(): Promise<void> {
+    if (this.looking) return;
+    this.looking = true;
+    try {
+      const panes = new Map<string, Pending[]>();
+      for (const p of this.pending.values()) {
+        if (!p.found || !p.promptReq) continue;
+        const key = paneKey(p.found.pane);
+        panes.set(key, [...(panes.get(key) ?? []), p]);
+      }
+      if (!panes.size) { this.unwatch(); return; }
+      await Promise.all([...panes.values()].map(async (requests) => {
+        const { pane, tmux } = requests[0]!.found!;
+        let screen: string;
+        try { screen = await tmux.run(["capture-pane", "-p", "-J", "-t", pane.pane]); } catch { return; }
+        const prompt = parsePrompt(screen);
+        const normal = !prompt && normalScreen(screen);
+        for (const p of requests) {
+          if (this.pending.get(p.id) !== p) continue;
+          if (prompt && promptIs(prompt, p.promptReq!).ok) p.seen = true;
+          if (!normal || !p.seen) p.normalSince = null;
+          else if (p.normalSince === null) p.normalSince = this.now();
+          else if (this.now() - p.normalSince >= WAIT_TIMING.goneMs) this.settle(p, null, SETTLED_MOVED_ON, false, "screen_cleared");
+        }
+      }));
+    } finally {
+      this.looking = false;
+    }
   }
 
   /**
@@ -706,6 +832,8 @@ export class ApprovalBroker {
   cardOut(ref: string): boolean {
     const want = ref.toLowerCase();
     for (const p of this.pending.values()) if (p.ref.toLowerCase() === want) return true;
+    // (a released request's answer still waiting for its prompt: the question on the screen is not news)
+    for (const w of this.waiting) if (!w.ended && w.ref.toLowerCase() === want) return true;
     for (const [r, sid] of this.sessions) if (r.toLowerCase() === want && this.d.held?.(sid, REMOTE_EVENT_PERMISSION_RESOLVED)) return true;
     return false;
   }
@@ -751,6 +879,15 @@ export class ApprovalBroker {
     if (!answer) return;
     const { promptReq: req, pane } = p;
     const actionId = p.cards[0]!.actionId;
+    const held: Waiting | null = p.released
+      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, ended: false }
+      : null;
+    if (held) this.waiting.add(held);
+    const wait: AnswerJob["wait"] = held ? {
+      over: () => (held.ended ? "ended" : this.now() - p.askedAt >= p.waitMs ? "expired" : null),
+      seen: p.seen,
+      waiting: (why) => this.d.emit(p.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId, answer, result: "waiting", why }),
+    } : undefined;
     // The other Bash requests of that conversation, pending or whose card is not out yet, whatever their hook named, read when the screen
     // is: another request's prompt is not this one's, and the same prompt for two of them cannot be told apart.
     const mine = { ref: p.ref, req, spot: p.spot };
@@ -768,20 +905,24 @@ export class ApprovalBroker {
     const at = this.askSeq;
     // A newer ask that may run in that pane since the card was answered, or another conversation being the last to have asked there (the
     // session was changed under the same terminal by `/clear` or `/resume`): the screen may show a prompt of someone else's.
-    const changed = (pane: PaneRef) => this.askedSince(at, paneKey(pane)) || this.lastOn(paneKey(pane))?.ref !== p.ref;
-    void screen.answer({ requestId: p.id, actionId, req, answer, others, changed, pane }).then((r) => {
+    // (a released request's answer waits while others ask and are answered there: only another conversation holds it back, and a
+    // prompt that cannot be told from this one's is found among the others)
+    const changed = (pane: PaneRef) => (!held && this.askedSince(at, paneKey(pane))) || this.lastOn(paneKey(pane))?.ref !== p.ref;
+    void screen.answer({ requestId: p.id, actionId, req, answer, others, changed, pane, ...(wait ? { wait } : {}) }).then((r) => {
       // A read of that pane that shows no dialog at all: no dropped request has its prompt there any more.
       if (r.result === "cleared") void pane.then((f) => { if (f.ok) this.forgetLingering((l) => l.spot.key === paneKey(f.pane)); });
       // An answer that left its prompt on the screen (not matched for sure, or pressed and still there, or a key that could not be sent): that
       // request is no longer pending, but its prompt is still a competitor for the next card answered in that pane.
-      if (r.result === "unsure" || r.result === "still_showing" || r.result === "send_failed") this.linger(p);
-      if (r.result !== "answered" && r.result !== "still_showing" && r.result !== "unsure" && r.result !== "send_failed") return;
+      if (r.result === "unsure" || r.result === "still_showing" || r.result === "send_failed" || r.result === "not_applied") this.linger(p);
+      // (a connector that stopped has said what became of a waiting answer already)
+      if (held && !this.waiting.has(held)) return;
+      if (r.result !== "answered" && r.result !== "still_showing" && r.result !== "unsure" && r.result !== "send_failed" && r.result !== "not_applied") return;
       this.d.emit(p.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, {
         actionId, answer, result: r.result, ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}),
       });
     }, (err: unknown) => {
       this.d.audit("terminal_answer_error", { request: p.id, action_id: actionId, error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
-    }).finally(() => { this.answering.delete(mine); });
+    }).finally(() => { this.answering.delete(mine); if (held) this.waiting.delete(held); });
   }
 
   /** The conversation that asked last in a pane, when it is a different one from the next ask's there: it is remembered, newest by number. */
@@ -843,18 +984,23 @@ export class ApprovalBroker {
       // The call ran: someone allowed it at the terminal. A call's failure or refusal does not show that anyone answered (it may have been allowed
       // there and failed after, or failed or been refused by a rule or the auto mode classifier without anyone being asked, and the event does not
       // tell which), so only its success is told as an answer: the card says no more than that it no longer waits.
+      const answered = hit ? undefined : [...this.waiting].find((w) => !w.ended && w.ref === ref && w.agentId === who && w.tool === tool && w.input === input);
       if (hit) this.settle(hit, null, event === "PostToolUse" ? "terminal" : SETTLED_MOVED_ON);
+      else if (answered) answered.ended = true;
       // (a call's result, when no pending request is its: that of one dropped earlier, whose prompt is gone with it)
       else this.forgetLingering((l) => l.ref === ref && l.agentId === who && l.tool === tool && l.input === input, true);
     } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure") {
       for (const p of own) this.settle(p, null, SETTLED_MOVED_ON);
+      this.endWaiting((w) => w.ref === ref && w.agentId === who);
       this.forgetLingering((l) => l.ref === ref && l.agentId === who);
     } else if (event === "SubagentStop") {
       // Only a subagent's own request: the event of a stop that names none settles nothing.
       if (who !== null) for (const p of own) this.settle(p, null, SETTLED_MOVED_ON);
+      if (who !== null) this.endWaiting((w) => w.ref === ref && w.agentId === who);
       if (who !== null) this.forgetLingering((l) => l.ref === ref && l.agentId === who);
     } else if (event === "SessionEnd") {
       for (const p of mine) this.settle(p, null, "session_end");
+      this.endWaiting((w) => w.ref === ref);
       this.forgetLingering((l) => l.ref === ref);
     }
     if (event === "Stop" || event === "StopFailure" || event === "SessionEnd") {
@@ -1051,9 +1197,14 @@ export class ApprovalBroker {
     this.d.emit(sid, "session_closed", { reason: "terminal_ended" });
   }
 
+  private endWaiting(which: (w: Waiting) => boolean): void {
+    for (const w of this.waiting) if (which(w)) w.ended = true;
+  }
+
   /** A close from Claw: its waiting requests go back to the terminal, and the next request opens a session again. */
   close(sessionId: string): void {
     for (const p of [...this.pending.values()]) if (p.sessionId === sessionId) this.settle(p, null, "session_end", true);
+    this.endWaiting((w) => w.sessionId === sessionId);
     for (const [ref, sid] of this.sessions) if (sid === sessionId) this.sessions.delete(ref);
     this.owned.delete(sessionId);
     this.d.emit(sessionId, "session_closed", { reason: "closed" });
@@ -1065,6 +1216,13 @@ export class ApprovalBroker {
     this.lastOnPane.clear();
     this.lingering.clear();
     for (const p of [...this.pending.values()]) this.settle(p, null, "connector_restart");
+    // An answer still waiting for its prompt is lost with this run: said now, while it can still be sent.
+    for (const w of this.waiting) {
+      if (!w.ended) this.d.emit(w.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: w.actionId, answer: w.answer, result: "not_applied" });
+      w.ended = true;
+    }
+    this.waiting.clear();
+    this.unwatch();
     for (const e of this.endings.values()) { clearTimeout(e.timer); e.gone = { stopped: true }; }
     for (const e of this.opening) e.gone = { stopped: true };
     this.endings.clear();
@@ -1077,6 +1235,7 @@ export class ApprovalBroker {
     this.pending.delete(p.id);
     clearTimeout(p.timer);
     if (lingers) this.linger(p);
+    if (p.released) for (const c of p.cards) this.d.remember?.remove(p.sessionId, c.actionId);
     for (const c of p.cards) {
       if (c.chosen !== null) continue;
       this.byAction.delete(c.actionId);
@@ -1127,7 +1286,9 @@ export async function serveApprovals(stateDir: string, broker: ApprovalBroker, c
       if (msg.type !== "ask") { sock.destroy(); return; }
       const onReply = (r: ConnectorReply) => {
         gone = null;
-        if (!sock.destroyed) sock.end(`${JSON.stringify(r)}\n`);
+        if (sock.destroyed || !sock.writable) return false;
+        sock.end(`${JSON.stringify(r)}\n`);
+        return true;
       };
       const asked = msg.agent === "cursor"
         ? broker.askCursor(event, configDirOf(msg as Record<string, unknown>), Number(msg.hold_ms), onReply)

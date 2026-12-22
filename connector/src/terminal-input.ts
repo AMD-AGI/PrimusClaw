@@ -284,10 +284,41 @@ function onlyDim(line: string, cursorFirst = false): boolean {
 const DIALOG_RE = /(?:Esc to cancel|Enter to confirm|Enter to select|Tab to amend|Do you want to (?:proceed|make this edit|create)|Would you like to proceed|^\s*[❯>]?\s*\d+\.\s+(?:Yes|No)\b)/i;
 
 /**
- * Whether a question, a menu or a confirmation is on Claude Code's screen, or its input box is not (a permission question takes
- * the box's place while it asks): no key is sent then, as any key might answer it.
+ * What Claude Code writes under a question it draws above an input box that holds unsent text (measured on 2.1.354): the options
+ * have no marker, and a digit goes into the box. It can be answered only once the box is sent or cleared.
+ */
+const ABOVE_BOX_RE = /Send or clear your message to answer/i;
+/** How many lines above the box's top rule that footer is looked for in (a notice may stand between them). */
+const ABOVE_BOX_LINES = 4;
+
+/** The line of that footer, just above the input box; -1 when no question is drawn there. */
+export function aboveBoxFooter(screen: string): number {
+  const { plain, at, end } = boxOf(screen.replace(OSC_RE, ""));
+  if (at < 0 || end < 0) return -1;
+  for (let i = at - 2; i >= 0 && i >= at - 1 - ABOVE_BOX_LINES; i--) if (ABOVE_BOX_RE.test(plain[i]!)) return i;
+  return -1;
+}
+
+/**
+ * Whether a question, a menu or a confirmation is on Claude Code's screen: in place of its input box, below it, or above a box that
+ * holds unsent text.
  */
 export function dialogOnScreen(screen: string): boolean {
+  return dialogInPlace(screen) || aboveBoxFooter(screen) >= 0;
+}
+
+/** Whether the screen is Claude Code's normal one: its input box, and no question of any kind. */
+export function normalScreen(screen: string): boolean {
+  const { at, end } = boxOf(screen);
+  return at >= 0 && end >= 0 && !dialogOnScreen(screen);
+}
+
+/**
+ * Whether a question, a menu or a confirmation is where its keys would go: in place of the input box (a permission question takes
+ * the box's place while it asks) or below it: no key is sent then, as any key might answer it. A question drawn above a box that
+ * holds text is not one of these: the keys go to the box, which is what typing into it relies on ({@link TerminalInput.type}).
+ */
+function dialogInPlace(screen: string): boolean {
   const { plain, at, end } = boxOf(screen);
   if (at < 0 || end < 0) return plain.some((l) => DIALOG_RE.test(l));
   return plain.slice(end + 1).some((l) => DIALOG_RE.test(l));
@@ -327,10 +358,13 @@ export const DIALOG_SUMMARY_MAX = 100;
 export function dialogSummary(screen: string): string | null {
   if (!dialogOnScreen(screen)) return null;
   const { plain, at, end } = boxOf(screen.replace(OSC_RE, ""));
+  const above = dialogInPlace(screen) ? -1 : aboveBoxFooter(screen);
   const lines = plain.map((l) => l.replace(/^\s*[│|]\s?/, "").replace(/\s*│\s*$/, "").trim());
   // Where the question starts: below the input box when one is drawn, else below the last rule above its first question line.
   let from = 0;
-  if (at >= 0 && end >= 0) {
+  if (above >= 0) {
+    for (let i = above; i >= 0; i--) if (RULE_RE.test(lines[i]!)) { from = i + 1; break; }
+  } else if (at >= 0 && end >= 0) {
     from = end + 1;
   } else {
     const first = lines.findIndex((l) => DIALOG_RE.test(l));
@@ -682,7 +716,7 @@ export class TerminalInput {
         // (a question on the screen gets no key: its text is taken out once it is gone, if the box then holds exactly that)
         const by = Date.now() + CLEAR_WAIT_MS;
         let questioned = told;
-        while (dialogOnScreen(await this.screen()) && Date.now() < by && (await this.alive())) { questioned = true; await sleep(DIALOG_POLL_MS); }
+        while (dialogInPlace(await this.screen()) && Date.now() < by && (await this.alive())) { questioned = true; await sleep(DIALOG_POLL_MS); }
         // (after a question the box may hold anyone's paste: a collapsed one, which shows only its count of lines, is left)
         await this.clearOwn(text, !questioned);
       }
@@ -694,13 +728,13 @@ export class TerminalInput {
       for (;;) {
         await stillWanted();
         if (!(await this.alive())) throw new TerminalNotSubmitted("the terminal went away while a question was on the screen");
-        if (!dialogOnScreen(await this.screen())) return;
+        if (!dialogInPlace(await this.screen())) return;
         await sleep(DIALOG_POLL_MS);
       }
     };
     for (let typings = 1; ; typings++) {
       // (read once more right before the paste: a question on the screen now gets nothing at all until it is gone)
-      const waited = dialogOnScreen(await this.screen());
+      const waited = dialogInPlace(await this.screen());
       if (waited) await waitOutDialog();
       // (after a question, or to type again, the box is read anew: someone's text there is never pasted onto)
       if ((waited || typings > 1) && inputBox(await this.screen()) !== "empty") throw new TerminalNotSubmitted("the box is no longer empty");
@@ -713,7 +747,7 @@ export class TerminalInput {
       for (;;) {
         await stillWanted();
         const screen = await this.screen();
-        if (dialogOnScreen(screen)) { dialog = true; break; }
+        if (dialogInPlace(screen)) { dialog = true; break; }
         // (shown: the box holds text now, or holds exactly this text however it is drawn)
         const box = inputBox(screen);
         if (box === "typed" || enterGuard(screen, text) === null) break;
@@ -745,7 +779,7 @@ export class TerminalInput {
           // keys did not submit it: that is waited out and tried again.
           await sleep(this.settleMs);
           const after = await this.screen();
-          if (dialogOnScreen(after)) { if (++declined > MAX_TYPINGS) throw new TerminalNotSubmitted("a question took the Enter, again and again"); dialog = true; continue; }
+          if (dialogInPlace(after)) { if (++declined > MAX_TYPINGS) throw new TerminalNotSubmitted("a question took the Enter, again and again"); dialog = true; continue; }
           if (enterGuard(after, text) === null && !opts.submitted?.()) {
             // (given up with its text in the box, which was just read to hold exactly that: taken out, so that nothing reads it later as
             // someone typing and holds every later message behind it; a box holding anything else is left as it is)
@@ -754,7 +788,7 @@ export class TerminalInput {
           }
           return;
         }
-        if (dialogOnScreen(screen)) { dialog = true; continue; }
+        if (dialogInPlace(screen)) { dialog = true; continue; }
         // (the question took the text out of the box: typed again, unless the terminal already shows it submitted)
         if (told && inputBox(screen) === "empty" && typings < MAX_TYPINGS) {
           if (opts.submitted?.()) return;

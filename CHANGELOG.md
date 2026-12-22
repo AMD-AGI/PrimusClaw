@@ -867,6 +867,18 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Connector: a permission request that a Claude Code subagent raises shows in the terminal again while its card is out. Claude
+  Code (measured on 2.1.354 and 2.1.355) draws that dialog only once the approval hook has exited, so the terminal showed nothing
+  for as long as the card waited. A subagent's `Bash` request from a tmux pane (`terminal_answer` on) is now released: the card
+  offers *Yes* and *No*, the hook exits at once, and an answer on the card is applied by pressing that one key on the dialog, waiting
+  until it is that request's turn and the input box is empty (`terminal_prompt` results `waiting` and `not_applied`). Elsewhere the
+  hook waits as before and the card says the terminal asks only after it (`terminal_asks: "after_answer"`). The card's notice
+  names the subagent (`asked_by`). Claw words the new values; an older Claw reads `after_answer` as asking alongside, says nothing
+  of the new results and names no one.
+- Connector: a card is withdrawn a few seconds after its `Bash` request was answered at a tmux terminal, without waiting for the
+  command to finish. The prompt of Claude Code 2.1.354 (its `esc to cancel` footer in lower case) and one drawn above an input box
+  that holds text are read again, so a card's answer is no longer left unpressed there.
+
 - Claw, personal agent: the `claw` and `personal-agent-teams` images run on `node:26-bookworm-slim` at Node.js 26.15.1 (base
   digest `sha256:91800df0...`, it was 26.13.1), which fixes CVE-2026-143945, a memory corruption in `JSON.parse` of a malformed,
   deeply nested document in Node.js 26 up to 26.15.0. The Node.js advisory

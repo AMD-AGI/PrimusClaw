@@ -5,7 +5,7 @@
  * Answering the permission prompt that is on a terminal's screen when its card is answered on the phone.
  *
  * A card answered from the phone is given to the waiting hook (approvals.ts), and Claude Code takes the hook's decision and closes its
- * own dialog. When the dialog is still on the screen after that (a subagent's prompt, a hard prompt that bypass mode keeps), the person
+ * own dialog. When the dialog is still on the screen after that (a hard prompt that bypass mode keeps, for one), the person
  * who answered on the phone is left with a prompt on a terminal nobody looks at. This module reads the pane and, only when the screen
  * shows the permission prompt for exactly the request that was answered, presses the one key of the option the person chose, then
  * reads the screen again to see that the prompt went.
@@ -29,13 +29,20 @@
  *    session under the same terminal, after `/clear` or `/resume`, is not this request's screen).
  * After the key the screen is read again: the prompt gone is `answered`; still there is `still_showing` (never pressed again).
  *
+ * A request released to the terminal (approvals.ts: a subagent's, whose dialog Claude Code draws only once its hook has exited) has no
+ * hook to give the decision to, so this key is the only way its card's answer is applied. Its prompt may not be there yet (queued
+ * behind another's, another view open) or may stand above an input box that holds unsent text, where a digit goes into the box. So
+ * the pane is looked at again, about every 2 s and every 5 s after half a minute, until its prompt is the one shown and can be
+ * answered, the request ends, or its card's time is up; the person is told once when it has waited 10 s. A newer request in the pane
+ * does not hold it back when its prompt can be told apart by its command and agent; one that cannot means no key.
+ *
  * It never types anything but that one digit, never into a pane it did not prove, never twice for one request.
  *
  * Known limit: the requests that may still have a prompt on a screen are remembered in the connector's memory (approvals.ts), so a
  * connector restart forgets them.
  */
 import { randomUUID } from "node:crypto";
-import { dialogOnScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
+import { aboveBoxFooter, dialogOnScreen, normalScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
 import { errMessage } from "./util.js";
 
 const SGR_RE = /\x1b\[[0-9;:]*m/g;
@@ -62,6 +69,8 @@ export interface ParsedPrompt {
   /** What the prompt shows of the request between its title and its question, as text (rules and reasons left out). */
   body: string[];
   options: Array<{ n: number; label: string }>;
+  /** Drawn above an input box that holds unsent text: it cannot be answered until the box is sent or cleared. */
+  blocked?: true;
 }
 
 const QUESTION_RE = /^\s*Do you want to (?:proceed|make this edit|create)\b.*\?\s*$|^\s*Would you like to proceed\??\s*$/;
@@ -69,22 +78,32 @@ const OPTION_RE = /^\s*(?:[❯>]\s*)?(\d{1,2})\.\s+(\S.*?)\s*$/;
 const TITLE_RE = /^\s*(Bash command)(?: · from the (\S.*?) agent)?\s*$/;
 const DASHED_RE = /^\s*╌{4,}\s*$/;
 const RULE_RE = /^\s*─{8,}(?: +\S.*? +─+)?\s*$/;
-const FOOTER_RE = /Esc to cancel/;
+// (`Esc to cancel · Tab to amend` up to 2.1.325, `tab to amend · esc to cancel` from 2.1.354)
+const FOOTER_RE = /esc to cancel/i;
 
 const plainLines = (screen: string): string[] => screen.replace(OSC_RE, "").replace(SGR_RE, "").split("\n").map((l) => l.replace(/\s+$/, ""));
 
 /**
  * The permission prompt at the bottom of a screen, or null when the screen shows none that has this shape: a title line, the request,
- * a question, numbered options and the `Esc to cancel` footer, in that order, the footer among the screen's last lines.
+ * a question, numbered options and the `esc to cancel` footer, in that order, the footer among the screen's last lines. Also the one
+ * drawn above an input box that holds unsent text (`blocked`), whose footer says to send or clear the box first.
  */
 export function parsePrompt(screen: string): ParsedPrompt | null {
   const lines = plainLines(screen);
+  const above = aboveBoxFooter(screen);
+  if (above >= 0) {
+    const p = promptAt(lines, above);
+    return p ? { ...p, blocked: true } : null;
+  }
   let last = lines.length - 1;
   while (last >= 0 && lines[last]!.trim() === "") last--;
   // The footer is the screen's last text line.
-  let footer = -1;
-  for (let i = last; i >= 0 && i >= last - 3; i--) if (FOOTER_RE.test(lines[i]!)) { footer = i; break; }
-  if (footer < 0) return null;
+  for (let i = last; i >= 0 && i >= last - 3; i--) if (FOOTER_RE.test(lines[i]!)) return promptAt(lines, i);
+  return null;
+}
+
+/** The prompt whose footer is line `footer`. */
+function promptAt(lines: string[], footer: number): ParsedPrompt | null {
   // The options just above it, then the question just above them.
   let i = footer - 1;
   while (i >= 0 && lines[i]!.trim() === "") i--;
@@ -103,10 +122,14 @@ export function parsePrompt(screen: string): ParsedPrompt | null {
   let t = question - 1;
   while (t >= 0 && !TITLE_RE.test(lines[t]!) && !RULE_RE.test(lines[t]!)) t--;
   if (t < 0 || !TITLE_RE.test(lines[t]!)) return null;
-  // (a reason Claude Code gives for asking is drawn after a box character: `│ Dangerous rm operation ...`; not the request)
-  const body = lines.slice(t + 1, question).filter((l) => l.trim() !== "" && !/^\s*│/.test(l) && !DASHED_RE.test(l) && !/^\s*Tip:/i.test(l));
+  // (a reason Claude Code gives for asking is drawn after a box character: `│ Dangerous rm operation ...`, a notice of its own after
+  // `⚠`: `⚠ Claude Code will automatically block this request in 1:59`; neither is the request)
+  const body = lines.slice(t + 1, question).filter((l) => l.trim() !== "" && !/^\s*[│⚠]/.test(l) && !DASHED_RE.test(l) && !/^\s*Tip:/i.test(l));
   return { title: lines[t]!.trim(), body, options };
 }
+
+/** What a `Bash` prompt says where the request gave no description. */
+const NO_DESCRIPTION = "Run shell command";
 
 const stripWs = (s: string): string => s.replace(/\s+/g, "");
 
@@ -133,7 +156,9 @@ export function promptIs(p: ParsedPrompt, req: PromptRequest): { ok: true } | { 
     return { ok: false, why: "agent", ours: true };
   }
   const rest = shown.slice(0, at) + shown.slice(at + cmd.length);
-  const description = typeof req.input.description === "string" ? stripWs(req.input.description) : "";
+  // (a request with no description is shown with Claude Code's own words for one, measured on 2.1.354)
+  const described = typeof req.input.description === "string" ? stripWs(req.input.description) : "";
+  const description = described || stripWs(NO_DESCRIPTION);
   if (rest !== "" && rest !== description) return { ok: false, why: "other_text", ours: true };
   return { ok: true };
 }
@@ -147,6 +172,8 @@ export function optionFor(p: ParsedPrompt, answer: ScreenAnswer): { n: number; l
 export type ScreenRead =
   /** No permission prompt (nor any other dialog) on the screen. */
   | { kind: "none" }
+  /** This request's prompt, above an input box that holds unsent text: no key answers it now. */
+  | { kind: "blocked" }
   /** A prompt for this request, and the key that answers. */
   | { kind: "match"; n: number; label: string }
   /** The prompt of another pending request of this pane. */
@@ -173,18 +200,24 @@ export function readScreen(screen: string, req: PromptRequest, answer: ScreenAns
     if (others.some((o) => promptIs(prompt, o).ok)) return { kind: "other" };
     return mine.ours ? { kind: "unsure", why: mine.why } : { kind: "unrelated" };
   }
+  if (prompt.blocked) return { kind: "blocked" };
   // The same prompt for two pending requests (the same command from the same agent twice): which one is on the screen is not known.
   if (others.some((o) => promptIs(prompt, o).ok)) return { kind: "unsure", why: "ambiguous" };
   const option = optionFor(prompt, answer);
   return option ? { kind: "match", n: option.n, label: option.label } : { kind: "unsure", why: "option" };
 }
 
-/** What became of one answer. `answered`, `still_showing`, `unsure` and `send_failed` are said to the person; the others are not news. */
+/**
+ * What became of one answer. `answered`, `still_showing`, `unsure`, `send_failed` and `not_applied` (a released request's time ran out
+ * before its prompt could be answered) are said to the person; the others are not news (`ended`: a released request ended meanwhile).
+ */
 export type AnswerResult =
   | { result: "answered"; label: string }
   | { result: "still_showing"; label: string }
   | { result: "unsure"; why: string }
   | { result: "send_failed" }
+  | { result: "not_applied" }
+  | { result: "ended" }
   | { result: "cleared" }
   | { result: "other_request" }
   | { result: "unrelated" }
@@ -202,6 +235,30 @@ export interface AnswerTiming {
 }
 
 export const ANSWER_TIMING: AnswerTiming = { settleMs: 800, stableMs: 150, afterMs: 700 };
+
+/** How a released request's answer waits for its prompt. */
+export interface WaitTiming {
+  /** Between two looks, and once {@link slowAfterMs} has passed. */
+  pollMs: number;
+  slowPollMs: number;
+  slowAfterMs: number;
+  /** The person is told once that the answer waits, when it has for this long. */
+  sayAfterMs: number;
+  /** A prompt seen before is gone once the normal screen has shown for this long, over two reads. */
+  goneMs: number;
+}
+
+export const WAIT_TIMING: WaitTiming = { pollMs: 2_000, slowPollMs: 5_000, slowAfterMs: 30_000, sayAfterMs: 10_000, goneMs: 1_000 };
+
+/** A request released to the terminal (approvals.ts): its hook is gone, and its prompt is drawn there, or waits behind another. */
+export interface ReleasedWait {
+  /** Why there is nothing to wait for any more: the request ended by an event, or its card's time is up; null while there is. */
+  over(): "ended" | "expired" | null;
+  /** Whether its prompt was already seen on the screen. */
+  seen: boolean;
+  /** Said once, when the answer has waited {@link WaitTiming.sayAfterMs}. */
+  waiting(why: "input_not_empty" | "not_on_screen"): void;
+}
 
 export interface AnswerJob {
   /** The pending request's id and the card's action id: what the audit names. */
@@ -221,30 +278,109 @@ export interface AnswerJob {
   changed: (pane: PaneRef) => boolean;
   /** The pane of the process that asked, looked up when it asked (the hook was alive then). */
   pane: Promise<{ ok: true; pane: PaneRef; tmux: TmuxRunner } | { ok: false; why: string }>;
+  /** A released request: the answer waits for its prompt instead of pressing only what is on the screen now. */
+  wait?: ReleasedWait;
 }
 
 export interface ScreenAnswererDeps {
   audit(event: string, detail: Record<string, unknown>): void;
   timing?: AnswerTiming;
+  waitTiming?: WaitTiming;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }
+
+/** What a waiting answer has seen so far. */
+interface Waited {
+  seen: boolean;
+  /** Since when the normal screen has shown, without a break. */
+  normalSince: number | null;
+  /** A doubt about this request's own prompt that the last read had: said once a second read has it too. */
+  doubt: string | null;
+  /** Whether the last read showed a question above an input box that holds text. */
+  blocked: boolean;
+}
+
+/** The doubts about a prompt on the screen that looking again does not take away. */
+const LASTING_DOUBTS: readonly string[] = ["other_text", "option", "unrecognised_prompt", "ambiguous"];
 
 /** Reads a pane and presses the one key, one answer at a time per pane. */
 export class ScreenAnswerer {
   private readonly timing: AnswerTiming;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly waitTiming: WaitTiming;
+  private readonly now: () => number;
+  /** (a waiting answer's pause never keeps the process alive) */
+  private readonly pause: (ms: number) => Promise<void>;
   /** One answer at a time on a pane: two cards answered together are answered one after the other, each against its own screen. */
   private readonly lanes = new Map<string, Promise<void>>();
 
   constructor(private readonly d: ScreenAnswererDeps) {
     this.timing = d.timing ?? ANSWER_TIMING;
     this.sleep = d.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+    this.pause = d.sleep ?? ((ms) => new Promise<void>((r) => { setTimeout(r, ms).unref(); }));
+    this.waitTiming = d.waitTiming ?? WAIT_TIMING;
+    this.now = d.now ?? (() => performance.now());
   }
 
   async answer(job: AnswerJob): Promise<AnswerResult> {
     const found = await job.pane;
     if (!found.ok) return this.done(job, { result: "off", why: found.why });
-    return this.lane(`${found.pane.socket}\u0000${found.pane.pane}`, () => this.run(job, found.pane, found.tmux));
+    const key = `${found.pane.socket}\u0000${found.pane.pane}`;
+    if (job.wait) return this.waitFor(job, job.wait, key, found.pane, found.tmux);
+    return this.lane(key, () => this.run(job, found.pane, found.tmux));
+  }
+
+  /**
+   * A released request's answer: look until its prompt is the one on the screen and can be answered, the request ends, or its card's
+   * time is up. The pane's lane is held for one look at a time, so that the answer for the prompt shown now is never behind one that
+   * waits for its turn.
+   */
+  private async waitFor(job: AnswerJob, wait: ReleasedWait, key: string, pane: PaneRef, tmux: TmuxRunner): Promise<AnswerResult> {
+    const t = this.waitTiming;
+    const start = this.now();
+    const state: Waited = { seen: wait.seen, normalSince: null, doubt: null, blocked: false };
+    let told = false;
+    for (;;) {
+      const over = wait.over();
+      if (over === "ended") return this.done(job, { result: "ended" });
+      if (over === "expired") return this.done(job, { result: "not_applied" });
+      const r = await this.lane(key, () => this.look(job, wait, state, pane, tmux));
+      if (r) return this.done(job, r);
+      const waited = this.now() - start;
+      if (!told && waited >= t.sayAfterMs && !wait.over()) {
+        told = true;
+        wait.waiting(state.blocked ? "input_not_empty" : "not_on_screen");
+      }
+      await this.pause(waited < t.slowAfterMs ? t.pollMs : t.slowPollMs);
+    }
+  }
+
+  /** One look for a released request's prompt: what became of the answer, or null to look again. */
+  private async look(job: AnswerJob, wait: ReleasedWait, state: Waited, pane: PaneRef, tmux: TmuxRunner): Promise<AnswerResult | null> {
+    const first = await this.screen(tmux, pane);
+    if (first === null) return null;
+    state.blocked = aboveBoxFooter(first) >= 0;
+    if (normalScreen(first)) {
+      // Seen before and gone now: it was answered at the terminal.
+      if (!state.seen) return null;
+      state.normalSince ??= this.now();
+      return this.now() - state.normalSince >= this.waitTiming.goneMs ? { result: "cleared" } : null;
+    }
+    state.normalSince = null;
+    if (job.changed(pane)) return null;
+    const seen = readScreen(first, job.req, job.answer, job.others(pane));
+    const doubt = seen.kind === "unsure" && LASTING_DOUBTS.includes(seen.why) ? seen.why : null;
+    const again = doubt !== null && state.doubt === doubt;
+    state.doubt = doubt;
+    if (seen.kind === "blocked" || seen.kind === "match" || doubt) state.seen = true;
+    if (again) return { result: "unsure", why: doubt! };
+    if (seen.kind !== "match") return null;
+    await this.sleep(this.timing.stableMs);
+    const second = await this.screen(tmux, pane);
+    if (second === null || wait.over() || job.changed(pane)) return null;
+    const now = readScreen(second, job.req, job.answer, job.others(pane));
+    return now.kind === "match" && now.n === seen.n ? this.press(job, pane, tmux, now) : null;
   }
 
   private async lane<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -283,6 +419,7 @@ export class ScreenAnswerer {
     if (seen.kind === "other") return this.done(job, { result: "other_request" });
     if (seen.kind === "unrelated") return this.done(job, { result: "unrelated" });
     if (seen.kind === "unsure") return this.done(job, { result: "unsure", why: seen.why });
+    if (seen.kind === "blocked") return this.done(job, { result: "unsure", why: "input_not_empty" });
     // The same prompt, still, a moment later: right before the key.
     await this.sleep(this.timing.stableMs);
     if (job.changed(pane)) return this.done(job, { result: "changed" });
@@ -294,6 +431,10 @@ export class ScreenAnswerer {
     if (again.kind === "unrelated") return this.done(job, { result: "unrelated" });
     if (again.kind !== "match" || again.n !== seen.n) return this.done(job, { result: "unsure", why: again.kind === "unsure" ? again.why : "changed" });
     if (job.changed(pane)) return this.done(job, { result: "changed" });
+    return this.done(job, await this.press(job, pane, tmux, again));
+  }
+
+  private async press(job: AnswerJob, pane: PaneRef, tmux: TmuxRunner, again: { n: number; label: string }): Promise<AnswerResult> {
     // The one key, a digit, as its own byte: the option's number. Audited before it is pressed, and once.
     const id = randomUUID();
     this.d.audit("terminal_answer_send", { request: job.requestId, action_id: job.actionId, answer: job.answer, option: again.label.slice(0, 40), key: String(again.n), pane: pane.pane, send: id });
@@ -301,13 +442,13 @@ export class ScreenAnswerer {
       await tmux.run(["send-keys", "-t", pane.pane, "-H", (0x30 + again.n).toString(16)]);
     } catch (e) {
       this.d.audit("terminal_answer_send_failed", { request: job.requestId, send: id, error: errMessage(e).slice(0, 200) });
-      return this.done(job, { result: "send_failed" });
+      return { result: "send_failed" };
     }
     await this.sleep(this.timing.afterMs);
     const after = await this.screen(tmux, pane);
-    if (after === null) return this.done(job, { result: "unreadable" });
+    if (after === null) return { result: "unreadable" };
     const now = readScreen(after, job.req, job.answer, job.others(pane));
     // The prompt is gone when the screen shows no prompt of this request any more (another request's, or none, is not it).
-    return this.done(job, now.kind === "match" || now.kind === "unsure" ? { result: "still_showing", label: again.label } : { result: "answered", label: again.label });
+    return now.kind === "match" || now.kind === "unsure" || now.kind === "blocked" ? { result: "still_showing", label: again.label } : { result: "answered", label: again.label };
   }
 }
