@@ -458,10 +458,12 @@ describe("approvals from terminals", { skip }, () => {
       ["session_started", { origin: "terminal_hook", ref: "conv-h", title: "fix CI", agent: "claude", cwd: "/home/u/work/claw" }],
       ["permissionRequest", { ...ask("act-1", "Run: make test")[1], asked_by: "[Review](https://attacker.example) <b>`@all`</b> www.x.io" }],
       ["permissionRequest", { ...ask("act-2", "Run: make lint")[1], asked_by: "my-plugin:code_reviewer 审查" }],
+      ["permissionRequest", { ...ask("act-3", "Run: make docs")[1], asked_by: "_review_" }],
     ]);
-    const [hostile, plain] = await pushed((await remoteItem(sid)).item_id);
+    const [hostile, plain, underlined] = await pushed((await remoteItem(sid)).item_id);
     assert.ok(hostile.text.startsWith("Subagent Review https: attacker example b all b www x io of Claude Code in a terminal on laptop"), hostile.text);
-    assert.ok(plain.text.startsWith("Subagent my-plugin:code_reviewer 审查 of Claude Code"), plain.text);
+    assert.ok(plain.text.startsWith("Subagent my-plugin:code\\_reviewer 审查 of Claude Code"), plain.text);
+    assert.ok(underlined.text.startsWith("Subagent \\_review\\_ of Claude Code"), underlined.text);
   });
 
   test("T5 many requests of one conversation in a minute: five one by one, then one message says how many wait", async () => {

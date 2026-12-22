@@ -680,8 +680,10 @@ directory only you can enter).
 - **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
   seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
   been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
-  waiting, without waiting for the call to finish. A screen that cannot be read, another view or another request's dialog
-  changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits.
+  waiting, without waiting for the call to finish. So it is when its dialog was one of a queue and the next place of that queue
+  shows another request's (`1 of 2`, then another at `2 of 2`); when Claude Code shows no such count, or the count was not read
+  while its dialog was up, the card stays until the call's own events. A screen that cannot be read, another view or any other
+  dialog changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits.
   A dialog too tall for its pane is not recognised, so its card ends only with the call's own events.
 - **The prompt still on the terminal's screen.** Claude Code takes the hook's decision and closes its own dialog. When a card is answered
   on the phone and the dialog is still on the screen a moment later (a hard prompt bypass mode keeps, for one), and the
@@ -692,9 +694,12 @@ directory only you can enter).
   shows the permission prompt for exactly that request: its title (a subagent's names its agent), the whole command and nothing else of
   its own, the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number.
   A released request (a subagent's, above) has no hook to take the answer, so the key is the only way it is applied, and it waits
-  for its turn: while its dialog is queued behind another's or another view is open, or while the input box holds unsent text
-  (Claude Code then draws the dialog above the box, where a digit goes into the box), the pane is looked at again, about every
-  2 seconds and every 5 after half a minute, until the dialog can be answered, the request ends or the hour is up. The chat says
+  for its turn: while its dialog is queued behind another's or another view is open, while the input box holds unsent text,
+  a `!` command or a draft too long to show whole (Claude Code then draws the dialog above the box, where a digit goes into the
+  box), while words are being added to an answer on the dialog (Tab to amend), while the pane is in tmux copy mode (the mouse
+  wheel is enough; it takes the key), or while the screen cannot be matched (a window made small), the pane is looked at again,
+  about every 2 seconds and every 5 after half a minute, until the dialog can be answered, the request ends or the hour is up.
+  Only a dialog that cannot be told from another request's ends the wait before that. The chat says
   once, after 10 seconds, that the answer waits and why, and says so if it never could be pressed. A newer request in the pane
   does not hold it back when the two dialogs can be told apart by command and agent. A connector that restarts meanwhile loses the
   waiting answer (it says so when stopped in order); a released card still unanswered then is withdrawn by the next run.
@@ -704,7 +709,8 @@ directory only you can enter).
   prompt left on the screen) with no sign yet that its prompt is gone (its call's result, its agent's stop or next prompt, the session's end, or a read of the pane with no dialog on it) for
   any conversation that may be in it, presses nothing. Known limit: what the connector remembers of dropped requests lives in its memory, so
   a connector restart forgets it, and a prompt left on a screen across a restart is not counted as a competitor afterwards.
-  Any doubt presses nothing and says so (answer it at the terminal); a prompt that went by itself is not mentioned. Every key pressed is
+  Any doubt presses nothing and says so (answer it at the terminal; for a released request, once it is clear it cannot be
+  pressed, as above); a prompt that went by itself is not mentioned. Every key pressed is
   in the audit log (`terminal_answer_send` before it, `terminal_answer` after, with the request, the answer and the result, never the
   command). It types nothing else, ever. On by default; `terminal_answer = false` at the top of `agents.toml` turns it off, and so does
   `terminal_input = false` on the agent that reads that Claude config directory.

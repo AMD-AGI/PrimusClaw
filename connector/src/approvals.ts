@@ -25,8 +25,9 @@
  *
  * An answer given at the terminal is also seen on its screen. While a `Bash` request of Claude Code's with a known pane is pending,
  * the pane is read every 2 s: once its prompt has been seen there and then two reads at least a second apart show the input box and
- * no dialog, the request is over (`moved_on`) and its card withdrawn, without waiting for the call to finish. A screen that cannot
- * be read, another view or another request's dialog settles nothing.
+ * no dialog, or the next dialog of the same queue (`1 of 2`, then another request's at `2 of 2`), the request is over (`moved_on`)
+ * and its card withdrawn, without waiting for the call to finish. A screen that cannot be read, another view or any other dialog
+ * settles nothing.
  *
  * Claude Code does not tell a waiting hook that the terminal answered first (it lets it run on, and ignores what it prints
  * later); it stops it (SIGTERM) when the answer interrupts the turn, and when the hook's own `timeout` is up, which leaves the dialog
@@ -529,6 +530,9 @@ interface Pending {
   /** Whether its prompt was seen on that screen, and since when the normal screen has shown there since (null: it does not). */
   seen: boolean;
   normalSince: number | null;
+  /** Its place in the terminal's queue of dialogs when it was last seen shown, and since when the queue has shown the next place. */
+  queued: { at: number; of: number } | null;
+  passedSince: number | null;
   /** Its hook was answered with no decision so that the terminal asks too: the hook's going says nothing, and only a key answers it. */
   released: boolean;
   mapping: Mapping;
@@ -742,6 +746,8 @@ export class ApprovalBroker {
       found: found?.ok ? { pane: found.pane, tmux: found.tmux } : null,
       seen: false,
       normalSince: null,
+      queued: null,
+      passedSince: null,
       released: false,
       cards: mapping.cards.map((spec) => ({ actionId: randomUUID(), spec, chosen: null })),
       reply: once,
@@ -817,7 +823,10 @@ export class ApprovalBroker {
 
   /**
    * One look for answers given at the terminal: each pane with a pending Bash request is read once. A request whose prompt was seen
-   * there, and whose pane then shows the normal screen with an empty input box on two reads at least {@link WAIT_TIMING.goneMs} apart, is over.
+   * there is over once two reads at least {@link WAIT_TIMING.goneMs} apart show either the normal screen with an empty input box, or
+   * another request's dialog at the next place of the same queue: shown as `1 of 2`, then `2 of 2` for another. Only an answer
+   * moves the queue on: a dialog that comes on top of a waiting one (the main conversation's over a subagent's, measured on
+   * 2.1.354) takes its place number and raises the total.
    */
   async lookAtPanes(): Promise<void> {
     if (this.looking) return;
@@ -838,7 +847,12 @@ export class ApprovalBroker {
         const normal = !prompt && idleScreen(screen);
         for (const p of requests) {
           if (this.pending.get(p.id) !== p) continue;
-          if (prompt && promptIs(prompt, p.promptReq!).ok) p.seen = true;
+          const own = prompt !== null && promptIs(prompt, p.promptReq!).ok;
+          if (own) { p.seen = true; p.queued = prompt.queue ?? null; }
+          const passed = !own && !!prompt?.queue && !!p.queued && prompt.queue.of === p.queued.of && prompt.queue.at === p.queued.at + 1;
+          if (!passed) p.passedSince = null;
+          else if (p.passedSince === null) p.passedSince = this.now();
+          else if (this.now() - p.passedSince >= WAIT_TIMING.goneMs) { this.settle(p, null, SETTLED_MOVED_ON, false, "queue_moved_on"); continue; }
           if (!normal || !p.seen) p.normalSince = null;
           else if (p.normalSince === null) p.normalSince = this.now();
           else if (this.now() - p.normalSince >= WAIT_TIMING.goneMs) this.settle(p, null, SETTLED_MOVED_ON, false, "screen_cleared");

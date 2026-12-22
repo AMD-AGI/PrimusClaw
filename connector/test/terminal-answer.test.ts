@@ -138,22 +138,23 @@ describe("A1 what a screen shows is matched to the pending request", () => {
 });
 
 /** A tmux stand-in that serves a scripted screen at every capture and records every command. */
-function fakeTmux(screens: Array<string | Error>) {
+function fakeTmux(screens: Array<string | Error>, mode = "0") {
   const calls: string[][] = [];
   let at = 0;
   const tmux: TmuxRunner = {
     async run(args) {
       calls.push(args);
-      if (args[0] === "capture-pane") {
+      if (args.includes("capture-pane")) {
         const s = screens[Math.min(at++, screens.length - 1)]!;
         if (s instanceof Error) throw s;
-        return s;
+        // (the last look before a key asks for the pane's mode in the same command)
+        return args[0] === "display-message" ? `${mode}\n${s}` : s;
       }
       if (args[0] === "send-keys" && screens.length === 0) throw new Error("no server");
       return "";
     },
   };
-  return { tmux, calls, sent: () => calls.filter((c) => c[0] === "send-keys"), reads: () => calls.filter((c) => c[0] === "capture-pane").length };
+  return { tmux, calls, sent: () => calls.filter((c) => c[0] === "send-keys"), reads: () => calls.filter((c) => c.includes("capture-pane")).length };
 }
 const PANE: PaneRef = { socket: "/tmp/tmux-1000/default", pane: "%7", pid: 4242, procStart: null };
 const NOW0 = { settleMs: 0, stableMs: 0, afterMs: 0 };
@@ -169,6 +170,12 @@ const job = (screens: ReturnType<typeof fakeTmux>, o: Partial<AnswerJob> = {}): 
 });
 
 describe("A2 the answerer presses the one key, once, and reads the screen again", () => {
+  test("a pane in copy mode gets no key, which tmux would take: the doubt is said", async () => {
+    const t = fakeTmux([NPM_TEST], "1");
+    assert.deepEqual(await answerer().a.answer(job(t)), { result: "unsure", why: "copy_mode" });
+    assert.deepEqual(t.sent(), []);
+  });
+
   test("allow: the key of Yes, as one byte to the pane; the prompt gone is answered; both steps audited, no command text", async () => {
     const t = fakeTmux([NPM_TEST, NPM_TEST, NPM_TEST, IDLE]);
     const { a, audited } = answerer();

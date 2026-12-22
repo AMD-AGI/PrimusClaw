@@ -142,20 +142,27 @@ export type BoxState = "empty" | "typed" | "unknown";
 const SGR_RE = /\x1b\[[0-9;:]*m/g;
 /** Claude Code's prompt glyph (2.1.x); `>` in older versions. */
 const PROMPT_RE = /^(?:❯|>)[  ]?/;
+/** The prompt of the box's shell mode (`!`, then a no-break space; measured on 2.1.354): what is in that box is a command being written. */
+const SHELL_PROMPT_RE = /^!(?:\u00a0|$)/;
 /**
  * A rule above or below the box. Claude Code writes a conversation's name (`/rename`, or the name a session was started with) into
- * the rule above the box: `──────── clean ─`. That rule is still the box's edge.
+ * the rule above the box: `──────── clean ─`; where it stands in the history (`─── History 1/1 ───`) or how much of a long text is
+ * scrolled off (`─── ↑ 25 more ───`) comes after a shorter run. Each is still the box's edge.
  */
-const RULE_RE = /^─{8,}(?: +\S(?:.*\S)? +─+)?$/;
+const RULE_RE = /^(?:─{8,}(?: +\S(?:.*\S)? +─+)?|─{2,} +\S(?:.*\S)? +─{8,})$/;
+/** The rule above a box whose text is too long for it: the rows above, the prompt's among them, are scrolled off. */
+const SCROLLED_RE = /^─{2,} +↑ \d+ more(?: lines?)? +─{8,}$/;
 
 /**
  * What Claude Code's input box holds, read from a `capture-pane -e` of its screen: a rule, the prompt line, a rule. `empty`
  * when the prompt line holds nothing or only its dimmed suggestion; `typed` when it holds anything else or more than one
- * line; `unknown` when there is no such box (a menu, a permission question, a dialog, another program).
+ * line, is in shell mode (`!`, with or without a command), or has its prompt line scrolled off by a long text; `unknown` when
+ * there is no such box (a menu, a permission question, a dialog, another program).
  */
 export function inputBox(screen: string): BoxState {
-  const { raw, plain, at, end } = boxOf(screen);
+  const { raw, plain, at, end, taken } = boxOf(screen);
   if (at < 0 || end < 0) return "unknown";
+  if (taken) return "typed";
   const text = plain.slice(at, end).map((l, i) => (i ? l : l.trimStart().replace(PROMPT_RE, ""))).join("").trim();
   if (!text) return end === at + 1 ? "empty" : "typed";   // (blank rows: someone's line breaks)
   // The placeholder or the prompt suggestion Claude Code shows in an empty box is dimmed (SGR 2) throughout, on every row it takes
@@ -164,17 +171,24 @@ export function inputBox(screen: string): BoxState {
   return rows.every((r, i) => onlyDim(r, i === 0)) ? "empty" : "typed";
 }
 
-/** Where Claude Code's input box is on a screen: its prompt line (`at`) and the rule below it (`end`); -1 when there is none. */
-function boxOf(screen: string): { raw: string[]; plain: string[]; at: number; end: number } {
+/**
+ * Where Claude Code's input box is on a screen: its prompt line (`at`) and the rule below it (`end`); -1 when there is none.
+ * `taken`: the box is in shell mode, or shows only the later rows of a long text (`at` is the first of them): it holds text,
+ * whatever its rows say.
+ */
+function boxOf(screen: string): { raw: string[]; plain: string[]; at: number; end: number; taken: boolean } {
   const raw = screen.split("\n").map((l) => l.replace(/\s+$/, ""));
   const plain = raw.map((l) => l.replace(SGR_RE, "").replace(/\s+$/, ""));
   let at = -1;
+  let taken = false;
   for (let i = plain.length - 1; i >= 0; i--) {
-    if (PROMPT_RE.test(plain[i]!.trimStart()) && i > 0 && RULE_RE.test(plain[i - 1]!.trim())) { at = i; break; }
+    const under = i > 0 && RULE_RE.test(plain[i - 1]!.trim());
+    taken = under && (SHELL_PROMPT_RE.test(plain[i]!) || SCROLLED_RE.test(plain[i - 1]!.trim()));
+    if (taken || (under && PROMPT_RE.test(plain[i]!.trimStart()))) { at = i; break; }
   }
   let end = -1;
   if (at >= 0) for (let j = at + 1; j < plain.length; j++) if (RULE_RE.test(plain[j]!.trim())) { end = j; break; }
-  return { raw, plain, at, end };
+  return { raw, plain, at, end, taken };
 }
 
 /** The conversation name in the rule above Claude Code's input box (`──────── clean ─`), or null when the rule names none. */
@@ -285,9 +299,10 @@ const DIALOG_RE = /(?:Esc to cancel|Enter to confirm|Enter to select|Tab to amen
 
 /**
  * What Claude Code writes under a question it draws above an input box that holds unsent text (measured on 2.1.354): the options
- * have no marker, and a digit goes into the box. It can be answered only once the box is sent or cleared.
+ * have no marker, and a digit goes into the box. It can be answered only once the box is sent or cleared. For under a second
+ * after the box is emptied it stays there, saying `You can answer in a moment`, before it takes the box's place again.
  */
-const ABOVE_BOX_RE = /Send or clear your message to answer/i;
+const ABOVE_BOX_RE = /Send or clear your message to answer|You can answer in a moment/i;
 /** How many lines above the box's top rule that footer is looked for in (a notice may stand between them). */
 const ABOVE_BOX_LINES = 4;
 
@@ -525,8 +540,9 @@ function shortLine(text: string): string {
  * runs does not matter: Claude Code queues a message submitted meanwhile, and a question shows in place of the box, never beside it.
  */
 export function enterGuard(screen: string, text: string): string | null {
-  const { plain, at, end } = boxOf(screen);
+  const { plain, at, end, taken } = boxOf(screen);
   if (at < 0 || end < 0) return "no input box on the screen";
+  if (taken) return "the box does not hold exactly what was typed";
   if (plain.slice(end + 1).some((l) => DIALOG_RE.test(l))) return "a question or a menu is on the screen";
   const lines = plain.slice(at, end).map((l, i) => (i === 0 ? l.trimStart().replace(PROMPT_RE, "") : l));
   if (heldExactly(lines, plain.slice(at, end).map(displayWidth), displayWidth(plain[end]!.trim()), text)) return null;

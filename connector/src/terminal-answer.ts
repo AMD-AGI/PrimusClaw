@@ -23,6 +23,8 @@
  *    may be in any pane) shows the same;
  *  - the option to press is found by its words on the screen (exactly `Yes` for allow once, the one that starts with `No` for deny),
  *    and is pressed by its number, as a single key;
+ *  - no words are being added to an answer on the dialog (Tab to amend), and the pane is not in a tmux mode (copy mode), which
+ *    would take the key; the mode is read in the same tmux command as the last look at the screen;
  *  - the prompt is on the screen the moment the card is answered, and still on two reads a moment apart right before the key, no newer
  *    request was asked since by anything that may run in that pane (a command that comes again right after it was approved is a new
  *    request, which nobody has answered), and the conversation of the request is still the last to have asked in that pane (another
@@ -32,10 +34,11 @@
  * A request released to the terminal (approvals.ts: a subagent's, whose dialog Claude Code draws only once its hook has exited) has no
  * hook to give the decision to, so this key is the only way its card's answer is applied. Its prompt may not be there yet (queued
  * behind another's, another view open) or may stand above an input box that holds unsent text, where a digit goes into the box, or
- * be covered by a menu that text opened (`@`, `/`). So
- * the pane is looked at again, about every 2 s and every 5 s after half a minute, until its prompt is the one shown and can be
- * answered, the request ends, or its card's time is up; the person is told once when it has waited 10 s. A newer request in the pane
- * does not hold it back when its prompt can be told apart by its command and agent; one that cannot means no key.
+ * be covered by a menu that text opened (`@`, `/`), be scrolled by copy mode, have words being added to it, or not be read whole
+ * for a while (a window made small). So the pane is looked at again, about every 2 s and every 5 s after half a minute, until its
+ * prompt is the one shown and can be answered, the request ends, or its card's time is up; the person is told once when it has
+ * waited 10 s. A newer request in the pane does not hold it back when its prompt can be told apart by its command and agent; one
+ * that cannot (`ambiguous`, on two reads) means no key, and is the one doubt that ends the wait.
  *
  * It never types anything but that one digit, never into a pane it did not prove, never twice for one request.
  *
@@ -72,6 +75,10 @@ export interface ParsedPrompt {
   options: Array<{ n: number; label: string }>;
   /** Drawn above an input box that holds unsent text: it cannot be answered until the box is sent or cleared. */
   blocked?: true;
+  /** Words are being added to an answer on the dialog itself (Tab to amend): a digit would go into them. */
+  amending?: true;
+  /** Its place among the dialogs that wait, as the title's row says it (`1 of 2`): the one shown, and how many. */
+  queue?: { at: number; of: number };
 }
 
 const QUESTION_RE = /^\s*Do you want to (?:proceed|make this edit|create)\b.*\?\s*$|^\s*Would you like to proceed\??\s*$/;
@@ -83,6 +90,8 @@ const DASHED_RE = /^\s*╌{4,}\s*$/;
 const RULE_RE = /^\s*─{8,}(?: +\S.*? +─+)?\s*$/;
 // (`Esc to cancel · Tab to amend` up to 2.1.325, `tab to amend · esc to cancel` from 2.1.354)
 const FOOTER_RE = /esc to cancel/i;
+/** The place in the queue at the right of the title's row. */
+const QUEUE_RE = /(?:\s{2}|· )(\d{1,3}) of (\d{1,3})$/;
 
 const plainLines = (screen: string): string[] => screen.replace(OSC_RE, "").replace(SGR_RE, "").split("\n").map((l) => l.replace(/\s+$/, ""));
 
@@ -101,8 +110,25 @@ export function parsePrompt(screen: string): ParsedPrompt | null {
   let last = lines.length - 1;
   while (last >= 0 && lines[last]!.trim() === "") last--;
   // The footer is the screen's last text line.
-  for (let i = last; i >= 0 && i >= last - 3; i--) if (FOOTER_RE.test(lines[i]!)) return promptAt(lines, i);
+  for (let i = last; i >= 0 && i >= last - 3; i--) {
+    if (!FOOTER_RE.test(lines[i]!)) continue;
+    const p = promptAt(lines, i);
+    return p && amending(p, lines, i) ? { ...p, amending: true } : p;
+  }
   return null;
+}
+
+/**
+ * Whether words are being added to an answer (Tab on an option; measured on 2.1.354): while the text is being written the footer
+ * no longer offers `tab to amend` and the option reads `Yes, ...` or `No, ...`; words left there keep that label afterwards.
+ */
+function amending(p: ParsedPrompt, lines: string[], footer: number): boolean {
+  let from = footer;
+  while (from > 0 && !OPTION_RE.test(lines[from]!)) from--;
+  if (!/tab to amend/i.test(lines.slice(from + 1).join(" "))) return true;
+  // (`Yes, and don't ask again ...` stands beside a plain `Yes`; an older Claude Code's own `No, and tell ...` says `(esc)`)
+  const grown = (word: string) => !p.options.some((o) => o.label === word) && p.options.some((o) => o.label.startsWith(`${word}, `) && !/\(esc\)$/.test(o.label));
+  return grown("Yes") || grown("No");
 }
 
 /** The prompt whose footer is line `footer`. */
@@ -125,7 +151,9 @@ function promptAt(lines: string[], footer: number): ParsedPrompt | null {
   let t = question - 1;
   while (t >= 0 && !TITLE_RE.test(lines[t]!) && !RULE_RE.test(lines[t]!)) t--;
   if (t < 0 || !TITLE_RE.test(lines[t]!)) return null;
-  return { title: lines[t]!.trim(), body: bodyOf(lines.slice(t + 1, question)), options };
+  const title = lines[t]!.trim();
+  const place = QUEUE_RE.exec(title);
+  return { title, body: bodyOf(lines.slice(t + 1, question)), options, ...(place ? { queue: { at: Number(place[1]), of: Number(place[2]) } } : {}) };
 }
 
 /**
@@ -220,6 +248,7 @@ export function readScreen(screen: string, req: PromptRequest, answer: ScreenAns
   if (prompt.blocked) return { kind: "blocked" };
   // The same prompt for two pending requests (the same command from the same agent twice): which one is on the screen is not known.
   if (others.some((o) => promptIs(prompt, o).ok)) return { kind: "unsure", why: "ambiguous" };
+  if (prompt.amending) return { kind: "unsure", why: "amending" };
   const option = optionFor(prompt, answer);
   return option ? { kind: "match", n: option.n, label: option.label } : { kind: "unsure", why: "option" };
 }
@@ -312,14 +341,14 @@ interface Waited {
   seen: boolean;
   /** Since when the normal screen has shown, without a break. */
   normalSince: number | null;
-  /** A doubt about this request's own prompt that the last read had: said once a second read has it too. */
-  doubt: string | null;
-  /** Whether the last read showed a question above an input box that holds text. */
+  /** Whether the last read could not tell this request's prompt from another's: final once a second read cannot either. */
+  ambiguous: boolean;
+  /** Whether the last read showed text being held: in the input box under a question, or on the question itself. */
   blocked: boolean;
 }
 
-/** The doubts about a prompt on the screen that looking again does not take away. */
-const LASTING_DOUBTS: readonly string[] = ["other_text", "option", "unrecognised_prompt", "ambiguous"];
+/** The doubts that are about this request's own prompt: it was seen, though it cannot be answered now. */
+const OWN_DOUBTS: readonly string[] = ["other_text", "option", "unrecognised_prompt", "ambiguous", "amending"];
 
 /** Reads a pane and presses the one key, one answer at a time per pane. */
 export class ScreenAnswerer {
@@ -356,7 +385,7 @@ export class ScreenAnswerer {
   private async waitFor(job: AnswerJob, wait: ReleasedWait, key: string, pane: PaneRef, tmux: TmuxRunner): Promise<AnswerResult> {
     const t = this.waitTiming;
     const start = this.now();
-    const state: Waited = { seen: wait.seen, normalSince: null, doubt: null, blocked: false };
+    const state: Waited = { seen: wait.seen, normalSince: null, ambiguous: false, blocked: false };
     let told = false;
     for (;;) {
       const over = wait.over();
@@ -393,16 +422,18 @@ export class ScreenAnswerer {
     state.normalSince = null;
     if (job.changed(pane)) return null;
     const seen = readScreen(first, job.req, job.answer, job.others(pane));
-    const doubt = seen.kind === "unsure" && LASTING_DOUBTS.includes(seen.why) ? seen.why : null;
-    const again = doubt !== null && state.doubt === doubt;
-    state.doubt = doubt;
-    if (seen.kind === "blocked" || seen.kind === "match" || doubt) state.seen = true;
-    if (again) return { result: "unsure", why: doubt! };
+    const ambiguous = seen.kind === "unsure" && seen.why === "ambiguous";
+    const again = ambiguous && state.ambiguous;
+    state.ambiguous = ambiguous;
+    if (seen.kind === "unsure" && seen.why === "amending") state.blocked = true;
+    if (seen.kind === "blocked" || seen.kind === "match" || (seen.kind === "unsure" && OWN_DOUBTS.includes(seen.why))) state.seen = true;
+    if (again) return { result: "unsure", why: "ambiguous" };
     if (seen.kind !== "match") return null;
     await this.sleep(this.timing.stableMs);
-    const second = await this.screen(tmux, pane);
-    if (second === null || wait.over() || job.changed(pane)) return null;
-    const now = readScreen(second, job.req, job.answer, job.others(pane));
+    const second = await this.screenForKey(tmux, pane);
+    // (in copy mode the key would be swallowed: waited out, as another view is)
+    if (second === null || second.inMode || wait.over() || job.changed(pane)) return null;
+    const now = readScreen(second.text, job.req, job.answer, job.others(pane));
     return now.kind === "match" && now.n === seen.n ? this.press(job, pane, tmux, now) : null;
   }
 
@@ -416,6 +447,20 @@ export class ScreenAnswerer {
   private async screen(tmux: TmuxRunner, pane: PaneRef): Promise<string | null> {
     // (wrapped rows joined; with the attributes, which tell a dimmed suggestion in the input box from text)
     try { return await tmux.run(["capture-pane", "-p", "-e", "-J", "-t", pane.pane]); } catch { return null; }
+  }
+
+  /**
+   * The last look before a key: the screen, and whether the pane is in a tmux mode (copy mode: a turn of the mouse wheel is
+   * enough), where the key would go to tmux and not to the terminal. One tmux command, so nothing comes between the two.
+   */
+  private async screenForKey(tmux: TmuxRunner, pane: PaneRef): Promise<{ inMode: boolean; text: string } | null> {
+    try {
+      const out = await tmux.run(["display-message", "-p", "-t", pane.pane, "#{pane_in_mode}", ";", "capture-pane", "-p", "-e", "-J", "-t", pane.pane]);
+      const nl = out.indexOf("\n");
+      return nl < 0 ? null : { inMode: out.slice(0, nl).trim() !== "0", text: out.slice(nl + 1) };
+    } catch {
+      return null;
+    }
   }
 
   private done(job: AnswerJob, r: AnswerResult): AnswerResult {
@@ -446,13 +491,14 @@ export class ScreenAnswerer {
     // The same prompt, still, a moment later: right before the key.
     await this.sleep(this.timing.stableMs);
     if (job.changed(pane)) return this.done(job, { result: "changed" });
-    const second = await this.screen(tmux, pane);
+    const second = await this.screenForKey(tmux, pane);
     if (second === null) return this.done(job, { result: "unreadable" });
-    const again = readScreen(second, job.req, job.answer, job.others(pane));
+    const again = readScreen(second.text, job.req, job.answer, job.others(pane));
     if (again.kind === "none") return this.done(job, { result: "cleared" });
     if (again.kind === "other") return this.done(job, { result: "other_request" });
     if (again.kind === "unrelated") return this.done(job, { result: "unrelated" });
     if (again.kind !== "match" || again.n !== seen.n) return this.done(job, { result: "unsure", why: again.kind === "unsure" ? again.why : "changed" });
+    if (second.inMode) return this.done(job, { result: "unsure", why: "copy_mode" });
     if (job.changed(pane)) return this.done(job, { result: "changed" });
     return this.done(job, await this.press(job, pane, tmux, again));
   }

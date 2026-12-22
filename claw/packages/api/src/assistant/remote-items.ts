@@ -600,9 +600,9 @@ const askedByOf = (v: unknown): string => flat(v, 80).trim();
 
 /**
  * That name in a text notice, which is shown as Markdown: the name is whatever the project's agent file says, so only letters, digits,
- * spaces and `_ - :` are kept, and it can draw no link, mention or markup of its own.
+ * spaces and `_ - :` are kept, and the `_` is escaped, so it can draw no link, mention or markup of its own.
  */
-const inertName = (name: string): string => name.replace(/[^\p{L}\p{M}\p{N} _:-]+/gu, " ").replace(/\s+/g, " ").trim();
+const inertName = (name: string): string => inertMd(name.replace(/[^\p{L}\p{M}\p{N} _:-]+/gu, " ").replace(/\s+/g, " ").trim());
 
 /** How large a terminal's request may be (its `input`, as JSON) to be carried whole on a card: the connector keeps it to 12 KB. */
 export const TERMINAL_ASK_INPUT_MAX = 16 * 1024;
