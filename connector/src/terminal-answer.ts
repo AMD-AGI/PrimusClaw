@@ -75,7 +75,9 @@ export interface ParsedPrompt {
 
 const QUESTION_RE = /^\s*Do you want to (?:proceed|make this edit|create)\b.*\?\s*$|^\s*Would you like to proceed\??\s*$/;
 const OPTION_RE = /^\s*(?:[❯>]\s*)?(\d{1,2})\.\s+(\S.*?)\s*$/;
-const TITLE_RE = /^\s*(Bash command)(?: · from the (\S.*?) agent)?\s*$/;
+// (from 2.1.354 the title's row may carry a hint and the place in the queue at its right: `ctrl+x r to report unwanted prompt · 1 of 2`,
+// cut short on a narrow terminal)
+const TITLE_RE = /^\s*(Bash command)(?: · from the (\S.*?) agent)?(?:\s{2,}\S.*?)?\s*$/;
 const DASHED_RE = /^\s*╌{4,}\s*$/;
 const RULE_RE = /^\s*─{8,}(?: +\S.*? +─+)?\s*$/;
 // (`Esc to cancel · Tab to amend` up to 2.1.325, `tab to amend · esc to cancel` from 2.1.354)
@@ -122,10 +124,24 @@ function promptAt(lines: string[], footer: number): ParsedPrompt | null {
   let t = question - 1;
   while (t >= 0 && !TITLE_RE.test(lines[t]!) && !RULE_RE.test(lines[t]!)) t--;
   if (t < 0 || !TITLE_RE.test(lines[t]!)) return null;
-  // (a reason Claude Code gives for asking is drawn after a box character: `│ Dangerous rm operation ...`, a notice of its own after
-  // `⚠`: `⚠ Claude Code will automatically block this request in 1:59`; neither is the request)
-  const body = lines.slice(t + 1, question).filter((l) => l.trim() !== "" && !/^\s*[│⚠]/.test(l) && !DASHED_RE.test(l) && !/^\s*Tip:/i.test(l));
-  return { title: lines[t]!.trim(), body, options };
+  return { title: lines[t]!.trim(), body: bodyOf(lines.slice(t + 1, question)), options };
+}
+
+/**
+ * The request's own lines of what stands between a prompt's title and its question. The command is between the first and the last
+ * dashed rule, where a command of several rows (several lines, or one the pane is too narrow for) has each of them after a box
+ * character. Outside the rules that character marks a reason Claude Code gives for asking (`│ Dangerous rm operation ...`), and `⚠` a
+ * notice of its own (`⚠ Claude Code will automatically block this request in 1:59`): neither is the request.
+ */
+function bodyOf(between: string[]): string[] {
+  const rules = between.flatMap((l, k) => (DASHED_RE.test(l) ? [k] : []));
+  const first = rules[0] ?? between.length;
+  const last = rules.at(-1) ?? -1;
+  return between.flatMap((l, k) => {
+    if (l.trim() === "" || DASHED_RE.test(l)) return [];
+    if (k > first && k < last) return [l.replace(/^\s*│ ?/, "")];
+    return /^\s*(?:[│⚠]|Tip:)/i.test(l) ? [] : [l];
+  });
 }
 
 /** What a `Bash` prompt says where the request gave no description. */

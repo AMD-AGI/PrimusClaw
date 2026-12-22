@@ -449,6 +449,21 @@ describe("approvals from terminals", { skip }, () => {
     assert.ok(main.text.startsWith("Claude Code in a terminal on laptop"), main.text);
   });
 
+  test("T13 a subagent's name draws nothing of its own in the text notice: no link, mention or markup", async () => {
+    const user = await w.user("bob");
+    await w.subscribe(user.userId);
+    const cid = await machine("bob", "laptop");
+    const sid = (await open("bob", cid, "conv-h", { title: "fix CI" })).body.data.session_id as string;
+    await events("bob", cid, sid, [
+      ["session_started", { origin: "terminal_hook", ref: "conv-h", title: "fix CI", agent: "claude", cwd: "/home/u/work/claw" }],
+      ["permissionRequest", { ...ask("act-1", "Run: make test")[1], asked_by: "[Review](https://attacker.example) <b>`@all`</b> www.x.io" }],
+      ["permissionRequest", { ...ask("act-2", "Run: make lint")[1], asked_by: "my-plugin:code_reviewer 审查" }],
+    ]);
+    const [hostile, plain] = await pushed((await remoteItem(sid)).item_id);
+    assert.ok(hostile.text.startsWith("Subagent Review https: attacker example b all b www x io of Claude Code in a terminal on laptop"), hostile.text);
+    assert.ok(plain.text.startsWith("Subagent my-plugin:code_reviewer 审查 of Claude Code"), plain.text);
+  });
+
   test("T5 many requests of one conversation in a minute: five one by one, then one message says how many wait", async () => {
     const alice = await w.user("alice");
     await w.subscribe(alice.userId);

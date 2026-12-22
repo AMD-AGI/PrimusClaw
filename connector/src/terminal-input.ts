@@ -377,7 +377,8 @@ export function dialogSummary(screen: string): string | null {
   if (!head.length || DIALOG_RE.test(head[0]!)) {
     summary = lines[from + asked] ?? "";
   } else {
-    const title = head[0]!;
+    // (without what 2.1.354 writes at the right of the title's row: a hint, the place in the queue)
+    const title = head[0]!.replace(/\s{2,}.*$/, "");
     const dash = head.findIndex((l) => DASHED_RE.test(l));
     // (each with the rows the pane wrapped it onto: a credential cut by the wrap is masked whole, `joinRows`)
     const shownAt = dash >= 0 ? head.findIndex((l, i) => i > dash && !DASHED_RE.test(l)) : -1;

@@ -4,8 +4,9 @@
 /**
  * A question in the terminal and on the card at once, the first answer counting (approvals.ts, terminal-answer.ts, terminal-input.ts):
  *
- *   R1  what Claude Code 2.1.354 draws is read: the lower-case footer, a notice under the reason, and the dialog above an input box that
- *       holds unsent text, where no key answers
+ *   R1  what Claude Code 2.1.354 draws is read: the lower-case footer, a notice under the reason, the hint and queue count at the right
+ *       of the title, a command of several rows behind box characters, and the dialog above an input box that holds unsent text, where
+ *       no key answers
  *   R2  a subagent's Bash request with a proven pane is released: the card (Yes and No) goes out, the hook is answered with no decision
  *       and its going says nothing; where it cannot be released the hook is held and the request says the terminal asks only afterwards
  *   R3  a released request answered on the card: one key once its prompt is the one shown and the box is empty; two queued requests
@@ -39,11 +40,16 @@ const RM2 = 'rm -rf "$(cat target2.txt)"';
 const REASON = " │ Dangerous rm operation on statically-unresolvable target: command substitution output";
 const SUB_FOOTER = " tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel";
 
-const head = (command: string, from = true, extra: string[] = []) => [
-  RULE, ` Bash command${from ? " · from the general-purpose agent" : ""}`, " Run shell command", "", DASH, ` ${command}`, DASH, "", REASON, ...extra, "", " Do you want to proceed?",
+// (a command of several rows has each of them behind a box character; one row stands alone)
+const rows = (command: string) => (command.includes("\n") ? command.split("\n").map((l) => ` │ ${l}`) : [` ${command}`]);
+const head = (command: string, from = true, extra: string[] = [], tail = "") => [
+  RULE, ` Bash command${from ? " · from the general-purpose agent" : ""}${tail}`, " Run shell command", "", DASH, ...rows(command), DASH, "", REASON, ...extra, "", " Do you want to proceed?",
 ];
+/** What stands at the right of the title's row while another request waits behind this one (the second cut short, 80 columns wide). */
+const HINT = `${" ".repeat(60)}ctrl+x r to report unwanted prompt`;
+const QUEUED = `${HINT} · 1 of 2`;
 /** A subagent's dialog, in place of the input box. */
-const subDialog = (command: string) => ["● launched", "", ...head(command), " ❯ 1. Yes", "   2. No", "", SUB_FOOTER, ""].join("\n");
+const subDialog = (command: string, tail = "") => ["● launched", "", ...head(command, true, [], tail), " ❯ 1. Yes", "   2. No", "", SUB_FOOTER, ""].join("\n");
 /** The main conversation's, with the countdown an unattended session is shown. */
 const mainDialog = (command: string) => [
   ...head(command, false, [" ⚠ Claude Code will automatically block this request in 1:59, to avoid holding up an unattended session", ""]),
@@ -65,6 +71,26 @@ describe("R1 the screens of 2.1.354", () => {
   test("a subagent's prompt, its footer in lower case: Yes and No are found", () => {
     assert.deepEqual(readScreen(subDialog(RM), sub(RM), "allow"), { kind: "match", n: 1, label: "Yes" });
     assert.deepEqual(readScreen(subDialog(RM), sub(RM), "deny"), { kind: "match", n: 2, label: "No" });
+  });
+
+  test("what stands at the right of the title's row is not the title: the hint, the queue count, both, cut short", () => {
+    for (const tail of [HINT, QUEUED, `${" ".repeat(12)}1 of 2`, "  ctrl+x r to report", " ".repeat(8) + "ctrl+x r to report unwanted prompt · 2 of 2"]) {
+      assert.deepEqual(readScreen(subDialog(RM, tail), sub(RM), "allow"), { kind: "match", n: 1, label: "Yes" }, tail);
+      assert.equal(dialogSummary(subDialog(RM, tail))?.startsWith("Bash command · from the general-purpose agent: "), true, tail);
+    }
+  });
+
+  test("a command of several rows, each behind a box character, is read whole; the reason under it is still left out", () => {
+    // Two lines of a command, as typed.
+    const two = "mkdir -p out && echo hi > out/a.txt &&\necho bye >> out/a.txt";
+    assert.deepEqual(readScreen(subDialog(two, HINT), sub(two), "allow"), { kind: "match", n: 1, label: "Yes" });
+    // One line the pane is too narrow for (80 columns).
+    const long = 'rm -rf "$(cat target.txt)" "$(cat target2.txt)" ; echo finished removing the two listed directories from the working folder';
+    const wrapped = subDialog(long).replace(` ${long}`, ' │ rm -rf "$(cat target.txt)" "$(cat target2.txt)" ; echo finished removing the\n │  two listed directories from the working folder');
+    assert.deepEqual(readScreen(wrapped, sub(long), "allow"), { kind: "match", n: 1, label: "Yes" });
+    assert.equal(parsePrompt(wrapped)!.body.join(" ").includes("Dangerous"), false);
+    // Not the same command: one row short.
+    assert.notEqual(readScreen(subDialog(two), sub(`${two}\nrm -rf /tmp/x`), "allow").kind, "match");
   });
 
   test("the countdown under the reason is not part of the request", () => {
@@ -98,7 +124,7 @@ describe("R1 the screens of 2.1.354", () => {
  */
 function terminal(...queue: string[]) {
   const state = { queue, text: "", view: null as string | null, unreadable: false, reads: 0, pressed: [] as Array<[string, string]> };
-  const screen = () => state.view ?? (state.queue.length === 0 ? BOX : state.text ? aboveBox(state.queue[0]!, state.text) : subDialog(state.queue[0]!));
+  const screen = () => state.view ?? (state.queue.length === 0 ? BOX : state.text ? aboveBox(state.queue[0]!, state.text) : subDialog(state.queue[0]!, state.queue.length > 1 ? QUEUED : HINT));
   const tmux: TmuxRunner = {
     async run(args) {
       if (args[0] === "capture-pane") {
@@ -410,6 +436,19 @@ describe("R4 a card answered at the terminal is withdrawn from its screen", () =
     r.broker.settled(result(RM));
     r.broker.settled(stopOf());
     assert.equal(r.ends().length, 1);
+  });
+
+  test("a command of several rows, answered at the terminal while it still runs: its prompt was seen, so the card goes", async () => {
+    const c = clock();
+    const two = `sleep 20 &&\n${RM}`;
+    const r = rig({ term: terminal(two), now: c.now });
+    await r.ask(req(two));
+    await r.broker.lookAtPanes();
+    r.term.state.queue.shift();
+    await r.broker.lookAtPanes();
+    c.t = 1_000;
+    await r.broker.lookAtPanes();
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
   });
 
   test("never seen, another view, a pane that cannot be read, another request's dialog, a box with text under the dialog: nothing is withdrawn", async () => {

@@ -598,6 +598,12 @@ export function terminalAsksOf(v: unknown): TerminalAsks | undefined {
 /** The subagent that raised a terminal's request (`asked_by`), one line, cut as it is carried; "" for the main conversation's. */
 const askedByOf = (v: unknown): string => flat(v, 80).trim();
 
+/**
+ * That name in a text notice, which is shown as Markdown: the name is whatever the project's agent file says, so only letters, digits,
+ * spaces and `_ - :` are kept, and it can draw no link, mention or markup of its own.
+ */
+const inertName = (name: string): string => name.replace(/[^\p{L}\p{M}\p{N} _:-]+/gu, " ").replace(/\s+/g, " ").trim();
+
 /** How large a terminal's request may be (its `input`, as JSON) to be carried whole on a card: the connector keeps it to 12 KB. */
 export const TERMINAL_ASK_INPUT_MAX = 16 * 1024;
 
@@ -699,10 +705,11 @@ export function terminalAskNotice(
   const agent = remoteAgentName(p);
   const where = [flat(p.title, 80), cwdTail(String(p.cwd ?? ""))].filter(Boolean).join(p.lang === "zh" ? "，" : ", ");
   const zh = p.lang === "zh";
+  const by = inertName(askedBy);
   const how = (zh ? HOW_ZH : HOW_EN)[asks ?? "alongside"][answerable ? "answerable" : "cut"];
   return zh
-    ? `${p.machine} 上终端里的 ${agent}${where ? `（${where}）` : ""}${askedBy ? `的子 agent ${askedBy} ` : ""}在等你回答：${what}。${how}`
-    : `${askedBy ? `Subagent ${askedBy} of ` : ""}${agent} in a terminal on ${p.machine}${where ? ` (${where})` : ""} is waiting for you: ${what}. ${how}`;
+    ? `${p.machine} 上终端里的 ${agent}${where ? `（${where}）` : ""}${by ? `的子 agent ${by} ` : ""}在等你回答：${what}。${how}`
+    : `${by ? `Subagent ${by} of ` : ""}${agent} in a terminal on ${p.machine}${where ? ` (${where})` : ""} is waiting for you: ${what}. ${how}`;
 }
 
 type HowWords = Record<TerminalAsks | "alongside", { answerable: string; cut: string }>;
