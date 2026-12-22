@@ -120,9 +120,10 @@ export const TOOL_CATALOG: ToolCatalog = {
     reviewed: {},
   },
   pulse: {
-    listedAt: "2026-11-06",
+    listedAt: "2026-12-22",
     tools: {
       cost_overview: R, leaderboard_history: R, leaderboard_list: R, leaderboard_show: R, leaderboard_summary: R, leaderboard_top: R,
+      running_sessions: R, today_summary: R, token_usage: R, top_model_ci: R,
       upstream_issue: R, upstream_issues: R, upstream_pr: R, upstream_prs: R,
     },
     reviewed: {},

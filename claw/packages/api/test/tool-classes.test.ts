@@ -102,8 +102,9 @@ describe("MCP tool classes", () => {
         "get_plans_plan_id_commits", "get_plans_plan_id_day0", "get_plans_plan_id_latest", "get_plans_plan_id_stats", "get_plans_plan_id_trend",
         "get_problems_problem_id", "get_releases", "get_runs", "get_runs_task_id", "get_runs_task_id_health", "get_runs_task_id_issue",
         "get_source_commits_sha", "get_source_versions", "get_sources"],
-      pulse: ["cost_overview", "leaderboard_history", "leaderboard_list", "leaderboard_show", "leaderboard_summary", "leaderboard_top", "upstream_issue",
-        "upstream_issues", "upstream_pr", "upstream_prs"],
+      // And Pulse's daily views, listed 2026-12-22.
+      pulse: ["cost_overview", "leaderboard_history", "leaderboard_list", "leaderboard_show", "leaderboard_summary", "leaderboard_top",
+        "running_sessions", "today_summary", "token_usage", "top_model_ci", "upstream_issue", "upstream_issues", "upstream_pr", "upstream_prs"],
       // And the board's notifications and milestones.
       "agent-board": ["get_me", "get_repository_tree", "get_user_orgs", "issue_read", "label_read", "list_issues", "list_my_repos", "list_org_repos",
         "milestone_read", "notification_read"],

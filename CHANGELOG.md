@@ -115,6 +115,15 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
+  as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as
+  `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.
+  It needs the identity client (`identity.enabled`) and a binding of the user with Claw's client at the provider; without
+  either the server is left out of the turn and said to be unavailable. The fields are dropped from a request's, a
+  marketplace tool's and a plugin's server, and a defaults entry that also carries a token or an `Authorization` header is
+  refused, which leaves the defaults file unloaded.
+- The tool catalog lists Pulse's `today_summary`, `running_sessions`, `token_usage` and `top_model_ci` as reads, so an
+  assistant router turn may call them.
 - Agent Sandbox: an account issues sandbox keys with `POST /ext/v1/keys` (list with `GET`, revoke with `DELETE /ext/v1/keys/{id}`),
   lists the sandboxes of a key with `GET /ext/v1/keys/{id}/sandboxes` and ends one with
   `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}` or `DELETE /sandboxes/{sandboxID}`.

@@ -16,6 +16,7 @@ import { mcpToolFilter, type McpToolFilter } from "./mcp-tool-filter.js";
 import { BUILTIN_WEB_TOOLS } from "../config.js";
 import { isTransientFetchError, isTransientHttpStatus } from "../infra/transient-http.js";
 import { McpPoolEntry, type McpConnectionPool } from "./mcp-pool.js";
+import { identityFetch, mcpIdentityOf, type McpIdentityExchanger } from "./mcp-identity.js";
 
 const logger = pino({ name: "mcp-clients" });
 
@@ -298,18 +299,21 @@ async function retryIdempotentMcp<T>(
 /** Test seam: the repeatable tool's policy over a stand-in call. */
 export const __mcpIdempotentRetryForTest = retryIdempotentMcp;
 
-async function connectMcpServer(name: string, spec: Record<string, unknown>): Promise<McpClientWrapper> {
+async function connectMcpServer(
+  name: string, spec: Record<string, unknown>, userId: string | undefined, identity: McpIdentityExchanger | null | undefined,
+): Promise<McpClientWrapper> {
   const url = spec.url as string;
   const type = (spec.type as string) || "http";
+  const asUser = mcpIdentityOf(spec);
   const token = (spec.token as string) || (spec.api_key as string) || "";
-  if (!token) {
+  if (!token && !asUser) {
     logger.error({ name, url }, "auth_failed_missing_internal_token");
     throw new Error("auth_failed_missing_internal_token");
   }
 
   const requestTimeoutMs = 10 * 60 * 1000; // 10 min for long-running tools like benchmark
   const headers: Record<string, string> = {};
-  headers.Authorization = `Bearer ${token}`;
+  if (!asUser) headers.Authorization = `Bearer ${token}`;
   if (spec.headers && typeof spec.headers === "object") {
     Object.assign(headers, spec.headers);
   }
@@ -323,7 +327,8 @@ async function connectMcpServer(name: string, spec: Record<string, unknown>): Pr
     { capabilities: {}, requestTimeoutMs } as any,
   );
 
-  const fetch = pinnedFetch(spec.pinned_address);
+  const pinned = pinnedFetch(spec.pinned_address);
+  const fetch = asUser ? identityFetch(name, asUser, userId, pinned, identity) : pinned;
   const tryConnect = async (kind: "sse" | "streamable-http") => {
     const c = makeClient();
     const f = kind === "streamable-http" ? withoutStandaloneSse(fetch) : fetch;
@@ -531,6 +536,8 @@ export interface ConnectPlatformMcpOptions {
   required?: readonly string[];
   /** How long a `required` server is waited for; never less than `budgetMs`. Absent or 0: however long it takes. */
   requiredBudgetMs?: number;
+  /** Exchanges the token of a server called as the user (`mcp-identity.ts`); absent: the process's identity client. */
+  identity?: McpIdentityExchanger | null;
 }
 
 const TIMED_OUT = Symbol("mcp_connect_budget");
@@ -582,7 +589,7 @@ export async function connectPlatformMcp(
     // Connecting is safe to repeat: it opens a client and lists tools, and a
     // server that was mid-swap when this run started is otherwise dropped
     // from the run for its whole life.
-    const open = () => retryTransientMcp("connect", name, () => connectMcpServer(name, spec));
+    const open = () => retryTransientMcp("connect", name, () => connectMcpServer(name, spec, opts.userId, opts.identity));
     if (pool) {
       const lease = pool.acquire(opts.userId!, name, spec, open);
       if (lease.reused) reused.push(name);
