@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
@@ -226,40 +227,42 @@ func TestUserTemplateLargeGPUCount(t *testing.T) {
 	}
 }
 
-// TestCreatePassesTheChargedTemplateGPUsToTheRunner checks that a create on a
-// user template that sets no GPU count passes the count it was charged with
-// to the runner, that a create that sets its own count passes that alone, and
-// that a create on a template of the owner policy passes neither.
-func TestCreatePassesTheChargedTemplateGPUsToTheRunner(t *testing.T) {
+// TestCreatePassesTheAdmittedTemplateToTheRunner checks that a create on a
+// user template passes the UID and generation of the template it was admitted
+// with to the runner, with and without overrides of its own, and that a
+// create on a template of the owner policy passes none.
+func TestCreatePassesTheAdmittedTemplateToTheRunner(t *testing.T) {
 	ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2"}}}
 	plane, runner, cl := ownerPlane(t, ids, mountsPolicy())
 	ctx := context.Background()
 	putUserTemplate(t, cl, "two-gpu", "lab", "u-2", false, 2)
-	putUserTemplate(t, cl, "no-gpu", "lab", "u-2", false, 0)
 	putBoundedTemplate(t, cl, "bounded", "lab", "u-2")
 	for _, tc := range []struct {
-		body     CreateBody
-		template int
-		own      int
+		body       CreateBody
+		uid        types.UID
+		generation int64
 	}{
-		{CreateBody{TemplateID: "two-gpu"}, 2, -1},
-		{CreateBody{TemplateID: "no-gpu"}, 0, -1},
-		{CreateBody{TemplateID: "bounded", Resources: &CreateResources{GPU: "1"}}, -1, 1},
-		{CreateBody{TemplateID: "runner", Metadata: map[string]string{workspaceMetadata: "lab"}}, -1, -1},
+		{CreateBody{TemplateID: "two-gpu"}, "uid-two-gpu", 3},
+		{CreateBody{TemplateID: "bounded", Resources: &CreateResources{GPU: "1"}}, "uid-bounded", 7},
+		{CreateBody{TemplateID: "runner", Metadata: map[string]string{workspaceMetadata: "lab"}}, "", 0},
 	} {
+		if tc.uid != "" {
+			ci := &runtimev1alpha1.CodeInterpreter{}
+			if err := cl.Get(ctx, types.NamespacedName{Namespace: "agent-sandbox-system", Name: tc.body.TemplateID}, ci); err != nil {
+				t.Fatal(err)
+			}
+			ci.UID, ci.Generation = tc.uid, tc.generation
+			if err := cl.Update(ctx, ci); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if _, _, err := plane.Create(ctx, "ak-bob", tc.body); err != nil {
 			t.Fatalf("create on %s: %v", tc.body.TemplateID, err)
 		}
-		count := func(n *int) int {
-			if n == nil {
-				return -1
-			}
-			return *n
-		}
 		req := runner.created[len(runner.created)-1]
-		if count(req.TemplateGPUs) != tc.template || count(req.GPUs) != tc.own {
-			t.Fatalf("create on %s: template GPUs = %d, own GPUs = %d, want %d and %d",
-				tc.body.TemplateID, count(req.TemplateGPUs), count(req.GPUs), tc.template, tc.own)
+		if req.TemplateUID != tc.uid || req.TemplateGeneration != tc.generation {
+			t.Fatalf("create on %s: template UID = %q, generation = %d, want %q and %d",
+				tc.body.TemplateID, req.TemplateUID, req.TemplateGeneration, tc.uid, tc.generation)
 		}
 	}
 }

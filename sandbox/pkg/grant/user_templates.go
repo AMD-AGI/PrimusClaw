@@ -29,11 +29,14 @@ const (
 
 // UserTemplate is a workspace template created through the template API.
 type UserTemplate struct {
-	Name      string
-	Workspace string
-	UserID    string
-	Public    bool
-	GPUs      int32
+	Name string
+	// UID and Generation are those of the CodeInterpreter that was read.
+	UID        types.UID
+	Generation int64
+	Workspace  string
+	UserID     string
+	Public     bool
+	GPUs       int32
 	// StorageOff reports a template that sets workspaceStorage off.
 	StorageOff bool
 	// HostPaths reports a template with a hostPath volume.
@@ -79,6 +82,8 @@ func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, 
 	}
 	out := UserTemplate{
 		Name:       ci.Name,
+		UID:        ci.UID,
+		Generation: ci.Generation,
 		Workspace:  workspace,
 		UserID:     ci.Labels[TemplateUserLabel],
 		Public:     ci.Labels[TemplatePublicLabel] == "true",

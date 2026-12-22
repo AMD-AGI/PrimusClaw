@@ -19,6 +19,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
@@ -602,6 +603,9 @@ type resolvedTemplate struct {
 	Workspace string
 	// User marks a user template from the template API rather than the grant list.
 	User bool
+	// UID and Generation are those of the user template that was read.
+	UID        types.UID
+	Generation int64
 	// StorageOff marks a user template that sets workspaceStorage off.
 	StorageOff bool
 	// HostPaths marks a user template with a hostPath volume.

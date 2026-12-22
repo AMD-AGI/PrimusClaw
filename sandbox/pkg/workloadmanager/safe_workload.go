@@ -217,8 +217,8 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
 	}
-	if req.TemplateGPUs != nil && req.GPUs == nil && gpuCount(ci) != *req.TemplateGPUs {
-		return nil, fmt.Errorf("%w: template %s requests %d GPUs, the create was charged with %d", e2b.ErrCreateRefused, req.TemplateID, gpuCount(ci), *req.TemplateGPUs)
+	if req.TemplateUID != "" && (ci.UID != req.TemplateUID || ci.Generation != req.TemplateGeneration) {
+		return nil, fmt.Errorf("%w: template %s changed after the create was admitted", e2b.ErrCreateRefused, req.TemplateID)
 	}
 	if req.DockerInPod && ci.Spec.Template != nil && ci.Spec.Template.EgressControl {
 		return nil, fmt.Errorf("%w: template %s has egress control, which Docker in Pod is not available with", e2b.ErrCreateRefused, req.TemplateID)

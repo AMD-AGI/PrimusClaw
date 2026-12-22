@@ -15,6 +15,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
@@ -208,6 +209,9 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 		return SandboxKeyView{}, "", s.keyLimitExceeded(usableKeys - 1)
 	}
 	if err := s.setStatus(ctx, id, func(g *runtimev1alpha1.SandboxGrant) error {
+		if err := usable(g, s.now()); err != nil {
+			return err
+		}
 		g.Status.State = runtimev1alpha1.GrantStateActive
 		g.Status.KeyHashes = hashes
 		return nil
@@ -265,10 +269,12 @@ func (s *Service) RemoveSandboxKey(ctx context.Context, userID, id string) error
 
 // removeEndedKey deletes the record name when it is the record of a sandbox key that is revoked
 // or expired, holds no sandbox in flight, none a placement holds (placing) and has no ended
-// sandbox left (endedLeftover). It reports whether the record is gone.
+// sandbox left (endedLeftover). It reports whether the record is gone. The record is read,
+// its sandboxes are looked up and it is deleted at the version that was read, without the
+// write lock of the record; a record that was written in between is read again.
 func (s *Service) removeEndedKey(ctx context.Context, name string) (bool, error) {
 	gone := false
-	err := s.rewrite(name, func() error {
+	err := retry.RetryOnConflict(conflictBackoff, func() error {
 		g, err := s.get(ctx, name)
 		if IsReason(err, "grant_not_found") {
 			gone = true

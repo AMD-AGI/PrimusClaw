@@ -168,17 +168,19 @@ func TestLegacyRouteHidesSandboxKeySandbox(t *testing.T) {
 
 	cases := []struct {
 		name, session, user, role string
-		key                       bool
+		key, noAuth               bool
 		status                    int
 		code                      string
 	}{
-		{"the account that issued the key", "sbx-key", "u-2", "default", true, http.StatusNotFound, "not found"},
-		{"a system-admin", "sbx-key", "u-8", "system-admin", true, http.StatusOK, ""},
-		{"another account", "sbx-key", "u-1", "default", true, http.StatusForbidden, "caller_not_session_owner"},
-		{"the account on its own sandbox", "sbx-own", "u-2", "default", false, http.StatusOK, ""},
+		{"the account that issued the key", "sbx-key", "u-2", "default", true, false, http.StatusNotFound, "not found"},
+		{"a system-admin", "sbx-key", "u-8", "system-admin", true, false, http.StatusOK, ""},
+		{"another account", "sbx-key", "u-1", "default", true, false, http.StatusForbidden, "caller_not_session_owner"},
+		{"the account on its own sandbox", "sbx-own", "u-2", "default", false, false, http.StatusOK, ""},
+		{"a caller without caller authentication", "sbx-key", "", "", true, true, http.StatusOK, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			srv.cfg.EnableAuth = !tc.noAuth
 			ref := runtimev1alpha1.GrantSandboxRef{ID: tc.session, Role: "e2b", State: runtimev1alpha1.SandboxRunning}
 			srv.grants = grantsWith(t, ref)
 			if tc.key {

@@ -1849,6 +1849,53 @@ func TestSandboxKeyPlacementWhoseHoldIsNotRenewed(t *testing.T) {
 	}
 }
 
+// TestSandboxKeyPlacementWhoseFirstHoldIsNotAnswered checks that a create
+// whose first hold is written but not answered within one renewal interval
+// fails, starts no Workload and leaves its sandbox ended and not held.
+func TestSandboxKeyPlacementWhoseFirstHoldIsNotAnswered(t *testing.T) {
+	release := make(chan struct{})
+	_, placing, runner, cl := keyReplicas(t, nil, func(cl client.WithWatch) client.Client {
+		return interceptor.NewClient(cl, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				err := c.SubResource(sub).Update(ctx, obj, opts...)
+				g, ok := obj.(*runtimev1alpha1.SandboxGrant)
+				if err != nil || !ok {
+					return err
+				}
+				for _, ref := range g.Status.Sandboxes {
+					if ref.State == runtimev1alpha1.SandboxEnded || ref.PlacingUntil.IsZero() {
+						continue
+					}
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-release:
+					}
+				}
+				return nil
+			},
+		})
+	})
+	placing.placementRenew = 20 * time.Millisecond
+	key := issueKey(t, placing, KeyBody{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := placing.Create(context.Background(), key.Key, CreateBody{TemplateID: "off-tpl"})
+		done <- err
+	}()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatalf("the create waited for its first hold: %v", answer(t, done))
+	}
+	wantOp(t, err, http.StatusInternalServerError, "grant_status_failed")
+	if ref := keySandbox(t, cl); len(runner.created) != 0 || ref.State != runtimev1alpha1.SandboxEnded || ref.EndReason != "create_failed" || !ref.PlacingUntil.IsZero() {
+		t.Fatalf("created = %d, sandbox is %s (%s), held until %v", len(runner.created), ref.State, ref.EndReason, ref.PlacingUntil)
+	}
+}
+
 // TestSandboxKeyPlacementReleasesItsHold checks that a placement that
 // returned, with a running sandbox or with a failure of the runner, holds its
 // sandbox no longer and deletes no Workload, and that a revoke then answers

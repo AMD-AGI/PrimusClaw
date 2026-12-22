@@ -663,3 +663,96 @@ func TestConfirmDeleted(t *testing.T) {
 		t.Fatalf("a record that does not exist = %d, %v", left, err)
 	}
 }
+
+// writingExists is a SandboxExists whose first lookup runs write and waits a
+// second for it. stuck reports a write that did not return in that time.
+type writingExists struct {
+	write func() error
+	once  sync.Once
+	stuck bool
+	err   error
+}
+
+func (w *writingExists) Exists(context.Context, SandboxRef) (bool, error) {
+	w.once.Do(func() {
+		done := make(chan error, 1)
+		go func() { done <- w.write() }()
+		select {
+		case w.err = <-done:
+		case <-time.After(time.Second):
+			w.stuck = true
+		}
+	})
+	return false, nil
+}
+
+// TestRemoveEndedKeyLooksUpItsSandboxesWithoutHoldingTheRecord checks that a
+// write of the record of a revoked sandbox key goes through while
+// removeEndedKey looks up its ended sandboxes, and that the record is read
+// again after that write: it is deleted when it still has nothing left, and
+// kept when a placement holds one of its sandboxes by then.
+func TestRemoveEndedKeyLooksUpItsSandboxesWithoutHoldingTheRecord(t *testing.T) {
+	for name, held := range map[string]bool{"a write that changes nothing": false, "a write that holds a sandbox": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			svc, _, id := heldKeyService(t)
+			for _, sandboxID := range []string{"sbx-a", "sbx-b"} {
+				if err := svc.EndSandbox(ctx, id, sandboxID, "killed"); err != nil {
+					t.Fatalf("end %s: %v", sandboxID, err)
+				}
+			}
+			if _, err := svc.Revoke(ctx, id); err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+			lookups := &writingExists{write: func() error {
+				return svc.setStatus(ctx, id, func(g *runtimev1alpha1.SandboxGrant) error {
+					if held {
+						g.Status.Sandboxes[0].PlacingUntil = metav1.NewTime(svc.now().Add(time.Minute))
+					}
+					return nil
+				})
+			}}
+			svc.exists = lookups
+			gone, err := svc.removeEndedKey(ctx, id)
+			if lookups.stuck || lookups.err != nil {
+				t.Fatalf("the write during the lookups: stuck = %v, err = %v", lookups.stuck, lookups.err)
+			}
+			if err != nil || gone == held {
+				t.Fatalf("gone = %v (%v), want %v", gone, err, !held)
+			}
+			if _, err := svc.get(ctx, id); IsReason(err, "grant_not_found") != gone {
+				t.Fatalf("record read = %v, gone = %v", err, gone)
+			}
+		})
+	}
+}
+
+// TestSandboxKeyIssueDoesNotActivateARevokedRecord checks that an issue whose
+// record was revoked before it was made active fails and leaves no record.
+func TestSandboxKeyIssueDoesNotActivateARevokedRecord(t *testing.T) {
+	revoked := false
+	svc := keyService(t, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if g, ok := obj.(*runtimev1alpha1.SandboxGrant); ok && g.Spec.SandboxKey != nil && !revoked {
+				revoked = true
+				current := &runtimev1alpha1.SandboxGrant{}
+				if err := cl.Get(ctx, client.ObjectKeyFromObject(g), current); err != nil {
+					return err
+				}
+				current.Status.State = runtimev1alpha1.GrantStateRevoked
+				if err := cl.SubResource(sub).Update(ctx, current); err != nil {
+					return err
+				}
+			}
+			return cl.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	})
+	_, err := issueTestKey(svc)
+	var op *OpError
+	if !revoked || !errors.As(err, &op) || op.Status != http.StatusInternalServerError || op.Reason != "grant_status_failed" {
+		t.Fatalf("issue = %v (revoked = %v), want 500 grant_status_failed", err, revoked)
+	}
+	if listed, err := svc.ListSandboxKeys(context.Background(), "u-123"); err != nil || len(listed) != 0 {
+		t.Fatalf("%d keys after the refused issue (%v), want none", len(listed), err)
+	}
+}

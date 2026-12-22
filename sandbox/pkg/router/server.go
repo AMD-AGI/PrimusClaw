@@ -572,11 +572,12 @@ func (s *Server) handleCodeInterpreterInvoke(c *gin.Context) {
 
 // checkInvokePolicy reads the grant policy of an invocation session and answers
 // a refused request. A sandbox a sandbox key record holds is served only by
-// the E2B routes with that key: this route answers 404, as for a session that
-// does not exist, to every caller that passed the session owner check but a
-// system-admin. A sealed grant sandbox is served only by the E2B data plane,
-// which applies the sealed allow-list. Exec, terminal, files, port proxy and
-// tunnel on this route do not. ok is false when the request has been answered.
+// the E2B routes with that key: with caller authentication this route answers
+// 404, as for a session that does not exist, to every caller that passed the
+// session owner check but a system-admin. A sealed grant sandbox is served
+// only by the E2B data plane, which applies the sealed allow-list. Exec,
+// terminal, files, port proxy and tunnel on this route do not. ok is false
+// when the request has been answered.
 func (s *Server) checkInvokePolicy(c *gin.Context, sessionID string) (invokePolicy, bool) {
 	var policy invokePolicy
 	read, err := s.requestPolicy(c, sessionID)
@@ -589,7 +590,7 @@ func (s *Server) checkInvokePolicy(c *gin.Context, sessionID string) (invokePoli
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sandbox authentication unavailable"})
 		return policy, false
 	}
-	if read.SandboxKey && c.GetString("userRole") != "system-admin" {
+	if s.cfg.EnableAuth && read.SandboxKey && c.GetString("userRole") != "system-admin" {
 		c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("session %q not found", sessionID)})
 		return policy, false
 	}

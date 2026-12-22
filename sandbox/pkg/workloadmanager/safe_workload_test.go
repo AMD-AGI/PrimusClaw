@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -525,26 +526,45 @@ func TestOwnerKeyCreateNeedsTheCallerKey(t *testing.T) {
 	}
 }
 
-// TestCreateHoldsATemplateToItsChargedGPUCount checks that a create that was
-// charged with the GPU count of its template submits no Workload and is
-// refused once the template requests another count, and runs while the
-// template requests the charged count.
-func TestCreateHoldsATemplateToItsChargedGPUCount(t *testing.T) {
+// TestCreateHoldsATemplateToItsAdmittedVersion checks that a create that
+// carries the UID and generation of the template it was admitted with submits
+// no Workload and is refused once the template has another UID or generation,
+// and runs while the template has both, and that a create that carries none
+// runs.
+func TestCreateHoldsATemplateToItsAdmittedVersion(t *testing.T) {
 	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
-	for name, charged := range map[string]int{"the template requests another count": 0, "the template requests the charged count": 2} {
+	for name, tc := range map[string]struct {
+		uid        types.UID
+		generation int64
+		refused    bool
+	}{
+		"the admitted template":  {uid: "uid-1", generation: 4},
+		"another generation":     {uid: "uid-1", generation: 3, refused: true},
+		"another UID":            {uid: "uid-0", generation: 4, refused: true},
+		"no template is carried": {},
+	} {
 		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
 			creator, dc := signingWorkloadCreator(t, sandboxID, "Running")
+			ci := &runtimev1alpha1.CodeInterpreter{}
+			if err := creator.client.Get(ctx, types.NamespacedName{Namespace: "agent-sandbox-system", Name: "ar-run-dev-g2"}, ci); err != nil {
+				t.Fatal(err)
+			}
+			ci.UID, ci.Generation = "uid-1", 4
+			if err := creator.client.Update(ctx, ci); err != nil {
+				t.Fatal(err)
+			}
 			req := ownerCreateRequest(sandboxID)
-			req.TemplateGPUs = &charged
-			_, err := creator.Create(context.Background(), req)
+			req.TemplateUID, req.TemplateGeneration = tc.uid, tc.generation
+			_, err := creator.Create(ctx, req)
 			_, getErr := dc.Tracker().Get(workloadGVR, "", sandboxID)
-			if charged == 2 {
+			if !tc.refused {
 				if err != nil || getErr != nil {
 					t.Fatalf("create = %v, workload = %v", err, getErr)
 				}
 				return
 			}
-			if !errors.Is(err, e2b.ErrCreateRefused) || !strings.Contains(err.Error(), "requests 2 GPUs") || getErr == nil {
+			if !errors.Is(err, e2b.ErrCreateRefused) || !strings.Contains(err.Error(), "changed") || getErr == nil {
 				t.Fatalf("create = %v, workload lookup = %v, want a refused create and no Workload", err, getErr)
 			}
 		})

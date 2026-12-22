@@ -135,8 +135,8 @@ release version, and its `appVersion` stays `latest`.
   `resources.gpuCounts`), and a create on it with a SaFE API key or a sandbox key replaces the image and resources within
   them, with `image` and `resources` in the REST body or metadata `agent-sandbox.io/image` and `agent-sandbox.io/resources`
   (`cpu=4,memory=16Gi,gpu=1`). A GPU count, in `resources.gpuCounts`, in `spec.gpu.count` and in a create, is from 0 to 64.
-  A create that sets no GPU count is charged the count of the user template and returns `422 sandbox_refused` when the
-  template requests another count by the time its Workload is created.
+  A create that sets no GPU count is charged the count of the user template. A create on a user template returns
+  `422 sandbox_refused` when the template was replaced or its spec changed by the time its Workload is created.
   The `CodeInterpreter` CRD gains `spec.overrides`: apply `sandbox/deploy/crds/runtime/` before the new control plane.
 - Agent Sandbox: a SaFE API key limited to scopes is accepted when its scopes include `sandbox.api` and refused otherwise, as
   is every credential whose introspection carries scopes, except a user access token. The

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 )
 
@@ -72,10 +74,11 @@ type CreateRequest struct {
 	EphemeralStorageLimit string
 	// GPUs replaces the template GPU count when not nil.
 	GPUs *int
-	// TemplateGPUs is the GPU count of the user template the create was charged
-	// with when it sets none of its own. The Workload is created only while the
-	// template requests that count.
-	TemplateGPUs *int
+	// TemplateUID and TemplateGeneration are the UID and generation of the user
+	// template the create was admitted with; the UID is empty for any other
+	// template. The Workload is created only while the template has both.
+	TemplateUID        types.UID
+	TemplateGeneration int64
 	// Labels are added to the Workload labels. Platform labels win.
 	Labels map[string]string
 	// NodeLabels are required node labels merged into the Workload customerLabels.

@@ -324,6 +324,8 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 		Pending:    defaultPendingWait,
 		Workspace:  ut.Workspace,
 		User:       true,
+		UID:        ut.UID,
+		Generation: ut.Generation,
 		StorageOff: ut.StorageOff,
 		HostPaths:  ut.HostPaths,
 		MountPaths: ut.MountPaths,
@@ -660,14 +662,8 @@ func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata m
 }
 
 // request is the runner request of an admitted create. A create on a user
-// template that sets no GPU count of its own carries the count it is charged
-// with.
+// template carries the UID and generation of the template it was admitted with.
 func (p createPlan) request(namespace, sandboxID, role string, who caller, snap grant.Snapshot, env map[string]string, keys createKeys) CreateRequest {
-	var templateGPUs *int
-	if p.tpl.User && p.overrides.gpus == nil {
-		n := int(p.gpus)
-		templateGPUs = &n
-	}
 	return CreateRequest{
 		SandboxID:             sandboxID,
 		TemplateID:            p.tpl.ID,
@@ -692,7 +688,8 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		EphemeralStorage:      p.overrides.ephemeralStorage,
 		EphemeralStorageLimit: p.overrides.ephemeralStorageLimit,
 		GPUs:                  p.overrides.gpus,
-		TemplateGPUs:          templateGPUs,
+		TemplateUID:           p.tpl.UID,
+		TemplateGeneration:    p.tpl.Generation,
 		Labels:                p.extras.labels,
 		NodeLabels:            p.extras.nodeLabels,
 		Priority:              p.workloadPriority(),
@@ -849,7 +846,8 @@ func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pen
 // pending_timeout before the runner is cancelled. A sandbox of a sandbox key
 // is placed only while its key is usable and the sandbox is not ended: the
 // placement holds the sandbox record (grant.HoldPlacement) before the runner
-// starts and renews the hold while the runner works (keepPlacement). A
+// starts, within one renewal interval, and renews the hold while the runner
+// works (keepPlacement). A placement that could not take the hold fails. A
 // placement that fails releases the hold once the runner returned; one that
 // keepPlacement cancelled deletes its Workload first and, unless it is past
 // its deadline, fails with the error of keepPlacement. A placement that
@@ -863,10 +861,14 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 	defer cancel()
 	timedOut := false
 	if req.SandboxKey {
-		_, lease := s.placementTimes()
-		if err := s.grants.HoldPlacement(ctx, grantID, sandboxID, lease); err != nil {
+		renew, lease := s.placementTimes()
+		attempt, release := context.WithTimeout(ctx, renew)
+		held := s.grants.HoldPlacement(attempt, grantID, sandboxID, lease)
+		release()
+		if held != nil {
 			_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
-			return CreateResult{}, err
+			_ = s.grants.ReleasePlacement(context.WithoutCancel(ctx), grantID, sandboxID)
+			return CreateResult{}, held
 		}
 		stop := s.keepPlacement(runCtx, cancel, grantID, sandboxID)
 		defer func() {
