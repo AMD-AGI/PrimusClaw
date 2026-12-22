@@ -6,7 +6,8 @@
  *
  * A source is kept only from what a lookup's own code produced, never from text: a `web_search` result's hits, and the
  * `_meta["claw/sources"]` of a result from a server the request names in `source_servers` that is one the API adds itself
- * (`isPlatformMcpServer`). A page `web_fetch` read whole only confirms a source: it is kept when its address is one of those or one
+ * (`isCiteSourceServer`: the GitHub and trigger servers, and the assistant's own, whose `knowledge_read` lists the documentation pages of
+ * what it returned). A page `web_fetch` read whole only confirms a source: it is kept when its address is one of those or one
  * the user wrote in the message the turn answers (`user_urls`), so what a page or a search result's text says cannot lead the model
  * to an address of its choosing and make it a source. The release records the read rules name are the exception: a page read at
  * one of `CITE_KNOWN_RECORDS`, or a project's latest GitHub release read at `CITE_GITHUB_LATEST_RELEASE` (`githubLatestRelease`), is kept. A plugin's server, a page's body and the model's own words are never read
@@ -19,11 +20,16 @@
  * not found is dropped and counted. The numbers stay the model's (the i-th address is `[i+1]`): the text may already be on the
  * user's screen (`stream_tool_text`), so nothing is renumbered.
  *
+ * A run that kept documentation pages (`doc`, what `knowledge_read` returned) says so, once, on the first citing call after it kept
+ * any (`CITE_OFFERED_META`, `offer`): the API then refuses that call when it cites none of them and tells the model to cite what it
+ * read, and the second call is not asked again. No source is added for the model: which pages an answer used is the model's to say,
+ * and a channel such as Teams shows a source for the [n] its text writes, so a source it did not cite would reach no card.
+ *
  * One object per run, on the top-level router only: what a run keeps is the run's, as `read_taint` is.
  */
 import pino from "pino";
 import {
-  CITE_DROPPED_META, CITE_KNOWN_RECORDS, CITE_MAX_PER_CALL, CITE_SOURCES_META, CITE_TITLE_MAX, citeSourcesAsked, citeableUrl, isCiteSourceKind, isPlatformMcpServer,
+  CITE_DROPPED_META, CITE_KNOWN_RECORDS, CITE_MAX_PER_CALL, CITE_OFFERED_META, CITE_SOURCES_META, CITE_TITLE_MAX, citeSourcesAsked, citeableUrl, isCiteSourceKind, isCiteSourceServer,
   type CiteDropped, type CiteSource, type CitedSource,
 } from "@claw/protocol";
 
@@ -98,6 +104,10 @@ export function webSource(url: string, title?: string): CiteSource | null {
 
 export class RunCitations {
   private readonly kept = new Map<string, CiteSource>();
+  /** Whether a citing call that reached the API was told how many pages the run kept (`offer`, `settle`): once in the run. */
+  private offered = false;
+  /** The count the last `metaFor` sent, until `settle` says whether that call reached the API. */
+  private sent = 0;
 
   /** `userKeys`: the `citeKey` of each address the user wrote in the message the turn answers (`cite.user_urls`). */
   /** `linkServers`: per server, the prefix the `html_url` of its result objects must start with to be kept (`keepLinks`). */
@@ -196,11 +206,40 @@ export class RunCitations {
   }
 
   /**
+   * How many documentation pages the run kept, the first time a citing call asks after it kept any: the API asks the model to cite
+   * them when the call cites none (`CITE_OFFERED_META`). 0 while the run has kept none, and after the first time that a call that
+   * reached the API was sent it (`settle`): a model that answers without citing them the second time is not asked again, so an
+   * answer that uses none of them (it says the documentation does not state it) is delayed once by this ask and not held by it.
+   */
+  private offer(): number {
+    if (this.offered) return 0;
+    let pages = 0;
+    for (const source of this.kept.values()) if (source.kind === "doc") pages += 1;
+    this.sent = pages;
+    return pages;
+  }
+
+  /**
+   * A call of `name` that was sent a count (`offer`) is over: it got an answer, a refusal included (`reached`), and the ask is used up,
+   * or the transport failed before the API answered, and the next citing call is sent the count again. So a say that never reached
+   * the API does not take the ask from the one the model sends in its place.
+   */
+  settle(name: string, reached: boolean): void {
+    if (!this.cites(name)) return;
+    if (reached && this.sent) this.offered = true;
+    this.sent = 0;
+  }
+
+  /**
    * The `_meta` of a call of `name` that cites: the kept entry for each address of `input.sources` found, numbered by its place,
-   * and what was dropped. Undefined when `name` does not cite or the call names no sources.
+   * and what was dropped, and, the first time after the run kept documentation pages, how many (`offer`). Undefined when `name`
+   * does not cite, or the call names no sources and there is no such count to send.
    */
   metaFor(name: string, input: Record<string, unknown>): Record<string, unknown> | undefined {
-    if (!this.cites(name) || input.sources === undefined) return undefined;
+    if (!this.cites(name)) return undefined;
+    const pages = this.offer();
+    const offered = pages ? { [CITE_OFFERED_META]: pages } : {};
+    if (input.sources === undefined) return pages ? offered : undefined;
     const asked = citeSourcesAsked(input.sources);
     const cited: CitedSource[] = [];
     const dropped: CiteDropped = { not_in_turn: 0, invalid: 0, over_cap: 0 };
@@ -219,7 +258,7 @@ export class RunCitations {
     });
     // Hosts only: an address the model wrote may carry anything in its path or query.
     logger.info({ tool: name, cited: cited.length, dropped, missedHosts, kept: this.kept.size }, "cite.sources_resolved");
-    return { [CITE_SOURCES_META]: cited, [CITE_DROPPED_META]: dropped };
+    return { [CITE_SOURCES_META]: cited, [CITE_DROPPED_META]: dropped, ...offered };
   }
 }
 
@@ -235,7 +274,7 @@ export function parseCite(raw: unknown, servers: Record<string, unknown>): RunCi
   if (!tools.length) return null;
   const trusted = names(r.source_servers).filter((name) => {
     const spec = Object.hasOwn(servers, name) ? servers[name] : undefined;
-    const ok = isPlatformMcpServer(name, spec && typeof spec === "object" ? spec as Record<string, unknown> : undefined);
+    const ok = isCiteSourceServer(name, spec && typeof spec === "object" ? spec as Record<string, unknown> : undefined);
     if (!ok) logger.warn({ server: name }, "cite.source_server_not_trusted");
     return ok;
   });

@@ -404,6 +404,10 @@ func TestOriginalCreateReportsFailureBeforeReplay(t *testing.T) {
 		{name: "workload failed", fail: errors.New("workload sbx-1 phase Failed: CapacityGone: allocation generation is Lost"), status: http.StatusInternalServerError, reason: "sandbox_create_failed", want: "CapacityGone"},
 		{name: "pending timeout", hold: true, status: http.StatusServiceUnavailable, reason: "pending_timeout", want: "not running after 1s"},
 		{name: "admission refused", fail: fmt.Errorf("%w: workload sbx-1: admission webhook \"pod-policy.example.com\" denied the request: PolicyRefused: host path is outside the workspace", ErrCreateRefused), status: http.StatusUnprocessableEntity, reason: "sandbox_refused", want: "denied the request: PolicyRefused"},
+		// An answer the backend gives with its own status and code is the create's answer.
+		{name: "backend needs SaFE", fail: grant.Op(http.StatusBadRequest, "safe_backend_required", "a privileged sandbox needs the SaFE Workload backend"), status: http.StatusBadRequest, reason: "safe_backend_required", want: "needs the SaFE Workload backend"},
+		{name: "namespace not admitted", fail: grant.Op(http.StatusForbidden, "namespace_not_admitted", "namespace \"other\" is not served by this deployment"), status: http.StatusForbidden, reason: "namespace_not_admitted", want: "is not served by this deployment"},
+		{name: "namespace admission not ready", fail: fmt.Errorf("create: %w", grant.Op(http.StatusServiceUnavailable, "namespace_admission_unavailable", "namespace admission is not ready, retry later")), status: http.StatusServiceUnavailable, reason: "namespace_admission_unavailable", want: "retry later"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -423,6 +427,35 @@ func TestOriginalCreateReportsFailureBeforeReplay(t *testing.T) {
 				t.Fatalf("replay=%v", err)
 			}
 		})
+	}
+}
+
+// answerAfterDeadline is a runner whose create answers with err once its context ends.
+type answerAfterDeadline struct {
+	*fakeRunner
+	err error
+}
+
+func (r answerAfterDeadline) Create(ctx context.Context, _ CreateRequest) (CreateResult, error) {
+	<-ctx.Done()
+	return CreateResult{}, r.err
+}
+
+// A create that passes its pending wait answers with the pending timeout, whatever
+// status the runner answers with afterwards, and the sandbox ends with that reason.
+func TestPendingTimeoutOutranksTheRunnersAnswer(t *testing.T) {
+	svc, runner, keys := testPlaneWithSpec(t, 600, []int32{1}, 1, `{"pendingTimeoutSec":1}`)
+	svc.runner = answerAfterDeadline{fakeRunner: runner,
+		err: grant.Op(http.StatusBadRequest, "safe_backend_required", "a privileged sandbox needs the SaFE Workload backend")}
+	body := CreateBody{TemplateID: "runner", Timeout: 60, Metadata: map[string]string{idempotencyMetadataKey: "once"}}
+	_, _, err := svc.Create(context.Background(), keys["measurement"], body)
+	var oe *grant.OpError
+	if !errors.As(err, &oe) || oe.Status != http.StatusServiceUnavailable || oe.Reason != "pending_timeout" {
+		t.Fatalf("create=%v", err)
+	}
+	_, _, err = svc.Create(context.Background(), keys["measurement"], body)
+	if !errors.As(err, &oe) || oe.Status != http.StatusGone || !strings.Contains(oe.Detail, ": pending_timeout") {
+		t.Fatalf("replay=%v", err)
 	}
 }
 

@@ -13,6 +13,9 @@
  *       and the addresses the user wrote, which a page read may confirm; off, neither, and the prompt asks for links as before
  *   SC8 only what makes a link as CommonMark with GitHub's autolinks reads it, its escapes resolved, keeps a text from citing; a
  *       source whose number such a text writes is counted apart from one the text never writes
+ *   SC10 an angle-bracket placeholder (`<registry>`, `<id>`) makes no link, so an answer that writes one still cites; anything with an
+ *        address inside the brackets, a closing tag, a tag with an attribute or an anchor (`<a href>`) still does
+ *   SC11 a say Brain asked to cite the pages its turn read (`offeredPages`) is told what to do when it cites none, from why
  *
  * Over the wire and on a real Postgres: `assistant-say-citations-db.test.ts`.
  */
@@ -24,10 +27,11 @@ process.env.CLAW_ASSISTANT_CITATIONS = "true";
 
 const {
   saySources, sourceTitle, citedNumbers, makesLink, routerCite, citeLinkServers, userAddresses, SAY_SOURCES_MAX_BYTES, SAY_SOURCE_TITLE_MAX, USER_ADDRESSES_MAX,
+  offeredPages, citationNeeded,
 } = await import("../src/assistant/citations.js");
 const { TURN_STATE_HEADER } = await import("../src/assistant/prompts.js");
 const { renderRouterReadSection, ROUTER_CITE_PROMPT_VERSION } = await import("../src/assistant/prompts.js");
-const { CITE_DROPPED_META, CITE_SOURCES_META, GITHUB_MCP_SERVER } = await import("@claw/protocol");
+const { CITE_DROPPED_META, CITE_OFFERED_META, CITE_SOURCES_META, GITHUB_MCP_SERVER } = await import("@claw/protocol");
 
 const PR = "https://github.com/AMD-AGI/PrimusClaw/pull/309";
 const meta = (sources: unknown[], dropped?: Record<string, number>) => ({ [CITE_SOURCES_META]: sources, ...(dropped ? { [CITE_DROPPED_META]: dropped } : {}) });
@@ -186,6 +190,71 @@ test("SC8 only what makes a link keeps a text from citing, read with its escapes
   assert.deepEqual(linked.sources, []);
   assert.deepEqual(linked.counts, { cited: 0, dropped_not_in_turn: 0, dropped_invalid: 0, dropped_over_cap: 0, unreferenced: 1, suppressed_link_text: 2 },
     "the two the text writes are suppressed by its link, the one it never writes is unreferenced");
+});
+
+test("SC10 an angle-bracket placeholder makes no link: an answer that writes one still cites; an address, a closing tag, an attribute or an anchor in the brackets does", () => {
+  // The lines of the 12-19 evaluation whose sources the API dropped (`suppressed_link_text`): a command or a path with a placeholder in it.
+  for (const [text, cited] of [
+    ["镜像名形如 `<registry>/custom/<路径>:<时间戳>-<随机>`，可在同一个 Images 页签复制完整地址 [1]", [1]],
+    ["格式是 `<Harbor 域名>/sync/<源地址去掉第一段后的 repo:tag>`，例如 `docker.io/rocm/pytorch:latest` [1] [2]", [1, 2]],
+    ["In CI send `Authorization: Bearer <redacted> key>` [1]", [1]],
+    ["API：`PATCH /api/v1/users/<id>`，body 为 `{\"addWorkspaces\":[\"<workspaceId>\"]}` [1] [2]", [1, 2]],
+    ["a <b> c <i d-e_f+g 9> [1]", [1]], ["escaped \\<id\\> too [1]", [1]], ["p99 < 10ms and a<b>c [1]", [1]],
+    // Names that are an HTML element's but make no link (only `a` and `area` do), or that only begin with one.
+    ["`docker push <image>`, `cp <source> <link>`, `<input>` [1]", [1]], ["`<abc>`, `<area_id>`, `<a-b>`, `<aa>`, `<a_b>`, `<area-2>` [1]", [1]],
+  ] as const) {
+    assert.equal(makesLink(text), false, text);
+    assert.deepEqual([...citedNumbers(text)], cited, text);
+    const out = saySources(meta([pr(1), pr(2)]), text);
+    assert.deepEqual(out.sources.map((x) => x.n), cited, `cites: ${text}`);
+    assert.equal(out.counts.suppressed_link_text, 0, text);
+  }
+  // Still link making: the address, the closing tag, the attribute, the autolink and the e-mail are inside the brackets, or the brackets
+  // are not one placeholder (a `<` and a letter, then at most 60 of letters, digits, space and _+-, then `>`).
+  for (const text of [
+    "[1] <a href=x>", "[1] <a href=\"//evil.example\">", "[1] <img src=x>", "[1] </a>", "[1] <br/>", "[1] <!-- x -->", "[1] <?x?>",
+    "[1] <https://evil.example>", "[1] <mailto:x>", "[1] <tel:123>", "[1] <a@b.co>", "[1] <repo:tag>", "[1] <a\nhref\n=x>",
+    // A `.` is not in a placeholder: a name with one may be an address (`www.`), and is read as it always was.
+    "[1] <www.evil.example>", "[1] <a.b>", "[1] <host.name>",
+    // An anchor with an attribute that has no value is a link to the page it is on; the element's name decides, in any case.
+    "[1] <a href>", "[1] <A HREF>", "[1] <a>", "[1] <a  href  >", "[1] <area shape>", "[1] <area>", "[1] <a target>",
+    `[1] <${"a".repeat(61)}>`, "[1] <a href", "[1] <<a href=x>>",
+    // What stands between two placeholders, or in one's place, is read as if it were not there: nothing is hidden by one.
+    "[1] www<x>.evil.example", "[1] <x>www.evil.example", "[1] http<x>://evil.example", "[1] [x]<y>(page)", "[1] a@<x>evil.example",
+    "[1] <id> and <b>[1]</b>", "<registry> [1] see [docs](x)",
+  ]) {
+    assert.equal(makesLink(text), true, text);
+    assert.deepEqual([...citedNumbers(text)], [], text);
+  }
+  assert.deepEqual(saySources(meta([pr(1)]), "镜像名 `<registry>/x` [1]").counts,
+    { cited: 1, dropped_not_in_turn: 0, dropped_invalid: 0, dropped_over_cap: 0, unreferenced: 0, suppressed_link_text: 0 });
+  // Read once, not once per bracket.
+  const long = `${"<x b> ".repeat(2000)}[1]`;
+  const began = performance.now();
+  assert.deepEqual([...citedNumbers(long)], [1]);
+  assert.ok(performance.now() - began < 200, "linear");
+});
+
+test("SC11 a say Brain asked to cite the pages its turn read is told what to do when it cites none, from why; only a count from Brain's _meta asks", () => {
+  assert.equal(offeredPages({ [CITE_OFFERED_META]: 3 }), 3);
+  for (const none of [undefined, null, {}, "3", 7, { [CITE_OFFERED_META]: 0 }, { [CITE_OFFERED_META]: -2 }, { [CITE_OFFERED_META]: "3" }, { [CITE_OFFERED_META]: 1.5 }, { [CITE_OFFERED_META]: null }]) {
+    assert.equal(offeredPages(none), 0, JSON.stringify(none));
+  }
+  assert.equal(offeredPages({ [CITE_OFFERED_META]: 1e9 }), 1000, "bounded");
+  // Why: no [n] and no source, an [n] and a link, a link only. The next step is always the same: cite, or say it again as it is.
+  const none = citationNeeded("Quota is read in the console.", 2);
+  assert.match(none, /this turn read 2 documentation pages of the platform's reference/);
+  assert.match(none, /the message cites none of them/);
+  assert.match(none, /write \[1\], \[2\] right after the sentence it supports, and pass those pages' addresses in say's sources, copied exactly from a cite list \(sources\[0\] is \[1\]\); the text writes no \[n\] now\./);
+  assert.doesNotMatch(none, /can also make a link/);
+  assert.match(none, /If the answer used none of those pages[^\n]*call say again with the same text: that goes out as it is, and this is asked once\.$/);
+  assert.match(citationNeeded("Quota is in the console [1].", 1), /this turn read 1 documentation page of the platform's reference/);
+  assert.doesNotMatch(citationNeeded("Quota is in the console [1].", 1), /the text writes no \[n\] now/);
+  const linked = citationNeeded("见[官方入门页](https://docs.example/start/)。", 1);
+  assert.match(linked, /The text can also make a link \(an address, a markdown link or an HTML tag, in code too\)[^\n]*name a page in words, and leave every address and link out of the text\./);
+  assert.match(linked, /the text writes no \[n\] now/);
+  // A placeholder is no link, so it is not told to take one out.
+  assert.doesNotMatch(citationNeeded("镜像 `<registry>/x` 见文档。", 1), /can also make a link/);
 });
 
 test("SC9 the addresses the user wrote are the ones a page read may confirm; never a report's, never the state Claw adds", () => {

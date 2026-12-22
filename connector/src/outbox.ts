@@ -274,6 +274,11 @@ export class Outbox {
     return this.queue.length;
   }
 
+  /** Whether an event of this type of this session is still queued: not acknowledged by the server, dropped or shed. */
+  holdsType(sessionId: string, type: string): boolean {
+    return this.queue.some((e) => e.session_id === sessionId && e.type === type);
+  }
+
   /** Whether this event (as `pending` handed it out) is still queued: not acknowledged, dropped or shed. */
   holds(ev: OutEvent): boolean {
     return this.queue.includes(ev);

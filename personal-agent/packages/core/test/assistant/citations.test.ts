@@ -49,6 +49,22 @@ it("each cited source is a source card with the assistants own summary", () => {
   ]);
 });
 
+it("a documentation page of a knowledge skill is shown as documentation, and a kind this version does not know as a source", () => {
+  // `kind: "doc"` is what Claw's router gives a page the platform's knowledge named (`CiteSourceKind` of @claw/protocol); a kind a newer
+  // Claw adds is still a card, with the generic label.
+  const DOC = "https://docs.example.com/guide/concepts/manage-access-and-quota/";
+  assert.deepEqual(
+    citationsFromSources("a [1] b [2]", [
+      { n: 1, url: DOC, title: "Manage access and quota", kind: "doc" },
+      { n: 2, url: PR, title: "later", kind: "wiki_page" },
+    ]),
+    [
+      claim(1, DOC, "Manage access and quota", "Documentation · docs.example.com"),
+      claim(2, PR, "later", "Source · github.com"),
+    ],
+  );
+});
+
 it("a source the text does not cite or that is not well formed is left out", () => {
   const text = "a [1] b [2] c d [4] e [5] f [6] g [7] h [8] i [9]";
   const sources = [
@@ -164,6 +180,14 @@ it("only what makes a link keeps a text from citing", () => {
     ['[1] "a b"@evil.com', [1]],
     ["- Status [1]: merged\n- CI [2]: green", [1, 2]],
     ["今天 [1]：已合入", [1]],
+    // An angle-bracket placeholder names no address (Claw's `PLACEHOLDER`: a `<` and an ASCII letter, then letters, digits, spaces and
+    // `_+-`, then `>`, at most 60 characters): a command with one in it still cites (the 12-19 evaluation lost the sources of three answers for it).
+    ["镜像名形如 `<registry>/custom/<路径>:<时间戳>-<随机>` [1]", [1]],
+    ["格式是 `<Harbor 域名>/sync/<源地址去掉第一段后的 repo:tag>` [1] [2]", [1, 2]],
+    ['`PATCH /api/v1/users/<id>`, body `{"addWorkspaces":["<workspaceId>"]}` [1]', [1]],
+    ["escaped \\<id\\> and a <b> c <i d-e_f+g 9> [1]", [1]],
+    ["`docker push <image>`, `cp <source> <link>`, `<input>` [1]", [1]],
+    ["`<abc>`, `<area_id>`, `<a-b>`, `<aa>`, `<a_b>`, `<area-2>` [1]", [1]],
   ];
   for (const [text, cited] of cases) assert.deepEqual(positions(text, sources), cited, text);
 });
@@ -197,6 +221,32 @@ it("what makes a link keeps a text from citing with its escapes resolved", () =>
     "[1] \\<a href=x>",
     "\\[1\\]: x\n[1]",
     "[1] \\[x\\](https://evil.example)",
+    // A placeholder is none, but what is not one still is: an attribute, a closing tag, a self-closing tag, an autolink of any scheme,
+    // a name past 60 characters, and a link that a placeholder between its parts would hide from a reader that took it out as a space.
+    '[1] <a href="//evil.example">',
+    "[1] <img src=x>",
+    "[1] </a>",
+    "[1] <br/>",
+    "[1] <tel:123>",
+    "[1] <repo:tag>",
+    "[1] <a@b.co>",
+    `[1] <${"a".repeat(61)}>`,
+    "[1] <a\nhref\n=x>",
+    "[1] <<a href=x>>",
+    "[1] www<x>.evil.example",
+    "[1] http<x>://evil.example",
+    "[1] <www.evil.example>",
+    "[1] <a.b>",
+    "[1] <a href>",
+    "[1] <A HREF>",
+    "[1] <a>",
+    "[1] <a  href  >",
+    "[1] <area shape>",
+    "[1] <area>",
+    "[1] <a target>",
+    "[1] [x]<y>(page)",
+    "[1] a@<x>evil.example",
+    "<registry> [1] see [docs](x)",
   ]) {
     assert.ok(makesLink(text), text);
     assert.deepEqual(citationsFromSources(text, one(PR)), [], text);

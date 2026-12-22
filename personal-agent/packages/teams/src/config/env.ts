@@ -12,6 +12,7 @@ import { pyRstrip, pyStrip, own } from "@primusclaw/personal-agent";
 
 import { workerIdentityFromEnv, type WorkerIdentity } from "../azure/workload-identity.js";
 import type { OutboundMode } from "../caps.js";
+import { DEFAULT_CONNECTOR_HOSTS } from "../connector/hosts.js";
 import { DEFAULT_STYLE, STREAM_SCOPES, type Style } from "./style.js";
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -50,6 +51,14 @@ export interface BusSettings {
   readonly receiverCount: number;
 }
 
+/** Signing a person in to Microsoft Graph, through the Bot Framework token service (TEAMS_GRAPH_*). */
+export interface GraphSettings {
+  /** The name of the Azure Bot's OAuth connection (provider "Azure Active Directory v2") the person signs in through. */
+  readonly connection: string;
+  /** The token service's https address; the bot's token goes to a Bot Framework host and nowhere else. */
+  readonly tokenServiceUrl: string;
+}
+
 export interface TeamsSettings {
   readonly outboundMode: OutboundMode;
   readonly bot: BotSettings;
@@ -58,6 +67,8 @@ export interface TeamsSettings {
   readonly workerIdentity: WorkerIdentity | undefined;
   readonly installHintUrl: string;
   readonly style: Style;
+  /** Absent (the default): the worker reads nothing of anyone's from Microsoft Graph and asks for no sign-in. */
+  readonly graph: GraphSettings | undefined;
 }
 
 function get(env: Env, name: string, fallback = ""): string {
@@ -225,6 +236,26 @@ function identityFor(env: Env, why: string): WorkerIdentity {
   }
 }
 
+/** The default address of the Bot Framework token service. */
+export const DEFAULT_TOKEN_SERVICE_URL = "https://token.botframework.com";
+
+/**
+ * TEAMS_GRAPH_ENABLED (off by default) with its connection name and the token service's address. The sign-in is fetched with
+ * the bot's own token, so it needs the worker to hold one (OUTBOUND_MODE=direct, not the release gate's made-up token).
+ */
+export function graphFromEnv(env: Env, mode: OutboundMode, gate: boolean): GraphSettings | undefined {
+  if (!switchOf(env, "TEAMS_GRAPH_ENABLED", false)) return undefined;
+  if (mode !== "direct") throw new TeamsConfigError("TEAMS_GRAPH_ENABLED needs OUTBOUND_MODE=direct");
+  if (gate) throw new TeamsConfigError("TEAMS_GRAPH_ENABLED is not available in the release gate's test entry");
+  const tokenServiceUrl = pyRstrip(get(env, "TEAMS_TOKEN_SERVICE_URL", DEFAULT_TOKEN_SERVICE_URL), "/");
+  try {
+    DEFAULT_CONNECTOR_HOSTS.check(tokenServiceUrl);
+  } catch {
+    throw new TeamsConfigError("TEAMS_TOKEN_SERVICE_URL must be an https address on a Bot Framework host");
+  }
+  return { connection: required(env, "TEAMS_GRAPH_CONNECTION"), tokenServiceUrl };
+}
+
 /**
  * The Teams settings from `env`. `queues` false (the release gate's test entry: no Service Bus at all) skips the queue
  * settings, which are then empty.
@@ -246,5 +277,6 @@ export function teamsSettingsFromEnv(env: Env, options: { readonly queues?: bool
     workerIdentity: why ? identityFor(env, why) : undefined,
     installHintUrl,
     style: styleFromEnv(env),
+    graph: graphFromEnv(env, mode, !queues),
   };
 }

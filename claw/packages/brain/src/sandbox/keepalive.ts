@@ -2564,11 +2564,31 @@ async function persistJobsIdentity(
   }
 }
 
-/** Publish a sandbox-failed event after a successful terminal CAS. */
+/** What a terminal sandbox verdict carries to the session's failed event. */
+interface TerminalVerdict {
+  reason: string;
+  /**
+   * SaFE's workload record says the platform took the pod away (node lost,
+   * preemption, drain, a node-pressure eviction). `false` when the record does
+   * not say so: the container's own failure (OOM, a non-zero exit, an eviction
+   * for what the pod used), or a record that says nothing either way (no
+   * terminal condition, not ended as `workload_finished`). The provider's
+   * `SandboxStatus.disrupted`, which is `workloadDisrupted()` on the workload's
+   * terminal condition and never on the top-level message.
+   */
+  disrupted: boolean;
+}
+
+/**
+ * Publish a sandbox-failed event after a successful terminal CAS. `disrupted` is
+ * always on the event, `false` written out: a consumer tells an event from before
+ * the field existed from one whose SaFE record does not say the platform took
+ * the sandbox by the field being there.
+ */
 async function emitTerminalFailureEvent(
   deps: KeepaliveDeps,
   sessionId: string,
-  reason: string,
+  { reason, disrupted }: TerminalVerdict,
 ): Promise<void> {
   if (!deps.emitSandboxFailure) return;
   await deps.emitSandboxFailure(sessionId, {
@@ -2576,6 +2596,7 @@ async function emitTerminalFailureEvent(
     status: "failed",
     reason,
     message: `Sandbox workload entered terminal phase (${reason})`,
+    disrupted,
   }).catch((err) => {
     logger.warn({ err, sessionId, reason }, "keepalive.terminal_event_failed");
   });
@@ -2590,7 +2611,7 @@ async function reportTerminalFailure(
   deps: KeepaliveDeps,
   sessionId: string,
   identity: string,
-  reason: string,
+  terminal: TerminalVerdict,
 ): Promise<void> {
   try {
     const existing = await readHandsEntry(deps.kv, sessionId);
@@ -2599,14 +2620,14 @@ async function reportTerminalFailure(
     if (entryIdentity(info) !== identity || info.terminalReason) return;
     await deps.kv.update(
       existing.key,
-      sc.encode(JSON.stringify({ ...info, terminalReason: reason, status: "closing" })),
+      sc.encode(JSON.stringify({ ...info, terminalReason: terminal.reason, status: "closing" })),
       existing.revision,
     );
   } catch {
     // A later provider check reaches the same terminal result.
     return;
   }
-  await emitTerminalFailureEvent(deps, sessionId, reason);
+  await emitTerminalFailureEvent(deps, sessionId, terminal);
 }
 
 interface ProbeCandidate {
@@ -2672,7 +2693,9 @@ async function runBackgroundProbe(deps: KeepaliveDeps, probe: BackgroundProbe): 
           // revision guards a teardown from inside the probe would bypass.
           await recordProbeVerdict(deps, probe, "gone");
         } else {
-          await reportTerminalFailure(deps, sessionId, identity, err.reason);
+          await reportTerminalFailure(
+            deps, sessionId, identity, { reason: err.reason, disrupted: err.disrupted },
+          );
         }
       } else if (err instanceof SandboxInstanceReplacedError) {
         // One answer from a new identity is not a replacement: an EnvD that
@@ -2686,7 +2709,9 @@ async function runBackgroundProbe(deps: KeepaliveDeps, probe: BackgroundProbe): 
         if (await confirmReclaim(
           deps, key, recorded.revision, sessionId, identity, recorded.info,
           "instance_replaced", probeFacts,
-        ) && await closeConfirmedReplacement(deps, key, sessionId, identity, recorded, err.reason)) {
+        ) && await closeConfirmedReplacement(
+          deps, key, sessionId, identity, recorded, { reason: err.reason, disrupted: err.disrupted },
+        )) {
           logger.warn(
             reclaimEvidence(sessionId, recorded.info, "instance_replaced", probeFacts),
             "keepalive.reclaim_destroy",
@@ -2694,7 +2719,9 @@ async function runBackgroundProbe(deps: KeepaliveDeps, probe: BackgroundProbe): 
           metrics.onKeepaliveReclaim("instance_replaced");
         }
       } else if (err instanceof SandboxRuntimeTerminalError) {
-        await reportTerminalFailure(deps, sessionId, identity, err.reason);
+        await reportTerminalFailure(
+          deps, sessionId, identity, { reason: err.reason, disrupted: err.disrupted },
+        );
       } else if (err instanceof SandboxTrackingLostError) {
         logger.error({ sessionId, workloadId: info.workloadId }, "keepalive.jobs_tracking_lost");
         await recordObservation(deps, key, identity, { kind: "failure" }, info);
@@ -2737,7 +2764,7 @@ async function closeConfirmedReplacement(
   sessionId: string,
   identity: string,
   recorded: { info: HandsKvEntry; revision: number },
-  reason: string,
+  terminal: TerminalVerdict,
 ): Promise<boolean> {
   if (localRegistry.has(identity)) {
     logger.info({ sessionId, identity }, "keepalive.reclaim_replaced_held");
@@ -2753,7 +2780,7 @@ async function closeConfirmedReplacement(
   try {
     await deps.kv.update(
       key,
-      sc.encode(JSON.stringify({ ...recorded.info, terminalReason: reason, status: "closing" })),
+      sc.encode(JSON.stringify({ ...recorded.info, terminalReason: terminal.reason, status: "closing" })),
       recorded.revision,
     );
   } catch {
@@ -2762,7 +2789,7 @@ async function closeConfirmedReplacement(
     logger.info({ sessionId, identity }, "keepalive.idle_reclaim_superseded");
     return false;
   }
-  await emitTerminalFailureEvent(deps, sessionId, reason);
+  await emitTerminalFailureEvent(deps, sessionId, terminal);
   return true;
 }
 
@@ -3558,7 +3585,8 @@ async function expireIdleTarget(
         // One CAS: terminalReason + closing. Splitting those writes bumped the
         // enrollment revision so claimIdleStop always lost to itself.
         if (!(await claimIdleStop(
-          deps, key, identity, sessionId, info, claimRevision, e, err.reason, claimOpts,
+          deps, key, identity, sessionId, info, claimRevision, e,
+          { reason: err.reason, disrupted: err.disrupted }, claimOpts,
         ))) {
           return;
         }
@@ -3591,7 +3619,8 @@ async function expireIdleTarget(
         }
       }
       if (!(await claimIdleStop(
-        deps, key, identity, sessionId, info, claimRevision, e, err.reason, claimOpts,
+        deps, key, identity, sessionId, info, claimRevision, e,
+        { reason: err.reason, disrupted: err.disrupted }, claimOpts,
       ))) {
         return;
       }
@@ -3648,8 +3677,9 @@ async function recordFailedProbe(
 /**
  * After a long destructive probe, re-check leases and CAS ready→closing before
  * any unclaimed destroyHands. Returns false when a concurrent turn won.
- * When `terminalReason` is set, the same CAS also records it so emit and
- * destroy do not race a second update against the enrollment revision.
+ * When `terminal` is set, the same CAS also records its reason so emit and
+ * destroy do not race a second update against the enrollment revision, and the
+ * failed event that follows carries the verdict's `disrupted`.
  *
  * Shared gate for idle reclaim, expired-retry, and failure eviction:
  * registry / sibling check, fail-closed run lease, optional identity match,
@@ -3667,7 +3697,7 @@ async function claimIdleStop(
   info: HandsKvEntry,
   claimRevision: number,
   e: HandsRecord,
-  terminalReason?: string,
+  terminal?: TerminalVerdict,
   opts?: {
     collectingIdentity?: string;
     expected?: SandboxEntry;
@@ -3705,8 +3735,8 @@ async function claimIdleStop(
     return false;
   }
   try {
-    const next = terminalReason
-      ? { ...info, terminalReason, status: "closing" as const }
+    const next = terminal
+      ? { ...info, terminalReason: terminal.reason, status: "closing" as const }
       : { ...info, status: "closing" as const };
     await deps.kv.update(key, sc.encode(JSON.stringify(next)), claimRevision);
   } catch (err) {
@@ -3721,7 +3751,7 @@ async function claimIdleStop(
     await deps.kv.update(key, e.value, e.revision).catch(() => {});
     return false;
   }
-  if (terminalReason) await emitTerminalFailureEvent(deps, sessionId, terminalReason);
+  if (terminal) await emitTerminalFailureEvent(deps, sessionId, terminal);
   return true;
 }
 
@@ -4171,6 +4201,7 @@ async function pingSandbox(
       throw new SandboxRuntimeTerminalError(
         status.reason ?? "sandbox_workload_terminal",
         `sandbox workload state=${status.state}`,
+        status.disrupted === true,
       );
     }
     if (status.state === "absent") {
@@ -4212,7 +4243,7 @@ async function pingSandbox(
         deps,
         sessionId,
         targetKey,
-        error.reason,
+        { reason: error.reason, disrupted: error.disrupted },
       );
     }
     if (error?.sandboxConfirmedRunning === true) {

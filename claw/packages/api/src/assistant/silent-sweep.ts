@@ -48,8 +48,11 @@ const ANSWERED_UNSAID = ANSWERED_UNSAID_SQL;
 /** The announcement, behind a seam so a test can see which items the sweep chose to announce. */
 export const silentSweepPorts = { recordNeedsYouFallback, resendUnreachedSays, reshowFallback };
 
-/** Whether a say already told the user, over `claw_assistant_says s`; see the header. */
-const told = (notifications: boolean): string => notifications
+/**
+ * Whether a say already told the user, over `claw_assistant_says s`; see the header. Also what the binding reminder asks before it is
+ * said again (`freshReminderKey`): one judgment of "told", for the sweep and for the reminder.
+ */
+export const told = (notifications: boolean): string => notifications
   ? `s.delivered_at IS NOT NULL OR EXISTS (
        SELECT 1 FROM claw_notification_outbox o
         WHERE o.event_id = s.say_id::text AND o.dropped_at IS NULL AND o.last_status IS NULL AND o.subscription_id IS NOT NULL)

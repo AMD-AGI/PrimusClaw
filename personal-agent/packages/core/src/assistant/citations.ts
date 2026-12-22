@@ -30,15 +30,24 @@ export const SOURCE_KINDS: ReadonlyMap<string, string> = new Map([
   ["github_check", "GitHub check"],
   ["github_file", "GitHub file"],
   ["board", "Agent Board"],
+  ["doc", "Documentation"],
 ]);
 
 // What makes a link where it stands, as CommonMark with GitHub's autolinks reads a text (the same rule as Claw's
 // `makesLink`): an inline link or image (a `]` right before `(`: `[1] (2 days ago)` is text), an autolink or an HTML tag
 // (`<` before a letter, `/`, `!` or `?`: `p99 < 10ms` is text), an address (`://`, `www.`, `mailto:`), an e-mail
 // address (a local part right before `@` and a dotted domain after it: a mention `@alice.smith` is text). A link
-// reference definition makes one too (`definesLink`). ASCII only, as Python's re.ASCII: no `u` flag, so `i` folds no
-// non-ASCII letter (ſ, K) onto an ASCII one.
+// reference definition makes one too (`definesLink`). A placeholder is none (`PLACEHOLDER`). ASCII only, as Python's
+// re.ASCII: no `u` flag, so `i` folds no non-ASCII letter (ſ, K) onto an ASCII one.
 const LINK_MAKING = /\]\(|<[a-z/!?]|:\/\/|www\.|(?:mailto|xmpp):|[a-z0-9._+-]@[a-z0-9_-]+\.[a-z0-9_-]/i;
+// An angle-bracket placeholder (`<registry>`, `<id>`, `<Harbor 域名>`), as Claw's `PLACEHOLDER` reads it: a `<` and an ASCII
+// letter, then letters, digits, spaces and `_+-`, then `>`, at most 60 characters, whose first word is not `a` or `area`
+// (`LINKING_ELEMENT`: `<a href>` is a link to the page it is on). It names no address (a link in
+// HTML or an autolink needs a `=`, `:`, `@` or `/` inside the brackets) and, with no `.`, holds no `www.`, so it is taken out,
+// with nothing put in its place, before `LINK_MAKING` reads the text. (The `u` flag is for `\p{L}`; there is no `i`, so no
+// non-ASCII letter stands for an ASCII one.)
+const PLACEHOLDER = /<[A-Za-z][\p{L}\p{N} _+-]{0,59}>/gu;
+const LINKING_ELEMENT = /^(?:a|area)(?: |$)/i;
 /** What may stand before a link reference definition's `[` on its line: indentation, a quote's `>`, a list marker. */
 const LINE_LEAD = new Set(" \t>*+-.)0123456789");
 /** A markdown backslash escape (`unescape_markdown`). */
@@ -74,10 +83,14 @@ function definesLink(text: string): boolean {
   return false;
 }
 
-/** Whether the text can make a link, read as it is shown: with its backslash escapes resolved (`www\.x` is `www.x`). */
+/**
+ * Whether the text can make a link, read as it is shown: with its backslash escapes resolved (`www\.x` is `www.x`) and without
+ * its placeholders (`PLACEHOLDER`).
+ */
 export function makesLink(text: string): boolean {
   const shown = unescapeMarkdown(text);
-  return LINK_MAKING.test(shown) || definesLink(shown);
+  const bare = shown.replace(PLACEHOLDER, (tag) => (LINKING_ELEMENT.test(tag.slice(1, -1)) ? tag : ""));
+  return LINK_MAKING.test(bare) || definesLink(shown);
 }
 
 /** The value of a decimal digit of any script: Unicode keeps each script's 0-9 as one run of ten in order. */

@@ -58,14 +58,14 @@ export interface AssistantConfirmAction {
 
 /**
  * A source the message cites (`assistant/citations.ts`): `n` is the number its text writes as `[n]`. Each comes from a lookup the turn
- * made (a web page it found or read, an object of the user's GitHub), never from the model's own words. `title` is a plain line,
+ * made (a web page it found or read, an object of the user's GitHub, a documentation page of a knowledge skill it read), never from the model's own words. `title` is a plain line,
  * already cut and stripped of markup, but what someone else wrote: shown as text only.
  */
 export interface AssistantSaySource {
   n: number;
   url: string;
   title: string;
-  kind: "web" | "github_pr" | "github_issue" | "github_repo" | "github_check" | "github_file" | "board";
+  kind: "web" | "github_pr" | "github_issue" | "github_repo" | "github_check" | "github_file" | "board" | "doc";
 }
 
 /**

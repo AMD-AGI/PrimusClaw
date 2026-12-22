@@ -32,6 +32,8 @@ export class SandboxTerminalProbeError extends Error {
   constructor(
     readonly state: "terminal" | "absent",
     readonly reason = "sandbox_workload_terminal",
+    /** The platform took the pod away (`SandboxStatus.disrupted`); false for the container's own failure. */
+    readonly disrupted = false,
   ) {
     super(`sandbox jobs probe found workload state=${state}`);
     this.name = "SandboxTerminalProbeError";
@@ -72,7 +74,9 @@ function instanceFromEntry(entry: JobProbeEntry): SandboxInstance {
 /** Refuse to inspect jobs unless the control plane confirms Running. */
 function requireRunning(status: SandboxStatus): void {
   if (status.state === "terminal") {
-    throw new SandboxTerminalProbeError(status.state, status.reason ?? "sandbox_workload_terminal");
+    throw new SandboxTerminalProbeError(
+      status.state, status.reason ?? "sandbox_workload_terminal", status.disrupted === true,
+    );
   }
   if (status.state === "absent") {
     throw new SandboxTerminalProbeError(status.state, status.reason ?? "sandbox_workload_absent");

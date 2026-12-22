@@ -36,7 +36,7 @@ export class AccountCommands {
     if (who !== undefined) lead.push(accountText.in(lang).connectedTo({ name: who[0], email: who[1] }));
     const attached = this.attachedLead(chat, lang);
     if (attached !== undefined) lead.push(attached);
-    const { assistant, config, groupHistory } = this.ctx.deps;
+    const { assistant, config, groupHistory, surface } = this.ctx.deps;
     const groupContext = groupHistory.kept();
     await chat.say(
       renderHelp(lang, {
@@ -48,6 +48,7 @@ export class AccountCommands {
         channel: chat.conversation.caps.name,
         understanding: assistant.understands(chat.sender.id) && assistant.reachable(chat.sender.id),
         ...(groupContext === undefined ? {} : { groupContext }),
+        signIn: surface.delegated !== undefined,
       }),
     );
   }
