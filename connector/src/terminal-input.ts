@@ -142,20 +142,34 @@ export type BoxState = "empty" | "typed" | "unknown";
 const SGR_RE = /\x1b\[[0-9;:]*m/g;
 /** Claude Code's prompt glyph (2.1.x); `>` in older versions. */
 const PROMPT_RE = /^(?:❯|>)[  ]?/;
+/** The prompt of the box's shell mode (`!`, then a no-break space; measured on 2.1.354): what is in that box is a command being written. */
+const SHELL_PROMPT_RE = /^!(?:\u00a0|$)/;
 /**
  * A rule above or below the box. Claude Code writes a conversation's name (`/rename`, or the name a session was started with) into
- * the rule above the box: `──────── clean ─`. That rule is still the box's edge.
+ * the rule above the box: `──────── clean ─`; where it stands in the history (`─── History 1/1 ───`) or how much of a long text is
+ * scrolled off (`─── ↑ 25 more ───`) comes after a shorter run. Each is still the box's edge.
  */
-const RULE_RE = /^─{8,}(?: +\S(?:.*\S)? +─+)?$/;
+const RULE_RE = /^(?:─{8,}(?: +\S(?:.*\S)? +─+)?|─{2,} +\S(?:.*\S)? +─{8,})$/;
+/** A rule that starts with its long run of dashes. */
+const LONG_RULE_RE = /^─{8,}(?: +\S(?:.*\S)? +─+)?$/;
+/**
+ * Whether a row of the screen is the box's edge. One that starts with a short run (`── … ────────`) is only at the start of its row:
+ * indented, as the box's own rows are, it is a heading in the text being written.
+ */
+const isBoxEdge = (row: string): boolean => RULE_RE.test(row) || LONG_RULE_RE.test(row.trim());
+/** The rule above a box whose text is too long for it: the rows above, the prompt's among them, are scrolled off. */
+const SCROLLED_RE = /^─{2,} +↑ \d+ more(?: lines?)? +─{8,}$/;
 
 /**
  * What Claude Code's input box holds, read from a `capture-pane -e` of its screen: a rule, the prompt line, a rule. `empty`
  * when the prompt line holds nothing or only its dimmed suggestion; `typed` when it holds anything else or more than one
- * line; `unknown` when there is no such box (a menu, a permission question, a dialog, another program).
+ * line, is in shell mode (`!`, with or without a command), or has its prompt line scrolled off by a long text; `unknown` when
+ * there is no such box (a menu, a permission question, a dialog, another program).
  */
 export function inputBox(screen: string): BoxState {
-  const { raw, plain, at, end } = boxOf(screen);
+  const { raw, plain, at, end, taken } = boxOf(screen);
   if (at < 0 || end < 0) return "unknown";
+  if (taken) return "typed";
   const text = plain.slice(at, end).map((l, i) => (i ? l : l.trimStart().replace(PROMPT_RE, ""))).join("").trim();
   if (!text) return end === at + 1 ? "empty" : "typed";   // (blank rows: someone's line breaks)
   // The placeholder or the prompt suggestion Claude Code shows in an empty box is dimmed (SGR 2) throughout, on every row it takes
@@ -164,17 +178,24 @@ export function inputBox(screen: string): BoxState {
   return rows.every((r, i) => onlyDim(r, i === 0)) ? "empty" : "typed";
 }
 
-/** Where Claude Code's input box is on a screen: its prompt line (`at`) and the rule below it (`end`); -1 when there is none. */
-function boxOf(screen: string): { raw: string[]; plain: string[]; at: number; end: number } {
+/**
+ * Where Claude Code's input box is on a screen: its prompt line (`at`) and the rule below it (`end`); -1 when there is none.
+ * `taken`: the box is in shell mode, or shows only the later rows of a long text (`at` is the first of them): it holds text,
+ * whatever its rows say.
+ */
+function boxOf(screen: string): { raw: string[]; plain: string[]; at: number; end: number; taken: boolean } {
   const raw = screen.split("\n").map((l) => l.replace(/\s+$/, ""));
   const plain = raw.map((l) => l.replace(SGR_RE, "").replace(/\s+$/, ""));
   let at = -1;
+  let taken = false;
   for (let i = plain.length - 1; i >= 0; i--) {
-    if (PROMPT_RE.test(plain[i]!.trimStart()) && i > 0 && RULE_RE.test(plain[i - 1]!.trim())) { at = i; break; }
+    const under = i > 0 && isBoxEdge(plain[i - 1]!);
+    taken = under && (SHELL_PROMPT_RE.test(plain[i]!) || SCROLLED_RE.test(plain[i - 1]!.trim()));
+    if (taken || (under && PROMPT_RE.test(plain[i]!.trimStart()))) { at = i; break; }
   }
   let end = -1;
-  if (at >= 0) for (let j = at + 1; j < plain.length; j++) if (RULE_RE.test(plain[j]!.trim())) { end = j; break; }
-  return { raw, plain, at, end };
+  if (at >= 0) for (let j = at + 1; j < plain.length; j++) if (isBoxEdge(plain[j]!)) { end = j; break; }
+  return { raw, plain, at, end, taken };
 }
 
 /** The conversation name in the rule above Claude Code's input box (`──────── clean ─`), or null when the rule names none. */
@@ -284,10 +305,75 @@ function onlyDim(line: string, cursorFirst = false): boolean {
 const DIALOG_RE = /(?:Esc to cancel|Enter to confirm|Enter to select|Tab to amend|Do you want to (?:proceed|make this edit|create)|Would you like to proceed|^\s*[❯>]?\s*\d+\.\s+(?:Yes|No)\b)/i;
 
 /**
- * Whether a question, a menu or a confirmation is on Claude Code's screen, or its input box is not (a permission question takes
- * the box's place while it asks): no key is sent then, as any key might answer it.
+ * What Claude Code writes under a question it draws above an input box that holds unsent text (measured on 2.1.354): the options
+ * have no marker, and a digit goes into the box. It can be answered only once the box is sent or cleared. For under a second
+ * after the box is emptied it stays there, saying `You can answer in a moment`, before it takes the box's place again.
+ */
+const ABOVE_BOX_RE = /Send or clear your message to answer|You can answer in a moment/i;
+/** How many lines above the box's top rule that footer is looked for in (a notice may stand between them). */
+const ABOVE_BOX_LINES = 4;
+
+/** The line of that footer, just above the input box; -1 when no question is drawn there. */
+export function aboveBoxFooter(screen: string): number {
+  const { plain, at, end } = boxOf(screen.replace(OSC_RE, ""));
+  if (at < 0 || end < 0) return -1;
+  for (let i = at - 2; i >= 0 && i >= at - 1 - ABOVE_BOX_LINES; i--) if (ABOVE_BOX_RE.test(plain[i]!)) return i;
+  return -1;
+}
+
+/**
+ * Whether a question, a menu or a confirmation is on Claude Code's screen: in place of its input box, below it, or above a box that
+ * holds unsent text.
  */
 export function dialogOnScreen(screen: string): boolean {
+  return dialogInPlace(screen) || aboveBoxFooter(screen) >= 0;
+}
+
+/** Whether the screen is Claude Code's normal one: its input box, and no question of any kind. */
+export function normalScreen(screen: string): boolean {
+  const { at, end } = boxOf(screen);
+  return at >= 0 && end >= 0 && !dialogOnScreen(screen);
+}
+
+/**
+ * Whether the screen (a `capture-pane -e`: a dimmed suggestion is told from text) is the normal one with nothing in the input box. Only
+ * this shows that a question seen there before is gone: what is typed into the box can open a menu (`@`, `/`) that covers a question
+ * still waiting above it, and it comes back once the box is cleared.
+ */
+export function idleScreen(screen: string): boolean {
+  const s = screen.replace(OSC_RE, "");
+  return normalScreen(s) && inputBox(s) === "empty";
+}
+
+/**
+ * The rows a `Bash` dialog takes besides its command and description: rules, title, reason, notice, question, options (one of which may
+ * name a long rule), footer and the blank rows between them. Generous: too many only keeps a hook held.
+ */
+export const DIALOG_OVERHEAD_ROWS = 18;
+/** The columns a dialog's title needs beyond its words so that it stays on one row (measured on 2.1.354: 55 columns do, 45 do not). */
+const TITLE_SPARE_COLUMNS = 8;
+
+/**
+ * Whether a `Bash` dialog would be drawn whole, and read back, on a pane of this size. A taller one shows only its end (`↑ 15 more
+ * lines`), so it cannot be matched to its request, and a narrower one breaks its title over two rows.
+ */
+export function bashDialogFits(size: { columns: number; rows: number }, input: Record<string, unknown>, agentType: string | null): boolean {
+  const title = `Bash command · from the ${agentType ?? "general-purpose"} agent`;
+  if (size.columns < displayWidth(title) + TITLE_SPARE_COLUMNS) return false;
+  // (a fifth of each row is left for what wrapping at spaces wastes)
+  const width = Math.max(1, Math.floor((size.columns - 4) * 0.8));
+  const rows = (text: unknown) => (typeof text === "string"
+    ? text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(displayWidth(line.replace(/\t/g, "        ")) / width)), 0)
+    : 1);
+  return rows(input.command) + rows(input.description) + DIALOG_OVERHEAD_ROWS <= size.rows;
+}
+
+/**
+ * Whether a question, a menu or a confirmation is where its keys would go: in place of the input box (a permission question takes
+ * the box's place while it asks) or below it: no key is sent then, as any key might answer it. A question drawn above a box that
+ * holds text is not one of these: the keys go to the box, which is what typing into it relies on ({@link TerminalInput.type}).
+ */
+function dialogInPlace(screen: string): boolean {
   const { plain, at, end } = boxOf(screen);
   if (at < 0 || end < 0) return plain.some((l) => DIALOG_RE.test(l));
   return plain.slice(end + 1).some((l) => DIALOG_RE.test(l));
@@ -327,10 +413,13 @@ export const DIALOG_SUMMARY_MAX = 100;
 export function dialogSummary(screen: string): string | null {
   if (!dialogOnScreen(screen)) return null;
   const { plain, at, end } = boxOf(screen.replace(OSC_RE, ""));
+  const above = dialogInPlace(screen) ? -1 : aboveBoxFooter(screen);
   const lines = plain.map((l) => l.replace(/^\s*[│|]\s?/, "").replace(/\s*│\s*$/, "").trim());
   // Where the question starts: below the input box when one is drawn, else below the last rule above its first question line.
   let from = 0;
-  if (at >= 0 && end >= 0) {
+  if (above >= 0) {
+    for (let i = above; i >= 0; i--) if (RULE_RE.test(lines[i]!)) { from = i + 1; break; }
+  } else if (at >= 0 && end >= 0) {
     from = end + 1;
   } else {
     const first = lines.findIndex((l) => DIALOG_RE.test(l));
@@ -343,7 +432,8 @@ export function dialogSummary(screen: string): string | null {
   if (!head.length || DIALOG_RE.test(head[0]!)) {
     summary = lines[from + asked] ?? "";
   } else {
-    const title = head[0]!;
+    // (without what 2.1.354 writes at the right of the title's row: a hint, the place in the queue)
+    const title = head[0]!.replace(/\s{2,}.*$/, "");
     const dash = head.findIndex((l) => DASHED_RE.test(l));
     // (each with the rows the pane wrapped it onto: a credential cut by the wrap is masked whole, `joinRows`)
     const shownAt = dash >= 0 ? head.findIndex((l, i) => i > dash && !DASHED_RE.test(l)) : -1;
@@ -457,8 +547,9 @@ function shortLine(text: string): string {
  * runs does not matter: Claude Code queues a message submitted meanwhile, and a question shows in place of the box, never beside it.
  */
 export function enterGuard(screen: string, text: string): string | null {
-  const { plain, at, end } = boxOf(screen);
+  const { plain, at, end, taken } = boxOf(screen);
   if (at < 0 || end < 0) return "no input box on the screen";
+  if (taken) return "the box does not hold exactly what was typed";
   if (plain.slice(end + 1).some((l) => DIALOG_RE.test(l))) return "a question or a menu is on the screen";
   const lines = plain.slice(at, end).map((l, i) => (i === 0 ? l.trimStart().replace(PROMPT_RE, "") : l));
   if (heldExactly(lines, plain.slice(at, end).map(displayWidth), displayWidth(plain[end]!.trim()), text)) return null;
@@ -682,7 +773,7 @@ export class TerminalInput {
         // (a question on the screen gets no key: its text is taken out once it is gone, if the box then holds exactly that)
         const by = Date.now() + CLEAR_WAIT_MS;
         let questioned = told;
-        while (dialogOnScreen(await this.screen()) && Date.now() < by && (await this.alive())) { questioned = true; await sleep(DIALOG_POLL_MS); }
+        while (dialogInPlace(await this.screen()) && Date.now() < by && (await this.alive())) { questioned = true; await sleep(DIALOG_POLL_MS); }
         // (after a question the box may hold anyone's paste: a collapsed one, which shows only its count of lines, is left)
         await this.clearOwn(text, !questioned);
       }
@@ -694,13 +785,13 @@ export class TerminalInput {
       for (;;) {
         await stillWanted();
         if (!(await this.alive())) throw new TerminalNotSubmitted("the terminal went away while a question was on the screen");
-        if (!dialogOnScreen(await this.screen())) return;
+        if (!dialogInPlace(await this.screen())) return;
         await sleep(DIALOG_POLL_MS);
       }
     };
     for (let typings = 1; ; typings++) {
       // (read once more right before the paste: a question on the screen now gets nothing at all until it is gone)
-      const waited = dialogOnScreen(await this.screen());
+      const waited = dialogInPlace(await this.screen());
       if (waited) await waitOutDialog();
       // (after a question, or to type again, the box is read anew: someone's text there is never pasted onto)
       if ((waited || typings > 1) && inputBox(await this.screen()) !== "empty") throw new TerminalNotSubmitted("the box is no longer empty");
@@ -713,7 +804,7 @@ export class TerminalInput {
       for (;;) {
         await stillWanted();
         const screen = await this.screen();
-        if (dialogOnScreen(screen)) { dialog = true; break; }
+        if (dialogInPlace(screen)) { dialog = true; break; }
         // (shown: the box holds text now, or holds exactly this text however it is drawn)
         const box = inputBox(screen);
         if (box === "typed" || enterGuard(screen, text) === null) break;
@@ -745,7 +836,7 @@ export class TerminalInput {
           // keys did not submit it: that is waited out and tried again.
           await sleep(this.settleMs);
           const after = await this.screen();
-          if (dialogOnScreen(after)) { if (++declined > MAX_TYPINGS) throw new TerminalNotSubmitted("a question took the Enter, again and again"); dialog = true; continue; }
+          if (dialogInPlace(after)) { if (++declined > MAX_TYPINGS) throw new TerminalNotSubmitted("a question took the Enter, again and again"); dialog = true; continue; }
           if (enterGuard(after, text) === null && !opts.submitted?.()) {
             // (given up with its text in the box, which was just read to hold exactly that: taken out, so that nothing reads it later as
             // someone typing and holds every later message behind it; a box holding anything else is left as it is)
@@ -754,7 +845,7 @@ export class TerminalInput {
           }
           return;
         }
-        if (dialogOnScreen(screen)) { dialog = true; continue; }
+        if (dialogInPlace(screen)) { dialog = true; continue; }
         // (the question took the text out of the box: typed again, unless the terminal already shows it submitted)
         if (told && inputBox(screen) === "empty" && typings < MAX_TYPINGS) {
           if (opts.submitted?.()) return;

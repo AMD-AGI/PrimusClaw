@@ -1509,6 +1509,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     // (RULE is 40 columns: a row holds 38 at most, its prompt or indent included; a wide character takes two)
     assert.equal(enterGuard(box(["这是一段很长的手机消息，用来测试输入框", "如何显示。"]), "这是一段很长的手机消息，用来测试输入框如何显示。"), null, "wrapped, wide characters");
     assert.equal(enterGuard(box(["这是一段很长的手机消息", "用来测试输入框如何显示。"]), "这是一段很长的手机消息用来测试输入框如何显示。"), "the box does not hold exactly what was typed", "a row ending short is a line break, not a wrap");
+    assert.equal(enterGuard(box(["intro", "── Results ────────", "> quoted"]), "intro\n── Results ────────\n> quoted"), null, "a heading of dashes in the message is not the box's edge");
     assert.equal(enterGuard(box(["line one", "line two"]), "line one\nline two"), null);
     assert.equal(enterGuard(box(["[Pasted text #1 +2 lines]"]), "a\nb\nc"), null, "a long paste, its line breaks counted");
     assert.equal(enterGuard(box(["[Pasted text #1 +40 lines]"]), "a\nb\nc"), "the box does not hold exactly what was typed", "another paste");

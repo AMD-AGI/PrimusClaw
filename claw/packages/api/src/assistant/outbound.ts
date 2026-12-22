@@ -265,6 +265,7 @@ function redactedRemote(r: AssistantRemoteNotice): AssistantRemoteNotice {
         ...(r.ask.question_index !== undefined ? { question_index: r.ask.question_index } : {}),
         ...(r.ask.question_count !== undefined ? { question_count: r.ask.question_count } : {}),
         ...(r.ask.terminal_asks ? { terminal_asks: r.ask.terminal_asks } : {}),
+        ...(r.ask.asked_by ? { asked_by: redact(r.ask.asked_by) } : {}),
         ...(r.ask.parked ? { parked: true as const } : {}),
       },
     } : {}),

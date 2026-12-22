@@ -1,0 +1,829 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A question in the terminal and on the card at once, the first answer counting (approvals.ts, terminal-answer.ts, terminal-input.ts):
+ *
+ *   R1  what Claude Code 2.1.354 draws is read: the lower-case footer, a notice under the reason, the hint and queue count at the right
+ *       of the title, a command of several rows behind box characters, and the dialog above an input box that holds unsent text, where
+ *       no key answers
+ *   R2  a subagent's Bash request with a proven pane is released: the card (Yes and No) goes out, the hook is answered with no decision
+ *       and its going says nothing; where it cannot be released the hook is held and the request says the terminal asks only afterwards
+ *   R3  a released request answered on the card: one key once its prompt is the one shown and the box is empty; two queued requests
+ *       answered in either order; the person told once when it waits, and when it never could be pressed
+ *   R4  a card is withdrawn once its prompt, seen on the screen, has given way to the normal screen
+ *   R5  a released card is on disk before it is sent and while it is out, for the next run to close
+ *   R6  a dialog its pane could not show whole is not released
+ *   R7  what keeps the key from being taken is waited out, never pressed into and never given up on: copy mode, a box in shell mode
+ *       or with a long draft, words being added to the dialog, a window too small for a while
+ *   R8  a card answered at the terminal while another dialog waits behind it is withdrawn when the queue moves to the next place
+ *
+ * The screens are those of Claude Code 2.1.354 in a tmux pane, folders renamed.
+ */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import test, { describe } from "node:test";
+import { fileURLToPath } from "node:url";
+import { ApprovalBroker, approvalSocketFile, serveApprovals, type BrokerDeps, type ConnectorReply } from "../src/approvals.js";
+import { readPane } from "../src/screen-wait.js";
+import { SessionStore } from "../src/session-store.js";
+import { parsePrompt, readScreen, ScreenAnswerer, type AnswerJob, type PromptRequest, type WaitTiming } from "../src/terminal-answer.js";
+import { dialogOnScreen, dialogSummary, enterGuard, inputBox, normalScreen, TerminalInput, type PaneRef, type TmuxRunner } from "../src/terminal-input.js";
+import { tmpdir } from "./support/tmp.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const HOOK = path.join(here, "..", "src", "approval-hook.ts");
+const REF = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SID = "11111111-1111-4111-8111-111111111111";
+const RULE = "─".repeat(120);
+const DASH = "╌".repeat(120);
+const RM = 'rm -rf "$(cat target.txt)"';
+const RM2 = 'rm -rf "$(cat target2.txt)"';
+const REASON = " │ Dangerous rm operation on statically-unresolvable target: command substitution output";
+const SUB_FOOTER = " tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel";
+
+// (a command of several rows has each of them behind a box character; one row stands alone)
+const rows = (command: string) => (command.includes("\n") ? command.split("\n").map((l) => ` │ ${l}`) : [` ${command}`]);
+const head = (command: string, from = true, extra: string[] = [], tail = "") => [
+  RULE, ` Bash command${from ? " · from the general-purpose agent" : ""}${tail}`, " Run shell command", "", DASH, ...rows(command), DASH, "", REASON, ...extra, "", " Do you want to proceed?",
+];
+/** What stands at the right of the title's row while another request waits behind this one (the second cut short, 80 columns wide). */
+const HINT = `${" ".repeat(60)}ctrl+x r to report unwanted prompt`;
+const QUEUED = `${HINT} · 1 of 2`;
+/** A subagent's dialog, in place of the input box. */
+const subDialog = (command: string, tail = "") => ["● launched", "", ...head(command, true, [], tail), " ❯ 1. Yes", "   2. No", "", SUB_FOOTER, ""].join("\n");
+/** The main conversation's, with the countdown an unattended session is shown. */
+const mainDialog = (command: string) => [
+  ...head(command, false, [" ⚠ Claude Code will automatically block this request in 1:59, to avoid holding up an unattended session", ""]),
+  " ❯ 1. Yes", "   2. No", "", " tab to amend · esc to cancel", "",
+].join("\n");
+/** The same dialog above an input box that holds unsent text. */
+const aboveBox = (command: string, text = "half words1") => [
+  ...head(command), "   1. Yes", "   2. No", "", "  Send or clear your message to answer · ctrl+s to stash · esc to decline",
+  "                                      tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking",
+  RULE, `❯ ${text}`, RULE, "  ⏵⏵ bypass permissions on (shift+tab to cycle)", "", "  ● main", "  ◯ general-purpose  Run specified rm command once        13s · ↓ 11.4k tokens",
+].join("\n");
+const BOX = ["● Done.", "", "✻ Waiting for 1 background agent to finish", "", RULE, "❯ ", RULE, "  ⏵⏵ bypass permissions on (shift+tab to cycle)", ""].join("\n");
+/** Another view: no input box, no dialog. */
+const TRANSCRIPT = ["● Bash(ls)", "  ⎿  a.txt", "", "  Showing detailed transcript · ctrl+o to toggle", ""].join("\n");
+
+/** `please look at @` typed under a waiting question: the file menu takes the question's place above the box. */
+const atMenu = () => ["● launched", "", "  + target.txt", "  + victim/", "  * claude (agent)              Catch-all for any task", RULE, "❯ please look at @", RULE,
+  "  ⏵⏵ bypass permissions on (shift+tab to cycle)", "", "  ● main", "  ◯ general-purpose  Run sleep then delete command        19s · ↓ 11.5k tokens"].join("\n");
+
+const sub = (command: string): PromptRequest => ({ tool: "Bash", input: { command }, agentType: "general-purpose", sub: true });
+
+describe("R1 the screens of 2.1.354", () => {
+  test("a subagent's prompt, its footer in lower case: Yes and No are found", () => {
+    assert.deepEqual(readScreen(subDialog(RM), sub(RM), "allow"), { kind: "match", n: 1, label: "Yes" });
+    assert.deepEqual(readScreen(subDialog(RM), sub(RM), "deny"), { kind: "match", n: 2, label: "No" });
+  });
+
+  test("what stands at the right of the title's row is not the title: the hint, the queue count, both, cut short", () => {
+    for (const tail of [HINT, QUEUED, `${" ".repeat(12)}1 of 2`, "  ctrl+x r to report", " ".repeat(8) + "ctrl+x r to report unwanted prompt · 2 of 2"]) {
+      assert.deepEqual(readScreen(subDialog(RM, tail), sub(RM), "allow"), { kind: "match", n: 1, label: "Yes" }, tail);
+      assert.equal(dialogSummary(subDialog(RM, tail))?.startsWith("Bash command · from the general-purpose agent: "), true, tail);
+    }
+  });
+
+  test("a command of several rows, each behind a box character, is read whole; the reason under it is still left out", () => {
+    // Two lines of a command, as typed.
+    const two = "mkdir -p out && echo hi > out/a.txt &&\necho bye >> out/a.txt";
+    assert.deepEqual(readScreen(subDialog(two, HINT), sub(two), "allow"), { kind: "match", n: 1, label: "Yes" });
+    // One line the pane is too narrow for (80 columns).
+    const long = 'rm -rf "$(cat target.txt)" "$(cat target2.txt)" ; echo finished removing the two listed directories from the working folder';
+    const wrapped = subDialog(long).replace(` ${long}`, ' │ rm -rf "$(cat target.txt)" "$(cat target2.txt)" ; echo finished removing the\n │  two listed directories from the working folder');
+    assert.deepEqual(readScreen(wrapped, sub(long), "allow"), { kind: "match", n: 1, label: "Yes" });
+    assert.equal(parsePrompt(wrapped)!.body.join(" ").includes("Dangerous"), false);
+    // Not the same command: one row short.
+    assert.notEqual(readScreen(subDialog(two), sub(`${two}\nrm -rf /tmp/x`), "allow").kind, "match");
+  });
+
+  test("the countdown under the reason is not part of the request", () => {
+    assert.deepEqual(readScreen(mainDialog(RM), { tool: "Bash", input: { command: RM }, agentType: null, sub: false }, "allow"), { kind: "match", n: 1, label: "Yes" });
+  });
+
+  test("above an input box that holds text: this request's prompt, which no key answers; another's stays another's", () => {
+    assert.equal(parsePrompt(aboveBox(RM))!.blocked, true);
+    assert.deepEqual(readScreen(aboveBox(RM), sub(RM), "allow"), { kind: "blocked" });
+    assert.deepEqual(readScreen(aboveBox(RM), sub("npm test"), "allow"), { kind: "unrelated" });
+    assert.deepEqual(readScreen(aboveBox(RM), sub("npm test"), "allow", [sub(RM)]), { kind: "other" });
+    assert.equal(dialogOnScreen(aboveBox(RM)), true);
+    assert.equal(normalScreen(aboveBox(RM)), false);
+    assert.equal(dialogSummary(aboveBox(RM)), `Bash command · from the general-purpose agent: ${RM}`);
+    assert.equal(readPane(aboveBox(RM)).kind, "dialog");
+  });
+
+  test("the normal screen is the input box with no dialog; another view is neither", () => {
+    assert.equal(normalScreen(BOX), true);
+    assert.equal(normalScreen(TRANSCRIPT), false);
+    assert.equal(normalScreen(subDialog(RM)), false);
+    // The footer's words printed in the conversation far above the box are not a dialog.
+    const quoted = `Send or clear your message to answer\n${"  ...\n".repeat(8)}${BOX}`;
+    assert.equal(dialogOnScreen(quoted), false);
+  });
+});
+
+/**
+ * A terminal as Claude Code runs one: the first of `queue` is the dialog shown (the rest wait behind it), a digit answers it, and a box
+ * that holds `text` takes the digit instead.
+ */
+function terminal(...queue: string[]) {
+  const state = { queue, text: "", view: null as string | null, mode: "0", entersMode: 0, unreadable: false, reads: 0, pressed: [] as Array<[string, string]>, size: "200 50" };
+  const screen = () => state.view ?? (state.queue.length === 0 ? BOX : state.text ? aboveBox(state.queue[0]!, state.text) : subDialog(state.queue[0]!, state.queue.length > 1 ? QUEUED : HINT));
+  const tmux: TmuxRunner = {
+    async run(args) {
+      if (args[0] === "capture-pane") {
+        state.reads++;
+        if (state.unreadable) throw new Error("no server");
+        return screen();
+      }
+      // (the last look before a key: the pane's mode and the screen, in one command)
+      if (args.includes("capture-pane")) return `${state.mode}\n${screen()}`;
+      // (the key, sent only if the pane is then in no tmux mode, in one command)
+      if (args[0] === "if-shell") {
+        if (state.mode !== "0" || state.entersMode-- > 0) return `${/display-message -p (\S+)/.exec(args.at(-2)!)![1]}\n`;
+        return tmux.run(args.at(-1)!.split(" "));
+      }
+      if (args[0] === "display-message") return `${state.size}\n`;
+      if (args[0] === "send-keys") {
+        const key = String.fromCharCode(parseInt(args.at(-1)!, 16));
+        if (state.text) state.text += key;
+        else state.pressed.push([state.queue.shift()!, key]);
+      }
+      return "";
+    },
+  };
+  return { state, tmux };
+}
+
+const PANE: PaneRef = { socket: "/tmp/tmux-1000/default", pane: "%7", pid: 4242, procStart: null };
+const FAST: WaitTiming = { pollMs: 3, slowPollMs: 3, slowAfterMs: 1e9, sayAfterMs: 30, goneMs: 15 };
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const until = async (cond: () => boolean, ms = 10_000) => {
+  const end = Date.now() + ms;
+  while (!cond()) { if (Date.now() > end) throw new Error("timed out"); await sleep(3); }
+};
+
+interface RigOptions {
+  term?: ReturnType<typeof terminal>; pane?: "none" | "fails"; refuse?: string; ttlMs?: number; wait?: WaitTiming; now?: () => number;
+  remember?: BrokerDeps["remember"]; watch?: { ms: number; fastMs: number };
+}
+function rig(o: RigOptions = {}) {
+  const term = o.term ?? terminal();
+  const emitted: Array<{ type: string; data: Record<string, unknown>; after?: Promise<unknown> }> = [];
+  const audited: Array<{ event: string; detail: Record<string, unknown> }> = [];
+  const answerer = new ScreenAnswerer({ audit: (event, detail) => audited.push({ event, detail }), timing: { settleMs: 0, stableMs: 1, afterMs: 1 }, waitTiming: o.wait ?? FAST });
+  const deps: BrokerDeps = {
+    async openSession() { return o.refuse ? { refused: o.refuse } : { sessionId: SID }; },
+    emit: (_sid, type, data, after) => emitted.push({ type, data, ...(after ? { after } : {}) }),
+    audit: (event, detail) => audited.push({ event, detail }),
+    ttlMs: o.ttlMs ?? 60_000,
+    // (the panes are looked at by the tests themselves, never by the timer)
+    watchMs: 1e9,
+    watchFastMs: 1e9,
+    ...(o.now ? { now: o.now } : {}),
+    ...(o.remember ? { remember: o.remember } : {}),
+    ...(o.watch ? { watchMs: o.watch.ms, watchFastMs: o.watch.fastMs } : {}),
+    ...(o.pane === "none" ? {} : {
+      screenAnswer: {
+        pane: async () => (o.pane === "fails" ? { ok: false as const, why: "the terminal is not a tmux pane" } : { ok: true as const, pane: PANE, tmux: term.tmux }),
+        answer: (job: AnswerJob) => answerer.answer(job),
+      },
+    }),
+  };
+  const broker = new ApprovalBroker(deps);
+  const replies: ConnectorReply[] = [];
+  const ask = (raw: Record<string, unknown>, pid: number | null = 4242) => broker.ask(raw, "/cfg", (r) => replies.push(r), "claude", pid ?? undefined);
+  const cards = () => emitted.filter((e) => e.type === "permissionRequest");
+  const answer = (option: string, i = 0) => broker.decide(String(cards()[i]!.data.actionId), option, null);
+  const prompts = () => emitted.filter((e) => e.type === "terminal_prompt").map((e) => [e.data.result, e.data.why].filter(Boolean).join(" "));
+  const ends = () => emitted.filter((e) => e.type === "permission_resolved").map((e) => [e.data.optionId, e.data.by]);
+  return { term, broker, deps, emitted, audited, replies, ask, cards, answer, prompts, ends };
+}
+
+const AGENT = { agent_id: "a32a496646d794afb", agent_type: "general-purpose" };
+const AGENT_B = { agent_id: "b11111111111111aa", agent_type: "general-purpose" };
+const req = (command: string, extra: Record<string, unknown> = AGENT, tool = "Bash"): Record<string, unknown> => ({
+  session_id: REF, transcript_path: "/x/y.jsonl", cwd: "/work/proj", permission_mode: "default", hook_event_name: "PermissionRequest", tool_name: tool,
+  tool_input: tool === "Bash" ? { command } : { file_path: command, content: "hi" }, ...extra,
+});
+const result = (command: string, extra: Record<string, unknown> = AGENT) => ({ session_id: REF, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command }, ...extra });
+const stopOf = (agent: Record<string, unknown> = AGENT) => ({ session_id: REF, hook_event_name: "SubagentStop", ...agent });
+
+describe("R2 a subagent's request is released to the terminal, or says the terminal asks afterwards", () => {
+  test("released: Yes and No only, the hook answered at once with no decision, and its going leaves the card", async () => {
+    const sugg = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm test" }], behavior: "allow", destination: "localSettings" }];
+    const r = rig();
+    const cancel = await r.ask(req("npm test", { ...AGENT, permission_suggestions: sugg }));
+    assert.deepEqual((r.cards()[0]!.data.options as Array<{ optionId: string; name: string }>).map((o) => [o.optionId, o.name]), [["allow", "Yes"], ["deny", "No"]]);
+    assert.equal("terminal_asks" in r.cards()[0]!.data, false);
+    assert.equal(r.cards()[0]!.data.asked_by, "general-purpose");
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "released" }]);
+    cancel();
+    assert.equal(r.broker.size, 1, "the hook's going says nothing");
+    assert.deepEqual(r.ends(), []);
+    assert.equal(r.answer("allow-session"), false, "an option the card did not offer");
+  });
+
+  test("not released without a pane, with terminal_answer off, or for another tool: the hook is held and the request says so", async () => {
+    for (const [what, o, raw, pid] of [
+      ["no process named", {}, req("npm test"), null],
+      ["no tmux pane", { pane: "fails" }, req("npm test"), 4242],
+      ["terminal_answer = false", { pane: "none" }, req("npm test"), 4242],
+      ["another tool", {}, req("/work/proj/a.txt", AGENT, "Write"), 4242],
+    ] as Array<[string, RigOptions, Record<string, unknown>, number | null]>) {
+      const r = rig(o);
+      await r.ask(raw, pid);
+      assert.equal(r.cards()[0]!.data.terminal_asks, "after_answer", what);
+      assert.deepEqual((r.cards()[0]!.data.options as Array<{ optionId: string }>).map((x) => x.optionId), ["allow", "deny", "deny-stop"], what);
+      assert.equal(r.replies.length, 0, what);
+      r.answer("allow");
+      assert.deepEqual(r.replies[0]!.decision, { behavior: "allow" }, what);
+    }
+  });
+
+  test("the main conversation's request is as before: held, no terminal_asks, no asked_by", async () => {
+    const r = rig();
+    await r.ask(req("npm test", {}));
+    assert.equal("terminal_asks" in r.cards()[0]!.data, false);
+    assert.equal("asked_by" in r.cards()[0]!.data, false);
+    assert.equal(r.replies.length, 0);
+  });
+
+  test("a dialog its pane could not show whole is not released: the hook is held and the request says so (R6)", async () => {
+    const heredoc = `cat > notes.py <<'EOF'\n${Array.from({ length: 48 }, (_, i) => `value_${i} = ${i}`).join("\n")}\nEOF\nrm -rf "$(cat target.txt)"`;
+    for (const [what, size, command, released] of [
+      ["a command taller than the pane", "140 50", heredoc, false],
+      ["a short pane", "80 18", "npm test", false],
+      ["a narrow pane that breaks the title", "45 50", "npm test", false],
+      ["a long line that wraps past the pane", "80 30", `echo ${"x".repeat(900)}`, false],
+      ["a size that cannot be read", "", "npm test", false],
+      ["a short command", "80 24", "npm test", true],
+      ["the narrowest pane measured to keep the title whole", "55 40", "npm test", true],
+    ] as Array<[string, string, string, boolean]>) {
+      const r = rig();
+      r.term.state.size = size;
+      await r.ask(req(command));
+      assert.equal(r.replies.length, released ? 1 : 0, what);
+      assert.equal(r.cards()[0]!.data.terminal_asks, released ? undefined : "after_answer", what);
+      if (!released) { r.answer("allow"); assert.deepEqual(r.replies[0]!.decision, { behavior: "allow" }, what); }
+    }
+  });
+
+  test("a card that could not be put out leaves the hook answered as before", async () => {
+    const r = rig({ refuse: "approvals_off" });
+    await r.ask(req("npm test"));
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "approvals_off" }]);
+    assert.equal(r.broker.size, 0);
+  });
+
+  test("a hook that was already gone when it would be released: withdrawn as any whose hook went", async () => {
+    const r = rig();
+    await r.broker.ask(req("npm test"), "/cfg", () => false, "claude", 4242);
+    assert.equal(r.broker.size, 0);
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+  });
+
+  test("a subagent's type is one bounded line with credentials masked", async () => {
+    const r = rig();
+    await r.ask(req("ls", { agent_id: "a1", agent_type: `ev\nil <at>all</at> Bearer EXAMPLEabcdefghijklmnopqrstuvwxyz0123456789 ${"x".repeat(200)}` }));
+    const by = r.cards()[0]!.data.asked_by as string;
+    assert.ok(!by.includes("\n") && [...by].length <= 80, by);
+    assert.doesNotMatch(by, /EXAMPLEabcdefghijklmnopqrstuvwxyz/);
+  });
+
+  test("through the real hook program: released, it exits printing nothing and the card stays until the request ends", async () => {
+    const state = tmpdir("cc-rel-");
+    const r = rig();
+    const close = await serveApprovals(state, r.broker, (m) => String(m.dir), () => {});
+    try {
+      const child = spawn(process.execPath, ["--import", "tsx", HOOK, "ask", "--dir", "/cfg", "--socket", approvalSocketFile(state), "--managed-by", "claw-connector"], {
+        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ATTENDED: "1", CLAW_APPROVAL_HOOKS: "" }, stdio: ["pipe", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout.on("data", (c) => { out += c; });
+      child.stdin.end(JSON.stringify(req(RM)));
+      assert.equal(await new Promise((res) => child.on("exit", res)), 0);
+      assert.equal(out, "");
+      await sleep(50);
+      assert.equal(r.broker.size, 1);
+      assert.deepEqual(r.ends(), []);
+      r.broker.settled(stopOf());
+      assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+    } finally { await close(); }
+  });
+});
+
+describe("R3 a released request's answer is one key, when its turn comes", () => {
+  test("copy mode begun between the last look and the key: tmux sends nothing, and the key goes once the pane is out of it", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.entersMode = 2;
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.prompts().includes("answered"));
+    assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
+    assert.equal(r.audited.filter((a) => a.event === "terminal_answer_not_sent").length, 2);
+    assert.equal(r.audited.filter((a) => a.event === "terminal_answer").length, 1);
+  });
+
+  test("a wait that was said and then ends with no key (Esc or an answer at the terminal, the request over) says it was not applied, once", async () => {
+    const ends: Array<[string, (r: ReturnType<typeof rig>) => void]> = [
+      ["its dialog went", (r) => { r.term.state.queue.shift(); r.term.state.text = ""; }],
+      ["its call ran", (r) => r.broker.settled(result(RM))],
+      ["its subagent stopped", (r) => r.broker.settled(stopOf())],
+    ];
+    for (const [what, end] of ends) {
+      const r = rig({ term: terminal(RM) });
+      r.term.state.text = "half words";
+      await r.ask(req(RM));
+      r.answer("deny");
+      await until(() => r.prompts().length === 1);
+      end(r);
+      await until(() => r.prompts().length === 2);
+      await sleep(30);
+      assert.deepEqual([r.prompts(), r.term.state.pressed], [["waiting input_not_empty", "not_applied"], []], what);
+    }
+  });
+
+  test("a wait ended by the session's close says nothing more on it", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.text = "half words";
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    r.broker.close(SID);
+    await until(() => r.audited.some((a) => a.event === "terminal_answer"));
+    await sleep(10);
+    assert.deepEqual(r.prompts(), ["waiting input_not_empty"]);
+  });
+
+  test("shown now: Yes is pressed once; the card's choice is said once", async () => {
+    const r = rig({ term: terminal(RM) });
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    assert.deepEqual(r.prompts(), ["answered"]);
+    assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
+    assert.deepEqual(r.ends(), [["allow", "phone"]]);
+    assert.equal(r.broker.size, 0);
+  });
+
+  test("two queued requests answered in the opposite order: each gets its own key when it is shown", async () => {
+    const r = rig({ term: terminal(RM, RM2) });
+    await r.ask(req(RM, AGENT));
+    await r.ask(req(RM2, AGENT_B));
+    r.answer("deny", 1);
+    await until(() => r.prompts().includes("waiting not_on_screen"));
+    assert.deepEqual(r.term.state.pressed, [], "the second never takes the first one's prompt");
+    r.answer("allow", 0);
+    await until(() => r.term.state.pressed.length === 2);
+    assert.deepEqual(r.term.state.pressed, [[RM, "1"], [RM2, "2"]]);
+    await until(() => r.prompts().length === 3);
+    assert.deepEqual(r.prompts(), ["waiting not_on_screen", "answered", "answered"]);
+  });
+
+  test("text in the input box: nothing is pressed, said once, and pressed once the box is cleared", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.text = "half words";
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    await sleep(60);
+    assert.deepEqual(r.prompts(), ["waiting input_not_empty"]);
+    assert.equal(r.term.state.text, "half words", "no digit went into the box");
+    r.term.state.text = "";
+    await until(() => r.prompts().length === 2);
+    assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
+    assert.deepEqual(r.prompts(), ["waiting input_not_empty", "answered"]);
+  });
+
+  test("a menu over the question, opened by what is typed, is waited out: the answer is not dropped", async () => {
+    const r = rig({ term: terminal(RM) });
+    await r.ask(req(RM));
+    await r.broker.lookAtPanes();
+    r.term.state.view = atMenu();
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    await sleep(40);
+    assert.deepEqual(r.prompts(), ["waiting input_not_empty"]);
+    assert.deepEqual(r.term.state.pressed, []);
+    r.term.state.view = null;
+    await until(() => r.prompts().length === 2);
+    assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
+  });
+
+  test("another view or a pane that cannot be read is waited out", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = TRANSCRIPT;
+    await r.ask(req(RM));
+    r.answer("allow");
+    await sleep(20);
+    r.term.state.unreadable = true;
+    await sleep(20);
+    assert.deepEqual(r.term.state.pressed, []);
+    r.term.state.unreadable = false;
+    r.term.state.view = null;
+    await until(() => r.term.state.pressed.length === 1);
+  });
+
+  test("the card's time is up first: nothing is pressed, and that the answer was not applied is said", async () => {
+    const r = rig({ term: terminal("something else"), ttlMs: 150 });
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.prompts().includes("not_applied"));
+    assert.deepEqual(r.term.state.pressed, []);
+  });
+
+  test("the request ends meanwhile (its subagent stopped, its call ran): no key, nothing more said", async () => {
+    for (const end of [stopOf(), result(RM)]) {
+      const r = rig({ term: terminal("something else", RM) });
+      await r.ask(req(RM));
+      r.answer("allow");
+      await sleep(10);
+      r.broker.settled(end);
+      await until(() => r.audited.some((a) => a.event === "terminal_answer"));
+      assert.equal(r.audited.at(-1)!.detail.result, "ended");
+      assert.deepEqual([r.prompts(), r.term.state.pressed], [[], []]);
+      assert.equal(r.broker.size, 0);
+    }
+  });
+
+  test("seen on the screen, then answered at the terminal: the waiting answer is dropped silently", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.text = "x";
+    await r.ask(req(RM));
+    r.answer("allow");
+    await sleep(15);
+    r.term.state.queue.shift();
+    r.term.state.text = "";
+    await until(() => r.audited.some((a) => a.event === "terminal_answer"));
+    assert.equal(r.audited.at(-1)!.detail.result, "cleared");
+    assert.deepEqual(r.term.state.pressed, []);
+  });
+
+  test("a newer ask that can be told apart does not hold the answer back; one that cannot means no key", async () => {
+    const apart = rig({ term: terminal(RM) });
+    await apart.ask(req(RM, AGENT));
+    await apart.ask(req(RM2, AGENT_B));
+    apart.answer("allow", 0);
+    await until(() => apart.prompts().includes("answered"));
+    const same = rig({ term: terminal(RM) });
+    await same.ask(req(RM, AGENT));
+    await same.ask(req(RM, AGENT_B));
+    same.answer("allow", 0);
+    await until(() => same.prompts().length === 1);
+    assert.deepEqual(same.prompts(), ["unsure ambiguous"]);
+    assert.deepEqual(same.term.state.pressed, []);
+  });
+
+  test("the connector stopping while an answer waits says it was not applied", async () => {
+    const r = rig({ term: terminal("something else", RM) });
+    await r.ask(req(RM));
+    r.answer("allow");
+    assert.equal(r.broker.size, 1, "a waiting answer keeps the connector from upgrading itself");
+    assert.equal(r.broker.cardOut(REF), true);
+    r.broker.stopAll();
+    assert.deepEqual(r.prompts(), ["not_applied"]);
+    await sleep(20);
+    assert.deepEqual(r.prompts(), ["not_applied"]);
+    assert.deepEqual(r.term.state.pressed, []);
+  });
+});
+
+describe("R4 a card answered at the terminal is withdrawn from its screen", () => {
+  const clock = () => { const c = { t: 0, now: () => c.t }; return c; };
+
+  test("the main conversation's: seen, then two reads of the normal screen a second apart; its hook is let go and nothing ends twice", async () => {
+    const c = clock();
+    const r = rig({ term: terminal(RM), now: c.now });
+    r.term.state.view = mainDialog(RM);
+    await r.ask(req(RM, {}));
+    await sleep(5);
+    await r.broker.lookAtPanes();
+    r.term.state.view = BOX;
+    await r.broker.lookAtPanes();
+    c.t = 500;
+    await r.broker.lookAtPanes();
+    assert.equal(r.broker.size, 1, "not yet a second");
+    c.t = 1_100;
+    await r.broker.lookAtPanes();
+    assert.equal(r.broker.size, 0);
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "moved_on" }]);
+    // The call finishes later: no second end.
+    r.broker.settled(result(RM, {}));
+    assert.equal(r.ends().length, 1);
+  });
+
+  test("a released one, answered at the terminal while its long command still runs", async () => {
+    const c = clock();
+    const r = rig({ term: terminal(RM), now: c.now });
+    await r.ask(req(RM));
+    await r.broker.lookAtPanes();
+    r.term.state.queue.shift();
+    await r.broker.lookAtPanes();
+    c.t = 1_000;
+    await r.broker.lookAtPanes();
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+    r.broker.settled(result(RM));
+    r.broker.settled(stopOf());
+    assert.equal(r.ends().length, 1);
+  });
+
+  test("a command of several rows, answered at the terminal while it still runs: its prompt was seen, so the card goes", async () => {
+    const c = clock();
+    const two = `sleep 20 &&\n${RM}`;
+    const r = rig({ term: terminal(two), now: c.now });
+    await r.ask(req(two));
+    await r.broker.lookAtPanes();
+    r.term.state.queue.shift();
+    await r.broker.lookAtPanes();
+    c.t = 1_000;
+    await r.broker.lookAtPanes();
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+  });
+
+  test("a menu opened by what is typed covers the question, which still waits: nothing is withdrawn until the box is empty", async () => {
+    const c = clock();
+    const r = rig({ term: terminal(RM), now: c.now });
+    await r.ask(req(RM));
+    const look = async () => { for (let i = 0; i < 3; i++) { await r.broker.lookAtPanes(); c.t += 2_000; } };
+    await look();
+    r.term.state.view = atMenu();
+    await look();
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(r.ends(), []);
+    // A dimmed suggestion is no text: that box is empty.
+    r.term.state.view = BOX.replace("❯ ", '❯ \x1b[2mTry "fix lint errors"\x1b[0m');
+    await look();
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+  });
+
+  test("answered at the terminal within a second of the card: the pane is read soon enough to have seen the prompt", async () => {
+    const r = rig({ term: terminal(RM), watch: { ms: 60_000, fastMs: 5 } });
+    await r.ask(req(RM));
+    await until(() => r.term.state.reads >= 1, 2_000);
+    await sleep(10);
+    r.term.state.queue.shift();
+    // (two reads of the normal screen a second apart, at the slow pace once it was seen)
+    await sleep(20);
+    const reads = r.term.state.reads;
+    await sleep(40);
+    assert.equal(r.term.state.reads, reads, "seen: no longer read often");
+    await r.broker.lookAtPanes();
+    await sleep(1_100);
+    await r.broker.lookAtPanes();
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+  });
+
+  test("never seen, another view, a pane that cannot be read, another request's dialog, a box with text under the dialog: nothing is withdrawn", async () => {
+    const c = clock();
+    const r = rig({ term: terminal(RM), now: c.now });
+    await r.ask(req(RM));
+    const look = async () => { for (let i = 0; i < 3; i++) { await r.broker.lookAtPanes(); c.t += 2_000; } };
+    r.term.state.view = BOX;
+    await look();
+    assert.equal(r.broker.size, 1, "its prompt was never there");
+    r.term.state.view = null;
+    await look();
+    for (const view of [TRANSCRIPT, subDialog("npm test"), aboveBox(RM)]) {
+      r.term.state.view = view;
+      await look();
+    }
+    r.term.state.unreadable = true;
+    await look();
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(r.ends(), []);
+  });
+
+  test("one read of a pane per look, however many requests it has", async () => {
+    const r = rig({ term: terminal(RM, RM2) });
+    await r.ask(req(RM, AGENT));
+    await r.ask(req(RM2, AGENT_B));
+    const before = r.term.state.reads;
+    await r.broker.lookAtPanes();
+    assert.equal(r.term.state.reads - before, 1);
+  });
+});
+
+describe("R5 a released card is on disk while it is out", () => {
+  test("recorded before it is sent: the card waits for the record to be written", async () => {
+    const order: string[] = [];
+    const written = Promise.resolve("written");
+    const r = rig({ remember: { add: () => { order.push(`add, ${r.cards().length} cards sent`); return written; }, remove: () => {} } });
+    await r.ask(req(RM));
+    assert.deepEqual(order, ["add, 0 cards sent"]);
+    assert.equal(r.emitted.find((e) => e.type === "permissionRequest")!.after, written);
+    await r.ask(req("ls", {}));
+    assert.equal(r.emitted.filter((e) => e.type === "permissionRequest")[1]!.after, undefined, "a held request's card waits for nothing");
+  });
+
+  test("kept until it is answered or withdrawn; a run that ends without either leaves it to the next one to close", async () => {
+    const file = path.join(tmpdir("cc-rel-"), "sessions.json");
+    const store = new SessionStore(file);
+    const remember = { add: (sid: string, id: string) => store.addPending(sid, id), remove: (sid: string, id: string) => store.removePending(sid, id) };
+    const r = rig({ remember });
+    await r.ask(req("npm test", AGENT));
+    await r.ask(req("git status", AGENT_B));
+    await r.ask(req("ls", {}));
+    const [first, second] = r.cards().map((e) => String(e.data.actionId));
+    r.broker.settled(stopOf(AGENT));
+    await store.flushed();
+    // (the main conversation's card has a hook waiting for it: not kept)
+    assert.deepEqual(new SessionStore(file).takePending(), [{ session_id: SID, action_id: second }]);
+    assert.notEqual(first, second);
+    r.answer("deny", 1);
+    await store.flushed();
+    assert.deepEqual(new SessionStore(file).takePending(), []);
+    assert.ok(fs.existsSync(path.dirname(file)));
+  });
+});
+
+/** The box as it is in shell mode (`!` and a no-break space) under a waiting question. */
+const shellBox = (command: string, typed = "ls -la") => aboveBox(command).replace("❯ half words1", `!\u00a0${typed}`);
+/** A draft too long for the pane: its first rows, the prompt's among them, are scrolled off. */
+const longDraft = (command: string) => aboveBox(command).replace(`${RULE}\n❯ half words1`, `─── ↑ 25 more ${"─".repeat(105)}\n  draft line 25\n  draft line 26`);
+/** For under a second after the box is emptied. */
+const inAMoment = (command: string) => aboveBox(command, "").replace("Send or clear your message to answer · ctrl+s to stash · esc to decline", "You can answer in a moment");
+/** Tab on an option: the words are written on the option's own row. */
+const amended = (command: string, yes: string, no: string, writing: boolean) => subDialog(command)
+  .replace(" ❯ 1. Yes", ` ❯ 1. ${yes}`).replace("   2. No", `   2. ${no}`).replace(writing ? "tab to amend · " : "", "");
+/** A window made small: the title is scrolled off. */
+const SMALL = [DASH.slice(0, 45), ` ${RM}`, DASH.slice(0, 45), " │ Dangerous rm operation on", " │ statically-unresolvable target: command", " │ substitution output",
+  " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " ↑ 4 more lines", " tab to amend · ctrl+x ctrl… · esc to cancel", ""].join("\n");
+
+describe("R7 what keeps the key from being taken is waited out", () => {
+  const waited = async (view: string, why: string, option = "allow", keys = "1") => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = view;
+    await r.ask(req(RM));
+    r.answer(option);
+    await until(() => r.prompts().length === 1);
+    await sleep(40);
+    assert.deepEqual([r.prompts(), r.term.state.pressed], [[`waiting ${why}`], []]);
+    r.term.state.view = null;
+    await until(() => r.prompts().length === 2);
+    assert.deepEqual([r.prompts()[1], r.term.state.pressed], ["answered", [[RM, keys]]]);
+  };
+
+  test("tmux copy mode, where the key would be swallowed: no key until the pane is out of it", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.mode = "1";
+    await r.ask(req(RM));
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    await sleep(30);
+    assert.deepEqual([r.prompts(), r.term.state.pressed], [["waiting not_on_screen"], []]);
+    r.term.state.mode = "0";
+    await until(() => r.prompts().length === 2);
+    assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
+  });
+
+  test("a box in shell mode, with a command or emptied, and a long draft: the box holds text", async () => {
+    for (const view of [shellBox(RM), longDraft(RM)]) {
+      assert.equal(inputBox(view), "typed");
+      assert.deepEqual(readScreen(view, sub(RM), "allow"), { kind: "blocked" });
+      assert.equal(enterGuard(view, "ls -la"), "the box does not hold exactly what was typed");
+      await waited(view, "input_not_empty");
+    }
+    // Emptied, still in shell mode: the trailing no-break space is cut like any blank.
+    const empty = BOX.replace("❯ ", "!\u00a0");
+    assert.equal(inputBox(empty), "typed");
+    const tmux: TmuxRunner = { run: async (args) => (args[0] === "capture-pane" ? empty : `0 0 ${process.pid}\n`) };
+    assert.deepEqual(await new TerminalInput({ ...PANE, pid: process.pid }, tmux).readiness(), { ready: false, why: "typing" });
+  });
+
+  test("the dialog still above the box it says can be answered in a moment: not the normal screen, so nothing is taken as answered", () => {
+    assert.equal(dialogOnScreen(inAMoment(RM)), true);
+    assert.equal(normalScreen(inAMoment(RM)), false);
+    assert.deepEqual(readScreen(inAMoment(RM), sub(RM), "allow"), { kind: "blocked" });
+  });
+
+  test("words being added to an answer on the dialog: a digit would go into them, so none is pressed", async () => {
+    for (const [what, view] of [
+      ["Tab on Yes", amended(RM, "Yes, and tell Claude what to do next", "No", true)],
+      ["Tab on No, words written", amended(RM, "Yes", "No, please", true)],
+      ["back on Yes, the words of No left there", amended(RM, "Yes", "No, please", false)],
+      ["the words of Yes left there", amended(RM, "Yes, and then", "No", false)],
+      ["long words, wrapped", amended(RM, "Yes, and then list every file that is in that directory and\n      count them", "No", true)],
+      ["no plain No to tell by, and a footer that does not offer it", amended(RM, "Yes", "No, and tell Claude what to do differently (esc)", true)],
+    ] as const) {
+      for (const answer of ["allow", "deny"] as const) assert.deepEqual(readScreen(view, sub(RM), answer), { kind: "unsure", why: "amending" }, what);
+    }
+    await waited(amended(RM, "Yes", "No, please", true), "input_not_empty", "deny", "2");
+    // The rule for a session that Claude Code offers beside a plain Yes is not someone's words.
+    const rule = subDialog(RM).replace("   2. No", "   2. Yes, and don't ask again for rm commands\n   3. No");
+    assert.deepEqual(readScreen(rule, sub(RM), "deny"), { kind: "match", n: 3, label: "No" });
+  });
+
+  test("a window made small for a while, or other text in the prompt: waited out, not given up after two reads", async () => {
+    assert.deepEqual(readScreen(SMALL, sub(RM), "allow"), { kind: "unsure", why: "unrecognised_prompt" });
+    await waited(SMALL, "not_on_screen");
+    await waited(subDialog(RM).replace(" Run shell command", " Something else"), "not_on_screen");
+  });
+});
+
+/** The four options of default permission mode (2.1.354), as panes of several widths draw them. */
+const fourOptions = (command: string, at: 1 | 2 | 3 | 4, third: string[], fourth = "No", second = ["Yes, and don’t ask again for: python3 *"]) => {
+  const rows = [second, third, [fourth]].flatMap((o, k) => [`${at === k + 2 ? " ❯ " : "   "}${k + 2}. ${o[0]}`, ...o.slice(1).map((l) => `      ${l}`)]);
+  const footer = at === 1 ? " tab to amend · ctrl+x ctrl+k twice to sto… · esc to cancel" : " ctrl+x ctrl+k twice to stop background agents · esc to cancel";
+  return [...head(command), `${at === 1 ? " ❯ " : "   "}1. Yes`, ...rows, "", footer, ""].join("\n");
+};
+const AUTO_60 = ["Yes, and switch to auto mode · auto mode handles", "these prompts for you"];
+const AUTO_72 = ["Yes, and switch to auto mode · auto mode handles these prompts", "for you"];
+const AUTO = ["Yes, and switch to auto mode · auto mode handles these prompts for you"];
+
+describe("R9 an option that wraps, and a highlight on another option", () => {
+  test("a pane too narrow for an option: its rows are one option, and Yes and No are found", () => {
+    for (const third of [AUTO_60, AUTO_72]) {
+      const view = fourOptions(RM, 1, third);
+      assert.deepEqual(parsePrompt(view)!.options.map((o) => o.label), ["Yes", "Yes, and don’t ask again for: python3 *", AUTO[0], "No"]);
+      assert.deepEqual(readScreen(view, sub(RM), "allow"), { kind: "match", n: 1, label: "Yes" });
+      assert.deepEqual(readScreen(view, sub(RM), "deny"), { kind: "match", n: 4, label: "No" });
+    }
+  });
+
+  test("a continuation that reads like an option is not one, and neither are the command's own lines", () => {
+    const view = fourOptions(RM, 1, AUTO_60, "No", ["Yes, and don’t ask again for: grep -c", "2. No", "3. Yes", "Do you want to proceed?"]);
+    assert.deepEqual(parsePrompt(view)!.options.map((o) => o.n), [1, 2, 3, 4]);
+    assert.deepEqual(readScreen(view, sub(RM), "deny"), { kind: "match", n: 4, label: "No" });
+    const command = "cat <<'EOF'\n 1. Yes\n 2. No\n 3. No\nEOF";
+    assert.deepEqual(readScreen(subDialog(command), sub(command), "deny"), { kind: "match", n: 2, label: "No" });
+  });
+
+  test("a row that is neither an option nor the rest of one, or a gap in the numbers: no prompt is read", () => {
+    for (const view of [
+      subDialog(RM).replace("   2. No", "  stray words\n   2. No"),
+      subDialog(RM).replace("   2. No", "\n      after a blank row\n   2. No"),
+      subDialog(RM).replace("   2. No", "   3. No"),
+      subDialog(RM).replace("   2. No", "      2. No"),
+    ]) assert.equal(parsePrompt(view), null, view);
+  });
+
+  test("the highlight on an option that is no text field, whose footer no longer offers to amend: the key answers", async () => {
+    for (const [answer, key, at] of [["allow", "1", 3], ["deny", "4", 3], ["allow", "1", 4]] as const) {
+      const r = rig({ term: terminal(RM) });
+      r.term.state.view = fourOptions(RM, at, AUTO);
+      await r.ask(req(RM));
+      r.answer(answer);
+      await until(() => r.term.state.pressed.length === 1);
+      assert.deepEqual(r.term.state.pressed, [[RM, key]]);
+      assert.equal(r.prompts().some((p) => p.startsWith("waiting")), false);
+    }
+  });
+
+  test("the highlight on the rule that can be edited: the digit would go into it, so it is pressed only once the highlight has left", async () => {
+    for (const third of [AUTO, AUTO_60]) {
+      const view = fourOptions(RM, 2, third);
+      for (const answer of ["allow", "deny"] as const) assert.deepEqual(readScreen(view, sub(RM), answer), { kind: "unsure", why: "amending" });
+      const r = rig({ term: terminal(RM) });
+      r.term.state.view = view;
+      await r.ask(req(RM));
+      r.answer("allow");
+      await until(() => r.prompts().length === 1);
+      await sleep(40);
+      assert.deepEqual([r.prompts(), r.term.state.pressed], [["waiting input_not_empty"], []]);
+      r.term.state.view = fourOptions(RM, 1, third);
+      await until(() => r.prompts().length === 2);
+      assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);
+    }
+  });
+});
+
+describe("R8 a card answered at the terminal while another dialog waits behind it", () => {
+  const place = (command: string, at: string, from = true) => (from ? subDialog(command, `${HINT} · ${at}`) : mainDialog(command).replace(" Bash command", ` Bash command${HINT} · ${at}`));
+  const seenThen = async (views: string[]) => {
+    const c = { t: 0 };
+    const r = rig({ term: terminal(RM, RM2), now: () => c.t });
+    await r.ask(req(RM, AGENT));
+    await r.ask(req(RM2, AGENT_B));
+    for (const view of views) { r.term.state.view = view; await r.broker.lookAtPanes(); c.t += 1_000; }
+    return r;
+  };
+
+  test("seen at 1 of 2, then another's at 2 of 2 on two reads: withdrawn; the one shown stays", async () => {
+    const r = await seenThen([place(RM, "1 of 2"), place(RM2, "2 of 2")]);
+    assert.equal(r.broker.size, 2, "one read is not enough");
+    await r.broker.lookAtPanes();
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+    assert.equal(r.emitted.find((e) => e.type === "permission_resolved")!.data.actionId, r.cards()[0]!.data.actionId);
+  });
+
+  test("a dialog on top of it takes its place number and raises the total: nothing is withdrawn", async () => {
+    for (const views of [
+      [subDialog(RM), place("rm -rf build", "1 of 2", false), place("rm -rf build", "1 of 2", false)],
+      [place(RM, "1 of 2"), place("rm -rf build", "1 of 3", false), place("rm -rf build", "1 of 3", false)],
+      [place(RM, "1 of 2"), place("rm -rf build", "2 of 3", false), place("rm -rf build", "2 of 3", false)],
+      // Its count was never read.
+      [subDialog(RM), place(RM2, "2 of 2"), place(RM2, "2 of 2")],
+    ]) {
+      const r = await seenThen(views);
+      assert.deepEqual(r.ends(), [], views[1]);
+      assert.equal(r.broker.size, 2);
+    }
+  });
+});
