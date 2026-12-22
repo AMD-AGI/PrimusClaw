@@ -687,7 +687,8 @@ directory only you can enter).
   another's while it waited (its subagent was stopped by a key before its turn came), is withdrawn once the empty input box has shown
   for 8 seconds.
   A screen that cannot be read, another view or any other
-  dialog changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits.
+  dialog changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits,
+  nor a `!` command that runs in the foreground, since Claude Code keeps its dialogs back until it is done.
   A dialog too tall for its pane is not recognised, so its card ends only with the call's own events.
 - **The prompt still on the terminal's screen.** Claude Code takes the hook's decision and closes its own dialog. When a card is answered
   on the phone and the dialog is still on the screen a moment later (a hard prompt bypass mode keeps, for one), and the

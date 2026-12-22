@@ -32,7 +32,7 @@ import { ApprovalBroker, approvalSocketFile, serveApprovals, type BrokerDeps, ty
 import { readPane } from "../src/screen-wait.js";
 import { SessionStore } from "../src/session-store.js";
 import { parsePrompt, readScreen, ScreenAnswerer, type AnswerJob, type PromptRequest, type WaitTiming } from "../src/terminal-answer.js";
-import { dialogOnScreen, dialogSummary, enterGuard, inputBox, normalScreen, TerminalInput, type PaneRef, type TmuxRunner } from "../src/terminal-input.js";
+import { dialogOnScreen, dialogSummary, enterGuard, idleScreen, inputBox, normalScreen, TerminalInput, type PaneRef, type TmuxRunner } from "../src/terminal-input.js";
 import { tmpdir } from "./support/tmp.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -912,6 +912,41 @@ describe("R9 a subagent that was stopped takes its cards with it", () => {
     assert.equal(r.audited.find((a) => a.event === "approval_withdrawn")!.detail.cause, "never_shown");
   });
 
+  test("a `!` command in the foreground keeps every dialog back: nothing seen or awaited is over meanwhile (2.1.355)", async () => {
+    const notice = `${" ".repeat(38)}tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking`;
+    const under = (...rows: string[]) => ["● ready", "✻ Churned for 0s · done 1:53 PM", "", ...rows, "", RULE, "❯ ", RULE, "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"].join("\n");
+    const running = [
+      under("! sleep 20", "  ⎿  Running… (1s)"),
+      under("! sleep 20", "  ⎿  Running… (7s)", "     (ctrl+b to run in background)", notice),
+      under("! for i in 1 2; do echo $i; done", "  ⎿  line 13", "     line 14", "     … +12 lines (1m 13s)", "     (ctrl+b to run in background)", notice),
+      under("! make", "  ⎿  oops 1", "     (1s)"),
+      // (a screen not yet full has blank rows above the box)
+      under("! sleep 20", "  ⎿  Running… (13s)", "     (ctrl+b to run in background)", ...Array<string>(20).fill(""), notice),
+    ];
+    for (const s of running) assert.equal(idleScreen(s), false, s);
+    // Done, and a command that Claude runs, whose turn has its own row below: neither keeps a dialog back.
+    for (const s of [
+      under("! sleep 20", "  ⎿  (Bash completed with no output)", "", "● The command finished.", "", "✻ Churned for 20s · done 1:54 PM"),
+      under("● Bash(go test ./...)", "  ⎿  ok (3s)", "     (ctrl+b to run in background)", "", "✽ Unraveling… (34s · ↓ 2.6k tokens)", notice),
+      BOX,
+    ]) assert.equal(idleScreen(s), true, s);
+    let now = 0;
+    const r = rig({ term: terminal(RM, RM2), now: () => now });
+    await r.ask(req(RM));
+    await r.ask(req(RM2, AGENT_B));
+    const look = async (ms: number) => { now += ms; await r.broker.lookAtPanes(); };
+    await look(1);
+    r.term.state.view = running[1]!;
+    for (let i = 0; i < 6; i++) await look(5_000);
+    assert.equal(r.broker.size, 2, "both still wait");
+    r.term.state.view = null;
+    r.term.state.queue = [];
+    await look(1);
+    await look(1_000);
+    await look(7_000);
+    assert.equal(r.broker.size, 0);
+  });
+
   test("a held request that was never seen is left to its hook", async () => {
     let now = 0;
     const r = rig({ now: () => now });
@@ -939,10 +974,12 @@ describe("R9 a subagent that was stopped takes its cards with it", () => {
     for (let i = 0; i < 6; i++) { now += 5_000; await r.broker.lookAtPanes(); }
     assert.equal(r.broker.size, 1, "the card stays");
     now = 1;
+    r.term.state.view = ["! sleep 20", "  ⎿  Running… (13s)", "     (ctrl+b to run in background)", "", RULE, "❯ ", RULE, "  ⏵⏵ bypass permissions on"].join("\n");
     r.answer("allow");
     await until(() => r.prompts().length === 1);
     await sleep(FAST.neverMs * 2);
     assert.deepEqual(r.prompts(), ["waiting not_on_screen"], "the answer still waits");
+    r.term.state.view = null;
     r.term.state.queue.push(RM);
     await until(() => r.term.state.pressed.length === 1);
     assert.deepEqual(r.term.state.pressed, [[RM, "1"]]);

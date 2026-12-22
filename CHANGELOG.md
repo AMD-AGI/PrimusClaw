@@ -902,6 +902,8 @@ release version, and its `appVersion` stays `latest`.
 - Connector: a dialog whose reason Claude Code draws as plain text (2.1.355: `This shell -c script runs rm and could not be
   checked`), or whose title has the name a subagent was given, is matched to its request. Until now an answer on the card was
   not applied there, and the card stayed after the question was answered at the terminal.
+- Connector: a card is no longer withdrawn while a `!` command runs in the foreground of the terminal. Claude Code keeps its
+  dialogs back until that command is done, and the empty input box was read as a dialog that had been answered.
 - Connector: a permission request that a Claude Code subagent raises shows in the terminal again while its card is out. Claude
   Code (measured on 2.1.354 and 2.1.355) draws that dialog only once the approval hook has exited, so the terminal showed nothing
   for as long as the card waited. A subagent's `Bash` request from a tmux pane (`terminal_answer` on) whose dialog the pane

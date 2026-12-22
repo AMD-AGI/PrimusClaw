@@ -48,7 +48,7 @@
  * connector restart forgets them.
  */
 import { randomUUID } from "node:crypto";
-import { aboveBoxFooter, dialogOnScreen, idleScreen, normalScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
+import { aboveBoxFooter, dialogOnScreen, idleScreen, inputBox, normalScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
 import { errMessage } from "./util.js";
 
 const SGR_RE = /\x1b\[[0-9;:]*m/g;
@@ -354,8 +354,7 @@ export interface WaitTiming {
   goneMs: number;
   /**
    * One that waited behind another dialog and was never seen itself is not coming any more once the normal screen has shown for this
-   * long: it is drawn as soon as the one before it goes. (Not so for one with no dialog before it: Claude Code keeps every dialog back
-   * while a `!` command runs in the foreground, under an empty input box; measured on 2.1.355.)
+   * long: it is drawn as soon as the one before it goes. Of one with no dialog before it nothing is concluded.
    */
   neverMs: number;
 }
@@ -480,9 +479,10 @@ export class ScreenAnswerer {
     if (first === null) return null;
     state.blocked = aboveBoxFooter(first) >= 0;
     if (normalScreen(first)) {
-      // Text in the box may have a menu over a question that still waits: the question is gone only when the box is empty.
+      // Text in the box may have a menu over a question that still waits: the question is gone only when the box is empty (and no `!`
+      // command runs, which keeps it back).
       if (!idleScreen(first)) {
-        state.blocked = true;
+        state.blocked = inputBox(first) !== "empty";
         state.normalSince = null;
         return null;
       }
