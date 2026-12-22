@@ -19,7 +19,10 @@
 // asks for a grant of `max_sandboxes: 1`. With the grant's key the program creates
 // one sandbox (async, `POST ${E2B_API_URL}/sandboxes`) and then a second one, and
 // reports both answers. The key never leaves the program; the sandbox it created is
-// left to the grant's revoke at the end of the run.
+// left to the grant's revoke at the end of the run. With `SANDBOX_ADMIN_KEY`, the probe
+// reads that sandbox after the run (`GET ${SANDBOX_API_URL}/ext/v1/sandboxes/{id}`; only
+// a `system-admin` key reads a grant's sandbox) and expects it ended; without the key
+// that check is a warning.
 //
 // It passes only when the run ended with `outcome.cause` `exited`, `final` and
 // return code 0, the report names this run, the input the program read equals the
@@ -27,7 +30,8 @@
 // its container's `cpu.max` and `memory.max` match `APP_CPU` and `APP_MEMORY_GI` when given;
 // and when the grant limits the program was given hold `max_sandboxes: 1` and at most
 // the run time asked for, the first create was accepted with a sandbox id, and the
-// second was refused with `429 grant_quota_exceeded`.
+// second was refused with `429 grant_quota_exceeded`; and, with `SANDBOX_ADMIN_KEY`, when
+// the first sandbox reads `ended` within a minute of the run's end.
 // The cgroup checks assume the platform sets a container's limits equal to its requests, as
 // SaFE does; on a platform that does not, they fail. It needs a deployment with
 // `APP_RUNS_ENABLED=true` that issues grants (`AGENT_SANDBOX_GRANT_URL` and a signing key)
@@ -52,6 +56,10 @@
 //   APP_STATE_DIR     The manifest's `state_dir` (default `${USER_DATA_PATH}/.claw-apps/${run_id}`).
 //   PROBE_WAIT_SEC    How long to wait for the run to end (default: the time limit plus 600).
 //   KEEP_SESSION      `1` keeps the session and the plugin for inspection.
+//   SANDBOX_ADMIN_KEY A `system-admin` SaFE API key, used only to read the program's sandbox
+//                     after the run. Never printed and never handed to the run.
+//   SANDBOX_API_URL   Base URL of the sandbox control plane (Claw's `E2B_API_URL`); required
+//                     with SANDBOX_ADMIN_KEY.
 //
 // Exit code: 0 when every check passed, 1 when a check failed, 2 on a usage error.
 
@@ -60,6 +68,8 @@ const BASE = (env.CLAW_API_URL || "").replace(/\/+$/, "");
 const KEY = env.API_KEY || "";
 const IMAGE = env.APP_IMAGE || "";
 const WORKSPACE = env.APP_WORKSPACE || "";
+const ADMIN_KEY = env.SANDBOX_ADMIN_KEY || "";
+const SANDBOX_API = (env.SANDBOX_API_URL || "").replace(/\/+$/, "");
 
 function usage(message) {
   console.error(`ERROR: ${message}`);
@@ -70,6 +80,7 @@ if (!BASE) usage("set CLAW_API_URL; no endpoint is chosen implicitly");
 if (!KEY) usage("set API_KEY (the key of the user the run is made as)");
 if (!IMAGE) usage("set APP_IMAGE (the app container's image)");
 if (!WORKSPACE) usage("set APP_WORKSPACE (the workspace the app container runs in)");
+if (ADMIN_KEY && !SANDBOX_API) usage("set SANDBOX_API_URL (the sandbox control plane) with SANDBOX_ADMIN_KEY");
 
 function numberEnv(name, fallback) {
   const raw = env[name];
@@ -394,6 +405,38 @@ function checkGrant(limitsText, grant) {
     `HTTP ${grant.second_status} ${grant.second_reason || ""}`.trim());
 }
 
+/**
+ * The revoke at the end of the run: the sandbox the program created with the grant's key
+ * is ended. Read with the admin key, the only kind that reads a grant's sandbox; the
+ * revoke ends the grant's sandboxes before the run ends, so a short wait covers a slow read.
+ */
+async function checkRevoke(childId) {
+  if (!ADMIN_KEY) {
+    console.log("[WARN] the revoke at the end was not checked (set SANDBOX_ADMIN_KEY and SANDBOX_API_URL to read the program's sandbox)");
+    return null;
+  }
+  if (!childId) {
+    console.log("[WARN] the revoke at the end was not checked: the program created no sandbox");
+    return null;
+  }
+  const deadline = Date.now() + 60_000;
+  let last = null;
+  for (;;) {
+    last = await fetch(`${SANDBOX_API}/ext/v1/sandboxes/${encodeURIComponent(childId)}`, {
+      headers: { "X-API-Key": ADMIN_KEY },
+      signal: AbortSignal.timeout(30_000),
+    }).then(async (res) => {
+      const body = await res.json().catch(() => null);
+      return { status: res.status, state: body?.state ?? null, endReason: body?.endReason ?? null, reason: body?.reason ?? null };
+    }, (e) => ({ status: 0, state: null, endReason: null, reason: e instanceof Error ? e.name : "error" }));
+    if (last.state === "ended" || Date.now() > deadline) break;
+    await sleep(POLL_MS);
+  }
+  check(`the program's sandbox ${childId} is ended after the run`, last.state === "ended",
+    last.state === null ? `HTTP ${last.status} ${last.reason ?? ""}`.trim() : `${last.state} ${last.endReason ?? ""}`.trim());
+  return last;
+}
+
 async function removeTemporaries(pluginId, sessionId) {
   if (sessionId) {
     const r = await call("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}`).catch((e) => ({ status: 0, text: String(e) }));
@@ -421,6 +464,7 @@ async function main() {
       ? "[PASS] report streamed on GET /v1/tasks/{id}/events"
       : "[WARN] report not seen on GET /v1/tasks/{id}/events (a deployment without task_id on app events does not forward it)");
     if (report) checkReport(taskId, report);
+    const child = report ? await checkRevoke(report.data?.grant?.child_sandbox_id || "") : null;
     console.log(JSON.stringify({
       result: failures.length === 0 ? "pass" : "fail",
       failures,
@@ -432,6 +476,7 @@ async function main() {
       app: item?.app ?? null,
       report: report?.data ?? null,
       report_on_task_stream: streamed,
+      child_sandbox_after_run: child,
     }, null, 2));
   } finally {
     if (!KEEP) await removeTemporaries(pluginId, sessionId);
