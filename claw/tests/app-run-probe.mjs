@@ -15,13 +15,23 @@
 //      also arrived on `GET /v1/tasks/{id}/events` (a warning when not: a
 //      deployment without `task_id` on app events does not forward it there).
 //
+// The manifest declares one sandbox role (`subrun`, one CPU template) and the run
+// asks for a grant of `max_sandboxes: 1`. With the grant's key the program creates
+// one sandbox (async, `POST ${E2B_API_URL}/sandboxes`) and then a second one, and
+// reports both answers. The key never leaves the program; the sandbox it created is
+// left to the grant's revoke at the end of the run.
+//
 // It passes only when the run ended with `outcome.cause` `exited`, `final` and
 // return code 0, the report names this run, the input the program read equals the
 // input that was sent, the program saw at least the GPUs that were asked for, and
-// its container's `cpu.max` and `memory.max` match `APP_CPU` and `APP_MEMORY_GI` when given.
-// The last two assume the platform sets a container's limits equal to its requests, as
+// its container's `cpu.max` and `memory.max` match `APP_CPU` and `APP_MEMORY_GI` when given;
+// and when the grant limits the program was given hold `max_sandboxes: 1` and at most
+// the run time asked for, the first create was accepted with a sandbox id, and the
+// second was refused with `429 grant_quota_exceeded`.
+// The cgroup checks assume the platform sets a container's limits equal to its requests, as
 // SaFE does; on a platform that does not, they fail. It needs a deployment with
-// `APP_RUNS_ENABLED=true`; anything else fails.
+// `APP_RUNS_ENABLED=true` that issues grants (`AGENT_SANDBOX_GRANT_URL` and a signing key)
+// and allows at least one sandbox per grant (`APP_SANDBOX_CAPS`); anything else fails.
 //
 // Usage:
 //   CLAW_API_URL=https://<host>/<claw-api> API_KEY=ak-... APP_IMAGE=<image> APP_WORKSPACE=<workspace> \
@@ -30,8 +40,9 @@
 // Required:
 //   CLAW_API_URL      Base URL of the Claw API (no trailing /v1). No default.
 //   API_KEY           A key of the user the run is made as. Never printed.
-//   APP_IMAGE         Image of the app container; it needs `sh`, `base64`, `cat`, `tr`,
-//                     `mkdir` and `mv` (`nproc` is reported when present).
+//   APP_IMAGE         Image of the app container, and of the sandbox the program creates; it
+//                     needs `sh`, `base64`, `cat`, `tr`, `sed`, `mkdir`, `mv` and `curl`
+//                     (`nproc` is reported when present).
 //   APP_WORKSPACE     Workspace the app container runs in.
 // Optional:
 //   APP_GPUS          GPUs of the app container (default 0).
@@ -81,6 +92,9 @@ const POLL_MS = 5_000;
 /** Consecutive failed reads of the task (no answer, 429 or 5xx) the wait rides out before it gives up. */
 const MAX_TRANSIENT_READS = 6;
 const REPORT_TYPE = "claw.probe.report";
+const SANDBOX_ROLE = "subrun";
+/** The grant's sandbox cap: one create is accepted, the next is refused. */
+const MAX_SANDBOXES = 1;
 
 // The verification program. It reads the input Claw wrote, looks at the devices
 // and limits of its own container, writes one CloudEvent with what it found, and
@@ -96,11 +110,38 @@ nproc_n=$(nproc 2>/dev/null || echo 0)
 input_b64=""
 [ -f "$PROBE_INPUT_FILE" ] && input_b64=$(b64 "$PROBE_INPUT_FILE")
 limits_b64=$(printf %s "$PROBE_GRANT_LIMITS" | base64 | tr -d '\n')
+has_key=false
+[ -n "$PROBE_SANDBOX_KEY" ] && has_key=true
+has_curl=false
+command -v curl >/dev/null 2>&1 && has_curl=true
+template=$(printf %s "$PROBE_SANDBOX_TEMPLATES" | sed -n 's/.*"0"[[:space:]]*:[[:space:]]*"\([a-z0-9-]*\)".*/\1/p')
+# One async create with the grant's key; prints the HTTP status, 000 when nothing answered.
+create() {
+  code=000
+  if [ "$has_curl" = true ] && [ -n "$E2B_API_URL" ] && [ "$has_key" = true ] && [ -n "$template" ]; then
+    code=$(curl -sS -m 60 -o "$1" -w '%{http_code}' -X POST "$E2B_API_URL/sandboxes" \
+      -H "X-API-Key: $PROBE_SANDBOX_KEY" -H 'Content-Type: application/json' \
+      -d '{"templateID":"'"$template"'","timeout":600,"metadata":{"agent-sandbox.io/async":"true"}}' 2>/dev/null)
+  fi
+  [ -n "$code" ] || code=000
+  printf %s "$code"
+}
+field() { sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._-]*\)".*/\1/p' "$2" 2>/dev/null | head -n 1; }
+# The answers carry the sandbox's access token: kept out of the state directory and removed.
+tmp="/tmp/app-run-probe.$$"
+mkdir -p "$tmp" && : > "$tmp/first" && : > "$tmp/second"
+first_status=$(create "$tmp/first")
+child_id=$(field sandboxID "$tmp/first")
+second_status=$(create "$tmp/second")
+second_reason=$(field reason "$tmp/second")
+rm -rf "$tmp"
 rc=0
 [ -n "$input_b64" ] || rc=3
 mkdir -p "$PROBE_EVENTS_DIR"
-printf '{"specversion":"1.0","id":"1","source":"app-run-probe","type":"${REPORT_TYPE}","datacontenttype":"application/json","data":{"run_id":"%s","input_b64":"%s","gpu_devices":%d,"nproc":%d,"cpu_max":"%s","memory_max":"%s","grant_limits_b64":"%s"}}\n' \
-  "$PROBE_RUN_ID" "$input_b64" "$gpus" "$nproc_n" "$cpu_max" "$mem_max" "$limits_b64" > "$PROBE_EVENTS_DIR/0000000001.jsonl"
+printf '{"specversion":"1.0","id":"1","source":"app-run-probe","type":"${REPORT_TYPE}","datacontenttype":"application/json","data":{"run_id":"%s","input_b64":"%s","gpu_devices":%d,"nproc":%d,"cpu_max":"%s","memory_max":"%s","grant_limits_b64":"%s","grant":{"sandbox_key":%s,"curl":%s,"e2b_api_url":%s,"template":"%s","first_status":"%s","child_sandbox_id":"%s","second_status":"%s","second_reason":"%s"}}}\n' \
+  "$PROBE_RUN_ID" "$input_b64" "$gpus" "$nproc_n" "$cpu_max" "$mem_max" "$limits_b64" \
+  "$has_key" "$has_curl" "$([ -n "$E2B_API_URL" ] && echo true || echo false)" "$template" \
+  "$first_status" "$child_id" "$second_status" "$second_reason" > "$PROBE_EVENTS_DIR/0000000001.jsonl"
 printf '{"final":true,"returncode":%d}\n' "$rc" > exit.json.tmp && mv -f exit.json.tmp exit.json
 exit "$rc"
 `;
@@ -118,11 +159,16 @@ const MANIFEST = {
     input_file: "PROBE_INPUT_FILE",
     events_dir: "PROBE_EVENTS_DIR",
     grant_limits: "PROBE_GRANT_LIMITS",
+    sandbox_keys: { [SANDBOX_ROLE]: "PROBE_SANDBOX_KEY" },
+    sandbox_templates: "PROBE_SANDBOX_TEMPLATES",
   },
   events: { dir: "events", format: "cloudevents/v1" },
+  // One CPU template; it inherits the run's image and workspace.
+  sandbox_templates: [{ name: "probe-child", resources: { requests: { cpu: "1", memory: "1Gi" }, limits: { cpu: "1", memory: "1Gi" } } }],
+  sandbox_roles: { [SANDBOX_ROLE]: ["probe-child"] },
   restart: { max_restarts: 0, backoff_sec: [10] },
   stop_grace_sec: 30,
-  limits: { max_runtime_sec: MAX_RUNTIME_SEC, input_max_bytes: 65536 },
+  limits: { max_sandboxes: MAX_SANDBOXES, max_runtime_sec: MAX_RUNTIME_SEC, input_max_bytes: 65536 },
 };
 
 const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -247,7 +293,7 @@ const RESOURCES = {
   workspace: WORKSPACE,
   ...(CPU === undefined ? {} : { cpu: CPU }),
   ...(MEMORY_GI === undefined ? {} : { memory_gi: MEMORY_GI }),
-  grant: { max_runtime_sec: MAX_RUNTIME_SEC },
+  grant: { max_sandboxes: MAX_SANDBOXES, max_runtime_sec: MAX_RUNTIME_SEC },
 };
 
 async function startRun(pluginId, sessionId) {
@@ -326,6 +372,26 @@ function checkReport(taskId, report) {
   }
   const limits = Buffer.from(String(data.grant_limits_b64 ?? ""), "base64").toString("utf8");
   console.log(`container: nproc=${data.nproc} cpu.max=${data.cpu_max} memory.max=${data.memory_max}; grant limits=${limits || "(none)"}`);
+  checkGrant(limits, data.grant ?? {});
+}
+
+/** The grant step: the limits the program was given, and the two creates it made with the grant's key. */
+function checkGrant(limitsText, grant) {
+  let limits = null;
+  try { limits = JSON.parse(limitsText); } catch { /* checked below */ }
+  check(`grant_limits holds max_sandboxes ${MAX_SANDBOXES}`, limits?.max_sandboxes === MAX_SANDBOXES, limitsText || "(none)");
+  check(`grant_limits holds at most ${MAX_RUNTIME_SEC}s of run time`,
+    Number.isInteger(limits?.max_runtime_sec) && limits.max_runtime_sec > 0 && limits.max_runtime_sec <= MAX_RUNTIME_SEC, limits?.max_runtime_sec);
+  check(`the program got a sandbox key for role ${SANDBOX_ROLE}`, grant.sandbox_key === true);
+  check("the program got the grant's template name", Boolean(grant.template), grant.template || "(none)");
+  check("the program has curl and E2B_API_URL", grant.curl === true && grant.e2b_api_url === true,
+    `curl=${grant.curl} E2B_API_URL=${grant.e2b_api_url}`);
+  check("one sandbox created with the grant's key",
+    ["201", "202"].includes(grant.first_status) && Boolean(grant.child_sandbox_id),
+    `HTTP ${grant.first_status} ${grant.child_sandbox_id || "(no sandbox id)"}`);
+  check(`a second sandbox refused past max_sandboxes ${MAX_SANDBOXES}`,
+    grant.second_status === "429" && grant.second_reason === "grant_quota_exceeded",
+    `HTTP ${grant.second_status} ${grant.second_reason || ""}`.trim());
 }
 
 async function removeTemporaries(pluginId, sessionId) {
