@@ -100,6 +100,9 @@ type SandboxGrantSpec struct {
 type GrantSandboxKey struct {
 	// Name is the label the issuer gave the key.
 	Name string `json:"name,omitempty"`
+	// EgressPolicy limits the mode the key may set, not the initial sandbox mode.
+	// +optional
+	EgressPolicy string `json:"egressPolicy,omitempty"`
 	// Mounts are the only directories a create with the key may mount.
 	// +optional
 	Mounts []GrantMount `json:"mounts,omitempty"`

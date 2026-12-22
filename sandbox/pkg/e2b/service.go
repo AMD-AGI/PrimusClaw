@@ -118,8 +118,8 @@ func IsGrantKey(key string) bool {
 }
 
 // caller is the grant and role an API key resolves to. groups are the
-// identity groups of an identity-key owner. key is set on a create with a
-// sandbox key, whose userID is the account that issued the key.
+// identity groups of an identity-key owner. key holds the limits of a sandbox
+// key. A create with that key sets userID to the issuing account.
 type caller struct {
 	grantID string
 	role    string
@@ -137,8 +137,8 @@ type caller struct {
 // record leaves grantID empty.
 func (s *Service) lookup(ctx context.Context, apiKey string, write bool) (caller, error) {
 	if s.identity == nil || IsGrantKey(apiKey) {
-		grantID, role, err := s.grants.LookupKey(ctx, apiKey)
-		return caller{grantID: grantID, role: role}, err
+		grantID, role, key, err := s.grants.LookupKeyWithLimits(ctx, apiKey)
+		return caller{grantID: grantID, role: role, key: key}, err
 	}
 	if err := s.grants.OwnerReady(); err != nil {
 		return caller{}, err

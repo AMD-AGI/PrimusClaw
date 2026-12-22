@@ -40,6 +40,10 @@ func (s *Service) SetNetwork(ctx context.Context, apiKey, sandboxID, policy stri
 	if err != nil {
 		return EgressState{}, err
 	}
+	if who.key != nil && who.key.EgressPolicy != "" && policy != who.key.EgressPolicy {
+		return EgressState{}, grant.Op(http.StatusForbidden, "egress_policy_not_allowed",
+			"the sandbox key may only set egress to "+who.key.EgressPolicy)
+	}
 	state, err := s.egress.SetEgress(ctx, sandboxID, policy)
 	if err != nil {
 		return EgressState{}, egressOpError(err, sandboxID)

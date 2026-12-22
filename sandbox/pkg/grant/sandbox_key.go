@@ -61,6 +61,8 @@ type SandboxKeyRequest struct {
 	ParentKey string
 	Name      string
 	Workspace string
+	// EgressPolicy restricts the modes the key can request at runtime.
+	EgressPolicy string
 	// TTLSeconds is the lifetime of the key; 0 is defaultSandboxKeyTTL.
 	TTLSeconds int64
 	// Mounts are the only directories the key may mount.
@@ -75,6 +77,7 @@ type SandboxKeyView struct {
 	ID           string
 	Name         string
 	Workspace    string
+	EgressPolicy string
 	Mounts       []runtimev1alpha1.GrantMount
 	MaxSandboxes int32
 	MaxGPUs      int32
@@ -123,6 +126,9 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	}
 	if req.Workspace == "" {
 		return SandboxKeyView{}, "", invalidKeyRequest("workspace is required")
+	}
+	if req.EgressPolicy != "" && req.EgressPolicy != "llm-only" {
+		return SandboxKeyView{}, "", invalidKeyRequest("egressPolicy must be llm-only when specified")
 	}
 	if req.TTLSeconds < 0 || req.TTLSeconds > int64(maxSandboxKeyTTL/time.Second) {
 		return SandboxKeyView{}, "", invalidKeyRequest(fmtDetail("ttlSeconds must be 1 to %d", int64(maxSandboxKeyTTL/time.Second)))
@@ -189,8 +195,9 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 			ExpiresAt:             expiresAtTime(s.now().Add(ttl)),
 			PlatformKeyCiphertext: sealed,
 			SandboxKey: &runtimev1alpha1.GrantSandboxKey{
-				Name:   req.Name,
-				Mounts: append([]runtimev1alpha1.GrantMount(nil), req.Mounts...),
+				Name:         req.Name,
+				EgressPolicy: req.EgressPolicy,
+				Mounts:       append([]runtimev1alpha1.GrantMount(nil), req.Mounts...),
 			},
 		},
 	}
@@ -211,6 +218,10 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	if err := s.setStatus(ctx, id, func(g *runtimev1alpha1.SandboxGrant) error {
 		if err := usable(g, s.now()); err != nil {
 			return err
+		}
+		// Activate only after the API server has persisted the requested restriction.
+		if g.Spec.SandboxKey == nil || g.Spec.SandboxKey.EgressPolicy != req.EgressPolicy {
+			return opErr(http.StatusInternalServerError, "grant_create_failed", "sandbox key policy was not persisted")
 		}
 		g.Status.State = runtimev1alpha1.GrantStateActive
 		g.Status.KeyHashes = hashes
@@ -577,11 +588,12 @@ func (s *Service) keyLimitExceeded(held int) error {
 // sandboxKeyView renders the record of a sandbox key. A record past its expiry reads expired.
 func sandboxKeyView(g *runtimev1alpha1.SandboxGrant, now time.Time) SandboxKeyView {
 	out := SandboxKeyView{
-		ID:        g.Name,
-		Name:      g.Spec.SandboxKey.Name,
-		Mounts:    append([]runtimev1alpha1.GrantMount(nil), g.Spec.SandboxKey.Mounts...),
-		ExpiresAt: g.Spec.ExpiresAt.Time,
-		State:     g.Status.State,
+		ID:           g.Name,
+		Name:         g.Spec.SandboxKey.Name,
+		EgressPolicy: g.Spec.SandboxKey.EgressPolicy,
+		Mounts:       append([]runtimev1alpha1.GrantMount(nil), g.Spec.SandboxKey.Mounts...),
+		ExpiresAt:    g.Spec.ExpiresAt.Time,
+		State:        g.Status.State,
 	}
 	if len(g.Spec.Owner.Workspaces) > 0 {
 		out.Workspace = g.Spec.Owner.Workspaces[0]

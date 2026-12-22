@@ -122,6 +122,9 @@ spec:
                   properties:
                     name:
                       type: string
+                    egressPolicy:
+                      type: string
+                      enum: ["llm-only"]
                     mounts:
                       type: array
                       items:
