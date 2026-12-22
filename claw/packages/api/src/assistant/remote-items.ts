@@ -581,6 +581,8 @@ function askOf(e: MovingEvent, actionId: string, tool: string): AssistantRemoteA
   ask.options = options;
   const asks = terminalAsksOf(e.data.terminal_asks);
   if (asks) ask.terminal_asks = asks;
+  const by = askedByOf(e.data.asked_by);
+  if (by) ask.asked_by = by;
   for (const f of ["question_index", "question_count"] as const) {
     const n = e.data[f];
     if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n < 100) ask[f] = n;
@@ -592,6 +594,15 @@ function askOf(e: MovingEvent, actionId: string, tool: string): AssistantRemoteA
 export function terminalAsksOf(v: unknown): TerminalAsks | undefined {
   return TERMINAL_ASKS.find((t) => t === v);
 }
+
+/** The subagent that raised a terminal's request (`asked_by`), one line, cut as it is carried; "" for the main conversation's. */
+const askedByOf = (v: unknown): string => flat(v, 80).trim();
+
+/**
+ * That name in a text notice, which is shown as Markdown: the name is whatever the project's agent file says, so only letters, digits,
+ * spaces and `_ - :` are kept, and the `_` is escaped, so it can draw no link, mention or markup of its own.
+ */
+const inertName = (name: string): string => inertMd(name.replace(/[^\p{L}\p{M}\p{N} _:-]+/gu, " ").replace(/\s+/g, " ").trim());
 
 /** How large a terminal's request may be (its `input`, as JSON) to be carried whole on a card: the connector keeps it to 12 KB. */
 export const TERMINAL_ASK_INPUT_MAX = 16 * 1024;
@@ -683,18 +694,22 @@ export function cwdTail(cwd: string): string {
  * What a terminal's request says to the user, in their language: where it waits, what for, and how the terminal asks it too
  * (`asks`, the request's `terminal_asks`): alongside the card, the first answer counting (Claude Code); only once the card is
  * answered or its time is up, the card offering to decline or to hand it back (Cursor, `after_card`); or only once someone types in
- * that terminal, which takes it back from the card (Codex, `on_input`).
+ * that terminal, which takes it back from the card (Codex, `on_input`); or only once the card is answered or its time is up, the
+ * card offering all its options (a subagent of Claude Code's that could not be put to both, `after_answer`). A request a subagent
+ * raised (`askedBy`) names it.
  */
 export function terminalAskNotice(
   p: Pick<RemoteParams, "machine" | "agent_id" | "tool" | "lang" | "title" | "cwd">, what: string, answerable = true, asks?: TerminalAsks,
+  askedBy = "",
 ): string {
   const agent = remoteAgentName(p);
   const where = [flat(p.title, 80), cwdTail(String(p.cwd ?? ""))].filter(Boolean).join(p.lang === "zh" ? "，" : ", ");
   const zh = p.lang === "zh";
+  const by = inertName(askedBy);
   const how = (zh ? HOW_ZH : HOW_EN)[asks ?? "alongside"][answerable ? "answerable" : "cut"];
   return zh
-    ? `${p.machine} 上终端里的 ${agent}${where ? `（${where}）` : ""}在等你回答：${what}。${how}`
-    : `${agent} in a terminal on ${p.machine}${where ? ` (${where})` : ""} is waiting for you: ${what}. ${how}`;
+    ? `${p.machine} 上终端里的 ${agent}${where ? `（${where}）` : ""}${by ? `的子 agent ${by} ` : ""}在等你回答：${what}。${how}`
+    : `${by ? `Subagent ${by} of ` : ""}${agent} in a terminal on ${p.machine}${where ? ` (${where})` : ""} is waiting for you: ${what}. ${how}`;
 }
 
 type HowWords = Record<TerminalAsks | "alongside", { answerable: string; cut: string }>;
@@ -711,6 +726,10 @@ const HOW_EN: HowWords = {
     answerable: "Choose below; to answer in the terminal instead, type anything there, and the question goes back to it.",
     cut: "It cannot be shown here in full: type anything in the terminal, and it asks you there.",
   },
+  after_answer: {
+    answerable: "Choose below. The terminal does not ask while this waits: it asks there only if the wait ends unanswered.",
+    cut: "It cannot be shown here in full: the terminal asks once its wait for the phone is over; answer it there.",
+  },
 };
 const HOW_ZH: HowWords = {
   alongside: {
@@ -724,6 +743,10 @@ const HOW_ZH: HowWords = {
   on_input: {
     answerable: "在下面选；想改在终端里回答，就在终端里随便输入点什么，问题就回到终端。",
     cut: "这个请求没法在这里完整显示：在终端里随便输入点什么，它就会在终端里问你。",
+  },
+  after_answer: {
+    answerable: "请在下面选。等待期间终端里不会提问；等待时间过了还没人回答，终端才会问。",
+    cut: "这个请求没法在这里完整显示：终端等手机的时间一过就会问你，请到终端里回答。",
   },
 };
 
@@ -951,12 +974,18 @@ export function terminalAttachCommand(ref: string | null | undefined): string | 
  * What the connector did about the permission prompt still on the terminal's screen after a card was answered on the phone
  * (`terminal_prompt`), in a line; null for a result it does not say. Only the words of the option it pressed (`Yes`, `No`) are quoted.
  */
-export function terminalPromptNotice(result: string, option: string, zh: boolean): string | null {
+export function terminalPromptNotice(result: string, option: string, zh: boolean, why = ""): string | null {
   const key = option ? (zh ? `「${option}」` : `"${option}"`) : zh ? "那个选项" : "that option";
   if (result === "answered") return zh ? `（已替你在终端屏幕上按了${key}，提示已消失）` : `(I also pressed ${key} on the prompt the terminal showed, and it is gone)`;
   if (result === "still_showing") return zh ? `（我在终端屏幕上按了${key}，但提示还在：请到终端里回答）` : `(I pressed ${key} on the prompt the terminal showed, but it is still there: answer it in the terminal)`;
   if (result === "unsure") return zh ? "（终端屏幕上还有这个请求的提示，但我没法确认就是它，没有按任何键：请到终端里回答）" : "(The terminal still shows a prompt for this request, but I could not be sure it is the one, so I pressed nothing: answer it in the terminal)";
   if (result === "send_failed") return zh ? "（终端屏幕上的提示还在，我没能按键：请到终端里回答）" : "(The prompt is still on the terminal and I could not press a key: answer it in the terminal)";
+  // A request both the terminal and the chat were asking: the answer is a key, and its prompt is not there to take it yet.
+  if (result === "waiting") {
+    if (why === "input_not_empty") return zh ? "（你的回答还没按到终端上：终端那边正停在可输入文字的地方（输入框里有没发出的文字，或弹框里正在编辑）。发出、清空或把光标移开后我再按，也可以直接在终端里回答）" : "(Your answer is not on the terminal yet: a key there would be taken as text (unsent text in its input box, or text being written on the prompt). I will press it once that is sent, cleared or left, or you can answer in the terminal)";
+    return zh ? "（你的回答还没按到终端上：它的提示现在不在屏幕上（可能排在另一个后面）。轮到它时我再按，也可以直接在终端里回答）" : "(Your answer is not on the terminal yet: its prompt is not on the screen now (it may be queued behind another). I will press it when its turn comes, or you can answer in the terminal)";
+  }
+  if (result === "not_applied") return zh ? "（你的回答没有按到终端上：终端如果还在问，请到终端里回答）" : "(Your answer was not pressed on the terminal: if the terminal still asks, answer it there)";
   return null;
 }
 
@@ -1383,9 +1412,10 @@ async function applyTerminal(
         p.asked_at = [...recent, now];
         // Nothing that can be answered from a card (no option, or none that may be chosen without seeing all of it): said, to the terminal.
         const asks = terminalAsksOf(e.data.terminal_asks);
+        const by = askedByOf(e.data.asked_by);
         said.push(ask
-          ? { key: `ask:${e.id}`, text: terminalAskNotice(p, what, true, asks), ask, actionId }
-          : { key: `ask:${e.id}`, text: terminalAskNotice(p, what, false, asks), actionId });
+          ? { key: `ask:${e.id}`, text: terminalAskNotice(p, what, true, asks, by), ask, actionId }
+          : { key: `ask:${e.id}`, text: terminalAskNotice(p, what, false, asks, by), actionId });
       } else {
         p.asked_at = recent;
         if (!(Number(p.summarized_at) > now - MINUTE_MS)) {
@@ -1412,7 +1442,7 @@ async function applyTerminal(
     } else if (e.type === REMOTE_EVENT_TERMINAL_PROMPT) {
       // The card was answered on the phone, and the connector looked at the permission prompt on the terminal's screen: what it did, said
       // once, beside the card (a prompt that simply went by itself is no event).
-      const text = enabled ? terminalPromptNotice(flat(e.data.result, 20), flat(e.data.option, 40), zh) : null;
+      const text = enabled ? terminalPromptNotice(flat(e.data.result, 20), flat(e.data.option, 40), zh, flat(e.data.why, 40)) : null;
       if (text) said.push({ key: `prompt:${e.id}`, text, note: true });
     } else if (e.type === REMOTE_EVENT_TERMINAL_TURN_END) {
       // A turn ended while nobody was at that terminal (its connector waited a minute without input to say so). The item is done

@@ -30,7 +30,7 @@ import { ConfigError, parseConfig } from "../src/config.js";
 import {
   ANSWER_TIMING, optionFor, parsePrompt, promptIs, readScreen, ScreenAnswerer, type AnswerJob, type AnswerResult, type PromptRequest,
 } from "../src/terminal-answer.js";
-import type { PaneRef, TmuxRunner } from "../src/terminal-input.js";
+import { tmuxRunner, type PaneRef, type TmuxRunner } from "../src/terminal-input.js";
 import { tmpdir } from "./support/tmp.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -137,23 +137,27 @@ describe("A1 what a screen shows is matched to the pending request", () => {
   });
 });
 
+/** The one command that sends a key: only to a pane that is then in no tmux mode. */
+const keyTo = (hex: string) => ["if-shell", "-F", "-t", "%7", "#{pane_in_mode}", "display-message -p claw-key-not-sent", `send-keys -t %7 -H ${hex}`];
+
 /** A tmux stand-in that serves a scripted screen at every capture and records every command. */
-function fakeTmux(screens: Array<string | Error>) {
+function fakeTmux(screens: Array<string | Error>, mode = "0") {
   const calls: string[][] = [];
   let at = 0;
   const tmux: TmuxRunner = {
     async run(args) {
       calls.push(args);
-      if (args[0] === "capture-pane") {
+      if (args.includes("capture-pane")) {
         const s = screens[Math.min(at++, screens.length - 1)]!;
         if (s instanceof Error) throw s;
-        return s;
+        // (the last look before a key asks for the pane's mode in the same command)
+        return args[0] === "display-message" ? `${mode}\n${s}` : s;
       }
       if (args[0] === "send-keys" && screens.length === 0) throw new Error("no server");
       return "";
     },
   };
-  return { tmux, calls, sent: () => calls.filter((c) => c[0] === "send-keys"), reads: () => calls.filter((c) => c[0] === "capture-pane").length };
+  return { tmux, calls, sent: () => calls.filter((c) => c[0] === "if-shell"), reads: () => calls.filter((c) => c.includes("capture-pane")).length };
 }
 const PANE: PaneRef = { socket: "/tmp/tmux-1000/default", pane: "%7", pid: 4242, procStart: null };
 const NOW0 = { settleMs: 0, stableMs: 0, afterMs: 0 };
@@ -169,12 +173,18 @@ const job = (screens: ReturnType<typeof fakeTmux>, o: Partial<AnswerJob> = {}): 
 });
 
 describe("A2 the answerer presses the one key, once, and reads the screen again", () => {
+  test("a pane in copy mode gets no key, which tmux would take: the doubt is said", async () => {
+    const t = fakeTmux([NPM_TEST], "1");
+    assert.deepEqual(await answerer().a.answer(job(t)), { result: "unsure", why: "copy_mode" });
+    assert.deepEqual(t.sent(), []);
+  });
+
   test("allow: the key of Yes, as one byte to the pane; the prompt gone is answered; both steps audited, no command text", async () => {
     const t = fakeTmux([NPM_TEST, NPM_TEST, NPM_TEST, IDLE]);
     const { a, audited } = answerer();
     const r = await a.answer(job(t));
     assert.deepEqual(r, { result: "answered", label: "Yes" });
-    assert.deepEqual(t.sent(), [["send-keys", "-t", "%7", "-H", "31"]]);
+    assert.deepEqual(t.sent(), [keyTo("31")]);
     assert.deepEqual(audited.map((x) => x.event), ["terminal_answer_send", "terminal_answer"]);
     assert.deepEqual(audited[0]!.detail, { request: "req-1", action_id: "act-1", answer: "allow", option: "Yes", key: "1", pane: "%7", send: audited[0]!.detail.send });
     assert.deepEqual({ ...audited[1]!.detail }, { request: "req-1", action_id: "act-1", answer: "allow", result: "answered" });
@@ -185,7 +195,7 @@ describe("A2 the answerer presses the one key, once, and reads the screen again"
     const t = fakeTmux([NPM_TEST, NPM_TEST, NPM_TEST, IDLE]);
     const r = await answerer().a.answer(job(t, { answer: "deny" }));
     assert.deepEqual(r, { result: "answered", label: "No" });
-    assert.deepEqual(t.sent(), [["send-keys", "-t", "%7", "-H", "33"]]);
+    assert.deepEqual(t.sent(), [keyTo("33")]);
   });
 
   test("a prompt that stays after the key is reported still_showing, and the key is never pressed again", async () => {
@@ -244,7 +254,7 @@ describe("A2 the answerer presses the one key, once, and reads the screen again"
     assert.deepEqual(await answerer().a.answer(job(dead)), { result: "unreadable" });
     assert.deepEqual(dead.sent(), []);
     const t = fakeTmux([NPM_TEST]);
-    const failing: TmuxRunner = { run: async (args) => { if (args[0] === "send-keys") throw new Error("pane gone"); return t.tmux.run(args); } };
+    const failing: TmuxRunner = { run: async (args) => { if (args[0] === "if-shell") throw new Error("pane gone"); return t.tmux.run(args); } };
     const { a, audited } = answerer();
     assert.deepEqual(await a.answer(job(t, { pane: Promise.resolve({ ok: true, pane: PANE, tmux: failing }) })), { result: "send_failed" });
     assert.ok(audited.some((x) => x.event === "terminal_answer_send_failed"));
@@ -258,7 +268,7 @@ describe("A2 the answerer presses the one key, once, and reads the screen again"
     const slow = { settleMs: 0, stableMs: 0, afterMs: 0 };
     const git = prompt({ body: ["", "   git status", ""] });
     const t = fakeTmux([NPM_TEST, NPM_TEST, NPM_TEST, IDLE, git, git, git, IDLE]);
-    const tmux: TmuxRunner = { run: async (args) => { order.push(args[0] === "send-keys" ? "send" : "read"); return t.tmux.run(args); } };
+    const tmux: TmuxRunner = { run: async (args) => { order.push(args[0] === "if-shell" ? "send" : "read"); return t.tmux.run(args); } };
     const a = new ScreenAnswerer({ audit: () => {}, timing: slow, sleep: () => new Promise((r) => setTimeout(r, 5)) });
     const pane = Promise.resolve({ ok: true as const, pane: PANE, tmux });
     const one = a.answer({ ...job(t), pane });
@@ -298,7 +308,7 @@ function rig(result: AnswerResult | null = { result: "answered", label: "Yes" },
         answer: async (j) => {
           jobs.push(j);
           o.onJob?.(j);
-          if (o.real) return new ScreenAnswerer({ audit: (event, detail) => audited.push({ event, detail }), timing: NOW0, sleep: async () => {} }).answer(j);
+          if (o.real) return new ScreenAnswerer({ audit: (event, detail) => audited.push({ event, detail }), timing: NOW0, sleep: () => new Promise((res) => setTimeout(res, 1)) }).answer(j);
           if (o.slow) return o.slow;
           if (!result) throw new Error("boom");
           return result;
@@ -312,7 +322,7 @@ function rig(result: AnswerResult | null = { result: "answered", label: "Yes" },
   const ask = (raw: Record<string, unknown>, pid: number | null = 4242, agent: "claude" | "codex" = "claude") => broker.ask(raw, "/cfg", (r) => replies.push(r), agent, pid ?? undefined);
   const cards = () => emitted.filter((e) => e.type === "permissionRequest");
   const idle = () => new Promise((r) => setTimeout(r, 20));
-  return { broker, emitted, audited, jobs, panes, replies, ask, cards, idle, release: () => release(), prompts: () => emitted.filter((e) => e.type === "terminal_prompt") };
+  return { broker, deps, emitted, audited, jobs, panes, replies, ask, cards, idle, release: () => release(), prompts: () => emitted.filter((e) => e.type === "terminal_prompt") };
 }
 const req = (tool: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
   session_id: REF, transcript_path: "/x/y.jsonl", cwd: "/work/proj", permission_mode: "default", hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input, ...extra,
@@ -471,14 +481,15 @@ describe("A3 the broker answers the screen for a card answered on the phone", ()
     const B = { agent_id: "a2", agent_type: "general-purpose" };
     const samePane = () => "%7";
     const subReq = (who: Record<string, unknown>) => req("Bash", { command: "npm test" }, who);
-    /** A is dropped by its hook going away; B stays pending. */
+    /** A is dropped by its card's time running out; B stays pending. (Both are released: their hooks are gone from the start.) */
     async function dropped(screens: string[] = [SUBP]) {
       const t = fakeTmux(screens);
-      const r = rig(undefined, { paneOf: samePane, real: t });
-      const gone = await r.ask(subReq(A), 4000);
+      const r = rig(undefined, { paneOf: samePane, real: t, ttlMs: 30 });
+      await r.ask(subReq(A), 4000);
+      r.deps.ttlMs = 60_000;
       await r.ask(subReq(B), 4001);
-      gone();
-      await r.idle();
+      await new Promise((res) => setTimeout(res, 60));
+      assert.equal(r.broker.size, 1, "A timed out; B still waits");
       return { t, r };
     }
     const event = (name: string, extra: Record<string, unknown> = {}) => ({ session_id: REF, hook_event_name: name, ...extra });
@@ -490,20 +501,20 @@ describe("A3 the broker answers the screen for a card answered on the phone", ()
       await new Promise((res) => setTimeout(res, 150));
       await r.ask(subReq(B), 4001);
       await new Promise((res) => setTimeout(res, 200));
-      assert.equal(r.replies.length, 1, "A timed out and is let go; B still waits");
+      assert.equal(r.broker.size, 1, "A timed out; B still waits");
       answerCard(r, "allow", 1);
       await r.idle();
       assert.deepEqual(t.sent(), []);
       assert.deepEqual(r.prompts().map((e) => [e.data.result, e.data.why]), [["unsure", "ambiguous"]]);
     });
 
-    test("the hook of A going away, or Claw closing the session, leaves it a competitor the same way", async () => {
+    test("Claw closing the session leaves it a competitor the same way", async () => {
       const { t, r } = await dropped();
       answerCard(r, "allow", 1);
       await r.idle();
       assert.deepEqual(t.sent(), []);
       assert.deepEqual(r.prompts().map((e) => e.data.result), ["unsure"]);
-      // Claw closing the session lets every waiting hook go: B's card is gone, and neither is answered afterwards.
+      // Claw closing the session ends every request: a later one's card is not answered on A's prompt.
       const t2 = fakeTmux([SUBP]);
       const r2 = rig(undefined, { paneOf: samePane, real: t2 });
       await r2.ask(subReq(A), 4000);
@@ -583,11 +594,13 @@ describe("A3 the broker answers the screen for a card answered on the phone", ()
     });
 
     test("a read of the pane that shows no dialog at all is evidence too: the next answer for the same command is pressed", async () => {
-      const t = fakeTmux([IDLE, SUBP, SUBP, SUBP, IDLE]);
+      const MAINP = prompt({ body: ["", "   npm test", ""] });
+      const t = fakeTmux([IDLE, MAINP, MAINP, MAINP, IDLE]);
       const r = rig(undefined, { paneOf: samePane, real: t });
-      const gone = await r.ask(subReq(A), 4000);
-      await r.ask(subReq(B), 4001);
-      await r.ask(subReq({ agent_id: "a3", agent_type: "general-purpose" }), 4002);
+      const one = () => req("Bash", { command: "npm test" });
+      const gone = await r.ask(one(), 4000);
+      await r.ask(one(), 4001);
+      await r.ask(one(), 4002);
       gone();
       // B's answer reads a screen with no dialog (A's prompt was closed at the terminal, which sent nothing we saw).
       answerCard(r, "allow", 1);
@@ -771,6 +784,124 @@ sleep 30
 
   test("with terminal_answer = false nothing is read or typed", async () => {
     await run("off", { screen: NPM_TEST, command: "npm test", description: "Run the unit tests", option: "allow", expectKey: null, expect: null, toml: "terminal_answer = false\n" });
+  });
+});
+
+describe("A6 a subagent's request released to a real tmux pane", { skip: !haveTmux && "needs tmux" }, () => {
+  const dialog = prompt({ title: "Bash command · from the general-purpose agent", body: ["", "   npm test", "   Run the unit tests", ""] });
+
+  /** As Claude Code does for a subagent: the dialog is drawn only once the hook has exited; a key answers it, and the input box is back. */
+  function standIn(dir: string, socket: string, configDir: string, request: Record<string, unknown>) {
+    fs.writeFileSync(path.join(dir, "dialog.txt"), dialog);
+    fs.writeFileSync(path.join(dir, "box.txt"), IDLE);
+    fs.writeFileSync(path.join(dir, "request.json"), JSON.stringify(request));
+    return `#!/bin/sh
+D=${JSON.stringify(dir)}
+export CLAUDE_CODE_ENTRYPOINT=cli CLAUDE_CODE_SESSION_ATTENDED=1
+${JSON.stringify(process.execPath)} --import tsx ${JSON.stringify(HOOK)} ask --dir ${JSON.stringify(configDir)} --socket ${JSON.stringify(socket)} --managed-by claw-connector < "$D/request.json" > "$D/hook-out.json" 2>/dev/null
+cat "$D/dialog.txt"
+stty raw -echo
+key=$(dd bs=1 count=1 2>/dev/null)
+printf '%s' "$key" > "$D/key.txt"
+printf '\\033[2J\\033[H'
+cat "$D/box.txt"
+sleep 30
+`;
+  }
+
+  async function withPane(fn: (t: {
+    h: Awaited<ReturnType<typeof import("./support/harness.js").Harness.create>>; sid: string; card: Record<string, unknown>; dir: string;
+    pane: ReturnType<typeof startPane>;
+  }) => Promise<void>) {
+    const { Harness } = await import("./support/harness.js");
+    const h = await Harness.create({ attach: { tmux: "tmux", sessions: [] } });
+    const dir = tmpdir("cc-rel-");
+    let pane: ReturnType<typeof startPane> | undefined;
+    try {
+      await h.online();
+      const sock = approvalSocketFile(h.dirs.state);
+      await until(() => fs.existsSync(sock));
+      const request = { ...req("Bash", { command: "npm test", description: "Run the unit tests" }, { agent_id: "a1", agent_type: "general-purpose" }), cwd: h.work };
+      pane = startPane(dir, standIn(dir, sock, h.attachDir, request));
+      await h.claw.until("the terminal session to be opened", () => h.claw.terminalOpens.length === 1);
+      const sid = h.claw.terminalSessions.get(REF)!;
+      const card = await h.permission(sid);
+      // The terminal asks with the card still out.
+      await until(() => pane!.tmux("capture-pane", "-p", "-t", "t").includes("Do you want to proceed?"));
+      assert.equal(fs.readFileSync(path.join(dir, "hook-out.json"), "utf8"), "", "no decision");
+      assert.deepEqual(h.claw.eventsOf(sid, "permission_resolved"), []);
+      await fn({ h, sid, card: card.data, dir, pane });
+    } finally {
+      pane?.close();
+    }
+  }
+
+  test("answered on the card: the one key arrives at the pane", async () => {
+    await withPane(async ({ h, sid, card, dir }) => {
+      assert.deepEqual((card.options as Array<{ optionId: string }>).map((o) => o.optionId), ["allow", "deny"]);
+      h.decide(sid, String(card.actionId), "deny");
+      await h.claw.until("terminal_prompt answered", () => h.claw.eventsOf(sid, "terminal_prompt").find((e) => e.data.result === "answered"), 20_000);
+      assert.equal(fs.readFileSync(path.join(dir, "key.txt"), "utf8"), "2");
+    });
+  });
+
+  test("answered at the terminal: the card is withdrawn from the screen alone, no event of Claude Code's needed", async () => {
+    await withPane(async ({ h, sid, card, pane }) => {
+      // (the pane is read every two seconds: the dialog is seen before it is answered)
+      await new Promise((r) => setTimeout(r, 2_500));
+      pane.tmux("send-keys", "-t", "t", "1");
+      const gone = await h.claw.until("the card to be withdrawn", () => h.claw.eventsOf(sid, "permission_resolved")[0], 15_000);
+      assert.deepEqual([gone.data.actionId, gone.data.optionId, gone.data.by], [card.actionId, null, "moved_on"]);
+    });
+  });
+
+  test("the connector stops while the card is out: the card is withdrawn, none left answerable", async () => {
+    await withPane(async ({ h, sid, card }) => {
+      await h.stop();
+      // The withdrawal is in the outbox the next run sends (or already with Claw), and nothing is left for that run to close.
+      const sent = h.claw.eventsOf(sid, "permission_resolved")[0];
+      if (sent) assert.deepEqual([sent.data.actionId, sent.data.by], [card.actionId, "connector_restart"]);
+      else assert.ok((h.connector as unknown as { outbox: { holdsType(sid: string, type: string): boolean } }).outbox.holdsType(sid, "permission_resolved"));
+      assert.deepEqual(h.connector.store.takePending(), []);
+    });
+  });
+});
+
+describe("A7 the key and the check of the pane's mode are one tmux command", () => {
+  test("a pane that entered a tmux mode after the last look gets nothing: the doubt is said", async () => {
+    const t = fakeTmux([NPM_TEST]);
+    const held: TmuxRunner = { run: async (args) => (args[0] === "if-shell" ? "claw-key-not-sent\n" : t.tmux.run(args)) };
+    const { a, audited } = answerer();
+    assert.deepEqual(await a.answer(job(t, { pane: Promise.resolve({ ok: true, pane: PANE, tmux: held }) })), { result: "unsure", why: "copy_mode" });
+    assert.deepEqual(audited.map((x) => x.event), ["terminal_answer_send", "terminal_answer_not_sent", "terminal_answer"]);
+  });
+
+  test("on a real tmux: copy mode begun right before the send holds the key, and out of it the key arrives", { skip: !haveTmux && "needs tmux" }, async () => {
+    const dir = tmpdir("cc-key-");
+    fs.writeFileSync(path.join(dir, "screen.txt"), NPM_TEST);
+    const D = JSON.stringify(dir);
+    const pane = startPane(dir, `#!/bin/sh\ncat ${D}/screen.txt\nstty raw -echo\ndd bs=1 count=1 of=${D}/key.txt 2>/dev/null\nsleep 30\n`);
+    try {
+      const ref: PaneRef = { ...PANE, socket: pane.socket, pane: pane.tmux("display-message", "-p", "-t", "t", "#{pane_id}").trim() };
+      const real = tmuxRunner("tmux", pane.socket);
+      await until(() => pane.tmux("capture-pane", "-p", "-t", "t").includes("Do you want to proceed?"));
+      let scroll = true;
+      const racing: TmuxRunner = {
+        run: async (args) => {
+          if (args[0] === "if-shell" && scroll) pane.tmux("copy-mode", "-t", "t");
+          return real.run(args);
+        },
+      };
+      const send = () => answerer().a.answer(job(fakeTmux([]), { pane: Promise.resolve({ ok: true, pane: ref, tmux: racing }) }));
+      assert.deepEqual(await send(), { result: "unsure", why: "copy_mode" });
+      assert.equal(fs.existsSync(path.join(dir, "key.txt")) && fs.readFileSync(path.join(dir, "key.txt"), "utf8") !== "", false);
+      pane.tmux("send-keys", "-t", "t", "-X", "cancel");
+      scroll = false;
+      await send();
+      await until(() => fs.existsSync(path.join(dir, "key.txt")) && fs.readFileSync(path.join(dir, "key.txt"), "utf8") === "1");
+    } finally {
+      pane.close();
+    }
   });
 });
 

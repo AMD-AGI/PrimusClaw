@@ -15,6 +15,13 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## Unreleased
+
+### Fixed
+
+- The card of a terminal's request that a Claude Code subagent raised says so and names the subagent's type ("subagent X of Claude Code in a terminal on ..."). It needs the Claw and the connector releases that carry `asked_by` (both unreleased); with an older one the card reads as before.
+- A subagent's request that the connector could not put to both (`terminal_asks: "after_answer"`) says that the terminal does not ask while the card waits, instead of that the first answer counts. It needs the same releases.
+
 ## 0.16.1
 
 A patch release over [0.16.0](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.0). The `personal-agent-teams` image is now built on `node:26-bookworm-slim` at Node.js 26.15.1 (it was 26.13.1), which fixes CVE-2026-143945, a memory corruption in `JSON.parse` of a malformed, deeply nested document in Node.js 26 up to 26.15.0 (#1099). The Node.js advisory (<https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability>) rates it critical; its impact section reads "Denial of service: the process crashes" and "Remote code execution: a working exploit against an official Node.js 26.15.0 binary running a minimal HTTP application was reported to the project and reproduced by the Node.js security team", and it names no workaround (a `try`/`catch` around `JSON.parse`, or a framework's body parser, does not help). Nothing in the four npm packages or the Function package changes but their version.
