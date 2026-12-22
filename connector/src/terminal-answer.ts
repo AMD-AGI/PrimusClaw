@@ -197,23 +197,26 @@ function promptAt(lines: string[], footer: number): ParsedPrompt | null {
   return { title, body: bodyOf(lines.slice(t + 1, question)), ...chosen, ...(place ? { queue: { at: Number(place[1]), of: Number(place[2]) } } : {}) };
 }
 
+/** A row Claude Code adds to a dialog, left of where a command stands: a reason, a notice, a tip. */
+const NOTE_RE = /^ ?(?:[│⚠]|Tip:)/i;
+
 /**
  * The request's own lines of what stands between a prompt's title and its question. The command stands between two dashed rules, where
  * one of several rows (several lines, or one the pane is too narrow for) has each of them after a box character; its description
- * stands above them. Below them stand only the reasons Claude Code gives for asking (`│ Dangerous rm operation ...`, some with no mark:
- * `This shell -c script runs rm and could not be checked`, measured on 2.1.355) and its notices (`⚠ Claude Code will automatically block
- * this request in 1:59`): nothing there is the request's.
+ * stands above them, a tip perhaps before it. Below them stand only the reasons Claude Code gives for asking (`│ Dangerous rm
+ * operation ...`, some with no mark: `This shell -c script runs rm and could not be checked`, measured on 2.1.355) and its notices
+ * (`⚠ Claude Code will automatically block this request in 1:59`): nothing there is the request's.
  *
  * The rules are told by their column, as a command can have such a line of its own, and what is under it is still the command. Where
- * there are not exactly two, every row is the request's but those whose mark stands left of where a command does.
+ * there are not exactly two, every row (a rule too) is the request's but Claude Code's marked ones: at worst the prompt matches nothing.
  */
 function bodyOf(between: string[]): string[] {
+  const own = (rows: string[]) => rows.filter((l) => l.trim() !== "" && !NOTE_RE.test(l));
   const rules = between.flatMap((l, k) => (DASHED_RE.test(l) ? [k] : []));
-  if (rules.length === 2) {
-    const [first, last] = rules as [number, number];
-    return [...between.slice(0, first), ...between.slice(first + 1, last).map((l) => l.replace(/^ │ ?/, ""))].filter((l) => l.trim() !== "");
-  }
-  return between.filter((l) => l.trim() !== "" && !/^ ?(?:[│⚠]|Tip:)/i.test(l));
+  if (rules.length !== 2) return own(between);
+  const [first, last] = rules as [number, number];
+  const command = between.slice(first + 1, last).map((l) => l.replace(/^ │ ?/, ""));
+  return [...own(between.slice(0, first)), ...command.filter((l) => l.trim() !== "")];
 }
 
 /** What a `Bash` prompt says where the request gave no description. */

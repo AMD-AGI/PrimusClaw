@@ -144,6 +144,14 @@ describe("R1 the screens of 2.1.354", () => {
     assert.deepEqual(readScreen(plain, greeting("echo hi"), "allow"), { kind: "unsure", why: "other_text" });
   });
 
+  test("a tip or a notice above the description is not part of the request", () => {
+    for (const row of [' Tip: auto mode handles these prompts for you — choose "switch to auto mode" below', " ⚠ A notice of its own", " │ A reason"]) {
+      const screen = subDialog(RM).replace(" Run shell command", `${row}\n Run shell command`);
+      assert.notEqual(screen, subDialog(RM));
+      assert.deepEqual(readScreen(screen, sub(RM), "allow"), { kind: "match", n: 1, label: "Yes" }, row);
+    }
+  });
+
   test("the countdown under the reason is not part of the request", () => {
     assert.deepEqual(readScreen(mainDialog(RM), { tool: "Bash", input: { command: RM }, agentType: null, sub: false }, "allow"), { kind: "match", n: 1, label: "Yes" });
   });
