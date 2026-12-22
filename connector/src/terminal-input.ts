@@ -150,6 +150,13 @@ const SHELL_PROMPT_RE = /^!(?:\u00a0|$)/;
  * scrolled off (`─── ↑ 25 more ───`) comes after a shorter run. Each is still the box's edge.
  */
 const RULE_RE = /^(?:─{8,}(?: +\S(?:.*\S)? +─+)?|─{2,} +\S(?:.*\S)? +─{8,})$/;
+/** A rule that starts with its long run of dashes. */
+const LONG_RULE_RE = /^─{8,}(?: +\S(?:.*\S)? +─+)?$/;
+/**
+ * Whether a row of the screen is the box's edge. One that starts with a short run (`── … ────────`) is only at the start of its row:
+ * indented, as the box's own rows are, it is a heading in the text being written.
+ */
+const isBoxEdge = (row: string): boolean => RULE_RE.test(row) || LONG_RULE_RE.test(row.trim());
 /** The rule above a box whose text is too long for it: the rows above, the prompt's among them, are scrolled off. */
 const SCROLLED_RE = /^─{2,} +↑ \d+ more(?: lines?)? +─{8,}$/;
 
@@ -182,12 +189,12 @@ function boxOf(screen: string): { raw: string[]; plain: string[]; at: number; en
   let at = -1;
   let taken = false;
   for (let i = plain.length - 1; i >= 0; i--) {
-    const under = i > 0 && RULE_RE.test(plain[i - 1]!.trim());
+    const under = i > 0 && isBoxEdge(plain[i - 1]!);
     taken = under && (SHELL_PROMPT_RE.test(plain[i]!) || SCROLLED_RE.test(plain[i - 1]!.trim()));
     if (taken || (under && PROMPT_RE.test(plain[i]!.trimStart()))) { at = i; break; }
   }
   let end = -1;
-  if (at >= 0) for (let j = at + 1; j < plain.length; j++) if (RULE_RE.test(plain[j]!.trim())) { end = j; break; }
+  if (at >= 0) for (let j = at + 1; j < plain.length; j++) if (isBoxEdge(plain[j]!)) { end = j; break; }
   return { raw, plain, at, end, taken };
 }
 
