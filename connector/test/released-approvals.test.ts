@@ -115,6 +115,18 @@ describe("R1 the screens of 2.1.354", () => {
     assert.deepEqual(readScreen(drawn.replace("docker rm -f", "docker rm -v"), sub(command), "allow").kind, "unsure");
   });
 
+  test("a subagent that was given a name has it in the title, not its type (2.1.355); the type decides between two", () => {
+    const named = subDialog(RM).replace("from the general-purpose agent", "from the alpha agent");
+    const explore: PromptRequest = { ...sub(RM), agentType: "Explore" };
+    assert.deepEqual(readScreen(named, sub(RM), "deny"), { kind: "match", n: 2, label: "No" });
+    assert.deepEqual(readScreen(named, sub(RM2), "allow").kind, "unrelated");
+    assert.deepEqual(readScreen(named, sub(RM), "allow", [explore]), { kind: "unsure", why: "ambiguous" });
+    assert.deepEqual(readScreen(named, { ...sub(RM), agentType: null, sub: false }, "allow").kind, "unsure", "the main conversation's is not a subagent's");
+    // The same command from two types: the title says whose it is.
+    assert.deepEqual(readScreen(subDialog(RM), explore, "allow", [sub(RM)]), { kind: "other" });
+    assert.deepEqual(readScreen(subDialog(RM), sub(RM), "allow", [explore]), { kind: "match", n: 1, label: "Yes" });
+  });
+
   test("the countdown under the reason is not part of the request", () => {
     assert.deepEqual(readScreen(mainDialog(RM), { tool: "Bash", input: { command: RM }, agentType: null, sub: false }, "allow"), { kind: "match", n: 1, label: "Yes" });
   });
@@ -858,7 +870,8 @@ describe("R9 a subagent that was stopped takes its cards with it", () => {
     r.broker.settled(taskStop(AGENT.agent_id));
     assert.deepEqual(r.ends(), [[null, "moved_on"]]);
     assert.equal(r.audited.find((a) => a.event === "approval_withdrawn")!.detail.cause, "agent_stopped");
-    r.broker.settled(taskStop(AGENT_B.agent_id));
+    // (stopped by its name: the result says which one it was)
+    r.broker.settled({ ...taskStop("bravo"), tool_response: { message: "Successfully stopped task", task_id: AGENT_B.agent_id, task_type: "local_agent" } });
     assert.equal(r.broker.size, 1);
   });
 

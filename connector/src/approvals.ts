@@ -74,7 +74,7 @@ import { boundedInput, type OfferedOption } from "./permissions.js";
 import { REMOTE_EVENT_PERMISSION_RESOLVED, REMOTE_EVENT_TERMINAL_PROMPT, REMOTE_EVENT_TERMINAL_TURN_END, turnAsksPerson } from "./protocol.js";
 import { redactDeep, redactText } from "./redact.js";
 import { EDIT_TOOLS, oneLine, toolTitle } from "./tool-title.js";
-import { type AnswerJob, type AnswerResult, parsePrompt, promptIs, type PromptRequest, type ScreenAnswer, WAIT_TIMING } from "./terminal-answer.js";
+import { type AnswerJob, type AnswerResult, parsePrompt, promptOf, type PromptRequest, type ScreenAnswer, WAIT_TIMING } from "./terminal-answer.js";
 import { bashDialogFits, idleScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
 import { turnOrigin, type TurnOrigin } from "./turn-origin.js";
 
@@ -853,7 +853,7 @@ export class ApprovalBroker {
         const normal = !prompt && idleScreen(screen);
         for (const p of requests) {
           if (this.pending.get(p.id) !== p) continue;
-          const own = prompt !== null && promptIs(prompt, p.promptReq!).ok;
+          const own = prompt !== null && promptOf(prompt, p.promptReq!, requests.filter((o) => o !== p).map((o) => o.promptReq!));
           if (own) { p.seen = true; p.queued = prompt.queue ?? null; }
           else if (prompt) p.behind = true;
           const passed = !own && !!prompt?.queue && !!p.queued && prompt.queue.of === p.queued.of && prompt.queue.at === p.queued.at + 1;
@@ -1026,15 +1026,16 @@ export class ApprovalBroker {
   }
 
   /**
-   * A subagent was stopped by the conversation (`TaskStop`, whose `task_id` is the subagent's `agent_id`): Claude Code drops what it was
-   * asking, closes the dialog and runs no `SubagentStop` (measured on 2.1.355), so this call's result is what tells it.
+   * A subagent was stopped by the conversation (`TaskStop`, whose `task_id` is the subagent's `agent_id`; one stopped by its name has it
+   * in the result): Claude Code drops what it was asking, closes the dialog and runs no `SubagentStop` (measured on 2.1.355), so this
+   * call's result is what tells it.
    */
-  private agentStopped(ref: string, mine: Pending[], input: unknown): void {
-    const id = isObject(input) && typeof input.task_id === "string" ? input.task_id : "";
-    if (id === "") return;
-    for (const p of mine) if (p.agentId === id) this.settle(p, null, SETTLED_MOVED_ON, false, "agent_stopped");
-    this.endWaiting((w) => w.ref === ref && w.agentId === id);
-    this.forgetLingering((l) => l.ref === ref && l.agentId === id);
+  private agentStopped(ref: string, mine: Pending[], ...told: unknown[]): void {
+    const ids = told.flatMap((o) => (isObject(o) && typeof o.task_id === "string" ? [o.task_id] : []));
+    const stopped = (agentId: string | null) => agentId !== null && ids.includes(agentId);
+    for (const p of mine) if (stopped(p.agentId)) this.settle(p, null, SETTLED_MOVED_ON, false, "agent_stopped");
+    this.endWaiting((w) => w.ref === ref && stopped(w.agentId));
+    this.forgetLingering((l) => l.ref === ref && stopped(l.agentId));
   }
 
   /**
@@ -1056,7 +1057,7 @@ export class ApprovalBroker {
     const own = mine.filter((p) => p.agentId === who);
     if (event === "PostToolUse" || event === "PostToolUseFailure" || event === "PermissionDenied") {
       const tool = typeof raw.tool_name === "string" ? raw.tool_name : "";
-      if (tool === "TaskStop" && event === "PostToolUse") this.agentStopped(ref, mine, raw.tool_input);
+      if (tool === "TaskStop" && event === "PostToolUse") this.agentStopped(ref, mine, raw.tool_input, raw.tool_response);
       const input = canon(raw.tool_input);
       const hit = own.find((p) => p.tool === tool && p.input === input) ?? (MATCH_BY_NAME.has(tool) ? own.find((p) => p.tool === tool) : undefined);
       // The call ran: someone allowed it at the terminal. A call's failure or refusal does not show that anyone answered (it may have been allowed

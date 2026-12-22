@@ -695,7 +695,7 @@ directory only you can enter).
   went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure). It
   does so only for a `Bash` command, only for *Yes* (once, also when you chose *Always allow this session*) or *No*, only in a pane that
   tmux proves runs the process that asked (found through the hook's own process, not the session registry), and only when the screen
-  shows the permission prompt for exactly that request: its title (a subagent's names its agent), its description, the whole command and
+  shows the permission prompt for exactly that request: its title (a subagent's names its agent, by its type or by the name it was given; the type decides between two requests for the same command), its description, the whole command and
   nothing else of its own (what stands under the command, between it and the question, is Claude Code's reason for asking), the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number
   (an option a narrow pane wraps onto a second row is read whole).
   A released request (a subagent's, above) has no hook to take the answer, so the key is the only way it is applied, and it waits

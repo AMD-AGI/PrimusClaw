@@ -223,8 +223,11 @@ const stripWs = (s: string): string => s.replace(/\s+/g, "");
 /**
  * Whether `p` is the prompt for `req`; why not otherwise, and whether it is nevertheless this request's own prompt (it shows its
  * command) that cannot be told for sure: a doubt worth saying, unlike another command's prompt. Only a Bash command is matched.
+ *
+ * `named`: the title names the subagent by something else than its type. A subagent that was given a name has that one in the title,
+ * while its hooks carry only the type (measured on 2.1.355), so the name is not proof of another's prompt, nor of this one's.
  */
-export function promptIs(p: ParsedPrompt, req: PromptRequest): { ok: true } | { ok: false; why: string; ours: boolean } {
+export function promptIs(p: ParsedPrompt, req: PromptRequest): { ok: true; named?: true } | { ok: false; why: string; ours: boolean } {
   if (req.tool !== "Bash") return { ok: false, why: "tool_not_supported", ours: false };
   const command = typeof req.input.command === "string" ? req.input.command : "";
   if (command.trim() === "") return { ok: false, why: "no_command", ours: false };
@@ -237,8 +240,9 @@ export function promptIs(p: ParsedPrompt, req: PromptRequest): { ok: true } | { 
   // (a command the prompt shows cut short, or changed at its end, is still this request's prompt: it starts as this command does)
   if (at < 0) return { ok: false, why: "command", ours: shown.includes(cmd.slice(0, Math.min(cmd.length, 24))) };
   const from = t[2] ?? null;
+  const named = req.sub && from !== null && req.agentType !== null && from !== req.agentType;
   if (req.sub) {
-    if (from === null || (req.agentType !== null && from !== req.agentType)) return { ok: false, why: "agent", ours: true };
+    if (from === null) return { ok: false, why: "agent", ours: true };
   } else if (from !== null) {
     return { ok: false, why: "agent", ours: true };
   }
@@ -247,7 +251,19 @@ export function promptIs(p: ParsedPrompt, req: PromptRequest): { ok: true } | { 
   const described = typeof req.input.description === "string" ? stripWs(req.input.description) : "";
   const description = described || stripWs(NO_DESCRIPTION);
   if (rest !== "" && rest !== description) return { ok: false, why: "other_text", ours: true };
-  return { ok: true };
+  return named ? { ok: true, named } : { ok: true };
+}
+
+/** Whether `p` is the prompt for `req` and not rather that of one of `others`, whose type the title names. */
+export function promptOf(p: ParsedPrompt, req: PromptRequest, others: PromptRequest[]): boolean {
+  const mine = promptIs(p, req);
+  return mine.ok && !(mine.named && others.some((o) => isTyped(p, o)));
+}
+
+/** Whether `p` is the prompt for `req`, its title naming the agent as the request does. */
+function isTyped(p: ParsedPrompt, req: PromptRequest): boolean {
+  const r = promptIs(p, req);
+  return r.ok && !r.named;
 }
 
 /** The option that answers: exactly `Yes` for allow once, the one option that starts with `No` for deny; null when the screen has no such. */
@@ -287,9 +303,11 @@ export function readScreen(screen: string, req: PromptRequest, answer: ScreenAns
     if (others.some((o) => promptIs(prompt, o).ok)) return { kind: "other" };
     return mine.ours ? { kind: "unsure", why: mine.why } : { kind: "unrelated" };
   }
+  // (the same command from two subagents, and the title names the other's type)
+  if (mine.named && others.some((o) => isTyped(prompt, o))) return { kind: "other" };
   if (prompt.blocked) return { kind: "blocked" };
   // The same prompt for two pending requests (the same command from the same agent twice): which one is on the screen is not known.
-  if (others.some((o) => promptIs(prompt, o).ok)) return { kind: "unsure", why: "ambiguous" };
+  if (others.some((o) => (mine.named ? promptIs(prompt, o).ok : isTyped(prompt, o)))) return { kind: "unsure", why: "ambiguous" };
   if (prompt.amending) return { kind: "unsure", why: "amending" };
   const option = optionFor(prompt, answer);
   return option ? { kind: "match", n: option.n, label: option.label } : { kind: "unsure", why: "option" };
