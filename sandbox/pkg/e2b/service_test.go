@@ -81,6 +81,8 @@ type fakeRunner struct {
 	timeoutFail error
 	// stallObserve makes Observe wait until its context is done.
 	stallObserve bool
+	// onObserve runs at the start of every Observe.
+	onObserve func(sandboxID string)
 }
 
 func (f *fakeRunner) SetTimeout(_ context.Context, _ string, timeout time.Duration) error {
@@ -132,6 +134,9 @@ func (f *fakeRunner) Create(ctx context.Context, req CreateRequest) (CreateResul
 }
 
 func (f *fakeRunner) Observe(ctx context.Context, sandboxID string) (CreateResult, string, error) {
+	if f.onObserve != nil {
+		f.onObserve(sandboxID)
+	}
 	if f.stallObserve {
 		<-ctx.Done()
 		return CreateResult{}, "", ctx.Err()

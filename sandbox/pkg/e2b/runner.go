@@ -240,7 +240,8 @@ type WorkloadObserver interface {
 }
 
 // Adopter finishes a running sandbox whose create call no longer runs.
-// It stores the timeout, measured from now, and the running session record.
+// It stores the timeout, counted from the start time of the Workload, and the
+// running session record.
 type Adopter interface {
 	Adopt(ctx context.Context, sandboxID string, result CreateResult, timeout time.Duration) error
 }

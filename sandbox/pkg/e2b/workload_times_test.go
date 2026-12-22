@@ -11,10 +11,14 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -26,14 +30,25 @@ const timesTemplate = "ar-01ja-runner-g1"
 func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 
 // runningSandbox creates a sandbox whose Workload started at started and
-// stops at deadline.
+// stops at deadline. A deadline that has passed is reported once the sandbox
+// runs, and a detail stores it on the sandbox record.
 func runningSandbox(t *testing.T, svc *Service, runner *fakeRunner, key string, started, deadline time.Time) string {
 	t.Helper()
+	passed := !deadline.After(time.Now())
 	runner.observed = WorkloadRunning
 	runner.startedAt, runner.timeoutAt = started, deadline
+	if passed {
+		runner.timeoutAt = time.Now().Add(time.Hour)
+	}
 	created, _, err := svc.Create(context.Background(), key, CreateBody{TemplateID: timesTemplate, Timeout: 60})
 	if err != nil {
 		t.Fatalf("create: %v", err)
+	}
+	if passed {
+		runner.timeoutAt = deadline
+		if _, err := svc.Detail(context.Background(), key, created.SandboxID); err != nil {
+			t.Fatalf("detail: %v", err)
+		}
 	}
 	return created.SandboxID
 }
@@ -403,17 +418,249 @@ func TestAdoptedSandboxTakesTheDeadlineAfterTheAdoption(t *testing.T) {
 	}
 
 	started := time.Now().UTC().Truncate(time.Second).Add(-40 * time.Second)
-	aligned := started.Add(340 * time.Second)
+	deadline := started.Add(300 * time.Second)
 	runner.observed = WorkloadRunning
-	runner.startedAt, runner.timeoutAt = started, started.Add(300*time.Second)
-	runner.onAdopt = func(time.Duration) { runner.timeoutAt = aligned }
+	runner.startedAt, runner.timeoutAt = started, started.Add(3600*time.Second)
+	runner.onAdopt = func(time.Duration) { runner.timeoutAt = deadline }
 	if err := svc.PromotePending(ctx, "gr-01jb7m9k2x", refs[0]); err != nil {
 		t.Fatal(err)
 	}
 	ref, err := svc.grants.Sandbox(ctx, "gr-01jb7m9k2x", "measurement", refs[0].ID)
-	if err != nil || ref.State != runtimev1alpha1.SandboxRunning || !ref.RunningAt.Time.Equal(started) || !ref.TimeoutAt.Time.Equal(aligned) {
-		t.Fatalf("record state=%s runningAt=%s timeoutAt=%s err=%v, want the deadline %s", ref.State, ref.RunningAt, ref.TimeoutAt, err, aligned)
+	if err != nil || ref.State != runtimev1alpha1.SandboxRunning || !ref.RunningAt.Time.Equal(started) || !ref.TimeoutAt.Time.Equal(deadline) {
+		t.Fatalf("record state=%s runningAt=%s timeoutAt=%s err=%v, want the deadline %s", ref.State, ref.RunningAt, ref.TimeoutAt, err, deadline)
 	}
 	close(runner.hold)
 	<-done
+}
+
+// TestAdoptedSandboxWhoseWorkloadFinishedIsEnded checks a pending sandbox
+// whose Workload finished while it was adopted ends as a create failure.
+func TestAdoptedSandboxWhoseWorkloadFinishedIsEnded(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1}, 1)
+	ctx := context.Background()
+	entered := make(chan struct{})
+	runner.started = entered
+	runner.hold = make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := svc.Create(ctx, keys["measurement"], CreateBody{TemplateID: "runner", Timeout: 300})
+		done <- err
+	}()
+	awaitStarted(t, entered, done)
+	refs, err := svc.grants.ListRoleSandboxes(ctx, "gr-01jb7m9k2x", "measurement")
+	if err != nil || len(refs) != 1 || refs[0].State != runtimev1alpha1.SandboxPending {
+		t.Fatalf("refs=%+v err=%v", refs, err)
+	}
+
+	runner.observed = WorkloadRunning
+	runner.onAdopt = func(time.Duration) {
+		runner.observed, runner.failure = WorkloadFinished, "workload "+refs[0].ID+" phase Failed: OOMKilled"
+	}
+	if err := svc.PromotePending(ctx, "gr-01jb7m9k2x", refs[0]); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := svc.grants.Sandbox(ctx, "gr-01jb7m9k2x", "measurement", refs[0].ID)
+	if err != nil || ref.State != runtimev1alpha1.SandboxEnded || !strings.HasPrefix(ref.EndReason, "sandbox_create_failed") ||
+		!strings.Contains(ref.EndReason, "OOMKilled") {
+		t.Fatalf("record state=%s reason=%q err=%v", ref.State, ref.EndReason, err)
+	}
+	close(runner.hold)
+	<-done
+}
+
+// TestCreateFailsWhenItsWorkloadEndedAfterThePlacement checks a create whose
+// Workload is finished, not found or past its deadline once it is placed
+// fails, ends its sandbox as a create failure and deletes the Workload.
+func TestCreateFailsWhenItsWorkloadEndedAfterThePlacement(t *testing.T) {
+	started := time.Now().UTC().Truncate(time.Second).Add(-100 * time.Second)
+	for _, c := range []struct {
+		name, phase, failure string
+		deadline             time.Time
+		want                 string
+	}{
+		{"finished", WorkloadFinished, "workload sbx-1 phase Stopped: the workload has timed out", started.Add(600 * time.Second), "the workload has timed out"},
+		{"not found", WorkloadMissing, "", time.Time{}, "workload not found"},
+		{"past its deadline", WorkloadRunning, "", started.Add(60 * time.Second), "not running within its timeout"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc, runner, keys := testPlane(t, 3600, []int32{1}, 2)
+			ctx := context.Background()
+			runner.observed, runner.failure = c.phase, c.failure
+			runner.startedAt, runner.timeoutAt = started, c.deadline
+			_, _, err := svc.Create(ctx, keys["measurement"], CreateBody{TemplateID: timesTemplate, Timeout: 60})
+			wantOp(t, err, http.StatusInternalServerError, "sandbox_create_failed")
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("create = %v, want %q", err, c.want)
+			}
+			refs, err := svc.grants.ListRoleSandboxes(ctx, "gr-01jb7m9k2x", "measurement")
+			if err != nil || len(refs) != 1 || refs[0].State != runtimev1alpha1.SandboxEnded || !strings.Contains(refs[0].EndReason, c.want) {
+				t.Fatalf("refs=%+v err=%v", refs, err)
+			}
+			if len(runner.deleted) != 1 || runner.deleted[0] != refs[0].ID {
+				t.Fatalf("deleted = %v", runner.deleted)
+			}
+		})
+	}
+}
+
+// TestReadsDoNotWaitOnAStalledWorkloadRead checks set_timeout, a detail and a
+// list return, the reads with the times on the sandbox record, when the read
+// of the Workload does not return.
+func TestReadsDoNotWaitOnAStalledWorkloadRead(t *testing.T) {
+	svc, runner, keys := testPlane(t, 3600, []int32{1}, 2)
+	ctx, key := context.Background(), keys["measurement"]
+	started := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Second)
+	deadline := started.Add(63 * time.Second)
+	id := runningSandbox(t, svc, runner, key, started, deadline)
+	wait := workloadTimesWait
+	workloadTimesWait = 50 * time.Millisecond
+	t.Cleanup(func() { workloadTimesWait = wait })
+	runner.stallObserve = true
+
+	for _, c := range []struct {
+		name string
+		call func() error
+	}{
+		{"detail", func() error {
+			got, err := svc.Detail(ctx, key, id)
+			if err == nil && (got.State != runtimev1alpha1.SandboxRunning || got.TimeoutAt != stamp(deadline)) {
+				err = errors.New("detail state=" + got.State + " timeoutAt=" + got.TimeoutAt)
+			}
+			return err
+		}},
+		{"list", func() error {
+			listed, err := svc.List(ctx, key, "", "", "", 0)
+			if err == nil && (len(listed.Sandboxes) != 1 || listed.Sandboxes[0].TimeoutAt != stamp(deadline)) {
+				err = errors.New("list does not hold the sandbox with its deadline")
+			}
+			return err
+		}},
+		{"set_timeout", func() error { return svc.Timeout(ctx, key, id, 304) }},
+	} {
+		done := make(chan error, 1)
+		go func() { done <- c.call() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s waits on the read of the Workload", c.name)
+		}
+	}
+}
+
+// TestListReadsTheWorkloadsOfAPageTogether checks a list reads the Workloads
+// of the running sandboxes on its page listObserveWorkers at a time and
+// returns them in the order of the page.
+func TestListReadsTheWorkloadsOfAPageTogether(t *testing.T) {
+	svc, runner, keys := testPlane(t, 3600, []int32{1}, 4)
+	ctx, key := context.Background(), keys["measurement"]
+	started := time.Now().UTC().Truncate(time.Second).Add(-30 * time.Second)
+	var ids []string
+	for range 4 {
+		ids = append(ids, runningSandbox(t, svc, runner, key, started, started.Add(600*time.Second)))
+	}
+	sort.Strings(ids)
+	workers := listObserveWorkers
+	listObserveWorkers = 2
+	t.Cleanup(func() { listObserveWorkers = workers })
+
+	var mu sync.Mutex
+	var once sync.Once
+	reading, most := 0, 0
+	together := make(chan struct{})
+	runner.onObserve = func(string) {
+		mu.Lock()
+		reading++
+		most = max(most, reading)
+		if reading == 2 {
+			once.Do(func() { close(together) })
+		}
+		mu.Unlock()
+		select {
+		case <-together:
+			time.Sleep(20 * time.Millisecond)
+		case <-time.After(5 * time.Second):
+		}
+		mu.Lock()
+		reading--
+		mu.Unlock()
+	}
+	listed, err := svc.List(ctx, key, "", "", "", 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	var got []string
+	for _, sb := range listed.Sandboxes {
+		got = append(got, sb.SandboxID)
+	}
+	if strings.Join(got, ",") != strings.Join(ids, ",") {
+		t.Fatalf("listed %v, want %v", got, ids)
+	}
+	if most != 2 {
+		t.Fatalf("%d Workloads were read at a time, want 2", most)
+	}
+}
+
+// TestWorkloadTimesWriteIsBounded checks a read of a running sandbox returns
+// what its Workload reports when the write of the Workload times to the
+// sandbox record does not return.
+func TestWorkloadTimesWriteIsBounded(t *testing.T) {
+	var stalled atomic.Bool
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	_, plane, runner, _ := keyReplicas(t, nil, func(cl client.WithWatch) client.Client {
+		return interceptor.NewClient(cl, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if stalled.Load() {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-release:
+						return errors.New("status update released")
+					}
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		})
+	})
+	ctx := context.Background()
+	key := issueKey(t, plane, KeyBody{})
+	started := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Second)
+	runner.observed = WorkloadRunning
+	runner.startedAt, runner.timeoutAt = started, started.Add(63*time.Second)
+	created, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 60})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	sb, err := plane.grants.FindSandbox(ctx, created.SandboxID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := workloadTimesWait
+	workloadTimesWait = 50 * time.Millisecond
+	t.Cleanup(func() { workloadTimesWait = wait })
+	moved := started.Add(547 * time.Second)
+	runner.timeoutAt = moved
+	stalled.Store(true)
+
+	type read struct {
+		result CreateResult
+		ended  bool
+		err    error
+	}
+	done := make(chan read, 1)
+	go func() {
+		result, ended, err := plane.finishRunning(ctx, sb.GrantID, sb.Ref)
+		done <- read{result, ended, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil || got.ended || !got.result.TimeoutAt.Equal(moved) {
+			t.Fatalf("read ended=%v timeoutAt=%s err=%v, want the deadline %s", got.ended, got.result.TimeoutAt, got.err, moved)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read waits on the write of the Workload times")
+	}
 }

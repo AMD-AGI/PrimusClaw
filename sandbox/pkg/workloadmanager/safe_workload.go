@@ -284,10 +284,9 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	if waitErr != nil {
 		return nil, waitErr
 	}
-	// The Workload timeout is measured from dispatch. Set it only after Running
-	// so the E2B lifetime starts once the sandbox is up.
+	// The sandbox timeout is the Workload timeout: both count from status.startTime.
 	if req.Timeout > 0 {
-		waitErr = c.AlignTimeout(ctx, name, req.Timeout, time.Now())
+		waitErr = c.StartTimeout(ctx, name, req.Timeout)
 		if waitErr != nil {
 			return nil, waitErr
 		}
@@ -312,10 +311,17 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	return result, nil
 }
 
-// AlignTimeout stores the sandbox timeout on the Workload.
-// The sandbox timeout is a duration from now. The Workload timeout is a
-// duration from status.startTime, so the stored value is the time already
-// running plus the sandbox timeout.
+// StartTimeout stores the timeout of a create on the Workload. The Workload
+// timeout is a duration from status.startTime, and so is the timeout of a
+// create: the stored value is the sandbox timeout.
+func (c *SafeWorkloadCreator) StartTimeout(ctx context.Context, name string, timeout time.Duration) error {
+	return c.AlignTimeout(ctx, name, timeout, time.Time{})
+}
+
+// AlignTimeout stores a sandbox timeout that counts from now on the Workload.
+// The Workload timeout is a duration from status.startTime, so the stored
+// value is the time already running plus the sandbox timeout. A zero now
+// stores the sandbox timeout.
 func (c *SafeWorkloadCreator) AlignTimeout(ctx context.Context, name string, timeout time.Duration, now time.Time) error {
 	if c == nil || c.dynamic == nil || name == "" {
 		return fmt.Errorf("safe workload client is not configured")

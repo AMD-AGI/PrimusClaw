@@ -260,7 +260,7 @@ func (s *Server) Cluster(ctx context.Context, sandboxID string) (*e2b.ClusterInf
 
 // Adopt finishes a running sandbox whose create call no longer runs, such as
 // after a control-plane restart. It stores the timeout on the Workload,
-// measured from now, and writes the running session record.
+// counted from the start time of the Workload, and writes the running session record.
 // Without the SaFE Workload client the Sandbox CR is the record and only its
 // shutdown time is set.
 func (s *Server) Adopt(ctx context.Context, sandboxID string, result e2b.CreateResult, timeout time.Duration) error {
@@ -279,7 +279,7 @@ func (s *Server) Adopt(ctx context.Context, sandboxID string, result e2b.CreateR
 	}
 	now := time.Now()
 	if timeout > 0 {
-		if err := s.workloads.AlignTimeout(ctx, name, timeout, now); err != nil {
+		if err := s.workloads.StartTimeout(ctx, name, timeout); err != nil {
 			return err
 		}
 	}

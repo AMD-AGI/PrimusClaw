@@ -570,15 +570,15 @@ Two different clocks bound a sandbox, and they must not be confused:
 
 - **`timeout` (request body / `sandbox_spec.timeout`, seconds)** — the sandbox's maximum
   **running** lifetime, forwarded to the sandbox control plane. The platform counts it from `Status.StartTime`, which it
-  writes when the workload **leaves the Pending queue and starts running** (not at dispatch —
-  a workload is still Pending when marked dispatched). So it does **not** include time the
-  workload spends **Pending** waiting for resources.
-  That holds for the queue only. A workload the platform has admitted (NotReady) already
-  has its `StartTime`, and a sandbox's `shutdownTime` is set when it is dispatched, so a wait
-  for capacity after admission (a node being added, an account at the scheduler's per-user
-  limit) is spent out of the sandbox's lifetime. Brain bounds that wait by the request:
-  `timeout` less `SANDBOX_MIN_RUN_SECONDS` (default 1h), so a run that had to queue keeps at
-  least that much of its own time.
+  writes the **first time the workload is Running** (not at dispatch). So it does **not**
+  include the time the workload spends **Pending** waiting for resources, nor the time its
+  pods take to start after it is admitted (NotReady: placement on a node, image pull,
+  container start), a wait for capacity after admission included (a node being added, an
+  account at the scheduler's per-user limit). A SaFE release that writes `StartTime` when
+  the workload leaves Pending counts the time after admission in the sandbox's lifetime.
+  Brain bounds the wait for capacity by the request: `timeout` less
+  `SANDBOX_MIN_RUN_SECONDS` (default 1h), since a caller that gave the run a timeout stops
+  waiting for it once that timeout has passed.
 - **`SANDBOX_PENDING_TIMEOUT_SECONDS` (Brain config, default 3h)** — the ceiling on the
   **Pending/queue wait**, and on a wait for capacity after admission. A readable Pending status (the control plane answering HTTP 2xx with a phase)
   is polled and waited on; if the workload has not reached Running within this window the

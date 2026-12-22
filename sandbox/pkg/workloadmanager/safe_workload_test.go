@@ -140,6 +140,8 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 	dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
 		workloadGVR: "WorkloadList",
 	})
+	// The Workload started before it was running.
+	started := time.Now().UTC().Add(-90 * time.Second)
 	dc.PrependReactor("get", "workloads", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		get := action.(k8stesting.GetAction)
 		stored, err := dc.Tracker().Get(workloadGVR, get.GetNamespace(), get.GetName())
@@ -148,6 +150,7 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 		}
 		obj := stored.(*unstructured.Unstructured).DeepCopy()
 		_ = unstructured.SetNestedField(obj.Object, "Running", "status", "phase")
+		_ = unstructured.SetNestedField(obj.Object, started.Format(time.RFC3339), "status", "startTime")
 		return true, obj, nil
 	})
 	creator := NewSafeWorkloadCreator(dc, cl)
