@@ -603,8 +603,8 @@ release version, and its `appVersion` stays `latest`.
 
 - Agent Sandbox: a create without `timeout` gets the max lifetime of its caller as its timeout (it was 300 seconds): by
   default 12 hours for a user and 3 days for a `system-admin`, the quota of the user in the owner policy when it has one,
-  and the cap of the grant or the sandbox key for those. It stays 300 seconds for a caller whose max lifetime is
-  unlimited. A `timeout` above the max lifetime is lowered to it, and `POST /sandboxes/{id}/timeout` to the time the
+  and the cap of the grant or the sandbox key for those. A caller whose max lifetime is unlimited gets the same 12 hours
+  or 3 days. A `timeout` above the max lifetime is lowered to it, and `POST /sandboxes/{id}/timeout` to the time the
   sandbox has left within it (both were `403 timeout_not_allowed`); a `timeout` within it is used as given. The E2B Python
   SDK sends no timeout when the caller names none. No peer version is needed. See `sandbox/docs/E2B.md`.
 

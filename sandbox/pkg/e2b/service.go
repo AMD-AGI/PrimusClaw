@@ -601,12 +601,13 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		maxSec = tighterCap(maxSec, s.grants.AccountLifetimeCap(who.userID, accountAdmin))
 	}
 	// A create without a timeout, or with one above the max lifetime of its
-	// caller, runs for that max lifetime.
+	// caller, runs for that max lifetime. Without a timeout and a limit it runs
+	// for the built-in max lifetime of the role.
 	plan.timeoutSec = body.Timeout
 	if plan.timeoutSec == 0 {
-		plan.timeoutSec = defaultTimeoutSec
-		if maxSec > 0 {
-			plan.timeoutSec = maxSec
+		plan.timeoutSec = maxSec
+		if maxSec <= 0 {
+			plan.timeoutSec = grant.BuiltInLifetime(accountAdmin)
 		}
 	}
 	if plan.timeoutSec < 0 {

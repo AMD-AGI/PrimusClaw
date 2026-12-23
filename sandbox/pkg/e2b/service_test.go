@@ -1122,6 +1122,19 @@ func TestCreateClampsDefaultTimeoutToGrant(t *testing.T) {
 	}
 }
 
+// TestCreateOnAGrantWithoutACapTakesTheUserLifetime checks a create without a
+// timeout on a grant without a lifetime cap gets the built-in max lifetime of
+// a user.
+func TestCreateOnAGrantWithoutACapTakesTheUserLifetime(t *testing.T) {
+	svc, runner, keys := testPlane(t, 0, []int32{1}, 1)
+	if _, _, err := svc.Create(context.Background(), keys["measurement"], CreateBody{TemplateID: "ar-01ja-runner-g1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.created[0].Timeout; got != 12*time.Hour {
+		t.Fatalf("timeout = %s, want 12h", got)
+	}
+}
+
 func TestTemplateMissingIsUnavailable(t *testing.T) {
 	svc, runner, keys := testPlane(t, 0, []int32{1}, 2)
 	runner.fail = ErrTemplateMissing

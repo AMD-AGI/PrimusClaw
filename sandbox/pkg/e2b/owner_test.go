@@ -690,7 +690,8 @@ func TestPartialQuotasInheritByRole(t *testing.T) {
 
 // TestCreateTimeoutDefaultsToTheMaxLifetime checks a create without a timeout
 // or with one above the max lifetime of its caller gets that max lifetime, and
-// a timeout within it is kept.
+// a timeout within it is kept. A caller without a limit gets the built-in max
+// lifetime of its role when it names no timeout.
 func TestCreateTimeoutDefaultsToTheMaxLifetime(t *testing.T) {
 	policy := samplePolicy()
 	policy.Default = nil
@@ -698,6 +699,7 @@ func TestCreateTimeoutDefaultsToTheMaxLifetime(t *testing.T) {
 	policy.Owners = map[string]grant.OwnerQuota{
 		"u-1": {MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 0},
 		"u-7": {MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 48 * hour},
+		"u-8": {MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 0},
 	}
 	for _, c := range []struct {
 		name, key string
@@ -713,17 +715,19 @@ func TestCreateTimeoutDefaultsToTheMaxLifetime(t *testing.T) {
 		{"user with a quota of its own without a timeout", "ak-raised", 0, 48 * hour},
 		{"user with a quota of its own with a timeout", "ak-raised", 24 * hour, 24 * hour},
 		{"user with a quota of its own above it", "ak-raised", 96 * hour, 48 * hour},
-		{"unlimited lifetime without a timeout", "ak-unlimited", 0, defaultTimeoutSec},
-		{"unlimited lifetime with a timeout", "ak-unlimited", 96 * hour, 96 * hour},
+		{"unlimited user without a timeout", "ak-unlimited", 0, 12 * hour},
+		{"unlimited user with a timeout", "ak-unlimited", 96 * hour, 96 * hour},
+		{"unlimited system-admin without a timeout", "ak-unlimited-admin", 0, 72 * hour},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			az := defaultAuthz()
 			az.workspaces["u-7"] = []string{"lab"}
 			plane, runner, _ := ownerPlaneWith(t, &fakeIntrospector{tokens: map[string]identity.Token{
-				"ak-user":      {Subject: "u-2"},
-				"ak-unlimited": {Subject: "u-1"},
-				"ak-raised":    {Subject: "u-7"},
-				"ak-admin":     {Subject: "u-9", Roles: []string{"system-admin"}},
+				"ak-user":            {Subject: "u-2"},
+				"ak-unlimited":       {Subject: "u-1"},
+				"ak-raised":          {Subject: "u-7"},
+				"ak-unlimited-admin": {Subject: "u-8", Roles: []string{"system-admin"}},
+				"ak-admin":           {Subject: "u-9", Roles: []string{"system-admin"}},
 			}}, policy, az)
 			_, _, err := plane.Create(context.Background(), c.key, CreateBody{
 				TemplateID: "runner", Timeout: c.timeout, Metadata: map[string]string{workspaceMetadata: "lab"},
