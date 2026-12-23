@@ -45,6 +45,8 @@ function normalizeStopReason(finishReason: string | null): string | null {
     case "stop": return "end_turn";
     case "tool_calls": return "tool_use";
     case "length": return "max_tokens";
+    // How a gateway reports a `refusal` on this wire.
+    case "content_filter": return "refusal";
     default: return finishReason;
   }
 }
@@ -415,7 +417,10 @@ async function streamingTurn(
   const content: LlmContentBlock[] = [];
   if (thinkingBlock) content.push(thinkingBlock);
   if (textBlock) content.push(textBlock);
-  const toolUseBlocks: LlmToolUseBlock[] = [...toolCallBuf.values()].map((tc) => {
+  // As on the Anthropic wire: a refused turn's calls are not run, nor asked again as cut ones.
+  const refusedToolCalls = stopReason === "refusal" && toolCallBuf.size > 0;
+  const calls = refusedToolCalls ? [] : [...toolCallBuf.values()];
+  const toolUseBlocks: LlmToolUseBlock[] = calls.map((tc) => {
     // Not a bare JSON.parse: valid JSON that is not an object (`[]`, `null`) used
     // to be stored as-is and replayed, which the backend refuses for every
     // later turn of the session.
@@ -459,6 +464,7 @@ async function streamingTurn(
   return {
     content,
     stopReason,
+    ...(refusedToolCalls ? { refusedToolCalls } : {}),
     usage,
     firstByteMs,
     routedModel: resolveRoutedModel({

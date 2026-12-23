@@ -873,11 +873,15 @@ function classifyTaskFailure(rawMsg: string, err?: unknown, ctx: FailureContext 
   // The model itself declined (`ModelRefusedError`, from the agent loop): the user is told so, in their language, and not the loop's
   // English sentence. By the class, ahead of the patterns below, which read words of messages and this one is not an API failure.
   if (err instanceof ModelRefusedError) {
+    // A refusal during a tool call may follow text the user already has, so it is not said to have given no answer.
+    const [zh, en] = err.duringToolCall
+      ? ["任务没有完成", "did not complete it"]
+      : ["没有给出回答", "gave no answer"];
     return {
       reason: MODEL_REFUSED,
       userText: writesChinese(ctx.prompt)
-        ? "模型拒绝了这个请求，没有给出回答。请换一种说法，或把任务拆小后再试。"
-        : "The model declined this request and gave no answer. Try rephrasing it, or split the task into smaller steps.",
+        ? `模型拒绝了这个请求，${zh}。请换一种说法，或把任务拆小后再试。`
+        : `The model declined this request and ${en}. Try rephrasing it, or split the task into smaller steps.`,
     };
   }
 

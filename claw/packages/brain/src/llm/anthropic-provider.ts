@@ -377,7 +377,10 @@ async function streamingTurn(
     if (signal) signal.removeEventListener("abort", onParentAbort);
   }
 
-  const finalBlocks = blocks.filter(Boolean);
+  // A refused turn's calls are not run, and one the refusal stopped half way is not a cut stream to ask again: the
+  // refusal is the answer. Its text stays, and the loop is told that calls were left out.
+  const refusedToolCalls = stopReason === "refusal" && blocks.some((b) => b?.type === "tool_use");
+  const finalBlocks = blocks.filter((b) => b && !(refusedToolCalls && b.type === "tool_use"));
 
   // Stream-truncation defenses. The gateway / SDK can cut a stream mid-flight
   // (proxy-side timeout, network blip, very large output past gateway window
@@ -431,6 +434,7 @@ async function streamingTurn(
   return {
     content: finalBlocks as unknown as LlmContentBlock[],
     stopReason,
+    ...(refusedToolCalls ? { refusedToolCalls } : {}),
     usage,
     firstByteMs,
     routedModel: resolveRoutedModel({

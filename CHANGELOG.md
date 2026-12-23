@@ -982,6 +982,12 @@ release version, and its `appVersion` stays `latest`.
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
   `make-dev-account.sh` run, restarts the three NATS pods one at a time.
+- Claw: a model that refuses while it is calling a tool fails the run as the model declining (`model_refused`), whether or not
+  it had written text before, and so does a sub-agent's run, which its caller is told has failed. A half written call was
+  read as a cut off answer, asked for again three times and reported as an agent error. No tool call of a refused turn is run
+  any more, complete ones included. `content_filter` on the OpenAI wire, which is how a gateway reports a refusal there, is
+  read as one, so a `content_filter` turn with nothing in it now ends a silent run as `model_refused`. A refusal that is only
+  text is the run's answer, as before.
 - Connector: a card no longer outlives the request it is for. A subagent that the conversation stops (`TaskStop`) takes its cards
   with it at once, as does one stopped by a key while its dialog waits behind another's, within about 8 seconds. An answer given
   on such a card before that is told as not applied and presses nothing.
