@@ -982,6 +982,11 @@ release version, and its `appVersion` stays `latest`.
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
   `make-dev-account.sh` run, restarts the three NATS pods one at a time.
+- Claw: an app run whose command keeps exiting says so. Its failure reason was only `app run ended: restarts exhausted`,
+  which reads like a platform fault. When the last attempt ended with the application process gone, the reason now adds the
+  exit code of the command and the path of `app.log`, or says that no exit status was recorded. To record that code for a
+  command that writes no `exit.json`, a shell (`bash`, or `sh` where there is none) now stays between the sandbox and the
+  command as the leader of its process group. Runs out of restarts for a lost sandbox or a failed start read as before.
 - Claw: a model that refuses while it is calling a tool fails the run as the model declining (`model_refused`), whether or not
   it had written text before, and so does a sub-agent's run, which its caller is told has failed. A half written call was
   read as a cut off answer, asked for again three times and reported as an agent error. No tool call of a refused turn is run
